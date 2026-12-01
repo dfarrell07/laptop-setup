@@ -411,6 +411,60 @@ esac
                                     capture_output=True, text=True, timeout=max(60, TEST_TIMEOUT))
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_desktop_macs_stay_on_and_unlocked_and_laptops_keep_the_idle_lock(self):
+        defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
+        production = yaml.safe_load((ROOT / 'roles/desktop/tasks/main.yml').read_text())
+        by_name = {task['name']: task for task in production if 'name' in task}
+        probe = by_name['Read the Mac model name (macOS)']
+        self.assertIn('-detailLevel', probe['ansible.builtin.command']['argv'])  # no serial number in the output
+        self.assertIs(probe['check_mode'], False)
+        self.assertIs(probe['failed_when'], False)  # a failed probe means a laptop, never a failed run
+        self.assertIn('| lower', probe['when'])  # auto, Auto and AUTO all probe
+        validate = dict(by_name['Validate desktop_macos_stay_unlocked (macOS)'], when='true')
+        decide = dict(by_name['Decide whether this Mac stays on and unlocked (macOS)'], when='true')
+        power = by_name['Apply macOS power settings (display sleep; desktop and always-on when enabled)']
+        idle = next(item for item in defaults['desktop_macos_defaults'] if item['key'] == 'idleTime')
+        bare = lambda template: template.strip().removeprefix('{{').removesuffix('}}')  # noqa: E731
+        profiler = '{}:\n\n    Hardware Overview:\n\n      Model Name: {}\n      Model Identifier: Mac14,3\n'
+        laptop = {'displaysleep': 65}
+        desktop = {'displaysleep': 0, 'sleep': 0}
+        # (setting, model name, always_on, unlocked, pmset loop)
+        cases = [('auto', 'Mac mini', False, True, desktop),
+                 ('auto', 'Mac Studio', False, True, desktop),
+                 ('auto', 'iMac', False, True, desktop),
+                 ('auto', 'MacBook Pro', False, False, laptop),
+                 ('auto', 'MacBook Air', True, False, dict(laptop, **defaults['desktop_macos_always_on_pmset'])),
+                 ('auto', 'Apple Virtual Machine 1', False, False, laptop),
+                 ('auto', None, False, False, laptop),  # probe failed
+                 (False, 'Mac mini', False, False, laptop),
+                 (True, 'MacBook Pro', False, True, desktop),
+                 ('auto', 'Mac mini', True, True, dict(defaults['desktop_macos_always_on_pmset'], displaysleep=0))]
+        tasks = [dict(validate, vars={'desktop_macos_stay_unlocked': value})
+                 for value in ('auto', 'AUTO', True, False, 'yes', 'off', 1, 0)]
+        for setting, model, always_on, unlocked, pmset in cases:
+            hardware = {'stdout': profiler.format('Hardware', model)} if model else {'stdout': '', 'rc': 1}
+            case = {'desktop_macos_stay_unlocked': setting, '_desktop_macos_hardware': hardware,
+                    'desktop_macos_always_on': always_on}
+            tasks.append(dict(decide, vars=dict(decide['vars'], **case)))
+            tasks.append({'ansible.builtin.assert': {'that': [
+                f'desktop_macos_unlocked | bool == {unlocked}',
+                f'({bare(power["loop"])}) | items2dict == {pmset}',
+                f'({bare(idle["value"])}) | int == {0 if unlocked else defaults["desktop_wm_idle_lock_timeout"]}']},
+                'vars': case})
+        def play(tasks):
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / 'test.yml'
+                path.write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': False,
+                    'vars_files': [str(ROOT / 'roles/desktop/defaults/main.yml')], 'tasks': tasks}]))
+                return subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(path)], cwd=ROOT,
+                    env=dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')),
+                    capture_output=True, text=True, timeout=max(60, TEST_TIMEOUT))
+        result = play(tasks)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        result = play([dict(validate, vars={'desktop_macos_stay_unlocked': 'atuo'})])  # a typo stops the run
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('must be auto, true or false, not atuo', result.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()

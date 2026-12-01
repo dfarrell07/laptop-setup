@@ -206,6 +206,10 @@ _macos_python=$(awk -F: '/^dotfiles_macos_python:/{sub(/#.*/, "", $2); gsub(/[[:
 _podman_machine_name=$(awk -F: '/^containers_macos_machine_name:/{sub(/#.*/, "", $2); gsub(/[[:space:]"'"'"']/, "", $2); print $2}' "$_cfg" 2>/dev/null || true)
 [[ "$_podman_machine_name" =~ ^[A-Za-z0-9._-]+$ ]] || _podman_machine_name=podman-machine-default
 grep -qiE '^desktop_macos_always_on:[[:space:]]*["'"'"']?(true|yes|on|1)["'"'"']?([[:space:]]|$)' "$_cfg" 2>/dev/null && _macos_always_on=true
+# desktop_macos_stay_unlocked: auto (the model name decides, as in the desktop role), yes or no
+_macos_stay_unlocked=$(_cfg_yes_no desktop_macos_stay_unlocked auto)
+# absent: the role default; an empty list ([]) stays empty, as in the role
+_macos_desktop_models=$(_cfg_read list desktop_macos_desktop_models) || _macos_desktop_models=$'Mac mini\nMac Studio\nMac Pro\niMac\niMac Pro'
 _claude_mode=$(sed -nE 's/^claude_default_mode:[[:space:]]*["'\'']?([A-Za-z]+)["'\'']?.*/\1/p' "$_cfg" 2>/dev/null | tail -1)
 _claude_mode=${_claude_mode:-bypassPermissions}
 # Remote Login follows desktop_macos_always_on and Screen Sharing is off, unless config.yml sets them
@@ -952,20 +956,40 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     else record "macos-always-on" "FAIL" "AC power still sleeps or does not restart after a power loss — run: make apply CHUNK=desktop (needs sudo)"; fi
     unset _ac
   fi
-  # Screen as the Linux idle settings: screen saver at the lock timeout, locking at once; display off later
+  # Screen as the Linux idle settings: screen saver at the lock timeout, locking at once; display off later.
+  # A desktop Mac (desktop_macos_stay_unlocked) never starts the screen saver or sleeps on AC power, and does not lock.
+  _unlocked=false
+  case $_macos_stay_unlocked in
+    yes) _unlocked=true ;;
+    auto)
+      _model=$(system_profiler -timeout 10 SPHardwareDataType -detailLevel mini 2>/dev/null | sed -nE 's/^[[:space:]]*Model Name:[[:space:]]*//p' | head -n 1 || true)
+      if [[ -n "$_model" && $'\n'"$_macos_desktop_models"$'\n' == *$'\n'"$_model"$'\n'* ]]; then _unlocked=true; fi ;;
+  esac
+  _want_ss=$_idle_lock _want_ds=$(( (_idle_display + 59) / 60 ))
+  if $_unlocked; then _want_ss=0 _want_ds=0; fi
   _ss=$(defaults -currentHost read com.apple.screensaver idleTime 2>/dev/null || true)
-  _ds=$(pmset -g custom 2>/dev/null | awk '/^AC Power:/{ac=1; next} /^[^ \t]/{ac=0} ac && $1 == "displaysleep" {print $2}')
+  _ac=$(pmset -g custom 2>/dev/null | awk '/^AC Power:/{ac=1; next} /^[^ \t]/{ac=0} ac' || true)
+  _ds=$(printf '%s\n' "$_ac" | awk '$1 == "displaysleep" {print $2}')
+  _sl=$(printf '%s\n' "$_ac" | awk '$1 == "sleep" {print $2}')
   _lk=$(sysadminctl -screenLock status 2>&1 || true)
-  if [[ "$_ss" != "$_idle_lock" ]]; then
-    record "macos-screen" "FAIL" "screen saver after ${_ss:-default} s, not $_idle_lock — run: make apply CHUNK=desktop NOSUDO=1"
+  if [[ "$_ss" != "$_want_ss" ]]; then
+    record "macos-screen" "FAIL" "screen saver after ${_ss:-default} s, not $_want_ss — run: make apply CHUNK=desktop NOSUDO=1"
   elif [[ -z "$_ds" ]]; then record "macos-screen" "WARN" "this Mac reports no AC display sleep (pmset -g custom)"
-  elif [[ "$_ds" != "$(( (_idle_display + 59) / 60 ))" ]]; then
-    record "macos-screen" "FAIL" "display sleeps after ${_ds:-?} min, not $(( (_idle_display + 59) / 60 )) — run: make apply CHUNK=desktop (needs sudo)"
+  elif [[ "$_ds" != "$_want_ds" ]]; then
+    record "macos-screen" "FAIL" "display sleeps after ${_ds:-?} min, not $_want_ds — run: make apply CHUNK=desktop (needs sudo)"
+  elif $_unlocked && [[ -n "$_sl" && "$_sl" != 0 ]]; then
+    record "macos-screen" "FAIL" "desktop Mac sleeps after $_sl min on AC power — run: make apply CHUNK=desktop (needs sudo)"
+  elif ! $_unlocked && ! $_macos_always_on && [[ "$_sl" == 0 ]]; then
+    # make apply sets sleep 0 but never puts it back (the old value is not recorded): left over from a desktop setting
+    record "macos-screen" "WARN" "AC power never sleeps, yet neither desktop_macos_stay_unlocked nor desktop_macos_always_on is on — undo: sudo pmset -c sleep $_want_ds"
   else record "macos-screen" "PASS"; fi
   # Not in any chunk's verify list: make apply cannot set it (sysadminctl needs the login password)
-  if [[ "$_lk" == *immediate* || "$_lk" == *"delay is 0 seconds"* ]]; then record "macos-screen-lock" "PASS"
+  if $_unlocked; then
+    if [[ "$_lk" == *"screenLock is off"* ]]; then record "macos-screen-lock" "PASS" "desktop Mac: no password after the screen saver or display sleep"
+    else record "macos-screen-lock" "WARN" "desktop Mac still asks for the password (${_lk##*] }) — run: sysadminctl -screenLock off -password - (asks for your login password)"; fi
+  elif [[ "$_lk" == *immediate* || "$_lk" == *"delay is 0 seconds"* ]]; then record "macos-screen-lock" "PASS"
   else record "macos-screen-lock" "WARN" "the screen locks late (${_lk##*] }) — run: sysadminctl -screenLock immediate -password - (asks for your login password)"; fi
-  unset _ss _ds _lk
+  unset _unlocked _model _want_ss _want_ds _ss _ac _ds _sl _lk
   if ! command -v tailscale &>/dev/null; then record "tailscaled-daemon" "PASS" "tailscale not installed"
   elif launchctl print system/com.tailscale.tailscaled &>/dev/null || launchctl print system/homebrew.mxcl.tailscale &>/dev/null; then
     record "tailscaled-daemon" "PASS"

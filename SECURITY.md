@@ -46,7 +46,8 @@ This is a personal workstation provisioning playbook. Security-relevant areas:
   Actions are SHA-pinned; OSSF Scorecard runs weekly
 - **Privilege escalation** — `become_exe = /usr/bin/sudo` in `ansible.cfg` prevents PATH-based sudo trojans
 - **Desktop hardening** — lock screen notifications hidden, USB automount disabled, idle lock (GNOME dconf and logind from
-  `system_logind_idle_sec`; i3lock and swaylock from `desktop_wm_idle_*` in `roles/desktop/defaults/main.yml`)
+  `system_logind_idle_sec`; i3lock and swaylock from `desktop_wm_idle_*` in `roles/desktop/defaults/main.yml`; MacBooks from
+  the same timeouts, desktop Macs exempt by owner choice: `desktop_macos_stay_unlocked`)
 - **Secret scanning** — GitHub secret scanning and push protection (server-side complement to the gitleaks hook)
 
 Audit rules watch credential directories; absent credential files stay absent so the kernel can watch their later creation. Changing

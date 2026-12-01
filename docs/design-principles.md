@@ -94,5 +94,8 @@ what pace. `make all` means "every chunk enabled in `config.yml`", never more.
 - The `redhat` role is a chunk and stays, for machines that need the vendor's IT tooling.
 - The managed laptop allows latitude for user-owned configuration, so prefer good UX. The one hard rule: never
   break CSB-managed state or IT's compliance job.
+- Desktop Macs (Mac mini, Studio, Pro, iMac) stay on and unlocked by default (`desktop_macos_stay_unlocked: auto`):
+  no idle lock, screen saver or sleep on AC power, a deliberate departure from the CIS idle lock that MacBooks keep.
+  Turn on Screen Sharing on such a Mac only while needed: it then shows that unlocked session.
 - Containers keep a reject-by-default pull policy with a wide allowlist and one variable to extend it. No formal
   IT ticket gate for system chunks.
