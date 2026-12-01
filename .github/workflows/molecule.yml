@@ -71,7 +71,9 @@ jobs:
           - {scenario: distrobox-role, runner: ubuntu-24.04, timeout: 30, name: distrobox-role}
           - {scenario: packages-binaries, runner: ubuntu-24.04, timeout: 45, name: packages-binaries}
           - {scenario: ssti-guard, runner: ubuntu-24.04, timeout: 10, name: config template injection}
-          - {scenario: macos, runner: macos-15, timeout: 30, name: macOS}
+          # run_timeout: the Molecule step ends first, so a hang fails the step and its log survives (a job timeout
+          # deletes it). Successful macOS runs take 14-23 min.
+          - {scenario: macos, runner: macos-15, timeout: 40, run_timeout: 25, name: macOS}
     steps:
       - name: Check out the repository
         if: needs.changes.outputs.ansible == 'true'
@@ -85,6 +87,7 @@ jobs:
 
       - name: Run Molecule ${{ matrix.name }} scenario
         if: needs.changes.outputs.ansible == 'true'
+        timeout-minutes: ${{ matrix.run_timeout || matrix.timeout }}
         env:
           SCENARIO: ${{ matrix.scenario }}
           GH_TOKEN: ${{ github.token }}
