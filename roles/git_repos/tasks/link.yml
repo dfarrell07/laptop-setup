@@ -1,0 +1,68 @@
+---
+# One repo's compatibility link (item.link is ~/konflux/<name>, checked by the assert in main.yml). Never replaces an
+# existing path, never follows a symlinked ~/konflux (the link would land wherever it points) and never changes the
+# mode of an existing ~/konflux. Runs in check mode too: stat is read-only and the file module only reports there.
+- name: Inspect the link root without following it
+  ansible.builtin.stat:
+    path: "{{ _git_repos_link_path | dirname }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: _git_repos_link_root
+
+- name: Inspect repository compatibility link without following it
+  ansible.builtin.stat:
+    path: "{{ _git_repos_link_path }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: _git_repos_link_stat
+  when: not _git_repos_link_root.stat.exists or _git_repos_link_root.stat.isdir and not _git_repos_link_root.stat.islnk
+
+- name: Check the clone the link points to
+  ansible.builtin.stat:
+    path: "{{ _git_repos_link_target }}"
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: _git_repos_link_target_stat
+
+- name: Warn about a link root that is not a plain directory
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ _git_repos_link_path | dirname }} is {{ 'a symlink' if _git_repos_link_root.stat.islnk else 'not a
+      directory' }}; not linking {{ _git_repos_link_path }}. Make it a plain directory and re-run make repos.
+  when:
+    - _git_repos_link_root.stat.exists
+    - _git_repos_link_root.stat.islnk or not _git_repos_link_root.stat.isdir
+
+- name: Warn about an existing repository compatibility path
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ _git_repos_link_path }} already exists and does not link to {{ _git_repos_link_target }}.
+      To fix it, move or remove that path and re-run make repos to create the symlink.
+  when:
+    - _git_repos_link_stat.stat.exists | default(false)
+    # lnk_target is the link text; lnk_source would be the resolved path, which differs when ~/src is a symlink
+    - not _git_repos_link_stat.stat.islnk or _git_repos_link_stat.stat.lnk_target != _git_repos_link_target
+
+- name: Create the link root
+  ansible.builtin.file:
+    path: "{{ _git_repos_link_path | dirname }}"
+    state: directory
+    mode: "0700"
+  when: not _git_repos_link_root.stat.exists
+
+- name: Link repository at its compatibility path
+  ansible.builtin.file:
+    src: "{{ _git_repos_link_target }}"
+    dest: "{{ _git_repos_link_path }}"
+    state: link
+    follow: false
+    force: false
+  when:
+    - _git_repos_link_stat is not skipped
+    - not (_git_repos_link_stat.stat.exists | default(false))
+    - _git_repos_link_target_stat.stat.exists  # a check run may plan a clone that is not there yet

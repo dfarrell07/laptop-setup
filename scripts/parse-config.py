@@ -590,6 +590,25 @@ def local_repos_violations(data):
               % (ascii(LOCAL_REPOS), ascii(marker)) for marker in TEMPLATE_MARKERS if marker in serialized]
     found += ['%s: %s' % (ascii(LOCAL_REPOS), line) for line in _control_chars(data, [])]
     found += _local_repos_dest_violations(data.get('git_repos_local', []))
+    found += _local_repos_link_violations(data.get('git_repos_local', []))
+    return found
+
+
+# A fixed root, not a denylist: a link elsewhere could put a clone on PATH (~/bin), into a repo's .githooks or .claude,
+# or over a config file. Mirrors the assert in roles/git_repos/tasks/main.yml; add a root in reviewed code.
+LINK_PATTERN = re.compile(r'~/konflux/[A-Za-z0-9][A-Za-z0-9._-]*')
+
+
+def _local_repos_link_violations(repos):
+    """An optional compatibility link is ~/konflux/<name>; never evaluated as a template."""
+    found = []
+    for index, repo in enumerate(repos if isinstance(repos, list) else []):
+        if not isinstance(repo, dict) or 'link' not in repo:
+            continue
+        link = repo['link']
+        if not isinstance(link, str) or not LINK_PATTERN.fullmatch(link):
+            found.append('%s: git_repos_local.%d.link: must be ~/konflux/<name> (letters, digits, . _ -; no leading dot)'
+                         % (ascii(LOCAL_REPOS), index))
     return found
 
 

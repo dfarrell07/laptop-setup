@@ -1023,6 +1023,75 @@ exit 0
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('signing key skipped (make dotfiles or make vault-signing-key)', result.stdout)
 
+    def test_konflux_login_check(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('# Konflux login (work profile)')
+        end = source.index('\n# Jira through acli', start)
+        readers = source[source.index('_cfg_read() { # mode key'):source.index('\nprofile="work"\n')]
+        read_url = next(line for line in source.splitlines() if line.startswith('_konflux_api_url='))
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            config = directory / 'config.yml'
+            tools = directory / 'bin'
+            tools.mkdir()
+            calls = directory / 'calls'
+            oc = tools / 'oc'
+            oc.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\n'
+                          'if read -r input; then echo stdin-was-open >&2; exit 8; fi\n'
+                          # whoami asks the server (an expired token fails); --show-server only reads the kubeconfig
+                          'case "$*" in "whoami --request-timeout=5s") exit "$OC_RC" ;;\n'
+                          '  "whoami --show-server") printf "%s\\n" "$SERVER"; exit 0 ;; esac\nexit 9\n')
+            oc.chmod(0o700)
+            timeout = tools / 'timeout'
+            timeout.write_text('#!/bin/sh\n[ "$1" = 10 ] || exit 9\n'
+                               '[ "$HANG" = false ] || exit 124\nshift\nexec "$@"\n')
+            timeout.chmod(0o700)
+
+            def run(url='https://api.konflux.example.invalid:6443/', server='', rc=0, profile='work', hang=False,
+                    container='', timeout_bin=True):
+                config.write_text('' if url is None else yaml.safe_dump({'dotfiles_konflux_api_url': url}))
+                calls.unlink(missing_ok=True)
+                script = ('record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\n' + readers + '\n'
+                          + read_url + '\n' + source[start:end])
+                result = subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c', script],
+                    input='unexpected input\n', env=dict(os.environ, PATH=str(tools), HOME=name,
+                        _cfg=str(config), profile=profile, _timeout_bin=str(timeout) if timeout_bin else '',
+                        CONTAINER=container, CALLS=str(calls),
+                        SERVER=server, OC_RC=str(rc), HANG=str(hang).lower()),
+                    capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, '')
+                return result.stdout.strip()
+
+            # The config reader uses awk; only explicit stubs can run oc.
+            (tools / 'awk').symlink_to(shutil.which('awk'))
+            for url, server in [('https://api.konflux.example.invalid:6443/',
+                                 'https://api.konflux.example.invalid:6443'),
+                                ('https://api.konflux.example.invalid:6443',
+                                 'https://api.konflux.example.invalid:6443/')]:
+                self.assertEqual(run(url=url, server=server), 'konflux-login PASS')
+            warning = ('konflux-login WARN not logged in to Konflux '
+                       '(https://api.konflux.example.invalid:6443/): run konflux-login')
+            self.assertEqual(run(server='https://elsewhere.example.invalid'),
+                             'konflux-login WARN current oc context is https://elsewhere.example.invalid, not Konflux '
+                             '(https://api.konflux.example.invalid:6443/): run konflux-login')
+            self.assertEqual(run(rc=1), warning)
+            # the kubeconfig still names the cluster, but the token expired: not logged in
+            self.assertEqual(run(server='https://api.konflux.example.invalid:6443', rc=1), warning)
+            self.assertEqual(run(hang=True), warning)
+            # no timeout command (a Mac without gtimeout): oc is still asked, not reported logged out
+            self.assertEqual(run(url='https://api.konflux.example.invalid:6443/',
+                                 server='https://api.konflux.example.invalid:6443', timeout_bin=False),
+                             'konflux-login PASS')
+            for options in [{'url': None}, {'url': ''}, {'profile': 'personal'}]:
+                self.assertTrue(run(**options).startswith('konflux-login PASS not applicable'))
+                self.assertFalse(calls.exists())
+            self.assertEqual(run(container='devbox'), '')  # the host's oc session is not the container's
+            self.assertFalse(calls.exists())
+            oc.unlink()
+            self.assertEqual(run(), 'konflux-login SKIP oc not installed')
+            self.assertFalse(calls.exists())
+
     def test_tailscale_netbird_netfilter_check(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
         start = source.index("# Beside IT's NetBird")

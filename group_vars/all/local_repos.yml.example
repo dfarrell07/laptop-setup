@@ -6,8 +6,14 @@
 # loads this file before any task, so make refuses anything else (scripts/parse-config.py --vars-files).
 # Apart from the vault scripts' side files it is the only untracked file make allows in group_vars/;
 # settings go in config.yml.
+# Optional link: ~/konflux/<name> (the only allowed root) for a symlink to the managed clone.
+# ~/konflux is created mode 0700 if missing; existing paths are kept with a WARNING unless already that symlink.
 git_repos_local:
   - url: "git@git.example.internal:group/repo.git"
     dest: "rh-context/group/repo"
     category: rh-context
     depth: 1
+  - url: "git@git.example.internal:releng/konflux-release-data.git"
+    dest: "konflux/releng/konflux-release-data"
+    category: konflux
+    link: "~/konflux/konflux-release-data"

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise account isolation, preservation, backup and migration metadata."""
 import json
+import importlib.util
 import os
 import platform
 from pathlib import Path
@@ -1173,6 +1174,236 @@ print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBU
             self.assertIsNone(row['modified'])
             self.assertEqual(row['remotes']['origin'], 'https://example.invalid/repo.git')
             self.assertTrue(any('probe failed' in e['error'] for e in report['errors']))
+
+
+class CompatibilityLinkTests(unittest.TestCase):
+    """Run the production link tasks with temporary homes; never use host clones or registry credentials."""
+
+    def repo_links(self, directory, repos, available=None, check=False):
+        production = yaml.safe_load((ROOT / 'roles/git_repos/tasks/main.yml').read_text())
+        names = ['Assert repository link paths are safe', 'Set available repo destinations fact',
+                 'Create repository compatibility links']
+        tasks = [dict(task) for task in production if task.get('name') in names]
+        self.assertEqual([task['name'] for task in tasks], names)
+        tasks[-1]['ansible.builtin.include_tasks'] = str(ROOT / 'roles/git_repos/tasks/link.yml')
+        results = [{'item': repo, 'failed': repo['dest'] not in (available or [])} for repo in repos]
+        return run_play(directory, tasks=tasks, variables={
+            'ansible_facts': {'user_dir': str(directory)}, 'git_repos_base_dir': str(directory / 'src'),
+            'git_repos_list': repos, 'git_repos_filtered': repos, 'git_repos_clone_results': {'results': results}},
+            extra_args=['--check'] if check else [])
+
+    def test_repo_links_create_once_and_keep_an_existing_root_mode(self):
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            clone = directory / 'src/group/repo'
+            clone.mkdir(parents=True)
+            repos = [{'dest': 'group/repo', 'link': '~/konflux/repo'}]
+            self.repo_links(directory, repos, ['group/repo'])
+            self.assertEqual((directory / 'konflux/repo').readlink(), clone)
+            self.assertEqual((directory / 'konflux').stat().st_mode & 0o777, 0o700)
+            self.assertIn('changed=0', self.repo_links(directory, repos, ['group/repo']))
+            # an existing ~/konflux keeps its mode
+            (directory / 'konflux/repo').unlink()
+            (directory / 'konflux').chmod(0o755)
+            self.repo_links(directory, repos, ['group/repo'])
+            self.assertEqual((directory / 'konflux').stat().st_mode & 0o777, 0o755)
+            self.assertEqual((directory / 'konflux/repo').readlink(), clone)
+
+    def test_repo_links_preserve_conflicts_and_warn_with_a_fix(self):
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            clone = directory / 'src/group/repo'
+            clone.mkdir(parents=True)
+            root = directory / 'konflux'
+            root.mkdir()
+            (root / 'file').write_text('keep')
+            (root / 'folder').mkdir()
+            (directory / 'elsewhere').mkdir()
+            (root / 'wrong-link').symlink_to(directory / 'elsewhere')
+            (root / 'dangling-link').symlink_to(directory / 'missing')
+            paths = ['file', 'folder', 'wrong-link', 'dangling-link']
+            before = {path: (root / path).lstat() for path in paths}
+            out = self.repo_links(directory, [{'dest': 'group/repo', 'link': '~/konflux/' + path}
+                                              for path in paths], ['group/repo'])
+            for path in paths:
+                self.assertIn('WARNING: ' + str(root / path), ' '.join(out.split()))
+                after = (root / path).lstat()
+                self.assertEqual(after[:7], before[path][:7])
+                self.assertEqual(after.st_mtime_ns, before[path].st_mtime_ns)
+                self.assertEqual(after.st_ctime_ns, before[path].st_ctime_ns)
+            self.assertIn('move or remove', out)
+            self.assertEqual((root / 'file').read_text(), 'keep')
+
+    def test_repo_links_compare_the_link_text_not_its_resolved_path(self):
+        # ~/src a symlink: the correct link must not warn on every run (stat's lnk_source is the resolved path)
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            (directory / 'real/group/repo').mkdir(parents=True)
+            (directory / 'src').symlink_to(directory / 'real')
+            repos = [{'dest': 'group/repo', 'link': '~/konflux/repo'}]
+            self.repo_links(directory, repos, ['group/repo'])
+            out = self.repo_links(directory, repos, ['group/repo'])
+            self.assertNotIn('WARNING', out)
+            self.assertIn('changed=0', out)
+
+    def test_repo_links_refuse_a_symlinked_root(self):
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            (directory / 'src/group/repo').mkdir(parents=True)
+            (directory / 'outside').mkdir()
+            (directory / 'konflux').symlink_to(directory / 'outside')
+            out = self.repo_links(directory, [{'dest': 'group/repo', 'link': '~/konflux/repo'}], ['group/repo'])
+            self.assertIn('WARNING: ' + str(directory / 'konflux') + ' is a symlink', ' '.join(out.split()))
+            self.assertEqual(list((directory / 'outside').iterdir()), [])
+
+    def test_repo_links_skip_failed_clones_missing_keys_and_check_mode(self):
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            repos = [{'dest': 'failed', 'link': '~/konflux/failed'}, {'dest': 'plain'},
+                     {'dest': 'fresh', 'link': '~/konflux/fresh'}]
+            self.repo_links(directory, repos[:2], ['plain'])
+            self.assertFalse((directory / 'konflux').exists())
+            self.repo_links(directory, repos, ['plain', 'fresh'], check=True)
+            self.assertFalse((directory / 'konflux').exists())
+            self.assertFalse((directory / 'src').exists())
+
+    # Links a tampered local_repos.yml could use to run code: PATH, hooks, agent settings, config files.
+    BAD_LINKS = [None, False, 7, '', 'relative/repo', '~someone/repo', '~/', '~/konflux', '~/konflux/', '~/konflux//x',
+                 '~/konflux/.x', '~/konflux/a/b', '~/konflux/../bin', '~/konflux/x/', '/etc/repo', '~/bin', '~/go/bin',
+                 '~/a/.ssh', '~/.ssh/authorized_keys', '~/.config/x', '~/src/repo/.githooks', '~/src/repo/.claude',
+                 '/x\\y', '~/konflux/x\x00', '~/konflux/x\n', '~/konflux/x ', '~/konflux/{{ x }}',
+                 '~/konflux/{% x %}', '~/konflux/x y', '~/konflux/ｘ']
+
+    def test_repo_link_validation_rejects_unsafe_paths_before_writes(self):
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            # template markers fail Ansible's own templating first; parse-config and the SSTI guard stop them earlier
+            for link in [x for x in self.BAD_LINKS if not (isinstance(x, str) and '{' in x)] + [str(directory / 'konflux/repo')]:
+                with self.subTest(link=link), self.assertRaisesRegex(
+                        AssertionError, failed_task('Assert repository link paths are safe')):
+                    self.repo_links(directory, [{'dest': 'repo', 'link': link}], ['repo'])
+            self.assertFalse((directory / 'src').exists())
+            self.assertFalse((directory / 'konflux').exists())
+
+    def test_local_repo_link_validation_runs_before_ansible_templates(self):
+        spec = importlib.util.spec_from_file_location('config_parser_links', ROOT / 'scripts/parse-config.py')
+        parser = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parser)
+        for link in self.BAD_LINKS + [os.path.expanduser('~/konflux/repo')]:
+            with self.subTest(link=link):
+                found = parser.local_repos_violations({'git_repos_local': [{'dest': 'group/repo', 'link': link}]})
+                self.assertTrue(found, link)
+        for link in ['~/konflux/konflux-release-data', '~/konflux/a.b_c-1']:
+            self.assertEqual(parser.local_repos_violations({
+                'git_repos_local': [{'dest': 'group/repo', 'link': link}]}), [])
+        # the two validators must accept the same set
+        task = next(t for t in yaml.safe_load((ROOT / 'roles/git_repos/tasks/main.yml').read_text())
+                    if t.get('name') == 'Assert repository link paths are safe')
+        pattern = re.search(r"is match\('\^(.*)\\Z'\)", ' '.join(task['ansible.builtin.assert']['that'])).group(1)
+        self.assertEqual(pattern, parser.LINK_PATTERN.pattern)
+
+    def docker_links(self, directory, **overrides):
+        production = yaml.safe_load((ROOT / 'roles/containers/tasks/main.yml').read_text())
+        start = next(i for i, task in enumerate(production) if task.get('name') == 'Stat auth.json')
+        end = next(i for i, task in enumerate(production) if task.get('name') == 'Link Docker registry config')
+        tasks = [dict(task) for task in production[start:end + 1]]
+        tasks[-1]['ansible.builtin.include_tasks'] = str(ROOT / 'roles/containers/tasks/docker-config-link.yml')
+        variables = yaml.safe_load((ROOT / 'roles/containers/defaults/main.yml').read_text())
+        variables.update({'ansible_facts': {'user_dir': str(directory)}, 'is_linux': True, **overrides})
+        return run_play(directory, tasks=[{'name': 'Registry auth and Docker config fixture', 'block': tasks,
+                        'environment': {'PATH': str(directory / 'bin') + ':' + os.environ['PATH']}}],
+                        variables=variables, extra_args=['--check'] if overrides.get('check') else [])
+
+    def test_docker_link_uses_first_vault_login_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            auth = directory / '.config/containers/auth.json'
+            auth.parent.mkdir(parents=True)
+            tools = directory / 'bin'
+            tools.mkdir()
+            podman = tools / 'podman'
+            podman.write_text('#!/bin/sh\nif [ "$4" = --get-login ]; then\n'
+                              '  [ -f "$3" ] || exit 1\n  echo fixture\nelse\n  : > "$3"\nfi\n')
+            podman.chmod(0o700)
+            variables = {'registry_tokens': [{'registry': 'registry.example.invalid',
+                                             'username': 'fixture', 'token': 'fixture'}]}
+            self.docker_links(directory, **variables)
+            link = directory / '.docker/config.json'
+            self.assertEqual(link.readlink(), auth)
+            self.assertEqual(link.parent.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(auth.stat().st_mode & 0o777, 0o600)
+            self.assertIn('changed=0', self.docker_links(directory, **variables))
+
+    def test_docker_link_preserves_existing_configs_and_warns(self):
+        for kind in ['file', 'directory', 'wrong-link', 'dangling-link']:
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as name:
+                directory = Path(name)
+                auth = directory / 'auth.json'
+                auth.touch()
+                link = directory / '.docker/config.json'
+                link.parent.mkdir()
+                if kind == 'file':
+                    link.write_text('keep')
+                elif kind == 'directory':
+                    link.mkdir()
+                else:
+                    other = directory / 'other'
+                    if kind == 'wrong-link':
+                        other.touch()
+                    link.symlink_to(other)
+                before = link.lstat()
+                out = self.docker_links(directory, containers_auth_file=str(auth))
+                after = link.lstat()
+                self.assertEqual(after[:7], before[:7])
+                self.assertEqual(after.st_mtime_ns, before.st_mtime_ns)
+                self.assertEqual(after.st_ctime_ns, before.st_ctime_ns)
+                for text in ['WARNING:', str(link), 'oc image extract', 'SRM preflight', 'podman logins']:
+                    self.assertIn(text, ' '.join(out.split()))
+                if kind == 'file':
+                    self.assertEqual(link.read_text(), 'keep')
+
+    def test_docker_link_never_follows_or_remodes_the_docker_directory(self):
+        for kind in ['symlink', 'file', 'existing-0755']:
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as name:
+                directory = Path(name)
+                auth = directory / 'auth.json'
+                auth.touch()
+                docker = directory / '.docker'
+                elsewhere = directory / 'elsewhere'
+                elsewhere.mkdir()
+                elsewhere.chmod(0o755)
+                if kind == 'symlink':
+                    docker.symlink_to(elsewhere)
+                elif kind == 'file':
+                    docker.write_text('keep')
+                else:
+                    docker.mkdir()
+                    docker.chmod(0o755)
+                out = self.docker_links(directory, containers_auth_file=str(auth))
+                if kind == 'existing-0755':
+                    self.assertEqual((docker / 'config.json').readlink(), auth)
+                    self.assertEqual(docker.stat().st_mode & 0o777, 0o755)
+                else:
+                    self.assertIn('WARNING: ' + str(docker) + ' is ' + ('a symlink' if kind == 'symlink'
+                                                                         else 'not a directory'), ' '.join(out.split()))
+                    self.assertEqual(list(elsewhere.iterdir()), [])
+                    self.assertEqual(elsewhere.stat().st_mode & 0o777, 0o755)
+                if kind == 'file':
+                    self.assertEqual(docker.read_text(), 'keep')
+
+    def test_docker_link_skips_missing_auth_disabled_nonlinux_and_check_mode(self):
+        for case in ['missing-auth', 'disabled', 'nonlinux', 'check']:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as name:
+                directory = Path(name)
+                auth = directory / 'auth.json'
+                if case != 'missing-auth':
+                    auth.touch()
+                variables = {'containers_auth_file': str(auth)}
+                variables.update({'containers_docker_config_link': False} if case == 'disabled' else {})
+                variables.update({'is_linux': False} if case == 'nonlinux' else {})
+                variables.update({'check': True} if case == 'check' else {})
+                self.docker_links(directory, **variables)
+                self.assertFalse((directory / '.docker').exists())
 
 
 if __name__ == '__main__':

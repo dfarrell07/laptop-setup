@@ -286,7 +286,8 @@ plugin there is imported as soon as templating starts. So before it starts `ansi
 
 The allowlist: `config.yml`, `CLAUDE.local.md`, the Chrome bookmark list (`local_bookmarks.yml` and its backups),
 `group_vars/all/local_repos.yml` (only `git_repos_local`, passing the `config.yml` template-marker and control-character checks, each
-`dest` a relative path below the repos directory: no `..`, not absolute), the
+`dest` a relative path below the repos directory: no `..`, not absolute; optional `link` exactly
+`~/konflux/<name>`, a fixed root so a link cannot reach PATH, hooks or config files), the
 side files the vault scripts leave beside `vault.yml` and `scripts/vault-pass.sh`, and the generated or scratch directories `.venv/`,
 `collections/` (checked by `verify-collections.sh`), `node_modules/`, `galaxy_cache/`, `tmp/` and `.claude/`, plus
 `toolbox/migrate.lock` while it is the only file there and an empty regular file (Fedora's toolbox writes it to the working

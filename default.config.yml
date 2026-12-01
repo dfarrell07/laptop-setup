@@ -353,6 +353,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   system_logind_idle_sec: 900           (roles/system/defaults) — seconds idle before logind locks screen
 #   containers_macos_machine_enabled: true  (roles/containers/defaults) — macOS: podman machine VM, started at login;
 #     size at creation with containers_macos_machine_cpus / _memory_mb / _disk_gb (4 / 4096 / 60)
+#   containers_docker_config_link: true  (roles/containers/defaults) — Linux: link ~/.docker/config.json to the Podman
+#     auth file after registry login, so oc image extract and SRM preflight see it; preserve existing Docker configs
 #   containers_log_driver: k8s-file  (roles/containers/defaults) — log driver (global; set for kind compatibility)
 #   containers_pids_limit: 65536  (roles/containers/defaults) — global pids limit (required by kind nodes)
 #   containers_nofile_limit: 65536  (roles/containers/defaults) — global soft open-file limit
@@ -560,6 +562,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   dotfiles_goprivate: ""   — GOPRIVATE for internal Go repos (default: ""; e.g. "git.example.internal")
 #   git_repos_local — repos on internal Git hosts: define in gitignored group_vars/all/local_repos.yml
 #     (copy local_repos.yml.example); concatenated onto the public list in group_vars/all/repos.yml
+#     Optional per-repo link: ~/konflux/<name> creates a compatibility symlink; existing paths are kept
 #   dotfiles_claude_queue_repo: "{{ dotfiles_github_user }}/claude-tasks"  — GitHub repo for cq() alias
 #   dotfiles_work_src_dirs: []  # set in config.yml: e.g. [my-org, my-other-org]; routes those dirs to work git identity
 #     (gitconfig.j2 includeIf) and Claude personal guard (zshrc.j2);
