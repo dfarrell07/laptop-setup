@@ -73,6 +73,15 @@ class VaultSigningKey(unittest.TestCase):
         self.key.write_text('/home/me/.ssh/id_ed25519_sk_signing\n')
         self.assertIn('not a private key file', self.run_script().stderr)
         self.assertIn('is not a regular file', self.run_script(self.dir / 'missing').stderr)
+        # vault values are templated: a header line or a comment carrying Jinja, or a #jinja2 header, is refused
+        for key_text, pub_text in ((PRIVATE.replace('-----\n', '-----\nComment: {{ 6 * 7 }}\n', 1), PUBLIC),
+                                   (PRIVATE, PUBLIC.rstrip('\n') + ' {{ 6 * 9 }}\n'),
+                                   ("#jinja2:variable_start_string:'<<'\n" + PRIVATE, PUBLIC)):
+            self.key.write_text(key_text)
+            Path(f'{self.key}.pub').write_text(pub_text)
+            result = self.run_script()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn('42', result.stderr)
         self.assertEqual(self.vault.read_bytes(), before)
 
 
