@@ -83,6 +83,32 @@
       register: _containers_machine_start
       when: _containers_machine_state.stdout | trim not in ['running', 'starting']
 
+    # Like Linux (system role, nm.yml): NetworkManager in the VM otherwise adopts each podman bridge as a runtime
+    # profile and can bring it back with its route after the network is removed, so stale 172.N.0.0/16 routes
+    # shadow public addresses. /etc persists across VM boots and OS updates; a failed reload removes the file so the next
+    # run retries it. No SSH_AUTH_SOCK: podman uses its own key.
+    - name: Keep NetworkManager off podman bridges in the machine (macOS)
+      ansible.builtin.command:
+        argv:
+          - "{{ containers_podman_bin }}"
+          - machine
+          - ssh
+          - "{{ containers_macos_machine_name }}"
+          - >-
+            f=/etc/NetworkManager/conf.d/podman-unmanaged.conf;
+            conf='[keyfile]\nunmanaged-devices+=interface-name:podman*\n';
+            printf "$conf" | sudo cmp -s - "$f" && exit 0;
+            printf "$conf" | sudo tee "$f" >/dev/null &&
+            { sudo nmcli general reload conf || { sudo rm -f "$f"; exit 1; }; } && echo changed
+      environment:
+        SSH_AUTH_SOCK: ""
+      register: _containers_machine_nm
+      changed_when: "'changed' in _containers_machine_nm.stdout"
+      # the login agent may still be booting the machine (start was skipped or said already running)
+      until: _containers_machine_nm.rc == 0
+      retries: 30
+      delay: 10
+
     - name: Ensure LaunchAgents and log directories exist (macOS)
       ansible.builtin.file:
         path: "{{ item }}"
