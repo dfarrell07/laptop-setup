@@ -766,7 +766,7 @@ jobs:
           # Download outside the checkout so repository files cannot shadow it.
           mkdir -p "${RUNNER_TEMP}/gitleaks-bin"
           cd "${RUNNER_TEMP}/gitleaks-bin"
-          curl -sSLO --fail --retry 3 --retry-delay 5 \
+          curl -sSLO --fail --retry 3 --retry-delay 5 --retry-all-errors \
             https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
           echo "${GITLEAKS_SHA256}  gitleaks_8.30.1_linux_x64.tar.gz" | sha256sum -c -
           tar xzf gitleaks_8.30.1_linux_x64.tar.gz gitleaks
@@ -795,7 +795,8 @@ jobs:
         env:
           ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
-          curl -fsSLO --retry 3 https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          curl -fsSLO --retry 3 --retry-delay 5 --retry-all-errors \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
           echo "${ACTIONLINT_SHA256}  actionlint_1.7.12_linux_amd64.tar.gz" | sha256sum -c -
           tar xzf actionlint_1.7.12_linux_amd64.tar.gz actionlint
           chmod +x actionlint
@@ -807,7 +808,8 @@ jobs:
         env:
           ZIZMOR_SHA256: dd96df044a6e8538d5f423790f453bdd03d49e5b2bcc38214acc41a2f1297839
         run: |
-          curl -fsSLO --retry 3 https://github.com/zizmorcore/zizmor/releases/download/v1.29.0/zizmor-x86_64-unknown-linux-gnu.tar.gz
+          curl -fsSLO --retry 3 --retry-delay 5 --retry-all-errors \
+            https://github.com/zizmorcore/zizmor/releases/download/v1.29.0/zizmor-x86_64-unknown-linux-gnu.tar.gz
           echo "${ZIZMOR_SHA256}  zizmor-x86_64-unknown-linux-gnu.tar.gz" | sha256sum -c -
           tar xzf zizmor-x86_64-unknown-linux-gnu.tar.gz zizmor
           chmod +x zizmor
