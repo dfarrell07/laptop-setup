@@ -215,7 +215,8 @@ runs `git_repos` for one `repo_category`. `make help` lists everything; scenario
 ## Moving from the old laptop
 
 See the [transfer checklist](docs/migration-checklist.md). Direct launchers `cwork`, `cper`, `cper2`, `owork`, `oper`, `gper` and
-`gper2` keep the old workflow (`gper*` need the separate Antigravity CLI); `~/.config/zsh/local.zsh` is preserved.
+`gper2` (opt-in: `antigravity_personal2_enabled`) keep the old workflow (`gper*` need the separate Antigravity CLI);
+`~/.config/zsh/local.zsh` is preserved.
 
 Codex has one install, the user's npm global prefix `~/.npm-global` (set in `~/.npmrc` by dotfiles, on `PATH`), so the `npm install -g
 @openai/codex` that Codex suggests updates the binary the launchers run. The role installs the committed pin only when Codex is missing or
