@@ -280,12 +280,14 @@ class MigrationTests(unittest.TestCase):
             'Ensure Antigravity launcher homes exist',
             'Deploy global Antigravity working agreements (managed by Ansible; edits are overwritten each run)']]
         self.assertEqual(len(selected), 2)
-        for system, homes in [('Linux', ['.gemini', '.gemini-per2']), ('Darwin', ['.gemini'])]:
-            with self.subTest(system=system), tempfile.TemporaryDirectory() as name:
+        for system, enabled, homes in [('Linux', True, ['.gemini', '.gemini-per2']), ('Linux', False, ['.gemini']),
+                                       ('Darwin', True, ['.gemini'])]:
+            with self.subTest(system=system, personal2=enabled), tempfile.TemporaryDirectory() as name:
                 directory = Path(name)
                 variables = yaml.safe_load((ROOT / 'roles/antigravity/defaults/main.yml').read_text())
                 variables.update({'ansible_facts': {'user_dir': name, 'system': system}, 'ansible_managed': 'test',
-                                  'role_path': str(ROOT / 'roles/antigravity')})
+                                  'role_path': str(ROOT / 'roles/antigravity'),
+                                  'antigravity_personal2_enabled': enabled})
                 run_play(directory, tasks=selected, variables=variables, extra_args=['--check'])
                 self.assertEqual(list(directory.glob('.gemini*')), [])
                 run_play(directory, tasks=selected, variables=variables)
@@ -409,11 +411,12 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(text.count('codex_api_key }}'), 1)
 
     def test_antigravity_account_homes_and_seed_only_settings(self):
-        for system, homes in [('Linux', ['.gemini', '.gemini-per2']), ('Darwin', ['.gemini'])]:
-            with self.subTest(system=system), tempfile.TemporaryDirectory() as name:
+        for system, enabled, homes in [('Linux', True, ['.gemini', '.gemini-per2']), ('Linux', False, ['.gemini']),
+                                       ('Darwin', True, ['.gemini'])]:
+            with self.subTest(system=system, personal2=enabled), tempfile.TemporaryDirectory() as name:
                 directory = Path(name)
                 variables = {'ansible_facts': {'user_dir': name, 'system': system},
-                             'packages_install_binaries': False,
+                             'packages_install_binaries': False, 'antigravity_personal2_enabled': enabled,
                              'antigravity_trusted_workspaces': [name + '/src/work repo']}
                 run_play(directory, variables=variables, roles=['antigravity'])
                 self.assertEqual(sorted(p.name for p in directory.glob('.gemini*')), homes)
@@ -826,7 +829,7 @@ notes && print -r -- "PWD:$PWD"
             directory = Path(name)
             defaults = yaml.safe_load((ROOT / 'roles/dotfiles/defaults/main.yml').read_text())
             defaults.update({'ansible_managed': 'test', 'ansible_facts': {'user_dir': name, 'system': 'Linux'},
-                             'profile': 'work', 'packages_gotoolchain': 'local',
+                             'profile': 'work', 'packages_gotoolchain': 'local', 'antigravity_personal2_enabled': True,
                              'claude_runtime_config_dir': name + "/runtime path's config",
                              'claude_work_config_dir': name + "/work account's config",
                              'notes_repo_path': name + '/notes'})
@@ -952,6 +955,13 @@ print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBU
             subprocess.run(['zsh', '-n', str(config)], check=True)
             content = config.read_text()
             self.assertNotIn('gper2()', content)  # Linux only: the Keychain would share gper's login
+            defaults['ansible_facts']['system'] = 'Linux'
+            defaults['antigravity_personal2_enabled'] = False  # the default: no gper2 unless the machine opts in
+            run_play(directory, tasks=[{'name': 'Render Linux zshrc without personal2', 'ansible.builtin.template': {
+                'src': str(ROOT / 'roles/dotfiles/templates/zshrc.j2'), 'dest': str(config), 'mode': '0600'}}],
+                variables=defaults)
+            self.assertNotIn('gper2()', config.read_text())
+            defaults['ansible_facts']['system'] = 'Darwin'
             # A login shell: ~/.zshenv, then /etc/zprofile's path_helper puts the system directories first, then .zshrc.
             brew = directory / 'brew'
             (brew / 'opt/coreutils/libexec/gnubin').mkdir(parents=True)

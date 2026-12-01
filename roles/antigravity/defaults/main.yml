@@ -6,10 +6,14 @@ antigravity_enabled: true
 packages_install_binaries: true  # shared offline switch
 antigravity_manifest_base: https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests
 antigravity_bin_dir: "{{ ansible_facts['user_dir'] }}/.local/bin"
-# Homes that get the managed GEMINI.md (shared agent baseline): gper's, and gper2's on Linux (zshrc.j2).
+# Second agy account (gper2, Linux only), opt in per machine. Off by default: an existing ~/.gemini-per2 reads as a
+# configured account to tools that probe agy logins, and a logged-out agy opens a browser sign-in on every call.
+antigravity_personal2_enabled: false
+# Homes that get the managed GEMINI.md (shared agent baseline): gper's, and gper2's when enabled (zshrc.j2).
 antigravity_gemini_homes: >-
   {{ [ansible_facts['user_dir'] ~ '/.gemini']
-     + ([ansible_facts['user_dir'] ~ '/.gemini-per2'] if ansible_facts['system'] == 'Linux' else []) }}
+     + ([ansible_facts['user_dir'] ~ '/.gemini-per2']
+        if ansible_facts['system'] == 'Linux' and antigravity_personal2_enabled | bool else []) }}
 # Seeded once into each home's antigravity-cli/settings.json (agy owns the file afterwards). Logins are browser OAuth
 # per account and machine: no token is seeded, stored in the vault or committed.
 antigravity_model: Gemini 3.8 Flash (High)

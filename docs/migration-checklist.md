@@ -103,7 +103,7 @@ Homes below are defaults; substitute configured paths and transfer custom homes 
 | `owork` (work profile) | `.codex` | `vault_codex_api_key` then `make codex`, or `CODEX_HOME="$HOME/.codex" codex login` |
 | `oper` | `.codex-personal` | `CODEX_HOME="$HOME/.codex-personal" codex login` |
 | `gper` | `agy`, `.gemini`, login in the desktop keyring | Run `gper` and finish the browser sign-in |
-| `gper2` (Linux) | `agy`, `.gemini-per2`, login in a 0600 file, not the keyring | Run `gper2` and finish the browser sign-in |
+| `gper2` (Linux, opt-in) | `agy`, `.gemini-per2`, login in a 0600 file | `antigravity_personal2_enabled: true`, then `gper2` and sign in |
 
 `make smoke-test-user` warns (`agent-cli-logins`) with the command for each personal Claude home (`cper`, `cper2`
 and any `claude_extra_config_dirs`) and the `oper` Codex home that exists but is not logged in, checked the way the

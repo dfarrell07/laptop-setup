@@ -114,5 +114,6 @@ claude_default_config_dir: "{{ ansible_facts['user_dir'] }}/.claude"
 claude_runtime_config_dir: "{{ ansible_facts['user_dir'] }}/.config/claude"
 claude_personal2_config_dir: "{{ ansible_facts['user_dir'] }}/.claude-per2"
 claude_personal2_instance_enabled: true
+antigravity_personal2_enabled: false  # mirrors roles/antigravity/defaults
 codex_work_config_dir: "{{ ansible_facts['user_dir'] }}/.codex"
 codex_personal_config_dir: "{{ ansible_facts['user_dir'] }}/.codex-personal"
