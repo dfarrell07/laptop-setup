@@ -4,8 +4,8 @@
 # (893.1G), adds watts to the battery while discharging, and adds fields i3status cannot produce: REBOOT (a core
 # package is newer than the boot), UPD (an automatic update job failed), CSB FAIL (IT's last compliance run failed),
 # STALL (memory pressure), MIC (the default microphone: muted, or on in yellow), CTR (running rootless Podman
-# containers), AI (interactive agent sessions) and, with desktop_i3status_vpn, one block per configured VPN (up, down
-# or missing) plus active NetworkManager VPNs.
+# containers), AI (interactive agent sessions), with desktop_i3status_vpn one block per configured VPN (up, down or
+# missing) plus active NetworkManager VPNs, and NET (download and upload rate of the default-route network card).
 set -u
 show_vpn={{ desktop_i3status_vpn | bool | ternary('1', '0') }}
 # VPNs (NetBird on CSB, Tailscale, desktop_i3status_vpns_extra): names, status commands, the regex that means connected
@@ -16,6 +16,7 @@ vpn_connected=({% for v in _vpns %}{{ v.connected | quote }} {% endfor %})
 vpn_cmd_{{ loop.index0 }}=({{ v.command | map('quote') | join(' ') }})
 {% endfor %}
 battery=/sys/class/power_supply/BAT{{ desktop_i3status_battery_num | string | regex_replace('[^0-9]', '') }}
+idle={{ desktop_bar_inactive_ws_text | regex_replace('[^#0-9a-fA-F]', '') | quote }}
 {% raw %}
 red='#FF0000'
 green='#00FF00'
@@ -65,6 +66,49 @@ vpn_fields() {
   fi
 }
 
+# NET: rates since the last update on the IPv4 default-route interface, network cards (Wi-Fi, Ethernet, USB) before
+# bridges or bonds, then lowest metric: VPN tunnels have no device and their traffic crosses the card, so it counts
+# once. Fixed width; dimmed under 1K/s down (idle or stalled). Sets net_field: a subshell would lose the sample.
+net_field=
+net_iface=
+net_at=0
+net_rx=0
+net_tx=0
+rate() { # variable bytes-per-second: 4 characters, as 999K, 9.9M, 99M, 9.9G
+  local b=$2 u=K d=1024
+  ((b >= 1000 * 1024)) && u=M d=$((1024 * 1024))
+  ((b >= 1000 * 1024 * 1024)) && u=G d=$((1024 * 1024 * 1024))
+  if [[ $u != K ]] && ((b * 10 / d < 100)); then
+    printf -v "$1" '%d.%d%s' $((b * 10 / d / 10)) $((b * 10 / d % 10)) "$u"
+  else
+    printf -v "$1" '%3d%s' $((b / d)) "$u"
+  fi
+}
+net_update() {
+  local name dest mask metric key best= iface= rx tx now down='   -' up='   -' color=
+  { # /proc/net/route: Iface Destination Gateway Flags RefCnt Use Metric Mask ... (main table only)
+    read -r _
+    while read -r name dest _ _ _ _ metric mask _; do
+      [[ $dest == 00000000 && $mask == 00000000 ]] || continue
+      key=$metric
+      [[ -e /sys/class/net/$name/device ]] || key=$((metric + (1 << 32)))
+      if [[ -z $iface ]] || ((key < best)); then iface=$name best=$key; fi
+    done
+  } 2>/dev/null </proc/net/route
+  net_field=
+  [[ -n $iface ]] || return
+  { read -r rx <"/sys/class/net/$iface/statistics/rx_bytes" && read -r tx <"/sys/class/net/$iface/statistics/tx_bytes"
+  } 2>/dev/null || return
+  now=${EPOCHREALTIME//[.,]/}  # microseconds
+  if [[ $iface == "$net_iface" ]] && ((now > net_at && rx >= net_rx && tx >= net_tx)); then
+    rate down $(((rx - net_rx) * 1000000 / (now - net_at)))
+    rate up $(((tx - net_tx) * 1000000 / (now - net_at)))
+    [[ $down == '  0K' ]] && color=$idle
+  fi
+  net_iface=$iface net_at=$now net_rx=$rx net_tx=$tx
+  net_field="$(field net "NET ↓$down ↑$up" ${color:+"$color"}),"
+}
+
 # Interactive agent sessions: terminals (tmux panes included) running a claude, codex or agy process, each
 # terminal counted once so helper processes a session starts on its own terminal do not inflate the count. Codex
 # leaves app-server daemons running after a session ends; they have no terminal and are not counted.
@@ -95,12 +139,13 @@ disk_re='\{"name":"disk_info"[^}]*\}'
 bat_re='\{"name":"battery"[^}]*"full_text":"([^"]*)"[^}]*\}'
 vol_re='\{"name":"volume"[^}]*\}'
 
-tick=0
 containers=
+containers_at=-100
 reboot=
 upd_failed=
+slow_at=-100
 i3status --config "$HOME/.config/i3status/config" | {
-  # i3bar protocol: a version header and the opening "[", then one JSON array per update (every 5 s)
+  # i3bar protocol: a version header and the opening "[", then one JSON array per update (every 2 s)
   IFS= read -r line && printf '%s\n' "$line"
   IFS= read -r line && printf '%s\n' "$line"
   while IFS= read -r line; do
@@ -108,16 +153,17 @@ i3status --config "$HOME/.config/i3status/config" | {
     [[ $line == ,* ]] && prefix=, && line=${line#,}
 
     # Slower checks: containers every 30 s, reboot state every minute
-    if ((tick % 6 == 0)) && command -v podman >/dev/null; then
+    if ((SECONDS - containers_at >= 30)) && command -v podman >/dev/null; then
       containers=$(($(podman ps -q 2>/dev/null | wc -l)))  # arithmetic drops BSD wc padding
+      containers_at=$SECONDS
     fi
-    if ((tick % 12 == 0)); then
+    if ((SECONDS - slow_at >= 60)); then
       reboot=
       reboot_needed && reboot=1
       upd_failed=
       updates_failed && upd_failed=1
+      slow_at=$SECONDS
     fi
-    tick=$((tick + 1))
 
     # Alerts first, shown only when something needs attention
     lead=
@@ -168,11 +214,13 @@ i3status --config "$HOME/.config/i3status/config" | {
       fi
     fi
 
-    # CTR, AI and VPN go before the Wi-Fi field (or at the end)
+    # CTR, AI, VPN and NET go before the Wi-Fi field (or at the end)
     tail_fields=
     [[ -n $containers ]] && tail_fields+="$(field containers "CTR $containers"),"
     tail_fields+="$(field agents "AI $(agent_sessions)"),"
     if ((show_vpn)); then vpn_fields; tail_fields+=$vpn_cache; fi
+    net_update
+    tail_fields+=$net_field
     if [[ $line == *'{"name":"wireless"'* ]]; then
       line=${line/'{"name":"wireless"'/"$tail_fields"'{"name":"wireless"'}
     else

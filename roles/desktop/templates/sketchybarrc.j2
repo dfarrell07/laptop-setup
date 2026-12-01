@@ -66,7 +66,7 @@ done
 # Optional fields start hidden; status.sh shows them
 "$sketchybar" --set pressure drawing=off --set bat drawing=off --set ctr drawing=off --set net drawing=off{% if desktop_i3status_vpn | bool %} --set vpn.nc drawing=off{% endif %}{% for d in _desktop_macos_bar_disks %} --set disk.{{ loop.index0 }} drawing=off{% endfor %}
 
-# One driver updates every field in a single call: every 5 s, as i3status, and at once on volume and power changes
+# One driver updates every field in a single call: every 5 s and at once on volume and power changes
 "$sketchybar" --add item status right --set status drawing=off updates=on update_freq=5 script="$plugins/status.sh" \
   --subscribe status volume_change power_source_change system_woke
 

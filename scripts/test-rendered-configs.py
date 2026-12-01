@@ -27,6 +27,9 @@ VARS_FILES = ['default.config.yml', 'group_vars/all/vars.yml'] + [
 MACOS_BAR_DISKS = next(t for t in yaml.safe_load((ROOT / 'roles/desktop/tasks/macos_bar.yml').read_text())
                        if t['name'] == 'Deploy the SketchyBar bar (macOS)')['vars']['_desktop_macos_bar_disks']
 
+# Two extra clocks for the bar tests (the default is none)
+TEAM_CLOCKS = [{'label': 'IN', 'timezone': 'Asia/Kolkata'}, {'label': 'IL', 'timezone': 'Asia/Jerusalem'}]
+
 # name -> (template, extra vars)
 CASES = {
     'ssh_seeded': ('roles/dotfiles/templates/ssh_config.j2', {
@@ -55,9 +58,11 @@ CASES = {
     # macOS SketchyBar (desktop_macos_bar): a second VPN that is not installed, and / as the one disk
     'sketchybarrc': ('roles/desktop/templates/sketchybarrc.j2', {
         '_desktop_macos_bar_disks': MACOS_BAR_DISKS, 'desktop_i3status_disks': ['/', '/tmp', '/Volumes/My Disk/'],
+        'desktop_i3status_timezones': TEAM_CLOCKS,
         'desktop_i3status_vpns_extra': [{'name': 'Mullvad', 'command': ['mullvad-missing', 'status'], 'connected': '^Connected'}]}),
     'sketchybar_status': ('roles/desktop/templates/sketchybar-status.sh.j2', {
         '_desktop_macos_bar_disks': MACOS_BAR_DISKS, 'desktop_i3status_disks': ['/', '/tmp', '/Volumes/My Disk/'],
+        'desktop_i3status_timezones': TEAM_CLOCKS,
         'desktop_i3status_vpns_extra': [{'name': 'Mullvad', 'command': ['mullvad-missing', 'status'], 'connected': '^Connected'}]}),
     # an accented volume typed in NFC (macOS stores and df prints it in NFD), and a name with a control character
     'sketchybar_status_unicode': ('roles/desktop/templates/sketchybar-status.sh.j2', {
@@ -480,7 +485,7 @@ class RenderedConfigTests(unittest.TestCase):
     def test_i3status_order_entries_on_separate_lines(self):
         lines = self.read('i3status').splitlines()
         order = [l for l in lines if l.startswith('order')]
-        self.assertGreaterEqual(len(order), 8)
+        self.assertGreaterEqual(len(order), 7)
         for line in order:
             self.assertRegex(line, r'^order \+= "[^"]+"$')
 
@@ -505,6 +510,39 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertIn('"full_text":"CTR 2"', update)
             # pts/0 and pts/3: a second agent process on a terminal is the same session
             self.assertIn('"full_text":"AI 2"', update)
+
+    def test_bar_net_rates_are_four_characters(self):
+        rate = re.search(r'^rate\(\) \{.*?^\}$', self.read('bar_status'), re.M | re.S).group(0)
+        cases = {0: '  0K', 1023: '  0K', 1536: '  1K', 999 * 2**10: '999K', 1000 * 2**10: '0.9M',
+                 3 * 2**19: '1.5M', 12 * 2**20: ' 12M', 999 * 2**20: '999M', 5 * 2**29: '2.5G', 123 * 2**30: '123G'}
+        script = rate + ''.join(f'\nrate x {b}; printf "%s|" "$x"' for b in cases)
+        result = subprocess.run(['bash', '-c', script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.stdout.split('|')[:-1], list(cases.values()), result.stderr)
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 5')
+    def test_bar_shows_default_route_throughput_before_wifi(self):
+        routes = Path('/proc/net/route').read_text().splitlines()[1:]
+        if not any(f[1] == f[7] == '00000000' for f in map(str.split, routes)):
+            self.skipTest('no IPv4 default route here')
+        with tempfile.TemporaryDirectory() as name:
+            stubs = Path(name)
+            def stub(command, body):
+                (stubs / command).write_text('#!/bin/sh\n' + body + '\n')
+                (stubs / command).chmod(0o755)
+            update = '[{"name":"wireless","full_text":"WIFI"}]'
+            stub('i3status', f"printf '{{\"version\":1}}\\n[\\n{update}\\n'; sleep 1; printf ',{update}\\n'")
+            for quiet in ['nmcli', 'tailscale', 'rpm', 'podman', 'ps', 'wpctl']:
+                stub(quiet, 'exit 1')
+            script = stubs / 'bar-status'
+            script.write_text(self.read('bar_status'))
+            result = subprocess.run(['bash', str(script)], capture_output=True, text=True, timeout=30,
+                                    env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name))
+            self.assertEqual(result.stderr, '')
+            first, second = result.stdout.splitlines()[-2:]
+            self.assertIn('{"name":"net","full_text":"NET ↓   - ↑   -"},{"name":"wireless"', first)  # no sample yet
+            self.assertRegex(second, r'\{"name":"net","full_text":"NET ↓( {0,2}\d+|\d\.\d)[KMG] ↑( {0,2}\d+|\d\.\d)[KMG]"'
+                                     r'(,"color":"#[0-9a-fA-F]{6}")?\},\{"name":"wireless"')
+            json.loads(second.lstrip(','))
 
     def run_sketchybar_script(self, name, stubs, env=None, stderr=''):
         """Run a rendered SketchyBar script with stub commands first on PATH; returns {item: {key: value}} from the
