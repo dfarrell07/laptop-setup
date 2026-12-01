@@ -82,6 +82,36 @@ class AgentGettyTests(unittest.TestCase):
         tasks.append({'ansible.builtin.debug': {'msg': 'ENABLED={{ _getty_enabled | join(",") }}'}})
         return play(self.out, tasks, dict({'agent_getty_pairs': pairs, 'profile': 'personal'}, **extra))
 
+    def test_agy_daemon_tasks_run_agy_only_when_used_and_with_no_display_or_browser(self):
+        # A signed-out agy opens a browser sign-in on every call, and macOS's `open` ignores the display variables:
+        # agy runs only for a listed agy/personal or a daemon agent-getty started (the marker), never otherwise.
+        block = next(t for t in yaml.safe_load(TASKS.read_text()) if t.get('name') == 'Antigravity remote-control daemon')
+        with tempfile.TemporaryDirectory() as name:
+            stub = Path(name) / 'agy'
+            log = Path(name) / 'env.log'
+            marker = Path(name) / 'state' / 'agy-daemon'
+            stub.write_text('#!/bin/sh\nprintf "%s|%s|%s|%s\\n" "$1 $2" "${DISPLAY-unset}" "${WAYLAND_DISPLAY-unset}" '
+                            f'"${{BROWSER-unset}}" >>{log}\n'
+                            'echo "Daemon status: inactive"; echo "Instance name: testhost-agy-personal"\n')
+            stub.chmod(0o755)
+
+            def run(pairs):
+                log.unlink(missing_ok=True)
+                result = play(name, [block], {'antigravity_bin_dir': name, 'system_is_container': False,
+                                              'agent_getty_pairs': pairs, 'agent_getty_host': 'testhost',
+                                              '_getty_agy_marker': str(marker)})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                return log.read_text().splitlines() if log.exists() else []
+
+            self.assertEqual(run(['agy/personal']), ['remote-control status|||/bin/false',
+                                                     'remote-control start|||/bin/false'])
+            self.assertTrue(marker.exists())
+            # removed from the list: the daemon agent-getty started is stopped and the marker forgotten
+            self.assertEqual(run([]), ['remote-control status|||/bin/false', 'remote-control stop|||/bin/false'])
+            self.assertFalse(marker.exists())
+            # never used here: agy is not run at all
+            self.assertEqual(run([]), [])
+
     def test_supported_pairs_pass(self):
         for pairs, profile, enabled in [
                 ([], 'work', ''),

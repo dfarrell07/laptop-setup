@@ -3,17 +3,19 @@
 #
 # When NetBird (or any VPN) installs a route after a connection was opened, the kernel sends that connection's
 # packets into the tunnel with the old interface's source address, and the tunnel peer drops them: the page hangs
-# while new connections work. Chrome reuses pooled connections per host, so after `netbird up` the SSO redirect
-# behind Jira can hang on a connection opened over Wi-Fi during the NetBird sign-in itself.
+# while new connections work. NetBird adds some routes on demand, after its DNS answers for an address (Red Hat SSO's
+# Akamai addresses), so a connection opened in that gap is stranded at any time, not only right after `netbird up`.
+# Chrome reuses pooled connections per host, so Jira's SSO redirect hangs on one.
 #
-# A connection is stranded when the route to its peer now leaves by another interface than the one that holds its
+# A connection is listed when the route to its peer now leaves by another interface than the one that holds its
 # local address and either side is a tunnel (wt*, tailscale*, wg*, tun*): moving between physical links on one LAN
-# keeps working. The lookup honours the socket's source, mark and bound device, as the kernel does. Without root, ss
-# cannot show marks, so the VPN daemons' own (marked) sockets are recognised by their service cgroup instead.
-# NetBird adds some routes on demand, after its DNS answers for an address, so a connection opened in that gap is
-# stranded at any time, not only right after `netbird up`.
-# Prints one line per stranded connection ("<process> <peer> <local interface> -> <route interface>") and exits 1
-# when there are any, 0 when there are none, 2 when ss or ip is missing.
+# keeps working. The lookup honours the socket's source, mark, bound device and uid, as the kernel does. Without
+# root, ss cannot show marks, so the VPN daemons' own (marked) sockets are recognised by their service cgroup instead.
+#
+# Prints one line per connection ("<process> <proto> <peer> <local interface> -> <route interface>", plus
+# " (tunnel route gone)" for the exit-3 kind).
+# Exit: 0 none; 1 some were moved into a tunnel (stranded: flush or restart the app); 3 only tunnel connections whose
+# routes are gone (the VPN is reconnecting or dropped them; they recover when its routes return); 2 ss or ip missing.
 set -uo pipefail
 command -v ss >/dev/null && command -v ip >/dev/null || { echo "vpn-stranded: needs ss and ip" >&2; exit 2; }
 
@@ -22,24 +24,26 @@ while read -r _ dev _ cidr _; do owner[${cidr%/*}]=$dev; done < <(ip -o addr sho
 (( ${#owner[@]} )) || { echo "vpn-stranded: ip -o addr show listed no addresses" >&2; exit 2; }
 tunnel() { [[ $1 == wt* || $1 == tailscale* || $1 == wg* || $1 == tun* ]]; }
 
-found=0
+into=0 out=0
 while read -r line; do
   read -r proto _ _ laddr peer rest <<<"$line"
   [[ -n ${peer:-} ]] || continue
-  bound='' mark=''
+  bound='' mark='' uid=''
   laddr=${laddr%:*} peer=${peer%:*}
   if [[ $laddr == *%* ]]; then bound=${laddr#*%} laddr=${laddr%%%*}; fi
   laddr=${laddr#[} laddr=${laddr%]} peer=${peer#[} peer=${peer%]} peer=${peer%%%*}
   [[ $laddr == ::ffff:*.* ]] && laddr=${laddr#::ffff:}
   [[ $peer == ::ffff:*.* ]] && peer=${peer#::ffff:}
   [[ $rest =~ fwmark:(0x[0-9a-f]+) ]] && mark=${BASH_REMATCH[1]}
+  [[ $rest =~ (^|\ )uid:([0-9]+) ]] && uid=${BASH_REMATCH[2]}
   [[ -z $mark && $rest =~ cgroup:/system\.slice/(tailscaled|netbird)\.service ]] && continue
-  case $peer in 127.*|::1|fe80:*|0.0.0.0|::|*:ffff:127.*) continue ;; esac
+  case $peer in 127.*|::1|fe80:*|0.0.0.0|::) continue ;; esac
   from=${owner[$laddr]:-}
   [[ -n $from ]] || continue  # an address this host no longer has: not a route question
-  key="$peer|$laddr|$mark|$bound"
+  key="$peer|$laddr|$mark|$bound|$uid"
   if [[ -z ${route[$key]+x} ]]; then
-    r=$(ip route get "$peer" from "$laddr" ${mark:+mark "$mark"} ${bound:+oif "$bound"} 2>/dev/null | head -n1)
+    r=$(ip route get "$peer" from "$laddr" ${mark:+mark "$mark"} ${bound:+oif "$bound"} ${uid:+uid "$uid"} 2>/dev/null |
+        head -n1)
     if [[ $r == local\ * ]]; then route[$key]=local
     elif [[ $r =~ \ dev\ ([^ ]+) ]]; then route[$key]=${BASH_REMATCH[1]}
     else route[$key]=none
@@ -47,9 +51,14 @@ while read -r line; do
   fi
   via=${route[$key]}
   [[ $via == local || $via == "$from" ]] && continue
-  tunnel "$from" || tunnel "$via" || [[ $via == none ]] || continue
+  note=''
+  if tunnel "$via"; then into=1
+  elif tunnel "$from"; then out=1 note=' (tunnel route gone)'
+  else continue  # physical to physical, or a physical link that lost its route: not a VPN question
+  fi
   proc=$([[ $rest =~ users:\(\(\"([^\"]+)\" ]] && echo "${BASH_REMATCH[1]}" || echo '?')
-  echo "$proc $proto $peer $from -> $via"
-  found=1
+  echo "$proc $proto $peer $from -> $via$note"
 done < <(ss -Hntu -e -p state established 2>/dev/null)
-exit $found
+(( into )) && exit 1
+(( out )) && exit 3
+exit 0

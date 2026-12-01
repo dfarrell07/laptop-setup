@@ -829,6 +829,7 @@ if $IS_LINUX && [[ -z "$CONTAINER" ]] && { [[ -x "${SMOKE_NETBIRD:-/usr/bin/netb
   case $_vs_rc in
     0) record "vpn-stranded-connections" "PASS" ;;
     1) record "vpn-stranded-connections" "FAIL" "connections stranded by a VPN route change (they hang): $(tr '\n' ';' <<<"$_vs_out" | sed 's/;$//'). Chrome: chrome://net-internals/#sockets, Flush socket pools (or restart Chrome); restart other listed apps" ;;
+    3) record "vpn-stranded-connections" "WARN" "VPN connections whose tunnel routes are gone (the VPN is reconnecting or dropped them; they recover when its routes return): $(tr '\n' ';' <<<"$_vs_out" | sed 's/;$//')" ;;
     *) record "vpn-stranded-connections" "SKIP" "${_vs_out:-vpn-stranded failed}" ;;
   esac
   unset _vs_rc _vs_out

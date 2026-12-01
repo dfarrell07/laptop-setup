@@ -251,11 +251,11 @@ if (( $+commands[netbird] )); then
     # NetBird adds its routes after it connects: let them settle, then name connections they stranded (opened over
     # Wi-Fi before, now routed into wt0 with the wrong source address, so they hang). Kernel routes come with the
     # address, so only NetBird's own count; run `vpn-stranded` again whenever a page hangs.
-    if (( $+commands[vpn-stranded] )); then
+    if (( $+commands[vpn-stranded] )) && ip link show wt0 &>/dev/null; then
       local n=-1 m i out rc
-      for i in {1..15}; do
+      for i in {1..15}; do  # up to 30 s; about 6 s when NetBird adds no routes of its own
         m=$(ip route show table all dev wt0 2>/dev/null | grep -vc 'proto kernel')
-        (( m > 0 && m == n )) && break
+        (( m == n && (m > 0 || i > 3) )) && break
         n=$m; sleep 2
       done
       out=$(vpn-stranded); rc=$?

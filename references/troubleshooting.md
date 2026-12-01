@@ -191,6 +191,8 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
   connection, so the page hangs. It is not a Tailscale conflict: `tailscale down` only seems to fix it because an address
   change makes Chrome drop its socket pools. `vpn-stranded` (and the smoke check `vpn-stranded-connections`) lists the stranded
   connections; in Chrome open `chrome://net-internals/#sockets` and click Flush socket pools (or restart Chrome or the app).
+  A WARN instead (tunnel connections now routed out of Wi-Fi) means the VPN is reconnecting or dropped its routes; those
+  recover when the routes return.
 - **Tailscale beside IT's NetBird:** both number peers in 100.64.0.0/10 (NetBird uses a /15 inside it, on `wt0`). Tailscale's own
   netfilter rules drop CGNAT-range packets that arrive on any interface but `tailscale0`, which cuts NetBird peers and NetBird's local
   DNS, so where `/usr/bin/netbird` exists `make packages` runs `tailscale set --netfilter-mode=off` (firewalld trusts `tailscale0`).

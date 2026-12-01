@@ -64,8 +64,8 @@ manager.
 - `claude/work`: Remote Control needs a claude.ai login ("Remote Control is only available with claude.ai
   subscriptions"); the work profile uses Vertex.
 - `agy/work`: there is no work Antigravity launcher or home.
-- `codex/personal2`: Codex has no personal2 home. `agy/personal2`: `gper2` is Linux-only, and agy's daemon service is
-  one per user.
+- `codex/personal2`: Codex has no personal2 home. `agy/personal2`: `gper2` is Linux-only and opt-in
+  (`antigravity_personal2_enabled`), and agy's daemon service is one per user.
 
 ## Verification
 
