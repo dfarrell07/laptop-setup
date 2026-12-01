@@ -294,15 +294,24 @@
     # SECURITY: TOFU: SSH git hostnames should be pre-seeded via
     # ssh_work_keyscan_hosts (github.com exempt — always seeded from a pinned key); add new hosts to ssh_work_keyscan_hosts in config.yml
     accept_newhostkey: true
+    # Abort a stalled transfer: SSH with no banner in 30 s or 4 unanswered 15 s keepalives, HTTPS below 1 KB/s for 60 s.
+    ssh_opts: -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4
   environment:
     GIT_TERMINAL_PROMPT: "0"  # prevent interactive credential prompt from hanging make repos
     GIT_CONFIG_NOSYSTEM: "1"  # prevent /etc/gitconfig injection (core.fsmonitor RCE, url.insteadOf redirect)
+    GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+    GIT_HTTP_LOW_SPEED_TIME: "60"
   loop: "{{ git_repos_filtered }}"
   loop_control:
     label: "{{ item.dest }}"
   register: git_repos_clone_results
+  # An existing dest with no commit checked out (a clone killed mid-way, or one still running in the background after
+  # an earlier timeout) passes the module with after == 'HEAD': count it as failed so it is reported and not linked.
+  failed_when: >-
+    (git_repos_clone_results.failed | default(false))
+    or (not ansible_check_mode and not (git_repos_clone_results.after | default('') is match('^[0-9a-f]{40,64}$')))
   ignore_errors: true  # noqa: ignore-errors — per-item failure must be captured in .results for the Report task below
-  timeout: 300
+  timeout: "{{ [git_repos_clone_timeout | int, 300] | max }}"  # a non-number would give 0, no limit at all
 
 - name: Set available repo destinations fact
   ansible.builtin.set_fact:
@@ -344,12 +353,15 @@
   environment:
     GIT_TERMINAL_PROMPT: "0"
     GIT_CONFIG_NOSYSTEM: "1"
+    GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+    GIT_HTTP_LOW_SPEED_TIME: "60"
+    GIT_SSH_COMMAND: ssh -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4
   loop: "{{ _git_repos_shallow.results | default([]) | selectattr('stdout', 'defined') | selectattr('stdout', 'equalto', 'true') | list }}"
   loop_control:
     label: "{{ item.item.dest }}"
   changed_when: true
   ignore_errors: true  # noqa: ignore-errors — offline or auth failure must not stop the other repos
-  timeout: 600
+  timeout: "{{ [git_repos_clone_timeout | int, 300] | max }}"
 
 - name: Warn when all clones failed
   ansible.builtin.debug:
@@ -364,7 +376,11 @@
   ansible.builtin.debug:
     msg: >-
       FAILED to clone {{ item.item.url }} -> {{ item.item.dest }}:
-      {{ ((item.stderr | default('', true) or item.msg | default('unknown error')) | string).splitlines() | map('trim')
+      {{ ((item.stderr | default('', true)
+           or ('no commit checked out (an interrupted clone, one still running, or an empty upstream): when no git
+               clone is running, move the directory aside and re-run'
+               if item.after is defined and item.after is not match('^[0-9a-f]{40,64}$') else '')
+           or item.msg | default('unknown error')) | string).splitlines() | map('trim')
          | reject('match', '^([+|]|Host key fingerprint is|$)') | join(' ') }}
   loop: "{{ git_repos_clone_results.results | default([]) | selectattr('failed', 'equalto', true) | list }}"
   loop_control:
