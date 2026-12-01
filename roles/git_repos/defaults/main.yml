@@ -5,6 +5,12 @@ git_repos_base_dir: "{{ ansible_facts['user_dir'] }}/src"
 
 git_repos_pull: false  # set true via -e git_repos_pull=true (done by make update) to fetch upstream with --ff-only
 
+# Wall-clock limit per clone, in seconds (at least 300). Stalls are caught sooner: SSH gives up with no banner in 30 s
+# or after a minute without keepalive answers, and git aborts an HTTPS transfer below 1 KB/s for 60 s. So this only
+# bounds a slow transfer that keeps moving: a release-data or advisories repo can take well over 5 minutes even at
+# depth 1. Ansible stops waiting at the limit but does not kill git; the next run reports a dest left without a commit.
+git_repos_clone_timeout: 3600
+
 # Filter: set via -e repo_category=ovnk to clone only one category.
 # Empty string means "all enabled repos for this profile."
 git_repos_category_filter: "{{ repo_category | default('') }}"

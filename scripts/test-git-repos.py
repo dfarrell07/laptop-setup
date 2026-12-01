@@ -51,7 +51,8 @@ class GitReposSkipTests(unittest.TestCase):
         variables = {
             'ansible_facts': {'user_dir': str(self.home)}, 'common_project_root': str(ROOT), 'profile': 'work',
             'git_repos_base_dir': str(self.home / 'src'), 'git_repos_list': repos, 'git_repos_pull': True,
-            'git_repos_category_filter': '', 'git_repos_work_categories': ['t'], 'git_repos_personal_categories': ['t'],
+            'git_repos_clone_timeout': 300, 'git_repos_category_filter': '', 'git_repos_work_categories': ['t'],
+            'git_repos_personal_categories': ['t'],
             'dotfiles_github_user': 'me', 'dotfiles_ssh_redhat_key_basename': 'id_rh',
             'is_dnf': True, 'is_apt': False, 'is_macos': False, 'is_linux': True, **extra}
         play = [{'hosts': 'localhost', 'gather_facts': False, 'vars': variables,
@@ -86,6 +87,27 @@ class GitReposSkipTests(unittest.TestCase):
         self.assert_skipped_cleanly(result, f'Skipping repos on {UNREACHABLE} this run: unreachable (VPN down?)')
         self.assertFalse((self.home / 'src/internal/other').exists())
         self.assertNotIn('no known_hosts entry', result.stdout)
+
+    def test_a_dest_with_no_commit_is_reported_not_passed(self):
+        # what a clone killed mid-way, or still running after an earlier timeout, leaves behind
+        git('init', '-q', str(self.home / 'src/local/repo'))
+        result = self.run_role([self.local_repo()], git_repos_pull=False)
+        out = ' '.join(result.stdout.split())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('FAILED to clone', out)
+        self.assertIn('no commit checked out', out)
+
+    def test_clones_abort_stalled_transfers(self):
+        tasks = {t.get('name'): t for t in yaml.safe_load((ROOT / 'roles/git_repos/tasks/main.yml').read_text())}
+        clone = tasks['Clone repositories']
+        unshallow = tasks['Fetch full history and all branches for formerly shallow clones']
+        for opts in (clone['ansible.builtin.git']['ssh_opts'], unshallow['environment']['GIT_SSH_COMMAND']):
+            for option in ('ConnectTimeout=', 'ServerAliveInterval=', 'ServerAliveCountMax='):
+                self.assertIn(option, opts)
+        for task in (clone, unshallow):
+            self.assertIn('GIT_HTTP_LOW_SPEED_LIMIT', task['environment'])
+            self.assertIn('GIT_HTTP_LOW_SPEED_TIME', task['environment'])
+            self.assertIn('git_repos_clone_timeout', task['timeout'])
 
     def test_internal_host_without_the_red_hat_key_is_skipped(self):
         listener = socket.create_server(('127.0.0.1', 0))  # answers the probe; nothing may get as far as ssh
