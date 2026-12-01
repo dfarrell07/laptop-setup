@@ -37,28 +37,37 @@ def read_key(path):
             die(f'{f} is not a regular file (make the key first: ssh-keygen -t ed25519-sk -O resident '
                 f'-O verify-required -C signing -f {private})')
     key = private.read_text()
-    if not re.search(r'-----BEGIN [A-Z ]*PRIVATE KEY-----', key) or '-----END' not in key:
+    # Exactly one key block: anything around it (a `#jinja2:` header above all) would be templated by Ansible.
+    if not re.fullmatch(r'-----BEGIN ([A-Z ]*PRIVATE KEY)-----\n(?:[A-Za-z0-9+/=]+\n|[A-Za-z-]+: [^\n]*\n|\n)+'
+                        r'-----END \1-----', key.replace('\r\n', '\n').strip('\n')):
         die(f'{private} is not a private key file')
     pub = public.read_text().strip()
     if '\n' in pub or not PUB_RE.match(pub):
         die(f'{public} is not a single public key line')
+    # Vault values are templated through group_vars/all/vars.yml: refuse template markers anywhere (a header line's
+    # value, the public key's comment) and line breaks that splitlines would honour.
+    for text, name in ((key, private), (pub, public)):
+        if any(m in text for m in ('{{', '{%', '{#')) or set(text) & set('\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029'):
+            die(f'{name} contains template markers or unusual line breaks')
     return key, pub
 
 
-def replace_entries(text, entries):
-    """Replace (or append) top-level keys in the vault's YAML text, keeping every other line as it is."""
+def replace_entries(text, entries, sequence_keys=()):
+    """Replace (or append) top-level keys, keeping every other line. sequence_keys permits unindented YAML lists."""
     lines = text.splitlines(keepends=True)
-    out, skipping = [], False
+    out, skipping, sequence = [], False, False
     seen = set()
     for line in lines:
         top = re.match(r'^([A-Za-z_][A-Za-z0-9_]*):', line)
         if top:
             skipping = top.group(1) in entries
+            sequence = top.group(1) in sequence_keys
             if skipping:
                 seen.add(top.group(1))
                 out.append(entries[top.group(1)])
                 continue
-        elif skipping and (line.startswith((' ', '\t')) or not line.strip()):
+        elif skipping and (line.startswith((' ', '\t')) or not line.strip()
+                           or (sequence and re.match(r'^-(?:\s|$)', line))):
             continue  # the replaced value's continuation lines (a | block) and blank lines inside it
         else:
             skipping = False
@@ -69,10 +78,11 @@ def replace_entries(text, entries):
     return ''.join(out)
 
 
-def update_vault(vault, values, entries, label):
+def update_vault(vault, values, entries, label, prepare=None, dry_run=False):
     """Set top-level keys in an encrypted vault: values maps each key to its new value, entries to the YAML lines
     written for it. Returns False when the vault already holds those values (nothing is written). Dies, leaving the
-    vault untouched, on anything unexpected. Also used by vault-set-acli-token.py."""
+    vault untouched, on anything unexpected. Also used by vault-set-acli-token.py and vault-merge.py. Optional
+    prepare(before) computes (values, entries) after the single decrypt; dry_run verifies the edit without writing."""
     vault = Path(vault)
     raw = vault.read_bytes()
     if not raw.startswith(b'$ANSIBLE_VAULT'):
@@ -92,9 +102,11 @@ def update_vault(vault, values, entries, label):
         die(f'{vault} does not hold valid YAML once decrypted: fix it with make vault-edit first')
     if not isinstance(before, dict):
         die(f'{vault} is not a mapping of vault_* values')
+    if prepare is not None:
+        values, entries = prepare(before)
     if all(before.get(k) == v for k, v in values.items()):
         return False
-    updated = replace_entries(text, entries)
+    updated = replace_entries(text, entries, sequence_keys={k for k, v in values.items() if isinstance(v, list)})
     # The edit is line-based, so check the result the way Ansible will read it: the new values, every other key
     # exactly as before, nothing else. Any surprise leaves the vault untouched.
     try:
@@ -108,13 +120,25 @@ def update_vault(vault, values, entries, label):
     if after != dict(before, **values):
         die(f'{vault} has a layout this helper cannot edit safely (nothing was changed): set {label} with '
             'make vault-edit instead')
+    if dry_run:
+        return True
     encrypted = vault_lib.encrypt(updated.encode())
     fd, tmp = tempfile.mkstemp(dir=vault.parent, prefix='.vault-set.')
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, 'wb') as f:
             f.write(encrypted)
+            f.flush()
+            os.fsync(f.fileno())  # a crash right after the rename must not leave an empty vault
         os.replace(tmp, vault)
+        try:  # best effort: the vault is already replaced, so a failure here must not report "nothing changed"
+            dir_fd = os.open(vault.parent, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)

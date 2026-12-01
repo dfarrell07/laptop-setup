@@ -45,6 +45,14 @@ shared repository is signed, a touch of the signing YubiKey).
   `make vault-edit`/`vault-view`). `make vault-status` shows the state without opening anything.
 - Plays run as before: Ansible runs `vault-pass.sh`, so a run asks for the YubiKey PIN (once per key session) and a touch.
 
+For a per-machine vault, `make vault-merge FILE=<path> [FORCE=1] [DRY_RUN=1] [ADD_AUTH_KEYS=1]` imports a plaintext YAML fragment on tmpfs,
+owned by you with mode 0600. It accepts the work git private key, registry tokens, SSH auth public keys, notes password,
+Drive OAuth client credentials and Codex API key. One touch opens the vault; only key names, registry hosts and new
+public-key fingerprints/comments are printed. Existing values are kept unless forced; registries merge by host and
+new SSH auth public keys (they reach authorized_keys) are only listed with fingerprints unless `ADD_AUTH_KEYS=1`.
+`DRY_RUN=1` previews without writing. The fragment is left untouched:
+remove it yourself afterwards. When the shared vault is active, use `make vault-edit` instead.
+
 ## Losing a key
 
 `make vault-remove-key RECIPIENT=age1yubikey1...` drops it and rotates: a new random password sealed to the remaining

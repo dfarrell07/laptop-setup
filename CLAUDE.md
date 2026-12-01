@@ -113,6 +113,7 @@ make usb-add                # allow blocked USB devices, save rules to config.ym
 make aide-rebaseline        # accept current files as the AIDE baseline
 make smoke-test | smoke-test-user | smoke-test-container   # host | no sudo | distrobox
 make ssh-keys | github-ssh-keys | vault-init | vault-edit | vault-view  # github-ssh-keys: add missing YubiKey keys to GitHub
+make vault-merge FILE=path [FORCE=1] [DRY_RUN=1] [ADD_AUTH_KEYS=1]  # merge a private YAML fragment into the local vault with one touch
 make acli-token | acli-login  # Atlassian token into the vault (asked for, never shown), then the acli login; no sudo
 make vault-import FROM=host:path  # new machine, existing vault: writes vault-pass.sh, fetches the encrypted vault, tests a key
 make migration-inventory | workstation-audit  # private reports for a laptop move
