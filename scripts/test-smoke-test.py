@@ -581,6 +581,68 @@ class SmokeTests(unittest.TestCase):
             self.assertEqual(run('true'), 'macos-remote-access PASS')
             self.assertIn('Screen-Sharing', run('true', 'true'))
 
+    def test_macos_screen_desktop_macs_stay_on_and_unlocked(self):
+        """A desktop model (or desktop_macos_stay_unlocked: yes) expects no screen saver, display or system sleep."""
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('  # Screen as the Linux idle settings')
+        end = source.index('  unset _unlocked _model', start)
+        with tempfile.TemporaryDirectory() as directory:
+            d = Path(directory).resolve()
+            only_tools(d / 'bin', 'sed', 'awk', 'head', 'cat')
+            for name, body in [('system_profiler', 'cat "$STATE/model" 2>/dev/null'),  # no file: the probe fails
+                               ('defaults', 'cat "$STATE/idle"'),
+                               ('pmset', 'printf "AC Power:\\n displaysleep %s\\n sleep %s\\n" "$(cat "$STATE/ds")" "$(cat "$STATE/sl")"'),
+                               ('sysadminctl', 'echo "2026-12-01 sysadminctl[1:2] $(cat "$STATE/lock")" >&2')]:
+                (d / 'bin' / name).write_text('#!/bin/sh\n' + body + '\n')
+                (d / 'bin' / name).chmod(0o755)
+            state = d / 'state'
+            state.mkdir()
+
+            # sysadminctl -screenLock status prints one of: screenLock is off, screenLock delay is immediate,
+            # screenLock delay is N seconds (strings in /usr/sbin/sysadminctl)
+            def run(setting, model, idle, ds, sl, lock='screenLock delay is 3600 seconds', always_on='false'):
+                (state / 'model').unlink(missing_ok=True)
+                if model is not None:
+                    (state / 'model').write_text(f'Hardware:\n\n      Model Name: {model}\n' if model else '')
+                for name, value in [('idle', idle), ('ds', ds), ('sl', sl), ('lock', lock)]:
+                    (state / name).write_text(str(value))
+                result = subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c',
+                    'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; };'
+                    f' _macos_stay_unlocked={setting} _macos_always_on={always_on} _idle_lock=3600 _idle_display=3900;'
+                    " _macos_desktop_models=$'Mac mini\\nMac Studio\\nMac Pro\\niMac\\niMac Pro';\n" + source[start:end]],
+                    env=dict(os.environ, PATH=f'{d}/bin', STATE=str(state)), capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return [line.rstrip() for line in result.stdout.strip().splitlines()]
+            laptop = ('3600', '65', '1')
+            desktop = ('0', '0', '0')
+            # The fallback model list is the role's default
+            fallback = re.search(r"_macos_desktop_models=\$'([^']*)'", source).group(1).split('\\n')
+            role = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
+            self.assertEqual(fallback, role['desktop_macos_desktop_models'])
+            self.assertEqual(re.search(r'_cfg_yes_no desktop_macos_stay_unlocked (\w+)', source).group(1),
+                             role['desktop_macos_stay_unlocked'])
+            self.assertEqual(run('auto', 'MacBook Pro', *laptop)[0], 'macos-screen PASS')
+            self.assertEqual(run('auto', 'Mac mini', *desktop)[0], 'macos-screen PASS')
+            self.assertEqual(run('auto', '', *laptop)[0], 'macos-screen PASS')  # no model name: a laptop
+            self.assertEqual(run('auto', None, *laptop)[0], 'macos-screen PASS')  # system_profiler failed: a laptop
+            self.assertEqual(run('yes', 'MacBook Air', *desktop)[0], 'macos-screen PASS')
+            self.assertEqual(run('no', 'Mac Studio', *laptop)[0], 'macos-screen PASS')
+            self.assertIn('not 0', run('auto', 'Mac mini', *laptop)[0])
+            self.assertIn('display sleeps after 65 min, not 0', run('auto', 'iMac', '0', '65', '0')[0])
+            self.assertIn('desktop Mac sleeps after 1 min', run('auto', 'Mac Pro', '0', '0', '1')[0])
+            self.assertIn('not 3600', run('auto', 'MacBook Pro', *desktop)[0])
+            # sleep 0 left behind once a Mac is no longer a desktop (make apply never restores it), unless always-on
+            self.assertIn('undo: sudo pmset -c sleep 65', run('no', 'Mac mini', '3600', '65', '0')[0])
+            self.assertEqual(run('auto', 'MacBook Pro', '3600', '65', '0', always_on='true')[0], 'macos-screen PASS')
+            self.assertIn('sysadminctl -screenLock off', run('auto', 'Mac mini', *desktop)[1])
+            self.assertTrue(run('auto', 'Mac mini', *desktop, lock='screenLock is off')[1].startswith('macos-screen-lock PASS'))
+            self.assertIn('sysadminctl -screenLock off',
+                          run('auto', 'Mac mini', *desktop, lock='screenLock delay is immediate')[1])
+            self.assertIn('-screenLock immediate', run('auto', 'MacBook Pro', *laptop)[1])
+            self.assertIn('-screenLock immediate', run('auto', 'MacBook Pro', *laptop, lock='screenLock is off')[1])
+            self.assertEqual(run('auto', 'MacBook Pro', *laptop, lock='screenLock delay is immediate')[1],
+                             'macos-screen-lock PASS')
+
     def test_macos_dev_tools_needs_every_tool(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
         start = source.index('  _brew=$( (brew --prefix)')
@@ -1486,6 +1548,18 @@ class ConfigReaderTests(unittest.TestCase):
         self.assertEqual((result.returncode, result.stderr), (0, ''), text)
         self.assertEqual(list((d / 'tmp').iterdir()), [])
         return result.stdout
+
+    def test_desktop_mac_models_absent_empty_or_set(self):
+        """An absent desktop_macos_desktop_models is the role default; [] stays empty, as in the role."""
+        role = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())['desktop_macos_desktop_models']
+        show = 'printf "[%s]" "$_macos_desktop_models"'
+        cases = [(None, '\n'.join(role)), ('profile: work\n', '\n'.join(role)),
+                 ('desktop_macos_desktop_models: []\n', ''),
+                 ("desktop_macos_desktop_models: ['Mac mini']\n", 'Mac mini'),
+                 ('desktop_macos_desktop_models:\n  - Mac mini\n  - iMac\n', 'Mac mini\niMac')]
+        for text, want in cases:
+            with self.subTest(config=text), tempfile.TemporaryDirectory() as directory:
+                self.assertEqual(self.run_block(directory, text, self.BLOCK + show), f'[{want}]')
 
     KEYS = ('profile', 'claude_default_config_dir', 'acli_site', 'system_kernel_lockdown', 'desktop_sway_trackpoint_id',
             'claude_extra_config_dirs', 'drive_sync_accounts', 'rollout_enable')

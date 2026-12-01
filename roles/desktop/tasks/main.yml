@@ -502,6 +502,36 @@
           re-run make apply CHUNK=desktop.
       when: _desktop_aerospace_open.rc | default(0) != 0
 
+# --- macOS: desktop Macs stay on and unlocked (desktop_macos_stay_unlocked) ---
+- name: Validate desktop_macos_stay_unlocked (macOS)
+  ansible.builtin.assert:
+    that: desktop_macos_stay_unlocked | string | lower in ['auto', 'true', 'false', 'yes', 'no', 'on', 'off', '1', '0']
+    fail_msg: "desktop_macos_stay_unlocked must be auto, true or false, not {{ desktop_macos_stay_unlocked }}"
+    quiet: true
+  when: is_macos
+
+# -detailLevel mini leaves out the serial number and hardware UUID. The model identifier (sysctl hw.model) does not
+# tell a desktop: Apple silicon MacBooks and Mac minis alike report MacNN,N.
+- name: Read the Mac model name (macOS)
+  ansible.builtin.command:
+    argv: [/usr/sbin/system_profiler, -timeout, '10', SPHardwareDataType, -detailLevel, mini]
+  register: _desktop_macos_hardware
+  changed_when: false
+  failed_when: false  # no model name: treated as a laptop
+  check_mode: false  # read-only probe
+  when: is_macos and desktop_macos_stay_unlocked | string | lower == 'auto'
+
+- name: Decide whether this Mac stays on and unlocked (macOS)
+  ansible.builtin.set_fact:
+    desktop_macos_unlocked: >-
+      {{ (_desktop_macos_model in desktop_macos_desktop_models) if desktop_macos_stay_unlocked | string | lower == 'auto'
+         else desktop_macos_stay_unlocked | bool }}
+  vars:
+    _desktop_macos_model: >-
+      {{ _desktop_macos_hardware.stdout | default('')
+         | regex_search('(?m)^\s*Model Name:\s*(.*?)\s*$', '\1') | default([''], true) | first }}
+  when: is_macos
+
 # --- macOS: defaults ---
 - name: Set macOS defaults
   community.general.osx_defaults:
@@ -517,7 +547,7 @@
   register: _desktop_macos_defaults
   when: is_macos and item.manage | default(true) | bool
 
-# --- macOS: display sleep as on Linux, plus the opt-in always-on power settings ---
+# --- macOS: display sleep as on Linux (never on a desktop Mac), plus the opt-in always-on power settings ---
 - name: Read macOS power settings
   ansible.builtin.command:
     argv: [/usr/bin/pmset, -g, custom]
@@ -528,7 +558,7 @@
 
 # -c (AC power) only, so a MacBook that opts in still sleeps on battery. Only the "AC Power:" section of
 # `pmset -g custom` is compared, and keys this Mac does not report are skipped, so re-runs stay unchanged.
-- name: Apply macOS power settings (display sleep; always-on when enabled)
+- name: Apply macOS power settings (display sleep; desktop and always-on when enabled)
   ansible.builtin.command:
     argv: [/usr/bin/pmset, -c, "{{ item.key }}", "{{ item.value | string }}"]
   become: true
@@ -536,6 +566,7 @@
   changed_when: true
   loop: >-
     {{ ({'displaysleep': desktop_macos_display_sleep_minutes | int}
+        | combine({'displaysleep': 0, 'sleep': 0} if desktop_macos_unlocked | default(false) | bool else {})
         | combine(desktop_macos_always_on_pmset if desktop_macos_always_on | bool else {})) | dict2items }}
   loop_control:
     label: "{{ item.key }}={{ item.value }}"

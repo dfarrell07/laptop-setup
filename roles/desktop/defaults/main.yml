@@ -20,9 +20,11 @@ desktop_sway_cursor_theme: Adwaita  # cursor theme; propagated to seat config an
 desktop_sway_cursor_size: "{{ (24 * desktop_sway_hidpi_scale | float) | int }}"  # cursor size in px; seat config + XCURSOR_SIZE
 desktop_sway_libva_driver: ''  # VA-API driver: radeonsi (AMD), iHD (Intel); empty string omits export for libva auto-detection
 desktop_wm_idle_lock_timeout: 3600  # seconds idle before lock (owner choice, above CIS 1.8.4 900; i3 xautolock rounds to minutes)
+# Desktop Macs never lock: desktop_macos_stay_unlocked
 desktop_wm_idle_display_timeout: 3900  # seconds idle before display off; must exceed the lock timeout
 # macOS from the same two: the screen saver starts (and, with sysadminctl -screenLock immediate, locks) at the lock
-# timeout, and the display sleeps at the display timeout (pmset counts minutes; AC power only)
+# timeout, and the display sleeps at the display timeout (pmset counts minutes; AC power only); desktop Macs: neither
+# (desktop_macos_stay_unlocked)
 desktop_macos_display_sleep_minutes: "{{ ((desktop_wm_idle_display_timeout | int) / 60) | round(0, 'ceil') | int }}"
 desktop_wm_lock_color: "000000"     # screen lock background color (hex, no #) — used by swaylock (Sway) and i3lock (i3)
 desktop_sway_keyboard_layout: ''  # e.g. us, de, fr — empty omits xkb_layout (sway/XKB default)
@@ -402,7 +404,7 @@ desktop_macos_defaults:
   - domain: com.apple.screensaver
     key: idleTime
     type: int
-    value: "{{ desktop_wm_idle_lock_timeout | int }}"
+    value: "{{ 0 if desktop_macos_unlocked | default(false) | bool else desktop_wm_idle_lock_timeout | int }}"  # 0: never
     host: currentHost
   # No .DS_Store files on network shares and USB drives
   - {domain: com.apple.desktopservices, key: DSDontWriteNetworkStores, type: bool, value: true}
@@ -410,9 +412,18 @@ desktop_macos_defaults:
 
 
 # Always-on Mac (a desktop that serves while unattended): never system or disk sleep, restart after a power
-# failure, wake for network access. Display sleep follows desktop_macos_display_sleep_minutes either way. Off by
-# default.
+# failure, wake for network access. Display sleep follows desktop_macos_display_sleep_minutes either way (or never,
+# below). Off by default.
 desktop_macos_always_on: false
+
+# Desktop Mac on and unlocked (owner choice for a Mac that stays at the desk): on AC power the display and the system
+# never sleep and the screen saver never starts, so idle never locks the screen. auto: on when System Information's
+# model name is in desktop_macos_desktop_models; MacBooks and anything else (virtual machines) keep the idle lock above.
+# true/false override the detection. The password after the screen saver or display sleep is a login-password setting
+# make apply cannot change: run sysadminctl -screenLock off -password - (smoke check macos-screen-lock says when). That
+# also drops the password when the screen saver or display sleep is started by hand (hot corner, pmset displaysleepnow).
+desktop_macos_stay_unlocked: auto
+desktop_macos_desktop_models: [Mac mini, Mac Studio, Mac Pro, iMac, iMac Pro]
 desktop_macos_always_on_pmset:
   sleep: 0
   disksleep: 0

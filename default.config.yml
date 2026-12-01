@@ -35,7 +35,10 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     --skip-tags); a listed chunk's prerequisites must be listed too. Example: rollout_enable: [packages, ssh_client, dotfiles]
 #   desktop_macos_always_on: false     (roles/desktop/defaults) — macOS: pmset no system/disk sleep, restart after power
 #     loss, wake on network (desktop_macos_always_on_pmset). Display sleep and the screen saver follow
-#     desktop_wm_idle_*_timeout on every Mac; the lock delay needs: sysadminctl -screenLock immediate -password -
+#     desktop_wm_idle_*_timeout on every Mac but desktops; the lock delay needs: sysadminctl -screenLock immediate -password -
+#   desktop_macos_stay_unlocked: auto  (roles/desktop/defaults) — desktop Macs (desktop_macos_desktop_models: Mac mini,
+#     Studio, Pro, iMac) never sleep, dim or start the screen saver on AC power; MacBooks keep the idle lock. true/false
+#     override; no password on wake needs: sysadminctl -screenLock off -password -
 #   install_vpn: true                  (group_vars/all/vars.yml) — Mullvad (personal profile, non-CSB Fedora); corporate VPN client
 #     via the redhat chunk (work profile, CSB-detected hosts)
 #   install_virtualization: true       (group_vars/all/vars.yml) — libvirt, qemu-kvm, virt-install; set false to skip
