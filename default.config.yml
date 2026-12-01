@@ -412,8 +412,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     desktop_i3status_vpns_extra: [{name: Mullvad, command: [mullvad, status], connected: '^Connected'}]
 #     (read-only status commands only: tailscale/mullvad/netbird status, wg show [iface], nmcli connection show --active, ...)
 #   desktop_i3status_disks: [/, /tmp]  (roles/desktop/defaults) — status-bar free-space fields (mounted paths only)
-#   desktop_i3status_timezones: [IN Asia/Kolkata, IL Asia/Jerusalem]  (roles/desktop/defaults) — extra clocks
-#     ({label, timezone} list) after local time; [] disables
+#   desktop_i3status_timezones: []  (roles/desktop/defaults) — extra clocks after local time, as a {label, timezone}
+#     list, e.g. [{label: IN, timezone: Asia/Kolkata}]
 #   desktop_sway_output: "*"            (roles/desktop/defaults) — built-in display identifier
 #   desktop_sway_adaptive_sync: "disabled"  (roles/desktop/defaults) — VRR/FreeSync;
 #     set "enabled" to enable on VRR/FreeSync displays

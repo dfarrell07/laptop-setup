@@ -57,10 +57,9 @@ desktop_i3status_vpns: >-
 # Status-bar free-space fields, in order; unmounted paths are skipped. / is the whole btrfs volume (/home, containers,
 # VMs); /tmp is RAM-backed tmpfs, so it shows memory that builds can fill
 desktop_i3status_disks: [/, /tmp]
-# Extra clocks after local time, e.g. teammates' zones; label is shown before the weekday and time; [] disables
-desktop_i3status_timezones:
-  - {label: IN, timezone: Asia/Kolkata}
-  - {label: IL, timezone: Asia/Jerusalem}
+# Extra clocks after local time, e.g. teammates' zones; label is shown before the weekday and time; [] disables.
+# Example (config.yml): desktop_i3status_timezones: [{label: IN, timezone: Asia/Kolkata}]
+desktop_i3status_timezones: []
 # '*' = all displays (safe default); set specific name in config.yml for per-output scale/adaptive_sync
 desktop_sway_output: "*"  # find output names with: swaymsg -t get_outputs
 desktop_sway_adaptive_sync: "disabled"  # VRR/FreeSync; enable per-output in config.yml with a specific output name for VRR-capable displays
