@@ -248,6 +248,21 @@ mac-claude() { mosh {{ dotfiles_mac_tailscale_host | quote }} -- tmux new-sessio
 if (( $+commands[netbird] )); then
   nb() {
     netbird up "$@" || return
+    # NetBird adds its routes after it connects: let them settle, then name connections they stranded (opened over
+    # Wi-Fi before, now routed into wt0 with the wrong source address, so they hang). Kernel routes come with the
+    # address, so only NetBird's own count; run `vpn-stranded` again whenever a page hangs.
+    if (( $+commands[vpn-stranded] )); then
+      local n=-1 m i out rc
+      for i in {1..15}; do
+        m=$(ip route show table all dev wt0 2>/dev/null | grep -vc 'proto kernel')
+        (( m > 0 && m == n )) && break
+        n=$m; sleep 2
+      done
+      out=$(vpn-stranded); rc=$?
+      (( rc == 1 )) && print -ru2 -- "nb: connections opened before NetBird's routes now hang:
+$out
+  Chrome: open chrome://net-internals/#sockets and click Flush socket pools (or restart Chrome); restart other apps."
+    fi
     (( $+commands[tailscale] && $+commands[jq] )) || return 0  # the check needs both; without them nb is plain up
     local ip bad=()
     for ip in $(tailscale status --json 2>/dev/null | jq -r 'select(.BackendState == "Running") | .Peer // {} | .[]

@@ -1083,6 +1083,111 @@ exit 0
             self.assertTrue(out.startswith('tailscale-netbird-routes WARN Tailscale peers 100.121.4.5 route'), out)
             self.assertEqual(run({'BackendState': 'Stopped', 'Peer': {'b': peer('100.121.4.5')}}), '')
 
+    def test_vpn_stranded_names_connections_a_route_change_left_behind(self):
+        # The 2026-12-01 failure: Chrome opened sso.redhat.com over Wi-Fi during the NetBird sign-in, NetBird then
+        # routed that address into wt0, and the pooled connection hung Jira's SSO redirect.
+        helper = ROOT / 'roles/dotfiles/files/vpn-stranded'
+        addrs = ('2: wlp1s0    inet 192.168.86.38/24 brd 192.168.86.255 scope global wlp1s0\n'
+                 '2: wlp1s0    inet6 fd77::aaaa/64 scope global temporary\n'
+                 '2: wlp1s0    inet6 fd77::bbbb/64 scope global\n'
+                 '3: tailscale0    inet 100.113.35.9/32 scope global tailscale0\n'
+                 '5: wt0    inet 100.90.115.235/15 scope global wt0\n'
+                 '5: wt0    inet6 fd00:100:90::1/64 scope global\n'
+                 '6: enp0s31f6    inet 192.168.86.40/24 scope global enp0s31f6\n'
+                 '1: lo    inet 127.0.0.1/8 scope host lo\n')
+        ip_stub = '''#!/usr/bin/env python3
+import sys
+a = sys.argv[1:]
+if a[:3] == ['-o', 'addr', 'show']:
+    sys.stdout.write(open(sys.argv[0] + '.addrs').read()); sys.exit(0)
+assert a[:2] == ['route', 'get'], a
+peer, opts = a[2], dict(zip(a[3::2], a[4::2]))
+if 'oif' in opts:
+    dev = opts['oif']
+elif opts.get('mark') == '0x1bd00':
+    dev = 'wlp1s0'  # NetBird's own sockets skip its table
+elif peer.startswith(('23.48.', '10.', '2600:1408:')):
+    dev = 'wt0'
+elif peer == '1.1.1.1':
+    dev = 'enp0s31f6'  # a dock on the same LAN took the default route
+elif peer.startswith('100.98.'):
+    dev = 'tailscale0'
+elif peer == '192.168.86.38':
+    print('local 192.168.86.38 dev lo table local src 192.168.86.38'); sys.exit(0)
+else:
+    dev = 'wlp1s0'
+print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
+'''
+        conns = [
+            # stranded: Wi-Fi source, peer now routed into wt0
+            'tcp 0 0 192.168.86.38:41000 23.48.104.40:443 users:(("chrome",pid=7,fd=30)) uid:1000',
+            'udp 0 0 192.168.86.38:41001 23.48.104.59:443 users:(("chrome",pid=7,fd=31)) uid:1000',
+            'tcp 0 0 [::ffff:192.168.86.38]:41011 [::ffff:23.48.104.41]:443 users:(("java",pid=9,fd=4)) uid:1000',
+            'tcp 0 0 [fd77::aaaa]:41002 [2600:1408:ec00:a::1727:ae86]:443 users:(("chrome",pid=7,fd=32)) uid:1000',
+            # fine: still routed the way they were opened
+            'tcp 0 0 192.168.86.38:41003 13.227.180.4:443 users:(("chrome",pid=7,fd=33)) uid:1000',
+            'tcp 0 0 [fd77::bbbb]:41004 [2606:4700::1]:443 users:(("curl",pid=8,fd=3)) uid:1000',
+            'tcp 0 0 100.90.115.235:34190 10.4.224.1:389 uid:980',
+            'tcp 0 0 100.113.35.9:22 100.98.31.15:51000 uid:0',
+            'udp 0 0 100.113.35.9%tailscale0:53000 100.100.100.100:53 uid:193',  # resolved, bound to tailscale0
+            'tcp 0 0 192.168.86.38:41005 23.48.104.1:443 fwmark:0x1bd00 uid:0',  # NetBird's own, marked
+            'tcp 0 0 127.0.0.1:41006 127.0.0.1:631 uid:1000',
+            # NetBird's own socket as a non-root ss shows it: no fwmark, but its service cgroup
+            'tcp 0 0 192.168.86.38:41008 23.48.1.1:443 uid:0 cgroup:/system.slice/netbird.service',
+            'tcp 0 0 192.168.86.38:41009 1.1.1.1:443 users:(("chrome",pid=7,fd=34)) uid:1000',  # Wi-Fi to dock: works
+            'tcp 0 0 [fd77::bbbb]%wlp1s0:41012 [2600:1408::5]:443 uid:1000',  # bound to Wi-Fi: stays there
+            'tcp 0 0 192.168.86.38:41007 192.168.86.38:8080 uid:1000',
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            bindir = Path(directory)
+            (bindir / 'ip').write_text(ip_stub)
+            (bindir / 'ip.addrs').write_text(addrs)
+            (bindir / 'ss').write_text('#!/bin/sh\ncat "$0.out"\n')
+            for f in ('ip', 'ss'):
+                (bindir / f).chmod(0o755)
+            env = dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}')
+
+            def run(lines):
+                (bindir / 'ss.out').write_text(''.join(line + '\n' for line in lines))
+                return subprocess.run(['bash', str(helper)], env=env, capture_output=True, text=True)
+
+            result = run(conns)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), [
+                'chrome tcp 23.48.104.40 wlp1s0 -> wt0',
+                'chrome udp 23.48.104.59 wlp1s0 -> wt0',
+                'java tcp 23.48.104.41 wlp1s0 -> wt0',
+                'chrome tcp 2600:1408:ec00:a::1727:ae86 wlp1s0 -> wt0'])
+            result = run(conns[4:])
+            self.assertEqual((result.returncode, result.stdout), (0, ''), result.stderr)
+
+    def test_vpn_stranded_smoke_check(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('# Connections a VPN route change stranded')
+        end = source.index('  unset _vs_rc _vs_out\nfi\n', start) + len('  unset _vs_rc _vs_out\nfi\n')
+        with tempfile.TemporaryDirectory() as directory:
+            bindir = Path(directory)
+            (bindir / 'netbird').write_text('#!/bin/sh\n')
+            (bindir / 'netbird').chmod(0o755)
+
+            def run(rc, out):
+                stub = bindir / 'vpn-stranded'
+                stub.write_text(f'#!/bin/sh\nprintf "%s" {shlex.quote(out)}\nexit {rc}\n')
+                stub.chmod(0o755)
+                script = ('IS_LINUX=true; CONTAINER=\nrecord() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\n'
+                          + source[start:end])
+                env = dict(os.environ, SMOKE_NETBIRD=str(bindir / 'netbird'), SMOKE_VPN_STRANDED=str(stub))
+                return subprocess.run(['bash', '-eu', '-o', 'pipefail', '-c', script], env=env,
+                                      capture_output=True, text=True).stdout.strip()
+
+            self.assertEqual(run(0, ''), 'vpn-stranded-connections PASS')
+            out = run(1, 'chrome tcp 23.48.104.40 wlp1s0 -> wt0\nchrome udp 23.48.104.59 wlp1s0 -> wt0\n')
+            self.assertTrue(out.startswith('vpn-stranded-connections FAIL connections stranded by a VPN route change'
+                                           ' (they hang): chrome tcp 23.48.104.40 wlp1s0 -> wt0;chrome udp'), out)
+            self.assertIn('chrome://net-internals/#sockets', out)
+            self.assertEqual(run(2, 'vpn-stranded: needs ss and ip'),
+                             'vpn-stranded-connections SKIP vpn-stranded: needs ss and ip')
+
     def test_tailscale_operator_check(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
         start = source.index("# The packages role makes the login user Tailscale's operator")
