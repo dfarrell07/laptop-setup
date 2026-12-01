@@ -1,6 +1,9 @@
 ---
 containers_auth_file: "{{ containers_config_dir }}/auth.json"
 
+# Linux: let Docker-compatible tools see Podman logins, preserving any existing Docker config.
+containers_docker_config_link: true
+
 containers_config_dir: "{{ ansible_facts['user_dir'] }}/.config/containers"
 
 # kind host prerequisites (OVN-K/Submariner testing); settings apply globally to all Podman containers

@@ -83,6 +83,9 @@ audits it for gaps the automation does not cover yet.
    your own GitHub repos and forks fetch and push over HTTPS with gh's token, only there (upstream pushes use SSH
    and a YubiKey touch), so private clones fail until gh is logged in. `make repos` also turns existing SSH fork
    remotes into plain HTTPS ones and unshallows clones that the repo list wants with full history.
+   A repo entry's optional `link` field (`~/konflux/<name>`, the only allowed root) creates a symlink to the clone.
+   For SRM, add `link: ~/konflux/konflux-release-data` to the corresponding entry in your local repo list.
+   `~/konflux` is created mode 0700 if missing; existing paths are kept with a warning unless already that symlink.
 3. Recover optional tools with the additive `packages_extra_dnf`, `packages_extra_apt` and `packages_extra_brew`
    overrides (package names; examples in [default.config.yml](../default.config.yml)). Reinstall pipx tools from
    their original specs with the new Python, restore vendor desktop apps and browser PWAs, and restore needed

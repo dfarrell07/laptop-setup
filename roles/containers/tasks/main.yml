@@ -146,6 +146,12 @@
       (containers_vault_auth_status.results | default([]) |
       selectattr('rc', 'equalto', 0) | list | length > 0)
 
+- name: Link Docker registry config
+  ansible.builtin.include_tasks: docker-config-link.yml
+  when:
+    - is_linux
+    - containers_docker_config_link | bool
+
 - name: Check registry auth status
   ansible.builtin.command:
     argv: ["podman", "login", "--authfile", "{{ containers_auth_file }}", "--get-login", "{{ item }}"]

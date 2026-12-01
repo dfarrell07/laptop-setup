@@ -280,6 +280,7 @@ _acli_site=$(awk '/^acli_site:/ {sub(/^[^:]*:[[:space:]]*/, ""); sub(/[[:space:]
 if ! grep -q '^acli_site:' "$_cfg" 2>/dev/null; then
   if [[ "$profile" == "work" ]]; then _acli_site=redhat.atlassian.net; else _acli_site=""; fi
 fi
+_konflux_api_url=$(_cfg_value dotfiles_konflux_api_url)
 # Personal agent homes for agent-cli-logins: config.yml overrides, defaults otherwise ("~" expanded there)
 _claude_home=$(_cfg_value claude_default_config_dir)
 _claude_home2=$(_cfg_value claude_personal2_config_dir)
@@ -460,6 +461,27 @@ else
   fi
   unset _codex_work
 fi
+# Konflux login (work profile): the browser login is an owner step; only query the current session here.
+if [[ -n "$CONTAINER" ]]; then
+  :  # the host's oc session, not the container's
+elif [[ "$profile" != "work" || -z "$_konflux_api_url" ]]; then
+  record "konflux-login" "PASS" "not applicable (personal profile or dotfiles_konflux_api_url unset)"
+elif ! command -v oc &>/dev/null; then
+  record "konflux-login" "SKIP" "oc not installed"
+else
+  # --show-server only reads the kubeconfig; whoami asks the server, so an expired token counts as logged out
+  _konflux_server=$(${_timeout_bin:+"$_timeout_bin" 10} oc whoami --show-server </dev/null 2>/dev/null) || _konflux_server=
+  if [[ -n "$_konflux_server" && "${_konflux_server%/}" != "${_konflux_api_url%/}" ]]; then
+    record "konflux-login" "WARN" "current oc context is $_konflux_server, not Konflux ($_konflux_api_url): run konflux-login"
+  elif [[ -n "$_konflux_server" ]] && \
+      ${_timeout_bin:+"$_timeout_bin" 10} oc whoami --request-timeout=5s </dev/null &>/dev/null; then
+    record "konflux-login" "PASS"
+  else
+    record "konflux-login" "WARN" "not logged in to Konflux ($_konflux_api_url): run konflux-login"
+  fi
+  unset _konflux_server
+fi
+unset _konflux_api_url
 # Jira through acli (wherever acli_site is set: by default on the work profile only): the claude role logs it in from
 # vault_acli_api_token. `acli jira auth status` shows the site and account, never the token.
 if [[ -z "$_acli_site" ]]; then

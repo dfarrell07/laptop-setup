@@ -13,6 +13,8 @@
 # - Fork remotes are HTTPS too: pushes use gh's credentials, so agents can push to your forks; `git pushsk` pushes
 #   over SSH (YubiKey touch). make repos converts an existing SSH fork remote to the URL listed here.
 # - depth: 1 for reference-only repos; omit it where you rebase or push branches.
+# - link: ~/konflux/<name> (the only allowed root) for a compatibility symlink to the clone once it exists.
+#   ~/konflux is created mode 0700 if missing; existing paths, and a symlinked ~/konflux, are kept with a WARNING.
 # - hooks: true on your own repos that ship .githooks: the global git hooks chain to them (never on upstream repos).
 #   They run from whatever branch is checked out (a contributor's PR branch too), as make install-hooks would.
 #   Their hooks must not call the global hook of the same name (it would chain back to them); a repo that needs

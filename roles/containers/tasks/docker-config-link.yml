@@ -1,0 +1,78 @@
+---
+# ~/.docker/config.json -> the Podman auth file. Never replaces an existing config, never follows a symlinked
+# ~/.docker (the link would land wherever it points) and never changes the mode of an existing ~/.docker.
+- name: Inspect the Docker config directory without following it
+  ansible.builtin.stat:
+    path: "{{ ansible_facts['user_dir'] }}/.docker"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: _containers_docker_dir_stat
+
+- name: Warn about a Docker config directory that is not a plain directory
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ ansible_facts['user_dir'] }}/.docker is {{ 'a symlink' if _containers_docker_dir_stat.stat.islnk
+      else 'not a directory' }}; not linking its config.json to {{ containers_auth_file }}. Tools reading
+      ~/.docker/config.json (oc image extract, SRM preflight) will not see the podman logins.
+  when:
+    - _containers_docker_dir_stat.stat.exists
+    - _containers_docker_dir_stat.stat.islnk or not _containers_docker_dir_stat.stat.isdir
+
+- name: Docker config link in a plain or missing ~/.docker
+  when: >-
+    not _containers_docker_dir_stat.stat.exists or
+    (_containers_docker_dir_stat.stat.isdir and not _containers_docker_dir_stat.stat.islnk)
+  block:
+    - name: Inspect Docker registry config without following it
+      ansible.builtin.stat:
+        path: "{{ ansible_facts['user_dir'] }}/.docker/config.json"
+        follow: false
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: _containers_docker_config_stat
+
+    - name: Warn about a separate Docker registry config
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: {{ ansible_facts['user_dir'] }}/.docker/config.json already exists and does not link to
+          {{ containers_auth_file }}. Tools reading it (oc image extract, SRM preflight) will not see the podman logins.
+          To fix it, move or remove that path and re-run make containers to create the symlink.
+      when:
+        - _containers_docker_config_stat.stat.exists
+        - >-
+          not (_containers_docker_config_stat.stat.islnk | default(false)) or
+          _containers_docker_config_stat.stat.lnk_target | default('') != containers_auth_file
+
+    # Re-stat after vault login: the auth file may not have existed at the start of the role.
+    - name: Inspect registry auth file after logins
+      ansible.builtin.stat:
+        path: "{{ containers_auth_file }}"
+        follow: true
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: _containers_link_auth_stat
+      when: not _containers_docker_config_stat.stat.exists
+
+    - name: Create the Docker config directory
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.docker"
+        state: directory
+        mode: "0700"
+      when:
+        - not _containers_docker_dir_stat.stat.exists
+        - _containers_link_auth_stat.stat.isreg | default(false)
+
+    - name: Link Docker config to registry auth file
+      ansible.builtin.file:
+        src: "{{ containers_auth_file }}"
+        dest: "{{ ansible_facts['user_dir'] }}/.docker/config.json"
+        state: link
+        follow: false
+        force: false
+      when:
+        - not _containers_docker_config_stat.stat.exists
+        - _containers_link_auth_stat.stat.isreg | default(false)

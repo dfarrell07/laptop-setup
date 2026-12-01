@@ -19,6 +19,20 @@
       Fix: omit git_repos_base_dir or set it under {{ ansible_facts['user_dir'] }} (e.g. ~/src).
   tags: [always]
 
+- name: Assert repository link paths are safe
+  ansible.builtin.assert:
+    that:
+      # A fixed root, not a denylist: a link elsewhere could put a clone on PATH (~/bin), into a repo's .githooks or
+      # .claude, or over a config file. Mirrors LINK_PATTERN in scripts/parse-config.py; add a root in reviewed code.
+      - item.link is string
+      - item.link is match('^~/konflux/[A-Za-z0-9][A-Za-z0-9._-]*\Z')
+    fail_msg: >-
+      SECURITY: repository link must be ~/konflux/<name> (letters, digits, . _ -; no leading dot or slash).
+  loop: "{{ git_repos_list | selectattr('link', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.dest }}"
+  tags: [always]
+
 - name: Check gh auth status
   ansible.builtin.command:
     cmd: gh auth status
@@ -296,6 +310,17 @@
       {{ git_repos_clone_results.results | default([])
          | rejectattr('failed', 'equalto', true)
          | map(attribute='item.dest') | list }}
+
+- name: Create repository compatibility links
+  ansible.builtin.include_tasks: link.yml
+  vars:
+    _git_repos_link_path: "{{ item.link | regex_replace('^~/', ansible_facts['user_dir'] ~ '/') }}"
+    _git_repos_link_target: "{{ git_repos_base_dir }}/{{ item.dest }}"
+  loop: >-
+    {{ git_repos_filtered | selectattr('link', 'defined')
+       | selectattr('dest', 'in', git_repos_available_dests) | list }}
+  loop_control:
+    label: "{{ item.dest }}"
 
 # A repo whose entry dropped `depth` (it became one you push to) keeps its shallow, single-branch clone, since the
 # clone task never updates existing checkouts: deepen it and track every branch, as a fresh full clone would.
