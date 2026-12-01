@@ -820,6 +820,20 @@ if $IS_LINUX && [[ -z "$CONTAINER" && -x "${SMOKE_NETBIRD:-/usr/bin/netbird}" ]]
   unset _ts_peers _ts_bad _ip
 fi
 
+# Connections a VPN route change stranded: opened before NetBird (or Tailscale) routed their peer into the tunnel,
+# they still carry the old interface's source address and the tunnel drops them. Chrome keeps such a connection
+# pooled, so a site behind it (Jira's SSO after `netbird up`) hangs while curl and new browsers work.
+if $IS_LINUX && [[ -z "$CONTAINER" ]] && { [[ -x "${SMOKE_NETBIRD:-/usr/bin/netbird}" ]] || command -v tailscale &>/dev/null; }; then
+  _vs_rc=0
+  _vs_out=$("${SMOKE_VPN_STRANDED:-$SCRIPT_DIR/../roles/dotfiles/files/vpn-stranded}" 2>&1) || _vs_rc=$?
+  case $_vs_rc in
+    0) record "vpn-stranded-connections" "PASS" ;;
+    1) record "vpn-stranded-connections" "FAIL" "connections stranded by a VPN route change (they hang): $(tr '\n' ';' <<<"$_vs_out" | sed 's/;$//'). Chrome: chrome://net-internals/#sockets, Flush socket pools (or restart Chrome); restart other listed apps" ;;
+    *) record "vpn-stranded-connections" "SKIP" "${_vs_out:-vpn-stranded failed}" ;;
+  esac
+  unset _vs_rc _vs_out
+fi
+
 # The packages role makes the login user Tailscale's operator (tailscale up/set without sudo) unless
 # packages_tailscale_operator is ''. With tailscaled down nothing is read (the tailscale check reports it).
 if $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY && command -v tailscale &>/dev/null; then

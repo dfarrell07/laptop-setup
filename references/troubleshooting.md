@@ -183,7 +183,14 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
   in the default zone. The `Assert trusted zone incompatible with CSB hardening` task fails the run when the default zone is `trusted`;
   move the host to `public` or `FedoraWorkstation` (or set `system_firewall_manage_zone: true`) before re-running.
 - **NetBird from the shell (Linux, where installed):** `nb` (`netbird up`; an expired login opens the browser for SSO),
-  `nbd` (down), `nbs` (status). After up, `nb` names Tailscale peers that NetBird's routes now shadow (see the next item).
+  `nbd` (down), `nbs` (status). After up, `nb` waits for NetBird's routes, then names connections they stranded and Tailscale
+  peers they shadow (see the next two items).
+- **A site hangs after NetBird comes up (Jira, SSO), while curl and new browsers work:** NetBird adds some routes on demand,
+  after its DNS answers for an address (Red Hat SSO's Akamai addresses), so a connection opened over Wi-Fi in that gap keeps
+  the Wi-Fi source address once the route moves its peer into `wt0`, and the tunnel drops it. Chrome reuses such a pooled
+  connection, so the page hangs. It is not a Tailscale conflict: `tailscale down` only seems to fix it because an address
+  change makes Chrome drop its socket pools. `vpn-stranded` (and the smoke check `vpn-stranded-connections`) lists the stranded
+  connections; in Chrome open `chrome://net-internals/#sockets` and click Flush socket pools (or restart Chrome or the app).
 - **Tailscale beside IT's NetBird:** both number peers in 100.64.0.0/10 (NetBird uses a /15 inside it, on `wt0`). Tailscale's own
   netfilter rules drop CGNAT-range packets that arrive on any interface but `tailscale0`, which cuts NetBird peers and NetBird's local
   DNS, so where `/usr/bin/netbird` exists `make packages` runs `tailscale set --netfilter-mode=off` (firewalld trusts `tailscale0`).
