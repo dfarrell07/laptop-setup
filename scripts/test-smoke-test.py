@@ -1108,6 +1108,8 @@ elif opts.get('mark') == '0x1bd00':
     dev = 'wlp1s0'  # NetBird's own sockets skip its table
 elif peer.startswith(('23.48.', '10.', '2600:1408:')):
     dev = 'wt0'
+elif peer.startswith('2606:dead:'):
+    sys.exit(2)  # no route at all (a router advertisement ran out)
 elif peer == '1.1.1.1':
     dev = 'enp0s31f6'  # a dock on the same LAN took the default route
 elif peer.startswith('100.98.'):
@@ -1136,6 +1138,7 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             'tcp 0 0 192.168.86.38:41008 23.48.1.1:443 uid:0 cgroup:/system.slice/netbird.service',
             'tcp 0 0 192.168.86.38:41009 1.1.1.1:443 users:(("chrome",pid=7,fd=34)) uid:1000',  # Wi-Fi to dock: works
             'tcp 0 0 [fd77::bbbb]%wlp1s0:41012 [2600:1408::5]:443 uid:1000',  # bound to Wi-Fi: stays there
+            'tcp 0 0 [fd77::bbbb]:41013 [2606:dead::1]:443 uid:1000',  # Wi-Fi lost its route: not a VPN question
             'tcp 0 0 192.168.86.38:41007 192.168.86.38:8080 uid:1000',
         ]
         with tempfile.TemporaryDirectory() as directory:
@@ -1160,6 +1163,11 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
                 'chrome tcp 2600:1408:ec00:a::1727:ae86 wlp1s0 -> wt0'])
             result = run(conns[4:])
             self.assertEqual((result.returncode, result.stdout), (0, ''), result.stderr)
+            # NetBird withdrew its routes (reconnecting): a wt0 connection now routes out of Wi-Fi. It is listed, but
+            # as exit 3, which the smoke check reports as a WARN rather than the stranded-into-a-tunnel FAIL.
+            result = run(conns[4:] + ['tcp 0 0 100.90.115.235:34200 8.8.4.4:389 uid:980'])
+            self.assertEqual((result.returncode, result.stdout),
+                             (3, '? tcp 8.8.4.4 wt0 -> wlp1s0 (tunnel route gone)\n'), result.stderr)
 
     def test_vpn_stranded_smoke_check(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
@@ -1185,6 +1193,9 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             self.assertTrue(out.startswith('vpn-stranded-connections FAIL connections stranded by a VPN route change'
                                            ' (they hang): chrome tcp 23.48.104.40 wlp1s0 -> wt0;chrome udp'), out)
             self.assertIn('chrome://net-internals/#sockets', out)
+            out = run(3, '? tcp 10.4.224.2 wt0 -> wlp1s0\n')
+            self.assertTrue(out.startswith('vpn-stranded-connections WARN VPN connections whose tunnel routes are gone'), out)
+            self.assertIn('? tcp 10.4.224.2 wt0 -> wlp1s0', out)
             self.assertEqual(run(2, 'vpn-stranded: needs ss and ip'),
                              'vpn-stranded-connections SKIP vpn-stranded: needs ss and ip')
 

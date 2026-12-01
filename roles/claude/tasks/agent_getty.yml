@@ -146,14 +146,28 @@
 # the others, and stop it when agy/personal leaves the list. It needs agy to be signed in; until then this warns.
 - name: Antigravity remote-control daemon
   when: not (system_is_container)
+  # A signed-out agy opens a browser sign-in on every call; an Ansible run must never do that. So agy runs only where
+  # agent-getty uses it (agy/personal listed, or a daemon it started and must stop: the marker file), with a timeout,
+  # and on Linux with empty display variables (not unset: libwayland falls back to wayland-0) and a refusing BROWSER.
+  # macOS's `open` ignores those, which is why the probe is not run unconditionally.
+  environment:
+    DISPLAY: ""
+    WAYLAND_DISPLAY: ""
+    BROWSER: /bin/false
   vars:
     # the antigravity role's install path, off Ansible's PATH
     _getty_agy_bin: "{{ antigravity_bin_dir | default(ansible_facts['user_dir'] ~ '/.local/bin') }}/agy"
+    _getty_agy_marker: "{{ ansible_facts['user_dir'] }}/.local/state/agent-getty/agy-daemon"
   block:
     - name: Check for agy
       ansible.builtin.stat:
         path: "{{ _getty_agy_bin }}"
       register: _getty_agy_installed
+
+    - name: Check whether agent-getty started the Antigravity daemon
+      ansible.builtin.stat:
+        path: "{{ _getty_agy_marker }}"
+      register: _getty_agy_marked
 
     - name: Read the Antigravity remote-control daemon status
       ansible.builtin.command:
@@ -162,7 +176,10 @@
       changed_when: false
       failed_when: false
       check_mode: false  # read-only probe
-      when: _getty_agy_installed.stat.exists
+      timeout: 60
+      when:
+        - _getty_agy_installed.stat.exists
+        - "'agy/personal' in agent_getty_pairs or _getty_agy_marked.stat.exists"
 
     - name: Start the Antigravity remote-control daemon
       ansible.builtin.command:
@@ -170,10 +187,28 @@
       register: _getty_agy_start
       changed_when: _getty_agy_start.rc == 0
       failed_when: false
+      timeout: 60
       when:
         - "'agy/personal' in agent_getty_pairs"
         - _getty_agy.rc | default(1) == 0  # agy installed (the antigravity role runs later: a first run starts it next time)
         - "'Daemon status: active' not in _getty_agy.stdout | default('')"
+
+    - name: Record that agent-getty manages the Antigravity daemon
+      when:
+        - "'agy/personal' in agent_getty_pairs"
+        - _getty_agy.rc | default(1) == 0
+      block:
+        - name: Create the agent-getty state directory
+          ansible.builtin.file:
+            path: "{{ _getty_agy_marker | dirname }}"
+            state: directory
+            mode: "0700"
+
+        - name: Write the Antigravity daemon marker
+          ansible.builtin.copy:
+            content: ""
+            dest: "{{ _getty_agy_marker }}"
+            mode: "0600"
 
     # Only the daemon agent-getty registered (its name), never one the owner started by hand; stopped even when inactive
     # (signed out, crashed), since stop also unregisters its service
@@ -183,11 +218,22 @@
       register: _getty_agy_stop
       changed_when: _getty_agy_stop.rc == 0
       failed_when: false
+      timeout: 60
       when:
         - "'agy/personal' not in agent_getty_pairs"
         - _getty_agy.rc | default(1) == 0
         - >-
           _getty_agy.stdout | default('') is search('(?m)^Instance name: ' ~ agent_getty_host ~ '-agy-personal( |$)')
+
+    - name: Forget the Antigravity daemon marker (agy/personal removed, daemon stopped or not ours)
+      ansible.builtin.file:
+        path: "{{ _getty_agy_marker }}"
+        state: absent
+      when:
+        - "'agy/personal' not in agent_getty_pairs"
+        - _getty_agy_marked.stat.exists
+        - _getty_agy.rc | default(1) == 0
+        - _getty_agy_stop.rc | default(0) == 0
 
     - name: Warn if the Antigravity remote-control daemon did not start
       ansible.builtin.debug:
