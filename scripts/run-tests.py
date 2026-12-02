@@ -10,6 +10,7 @@ import argparse
 import ast
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
+import re
 import subprocess
 import sys
 import time
@@ -38,7 +39,10 @@ def split(command):
 
 def run(command):
     start = time.monotonic()
-    result = subprocess.run(command, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    # `python3 -I` ignores PYTHONDONTWRITEBYTECODE (set below), so a suite that imports a script with
+    # spec_from_file_location would write scripts/__pycache__ mid-run, which test-checkout-guard refuses: add -B.
+    shell = re.sub(r'(\bpython3(?:\.\d+)?) -I ', r'\1 -I -B ', command)
+    result = subprocess.run(shell, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             check=False)
     return command, result.returncode, time.monotonic() - start, result.stdout
 
