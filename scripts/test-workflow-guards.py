@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -32,6 +33,21 @@ class WorkflowGuardTests(unittest.TestCase):
         # The backstop for make test-scripts: a missed call in a file that pins others still gets the CI script there
         runner = (ROOT / 'scripts/run-tests.py').read_text(encoding='utf-8')
         self.assertRegex(runner, r"os\.environ\['ANSIBLE_VAULT_PASSWORD_FILE'\] = .*\n.*'vault-pass-ci\.sh'")
+
+    def test_the_runner_keeps_isolated_suites_from_writing_bytecode(self):
+        """python3 -I ignores PYTHONDONTWRITEBYTECODE, so a suite importing a script would leave __pycache__ in the
+        checkout mid-run (test-checkout-guard refuses it); run-tests.py adds -B to every python3 -I command."""
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / 'mod.py').write_text('VALUE = 1\n')
+            (work / 'suite.py').write_text('import importlib.util, sys\n'
+                                           f'spec = importlib.util.spec_from_file_location("mod", {str(work / "mod.py")!r})\n'
+                                           'spec.loader.exec_module(importlib.util.module_from_spec(spec))\n')
+            result = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/run-tests.py'), '--jobs', '1',
+                                     f'{sys.executable} -I {work / "suite.py"}'],
+                                    capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse((work / '__pycache__').exists(), 'run-tests.py let a python3 -I suite write bytecode')
 
     def test_every_top_level_path_runs_molecule_or_is_listed_as_skippable(self):
         steps = yaml.safe_load((ROOT / '.github/workflows/molecule.yml').read_text())['jobs']['changes']['steps']
