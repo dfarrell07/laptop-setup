@@ -1526,7 +1526,7 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             cli = home / '.claude/plugins/marketplaces/claude-skills/skills/delegate/scripts/delegate-cli'
 
             def run():
-                script = 'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\nSYSTEM_ONLY=false\n' + source[start:end]
+                script = 'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\nSYSTEM_ONLY=false CONTAINER= _claude_home=\n' + source[start:end]
                 return subprocess.run(['bash', '-eu', '-o', 'pipefail', '-c', script], capture_output=True, text=True,
                                       env=dict(os.environ, HOME=directory)).stdout.strip()
             self.assertTrue(run().startswith('delegate-command WARN ' + directory + '/.local/bin/delegate missing'))
