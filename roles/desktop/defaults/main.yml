@@ -304,6 +304,9 @@ desktop_macos_key_repeat: "{{ [((1000 / (desktop_wm_repeat_rate | int)) / 15) | 
 desktop_macos_initial_key_repeat: "{{ [((desktop_wm_repeat_delay | int) / 15) | round | int, 1] | max }}"
 desktop_macos_dark_mode: true  # Dark appearance, like Adwaita-dark on Linux (applies after logout); false leaves it unmanaged
 desktop_macos_dock_autohide: true  # tiling-WM layout: the Dock stays out of the way
+# Terminal.app "When the shell exits" in its default and startup profiles: 0 close the window (Ctrl-D or exit closes it,
+# as in Ghostty and Alacritty), 1 close if the shell exited cleanly, 2 don't close; '' leaves Terminal's choice alone
+desktop_macos_terminal_shell_exit_action: 0
 desktop_macos_screenshot_dir: "{{ ansible_facts['user_dir'] }}/Pictures"  # Linux grim writes here too
 
 desktop_macos_tiling_wm: "{{ desktop_environment == 'aerospace' }}"

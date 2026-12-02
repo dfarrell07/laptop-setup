@@ -2,6 +2,7 @@
 """Exercise real AeroSpace seed/migration tasks without touching the real home."""
 import copy
 import os
+import plistlib
 from pathlib import Path
 import re
 import shutil
@@ -464,6 +465,56 @@ esac
         result = play([dict(validate, vars={'desktop_macos_stay_unlocked': 'atuo'})])  # a typo stops the run
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('must be auto, true or false, not atuo', result.stdout)
+
+
+    def test_terminal_app_closes_the_window_when_the_shell_exits(self):
+        production = yaml.safe_load((ROOT / 'roles/desktop/tasks/main.yml').read_text())
+        tasks = [t for t in production if t.get('name') in ('Set what Terminal.app does when the shell exits (macOS)',
+                                                           'Warn about Terminal.app profiles not saved yet (macOS)')]
+        self.assertEqual(len(tasks), 2)
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            store = home / 'terminal.plist'
+            stub = home / 'defaults'  # export prints the stored domain, import replaces it, as /usr/bin/defaults does
+            stub.write_text('#!/bin/sh\ncase $1 in export) cat "$STORE";; import) cat > "$STORE";; *) exit 2;; esac\n')
+            stub.chmod(0o755)
+            store.write_bytes(plistlib.dumps({
+                'Default Window Settings': 'Clear Dark', 'Startup Window Settings': 'Pro', 'Other': True,
+                'Window Settings': {'Clear Dark': {'name': 'Clear Dark', 'Font': b'\x00archived'},
+                                    'Pro': {'shellExitAction': 2}, 'Grass': {'shellExitAction': 2}}}))
+            play = home / 'test.yml'
+
+            def run(*extra, action=0):
+                play.write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': True, 'vars': {
+                    'role_path': str(ROOT / 'roles/desktop'), 'is_macos': True,
+                    'desktop_macos_terminal_shell_exit_action': action},
+                    'tasks': tasks}]))
+                result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(play), *extra], cwd=ROOT,
+                                        env=dict(os.environ, LAPTOP_SETUP_DEFAULTS=str(stub), STORE=str(store),
+                                                 ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')),
+                                        capture_output=True, text=True, timeout=max(120, TEST_TIMEOUT))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                return re.findall(r'changed=(\d+)', result.stdout)[-1], result.stdout
+
+            before = store.read_bytes()
+            self.assertEqual(run('--check')[0], '1')
+            self.assertEqual(store.read_bytes(), before)  # a dry run writes nothing
+            self.assertEqual(run()[0], '1')
+            prefs = plistlib.loads(store.read_bytes())
+            self.assertEqual(prefs['Window Settings']['Clear Dark'],
+                             {'name': 'Clear Dark', 'Font': b'\x00archived', 'shellExitAction': 0})  # data kept
+            self.assertEqual(prefs['Window Settings']['Pro'], {'shellExitAction': 0})
+            self.assertEqual(prefs['Window Settings']['Grass'], {'shellExitAction': 2})  # not default or startup
+            self.assertTrue(prefs['Other'])
+            self.assertEqual(run()[0], '0')
+            prefs['Startup Window Settings'] = 'Homebrew'  # built in, never saved: reported, not created
+            store.write_bytes(plistlib.dumps(prefs))
+            changed, out = run()
+            self.assertEqual(changed, '0')
+            self.assertIn('Terminal.app has not saved profile(s) Homebrew', out)
+            self.assertNotIn('Homebrew', plistlib.loads(store.read_bytes())['Window Settings'])
+            run(action='')  # '' leaves Terminal alone
+            self.assertEqual(plistlib.loads(store.read_bytes()), prefs)
 
 
 if __name__ == '__main__':
