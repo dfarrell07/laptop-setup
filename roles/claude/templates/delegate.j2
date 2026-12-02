@@ -1,0 +1,12 @@
+#!/bin/sh
+# {{ ansible_managed }}
+# delegate: hand self-contained work to agents on other models and accounts (claude-skills `delegate` skill).
+# Runs only the copy in the claude-skills marketplace clone, which Claude keeps current (autoUpdate); never
+# another copy found on PATH or in the working directory.
+cli='{{ claude_default_config_dir }}/plugins/marketplaces/claude-skills/skills/delegate/scripts/delegate-cli'
+if [ ! -x "$cli" ]; then
+  echo "delegate: $cli is missing: start claude once, which installs the claude-skills marketplace" \
+    "that make apply CHUNK=agents declares" >&2
+  exit 127
+fi
+exec "$cli" "$@"

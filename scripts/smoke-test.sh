@@ -2070,6 +2070,23 @@ fi
 unset _browser_cli _browser_cli_dl _bc_home1 _bc_home2 _bc_home2_off _bc_chrome
 
 
+# delegate (agent-baseline.md names it for every agent CLI) runs only the claude-skills marketplace clone's copy
+if ! $SYSTEM_ONLY; then
+  _dlg_cli="$HOME/.claude/plugins/marketplaces/claude-skills/skills/delegate/scripts/delegate-cli"
+  if [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
+    record "delegate-command" "SKIP" "user scope is unreachable under sudo; re-run: make smoke-test-user"
+  elif [[ ! -x "$HOME/.local/bin/delegate" ]]; then
+    record "delegate-command" "WARN" "$HOME/.local/bin/delegate missing — run: make apply CHUNK=agents NOSUDO=1"
+  elif [[ ! -x "$_dlg_cli" ]]; then
+    record "delegate-command" "WARN" "the claude-skills marketplace clone has no delegate-cli: start claude once to install it"
+  elif ! "$HOME/.local/bin/delegate" --help &>/dev/null; then
+    record "delegate-command" "FAIL" "delegate --help failed: $_dlg_cli"
+  else
+    record "delegate-command" "PASS"
+  fi
+  unset _dlg_cli
+fi
+
 # --- Notes repo (transcrypt-encrypted) ---
 if [[ -d "$_notes_dir/.git" ]]; then
   record "notes-repo" "PASS"
