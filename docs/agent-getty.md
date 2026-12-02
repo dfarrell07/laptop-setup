@@ -34,7 +34,7 @@ manager.
 - Pairs and their accounts mirror the shell launchers: `claude-personal` (`cper`), `claude-personal2` (`cper2`),
   `codex-work` (`owork`), `codex-personal` (`oper`). Claude daemons get `--permission-mode` from `claude_default_mode`
   and the name `<host>-<pair>`; Claude's trust question for `agent_getty_dir` (default `~`) is answered, since that folder is
-  the owner's choice.
+  the owner's choice, and so is a profile's first "Enable Remote Control?", which is what a getty is for.
 - Linux: systemd user template `agent-getty@<pair>.service`, `Restart=always` every 30 s and no
   start limit, `WantedBy=default.target`: it starts at login, or at boot where the system role enabled linger. macOS: LaunchAgent
   `com.<user>.claude-getty-<pair>` (`RunAtLoad`, `KeepAlive`, `ThrottleInterval` 30, Homebrew on `PATH`); LaunchAgents
@@ -74,6 +74,21 @@ manager.
   socket (account variables stripped, trust answered, a duplicate run adopts, the run exits when the daemon ends).
 - This laptop, with the rendered files and without rebooting or logging out: the unit starts the daemon, it shows in
   Remote Control, killing it brings it back, and stopping the unit stops it.
+
+## At boot on a Mac
+
+- **A Mac's gettys start at login, and with FileVault the unlock is the login.** FileVault keeps the disk locked
+  until a user's password is entered at the start-up screen. Entering it unlocks the disk and logs that user in, so
+  the LaunchAgents start then. For a restart you plan, `sudo fdesetup authrestart` unlocks the next start-up itself,
+  so the Mac comes back with no one at it. After a power cut (`pmset autorestart` turns it back on) it waits at the
+  FileVault screen, so someone has to enter the password there.
+- **Why not a LaunchDaemon before login:** Claude keeps its claude.ai login in the login Keychain, which stays locked
+  until the user logs in, so a daemon started earlier reports "not logged in". Remote Control refuses a `claude
+  setup-token` token. A second copy of the login outside the Keychain would refresh on its own and log the other
+  copy out. Turning FileVault off would allow automatic login at boot, at the cost of an unencrypted disk; that is
+  the owner's call, not a default.
+- **Checks:** `make verify CHUNK=agents` (`agent-getty`: each pair runs, and a Claude pair's daemon shows Connected);
+  `agent-getty ls`; `agent-getty attach claude-personal`.
 
 ## Sessions after a restart
 

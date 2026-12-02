@@ -1816,6 +1816,31 @@ fi
 if (( ${#_rc_bad[@]} == 0 )); then record "claude-remote-control" "PASS"
 else record "claude-remote-control" "WARN" "$(IFS=';'; echo "${_rc_bad[*]}")"; fi
 unset _csi_dirs _claude_extra_dirs _rc_bad _f _rc_homes _cd _claude_home _claude_home2 _claude_home2_off
+# agent-getty (docs/agent-getty.md): each pair agent_getty_pairs lists runs in its tmux server, and a Claude pair's
+# daemon's status line shows Connected to Remote Control. agy runs its own daemon, and the pairs not possible yet are
+# skipped. On Linux the unit keeps tmux's sockets in $XDG_RUNTIME_DIR/tmux (agent-getty@.service), which only
+# interactive shells export: set it here too, for ssh, cron and make verify.
+_getty_bad=()
+_getty_tmux=(env)
+$IS_LINUX && _getty_tmux=(env "TMUX_TMPDIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/tmux")
+_getty_n=0
+while IFS= read -r _gp; do
+  case $_gp in claude/personal | claude/personal2 | codex/work | codex/personal) ;; *) continue ;; esac
+  _gp=${_gp/\//-}
+  _getty_n=$((_getty_n + 1))
+  if ! command -v tmux &>/dev/null; then _getty_bad+=("$_gp: tmux not installed"); continue; fi
+  if ! "${_getty_tmux[@]}" tmux -L "agent-getty-$_gp" -f /dev/null has-session -t "=getty-$_gp" 2>/dev/null; then
+    _getty_bad+=("$_gp not running (its service restarts it every 30 s; see agent-getty-$_gp.log)")
+  elif [[ $_gp == claude-* ]] &&
+    ! "${_getty_tmux[@]}" tmux -L "agent-getty-$_gp" -f /dev/null capture-pane -p -t "=getty-$_gp:" 2>/dev/null |
+      grep -q '✔.* Connected ·'; then
+    _getty_bad+=("$_gp runs but is not Connected to Remote Control (agent-getty attach $_gp)")
+  fi
+done < <(_cfg_list agent_getty_pairs)
+if (( ${#_getty_bad[@]} )); then record "agent-getty" "WARN" "$(IFS=';'; echo "${_getty_bad[*]}")"
+elif (( _getty_n )); then record "agent-getty" "PASS"
+else record "agent-getty" "PASS" "no pairs in agent_getty_pairs"; fi
+unset _getty_bad _getty_n _gp _getty_tmux
 if [[ -d "$HOME/.claude-personal" ]]; then
   record "claude-retired-home" "WARN" "$HOME/.claude-personal is no longer managed (no 0700 tmpfiles rule); review and remove it"
 fi
