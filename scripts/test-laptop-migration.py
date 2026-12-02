@@ -53,7 +53,7 @@ def failed_task(name):
 class MigrationTests(unittest.TestCase):
     def test_codex_model_overrides_are_validated_before_account_writes(self):
         for variable in ['codex_work_model', 'codex_personal_model']:
-            for invalid in [None, False, 123, '', '   ', 'custom-\x00-model', 'custom-\x1f-model', 'custom-\x7f-model', 'custom-\n[profiles.x]-model', 'custom-\t-model']:
+            for invalid in [None, False, 123, '   ', 'custom-\x00-model', 'custom-\x1f-model', 'custom-\x7f-model', 'custom-\n[profiles.x]-model', 'custom-\t-model']:
                 with self.subTest(variable=variable, invalid=invalid), tempfile.TemporaryDirectory() as name:
                     directory = Path(name)
                     with self.assertRaisesRegex(AssertionError, failed_task('Validate Codex model and reasoning effort settings')):
@@ -223,13 +223,27 @@ class MigrationTests(unittest.TestCase):
             run_play(directory, variables=variables, roles=['codex'])
             config = directory / '.codex/config.toml'
             seeded = tomllib.loads(config.read_text())
-            self.assertEqual((seeded['model'], seeded['approval_policy'], seeded['sandbox_mode']),
-                             ('gpt-6.1-sol', 'never', 'danger-full-access'))
+            # No model: each account's own default, which Codex keeps on its newest model.
+            self.assertEqual((seeded.get('model'), seeded['approval_policy'], seeded['sandbox_mode']),
+                             (None, 'never', 'danger-full-access'))
             instructions = directory / '.codex/AGENTS.md'
             managed = instructions.read_text()
             self.assertIn(BASELINE, managed)
             self.assertEqual(managed, (directory / '.codex-personal/AGENTS.md').read_text())
             self.assertIn('changed=0', run_play(directory, variables=variables, roles=['codex']))
+            # A model this role once seeded and has retired is removed; the personal home's own retired seed too.
+            config.write_text('model = "gpt-6.1-sol"\n\n[profiles.x]\nmodel = "gpt-6.1-sol"\n')
+            personal = directory / '.codex-personal/config.toml'
+            personal.write_text('model = "gpt-6-luna"\nmodel_reasoning_effort = "high"\n')
+            run_play(directory, variables=variables, roles=['codex'])
+            self.assertEqual(tomllib.loads(config.read_text()), {
+                'approval_policy': 'never', 'sandbox_mode': 'danger-full-access',
+                'profiles': {'x': {'model': 'gpt-6.1-sol'}}})
+            self.assertNotIn('model', tomllib.loads(personal.read_text()))
+            # A configured override keeps a retired value it names.
+            config.write_text('model = "gpt-6.1-sol"\n')
+            run_play(directory, variables=dict(variables, codex_work_model='gpt-6.1-sol'), roles=['codex'])
+            self.assertEqual(tomllib.loads(config.read_text())['model'], 'gpt-6.1-sol')
             # config.toml keeps user keys and tables; approval and sandbox are reapplied; agreements re-render.
             config.write_text('approval_policy = "on-request"\nmodel = "user-model"\n\n[projects."/x"]\ntrust_level = "trusted"\n'
                               '\n[profiles.careful]\napproval_policy = "untrusted"\n')
@@ -268,6 +282,14 @@ class MigrationTests(unittest.TestCase):
                 self.assertEqual(run().returncode, 0, original)
                 self.assertEqual(tomllib.loads(config.read_text()),
                                  dict(tomllib.loads(original), approval_policy='never', sandbox_mode='danger-full-access'))
+            # --drop removes a retired seeded value at top level only, and keeps any other value.
+            for original, want in [('model = "old"\nx = 1\n[p]\nmodel = "old"\n', {'x': 1, 'p': {'model': 'old'}}),
+                                   ('model = "mine"\n', {'model': 'mine'}), ('', {})]:
+                config.write_text(original)
+                self.assertEqual(run('--drop=model="old"').returncode, 0, original)
+                self.assertEqual(tomllib.loads(config.read_text()),
+                                 dict(want, approval_policy='never', sandbox_mode='danger-full-access'))
+                self.assertEqual(run('--drop=model="old"').stdout.strip(), 'unchanged')
             # A key-like line inside a multi-line string must not be rewritten.
             original = 'notes = """\napproval_policy = "x"\n"""\n'
             config.write_text(original)
@@ -423,13 +445,16 @@ class MigrationTests(unittest.TestCase):
                 self.assertEqual(sorted(p.name for p in directory.glob('.gemini*')), homes)
                 for home in homes:
                     settings = directory / home / 'antigravity-cli/settings.json'
-                    self.assertEqual(json.loads(settings.read_text()), {
-                        'model': 'Gemini 3.8 Flash (High)', 'trustedWorkspaces': [name + '/src/work repo'],
-                        'verbosity': 'low'})
+                    self.assertEqual(json.loads(settings.read_text()), {  # no model: agy's own default
+                        'trustedWorkspaces': [name + '/src/work repo'], 'verbosity': 'low'})
                     self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
                     self.assertEqual((directory / home).stat().st_mode & 0o777, 0o700)
                     self.assertEqual((directory / home / 'antigravity-cli').stat().st_mode & 0o777, 0o700)
                 user_edit = directory / '.gemini/antigravity-cli/settings.json'
+                # The retired seed is removed, the rest of agy's file kept; a model chosen in agy stays.
+                user_edit.write_text('{"model": "Gemini 3.8 Flash (High)", "verbosity": "high"}')
+                run_play(directory, variables=variables, roles=['antigravity'])
+                self.assertEqual(json.loads(user_edit.read_text()), {'verbosity': 'high'})
                 user_edit.write_text('{"model": "user choice"}')
                 self.assertIn('changed=0', run_play(directory, variables=variables, roles=['antigravity']))
                 self.assertEqual(user_edit.read_text(), '{"model": "user choice"}')
@@ -912,6 +937,8 @@ notes && print -r -- "PWD:$PWD"
             defaults = yaml.safe_load((ROOT / 'roles/dotfiles/defaults/main.yml').read_text())
             defaults.update({'ansible_managed': 'test', 'ansible_facts': {'user_dir': name, 'system': 'Linux'},
                              'profile': 'work', 'packages_gotoolchain': 'local', 'antigravity_personal2_enabled': True,
+                             # rendering only: a real work machine is refused these by pre_flight_checks
+                             'claude_personal2_instance_enabled': True,
                              'claude_runtime_config_dir': name + "/runtime path's config",
                              'claude_work_config_dir': name + "/work account's config",
                              'notes_repo_path': name + '/notes'})

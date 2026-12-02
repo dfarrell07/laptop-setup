@@ -528,6 +528,30 @@ class SmokeTests(unittest.TestCase):
             self.assertEqual(run('_agy_personal2=no; CONTAINER=dev'), '')
             self.assertEqual(run('_agy_personal2=no; IS_LINUX=false'), '')
 
+    def test_machine_facts_and_personal2_homes_on_work_machines(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('# Machine facts for runtime tools')
+        end = source.index('  unset _mj\nfi\n', start) + len('  unset _mj\nfi\n')
+        with tempfile.TemporaryDirectory() as home:
+            def run(prelude):
+                result = subprocess.run(['bash', '-eu', '-o', 'pipefail', '-c',
+                    'record() { printf "%s %s\\n" "$1" "$2"; }; CONTAINER=; SYSTEM_ONLY=false; ' + prelude + '\n'
+                    + source[start:end]], env=dict(os.environ, HOME=home), capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.strip().splitlines()
+
+            self.assertEqual(run('profile=work'), ['machine-facts WARN', 'personal2-homes PASS'])
+            facts = Path(home) / '.local/share/laptop-setup'
+            facts.mkdir(parents=True)
+            (facts / 'machine.json').write_text('{\n  "profile": "work"\n}\n')
+            self.assertEqual(run('profile=work'), ['machine-facts PASS', 'personal2-homes PASS'])
+            self.assertEqual(run('profile=personal'), ['machine-facts WARN'])
+            (Path(home) / '.claude-per2').mkdir()
+            self.assertEqual(run('profile=work'), ['machine-facts PASS', 'personal2-homes WARN'])
+            (facts / 'machine.json').write_text('{"profile": "personal"}\n')
+            self.assertEqual(run('profile=personal'), ['machine-facts PASS'])  # the home belongs there
+            self.assertEqual(run('profile=work; CONTAINER=dev'), [])
+
     def test_macos_remote_access_needs_the_key_policy_and_mosh_firewall_rule(self):
         """Remote Login never counts as fine without the key-only policy; it waits for authorized_keys."""
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
@@ -1674,6 +1698,7 @@ class ConfigReaderTests(unittest.TestCase):
     # playbook defaults that are not a literal, and why the shell default is right
     NON_LITERAL_DEFAULTS = {
         'desktop_macos_remote_login': 'follows desktop_macos_always_on, which the shell starts from as well',
+        'claude_personal2_instance_enabled': 'follows profile, which the shell applies right after the config block',
     }
 
     class Loader(yaml.SafeLoader):

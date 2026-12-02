@@ -7,7 +7,9 @@
 # config.yml values (set_fact, precedence 19) outrank group_vars (4-5), so a vault_* key here would shadow the
 # encrypted value. common/tasks/pre_flight_checks.yml fails the play if one appears.
 
-# profile: work  # default; set 'personal' on a personal machine (skips work tooling and internal hosts)
+# profile: work  # default; set 'personal' on a personal machine (skips work tooling and internal hosts). Only a personal
+# machine gets the personal2 accounts (cper2, gper2, codex personal2: another person's); the common role records the
+# profile in ~/.local/share/laptop-setup/machine.json for runtime tools such as claude-skills' delegate.
 desktop_environment: CHANGE_ME  # Linux: sway/i3/gnome; macOS: aerospace; set explicitly before provisioning
 # Sway and i3 configs are managed (rewritten with a config.<timestamp>~ backup); hand edits go in
 # ~/.config/{sway,i3}/config.local, which they include and laptop-setup never touches.
@@ -647,16 +649,17 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   antigravity_personal2_enabled: false         (roles/antigravity/defaults) — gper2 and its ~/.gemini-per2 home (Linux);
 #     opt in only where that account is signed in: a logged-out home opens a browser sign-in whenever a tool probes it.
 #     Off does not delete an existing ~/.gemini-per2 (smoke check agy-unused-homes warns): after make backup, move it aside
-#   antigravity_model: Gemini 3.8 Flash (High)  (roles/antigravity/defaults) — seed-only, every account home
+#   antigravity_model: ""                        (roles/antigravity/defaults) — empty: agy's own default; a display name pins new homes
 #   antigravity_verbosity: low                   (roles/antigravity/defaults) — seed-only
 #   antigravity_trusted_workspaces: []           (roles/antigravity/defaults) — seed-only; per-machine absolute paths
 #   codex_install_method: npm                    (roles/codex/defaults) — skip for config-only provisioning
 #   codex_npm_prefix: ~/.npm-global              (roles/codex/defaults) — the one install, fixed: config.yml cannot set it
-#   codex_work_model: gpt-6.1-sol                 (roles/codex/defaults) — seed-only
-#   codex_personal_model: gpt-6-luna              (roles/codex/defaults) — seed-only
+#   codex_work_model: ""                          (roles/codex/defaults) — empty: the account's own newest; a slug pins new homes
+#   codex_personal_model: ""                      (roles/codex/defaults) — as codex_work_model
 #   codex_work_reasoning_effort: medium           (roles/codex/defaults)
 #   codex_personal_reasoning_effort: high         (roles/codex/defaults)
-#   claude_personal2_instance_enabled: true       (roles/claude/defaults)
+#   claude_personal2_instance_enabled: <profile == personal>  (roles/claude/defaults) — cper2's ~/.claude-per2;
+#     refused on a profile: work machine, like antigravity_personal2_enabled and personal2 agent_getty_pairs
 #   claude_extra_config_dirs: []                  (roles/claude/defaults) — more Claude config dirs managed like
 #     the others, e.g. [/Users/<you>/.claude-<name>] (Linux: /home/<you>/...) for a second person's login
 #   dotfiles_claude_launcher_args: [--dangerously-skip-permissions]

@@ -58,6 +58,10 @@ CROSS_ROLE_MIRROR_KEYS = {
         REPO_ROOT / "roles/desktop/defaults/main.yml",
         REPO_ROOT / "roles/packages/defaults/main.yml",
     ],
+    "claude_personal2_instance_enabled": [
+        REPO_ROOT / "roles/claude/defaults/main.yml",
+        REPO_ROOT / "roles/dotfiles/defaults/main.yml",
+    ],
     "antigravity_personal2_enabled": [
         REPO_ROOT / "roles/antigravity/defaults/main.yml",
         REPO_ROOT / "roles/dotfiles/defaults/main.yml",

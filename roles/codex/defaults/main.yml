@@ -11,9 +11,12 @@ codex_work_config_dir: "{{ ansible_facts['user_dir'] }}/.codex"
 codex_personal_config_dir: "{{ ansible_facts['user_dir'] }}/.codex-personal"
 # Re-run `codex login --with-api-key` for the work home even when it is already in API-key mode (key rotation).
 codex_api_key_rotate: false
-codex_work_model: gpt-6.1-sol
+# Empty: no `model` key, so Codex uses each account's own default, which it keeps on that account's newest model.
+# Set one to pin it (seeded into a new config.toml only). A model this role seeded before and has since retired is
+# removed from existing files (_codex_retired_models in tasks/main.yml); any other value is left alone.
+codex_work_model: ""
 codex_work_reasoning_effort: medium
-codex_personal_model: gpt-6-luna
+codex_personal_model: ""
 codex_personal_reasoning_effort: high
 # Applied to config.toml on every run (other keys stay user-owned), so Codex sessions started without the owork/oper
 # launchers (which pass the same values as flags) do not ask for approval either.
