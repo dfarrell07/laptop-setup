@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise CI hook-write detection and Go checksum defaults with real tools."""
+import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -95,6 +96,46 @@ class WorkflowGuardTests(unittest.TestCase):
                     result = subprocess.run(['bash', '-eu', '-c', script], cwd=directory, env=env,
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0 if accepted else 1, result.stderr)
+
+
+def load_runner():
+    spec = importlib.util.spec_from_file_location('run_tests', ROOT / 'scripts/run-tests.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class ScriptTestShardTests(unittest.TestCase):
+    """CI runs make test-scripts as N parallel slices: no suite may fall between them."""
+
+    def listed(self, *args):
+        env = {k: v for k, v in os.environ.items() if k not in ('MAKEFLAGS', 'MFLAGS', 'MAKELEVEL')}
+        result = subprocess.run(['make', '-s', '--no-print-directory', 'test-scripts', 'TEST_LIST=1', *args], cwd=ROOT,
+                                env=env, capture_output=True, text=True, timeout=300)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout.splitlines()
+
+    def test_slices_partition_every_command_list(self):
+        shard = load_runner().shard
+        commands = [f'python3 scripts/test-{n}.py' for n in range(25)] + ['bash x.sh', 'python3 scripts/test-config-parser.py']
+        for count in range(1, 7):
+            with self.subTest(count=count):
+                slices = [shard(commands, index, count) for index in range(1, count + 1)]
+                self.assertEqual(sorted(sum(slices, [])), sorted(commands))
+                self.assertEqual(slices, [shard(commands, index, count) for index in range(1, count + 1)])
+
+    def test_ci_slices_together_run_exactly_the_full_suite_list(self):
+        job = JOBS['script-tests']
+        shards = job['strategy']['matrix']['shard']
+        step = next(s for s in job['steps'] if 'make test-scripts' in s.get('run', ''))
+        count = int(step['env']['SHARDS'])
+        self.assertEqual(shards, list(range(1, count + 1)), 'the matrix must list every slice 1..SHARDS')
+        self.assertIn('script-tests', JOBS['all-checks-pass']['needs'])
+        self.assertIn(f'/{count})', job['name'], 'the job name shows the slice count')
+        full = self.listed()
+        slices = [self.listed(f'SHARD={index}/{count}') for index in range(1, count + 1)]
+        self.assertTrue(all(slices), 'every slice runs something')
+        self.assertEqual(sorted(sum(slices, [])), sorted(full), 'slices must cover each command exactly once')
 
 
 if __name__ == '__main__':

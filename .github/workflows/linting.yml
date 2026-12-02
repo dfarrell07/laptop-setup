@@ -16,6 +16,39 @@ permissions:
   contents: read
 
 jobs:
+  # The longest job comes first: GitHub starts a run's jobs in roughly file order, and runners are scarce.
+  script-tests:
+    name: Script Tests (${{ matrix.shard }}/3)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # make test-scripts in time-balanced slices (scripts/run-tests.py --shard); test-workflow-guards.py
+        # checks that the slices together run every suite.
+        shard: [1, 2, 3]
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up CI environment
+        uses: ./.github/actions/ci-setup
+
+      - name: Install packages the script regression tests run (zsh launchers, age, sway -C)
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes zsh dconf-cli dbus-x11 python3-gi python3-psutil age sway
+
+      - name: Run script regression tests (slice ${{ matrix.shard }})
+        env:
+          SKIP_GPG_VERIFY: "1"
+          SHARD: ${{ matrix.shard }}
+          SHARDS: 3
+        run: make test-scripts SHARD="${SHARD}/${SHARDS}"
+
   ansible-lint:
     name: Ansible Lint
     runs-on: ubuntu-24.04
@@ -118,7 +151,7 @@ jobs:
   shell-checks:
     name: Shell Checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 20  # regression suites take ~10 min on hosted runners
+    timeout-minutes: 10  # the script regression suites run in Script Tests
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -233,18 +266,8 @@ jobs:
               assert {"name", "status", "detail"} <= set(c), "malformed check entry"
           '
 
-      - name: Set up CI environment
-        uses: ./.github/actions/ci-setup
-
-      - name: Install packages the script regression tests run (zsh launchers, age, sway -C)
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes zsh dconf-cli dbus-x11 python3-gi python3-psutil age sway
-
-      - name: Run script regression tests
-        env:
-          SKIP_GPG_VERIFY: "1"
-        run: make test-scripts test-poller
+      - name: Run the queue poller helper tests
+        run: make test-poller
 
   collections-manifest:
     name: Collection Manifest Verification
@@ -908,6 +931,7 @@ jobs:
     timeout-minutes: 5
     if: always()
     needs:
+      - script-tests
       - ansible-lint
       - check-vars-sync
       - shell-checks

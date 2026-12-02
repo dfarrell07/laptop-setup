@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Run test commands in parallel and report each one; exit 1 if any failed.
 
-Usage: run-tests.py [--jobs N] -- 'cmd one' 'cmd two' ...
+Usage: run-tests.py [--jobs N] [--shard K/N] [--list] -- 'cmd one' 'cmd two' ...
 Each command runs in its own shell with its output captured; a failure prints that command's full output. JOBS
 (or --jobs) sets the parallelism, default the CPU count; JOBS=1 runs them one at a time. The test
 suites use private temporary directories, so they are safe to run side by side.
+--shard K/N runs only the K-th of N deterministic, time-balanced slices of the suites (CI runs the slices as
+parallel jobs); --list prints the commands that would run instead of running them.
 """
 import argparse
 import ast
@@ -16,15 +18,53 @@ import sys
 import time
 
 
+# Seconds of test time per suite: medians of the per-command times make test-scripts printed in CI (four suites at
+# once on a 4-CPU runner). They only balance --shard; a suite missing here counts DEFAULT_WEIGHT and still runs.
+WEIGHTS = {
+    'test-laptop-migration.py': 441, 'test-ansible-input-guards.py': 342, 'test-config-parser.py': 274,
+    'test-workstation-audit.py': 220, 'test-rendered-configs.py': 212, 'test-aerospace-terminal.py': 146,
+    'test-repos-dnf.py': 121, 'test-vault-shared.py': 86, 'test-git-repos.py': 70, 'test-auto-updates.py': 60,
+    'test-smoke-test.py': 59, 'test-vault-merge.py': 56, 'test-checkout-guard.py': 52, 'test-agent-getty.py': 50,
+    'test-chrome.py': 45, 'test-rollout.py': 22, 'test-chrome-bookmarks-curated.py': 22, 'test-claude-privacy.py': 19,
+}
+DEFAULT_WEIGHT = 10
+
+
+def weight(command):
+    return next((seconds for name, seconds in WEIGHTS.items() if name in command), DEFAULT_WEIGHT)
+
+
+def shard(commands, index, count):
+    """The index-th (1-based) of count slices: heaviest suite first onto the lightest slice (ties to the lowest
+    slice), so the result depends only on the command list. Every command lands in exactly one slice."""
+    loads = [0] * count
+    owner = {}
+    for position in sorted(range(len(commands)), key=lambda i: (-weight(commands[i]), i)):
+        target = loads.index(min(loads))
+        loads[target] += weight(commands[position])
+        owner[position] = target
+    return [command for position, command in enumerate(commands) if owner[position] == index - 1]
+
+
 def split(command):
-    """`python3 scripts/test-x.py` -> one command per test method, so a long suite spreads across CPUs."""
+    """`python3 scripts/test-x.py` -> one command per test method, so a long suite spreads across CPUs. A class with
+    setUpClass runs as one command, so its shared fixture is built once."""
     parts = command.split()
     script = next((part for part in parts if part.endswith('.py')), None)
     if script is None:
         return [command]
     tree = ast.parse(open(script, encoding='utf-8').read())
-    tests = [f'{node.name}.{item.name}' for node in tree.body if isinstance(node, ast.ClassDef)
-             for item in node.body if isinstance(item, ast.FunctionDef) and item.name.startswith('test')]
+    if any(isinstance(node, ast.FunctionDef) and node.name == 'setUpModule' for node in tree.body):
+        return [command]
+    tests, units = [], []
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef):
+            continue
+        methods = [f'{node.name}.{item.name}' for item in node.body
+                   if isinstance(item, ast.FunctionDef) and item.name.startswith('test')]
+        tests += methods
+        shared = any(isinstance(item, ast.FunctionDef) and item.name == 'setUpClass' for item in node.body)
+        units += [node.name] if shared and methods else methods
     # Cross-check with unittest's own loader: tests inherited from another module are invisible to ast, and a
     # split that misses them would silently skip them, so such a suite runs whole.
     loader = ('import importlib.util, sys, unittest\n'
@@ -34,7 +74,7 @@ def split(command):
     counted = subprocess.run([parts[0], '-c', loader, script], capture_output=True, text=True, check=False)
     if counted.returncode or counted.stdout.strip() != str(len(tests)):
         return [command]
-    return [f'{command} {test}' for test in tests] or [command]
+    return [f'{command} {unit}' for unit in units] or [command]
 
 
 def run(command):
@@ -52,14 +92,25 @@ def main():
     parser.add_argument('--jobs', type=int, default=int(os.environ.get('JOBS') or os.cpu_count() or 1))
     parser.add_argument('--split', action='append', default=[],
                         help='a test file whose test methods run as separate processes (repeatable)')
+    parser.add_argument('--shard', metavar='K/N', help='run only slice K of N (1 <= K <= N)')
+    parser.add_argument('--list', action='store_true', help='print the commands instead of running them')
     parser.add_argument('commands', nargs='+')
     args = parser.parse_args()
+    selected = args.commands
+    if args.shard:
+        index, _, count = args.shard.partition('/')
+        if not (index.isdigit() and count.isdigit() and 1 <= int(index) <= int(count)):
+            parser.error(f'--shard wants K/N with 1 <= K <= N, not {args.shard!r}')
+        selected = shard(args.commands, int(index), int(count))
     commands = []
-    for command in args.commands:
+    for command in selected:
         commands += split(command) if any(name in command for name in args.split) else [command]
     # The split pieces (from the slowest suites) start first; the rest keep their Makefile order.
     commands.sort(key=lambda command: not any(name in command for name in args.split))
     args.commands = commands
+    if args.list:
+        print('\n'.join(commands))
+        return
     # Under parallel load the Ansible-driven suites run slower; give their internal deadlines room unless set.
     os.environ.setdefault('LAPTOP_SETUP_TEST_TIMEOUT', '300')
     # ansible.cfg's scripts/vault-pass.sh becomes the YubiKey script after make setup-yubikeys: no suite may call it.
