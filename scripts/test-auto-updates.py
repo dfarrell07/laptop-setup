@@ -375,6 +375,34 @@ class AutoUpdateTests(unittest.TestCase):
                 self.assertEqual(blocks[-1]['name'], 'wireless')  # VPN blocks go before the Wi-Fi field
             self.assertEqual((directory / 'netbird.calls').read_text().count('run'), 1)
 
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3, timeout')
+    def test_bar_vpn_that_times_out_keeps_its_last_state(self):
+        # A busy machine once showed a connected NetBird as down: the status call hit its 2 s timeout
+        defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            script = render(directory, 'roles/desktop/templates/i3status-bar.sh.j2',
+                            {**defaults, 'csb_detected': True, 'ansible_managed': 'test'}, 'bar-status')
+            stubs = directory / 'stubs'
+            stubs.mkdir()
+            # two updates more than the 15 s VPN cache apart, so the VPN commands run twice
+            stub(stubs, 'i3status', 'printf \'{"version":1}\\n[\\n[{"name":"wireless","full_text":"W"}]\\n\'; sleep 16; '
+                 'printf \',[{"name":"wireless","full_text":"W"}]\\n\'')
+            # NetBird: connected, then its status call times out (timeout(1) exits 124); Tailscale: times out first
+            stub(stubs, 'netbird', f'n=$(cat {directory}/n 2>/dev/null || echo 0); echo $((n + 1)) > {directory}/n; '
+                 '[ "$n" = 0 ] || exit 124; printf "Management: Connected\\n"')
+            stub(stubs, 'tailscale', 'exit 124')
+            for quiet in ['systemctl', 'rpm', 'podman', 'nmcli']:
+                stub(stubs, quiet, 'exit 1')
+            (directory / 'bar-status').write_text(script)
+            result = subprocess.run(['bash', str(directory / 'bar-status')], capture_output=True, text=True,
+                                    timeout=60, env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name))
+            first, second = ([b['full_text'] for b in json.loads(line.lstrip(',')) if b['name'].startswith('vpn')]
+                             for line in result.stdout.splitlines()[-2:])
+            self.assertEqual(first, ['NetBird up', 'Tailscale ?'], result.stderr)
+            self.assertEqual(second, ['NetBird up', 'Tailscale ?'])  # the timeout kept "up"
+            self.assertEqual((directory / 'n').read_text().strip(), '2')
+
     def test_bar_vpn_assert_refuses_entries_that_would_break_the_bar(self):
         tasks = yaml.safe_load((ROOT / 'roles/desktop/tasks/main.yml').read_text())
         found = [t for block in tasks for t in block.get('block', [block]) if t.get('name') == 'Validate desktop_i3status_vpns']

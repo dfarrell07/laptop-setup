@@ -7,7 +7,7 @@
 # containers), AI (interactive agent sessions), with desktop_i3status_vpn one block per configured VPN (up, down or
 # missing) plus active NetworkManager VPNs, and NET (download and upload rate of the default-route network card).
 # It also takes the bar's clicks (i3bar click_events): VOL mutes, scrolls the volume and right-click opens pavucontrol;
-# MIC mutes; CPU, LOAD, temperature and RAM open htop; the network fields open nmtui.
+# MIC mutes; CPU, LOAD, temperature and RAM open htop; the network fields open nmtui, or nm-connection-editor.
 set -u
 show_vpn={{ desktop_i3status_vpn | bool | ternary('1', '0') }}
 # VPNs (NetBird on CSB, Tailscale, desktop_i3status_vpns_extra): names, status commands, the regex that means connected
@@ -38,23 +38,35 @@ field() { # name text [color]
 
 # One block per configured VPN, always shown: up (green), down, or missing (its command is not installed). The
 # commands run at most every 15 s (a status call can take half a second; the bar updates every few seconds), so
-# this sets vpn_cache instead of printing: a $(...) subshell would lose the cache.
+# this sets vpn_cache instead of printing: a $(...) subshell would lose the cache. A status command that times out
+# (a busy machine) says nothing about the VPN: the field keeps the last state it reported, or "?" before any.
 vpn_cache=
 vpn_cache_at=-100
+vpn_state=()
 vpn_fields() {
   if ((SECONDS - vpn_cache_at >= 15)); then
-    local i out fields= n t nm=()
+    local i out rc state fields= n t nm=()
     for i in "${!vpn_names[@]}"; do
       local -n cmd="vpn_cmd_$i"
-      out=
       if ! command -v "${cmd[0]}" >/dev/null; then
-        fields+="$(field "vpn$i" "${vpn_names[i]} missing" "$yellow"),"
-      elif out=$(timeout -k 1 2 "${cmd[@]}" 2>/dev/null || true) &&  # a VPN that is down may exit non-zero
-        grep -Eq -- "${vpn_connected[i]}" <<<"$out"; then
-        fields+="$(field "vpn$i" "${vpn_names[i]} up" "$green"),"
+        state=missing
       else
-        fields+="$(field "vpn$i" "${vpn_names[i]} down"),"
+        out=$(timeout -k 1 2 "${cmd[@]}" 2>/dev/null)
+        rc=$?
+        if ((rc == 124 || rc == 137)); then
+          case ${vpn_state[i]-} in up | down) state=${vpn_state[i]} ;; *) state='?' ;; esac
+        elif grep -Eq -- "${vpn_connected[i]}" <<<"$out"; then  # a VPN that is down may exit non-zero
+          state=up
+        else
+          state=down
+        fi
       fi
+      vpn_state[i]=$state
+      case $state in
+        up) fields+="$(field "vpn$i" "${vpn_names[i]} up" "$green")," ;;
+        missing) fields+="$(field "vpn$i" "${vpn_names[i]} missing" "$yellow")," ;;
+        *) fields+="$(field "vpn$i" "${vpn_names[i]} $state")," ;;
+      esac
       unset -n cmd
     done
     while IFS=: read -r n t; do
@@ -164,7 +176,10 @@ clicks() {
       volume:5) timeout 2 wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- ;;
       mic:1) timeout 2 wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle ;;
       cpu_usage:1 | load:1 | cpu_temperature:1 | memory:1) in_term htop ;;
-      wireless:1 | ethernet:1 | net:1) in_term nmtui ;;
+      wireless:1 | ethernet:1 | net:1)
+        if command -v nmtui >/dev/null; then in_term nmtui; elif command -v nm-connection-editor >/dev/null; then
+          launch nm-connection-editor
+        fi ;;
       *) continue ;;
     esac </dev/null >/dev/null 2>&1
     pkill -USR1 -P $$ -x i3status
