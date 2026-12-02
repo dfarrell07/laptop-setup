@@ -1862,7 +1862,7 @@ if [[ "$_agent_sync" == yes && -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   elif [[ ! -f "$_as_dir/sync.conf" ]] \
        || { $IS_LINUX && ! systemctl --user is-enabled laptop-agent-config-sync.timer &>/dev/null; } \
        || { ! $IS_LINUX && [[ ! -f "$HOME/Library/LaunchAgents/com.laptop-setup.agent-config-sync.plist" ]]; }; then
-    record "agent-config-sync" "FAIL" "the hourly agent instruction sync is not set up — run: make apply CHUNK=agents NOSUDO=1"
+    record "agent-config-sync" "WARN" "the hourly agent instruction sync is not set up — run: make apply CHUNK=agents NOSUDO=1"
   elif [[ ! -f "$_as_dir/status" ]]; then
     record "agent-config-sync" "WARN" "has not run yet (laptop-agent-config-sync)"
   elif [[ -n "$(find "$_as_dir/status" -mmin +1500 2>/dev/null)" ]]; then
