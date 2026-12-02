@@ -1474,6 +1474,42 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
                                  capture_output=True, text=True).stdout.strip()
             self.assertIn('open-file limit is unknown', out)
 
+    def test_delegate_command_runs_only_the_marketplace_copy(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('# delegate (agent-baseline.md names it')
+        end = source.index('\nfi\n', source.index('unset _dlg_cli', start)) + 4
+        wrapper = (ROOT / 'roles/claude/templates/delegate.j2').read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            cli = home / '.claude/plugins/marketplaces/claude-skills/skills/delegate/scripts/delegate-cli'
+
+            def run():
+                script = 'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\nSYSTEM_ONLY=false\n' + source[start:end]
+                return subprocess.run(['bash', '-eu', '-o', 'pipefail', '-c', script], capture_output=True, text=True,
+                                      env=dict(os.environ, HOME=directory)).stdout.strip()
+            self.assertTrue(run().startswith('delegate-command WARN ' + directory + '/.local/bin/delegate missing'))
+            bindir = home / '.local/bin'
+            bindir.mkdir(parents=True)
+            (bindir / 'delegate').write_text(wrapper.replace('{{ ansible_managed }}', 'managed')
+                                             .replace('{{ claude_default_config_dir }}', f'{directory}/.claude'))
+            (bindir / 'delegate').chmod(0o755)
+            self.assertTrue(run().startswith('delegate-command WARN the claude-skills marketplace clone'), run())
+            # no fallback: a delegate-cli elsewhere on PATH or in the working directory is never run
+            (home / 'delegate-cli').write_text('#!/bin/sh\necho wrong\n')
+            (home / 'delegate-cli').chmod(0o755)
+            direct = subprocess.run([str(bindir / 'delegate'), '--help'], capture_output=True, text=True, cwd=directory,
+                                    env=dict(os.environ, PATH=f'{directory}:{os.environ["PATH"]}'))
+            self.assertEqual((direct.returncode, direct.stdout), (127, ''))
+            self.assertIn('start claude once', direct.stderr)
+            cli.parent.mkdir(parents=True)
+            cli.write_text('#!/bin/sh\n[ "$1" = --help ] && [ "$2" = x ] && echo usage && exit 0\nexit 3\n')
+            cli.chmod(0o755)
+            self.assertTrue(run().startswith('delegate-command FAIL delegate --help failed'), run())
+            cli.write_text('#!/bin/sh\n[ "$1" = --help ] && echo usage\n')
+            self.assertEqual(run(), 'delegate-command PASS')
+            passed = subprocess.run([str(bindir / 'delegate'), '--help'], capture_output=True, text=True)
+            self.assertEqual((passed.returncode, passed.stdout), (0, 'usage\n'))
+
     def test_agent_getty_check_wants_each_pair_running_and_claude_connected(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
         start = source.index('# agent-getty (docs/agent-getty.md)')

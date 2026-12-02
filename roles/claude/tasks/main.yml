@@ -502,6 +502,13 @@
     force: false
   when: claude_queue_enabled | bool
 
+# On PATH for every agent CLI (the baseline names it), not only Claude, which also gets it as a skill
+- name: Deploy the delegate command
+  ansible.builtin.template:
+    src: delegate.j2
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/delegate"
+    mode: "0755"
+
 # Before the queue's unit guard below: agent-getty writes, or removes, its own unit and agy's daemon first
 - name: Agent-getty, remote-control daemons at boot (docs/agent-getty.md)
   ansible.builtin.include_tasks: agent_getty.yml

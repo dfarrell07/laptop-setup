@@ -34,6 +34,9 @@
   and each repository's own limits (such as not running provisioning) stay with the user.
   Upstream contributions keep the rules above; a push to a PR with an approval such as `lgtm`
   resets it, so name that when asking to push there.
+- For review panels, second opinions or side work that can run unattended, hand it to agents
+  on other models and accounts: `delegate run --group work|personal --prompt-file F`, then
+  `delegate wait DIR` (`delegate --help`). Use the work group for work-related data.
 - Preserve existing local work. Keep credentials, private infrastructure details,
   conversation history and personal attribution out of public commits and PR prose.
 - Capture durable machine changes in the laptop-setup automation; locate its checkout rather
