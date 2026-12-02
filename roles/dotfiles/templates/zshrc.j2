@@ -276,6 +276,22 @@ $out
   nbs() { netbird status "$@"; }
 fi
 {% endif %}
+{% if _system == 'Darwin' %}
+# Screen lock (macOS): screenlock on asks for the password as soon as the screen saver or display sleep starts (laptops),
+# off never asks (desktop Macs, desktop_macos_stay_unlocked), status shows which. sysadminctl asks for the login
+# password; make apply cannot set this, and the macos-screen-lock smoke check says which one this Mac should have.
+screenlock() {
+  local mode
+  case ${1:-status} in
+    on) mode=immediate ;;
+    off) mode=off ;;
+    status) sysadminctl -screenLock status 2>&1 | sed 's/^.*\] //'; return ;;
+    *) print -u2 'usage: screenlock on|off|status'; return 2 ;;
+  esac
+  sysadminctl -screenLock "$mode" -password - || return
+  sysadminctl -screenLock status 2>&1 | sed 's/^.*\] //'
+}
+{% endif %}
 alias rc='claude --remote-control'
 
 # --- Quick nav ---

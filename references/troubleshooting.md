@@ -182,6 +182,8 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
 - **Firewall tasks on RHEL CSB** skip the drop-zone and libvirt edits (IT owns zone policy), but the CSB fallback still opens the SSH port
   in the default zone. The `Assert trusted zone incompatible with CSB hardening` task fails the run when the default zone is `trusted`;
   move the host to `public` or `FedoraWorkstation` (or set `system_firewall_manage_zone: true`) before re-running.
+- **Screen lock from the shell (macOS):** `screenlock on` (password as soon as the screen saver or display sleep starts),
+  `screenlock off` (never; desktop Macs), `screenlock status`. Each asks for the login password; `make apply` cannot set it.
 - **NetBird from the shell (Linux, where installed):** `nb` (`netbird up`; an expired login opens the browser for SSO),
   `nbd` (down), `nbs` (status). After up, `nb` waits for NetBird's routes, then names connections they stranded and Tailscale
   peers they shadow (see the next two items).

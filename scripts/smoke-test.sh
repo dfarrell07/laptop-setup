@@ -1000,9 +1000,9 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   # Not in any chunk's verify list: make apply cannot set it (sysadminctl needs the login password)
   if $_unlocked; then
     if [[ "$_lk" == *"screenLock is off"* ]]; then record "macos-screen-lock" "PASS" "desktop Mac: no password after the screen saver or display sleep"
-    else record "macos-screen-lock" "WARN" "desktop Mac still asks for the password (${_lk##*] }) — run: sysadminctl -screenLock off -password - (asks for your login password)"; fi
+    else record "macos-screen-lock" "WARN" "desktop Mac still asks for the password (${_lk##*] }) — run: screenlock off (sysadminctl -screenLock off -password -; asks for your login password)"; fi
   elif [[ "$_lk" == *immediate* || "$_lk" == *"delay is 0 seconds"* ]]; then record "macos-screen-lock" "PASS"
-  else record "macos-screen-lock" "WARN" "the screen locks late (${_lk##*] }) — run: sysadminctl -screenLock immediate -password - (asks for your login password)"; fi
+  else record "macos-screen-lock" "WARN" "the screen locks late (${_lk##*] }) — run: screenlock on (sysadminctl -screenLock immediate -password -; asks for your login password)"; fi
   unset _unlocked _model _want_ss _want_ds _ss _ac _ds _sl _lk
   if ! command -v tailscale &>/dev/null; then record "tailscaled-daemon" "PASS" "tailscale not installed"
   elif launchctl print system/com.tailscale.tailscaled &>/dev/null || launchctl print system/homebrew.mxcl.tailscale &>/dev/null; then
