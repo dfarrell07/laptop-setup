@@ -18,14 +18,16 @@ import sys
 import time
 
 
-# Seconds of test time per suite: medians of the per-command times make test-scripts printed in CI (four suites at
-# once on a 4-CPU runner). They only balance --shard; a suite missing here counts DEFAULT_WEIGHT and still runs.
+# Seconds of test time per suite, summed over its split pieces: what make test-scripts printed in CI (the three
+# Script Tests slices, four commands at once on a 4-CPU runner). They balance --shard and order the start; a suite
+# missing here counts DEFAULT_WEIGHT and still runs.
 WEIGHTS = {
-    'test-laptop-migration.py': 441, 'test-ansible-input-guards.py': 342, 'test-config-parser.py': 274,
-    'test-workstation-audit.py': 220, 'test-rendered-configs.py': 212, 'test-aerospace-terminal.py': 146,
-    'test-repos-dnf.py': 121, 'test-vault-shared.py': 86, 'test-git-repos.py': 70, 'test-auto-updates.py': 60,
-    'test-smoke-test.py': 59, 'test-vault-merge.py': 56, 'test-checkout-guard.py': 52, 'test-agent-getty.py': 50,
-    'test-chrome.py': 45, 'test-rollout.py': 22, 'test-chrome-bookmarks-curated.py': 22, 'test-claude-privacy.py': 19,
+    'test-laptop-migration.py': 411, 'test-config-parser.py': 380, 'test-ansible-input-guards.py': 309,
+    'test-workstation-audit.py': 264, 'test-rendered-configs.py': 202, 'test-aerospace-terminal.py': 132,
+    'test-repos-dnf.py': 120, 'test-agent-getty.py': 79, 'test-git-repos.py': 66, 'test-chrome.py': 64,
+    'test-auto-updates.py': 63, 'test-vault-shared.py': 61, 'test-checkout-guard.py': 59, 'test-smoke-test.py': 52,
+    'test-vault-merge.py': 43, 'test-chrome-bookmarks-curated.py': 24, 'test-rollout.py': 23,
+    'test-claude-privacy.py': 20, 'test-chrome-bookmarks-install.py': 19,
 }
 DEFAULT_WEIGHT = 10
 
@@ -102,11 +104,14 @@ def main():
         if not (index.isdigit() and count.isdigit() and 1 <= int(index) <= int(count)):
             parser.error(f'--shard wants K/N with 1 <= K <= N, not {args.shard!r}')
         selected = shard(args.commands, int(index), int(count))
-    commands = []
+    commands, estimate = [], {}
     for command in selected:
-        commands += split(command) if any(name in command for name in args.split) else [command]
-    # The split pieces (from the slowest suites) start first; the rest keep their Makefile order.
-    commands.sort(key=lambda command: not any(name in command for name in args.split))
+        pieces = split(command) if any(name in command for name in args.split) else [command]
+        commands += pieces
+        estimate.update((piece, weight(command) / len(pieces)) for piece in pieces)
+    # Longest first (a split suite's pieces share its weight), so no long process starts last and holds up the end;
+    # ties keep their Makefile order.
+    commands.sort(key=lambda command: -estimate[command])
     args.commands = commands
     if args.list:
         print('\n'.join(commands))
