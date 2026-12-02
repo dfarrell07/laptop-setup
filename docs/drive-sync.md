@@ -1,7 +1,7 @@
 # Drive sync for large artifacts
 
-Status: slice 1 is implemented (the `drive_sync` role and chunk, Linux). Slice 2 (macOS, vault-held tokens) is listed
-at the end.
+Status: slices 1 and 2 are implemented: the `drive_sync` role and chunk on Linux (systemd user timer) and macOS
+(LaunchAgent), tokens seeded from the vault, metered-network skips (Linux), and refusal on work machines. See "Slices" at the end.
 
 ## Goal
 
@@ -62,24 +62,34 @@ upload interrupted by sleep starts over on the next run.
   files (the artifacts themselves), the inside of archives, and what gitleaks' default allowlist skips (such as
   `node_modules/`, lock files and binary formats like `.pdf`) are not scanned, and the scan covers the files present
   when it starts (write with `.partial` names so nothing half-written lands in between).
-- One push or pull at a time (`flock`): the timer's run exits 0 when one is already running; a manual push or pull
-  waits. A restore of this host's copy leaves `.drive-sync-restoring` until a full restore completes (a subpath
+- One push or pull at a time (`flock`; Homebrew's on macOS): the timer's run exits 0 when one is already running; a
+  manual push or pull waits.
+- Metered networks: a timer run is skipped (exit 0) when NetworkManager marks the default route's device metered
+  (`nmcli -t -g GENERAL.METERED dev show <dev>` says `yes` or `yes (guessed)`, as for a phone hotspot); a manual
+  `drive-sync push` uploads anyway. macOS: not detected. Its Low Data Mode and "expensive" interface flags are visible
+  only to apps through the Network framework, with no command-line equivalent a script can rely on, so the Mac's agent
+  pushes on any network; push by hand or unload the agent (`launchctl bootout gui/$(id -u)/com.laptop-setup.drive-sync-push`)
+  while on a hotspot. A restore of this host's copy leaves `.drive-sync-restoring` until a full restore completes (a subpath
   pull never clears it), and pushes refuse while it is there, so a restore that failed halfway is never pushed over
   Drive (run the pull again). `--contimeout 60s --timeout 5m` end a hung connection;
   `--transfers 2` bounds memory to about 128 MB.
 - Every refusal (empty source, quota, a gitleaks finding, gitleaks missing, a token Drive refuses, a symlink,
   a folder another machine owns) exits non-zero,
-  so the push unit shows as failed; the smoke test reads that state, never a status file. A timer run skips an
+  so the push unit shows as failed (macOS: the LaunchAgent's last exit code); the smoke test reads that state, never a
+  status file. A timer run skips an
   account that is not set up yet (no remote or no token), which `drive-sync-auth` reports instead.
 
 ## Accounts and credentials
 
 - `config.yml`: `drive_sync_accounts: [<name>, ...]` (short names, e.g. `[owner, partner]`; no addresses in the repo)
   and `drive_sync_host`. Empty accounts (the default) means the chunk does nothing; rclone itself comes from the
-  packages role on Fedora and Debian (IT's CSB backup client also relies on it); elsewhere install it by hand, and
-  until then the chunk leaves the push timer off and warns.
+  packages role on Fedora, Debian and macOS (Homebrew; IT's CSB backup client also relies on it on Fedora); elsewhere
+  install it by hand, and until then the chunk leaves the push job off and warns.
 - One OAuth client (Desktop app) in a Google Cloud project the owner keeps, publishing status **In production**:
-  Testing-status clients get refresh tokens that expire after 7 days, and rclone's shared client is retired during 2026.
+  Testing-status clients get refresh tokens that expire after 7 days, and rclone's shared client is retired during 2026
+  (checked 2026-12-02: rclone's announcement of 2026-07-06 says Google will charge for requests on the built-in client
+  ID "later in 2026, following 90 days of notice", after which rclone disables it; as of the forum's last word in
+  September Google had not started the notice, so it still works, but it is not something to build on).
   Scope `drive.file` (rclone sees only files it created) is non-sensitive, so the client needs no verification. All
   machines must use this one client: files are visible per account and client, and deleting the client or project
   cuts rclone off from everything already uploaded. Client ID and secret live in the vault
@@ -87,6 +97,15 @@ upload interrupted by sleep starts over on the next run.
   confidential, so the vault only keeps it out of the public repo.
 - Tokens: `drive-sync auth <account>` runs the browser consent and rclone stores the token in
   `~/.config/rclone/drive-sync.conf` (0600, refreshed in place by rclone; separate from IT's backup configuration).
+- Token seeding: `make vault-drive-token ACCOUNT=<account>` on the machine that consented copies that token from
+  `drive-sync.conf` into the vault as `vault_drive_tokens.<account>` (one YubiKey touch; the value is never printed;
+  with the shared vault active it is committed and pushed like `make vault-edit`). `make apply CHUNK=drive_sync` on
+  any other machine writes it into a remote that has no token yet, so only one machine per account ever sees the
+  consent screen. A token already on a machine is never replaced (rclone's refreshed copy is newer than the vault's);
+  to re-seed one, delete its `token =` line and apply again. Google refresh tokens are not single-use: every machine
+  refreshes its own access token from the same refresh token, so the copies keep working side by side. The flip
+  side: they are one grant, so revoking the client for the account (below) cuts every machine at once, and a fresh
+  `drive-sync auth` after that must be copied into the vault again.
 - What protects the token: not the agent deny lists. Any agent running as the user can run `rclone` and read the
   config. The limits are the `drive.file` scope and revocation: Google Account > Security > Third-party access
   revokes the client for that account on every machine (rclone's Drive backend cannot revoke one token); deleting the
@@ -108,14 +127,41 @@ upload interrupted by sleep starts over on the next run.
 5. In `config.yml` set `drive_sync_accounts` and `drive_sync_host`, run `make apply CHUNK=drive_sync`, then
    `drive-sync auth <account>` for each account (the push timer starts once the client is in the vault).
 
-## Work (Red Hat) Drive
+## macOS
 
-Not configured. No Red Hat statement was found either way, and Workspace admins commonly block third-party OAuth
-apps for Drive scopes. Whether a personal OAuth app may hold a token for a redhat.com account, and whether work data
-may sync this way, are policy questions for Red Hat IT; trying the consent screen to find out is not the way. The
-same goes for the other direction on the managed laptop: pushing to a personal Drive from a CSB machine is data
-egress that IT's tooling may flag. The chunk is opt-in per machine (no accounts, nothing happens), and the owner's
-decision for the work laptop belongs in its gitignored local notes.
+Same command, same layout, same Drive folders as on Fedora, so a file pushed from one is pulled on the other
+(`drive-sync pull owner <other-host>/<path>`). Differences:
+
+- rclone, flock (discoteq's, compatible with util-linux's), gitleaks and bash come from Homebrew (`make packages`).
+  The command runs under Homebrew's bash (macOS's own is 3.2).
+- The push runs from the LaunchAgent `~/Library/LaunchAgents/com.laptop-setup.drive-sync-push.plist`
+  (`StartInterval` 1800 s; an interval missed during sleep runs once on wake), logging to
+  `~/.local/state/log/drive-sync-push.log` (last 2000 lines kept). The smoke check reads its `last exit code` from
+  `launchctl print gui/$(id -u)/com.laptop-setup.drive-sync-push`.
+- Machine identity: macOS has no `/etc/machine-id`; the marker hashes the hardware UUID (`ioreg -rd1 -c
+  IOPlatformExpertDevice`, `IOPlatformUUID`, dashes removed and lowercased: the same 32 hex digits, so the same
+  16-digit marker format). A reinstalled Mac keeps its UUID, so it needs no `drive-sync adopt`.
+- Offline detection uses Python's resolver (no `getent`); metered networks are not detected (above).
+
+## Work machines: never
+
+Owner decision 2026-12-02: work machines never sync personal Drive, in either direction. Personal machines (the Mac,
+the personal Fedora machines) push and pull; a work machine holds no Google credential for it at all. A file that a
+work machine needs gets there some other way (e.g. Taildrop), never through a Google credential on it. A pull-only
+mode was considered and dropped: the `drive.file` token it needs can write as well as read, so a command-level refusal
+would only look like separation.
+
+Enforced by machine type, like the other per-profile rules: with `profile: work` (the default when `config.yml` does
+not set one) the role first stops and removes what an earlier personal setup deployed there (the push timer or
+LaunchAgent and the `drive-sync` command), whatever `drive_sync_accounts` says, and then fails if it lists any account
+("personal Drive sync is not allowed on work machines"); it runs under `make apply CHUNK=drive_sync`, and a failed run
+never leaves a push running. It warns about `drive-*` sections in `drive-sync.conf` (a token there can still reach the
+Drive: delete them and revoke the client) and about `~/drive`, which it never deletes. The `drive-sync-*` smoke checks
+pass as "not applicable (work machine)"; `drive-sync-push` WARNs while a push timer, LaunchAgent or the command is
+still there.
+
+Red Hat's own Drive (a redhat.com account) is not configured either: whether a personal OAuth app may hold a token for
+it is a question for Red Hat IT, and Workspace admins commonly block third-party apps for Drive scopes.
 
 ## Sharing between accounts
 
@@ -131,10 +177,9 @@ follow it when it exists.
 
 ## Rollout
 
-New chunk `drive_sync` (low risk, no sudo, Linux only in slice 1, after `agents`, requires `packages`).
+Chunk `drive_sync` (low risk, no sudo, Linux and macOS, after `agents`, requires `packages`).
 `make verify CHUNK=drive_sync` checks each account has a token and the last push did not fail (a token Drive refuses
-fails the push); with no accounts it
-passes as not applicable.
+fails the push); with no accounts, or on a work machine, it passes as not applicable.
 
 ## Slices
 
@@ -142,6 +187,21 @@ passes as not applicable.
    vault client, the `drive-sync` command, a systemd user timer); smoke checks; the README and baseline line; the
    recovery sheet. Molecule: Fedora converge (the role itself never runs rclone); the command's guards in unit
    tests, with the real rclone filters and gitleaks rules.
-2. Next: macOS (launchd agent, Homebrew rclone and flock); `make vault-drive-token ACCOUNT=<a>` copies an authorized
-   token into the vault (as `make vault-signing-key` does) so other machines are seeded from it and the partner
-   consents once; skip pushes on metered networks.
+2. Done: macOS (LaunchAgent, Homebrew rclone and flock, the hardware UUID as machine identity); `make vault-drive-token
+   ACCOUNT=<a>` copies an authorized token into the vault (as `make vault-signing-key` does) and the role seeds
+   machines without one, so the partner consents once; timer pushes skip metered networks on Linux; work machines refuse
+   accounts and lose an earlier setup. Verified by unit tests with stubbed macOS tools; the LaunchAgent itself needs a run on
+   the Mac.
+
+### Setting up both machines (once)
+
+1. Create the OAuth client (above) and put its ID and secret in the vault (`make vault-edit`; shared vault: once).
+2. Each personal machine's `config.yml`: `profile: personal` (the default is `work`, which refuses accounts),
+   `drive_sync_accounts: [owner]` (and `partner` if wanted) and a unique `drive_sync_host` (e.g. `mac`). The work
+   laptop: nothing (no `drive_sync_accounts`).
+3. First machine: `make packages` (macOS) or nothing (Fedora has rclone), `make apply CHUNK=drive_sync`,
+   `drive-sync auth owner`, then `make vault-drive-token ACCOUNT=owner` (one touch).
+4. Other machines: `make vault-pull` if the vault is shared, `make apply CHUNK=drive_sync` (seeds the token), then
+   `make verify CHUNK=drive_sync`.
+5. Try it: on the Mac `cp file ~/drive/owner/test/ && drive-sync push owner`; on the other machine
+   `drive-sync pull owner mac/test`.

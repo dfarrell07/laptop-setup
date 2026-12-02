@@ -1,0 +1,38 @@
+---
+# roles/drive_sync/tasks/work.yml — work machines never sync personal Drive (owner decision 2026-12-02). The push
+# timer and LaunchAgent are removed first (stop.yml); this removes the command and warns about what holds
+# data or credentials, which stays for the owner to delete or revoke.
+- name: Remove the drive-sync command and its gitleaks rules (work machine)
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/{{ item }}"
+    state: absent
+  loop: [.local/bin/drive-sync, .config/drive-sync/gitleaks.toml]
+
+- name: Look for Drive remotes in the rclone config (work machine)
+  ansible.builtin.command:
+    argv: [grep, -c, '^\[drive-', "{{ drive_sync_config }}"]
+  register: _drive_sync_work_remotes
+  changed_when: false
+  failed_when: false  # 1: none, 2: no config
+  check_mode: false  # read-only probe; section names only, never a token
+
+- name: Look for a ~/drive directory (work machine)
+  ansible.builtin.stat:
+    path: "{{ drive_sync_root }}"
+  register: _drive_sync_work_root
+
+- name: Warn about Drive credentials left on a work machine
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: personal Drive sync is not allowed on work machines, but {{ drive_sync_config }} still has
+      {{ _drive_sync_work_remotes.stdout | trim }} drive-* remote(s), which may hold a token that can read and write
+      your Drive. Delete those sections (or the file) by hand, and if a token was there, revoke the client at Google
+      Account > Security > Third-party access (that also cuts the personal machines: re-run drive-sync auth there).
+  when: _drive_sync_work_remotes.rc == 0
+
+- name: Warn about Drive data left on a work machine
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ drive_sync_root }} exists on this work machine. It is never deleted automatically: move or delete it
+      by hand.
+  when: _drive_sync_work_root.stat.exists

@@ -1,0 +1,56 @@
+---
+# roles/drive_sync/tasks/stop.yml — stop the push job: with no account configured (it would keep pushing with the old
+# command), and on a work machine, where the units are also removed (main.yml runs this before refusing accounts).
+- name: Stop the push agent (macOS)
+  ansible.builtin.include_tasks: macos_off.yml
+  when: is_macos
+
+- name: Stop the push timer (Linux)
+  when: is_linux
+  block:
+    - name: Check for a deployed push timer
+      ansible.builtin.stat:
+        path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/drive-sync-push.timer"
+      register: _drive_sync_old_timer
+
+    - name: Check for a running systemd user manager
+      ansible.builtin.stat:
+        path: "/run/user/{{ ansible_facts['user_uid'] | default('none') }}/systemd/private"
+      register: _drive_sync_old_manager
+      when: _drive_sync_old_timer.stat.exists
+
+    - name: Disable the push timer
+      ansible.builtin.systemd:
+        name: drive-sync-push.timer
+        scope: user
+        enabled: false
+        state: stopped
+      when:
+        - _drive_sync_old_timer.stat.exists
+        - _drive_sync_old_manager.stat.exists | default(false)
+
+    - name: Stop a running push (work machine)
+      ansible.builtin.systemd:
+        name: drive-sync-push.service
+        scope: user
+        state: stopped
+      when:
+        - profile == 'work'
+        - _drive_sync_old_timer.stat.exists
+        - _drive_sync_old_manager.stat.exists | default(false)
+
+    - name: Remove the push service and timer (work machine)
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/{{ item }}"
+        state: absent
+      loop: [drive-sync-push.service, drive-sync-push.timer]
+      register: _drive_sync_units_removed
+      when: profile == 'work'
+
+    - name: Reload the systemd user manager after removing the push units
+      ansible.builtin.systemd:
+        scope: user
+        daemon_reload: true
+      when:
+        - _drive_sync_units_removed is changed
+        - _drive_sync_old_manager.stat.exists | default(false)

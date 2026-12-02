@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """The drive-sync command's guards (roles/drive_sync, docs/drive-sync.md), with stub rclone and gitleaks."""
+import hashlib
+import json
 import os
+import plistlib
 import re
 from pathlib import Path
 import shutil
+import sys
 import subprocess
 import tempfile
 import unittest
@@ -22,7 +26,8 @@ while [[ $1 == --config || $1 == --ask-password=false ]]; do [[ $1 == --config ]
 cmd=$1; shift
 target=""; for a in "$@"; do [[ $a == -* || $a == *.partial* || $a == "*"* || $a == /* && ! -e $a ]] && continue; target=$a; done
 case $cmd in
-  listremotes) [[ -n $STUB_CONF_BROKEN ]] && { echo "CRITICAL: failed to load config" >&2; exit 1; }; echo "drive-owner:" ;;
+  listremotes) [[ -n $STUB_CONF_BROKEN ]] && { echo "CRITICAL: failed to load config" >&2; exit 1; }
+               [[ -n $STUB_NO_REMOTE ]] || echo "drive-owner:" ;;
   about) [[ -n $STUB_NO_TOKEN ]] && exit 1; [[ " $* " == *" --json "* ]] && echo "{\"free\": ${STUB_FREE:-1000000}}" || echo "Free: 1 GiB" ;;
   lsf)
     for a in "$@"; do
@@ -34,7 +39,7 @@ case $cmd in
                  [[ -n $STUB_REMOTE_DEEP && " $* " != *" --max-depth "* ]] && echo "proj/run1/step.ckpt"
                  exit 0 ;;
         /*) [[ -d $a ]] || continue  # a filter such as /.pulled/**
-            find "$a" -type f ! -name .gitleaksignore -printf '%P\n'; exit 0 ;;
+            (cd "$a" && find . -type f ! -name .gitleaksignore | sed 's|^\./||'); exit 0 ;;  # BSD find: no -printf
       esac
     done ;;
   lsjson)
@@ -57,8 +62,41 @@ esac
 '''
 
 
-@unittest.skipUnless(os.uname().sysname == 'Linux',
-                     'drive-sync is Linux-only until its macOS slice: flock, /etc/machine-id')
+def render(template, dest, extra=None):
+    """Render one drive_sync template with the test variables (and extra) into dest."""
+    variables = {'drive_sync_config': '/tmp/conf', 'drive_sync_root': '@ROOT@', 'drive_sync_host': 'lap1',
+                 'drive_sync_accounts': ['owner'], 'ansible_managed': 'test', **(extra or {})}
+    play = [{'hosts': 'localhost', 'gather_facts': False, 'vars': variables,
+             'tasks': [{'name': 'Render', 'ansible.builtin.template': {
+                 'src': str(ROOT / 'roles/drive_sync/templates' / template), 'dest': str(dest), 'mode': '0755'}}]}]
+    (dest.parent / f'{dest.name}.play.yml').write_text(yaml.safe_dump(play))
+    result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(dest.parent / f'{dest.name}.play.yml')],
+                            capture_output=True, text=True, timeout=180,
+                            env=dict(os.environ, ANSIBLE_NOCOLOR='1',
+                                     ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')))
+    if result.returncode:
+        raise AssertionError(result.stdout + result.stderr)
+    return dest.read_text()
+
+
+MACOS = os.uname().sysname == 'Darwin'
+BREW = '/opt/homebrew' if os.uname().machine == 'arm64' else '/usr/local'
+
+
+def this_machine():
+    """The marker drive-sync writes for this machine: a hash of /etc/machine-id, or of the Mac's IOPlatformUUID."""
+    if MACOS:
+        out = subprocess.run(['/usr/sbin/ioreg', '-rd1', '-c', 'IOPlatformExpertDevice'], capture_output=True,
+                             text=True, check=True).stdout
+        ident = re.search(r'"IOPlatformUUID" = "([^"]+)"', out).group(1).replace('-', '').lower()
+    else:
+        ident = Path('/etc/machine-id').read_text().strip()
+    return hashlib.sha256(ident.encode()).hexdigest()[:16]
+
+
+# Stubs stand in for rclone, gitleaks and the network on both systems; the machine identity and flock are the real
+# ones (Linux: /etc/machine-id and util-linux; macOS: ioreg and Homebrew's flock), so a Mac runs these tests too.
+@unittest.skipUnless(os.uname().sysname in ('Linux', 'Darwin'), 'Linux or macOS')
 class DriveSyncTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -67,7 +105,8 @@ class DriveSyncTests(unittest.TestCase):
         script = cls.dir / 'drive-sync'
         play = [{'hosts': 'localhost', 'gather_facts': False,
                  'vars': {'drive_sync_config': '/tmp/conf', 'drive_sync_root': '@ROOT@', 'drive_sync_host': 'lap1',
-                          'drive_sync_accounts': ['owner'], 'ansible_managed': 'test'},
+                          'drive_sync_accounts': ['owner'], 'ansible_managed': 'test',
+                          'is_macos': MACOS, 'dotfiles_homebrew_prefix': BREW},  # macOS: Homebrew's bash
                  'tasks': [{'name': 'Render', 'ansible.builtin.template': {
                      'src': str(ROOT / 'roles/drive_sync/templates/drive-sync.sh.j2'), 'dest': str(script),
                      'mode': '0755'}}]}]
@@ -92,17 +131,26 @@ class DriveSyncTests(unittest.TestCase):
         (self.bin / 'rclone').write_text(RCLONE)
         (self.bin / 'gitleaks').write_text('#!/bin/sh\necho "$*" >> "$STUB_LOG.gitleaks"\nexit ${STUB_GITLEAKS_RC:-0}\n')
         (self.bin / 'getent').write_text('#!/bin/sh\nexit 0\n')  # online
-        for name in ('rclone', 'gitleaks', 'getent'):
+        # the default route and NetworkManager's metered flag (STUB_METERED), never the host's real network
+        (self.bin / 'ip').write_text('#!/bin/sh\n[ "$*" = "route show default" ] && '
+                                     'echo "default via 10.0.0.1 dev wlp1s0 proto dhcp metric 600"\nexit 0\n')
+        (self.bin / 'nmcli').write_text('#!/bin/sh\necho "$*" >> "$STUB_LOG.nmcli"\n'
+                                        '[ "$*" = "-t -g GENERAL.METERED dev show wlp1s0" ] && echo "${STUB_METERED:-no}"\n')
+        for name in ('rclone', 'gitleaks', 'getent', 'ip', 'nmcli'):
             (self.bin / name).chmod(0o755)
         self.script = base / 'drive-sync'
         self.conf = base / 'drive-sync.conf'
         self.conf.write_text('[drive-owner]\ntype = drive\ntoken = present\n')
-        self.script.write_text(self.template.replace("'@ROOT@'", str(self.root)).replace('@ROOT@', str(self.root))
+        self.install(self.template)
+        self.log = base / 'rclone.log'
+        path = f'{self.bin}:{BREW}/bin:/usr/bin:/bin:/usr/sbin' if MACOS else f'{self.bin}:/usr/bin:/bin'
+        self.env = dict(os.environ, PATH=path, HOME=str(base), XDG_RUNTIME_DIR=str(base),
+                        STUB_LOG=str(self.log))
+
+    def install(self, template):
+        self.script.write_text(template.replace("'@ROOT@'", str(self.root)).replace('@ROOT@', str(self.root))
                                .replace('CONF=/tmp/conf', f'CONF={self.conf}'))
         self.script.chmod(0o755)
-        self.log = base / 'rclone.log'
-        self.env = dict(os.environ, PATH=f'{self.bin}:/usr/bin:/bin', HOME=str(base), XDG_RUNTIME_DIR=str(base),
-                        STUB_LOG=str(self.log))
 
     def tearDown(self):
         self.case.cleanup()
@@ -243,8 +291,7 @@ class DriveSyncTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('belongs to another machine', result.stderr)
         self.assertEqual(self.calls('sync'), [])
-        machine_id = Path('/etc/machine-id').read_text().strip()
-        mine = subprocess.run(['sha256sum'], input=machine_id, capture_output=True, text=True, check=True).stdout[:16]
+        mine = this_machine()
         result = self.run_sync('push', 'owner', remote_owner=f'{mine} ')  # whitespace around the marker is ignored
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.calls('sync')), 1)
@@ -272,8 +319,7 @@ class DriveSyncTests(unittest.TestCase):
         self.assertFalse(Path(f'{self.log}.rcat').exists())
         result = self.run_tty('adopt', 'owner', answer='lap1')
         self.assertEqual(result.returncode, 0, result.stderr)
-        machine_id = Path('/etc/machine-id').read_text().strip()
-        mine = subprocess.run(['sha256sum'], input=machine_id, capture_output=True, text=True, check=True).stdout[:16]
+        mine = this_machine()
         self.assertEqual(Path(f'{self.log}.rcat').read_text(), mine + '\n')
         self.assertEqual(len(self.calls('copy')), 1)  # the restore ran
         self.assertFalse((self.root / 'owner/.drive-sync-restoring').exists())
@@ -390,6 +436,282 @@ class DriveSyncTests(unittest.TestCase):
                       self.calls('copyto')[-1])
         for bad in ('../x', '/abs/y', 'mac1/../../etc'):
             self.assertNotEqual(self.run_sync('pull', 'owner', bad).returncode, 0, bad)
+
+    def test_timer_skips_a_metered_network_but_a_manual_push_goes_ahead(self):
+        (self.root / 'owner/model.bin').write_text('x')
+        for flag in ('yes', 'yes (guessed)'):
+            result = self.run_sync('push', '--timer', metered=flag)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('metered network', result.stdout)
+        self.assertEqual(self.calls('sync'), [])
+        for flag in ('no', 'no (guessed)', 'unknown'):
+            self.assertEqual(self.run_sync('push', '--timer', metered=flag).returncode, 0)
+        self.assertEqual(len(self.calls('sync')), 3)
+        result = self.run_sync('push', 'owner', metered='yes')  # asked for: uploads anyway
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.calls('sync')), 4)
+        (self.bin / 'nmcli').unlink()  # no NetworkManager: unmetered
+        self.assertEqual(self.run_sync('push', '--timer').returncode, 0)
+        self.assertEqual(len(self.calls('sync')), 5)
+
+    def test_macos_machine_identity_is_the_hardware_uuid_in_the_same_marker_format(self):
+        if MACOS:  # the real ioreg
+            (self.root / 'owner/model.bin').write_text('x')
+            result = self.run_sync('push', 'owner')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertRegex(this_machine(), '^[0-9a-f]{16}$')
+            self.assertEqual(Path(f'{self.log}.rcat').read_text(), this_machine() + '\n')
+            return
+        (self.bin / 'uname').write_text('#!/bin/sh\necho Darwin\n')
+        (self.bin / 'ioreg').write_text('#!/bin/sh\n[ "$*" = "-rd1 -c IOPlatformExpertDevice" ] || exit 1\n'
+                                        'echo \'  "IOPlatformSerialNumber" = "C02XXXXXXXXX"\'\n'
+                                        'printf \'  "IOPlatformUUID" = "%s"\\n\' '
+                                        '"${STUB_UUID-0A1B2C3D-4E5F-6789-ABCD-EF0123456789}"\n')
+        for name in ('uname', 'ioreg'):
+            (self.bin / name).chmod(0o755)
+        (self.root / 'owner/model.bin').write_text('x')
+        result = self.run_sync('push', 'owner')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        want = hashlib.sha256(b'0a1b2c3d4e5f6789abcdef0123456789').hexdigest()[:16]
+        self.assertEqual(Path(f'{self.log}.rcat').read_text(), want + '\n')
+        result = self.run_sync('push', 'owner', uuid='')  # no identity: refused, never a shared marker
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('IOPlatformUUID', result.stderr)
+        self.assertEqual(len(self.calls('sync')), 1)
+
+    def test_no_config_file_yet_is_skipped_without_asking_rclone(self):
+        self.conf.unlink()  # before the first make apply CHUNK=drive_sync with the OAuth client
+        (self.root / 'owner/model.bin').write_text('x')
+        result = self.run_sync('push', '--timer')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('skipping owner: no remote yet', result.stdout)
+        self.assertNotIn('NOTICE', result.stdout + result.stderr)
+        self.assertEqual(self.calls('listremotes'), [])  # rclone would log "Config file ... not found"
+        result = self.run_sync('push', 'owner')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('make apply CHUNK=drive_sync', result.stderr)
+
+    def test_status_tells_not_set_up_from_not_authorized(self):
+        self.conf.unlink()
+        self.assertIn('owner: not set up (no remote drive-owner): make apply CHUNK=drive_sync',
+                      self.run_sync('status').stdout)
+        self.conf.write_text('[drive-owner]\ntype = drive\n')
+        self.assertIn('owner: not set up', self.run_sync('status', no_remote=1).stdout)
+        self.assertIn('owner: not authorized (drive-sync auth owner)', self.run_sync('status').stdout)
+        self.conf.write_text('[drive-owner]\ntype = drive\ntoken = present\n')
+        self.assertIn('owner: Free: 1 GiB', self.run_sync('status').stdout)
+        self.assertIn('owner: Drive refused the token', self.run_sync('status', no_token=1).stdout)
+
+
+class RenderTests(unittest.TestCase):
+    """macOS rendering (Homebrew bash, the LaunchAgent) and the README; runs on any OS."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.dir = Path(cls.tmp.name)
+        mac = {'is_macos': True, 'dotfiles_homebrew_prefix': '/opt/homebrew',
+               'ansible_facts': {'user_dir': '/Users/someone'}}
+        cls.mac_script = render('drive-sync.sh.j2', cls.dir / 'mac-drive-sync', mac)
+        cls.linux_script = render('drive-sync.sh.j2', cls.dir / 'linux-drive-sync', {'is_macos': False})
+        cls.plist = render('drive-sync-push.plist.j2', cls.dir / 'push.plist', mac)
+        cls.push_readme = render('README.md.j2', cls.dir / 'push-README.md', mac)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_macos_runs_homebrew_bash_not_the_system_bash_3(self):
+        self.assertTrue(self.mac_script.startswith('#!/opt/homebrew/bin/bash\n'))
+        self.assertTrue(self.linux_script.startswith('#!/bin/bash\n'))
+        result = subprocess.run(['bash', '-n', str(self.dir / 'mac-drive-sync')], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_launch_agent_pushes_every_30_minutes_with_homebrew_tools(self):
+        plist = plistlib.loads(self.plist.encode())
+        self.assertEqual(plist['Label'], 'com.laptop-setup.drive-sync-push')
+        self.assertEqual(plist['StartInterval'], 1800)
+        args = plist['ProgramArguments']
+        self.assertEqual(args[:2], ['/bin/sh', '-c'])
+        self.assertIn('exec "$2" push --timer', args[2])  # the job's exit status is the push's
+        self.assertEqual(args[4:], ['/Users/someone/.local/state/log/drive-sync-push.log',
+                                    '/Users/someone/.local/bin/drive-sync'])
+        path = plist['EnvironmentVariables']['PATH'].split(':')
+        self.assertLess(path.index('/opt/homebrew/bin'), path.index('/usr/bin'))  # rclone, flock, gitleaks
+        self.assertIn('/usr/sbin', path)  # ioreg
+
+    def test_launch_agent_log_wrapper_keeps_the_exit_status(self):
+        with tempfile.TemporaryDirectory() as name:
+            fake = Path(name) / 'drive-sync'
+            fake.write_text('#!/bin/sh\necho "$@"\nexit 7\n')
+            fake.chmod(0o755)
+            log = Path(name) / 'push.log'
+            args = plistlib.loads(self.plist.encode())['ProgramArguments']
+            result = subprocess.run(args[:4] + [str(log), str(fake)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 7)
+            self.assertEqual(log.read_text(), 'push --timer\n')
+
+    def test_readme_names_the_log_where_the_push_runs(self):
+        self.assertIn('every 30 minutes', self.push_readme)
+        self.assertIn('drive-sync-push.log', self.push_readme)
+
+
+class RoleTests(unittest.TestCase):
+    """The role in a throwaway home: vault tokens seed; a work machine refuses accounts and loses an earlier setup."""
+
+    def run_role(self, home, **variables):
+        play = [{'hosts': 'localhost', 'gather_facts': False,
+                 'vars': {'ansible_facts': {'user_dir': str(home), 'user_uid': 'none', 'system': 'Linux'},
+                          'is_linux': True, 'is_macos': False, 'profile': 'personal',
+                          'drive_sync_accounts': ['owner', 'partner'],
+                          'drive_sync_host': 'lap1', 'drive_sync_client_id': 'id.apps.googleusercontent.com',
+                          'drive_sync_client_secret': 'not-secret', **variables},
+                 'roles': [{'role': str(ROOT / 'roles/drive_sync')}]}]
+        (home.parent / 'role.yml').write_text(yaml.safe_dump(play))
+        return subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(home.parent / 'role.yml')],
+                              capture_output=True, text=True, timeout=300, cwd=ROOT,
+                              env=dict(os.environ, ANSIBLE_NOCOLOR='1',
+                                       ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')))
+
+    def test_push_mode_deploys_the_timer_and_seeds_vault_tokens(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            conf = home / '.config/rclone/drive-sync.conf'
+            conf.parent.mkdir(parents=True)
+            conf.write_text('[drive-partner]\ntype = drive\ntoken = {"refresh_token":"mine"}\n')
+            vault_token = '{"access_token":"a","token_type":"Bearer","refresh_token":"r1","expiry":"2026-12-02T10:00:00Z"}'
+            result = self.run_role(home, drive_sync_tokens={'owner': vault_token,
+                                                            'partner': '{"refresh_token":"vault"}'})
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue((home / '.config/systemd/user/drive-sync-push.timer').exists())
+            self.assertTrue((home / '.local/bin/drive-sync').exists())
+            self.assertNotIn('r1', result.stdout)  # no_log
+            text = conf.read_text()
+            self.assertIn(f'token = {vault_token}', text)  # seeded where there was none
+            self.assertIn('token = {"refresh_token":"mine"}', text)  # never replaces this machine's own
+            self.assertNotIn('"vault"', text)
+            self.assertEqual(oct(conf.stat().st_mode & 0o777), '0o600')
+
+    def test_work_machine_removes_an_earlier_setup_then_refuses_accounts(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            home.mkdir()
+            self.assertEqual(self.run_role(home).returncode, 0)  # an earlier personal-profile run
+            self.assertTrue((home / '.config/systemd/user/drive-sync-push.timer').exists())
+            (home / 'drive/owner/model.bin').write_text('x')
+            conf = home / '.config/rclone/drive-sync.conf'
+            conf.write_text(conf.read_text() + 'token = {"refresh_token":"t"}\n')
+            # config.yml still lists the accounts: the run fails, but only after the push job and command are gone
+            result = self.run_role(home, profile='work')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('personal Drive sync is not allowed on work machines (owner decision 2026-12-02)',
+                          result.stdout)
+            for gone in ('.config/systemd/user/drive-sync-push.timer', '.config/systemd/user/drive-sync-push.service',
+                         '.local/bin/drive-sync'):
+                self.assertFalse((home / gone).exists(), gone)
+            self.assertEqual((home / 'drive/owner/model.bin').read_text(), 'x')  # data is never deleted
+            self.assertIn('"refresh_token":"t"', conf.read_text())  # reported, not edited
+            self.assertIn('2 drive-* remote(s)', result.stdout)
+            self.assertIn(f'{home}/drive exists on this work machine', result.stdout)
+            self.assertNotIn('"t"', result.stdout)
+            result = self.run_role(home, profile='work', drive_sync_accounts=[])  # accounts removed: passes
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('still has', result.stdout)
+
+    def test_work_mac_removes_the_launch_agent_then_refuses_accounts(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            plist = home / 'Library/LaunchAgents/com.laptop-setup.drive-sync-push.plist'
+            plist.parent.mkdir(parents=True)
+            plist.write_text('<plist/>\n')  # from an earlier personal run
+            (home / '.local/bin').mkdir(parents=True)
+            (home / '.local/bin/drive-sync').write_text('#!/bin/sh\n')
+            # launchctl is absent here: bootout fails, which the role tolerates (not loaded)
+            result = self.run_role(home, profile='work', is_linux=False, is_macos=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('not allowed on work machines', result.stdout)
+            self.assertFalse(plist.exists())
+            self.assertFalse((home / '.local/bin/drive-sync').exists())
+
+
+@unittest.skipUnless((ROOT / '.venv/bin/ansible-vault').exists(), 'no dev venv (make bootstrap)')
+class VaultDriveTokenTests(unittest.TestCase):
+    """scripts/vault-set-drive-token.py (make vault-drive-token): a throwaway vault and a fake vault-pass.sh."""
+    TOKEN = '{"access_token":"ya29.x","token_type":"Bearer","refresh_token":"1//0secret","expiry":"2026-12-02T10:00:00Z"}'
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        (self.dir / 'scripts').mkdir()
+        for name in ('vault-set-drive-token.py', 'vault-set-signing-key.py'):
+            shutil.copy(ROOT / 'scripts' / name, self.dir / 'scripts' / name)
+        (self.dir / 'scripts/vault-pass.sh').write_text('#!/bin/sh\necho test-password\n')
+        (self.dir / 'scripts/vault-pass.sh').chmod(0o700)
+        self.vault = self.dir / 'vault.yml'
+        self.vault.write_text("vault_ssh_auth_key: 'keep-me'\nvault_drive_tokens:\n  partner: '{\"refresh_token\":\"p\"}'\n")
+        self.env = dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(self.dir / 'scripts/vault-pass.sh'))
+        subprocess.run([str(ROOT / '.venv/bin/ansible-vault'), 'encrypt', str(self.vault)], env=self.env, check=True,
+                       capture_output=True)
+        self.conf = self.dir / 'drive-sync.conf'
+        self.conf.write_text(f'[drive-owner]\ntype = drive\nclient_id = x\ntoken = {self.TOKEN}\n\n'
+                             '[drive-empty]\ntype = drive\n')
+
+    def run_script(self, account='owner', conf=None):
+        return subprocess.run([sys.executable, '-I', str(self.dir / 'scripts/vault-set-drive-token.py'), account,
+                               str(conf or self.conf), str(self.vault)], cwd=self.dir, env=self.env,
+                              capture_output=True, text=True, timeout=60)
+
+    def decrypted(self):
+        out = subprocess.run([str(ROOT / '.venv/bin/ansible-vault'), 'view', str(self.vault)], env=self.env,
+                             check=True, capture_output=True, text=True)
+        return yaml.safe_load(out.stdout)
+
+    def test_copies_the_token_keeping_the_other_accounts_and_never_prints_it(self):
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('secret', result.stdout + result.stderr)
+        self.assertEqual(self.decrypted(), {'vault_ssh_auth_key': 'keep-me', 'vault_drive_tokens': {
+            'owner': self.TOKEN, 'partner': '{"refresh_token":"p"}'}})
+        self.assertEqual(json.loads(self.decrypted()['vault_drive_tokens']['owner'])['refresh_token'], '1//0secret')
+        self.assertEqual(self.run_script().returncode, 3)  # already there: nothing changed
+
+    def test_guards_leave_the_vault_untouched(self):
+        before = self.vault.read_bytes()
+        bad = self.dir / 'bad.conf'
+        cases = [('Owner', None, 'not a drive_sync_accounts name'), ('../x', None, 'not a drive_sync_accounts name'),
+                 ('empty', None, 'no token for drive-empty'), ('nobody', None, 'no token for drive-nobody'),
+                 ('owner', self.dir / 'missing.conf', 'does not exist')]
+        for text, message in [('token = {"access_token":"a"}', 'no refresh token'),
+                              ('token = {{ lookup("pipe", "id") }}', 'not one line of token JSON'),
+                              ('token = not-json', 'no refresh token')]:
+            cases.append(('owner', bad, message))
+            bad.write_text(f'[drive-owner]\ntype = drive\n{text}\n')
+            account, conf, want = cases[-1]
+            result = self.run_script(account, conf)
+            self.assertEqual(result.returncode, 1, text)
+            self.assertIn(want, result.stderr)
+        for account, conf, want in cases[:5]:
+            result = self.run_script(account, conf)
+            self.assertEqual(result.returncode, 1, account)
+            self.assertIn(want, result.stderr)
+            self.assertNotIn('Traceback', result.stderr)
+        self.assertEqual(self.vault.read_bytes(), before)
+
+    def test_make_target_needs_an_account(self):
+        result = subprocess.run(['make', '--no-print-directory', 'vault-drive-token'], cwd=ROOT, capture_output=True,
+                                text=True, timeout=60)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('usage: make vault-drive-token ACCOUNT=<account>', result.stderr)
+        result = subprocess.run(['make', '--no-print-directory', 'vault-drive-token', 'ACCOUNT='], cwd=ROOT,
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 2)
+        # make -n is refused in this repository: read the recipe instead
+        recipe = re.search(r'(?ms)^vault-drive-token:.*?\n\n', (ROOT / 'Makefile').read_text()).group(0)
+        self.assertIn('scripts/vault-set-drive-token.py "$$ACCOUNT" "$$CONF" group_vars/all/vault.yml', recipe)
+        self.assertIn('vault-shared.sh drive-token "$$ACCOUNT" "$$CONF"', recipe)  # the shared vault: published
+        self.assertIn('[ $$rc -eq 3 ] && rc=0', recipe)  # already in the vault is not an error
+        shared = (ROOT / 'scripts/vault-shared.sh').read_text()
+        self.assertIn('scripts/vault-set-drive-token.py "$1" "$2" "$S/vault.yml"', shared)
 
 
 class RealToolTests(unittest.TestCase):

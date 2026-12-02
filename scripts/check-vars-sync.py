@@ -41,6 +41,7 @@ CROSS_ROLE_MIRROR_KEYS = {
     "profile": [
         REPO_ROOT / "roles/claude/defaults/main.yml",
         REPO_ROOT / "roles/dotfiles/defaults/main.yml",
+        REPO_ROOT / "roles/drive_sync/defaults/main.yml",
         REPO_ROOT / "roles/git_repos/defaults/main.yml",
         REPO_ROOT / "roles/packages/defaults/main.yml",
         REPO_ROOT / "roles/repos_dnf/defaults/main.yml",

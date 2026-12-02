@@ -258,11 +258,16 @@ open until you are done. To undo:
   two machines with the same `drive_sync_host` would delete each other's files, so the role rejects generic names and
   a push refuses to empty a non-empty Drive copy.
 - **Verify:** `make verify CHUNK=drive_sync` (`drive-sync-auth`: each account has a token; `drive-sync-push`: the push
-  unit has not failed); `drive-sync status`.
+  unit, or on macOS the LaunchAgent's last exit code, has not failed; not applicable on a work machine);
+  `drive-sync status`.
 - **Undo:** `systemctl --user disable --now drive-sync-push.timer`, delete `~/.config/systemd/user/drive-sync-push.{service,timer}`,
   `~/.local/bin/drive-sync`, `~/.config/drive-sync/` and `~/.config/rclone/drive-sync.conf` (the tokens), then
-  `systemctl --user daemon-reload`. `~/drive/` and the Drive copies are data: keep or delete them by hand. Revoke the
-  tokens at Google Account > Security > Third-party access.
+  `systemctl --user daemon-reload`. macOS: `launchctl bootout gui/$(id -u)/com.laptop-setup.drive-sync-push`, delete
+  `~/Library/LaunchAgents/com.laptop-setup.drive-sync-push.plist` and `~/.local/state/log/drive-sync-push.log`, plus the
+  same command and config files. `~/drive/` and the Drive copies are data: keep or delete them by hand. Revoke the
+  tokens at Google Account > Security > Third-party access; that cuts every machine seeded from the same token too.
+  Tokens copied into the vault (`vault_drive_tokens`) stay there until removed with `make vault-edit`. Work machines
+  (`profile: work`) refuse any account; applying the chunk there removes the timer or LaunchAgent and the command.
   Removing one account from `drive_sync_accounts` (or all of them, which also stops the timer) leaves its
   `[drive-<account>]` section and token in `drive-sync.conf` and its `~/drive/<account>/`: delete those by hand.
 
