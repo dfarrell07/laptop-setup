@@ -340,6 +340,12 @@ open until you are done. To undo:
   the role added; turning management off first leaves them (no profile counts as personal then). By hand: Settings > Search
   engine > Manage search engines. Last resort: `Web Data.laptop-setup-bak` holds the file as it was before the latest change
   only, and copying it over `Web Data` (Chrome closed) also reverts everything else in it (autofill entries, addresses).
+- **Claude extension:** it is now allowed but not installed (`install: false`), so the first apply after that change
+  removes its external-extension file and Chrome uninstalls Claude, with its local data, from every profile it had put
+  it in (the apply warns once). Apply, restart Chrome, then install it by hand in the Agents profile
+  ([chrome.md](chrome.md#agents-and-the-browser)). Undo: `desktop_chrome_extensions_extra: [{id:
+  fcoeoabgfenejglbffodgkkbkcdhcgfn, name: Claude}]` in `config.yml` and `make apply CHUNK=chrome` installs it everywhere
+  again (its data does not come back).
 - **Undo:** see above; `Preferences.laptop-setup-bak` beside each profile's `Preferences` holds it as it was before the latest change.
 
 ## login_shell

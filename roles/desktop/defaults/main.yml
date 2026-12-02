@@ -508,9 +508,9 @@ desktop_chrome_extensions:
   - {id: ddkjiahejlhfcafbddmgiahcphecmpfh, name: uBlock Origin Lite}
   - {id: pkehgijcmpdhfbdbbnkijodmdjhbjlgp, name: Privacy Badger}
   - {id: nngceckbapebfimnlniiiahkandclblb, name: Bitwarden}
-  - {id: fcoeoabgfenejglbffodgkkbkcdhcgfn, name: Claude}
+  - {id: fcoeoabgfenejglbffodgkkbkcdhcgfn, name: Claude, install: false}  # by hand, in the Agents profile only (docs/chrome.md)
   - {id: hehggadaopoacecdllhhajmbjkdcmajg, name: ChatGPT}
-desktop_chrome_extensions_extra: []  # config.yml: more entries, same form, IDs from desktop_chrome_extensions_allowed only
+desktop_chrome_extensions_extra: []  # config.yml: more entries, same form (one with a listed id replaces it), allowed IDs only
 # The only extension IDs this role gives Chrome, as root-written external-extension files (Chrome on Linux installs them
 # silently in every profile) or through policy (ExtensionInstallForcelist, ExtensionSettings, ExtensionInstallAllowlist).
 # desktop_chrome_extensions and _extra may only name these (to install, or install: false to allow one). Tracked: the role

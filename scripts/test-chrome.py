@@ -23,6 +23,7 @@ CHROME = (shutil.which('google-chrome') or shutil.which('google-chrome-stable')
           or (MAC_CHROME if os.access(MAC_CHROME, os.X_OK) else None))
 UBOL = 'ddkjiahejlhfcafbddmgiahcphecmpfh'
 BITWARDEN = 'nngceckbapebfimnlniiiahkandclblb'
+CLAUDE = 'fcoeoabgfenejglbffodgkkbkcdhcgfn'
 LASTPASS = 'hdokiejnpimakedhajhdlcegeplioahd'
 
 
@@ -958,6 +959,68 @@ class ShippedTaskTests(unittest.TestCase):
                 result = subprocess.run([str(ROOT / '.venv/bin/ansible-playbook'), str(play)], capture_output=True,
                                         text=True, timeout=300, env=env)
                 self.assertEqual(result.returncode, rc, result.stdout[-2000:])
+
+    def play(self, tasks, variables, check=False):
+        import yaml
+        with tempfile.TemporaryDirectory() as tmp:
+            play = Path(tmp) / 'p.yml'
+            play.write_text(yaml.safe_dump([{'hosts': 'localhost', 'connection': 'local', 'gather_facts': False,
+                                             'vars': variables, 'tasks': tasks}]))
+            result = subprocess.run([str(ROOT / '.venv/bin/ansible-playbook'), str(play)] + (['--check'] if check else []),
+                                    capture_output=True, text=True, timeout=300,
+                                    env=dict(os.environ, ANSIBLE_STDOUT_CALLBACK='default', ANSIBLE_NOCOLOR='1',
+                                             ANSIBLE_CALLBACK_RESULT_FORMAT='json',
+                                             ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')))
+        self.assertEqual(result.returncode, 0, result.stdout[-2000:])
+        return result.stdout
+
+    @unittest.skipUnless((ROOT / '.venv/bin/ansible-playbook').exists(), 'no dev venv (make bootstrap)')
+    def test_an_extra_entry_replaces_the_default_with_its_id(self):
+        """Claude ships allowed, not installed; desktop_chrome_extensions_extra with its ID installs it again."""
+        combine = self.task('Combine the Chrome settings')
+        shipped = self.defaults['desktop_chrome_extensions']
+        self.assertIn({'id': CLAUDE, 'name': 'Claude', 'install': False}, shipped)
+        base = {'desktop_chrome_manage': True, 'desktop_chrome_extensions': shipped,
+                'desktop_chrome_policies_recommended': {}, 'desktop_chrome_policies_recommended_extra': {},
+                'desktop_chrome_policies_enforced': {}}
+        show = {'ansible.builtin.debug': {'msg': 'EXT={{ _chrome_extensions | to_json }}='}}
+        for extra, want in [([], {'id': CLAUDE, 'name': 'Claude', 'install': False}),
+                            ([{'id': CLAUDE, 'name': 'Claude'}], {'id': CLAUDE, 'name': 'Claude'})]:
+            with self.subTest(extra=extra):
+                out = self.play([combine, show], dict(base, desktop_chrome_extensions_extra=extra))
+                extensions = json.loads(re.search(r'EXT=(.*)=', out).group(1).replace('\\"', '"'))
+                self.assertEqual([e for e in extensions if e['id'] == CLAUDE], [want])
+                self.assertEqual(len(extensions), len(shipped))
+
+    @unittest.skipUnless((ROOT / '.venv/bin/ansible-playbook').exists(), 'no dev venv (make bootstrap)')
+    def test_removing_an_extension_file_warns_once(self):
+        import base64
+        block = self.task('Chrome external extensions')
+        warn = self.task('Warn that Chrome uninstalls the extensions whose files were removed')
+        removal = self.task('Remove Chrome external extension files no longer declared')
+        shipped = self.defaults['desktop_chrome_extensions']
+
+        def variables(before):
+            return dict(block['vars'], is_macos=False, is_linux=True, _chrome_policy_ours=True,
+                        _chrome_state_dir='/home/x/.config/laptop-setup', _chrome_extensions=shipped,
+                        _chrome_ext_before={'content': base64.b64encode(json.dumps(before).encode()).decode()},
+                        _chrome_ext_owned={'stdout_lines': []})
+        # an earlier run wrote Claude's file; now it is install: false, so this run removes it (as the file module
+        # reports it, changed per item, check mode included)
+        fake = [{'ansible.builtin.set_fact': {'_gone': "{{ _gone | default([]) + [{'item': item, 'changed': true}] }}"},
+                 'loop': removal['loop']},
+                {'ansible.builtin.set_fact': {'_chrome_ext_removed': {'results': '{{ _gone | default([]) }}'}}}]
+        for check, verb in [(False, 'WARNING: removed the Chrome external extension files for'),
+                            (True, 'WARNING: would remove the Chrome external extension files for')]:
+            with self.subTest(check=check):
+                out = self.play(fake + [warn], variables([CLAUDE, UBOL]), check=check)
+                self.assertIn(verb, out)
+                self.assertIn(CLAUDE, out)
+                self.assertIn('install it by hand in the Agents profile only', out)
+                self.assertIn('desktop_chrome_extensions_extra', out)
+        # the next run: the state file no longer lists Claude, so nothing is removed and nothing is said
+        out = self.play(fake + [warn], variables([UBOL]))
+        self.assertNotIn('WARNING', out)
 
     def test_package_ownership_probe_fails_closed(self):
         """The shell probe: unowned by rpm and dpkg -> exists; owned by either, or a database error -> owned (never
