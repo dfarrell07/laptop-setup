@@ -232,15 +232,22 @@ if [[ -n $slow ]]; then
   ai=$(ps -eo tty=,comm= 2>/dev/null | awk '{n = split($2, p, "/")} $1 != "??" && p[n] ~ /^(claude|codex|agy)$/ && !seen[$1]++ {c++} END {print c + 0}')
   set_field ai "AI $ai"
 
-  # VPNs: one field per configured VPN (up in green, down, or missing in yellow), then connected macOS VPN services
+  # VPNs: one field per configured VPN (up in green, down, or missing in yellow), then connected macOS VPN services.
+  # A status command that times out (a busy machine) says nothing about the VPN: the last state stays, or "?".
   vpn_probe() {
-    local i out cmd
+    local i out rc prev cmd
     for i in "${!vpn_names[@]}"; do
       eval 'cmd=("${vpn_cmd_'"$i"'[@]}")'  # no namerefs in bash 3.2; $i is an index of our own array
-      out=
       if ! command -v "${cmd[0]}" >/dev/null; then
         echo "$i missing"
-      elif out=$(limit "${cmd[@]}" 2>/dev/null || true) && grep -Eq -- "${vpn_connected[i]}" <<<"$out"; then  # a VPN that is down may exit non-zero
+        continue
+      fi
+      out=$(limit "${cmd[@]}" 2>/dev/null)
+      rc=$?
+      if ((rc == 124)); then
+        prev=$(awk -v i="$i" '$1 == i {s = $2} END {print s}' "$cache/vpn" 2>/dev/null)
+        case $prev in up | down) echo "$i $prev" ;; *) echo "$i ?" ;; esac  # never a stale "missing"
+      elif grep -Eq -- "${vpn_connected[i]}" <<<"$out"; then  # a VPN that is down may exit non-zero
         echo "$i up"
       else
         echo "$i down"
@@ -257,6 +264,7 @@ if [[ -n $slow ]]; then
         *:up) set_field "vpn.$i" "${vpn_names[i]} up" "$green" ;;
         *:missing) set_field "vpn.$i" "${vpn_names[i]} missing" "$yellow" ;;
         *:down) set_field "vpn.$i" "${vpn_names[i]} down" ;;
+        *) set_field "vpn.$i" "${vpn_names[i]} ?" ;;
       esac
     done < <(cached vpn 15 vpn_probe)
     if [[ -n $nc ]]; then set_field vpn.nc "VPN $nc" "$green"; else hide vpn.nc; fi

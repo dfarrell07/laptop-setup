@@ -717,7 +717,8 @@ class RenderedConfigTests(unittest.TestCase):
                                      'mic': {'label': 'MIC muted', 'label.color': fg, 'drawing': 'on'}})
         with tempfile.TemporaryDirectory() as name:
             # A hung VPN CLI that ignores SIGALRM (as Go programs do), started by a wrapper that leaves a child holding
-            # the output pipe, is killed with its children after 2 s and counts as down. A podman killed by a signal
+            # the output pipe, is killed with its children after 2 s; a timeout says nothing about the VPN, so with no
+            # earlier state it reads "?" (a busy machine once showed a connected NetBird as down). A podman killed by a signal
             # is a failure: no CTR field, not "CTR 0". A df hung on a network mount is cut off too: that disk hides.
             start = time.monotonic()
             hang = 'exec perl -e \'$SIG{ALRM} = "IGNORE"; sleep 20\''
@@ -727,9 +728,15 @@ class RenderedConfigTests(unittest.TestCase):
                 '__dir': name, **quiet, 'podman': 'kill -SEGV $$', 'df': survivor + hang,
                 'tailscale': 'sleep 20 &\n' + hang})
             self.assertLess(time.monotonic() - start, 15)  # three disks and the VPN, 2 s each at most
-            self.assertEqual(items['vpn.0']['label'], 'Tailscale down')
+            self.assertEqual(items['vpn.0']['label'], 'Tailscale ?')
             self.assertEqual(items['ctr'], {'drawing': 'off'})
             self.assertEqual(items['disk.0'], {'drawing': 'off'})
+            # with an earlier "up" (an expired cache), a timeout keeps it
+            cache = Path(name, '.cache/sketchybar/vpn')
+            cache.write_text('0 up\n')
+            os.utime(cache, (time.time() - 60, time.time() - 60))
+            items = self.run_sketchybar_script('sketchybar_status', {'__dir': name, **quiet, 'tailscale': hang})
+            self.assertEqual(items['vpn.0']['label'], 'Tailscale up')
         with tempfile.TemporaryDirectory() as name:
             # A VPN tunnel holds the default route: the Wi-Fi link shows, its counters read without an Address column
             stubs = {'__dir': name, **quiet, 'route': 'echo "  interface: utun4"',
@@ -1045,6 +1052,7 @@ class RenderedConfigTests(unittest.TestCase):
             stub('timeout', 'shift; exec "$@"')
             stub('pkill', f'echo "pkill $*" >> {log}')
             stub('htop', 'exit 0')
+            stub('nm-connection-editor', f'echo nm-connection-editor >> {log}')
             term = re.search(r'^term=(\S+)$', self.read('bar_status'), re.M).group(1).strip("'")
             stub(term, f'echo "{term} $*" >> {log}')
             for quiet in ['nmcli', 'tailscale', 'rpm', 'podman', 'ps']:
@@ -1053,7 +1061,8 @@ class RenderedConfigTests(unittest.TestCase):
             script.write_text(self.read('bar_status'))
             # i3bar's compact JSON, then swaybar's spaced form
             clicks = ('[\n{"name":"volume","instance":"master","button":1,"x":1}\n,{ "name": "volume", "button": 4 }\n'
-                      ',{"name":"mic","button":1}\n,{"name":"cpu_usage","button":1}\n,{"name":"tztime","button":1}\n')
+                      ',{"name":"mic","button":1}\n,{"name":"cpu_usage","button":1}\n,{"name":"tztime","button":1}\n'
+                      ',{"name":"wireless","button":1}\n')
             result = subprocess.run(['bash', str(script)], input=clicks, capture_output=True, text=True, timeout=30,
                                     env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name))
             self.assertEqual(result.stderr, '')
@@ -1066,8 +1075,10 @@ class RenderedConfigTests(unittest.TestCase):
                 'wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle', 'wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+',
                 'wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle'])
             self.assertIn(f'{term} -e htop', calls)
+            if not shutil.which('nmtui'):  # without nmtui a network click opens nm-connection-editor
+                self.assertIn('nm-connection-editor', calls)
             # i3status redraws after each handled click (a child of the bar script); the clock click does nothing
-            self.assertEqual(len([c for c in calls if re.fullmatch(r'pkill -USR1 -P \d+ -x i3status', c)]), 4)
+            self.assertEqual(len([c for c in calls if re.fullmatch(r'pkill -USR1 -P \d+ -x i3status', c)]), 5)
 
     def test_sketchybar_ram_popup_explains_its_color(self):
         stubs = {'sysctl': 'case "$2" in kern.memorystatus_vm_pressure_level) printf "2\\n44\\n'
