@@ -184,6 +184,25 @@
             _launchd_agent_plist: "{{ _agent_sync_home }}/Library/LaunchAgents/com.laptop-setup.agent-config-sync.plist"
             _launchd_agent_changed: "{{ _agent_sync_plist is changed }}"
 
+    # One run now, so the status (make verify CHUNK=agents) describes this apply, not the last hourly run. The last
+    # agents role to run writes the final status. A failure only warns: the timer retries within the hour.
+    - name: Run the agent instruction sync once against main
+      ansible.builtin.command:
+        argv: ["{{ _agent_sync_home }}/.local/bin/laptop-agent-config-sync"]
+      environment:
+        HOME: "{{ _agent_sync_home }}"  # the home this apply targets, as the timer's run sees it
+      register: _agent_sync_run
+      changed_when: "_agent_sync_run.stderr is search(' [1-9][0-9]* of [0-9]+ files updated')"
+      failed_when: false
+      when: not ansible_check_mode
+
+    - name: Warn that the agent instruction sync run failed
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: laptop-agent-config-sync failed (the hourly run retries):
+          {{ _agent_sync_run.stderr_lines | default([]) | last | default('no output') }}
+      when: not ansible_check_mode and _agent_sync_run.rc | default(0) != 0
+
 - name: Remove the agent instruction sync when turned off
   when:
     - not (agent_config_sync_enabled | default(true) | bool)
