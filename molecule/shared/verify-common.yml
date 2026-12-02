@@ -266,22 +266,26 @@
 - name: Verify Codex account baseline
   ansible.builtin.import_tasks: verify-codex.yml
 
+# The personal2 home is another person's account: set up on profile: personal only. The checks below that need one
+# managed home use it there and the default home on work.
+- name: Pick the Claude home the checks below inspect
+  ansible.builtin.set_fact:
+    _verify_p2: "{{ profile | default('personal') == 'personal' }}"
+    _verify_claude_home: "{{ ansible_user_dir }}/{{ '.claude-per2' if profile | default('personal') == 'personal' else '.claude' }}"
+
 - name: Verify Claude personal2 config directory
   ansible.builtin.stat:
     path: "{{ ansible_user_dir }}/.claude-per2"
   register: verify_claude_dir
 
-- name: Assert Claude config directory exists with 0700
+- name: Assert Claude personal2 config directory exists with 0700 (personal) or is absent (work)
   ansible.builtin.assert:
-    that:
-      - verify_claude_dir.stat.exists
-      - verify_claude_dir.stat.isdir
-      - verify_claude_dir.stat.mode == '0700'
+    that: >-
+      (verify_claude_dir.stat.exists and verify_claude_dir.stat.isdir and verify_claude_dir.stat.mode == '0700')
+      if _verify_p2 | bool else not verify_claude_dir.stat.exists
     fail_msg: >-
-      Claude personal2 config dir missing or wrong permissions
-      (exists={{ verify_claude_dir.stat.exists | default(false) }},
-      mode={{ verify_claude_dir.stat.mode | default('absent') }},
-      expected 0700)
+      ~/.claude-per2 on profile {{ profile | default('personal') }}: exists={{ verify_claude_dir.stat.exists | default(false) }},
+      mode={{ verify_claude_dir.stat.mode | default('absent') }} (expected a 0700 directory on personal, nothing on work)
 
 - name: Verify Claude default settings.json exists (~/.claude)
   ansible.builtin.stat:
@@ -299,12 +303,12 @@
       mode={{ verify_claude_default_settings.stat.mode | default('absent') }},
       expected 0600)
 
-- name: Verify Claude personal2 settings.json exists
+- name: Verify Claude instance settings.json exists
   ansible.builtin.stat:
-    path: "{{ ansible_user_dir }}/.claude-per2/settings.json"
+    path: "{{ _verify_claude_home }}/settings.json"
   register: verify_claude_settings
 
-- name: Assert Claude personal2 settings.json has mode 0600
+- name: Assert Claude instance settings.json has mode 0600
   ansible.builtin.assert:
     that:
       - verify_claude_settings.stat.exists
@@ -329,7 +333,7 @@
   changed_when: false
   loop:
     - "{{ ansible_user_dir }}/.claude/settings.json"
-    - "{{ ansible_user_dir }}/.claude-per2/settings.json"
+    - "{{ _verify_claude_home }}/settings.json"
 
 - name: Verify claude-privacy tmpfiles config deployed (Linux)
   ansible.builtin.stat:
@@ -362,17 +366,17 @@
 
 - name: Verify Claude CLAUDE.md deployed
   ansible.builtin.stat:
-    path: "{{ ansible_user_dir }}/.claude-per2/CLAUDE.md"
+    path: "{{ _verify_claude_home }}/CLAUDE.md"
   register: verify_claude_md
 
 - name: Assert Claude CLAUDE.md exists
   ansible.builtin.assert:
     that: verify_claude_md.stat.exists
-    fail_msg: "Claude CLAUDE.md not deployed at {{ ansible_user_dir }}/.claude-per2/CLAUDE.md"
+    fail_msg: "Claude CLAUDE.md not deployed at {{ _verify_claude_home }}/CLAUDE.md"
 
 - name: Slurp Claude CLAUDE.md content
   ansible.builtin.slurp:
-    src: "{{ ansible_user_dir }}/.claude-per2/CLAUDE.md"
+    src: "{{ _verify_claude_home }}/CLAUDE.md"
   register: verify_claude_md_content
   when: verify_claude_md.stat.exists
 

@@ -230,9 +230,9 @@
             or _pf_extra | select('search', '/\\.claude-per2/?$') | list | length == 0
         fail_msg: >-
           A personal2 account (claude_personal2_instance_enabled, antigravity_personal2_enabled, an agent_getty_pairs
-          personal2 pair or ~/.claude-per2 in claude_extra_config_dirs) is on in config.yml on a profile: {{ _pf_profile }} machine. The personal2 accounts belong to
-          another person and are used only on personal machines: turn them off, or set profile: personal if this
-          machine is one.
+          personal2 pair or ~/.claude-per2 in claude_extra_config_dirs) is on in config.yml on a profile:
+          {{ _pf_profile }} machine. The personal2 accounts belong to another person and are used only on personal
+          machines: turn them off, or set profile: personal if this machine is one.
 
     - name: Assert system_selinux_policy is an allowlisted value (SELinux policy weakening guard)
       ansible.builtin.assert:
