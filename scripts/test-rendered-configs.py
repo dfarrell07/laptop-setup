@@ -20,6 +20,8 @@ ANSIBLE = ROOT / '.venv/bin/ansible-playbook'
 SKETCHYBAR_BASH = '/bin/bash'  # the SketchyBar scripts' shebang: bash 3.2 on macOS, so these tests run what the bar runs
 if not ANSIBLE.exists():
     ANSIBLE = Path(shutil.which('ansible-playbook'))
+# make test-scripts raises this (300 s) because its suites run side by side on a loaded host
+TEST_TIMEOUT = int(os.environ.get('LAPTOP_SETUP_TEST_TIMEOUT', '0'))
 VARS_FILES = ['default.config.yml', 'group_vars/all/vars.yml'] + [
     f'roles/{role}/defaults/main.yml' for role in ('system', 'dotfiles', 'desktop', 'containers')]
 
@@ -172,7 +174,7 @@ class RenderedConfigTests(unittest.TestCase):
         result = subprocess.run(
             [str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(out / 'play.yml')], cwd=ROOT,
             env=dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')),
-            capture_output=True, text=True, timeout=120)
+            capture_output=True, text=True, timeout=max(120, TEST_TIMEOUT))
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
         cls.out = out
@@ -1679,7 +1681,7 @@ def run_tasks(tasks, variables, check=False):
         result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(playbook)] + (['--check'] if check else []), cwd=ROOT,
                                 env=dict(os.environ, ANSIBLE_STDOUT_CALLBACK='json',
                                          ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')),
-                                capture_output=True, text=True, timeout=120)
+                                capture_output=True, text=True, timeout=max(120, TEST_TIMEOUT))
     if result.returncode:
         raise AssertionError(result.stdout + result.stderr)
     output = json.JSONDecoder().raw_decode(result.stdout)[0]  # warnings may follow the JSON
@@ -2379,7 +2381,7 @@ class YesNoOptionTests(unittest.TestCase):
         result = subprocess.run(
             [str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(out / 'play.yml')], cwd=ROOT,
             env=dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')),
-            capture_output=True, text=True, timeout=180)
+            capture_output=True, text=True, timeout=max(180, TEST_TIMEOUT))
         if result.returncode:
             raise AssertionError(result.stdout[-3000:] + result.stderr)
         cls.cases = cases
