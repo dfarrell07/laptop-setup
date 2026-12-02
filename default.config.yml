@@ -444,12 +444,17 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   desktop_sway_touchpad_middle_emulation: ''  (roles/desktop/defaults) — middle-click emulation; empty = omit (libinput default: disabled)
 #   desktop_sway_gaps_inner: 0                    (roles/desktop/defaults) — inner gap between windows (pixels)
 #   desktop_sway_gaps_outer: 0                    (roles/desktop/defaults) — outer gap between windows and screen edge
+#   desktop_wm_titlebars: true             (roles/desktop/defaults) — sway/i3: every window shows its title bar, a lone or
+#                                        split one too (default_border normal); false = border only (pixel), titles only
+#                                        in tabbed/stacked layouts. Terminal titles: the directory, or the running command
 #   desktop_wm_border_width: computed           (roles/desktop/defaults) — window border width (pixels); computed as
 #                                        max(1, round(desktop_sway_hidpi_scale)), so 2 at 1.5
 #   desktop_wm_floating_border_width: computed  (roles/desktop/defaults) — floating border width (pixels); follows
 #                                        desktop_wm_border_width
 #   desktop_wm_hide_edge_borders: ''       (roles/desktop/defaults) — hide edge borders; empty = omit
-#                                        (sway/i3 default: none); both/vertical/horizontal/smart/smart_no_gaps
+#                                        (sway/i3 default: none); both/vertical/horizontal/smart/smart_no_gaps.
+#                                        sway keeps title bars with any value (smart included); i3's smart may
+#                                        drop a lone window's title bar, so keep none/both there for always-on titles
 #   desktop_sway_focus_follows_mouse: ''  (roles/desktop/defaults) — empty omits directive, set yes/no/always to override
 #   desktop_terminal: per-OS             (roles/desktop/defaults) — default: ghostty on macOS, alacritty on Linux; on Linux
 #     one known terminal name (alacritty, foot, kitty, gnome-terminal, ...); no paths

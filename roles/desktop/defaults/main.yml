@@ -95,6 +95,7 @@ desktop_sway_touchpad_dwt: ''                 # disable-while-typing; enabled|di
 desktop_sway_touchpad_middle_emulation: ''  # middle-click emulation; empty = omit (libinput default: disabled)
 
 # Appearance
+desktop_wm_titlebars: true  # sway/i3: title bar on every window, a lone or split one too (default_border normal); false = pixel
 desktop_wm_border_width: "{{ [1, (desktop_sway_hidpi_scale | float) | round | int] | max }}"
 desktop_wm_floating_border_width: "{{ desktop_wm_border_width }}"
 desktop_wm_hide_edge_borders: ''  # none, both, vertical, horizontal, smart, smart_no_gaps; empty = omit (sway/i3 default: none)
