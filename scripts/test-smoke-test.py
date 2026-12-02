@@ -1511,6 +1511,33 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             self.assertEqual(run('claude/personal', 'claude-personal', tail=1 << 20),
                              'agent-getty PASS')
 
+    def test_macos_auto_updates_check_names_each_switch_not_as_wanted(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('  # macOS updates download and install themselves')
+        end = source.index('    unset _au _au_bad', start)
+        end = source.index('  fi\n', end) + len('  fi\n')
+        with tempfile.TemporaryDirectory() as directory:
+            bindir = Path(directory)
+            # a stub defaults: the value named in VALUES as key=value, unset when named in UNSET, else 1
+            (bindir / 'defaults').write_text(
+                '#!/bin/sh\ncase " $UNSET " in *" $3 "*) exit 1 ;; esac\n'
+                'for kv in $VALUES; do [ "${kv%%=*}" = "$3" ] && { echo "${kv#*=}"; exit 0; }; done\necho 1\n')
+            (bindir / 'defaults').chmod(0o755)
+
+            def run(values='AutomaticallyInstallMacOSUpdates=0', unset='', enabled='true'):
+                script = (f'record() {{ printf "%s %s %s\\n" "$1" "$2" "${{3:-}}"; }}\n_macos_auto_updates={enabled}\n'
+                          + source[start:end])
+                return subprocess.run(['bash', '-eu', '-o', 'pipefail', '-c', script], capture_output=True, text=True,
+                                      env=dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}', VALUES=values,
+                                               UNSET=unset)).stdout.strip()
+            self.assertEqual(run(), 'macos-auto-updates PASS')
+            # macOS installing (and so restarting) by itself, a download switched off and an unset check
+            self.assertEqual(run('AutomaticallyInstallMacOSUpdates=1 AutomaticDownload=0', 'AutomaticCheckEnabled'),
+                             'macos-auto-updates WARN AutomaticCheckEnabled is unset, AutomaticDownload is off, '
+                             'AutomaticallyInstallMacOSUpdates is on — run: make apply CHUNK=desktop (needs sudo)')
+            self.assertEqual(run('AutomaticDownload=0', enabled='false'),
+                             'macos-auto-updates PASS desktop_macos_auto_updates is off')
+
     @unittest.skipUnless(shutil.which('zsh'), 'zsh required')
     def test_remote_control_check_names_only_launchers_without_the_flag(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()

@@ -201,6 +201,8 @@ _docker_shim=true
 _launchd_gnu=true  # dotfiles_macos_launchd_gnu_tools: GUI apps get the GNU tools first too
 grep -qiE '^dotfiles_macos_launchd_gnu_tools:[[:space:]]*["'"'"']?(false|no|off|0)["'"'"']?([[:space:]]|$)' "$_cfg" 2>/dev/null && _launchd_gnu=false
 grep -qiE '^containers_macos_docker_shim:[[:space:]]*["'"'"']?(false|no|off|0)["'"'"']?([[:space:]]|$)' "$_cfg" 2>/dev/null && _docker_shim=false
+_macos_auto_updates=true
+grep -qiE '^desktop_macos_auto_updates:[[:space:]]*["'"'"']?(false|no|off|0)["'"'"']?([[:space:]]|$)' "$_cfg" 2>/dev/null && _macos_auto_updates=false
 _macos_python=$(awk -F: '/^dotfiles_macos_python:/{sub(/#.*/, "", $2); gsub(/[[:space:]"'"'"']/, "", $2); print $2}' "$_cfg" 2>/dev/null || true)
 [[ "$_macos_python" =~ ^python@[0-9.]+$ ]] || _macos_python=python@3.14
 _podman_machine_name=$(awk -F: '/^containers_macos_machine_name:/{sub(/#.*/, "", $2); gsub(/[[:space:]"'"'"']/, "", $2); print $2}' "$_cfg" 2>/dev/null || true)
@@ -1053,6 +1055,29 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   elif [[ "$_lk" == *immediate* || "$_lk" == *"delay is 0 seconds"* ]]; then record "macos-screen-lock" "PASS"
   else record "macos-screen-lock" "WARN" "the screen locks late (${_lk##*] }) — run: screenlock on (sysadminctl -screenLock immediate -password -; asks for your login password)"; fi
   unset _unlocked _model _want_ss _want_ds _ss _ac _ds _sl _lk
+  # macOS updates download and install themselves, but never restart the Mac on their own (desktop_macos_auto_updates;
+  # desktop_macos_update_settings lists the same switches): domain:key:wanted value
+  if ! $_macos_auto_updates; then
+    record "macos-auto-updates" "PASS" "desktop_macos_auto_updates is off"
+  else
+    _au_bad=()
+    for _au in SoftwareUpdate:AutomaticCheckEnabled:1 SoftwareUpdate:AutomaticDownload:1 \
+      SoftwareUpdate:AutomaticallyInstallMacOSUpdates:0 SoftwareUpdate:CriticalUpdateInstall:1 \
+      SoftwareUpdate:ConfigDataInstall:1 commerce:AutoUpdate:1; do
+      _au_key=${_au#*:}
+      _au_key=${_au_key%:*}
+      _au_have=$(defaults read "/Library/Preferences/com.apple.${_au%%:*}" "$_au_key" 2>/dev/null) || _au_have=
+      if [[ "$_au_have" != "${_au##*:}" ]]; then
+        case $_au_have in 1) _au_bad+=("$_au_key is on") ;; 0) _au_bad+=("$_au_key is off") ;; *) _au_bad+=("$_au_key is unset") ;; esac
+      fi
+    done
+    if (( ${#_au_bad[@]} == 0 )); then record "macos-auto-updates" "PASS"
+    else
+      _au_msg=$(printf '%s, ' "${_au_bad[@]}")
+      record "macos-auto-updates" "WARN" "${_au_msg%, } — run: make apply CHUNK=desktop (needs sudo)"
+    fi
+    unset _au _au_bad _au_key _au_have _au_msg
+  fi
   if ! command -v tailscale &>/dev/null; then record "tailscaled-daemon" "PASS" "tailscale not installed"
   elif launchctl print system/com.tailscale.tailscaled &>/dev/null || launchctl print system/homebrew.mxcl.tailscale &>/dev/null; then
     record "tailscaled-daemon" "PASS"
@@ -3671,7 +3696,7 @@ if [[ -n "$ONLY" ]]; then
       continue
     fi
     # macOS-only checks have nothing to verify on Linux
-    if $IS_LINUX && [[ " podman-machine docker-shim macos-dev-tools macos-zshenv-path macos-launchd-ssh-auth-sock macos-launchd-path aerospace-running aerospace-config macos-sketchybar macos-borders macos-git-difftool macos-remote-access macos-firewall macos-always-on macos-screen macos-screen-lock tailscaled-daemon usr-local-bin " == *" $_only_name "* ]]; then
+    if $IS_LINUX && [[ " podman-machine docker-shim macos-dev-tools macos-zshenv-path macos-launchd-ssh-auth-sock macos-launchd-path aerospace-running aerospace-config macos-sketchybar macos-borders macos-git-difftool macos-remote-access macos-firewall macos-always-on macos-auto-updates macos-screen macos-screen-lock tailscaled-daemon usr-local-bin " == *" $_only_name "* ]]; then
       $JSON || printf 'N/A   %s (macOS-only check; nothing to verify on Linux)\n' "$_only_name"
       continue
     fi

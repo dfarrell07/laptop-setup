@@ -1,6 +1,7 @@
 # Automatic updates
 
-What updates itself on a provisioned Linux machine, how, and where to look when it fails. Every update job logs to the
+What updates itself on a provisioned Linux machine or Mac, how, and where to look when it fails. The rule on both:
+automation installs updates, and restarting to apply one is the owner's only step. Every update job logs to the
 journal, and the sway/i3 status bar shows **Update failed** in red while any of them is in the failed state. None of them
 reboots: when a kernel or core library update lands, the bar shows **Restart to update** in yellow and you restart when it
 suits you. On macOS the bar shows **Restart to update** while Software Update has a macOS update waiting (it installs
@@ -43,6 +44,15 @@ The dnf update set is `system_dnf_automatic_upgrade_type` (`default`: all update
 - npm: only `packages_user_updates_npm` (default `@openai/codex`) is updated, so a package installed from git or an
   internal registry is never replaced by a same-named public one; a newer prerelease is left alone.
 - pipx apps the packages role pins (`packages_user_updates_pipx_skip`: yamllint, ansible-lint) are skipped.
+- macOS itself: the desktop role turns on Software Update's automatic check and download, the automatic install of
+  Security Responses and system files, and App Store app updates, and turns off the automatic install of macOS
+  updates (`desktop_macos_auto_updates`, `desktop_macos_update_settings`; needs sudo, so `make apply
+  CHUNK=desktop`). A macOS update installs during a restart, and macOS would otherwise restart on its own overnight:
+  on an always-on Mac that ends every session, and with FileVault it can stop at the unlock screen. So the update
+  downloads, the bar shows **Restart to update**, and you install it from Software Update (click the field) when it
+  suits you; on Apple silicon that asks for your password. A Security Response can still ask for a restart.
+  `make verify CHUNK=desktop` reports any switch not as set (`macos-auto-updates`). For a restart that comes back
+  with no one at the Mac, see `fdesetup authrestart` in [agent-getty](agent-getty.md).
 - macOS: the launchd agent `com.laptop-setup.user-update` runs the same script daily at midnight (or on waking, if the
   Mac slept through it) for npm globals and pipx; there is no dev container. Log:
   `~/.local/state/log/laptop-user-update.log` (each run keeps its last 2000 lines); `make verify CHUNK=packages` reports

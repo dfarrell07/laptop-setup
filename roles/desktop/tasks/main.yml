@@ -610,6 +610,26 @@
     - _desktop_pmset_now | length > 0
     - _desktop_pmset_now != [item.value | string]
 
+# --- macOS: updates install themselves, as dnf-automatic installs them on Linux (docs/auto-updates.md) ---
+# Software Update checks and downloads updates and installs Security Responses and system files, and the App Store
+# updates its apps (the local keys System Settings writes). A macOS update installs during a restart, which stays the
+# owner's step, so its automatic install is off: the bar shows "Restart to update" (on Apple silicon the install needs
+# a volume owner's password, so it is not scripted).
+- name: Set macOS automatic updates
+  community.general.osx_defaults:
+    domain: "{{ item.domain }}"
+    key: "{{ item.key }}"
+    type: bool
+    value: "{{ item.value | bool }}"
+    check_type: false  # a value stored as an int (System Settings writes 1) is compared, not a failure
+    path: "{{ _desktop_defaults_path | default(omit) }}"  # tests: a stub defaults(1)
+  become: true
+  tags: [become]
+  loop: "{{ desktop_macos_update_settings }}"
+  loop_control:
+    label: "{{ item.domain | basename }} {{ item.key }}"
+  when: is_macos and desktop_macos_auto_updates | bool
+
 # The Dock and the screenshot service cache their settings; restarting them (no sudo) applies the change now.
 - name: Restart macOS UI services whose defaults changed
   ansible.builtin.command:
