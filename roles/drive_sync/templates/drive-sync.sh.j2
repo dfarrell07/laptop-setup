@@ -1,4 +1,4 @@
-#!/bin/bash
+#!{{ (dotfiles_homebrew_prefix | trim) ~ '/bin/bash' if is_macos | default(false) else '/bin/bash' }}
 # {{ ansible_managed }}
 # drive-sync: push ~/drive/<account>/ one way to Google Drive, pull another machine's files on request.
 # Design and rules: docs/drive-sync.md in laptop-setup; agents: ~/drive/README.md.
@@ -29,11 +29,20 @@ FILTERS=(--exclude '/.pulled/**' --exclude '/.gitleaksignore' --exclude '/.drive
 die() { echo "drive-sync: $*" >&2; exit 1; }
 rc() { rclone --config "$CONF" --ask-password=false "$@"; }
 remote() { printf 'drive-%s:laptop-drive/%s' "$1" "$2"; }
-machine() {  # a hash of this machine's id; one machine pushes to each Drive folder
+sha256() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; }
+# A hash of this machine's id; one machine pushes to each Drive folder. Linux: /etc/machine-id. macOS has none: the
+# hardware UUID (IOPlatformUUID) without dashes, lowercased, gives the same 32 hex digits and so the same marker format.
+machine() {
   local id
-  id=$(tr -d '[:space:]' </etc/machine-id 2>/dev/null) || true
-  [[ $id =~ ^[0-9a-f]{32}$ ]] || die "/etc/machine-id is missing or invalid, so this machine cannot be told apart"
-  printf '%s' "$id" | sha256sum | cut -c1-16
+  if [[ $(uname -s) == Darwin ]]; then
+    id=$(ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | awk -F'"' '$2 == "IOPlatformUUID" { print $4; exit }' |
+      tr -d '[:space:]-' | tr 'A-F' 'a-f') || true
+    [[ $id =~ ^[0-9a-f]{32}$ ]] || die "ioreg gave no valid IOPlatformUUID, so this machine cannot be told apart"
+  else
+    id=$(tr -d '[:space:]' </etc/machine-id 2>/dev/null) || true
+    [[ $id =~ ^[0-9a-f]{32}$ ]] || die "/etc/machine-id is missing or invalid, so this machine cannot be told apart"
+  fi
+  printf '%s' "$id" | sha256 | cut -c1-16
 }
 known() { local a; for a in "${ACCOUNTS[@]}"; do [[ $a == "$1" ]] && return 0; done; die "unknown account '$1' (${ACCOUNTS[*]})"; }
 
@@ -43,10 +52,14 @@ has_token() {  # the remote's section has a token line (its value is not read)
 }
 # A timer run skips an account that is not set up yet (no remote or no token; the drive-sync-auth smoke check reports
 # it) instead of failing every 30 minutes. A token that stopped working (revoked, expired) fails the run.
-authorized() {
+configured() {  # the remote drive-<account> exists (no config file yet: it does not, and rclone is not asked)
   local remotes
+  [[ -f $CONF ]] || return 1
   remotes=$(rc listremotes) || die "cannot read $CONF (malformed, unreadable or encrypted?)"
-  if ! grep -xF "drive-$1:" >/dev/null <<<"$remotes"; then
+  grep -xF "drive-$1:" >/dev/null <<<"$remotes"
+}
+authorized() {
+  if ! configured "$1"; then
     $TIMER && { echo "drive-sync: skipping $1: no remote yet"; exit 0; }
     die "no remote drive-$1 in $CONF: add the OAuth client to the vault, then make apply CHUNK=drive_sync"
   fi
@@ -81,7 +94,7 @@ push_one() {
   # One Drive folder per machine: the same drive_sync_host on two machines (a copied config.yml) would make each push
   # delete the other's files. The folder records a hash of the machine-id that pushes to it.
   local me owner=""
-  me=$(machine)
+  me=$(machine) || exit 1  # under `(push_one) || failed=1` errexit is off
   if grep -qxF .drive-sync-machine <<<"$remote_files"; then
     owner=$(rc cat "$dest/.drive-sync-machine" | tr -d '[:space:]') || die "cannot read $dest/.drive-sync-machine"
     # an empty or garbled marker is not "unowned": that would let any machine take the folder over
@@ -127,6 +140,21 @@ print(sum(e["Size"] for e in json.load(open(sys.argv[1])) if dest.get(e["Path"])
     --contimeout 60s --timeout 5m --drive-stop-on-upload-limit --drive-skip-gdocs --stats-one-line -v
 }
 
+online() {  # Google's API name resolves (getent on Linux; macOS has none)
+  if command -v getent >/dev/null; then getent hosts www.googleapis.com >/dev/null
+  else python3 -I -c 'import socket; socket.getaddrinfo("www.googleapis.com", 443)' 2>/dev/null; fi
+}
+# NetworkManager's metered flag (yes, or a guessed yes) of the default route's device. Without NetworkManager (macOS
+# has no equivalent signal a script can read) the network counts as unmetered.
+metered() {
+  command -v nmcli >/dev/null && command -v ip >/dev/null || return 1
+  local dev
+  dev=$(ip route show default 2>/dev/null |
+    awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }') || return 1
+  [[ -n $dev ]] || return 1
+  [[ $(nmcli -t -g GENERAL.METERED dev show "$dev" 2>/dev/null) == yes* ]]
+}
+
 # One push or pull at a time: a timer push during a restore would see a partial tree and delete the rest from Drive.
 lock() {
   mkdir -p "$(dirname "$LOCK")"
@@ -142,7 +170,9 @@ push() {
   [[ ${1:-} == --timer ]] && { TIMER=true; shift; }
   lock
   # offline (no route to Google): nothing to do, not a failure
-  if $TIMER && ! getent hosts www.googleapis.com >/dev/null; then echo "drive-sync: offline; this run is skipped"; exit 0; fi
+  if $TIMER && ! online; then echo "drive-sync: offline; this run is skipped"; exit 0; fi
+  # a metered network (a phone hotspot): timer runs wait for another network; a manual push goes ahead
+  if $TIMER && metered; then echo "drive-sync: metered network; this run is skipped (drive-sync push uploads anyway)"; exit 0; fi
   local account failed=0
   [[ $# -gt 0 ]] || set -- "${ACCOUNTS[@]}"
   for account in "$@"; do
@@ -198,7 +228,7 @@ adopt() {
   known "$1"
   [[ -t 0 ]] || die "adopt asks for confirmation: run it in a terminal"
   local account=$1 dest me owner answer
-  me=$(machine)
+  me=$(machine) || exit 1
   dest=$(remote "$account" "$HOST")
   (
     lock
@@ -216,9 +246,9 @@ adopt() {
   pull "$account" "$HOST"
 }
 
-# The packages role installs rclone on Fedora and Debian; elsewhere it is installed by hand.
+# The packages role installs rclone on Fedora, Debian and macOS (Homebrew); elsewhere it is installed by hand.
 [[ ${1:-} =~ ^(auth|push|pull|status|adopt)$ ]] && ! command -v rclone >/dev/null &&
-  die "rclone not found: make packages on Fedora and Debian; install it by hand elsewhere"
+  die "rclone not found: make packages on Fedora, Debian and macOS; install it by hand elsewhere"
 
 case ${1:-} in
   auth) [[ $# -eq 2 ]] || die "usage: drive-sync auth <account>"; known "$2"; rc config reconnect "drive-$2:" ;;
@@ -228,7 +258,10 @@ case ${1:-} in
   status)
     for account in "${ACCOUNTS[@]}"; do
       printf '%s: ' "$account"
-      rc about "drive-$account:" 2>/dev/null | tr '\n' ' ' || printf 'not authorized (drive-sync auth %s)' "$account"
+      if ! configured "$account"; then printf 'not set up (no remote drive-%s): make apply CHUNK=drive_sync' "$account"
+      elif ! has_token "$account"; then printf 'not authorized (drive-sync auth %s)' "$account"
+      else rc about "drive-$account:" 2>/dev/null | tr '\n' ' ' ||
+        printf 'Drive refused the token or is unreachable (drive-sync auth %s)' "$account"; fi
       echo
     done ;;
   *) sed -n '4,9p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;

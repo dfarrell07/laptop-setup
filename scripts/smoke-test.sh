@@ -545,15 +545,26 @@ else
 fi
 unset _acli_site
 
-# Drive sync (docs/drive-sync.md): a token per account (only its presence is read) and a push unit that has not failed.
-if [[ -z "$_drive_accounts" ]]; then
+# Drive sync (docs/drive-sync.md): a token per account (only its presence is read) and a push job that has not failed:
+# the systemd user unit on Linux, the LaunchAgent's last exit status on macOS.
+_drive_label=com.laptop-setup.drive-sync-push
+if [[ "$profile" == "work" ]]; then
+  # work machines never sync personal Drive (owner decision 2026-12-02): the role refuses accounts and removes the job
+  record "drive-sync-auth" "PASS" "not applicable (work machine)"
+  if { $IS_LINUX && [[ -z "$CONTAINER" ]] && systemctl --user is-enabled --quiet drive-sync-push.timer 2>/dev/null; } ||
+     [[ -e "$HOME/Library/LaunchAgents/$_drive_label.plist" || -e "$HOME/.local/bin/drive-sync" ]]; then
+    record "drive-sync-push" "WARN" "leftover personal Drive push on a work machine: make apply CHUNK=drive_sync"
+  else record "drive-sync-push" "PASS" "not applicable (work machine)"; fi
+elif [[ -z "$_drive_accounts" ]]; then
   record "drive-sync-auth" "PASS" "not applicable (no drive_sync_accounts)"
   if $IS_LINUX && [[ -z "$CONTAINER" ]] && systemctl --user is-enabled --quiet drive-sync-push.timer 2>/dev/null; then
     record "drive-sync-push" "WARN" "no drive_sync_accounts but drive-sync-push.timer is enabled: make apply CHUNK=drive_sync"
+  elif ! $IS_LINUX && [[ -e "$HOME/Library/LaunchAgents/$_drive_label.plist" ]]; then
+    record "drive-sync-push" "WARN" "no drive_sync_accounts but the $_drive_label LaunchAgent is deployed: make apply CHUNK=drive_sync"
   else record "drive-sync-push" "PASS" "not applicable (no drive_sync_accounts)"; fi
-elif ! $IS_LINUX || [[ -n "$CONTAINER" ]]; then
-  record "drive-sync-auth" "SKIP" "Linux host only"
-  record "drive-sync-push" "SKIP" "Linux host only"
+elif [[ -n "$CONTAINER" ]]; then
+  record "drive-sync-auth" "SKIP" "host only"
+  record "drive-sync-push" "SKIP" "host only"
 else
   _drive_missing=""
   while read -r _da; do
@@ -562,15 +573,29 @@ else
       "$HOME/.config/rclone/drive-sync.conf" 2>/dev/null || _drive_missing+=" $_da"
   done <<<"$_drive_accounts"
   if [[ -z "$_drive_missing" ]]; then record "drive-sync-auth" "PASS"
-  else record "drive-sync-auth" "WARN" "not authorized on this machine:$_drive_missing (drive-sync auth <account>)"; fi
-  if systemctl --user is-failed --quiet drive-sync-push.service 2>/dev/null; then
-    record "drive-sync-push" "FAIL" "the last push failed: systemctl --user status drive-sync-push"
-  elif ! systemctl --user is-enabled --quiet drive-sync-push.timer 2>/dev/null; then
-    record "drive-sync-push" "WARN" "drive-sync-push.timer is not enabled (it needs rclone and the OAuth client in the vault, docs/drive-sync.md): make apply CHUNK=drive_sync"
-  else record "drive-sync-push" "PASS"; fi
+  else record "drive-sync-auth" "WARN" "not authorized on this machine:$_drive_missing (drive-sync auth <account>, or make vault-drive-token on a machine that is)"; fi
+  if $IS_LINUX; then
+    if systemctl --user is-failed --quiet drive-sync-push.service 2>/dev/null; then
+      record "drive-sync-push" "FAIL" "the last push failed: systemctl --user status drive-sync-push"
+    elif ! systemctl --user is-enabled --quiet drive-sync-push.timer 2>/dev/null; then
+      record "drive-sync-push" "WARN" "drive-sync-push.timer is not enabled (it needs rclone and the OAuth client in the vault, docs/drive-sync.md): make apply CHUNK=drive_sync"
+    else record "drive-sync-push" "PASS"; fi
+  else
+    # the agent is in the GUI login domain, or the user domain when the role ran without a console login
+    _drive_job=$(launchctl print "gui/$(id -u)/$_drive_label" 2>/dev/null) ||
+      _drive_job=$(launchctl print "user/$(id -u)/$_drive_label" 2>/dev/null) || _drive_job=""
+    # "last exit code = 1"; "(never exited)" before the first run
+    _drive_rc=$(sed -n 's/^[[:space:]]*last exit code = \(-\{0,1\}[0-9][0-9]*\).*/\1/p' <<<"$_drive_job" | head -n 1)
+    if [[ -z "$_drive_job" ]]; then
+      record "drive-sync-push" "WARN" "the $_drive_label LaunchAgent is not loaded (it needs rclone and the OAuth client in the vault, docs/drive-sync.md): make apply CHUNK=drive_sync"
+    elif [[ -n "$_drive_rc" && "$_drive_rc" != 0 ]]; then
+      record "drive-sync-push" "FAIL" "the last push failed (exit $_drive_rc): ~/.local/state/log/drive-sync-push.log"
+    else record "drive-sync-push" "PASS"; fi
+    unset _drive_job _drive_rc
+  fi
   unset _drive_missing _da
 fi
-unset _drive_accounts
+unset _drive_accounts _drive_label
 # Agent CLI logins (personal Claude homes, extra Claude dirs, personal Codex): logging in is an interactive owner step, so WARN with the
 # command and never start one. Each Claude home is checked as cper/cper2 run it: CLAUDE_CONFIG_DIR set to that home
 # (on macOS the Keychain item depends on it) and the backend and token variables _claude_personal clears unset, so an

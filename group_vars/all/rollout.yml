@@ -69,7 +69,6 @@ rollout_catalog:
     desc: ~/drive directories pushed one way to Google Drive (opt-in per account)
     risk: low
     sudo: false
-    linux_only: true
     requires: [packages]
     verify: [drive-sync-auth, drive-sync-push]
   repos:

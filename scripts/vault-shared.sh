@@ -18,6 +18,7 @@
 #   pull                 fetch the shared vault into group_vars/all/vault.yml
 #   edit | view          edit (then commit and push) or view the shared vault
 #   acli-token           set vault_acli_api_token (asked for, never echoed), then commit and push
+#   drive-token ACCOUNT CONF  set vault_drive_tokens.ACCOUNT from rclone's CONF (never echoed), then commit and push
 #   status               what is set up here (no secrets)
 #
 # Environment: SECRETS_DIR (default ~/src/<dotfiles_github_user>/laptop-secrets), SECRETS_REMOTE (default its GitHub
@@ -584,6 +585,21 @@ cmd_acli_token() {
   [[ $(sha256sum "$S/vault.yml") != "$before" ]] || { ok "no change"; return 0; }
   publish_change "Vault: Atlassian token"
 }
+# make vault-drive-token: an authorized Drive token from the rclone config into the shared vault, published like an edit.
+cmd_drive_token() {
+  cmd_pull
+  check_approved
+  local before py
+  before=$(sha256sum "$S/vault.yml")
+  py=$(command -v python3)
+  "$py" -I -c 'import ansible' 2>/dev/null || py=.venv/bin/python3
+  local rc=0
+  "$py" -I scripts/vault-set-drive-token.py "$1" "$2" "$S/vault.yml" || rc=$?
+  [[ $rc != 3 ]] || return 0  # already the vault's token
+  [[ $rc == 0 ]] || exit "$rc"
+  [[ $(sha256sum "$S/vault.yml") != "$before" ]] || { ok "no change"; return 0; }
+  publish_change "Vault: Drive token for $1"
+}
 edit_undo() {
   warn "your edit is kept, encrypted, in $EDIT_KEEP: view it with .venv/bin/ansible-vault view --vault-password-file scripts/vault-pass.sh $EDIT_KEEP and redo it with make vault-edit"
 }
@@ -626,8 +642,9 @@ case ${1:-} in
   edit) cmd_edit ;;
   signing-key) shift; cmd_signing_key "${1:?usage: vault-shared.sh signing-key KEY}" ;;
   acli-token) cmd_acli_token ;;
+  drive-token) shift; cmd_drive_token "${1:?usage: vault-shared.sh drive-token ACCOUNT CONF}" "${2:?usage: vault-shared.sh drive-token ACCOUNT CONF}" ;;
   view) cmd_view ;;
   status) cmd_status ;;
   active) active ;;
-  *) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- {{ ansible_managed }} -->
+<!-- One-way push of ~/drive/<account>/ to Google Drive every 30 minutes (drive-sync; docs/drive-sync.md in
+     laptop-setup), the macOS counterpart of drive-sync-push.timer. launchd runs an interval missed during sleep once
+     on wake. The job's exit status is the push's: the drive-sync-push smoke check reads it with launchctl print. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.laptop-setup.drive-sync-push</string>
+  <!-- The wrapper keeps the log's last 2000 lines, then runs the push appending to it -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>/usr/bin/tail -n 2000 "$1" &gt; "$1.tmp" 2&gt;/dev/null &amp;&amp; /bin/mv -f "$1.tmp" "$1"; /bin/rm -f "$1.tmp"; exec "$2" push --timer &gt;&gt; "$1" 2&gt;&amp;1</string>
+    <string>drive-sync-push</string>
+    <string>{{ ansible_facts['user_dir'] | e }}/.local/state/log/drive-sync-push.log</string>
+    <string>{{ ansible_facts['user_dir'] | e }}/.local/bin/drive-sync</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>1800</integer>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- Homebrew's rclone, flock, gitleaks and python3 first; /usr/sbin for ioreg (the machine identity) -->
+    <key>PATH</key>
+    <string>{{ ansible_facts['user_dir'] | e }}/.local/bin:{{ dotfiles_homebrew_prefix | trim | e }}/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>Nice</key>
+  <integer>10</integer>
+  <key>LowPriorityIO</key>
+  <true/>
+</dict>
+</plist>

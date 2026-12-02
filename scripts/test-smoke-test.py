@@ -1842,6 +1842,85 @@ class BrowserCheckTests(unittest.TestCase):
         self.assertIn('Google Chrome 127.0.0.1:9222', detail)
 
 
+class DriveSyncSmokeTests(unittest.TestCase):
+    """drive-sync-auth and drive-sync-push: systemd on Linux, the LaunchAgent's last exit code on macOS, n/a on work machines."""
+
+    def run_block(self, linux, profile='personal', accounts='owner', job='', systemd='', container='',
+                  command=False):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('# Drive sync (docs/drive-sync.md): a token per account')
+        end = source.index('unset _drive_accounts', start)
+        with tempfile.TemporaryDirectory() as directory:
+            d = Path(directory)
+            home, stubs = d / 'home', d / 'bin'
+            (home / '.config/rclone').mkdir(parents=True)
+            (home / '.config/rclone/drive-sync.conf').write_text('[drive-owner]\ntype = drive\ntoken = {}\n')
+            only_tools(stubs, 'awk', 'sed', 'head', 'id')
+            # systemctl --user is-failed/is-enabled <unit>: true when SYSTEMD names "<verb>:<unit>"
+            (stubs / 'systemctl').write_text('#!/bin/sh\ncase " $SYSTEMD " in *" $2:$4 "*) exit 0 ;; esac\nexit 1\n')
+            # launchctl print gui/<uid>/<label>: the job's state, or not loaded
+            (stubs / 'launchctl').write_text('#!/bin/sh\n[ -n "$JOB" ] || exit 113\n'
+                                             'case $2 in gui/*) printf "%b\\n" "$JOB" ;; *) exit 113 ;; esac\n')
+            for name in ('systemctl', 'launchctl'):
+                (stubs / name).chmod(0o755)
+            if 'plist' in job:
+                (home / 'Library/LaunchAgents').mkdir(parents=True)
+                (home / 'Library/LaunchAgents/com.laptop-setup.drive-sync-push.plist').write_text('')
+                job = job.replace('plist', '')
+            if command:
+                (home / '.local/bin').mkdir(parents=True)
+                (home / '.local/bin/drive-sync').write_text('')
+            if 'unitfile' in systemd:
+                (home / '.config/systemd/user').mkdir(parents=True)
+                (home / '.config/systemd/user/drive-sync-push.timer').write_text('')
+            result = subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c',
+                'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; };'
+                f' IS_LINUX={str(linux).lower()} CONTAINER={container!r} _drive_accounts=$DA'
+                f' profile={profile!r};\n' + source[start:end]],
+                env={'PATH': str(stubs), 'HOME': str(home), 'JOB': job, 'SYSTEMD': systemd, 'DA': accounts},
+                capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return dict(line.split(' ', 1) for line in result.stdout.splitlines())
+
+    def test_linux_push_unit(self):
+        self.assertEqual(self.run_block(True, systemd='is-enabled:drive-sync-push.timer')['drive-sync-push'], 'PASS ')
+        self.assertTrue(self.run_block(True, systemd='is-failed:drive-sync-push.service')['drive-sync-push']
+                        .startswith('FAIL'))
+        self.assertTrue(self.run_block(True)['drive-sync-push'].startswith('WARN'))
+        self.assertEqual(self.run_block(True, accounts='owner\npartner')['drive-sync-auth'],
+                         'WARN not authorized on this machine: partner (drive-sync auth <account>, or make '
+                         'vault-drive-token on a machine that is)')
+
+    def test_macos_reads_the_launch_agents_last_exit_code(self):
+        loaded = 'gui/501/com.laptop-setup.drive-sync-push = {\n\tstate = not running\n'
+        self.assertEqual(self.run_block(False, job=loaded + '\tlast exit code = 0\n')['drive-sync-push'], 'PASS ')
+        self.assertEqual(self.run_block(False, job=loaded + '\tlast exit code = (never exited)\n')['drive-sync-push'],
+                         'PASS ')
+        self.assertEqual(self.run_block(False, job=loaded + '\tlast exit code = 1\n')['drive-sync-push'],
+                         'FAIL the last push failed (exit 1): ~/.local/state/log/drive-sync-push.log')
+        self.assertTrue(self.run_block(False)['drive-sync-push'].startswith('WARN the com.laptop-setup.drive-sync-push '
+                                                                             'LaunchAgent is not loaded'))
+        self.assertEqual(self.run_block(False)['drive-sync-auth'], 'PASS ')
+
+    def test_work_machines_are_not_applicable_unless_a_push_is_left(self):
+        na = {'drive-sync-auth': 'PASS not applicable (work machine)',
+              'drive-sync-push': 'PASS not applicable (work machine)'}
+        for linux in (True, False):
+            for accounts in ('', 'owner'):
+                self.assertEqual(self.run_block(linux, profile='work', accounts=accounts), na)
+        warn = 'WARN leftover personal Drive push on a work machine: make apply CHUNK=drive_sync'
+        self.assertEqual(self.run_block(True, profile='work', systemd='is-enabled:drive-sync-push.timer')
+                         ['drive-sync-push'], warn)
+        self.assertEqual(self.run_block(False, profile='work', job='plist')['drive-sync-push'], warn)
+        self.assertEqual(self.run_block(True, profile='work', command=True)['drive-sync-push'], warn)
+        self.assertEqual(self.run_block(True, profile='work', accounts='')['drive-sync-auth'], na['drive-sync-auth'])
+
+    def test_no_accounts_and_containers(self):
+        self.assertEqual(self.run_block(False, accounts='')['drive-sync-push'], 'PASS not applicable (no drive_sync_accounts)')
+        self.assertTrue(self.run_block(False, accounts='', job='plist')['drive-sync-push'].startswith('WARN'))
+        self.assertEqual(self.run_block(True, container='dev')['drive-sync-push'], 'SKIP host only')
+
+
 class ConfigReaderTests(unittest.TestCase):
     """The config.yml readers at the top of smoke-test.sh (the cleaned copy, _cfg_value, _cfg_list and the on/off
     toggles) read what Ansible reads: YAML, the last of a duplicated key, and Ansible's own `bool` filter."""

@@ -72,6 +72,7 @@
       ansible.builtin.include_role:
         name: drive_sync
       vars:
+        profile: personal  # personal Drive sync is refused on work machines (the play's profile)
         drive_sync_accounts: [owner, partner]
         drive_sync_host: molecule-fedora
         drive_sync_client_id: ci-client.apps.googleusercontent.com

@@ -1,0 +1,24 @@
+---
+# roles/drive_sync/tasks/macos_off.yml — stop the macOS push agent (no account, no OAuth client or no rclone): unload
+# it and remove its plist, which launchd would otherwise load again at the next login.
+- name: Check for a deployed push agent (macOS)
+  ansible.builtin.stat:
+    path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.drive-sync-push.plist"
+  register: _drive_sync_plist_old
+
+- name: Unload the push agent (macOS)
+  ansible.builtin.command:
+    argv: [/bin/launchctl, bootout, "{{ _drive_sync_off_domain }}/com.laptop-setup.drive-sync-push"]
+  register: _drive_sync_bootout
+  changed_when: _drive_sync_bootout.rc == 0
+  failed_when: false  # not loaded
+  loop_control:
+    loop_var: _drive_sync_off_domain
+  loop: ["gui/{{ ansible_facts['user_uid'] }}", "user/{{ ansible_facts['user_uid'] }}"]
+  when: _drive_sync_plist_old.stat.exists
+
+- name: Remove the push agent plist (macOS)
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.drive-sync-push.plist"
+    state: absent
+  when: _drive_sync_plist_old.stat.exists

@@ -1,7 +1,8 @@
 ---
+profile: work  # fallback for standalone invocation; work machines refuse drive_sync_accounts
 # Drive sync for large artifacts (docs/drive-sync.md): ~/drive/<account>/ is pushed one way to
 # drive-<account>:laptop-drive/<drive_sync_host>/ every 30 minutes. Opt-in: nothing happens until
-# drive_sync_accounts lists an account (an empty list also stops the timer). Linux only for now.
+# drive_sync_accounts lists an account (an empty list also stops the timer or LaunchAgent). Linux and macOS.
 # Short account names (letters, digits, '-'); one rclone remote drive-<name> each. Set in config.yml.
 drive_sync_accounts: []
 # This machine's folder name on Drive, set once per machine in config.yml (required with accounts). It must differ
@@ -12,3 +13,6 @@ drive_sync_config: "{{ ansible_facts['user_dir'] }}/.config/rclone/drive-sync.co
 # OAuth Desktop client (In production, drive.file) from the vault; see docs/drive-sync.md.
 drive_sync_client_id: "{{ vault_drive_oauth_client_id | default('') }}"
 drive_sync_client_secret: "{{ vault_drive_oauth_client_secret | default('') }}"
+# Authorized tokens from the vault, {account: rclone token JSON} (make vault-drive-token ACCOUNT=<a> fills it): an
+# account listed here gets its token on a machine whose remote has none, so only the first machine needs the consent.
+drive_sync_tokens: "{{ vault_drive_tokens | default({}) or {} }}"

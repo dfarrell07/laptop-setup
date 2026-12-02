@@ -493,6 +493,7 @@ packages_brew:
   - libtool
   - pkgconf
   - gitleaks  # no work guard — useful for personal repos; actionlint/zizmor are GHA-specific (work-only)
+  - rclone  # Drive sync (docs/drive-sync.md), both profiles as on Linux; unversioned on macOS
   - gnupg
   # keg-only; provides upstream OpenSSL CLI for s_client/genrsa/vault scripts
   # (macOS ships LibreSSL which has API/behavior differences from upstream OpenSSL)

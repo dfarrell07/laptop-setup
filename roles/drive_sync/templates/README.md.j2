@@ -20,4 +20,4 @@ Accounts on this machine: {{ drive_sync_accounts | join(', ') }}. This machine i
   `<account>/.gitleaksignore` (a false positive).
 - `drive-sync pull <account> {{ drive_sync_host }}` restores this machine's Drive copy; it never overwrites local files.
   After reinstalling this machine, run `drive-sync adopt <account>` instead (it confirms, claims and restores). Symlinks under `~/drive` stop the push.
-- A failed push: `systemctl --user status drive-sync-push`; `drive-sync status` shows each account's free space.
+- A failed push: {% if is_macos | default(false) %}`~/.local/state/log/drive-sync-push.log`{% else %}`systemctl --user status drive-sync-push`{% endif %}; `drive-sync status` shows each account's free space.

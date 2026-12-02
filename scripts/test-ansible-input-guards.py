@@ -327,12 +327,35 @@ class InputGuardTests(unittest.TestCase):
                 self.check(codex, dict(base, codex_work_config_dir=value), accepted)
         drive = guard('roles/drive_sync/tasks/main.yml', 'Validate drive sync settings')
         base = {'ansible_facts': {'user_dir': home}, 'is_linux': True, 'drive_sync_accounts': [],
-                'drive_sync_host': 'fixture-host'}
+                'drive_sync_host': 'fixture-host', 'drive_sync_tokens': {}}
         for value, accepted in [(home + '/.config/rclone/drive-sync.conf', True),
                                 (home + '/../other/rclone.conf', False), ('/tmp/rclone.conf', False),
                                 (home + '/.config/./rclone.conf', False)]:
             with self.subTest(drive_sync_config=value):
                 self.check(drive, dict(base, drive_sync_config=value), accepted)
+
+    def test_drive_sync_tokens_and_host(self):
+        drive = guard('roles/drive_sync/tasks/main.yml', 'Validate drive sync settings')
+        home = '/home/fixture'
+        base = {'ansible_facts': {'user_dir': home}, 'is_linux': True, 'drive_sync_accounts': ['owner'],
+                'drive_sync_host': 'lap1', 'drive_sync_tokens': {},
+                'drive_sync_config': home + '/.config/rclone/drive-sync.conf'}
+        cases = [({}, True), ({'drive_sync_host': ''}, False), ({'drive_sync_host': 'fedora'}, False),
+                 ({'drive_sync_host': 'bad host'}, False), ({'drive_sync_accounts': [], 'drive_sync_host': ''}, True),
+                 ({'drive_sync_tokens': {'owner': '{"refresh_token":"x"}'}}, True),
+                 ({'drive_sync_tokens': {'owner': {'refresh_token': 'x'}}}, True),
+                 ({'drive_sync_tokens': {'owner': '{"a":1}\ntoken2 = x'}}, False),
+                 ({'drive_sync_tokens': {'owner': ['x']}}, False), ({'drive_sync_tokens': 'x'}, False)]
+        for override, accepted in cases:
+            with self.subTest(override=override):
+                self.check(drive, dict(base, **override), accepted)
+
+    def test_work_machines_refuse_personal_drive_sync(self):
+        work = guard('roles/drive_sync/tasks/main.yml', 'Refuse personal Drive sync on a work machine')
+        for profile, accounts, accepted in [('work', [], True), ('work', ['owner'], False),
+                                            ('personal', ['owner'], True), ('personal', [], True)]:
+            with self.subTest(profile=profile, accounts=accounts):
+                self.check(work, {'is_linux': True, 'profile': profile, 'drive_sync_accounts': accounts}, accepted)
 
     def test_locale_and_keymap_are_plain_names(self):
         """/etc/profile.d/lang.sh evaluates /etc/locale.conf in every login shell, root's included."""
