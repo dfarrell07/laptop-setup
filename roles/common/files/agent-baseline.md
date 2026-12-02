@@ -48,3 +48,7 @@
   caches and artifacts on disk.
 - Large artifacts, datasets and backups that must outlive the machine but do not belong in Git:
   when `~/drive/README.md` exists, follow it.
+- Browse public pages, localhost and test accounts with `playwright-cli` if installed (as a
+  subagent, `-s=<task>`), and `close` the session after; cut `snapshot` by `--depth`, a ref
+  or `find` (full pages cost 10-25k tokens). Never sign in to the user's real accounts; for
+  those, ask the user for a Claude in Chrome session (`cper --chrome`).
