@@ -24,9 +24,9 @@ import time
 WEIGHTS = {
     'test-laptop-migration.py': 411, 'test-config-parser.py': 380, 'test-ansible-input-guards.py': 309,
     'test-workstation-audit.py': 264, 'test-rendered-configs.py': 202, 'test-aerospace-terminal.py': 132,
-    'test-repos-dnf.py': 120, 'test-agent-getty.py': 79, 'test-git-repos.py': 66, 'test-chrome.py': 64,
-    'test-auto-updates.py': 63, 'test-vault-shared.py': 61, 'test-checkout-guard.py': 59, 'test-smoke-test.py': 52,
-    'test-vault-merge.py': 43, 'test-chrome-bookmarks-curated.py': 24, 'test-rollout.py': 23,
+    'test-repos-dnf.py': 120, 'test-agent-config-sync.py': 101, 'test-agent-getty.py': 79, 'test-git-repos.py': 66,
+    'test-chrome.py': 64, 'test-auto-updates.py': 63, 'test-vault-shared.py': 61, 'test-checkout-guard.py': 59,
+    'test-smoke-test.py': 52, 'test-vault-merge.py': 43, 'test-chrome-bookmarks-curated.py': 24, 'test-rollout.py': 23,
     'test-claude-privacy.py': 20, 'test-chrome-bookmarks-install.py': 19,
 }
 DEFAULT_WEIGHT = 10
