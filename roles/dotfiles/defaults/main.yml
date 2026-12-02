@@ -20,6 +20,13 @@ dotfiles_aws_profile: ""  # set in config.yml to your AWS CLI named profile; e.g
 # Work profile: Konflux cluster API URL for the konflux-login alias (oc login --web, browser SSO); set it in config.yml.
 # '' (default) omits the alias.
 dotfiles_konflux_api_url: ""
+# OpenShift CI registry SSO is per machine, with a separate kubeconfig and Podman's default authfile.
+# Opt in to ci-login; the short-lived personal OAuth token is never copied into the vault.
+dotfiles_ci_registry_enabled: false
+dotfiles_ci_api_url: https://api.ci.l2s4.p1.openshiftapps.com:6443
+dotfiles_ci_registries:
+  - registry.ci.openshift.org
+  - quay-proxy.ci.openshift.org
 
 # Red Hat-specific defaults; override in config.yml with your organization's internal Go module domains.
 # Empty config uses explicit no-match patterns; Go ignores empty exports and otherwise falls back to stale GoENV values.

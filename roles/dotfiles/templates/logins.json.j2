@@ -1,0 +1,23 @@
+{# Recursive data serialization expands home-relative paths without interpolating values into executable code. #}
+{% macro data(value, expand=false) -%}
+{% if value is mapping -%}
+{ {% for key, child in value.items() %}{{ key | to_json }}: {{ data(child, expand or key == 'args') }}{{ ', ' if not loop.last }}{% endfor %} }
+{%- elif value is string -%}
+{{ (value | regex_replace('^(~|\$HOME|\$\{HOME\})(?=/|$)', ansible_facts['user_dir']) if expand else value) | to_json }}
+{%- elif value is sequence -%}
+[ {% for child in value %}{{ data(child, expand) }}{{ ', ' if not loop.last }}{% endfor %} ]
+{%- else -%}
+{{ value | to_json }}
+{%- endif %}
+{%- endmacro %}
+{% set ns = namespace(entries=[]) %}
+{% for entry in logins_list + logins_list_extra %}
+{% set conditions = entry.when | default({}) %}
+{% if entry.name not in logins_disabled
+      and (conditions.os is not defined or ansible_facts['system'] in conditions.os)
+      and (conditions.profile is not defined or profile in conditions.profile)
+      and (conditions.var is not defined or lookup('vars', conditions.var, default=false)) %}
+{% set _ = ns.entries.append(entry | combine({'when': {}})) %}
+{% endif %}
+{% endfor %}
+{{ data(ns.entries) }}

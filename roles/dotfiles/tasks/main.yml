@@ -797,3 +797,6 @@
     dest: "{{ ansible_facts['user_dir'] }}/.config/zsh/local.zsh"
     mode: "0600"
     force: false
+
+- name: Shared login list and tools
+  ansible.builtin.import_tasks: logins.yml

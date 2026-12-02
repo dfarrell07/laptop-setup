@@ -567,6 +567,12 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   dotfiles_ssh_agent_timeout: 28800     — ssh-agent key lifetime in seconds (8 h)
 #   dotfiles_aws_profile: ""   — AWS CLI named profile (default: ""; e.g. "aws-acm-subm"); empty omits export
 #   dotfiles_konflux_api_url: ""  — work-profile konflux-login alias (oc login --web <URL>); empty omits it
+#   logins_list_extra: []  — extra entries in the shared login catalog (same fields as group_vars/all/logins.yml)
+#   logins_disabled: []    — stable login names to omit on this machine; docs/logins.md
+#   dotfiles_ci_registry_enabled: false  (roles/dotfiles/defaults) — ci-login: per-machine OpenShift CI browser SSO,
+#     separate ~/.kube/ci-config (CI_KUBECONFIG overrides), Podman's default authfile; no CI token in the vault
+#   dotfiles_ci_api_url: https://api.ci.l2s4.p1.openshiftapps.com:6443  (roles/dotfiles/defaults)
+#   dotfiles_ci_registries: [registry.ci.openshift.org, quay-proxy.ci.openshift.org]  (roles/dotfiles/defaults)
 #   dotfiles_laptop_tailscale_host: ""  — Tailscale hostname for laptop mosh/tmux alias (e.g. laptop.tail); empty disables
 #   dotfiles_mac_tailscale_host: ""  — Tailscale hostname for desktop mosh/tmux alias (e.g. mac-desktop.tail); empty disables
 #   dotfiles_ssh_work_hosts: []  — work-profile internal git SSH Host stanzas, e.g.

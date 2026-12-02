@@ -36,7 +36,8 @@
           {{ packages_brew + packages_extra_brew
              + (packages_brew_yubikey if packages_yubikey_enabled | bool else [])
              + (packages_brew_work if profile == 'work' else [])
-             + (packages_brew_personal if profile != 'work' else []) }}
+             + (packages_brew_personal if profile != 'work' else [])
+             + (['openshift-cli'] if profile == 'work' or dotfiles_ci_registry_enabled | default(false) | bool else []) }}
         state: present
         update_homebrew: "{{ packages_brew_update }}"
       async: 1800  # a fresh Mac builds/pours ~35 formulas in this one call

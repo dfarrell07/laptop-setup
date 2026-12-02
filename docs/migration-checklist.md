@@ -96,6 +96,8 @@ audits it for gaps the automation does not cover yet.
 
 ## 4. Restore AI accounts and preferences
 
+All manual sign-ins, recovery commands and expiry: [logins.md](logins.md); check them with `make logins` (no sudo).
+
 Homes below are defaults; substitute configured paths and transfer custom homes separately.
 
 | Launcher | Home/backend | Recovery |
@@ -110,8 +112,8 @@ Homes below are defaults; substitute configured paths and transfer custom homes 
 
 `make smoke-test-user` warns (`agent-cli-logins`) with the command for each personal Claude home (`cper`, `cper2`
 and any `claude_extra_config_dirs`) and the `oper` Codex home that exists but is not logged in, checked the way the
-launchers run them. It runs only the status commands and never starts a sign-in. It does not check `cwork` (Vertex)
-or `agy`, which has no status command; `owork` has its own check, `codex-work-login`.
+launchers run them. It runs only the status commands and never starts a sign-in. The shared `logins` tool covers `cwork`
+and `agy` (a browser-blocked `/usage` probe); `owork` retains its vault-backed `codex-work-login` check.
 On macOS, `~/.claude` also needs a login with `CLAUDE_CONFIG_DIR` unset (`env -u CLAUDE_CONFIG_DIR claude auth login`):
 Claude keeps that one in a separate Keychain item, and launchd jobs, the desktop app and IDEs start claude without the
 variable. The check warns when only the `cper` login exists.

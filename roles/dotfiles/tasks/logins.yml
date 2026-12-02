@@ -1,0 +1,103 @@
+---
+# Standalone role invocations lack inventory group_vars. Normal plays already have this catalog.
+- name: Load the shared login catalog for a standalone role invocation
+  ansible.builtin.include_vars: "{{ role_path }}/../../group_vars/all/logins.yml"
+  when: "'_logins_catalog' not in vars and logins_list is not defined"
+
+# Read-only applicability facts. No login command runs during provisioning.
+- name: Check for IT's NetBird client for the login catalog
+  ansible.builtin.stat:
+    path: /usr/bin/netbird
+  register: _logins_netbird
+
+- name: Set NetBird login applicability
+  ansible.builtin.set_fact:
+    _logins_netbird_installed: "{{ _logins_netbird.stat.executable | default(false) }}"
+
+- name: Validate login list controls
+  ansible.builtin.assert:
+    that:
+      - logins_list_extra is sequence and logins_list_extra is not string and logins_list_extra is not mapping
+      - logins_disabled is sequence and logins_disabled is not string and logins_disabled is not mapping
+
+- name: Validate unique login names
+  ansible.builtin.assert:
+    that:
+      - >-
+        (logins_list + logins_list_extra) | map(attribute='name') | unique | length ==
+        (logins_list + logins_list_extra) | length
+    fail_msg: >-
+      Login names must be unique across logins_list and logins_list_extra, including generated entries.
+      Use distinct extra-directory basenames and login names.
+
+- name: Validate login applicability conditions
+  ansible.builtin.assert:
+    that:
+      - item.when | default({}) is mapping
+      - (item.when | default({})).keys() | difference(['os', 'profile', 'var']) | length == 0
+      - >-
+        (item.when | default({})).var is not defined or
+        lookup('vars', item.when.var, default=false) is boolean
+  loop: "{{ logins_list + logins_list_extra }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Ensure login tool directories exist
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/{{ item.path }}"
+    state: directory
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: .local/bin, mode: "0755"}
+    - {path: .config/laptop-setup, mode: "0700"}
+
+- name: Render the machine's shared login list
+  ansible.builtin.template:
+    src: logins.json.j2
+    dest: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/logins.json"
+    mode: "0600"
+    validate: "python3 -I -m json.tool %s"
+
+- name: Install the login status tool
+  ansible.builtin.copy:
+    src: logins.py
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/logins"
+    mode: "0755"
+
+- name: Install the relogin entry point
+  ansible.builtin.file:
+    src: logins
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/relogin"
+    state: link
+  when: not ansible_check_mode
+
+- name: Install the CI browser login script
+  ansible.builtin.copy:
+    src: ci-login.py
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/ci-login"
+    mode: "0755"
+  when: dotfiles_ci_registry_enabled | bool
+
+- name: Render CI connection settings independently of the login catalog filters
+  ansible.builtin.template:
+    src: ci-login.json.j2
+    dest: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/ci-login.json"
+    mode: "0600"
+    validate: "python3 -I -m json.tool %s"
+  when: dotfiles_ci_registry_enabled | bool
+
+- name: Remove CI connection settings when disabled
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/ci-login.json"
+    state: absent
+  when: not (dotfiles_ci_registry_enabled | bool)
+
+- name: Remove the CI login script when disabled
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/.local/bin/ci-login"
+    state: absent
+  when: not (dotfiles_ci_registry_enabled | bool)
+
+- name: Install background login status checks
+  ansible.builtin.include_tasks: logins_scheduler.yml
+  when: not system_is_container | default(false)

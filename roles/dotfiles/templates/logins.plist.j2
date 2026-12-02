@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- {{ ansible_managed }} -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.laptop-setup.logins</string>
+  <key>ProgramArguments</key>
+  <!-- An Apple program first: a job that starts our script directly alerts "Background Items Added" after each edit -->
+  <array>
+    <string>/usr/bin/env</string>
+    <string>python3</string>
+    <string>-I</string>
+    <string>{{ ansible_facts['user_dir'] | e }}/.local/bin/logins</string>
+    <string>--status-file</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>3600</integer>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>{{ ansible_facts['user_dir'] | e }}/.local/bin:{{ ansible_facts['user_dir'] | e }}/.npm-global/bin:{{ ansible_facts['user_dir'] | e }}/go/bin:{{ ansible_facts['user_dir'] | e }}/.cargo/bin:{{ dotfiles_homebrew_prefix | e }}/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>StandardInPath</key><string>/dev/null</string>
+  <key>ProcessType</key><string>Background</string>
+</dict>
+</plist>
