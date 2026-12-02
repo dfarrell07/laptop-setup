@@ -199,7 +199,11 @@ while true; do
   # the confirmation from stdin (click.confirm uses err=True — prompt text goes to
   # stderr, but the answer is still read from stdin). Input order: <key>\n<y>\n.
   # This relies on Click's undocumented stdin behaviour and may break if ykman changes its prompt order.
-  _prog_err=$(mktemp)
+  # Private tmpfs (/run/user/<uid>) on Linux, the per-user temp dir on macOS, never $TMPDIR (agents point it at disk):
+  # ykman's errors while it holds the new secret
+  _secret_tmp=/run/user/$(id -u)
+  [[ -d $_secret_tmp && -O $_secret_tmp ]] || _secret_tmp=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null) || _secret_tmp=/tmp
+  _prog_err=$(mktemp "${_secret_tmp%/}/setup-yubikeys.XXXXXX")
   _slot_write_started=true  # an interrupt from here on may leave the new secret in slot 2
   if ! printf '%s\ny\n' "$HMAC_SECRET" | \
        ykman otp chalresp --touch 2 2>"$_prog_err"; then
@@ -217,7 +221,7 @@ while true; do
   # Verify — with timeout so we don't hang if key is not touched
   printf "       Touch your YubiKey to verify (%ds timeout)... " "$CHALRESP_TIMEOUT"
   ACTUAL_OUTPUT=""
-  _ykcr_err=$(mktemp)
+  _ykcr_err=$(mktemp "${_secret_tmp%/}/setup-yubikeys.XXXXXX")
   _try=1
   while :; do
     _ykcr_rc=0

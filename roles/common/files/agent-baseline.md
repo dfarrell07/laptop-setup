@@ -47,8 +47,10 @@
 - Keep reusable skills in their owning repositories. Promote verified lessons into
   instructions or tests, linking instead of repeating; keep project facts and publishing
   exceptions local.
-- Before large downloads/builds, check free space; scratch dirs may be tmpfs, so put large
-  caches and artifacts on disk.
+- Before large downloads/builds, check free space. `/tmp` may be RAM-backed: use `$TMPDIR`,
+  never a hardcoded `/tmp`. Leave scratch in the agent temp root (`~/tmp/t`: Claude's
+  scratchpad and, on Linux, agents' `$TMPDIR`): whatever has not changed for 7 days and no
+  process works in is removed automatically. Delete only your own, by literal absolute path.
 - Large artifacts, datasets and backups that must outlive the machine but do not belong in Git:
   when `~/drive/README.md` exists, follow it.
 - Browse public pages, localhost and test accounts with `playwright-cli` if installed (as a

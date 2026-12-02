@@ -1167,7 +1167,7 @@ notes && print -r -- "PWD:$PWD"
             self.assertEqual(re.findall(r'^_\w*\(\)', launchers, re.M), [])
             binary_dir = directory / 'bin'
             binary_dir.mkdir()
-            recorder = '#!/usr/bin/env python3\nimport os,sys,json\nprint(json.dumps({"tool":os.path.basename(sys.argv[0]),"args":sys.argv[1:],"env":{k:v for k,v in os.environ.items() if k.startswith(("CLAUDE_","ANTHROPIC_","GOOGLE_","CODEX_","OPENAI_","DBUS_"))}}))\n'
+            recorder = '#!/usr/bin/env python3\nimport os,sys,json\nprint(json.dumps({"tool":os.path.basename(sys.argv[0]),"args":sys.argv[1:],"env":{k:v for k,v in os.environ.items() if k.startswith(("CLAUDE_","ANTHROPIC_","GOOGLE_","CODEX_","OPENAI_","DBUS_","TMPDIR"))}}))\n'
             for tool in ['claude', 'codex', 'agy']:
                 path = binary_dir / tool
                 path.write_text(recorder)
@@ -1187,12 +1187,12 @@ owork fifth
 gper sixth
 gper2 seventh
 oper2 eighth
-print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBUS_SESSION_BUS_ADDRESS-unset}"
+print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBUS_SESSION_BUS_ADDRESS-unset}:$TMPDIR"
 ''')
             env = dict(os.environ, HOME=name, DBUS_SESSION_BUS_ADDRESS='fixture-bus', PATH=str(binary_dir) + ':' + os.environ['PATH'],
                        CLAUDE_CODE_USE_VERTEX='1', CODEX_HOME='original', ANTHROPIC_API_KEY='fixture-key',
                        ANTHROPIC_AUTH_TOKEN='fixture-token', GOOGLE_APPLICATION_CREDENTIALS='/fixture/adc',
-                       OPENAI_API_KEY='fixture-openai', ANTHROPIC_BASE_URL='')
+                       OPENAI_API_KEY='fixture-openai', ANTHROPIC_BASE_URL='', TMPDIR='fixture-tmp')
             (Path(name) / '.gemini-per2').mkdir()
             (Path(name) / '.gemini-per2').chmod(0o755)  # gper2 must tighten an existing dir
             result = subprocess.run(['zsh', '-f', str(probe)], env=env, capture_output=True, text=True, check=True)
@@ -1226,7 +1226,13 @@ print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBU
             self.assertEqual(records[7]['args'], ['--ask-for-approval=never', '--sandbox=danger-full-access', 'eighth'])
             self.assertNotIn('OPENAI_API_KEY', records[7]['env'])
             self.assertEqual(oct((Path(name) / '.codex-personal2').stat().st_mode & 0o777), '0o700')
-            self.assertEqual(rows[-1], 'PARENT:1:original:fixture-key:fixture-bus')
+            self.assertEqual(rows[-1], 'PARENT:1:original:fixture-key:fixture-bus:fixture-tmp')
+            # Codex and agy get the on-disk agent temp root; Claude takes it from its settings, the caller keeps its own
+            for record in records[3:8]:
+                self.assertEqual(record['env']['TMPDIR'], name + '/tmp/t', record['tool'])
+            for record in records[:3]:
+                self.assertEqual(record['env']['TMPDIR'], 'fixture-tmp')
+            self.assertEqual(oct((Path(name) / 'tmp/t').stat().st_mode & 0o777), '0o700')
             # Only listed plugin repositories load as plugins, from any subdirectory or linked worktree.
             git_env = dict(env, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
             listed = directory / 'src/CHANGE_ME/claude-skills'
@@ -1275,6 +1281,9 @@ print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBU
             subprocess.run(['zsh', '-n', str(config)], check=True)
             content = config.read_text()
             self.assertNotIn('gper2()', content)  # Linux only: the Keychain would share gper's login
+            # macOS keeps its per-user TMPDIR: zshenv finds podman's machine socket through it
+            self.assertIn('_agent_tmpdir() { :; }', content)
+            self.assertNotIn('TMPDIR="$HOME/tmp/t"', content)
             defaults['ansible_facts']['system'] = 'Linux'
             defaults['antigravity_personal2_enabled'] = False  # a personal machine that turns gper2 off
             run_play(directory, tasks=[{'name': 'Render Linux zshrc without personal2', 'ansible.builtin.template': {

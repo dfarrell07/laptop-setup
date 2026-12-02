@@ -1897,6 +1897,44 @@ if $IS_LINUX; then
 fi
 unset _ctf
 
+# Agent temp root on disk, aged by agent-tmp-clean (agents chunk: roles/claude/tasks/agent_tmp.yml; docs/agent-config.md
+# § "Agent temp space"). Disk is not cleared at boot: warn before it or the RAM-backed /tmp fills up.
+if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
+  _at="$HOME/tmp/t" _at_msg=() _at_kb=0
+  if [[ "$EUID" -eq 0 ]]; then
+    record "agent-tmp" "SKIP" "the user's timers and LaunchAgents are not root's; re-run: make smoke-test-user"
+  else
+    if [[ -d "$_at" ]]; then
+      _at_kb=$(du -skx "$_at" 2>/dev/null | cut -f1) || true  # unreadable entries still leave a total
+      [[ "$_at_kb" =~ ^[0-9]+$ ]] || _at_kb=0
+      _at_free_kb=$(df -Pk "$_at" 2>/dev/null | awk 'NR == 2 {print $4}') || true
+      if (( _at_kb > 20 * 1024 * 1024 )); then
+        _at_msg+=("$_at holds $((_at_kb / 1048576)) GB (over 20 GB)")
+      elif [[ "$_at_free_kb" =~ ^[0-9]+$ ]] && (( _at_kb * 10 > _at_free_kb )); then
+        _at_msg+=("$_at holds $((_at_kb / 1048576)) GB, over 10% of the $((_at_free_kb / 1048576)) GB free on its file system")
+      fi
+    else
+      _at_msg+=("$_at is missing (make apply CHUNK=agents)")
+    fi
+    if $IS_LINUX; then
+      _at_use=$(df -P /tmp 2>/dev/null | awk 'NR == 2 {sub("%", "", $5); print $5}') || true
+      [[ "$_at_use" =~ ^[0-9]+$ ]] && (( _at_use > 80 )) && _at_msg+=("/tmp is ${_at_use}% full")
+      _at_use=$(df -Pi /tmp 2>/dev/null | awk 'NR == 2 {sub("%", "", $5); print $5}') || true
+      [[ "$_at_use" =~ ^[0-9]+$ ]] && (( _at_use > 80 )) && _at_msg+=("/tmp has used ${_at_use}% of its inodes")
+      [[ -f "$HOME/.config/user-tmpfiles.d/agent-tmp.conf" ]] ||
+        _at_msg+=("no tmpfiles rule ~/.config/user-tmpfiles.d/agent-tmp.conf (make apply CHUNK=agents)")
+      systemctl --user is-active --quiet agent-tmp-clean.timer 2>/dev/null ||
+        _at_msg+=("agent-tmp-clean.timer is not active (make apply CHUNK=agents)")
+    elif ! launchctl print "gui/$(id -u)/com.laptop-setup.agent-tmp-clean" &>/dev/null &&
+         ! launchctl print "user/$(id -u)/com.laptop-setup.agent-tmp-clean" &>/dev/null; then
+      _at_msg+=("LaunchAgent com.laptop-setup.agent-tmp-clean not loaded (make apply CHUNK=agents NOSUDO=1)")
+    fi
+    if (( ${#_at_msg[@]} == 0 )); then record "agent-tmp" "PASS" "$_at: $((_at_kb / 1024)) MB"
+    else record "agent-tmp" "WARN" "$(printf '%s; ' "${_at_msg[@]}" | sed 's/; $//')"; fi
+  fi
+  unset _at _at_msg _at_kb _at_free_kb _at_use
+fi
+
 # Claude project CLAUDE.md presence
 for _cd in "${_claude_dirs[@]}"; do
   [[ -d "$_cd" ]] || continue

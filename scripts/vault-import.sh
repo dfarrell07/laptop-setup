@@ -30,7 +30,12 @@ fi
 # Until the import is committed, any exit (an error, Ctrl-C at the touch prompt) puts the previous helper and its
 # baseline back, or removes the new ones when there were none: with the YubiKey helper in place and no vault it opens,
 # every Ansible run would ask for a key.
-tmp=$(mktemp "${VAULT}.import.XXXXXX") prev=$(mktemp) prev_sha=$(mktemp)
+# The previous helper may hold a password: copy it to private tmpfs (/run/user/<uid>) on Linux, the per-user temp dir on
+# macOS, never $TMPDIR (agents point it at disk).
+secret_tmp=/run/user/$(id -u)
+[[ -d $secret_tmp && -O $secret_tmp ]] || secret_tmp=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null) || secret_tmp=/tmp
+tmp=$(mktemp "${VAULT}.import.XXXXXX") prev=$(mktemp "${secret_tmp%/}/vault-import.XXXXXX")
+prev_sha=$(mktemp "${secret_tmp%/}/vault-import.XXXXXX")
 wrote=false committed=false had_prev=false had_sha=false stub=true
 restore() {
   if $had_prev; then cp -p "$prev" "$PASS_SH"; else rm -f "$PASS_SH"; fi

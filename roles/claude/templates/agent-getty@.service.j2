@@ -19,6 +19,11 @@ Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
 # The shells' tmux socket directory (zshrc.j2), so agent-getty attach and ls from a shell find the daemon
 Environment=TMUX_TMPDIR=%t/tmux
 ExecStartPre=/usr/bin/mkdir -p -m 0700 %t/tmux
+# Agent temp files on disk, not in the RAM-backed /tmp (roles/claude/tasks/agent_tmp.yml ages them); npm's compile
+# cache is a cache
+Environment=TMPDIR={{ _claude_agent_tmpdir }}
+Environment=NODE_COMPILE_CACHE=%h/.cache/node-compile-cache
+ExecStartPre=/usr/bin/mkdir -p -m 0700 {{ _claude_agent_tmpdir }}
 
 [Install]
 WantedBy=default.target

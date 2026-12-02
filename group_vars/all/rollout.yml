@@ -53,6 +53,7 @@ rollout_catalog:
     requires: [packages]
     verify:
       - claude-privacy-tmpfiles
+      - agent-tmp
       - claude-default-mode
       - claude-project-modes
       - claude-cross-session-inbound

@@ -83,7 +83,7 @@ class ClaudePrivacyTests(unittest.TestCase):
                 vars_file = Path(tmp) / 'v.json'
                 vars_file.write_text(json.dumps({
                     **defaults, 'system_is_container': in_container, 'needs_container_tier': tier,
-                    'ansible_facts': {'user_dir': tmp}, '_claude_instances': [], 'item': tmp}))
+                    'ansible_facts': {'user_dir': tmp, 'user_uid': 1000}, '_claude_instances': [], 'item': tmp}))
                 out = Path(tmp) / 'o.json'
                 result = subprocess.run(
                     [str(ansible), 'localhost', '-m', 'template', '-a',
@@ -151,7 +151,7 @@ class ClaudePrivacyTests(unittest.TestCase):
                 vars_file = Path(tmp) / 'v.json'
                 vars_file.write_text(json.dumps({
                     **defaults, 'system_is_container': False, 'needs_container_tier': 'host-only',
-                    'ansible_facts': {'user_dir': tmp, 'system': system}, '_claude_instances': [], 'item': tmp}))
+                    'ansible_facts': {'user_dir': tmp, 'user_uid': 1000, 'system': system}, '_claude_instances': [], 'item': tmp}))
                 out = Path(tmp) / 'o.json'
                 result = subprocess.run(
                     [str(ansible), 'localhost', '-m', 'template', '-a',
@@ -206,7 +206,7 @@ class ClaudePrivacyTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 vars_file = Path(tmp) / 'v.json'
                 vars_file.write_text(json.dumps({
-                    **defaults, 'ansible_facts': {'user_dir': tmp}, 'item': f'{tmp}/{home}', 'seed': seed}))
+                    **defaults, 'ansible_facts': {'user_dir': tmp, 'user_uid': 1000}, 'item': f'{tmp}/{home}', 'seed': seed}))
                 (Path(tmp) / 'seed.j2').write_text('{{ seed | to_json }}')
                 out = Path(tmp) / 'o.json'
                 result = subprocess.run(
