@@ -299,9 +299,38 @@
       tags: [become]
       when: _packages_tailscaled_unit.stdout == 'loaded'
 
+    # Inbound peer traffic (Taildrop, peerapi, SSH over Tailscale) arrives on tailscale0, which has no zone of its own and
+    # so falls into firewalld's default zone: drop here, and drop as set by IT on a CSB laptop. The same assignment lives
+    # in the system role (nm.yml, chunk sys_remote_access), which is high risk and runs last; doing it here too means
+    # Tailscale works from the run that enables it. Only tailscale0 and the trusted zone are touched: never the default
+    # zone, and never wt0 (IT binds NetBird to its redhat zone on CSB). firewalld matches the interface by name, so this
+    # succeeds before tailscaled has created it; permanent + immediate needs no reload, and a zone change needs no
+    # tailscaled restart. The system role's firewalld fact is not set under --tags packages, so this probes on its own.
+    - name: Check whether firewalld is running for Tailscale's zone
+      ansible.builtin.command:
+        argv: [systemctl, is-active, firewalld.service]
+      register: _packages_firewalld_active
+      changed_when: false
+      failed_when: false
+      check_mode: false  # read-only probe
+      when: _packages_tailscaled_unit.stdout == 'loaded'
+
+    - name: Assign tailscale0 to the firewall trusted zone
+      ansible.posix.firewalld:
+        zone: trusted
+        interface: tailscale0
+        permanent: true
+        immediate: true
+        state: enabled
+      become: true
+      tags: [become]
+      when:
+        - _packages_tailscaled_unit.stdout == 'loaded'
+        - _packages_firewalld_active.stdout | default('') == 'active'
+
     # IT's NetBird client also numbers peers in 100.64.0.0/10. Tailscale's own netfilter rules drop CGNAT-range packets
     # that arrive on any interface but tailscale0, which cuts NetBird's peers (wt0) and its local DNS resolver. firewalld
-    # already trusts tailscale0 (system role), so Tailscale's rules are switched off where NetBird is installed.
+    # already trusts tailscale0 (above), so Tailscale's rules are switched off where NetBird is installed.
     - name: Check for IT's NetBird client
       ansible.builtin.stat:
         path: /usr/bin/netbird

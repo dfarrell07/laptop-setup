@@ -588,6 +588,44 @@ class InputGuardTests(unittest.TestCase):
                 self.check(tasks, {'system_is_container': container, 'ansible_facts': {'services': services}}, True)
 
 
+    def test_packages_trusts_tailscale0_only_where_it_enables_tailscaled_and_firewalld_runs(self):
+        tasks = yaml.safe_load((ROOT / 'roles/packages/tasks/main.yml').read_text())
+        block = next(t for t in tasks if t.get('name') == 'Enable installed Tailscale after package installation')
+        names = [t['name'] for t in block['block']]
+        probe = block['block'][names.index("Check whether firewalld is running for Tailscale's zone")]
+        assign = block['block'][names.index('Assign tailscale0 to the firewall trusted zone')]
+        self.assertLess(names.index('Enable and start the installed Tailscale daemon'), names.index(assign['name']))
+        self.assertEqual(probe['ansible.builtin.command']['argv'], ['systemctl', 'is-active', 'firewalld.service'])
+        self.assertFalse(probe['check_mode'])  # the probe must answer in make plan too
+        self.assertEqual(assign['ansible.posix.firewalld'], {'zone': 'trusted', 'interface': 'tailscale0', 'permanent': True,
+                                                             'immediate': True, 'state': 'enabled'})
+        self.assertTrue(assign['become'])
+        self.assertEqual(assign['tags'], ['become'])
+        self.assertNotIn('notify', assign)  # permanent + immediate needs no reload; a zone change no tailscaled restart
+        # never the default zone, never NetBird's wt0 (IT binds it to its redhat zone on CSB)
+        source = (ROOT / 'roles/packages/tasks/main.yml').read_text()
+        self.assertNotIn('interface: wt0', source)
+        self.assertNotIn('set-default-zone', source)
+        for linux, container, unit, active, expected in [
+                (True, False, 'loaded', 'active', True),
+                (True, False, 'loaded', 'inactive', False),
+                (True, False, 'loaded', 'unknown', False),
+                (True, False, 'not-found', 'active', False),
+                (True, True, 'loaded', 'active', False),
+                (False, False, 'loaded', 'active', False)]:
+            with self.subTest(linux=linux, container=container, unit=unit, active=active):
+                tasks = [{'ansible.builtin.debug': {'msg': 'zone selected'}, 'register': '_zone_probe',
+                          'when': block['when'] + assign['when']},
+                         {'ansible.builtin.assert': {'that': f'(_zone_probe is not skipped) == {str(expected).lower()}'}}]
+                self.check(tasks, {'is_linux': linux, 'system_is_container': container,
+                                   '_packages_tailscaled_unit': {'stdout': unit},
+                                   '_packages_firewalld_active': {'stdout': active}}, True)
+        # the probe itself was skipped (tailscaled not loaded): no zone change, no undefined error
+        self.check([{'ansible.builtin.debug': {'msg': 'zone selected'}, 'register': '_zone_probe', 'when': assign['when']},
+                    {'ansible.builtin.assert': {'that': '_zone_probe is skipped'}}],
+                   {'_packages_tailscaled_unit': {'stdout': 'not-found'}, '_packages_firewalld_active': {'skipped': True}}, True)
+
+
 class UserLevelGuardTests(unittest.TestCase):
     """config.yml values that become commands run as the user, Chrome policy written as root, the queue's repo and
     authors, and vm.mmap_min_addr: refused at the point of use (scripts/parse-config.py --policy checks the same)."""

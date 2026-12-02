@@ -1398,6 +1398,48 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             self.assertEqual(run('{}', want=''), "tailscale-operator PASS not managed (packages_tailscale_operator: '')")
             self.assertEqual(run('', prefs_rc=1), '')  # tailscaled down: the tailscale check reports it
 
+    def test_tailscale_trusted_zone_check_always_records_and_passes_where_nothing_applies(self):
+        # make verify CHUNK=packages runs it with --user-only --only, where an unrecorded check fails the run
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('# The packages role puts tailscale0 in the trusted zone')
+        end = source.index('\n# Traditional scrolling', start)
+        self.assertLess(source.index('if ! $SYSTEM_ONLY; then'), start)  # user scope, not the --user-only-skipped block
+
+        def run(linux=True, tailscale=True, firewalld=True, active='active', query_rc=0, link=True, zone='trusted',
+                zone_rc=0, container=''):
+            with tempfile.TemporaryDirectory() as directory:
+                bin_dir = only_tools(Path(directory) / 'bin', 'cat')
+                stubs = {'systemctl': f'echo {active}',
+                         'firewall-cmd': (f'case "$*" in *--query-interface*) exit {query_rc};; '
+                                          f'*--get-zone-of-interface*) echo {zone}; exit {zone_rc};; esac; exit 9'),
+                         'ip': f'exit {0 if link else 1}'}
+                if tailscale:
+                    stubs['tailscale'] = 'exit 0'
+                if not firewalld:
+                    del stubs['firewall-cmd']
+                for name, body in stubs.items():
+                    (bin_dir / name).write_text(f'#!{BASH}\n{body}\n')
+                    (bin_dir / name).chmod(0o755)
+                script = ('record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\n'
+                          f'IS_LINUX={str(linux).lower()} CONTAINER={container} SYSTEM_ONLY=false\n' + source[start:end])
+                result = subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c', script], env={'PATH': str(bin_dir)},
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.strip()
+
+        self.assertEqual(run(), 'tailscale-trusted-zone PASS')
+        self.assertEqual(run(link=False, zone_rc=2), 'tailscale-trusted-zone PASS')  # rule waits for the interface
+        self.assertEqual(run(linux=False), 'tailscale-trusted-zone PASS not applicable (Linux firewalld only)')
+        self.assertEqual(run(tailscale=False), 'tailscale-trusted-zone PASS not applicable (Tailscale not installed)')
+        self.assertEqual(run(firewalld=False), 'tailscale-trusted-zone PASS not applicable (firewalld not running)')
+        self.assertEqual(run(active='inactive'), 'tailscale-trusted-zone PASS not applicable (firewalld not running)')
+        self.assertTrue(run(query_rc=1).startswith('tailscale-trusted-zone FAIL tailscale0 not in the permanent trusted'))
+        self.assertIn('rc=11', run(query_rc=11))
+        self.assertTrue(run(query_rc=11).startswith('tailscale-trusted-zone WARN'))
+        self.assertIn("zone 'drop' at runtime", run(zone='drop'))
+        self.assertIn("zone 'none' at runtime", run(zone='', zone_rc=2))
+        self.assertEqual(run(container='box'), '')  # the container run checks the container, not the host firewall
+
     @unittest.skipIf(os.geteuid() == 0, 'reads user settings: not as root')
     def test_scroll_direction_check_reads_touchpad_and_mouse(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
