@@ -88,6 +88,38 @@
           Continuing playbook execution.
       when: not csb_rhel
 
+# The libvirt firewalld zone (virbr0) allows ssh, so VMs reach host sshd as soon as libvirt is up. sys_remote_access removes it
+# too (roles/system/tasks/firewall.yml, same guards), but it comes last in the rollout order; do it here, where libvirt starts.
+- name: Check whether firewalld is running (libvirt zone)
+  ansible.builtin.command:
+    argv: [systemctl, is-active, firewalld]
+  register: _packages_firewalld_active
+  changed_when: false
+  failed_when: false
+  check_mode: false  # read-only probe
+  when:
+    - not system_is_container
+    - system_firewall_manage_zone | bool
+    - ssh_port | int != 22
+
+- name: Remove ssh service from libvirt zone
+  ansible.posix.firewalld:
+    zone: libvirt
+    service: ssh
+    permanent: true
+    immediate: true
+    state: disabled
+  become: true
+  tags: [become]
+  register: _packages_libvirt_ssh_remove
+  when:
+    - _packages_virt_install is succeeded
+    - (_packages_firewalld_active.stdout | default('')) == 'active'
+  # INVALID_ZONE: libvirt-daemon-driver-network (which ships the zone) is not installed; nothing to close.
+  failed_when: >-
+    (_packages_libvirt_ssh_remove.failed | default(false)) and
+    'INVALID_ZONE' not in (_packages_libvirt_ssh_remove.msg | default(''))
+
 - name: Refresh /etc/group facts for libvirt/kvm membership check
   ansible.builtin.getent:
     database: group

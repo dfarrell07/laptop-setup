@@ -66,8 +66,8 @@ def load_catalog(registry=REGISTRY):
             value = entry.get(field, [])
             if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
                 raise RolloutError(f'chunk {name}: {field} must be a list of strings')
-        for flag in ('linux_only', 'nosudo'):
-            if not isinstance(entry.get(flag, flag == 'nosudo'), bool):
+        for flag in ('linux_only', 'nosudo', 'sudo_macos'):
+            if not isinstance(entry.get(flag, flag != 'linux_only'), bool):
                 raise RolloutError(f'chunk {name}: {flag} must be true or false')
         for need in entry.get('requires', []):
             if need not in seen:
@@ -114,6 +114,12 @@ def checks_for(entry, linux=None):
     """Smoke checks proving a chunk applied on this OS: verify, plus verify_macos on macOS."""
     linux = host_is_linux() if linux is None else linux
     return entry.get('verify', []) + ([] if linux else entry.get('verify_macos', []))
+
+
+def needs_sudo(entry, linux=None):
+    """Whether applying the chunk asks for sudo here: sudo (default true), except on macOS when sudo_macos is false."""
+    linux = host_is_linux() if linux is None else linux
+    return entry.get('sudo', True) and (linux or entry.get('sudo_macos', True))
 
 
 def host_is_linux():
@@ -169,7 +175,7 @@ def chunk_args(catalog, enabled, name, linux=None, no_sudo=False):
     required = closure(catalog, name)
     keep = {name} | (required if not system else {n for n in required if not n.startswith('sys_')})
     skip = [n for n in catalog if n not in keep]
-    sudo = catalog[name].get('sudo', True) and not no_sudo
+    sudo = needs_sudo(catalog[name], linux) and not no_sudo
     if not sudo:
         skip.append('become')
     args = ['--tags', f"common,{'system' if system else name}"]
@@ -241,7 +247,7 @@ def status_table(catalog, enabled, linux=None):
     lines = [f'{"#":>2}  {"chunk":<{width}}  {"risk":<6}  {"state":<5}  {"sudo":<4}  description']
     for i, (name, entry) in enumerate(catalog.items(), 1):
         state = 'n/a' if not_here(catalog, [name], linux) else 'ON' if name in enabled else 'off'
-        sudo = 'yes' if entry.get('sudo', True) else 'no'
+        sudo = 'yes' if needs_sudo(entry, linux) else 'no'
         lines.append(f'{i:>2}  {name:<{width}}  {entry["risk"]:<6}  {state:<5}  {sudo:<4}  {entry["desc"]}')
     return lines
 
@@ -286,7 +292,7 @@ def main(argv=None):
                 if not name:
                     raise RolloutError('chunk-args needs a chunk name')
                 result = chunk_args(catalog, enabled, name, no_sudo=args.no_sudo)
-                if args.no_sudo and catalog[name].get('sudo', True):
+                if args.no_sudo and needs_sudo(catalog[name]):
                     # stderr, never stdout: make captures stdout as ansible-playbook arguments
                     print(f"NOSUDO: root-only tasks of '{name}' are skipped (shown as skipping), including any "
                           f"security settings among them (macOS: application firewall, pmset, tailscaled daemon); "

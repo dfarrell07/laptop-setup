@@ -734,12 +734,18 @@ if [[ "$profile" == "work" ]] && command -v podman &>/dev/null && [[ -x /usr/loc
 fi
 
 # FQIN enforcement: the user-level registries.conf.d/50-fqin.conf drop-in clears unqualified-search-registries,
-# so only warn when it is absent and the system file allows unqualified names.
+# so only warn when it is absent and the system file allows unqualified names. With a system registries.conf the role
+# deploys the drop-in only under containers_enforce_fqin_override: true (default false), so without it that is the
+# configured state: PASS with a note, not a WARN a correct apply could never clear.
 if $IS_LINUX && command -v podman &>/dev/null; then
   if ! $_containers_enforce_fqin; then
     record "fqin-enforcement" "PASS" "FQIN enforcement disabled (containers_enforce_fqin: false)"
   elif [[ ! -f "$HOME/.config/containers/registries.conf.d/50-fqin.conf" ]] && [[ -f /etc/containers/registries.conf ]] && grep -qE '^unqualified-search-registries\s*=' /etc/containers/registries.conf; then
-    record "fqin-enforcement" "WARN" "system /etc/containers/registries.conf allows unqualified image names and the FQIN drop-in is not deployed — 'podman pull nginx' resolves against docker.io (set containers_enforce_fqin_override: true in config.yml, then make containers)"
+    if [[ "$(_cfg_yes_no containers_enforce_fqin_override no)" == yes ]]; then
+      record "fqin-enforcement" "WARN" "containers_enforce_fqin_override: true but the FQIN drop-in is not deployed — 'podman pull nginx' resolves against docker.io (run: make apply CHUNK=containers)"
+    else
+      record "fqin-enforcement" "PASS" "not enforced: the system /etc/containers/registries.conf keeps short names (containers_enforce_fqin_override: false); set it true in config.yml to enforce"
+    fi
   else
     record "fqin-enforcement" "PASS"
   fi
@@ -2002,7 +2008,20 @@ if ! $USER_ONLY && [[ -z "$CONTAINER" ]] && $IS_LINUX; then
   # Kernel lockdown (system_kernel_lockdown: '' in config.yml removes the param — silent skip then)
   if [[ -f /sys/kernel/security/lockdown ]]; then
     ld=$(<"/sys/kernel/security/lockdown")
-    if grep -qE '\[integrity\]|\[confidentiality\]' <<< "$ld"; then record "kernel-lockdown" "PASS"
+    if grep -qE '\[integrity\]|\[confidentiality\]' <<< "$ld"; then
+      # Secure Boot alone turns lockdown on, so an active mode does not prove the sys_lockdown chunk: also want its
+      # lockdown= argument in the running kernel's command line (or, pending a reboot, in /etc/kernel/cmdline).
+      # RHEL CSB (IT owns boot config) and hosts without grubby (Debian: the role sets no boot arguments) pass as before.
+      _proc_cmd=" $(</proc/cmdline) "
+      if [[ -z "$_lockdown_intended" ]] || $_csb_non_fedora || ! command -v grubby &>/dev/null \
+         || [[ "$_proc_cmd" == *" lockdown=${_lockdown_intended} "* ]]; then
+        record "kernel-lockdown" "PASS"
+      elif [[ " $(cat /etc/kernel/cmdline 2>/dev/null) " == *" lockdown=${_lockdown_intended} "* ]]; then
+        record "kernel-lockdown" "WARN" "active only through Secure Boot; lockdown=${_lockdown_intended} is set for the next boot (reboot pending)"
+      else
+        record "kernel-lockdown" "WARN" "active only through Secure Boot; lockdown=${_lockdown_intended} is not in the boot arguments — run: make apply CHUNK=sys_lockdown"
+      fi
+      unset _proc_cmd
     elif grep -q 'lockdown=' /etc/kernel/cmdline 2>/dev/null || \
          grep -q 'lockdown=' /proc/cmdline 2>/dev/null; then
       record "kernel-lockdown" "FAIL" "lockdown= in cmdline but not active in running kernel — machine not yet hardened; reboot required before this host is considered secure"
@@ -2034,16 +2053,36 @@ if ! $USER_ONLY && [[ -z "$CONTAINER" ]] && $IS_LINUX; then
   else record "luks-encryption" "WARN" "no LUKS volume under / found — full-disk encryption not confirmed"; fi
   # Stale rd.luks.key param: if cmdline references a keyfile but it doesn't exist on /boot,
   # that's a latent foothold — a keyfile dropped there unlocks LUKS without passphrase.
-  # UUID-device form (rd.luks.key=/path:UUID=...) means keyfile is on a separate device —
-  # intentional and active; do not warn.
+  # Form: rd.luks.key=[LUKS-UUID=]PATH[:KEYDEV] (systemd-cryptsetup-generator). A KEYDEV that is a mounted, unencrypted
+  # filesystem (typically /boot itself) is the same foothold: FAIL with the file present, WARN without it (a keyslot for
+  # it may remain). A KEYDEV that is not mounted (a USB key) or is encrypted is a separate key source: PASS.
   if grep -q 'rd.luks.key' /proc/cmdline 2>/dev/null; then
+    _luks_state=PASS _luks_msg=""
+    while IFS= read -r _lk; do
+      _lk=${_lk#rd.luks.key=}
+      _lk_dev="" _lk_mnt=""
+      [[ "$_lk" == *:* ]] && { _lk_dev=${_lk#*:}; _lk=${_lk%%:*}; }
+      [[ "$_lk" == *=* ]] && _lk=${_lk#*=}  # drop the LUKS-UUID= prefix, leaving the key path
+      if [[ -z "$_lk_dev" ]]; then
+        [[ "$_luks_state" == PASS ]] && { _luks_state=WARN; _luks_msg="rd.luks.key in cmdline with no keyfile device suffix and no /boot/keyfile — key source unverified (an initramfs-embedded key is fine; check with lsinitrd); see system_remove_luks_key in default.config.yml before changing it"; }
+        continue
+      fi
+      _lk_mnt=$(findmnt -n -o TARGET -S "$_lk_dev" 2>/dev/null | head -n 1 || true)
+      [[ -n "$_lk_mnt" ]] || continue  # not mounted: a removable key device
+      _lk_src=$(findmnt -n -o SOURCE -S "$_lk_dev" 2>/dev/null | head -n 1 || true)
+      lsblk -s -n -o TYPE "$_lk_src" 2>/dev/null | grep -qx crypt && continue  # keyfile on an encrypted volume
+      if [[ -f "${_lk_mnt%/}/${_lk#/}" ]]; then
+        _luks_state=FAIL _luks_msg="rd.luks.key keyfile ${_lk} exists on the unencrypted ${_lk_mnt} (${_lk_dev}) — anyone who can read that partition can unlock the disk"
+      elif [[ "$_luks_state" != FAIL ]]; then
+        _luks_state=WARN _luks_msg="rd.luks.key still points at keyfile ${_lk} on the unencrypted ${_lk_mnt} (${_lk_dev}); the file is absent, but a LUKS keyslot for it may remain, so a file written there would unlock the disk. Fix: sudo cryptsetup luksDump on the LUKS device (remove that key's slot with cryptsetup luksRemoveKey), then set system_remove_luks_key: true in config.yml and make apply CHUNK=sys_lockdown"
+      fi
+    done < <(grep -oE 'rd\.luks\.key=[^[:space:]]+' /proc/cmdline)
     if [[ -f /boot/keyfile ]]; then
       record "luks-no-keyfile" "FAIL" "rd.luks.key in cmdline AND /boot/keyfile exists — LUKS key exposed on unencrypted /boot"
-    elif grep -qE 'rd\.luks\.key=[^[:space:]:]+:(UUID=|/dev/)' /proc/cmdline; then
-      record "luks-no-keyfile" "PASS"
     else
-      record "luks-no-keyfile" "WARN" "rd.luks.key in cmdline with no keyfile device suffix and no /boot/keyfile — key source unverified (an initramfs-embedded key is fine; check with lsinitrd); see system_remove_luks_key in default.config.yml before changing it"
+      record "luks-no-keyfile" "$_luks_state" "$_luks_msg"
     fi
+    unset _luks_state _luks_msg _lk _lk_dev _lk_mnt _lk_src
   fi
 
   _ssh_port=""  # empty so ${_ssh_port:-$_cfg_ssh_port} at the listeners check substitutes 722 on non-root runs
@@ -2632,6 +2671,16 @@ EOF
       fi
     fi
   fi
+
+  # aide-baseline (sys_optional verify): AIDE installed and its baseline built when system_aide_enabled; PASS when it is off or
+  # not ours to manage (RHEL CSB, non-RPM hosts), so a correct apply can always pass it.
+  if ! $_aide_enabled; then record "aide-baseline" "PASS" "not enabled (system_aide_enabled: false)"
+  elif $_csb_non_fedora; then record "aide-baseline" "PASS" "RHEL CSB: IT manages AIDE"
+  elif ! command -v rpm &>/dev/null; then record "aide-baseline" "PASS" "AIDE setup is DNF/RPM-only; nothing to verify here"
+  elif ! rpm -q aide &>/dev/null; then record "aide-baseline" "FAIL" "system_aide_enabled: true but aide is not installed — run: make apply CHUNK=sys_optional"
+  elif [[ $EUID -ne 0 && ! -r /var/lib/aide ]]; then record "aide-baseline" "WARN" "needs root (re-run: sudo scripts/smoke-test.sh --system-only) — /var/lib/aide is unreadable"
+  elif [[ -f /var/lib/aide/aide.db.gz ]]; then record "aide-baseline" "PASS"
+  else record "aide-baseline" "FAIL" "aide installed but no baseline /var/lib/aide/aide.db.gz — run: make apply CHUNK=sys_optional (it builds the baseline at its end)"; fi
 
   # Setuid binary scan timer
   if systemctl cat setuid-scan.timer &>/dev/null; then

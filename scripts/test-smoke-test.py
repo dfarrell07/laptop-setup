@@ -1535,6 +1535,129 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
                 self.assertIsNone(re.search(pattern, text), f'{name}: bash 4 construct {pattern}')
 
 
+class ChunkVerifyTests(unittest.TestCase):
+    """Checks a chunk's verify list maps: a correct apply can PASS them, and they do not pass on state the chunk did not set."""
+
+    SOURCE = (ROOT / 'scripts/smoke-test.sh').read_text()
+
+    def slice(self, start, end):
+        a = self.SOURCE.index(start)
+        return self.SOURCE[a:self.SOURCE.index(end, a)]
+
+    def run_snippet(self, script, path, env=None):
+        result = subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c',
+                                 'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\n' + script],
+                                env=dict(os.environ, PATH=path, **(env or {})), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    @staticmethod
+    def stub(bindir, name, body):
+        (bindir / name).write_text('#!/bin/sh\n' + body)
+        (bindir / name).chmod(0o755)
+
+    def test_fqin_enforcement_passes_when_the_override_is_off(self):
+        snippet = self.slice('# FQIN enforcement: the user-level', '\n# Pull policy')
+        with tempfile.TemporaryDirectory() as directory:
+            d = Path(directory)
+            bindir = only_tools(d / 'bin', 'grep')
+            self.stub(bindir, 'podman', 'exit 0\n')
+            system = d / 'registries.conf'
+            system.write_text('unqualified-search-registries = ["docker.io"]\n')
+            script = snippet.replace('/etc/containers/registries.conf', str(system))
+
+            def run(enforce, override):
+                head = (f'IS_LINUX=true; HOME={directory}; _containers_enforce_fqin={enforce}\n'
+                        f'_cfg_yes_no() {{ echo {override}; }}\n')
+                return self.run_snippet(head + script, str(bindir))
+
+            self.assertTrue(run('true', 'no').startswith('fqin-enforcement PASS not enforced'), run('true', 'no'))
+            self.assertTrue(run('true', 'yes').startswith('fqin-enforcement WARN'), run('true', 'yes'))
+            self.assertTrue(run('false', 'yes').startswith('fqin-enforcement PASS FQIN enforcement disabled'))
+            dropin = d / '.config/containers/registries.conf.d'
+            dropin.mkdir(parents=True)
+            (dropin / '50-fqin.conf').write_text('unqualified-search-registries = []\n')
+            self.assertEqual(run('true', 'yes'), 'fqin-enforcement PASS')
+
+    def test_kernel_lockdown_needs_the_boot_argument_not_only_secure_boot(self):
+        snippet = self.slice('  # Kernel lockdown (system_kernel_lockdown', '  # Secure Boot (informational')
+        with tempfile.TemporaryDirectory() as directory:
+            d = Path(directory)
+            bindir = only_tools(d / 'bin', 'grep', 'cat')
+            files = {name: d / name for name in ('lockdown', 'proc', 'etc')}
+            files['lockdown'].write_text('none [integrity] confidentiality\n')
+            script = (snippet.replace('/sys/kernel/security/lockdown', str(files['lockdown']))
+                      .replace('/proc/cmdline', str(files['proc'])).replace('/etc/kernel/cmdline', str(files['etc'])))
+
+            def run(proc, etc, grubby=True, intended='integrity', csb='false'):
+                files['proc'].write_text(proc + '\n')
+                files['etc'].write_text(etc + '\n')
+                (bindir / 'grubby').unlink(missing_ok=True)
+                if grubby:
+                    self.stub(bindir, 'grubby', 'exit 0\n')
+                head = f'_lockdown_intended={intended}; _csb_non_fedora={csb}\n'
+                return self.run_snippet(head + script, str(bindir))
+
+            self.assertEqual(run('root=x lockdown=integrity quiet', 'lockdown=integrity'), 'kernel-lockdown PASS')
+            self.assertIn('reboot pending', run('root=x quiet', 'root=x lockdown=integrity'))
+            self.assertIn('make apply CHUNK=sys_lockdown', run('root=x quiet', 'root=x'))
+            self.assertIn('WARN', run('root=x lockdown=integrityX', 'root=x'))  # a whole argument, not a prefix
+            self.assertEqual(run('root=x', 'root=x', grubby=False), 'kernel-lockdown PASS')  # Debian: role sets no args
+            self.assertEqual(run('root=x', 'root=x', csb='true'), 'kernel-lockdown PASS')  # RHEL CSB: IT's boot config
+            self.assertEqual(run('root=x', 'root=x', intended="''"), 'kernel-lockdown PASS')  # opted out
+
+    def test_aide_baseline_passes_only_with_aide_and_its_database(self):
+        snippet = self.slice('  # aide-baseline (sys_optional verify)', '  # Setuid binary scan timer')
+        with tempfile.TemporaryDirectory() as directory:
+            d = Path(directory)
+            bindir = only_tools(d / 'bin', 'grep')
+            aide = d / 'aide'
+            aide.mkdir()
+            script = snippet.replace('/var/lib/aide', str(aide))
+
+            def run(enabled, rpm_rc=0, csb='false'):
+                self.stub(bindir, 'rpm', f'exit {rpm_rc}\n')
+                return self.run_snippet(f'_aide_enabled={enabled}; _csb_non_fedora={csb}\n' + script, str(bindir))
+
+            self.assertTrue(run('false', rpm_rc=1).startswith('aide-baseline PASS not enabled'))
+            self.assertTrue(run('true', csb='true').startswith('aide-baseline PASS RHEL CSB'))
+            self.assertIn('aide is not installed', run('true', rpm_rc=1))
+            self.assertIn('no baseline', run('true'))
+            (aide / 'aide.db.gz').write_text('')
+            self.assertEqual(run('true'), 'aide-baseline PASS')
+
+    def test_luks_keyfile_on_an_unencrypted_partition_is_not_a_pass(self):
+        snippet = self.slice('  # Stale rd.luks.key param', '  _ssh_port=""  # empty so')
+        with tempfile.TemporaryDirectory() as directory:
+            d = Path(directory)
+            bindir = d / 'bin'
+            bindir.mkdir()
+            boot = d / 'boot'
+            boot.mkdir()
+            cmdline = d / 'cmdline'
+            # findmnt -n -o TARGET|SOURCE -S <dev>: mounted only when the env names the device
+            self.stub(bindir, 'findmnt', '[ "$5" = "$MOUNTED_DEV" ] || exit 1\n'
+                      '[ "$3" = TARGET ] && echo "$MOUNT_AT" || echo /dev/nvme0n1p2\n')
+            self.stub(bindir, 'lsblk', 'printf "%s\\n" $DEV_TYPES\n')
+            script = snippet.replace('/proc/cmdline', str(cmdline)).replace('/boot/keyfile', str(boot / 'absent-legacy'))
+
+            def run(arg, mounted='', types='part disk'):
+                cmdline.write_text(f'BOOT_IMAGE=/vmlinuz root=/dev/mapper/r {arg} quiet\n')
+                env = {'MOUNTED_DEV': mounted, 'MOUNT_AT': str(boot), 'DEV_TYPES': types}
+                return self.run_snippet(script, f'{bindir}:{os.environ["PATH"]}', env)
+
+            key = 'rd.luks.key=1111-2222=/keyfile:UUID=bd7a'
+            out = run(key, mounted='UUID=bd7a')  # /boot itself, file absent: the audit's case
+            self.assertTrue(out.startswith('luks-no-keyfile WARN rd.luks.key still points at keyfile /keyfile'), out)
+            self.assertIn('system_remove_luks_key: true', out)
+            (boot / 'keyfile').write_text('secret')
+            self.assertTrue(run(key, mounted='UUID=bd7a').startswith('luks-no-keyfile FAIL'))
+            self.assertEqual(run(key), 'luks-no-keyfile PASS')  # key device not mounted: a removable key
+            self.assertEqual(run(key, mounted='UUID=bd7a', types='crypt part disk'), 'luks-no-keyfile PASS')
+            self.assertIn('no keyfile device suffix', run('rd.luks.key=/etc/luks.key'))
+            self.assertEqual(run('rd.luks.key=/k:/dev/sdz1'), 'luks-no-keyfile PASS')
+
+
 class ConfigReaderTests(unittest.TestCase):
     """The config.yml readers at the top of smoke-test.sh (the cleaned copy, _cfg_value, _cfg_list and the on/off
     toggles) read what Ansible reads: YAML, the last of a duplicated key, and Ansible's own `bool` filter."""

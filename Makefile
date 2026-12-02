@@ -400,8 +400,9 @@ repos_dnf: guard-not-root rollout-banner
 redhat: guard-not-root rollout-banner
 	$(VERIFY_AND_RUN) ansible-playbook site.yml --tags common,redhat --ask-become-pass
 
+# Linux: sudo for the rootless-podman prerequisites and kind modules; macOS has no root steps here, so no prompt.
 containers: guard-not-root rollout-banner
-	$(VERIFY_AND_RUN) ansible-playbook site.yml --tags common,containers --skip-tags become
+	$(VERIFY_AND_RUN) ansible-playbook site.yml --tags common,containers $(if $(filter Darwin,$(shell uname -s)),--skip-tags become,--ask-become-pass)
 
 claude: guard-not-root rollout-banner
 	$(VERIFY_AND_RUN) ansible-playbook site.yml --tags common,claude --ask-become-pass

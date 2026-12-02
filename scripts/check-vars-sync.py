@@ -236,6 +236,7 @@ REQUIRED_KEYS = {
     "system_umask": str,
     "system_bolt_enabled": str,
     "system_is_container": str,
+    "system_firewall_manage_zone": str,
     "system_bluetooth_privacy": str,
     "system_disable_avahi": bool,
     "system_mask_nfs_server": bool,

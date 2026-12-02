@@ -108,3 +108,6 @@ containers_enforce_fqin: true
 # every image you pull is fully qualified; by default the drop-in is skipped and the role prints the
 # system file's setting.
 containers_enforce_fqin_override: false
+
+# Kernel modules rootless kind needs and cannot load itself (a subset of roles/system/tasks/kernel_modules_kind.yml).
+containers_kind_modules: [ip6_tables, ip6table_nat, ip_tables, iptable_nat, br_netfilter, nf_conntrack, overlay]
