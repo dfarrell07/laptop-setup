@@ -200,6 +200,17 @@ class BackupInstallTests(unittest.TestCase):
         self.assertEqual(len(kept), 1)
         self.assertEqual(kept[0].stat().st_mode & 0o777, 0o600)
 
+    def test_a_raw_restore_keeps_the_backups_own_layout_after_an_archive_folder(self):
+        """Only curated installs keep a top-level Archive last: a raw restore appends, as it always did."""
+        self.assertEqual(self.backup().returncode, 0)
+        (self.new / 'Default/Bookmarks').write_text(json.dumps(bookmarks([folder('Archive', [])])))
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        names = [c['name'] for c in json.loads((self.new / 'Default/Bookmarks').read_text())
+                 ['roots']['bookmark_bar']['children']]
+        self.assertEqual(names[0], 'Archive')
+        self.assertGreater(len(names), 1)
+
     def test_nothing_is_removed_and_account_storage_is_not_counted(self):
         self.assertEqual(self.backup().returncode, 0)
         own = bookmarks([folder('Team', [url('Mine', 'https://mine.example/')])])  # an owner folder of the same name

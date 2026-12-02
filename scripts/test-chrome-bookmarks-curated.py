@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Tests for chrome-bookmarks-curated.py and the installer's curated mode: throwaway age keys and Chrome profiles."""
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -265,6 +266,69 @@ class CuratedTests(unittest.TestCase):
         self.assertIn('Chrome Sync is on', refused.stderr)
         self.assertEqual(self.run_install('--replace', '--machine', 'x').returncode, 2)
 
+    def archive_text(self):
+        order = 'chrome_bookmarks_bar_order: [Jira, Code, Gone]\n'
+        return TEXT.replace('chrome_bookmarks:\n', order + 'chrome_bookmarks:\n').replace(
+            '    - {name: Claude, url: "https://claude.ai/new"}\n',
+            '    - {name: Claude, url: "https://claude.ai/new"}\n'
+            '    - folder: Archive\n      items:\n        - folder: Reference\n          items:\n'
+            '            - {name: Ref, url: "https://ref.example/"}\n').replace(
+            '  personal:\n',
+            '    - folder: Archive\n      items:\n        - {name: Old work, url: "https://old-work.example/"}\n'
+            '  personal:\n')
+
+    def bar(self, profile):
+        data = json.loads((self.chrome / profile / 'Bookmarks').read_text())
+        return [c['name'] for c in data['roots']['bookmark_bar']['children']]
+
+    def test_add_only_puts_new_items_by_bar_order_and_before_an_existing_archive(self):
+        self.plain.write_text(self.archive_text())
+        self.seal()
+        (self.chrome / 'Default/Bookmarks').write_text(json.dumps({'version': 1, 'roots': {
+            'bookmark_bar': {'id': '1', 'type': 'folder', 'name': 'Bookmarks bar', 'children': [
+                {'id': '10', 'type': 'url', 'name': 'Mine', 'url': 'https://mine.example/'},
+                {'id': '11', 'type': 'folder', 'name': 'Code', 'children': []},
+                {'id': '12', 'type': 'folder', 'name': 'Archive', 'children': [
+                    {'id': '13', 'type': 'url', 'name': 'Kept', 'url': 'https://kept.example/'}]}]},
+            'other': {'id': '2', 'type': 'folder', 'name': 'Other bookmarks', 'children': []},
+            'synced': {'id': '3', 'type': 'folder', 'name': 'Mobile bookmarks', 'children': []}}}))
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Jira is listed before Code: it goes before it; Claude is unlisted: before Archive; nothing existing moves
+        self.assertEqual(self.bar('Default'), ['Mine', 'Jira', 'Code', 'Claude', 'Archive'])
+        archive = [(p, u) for p, u in bar_links(self.chrome / 'Default') if p[:1] == ('Archive',)]
+        self.assertEqual(archive, [(('Archive',), 'https://kept.example/'),
+                                   (('Archive', 'Reference'), 'https://ref.example/'),
+                                   (('Archive',), 'https://old-work.example/')])
+        replaced = self.run_install('--replace')
+        self.assertEqual(replaced.returncode, 0, replaced.stderr)
+        self.assertEqual(self.bar('Default'), ['Jira', 'Code', 'Claude', 'Archive'])
+        self.assertEqual(self.bar('Profile 1'), ['Code', 'Claude', 'Bank', 'Archive'])  # Jira and Gone skipped
+
+    def test_replace_rewrites_an_order_change_alone_and_moves_archive_last(self):
+        self.plain.write_text(self.archive_text())
+        self.seal()
+        self.assertEqual(self.run_install('--replace').returncode, 0)
+        self.assertEqual(self.bar('Default'), ['Jira', 'Code', 'Claude', 'Archive'])
+        path = self.chrome / 'Default/Bookmarks'
+        data = json.loads(path.read_text())
+        children = data['roots']['bookmark_bar']['children']
+        children.insert(0, children.pop())  # the same links, Archive first
+        path.write_text(json.dumps(data))
+        result = self.run_install('--replace')
+        self.assertIn('added 0, removed 0, 6 already in place (reordered)', result.stdout, result.stderr)
+        self.assertEqual(self.bar('Default'), ['Jira', 'Code', 'Claude', 'Archive'])
+        self.plain.write_text(self.archive_text().replace('[Jira, Code, Gone]', '[Code, Jira]'))
+        self.seal()
+        self.assertIn('would reorder', self.run_install('--replace', '--check').stdout)
+        result = self.run_install('--replace')
+        self.assertIn('(reordered)', result.stdout, result.stderr)
+        self.assertEqual(self.bar('Default'), ['Code', 'Jira', 'Claude', 'Archive'])
+        before = path.read_text()
+        again = self.run_install('--replace')
+        self.assertIn('added 0, removed 0, 6 already in place; the profile', again.stdout, again.stderr)
+        self.assertEqual(path.read_text(), before)
+
     @unittest.skipUnless(shutil.which('google-chrome') or shutil.which('google-chrome-stable'), 'google-chrome not installed')
     def test_a_replace_survives_chromes_encrypted_copy(self):
         """Chrome loads EncryptedBookmarks2 in place of an edited Bookmarks and writes it back over it, at the stage a
@@ -481,6 +545,61 @@ class CuratedTests(unittest.TestCase):
         self.assertTrue(ignored('chrome-bookmarks/curated.yml'))
         self.assertTrue(ignored('scripts/curated.yml'))
 
+
+
+class ArchiveOrderTests(unittest.TestCase):
+    """The bar layout: chrome_bookmarks_bar_order first, the rest after, a top-level Archive folder last."""
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location('chrome_bookmarks_curated', CURATED)
+        cls.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.mod)
+
+    def names(self, items):
+        return [i.get('folder', i.get('name')) for i in items]
+
+    def test_archive_from_shared_and_work_merges_into_one_folder_last_with_shared_first(self):
+        sets = self.mod.Sets(shared=[{'folder': 'Archive', 'items': [{'name': 'S', 'url': 'https://s.example/'}]},
+                                     {'name': 'A', 'url': 'https://a.example/'}],
+                             work=[{'folder': 'Code', 'items': [{'folder': 'Archive', 'items': []}]},
+                                   {'folder': 'Archive', 'items': [{'name': 'W', 'url': 'https://w.example/'}]},
+                                   {'name': 'B', 'url': 'https://b.example/'}])
+        out = self.mod.for_sets(sets, ['shared', 'work'])
+        self.assertEqual(self.names(out), ['A', 'Code', 'B', 'Archive'])
+        self.assertEqual(self.names(out[-1]['items']), ['S', 'W'])
+        self.assertEqual(self.names(out[1]['items']), ['Archive'])  # a nested Archive is not moved
+
+    def test_without_archive_or_order_the_merge_order_is_kept(self):
+        items = [{'name': n, 'url': f'https://{n}.example/'} for n in 'cab'] + [{'folder': 'Z', 'items': []}]
+        self.assertEqual(self.names(self.mod.arrange(items)), ['c', 'a', 'b', 'Z'])
+
+    def test_bar_order_comes_first_skipping_absent_names(self):
+        items = [{'folder': 'Archive', 'items': []}, {'name': 'x', 'url': 'https://x.example/'},
+                 {'folder': 'Code', 'items': []}, {'folder': 'AI', 'items': []}]
+        self.assertEqual(self.names(self.mod.arrange(items, ('Money', 'AI', 'Code'))), ['AI', 'Code', 'x', 'Archive'])
+
+    def test_bar_order_is_validated(self):
+        base = 'chrome_bookmarks:\n  shared:\n    - {name: A, url: "https://a.example/"}\n'
+        self.assertEqual(self.mod.parse(base, 't').bar_order, ())
+        self.assertEqual(self.mod.parse('chrome_bookmarks_bar_order: [A, Code]\n' + base, 't').bar_order, ('A', 'Code'))
+        for bad in ('A', '[A, A]', '[A, ""]', '[A, Archive]', '[1]', '{A: 1}'):
+            with self.subTest(bad):
+                with self.assertRaisesRegex(self.mod.Failure, 'chrome_bookmarks_bar_order is a list'):
+                    self.mod.parse(f'chrome_bookmarks_bar_order: {bad}\n' + base, 't')
+
+    def test_add_only_merge_inserts_by_order_and_before_archive_and_moves_nothing(self):
+        bar = {'children': [{'id': '1', 'name': 'Mine', 'type': 'url', 'url': 'https://mine.example/'},
+                            {'id': '2', 'name': 'Code', 'type': 'folder', 'children': []},
+                            {'id': '3', 'name': 'Archive', 'type': 'folder', 'children': []}]}
+        items = [{'folder': 'AI', 'items': []}, {'name': 'New', 'url': 'https://new.example/'},
+                 {'folder': 'Archive', 'items': [{'folder': 'Archive', 'items': []}]}]
+        counts = {'added': 0, 'present': 0}
+        self.mod.install.merge(items, bar, iter(range(10, 99)), counts, '0', bar_order=('AI', 'Code'))
+        self.assertEqual([c['name'] for c in bar['children']], ['Mine', 'AI', 'Code', 'New', 'Archive'])
+        self.assertEqual([c['name'] for c in bar['children'][-1]['children']], ['Archive'])  # nested: inside
+        plain = {'children': [{'id': '1', 'name': 'Mine', 'type': 'url', 'url': 'https://mine.example/'}]}
+        self.mod.install.merge(items[:2], plain, iter(range(10, 99)), counts, '0', bar_order=())
+        self.assertEqual([c['name'] for c in plain['children']], ['Mine', 'AI', 'New'])
 
 
 class StoreTests(unittest.TestCase):

@@ -48,6 +48,7 @@ _spec.loader.exec_module(backup)
 ACCOUNTS = {'work': ('redhat.com',), 'personal': ('gmail.com', 'googlemail.com')}
 KNOWN_ROOTS = ('bookmark_bar', 'other', 'synced')
 ENCRYPTED = ('EncryptedBookmarks2', 'EncryptedBookmarks2.bak')  # Chrome's encrypted copy of Bookmarks and its backup
+ARCHIVE = 'Archive'  # a top-level bar folder of this exact name always stays last on the bar
 
 
 class Failure(Exception):
@@ -144,10 +145,34 @@ def max_id(node):
     return best
 
 
-def merge(items, parent, ids, counts, stamp):
+def bar_slot(children, name, is_folder, order):
+    """Where a new top-level bar item goes: before the first existing item listed later than it in order, else before
+    an existing top-level Archive folder, else last. Existing items never move."""
+    if is_folder and name == ARCHIVE:
+        return len(children)
+    rank = {n: i for i, n in enumerate(order)}
+    mine = rank.get(name)
+    for i, child in enumerate(children):
+        if not isinstance(child, dict):
+            continue
+        if mine is not None and rank.get(child.get('name'), -1) > mine:
+            return i
+        if 'url' not in child and child.get('name') == ARCHIVE:
+            return i
+    return len(children)
+
+
+def merge(items, parent, ids, counts, stamp, bar_order=None):
     """Merge items into parent: the k-th folder named X matches the k-th child folder named X; a URL is added until
-    the folder holds it as often as items do."""
+    the folder holds it as often as items do. With bar_order (the bookmark_bar root only), new items go where bar_slot
+    says instead of last."""
     children = parent.setdefault('children', [])
+
+    def add(node, is_folder):
+        if bar_order is None:
+            children.append(node)
+        else:
+            children.insert(bar_slot(children, node['name'], is_folder, bar_order), node)
     have = Counter(c['url'] for c in children if isinstance(c, dict) and isinstance(c.get('url'), str))
     wanted, seen = Counter(), Counter()
     for item in items:
@@ -159,23 +184,23 @@ def merge(items, parent, ids, counts, stamp):
             else:
                 node = {'id': str(next(ids)), 'name': item['folder'], 'type': 'folder', 'children': [],
                         'date_added': stamp, 'date_modified': '0'}
-                children.append(node)
+                add(node, True)
             merge(item['items'], node, ids, counts, stamp)
             continue
         wanted[item['url']] += 1
         if wanted[item['url']] <= have[item['url']]:
             counts['present'] += 1
             continue
-        children.append({'id': str(next(ids)), 'name': item['name'], 'type': 'url', 'url': item['url'],
-                         'date_added': stamp})
+        add({'id': str(next(ids)), 'name': item['name'], 'type': 'url', 'url': item['url'], 'date_added': stamp},
+            False)
         counts['added'] += 1
 
 
-def place(data, by_root, ids, counts, stamp):
+def place(data, by_root, ids, counts, stamp, bar_order=None):
     roots = data['roots']
     for key, items in by_root.items():
         if key in KNOWN_ROOTS and isinstance(roots.get(key), dict):
-            merge(items, roots[key], ids, counts, stamp)
+            merge(items, roots[key], ids, counts, stamp, bar_order if key == 'bookmark_bar' else None)
         else:  # a root this Chrome does not have: keep its items in a folder under Other bookmarks
             merge([{'folder': key, 'items': items}], roots['other'], ids, counts, stamp)
 
@@ -188,7 +213,8 @@ def missing(data, by_root):
 
 
 def signature(data):
-    """Every link with its root, folder path and title, in order: what --replace makes exact."""
+    """Every link with its root, folder path and title, and every folder (url None), in order: what --replace makes
+    exact, layout included."""
     out = []
 
     def walk(node, where):
@@ -198,6 +224,7 @@ def signature(data):
             if isinstance(child.get('url'), str):
                 out.append((where, child.get('name'), child['url']))
             else:
+                out.append((where, child.get('name'), None))
                 walk(child, where + (child.get('name'),))
     for key in KNOWN_ROOTS:
         walk(data['roots'][key], (key,))
@@ -224,7 +251,9 @@ def set_aside_encrypted(profile_dir, suffix=None):
             os.replace(profile_dir / name, profile_dir / f'{name}.{suffix}')
 
 
-def install(data_dir, profile_dir, by_root, check, replace=False):
+def install(data_dir, profile_dir, by_root, check, replace=False, bar_order=None):
+    """bar_order: None keeps the items' own layout (raw restores: new items go last); a tuple (curated sets) places
+    new top-level bar items by it and before an existing Archive folder."""
     path = profile_dir / 'Bookmarks'
     if replace and sync_on(profile_dir):
         raise Failure(f'{profile_dir.name}: Chrome Sync is on, and it would merge the server\'s bookmarks back: turn it '
@@ -243,16 +272,16 @@ def install(data_dir, profile_dir, by_root, check, replace=False):
         before = signature(data)
         for key in KNOWN_ROOTS:
             data['roots'][key]['children'] = []
-        place(data, by_root, ids, counts, stamp)
+        place(data, by_root, ids, counts, stamp, bar_order)
         after = signature(data)
-        counts['removed'] = sum((Counter(before) - Counter(after)).values())
-        counts['added'] = sum((Counter(after) - Counter(before)).values())
-        counts['present'] = len(after) - counts['added']
-        if before == after:
-            counts['added'] = counts['removed'] = 0
+        old, new = Counter(e for e in before if e[2]), Counter(e for e in after if e[2])  # links only
+        counts['removed'] = sum((old - new).values())
+        counts['added'] = sum((new - old).values())
+        counts['present'] = sum(new.values()) - counts['added']
+        counts['reordered'] = before != after and not (counts['added'] or counts['removed'])
     else:
-        place(data, by_root, ids, counts, stamp)
-    if check or not (counts['added'] or counts.get('removed')):
+        place(data, by_root, ids, counts, stamp, bar_order)
+    if check or not (counts['added'] or counts.get('removed') or counts.get('reordered')):
         if not check and path.exists() and 'checksum' not in data and not backup.chrome_running(data_dir):
             set_aside_encrypted(profile_dir)  # written earlier (or interrupted) and not loaded by Chrome since
         return counts
@@ -398,11 +427,12 @@ def install_curated(args, data_dir):
             raise Failure('no Chrome profile to fill: sign in, or name profiles in chrome_bookmarks_profiles')
         for directory, label, names in targets:
             counts = install(data_dir, data_dir / directory, {'bookmark_bar': curated.for_sets(sets, names)}, args.check,
-                             args.replace)
+                             args.replace, sets.bar_order or ())
             verb = 'would add' if args.check else 'added'
             gone = f', {"would remove" if args.check else "removed"} {counts["removed"]}' if args.replace else ''
+            moved = f' ({"would reorder" if args.check else "reordered"})' if counts.get('reordered') else ''
             print(f'{label} (curated: {" + ".join(names)}): profile {directory}: {verb} {counts["added"]}{gone}, '
-                  f'{counts["present"]} already in place' + ('' if args.check else
+                  f'{counts["present"]} already in place{moved}' + ('' if args.check else
                   ('; the profile now matches its set exactly' if args.replace else '; every link verified in place')))
         return 0
     except (Failure, curated.Failure, backup.Refused) as error:

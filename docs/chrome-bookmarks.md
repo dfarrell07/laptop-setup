@@ -43,6 +43,19 @@ Each Chrome profile (work, personal) gets its own deliberate bookmark set, kept 
   They stay in the raw backups, and the previous file is kept as `Bookmarks.laptop-setup-bak-<time>`. A second run
   changes nothing. It refuses a profile with Chrome Sync on, which would merge the server's bookmarks back: turn Sync
   off or reset it first. Without `REPLACE=1` the install only adds.
+- **Bar order**: an optional top-level key next to `chrome_bookmarks:`, `chrome_bookmarks_bar_order: [Start, Code,
+  AI, Money]`, lists top-level bar names (folders or links) in the order the bar shows them: unique, non-empty, never
+  `Archive`. Merged sets follow it; unlisted items come after, in merge order; names a profile's sets lack are skipped.
+  A plain install never moves existing items: each new top-level item goes before the first existing one listed after
+  it, else before `Archive`. `REPLACE=1` lays out the whole bar by the list.
+- **Archive**: a top-level bar folder named exactly `Archive` holds everything old and always ends the bar, also when
+  several sets have one (they merge, shared contents first) and on a plain install into a profile that already has
+  one (new items go before it). Folders named `Archive` deeper down are ordinary folders. To archive: in the curated
+  plaintext move the folder to `Archive/<its bar path>` (a retired topic with no bar folder to `Archive/<Topic>`), save
+  with `make chrome-bookmarks-edit` (or seal a plaintext), then `make chrome-bookmarks-install REPLACE=1` with Chrome
+  closed. A plain install only adds, so archiving needs `REPLACE=1`, which makes the profile exactly its sets: links
+  added by hand in Chrome since the last install are removed, so first back them up (`make chrome-bookmarks-backup`)
+  or add them to the curated file.
 - **Chrome's encrypted copy**: Chrome keeps `EncryptedBookmarks2` (and `.bak`), an encrypted copy of `Bookmarks`.
   Chrome 157 on Linux loads it in place of an edited `Bookmarks` and writes the old links back, so the install moves
   both aside as `EncryptedBookmarks2*.laptop-setup-bak-<time>`; Chrome then loads `Bookmarks` and makes a new copy.
