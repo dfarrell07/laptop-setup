@@ -24,6 +24,9 @@ id_ecdsa*
 *.age
 # Chrome bookmark backups are age ciphertext to public YubiKey recipients, meant to be committed (docs/chrome-bookmarks.md)
 !/chrome-bookmarks/*.tar.age
+!/chrome-bookmarks/curated.yml.age
+# Curated bookmarks plaintext (chrome-bookmarks-curated.py): never committed, wherever it is
+curated.yml
 
 # GnuPG homedir — contains private keys; never commit
 /gpg/
