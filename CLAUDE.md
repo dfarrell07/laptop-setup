@@ -112,6 +112,7 @@ make container | container-rebuild  # distrobox/toolbox dev container
 make usb-add                # allow blocked USB devices, save rules to config.yml (then make apply CHUNK=sys_usbguard)
 make aide-rebaseline        # accept current files as the AIDE baseline
 make smoke-test | smoke-test-user | smoke-test-container   # host | no sudo | distrobox
+make logins | relogin       # login health | interactive repairs; shared catalog and expiry: docs/logins.md
 make ssh-keys | github-ssh-keys | vault-init | vault-edit | vault-view  # github-ssh-keys: add missing YubiKey keys to GitHub
 make vault-merge FILE=path [FORCE=1] [DRY_RUN=1] [ADD_AUTH_KEYS=1]  # merge a private YAML fragment into the local vault with one touch
 make acli-token | acli-login  # Atlassian token into the vault (asked for, never shown), then the acli login; no sudo

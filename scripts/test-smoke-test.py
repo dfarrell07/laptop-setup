@@ -1258,7 +1258,7 @@ exit 0
             for options in [{'url': None}, {'url': ''}, {'profile': 'personal'}]:
                 self.assertTrue(run(**options).startswith('konflux-login PASS not applicable'))
                 self.assertFalse(calls.exists())
-            self.assertEqual(run(container='devbox'), '')  # the host's oc session is not the container's
+            self.assertEqual(run(container='devbox'), 'konflux-login SKIP host-only')
             self.assertFalse(calls.exists())
             oc.unlink()
             self.assertEqual(run(), 'konflux-login SKIP oc not installed')
@@ -1996,6 +1996,91 @@ class BrowserCheckTests(unittest.TestCase):
         status, detail = self.run_block(linux=False)['chrome-debug-port']
         self.assertEqual(status, 'WARN')
         self.assertIn('Google Chrome 127.0.0.1:9222', detail)
+
+class LoginTests(unittest.TestCase):
+    def test_github_auth_never_runs_when_secret_service_is_locked_or_unknown(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        block = source[source.index('# GitHub CLI authenticated'):source.index('# registry.redhat.io authenticated')]
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            tools = only_tools(home / 'bin')
+            calls = home / 'calls'
+            gh = tools / 'gh'
+            gh.write_text('#!/bin/sh\nprintf gh >> "$CALLS"\nexit "${GH_RC:-0}"\n')
+            gh.chmod(0o700)
+            for tool, value in [('busctl', 'b'), ('gdbus', 'variant')]:
+                path = tools / tool
+                path.write_text('#!/bin/sh\ncase "$*" in *"/org/freedesktop/secrets/aliases/default"*Locked) ;; *) exit 99 ;; esac\n'
+                                'case "$KEYRING" in error) exit 1 ;; malformed) echo unknown ;; '
+                                + ('locked) echo "b true" ;; *) echo "b false" ;; esac\n' if value == 'b' else
+                                   'locked) echo "(<true>,)" ;; *) echo "(<false>,)" ;; esac\n'))
+                path.chmod(0o700)
+
+            def run(state, linux=True, **extra):
+                calls.write_text('')
+                result = subprocess.run([BASH, '-eu', '-c',
+                    'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\n'
+                    'exec_cmd() { "$@" </dev/null; }\n' + block],
+                    env=dict(HOME=directory, PATH=str(tools), CALLS=str(calls),
+                             IS_LINUX='true' if linux else 'false', KEYRING=state, _timeout_bin='', **extra),
+                    capture_output=True, text=True, timeout=5, check=True)
+                self.assertEqual(result.stderr, '')
+                return result.stdout.strip()
+
+            for fallback in [False, True]:
+                if fallback:
+                    (tools / 'busctl').rename(tools / 'busctl-disabled')
+                self.assertEqual(run('locked'), 'gh-auth WARN unknown: keyring locked')
+                self.assertEqual(calls.read_text(), '')
+                for state in ['error', 'malformed']:
+                    self.assertEqual(run(state), 'gh-auth WARN unknown: keyring status unavailable')
+                    self.assertEqual(calls.read_text(), '')
+                self.assertEqual(run('unlocked'), 'gh-auth PASS')
+                self.assertEqual(calls.read_text(), 'gh')
+            self.assertEqual(run('locked', linux=False), 'gh-auth PASS')
+            self.assertEqual(calls.read_text(), 'gh')
+            (tools / 'gdbus').rename(tools / 'gdbus-disabled')
+            self.assertEqual(run('locked'), 'gh-auth WARN unknown: keyring status unavailable')
+            self.assertEqual(calls.read_text(), '')
+
+    def test_shared_login_check(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('# Shared login catalog:')
+        block = source[start:source.index('unset _logins_out _logins_bad\nfi\n', start) + len('unset _logins_out _logins_bad\nfi\n')]
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            tools = only_tools(home / 'bin', 'python3')
+            installed = home / '.local/bin'
+            installed.mkdir(parents=True)
+            logins = installed / 'logins'
+            calls = home / 'calls'
+            env = dict(HOME=directory, PATH=str(tools), ONLY=',logins,', SYSTEM_ONLY='false', CONTAINER='', CALLS=str(calls))
+
+            def run(**overrides):
+                result = subprocess.run([BASH, '-eu', '-c',
+                    'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\n' + block],
+                    env=dict(env, **overrides), input='stdin must be closed', capture_output=True, text=True, check=True)
+                self.assertEqual(result.stderr, '')
+                return result.stdout.strip()
+
+            self.assertEqual(run(), 'logins WARN logins tool not installed: make dotfiles')
+            logins.write_text('#!/bin/sh\n[ "$*" = --json ] || exit 99\n'
+                              'if read -r value; then exit 98; fi\nprintf yes >> "$CALLS"\nprintf "%s" "$ROWS"\n')
+            logins.chmod(0o700)
+            for rows, expected in [([], 'logins PASS'),
+                ([{'name': 'agy', 'state': 'n/a', 'fix': 'agy'}], 'logins PASS'),
+                ([{'name': 'ci-registry', 'state': 'expiring', 'fix': 'ci-login'},
+                  {'name': 'claude', 'state': 'unknown', 'fix': 'claude auth login'}],
+                 'logins WARN ci-registry: expiring (run: ci-login); claude: unknown (run: claude auth login)')]:
+                self.assertEqual(run(ROWS=json.dumps({'logins': rows})), expected)
+            before = calls.read_text()
+            self.assertEqual(run(CONTAINER='dev'), 'logins SKIP host-only')
+            self.assertEqual(run(SYSTEM_ONLY='true'), '')
+            self.assertEqual(run(ONLY=',gh-auth,'), '')
+            self.assertEqual(calls.read_text(), before)
+            self.assertIn('WARN login status unavailable', run(ROWS='invalid'))
+        self.assertNotIn('LOGIN_CHECKS', source)
+        self.assertNotIn('--logins', source)
 
 
 class DriveSyncSmokeTests(unittest.TestCase):

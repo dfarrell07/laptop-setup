@@ -489,7 +489,7 @@ else
 fi
 # Konflux login (work profile): the browser login is an owner step; only query the current session here.
 if [[ -n "$CONTAINER" ]]; then
-  :  # the host's oc session, not the container's
+  record "konflux-login" "SKIP" "host-only"
 elif [[ "$profile" != "work" || -z "$_konflux_api_url" ]]; then
   record "konflux-login" "PASS" "not applicable (personal profile or dotfiles_konflux_api_url unset)"
 elif ! command -v oc &>/dev/null; then
@@ -608,8 +608,8 @@ unset _drive_accounts _drive_label
 # command and never start one. Each Claude home is checked as cper/cper2 run it: CLAUDE_CONFIG_DIR set to that home
 # (on macOS the Keychain item depends on it) and the backend and token variables claude_personal clears unset, so an
 # exported API key cannot pass for a login. The status commands print account details (discarded) and may refresh
-# Claude's state files. Not checked: cwork (Vertex through gcloud), work Codex (codex-work-login), agy (no status
-# command); docs/migration-checklist.md lists their sign-in steps. Runs unless --only leaves it out (claude starts
+# Claude's state files. The shared logins tool also covers cwork and agy; work Codex has codex-work-login.
+# docs/logins.md lists their sign-in steps. Runs unless --only leaves it out (claude starts
 # slowly). stdin is /dev/null so no CLI can wait for input; exit 124 (timeout) is reported apart from a logout.
 _logged_out=() _timed_out=()
 if [[ -n "$ONLY" && "$ONLY" != *",agent-cli-logins,"* ]]; then
@@ -671,6 +671,34 @@ else
   unset -f _home_disp
 fi
 unset _logged_out _timed_out _codex_personal
+# Shared login catalog: one host-only check; the tool owns all probes and never starts a sign-in.
+if $SYSTEM_ONLY || [[ -n "$ONLY" && "$ONLY" != *",logins,"* ]]; then
+  :  # not selected
+elif [[ -n "$CONTAINER" ]]; then
+  record "logins" "SKIP" "host-only"
+elif [[ ! -x "$HOME/.local/bin/logins" ]]; then
+  record "logins" "WARN" "logins tool not installed: make dotfiles"
+else
+  _logins_out=$("$HOME/.local/bin/logins" --json </dev/null 2>/dev/null) || true
+  if _logins_bad=$(printf '%s' "$_logins_out" | python3 -I -c '
+import json, sys
+try:
+    value = json.load(sys.stdin)
+    rows = value["logins"]
+    assert isinstance(rows, list)
+    assert all(row["state"] in ("ok", "missing", "expiring", "unknown", "n/a") for row in rows)
+    print("; ".join(row["name"] + ": " + row["state"] + " (run: " + row["fix"] + ")"
+                    for row in rows if row["state"] not in ("ok", "n/a")))
+except (ValueError, KeyError, TypeError, AssertionError):
+    sys.exit(1)
+' 2>/dev/null); then
+    if [[ -z "$_logins_bad" ]]; then record "logins" "PASS"
+    else record "logins" "WARN" "$_logins_bad"; fi
+  else
+    record "logins" "WARN" "login status unavailable: make dotfiles, then logins"
+  fi
+  unset _logins_out _logins_bad
+fi
 # Machine facts for runtime tools (common role): delegate reads the profile to keep the personal2 accounts, another
 # person's, to personal machines, and takes a missing file for a work machine.
 if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
@@ -811,14 +839,43 @@ if command -v gcloud &>/dev/null; then
   fi
 fi
 
-# GitHub CLI authenticated (skip when gh binary is absent — tools loop already records FAIL)
-if command -v gh &>/dev/null; then
-  if exec_cmd gh auth status &>/dev/null; then record "gh-auth" "PASS"
-  else record "gh-auth" "WARN" "not authenticated (interactive login required)"; fi
+# GitHub CLI authenticated (the tools loop reports a missing binary separately).
+if ! command -v gh &>/dev/null; then
+  record "gh-auth" "SKIP" "gh not installed"
+else
+  _gh_keyring="unlocked"
+  if $IS_LINUX; then
+    # gh's Secret Service library can open an unlock dialog with stdin closed. Read only Locked.
+    _gh_keyring="unknown"
+    _gh_lock=$(exec_cmd ${_timeout_bin:+"$_timeout_bin" 10} busctl --user get-property org.freedesktop.secrets \
+      /org/freedesktop/secrets/aliases/default org.freedesktop.Secret.Collection Locked 2>/dev/null) || _gh_lock=""
+    case "$_gh_lock" in
+      "b true") _gh_keyring="locked" ;;
+      "b false") _gh_keyring="unlocked" ;;
+      *)
+        _gh_lock=$(exec_cmd ${_timeout_bin:+"$_timeout_bin" 10} gdbus call --session --dest org.freedesktop.secrets \
+          --object-path /org/freedesktop/secrets/aliases/default --method org.freedesktop.DBus.Properties.Get \
+          org.freedesktop.Secret.Collection Locked 2>/dev/null) || _gh_lock=""
+        case "$_gh_lock" in "(<true>,)") _gh_keyring="locked" ;; "(<false>,)") _gh_keyring="unlocked" ;; esac ;;
+    esac
+  fi
+  if [[ "$_gh_keyring" == locked ]]; then record "gh-auth" "WARN" "unknown: keyring locked"
+  elif [[ "$_gh_keyring" == unknown ]]; then record "gh-auth" "WARN" "unknown: keyring status unavailable"
+  elif exec_cmd gh auth status &>/dev/null; then record "gh-auth" "PASS"
+  else record "gh-auth" "WARN" "not authenticated (run: gh auth login; answer No to git credentials)"; fi
+  unset _gh_keyring _gh_lock
 fi
 
 # registry.redhat.io authenticated (work-profile only)
-if [[ "$profile" == "work" ]] && command -v podman &>/dev/null && [[ -x /usr/local/bin/oc ]]; then
+if [[ "$profile" != work ]]; then
+  record "registry-redhat-auth" "PASS" "not applicable (personal profile)"
+elif [[ -n "$CONTAINER" ]]; then
+  record "registry-redhat-auth" "SKIP" "host-only"
+elif ! command -v oc &>/dev/null; then
+  record "registry-redhat-auth" "PASS" "not applicable (oc not installed)"
+elif ! command -v podman &>/dev/null; then
+  record "registry-redhat-auth" "SKIP" "podman not installed"
+else
   if podman login --get-login registry.redhat.io &>/dev/null; then
     record "registry-redhat-auth" "PASS"
   else

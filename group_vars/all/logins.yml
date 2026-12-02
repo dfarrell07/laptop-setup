@@ -1,0 +1,180 @@
+---
+# One catalog owns checks, recovery commands and lifetime text. The final list expands existing per-home/account
+# configuration here, so neither the renderer nor the Python tool knows which logins a machine needs.
+logins_list_extra: []
+logins_disabled: []
+logins_list: "{{ _logins_expanded | from_json }}"
+_logins_expanded: >-
+  {% set entries = [] %}
+  {% set homes = [claude_default_config_dir | default('~/.claude'),
+                  claude_personal2_config_dir | default('~/.claude-per2'), '~/.claude-work']
+                  | map('regex_replace', '^~(?=/|$)', ansible_facts['user_dir']) | list %}
+  {% for entry in _logins_catalog %}
+  {% set _ = entries.append(entry) %}
+  {% if entry.name == 'claude-personal2' %}
+  {% for directory in claude_extra_config_dirs | default([]) %}
+  {% set directory = directory | regex_replace('^~(?=/|$)', ansible_facts['user_dir']) %}
+  {% if directory not in homes %}
+  {% set _ = homes.append(directory) %}
+  {% set _ = entries.append(dict(name='claude-dir-' ~ (directory | basename | lower | regex_replace('[^a-z0-9]+', '-')
+      | regex_replace('^-|-$', '')),
+      title='Claude (' ~ (directory | basename) ~ ')', kind='claude', args=dict(config_dir=directory),
+      fix='CLAUDE_CONFIG_DIR=' ~ (directory | regex_replace('^~(?=/|$)', ansible_facts['user_dir']) | quote)
+          ~ ' claude auth login', lasts='until revoked (refreshes itself)', refreshable=false)) %}
+  {% endif %}
+  {% endfor %}
+  {% endif %}
+  {% endfor %}
+  {% for account in drive_sync_accounts | default([]) %}
+  {% set _ = entries.append(dict(name='drive-sync-' ~ account, title='Drive sync (' ~ account ~ ')', kind='rclone',
+      args=dict(config=drive_sync_config | default(ansible_facts['user_dir'] ~ '/.config/rclone/drive-sync.conf'),
+                remote='drive-' ~ account),
+      fix='drive-sync auth ' ~ (account | quote), lasts='until revoked (refreshes itself)', refreshable=false,
+      when=dict(os=['Linux']))) %}
+  {% endfor %}
+  {{ entries | to_json }}
+
+# Internal conditions are booleans; caller-supplied when.var names must also resolve to booleans.
+_logins_konflux_enabled: "{{ dotfiles_konflux_api_url | default('') | length > 0 }}"
+_logins_acli_enabled: "{{ acli_site | default('') | length > 0 }}"
+_logins_agy_enabled: "{{ antigravity_enabled | default(true) }}"
+_logins_codex_enabled: "{{ codex_enabled | default(true) }}"
+_logins_personal2_enabled: "{{ claude_personal2_instance_enabled | default(true) }}"
+_logins_ci_connection: >-
+  {{ dict(server=dotfiles_ci_api_url, registries=dotfiles_ci_registries,
+          kubeconfig=ansible_facts['user_dir'] ~ '/.kube/ci-config')
+     | combine(dict(authfile=containers_auth_file
+         | regex_replace('^(~|\$HOME|\$\{HOME\})(?=/|$)', ansible_facts['user_dir']))
+       if containers_auth_file is defined else {}) }}
+
+_logins_catalog:
+  - name: netbird
+    title: NetBird VPN
+    kind: netbird
+    args: {}
+    fix: netbird up
+    lasts: IT's SSO session, about a week
+    refreshable: false
+    when: {os: [Linux], profile: [work], var: _logins_netbird_installed}
+  - name: tailscale
+    title: Tailscale VPN
+    kind: tailscale
+    args: {}
+    fix: "tailscale up{{ ' --netfilter-mode=off' if ansible_facts['system'] == 'Linux' and _logins_netbird_installed else '' }}"
+    lasts: node key 180 days; disable key expiry for this machine in the Tailscale admin console to never expire
+    refreshable: false
+  - name: gh
+    title: GitHub CLI (answer No to git credentials)
+    kind: gh
+    args: {}
+    fix: gh auth login --git-protocol https --web
+    lasts: until revoked
+    refreshable: false
+  - name: github-ssh
+    title: GitHub SSH key registration
+    kind: github-ssh
+    args: {}
+    fix: "make -C {{ playbook_dir | quote }} github-ssh-keys"
+    lasts: until key removed; signing needs the security key PIN and touch
+    refreshable: false
+  - name: jira
+    title: Jira (acli)
+    kind: acli
+    args: {site: "{{ acli_site | default('') }}"}
+    fix: "make -C {{ playbook_dir | quote }} acli-login"
+    lasts: >-
+      Atlassian API token: up to 1 year from creation (expiry shown on id.atlassian.com); rotate with make
+      acli-token, then make acli-login
+    refreshable: false
+    when: {var: _logins_acli_enabled}
+  - name: claude
+    title: Claude personal
+    kind: claude
+    args: {config_dir: "{{ claude_default_config_dir | default(ansible_facts['user_dir'] ~ '/.claude') }}"}
+    fix: >-
+      CLAUDE_CONFIG_DIR={{ claude_default_config_dir | default(ansible_facts['user_dir'] ~ '/.claude')
+      | regex_replace('^~(?=/|$)', ansible_facts['user_dir']) | quote }} claude auth login
+    lasts: until revoked (refreshes itself)
+    refreshable: false
+  - name: claude-default-keychain
+    title: Claude default macOS Keychain login
+    kind: claude
+    args: {}
+    fix: env -u CLAUDE_CONFIG_DIR claude auth login
+    lasts: until revoked (refreshes itself)
+    refreshable: false
+    when: {os: [Darwin]}
+  - name: claude-personal2
+    title: Claude second personal account
+    kind: claude
+    args: {config_dir: "{{ claude_personal2_config_dir | default(ansible_facts['user_dir'] ~ '/.claude-per2') }}"}
+    fix: >-
+      CLAUDE_CONFIG_DIR={{ claude_personal2_config_dir | default(ansible_facts['user_dir'] ~ '/.claude-per2')
+      | regex_replace('^~(?=/|$)', ansible_facts['user_dir']) | quote }} claude auth login
+    lasts: until revoked (refreshes itself)
+    refreshable: false
+    when: {var: _logins_personal2_enabled}
+  - name: codex-personal
+    title: Codex personal
+    kind: codex
+    args: {config_dir: "{{ codex_personal_config_dir | default(ansible_facts['user_dir'] ~ '/.codex-personal') }}"}
+    fix: >-
+      CODEX_HOME={{ codex_personal_config_dir | default(ansible_facts['user_dir'] ~ '/.codex-personal')
+      | regex_replace('^~(?=/|$)', ansible_facts['user_dir']) | quote }} codex login
+    lasts: provider-managed OAuth refresh; exact lifetime not exposed
+    refreshable: false
+    when: {var: _logins_codex_enabled}
+  - name: konflux
+    title: Konflux
+    kind: oc
+    args:
+      kubeconfig: "{{ ansible_facts['user_dir'] }}/.kube/config"
+      server: "{{ dotfiles_konflux_api_url | default('') }}"
+    fix: >-
+      env -u KUBECONFIG oc login --web --kubeconfig {{ (ansible_facts['user_dir'] ~ '/.kube/config') | quote }}
+      {{ dotfiles_konflux_api_url | default('') | quote }}
+    lasts: about 24 hours (cluster OAuth policy); relogin each working day
+    warn_days: 0.25
+    refreshable: true
+    when: {profile: [work], var: _logins_konflux_enabled}
+  - name: ci-registry
+    title: OpenShift CI and registries
+    kind: oc
+    args: "{{ _logins_ci_connection | combine({'kubeconfig_env': 'CI_KUBECONFIG'}) }}"
+    fix: ci-login
+    lasts: about 30 days (app.ci OAuth token)
+    refreshable: true
+    when: {var: dotfiles_ci_registry_enabled}
+  - name: registry-redhat
+    title: Red Hat registry
+    kind: podman-registry
+    args: >-
+      {{ dict(registry='registry.redhat.io') | combine(dict(authfile=containers_auth_file)
+      if containers_auth_file is defined else {}) }}
+    # The owner runs provisioning; relogin may reuse the existing unprivileged vault login automation.
+    fix: >-
+      {{ ('make -C ' ~ (playbook_dir | quote) ~ ' containers')
+      if ansible_facts['system'] == 'Linux' and 'registry.redhat.io' in (registry_tokens | default([]) | map(attribute='registry') | list)
+      else 'podman login' ~ (' --authfile ' ~ (containers_auth_file
+      | regex_replace('^(~|\$HOME|\$\{HOME\})(?=/|$)', ansible_facts['user_dir']) | quote)
+      if containers_auth_file is defined else '') ~ ' registry.redhat.io' }}
+    lasts: registry service-account token, until revoked
+    refreshable: false
+    when: {profile: [work]}
+  - name: gcloud-adc
+    title: Google ADC for Vertex (cwork)
+    kind: gcloud-adc
+    args: {}
+    fix: gcloud auth application-default login
+    lasts: until revoked or Google asks to reauthenticate
+    refreshable: false
+    when: {profile: [work]}
+  - name: agy
+    title: Antigravity (gper; finish sign-in in the browser)
+    kind: agy
+    args: {config_dir: "{{ ansible_facts['user_dir'] }}/.gemini", timeout: 60}
+    # gper is a zsh function. Execute its actual launcher without loading an interactive shell.
+    fix: "agy {{ dotfiles_gemini_launcher_args | map('quote') | join(' ') }}"
+    lasts: until revoked
+    refreshable: false
+    when: {var: _logins_agy_enabled}

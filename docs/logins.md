@@ -1,0 +1,198 @@
+# Logins on this machine
+
+`logins` lists every required login with `ok`, `missing`, `expiring` or `unknown`, the remaining lifetime
+when exposed, how long a fresh login lasts, and its recovery command. An absent config directory reports
+`n/a` (not set up), is excluded from counts and repairs, and needs no attention. Exit 0 means every applicable entry is ok;
+exit 1 means attention is needed; exit 2 means a configuration, invocation or status-write error.
+`make logins` calls the installed `~/.local/bin/logins`; first install it with the dotfiles role.
+
+Run `relogin` at a terminal to repair missing and expiring logins, in catalog order (VPNs first).
+Each command runs interactively, may open its normal SSO browser, and is checked again afterward.
+The final summary and status file reflect the re-checks, including unsuccessful repairs.
+`relogin --all` also refreshes healthy entries marked `refreshable` (currently Konflux and CI).
+`relogin NAME...` checks and forces just those entries, including healthy or unknown ones, in catalog order.
+`make relogin` runs the same installed command. Use the command directly for arguments.
+
+A normal run leaves `unknown` entries for inspection; an unavailable tool or network is not proof of a
+logout. Fixes use noninteractive `zsh -c`, without loading `.zshrc` or sourcing any launcher functions.
+They inherit the terminal; Claude and Codex backend/API-key environment overrides are cleared.
+Answer **No** when `gh auth login --git-protocol https --web` asks to store git credentials (CLAUDE.md).
+GitHub SSH, Jira and vault-backed registry recovery use this checkout's existing Make targets.
+Those owner-run targets retain their usual prerequisites, including a YubiKey touch for the vault.
+
+The shared catalog is `group_vars/all/logins.yml`. Its `logins_list` expands the catalog's entries for
+existing `claude_extra_config_dirs` and `drive_sync_accounts` configuration. The dotfiles role filters
+OS, profile and boolean `when.var` conditions and writes `~/.config/laptop-setup/logins.json` as 0600.
+NetBird is included only on Linux work machines with `/usr/bin/netbird`; Antigravity is included when
+`antigravity_enabled`. Config directories are checked on every run, so newly created homes become
+applicable without rendering the catalog again. Missing required tools report `unknown`.
+
+<!-- markdownlint-disable MD013 -->
+
+| Name | Machines | Recovery command | Fresh login lasts | Storage |
+| --- | --- | --- | --- | --- |
+| `netbird` | Linux work, NetBird installed | `netbird up` | IT's SSO session, about a week | Per machine |
+| `tailscale` | Linux and macOS | `tailscale up` (Linux beside NetBird: `tailscale up --netfilter-mode=off`) | Node key 180 days; disable key expiry in the admin console to never expire | Per machine |
+| `gh` | All | `gh auth login --git-protocol https --web` (answer No to git credentials) | Until revoked | Per machine |
+| `github-ssh` | All | `make github-ssh-keys` in this checkout | Until key removed; signing needs PIN and touch | Public registration per machine; hardware private key stays on device |
+| `jira` | `acli_site` set (work by default) | `make acli-login` in this checkout | Atlassian API token: up to 1 year from creation (expiry shown on id.atlassian.com); rotate with `make acli-token`, then `make acli-login` | Recovered from `vault_acli_api_token` into the GNOME login keyring on Linux or Keychain on macOS |
+| `claude` | All | `CLAUDE_CONFIG_DIR=~/.claude claude auth login` | Until revoked (refreshes itself) | Per machine |
+| `claude-default-keychain` | macOS | `env -u CLAUDE_CONFIG_DIR claude auth login` | Until revoked (refreshes itself) | Per-machine default Keychain item, separate from `cper` |
+| `claude-personal2` | All, when enabled | `CLAUDE_CONFIG_DIR=~/.claude-per2 claude auth login` | Until revoked (refreshes itself) | Per machine |
+| `claude-dir-<basename>` | All, extra managed personal homes (basename normalized to kebab-case) | `CLAUDE_CONFIG_DIR=<home> claude auth login` | Until revoked (refreshes itself) | Per machine |
+| `codex-personal` | All, when Codex enabled | `CODEX_HOME=~/.codex-personal codex login` | Provider-managed OAuth refresh; exact lifetime not exposed | Per machine |
+| `konflux` | Work, API URL configured | `env -u KUBECONFIG oc login --web --kubeconfig ~/.kube/config <url>` | About 24 hours (cluster OAuth policy); relogin each working day | Per machine |
+| `ci-registry` | All, `dotfiles_ci_registry_enabled` | `ci-login` | About 30 days (app.ci OAuth token) | Per machine; dedicated kubeconfig, configured Podman authfile |
+| `registry-redhat` | Work | `make containers` in this checkout on Linux when vault registry tokens cover it; otherwise `podman login registry.redhat.io` | Registry service-account token, until revoked | Vault-backed when configured, otherwise per machine |
+| `gcloud-adc` | Work, Vertex for `cwork` | `gcloud auth application-default login` | Until revoked or Google asks to reauthenticate | Per machine |
+| `agy` | Antigravity enabled; `n/a` until `~/.gemini` exists | `agy` with `gper`'s configured launcher arguments; finish browser sign-in | Until revoked | Per-machine keyring |
+| `drive-sync-<account>` | Linux, configured Drive accounts | `drive-sync auth <account>` | Until revoked (refreshes itself) | Per-machine OAuth grant; shared OAuth client configuration is vault-backed |
+
+<!-- markdownlint-enable MD013 -->
+
+Paths in the rendered list follow the configured Claude/Codex homes. Work Codex (`owork`) uses
+`vault_codex_api_key` and is not a manual login entry. Jira (`acli`) is a required machine login when
+`acli_site` is set, recovered from `vault_acli_api_token` with `make acli-login` (YubiKey touch).
+Their existing smoke checks remain part of chunk verification. Registry vault authentication currently
+runs only on Linux; macOS uses the manual Podman command. `gper2` is a separate optional
+Antigravity home; the initial catalog probes only the default home, as the previous check did.
+
+Enable CI with `dotfiles_ci_registry_enabled: true` in `config.yml`. The dotfiles role installs the
+standalone `ci-login` executable when enabled and removes it when disabled. macOS installs Homebrew's
+[openshift-cli formula](https://formulae.brew.sh/formula/openshift-cli) for work or CI-enabled machines.
+If `oc` is absent, CI reports `oc not installed: make packages`.
+The role writes CI connection settings separately to `~/.config/laptop-setup/ci-login.json` (0600),
+so `logins_disabled: [ci-registry]` leaves interactive CI login configured. Disabling CI itself removes
+both the executable and these settings. `ci-login` reuses a working session only when its current-context
+cluster server matches the configured server; `ci-login --refresh` forces browser SSO. `relogin` requests
+fresh SSO automatically for CI fixes, including early refresh with `--all`. It pipes the token through
+stdin to every configured registry, never through argv or a log. The default kubeconfig is
+`~/.kube/ci-config` (`CI_KUBECONFIG` overrides it); Konflux uses `~/.kube/config`.
+Override `dotfiles_ci_api_url` and `dotfiles_ci_registries` to change the server and registry list.
+CI checks and `ci-login` both use `containers_auth_file` when configured, including with the Docker link disabled.
+CI checks every configured registry's local Podman login; they do not verify image-pull authorization.
+Registry checks read local JSON only and never execute Podman or credential helpers. Helper coverage in
+`credHelpers` or `credsStore` reports `unknown` with `credential helper`, taking precedence over `auths`
+placeholders in the same file. Otherwise an `auths` entry reports `ok`, including URL-form Docker keys.
+An explicit `authfile` takes precedence over `REGISTRY_AUTH_FILE`; either selects only that file.
+Otherwise checks search `${XDG_RUNTIME_DIR}/containers/auth.json` (when set),
+`${XDG_CONFIG_HOME:-~/.config}/containers/auth.json`, then `${DOCKER_CONFIG:-~/.docker}/config.json`,
+stopping at the first matching entry or helper. Missing entries report `missing`; unreadable or malformed
+files report `unknown`.
+
+On Linux, GitHub CLI, GitHub SSH registration and Jira (`acli`) probes first read the default Secret Service
+collection's `Locked` property over D-Bus (`busctl`, or `gdbus` as a fallback). A locked keyring reports
+`unknown` with `keyring locked`; an unavailable lock check reports `unknown` with `keyring status unavailable`.
+Neither case invokes `gh` or `acli`, which could otherwise open an unlock dialog even with stdin closed.
+The GNOME login keyring is unlocked by PAM at password login; a fingerprint or autologin session may
+leave it locked. Jira status must report authenticated for the exact configured site; account details
+and raw status output are never printed or written to the status file.
+This applies to plain `logins`, status files and smoke checks; macOS Keychain checks are unchanged.
+GitHub status uses token-free JSON so TLS, certificate and rate-limit errors report `unknown`,
+while definite authentication failures report `missing`, even though `gh` exits zero for JSON account errors.
+
+Expiry warnings default to five days (`warn_days` per entry, including fractions). Konflux warns below
+six hours (`0.25` days); remaining lifetimes under two days are displayed in hours. OpenShift expiry uses the current token's
+OAuthAccessToken creation time plus `expiresIn`; access denied or unsupported token formats leave the
+login ok with `expiry unknown`. The token is hashed in process to form the API resource name; neither
+value is printed, passed in argv, or included in the status file. The resource name is sent only in
+the JSON request on `oc get -f -` stdin. A zero `expiresIn` means no absolute expiry.
+Tailscale uses `Self.KeyExpiry`; an absent/zero expiry means never expires. Its 180-day default and
+[disabling key expiry](https://tailscale.com/docs/features/access-control/key-expiry) are documented by
+Tailscale. Plain `tailscale up` can preserve an existing, expiring key: re-checks will still show it.
+From a local console use `tailscale up --force-reauth` (plus `--netfilter-mode=off` beside NetBird) to
+renew early; this can interrupt the VPN. Tailscale is therefore not marked refreshable by `--all`.
+The CI documentation describes [monthly token expiry](https://docs.ci.openshift.org/how-tos/use-registries-in-build-farm/).
+Other lifetime text describes expected policy, not a guarantee: IT controls NetBird's session duration,
+and refresh tokens can be revoked or require fresh authentication. No tool here proves those lifetimes.
+
+Checks run concurrently with at most six workers and display in catalog order; recovery commands
+remain strictly sequential. Probes have closed stdin (except the OpenShift resource request),
+captured/discarded output and a timeout (20 seconds by default, 60 for Antigravity).
+Antigravity's guarded `/usage` probe clears DISPLAY, empties WAYLAND_DISPLAY, sets BROWSER to a failing
+stub and prepends failing browser launchers to PATH. Private stub directories remain for delayed
+browser children. It kills the probe's process group as soon as usage with `%` or `Authentication required`
+arrives on either output stream. Drive sync checks local grant presence, as its smoke check does,
+without validating with Google. GitHub SSH compares SHA256 fingerprints of `id_ed25519_sk.pub` and
+`id_ed25519_sk_backup*.pub`, the authentication keys uploaded by `make github-ssh-keys`, with
+the public `users/<login>/keys` endpoint after resolving the login via `gh api user`.
+One matching key is enough. It makes no SSH connection and never signs; unavailable
+GitHub access reports `unknown`. Probes never run a recovery command. Network failures report `unknown`;
+only definite authentication failures report `missing` for OpenShift, gcloud ADC and GitHub CLI.
+
+## Background status contract
+
+Linux has `logins.service` and `logins.timer` in the systemd user manager: at login/startup and hourly,
+with persistent catch-up after sleep. macOS has `com.laptop-setup.logins`, a LaunchAgent that runs at
+login and every 3600 seconds. Both run `logins --status-file`, with an explicit tool PATH. Containers
+do not get a scheduler; the smoke `logins` check skips them. Neither scheduler opens a login browser.
+
+`logins --json` prints the same document that `logins --status-file` atomically writes, mode 0600, to
+`${XDG_CACHE_HOME:-~/.cache}/laptop-setup/logins-status.json`. `--status-file` alone is quiet. Combining
+both options writes and prints. An unqualified terminal `relogin` (including `--all`) also updates the file after its final checks.
+A named run reports only its selection and leaves the complete machine status file for the hourly check;
+run `logins --status-file` to update it immediately.
+
+```json
+{
+  "checked_at": "2026-12-02T16:00:00+00:00",
+  "logins": [
+    {
+      "name": "ci-registry",
+      "title": "OpenShift CI and registries",
+      "state": "expiring",
+      "left_seconds": 97200,
+      "fix": "ci-login",
+      "lasts": "about 30 days (app.ci OAuth token)",
+      "detail": ""
+    }
+  ],
+  "summary": {"ok": 0, "missing": 0, "expiring": 1, "unknown": 0}
+}
+```
+
+`checked_at` is an ISO 8601 UTC timestamp. Each entry always has `name`, `title`, `state`,
+`left_seconds` (integer or null) and `fix`; `lasts` and `detail` provide display text. Negative seconds
+mean expired. Null means no known absolute expiry, including a never-expiring session. `detail`
+distinguishes known no-expiry from unknown expiry where available. Summary counts include every
+applicable entry; `n/a` rows remain in `logins` but contribute no count. Consumers should tolerate
+additional fields and use `checked_at` to detect stale data (for example after two missed hourly checks).
+Bars and agent startup hooks are separate consumers;
+this change only produces the file. Without those consumers, inspect `logins` or the status file.
+
+## Add or customize a login
+
+Add one entry to the catalog in `group_vars/all/logins.yml` (the `_logins_catalog` entries feed
+`logins_list`), then apply dotfiles. Keep order as recovery order. An entry uses these fields:
+
+```yaml
+- name: example
+  title: Example CLI
+  kind: command
+  args:
+    argv: [example, auth, status]
+  fix: example auth login
+  lasts: until revoked
+  refreshable: false
+  warn_days: 5
+  when:
+    os: [Linux, Darwin]
+    profile: [work, personal]
+    var: example_enabled
+```
+
+All `when` fields are optional and combined with AND; `var` names a boolean config variable that
+must be true. Available kinds are `command`, `claude`, `codex`, `oc`, `podman-registry`, `tailscale`,
+`netbird`, `gh`, `github-ssh`, `gcloud-adc`, `agy` and `rclone`. `command` takes an argv array and expects exit 0;
+exit 75 denotes an inconclusive check. `args.timeout` overrides the probe timeout. Claude/Codex use
+`config_dir` (omitted for the default environment); oc uses `kubeconfig`, `server` and optional
+`registries`; registry checks use `registry`; both accept an optional `authfile`. The registry catalog
+uses `containers_auth_file` when defined, and its repair command writes the same file.
+Rclone uses `config` and `remote`.
+
+For a single machine, use `logins_list_extra: []` in `config.yml` with the same entry form. Names must
+be unique kebab-case IDs; provisioning rejects duplicates with a clear error. The tool tolerates an
+older duplicate catalog by warning and skipping later copies. `logins_disabled: [example]` removes names, including extra/generated
+entries. Args are serialized as JSON data and home-relative paths are expanded during rendering;
+quote paths in the shell `fix` string yourself. Fixes must be executables, not interactive aliases or
+functions. Keep credentials out of entries, commands and args; login tools own their credential stores.

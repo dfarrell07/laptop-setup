@@ -1,0 +1,576 @@
+#!/usr/bin/env python3
+"""Noninteractive login health and serial, terminal-only recovery (stdlib; python3 -I safe)."""
+import argparse
+import base64
+import configparser
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import selectors
+import signal
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+STATES = ('ok', 'missing', 'expiring', 'unknown')
+CLAUDE_CLEAR = ('CLAUDE_CODE_USE_VERTEX', 'ANTHROPIC_VERTEX_PROJECT_ID', 'CLOUD_ML_REGION',
+                'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_CLOUD_PROJECT', 'ANTHROPIC_BASE_URL',
+                'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN',
+                'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_FOUNDRY')
+CODEX_CLEAR = ('OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_ORG_ID', 'OPENAI_PROJECT_ID')
+
+
+class ProbeUnknown(Exception):
+    """Only fixed, safe messages may cross the probe boundary."""
+
+
+def kill_group(process):
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def capture_until(process, timeout, stop_when):
+    """Read both pipes without waiting for EOF from a long-lived vendor process."""
+    output = {process.stdout: bytearray(), process.stderr: bytearray()}
+    deadline = time.monotonic() + timeout
+    with selectors.DefaultSelector() as selector:
+        for stream in output:
+            selector.register(stream, selectors.EVENT_READ)
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(process.args, timeout)
+            for key, _ in selector.select(remaining):
+                chunk = os.read(key.fileobj.fileno(), 65536)
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                    continue
+                output[key.fileobj].extend(chunk)
+                if stop_when(output[key.fileobj].decode(errors='replace')):
+                    kill_group(process)
+                    process.wait(timeout=max(0, deadline - time.monotonic()))
+                    return bytes(output[process.stdout]), bytes(output[process.stderr])
+    process.wait(timeout=max(0, deadline - time.monotonic()))
+    return bytes(output[process.stdout]), bytes(output[process.stderr])
+
+
+def probe(argv, timeout=20, env=None, discard_stdout=False, input_data=None, stop_when=None):
+    """Bound cleanup even when detached descendants keep the captured pipes open."""
+    try:
+        process = subprocess.Popen(argv, stdin=subprocess.PIPE if input_data is not None else subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL if discard_stdout else subprocess.PIPE,
+                                   stderr=subprocess.PIPE, env=env, start_new_session=True)
+    except FileNotFoundError:
+        # Never echo tool arguments or raw output.
+        raise ProbeUnknown('tool not installed: make packages') from None
+    except OSError:
+        raise ProbeUnknown('probe could not start') from None
+    try:
+        if stop_when:
+            out, err = capture_until(process, timeout, stop_when)
+        else:
+            out, err = process.communicate(input=input_data, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_group(process)
+        # A descendant can escape the group with setsid(). Never drain its pipes to EOF.
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                stream.close()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+        raise ProbeUnknown('probe timed out') from None
+    finally:
+        for stream in (process.stdin, process.stdout, process.stderr):
+            if stream is not None:
+                stream.close()
+    return process.returncode, (out or b'').decode(errors='replace'), err.decode(errors='replace')
+
+
+def timestamp(value):
+    parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    if parsed.tzinfo is None:
+        raise ValueError('timezone required')
+    return parsed
+
+
+def expiry_state(expires, warn_days):
+    left = int((expires - datetime.now(timezone.utc)).total_seconds())
+    return ('missing' if left <= 0 else 'expiring' if left < warn_days * 86400 else 'ok'), left, ''
+
+
+def auth_failure(kind, error):
+    # Some CLIs append a login suggestion even when refreshing failed because the network is down.
+    if kind == 'gh' and re.search(r'\btls\b|\bssl\b|\bx509\b|certificate|rate.?limit|\b403\b|\b429\b', error, re.I):
+        return 'unknown', None, ''
+    if re.search(r'timeout|timed out|connection|dial tcp|no such host|name resolution|name or service not known|'
+                 r'\bdns\b|\bnetwork\b|\b5\d\d\b|server error|service unavailable', error, re.I):
+        return 'unknown', None, ''
+    patterns = {
+        'oc': r'\bunauthorized\b|\b401\b|must be logged in|no token|no current context|'
+              r'current.context (?:is not set|must exist in order to minify)',
+        'gcloud-adc': r'reauth|invalid_grant|\blogin\b|default credentials were not found|could not find default credentials',
+        'gh': r'not logged in|authentication|failed to log in|token[^\n]*\bis invalid\b|\b401\b|bad credentials',
+        'acli': r'not authenticated|no credentials|\bunauthorized\b',
+    }
+    return ('missing' if re.search(patterns[kind], error, re.I) else 'unknown'), None, ''
+
+
+def key_fingerprint(public_key):
+    """SSH's SHA256 fingerprint over the public key blob, ignoring comments."""
+    blob = base64.b64decode(public_key.split()[1], validate=True)
+    return hashlib.sha256(blob).digest()
+
+
+def require_unlocked_github_keyring(run):
+    """gh and acli can request a GUI unlock with closed stdin. Inspect only the lock bit first."""
+    if sys.platform != 'linux':
+        return
+    collection = '/org/freedesktop/secrets/aliases/default'
+    interface = 'org.freedesktop.Secret.Collection'
+    queries = [(['busctl', '--user', 'get-property', 'org.freedesktop.secrets', collection, interface, 'Locked'],
+                'b false', 'b true'),
+               (['gdbus', 'call', '--session', '--dest', 'org.freedesktop.secrets', '--object-path', collection,
+                 '--method', 'org.freedesktop.DBus.Properties.Get', interface, 'Locked'], '(<false>,)', '(<true>,)')]
+    for argv, unlocked, locked in queries:
+        if not shutil.which(argv[0]):
+            continue
+        try:
+            rc, output, _ = run(argv)
+        except ProbeUnknown:
+            continue
+        if rc == 0:
+            if output.strip() == locked:
+                raise ProbeUnknown('keyring locked')
+            if output.strip() == unlocked:
+                return
+    # Never let an inconclusive check fall through to a client's Unlock/Prompt calls.
+    raise ProbeUnknown('keyring status unavailable')
+
+
+def check_github_ssh(run):
+    # Match github-ssh-keys.sh's authentication keys. The separate signing key cannot authenticate.
+    directory = Path.home() / '.ssh'
+    paths = [directory / 'id_ed25519_sk.pub', *sorted(directory.glob('id_ed25519_sk_backup*.pub'))]
+    local = {key_fingerprint(path.read_text()) for path in paths if path.is_file()}
+    rc, login, _ = run(['gh', 'api', '--hostname', 'github.com', 'user', '--jq', '.login'])
+    login = login.strip()
+    if rc or not re.fullmatch(r'[A-Za-z0-9-]+', login):
+        return 'unknown', None, 'GitHub key registration unavailable'
+    rc, output, _ = run(['gh', 'api', '--hostname', 'github.com', '--paginate', f'users/{login}/keys', '--jq', '.[].key'])
+    if rc:
+        return 'unknown', None, 'GitHub key registration unavailable'
+    registered = {key_fingerprint(line) for line in output.splitlines() if line.strip()}
+    return ('ok' if local & registered else 'missing'), None, ''
+
+
+def check_github(run, env):
+    # Text status hides the underlying error behind "Failed to log in", even for TLS/rate limits.
+    # JSON omits tokens by default, but exits zero for per-account failures: inspect every state.
+    rc, output, error = run(['gh', 'auth', 'status', '--json', 'hosts'], env=env)
+    if rc:
+        return auth_failure('gh', output + '\n' + error)
+    hosts = json.loads(output)['hosts']
+    if not isinstance(hosts, dict):
+        raise ValueError
+    states = []
+    for accounts in hosts.values():
+        if not isinstance(accounts, list):
+            raise ValueError
+        for account in accounts:
+            state = account['state']
+            states.append('ok' if state == 'success' else auth_failure('gh', account.get('error', ''))[0]
+                          if state == 'error' else 'unknown')
+    return ('unknown' if 'unknown' in states else 'missing' if not states or 'missing' in states else 'ok'), None, ''
+
+
+def check_acli(args, run):
+    rc, output, error = run(['acli', 'jira', 'auth', 'status'])
+    # Status includes account details: inspect in memory and return only fixed messages.
+    if rc or not re.search(r'^\s*(?:✓\s*)?Authenticated\s*$', output, re.M | re.I):
+        return auth_failure('acli', output + '\n' + error)
+    site = re.search(r'^\s*Site:\s*(\S+)\s*$', output, re.M | re.I)
+    if not site:
+        return 'unknown', None, 'status unrecognized'
+    return ('ok', None, '') if site[1] == args['site'] else ('missing', None, 'different site')
+
+
+def normalize_registry_key(key):
+    """Match Podman's URL-form auth keys and Docker Hub host aliases, preserving plain namespaces."""
+    stripped = key.removeprefix('http://').removeprefix('https://')
+    if stripped != key:
+        stripped = stripped.split('/', 1)[0]
+    return 'index.docker.io' if stripped in ('docker.io', 'registry-1.docker.io') else stripped
+
+
+def check_registry(registry, authfile=None):
+    """Check local entry presence only; never resolve or execute credential helpers."""
+    override = authfile or os.environ.get('REGISTRY_AUTH_FILE')
+    if override:
+        # An explicit authfile, like podman's --authfile, excludes default stores.
+        paths = [Path(override)]
+    else:
+        paths = []
+        runtime = os.environ.get('XDG_RUNTIME_DIR')
+        if runtime:
+            paths.append(Path(runtime) / 'containers/auth.json')
+        config_home = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+        docker_config = Path(os.environ.get('DOCKER_CONFIG') or Path.home() / '.docker')
+        paths.extend([config_home / 'containers/auth.json', docker_config / 'config.json'])
+    for path in paths:
+        try:
+            with path.open() as stream:
+                config = json.load(stream)
+        except FileNotFoundError:
+            continue
+        auths = config.get('auths', {})
+        helpers = config.get('credHelpers', {})
+        if not isinstance(auths, dict) or not isinstance(helpers, dict):
+            raise ValueError
+        # Helpers take precedence even when Docker also writes an empty auths placeholder.
+        if registry in helpers or config.get('credsStore'):
+            return 'unknown', None, 'credential helper'
+        # Iterate only keys: do not access, decode or copy credential values.
+        if any(normalize_registry_key(key) == normalize_registry_key(registry) for key in auths):
+            return 'ok', None, ''
+        del config, auths, helpers
+    return 'missing', None, ''
+
+
+def check_oc(args, warn_days, run):
+    if not shutil.which('oc'):
+        raise ProbeUnknown('oc not installed: make packages')
+    base = ['oc']
+    if args.get('kubeconfig'):
+        kubeconfig = os.environ.get(args.get('kubeconfig_env', '')) or args['kubeconfig']
+        if not Path(kubeconfig).is_file():
+            return 'missing', None, 'never logged in (no kubeconfig)'
+        base += ['--kubeconfig', kubeconfig]
+    # This is local and does not invoke credential helpers or contact the cluster.
+    rc, output, error = run(base + ['config', 'view', '--minify', '-o', 'json'])
+    if rc:
+        return auth_failure('oc', output + '\n' + error)
+    config = json.loads(output)
+    server = config['clusters'][0]['cluster']['server']
+    if args.get('server') and server.rstrip('/') != args['server'].rstrip('/'):
+        return 'missing', None, 'different cluster'
+    for item in config.get('users') or []:
+        user = item.get('user') or {}
+        if 'exec' in user or 'auth-provider' in user:
+            return 'unknown', None, 'interactive credential helper'
+    rc, output, error = run(base + ['whoami'])
+    if rc:
+        return auth_failure('oc', output + '\n' + error)
+    for registry in args.get('registries', []):
+        state, _, detail = check_registry(registry, args.get('authfile'))
+        if state != 'ok':
+            return state, None, detail or 'registry login missing'
+    # The token and derived resource name stay in memory and the API request's stdin.
+    try:
+        rc, token, error = run(base + ['whoami', '-t'])
+        if rc:
+            return auth_failure('oc', token + '\n' + error)
+        if not token.strip():
+            return 'missing', None, 'no token'
+        token = token.strip().removeprefix('sha256~')
+        name = 'sha256~' + base64.urlsafe_b64encode(hashlib.sha256(token.encode()).digest()).decode().rstrip('=')
+        del token
+        request = json.dumps({'apiVersion': 'oauth.openshift.io/v1', 'kind': 'UserOAuthAccessToken',
+                              'metadata': {'name': name}}).encode()
+        del name
+        rc, output, error = run(base + ['get', '-f', '-', '-o', 'json'], input_data=request)
+        del request
+        if rc:
+            error = output + '\n' + error
+            if auth_failure('oc', error)[0] == 'missing':
+                return 'missing', None, ''
+            if re.search(r'forbidden|\b403\b|not found|\b404\b|not allowed|access denied', error, re.I):
+                return 'ok', None, 'expiry unknown'
+            return 'unknown', None, 'expiry check unavailable'
+        value = json.loads(output)
+        if value.get('kind') == 'List':  # oc get -f - wraps even one object in a List
+            items = value.get('items') or []
+            if len(items) != 1:
+                return 'ok', None, 'expiry unknown'
+            value = items[0]
+        seconds = int(value['expiresIn'])
+        if seconds == 0:
+            return 'ok', None, 'never expires'
+        expires = timestamp(value['metadata']['creationTimestamp']) + timedelta(seconds=seconds)
+        return expiry_state(expires, warn_days)
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        return 'ok', None, 'expiry unknown'
+
+
+def agy_usage(text):
+    """Recognize /usage's tab-separated pool, limit, percentage and ISO timestamp."""
+    for match in re.finditer(r'^[^\t\r\n]+\t[^\t\r\n]+\t\d+%\t(\d{4}-\d{2}-\d{2}T[^\t\r\n]+)\r?$', text, re.M):
+        try:
+            timestamp(match[1])
+        except ValueError:
+            continue
+        return True
+    return False
+
+
+def check_agy(args, run):
+    # Keep the private stubs: delayed vendor browser children must still find them.
+    directory = Path(tempfile.mkdtemp(prefix='logins-agy-'))
+    for browser in ('xdg-open', 'open', 'sensible-browser', 'x-www-browser', 'www-browser', 'gnome-open', 'kde-open'):
+        stub = directory / browser
+        stub.write_text('#!/bin/sh\nexit 1\n')
+        stub.chmod(0o700)
+    env = dict(os.environ)
+    env.pop('DISPLAY', None)
+    env.update(WAYLAND_DISPLAY='', BROWSER=str(directory / 'xdg-open'), PATH=str(directory) + ':' + env.get('PATH', ''))
+    _, output, error = run(['agy', '--prompt=/usage', '--gemini_dir=' + args.get('config_dir', str(Path.home() / '.gemini')),
+                            '--mode=plan'], env=env,
+                           stop_when=lambda text: agy_usage(text) or 'Authentication required' in text)
+    if 'Authentication required' in output + error:
+        return 'missing', None, ''
+    if agy_usage(output) or agy_usage(error):
+        return 'ok', None, ''
+    return 'unknown', None, 'login status unrecognized'
+
+
+def check(entry):
+    args = entry.get('args', {})
+    kind = entry['kind']
+    warn_days = entry.get('warn_days', 5)
+
+    def run(argv, **kwargs):
+        return probe(argv, timeout=args.get('timeout', 20), **kwargs)
+
+    try:
+        config_dir = args.get('config_dir', str(Path.home() / '.gemini') if kind == 'agy' else None)
+        if config_dir is not None and not Path(config_dir).is_dir():
+            return 'n/a', None, 'not set up'
+        if kind in ('gh', 'github-ssh', 'acli'):
+            require_unlocked_github_keyring(run)
+        if kind == 'oc':
+            return check_oc(args, warn_days, run)
+        if kind == 'github-ssh':
+            return check_github_ssh(run)
+        if kind == 'acli':
+            return check_acli(args, run)
+        if kind == 'podman-registry':
+            return check_registry(args['registry'], args.get('authfile'))
+        if kind == 'tailscale':
+            rc, output, _ = run(['tailscale', 'status', '--json'])
+            if rc:
+                return 'unknown', None, 'VPN status unavailable'
+            value = json.loads(output)
+            backend = value.get('BackendState')
+            if backend in ('NeedsLogin', 'Stopped', 'NeedsMachineAuth'):
+                return 'missing', None, ''
+            if backend != 'Running':
+                return 'unknown', None, 'VPN status unrecognized'
+            if not isinstance(value.get('Self'), dict):
+                return 'unknown', None, 'node status unavailable'
+            expiry = value['Self'].get('KeyExpiry')
+            if not expiry or expiry.startswith('0001-01-01'):
+                return 'ok', None, 'never expires'
+            return expiry_state(timestamp(expiry), warn_days)
+        if kind == 'netbird':
+            rc, output, _ = run(['netbird', 'status'])
+            if re.search(r'\b(NeedsLogin|SessionExpired|LoginFailed)\b', output):
+                return 'missing', None, ''
+            # Only the management connection says whether the login works; peer and relay lines vary on their own.
+            management = re.search(r'^Management:\s*(\S+)', output, re.M)
+            if rc == 0 and management and management.group(1) == 'Connected':
+                return 'ok', None, ''
+            if management and management.group(1) in ('Disconnected', 'Connecting'):
+                return 'unknown', None, 'VPN connection unavailable'
+            return 'unknown', None, 'VPN status unrecognized'
+        if kind == 'agy':
+            return check_agy(args, run)
+        if kind == 'rclone':
+            # Match drive-sync-auth: inspect grant presence only; never output the config or token.
+            config = configparser.RawConfigParser()
+            config.read(args['config'])
+            present = config.has_option(args['remote'], 'token')
+            return ('ok' if present else 'missing'), None, 'local grant presence only'
+        env = dict(os.environ)
+        if kind in ('claude', 'codex'):
+            for variable in CLAUDE_CLEAR if kind == 'claude' else CODEX_CLEAR:
+                env.pop(variable, None)
+            variable = 'CLAUDE_CONFIG_DIR' if kind == 'claude' else 'CODEX_HOME'
+            if args.get('config_dir') is None:
+                env.pop(variable, None)
+            else:
+                env[variable] = args['config_dir']
+            argv = ['claude', 'auth', 'status'] if kind == 'claude' else ['codex', 'login', 'status']
+        elif kind == 'gcloud-adc':
+            env.pop('GOOGLE_APPLICATION_CREDENTIALS', None)
+            argv = ['gcloud', 'auth', 'application-default', 'print-access-token']
+        elif kind == 'gh':
+            return check_github(run, env)
+        elif kind == 'command':
+            argv = args['argv']
+        else:
+            return 'unknown', None, 'unsupported check kind'
+        rc, output, error = run(argv, env=env, discard_stdout=kind == 'gcloud-adc')
+        if rc and kind == 'gcloud-adc':
+            return auth_failure(kind, output + '\n' + error)
+        return ('ok' if rc == 0 else 'unknown' if rc == 75 else 'missing'), None, ''
+    except ProbeUnknown as error:
+        return 'unknown', None, str(error)
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError, OSError, configparser.Error):
+        return 'unknown', None, 'status unavailable or unrecognized'
+
+
+def read_entries(path):
+    entries = json.loads(path.read_text())
+    if not isinstance(entries, list):
+        raise ValueError
+    names = set()
+    unique = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', entry.get('name', '')):
+            raise ValueError
+        if entry['name'] in names:
+            print(f"logins: skipping duplicate login name: {entry['name']}", file=sys.stderr)
+            continue
+        names.add(entry['name'])
+        for field in ('title', 'kind', 'fix', 'lasts'):
+            if not isinstance(entry.get(field), str) or not entry[field].strip():
+                raise ValueError
+            if any(ord(character) < 32 or ord(character) == 127 for character in entry[field]):
+                raise ValueError
+        if not isinstance(entry.get('args', {}), dict) or not isinstance(entry.get('refreshable'), bool):
+            raise ValueError
+        for value in (entry.get('warn_days', 5), entry.get('args', {}).get('timeout', 20)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                raise ValueError
+        unique.append(entry)
+    return unique
+
+
+def row_for(entry):
+    state, left, detail = check(entry)
+    return dict(name=entry['name'], title=entry['title'], state=state, left_seconds=left,
+                fix=entry['fix'], lasts=entry['lasts'], detail=detail)
+
+
+def report(rows):
+    return {'checked_at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'logins': rows,
+            'summary': {state: sum(row['state'] == state for row in rows) for state in STATES}}
+
+
+def write_status(result):
+    directory = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'laptop-setup'
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Same-directory replacement: readers see either complete generation. mkstemp is always 0600.
+    descriptor, temporary = tempfile.mkstemp(prefix='.logins-status-', dir=directory)
+    try:
+        with os.fdopen(descriptor, 'w') as stream:
+            json.dump(result, stream, indent=2)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, directory / 'logins-status.json')
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def print_rows(rows):
+    for row in rows:
+        detail = row['detail']
+        if row['left_seconds'] is not None:
+            seconds = row['left_seconds']
+            days, hours = divmod(max(0, seconds) // 3600, 24)
+            detail = ('expired' if seconds <= 0 else f'{max(0, seconds) // 3600}h left'
+                      if seconds < 2 * 86400 else f'{days}d {hours}h left')
+        print(f"{row['name']}: {row['state']} — {row['title']}" + (f' ({detail})' if detail else ''))
+        print(f"  lasts: {row['lasts']}\n  fix: {row['fix']}")
+
+
+def main():
+    relogin = Path(sys.argv[0]).name == 'relogin'
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--config', type=Path, default=Path.home() / '.config/laptop-setup/logins.json')
+    if not relogin:
+        parser.add_argument('--json', action='store_true')
+        parser.add_argument('--status-file', action='store_true')
+    else:
+        parser.set_defaults(json=False, status_file=False)
+
+        parser.add_argument('--all', action='store_true', help='also refresh healthy, refreshable entries')
+        parser.add_argument('names', nargs='*', help='explicit names force their fixes, in list order')
+    options = parser.parse_args()
+    if relogin and (not sys.stdin.isatty() or not sys.stdout.isatty()):
+        print('relogin requires a real terminal on stdin and stdout', file=sys.stderr)
+        return 2
+    try:
+        entries = read_entries(options.config)
+    except (OSError, ValueError, TypeError):
+        print('logins: configuration missing or invalid: make dotfiles', file=sys.stderr)
+        return 2
+    if relogin:
+        if set(options.names) - {entry['name'] for entry in entries}:
+            parser.error('unknown login name (see logins)')
+        if options.all and options.names:
+            parser.error('--all and explicit names are mutually exclusive')
+        if options.names:
+            entries = [entry for entry in entries if entry['name'] in options.names]
+    with ThreadPoolExecutor(max_workers=6) as workers:
+        rows = list(workers.map(row_for, entries))
+    if relogin:
+        print_rows(rows)
+        repaired = False
+        for index, entry in enumerate(entries):
+            if repaired:
+                rows[index] = row_for(entry)
+            if rows[index]['state'] == 'n/a':
+                continue
+            if options.names:
+                selected = entry['name'] in options.names
+            else:
+                selected = rows[index]['state'] in ('missing', 'expiring') or (options.all and entry['refreshable'])
+            if not selected:
+                continue
+            print(f"\nRefreshing {entry['name']}: {entry['fix']}", flush=True)
+            if entry['name'] == 'gh':
+                print('Answer No to GitHub CLI storing git credentials.', flush=True)
+            env = dict(os.environ)
+            for variable in CLAUDE_CLEAR + CODEX_CLEAR:
+                env.pop(variable, None)
+            if entry['refreshable']:
+                env['LAPTOP_LOGINS_REFRESH'] = '1'
+            try:
+                rc = subprocess.run(['zsh', '-c', entry['fix']], env=env, check=False).returncode
+                if rc:
+                    print(f"{entry['name']}: fix exited {rc}")
+            except OSError:
+                print(f"{entry['name']}: could not start fix (zsh installed?)")
+            rows[index] = row_for(entry)
+            repaired = True
+        print('\nFinal login status:', flush=True)
+    result = report(rows)
+    if options.status_file or (relogin and not options.names):
+        try:
+            write_status(result)
+        except OSError:
+            print('logins: could not write status file', file=sys.stderr)
+            return 2
+    if options.json:
+        print(json.dumps(result, indent=2))
+    elif not options.status_file or relogin:
+        print_rows(rows)
+        print(', '.join(f'{count} {state}' for state, count in result['summary'].items()))
+    return 0 if all(row['state'] in ('ok', 'n/a') for row in rows) else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

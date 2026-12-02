@@ -3,7 +3,7 @@
        ssh desktop system repos_dnf redhat containers claude codex container \
        container-rebuild csb-audit ssh-keys github-ssh-keys vault-init vault-import vault-edit vault-view pull vault-share-init vault-join vault-add-key \
        vault-remove-key vault-pull vault-status vault-signing-key vault-drive-token vault-merge acli-token acli-login update hooks pw-migrate gate \
-       smoke-test-container smoke-test-user \
+       smoke-test-container smoke-test-user logins relogin \
        ci syntax-check shellcheck markdownlint commitlint check-vars-sync \
        test-scripts test-poller test-gitleaks test-% \
        repos-% \
@@ -133,6 +133,7 @@ help:
 	@echo "Maintenance:"
 	@echo "  aide-rebaseline        Accept current files as the AIDE baseline (e.g. after dnf upgrade)"
 	@echo "  smoke-test             Check the host (smoke-test-user: no sudo; smoke-test-container)"
+	@echo "  logins                 List login health (relogin: interactive repairs) (docs/logins.md)"
 	@echo "  csb-audit              Check-mode run of the common tasks with the CSB report"
 	@echo "  migration-inventory    Write a private JSON report for a laptop move"
 	@echo "  chrome-bookmarks       Render local_bookmarks.yml as one bookmarks file per Chrome profile"
@@ -561,6 +562,7 @@ test: shellcheck test-scripts test-poller test-fedora test-rocky test-debian tes
 
 # Run the hook tests and scripts/test-*.py suites.
 TEST_SCRIPTS := \
+	'.venv/bin/python3 -I scripts/test-logins.py' \
 	'bash scripts/test-hooks-security.sh' \
 	'.venv/bin/python3 -I scripts/test-config-parser.py' \
 	'.venv/bin/python3 -I scripts/test-checkout-guard.py' \
@@ -674,6 +676,12 @@ smoke-test-container:
 
 smoke-test-user:
 	scripts/smoke-test.sh --user-only
+
+logins: guard-not-root
+	"$$HOME/.local/bin/logins"
+
+relogin: guard-not-root
+	"$$HOME/.local/bin/relogin"
 
 # --- Vault ---
 
