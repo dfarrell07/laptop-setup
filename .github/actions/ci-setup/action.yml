@@ -13,10 +13,12 @@ runs:
         cache-dependency-path: requirements-test.lock
 
     - name: Install CI dependencies
+      # --no-compile: byte-compiling every installed file (the ansible package alone ships thousands) took 19 of
+      # the step's 24 s; Python compiles the modules a job imports on first use. Hash checking is unchanged.
       run: |
         test -z "${PIP_INDEX_URL:-}" || (echo 'PIP_INDEX_URL must not be set in CI' && exit 1)
         for attempt in 1 2 3; do
-          pip install --require-hashes -r requirements-test.lock && exit 0
+          pip install --no-compile --require-hashes -r requirements-test.lock && exit 0
           echo "pip install failed (attempt ${attempt}/3)"; sleep $((attempt * 5))
         done
         exit 1
