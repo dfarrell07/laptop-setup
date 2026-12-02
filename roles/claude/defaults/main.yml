@@ -155,6 +155,7 @@ claude_deny_sensitive:
   - "~/.codex-personal/**"
   - "~/.gemini/**"
   - "~/.gemini-per2/**"  # gper2 account
+  - "~/.gemini-per2.unused/**"  # gper2 account moved aside (smoke check agy-unused-homes)
   - "~/.config/claude-code-vertex/**"
   - "~/.config/submariner-release-management/**"
   - "~/.ssh/**"

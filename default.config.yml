@@ -635,7 +635,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     then self-updating; packages_install_binaries: false skips it
 #   antigravity_personal2_enabled: false         (roles/antigravity/defaults) — gper2 and its ~/.gemini-per2 home (Linux);
 #     opt in only where that account is signed in: a logged-out home opens a browser sign-in whenever a tool probes it.
-#     Off does not delete an existing ~/.gemini-per2: after make backup, move it aside if that account is not used here
+#     Off does not delete an existing ~/.gemini-per2 (smoke check agy-unused-homes warns): after make backup, move it aside
 #   antigravity_model: Gemini 3.8 Flash (High)  (roles/antigravity/defaults) — seed-only, every account home
 #   antigravity_verbosity: low                   (roles/antigravity/defaults) — seed-only
 #   antigravity_trusted_workspaces: []           (roles/antigravity/defaults) — seed-only; per-machine absolute paths

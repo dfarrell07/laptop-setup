@@ -509,6 +509,25 @@ class SmokeTests(unittest.TestCase):
             self.assertFalse(calls.exists())
             self.assertEqual(run('CONTAINER=dev'), 'agent-cli-logins SKIP host-only')
 
+    def test_agy_unused_homes_warns_about_a_left_over_second_home(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index("# gper2's home left behind")
+        end = source.index('unset _agy_personal2', start)
+        with tempfile.TemporaryDirectory() as home:
+            def run(prelude):
+                result = subprocess.run(['bash', '-eu', '-o', 'pipefail', '-c',
+                    'record() { printf "%s %s\\n" "$1" "$2"; }; IS_LINUX=true; CONTAINER=; ' + prelude + '\n'
+                    + source[start:end]], env=dict(os.environ, HOME=home), capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.strip()
+
+            self.assertEqual(run('_agy_personal2=no'), 'agy-unused-homes PASS')
+            (Path(home) / '.gemini-per2').mkdir()
+            self.assertEqual(run('_agy_personal2=no'), 'agy-unused-homes WARN')
+            self.assertEqual(run('_agy_personal2=yes'), 'agy-unused-homes PASS')
+            self.assertEqual(run('_agy_personal2=no; CONTAINER=dev'), '')
+            self.assertEqual(run('_agy_personal2=no; IS_LINUX=false'), '')
+
     def test_macos_remote_access_needs_the_key_policy_and_mosh_firewall_rule(self):
         """Remote Login never counts as fine without the key-only policy; it waits for authorized_keys."""
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
