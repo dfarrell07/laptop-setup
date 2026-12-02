@@ -4,7 +4,7 @@
 # SketchyBar: the sway/i3 bar (sway.config.j2 bar block, i3status-bar.sh.j2) in place of the macOS menu bar, which
 # auto-hides (desktop_macos_bar). Left: AeroSpace workspaces as i3bar buttons (only those that exist: shown or with
 # windows; click to switch) and the binding mode. Right: the i3status fields in the Linux order, kept current by
-# plugins/status.sh. Colors are the desktop_bar_* palette.
+# plugins/status.sh, with the clicks the Linux bar takes (plugins/click.sh). Colors are the desktop_bar_* palette.
 {% macro sb(hex) %}0xff{{ (hex | regex_replace('[^0-9a-fA-F]', ''))[-6:] | lower }}{% endmacro %}
 {% set _font = desktop_wm_font_family | regex_replace('[^A-Za-z0-9 ]', '') %}
 set -u
@@ -37,37 +37,51 @@ plugins={{ ansible_facts['user_dir'] }}/.config/sketchybar/plugins
   --subscribe workspaces aerospace_workspace_change aerospace_mode_change front_app_switched space_windows_change \
   display_change system_woke
 
-# Status fields, added right to left so they read in the i3status order: CPU LOAD RAM [PRESSURE] disks [BAT] VOL
-# time team-clocks [CTR] AI VPNs [NET]. A field in brackets shows only when it has something to say. The │ before
-# each field after CPU is the i3bar separator.
+# Status fields, added right to left so they read in the Linux bar's order: [updates] CPU LOAD RAM [PRESSURE] disks [BAT]
+# VOL [MIC] [CTR] AI VPNs NET [ETH] [WIFI] time team-clocks. A field in brackets shows only when it has something to
+# say. The │ before each field is the i3bar separator; the first field shown has none (status.sh moves it).
 _status=(
-  net
+{% for z in desktop_i3status_timezones | reverse %}
+  tz.{{ loop.revindex0 }}
+{% endfor %}
+  time wifi eth net
 {% if desktop_i3status_vpn | bool %}
   vpn.nc
 {% endif %}
 {% for v in (desktop_i3status_vpns if desktop_i3status_vpn | bool else []) | reverse %}
   vpn.{{ loop.revindex0 }}
 {% endfor %}
-  ai ctr
-{% for z in desktop_i3status_timezones | reverse %}
-  tz.{{ loop.revindex0 }}
-{% endfor %}
-  time vol bat
+  ai ctr mic vol bat
 {% for d in _desktop_macos_bar_disks | reverse %}
   disk.{{ loop.revindex0 }}
 {% endfor %}
-  pressure ram load cpu
+  pressure ram load cpu upd
 )
 for item in "${_status[@]}"; do
   "$sketchybar" --add item "$item" right --set "$item" icon.drawing=on icon="│" icon.color={{ sb(desktop_bar_separator) }} \
-    icon.font="{{ _font }}:Book:{{ desktop_macos_bar_font_size | float }}" icon.padding_left=0 icon.padding_right=0
+    icon.font="{{ _font }}:Book:{{ desktop_macos_bar_font_size | float }}" icon.padding_left=0 icon.padding_right=0 \
+    label.padding_left=8 label.padding_right=4  # the │ draws into the label's left padding: this centers it
 done
-"$sketchybar" --set cpu icon.drawing=off
+"$sketchybar" --set upd icon.drawing=off
 # Optional fields start hidden; status.sh shows them
-"$sketchybar" --set pressure drawing=off --set bat drawing=off --set ctr drawing=off --set net drawing=off{% if desktop_i3status_vpn | bool %} --set vpn.nc drawing=off{% endif %}{% for d in _desktop_macos_bar_disks %} --set disk.{{ loop.index0 }} drawing=off{% endfor %}
+"$sketchybar" --set upd drawing=off --set pressure drawing=off --set bat drawing=off --set mic drawing=off \
+  --set ctr drawing=off --set eth drawing=off --set wifi drawing=off{% if desktop_i3status_vpn | bool %} --set vpn.nc drawing=off{% endif %}{% for d in _desktop_macos_bar_disks %} --set disk.{{ loop.index0 }} drawing=off{% endfor %}
 
-# One driver updates every field in a single call: every 5 s and at once on volume and power changes
-"$sketchybar" --add item status right --set status drawing=off updates=on update_freq=5 script="$plugins/status.sh" \
+
+# Clicks, as on Linux: VOL mutes (scroll: volume), MIC mutes, CPU/LOAD/RAM/PRESSURE open Activity Monitor, a disk opens
+# in Finder, the network fields open their settings, the clocks open Calendar, the update field opens Software Update. Right-click
+# on VOL or MIC opens the Sound settings.
+for item in upd cpu load ram pressure bat vol mic net eth wifi time{% for z in desktop_i3status_timezones %} tz.{{ loop.index0 }}{% endfor %}; do
+  "$sketchybar" --set "$item" click_script="$plugins/click.sh $item"
+done
+{% for d in _desktop_macos_bar_disks %}
+"$sketchybar" --set disk.{{ loop.index0 }} click_script={{ ('open -- ' ~ (d | quote)) | quote }}
+{% endfor %}
+"$sketchybar" --set vol script="$plugins/click.sh vol" --subscribe vol mouse.scrolled
+
+# One driver updates every field in a single call: every 2 s as i3status (its slower probes every 10 s or more), and at
+# once on volume and power changes
+"$sketchybar" --add item status right --set status drawing=off updates=on update_freq=2 script="$plugins/status.sh" \
   --subscribe status volume_change power_source_change system_woke
 
 "$sketchybar" --update

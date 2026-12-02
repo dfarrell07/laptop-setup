@@ -1,8 +1,10 @@
 # Automatic updates
 
 What updates itself on a provisioned Linux machine, how, and where to look when it fails. Every update job logs to the
-journal, and the sway/i3 status bar shows **UPD** in red while any of them is in the failed state. None of them reboots: when a
-kernel or core library update lands, the bar shows **REBOOT** and you reboot when it suits you.
+journal, and the sway/i3 status bar shows **Update failed** in red while any of them is in the failed state. None of them
+reboots: when a kernel or core library update lands, the bar shows **Restart to update** in yellow and you restart when it
+suits you. On macOS the bar shows **Restart to update** while Software Update has a macOS update waiting (it installs
+during the restart), or **Update available** for anything else it has waiting.
 
 ## Updates itself
 

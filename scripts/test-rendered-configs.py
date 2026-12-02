@@ -54,6 +54,10 @@ CASES = {
     'swaylock': ('roles/desktop/templates/swaylock.config.j2', {}),
     'i3': ('roles/desktop/templates/i3.config.j2', {}),
     'i3status': ('roles/desktop/templates/i3status.conf.j2', {}),
+    'i3status_clocks': ('roles/desktop/templates/i3status.conf.j2', {
+        'desktop_i3status_timezones': TEAM_CLOCKS, 'desktop_i3status_cpu_temp_max': 100,
+        'desktop_i3status_cpu_temp_path': '/sys/devices/x/hwmon/hwmon8/temp1_input',
+        'desktop_bar_time_format': '%Y-%m-%d "%H:%M:%S"\\'}),
     'bar_status': ('roles/desktop/templates/i3status-bar.sh.j2', {}),
     # macOS SketchyBar (desktop_macos_bar): a second VPN that is not installed, and / as the one disk
     'sketchybarrc': ('roles/desktop/templates/sketchybarrc.j2', {
@@ -70,6 +74,7 @@ CASES = {
         'desktop_i3status_disks': ['/', '/Volumes/Données/', '/Volumes/Bell\x07Disk', '/Volumes/Plain',
                                    '/Volumes/Caf\u00e9 \U0001f389']}),
     'sketchybar_workspaces': ('roles/desktop/templates/sketchybar-workspaces.sh.j2', {}),
+    'sketchybar_click': ('roles/desktop/templates/sketchybar-click.sh.j2', {}),
     # AeroSpace with the bar on, before and after the packages chunk built SketchyBar
     'aerospace_bar': ('roles/desktop/templates/aerospace.toml.j2', {
         'desktop_environment': 'aerospace', '_desktop_sketchybar_bin': {'stat': {'executable': True}}}),
@@ -582,8 +587,8 @@ class RenderedConfigTests(unittest.TestCase):
             stubs = {'__dir': name,
                      'iostat': 'printf "      cpu    load average\\n us sy id   1m   5m   15m\\n'
                                '  5  5 90  1.0 1.0 1.0\\n 50 40 10  1.0 1.0 1.0\\n"',
-                     'sysctl': 'case "$2" in vm.loadavg) echo "{ 9.50 2.00 3.00 }";; hw.memsize) echo 17179869184;;'
-                               ' kern.memorystatus_vm_pressure_level) echo 4;; esac',
+                     'sysctl': '[ "$*" = "-n vm.loadavg hw.memsize kern.memorystatus_vm_pressure_level" ] &&'
+                               ' printf "{ 9.50 2.00 3.00 }\\n17179869184\\n4\\n"',
                      'vm_stat': 'printf "Mach Virtual Memory Statistics: (page size of 16384 bytes)\\n'
                                 'Pages wired down:  100000.\\nPages purgeable: 0.\\nAnonymous pages: 300000.\\n'
                                 'Pages occupied by compressor: 100000.\\n"',
@@ -591,7 +596,12 @@ class RenderedConfigTests(unittest.TestCase):
                            ' "/Volumes/My Disk") printf "//me@nas/My Share 1000000 950000 50000 95%% /Volumes/My Disk\\n";;'
                            ' *) printf "/dev/d 1000000 500000 500000 50%% /\\n";; esac',
                      'pmset': 'printf "Now drawing from \'AC Power\'\\n -InternalBattery-0 (id=1)\\t85%%; charging; 1:30 remaining present: true\\n"',
-                     'osascript': 'echo "40 true"',
+                     'osascript': 'echo "40|true|50"',
+                     'defaults': '[ "$*" = "read /Library/Preferences/com.apple.SoftwareUpdate RecommendedUpdates" ] &&'
+                                 ' printf \'(\\n    {\\n        "Display Name" = "macOS 27.2.1";\\n'
+                                 '        "Display Version" = "27.2.1";\\n        MobileSoftwareUpdate = 1;\\n    }\\n)\\n\'',
+                     'system_profiler': 'printf "Wi-Fi:\\n  Current Network Information:\\n    Home:\\n'
+                                        '      Signal / Noise: -52 dBm / -93 dBm\\n"',
                      'ps': 'printf "ttys001 /opt/bin/claude\\n?? /opt/bin/codex\\nttys001 claude\\nttys002 codex\\nttys003 zsh\\n"',
                      'podman': '[ "$1" = ps ] && printf "a1\\nb2\\n"',
                      'tailscale': 'echo \'"BackendState": "Running"\'',
@@ -602,9 +612,13 @@ class RenderedConfigTests(unittest.TestCase):
                      'netstat': 'printf "Name Mtu Network Address Ipkts Ierrs Ibytes Opkts Oerrs Obytes Coll\\n'
                                 'en0 1500 <Link#4> aa:bb 1 0 $RX 1 0 2048 0\\n"'}
             first = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': '1000'})
-            red = '0xff' + yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())[
-                'desktop_alacritty_color_normal_red'].lstrip('#').lower()
+            defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
+            red, yellow, idle = ('0xff' + defaults[k].lstrip('#').lower() for k in (
+                'desktop_alacritty_color_normal_red', 'desktop_alacritty_color_normal_yellow',
+                'desktop_bar_inactive_ws_text'))
             labels = {item: v.get('label') for item, v in first.items()}
+            self.assertEqual((labels['upd'], first['upd']['label.color']), ('Restart to update', yellow))
+            self.assertEqual(first['cpu']['icon.drawing'], 'on')  # the separator after UPD
             self.assertEqual(labels['cpu'], 'CPU 90%')
             self.assertEqual(first['cpu']['label.color'], red)  # above 80%
             self.assertEqual(labels['load'], 'LOAD 9.50 2.00 3.00')
@@ -616,32 +630,52 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual((labels['disk.2'], first['disk.2']['label.color']), ('/Volumes/My Disk 48.8M', red))  # 5% free
             self.assertEqual(labels['bat'], 'BAT ⚡85% 1:30')
             self.assertEqual(labels['vol'], 'VOL muted')
+            self.assertEqual((labels['mic'], first['mic']['label.color']), ('MIC on', yellow))
             self.assertEqual(labels['ctr'], 'CTR 2')
             self.assertEqual(labels['ai'], 'AI 2')  # ttys001 counted once, ?? (no terminal) and zsh not at all
             self.assertEqual(labels['vpn.0'], 'Tailscale up')
             self.assertEqual(labels['vpn.1'], 'Mullvad missing')
             self.assertEqual(labels['vpn.nc'], 'VPN Work VPN')
-            self.assertEqual(labels['net'], 'WIFI 10.0.0.5')  # no rate before a previous sample
+            self.assertEqual(labels['net'], 'NET ↓   - ↑   -')  # no rate before a previous sample
+            self.assertEqual(first['eth'], {'drawing': 'off'})
+            self.assertIn(labels['wifi'], ('WIFI   -', 'WIFI  82%'))  # the signal is read in the background
             self.assertRegex(labels['time'], r'^\w{3} \d\d \w{3} \d\d:\d\d$')
             self.assertRegex(labels['tz.0'], r'^IN \w{3} \d\d:\d\d$')
             time.sleep(1.1)
             second = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': str(1000 + 3 * 2**20)})
-            self.assertRegex(second['net']['label'], r'^WIFI 10\.0\.0\.5 ↓[0-9.]+M ↑0K$')
+            # 3 MiB over the time between the runs: 1.1 s or more on a loaded machine
+            self.assertRegex(second['net']['label'], r'^NET ↓(\d\.\dM| \d\dM|\d{3}K) ↑  0K$')
+            self.assertEqual(second['net']['label.color'], first['ram']['label.color'])  # traffic: not dimmed
+            self.assertEqual(second['wifi']['label'], 'WIFI  82%')  # (-52 + 110) / 70
+            # The 2 s timer within 10 s of a full run: only the fast fields, the rest keep their labels
+            routine = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': str(1000 + 3 * 2**20),
+                                                                             'SENDER': 'routine'})
+            self.assertEqual(set(routine), {'cpu', 'load', 'ram', 'pressure', 'net', 'time', 'tz.0', 'tz.1'})
+            self.assertEqual(routine['net']['label.color'], idle)  # under 1K/s down
             # No battery, no podman machine, no network: those fields hide
             stubs.update({'pmset': 'echo "Now drawing from \'AC Power\'"', 'podman': 'exit 125', 'route': 'exit 1',
-                          'ipconfig': 'exit 1'})
+                          'ipconfig': 'exit 1', 'osascript': 'echo "40|false|missing value"', 'defaults': 'exit 1'})
+            # an update that needs no restart (no MobileSoftwareUpdate), as Command Line Tools
+            avail = dict(stubs, defaults='printf \'(\\n    {\\n        "Display Name" = "Command Line Tools";\\n    }\\n)\\n\'')
+            for cache in Path(name, '.cache/sketchybar').iterdir():
+                cache.unlink()
+            self.assertEqual(self.run_sketchybar_script('sketchybar_status', avail, {'RX': '0'})['upd']['label'],
+                             'Update available')
             for cache in Path(name, '.cache/sketchybar').iterdir():
                 cache.unlink()
             third = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': '0'})
-            for item in ('bat', 'ctr', 'net'):
+            for item in ('bat', 'ctr', 'net', 'wifi', 'mic', 'upd'):
                 self.assertEqual(third[item], {'drawing': 'off'}, item)
+            self.assertEqual(third['vol']['label'], 'VOL 40%')
+            self.assertEqual(third['cpu']['icon.drawing'], 'off')  # CPU is first: no separator
 
     def test_sketchybar_status_shows_accented_volumes(self):
         """/Volumes/Données shows though config.yml has it in NFC and df prints the volume's NFD name; a control
         character is dropped from a name; an ASCII name that is not a mount point still hides."""
         self.assertNotIn('\x07', self.read('sketchybar_status_unicode'))
         quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'pmset', 'osascript', 'ps', 'podman', 'scutil',
-                                       'route', 'ipconfig', 'networksetup', 'netstat')}
+                                       'route', 'ipconfig', 'networksetup', 'netstat', 'defaults',
+                                       'system_profiler', 'ioreg')}
         # The NFD mount points df prints, each quoted for the stub's shell
         nfd = '"$(printf \'/Volumes/Donne\\314\\201es\')"'
         party = '"$(printf \'/Volumes/Cafe\\314\\201 \\360\\237\\216\\211\')"'  # Apple's iconv cannot convert the emoji
@@ -662,12 +696,16 @@ class RenderedConfigTests(unittest.TestCase):
 
     def test_sketchybar_status_edge_cases(self):
         quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'df', 'pmset', 'osascript', 'ps', 'podman', 'scutil',
-                                       'route', 'ipconfig', 'networksetup', 'netstat')}
+                                       'route', 'ipconfig', 'networksetup', 'netstat', 'defaults',
+                                       'system_profiler', 'ioreg')}
         with tempfile.TemporaryDirectory() as name:
             # A volume key: only VOL, without the slow full run
-            items = self.run_sketchybar_script('sketchybar_status', {'__dir': name, **quiet, 'osascript': 'echo "55 false"',
+            items = self.run_sketchybar_script('sketchybar_status', {'__dir': name, **quiet,
+                                                                     'osascript': 'echo "55|false|0"',
                                                                      'iostat': 'sleep 5'}, {'SENDER': 'volume_change'})
-            self.assertEqual(items, {'vol': {'label': 'VOL 55%', 'label.color': items['vol']['label.color'], 'drawing': 'on'}})
+            fg = items['vol']['label.color']
+            self.assertEqual(items, {'vol': {'label': 'VOL 55%', 'label.color': fg, 'drawing': 'on'},
+                                     'mic': {'label': 'MIC muted', 'label.color': fg, 'drawing': 'on'}})
         with tempfile.TemporaryDirectory() as name:
             # A hung VPN CLI that ignores SIGALRM (as Go programs do), started by a wrapper that leaves a child holding
             # the output pipe, is killed with its children after 2 s and counts as down. A podman killed by a signal
@@ -692,13 +730,31 @@ class RenderedConfigTests(unittest.TestCase):
                                 'en0 1500 <Link#4> 1 0 $RX 1 0 2048 0\\n"',
                      'pmset': 'printf " -InternalBattery-0 (id=1)\\t100%%; charged; 0:00 remaining present: true\\n"'}
             items = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': '1000'})
-            self.assertEqual(items['net']['label'], 'WIFI 10.0.0.5')
+            self.assertEqual(items['net']['label'], 'NET ↓   - ↑   -')
+            self.assertEqual(items['wifi']['label'], 'WIFI   -')  # no signal reading
             self.assertEqual(items['bat']['label'], 'BAT 100%')  # full: no time left, as on Linux
             time.sleep(1.1)
             stubs['pmset'] = 'printf " -InternalBattery-0 (id=1)\\t80%%; AC attached; not charging present: true\\n"'
             items = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': str(1000 + 2**20)})
-            self.assertRegex(items['net']['label'], r'^WIFI 10\.0\.0\.5 ↓(1\.0M|512K) ↑0K$')  # 1 MiB over 1 or 2 whole s
+            self.assertRegex(items['net']['label'], r'^NET ↓(\d{3}K|1\.0M) ↑  0K$')  # 1 MiB over the en0 counters
             self.assertEqual(items['bat']['label'], 'BAT 80%')  # held below full: not charging, no ⚡
+            # Discharging: the draw in watts from the smart battery (-1500 mA read unsigned, at 12 V)
+            stubs['pmset'] = 'printf " -InternalBattery-0 (id=1)\\t50%%; discharging; 2:10 remaining present: true\\n"'
+            stubs['ioreg'] = ('printf \'    "Amperage" = 18446744073709550116\\n    "Voltage" = 12000\\n'
+                              '    "InstantAmperage" = 1\\n\'')
+            items = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': str(1000 + 2**20)})
+            self.assertEqual(items['bat']['label'], 'BAT 50% 2:10 18W')
+        with tempfile.TemporaryDirectory() as name:
+            # A podman that hangs past its 5 s keeps the last count (an expired cache) instead of hiding CTR
+            cache = Path(name, '.cache/sketchybar')
+            cache.mkdir(parents=True)
+            (cache / 'ctr').write_text('3\n')
+            os.utime(cache / 'ctr', (time.time() - 60, time.time() - 60))
+            start = time.monotonic()
+            items = self.run_sketchybar_script('sketchybar_status', {
+                '__dir': name, **quiet, 'podman': 'exec perl -e \'$SIG{ALRM} = "IGNORE"; sleep 20\''})
+            self.assertLess(time.monotonic() - start, 12)
+            self.assertEqual(items['ctr']['label'], 'CTR 3')
         with tempfile.TemporaryDirectory() as name:
             # Caches from an older config (a longer VPN list) or a torn write: skipped, never an abort of the update
             cache = Path(name, '.cache/sketchybar')
@@ -712,7 +768,7 @@ class RenderedConfigTests(unittest.TestCase):
                            'en0 1500 <Link#4> aa:bb 1 0 1000 1 0 2048 0\\n"'})
             self.assertEqual(items['vpn.0']['label'], 'Tailscale up')
             self.assertNotIn('vpn.7', items)
-            self.assertEqual(items['net']['label'], 'WIFI 10.0.0.5')
+            self.assertEqual(items['net']['label'], 'NET ↓   - ↑   -')
         with tempfile.TemporaryDirectory() as name:
             # Volume and network-extension probes that hang are cut off like the others; VOL stays as it was
             start = time.monotonic()
@@ -743,7 +799,8 @@ class RenderedConfigTests(unittest.TestCase):
     def test_sketchybar_status_killed_mid_probe_leaves_no_process(self):
         # The bar stopping a run (TERM to its process group) must not leave a limited command running past its bound
         quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'df', 'pmset', 'osascript', 'ps', 'scutil',
-                                       'route', 'ipconfig', 'networksetup', 'netstat')}
+                                       'route', 'ipconfig', 'networksetup', 'netstat', 'defaults',
+                                       'system_profiler', 'ioreg')}
         with tempfile.TemporaryDirectory() as name:
             stub_dir = Path(name)
             started = stub_dir / 'podman.started'
@@ -826,9 +883,9 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             right = re.findall(r'--add item (\S+) right', log.read_text())
             # added right to left, so reversed they read left to right as on Linux
-            self.assertEqual(right[::-1], ['status', 'cpu', 'load', 'ram', 'pressure', 'disk.0', 'disk.1', 'disk.2',
-                                           'bat', 'vol', 'time',
-                                           'tz.0', 'tz.1', 'ctr', 'ai', 'vpn.0', 'vpn.1', 'vpn.nc', 'net'])
+            self.assertEqual(right[::-1], ['status', 'upd', 'cpu', 'load', 'ram', 'pressure', 'disk.0', 'disk.1', 'disk.2',
+                                           'bat', 'vol', 'mic', 'ctr', 'ai', 'vpn.0', 'vpn.1', 'vpn.nc', 'net', 'eth',
+                                           'wifi', 'time', 'tz.0', 'tz.1'])
             self.assertEqual(re.findall(r'--add item (ws\.\S+) left', log.read_text()),
                              [f'ws.{w}' for w in [*range(1, 11), 'S']])
 
@@ -848,7 +905,7 @@ class RenderedConfigTests(unittest.TestCase):
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
     def test_bar_shows_the_microphone_state_after_volume(self):
         for wpctl, expect in [('Volume: 0.40 [MUTED]', '"name":"mic","full_text":"MIC muted"'),
-                              ('Volume: 0.40', '"name":"mic","full_text":"MIC on","color":"#FFFF00"'),
+                              ('Volume: 0.40', '"name":"mic","full_text":"MIC on","color":"#f9e2af"'),  # the palette's yellow
                               (None, None)]:
             with tempfile.TemporaryDirectory() as name:
                 stubs = Path(name)
@@ -872,6 +929,97 @@ class RenderedConfigTests(unittest.TestCase):
                 else:
                     self.assertNotIn('"name":"mic"', update)
                 json.loads(update)  # still a valid i3bar array
+
+    def test_i3status_uses_the_palette_and_ends_with_the_clocks(self):
+        conf = self.read('i3status_clocks')
+        defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
+        for kind, color in (('good', 'green'), ('degraded', 'yellow'), ('bad', 'red')):
+            self.assertIn(f'color_{kind} = "{defaults[f"desktop_alacritty_color_normal_{color}"]}"', conf)
+        order = re.findall(r'^order \+= "([^"]+)"$', conf, re.M)
+        self.assertEqual(order[-3:], ['time', 'tztime team1', 'tztime team2'])  # the clocks at the right edge
+        self.assertEqual(order.index('wireless _first_'), len(order) - 4)
+        self.assertRegex(conf, r'cpu_temperature 0 \{[^}]*max_threshold = 100\n')
+        self.assertIn('format = "%Y-%m-%d %H:%M:%S"', conf)  # quotes and backslashes cannot break out
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3, setsid')
+    def test_bar_takes_clicks_and_puts_its_fields_before_the_network(self):
+        with tempfile.TemporaryDirectory() as name:
+            stubs = Path(name)
+            log = stubs / 'log'
+
+            def stub(command, body):
+                (stubs / command).write_text('#!/bin/sh\n' + body + '\n')
+                (stubs / command).chmod(0o755)
+            update = ('[{"name":"volume","full_text":"VOL 40%"},{"name":"ethernet","full_text":"ETH 10.0.0.5"},'
+                      '{"name":"wireless","full_text":"WIFI 60%"},{"name":"tztime","instance":"local","full_text":"Wed"}]')
+            # i3status stays up while the clicks arrive, so the bar can signal it
+            stub('i3status', f"printf '{{\"version\":1}}\\n[\\n{update.replace('%', '%%')}\\n'; sleep 3")
+            stub('wpctl', f'echo "wpctl $*" >> {log}; echo "Volume: 0.40"')
+            stub('timeout', 'shift; exec "$@"')
+            stub('pkill', f'echo "pkill $*" >> {log}')
+            stub('htop', 'exit 0')
+            term = re.search(r'^term=(\S+)$', self.read('bar_status'), re.M).group(1).strip("'")
+            stub(term, f'echo "{term} $*" >> {log}')
+            for quiet in ['nmcli', 'tailscale', 'rpm', 'podman', 'ps']:
+                stub(quiet, 'exit 1')
+            script = stubs / 'bar-status'
+            script.write_text(self.read('bar_status'))
+            # i3bar's compact JSON, then swaybar's spaced form
+            clicks = ('[\n{"name":"volume","instance":"master","button":1,"x":1}\n,{ "name": "volume", "button": 4 }\n'
+                      ',{"name":"mic","button":1}\n,{"name":"cpu_usage","button":1}\n,{"name":"tztime","button":1}\n')
+            result = subprocess.run(['bash', str(script)], input=clicks, capture_output=True, text=True, timeout=30,
+                                    env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name))
+            self.assertEqual(result.stderr, '')
+            lines = result.stdout.splitlines()
+            self.assertEqual(json.loads(lines[0]), {'version': 1, 'click_events': True})
+            names = [b['name'] for b in json.loads(lines[-1])]
+            self.assertEqual(names, ['volume', 'mic', 'containers', 'agents', 'vpn0', 'net', 'ethernet', 'wireless', 'tztime'])
+            calls = log.read_text().splitlines()
+            self.assertEqual([c for c in calls if c.startswith('wpctl set')], [
+                'wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle', 'wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+',
+                'wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle'])
+            self.assertIn(f'{term} -e htop', calls)
+            # i3status redraws after each handled click (a child of the bar script); the clock click does nothing
+            self.assertEqual(len([c for c in calls if re.fullmatch(r'pkill -USR1 -P \d+ -x i3status', c)]), 4)
+
+    def test_sketchybar_clicks_match_the_linux_bar(self):
+        with tempfile.TemporaryDirectory() as name:
+            stubs = Path(name)
+            log = stubs / 'log'
+            for command, body in {
+                    'osascript': f'echo "osascript $2" >> {log}; [ "$2" = "input volume of (get volume settings)" ] && echo "$LEVEL"; exit 0',
+                    'open': f'echo "open $*" >> {log}',
+                    'status.sh': f'echo "status $SENDER" >> {log}'}.items():
+                (stubs / command).write_text('#!/bin/sh\n' + body + '\n')
+                (stubs / command).chmod(0o755)
+            script = stubs / 'click.sh'
+            script.write_text(re.sub(r'^plugins=.*$', f'plugins={name}', self.read('sketchybar_click'), flags=re.M))
+
+            def click(item, **env):
+                log.write_text('')
+                result = subprocess.run([SKETCHYBAR_BASH, str(script), item], capture_output=True, text=True, timeout=30,
+                                        env={**os.environ, 'PATH': f'{name}:/usr/bin:/bin', 'HOME': name, **env})
+                self.assertEqual((result.returncode, result.stderr), (0, ''))
+                return log.read_text().splitlines()
+            self.assertEqual(click('vol', BUTTON='left'), [
+                'osascript set volume output muted (not (output muted of (get volume settings)))', 'status volume_change'])
+            self.assertEqual(click('vol', SENDER='mouse.scrolled', SCROLL_DELTA='-3'), [
+                'osascript set volume output volume ((output volume of (get volume settings)) + (-5))', 'status volume_change'])
+            # the rest of the same swipe, within 0.2 s, does not step again
+            self.assertEqual(click('vol', SENDER='mouse.scrolled', SCROLL_DELTA='-3'), [])
+            time.sleep(0.25)
+            self.assertEqual(len(click('vol', SENDER='mouse.scrolled', SCROLL_DELTA='4')), 2)
+            self.assertEqual(click('vol', BUTTON='right'), ['open x-apple.systempreferences:com.apple.Sound-Settings.extension'])
+            # MIC: mute keeps the level, the next click restores it
+            self.assertEqual(click('mic', BUTTON='left', LEVEL='60')[1:], ['osascript set volume input volume 0', 'status volume_change'])
+            self.assertEqual(click('mic', BUTTON='left', LEVEL='0')[1:], ['osascript set volume input volume 60', 'status volume_change'])
+            self.assertEqual(click('cpu', BUTTON='left'), ['open -a Activity Monitor'])
+            self.assertEqual(click('tz.1', BUTTON='left'), ['open -a Calendar'])
+            self.assertEqual(click('wifi', BUTTON='left'), ['open x-apple.systempreferences:com.apple.wifi-settings-extension'])
+            self.assertEqual(click('ai', BUTTON='left'), [])
+            # The bar runs VOL's script once at start (forced, no button): no mute toggle
+            self.assertEqual(click('vol', SENDER='forced'), [])
+            self.assertEqual(click('ram', SENDER='mouse.scrolled', SCROLL_DELTA='2'), [])
 
     def test_macos_sshd_policy_is_key_only_and_tailnet_only(self):
         text = self.read('sshd_macos')

@@ -413,6 +413,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   desktop_i3status_cpu_temp_path: ""  (roles/desktop/defaults) — empty disables the CPU temp block; set correct
 #     hwmon sysfs path in config.yml, e.g. /sys/devices/pci0000:00/0000:00:18.3/hwmon/hwmon8/temp1_input on ThinkPad P16v AMD.
 #     hwmon index varies by machine/kernel. Verify: ls /sys/devices/pci0000:00/0000:00:18.3/hwmon/hwmon*/temp1_input
+#   desktop_i3status_cpu_temp_max: 90  (roles/desktop/defaults) — the temperature turns red above this (°C); AMD Tctl
+#     runs in the 90s under load, so raise it per machine
 #   desktop_i3status_vpn: true  (roles/desktop/defaults) — status-bar block per VPN (up, down or missing): NetBird on CSB
 #     machines, Tailscale, then desktop_i3status_vpns_extra, plus active NetworkManager VPNs. Add one with
 #     desktop_i3status_vpns_extra: [{name: Mullvad, command: [mullvad, status], connected: '^Connected'}]
@@ -420,6 +422,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   desktop_i3status_disks: [/, /tmp]  (roles/desktop/defaults) — status-bar free-space fields (mounted paths only)
 #   desktop_i3status_timezones: []  (roles/desktop/defaults) — extra clocks after local time, as a {label, timezone}
 #     list, e.g. [{label: IN, timezone: Asia/Kolkata}]
+#   desktop_bar_time_format: '%a %d %b %H:%M'  (roles/desktop/defaults) — local time on the Linux and macOS bars
+#     (strftime), e.g. '%Y-%m-%d %H:%M:%S'
 #   desktop_sway_output: "*"            (roles/desktop/defaults) — built-in display identifier
 #   desktop_sway_adaptive_sync: "disabled"  (roles/desktop/defaults) — VRR/FreeSync;
 #     set "enabled" to enable on VRR/FreeSync displays

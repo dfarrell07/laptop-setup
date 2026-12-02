@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Automatic updates: dnf-automatic config and CSB guard, Flatpak timer, the user updater and the bar's UPD field."""
+"""Automatic updates: dnf-automatic config and CSB guard, Flatpak timer, the user updater and the bar's "Update failed" field."""
 import json
 import os
 from pathlib import Path
@@ -339,7 +339,7 @@ class AutoUpdateTests(unittest.TestCase):
                 (directory / 'bar-status').write_text(script)
                 result = subprocess.run(['bash', str(directory / 'bar-status')], capture_output=True, text=True,
                                         timeout=30, env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name))
-                self.assertEqual('"full_text":"UPD"' in result.stdout.splitlines()[-1], failed is not None)
+                self.assertEqual('"full_text":"Update failed"' in result.stdout.splitlines()[-1], failed is not None)
 
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
     def test_bar_shows_every_configured_vpn_with_its_own_state(self):
@@ -368,8 +368,10 @@ class AutoUpdateTests(unittest.TestCase):
             for line in lines[-2:]:
                 blocks = json.loads(line.lstrip(','))
                 vpn = [(b['full_text'], b.get('color')) for b in blocks if b['name'].startswith('vpn')]
-                self.assertEqual(vpn, [('NetBird up', '#00FF00'), ('Tailscale down', None),
-                                       ('Mullvad missing', '#FFFF00'), ('VPN corp-wg', '#00FF00')], result.stderr)
+                palette = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
+                green, yellow = (palette[f'desktop_alacritty_color_normal_{c}'] for c in ('green', 'yellow'))
+                self.assertEqual(vpn, [('NetBird up', green), ('Tailscale down', None),
+                                       ('Mullvad missing', yellow), ('VPN corp-wg', green)], result.stderr)
                 self.assertEqual(blocks[-1]['name'], 'wireless')  # VPN blocks go before the Wi-Fi field
             self.assertEqual((directory / 'netbird.calls').read_text().count('run'), 1)
 

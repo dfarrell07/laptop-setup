@@ -235,7 +235,7 @@ esac
                 self.assertIn(f'<string>{bin_dir / name}</string>', plist.read_text())
                 self.assertIn(f'launchctl bootstrap gui/501 {plist}', calls)
             self.assertIn('<string>active_color=0xff89b4fa</string>', (agents / 'com.laptop-setup.borders.plist').read_text())
-            for name in ('sketchybarrc', 'plugins/status.sh', 'plugins/workspaces.sh'):
+            for name in ('sketchybarrc', 'plugins/status.sh', 'plugins/workspaces.sh', 'plugins/click.sh'):
                 self.assertTrue(os.access(home / '.config/sketchybar' / name, os.X_OK), name)
             self.assertNotIn('sketchybar --reload', calls)  # a job that just started read the new config
             self.assertEqual(menu_bar.read_text().strip(), '1')  # the menu bar hides behind the built bar

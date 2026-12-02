@@ -41,6 +41,9 @@ desktop_gtk_icon_theme: Adwaita  # GTK icon theme for Sway
 # k10temp hwmon index on ThinkPad P16v Gen 1 AMD. hwmon index varies by machine/kernel; verify with:
 # ls /sys/devices/pci0000:00/0000:00:18.3/hwmon/hwmon*/temp1_input
 desktop_i3status_cpu_temp_path: ""  # set correct hwmon sysfs path in config.yml; empty disables the block
+# The temperature turns red above this (°C). AMD laptop chips report Tctl, which runs in the 90s under load: raise it
+# per machine in config.yml rather than live with a permanently red field
+desktop_i3status_cpu_temp_max: 90
 # Status-bar VPN blocks via the bar wrapper: one per entry of desktop_i3status_vpns, always shown ("NetBird up" in
 # green, "Tailscale down", "<name> missing" in yellow when its command is not installed), plus active NetworkManager
 # VPN/WireGuard connections by name
@@ -62,6 +65,8 @@ desktop_i3status_disks: [/, /tmp]
 # Extra clocks after local time, e.g. teammates' zones; label is shown before the weekday and time; [] disables.
 # Example (config.yml): desktop_i3status_timezones: [{label: IN, timezone: Asia/Kolkata}]
 desktop_i3status_timezones: []
+# Local time on both bars (strftime; the team clocks keep "%a %H:%M"). ISO with seconds: '%Y-%m-%d %H:%M:%S'
+desktop_bar_time_format: '%a %d %b %H:%M'
 # '*' = all displays (safe default); set specific name in config.yml for per-output scale/adaptive_sync
 desktop_sway_output: "*"  # find output names with: swaymsg -t get_outputs
 desktop_sway_adaptive_sync: "disabled"  # VRR/FreeSync; enable per-output in config.yml with a specific output name for VRR-capable displays

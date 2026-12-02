@@ -210,6 +210,20 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
   `link: ~/konflux/konflux-release-data`, then `make repos` (needs the internal git key). Registry pulls read
   `~/.docker/config.json`, which `make containers` links to the Podman auth file once vault `registry_tokens` logged in.
 
+## Status bar (sway/i3 and macOS)
+
+- **Fields, left to right:** alerts ("Restart to update" in yellow on both; "Update failed" and CSB FAIL in red on
+  Linux; "Update available" on macOS for a waiting update that needs no restart), CPU, LOAD, temperature (Linux), RAM,
+  STALL or PRESSURE, disks, BAT, VOL, MIC, CTR, AI, VPNs, NET, ETH, WIFI, then the clocks at the right edge. Both update every 2 s; on macOS the slower probes (disks, battery, sound,
+  containers, agents, VPNs, links) every 10 s, and the Wi-Fi signal once a minute.
+- **Clicks:** VOL mutes and scrolls the volume, MIC mutes; CPU, LOAD, RAM and STALL open htop (Linux, in
+  `desktop_terminal`) or Activity Monitor (macOS); the network fields open nmtui or their System Settings pane; on macOS
+  the clocks open Calendar and the update field opens Software Update. Right-click on VOL opens pavucontrol or the
+  Sound settings.
+- **Temperature always red:** AMD laptops report Tctl, which sits in the 90s under load; raise
+  `desktop_i3status_cpu_temp_max` in `config.yml`. The clock format is `desktop_bar_time_format`.
+- **MIC missing:** no input device (a Mac mini has none). On macOS "muted" means input volume 0, which a click restores.
+
 ## Notes repo
 
 - **Clone fails (`Permission denied`, `Repository not found`):** the repo is private. `gh auth login` (HTTPS fallback) or set

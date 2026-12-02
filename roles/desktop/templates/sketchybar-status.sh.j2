@@ -1,22 +1,25 @@
 #!/bin/bash
 # {{ ansible_managed }}
 # SketchyBar status driver (sketchybarrc.j2): the fields i3status and i3status-bar.sh.j2 show on Linux, read from
-# macOS tools and set in one sketchybar call. Runs every 5 s and on volume and power events. /bin/bash is 3.2 here:
-# no namerefs, associative arrays or GNU timeout. Slow probes are cached in ~/.cache/sketchybar: containers 30 s,
-# VPNs 15 s.
+# macOS tools and set in one sketchybar call. Runs every 2 s like i3status, at once on volume and power events, and
+# from plugins/click.sh. The 2 s run reads only CPU, load, memory, the network rate and the clocks; the rest (disks,
+# battery, sound, containers, agents, VPNs, links, updates) every 10 s, as forks cost more here than in i3status.
+# /bin/bash is 3.2 here: no namerefs, associative arrays or GNU timeout. Slow probes are cached in
+# ~/.cache/sketchybar: containers 30 s, VPNs 15 s, updates 60 s, Wi-Fi signal 60 s (read in the background).
 {% macro sb(hex) %}0xff{{ (hex | regex_replace('[^0-9a-fA-F]', ''))[-6:] | lower }}{% endmacro %}
 set -u
 # podman, tailscale (Homebrew); VPN CLIs that apps install in /usr/local/bin (Mullvad); route, networksetup (sbin)
 PATH=${PATH:-/usr/bin:/bin}:{{ ansible_facts['user_dir'] }}/.local/bin:{{ dotfiles_homebrew_prefix }}/bin:/usr/local/bin:/usr/sbin:/sbin
 sketchybar=${SKETCHYBAR:-{{ ansible_facts['user_dir'] }}/.local/bin/sketchybar}
 cache=$HOME/.cache/sketchybar
-mkdir -p "$cache"
-find "$cache" -name '*.[0-9]*' -mmin +1 -delete 2>/dev/null  # temp files of runs killed mid-probe
+[[ -d $cache ]] || mkdir -p "$cache"
 fg={{ sb(desktop_bar_fg) }}
+idle={{ sb(desktop_bar_inactive_ws_text) }}
 red={{ sb(desktop_alacritty_color_normal_red) }}
 green={{ sb(desktop_alacritty_color_normal_green) }}
 yellow={{ sb(desktop_alacritty_color_normal_yellow) }}
 ncpu={{ ansible_facts['processor_vcpus'] | default(4) | int }}
+time_format={{ desktop_bar_time_format | regex_replace('[\\x00-\\x1f\\x7f]', '') | quote }}
 disks=({% for d in _desktop_macos_bar_disks %}{{ d | quote }} {% endfor %})
 tz_labels=({% for z in desktop_i3status_timezones %}{{ z.label | regex_replace('[^A-Za-z0-9]', '') | quote }} {% endfor %})
 tz_zones=({% for z in desktop_i3status_timezones %}{{ z.timezone | regex_replace('[^A-Za-z0-9/_+-]', '') | quote }} {% endfor %})
@@ -38,31 +41,44 @@ hide() { args+=(--set "$1" drawing=off); }
 {% include 'sketchybar-limit.sh.j2' %}
 {% raw %}
 
-# VOL: output volume, or muted; no field without an output device; left as it is when osascript hangs
-vol_field() {
-  local vol rc
-  vol=$(limit osascript -e 'set v to get volume settings' -e 'return (output volume of v as text) & " " & (output muted of v as text)' 2>/dev/null)
+# VOL and MIC from one osascript: output volume or muted, then the input volume (0 is MIC muted, as macOS has no input
+# mute; MIC on in yellow otherwise, as on Linux). No field without that device (a Mac mini has no microphone). Both are
+# left as they are when osascript hangs.
+audio_fields() {
+  local out rc vol muted mic
+  out=$(limit osascript -e 'set v to get volume settings' -e 'return (output volume of v as text) & "|" & (output muted of v as text) & "|" & (input volume of v as text)' 2>/dev/null)
   rc=$?
   ((rc == 124 || rc > 128)) && return
-  case $vol in
-    *' true') set_field vol "VOL muted" ;;
-    [0-9]*) set_field vol "VOL ${vol%% *}%" ;;
+  IFS='|' read -r vol muted mic <<<"$out"
+  case $muted:$vol in
+    true:*) set_field vol "VOL muted" ;;
+    *:[0-9]*) set_field vol "VOL ${vol}%" ;;
     *) hide vol ;;
   esac
+  case $mic in
+    0) set_field mic "MIC muted" ;;
+    [0-9]*) set_field mic "MIC on" "$yellow" ;;
+    *) hide mic ;;
+  esac
 }
-# A volume key updates only VOL, at once: the full run takes over a second (the CPU sample)
+# A volume key or a click on VOL or MIC updates only those, at once: the full run takes over a second (the CPU sample)
 if [[ ${SENDER:-} == volume_change ]]; then
-  vol_field
-  ((${#args[@]})) || exit 0  # osascript hung: VOL stays as it was (and bash 3.2 calls an empty "${args[@]}" unbound)
+  audio_fields
+  ((${#args[@]})) || exit 0  # osascript hung: they stay as they were (and bash 3.2 calls an empty "${args[@]}" unbound)
   exec "$sketchybar" "${args[@]}"
 fi
 
+# age file: seconds since file changed (a large number when it does not exist)
+age() {
+  local t
+  t=$(date -r "$cache/$1" +%s 2>/dev/null) || t=0
+  echo $(($(date +%s) - t))
+}
 # Cached probe: prints the cache file's content when younger than $2 seconds, else runs $3.. and stores its output
 cached() {
-  local file=$cache/$1 max=$2 now out
+  local file=$cache/$1 max=$2 out
   shift 2
-  now=$(date +%s)
-  if [[ -f $file ]] && ((now - $(date -r "$file" +%s) < max)); then
+  if [[ -f $file ]] && (($(age "${file##*/}") < max)); then
     cat "$file"
   else
     # runs can overlap (the timer and an event): each writes its own temp file, then renames it into place
@@ -72,152 +88,277 @@ cached() {
   fi
 }
 
-# CPU: busy share over 1 s (i3status cpu_usage; red above 80%). iostat's second report is that second ("us sy id"
-# then the load averages); top -l would walk every process's memory map each time (~0.35 s of CPU)
-cpu=$(iostat -n0 -c 2 -w 1 2>/dev/null | awk 'NF >= 3 && $3 ~ /^[0-9]+$/ {idle = $3} END {if (idle != "") print 100 - idle}')
-if [[ -n $cpu ]]; then set_field cpu "CPU ${cpu}%" "$( ((cpu > 80)) && echo "$red")"; fi
+# The 2 s path parses in bash: each process costs more than the parsing (the run forks about eight).
 
-# LOAD: 1/5/15 min, red when the 1 min load exceeds one task per CPU
-read -r _ l1 l5 l15 _ < <(sysctl -n vm.loadavg)
-set_field load "LOAD $l1 $l5 $l15" "$(awk -v l="$l1" -v n="$ncpu" 'BEGIN {if (l > n) print "'"$red"'"}')"
+# CPU: busy share over 1 s (i3status cpu_usage, two digits; red above 80%). iostat's second report is that second
+# ("us sy id" then the load averages); top -l would walk every process's memory map each time (~0.35 s of CPU)
+cpu=
+while read -r _ _ id _; do [[ $id =~ ^[0-9]+$ ]] && cpu=$((100 - id)); done < <(iostat -n0 -c 2 -w 1 2>/dev/null)
+if [[ -n $cpu ]]; then
+  color=
+  ((cpu > 80)) && color=$red
+  printf -v cpu 'CPU %02d%%' "$cpu"
+  set_field cpu "$cpu" "$color"
+fi
 
-# RAM used/total in GiB, used as Activity Monitor counts it: app memory, wired and compressed
-total=$(sysctl -n hw.memsize)
-ram=$(vm_stat | awk -v total="$total" '
-  /page size of/ {for (i = 1; i <= NF; i++) if ($i == "of") ps = $(i + 1)}
-  /^Anonymous pages/ {anon = $3} /^Pages purgeable/ {purg = $3} /^Pages wired down/ {wired = $4}
-  /^Pages occupied by compressor/ {comp = $5}
-  END {printf "%.1f/%.1f", (anon - purg + wired + comp) * ps / 2^30, total / 2^30}')
-set_field ram "RAM $ram"
+# The time in milliseconds (for NET) and when the slower fields last ran, in one process
+now=0
+slow_at=0
+read -r now slow_at < <(perl -MTime::HiRes=time -e 'printf "%d %d\n", time * 1000, (stat shift)[9] // 0' "$cache/slow")
+# The slower fields: every 10 s on the timer, and on every other event (power, wake, the bar starting)
+slow=
+if [[ ${SENDER:-} != routine ]] || ((now / 1000 - slow_at >= 10)); then
+  slow=1
+  touch "$cache/slow" 2>/dev/null
+  find "$cache" -name '*.[0-9]*' -mmin +1 -delete 2>/dev/null  # temp files of runs killed mid-probe
+fi
+
+# LOAD: 1/5/15 min, red when the 1 min load exceeds one task per CPU. One sysctl call for load, memory and pressure.
+total=
+level=
+{ read -r _ l1 l5 l15 _; read -r total; read -r level; } < <(sysctl -n vm.loadavg hw.memsize kern.memorystatus_vm_pressure_level 2>/dev/null)
+if [[ ${l1:-} =~ ^([0-9]+)\.([0-9]+)$ && -n ${l15:-} ]]; then
+  color=
+  int=$((10#${BASH_REMATCH[1]}))
+  ((int > ncpu || (int == ncpu && 10#${BASH_REMATCH[2]} > 0))) && color=$red
+  set_field load "LOAD $l1 $l5 $l15" "$color"
+fi
+
+# RAM used/total in GiB to one decimal, used as Activity Monitor counts it: app memory, wired and compressed
+tenths() { printf -v "$1" '%d.%d' $(($2 * 10 / 1073741824 / 10)) $(($2 * 10 / 1073741824 % 10)); }  # variable bytes
+if [[ $total =~ ^[0-9]+$ ]]; then
+  ps=0 anon=0 purg=0 wired=0 comp=0
+  while IFS= read -r line; do
+    n=${line##*:}
+    n=${n//[ .]/}
+    case $line in
+      *'page size of '*) n=${line##*page size of }; ps=${n%% *} ;;
+      'Anonymous pages:'*) anon=$n ;;
+      'Pages purgeable:'*) purg=$n ;;
+      'Pages wired down:'*) wired=$n ;;
+      'Pages occupied by compressor:'*) comp=$n ;;
+    esac
+  done < <(vm_stat 2>/dev/null)
+  if [[ $ps$anon$purg$wired$comp =~ ^[0-9]+$ ]] && ((ps > 0)); then
+    tenths used $(((anon - purg + wired + comp) * ps + 53687091))  # rounded to the nearest tenth of a GiB
+    tenths size $((total + 53687091))
+    set_field ram "RAM $used/$size"
+  fi
+fi
 # PRESSURE stands in for the Linux STALL field: macOS reports memory pressure as normal (1), warn (2) or critical (4)
-case $(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null) in
+case ${level:-} in
   2) set_field pressure "PRESSURE warn" "$red" ;;
   4) set_field pressure "PRESSURE critical" "$red" ;;
   *) hide pressure ;;
 esac
 
-# Free space per disk, red below 10% free (i3status low_threshold). A path shows only while it is a mount point, as
-# i3status shows only mounted paths (on macOS /tmp is a directory of the data volume). df runs under limit: a hung
-# network mount must not stall the bar. The line is read around its capacity field ("95%"), so a filesystem name
-# (an SMB share) or mount point with spaces still parses. A volume's name is stored decomposed (NFD), as df prints it,
-# while config.yml has it as typed (usually NFC): an accented name is compared in one form (iconv's UTF-8-MAC reads
-# either; -c drops what it cannot convert, such as an emoji, alike on both sides), and an ASCII one needs no
-# extra process.
-nonascii() { local LC_ALL=C; [[ $1 == *[$'\x80'-$'\xff']* ]]; }
-nfc() { printf %s "$1" | /usr/bin/iconv -c -f UTF-8-MAC -t UTF-8 2>/dev/null; }
-for i in "${!disks[@]}"; do
-  size=
-  avail=
-  mnt=
-  read -r size avail mnt < <(limit df -kP "${disks[i]}" 2>/dev/null | awk 'NR == 2 && match($0, / [0-9]+% /) {
-    n = split(substr($0, 1, RSTART - 1), f, " "); print f[n - 2], f[n], substr($0, RSTART + RLENGTH)}')
-  want=${disks[i]}
-  if nonascii "$mnt$want"; then
-    mnt=$(nfc "$mnt")
-    want=$(nfc "$want")
+if [[ -n $slow ]]; then
+  # Updates Software Update has waiting (its own list, refreshed by its background check), in yellow, as on Linux:
+  # "Restart to update" for a macOS update (MobileSoftwareUpdate: it installs during a restart), else "Update
+  # available". The first field shown carries no separator.
+  upd_probe() {
+    defaults read /Library/Preferences/com.apple.SoftwareUpdate RecommendedUpdates 2>/dev/null |
+      awk '/^ *\{/ {n = 1; os = 0} /MobileSoftwareUpdate = 1;/ {os = 1} /^ *\}/ && n {print (os ? "restart" : "install"); n = 0}'
+  }
+  upd=$(cached upd 60 upd_probe)
+  case $upd in
+    *restart*) set_field upd "Restart to update" "$yellow"; args+=(--set cpu icon.drawing=on) ;;
+    *install*) set_field upd "Update available" "$yellow"; args+=(--set cpu icon.drawing=on) ;;
+    *) hide upd; args+=(--set cpu icon.drawing=off) ;;
+  esac
+
+  # Free space per disk, red below 10% free (i3status low_threshold). A path shows only while it is a mount point, as
+  # i3status shows only mounted paths (on macOS /tmp is a directory of the data volume). df runs under limit: a hung
+  # network mount must not stall the bar. The line is read around its capacity field ("95%"), so a filesystem name
+  # (an SMB share) or mount point with spaces still parses. A volume's name is stored decomposed (NFD), as df prints
+  # it, while config.yml has it as typed (usually NFC): an accented name is compared in one form (iconv's UTF-8-MAC
+  # reads either; -c drops what it cannot convert, such as an emoji, alike on both sides), and an ASCII one needs no
+  # extra process.
+  nonascii() { local LC_ALL=C; [[ $1 == *[$'\x80'-$'\xff']* ]]; }
+  nfc() { printf %s "$1" | /usr/bin/iconv -c -f UTF-8-MAC -t UTF-8 2>/dev/null; }
+  for i in "${!disks[@]}"; do
+    size=
+    avail=
+    mnt=
+    read -r size avail mnt < <(limit df -kP "${disks[i]}" 2>/dev/null | awk 'NR == 2 && match($0, / [0-9]+% /) {
+      n = split(substr($0, 1, RSTART - 1), f, " "); print f[n - 2], f[n], substr($0, RSTART + RLENGTH)}')
+    want=${disks[i]}
+    if nonascii "$mnt$want"; then
+      mnt=$(nfc "$mnt")
+      want=$(nfc "$want")
+    fi
+    if [[ -z $avail || $mnt != "$want" ]]; then hide "disk.$i"; continue; fi
+    text=$(awk -v a="$avail" 'BEGIN {if (a >= 2^30) printf "%.1fT", a / 2^30; else if (a >= 2^20) printf "%.1fG", a / 2^20; else printf "%.1fM", a / 2^10}')
+    set_field "disk.$i" "${disks[i]} $text" "$( ((avail * 10 < size)) && echo "$red")"
+  done
+
+  # BAT: percentage, ⚡ while charging, time left while (dis)charging, and the draw in watts while discharging, as on
+  # Linux; red below 10%; no field on a Mac without a battery. pmset: "-InternalBattery-0 (id=…)<TAB>85%; charging;
+  # 1:30 remaining present: true"; the state is charging, finishing charge, discharging, charged, or AC attached (held
+  # below full: not charging). The draw is the smart battery's Amperage (mA, a negative 64-bit value read unsigned)
+  # times its Voltage (mV).
+  batt=$(pmset -g batt 2>/dev/null | grep -m1 InternalBattery)
+  if [[ -n $batt ]]; then
+    pct=$(grep -Eo '[0-9]+%' <<<"$batt" | head -1)
+    state=$(awk -F'; ' '{print $2}' <<<"$batt")
+    chr=
+    left=
+    watts=
+    case $state in charging | 'finishing charge') chr=⚡ ;; esac
+    case $state in charging | discharging) left=$(grep -Eo '[0-9]+:[0-9]+ remaining' <<<"$batt" | cut -d' ' -f1) ;; esac
+    [[ $left == 0:00 ]] && left=
+    if [[ $state == discharging ]]; then
+      watts=$(ioreg -rn AppleSmartBattery 2>/dev/null | perl -ne '$a = $1 if /^\s*"Amperage" = (\d+)$/;
+        $v = $1 if /^\s*"Voltage" = (\d+)$/; END {printf "%dW", abs(unpack("q", pack("Q", $a)) * $v) / 1e6 if $a && $v}')
+    fi
+    low=${pct%\%}
+    set_field bat "BAT ${chr}${pct}${left:+ $left}${watts:+ $watts}" "$( ((${low:-100} < 10)) && echo "$red")"
+  else
+    hide bat
   fi
-  if [[ -z $avail || $mnt != "$want" ]]; then hide "disk.$i"; continue; fi
-  text=$(awk -v a="$avail" 'BEGIN {if (a >= 2^30) printf "%.1fT", a / 2^30; else if (a >= 2^20) printf "%.1fG", a / 2^20; else printf "%.1fM", a / 2^10}')
-  set_field "disk.$i" "${disks[i]} $text" "$( ((avail * 10 < size)) && echo "$red")"
-done
 
-# BAT: percentage, ⚡ while charging, time left while (dis)charging; no field on a Mac without a battery.
-# pmset: "-InternalBattery-0 (id=…)<TAB>85%; charging; 1:30 remaining present: true"; the state is charging,
-# finishing charge, discharging, charged, or AC attached (held below full: not charging)
-batt=$(pmset -g batt 2>/dev/null | grep -m1 InternalBattery)
-if [[ -n $batt ]]; then
-  pct=$(grep -Eo '[0-9]+%' <<<"$batt" | head -1)
-  state=$(awk -F'; ' '{print $2}' <<<"$batt")
-  chr=
-  left=
-  case $state in charging | 'finishing charge') chr=⚡ ;; esac
-  case $state in charging | discharging) left=$(grep -Eo '[0-9]+:[0-9]+ remaining' <<<"$batt" | cut -d' ' -f1) ;; esac
-  [[ $left == 0:00 ]] && left=
-  low=${pct%\%}
-  set_field bat "BAT ${chr}${pct}${left:+ $left}" "$( ((${low:-100} < 10)) && echo "$red")"
-else
-  hide bat
-fi
+  # CTR: running containers in the podman machine; no field without podman or with the machine stopped. A busy
+  # machine gets 5 s, and one that answers in none keeps the last count rather than blanking the field.
+  ctr_probe() {
+    local out rc
+    command -v podman >/dev/null || return
+    out=$(limit_seconds=5 limit podman ps -q)
+    rc=$?
+    if ((rc == 124)); then cat "$cache/ctr" 2>/dev/null; return; fi
+    ((rc == 0)) && printf '%s' "$out" | grep -c .
+  }
+  ctr=$(cached ctr 30 ctr_probe)
+  if [[ -n $ctr ]]; then set_field ctr "CTR $ctr"; else hide ctr; fi
 
-# Local time, then the team clocks
-set_field time "$(date '+%a %d %b %H:%M')"
-for i in "${!tz_labels[@]}"; do
-  set_field "tz.$i" "${tz_labels[i]} $(TZ=${tz_zones[i]} date '+%a %H:%M')"
-done
+  # AI: terminals running a claude, codex or agy process, each terminal once (ps shows no terminal as ??)
+  ai=$(ps -eo tty=,comm= 2>/dev/null | awk '{n = split($2, p, "/")} $1 != "??" && p[n] ~ /^(claude|codex|agy)$/ && !seen[$1]++ {c++} END {print c + 0}')
+  set_field ai "AI $ai"
 
-# CTR: running containers in the podman machine; no field without podman or with the machine stopped
-ctr_probe() {
-  local out
-  command -v podman >/dev/null && out=$(limit podman ps -q) && printf '%s' "$out" | grep -c .
-}
-ctr=$(cached ctr 30 ctr_probe)
-if [[ -n $ctr ]]; then set_field ctr "CTR $ctr"; else hide ctr; fi
+  # VPNs: one field per configured VPN (up in green, down, or missing in yellow), then connected macOS VPN services
+  vpn_probe() {
+    local i out cmd
+    for i in "${!vpn_names[@]}"; do
+      eval 'cmd=("${vpn_cmd_'"$i"'[@]}")'  # no namerefs in bash 3.2; $i is an index of our own array
+      out=
+      if ! command -v "${cmd[0]}" >/dev/null; then
+        echo "$i missing"
+      elif out=$(limit "${cmd[@]}" 2>/dev/null || true) && grep -Eq -- "${vpn_connected[i]}" <<<"$out"; then  # a VPN that is down may exit non-zero
+        echo "$i up"
+      else
+        echo "$i down"
+      fi
+    done
+    limit scutil --nc list 2>/dev/null | sed -n 's/.*(Connected).*"\(.*\)".*/nc \1/p' | tr -d '\\'
+  }
+  if ((show_vpn)); then
+    nc=
+    while read -r i state; do
+      [[ $i == nc || ( $i =~ ^[0-9]+$ && -n ${vpn_names[i]+set} ) ]] || continue  # a cache from a longer VPN list
+      case $i:$state in
+        nc:*) nc+="${nc:+,}$state" ;;
+        *:up) set_field "vpn.$i" "${vpn_names[i]} up" "$green" ;;
+        *:missing) set_field "vpn.$i" "${vpn_names[i]} missing" "$yellow" ;;
+        *:down) set_field "vpn.$i" "${vpn_names[i]} down" ;;
+      esac
+    done < <(cached vpn 15 vpn_probe)
+    if [[ -n $nc ]]; then set_field vpn.nc "VPN $nc" "$green"; else hide vpn.nc; fi
+  fi
 
-# AI: terminals running a claude, codex or agy process, each terminal once (ps shows no terminal as ??)
-ai=$(ps -eo tty=,comm= 2>/dev/null | awk '{n = split($2, p, "/")} $1 != "??" && p[n] ~ /^(claude|codex|agy)$/ && !seen[$1]++ {c++} END {print c + 0}')
-set_field ai "AI $ai"
-
-# VPNs: one field per configured VPN (up in green, down, or missing in yellow), then connected macOS VPN services
-vpn_probe() {
-  local i out cmd
-  for i in "${!vpn_names[@]}"; do
-    eval 'cmd=("${vpn_cmd_'"$i"'[@]}")'  # no namerefs in bash 3.2; $i is an index of our own array
-    out=
-    if ! command -v "${cmd[0]}" >/dev/null; then
-      echo "$i missing"
-    elif out=$(limit "${cmd[@]}" 2>/dev/null || true) && grep -Eq -- "${vpn_connected[i]}" <<<"$out"; then  # a VPN that is down may exit non-zero
-      echo "$i up"
+  # Links, as Linux's ETH (address) and WIFI (signal quality) fields: each hardware port with an IPv4 address. The
+  # signal comes from system_profiler, which takes seconds: read in the background at most once a minute, the field
+  # shows "-" until the first reading. Quality is (dBm + 110) / 70, as iwlist and i3status compute it. links lists
+  # "kind device" for NET below.
+  links=
+  eth=
+  wifi=
+  wifi_dev=$(networksetup -listallhardwareports 2>/dev/null | awk '/^Hardware Port: Wi-Fi$/ {w = 1; next} w && /^Device:/ {print $2; exit}')
+  for dev in $(networksetup -listallhardwareports 2>/dev/null | awk '/^Device: en/ {print $2}'); do
+    addr=$(ipconfig getifaddr "$dev" 2>/dev/null) && [[ -n $addr ]] || continue
+    if [[ $dev == "$wifi_dev" ]]; then
+      [[ -n $wifi ]] || { wifi=$addr; links+="wifi $dev"$'\n'; }
     else
-      echo "$i down"
+      [[ -n $eth ]] || { eth=$addr; links+="eth $dev"$'\n'; }
     fi
   done
-  limit scutil --nc list 2>/dev/null | sed -n 's/.*(Connected).*"\(.*\)".*/nc \1/p' | tr -d '\\'
-}
-if ((show_vpn)); then
-  nc=
-  while read -r i state; do
-    [[ $i == nc || ( $i =~ ^[0-9]+$ && -n ${vpn_names[i]+set} ) ]] || continue  # a cache from a longer VPN list
-    case $i:$state in
-      nc:*) nc+="${nc:+,}$state" ;;
-      *:up) set_field "vpn.$i" "${vpn_names[i]} up" "$green" ;;
-      *:missing) set_field "vpn.$i" "${vpn_names[i]} missing" "$yellow" ;;
-      *:down) set_field "vpn.$i" "${vpn_names[i]} down" ;;
-    esac
-  done < <(cached vpn 15 vpn_probe)
-  if [[ -n $nc ]]; then set_field vpn.nc "VPN $nc" "$green"; else hide vpn.nc; fi
+  printf %s "$links" >"$cache/links.$$" 2>/dev/null && mv -f "$cache/links.$$" "$cache/links" 2>/dev/null
+  if [[ -n $eth ]]; then set_field eth "ETH $eth"; else hide eth; fi
+  if [[ -n $wifi ]]; then
+    if (($(age wifi) >= 60)); then
+      touch "$cache/wifi" 2>/dev/null
+      (
+        dbm=$(limit_seconds=15 limit system_profiler SPAirPortDataType 2>/dev/null |
+          awk '/Current Network Information/ {c = 1} c && /Signal \/ Noise:/ {print $4; exit}')
+        [[ $dbm =~ ^-[0-9]+$ ]] || dbm=
+        echo "$dbm" >"$cache/wifi.$$" && mv -f "$cache/wifi.$$" "$cache/wifi"
+      ) </dev/null >/dev/null 2>&1 &
+    fi
+    dbm=$(cat "$cache/wifi" 2>/dev/null)
+    if [[ $dbm =~ ^-[0-9]+$ ]]; then
+      q=$(((dbm + 110) * 100 / 70))
+      ((q < 0)) && q=0
+      ((q > 100)) && q=100
+      set_field wifi "$(printf 'WIFI %3d%%' "$q")"
+    else
+      set_field wifi "WIFI   -"
+    fi
+  else
+    hide wifi
+  fi
+
+  audio_fields
 fi
 
-# NET: the default-route interface as WIFI or ETH with its address and throughput since the last update. When a VPN
-# tunnel (utun) carries the default route, the first hardware port with an address, as Linux shows Wi-Fi or Ethernet.
-ports=$(networksetup -listallhardwareports 2>/dev/null)
-iface=$(route -n get default 2>/dev/null | awk '/interface:/ {print $2}')
-addr=
-[[ $iface == en* ]] && addr=$(ipconfig getifaddr "$iface" 2>/dev/null)
-if [[ -z $addr ]]; then
-  for iface in $(awk '/^Device: en/ {print $2}' <<<"$ports"); do
-    addr=$(ipconfig getifaddr "$iface" 2>/dev/null) && [[ -n $addr ]] && break
-  done
-fi
-if [[ -n $addr ]]; then
-  kind=ETH
-  grep -A1 -x 'Hardware Port: Wi-Fi' <<<"$ports" | grep -qx "Device: $iface" && kind=WIFI
-  # Ibytes and Obytes counted from the end: the Address column is empty on some interfaces
-  read -r rx tx < <(netstat -ibn -I "$iface" 2>/dev/null | awk '$3 ~ /^<Link#/ {print $(NF - 4), $(NF - 1); exit}')
-  now=$(date +%s)
-  rate=
-  if read -r prev_at prev_iface prev_rx prev_tx 2>/dev/null <"$cache/net" && [[ $prev_iface == "$iface" ]] &&
-    [[ $prev_at$prev_rx$prev_tx$rx$tx =~ ^[0-9]+$ ]] && ((now > prev_at)); then
-    rate=$(awk -v r=$((rx - prev_rx)) -v t=$((tx - prev_tx)) -v s=$((now - prev_at)) '
-      function h(b) {b /= s; return b >= 2^20 ? sprintf("%.1fM", b / 2^20) : sprintf("%dK", b / 2^10)}
-      BEGIN {if (r >= 0 && t >= 0) printf " ↓%s ↑%s", h(r), h(t)}')
+# NET: download and upload rate since the last run on the default-route interface, or, when a VPN tunnel (utun)
+# carries it, the first link above (its traffic crosses that card), as on Linux: four characters each (999K, 9.9M,
+# 99M, the Linux bar's rate()), dimmed under 1K/s down, "-" until a second sample. No field without a link.
+rate() { # variable bytes-per-second: 4 characters, as 999K, 9.9M, 99M, 9.9G
+  local b=$2 u=K d=1024
+  ((b >= 1000 * 1024)) && u=M d=$((1024 * 1024))
+  ((b >= 1000 * 1024 * 1024)) && u=G d=$((1024 * 1024 * 1024))
+  if [[ $u != K ]] && ((b * 10 / d < 100)); then
+    printf -v "$1" '%d.%d%s' $((b * 10 / d / 10)) $((b * 10 / d % 10)) "$u"
+  else
+    printf -v "$1" '%3d%s' $((b / d)) "$u"
   fi
-  echo "$now $iface $rx $tx" >"$cache/net"
-  set_field net "$kind $addr$rate"
+}
+iface=
+while read -r key value _; do [[ $key == interface: ]] && iface=$value; done < <(route -n get default 2>/dev/null)
+first=
+on_link=
+while read -r _ dev; do
+  [[ -n $first ]] || first=$dev
+  [[ $dev == "$iface" ]] && on_link=1
+done 2>/dev/null <"$cache/links"
+[[ -n $on_link ]] || iface=$first
+if [[ -n $iface ]]; then
+  # Ibytes and Obytes counted from the end: the Address column is empty on some interfaces
+  rx=
+  tx=
+  while read -ra f; do
+    if [[ ${f[2]:-} == '<Link#'* ]]; then rx=${f[${#f[@]} - 5]} tx=${f[${#f[@]} - 2]}; break; fi
+  done < <(netstat -ibn -I "$iface" 2>/dev/null)
+  # after the slow fields, which take a second or more, the time of these counters, not of the run's start
+  [[ -n $slow ]] && read -r now < <(perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000')
+  down='   -'
+  up='   -'
+  color=
+  if read -r prev_at prev_iface prev_rx prev_tx 2>/dev/null <"$cache/net" && [[ $prev_iface == "$iface" ]] &&
+    [[ $prev_at$prev_rx$prev_tx${rx:-x}${tx:-x}$now =~ ^[0-9]+$ ]] && ((now > prev_at && rx >= prev_rx && tx >= prev_tx)); then
+    rate down $(((rx - prev_rx) * 1000 / (now - prev_at)))
+    rate up $(((tx - prev_tx) * 1000 / (now - prev_at)))
+    [[ $down == '  0K' ]] && color=$idle
+  fi
+  [[ ${rx:-}${tx:-} =~ ^[0-9]+$ && $now != 0 ]] && echo "$now $iface $rx $tx" >"$cache/net" 2>/dev/null
+  set_field net "NET ↓$down ↑$up" "$color"
 else
   hide net
 fi
 
-# VOL last, just before the update: a volume key pressed during the slow probes above must not be undone
-vol_field
+# Local time, then the team clocks, at the right edge
+set_field time "$(date "+$time_format")"
+for i in "${!tz_labels[@]}"; do
+  set_field "tz.$i" "${tz_labels[i]} $(TZ=${tz_zones[i]} date '+%a %H:%M')"
+done
+
 "$sketchybar" "${args[@]}"
 {% endraw %}
