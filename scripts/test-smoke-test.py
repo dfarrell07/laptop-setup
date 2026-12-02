@@ -1448,6 +1448,39 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
                                  capture_output=True, text=True).stdout.strip()
             self.assertIn('open-file limit is unknown', out)
 
+    def test_agent_getty_check_wants_each_pair_running_and_claude_connected(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('# agent-getty (docs/agent-getty.md)')
+        end = source.index('unset _getty_bad', start)
+        with tempfile.TemporaryDirectory() as directory:
+            bindir = Path(directory)
+            # a stub tmux: the servers named in UP run, and every screen reads SCREEN
+            (bindir / 'tmux').write_text('#!/bin/bash\ncase " $UP " in *" ${2#agent-getty-} "*) ;; *) exit 1 ;; esac\n'
+                                         '[ "$5" = capture-pane ] && echo "$SCREEN"\nexit 0\n')
+            (bindir / 'tmux').chmod(0o755)
+
+            # the real daemon's status line (claude remote-control 2.1.334), account renamed
+            connected = '\u00b7\u2714\ufe0e\u00b7 Connected \u00b7 me\n    Capacity: 0/32 \u00b7 New sessions will be created here'
+
+            def run(pairs, up, screen=connected):
+                script = ('record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\nIS_LINUX=false\n'
+                          f'_cfg_list() {{ printf "%s\\n" {pairs}; }}\n' + source[start:end])
+                return subprocess.run(['bash', '-eu', '-o', 'pipefail', '-c', script], capture_output=True, text=True,
+                                      env=dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}', UP=up,
+                                               SCREEN=screen)).stdout.strip()
+            self.assertEqual(run('', ''), 'agent-getty PASS no pairs in agent_getty_pairs')
+            self.assertEqual(run('claude/personal codex/personal agy/personal', 'claude-personal codex-personal'),
+                             'agent-getty PASS')  # agy runs its own daemon
+            out = run('claude/personal codex/personal', 'claude-personal')
+            self.assertTrue(out.startswith('agent-getty WARN codex-personal not running'), out)
+            out = run('claude/personal', 'claude-personal', 'Enable Remote Control? (y/n)')
+            self.assertEqual(out, 'agent-getty WARN claude-personal runs but is not Connected to Remote Control '
+                                  '(agent-getty attach claude-personal)')
+            self.assertEqual(run('claude/work', ''), 'agent-getty PASS no pairs in agent_getty_pairs')  # not possible yet
+            # a stale log line that only says Connected is not the status line
+            out = run('claude/personal', 'claude-personal', 'Connected to the bridge earlier\nReconnecting...')
+            self.assertTrue(out.startswith('agent-getty WARN claude-personal runs but is not Connected'), out)
+
     @unittest.skipUnless(shutil.which('zsh'), 'zsh required')
     def test_remote_control_check_names_only_launchers_without_the_flag(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()

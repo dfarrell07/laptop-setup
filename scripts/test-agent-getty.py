@@ -262,6 +262,33 @@ class AgentGettyTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: log.exists() and 'answer y' in log.read_text(), timeout=30),
                         log.read_text() if log.exists() else 'no log')
 
+    def test_a_first_start_also_enables_remote_control(self):
+        # A profile's first remote-control run asks, after the trust question, whether to enable Remote Control
+        prompt = (f'echo "Trust {self.home}? [y/N]"; read -r a; echo "trust $a" >> LOG; printf \'\\033[2J\\033[H\'; '
+                  'sleep 12; echo "Enable Remote Control? (y/n)"; read -r b; echo "remote $b" >> LOG; '
+                  'printf "\\302\\267\\342\\234\\224\\357\\270\\216\\302\\267 Connected \\302\\267 me\\n"\n')
+        env, log = self.script_env('remote', prompt.replace('LOG', str(self.out / 'log-remote')))
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        # the second question comes 12 s after the first answer, as on a slow network at boot
+        self.assertTrue(wait_for(lambda: log.exists() and 'remote y' in log.read_text(), timeout=45),
+                        log.read_text() if log.exists() else 'no log')
+        self.assertIn('trust y', log.read_text())
+
+    def test_alternating_questions_get_three_answers_each_at_most(self):
+        # a claude that never connects and keeps asking both questions in turn is answered 3 times per question
+        prompt = (f'while :; do printf \'\\033[2J\\033[H\'; echo "Trust {self.home}? [y/N]"; read -r a; echo trust >> LOG; '
+                  'printf \'\\033[2J\\033[H\'; echo "Enable Remote Control? (y/n)"; read -r b; echo remote >> LOG; done\n')
+        env, log = self.script_env('alternate', prompt.replace('LOG', str(self.out / 'log-alternate')))
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        self.assertTrue(wait_for(lambda: log.exists() and log.read_text().count('remote') >= 3, timeout=60))
+        time.sleep(8)  # well past the 3 s spacing: no further answer comes
+        answers = log.read_text().splitlines()
+        self.assertEqual((answers.count('trust'), answers.count('remote')), (3, 3))
+
     def test_a_stop_during_start_up_stops_the_daemon(self):
         # a claude whose trust question never appears keeps run() in its start-up wait
         env, log = self.script_env('early', 'echo starting; read -r a\n')
