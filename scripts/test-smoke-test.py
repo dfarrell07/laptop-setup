@@ -1480,20 +1480,21 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
         end = source.index('unset _getty_bad', start)
         with tempfile.TemporaryDirectory() as directory:
             bindir = Path(directory)
-            # a stub tmux: the servers named in UP run, and every screen reads SCREEN
+            # a stub tmux: the servers named in UP run, and every screen reads SCREEN, then TAIL blanks it
+            # writes itself (a reader that leaves early kills it with SIGPIPE, as it would tmux)
             (bindir / 'tmux').write_text('#!/bin/bash\ncase " $UP " in *" ${2#agent-getty-} "*) ;; *) exit 1 ;; esac\n'
-                                         '[ "$5" = capture-pane ] && echo "$SCREEN"\nexit 0\n')
+                                         '[ "$5" = capture-pane ] && { echo "$SCREEN"; printf "%${TAIL:-0}s" ""; }\nexit 0\n')
             (bindir / 'tmux').chmod(0o755)
 
             # the real daemon's status line (claude remote-control 2.1.334), account renamed
             connected = '\u00b7\u2714\ufe0e\u00b7 Connected \u00b7 me\n    Capacity: 0/32 \u00b7 New sessions will be created here'
 
-            def run(pairs, up, screen=connected):
+            def run(pairs, up, screen=connected, tail=0):
                 script = ('record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\nIS_LINUX=false\n'
                           f'_cfg_list() {{ printf "%s\\n" {pairs}; }}\n' + source[start:end])
                 return subprocess.run(['bash', '-eu', '-o', 'pipefail', '-c', script], capture_output=True, text=True,
                                       env=dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}', UP=up,
-                                               SCREEN=screen)).stdout.strip()
+                                               SCREEN=screen, TAIL=str(tail))).stdout.strip()
             self.assertEqual(run('', ''), 'agent-getty PASS no pairs in agent_getty_pairs')
             self.assertEqual(run('claude/personal codex/personal agy/personal', 'claude-personal codex-personal'),
                              'agent-getty PASS')  # agy runs its own daemon
@@ -1506,6 +1507,9 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             # a stale log line that only says Connected is not the status line
             out = run('claude/personal', 'claude-personal', 'Connected to the bridge earlier\nReconnecting...')
             self.assertTrue(out.startswith('agent-getty WARN claude-personal runs but is not Connected'), out)
+            # a long screen after the status line: a reader that stops at the match must not fail the pipe (pipefail)
+            self.assertEqual(run('claude/personal', 'claude-personal', tail=1 << 20),
+                             'agent-getty PASS')
 
     @unittest.skipUnless(shutil.which('zsh'), 'zsh required')
     def test_remote_control_check_names_only_launchers_without_the_flag(self):
