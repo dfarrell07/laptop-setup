@@ -1868,7 +1868,7 @@ while IFS= read -r _gp; do
     _getty_bad+=("$_gp not running (its service restarts it every 30 s; see agent-getty-$_gp.log)")
   elif [[ $_gp == claude-* ]] &&
     ! "${_getty_tmux[@]}" tmux -L "agent-getty-$_gp" -f /dev/null capture-pane -p -t "=getty-$_gp:" 2>/dev/null |
-      grep -q '✔.* Connected ·'; then
+      grep '✔.* Connected ·' >/dev/null; then  # not -q: stopping at the match could kill tmux (SIGPIPE, pipefail)
     _getty_bad+=("$_gp runs but is not Connected to Remote Control (agent-getty attach $_gp)")
   fi
 done < <(_cfg_list agent_getty_pairs)
