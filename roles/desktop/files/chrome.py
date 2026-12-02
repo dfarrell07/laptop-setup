@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Chrome profile settings that no policy can set, and an audit of the declared extensions (docs/chrome.md).
 
-Usage: chrome.py prefs SPEC [--check] | extensions SPEC | policy SPEC | open SPEC
+Usage: chrome.py prefs SPEC [--check] | search SPEC [--check] | extensions SPEC | policy SPEC | open SPEC
 
 SPEC is the JSON the desktop role renders from its desktop_chrome_* variables (~/.config/laptop-setup/chrome.json), or -
 to read it from stdin.
@@ -13,6 +13,11 @@ prefs      Sets each profile's Preferences: the default page zoom in every profi
            blocked (the data dir cannot be read: on macOS, Full Disk Access). A second line, personal-unknown, says
            Local State (the profile list) cannot be read, so no profile was treated as personal (the page zoom still
            applies). --check writes nothing.
+search     Sets the declared search engines (site-search shortcuts) in each personal profile's Web Data: one missing
+           is added, one whose name or URL differs is changed, and one the helper added is removed when it leaves the
+           list; an engine the user added keeps its place when it leaves the list. Same words as prefs, plus
+           unsupported (a Web Data this helper cannot read or write; the reason on stderr); nothing is written while
+           Chrome runs. --check writes nothing.
 extensions Lists, per personal profile, declared extensions that are missing or disabled and Web Store extensions
            installed by hand that are not declared. Prints "ok", "absent", "blocked" (the data dir or Local State
            cannot be read), or one problem per line.
@@ -25,6 +30,8 @@ A personal profile is one whose signed-in Google account is in personal_domains,
 """
 import json
 import math
+import unicodedata
+import uuid
 import os
 import re
 import subprocess
@@ -150,7 +157,49 @@ def load_spec(path):
         if name in policies and name in POLICY_VALUES and policies[name] not in POLICY_VALUES[name]:
             fail(f'policy {name} must be one of {sorted(POLICY_VALUES[name])}, not {policies[name]!r}')
     spec['policies'] = policies
+    spec['search_engines'] = check_search_engines(spec.get('search_engines') or [])
     return spec
+
+
+SEARCH_URL = re.compile(rf'https://({LABEL}(?:\.{LABEL})*)(?::([0-9]{{1,5}}))?/[^\s\x00-\x1f\x7f]*')  # fullmatch
+# A credential-looking name anywhere in the query or fragment, or as a path segment
+SEARCH_SECRET = re.compile(r'[?&;#][A-Za-z0-9_.-]*(token|secret|key|passw|auth|session|sig|credential)[A-Za-z0-9_.-]*=|'
+                           r'/(token|secret|apikey|api_key|session)s?/', re.IGNORECASE)
+HIDDEN = {'Cc', 'Cf', 'Cs', 'Co', 'Cn', 'Zl', 'Zp'}  # controls, format (bidi, zero-width), unassigned, line separators
+
+
+def printable(text):
+    return all(unicodedata.category(c) not in HIDDEN for c in text)
+
+
+def check_search_engines(engines):
+    """[{name, keyword, url}]: https to a plain host, {searchTerms} in the URL, no credential-looking parameter;
+    keywords lowercase (Chrome lowercases them), no spaces or scheme, unique."""
+    if not isinstance(engines, list):
+        fail('search_engines must be a list of {name, keyword, url}')
+    seen = set()
+    for eng in engines:
+        if not (isinstance(eng, dict) and set(eng) == {'name', 'keyword', 'url'}
+                and all(isinstance(eng[k], str) for k in eng)):
+            fail(f'search_engines: each entry is exactly {{name, keyword, url}} strings, not {eng!r}')
+        name, keyword, url = eng['name'], eng['keyword'], eng['url']
+        if not (0 < len(name) <= 100 and name.strip() == name and printable(name)):
+            fail(f'search_engines: name {name!r} must be 1-100 visible characters')
+        if not (0 < len(keyword) <= 50 and keyword == keyword.lower() and printable(keyword)
+                and not any(c.isspace() for c in keyword) and not keyword.startswith(('@', 'www.'))
+                and '://' not in keyword):
+            fail(f'search_engines: keyword {keyword!r} must be 1-50 lowercase characters with no spaces, not starting '
+                 'with @ or www. and without a scheme')
+        match = SEARCH_URL.fullmatch(url)
+        if (not match or (match.group(2) and not 0 < int(match.group(2)) <= 65535) or '{searchTerms}' not in url
+                or '{google:' in url or len(url) > 2000):
+            fail(f'search_engines: {keyword}: the URL must be https:// to a host name and contain {{searchTerms}}')
+        if SEARCH_SECRET.search(url):
+            fail(f'search_engines: {keyword}: the URL has a credential-looking parameter')
+        if keyword in seen:
+            fail(f'search_engines: keyword {keyword!r} is listed twice')
+        seen.add(keyword)
+    return engines
 
 
 # --- Profiles ---
@@ -378,6 +427,173 @@ def apply_prefs(spec, check, unreadable):
     return 'changed'
 
 
+# --- search engines ---
+def search_file(spec):
+    return Path(spec.get('state_dir') or Path.home() / '.config/laptop-setup') / 'chrome-search-engines.json'
+
+
+def chrome_time():
+    """Now in Chrome's time format: microseconds since 1601-01-01 UTC."""
+    import time
+    return int((time.time() + 11644473600) * 1_000_000)
+
+
+def search_plan(db, declared, ours, default_guid):
+    """What to do in one Web Data: (adds, updates, removes, record, skipped). A user-level row (not prepopulated,
+    starter-pack or policy) with the keyword is changed in place; a built-in engine with it is left alone and the
+    declared one skipped. ours maps keyword -> sync_guid of rows the helper added. The engine set as the default
+    search engine is never removed."""
+    rows, builtin = {}, set()
+    for row_id, kw, name, url, guid, auto, pre, starter, policy in db.execute(
+            'SELECT id, keyword, short_name, url, sync_guid, safe_for_autoreplace, prepopulate_id, starter_pack_id, '
+            'created_by_policy FROM keywords ORDER BY id'):
+        if pre or starter or policy:
+            builtin.add(kw.lower())
+        else:
+            rows.setdefault(kw.lower(), []).append((row_id, kw, name, url, guid, auto))
+    adds, updates, removes, record, skipped = [], [], [], {}, []
+    for eng in declared:
+        kw = eng['keyword']
+        found = rows.get(kw, [])
+        if not found:
+            if kw in builtin:
+                skipped.append(kw)
+            else:
+                adds.append(eng)
+            continue
+        mine = [r for r in found if r[4] == ours.get(kw)]
+        row = (mine or found)[0]
+        # The default search engine's row is left as it is: Chrome keeps a protected copy of it in Preferences
+        if (row[2], row[3], row[5]) != (eng['name'], eng['url'], 0) and row[4] != default_guid:
+            updates.append((row[0], row[1], eng))
+        if mine:
+            record[kw] = row[4]  # still ours; a row the user had never becomes ours
+    for kw, guid in ours.items():
+        if kw in {e['keyword'] for e in declared}:
+            continue
+        for row in rows.get(kw, []):
+            if row[4] == guid:
+                if guid == default_guid:
+                    record[kw] = guid  # the default search engine: kept, and still ours to remove later
+                else:
+                    removes.append((row[0], guid))
+    return adds, updates, removes, record, skipped
+
+
+def backup_sqlite(src_con, path):
+    """A consistent copy of the open database as path (0600 from creation, replaced atomically)."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f'.{path.name}.')
+    os.close(fd)
+    old = os.umask(0o077)  # the copy's journal too
+    try:
+        import sqlite3
+        dst = sqlite3.connect(tmp)
+        try:
+            src_con.backup(dst)
+        finally:
+            dst.close()
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    finally:
+        os.umask(old)
+
+
+def cmd_search(spec, check):
+    import sqlite3  # here, so the other commands work on a Python built without it
+    data_dir = Path(spec['user_data_dir']).expanduser()
+    declared = spec['search_engines']
+    state_file = search_file(spec)
+    try:
+        found = profile_dirs(data_dir) if data_dir.is_dir() else []
+        if not found:
+            return 'absent'
+        cache = info_cache(data_dir)
+        personal = personal_profiles(cache or {}, set(spec['personal_domains']))
+        applied = read_json(state_file)
+        plans, skipped = [], set()
+        for prof in found:
+            recorded = applied.get(prof.name)
+            ours = {k: v for k, v in (recorded.items() if isinstance(recorded, dict) else [])
+                    if isinstance(k, str) and isinstance(v, str)}
+            web_data = prof / 'Web Data'
+            if prof.name not in personal or not (declared or ours) or not web_data.is_file():
+                plans.append((prof, ([], [], [], ours, [])))  # nothing to do; a record waits until it is personal
+                continue
+            if not os.access(web_data, os.R_OK):
+                return 'blocked'
+            # immutable: Chrome holds Web Data locked while it runs, and a crash leaves a journal; this read only
+            # plans, the write below re-checks that Chrome is closed
+            con = sqlite3.connect(web_data.as_uri() + '?immutable=1', uri=True)
+            try:
+                default_guid = get_path(read_json(prof / 'Preferences'), ('default_search_provider', 'guid'))
+                plan = search_plan(con, declared, ours, default_guid)
+            finally:
+                con.close()
+            skipped.update(plan[4])
+            plans.append((prof, plan))
+    except PermissionError:
+        return 'blocked'
+    except sqlite3.Error as err:  # Chrome writing it right now, or a Web Data this helper does not understand
+        if chrome_running(data_dir):
+            return 'running'
+        print(f'chrome.py: cannot read Chrome search engines: {err}', file=sys.stderr)
+        return 'unsupported'
+    for kw in sorted(skipped):
+        print(f'chrome.py: search engine {kw!r} is a built-in Chrome keyword: not added', file=sys.stderr)
+    new_state = {prof.name: plan[3] for prof, plan in plans if plan[3]}
+    if not any(a or u or r for _, (a, u, r, _, _) in plans):
+        if new_state != applied and not check:
+            write_json(state_file, new_state, 0o600)
+        return 'unchanged'
+    if chrome_running(data_dir):
+        return 'running'
+    if check:
+        return 'changed'
+    done = {}
+    try:
+        for prof, (adds, updates, removes, record, _) in plans:
+            if not (adds or updates or removes):
+                done[prof.name] = record
+                continue
+            if chrome_running(data_dir):
+                return 'running'
+            web_data = prof / 'Web Data'
+            con = sqlite3.connect(str(web_data), timeout=1)
+            try:
+                backup_sqlite(con, web_data.with_name('Web Data.laptop-setup-bak'))
+                now = chrome_time()
+                with con:  # one transaction per profile
+                    for row_id, guid in removes:
+                        con.execute('DELETE FROM keywords WHERE id = ? AND sync_guid = ?', (row_id, guid))
+                    for row_id, keyword, eng in updates:  # url_hash no longer matches; Chrome 157/158 do not check it
+                        con.execute('UPDATE keywords SET short_name = ?, url = ?, url_hash = NULL, '
+                                    'safe_for_autoreplace = 0, last_modified = ? WHERE id = ? AND keyword = ?',
+                                    (eng['name'], eng['url'], now, row_id, keyword))
+                    for eng in adds:
+                        guid = str(uuid.uuid4())
+                        con.execute(
+                            'INSERT INTO keywords (short_name, keyword, favicon_url, url, safe_for_autoreplace, '
+                            'date_created, input_encodings, suggest_url, prepopulate_id, last_modified, sync_guid, '
+                            "alternate_urls, is_active) VALUES (?, ?, '', ?, 0, ?, '', '', 0, ?, ?, '[]', 1)",
+                            (eng['name'], eng['keyword'], eng['url'], now, now, guid))
+                        record[eng['keyword']] = guid
+            finally:
+                con.close()
+            done[prof.name] = record
+    except sqlite3.Error as err:
+        if 'locked' in str(err) or 'busy' in str(err) or chrome_running(data_dir):
+            return 'running'
+        print(f'chrome.py: cannot write Chrome search engines: {err}', file=sys.stderr)
+        return 'unsupported'
+    finally:  # keep the old record of profiles not reached
+        merged = {k: v for k, v in applied.items() if k not in done and isinstance(v, dict)}
+        merged.update({k: v for k, v in done.items() if v})
+        write_json(state_file, merged, 0o600)
+    return 'changed'
+
+
 # --- extensions ---
 def policy_dir(spec):
     return Path(spec.get('policy_dir') or '/etc/opt/chrome/policies')
@@ -534,11 +750,13 @@ def cmd_policy(spec):
 
 
 def main(argv):
-    if len(argv) < 2 or argv[0] not in ('prefs', 'extensions', 'policy', 'open'):
+    if len(argv) < 2 or argv[0] not in ('prefs', 'search', 'extensions', 'policy', 'open'):
         sys.exit(__doc__)
     spec = load_spec(argv[1])
     if argv[0] == 'prefs':
         return cmd_prefs(spec, '--check' in argv[2:])
+    if argv[0] == 'search':
+        return cmd_search(spec, '--check' in argv[2:])
     if argv[0] == 'extensions':
         return cmd_extensions(spec)
     if argv[0] == 'open':

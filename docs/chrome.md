@@ -77,8 +77,9 @@ block with a per-site exception).
 
 Not managed:
 
-- **Search engine**: Chrome's default (Google) is what both machines use; `DefaultSearchProvider*` recommended
-  policies can be added to `desktop_chrome_policies_recommended_extra` if that changes.
+- **Default search engine**: Chrome's default (Google) is what both machines use; `DefaultSearchProvider*` recommended
+  policies can be added to `desktop_chrome_policies_recommended_extra` if that changes. Site-search shortcuts are
+  managed: [Search engines](#search-engines).
 - **Fonts and theme color**: both machines use Chrome's defaults. No policy sets them; the `webkit.webprefs` font
   preferences could be added to the reconciled level when there is something to set.
 - **Chrome Sync**: should stay off in personal profiles (Settings > You and Google): Sync would carry settings
@@ -101,6 +102,27 @@ desktop_chrome_site_settings:
   notifications: {"https://app.slack.com": allow, "https://calendar.google.com": allow, "https://www.youtube.com": block}
   popups: {"https://bank.example": allow}
 ```
+
+## Search engines
+
+`desktop_chrome_search_engines` (tracked, generic public engines) plus `desktop_chrome_search_engines_extra` (`config.yml`,
+for private ones) list `{name, keyword, url}`: type the keyword and a space in the address bar to search that site.
+`files/chrome.py search` writes them into each personal profile's `Web Data` (the `keywords` table) while Chrome is
+closed, keeping the previous file as `Web Data.laptop-setup-bak`. A missing keyword is added; one whose name or URL
+differs is changed (an engine added in Chrome under the same keyword included); an engine the role added is removed
+when it leaves the list, and one added in Chrome is never removed. The record of what the role added is
+`~/.config/laptop-setup/chrome-search-engines.json`. URLs are https only, contain `{searchTerms}`, and may not carry a
+credential-looking parameter. Work profiles are left alone: their site searches name internal hosts, and Chrome adds
+those itself when the site is visited. A declared keyword that is one of Chrome's built-in engines' keywords is not added
+(the run says so). The default search engine's row is never changed or removed. Chrome 157 and 158
+stores a keyed hash of each engine's URL (`url_hash`); a row the helper writes has none (a changed row's is cleared),
+and they do not check it: the tests confirm Chrome loads such an engine and lists it (`getSearchEnginesList`),
+so a later Chrome that starts checking it fails that test. `make verify CHUNK=chrome` reports drift under
+`chrome-profiles`. Undo: [rollout-recovery.md](rollout-recovery.md#chrome).
+
+The list came from the old laptop's personal profile (2026-12-01): its user-edited engines, on https, less the ones
+that were dead, broken or private. A Web Data this helper cannot read (a newer Chrome's schema) gives a warning, not a
+failed run.
 
 ## Extensions
 

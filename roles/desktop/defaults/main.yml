@@ -546,3 +546,15 @@ desktop_chrome_color_scheme: dark  # dark, light, system; '' leaves it alone (no
 # block or ask; sites as https://host[:port] or [*.]domain. Types: docs/chrome.md#site-settings.
 desktop_chrome_site_settings: {}
 desktop_chrome_default_site_settings: {}  # {notifications: ask, geolocation: block, ...}
+# Search engines (site-search shortcuts: type the keyword, then a space, in the address bar), reconciled into personal
+# profiles' Web Data while Chrome is closed (files/chrome.py search). https only, {searchTerms} in the URL. An engine
+# the role added is removed when it leaves the list; one added in Chrome is left alone. Generic public engines only:
+# work site searches name internal hosts and Chrome re-adds them on its own when the site is visited.
+desktop_chrome_search_engines:
+  - {name: Wikipedia, keyword: wiki, url: "https://en.wikipedia.org/w/index.php?title=Special:Search&search={searchTerms}"}
+  - {name: YouTube, keyword: y, url: "https://www.youtube.com/results?search_query={searchTerms}"}
+  - {name: Google Scholar, keyword: s, url: "https://scholar.google.com/scholar?q={searchTerms}"}
+  - {name: Merriam-Webster, keyword: w, url: "https://www.merriam-webster.com/dictionary/{searchTerms}"}
+  - {name: Wolfram|Alpha, keyword: a, url: "https://www.wolframalpha.com/input?i={searchTerms}"}
+  - {name: Flickr, keyword: flickr, url: "https://www.flickr.com/search/?text={searchTerms}"}
+desktop_chrome_search_engines_extra: []  # config.yml: more {name, keyword, url} entries (private ones belong here)

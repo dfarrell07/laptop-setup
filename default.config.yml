@@ -689,6 +689,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     desktop_chrome_extensions_allowed (roles/desktop/defaults, add one by PR), desktop_chrome_color_scheme: dark, and the private
 #     desktop_chrome_site_settings / desktop_chrome_default_site_settings (set those here only); personal profiles are
 #     those signed in with a consumer account of desktop_chrome_personal_domains: [gmail.com, googlemail.com]
+#     Search engines (address-bar keywords) in personal profiles: desktop_chrome_search_engines (generic, tracked) plus
+#     desktop_chrome_search_engines_extra here ([{name, keyword, url}], https, {searchTerms} in the URL)
 #   desktop_gnome_dynamic_workspaces: false     (roles/desktop/defaults)
 #   desktop_gnome_workspace_count: 4   (roles/desktop/defaults)
 #   desktop_gnome_xkb_options: [lv3:ralt_switch]  (roles/desktop/defaults)
