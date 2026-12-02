@@ -1,0 +1,12 @@
+{
+ "archive_sha256": "0113f69b4d51d98fc27c53e36c7ea9f21b0695cf10ed1bdaa253cca6b690da92",
+ "created": "2026-12-02T02:43:20Z",
+ "links": 11,
+ "machine": "new-laptop",
+ "profiles": 2,
+ "recipients": 2,
+ "sets": {
+  "personal": 0,
+  "work": 11
+ }
+}
