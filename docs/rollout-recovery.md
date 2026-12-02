@@ -209,7 +209,12 @@ open until you are done. To undo:
 - **Verify:** `make verify CHUNK=agents` (`claude-privacy-tmpfiles`: the tmpfiles file exists; `claude-cross-session-inbound`: every managed
   Claude config dir has `crossSessionInbound: accept`; `agent-config-sync`: the hourly instruction sync is set up and its last run
   succeeded, WARN when main changed agent roles since the last apply; `codex`: `codex --version` runs, so a failed Codex npm install, which the role only
-  warns about, shows up here). Claude's sandbox settings are not mapped: check `jq .sandbox ~/.claude/settings.json` (`enabled` follows
+  warns about, shows up here; `browser-cli`: the managed `~/.local/bin/playwright-cli` opens `about:blank` headless,
+  "not applicable" without Google Chrome, FAIL while `~/.config/laptop-setup/playwright-cli/INSTALL-INCOMPLETE` exists;
+  `claude-in-chrome-default`: no claude.ai home, `~/.claude.json` included, has `claudeInChromeDefaultEnabled: true`;
+  `chrome-native-hosts`: no native messaging host new or changed since the last apply; `chrome-debug-port`: no browser
+  listens on a remote-debugging port; `playwright-extension`: no profile has the Playwright extension; the last four
+  only warn, [chrome.md](chrome.md#agents-and-the-browser)). Claude's sandbox settings are not mapped: check `jq .sandbox ~/.claude/settings.json` (`enabled` follows
   `claude_sandbox_enabled`). `make smoke-test` also reports `claude-remote-control` (every launcher passes `--remote-control`
   and `~/.claude` and `~/.claude-per2` have `remoteControlAtStartup` set, seeded where it was missing; it also depends on the dotfiles chunk). Antigravity has no mapped check: run `agy --version` and `ls -l ~/.gemini*/GEMINI.md`.
 - **Retired:** the chunk deletes `~/.config/claude-sessions/machine` (and the directory once empty), which only the dropped
@@ -235,7 +240,15 @@ open until you are done. To undo:
   `main`: first `systemctl --user disable --now laptop-agent-config-sync.timer` (macOS: `launchctl bootout
   gui/$(id -u)/com.laptop-setup.agent-config-sync`), delete `~/.config/systemd/user/laptop-agent-config-sync.{service,timer}` (macOS:
   `~/Library/LaunchAgents/com.laptop-setup.agent-config-sync.plist`), `~/.local/bin/laptop-agent-config-sync` and
-  `~/.config/laptop-setup/agent-sync`, or set `agent_config_sync_enabled: false` and re-apply.
+  `~/.config/laptop-setup/agent-sync`, or set `agent_config_sync_enabled: false` and re-apply. Browser tools: set
+  `agents_browser_cli_enabled: false` and re-apply (removes `~/.local/bin/playwright-cli` and
+  `~/.config/laptop-setup/playwright-cli`), or delete both by hand; first stop open sessions with the private copy
+  (the wrapper refuses it): `node ~/.config/laptop-setup/playwright-cli/node_modules/@playwright/cli/playwright-cli.js
+  kill-all`. Delete `~/.cache/playwright-cli` (agents' snapshots, test-account profiles and saved
+  state) and `~/.config/laptop-setup/native-messaging-hosts.json`. The seeded `claudeInChromeDefaultEnabled: false` in
+  `~/.claude.json`, `~/.claude/.claude.json` and `~/.claude-per2/.claude.json` is an ordinary setting: change it in
+  `/config`, or remove the key with Claude closed (`jq 'del(.claudeInChromeDefaultEnabled)'`); re-applying with the
+  tool off still seeds it where absent.
 
 ## drive_sync
 

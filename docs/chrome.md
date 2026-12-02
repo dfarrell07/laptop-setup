@@ -160,11 +160,19 @@ Installed (`desktop_chrome_extensions`):
   (Chrome has none built in, uBOL sends none), plus click-to-load placeholders for embedded widgets. Its tracker lists
   otherwise overlap uBOL's, and it cannot take uBOL's rule capacity; keep its local learning off (the default).
 - **Bitwarden** `nngceckbapebfimnlniiiahkandclblb`: the password manager. Keep "auto-fill on page load" off.
-- **Claude** (Claude in Chrome) `fcoeoabgfenejglbffodgkkbkcdhcgfn`: agentic browser use, also from Claude Code
-  (`claude --chrome`). It asks per site; sign it in with the personal account. Prompt injection from web pages remains
-  a risk, so keep sensitive sites (banking) out of its allowed sites.
 - **ChatGPT** (OpenAI) `hehggadaopoacecdllhhajmbjkdcmajg`: the owner's choice, for ChatGPT and Codex browser control. It
   has debugger, native-messaging and all-sites access, like Claude's.
+
+Allowed, not installed (`install: false`):
+
+- **Claude** (Claude in Chrome) `fcoeoabgfenejglbffodgkkbkcdhcgfn`: agentic browser use from Claude Code
+  (`cper --chrome`). Install it by hand only in the Agents profile ([Agents and the browser](#agents-and-the-browser));
+  an external-extension file would add it to every profile on the machine. Earlier versions of this role installed it
+  that way, so the first `make apply CHUNK=chrome` after the change removes that file, Chrome then uninstalls Claude,
+  with its local data (site approvals, sign-in), from every profile it had put it in, and the apply prints a warning
+  saying so. Order: apply, restart Chrome, then install Claude by hand in the Agents profile. To keep it in every profile
+  instead, set `desktop_chrome_extensions_extra: [{id: fcoeoabgfenejglbffodgkkbkcdhcgfn, name: Claude}]` in
+  `config.yml` (an `_extra` entry replaces the default with the same ID) and re-apply.
 
 Not declared:
 
@@ -177,7 +185,7 @@ audited.
 - **Mullvad**: its browser extension is for Firefox and Mullvad Browser only. With the Mullvad app connected, check
   leaks at <https://mullvad.net/check>.
 - **Playwright extension, Browser MCP, Chrome DevTools MCP**: they give an agent the whole logged-in profile,
-  duplicating Claude in Chrome; use them only with a throwaway profile.
+  duplicating Claude in Chrome; the `playwright-extension` check warns on the Playwright one.
 - **Dark Reader, Consent-O-Matic, ClearURLs**: all-sites access for what Chrome's dark scheme and uBOL's annoyance and
   URL-tracking lists already cover (Consent-O-Matic has not been updated since 2024).
 
@@ -192,6 +200,104 @@ start](https://www.chromium.org/administrators/mac-quick-start/), [policy
 precedence](https://support.google.com/chrome/a/answer/9037717), [external
 extensions](https://developer.chrome.com/docs/extensions/how-to/distribute/install-extensions), and the policy
 definitions under `components/policy/resources/templates/policy_definitions` in the Chromium source.
+
+## Agents and the browser
+
+Two tools, split by whose accounts are involved. `make verify CHUNK=agents` checks both, with five smoke checks:
+`browser-cli`, `claude-in-chrome-default`, `chrome-native-hosts`, `chrome-debug-port` and `playwright-extension`.
+
+### playwright-cli: public pages, localhost and test accounts
+
+Every agent (Claude, Codex, agy) gets `playwright-cli` (npm `@playwright/cli`, Apache-2.0) from the agents chunk
+(`roles/claude/tasks/browser.yml`, `agents_browser_cli_enabled`). It drives the installed Google Chrome headless, a
+fresh in-memory profile per session, and never downloads a browser. Use it only for public pages, local servers and
+dedicated test or low-value accounts, never the owner's real accounts.
+
+- **Install**: the pin in `roles/claude/files/browser-cli/` goes into a private prefix,
+  `~/.config/laptop-setup/playwright-cli` (not on `PATH`; Claude sessions cannot write there), with `npm ci` from the
+  committed lock, lifecycle scripts off, after the registry's `dist.integrity` for `@playwright/cli`, `playwright` and
+  `playwright-core` matches the lock. It is not in the daily updater; versions move only by a reviewed pin bump (edit
+  `package.json`, run `npm install --package-lock-only --ignore-scripts --prefix roles/claude/files/browser-cli`, review
+  the three archive URLs and integrity values, run `scripts/test-browser-cli.py`). Not installed when Google Chrome is
+  missing (`browser-cli` then reads "not applicable"). A registry integrity that differs from the lock stops the apply;
+  a network or npm error only warns. Either way the wrapper is removed first and
+  `~/.config/laptop-setup/playwright-cli/INSTALL-INCOMPLETE` stays until an install succeeds, so an older install is
+  never left wired, and `browser-cli` fails until then; the next apply installs again while the marker is there.
+- **The wrapper**, `~/.local/bin/playwright-cli`, is the only one on `PATH` (`roles/claude/templates/playwright-cli-wrapper.js.j2`):
+  - It parses the arguments once with the package's own parser, checks and rewrites the parsed result, and hands it to
+    the package's `program()`, so nothing is parsed twice; `--` is refused. Since it calls those internals, it runs
+    only the `@playwright/cli` and `playwright-core` versions of the reviewed lock and refuses any other copy
+    (Codex and agy sessions can write the private prefix).
+  - It pins the configuration: `PWTEST_CLI_GLOBAL_CONFIG` points at the prefix, so `~/.playwright/cli.config.json` is
+    never read, and `open` always gets `--config` for the same file, so a repository's `.playwright/cli.config.json` is
+    not either; it refuses to run at all below a directory holding `.playwright/cli.config.json`. The managed file
+    sets the keys that would reach another browser explicitly: Chrome by its installed path, headless, the Chromium
+    sandbox on, and `null` (which overrides; only an absent key does not) for `userDataDir`, `cdpEndpoint`,
+    `remoteEndpoint`, `initScript` and `initPage`. `executablePath` cannot be `null` (validation rejects it), so it names
+    the installed Chrome.
+  - It drops every `PLAYWRIGHT_*` and `PW*` variable (they override every config file; `PLAYWRIGHT_MCP_CDP_ENDPOINT`
+    would attach to any browser; `PLAYWRIGHT_CLI_SESSION` is kept only as a session name, below) and `NODE_OPTIONS`;
+    sets `NO_UPDATE_NOTIFIER=1` (otherwise it runs `npm view` daily) and umask 077.
+  - It refuses `attach` (the user's Chrome, a CDP port or an extension), `show --port`/`--host` (the dashboard on the
+    network), `close-all` and `kill-all` (other agents' sessions), `install`, `install-browser`, `--config`, and any
+    `--browser` but `chrome` (`chromium` and `chrome-for-testing` turn the sandbox off on Linux), and `run-code`
+    (Playwright code can launch or attach to any browser; `eval` runs JavaScript in the page).
+  - Each agent gets a scratch directory, `~/.cache/playwright-cli/agents/<id>` (the id comes from the nearest agent
+    among the calling processes: a `claude` process's session id, a `codex` process's thread id, else that agent's
+    process id, as for agy, so a delegate started from a Claude session does not borrow its id; with no agent above,
+    the nearest process that is not a shell or `timeout`). Every file name is kept
+    there, relative names placed under it and anything resolving outside it (symlinks followed) refused: `--filename`
+    (screenshot, pdf, snapshot, eval, find, request and response bodies) and `video-start` under `output/`, where
+    snapshots also land; `--profile` under `profiles/` (a bare `--persistent` gets `profiles/<session>`);
+    `state-save` and `state-load` under `state/`; `upload` and `drop --path` only from `uploads/` (copy files there
+    first), never from `state/` or `profiles/`, which hold logins a page could ask for. Each of these directories, and
+    the tree above them up to `~/.cache/playwright-cli`, must be a real directory owned by the user, not a symlink, and
+    is kept at mode 0700.
+  - Sessions are the agent's own: without `-s` the session is `agent-<id>`, and `-s=docs` (or
+    `PLAYWRIGHT_CLI_SESSION`) becomes `agent-<id>-docs`, so two agents using the same name do not stop each other's
+    browser. Subagents of one Claude session share its id, so `open` of a session that is already running is refused
+    (the package would stop and restart it): open another with `-s=<task>`, as the baseline tells subagents to; to
+    end one's own, `-s=<name> close`, or `pkill -f "cliDaemon.js <session>"` if that hangs. Names are 1-64 letters, digits, `.`, `_` or `-`.
+- **What it does not protect**: the session daemons' sockets (`$XDG_RUNTIME_DIR/playwright/cli` on Linux) take
+  commands without authentication, so any process of the same user can drive any session and read its cookies, and
+  persistent profiles store cookies with `--password-store=basic` (Linux) or a mock keychain (macOS): effectively
+  plaintext. Saved state is plain JSON. Hence test accounts only. The wrapper guards against mistakes and planted
+  configuration; any process can still run the private copy directly.
+- `browser-cli` runs a headless open and close of `about:blank` through the wrapper, in a session of its own.
+
+### Claude in Chrome: the owner's real accounts, attended
+
+Claude in Chrome acts in a real, signed-in Chrome. Agents do not start it on their own: the baseline tells them to ask,
+and the owner runs `cper --chrome` (or `cper2 --chrome`) and watches.
+
+- **An Agents Chrome profile**: create a dedicated profile holding only the accounts you choose to let an agent use.
+  Install the Claude extension there only (by hand; the role allows it but no longer installs it everywhere) and remove
+  it from Default and every other profile. Sign it in with the same account and organization as the session (`cper`:
+  the personal account); `cper2` needs its own profile signed in to its account, with the extension signed in there.
+- The first `--chrome` session installs Claude Code's native messaging host and opens a Chrome tab about it; restart
+  Chrome once so the extension finds it.
+- Approve with **Allow this action**, never **Always allow**, and revoke the sites you approved after the session.
+- `claudeInChromeDefaultEnabled: false` is seeded where absent in the claude.ai homes (`~/.claude/.claude.json`,
+  `~/.claude-per2/.claude.json`, and `~/.claude.json`, which a plain `claude`, the desktop app and IDEs use, while the
+  default home is `~/.claude`; never the Vertex work home or `claude_extra_config_dirs`), so Claude in Chrome loads
+  only in sessions started with `--chrome` and Claude stops offering to turn it on by default (which would also wait in
+  agent-getty panes). A value set in `/config` is kept; `claude-in-chrome-default` warns when it is `true`. No launcher
+  or agent-getty pair passes `--chrome`.
+- **"Attended only" is a convention, not a control.** Any agent running as you can start Chrome and `claude --chrome`
+  itself, and the extension's relay is account-wide: a session of the same account reaches the signed-in extension.
+  The only hard switch is a managed `deniedMcpServers` policy for Claude in Chrome, which needs root and is not
+  deployed by default.
+- `chrome-native-hosts` warns on a native messaging host (it runs outside Chrome's sandbox) added since the last apply,
+  other than Claude Code's own (recognized by its manifest: its name, only the Claude extension's origin, and
+  `<Claude home>/chrome/chrome-native-host` as its target, which may resolve into Claude's install under
+  `~/.local/share/claude`; so Claude updates do not warn), or on one whose target binary changed: each apply records them
+  in `~/.config/laptop-setup/native-messaging-hosts.json`, so review a warning before re-applying. `chrome-debug-port`
+  warns when a Chromium-family browser (by exact process name), or on macOS any process started with
+  `--remote-debugging-port`, listens on a TCP port (`--remote-debugging-port` hands any local process the
+  whole profile); `playwright-extension` when a profile has the Playwright extension (`mmlmfjhmonkocbjadbfplnigmagldckm`).
+
+Not set up, on purpose: the Playwright extension, Browser MCP, Chrome DevTools MCP, a remote-debugging port and agy's
+`/browser`. Each hands an agent a whole logged-in profile, and the agents here run without permission prompts.
 
 ## Changing it
 

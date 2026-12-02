@@ -11,6 +11,7 @@ stay private; what the automation does is in the roles and [migration-checklist.
 | Working agreements | `agent-baseline.md` (common), `claude-instructions.md` (claude) | every instruction file | hourly from `main` |
 | Skills | the `claude-skills` plugin | every Claude home | marketplace `autoUpdate`, each session |
 | Settings, hooks, Codex approval keys, trust | the agents roles | each home | `make apply CHUNK=agents NOSUDO=1` |
+| Browser tool (`playwright-cli`, [chrome.md](chrome.md)) | `roles/claude/files/browser-cli` pin | every agent's shell | reviewed pin bump, then an apply |
 
 Instruction files are `CLAUDE.md` in every managed Claude home, `AGENTS.md` in both Codex homes and agy's `GEMINI.md`;
 the hourly sync is described in [auto-updates](auto-updates.md), and its "Machine state" note says when an apply is due.

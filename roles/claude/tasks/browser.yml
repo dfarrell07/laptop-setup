@@ -1,0 +1,393 @@
+---
+# Browser control for agents (docs/chrome.md). The claude role runs in every agents chunk, so this covers Codex and agy
+# too.
+#
+# 1. playwright-cli (npm @playwright/cli, pinned by files/browser-cli/package*.json) for public pages, localhost and
+#    test accounts: installed in a private prefix that is not on PATH and that Claude sessions cannot write, and run
+#    only through ~/.local/bin/playwright-cli, which pins its configuration and refuses the commands that reach other
+#    browsers or other agents' sessions (templates/playwright-cli-wrapper.js.j2). It drives the installed Google Chrome
+#    headless and never downloads a browser, so without Chrome it is not installed. Versions move only by reviewed pin
+#    bumps.
+# 2. Claude in Chrome stays opt-in per session (cper --chrome): the claude.ai homes get
+#    claudeInChromeDefaultEnabled: false where the key is absent.
+# 3. A baseline of the browsers' native messaging hosts, for the chrome-native-hosts smoke check.
+
+- name: Assert agents_browser_cli_enabled is a boolean
+  ansible.builtin.assert:
+    that:
+      - agents_browser_cli_enabled | string | lower in ['true', 'false', 'yes', 'no', '1', '0']
+    fail_msg: agents_browser_cli_enabled must be true or false.
+
+- name: Set playwright-cli paths
+  ansible.builtin.set_fact:
+    # under ~/.config/laptop-setup, which Claude sessions cannot write (claude_deny_write_only)
+    _pwcli_prefix: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/playwright-cli"
+    _pwcli_scratch: "{{ ansible_facts['user_dir'] }}/.cache/playwright-cli/agents"
+    _pwcli_wrapper: "{{ ansible_facts['user_dir'] }}/.local/bin/playwright-cli"
+    _pwcli_pin: "{{ (lookup('file', role_path ~ '/files/browser-cli/package.json') | from_json).dependencies['@playwright/cli'] }}"
+    # the wrapper refuses to run any other playwright-core (templates/playwright-cli-wrapper.js.j2)
+    _pwcli_core_pin: >-
+      {{ (lookup('file', role_path ~ '/files/browser-cli/package-lock.json') | from_json)
+         .packages['node_modules/playwright-core'].version }}
+
+- name: Set the playwright-cli install marker and Chrome paths
+  ansible.builtin.set_fact:
+    # present from the start of an install until it succeeds; the browser-cli smoke check reports it
+    _pwcli_marker: "{{ _pwcli_prefix }}/INSTALL-INCOMPLETE"
+    # _browser_cli_chrome exists for the tests; config.yml rejects underscore keys
+    _pwcli_chrome_path: >-
+      {{ _browser_cli_chrome | default('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' if is_macos | bool
+         else '/opt/google/chrome/chrome') }}
+
+- name: Find the installed Google Chrome
+  ansible.builtin.stat:
+    path: "{{ _pwcli_chrome_path }}"
+  register: _pwcli_chrome
+
+- name: Warn that playwright-cli needs Google Chrome
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: playwright-cli is not installed: it drives the installed Google Chrome, and {{ _pwcli_chrome_path }}
+      is missing (repo_google_chrome installs it).
+  when:
+    - agents_browser_cli_enabled | bool
+    - not _pwcli_chrome.stat.exists
+
+# The wrapper runs this Node by absolute path, so a node earlier on an agent's PATH is not used.
+- name: Read the Node.js that runs playwright-cli
+  ansible.builtin.command:
+    argv: [sh, -c, command -v node]
+  register: _pwcli_node
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: agents_browser_cli_enabled | bool
+
+- name: Install the pinned playwright-cli into its private prefix
+  when:
+    - agents_browser_cli_enabled | bool
+    - packages_install_binaries | bool
+    - _pwcli_chrome.stat.exists
+  vars:
+    _pwcli_lock: "{{ (lookup('file', role_path ~ '/files/browser-cli/package-lock.json') | from_json).packages }}"
+    # _browser_cli_registry exists for the tests; config.yml rejects underscore keys
+    _pwcli_registry: "{{ _browser_cli_registry | default('https://registry.npmjs.org') }}"
+  block:
+    - name: Create the playwright-cli prefix
+      ansible.builtin.file:
+        path: "{{ _pwcli_prefix }}"
+        state: directory
+        mode: "0700"
+
+    - name: Deploy the playwright-cli package pin and lock
+      ansible.builtin.copy:
+        src: "{{ role_path }}/files/browser-cli/{{ item }}"
+        dest: "{{ _pwcli_prefix }}/{{ item }}"
+        mode: "0600"
+      loop: [package.json, package-lock.json]
+      register: _pwcli_lockfiles
+
+    - name: Read the installed playwright-cli version
+      ansible.builtin.slurp:
+        src: "{{ _pwcli_prefix }}/node_modules/@playwright/cli/package.json"
+      register: _pwcli_installed_manifest
+      failed_when: false
+
+    - name: Check for an interrupted playwright-cli install
+      ansible.builtin.stat:
+        path: "{{ _pwcli_marker }}"
+      register: _pwcli_marker_before
+
+    # An install that died (registry down, npm error, interrupt) left the marker: install again, even when the
+    # node_modules it left behind already reports the pin.
+    - name: Decide whether playwright-cli needs installing
+      ansible.builtin.set_fact:
+        _pwcli_needs_install: >-
+          {{ _pwcli_marker_before.stat.exists or _pwcli_lockfiles is changed
+             or 'content' not in _pwcli_installed_manifest
+             or (_pwcli_installed_manifest.content | b64decode | from_json).version != _pwcli_pin }}
+
+    - name: Report playwright-cli install not simulated in check mode
+      ansible.builtin.debug:
+        msg: "CHECK MODE: playwright-cli {{ _pwcli_pin }} would be installed into {{ _pwcli_prefix }}; not simulated."
+      when: ansible_check_mode and _pwcli_needs_install | bool
+
+    # The SECURITY asserts are not rescued: a lock or registry mismatch stops the play. Network and npm errors only
+    # warn, since the browser tool is optional. Either way the wrapper is gone and the marker stays until an install
+    # succeeds, so no old install stays wired and browser-cli reports it.
+    - name: Install the pinned playwright-cli after checking the registry against the committed integrity lock
+      when: _pwcli_needs_install | bool and not ansible_check_mode
+      vars:
+        # every package in the lock: @playwright/cli and the exact playwright and playwright-core builds it requires
+        _pwcli_packages: >-
+          {{ _pwcli_lock | dict2items | rejectattr('key', 'equalto', '') | list }}
+      block:
+        - name: Mark the playwright-cli install incomplete
+          ansible.builtin.copy:
+            dest: "{{ _pwcli_marker }}"
+            content: "playwright-cli {{ _pwcli_pin }} install started; re-run: make apply CHUNK=agents NOSUDO=1\n"
+            mode: "0600"
+
+        - name: Remove the playwright-cli wrapper during the install
+          ansible.builtin.file:
+            path: "{{ _pwcli_wrapper }}"
+            state: absent
+
+        - name: SECURITY assert the committed lock matches the pin
+          ansible.builtin.assert:
+            that:
+              - _pwcli_lock['node_modules/@playwright/cli'].version == _pwcli_pin
+              - _pwcli_packages | length == 3
+              - _pwcli_packages | rejectattr('value.integrity', 'defined') | list | length == 0
+            fail_msg: >-
+              roles/claude/files/browser-cli/package-lock.json does not lock @playwright/cli {{ _pwcli_pin }} and its two
+              dependencies.
+
+        # npm ci installs exactly the lock and checks each archive against its integrity. Matching the registry's
+        # dist.integrity to the lock first also stops a lock that was changed without review from reaching npm.
+        - name: Fetch registry metadata for the locked playwright-cli packages
+          block:
+            - name: Fetch registry metadata for each locked package
+              ansible.builtin.uri:
+                url: "{{ _pwcli_registry }}/{{ item.key | regex_replace('^node_modules/', '') }}/{{ item.value.version }}"
+                return_content: true
+              loop: "{{ _pwcli_packages }}"
+              loop_control:
+                label: "{{ item.key }}"
+              register: _pwcli_registry_meta
+          rescue:
+            - name: Note that the registry could not be reached
+              ansible.builtin.set_fact:
+                _pwcli_install_error: "{{ ansible_failed_result.msg | default('registry unreachable') }}"
+
+        - name: SECURITY assert the registry integrity matches the committed lock
+          ansible.builtin.assert:
+            that:
+              - (item.content | from_json).dist.integrity == item.item.value.integrity
+            fail_msg: >-
+              The npm registry integrity for {{ item.item.key }} {{ item.item.value.version }} differs from
+              roles/claude/files/browser-cli/package-lock.json.
+          loop: "{{ _pwcli_registry_meta.results }}"
+          loop_control:
+            label: "{{ item.item.key }}"
+          when: _pwcli_install_error is not defined
+
+        - name: Install playwright-cli from the lock
+          when: _pwcli_install_error is not defined
+          block:
+            - name: Install playwright-cli from the lock without lifecycle scripts
+              ansible.builtin.command:
+                argv:
+                  - npm
+                  - ci
+                  - --ignore-scripts
+                  - --no-audit
+                  - --no-fund
+                  - --no-update-notifier
+                  - --registry={{ _pwcli_registry }}
+                chdir: "{{ _pwcli_prefix }}"
+              environment:
+                NO_UPDATE_NOTIFIER: "1"
+              timeout: 300
+              changed_when: true
+
+            - name: Clear the playwright-cli install marker
+              ansible.builtin.file:
+                path: "{{ _pwcli_marker }}"
+                state: absent
+          rescue:
+            - name: Note that npm failed
+              ansible.builtin.set_fact:
+                _pwcli_install_error: >-
+                  {{ ansible_failed_result.stderr | default(ansible_failed_result.msg | default('unknown error'), true) }}
+
+        - name: Warn that the playwright-cli install failed
+          ansible.builtin.debug:
+            msg: >-
+              WARNING: playwright-cli install failed, and the wrapper is removed until it succeeds:
+              {{ _pwcli_install_error | truncate(300) }}. Check that npm is installed and the registry is reachable, then
+              re-run: make apply CHUNK=agents NOSUDO=1
+          when: _pwcli_install_error is defined
+
+- name: Check for the installed playwright-cli
+  ansible.builtin.stat:
+    path: "{{ _pwcli_prefix }}/node_modules/@playwright/cli/playwright-cli.js"
+  register: _pwcli_installed
+
+- name: Check for an incomplete playwright-cli install
+  ansible.builtin.stat:
+    path: "{{ _pwcli_marker }}"
+  register: _pwcli_incomplete
+
+- name: Verify the installed playwright-cli
+  ansible.builtin.command:
+    argv: ["{{ _pwcli_node.stdout | trim }}", "{{ _pwcli_prefix }}/node_modules/@playwright/cli/playwright-cli.js", --version]
+  environment:
+    NO_UPDATE_NOTIFIER: "1"
+  register: _pwcli_version
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - agents_browser_cli_enabled | bool
+    - _pwcli_chrome.stat.exists
+    - _pwcli_installed.stat.exists
+    - not _pwcli_incomplete.stat.exists
+    - _pwcli_node.rc | default(1) == 0
+
+# Wired only to a complete install of the pinned version, with Chrome and Node present.
+- name: Decide whether the playwright-cli wrapper is deployed
+  ansible.builtin.set_fact:
+    _pwcli_ready: >-
+      {{ agents_browser_cli_enabled | bool and _pwcli_chrome.stat.exists and _pwcli_installed.stat.exists
+         and not _pwcli_incomplete.stat.exists and _pwcli_version.rc | default(1) == 0
+         and _pwcli_version.stdout | default('') | trim == _pwcli_pin }}
+
+- name: Warn that an installed playwright-cli is not used
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: playwright-cli in {{ _pwcli_prefix }} is
+      {{ 'an incomplete install' if _pwcli_incomplete.stat.exists else 'not the pinned ' ~ _pwcli_pin }}, so the
+      wrapper is removed; re-run: make apply CHUNK=agents NOSUDO=1
+  when:
+    - agents_browser_cli_enabled | bool
+    - _pwcli_chrome.stat.exists
+    - _pwcli_installed.stat.exists or _pwcli_incomplete.stat.exists
+    - not _pwcli_ready | bool
+    - _pwcli_install_error is not defined
+    - not ansible_check_mode
+
+# The user-wide layer (PWTEST_CLI_GLOBAL_CONFIG) and the --config the wrapper passes to open, so neither
+# ~/.playwright/cli.config.json nor a repository's .playwright/cli.config.json is read. Keys that reach a browser other
+# than a fresh headless Chrome are set explicitly; null drops them (mergeConfig keeps every value but undefined), and
+# executablePath, which must be a string, names the installed Chrome. No userDataDir: in-memory unless --persistent.
+- name: Create the playwright-cli configuration directory
+  ansible.builtin.file:
+    path: "{{ _pwcli_prefix }}/.playwright"
+    state: directory
+    mode: "0700"
+  when: _pwcli_ready | bool
+
+- name: Deploy the pinned playwright-cli configuration
+  ansible.builtin.copy:
+    dest: "{{ _pwcli_prefix }}/.playwright/cli.config.json"
+    mode: "0600"
+    content: "{{ _pwcli_config | to_nice_json(indent=2) }}\n"
+  vars:
+    _pwcli_config:
+      browser:
+        browserName: chromium
+        userDataDir: null
+        cdpEndpoint: null
+        remoteEndpoint: null
+        initScript: null
+        initPage: null
+        launchOptions:
+          channel: chrome
+          headless: true
+          chromiumSandbox: true
+          executablePath: "{{ _pwcli_chrome_path }}"
+      extension: false
+      outputDir: "{{ ansible_facts['user_dir'] }}/.cache/playwright-cli/output"
+  when: _pwcli_ready | bool
+
+- name: Deploy the playwright-cli wrapper policy
+  ansible.builtin.template:
+    src: "{{ role_path }}/templates/playwright-cli-wrapper.js.j2"
+    dest: "{{ _pwcli_prefix }}/wrapper.js"
+    mode: "0600"
+  when: _pwcli_ready | bool
+
+- name: Ensure ~/.local/bin exists for the playwright-cli wrapper
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/.local/bin"
+    state: directory
+    mode: "0755"
+  when: _pwcli_ready | bool
+
+# The only playwright-cli on PATH. Node itself takes code from NODE_OPTIONS, so that goes before node starts.
+- name: Deploy the playwright-cli wrapper
+  ansible.builtin.copy:
+    dest: "{{ _pwcli_wrapper }}"
+    mode: "0755"
+    content: |
+      #!/bin/sh
+      # Managed by laptop-setup (roles/claude/tasks/browser.yml); edits are overwritten each run. docs/chrome.md.
+      unset NODE_OPTIONS NODE_PATH
+      exec {{ _pwcli_node_path | quote }} {{ (_pwcli_prefix ~ '/wrapper.js') | quote }} "$@"
+  vars:
+    _pwcli_node_path: "{{ _pwcli_node.stdout | trim }}"
+  when: _pwcli_ready | bool
+
+- name: Remove the playwright-cli wrapper when the tool is off, missing or incomplete
+  ansible.builtin.file:
+    path: "{{ _pwcli_wrapper }}"
+    state: absent
+  when: not _pwcli_ready | bool
+
+- name: Remove the private playwright-cli install when the tool is off
+  ansible.builtin.file:
+    path: "{{ _pwcli_prefix }}"
+    state: absent
+  when: not (agents_browser_cli_enabled | bool)
+
+# The claude.ai homes only (cper, cper2): never the Vertex work home or claude_extra_config_dirs (another person's
+# login). The launchers keep state in <home>/.claude.json (they always set CLAUDE_CONFIG_DIR); a plain `claude`, the
+# desktop app and IDE extensions use ~/.claude.json, seeded too while the default home is ~/.claude. With the key set,
+# Claude in Chrome loads only in sessions started with --chrome, and Claude no longer asks to turn it on by default.
+- name: Keep Claude in Chrome opt-in per session in the claude.ai homes
+  ansible.builtin.command:
+    argv: >-
+      {{ [ansible_facts.get('python', {}).get('executable', 'python3'), '-I', '-c',
+          lookup('ansible.builtin.file', role_path ~ '/files/claude-json-seed.py'), item]
+         + (['--check'] if ansible_check_mode else []) + ['claudeInChromeDefaultEnabled=false'] }}
+  register: _cic_seed
+  changed_when: _cic_seed.stdout | trim == 'changed'
+  failed_when: false
+  check_mode: false
+  vars:
+    _cic_homes: >-
+      {{ ([claude_default_config_dir]
+          + ([claude_personal2_config_dir] if (claude_personal2_instance_enabled | bool) else []))
+         | reject('in', [claude_work_config_dir] + claude_extra_config_dirs) | list }}
+  loop: >-
+    {{ _cic_homes | map('regex_replace', '$', '/.claude.json') | list
+       + ([ansible_facts['user_dir'] ~ '/.claude.json']
+          if (ansible_facts['user_dir'] ~ '/.claude') in _cic_homes else []) }}
+
+- name: Warn when Claude in Chrome could not be kept opt-in
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ item.item }}: {{ 'a running session rewrote it during the edit; re-run to seed
+      claudeInChromeDefaultEnabled' if item.stdout | default('') | trim == 'busy' else (item.stderr | default('') | trim) }}
+  loop: >-
+    {{ (_cic_seed.results | default([])) | selectattr('rc', 'defined') | rejectattr('rc', 'equalto', 0) | list
+       + ((_cic_seed.results | default([])) | selectattr('stdout', 'defined') | selectattr('stdout', 'equalto', 'busy') | list) }}
+  loop_control:
+    label: "{{ item.item }}"
+
+# Native messaging hosts run outside Chrome's sandbox when an extension asks. Record the ones present at apply time
+# (attended, by the owner) with their targets' SHA-256, so the chrome-native-hosts smoke check can warn on a new host
+# or a changed binary.
+- name: Record the browsers' native messaging hosts
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_facts.get('python', {}).get('executable', 'python3') }}"
+      - -I
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/browser-guard.py') }}"
+      - record
+      - "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/native-messaging-hosts.json"
+  environment:
+    HOME: "{{ ansible_facts['user_dir'] }}"
+  register: _nm_record
+  changed_when: _nm_record.stdout | trim == 'changed'
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: Warn when the native messaging hosts could not be recorded
+  ansible.builtin.debug:
+    msg: "WARNING: native messaging hosts not recorded: {{ _nm_record.stderr | default('') | trim | truncate(300) }}"
+  when:
+    - not ansible_check_mode
+    - _nm_record.rc | default(0) != 0

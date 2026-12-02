@@ -592,6 +592,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-claude-file-heredoc-guard.py' \
 	'.venv/bin/python3 -I scripts/test-claude-project-modes.py' \
 	'.venv/bin/python3 -I scripts/test-agent-trust.py' \
+	'.venv/bin/python3 -I scripts/test-browser-cli.py' \
 	'.venv/bin/python3 -I scripts/test-git-repos.py' \
 	'.venv/bin/python3 -I scripts/test-agent-getty.py' \
 	'.venv/bin/python3 -I scripts/test-chrome-bookmarks.py' \
