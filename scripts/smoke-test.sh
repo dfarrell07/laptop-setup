@@ -913,9 +913,23 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY && [[ "$EUID" -ne 0 ]]; then
     _chrome_out=$("${_chrome_py[@]}" prefs "$_chrome_spec" --check 2>&1) || true
     _chrome_status=$(grep -v '^chrome\.py: ' <<<"$_chrome_out" | head -1 || true)
     [[ $_chrome_status != running ]] && grep -qx 'personal-unknown' <<<"$_chrome_out" && _chrome_status=personal-unknown
+    # Search engines (files/chrome.py search): drift is reported under the same check
+    if [[ $_chrome_status == unchanged ]]; then
+      _chrome_search=$("${_chrome_py[@]}" search "$_chrome_spec" --check 2>/dev/null) || _chrome_search=error
+      _chrome_search=$(head -1 <<<"$_chrome_search")
+      case $_chrome_search in
+        unchanged|absent) ;;
+        changed|running|blocked) _chrome_status=search-$_chrome_search ;;
+        *) _chrome_status=search-unknown ;;
+      esac
+    fi
     case $_chrome_status in
       personal-unknown) record "chrome-profiles" "WARN" "cannot read Chrome's Local State, so no profile counts as personal: start and quit Chrome once, then make apply CHUNK=chrome" ;;
       unchanged) record "chrome-profiles" "PASS" ;;
+      search-changed) record "chrome-profiles" "WARN" "search engines differ: make apply CHUNK=chrome" ;;
+      search-running) record "chrome-profiles" "WARN" "search engines differ: quit Chrome, then make apply CHUNK=chrome" ;;
+      search-blocked) record "chrome-profiles" "WARN" "cannot read Chrome's search engines$_chrome_tcc" ;;
+      search-unknown) record "chrome-profiles" "WARN" "cannot check Chrome's search engines: make apply CHUNK=chrome shows why" ;;
       absent) record "chrome-profiles" "PASS" "no Chrome profile yet" ;;
       running) record "chrome-profiles" "WARN" "profile settings (zoom, color scheme, site settings) differ: quit Chrome, then make apply CHUNK=chrome" ;;
       changed) record "chrome-profiles" "WARN" "profile settings (zoom, color scheme, site settings) differ: make apply CHUNK=chrome" ;;
@@ -934,7 +948,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY && [[ "$EUID" -ne 0 ]]; then
     _chrome_out=$("${_chrome_py[@]}" policy "$_chrome_spec" 2>&1) || true
     if [[ "$_chrome_out" == ok ]]; then record "chrome-policy" "PASS"
     else record "chrome-policy" "WARN" "$(tr '\n' ';' <<<"$_chrome_out" | sed 's/;$//')"; fi
-    unset _chrome_out _chrome_tcc _chrome_status
+    unset _chrome_out _chrome_tcc _chrome_status _chrome_search
   fi
   unset _chrome_spec _chrome_py _chrome_app _c
 fi

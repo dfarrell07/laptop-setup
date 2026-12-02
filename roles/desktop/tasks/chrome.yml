@@ -29,6 +29,15 @@
       - _chrome_extensions | selectattr('install', 'defined') | map(attribute='install') | reject('boolean') | list
         | length == 0
       - _chrome_extensions | map(attribute='id') | unique | list | length == _chrome_extensions | length
+      # Search engines: a list of {name, keyword, url} (files/chrome.py checks the values)
+      - desktop_chrome_search_engines | default([]) is sequence
+        and desktop_chrome_search_engines | default([]) is not string
+        and desktop_chrome_search_engines | default([]) is not mapping
+      - desktop_chrome_search_engines_extra | default([]) is sequence
+        and desktop_chrome_search_engines_extra | default([]) is not string
+        and desktop_chrome_search_engines_extra | default([]) is not mapping
+      - (desktop_chrome_search_engines | default([]) + desktop_chrome_search_engines_extra | default([])) | reject('mapping')
+        | list | length == 0
       # Policy values files/chrome.py also checks, checked here too, before any policy file is written
       - _chrome_policy_items | selectattr('key', 'in', _chrome_bool_policies) | map(attribute='value')
         | reject('boolean') | list | length == 0
@@ -103,7 +112,8 @@
     fail_msg: >-
       desktop_chrome_page_zoom must be a whole percent from 25 to 500 (or ''), desktop_chrome_color_scheme dark, light,
       system or '', and every desktop_chrome_extensions(_extra) id a Chrome Web Store ID (32 letters a-p) listed once,
-      with install (if given) true or false, unquoted. In the policy maps {{ _chrome_bool_policies | join(', ') }}
+      with install (if given) true or false, unquoted; desktop_chrome_search_engines(_extra) lists of {name, keyword, url}.
+      In the policy maps {{ _chrome_bool_policies | join(', ') }}
       take true or false, SafeBrowsingProtectionLevel 0, 1 or 2, and RestoreOnStartup 1, 4 or 5. SECURITY: only these
       policies are written: {{ _chrome_supported_policies | join(', ') }} and DefaultSearchProvider*, with
       Search/Alternate/Suggest/NewTab URLs exactly a desktop_chrome_search_urls entry (roles/desktop/defaults/main.yml) and
@@ -420,11 +430,14 @@
           'color_scheme': desktop_chrome_color_scheme if _chrome_manage else '',
           'site_settings': desktop_chrome_site_settings if _chrome_manage else {},
           'default_site_settings': desktop_chrome_default_site_settings if _chrome_manage else {},
-          'extensions': _chrome_extensions} }}
+          'extensions': _chrome_extensions,
+          'search_engines': (desktop_chrome_search_engines + desktop_chrome_search_engines_extra)
+            if _chrome_manage else []} }}
     _chrome_helper: >-
       {{ [ansible_facts.get('python', {}).get('executable', 'python3'), '-I', '-c',
           lookup('ansible.builtin.file', role_path ~ '/files/chrome.py')] }}
     _chrome_prefs_status: "{{ _chrome_prefs.stdout_lines | default([]) | first | default('') }}"
+    _chrome_search_status: "{{ _chrome_search.stdout_lines | default([]) | first | default('') }}"
   block:
     # No secrets: the smoke checks and make chrome-extensions read the same file.
     - name: Write the Chrome settings for the helper
@@ -447,6 +460,29 @@
           WARNING: Chrome is running, so its profile settings (page zoom, color scheme, site settings) were not set:
           quit Chrome ({{ 'Cmd-Q' if is_macos else 'every window' }}), then run make apply CHUNK=chrome again.
       when: _chrome_prefs_status == 'running'
+
+    - name: Set Chrome's search engines in personal profiles
+      ansible.builtin.command:
+        argv: "{{ _chrome_helper + ['search', '-'] + (['--check'] if ansible_check_mode else []) }}"
+        stdin: "{{ _chrome_spec | to_json }}"
+      register: _chrome_search
+      changed_when: _chrome_search_status == 'changed'
+      check_mode: false
+
+    - name: Warn that Chrome's search engines cannot be set
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: Chrome's search engines were not set: {{ _chrome_search.stderr_lines | default([]) | last
+          | default('unknown reason') }}. A newer Chrome may have changed its Web Data; the other Chrome settings still
+          apply. Report it, or set desktop_chrome_search_engines: [] to stop trying.
+      when: _chrome_search_status == 'unsupported'
+
+    - name: Warn that Chrome must be closed to set its search engines
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: Chrome is running, so its search engines were not set: quit Chrome ({{ 'Cmd-Q' if is_macos else
+          'every window' }}), then run make apply CHUNK=chrome again.
+      when: _chrome_search_status == 'running' and _chrome_prefs_status != 'running'
 
     - name: Warn that Chrome's data cannot be read
       ansible.builtin.debug:

@@ -489,6 +489,255 @@ class ChromeHelperTests(unittest.TestCase):
         self.assertEqual(self.out('prefs'), 'unchanged')  # Chrome kept every value when it rewrote the file
 
 
+    # --- search engines (personal profiles' Web Data) ---
+    WEB_DATA_SCHEMA = (  # Chrome 157/158's keywords table
+        'CREATE TABLE keywords (id INTEGER PRIMARY KEY,short_name VARCHAR NOT NULL,keyword VARCHAR NOT NULL,'
+        'favicon_url VARCHAR NOT NULL,url VARCHAR NOT NULL,safe_for_autoreplace INTEGER,originating_url VARCHAR,'
+        'date_created INTEGER DEFAULT 0,usage_count INTEGER DEFAULT 0,input_encodings VARCHAR,suggest_url VARCHAR,'
+        'prepopulate_id INTEGER DEFAULT 0,created_by_policy INTEGER DEFAULT 0,last_modified INTEGER DEFAULT 0,'
+        'sync_guid VARCHAR,alternate_urls VARCHAR,image_url VARCHAR,search_url_post_params VARCHAR,'
+        'suggest_url_post_params VARCHAR,image_url_post_params VARCHAR,new_tab_url VARCHAR,last_visited INTEGER DEFAULT 0,'
+        ' created_from_play_api INTEGER DEFAULT 0, is_active INTEGER DEFAULT 0, starter_pack_id INTEGER DEFAULT 0,'
+        ' enforced_by_policy INTEGER DEFAULT 0, featured_by_policy INTEGER DEFAULT 0, url_hash BLOB)')
+    WIKI = {'name': 'Wikipedia', 'keyword': 'wiki', 'url': 'https://en.wikipedia.org/w/index.php?search={searchTerms}'}
+    YT = {'name': 'YouTube', 'keyword': 'y', 'url': 'https://www.youtube.com/results?search_query={searchTerms}'}
+
+    def web_data(self, name, rows=()):
+        import sqlite3
+        con = sqlite3.connect(self.data / name / 'Web Data')
+        con.execute(self.WEB_DATA_SCHEMA)
+        for row in rows:  # (keyword, name, url, prepopulate_id, guid[, safe_for_autoreplace])
+            con.execute("INSERT INTO keywords (keyword, short_name, url, favicon_url, prepopulate_id, sync_guid, "
+                        "safe_for_autoreplace, is_active, url_hash) VALUES (?, ?, ?, '', ?, ?, ?, 1, x'01')",
+                        (*row, 0) if len(row) == 5 else row)
+        con.commit()
+        con.close()
+
+    def engines(self, name):
+        import sqlite3
+        con = sqlite3.connect(self.data / name / 'Web Data')
+        try:
+            return {kw: (n, u, h) for kw, n, u, h in con.execute('SELECT keyword, short_name, url, url_hash FROM keywords')}
+        finally:
+            con.close()
+
+    def test_search_engines_go_into_personal_profiles_only(self):
+        self.profile('Default', {}, consumer())
+        self.profile('Profile 1', {}, WORK)
+        self.web_data('Default', [('google.com', 'Google', 'https://www.google.com/search?q={searchTerms}', 1, 'G')])
+        self.web_data('Profile 1')
+        self.assertEqual(self.out('search', '--check', search_engines=[self.WIKI, self.YT]), 'changed')
+        self.assertNotIn('wiki', self.engines('Default'))  # check mode writes nothing
+        self.assertEqual(self.out('search'), 'changed')
+        have = self.engines('Default')
+        self.assertEqual(have['wiki'][:2], ('Wikipedia', self.WIKI['url']))
+        self.assertEqual(have['y'][:2], ('YouTube', self.YT['url']))
+        self.assertEqual(have['google.com'][2], b'\x01')  # other rows untouched
+        self.assertEqual(self.engines('Profile 1'), {})  # a work profile is left alone
+        bak = self.data / 'Default' / 'Web Data.laptop-setup-bak'
+        self.assertEqual(bak.stat().st_mode & 0o777, 0o600)
+        import sqlite3
+        con = sqlite3.connect(bak)
+        self.assertEqual([r[0] for r in con.execute('SELECT keyword FROM keywords')], ['google.com'])  # before the write
+        con.close()
+        self.assertEqual(self.out('search'), 'unchanged')
+        record = json.loads((self.state / 'chrome-search-engines.json').read_text())
+        self.assertEqual(sorted(record['Default']), ['wiki', 'y'])
+
+    def test_search_engines_removed_only_when_the_helper_added_them(self):
+        self.profile('Default', {}, consumer())
+        self.web_data('Default', [('WIKI', 'Old wiki', 'http://en.wikipedia.org/?q={searchTerms}', 0, 'USER')])
+        self.assertEqual(self.out('search', search_engines=[self.WIKI, self.YT]), 'changed')
+        have = self.engines('Default')
+        self.assertEqual(have['WIKI'][:2], ('Wikipedia', self.WIKI['url']))  # the user's row changed, case-insensitively
+        self.assertIsNone(have['WIKI'][2])  # its URL hash no longer matched the URL, so it is cleared
+        self.assertNotIn('wiki', have)
+        self.assertEqual(self.out('search', search_engines=[]), 'changed')
+        have = self.engines('Default')
+        self.assertIn('WIKI', have)  # the user's engine stays
+        self.assertNotIn('y', have)  # the helper's goes
+        self.assertEqual(self.out('search'), 'unchanged')
+
+    def test_search_engines_record_waits_while_a_profile_is_not_personal(self):
+        self.profile('Default', {}, consumer())
+        self.web_data('Default')
+        self.assertEqual(self.out('search', search_engines=[self.YT]), 'changed')
+        state = json.loads((self.data / 'Local State').read_text())
+        state['profile']['info_cache']['Default'] = WORK
+        (self.data / 'Local State').write_text(json.dumps(state))
+        self.assertEqual(self.out('search', search_engines=[]), 'unchanged')
+        self.assertIn('y', self.engines('Default'))
+        state['profile']['info_cache']['Default'] = consumer()
+        (self.data / 'Local State').write_text(json.dumps(state))
+        self.assertEqual(self.out('search'), 'changed')
+        self.assertNotIn('y', self.engines('Default'))
+
+    def test_search_engines_never_written_while_chrome_runs(self):
+        self.profile('Default', {}, consumer())
+        self.web_data('Default')
+        os.symlink(f'{socket.gethostname()}-{os.getpid()}', self.data / 'SingletonLock')
+        self.assertEqual(self.out('search', search_engines=[self.YT]), 'running')
+        self.assertEqual(self.engines('Default'), {})
+
+    def test_search_engines_unknown_schema_is_reported_not_a_failure(self):
+        import sqlite3
+        self.profile('Default', {}, consumer())
+        con = sqlite3.connect(self.data / 'Default' / 'Web Data')
+        con.execute('CREATE TABLE keywords (id INTEGER PRIMARY KEY, keyword VARCHAR)')  # a schema without our columns
+        con.commit()
+        con.close()
+        code, out, err = self.run_helper('search', search_engines=[self.YT])
+        self.assertEqual((code, out), (0, 'unsupported'), err)
+        self.assertIn('no such column', err)
+        os.symlink(f'{socket.gethostname()}-{os.getpid()}', self.data / 'SingletonLock')  # Chrome mid-write: retry later
+        self.assertEqual(self.out('search'), 'running')
+
+    def test_search_engines_bad_entries_fail_closed(self):
+        self.profile('Default', {}, consumer())
+        self.web_data('Default')
+        bad = [
+            [{**self.YT, 'url': 'http://www.youtube.com/results?search_query={searchTerms}'}],  # not https
+            [{**self.YT, 'url': 'https://www.youtube.com/'}],  # no {searchTerms}
+            [{**self.YT, 'url': 'https://x.example/s?q={searchTerms}&api_key=abc'}],  # credential parameter
+            [self.YT, {**self.WIKI, 'keyword': 'Y'}],  # repeated keyword
+            [{**self.YT, 'keyword': '@tabs'}],  # Chrome's starter-pack namespace
+            [{**self.YT, 'keyword': 'two words'}],
+            [{**self.YT, 'extra': 1}],
+            {'y': self.YT},
+            [{**self.YT, 'url': 'https://x.example/s?q={searchTerms}&client_secret=abc'}],
+            [{**self.YT, 'url': 'https://x.example/s?q={searchTerms}&private_token=abc'}],
+            [{**self.YT, 'url': 'https://x.example/s?q={searchTerms}#access_token=abc'}],
+            [{**self.YT, 'url': 'https://x.example/token/abc/?q={searchTerms}'}],
+            [{**self.YT, 'url': 'https://x.example:99999/?q={searchTerms}'}],
+            [{**self.YT, 'url': 'https://-/?q={searchTerms}'}],
+            [{**self.YT, 'url': '{google:baseURL}search?q={searchTerms}'}],
+            [{**self.YT, 'url': 'https://x.example/{google:baseURL}?q={searchTerms}'}],
+            [{**self.YT, 'keyword': 'Y'}],  # Chrome lowercases keywords
+            [{**self.YT, 'keyword': 'http://x'}],
+            [{**self.YT, 'keyword': 'www.youtube'}],
+            [{**self.YT, 'keyword': 'y\u200b'}],  # zero-width space
+            [{**self.YT, 'name': 'You\u202eTube'}],  # bidi override
+        ]
+        for engines in bad:
+            code, out, err = self.run_helper('search', search_engines=engines)
+            self.assertNotEqual(code, 0, engines)
+            self.assertIn('search_engines', err)
+        self.assertEqual(self.engines('Default'), {})
+
+    def test_search_engines_unchanged_while_chrome_holds_the_database(self):
+        import sqlite3
+        self.profile('Default', {}, consumer())
+        self.web_data('Default')
+        self.assertEqual(self.out('search', search_engines=[self.YT]), 'changed')
+        os.symlink(f'{socket.gethostname()}-{os.getpid()}', self.data / 'SingletonLock')
+        lock = sqlite3.connect(self.data / 'Default' / 'Web Data')
+        lock.execute('BEGIN EXCLUSIVE')  # as a running Chrome holds it
+        try:
+            self.assertEqual(self.out('search'), 'unchanged')
+            self.assertEqual(self.out('search', search_engines=[]), 'running')  # a change is pending
+            self.assertEqual(self.out('search', search_engines=[], personal_domains=[]), 'unchanged')
+        finally:
+            lock.rollback()
+            lock.close()
+
+    def test_search_engines_duplicates_builtins_and_replaceable_rows(self):
+        self.profile('Default', {'default_search_provider': {'guid': 'DEFAULT'}}, consumer())
+        self.web_data('Default', [
+            ('y', 'User YouTube', self.YT['url'], 0, 'USER'),   # the user's row comes first
+            ('y', 'YouTube', self.YT['url'], 0, 'MINE'),
+            ('g', 'Google', 'https://www.google.com/search?q={searchTerms}', 1, 'BUILTIN'),
+            ('flickr.com', 'Flickr', 'https://www.flickr.com/search/?text={searchTerms}', 0, 'AUTO', 1),  # same but replaceable
+            ('wiki', 'Wikipedia', self.WIKI['url'], 0, 'DEFAULT'),
+        ])
+        state = self.state / 'chrome-search-engines.json'
+        self.state.mkdir()
+        state.write_text(json.dumps({'Default': {'y': 'MINE', 'wiki': 'DEFAULT'}}))
+        flickr = {'name': 'Flickr', 'keyword': 'flickr.com', 'url': 'https://www.flickr.com/search/?text={searchTerms}'}
+        google = {'name': 'Mine', 'keyword': 'g', 'url': 'https://example.com/?q={searchTerms}'}
+        code, out, err = self.run_helper('search', search_engines=[self.YT, flickr, google])
+        self.assertEqual((code, out), (0, 'changed'), err)
+        self.assertIn("'g' is a built-in", err)  # no duplicate of a built-in keyword
+        import sqlite3
+        con = sqlite3.connect(self.data / 'Default' / 'Web Data')
+        rows = sorted(con.execute('SELECT keyword, sync_guid, short_name, url, safe_for_autoreplace FROM keywords'))
+        con.close()
+        self.assertEqual([r[:2] for r in rows], [('flickr.com', 'AUTO'), ('g', 'BUILTIN'), ('wiki', 'DEFAULT'),
+                                                 ('y', 'MINE'), ('y', 'USER')])  # the default engine is never removed
+        self.assertEqual(rows[0][3:], (flickr['url'], 0))  # no longer replaceable by Chrome
+        record = json.loads(state.read_text())['Default']
+        self.assertEqual(record, {'y': 'MINE', 'wiki': 'DEFAULT'})  # the helper's own row stays recorded
+        self.assertEqual(self.out('search'), 'unchanged')
+        other_wiki = {**self.WIKI, 'name': 'Other', 'url': 'https://other.example/?q={searchTerms}'}
+        self.assertEqual(self.out('search', search_engines=[self.YT, flickr, other_wiki]), 'unchanged')
+        con = sqlite3.connect(self.data / 'Default' / 'Web Data')
+        self.assertEqual(con.execute("SELECT url FROM keywords WHERE keyword = 'wiki'").fetchone()[0], self.WIKI['url'])
+        con.close()  # the default engine's row is never changed
+
+    @unittest.skipUnless(CHROME and shutil.which('node'), 'google-chrome or node not installed')
+    def test_chrome_lists_the_search_engines_the_helper_writes(self):
+        """Chrome 157/158 keep a keyed hash of each engine's URL; a row the helper adds has none. Chrome must still load
+        it: its settings backend (getSearchEnginesList, over DevTools) lists it."""
+        self.chrome('about:blank')  # creates Default and its Web Data
+        state = json.loads((self.data / 'Local State').read_text())
+        state.setdefault('profile', {}).setdefault('info_cache', {}).setdefault('Default', {}).update(consumer())
+        (self.data / 'Local State').write_text(json.dumps(state))
+        self.assertEqual(self.out('search', search_engines=[self.WIKI]), 'changed')
+        port = socket.socket()
+        port.bind(('127.0.0.1', 0))
+        number = port.getsockname()[1]
+        port.close()
+        home = self.root / 'home'
+        env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / '.config'), XDG_CACHE_HOME=str(home / '.cache'))
+        chrome = subprocess.Popen([CHROME, f'--user-data-dir={self.data}', '--headless', '--no-first-run', '--disable-gpu',
+                                   '--password-store=basic', '--use-mock-keychain', f'--remote-debugging-port={number}',
+                                   'about:blank'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  start_new_session=True)
+        try:
+            script = self.root / 'list.mjs'
+            script.write_text(NODE_LIST_ENGINES)
+            out = subprocess.run(['node', str(script), str(number)], capture_output=True, text=True, timeout=60)
+        finally:
+            os.killpg(chrome.pid, signal.SIGKILL)
+            chrome.wait()
+        self.assertEqual(out.returncode, 0, out.stderr[-500:])
+        self.assertIn('wiki|Wikipedia', json.loads(out.stdout.strip().splitlines()[-1]))
+        self.assertEqual(self.out('search'), 'unchanged')  # Chrome kept the row when it ran
+        import sqlite3
+        con = sqlite3.connect(self.data / 'Default' / 'Web Data')
+        guid = con.execute("SELECT sync_guid FROM keywords WHERE keyword = 'wiki'").fetchone()[0]
+        con.close()
+        self.assertEqual(json.loads((self.state / 'chrome-search-engines.json').read_text())['Default']['wiki'], guid)
+
+
+# Lists the keywords Chrome's settings page backend reports, through the DevTools protocol (Node 22+: fetch, WebSocket)
+NODE_LIST_ENGINES = r"""
+const port = process.argv[2];
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let targets;
+for (let i = 0; i < 100 && !targets; i++) {
+  try { targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); } catch { await sleep(200); }
+}
+const ws = new WebSocket(targets.find(t => t.type === 'page').webSocketDebuggerUrl);
+await new Promise(r => { ws.onopen = r; });
+let id = 0;
+const pending = {};
+ws.onmessage = m => { const d = JSON.parse(m.data); if (pending[d.id]) { pending[d.id](d); delete pending[d.id]; } };
+const call = (method, params = {}) => new Promise(r => { pending[++id] = r; ws.send(JSON.stringify({ id, method, params })); });
+await call('Page.navigate', { url: 'chrome://settings/searchEngines' });
+let value;
+for (let i = 0; i < 40 && !Array.isArray(value); i++) {
+  await sleep(250);
+  const r = await call('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression:
+    "import('chrome://resources/js/cr.js').then(m => m.sendWithPromise('getSearchEnginesList')).then(l => " +
+    "[...(l.defaults || []), ...(l.others || []), ...(l.actives || []), ...(l.extensions || [])]" +
+    ".map(e => e.keyword + '|' + e.name))" });
+  value = r.result && r.result.result && r.result.result.value;
+}
+console.log(JSON.stringify(value || []));
+ws.close();
+process.exit(0);
+"""
+
 
 class SmokeAloneTests(unittest.TestCase):
     @unittest.skipUnless(os.path.exists('/opt/google/chrome/chrome') or os.path.exists('/Applications/Google Chrome.app'),
@@ -505,6 +754,32 @@ class SmokeAloneTests(unittest.TestCase):
                                  capture_output=True, text=True, timeout=300, env=dict(os.environ, HOME=str(home)))
         self.assertIn('chrome-policy', out.stdout, out.stderr[-500:])
         self.assertIn('helper missing', out.stdout)
+
+    @unittest.skipUnless(os.path.exists('/opt/google/chrome/chrome') or os.path.exists('/Applications/Google Chrome.app'),
+                         'Chrome not installed')
+    def test_search_engine_drift_or_errors_are_not_a_pass(self):
+        """chrome-profiles: settings in sync but search engines differ, cannot be read, or the helper fails: WARN."""
+        cases = [('print("changed")', 'search engines differ'), ('sys.exit(3)', "cannot check Chrome's search"),
+                 ('print("unchanged")', None)]
+        for search, want in cases:
+            with self.subTest(search=search), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp) / 'home'
+                (home / '.config/laptop-setup').mkdir(parents=True)
+                (home / '.config/laptop-setup/chrome.json').write_text('{}')
+                (Path(tmp) / 'scripts').mkdir()
+                shutil.copy(ROOT / 'scripts/smoke-test.sh', Path(tmp) / 'scripts/smoke-test.sh')
+                helper = Path(tmp) / 'roles/desktop/files/chrome.py'
+                helper.parent.mkdir(parents=True)
+                helper.write_text('import sys\ncmd = sys.argv[1]\nif cmd == "search":\n    ' + search
+                                  + '\nelif cmd == "prefs":\n    print("unchanged")\nelse:\n    print("ok")\n')
+                out = subprocess.run(['bash', str(Path(tmp) / 'scripts/smoke-test.sh'), '--only', 'chrome-profiles'],
+                                     capture_output=True, text=True, timeout=300, env=dict(os.environ, HOME=str(home)))
+                line = next((l for l in out.stdout.splitlines() if 'chrome-profiles' in l), '')
+                if want:
+                    self.assertIn('WARN', line, out.stdout[-800:])
+                    self.assertIn(want, line)
+                else:
+                    self.assertIn('PASS', line, out.stdout[-800:])
 
     def test_chunk_enabled_reads_rollout_enable(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
@@ -639,7 +914,9 @@ class ShippedTaskTests(unittest.TestCase):
         check = self.task('Check the declared Chrome settings')
         env = dict(os.environ, ANSIBLE_STDOUT_CALLBACK='default')
         base = {'desktop_chrome_page_zoom': 80, 'desktop_chrome_color_scheme': 'dark', 'role_path': str(ROOT / 'roles/desktop'),
-                '_chrome_policies': self.defaults['desktop_chrome_policies_recommended'], '_chrome_policies_enforced': {}}
+                '_chrome_policies': self.defaults['desktop_chrome_policies_recommended'], '_chrome_policies_enforced': {},
+                'desktop_chrome_search_engines': self.defaults['desktop_chrome_search_engines'],
+                'desktop_chrome_search_engines_extra': []}
         ok = [{'id': UBOL}, {'id': BITWARDEN, 'install': False}]
         cases = [(ok, {}, 0), ([{'id': UBOL, 'install': 'false'}], {}, 2), ([{'id': UBOL + '\n'}], {}, 2),
                  ([{'id': 7}], {}, 2), ([{'id': 'a' * 32}], {}, 2),  # not in desktop_chrome_extensions_allowed
@@ -647,7 +924,10 @@ class ShippedTaskTests(unittest.TestCase):
                  (ok, {'_chrome_policies_enforced': {'SafeBrowsingProtectionLevel': True}}, 2),
                  (ok, {'_chrome_policies_enforced': {'RestoreOnStartup': 6}}, 2),
                  (ok, {'_chrome_policies': {'PasswordManagerEnabled': 'false'}}, 2),
-                 (ok, {'_chrome_policies_enforced': {'RestoreOnStartup': 4, 'BlockThirdPartyCookies': False}}, 0)]
+                 (ok, {'_chrome_policies_enforced': {'RestoreOnStartup': 4, 'BlockThirdPartyCookies': False}}, 0),
+                 (ok, {'desktop_chrome_search_engines_extra': 'wiki'}, 2),  # not a list
+                 (ok, {'desktop_chrome_search_engines_extra': {'keyword': 'x'}}, 2),
+                 (ok, {'desktop_chrome_search_engines_extra': ['https://x.example/?q={searchTerms}']}, 2)]
         for extensions, extra, rc in cases:
             with self.subTest(extensions=extensions, extra=extra), tempfile.TemporaryDirectory() as tmp:
                 play = Path(tmp) / 'p.yml'

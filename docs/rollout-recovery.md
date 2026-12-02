@@ -317,6 +317,12 @@ open until you are done. To undo:
   `/Library/Application Support/Google/Chrome/External Extensions` (macOS). Undo: `desktop_chrome_manage: false` and
   `desktop_chrome_page_zoom: ''`, then `make apply CHUNK=chrome` removes the policy and extension files: Chrome uninstalls those extensions,
   with their local data, at its next start. Preferences stay as set until changed in Chrome's Settings.
+  Search engines (`desktop_chrome_search_engines`): rows in each personal profile's `Web Data` (`keywords`), the previous file
+  kept as `Web Data.laptop-setup-bak`, and the record `~/.config/laptop-setup/chrome-search-engines.json`. Undo while
+  management is still on: `desktop_chrome_search_engines: []` and `make apply CHUNK=chrome` (Chrome quit) removes the engines
+  the role added; turning management off first leaves them (no profile counts as personal then). By hand: Settings > Search
+  engine > Manage search engines. Last resort: `Web Data.laptop-setup-bak` holds the file as it was before the latest change
+  only, and copying it over `Web Data` (Chrome closed) also reverts everything else in it (autofill entries, addresses).
 - **Undo:** see above; `Preferences.laptop-setup-bak` beside each profile's `Preferences` holds it as it was before the latest change.
 
 ## login_shell
