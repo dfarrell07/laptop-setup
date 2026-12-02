@@ -12,6 +12,15 @@
       an unlocked desktop. Set display_timeout > lock_timeout in config.yml.
   when: desktop_environment in ['sway', 'i3']
 
+# A typo must not silently pick a border style: '| bool' of junk is false (no title bars).
+- name: Assert desktop_wm_titlebars is a boolean
+  ansible.builtin.assert:
+    that: >-
+      desktop_wm_titlebars is boolean or
+      (desktop_wm_titlebars is string and desktop_wm_titlebars | lower in ['true', 'false', 'yes', 'no'])
+    fail_msg: "desktop_wm_titlebars must be true or false (got {{ desktop_wm_titlebars | string | truncate(40) }})."
+  when: desktop_environment in ['sway', 'i3']
+
 # desktop_wm_browser and desktop_terminal go into the sway/i3 exec lines and environment.d (TERMINAL=): a known name only
 # (no paths, so no shells, sudo or env), as on macOS (scripts/parse-config.py --policy checks the same).
 - name: Assert the browser and terminal are known commands (Linux)

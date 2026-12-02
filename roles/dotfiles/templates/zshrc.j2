@@ -17,6 +17,15 @@ if [[ -n "${SSH_CONNECTION:-}" ]]; then
 else
   ZSH_THEME_TERM_TITLE_IDLE="%~"
 fi
+# Inside tmux oh-my-zsh sends only screen's window-name escape, which tmux ignores (allow-rename is off), so the pane
+# title stayed the hostname. Set the pane title instead (OSC 2): tmux.conf's set-titles passes it to the terminal.
+if [[ -n "${TMUX:-}" ]] && (( $+functions[title] )); then
+  title() {
+    setopt localoptions nopromptsubst
+    : ${2=$1}
+    print -Pn "\e]2;${2:q}\a"
+  }
+fi
 
 # --- Environment ---
 export EDITOR=vim

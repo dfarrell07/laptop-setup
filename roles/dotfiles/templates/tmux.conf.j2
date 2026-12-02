@@ -18,6 +18,11 @@ set -ga update-environment "WAYLAND_DISPLAY"
 set -ga update-environment "XDG_RUNTIME_DIR"
 {% endif %}
 
+# Terminal (window title bar) title: the active pane's title, which programs set with OSC 0/2: Claude Code its
+# session name, zsh (zshrc) the directory or the running command.
+set -g set-titles on
+set -g set-titles-string "#{pane_title}"
+
 # Reduce escape sequence ambiguity (default 500ms is too slow)
 set -s escape-time 10
 

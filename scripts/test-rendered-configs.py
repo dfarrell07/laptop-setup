@@ -53,6 +53,12 @@ CASES = {
     'sway': ('roles/desktop/templates/sway.config.j2', {}),
     'swaylock': ('roles/desktop/templates/swaylock.config.j2', {}),
     'i3': ('roles/desktop/templates/i3.config.j2', {}),
+    'sway_pixel': ('roles/desktop/templates/sway.config.j2', {'desktop_wm_titlebars': False}),
+    'i3_pixel': ('roles/desktop/templates/i3.config.j2', {'desktop_wm_titlebars': False}),
+    'tmux': ('roles/dotfiles/templates/tmux.conf.j2', {}),
+    'zshrc': ('roles/dotfiles/templates/zshrc.j2', {
+        'packages_gotoolchain': 'local', 'notes_repo_path': '/nonexistent/notes',
+        'claude_runtime_config_dir': '/nonexistent/rt', 'claude_work_config_dir': '/nonexistent/w'}),
     'i3status': ('roles/desktop/templates/i3status.conf.j2', {}),
     'i3status_clocks': ('roles/desktop/templates/i3status.conf.j2', {
         'desktop_i3status_timezones': TEAM_CLOCKS, 'desktop_i3status_cpu_temp_max': 100,
@@ -888,6 +894,58 @@ class RenderedConfigTests(unittest.TestCase):
                                            'wifi', 'time', 'tz.0', 'tz.1'])
             self.assertEqual(re.findall(r'--add item (ws\.\S+) left', log.read_text()),
                              [f'ws.{w}' for w in [*range(1, 11), 'S']])
+
+    def test_wm_title_bars_on_every_window_unless_turned_off(self):
+        """desktop_wm_titlebars (default true): normal borders keep a title bar on a lone or split window; false: pixel."""
+        defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
+        self.assertIs(defaults['desktop_wm_titlebars'], True)
+        for wm in ('sway', 'i3'):
+            for name, style in ((wm, 'normal'), (wm + '_pixel', 'pixel')):
+                with self.subTest(config=name):
+                    lines = self.read(name).splitlines()
+                    self.assertEqual([line for line in lines if re.match(r'default(_floating)?_border ', line)],
+                                     [f'default_border {style} 1', f'default_floating_border {style} 1'])
+                    # no per-window rule takes the title bar away again
+                    self.assertEqual([line for line in lines if re.search(r'\bborder (pixel|none)\b', line)], [])
+        if shutil.which('sway'):
+            for name in ('sway', 'sway_pixel'):
+                with self.subTest(validate=name), tempfile.TemporaryDirectory() as runtime:
+                    result = subprocess.run(['sway', '-C', '-c', str(self.out / name)], capture_output=True, text=True,
+                                            timeout=30, env=dict(os.environ, XDG_RUNTIME_DIR=runtime,
+                                                                 WLR_BACKENDS='headless', WLR_RENDERER='pixman'))
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_tmux_passes_the_pane_title_to_the_terminal(self):
+        """The window title bar shows the active pane's title: Claude Code's session name, or zsh's directory or command."""
+        tmux = self.read('tmux').splitlines()
+        self.assertIn('set -g set-titles on', tmux)
+        self.assertIn('set -g set-titles-string "#{pane_title}"', tmux)
+        zshrc = self.read('zshrc')
+        block = re.search(r'^if \[\[ -n "\$\{TMUX:-\}" \]\] .*?^fi$', zshrc, re.M | re.S)
+        self.assertIsNotNone(block, 'zshrc sets the tmux pane title')
+        if not (shutil.which('tmux') and shutil.which('zsh')):
+            self.skipTest('tmux or zsh not installed')
+        with tempfile.TemporaryDirectory() as name:
+            work = Path(name)
+            (work / 'tmux.conf').write_text(self.read('tmux'))
+            # oh-my-zsh's title stands in for the real one (not installed here): screen's escape, which tmux ignores
+            (work / 'title.zsh').write_text(
+                'title() { print -Pn "\\ek${1:q}\\e\\\\"; }\n' + block.group(0) + '\n'
+                'cd / && title "%15<..<%~%<<" "%~"\nprint -n ready > ready\nsleep 30\n')
+            server = ['tmux', '-L', f'test-titles-{os.getpid()}', '-f', str(work / 'tmux.conf')]
+            env = {k: v for k, v in os.environ.items() if k != 'TMUX'}
+            subprocess.run(server + ['new-session', '-d', '-c', name, f'zsh -f {work / "title.zsh"}'],
+                           check=True, env=env, timeout=30)
+            try:
+                for _ in range(100):
+                    if (work / 'ready').exists():
+                        break
+                    time.sleep(0.1)
+                title = subprocess.run(server + ['display-message', '-p', '#{set-titles} #{pane_title}'],
+                                       capture_output=True, text=True, check=True, env=env, timeout=30).stdout
+                self.assertEqual(title.strip(), '1 /')
+            finally:
+                subprocess.run(server + ['kill-server'], capture_output=True, env=env, timeout=30)
 
     def test_sway_lock_and_idle_policy(self):
         sway = self.read('sway')
