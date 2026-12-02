@@ -1,0 +1,78 @@
+---
+# roles/common/tasks/rootless_podman.yml
+# Rootless podman prerequisites: subuid/subgid ranges and session lingering for the provisioning user.
+# Imported by two chunks: containers (roles/containers/tasks/main.yml, which needs them first) and sys_signin
+# (roles/system/tasks/account_hardening.yml). Both apply the same rules, so either order is idempotent.
+# Root-only: the importer runs these with become and the `become` tag.
+# An SSSD/IdM account is not in /etc/passwd, so useradd never wrote its subuid/subgid entries.
+#
+# A user who already has a range (by name or UID; useradd allocates one for local accounts) keeps it untouched:
+# rewriting it would orphan the files in existing rootless storage. A user without one gets 65536 IDs starting at the
+# highest end of any existing range (at least 165536), so the new range overlaps none.
+# _rootless_podman_files and _rootless_podman_linger exist for scripts/test-podman-distrobox.py only.
+- name: Ensure rootless podman prerequisites for user
+  when:
+    - is_linux
+    - real_user_id | default('') | length > 0
+    - not csb_rhel  # CSB: intentionally NOT not csb_detected — hybrid Fedora CSB dev machines need rootless
+      # Podman (kind/OVN-K/DOCKER_HOST in dotfiles); only RHEL CSB (csb_rhel=true) has Satellite/SCAP
+      # managing subuid/subgid ranges where overwriting would create an IT drift loop
+    - not system_is_container  # subuid/subgid writes + loginctl enable-linger crash Debian 13 container PID 1
+  block:
+    - name: Look up the user's UID (subordinate ID files may name it by number)
+      ansible.builtin.command:
+        argv: [id, -u, "{{ real_user_id }}"]
+      register: _rootless_podman_uid
+      changed_when: false
+      failed_when: false
+      check_mode: false  # read-only probe
+
+    - name: Read the subordinate ID files
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop: "{{ _rootless_podman_files | default(['/etc/subuid', '/etc/subgid']) }}"
+      register: _rootless_podman_subids
+      failed_when: false  # absent on a fresh system: created below
+
+    - name: Add a subordinate ID range for the user where it has none
+      ansible.builtin.lineinfile:
+        path: "{{ item.item }}"
+        line: "{{ real_user_id }}:{{ _start }}:65536"
+        create: true
+        mode: "0644"
+      loop: "{{ _rootless_podman_subids.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      vars:
+        _entries: >-
+          {{ (item.content | default('') | b64decode).splitlines() | map('trim')
+             | select('match', '^[^#:]+:[0-9]+:[0-9]+$') | list }}
+        _owners: "{{ [real_user_id, _rootless_podman_uid.stdout | default('') | trim] | select | list }}"
+        _has_range: >-
+          {{ _entries | map('regex_replace', ':.*$', '') | select('in', _owners) | list | length > 0 }}
+        _start: >-
+          {%- set ns = namespace(top=165536) -%}
+          {%- for entry in _entries -%}
+          {%- set f = entry.split(':') -%}
+          {%- if f[1] | int + f[2] | int > ns.top -%}{%- set ns.top = f[1] | int + f[2] | int -%}{%- endif -%}
+          {%- endfor -%}
+          {{ ns.top }}
+      when: not (_has_range | bool)
+
+    - name: Enable session lingering for rootless podman socket persistence
+      ansible.builtin.command:
+        argv: [loginctl, enable-linger, "{{ real_user_id }}"]
+        creates: /var/lib/systemd/linger/{{ real_user_id }}
+      register: _linger_result
+      failed_when: false
+      when: _rootless_podman_linger | default(true)
+      # Without linger, systemd kills the user session (and podman.socket) when the
+      # provisioning SSH session ends. DOCKER_HOST in dotfiles points to the socket.
+
+- name: Warn if Enable session lingering failed
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: loginctl enable-linger {{ real_user_id }} exited
+      {{ _linger_result.rc | default('skipped') }} —
+      rootless podman socket may not persist after session end; DOCKER_HOST will stop working
+  when: (_linger_result is defined) and (_linger_result.rc | default(0) != 0)

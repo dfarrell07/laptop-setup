@@ -129,8 +129,8 @@ skipped on CSB hosts. Diagnose with `resolvectl status` and `resolvectl query ex
 ## Containers and OVN-K / Submariner
 
 - **Rootless podman `newuidmap` / "not enough IDs":** `/etc/subuid` and `/etc/subgid` lack your user. The system role writes
-  `<user>:165536:165536` except on RHEL CSB; there (or if `sys_signin` is off) run
-  `echo "$USER:165536:165536" | sudo tee -a /etc/subuid /etc/subgid` or ask IT, then check `podman unshare cat /proc/self/uid_map`.
+  a non-overlapping `<user>:<start>:65536` range (`containers` and `sys_signin` chunks) where the user has none, except on RHEL CSB;
+  there run `echo "$USER:165536:65536" | sudo tee -a /etc/subuid /etc/subgid` (after checking it overlaps no other line) or ask IT, then check `podman unshare cat /proc/self/uid_map`.
 - **`kind` run through `make` in the OVN-K/Submariner repos (their own target, not one here) uses Docker or cannot reach Podman:**
   `make` runs `sh`, not zsh, so `.zshrc` exports are not seen. Set `containers_environment_d_enabled: true` (default false), run
   `make containers`, log out and in. It writes `~/.config/environment.d/containers.conf` (`DOCKER_HOST`,

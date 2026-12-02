@@ -266,46 +266,9 @@
     - _chage_result.rc | default(0) != 0
 
 # --- Rootless container prerequisites (subuid/subgid for podman) ---
-- name: Ensure rootless podman prerequisites for user
-  when:
-    - real_user_id | length > 0
-    - not csb_rhel  # CSB: intentionally NOT not csb_detected — hybrid Fedora CSB dev machines need rootless
-      # Podman (kind/OVN-K/DOCKER_HOST in dotfiles); only RHEL CSB (csb_rhel=true) has Satellite/SCAP
-      # managing subuid/subgid ranges where overwriting would create an IT drift loop
-    - not system_is_container  # subuid/subgid writes + loginctl enable-linger crash Debian 13 container PID 1
-  block:
-    - name: Ensure subuid entry exists for user
-      ansible.builtin.lineinfile:
-        path: /etc/subuid
-        regexp: "^{{ real_user_id }}:"
-        line: "{{ real_user_id }}:165536:165536"
-        create: true
-        mode: "0644"
-
-    - name: Ensure subgid entry exists for user
-      ansible.builtin.lineinfile:
-        path: /etc/subgid
-        regexp: "^{{ real_user_id }}:"
-        line: "{{ real_user_id }}:165536:165536"
-        create: true
-        mode: "0644"
-
-    - name: Enable session lingering for rootless podman socket persistence
-      ansible.builtin.command:
-        argv: [loginctl, enable-linger, "{{ real_user_id }}"]
-        creates: /var/lib/systemd/linger/{{ real_user_id }}
-      register: _linger_result
-      failed_when: false
-      # Without linger, systemd kills the user session (and podman.socket) when the
-      # provisioning SSH session ends. DOCKER_HOST in dotfiles points to the socket.
-
-- name: Warn if Enable session lingering failed
-  ansible.builtin.debug:
-    msg: >-
-      WARNING: loginctl enable-linger {{ real_user_id }} exited
-      {{ _linger_result.rc | default('skipped') }} —
-      rootless podman socket may not persist after session end; DOCKER_HOST will stop working
-  when: (_linger_result is defined) and (_linger_result.rc | default(0) != 0)
+# Shared with the containers chunk, which needs them before this one runs (roles/common/tasks/rootless_podman.yml).
+- name: Rootless podman prerequisites
+  ansible.builtin.import_tasks: ../../common/tasks/rootless_podman.yml
 
 # --- Lock root account ---
 - name: Lock root account

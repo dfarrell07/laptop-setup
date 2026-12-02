@@ -133,6 +133,7 @@ system_journald_compress: "yes"
 # install/start bolt; false on VMs and containers
 system_bolt_enabled: "{{ ansible_facts['virtualization_role'] | default('host') == 'host' }}"
 system_is_container: "{{ ansible_facts['virtualization_type'] | default('') in ['container', 'docker', 'podman'] }}"
+system_firewall_manage_zone: "{{ not csb_rhel }}"  # read by system (firewall) and packages (libvirt zone); mirror in roles/system/defaults
 ssh_port: 722  # mirrors in roles/system/defaults/main.yml and roles/dotfiles/defaults/main.yml; override in config.yml
 ssh_signing_key_basename: "id_ed25519_sk_signing"  # fixed; shared by dotfiles and ssh roles, hardcoded in scripts/smoke-test.sh
 dotfiles_ssh_hardware_key_basename: "id_ed25519_sk"  # shared between dotfiles and ssh roles; must match

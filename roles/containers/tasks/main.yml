@@ -8,6 +8,55 @@
 - name: Flush handlers before container registry auth
   ansible.builtin.meta: flush_handlers
 
+# Rootless podman needs subuid/subgid ranges and lingering before anything below uses podman. sys_signin applies the
+# same tasks later in the rollout order; an SSSD/IdM account never gets the ranges from useradd.
+- name: Rootless podman prerequisites (root)
+  ansible.builtin.import_tasks: ../../common/tasks/rootless_podman.yml
+  become: true
+  tags: [become]
+
+# kind's iptables, bridge and overlay modules: rootless kind cannot load them itself. The boot-time list is written first
+# (the same /etc/modules-load.d/<module>.conf that sys_sysctl's community.general.modprobe writes, so either order is
+# idempotent), then each module is loaded now: a load that an active kernel.modules_disabled lock refuses still loads at boot.
+- name: Kind kernel modules
+  when:
+    - is_linux
+    - not system_is_container  # loading iptables modules in a Podman container disrupts host networking
+    - not csb_rhel  # RHEL CSB runs kind in the dev container
+  block:
+    - name: Load kind kernel modules at boot
+      ansible.builtin.copy:
+        content: "{{ item }}\n"
+        dest: "/etc/modules-load.d/{{ item }}.conf"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ containers_kind_modules }}"
+      become: true
+      tags: [become]
+
+    - name: Load kernel modules for kind
+      community.general.modprobe:
+        name: "{{ item }}"
+        state: present
+        persistent: disabled  # the boot-time file is written above
+      loop: "{{ containers_kind_modules }}"
+      become: true
+      tags: [become]
+      register: containers_kind_modules_loaded
+      failed_when: false  # an active kernel.modules_disabled lock refuses loads; warned below
+
+    - name: Warn if a kind kernel module failed to load
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: kernel module '{{ item.item }}' failed to load now (rc={{ item.rc }}), so kind networking may be broken until
+          it loads at the next boot from /etc/modules-load.d. A refused load usually means sys_optional's module lock
+          (system_modules_disabled: 1) is active: it lifts only at reboot, and modules load at boot before it locks again.
+      loop: >-
+        {{ containers_kind_modules_loaded.results | default([]) | selectattr('rc', 'defined') | selectattr('rc', 'ne', 0) | list }}
+      loop_control:
+        label: "{{ item.item }}"
+
 - name: Ensure containers config directory
   ansible.builtin.file:
     path: "{{ containers_config_dir }}"

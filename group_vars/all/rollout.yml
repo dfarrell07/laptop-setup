@@ -12,7 +12,8 @@
 # proving the chunk applied; verify_macos: more, checked only on macOS),
 # linux_only (default false; true = its roles do nothing on macOS, so make status
 # shows it n/a, make verify passes over it and make plan/apply refuse it there),
-# nosudo (default true; false = every task needs root, so make apply NOSUDO=1 refuses it).
+# nosudo (default true; false = every task needs root, so make apply NOSUDO=1 refuses it),
+# sudo_macos (default true; false = its root tasks are Linux-only, so macOS applies it without a sudo prompt).
 # Undo notes and decision records live in docs/rollout-recovery.md, one heading per chunk.
 rollout_enable: all
 
@@ -69,11 +70,11 @@ rollout_catalog:
     desc: Git repository clones and the notes repo (when notes_enabled)
     risk: low
     sudo: false
-    requires: [packages]
+    requires: [packages, ssh_client, dotfiles]  # SSH keys, known_hosts and ~/.ssh/config decide which hosts clone
   containers:
-    desc: Podman config, pull policy and registries; the podman machine VM on macOS
+    desc: Podman config, pull policy and registries, subuid/subgid, linger, kind modules; the podman machine VM on macOS
     risk: medium
-    sudo: false
+    sudo_macos: false  # its root steps (subuid/subgid, linger, kind modules) are Linux-only
     requires: [packages]
     verify: [fqin-enforcement, containers-policy]
     verify_macos: [podman-machine, docker-shim]
@@ -127,7 +128,7 @@ rollout_catalog:
     risk: medium
     linux_only: true
     requires: [sys_sysctl]
-    verify: [setuid-scan-timer]
+    verify: [setuid-scan-timer, aide-baseline]
   sys_mounts:
     desc: Mount hardening (tmpfs and fstab options)
     risk: high

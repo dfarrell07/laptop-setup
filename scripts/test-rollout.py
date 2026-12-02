@@ -81,6 +81,25 @@ class RegistryTests(unittest.TestCase):
         closer = script.index('\nunset _csb_non_fedora', opener)
         self.assertTrue(opener < script.index('record "kernel-cmdline" "PASS"') < closer)
 
+    def test_repos_requires_the_ssh_setup_it_reads(self):
+        # git_repos reads ssh -G (dotfiles' ~/.ssh/config), the keys and known_hosts (ssh_client); without them it skips hosts
+        self.assertTrue({'packages', 'ssh_client', 'dotfiles'} <= set(CATALOG['repos'].get('requires', [])))
+
+    def test_libvirt_zone_loses_ssh_where_libvirt_starts(self):
+        # packages starts libvirt; sys_remote_access (last) also removes ssh from the zone, but VMs must not reach sshd until then
+        tasks = yaml.safe_load((ROOT / 'roles/packages/tasks/install_virtualization.yml').read_text())
+        names = [t['name'] for t in tasks]
+        task = tasks[names.index('Remove ssh service from libvirt zone')]
+        self.assertGreater(names.index('Remove ssh service from libvirt zone'),
+                           names.index('Enable virtqemud.socket and virtnetworkd.socket after libvirt package install'))
+        self.assertEqual((task['ansible.posix.firewalld']['zone'], task['ansible.posix.firewalld']['state']),
+                         ('libvirt', 'disabled'))
+        self.assertEqual((task['become'], task['tags']), (True, ['become']))
+        self.assertIn("(_packages_firewalld_active.stdout | default('')) == 'active'", task['when'])
+        probe = tasks[names.index('Check whether firewalld is running (libvirt zone)')]
+        self.assertIn('system_firewall_manage_zone | bool', probe['when'])
+        self.assertIn('ssh_port | int != 22', probe['when'])
+
     def test_ssh_client_verify_checks_what_the_ssh_role_writes(self):
         # ~/.ssh/config belongs to the dotfiles role; an ssh_client check on it passes or skips whatever ssh_client did
         checks = CATALOG['ssh_client']['verify']
@@ -263,6 +282,25 @@ class TagTests(unittest.TestCase):
         for name, tags in self.tasks:
             if name.startswith(('Resolve disabled chunks', 'Chunk selection')):
                 self.assertEqual(tags, {'always'}, name)
+
+    def selected(self, chunk, no_sudo=False):
+        args = rollout.chunk_args(CATALOG, list(CATALOG), chunk, no_sudo=no_sudo)
+        positive = set(args[args.index('--tags') + 1].split(','))
+        skip = set(args[args.index('--skip-tags') + 1].split(',')) if '--skip-tags' in args else set()
+        return [n for n, t in self.tasks if (t & positive or 'always' in t) and not t & skip]
+
+    def test_containers_provides_its_own_root_prerequisites(self):
+        # Rootless podman and rootless kind need these before sys_signin and sys_sysctl, which come much later in the order
+        own = ['containers : Add a subordinate ID range for the user where it has none',
+               'containers : Enable session lingering for rootless podman socket persistence',
+               'containers : Load kind kernel modules at boot', 'containers : Load kernel modules for kind']
+        selected = self.selected('containers')
+        for name in own:
+            self.assertIn(name, selected)
+        self.assertIn('system : Add a subordinate ID range for the user where it has none', self.selected('sys_signin'))
+        no_sudo = self.selected('containers', no_sudo=True)
+        self.assertFalse([n for n in own if n in no_sudo], 'NOSUDO=1 must skip the root-only steps')
+        self.assertTrue(CATALOG['containers'].get('sudo', True), 'containers writes /etc/subuid: it needs sudo')
 
 
 class ChunkArgsTests(unittest.TestCase):
@@ -540,6 +578,24 @@ class NoSudoTests(unittest.TestCase):
     def test_no_sudo_leaves_no_sudo_chunks_unchanged(self):
         self.assertEqual(rollout.chunk_args(CATALOG, list(CATALOG), 'dotfiles', no_sudo=True),
                          rollout.chunk_args(CATALOG, list(CATALOG), 'dotfiles'))
+
+    def test_sudo_macos_false_drops_the_prompt_only_on_macos(self):
+        # containers' root steps (subuid/subgid, linger, kind modules) are Linux-only: no password prompt on macOS
+        linux = rollout.chunk_args(CATALOG, list(CATALOG), 'containers', linux=True)
+        mac = rollout.chunk_args(CATALOG, list(CATALOG), 'containers', linux=False)
+        self.assertIn('--ask-become-pass', linux)
+        self.assertNotIn('become', linux[linux.index('--skip-tags') + 1].split(','))
+        self.assertNotIn('--ask-become-pass', mac)
+        self.assertIn('become', mac[mac.index('--skip-tags') + 1].split(','))
+        row = next(line for line in rollout.status_table(CATALOG, list(CATALOG), linux=False) if ' containers ' in line)
+        self.assertRegex(row, r'containers\s+medium\s+ON\s+no\s')
+        bad = config('rollout_catalog:\n  a: {desc: x, risk: low, sudo_macos: maybe}\n')
+        with self.assertRaises(rollout.RolloutError):
+            rollout.load_catalog(bad)
+
+    def test_make_containers_asks_for_sudo_on_linux_only(self):
+        recipe = re.search(r'(?m)^containers: .*\n\t(.*)$', (ROOT / 'Makefile').read_text()).group(1)
+        self.assertIn('$(if $(filter Darwin,$(shell uname -s)),--skip-tags become,--ask-become-pass)', recipe)
 
     def test_makefile_passes_no_sudo_only_for_nosudo_1(self):
         makefile = (ROOT / 'Makefile').read_text()

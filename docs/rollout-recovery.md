@@ -69,7 +69,9 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
   user-space updater (`laptop-user-update.timer`: npm globals, pipx, dev container; see [auto-updates](auto-updates.md)).
 - **Breaks if wrong:** a pinned-binary download can fail (the run warns and goes on). System-level effects: starts and enables `tailscaled`;
   adds you to the `libvirt` and `kvm` groups (`libvirt` membership is root-equivalent; active after the next login); enables
-  `virtqemud.socket` and `virtnetworkd.socket`; overwrites same-named files in `/usr/local/bin` with no backup.
+  `virtqemud.socket` and `virtnetworkd.socket` and, with firewalld running and `ssh_port` not 22, removes the `ssh` service from the
+  `libvirt` firewalld zone so VMs cannot reach host sshd (`sys_remote_access` does the same); overwrites same-named files in
+  `/usr/local/bin` with no backup.
 - **Verify:** no check mapped on Linux (macOS has one). With tailscaled running, `make smoke-test-user` reports
   `tailscale-operator` and, beside NetBird, `tailscale-netbird-netfilter` (not mapped: both need a running tailscaled). `make plan CHUNK=packages` shows changed=0 for the dnf, pipx and single-file downloads (kind) only:
   check mode silently skips the helm, kustomize and k9s archives, the standalone binaries, Go tools, krew plugins and the group add.
@@ -81,7 +83,8 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
   also downgrades anything listed as Upgraded there, so if there are Upgraded lines, `sudo dnf remove` only the Installed ones
   instead. Undo this chunk after `login_shell`, `distrobox`, `containers` and `agents`, and keep zsh while it is the login shell.
   Then `sudo gpasswd -d "$USER" libvirt; sudo gpasswd -d "$USER" kvm`,
-  `sudo systemctl disable --now tailscaled virtqemud.socket virtnetworkd.socket` (before that, if wanted:
+  `sudo systemctl disable --now tailscaled virtqemud.socket virtnetworkd.socket` (`sudo firewall-cmd --permanent --zone=libvirt
+  --add-service=ssh && sudo firewall-cmd --reload` gives VMs host sshd back; before that, if wanted:
   `sudo tailscale set --operator= --netfilter-mode=on` clears the operator and restores Tailscale's netfilter rules), and delete what the role placed outside dnf:
   the pinned files in `/usr/local/bin` (oc, kubectl, opm, kind, helm, kustomize, k9s, transcrypt, sops, gitleaks, actionlint, zizmor,
   operator-sdk, cosign, tkn, ec, oras), the acli rpm (`sudo dnf remove acli`), `/var/lib/ansible-packages`, the Go tools it installed in `~/go/bin`, `~/.local/bin/subctl*`,
@@ -247,7 +250,10 @@ open until you are done. To undo:
 
 ## repos
 
-- **Why:** git clones under `~/src`, plus the opt-in notes clone.
+- **Why:** git clones under `~/src`, plus the opt-in notes clone. Requires `ssh_client` and `dotfiles` (SSH keys, pinned
+  `known_hosts` and `~/.ssh/config` decide which hosts clone). Internal hosts also need a connected VPN: the `redhat` chunk installs the
+  client but comes later in the order (it is medium risk), and connecting needs an interactive sign-in, so re-run
+  `make apply CHUNK=repos` once the VPN is up.
 - **Breaks if wrong:** nothing system-level, but only missing directories are cloned, so `~/src` (and `~/notes`, when `notes_enabled`) can
   hold clones that predate the chunk, and any clone can hold unpushed commits, stashes or untracked files.
 - **Verify:** no check mapped, so `make verify CHUNK=repos` exits 1 ("state is unknown") by design; run `make plan CHUNK=repos` and
@@ -266,13 +272,15 @@ open until you are done. To undo:
   which need a valid signature) are rejected; short image names fail once the FQIN drop-in is deployed (only without a system
   `/etc/containers/registries.conf`, or with `containers_enforce_fqin_override: true`). The chunk also writes `containers.conf`
   (`k8s-file` log driver, so `journalctl --user` no longer shows container logs; pids and nofile limits) and enables `podman.socket`.
-  Rootless podman needs `/etc/subuid`, `/etc/subgid` and `loginctl enable-linger`, which `sys_signin` writes except on RHEL CSB
-  (`csb_rhel`), where IT owns them; on an SSSD account without them (not RHEL CSB), enable `sys_signin` first or run
-  `echo "$USER:165536:165536" | sudo tee -a /etc/subuid /etc/subgid` and `loginctl enable-linger $USER` (`usermod` cannot see an SSSD-only
-  account); on RHEL CSB, ask IT.
+  On Linux it needs sudo (macOS has no root steps here and no prompt): it writes the rootless-podman prerequisites and
+  `loginctl enable-linger` (`sys_signin` applies the same rules), except on RHEL CSB (`csb_rhel`), where IT owns them (ask IT). A user
+  without a line in `/etc/subuid` or `/etc/subgid` gets `$USER:<start>:65536`, starting at the highest end of any existing range (at
+  least 165536); an existing range is never changed. It also writes kind's kernel modules (iptables, `br_netfilter`, `nf_conntrack`,
+  `overlay`) to `/etc/modules-load.d` (the same files as `sys_sysctl`) and loads them; a load refused by `sys_optional`'s module lock
+  happens at the next boot. With `NOSUDO=1` those root steps are skipped.
 - **Verify:** `make verify CHUNK=containers` (`fqin-enforcement`, `containers-policy`). With the stock Fedora
   `/etc/containers/registries.conf` (it lists unqualified search registries) and `containers_enforce_fqin_override: false` (the default),
-  the drop-in is skipped, `fqin-enforcement` is WARN and the command exits 1; that is expected. Set the override to `true` to enforce.
+  the drop-in is skipped and `fqin-enforcement` passes with a "not enforced" note. Set the override to `true` to enforce.
 - **macOS:** the chunk creates the podman machine VM (`containers_macos_machine_*`), starts it and loads
   `~/Library/LaunchAgents/com.laptop-setup.podman-machine.plist`. Every 5 minutes it runs
   `~/.local/libexec/podman-machine-ensure`, which starts a stopped machine unless `~/.local/state/podman-machine.hold`
@@ -288,7 +296,8 @@ open until you are done. To undo:
   (removes `~/.config/containers/policy.json` and `registries.conf.d/50-fqin.conf`, keeping no backup). The flags do not touch the rest of
   the chunk: run `systemctl --user disable --now podman.socket`, and restore the pre-chunk `~/.config/containers/containers.conf` from its
   oldest `containers.conf.<timestamp>~` (or delete the file if there was none). Restore the oldest `policy.json.<timestamp>~` only if you
-  had your own file before the chunk; newer backups are older generated files.
+  had your own file before the chunk; newer backups are older generated files. The subuid/subgid lines, linger and kind modules stay
+  (shared with `sys_signin` and `sys_sysctl`; undo there).
 
 ## distrobox
 
@@ -432,8 +441,9 @@ open until you are done. To undo:
   `## Rescue boot`; the module lock is one-way (below).
 - **After later system chunks:** with AIDE on, each later system chunk edits monitored paths; run `make aide-rebaseline` after each, or the
   daily check alerts.
-- **Verify:** `make verify CHUNK=sys_optional` (`setuid-scan-timer` only; the timeout, AIDE and GRUB password are opt-in and have no mapped
-  check).
+- **Verify:** `make verify CHUNK=sys_optional` (`setuid-scan-timer`, `aide-baseline`: with `system_aide_enabled: true`, aide installed and
+  `/var/lib/aide/aide.db.gz` built, which needs the sudo re-run; passes when AIDE is off). The timeout and GRUB password have no mapped
+  check.
 - **Undo:**
   - Timeout: `system_tmout: 0` and re-run; the role removes it from `/etc/profile.d/tmout.sh`, `/etc/zshrc`, `/etc/zsh/zshrc` and
     `/etc/bash.bashrc`, so deleting the profile.d file alone is not enough.
@@ -465,7 +475,9 @@ open until you are done. To undo:
 - **Why:** kernel lockdown (`lockdown=integrity`), `vsyscall=none`, `init_on_free`, IOMMU arguments.
 - **Breaks if wrong:** boot failure; endpoint agents that load kernel code can stop working (behaviour under lockdown unverified).
   Needs a reboot to take effect.
-- **Verify:** `make verify CHUNK=sys_lockdown` (`kernel-lockdown`, `kernel-cmdline`); `/proc/cmdline` after reboot; agents' health.
+- **Verify:** `make verify CHUNK=sys_lockdown` (`kernel-lockdown`, `kernel-cmdline`); agents' health. Secure Boot turns lockdown on by
+  itself, so `kernel-lockdown` also wants `lockdown=` in `/proc/cmdline`: before the reboot it is WARN ("reboot pending") even after a
+  correct apply. Smoke `luks-no-keyfile` WARNs while `rd.luks.key` names a keyfile on an unencrypted partition such as `/boot`.
 - **Undo:** if it boots, set `system_kernel_lockdown: ''` and re-run: this removes only `lockdown=`; `vsyscall=none`, `init_on_free=1`
   and the IOMMU arguments stay until `grubby --remove-args`. If it does not boot, see `## Rescue boot`, then restore `/etc/default/grub`
   and `/etc/kernel/cmdline` from the snapshot (the role keeps no backup). `system_remove_luks_key: true` (default false) removes
@@ -514,7 +526,7 @@ open until you are done. To undo:
   - Aging (every host except RHEL CSB): `sudo useradd -D -f -1`, plus `sudo chage -M 99999 -I -1 $USER` only for a local
     `/etc/shadow` account (SSSD/IPA users are skipped by the role), and the snapshot copy of `/etc/login.defs`. Root:
     `sudo passwd -u root` helps only if a root password was ever set.
-  - Rootless podman: `loginctl disable-linger $USER`; remove the `<user>:165536:165536` lines from `/etc/subuid` and `/etc/subgid` only
+  - Rootless podman: `loginctl disable-linger $USER`; remove the `<user>:` lines the role added (`<start>:65536`) from `/etc/subuid` and `/etc/subgid` only
     if nothing else uses the range (containers and distrobox depend on them).
 
 ## ssh_authorized_keys

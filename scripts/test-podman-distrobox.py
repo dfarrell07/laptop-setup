@@ -74,5 +74,41 @@ class PodmanRuntimeTests(unittest.TestCase):
                 self.assertIn('Create', result.stdout)
 
 
+@unittest.skipUnless(ANSIBLE.exists(), 'needs ansible-playbook')
+class SubordinateIdTests(unittest.TestCase):
+    """roles/common/tasks/rootless_podman.yml keeps an existing range and gives a new user one that overlaps none."""
+
+    def run_play(self, directory, user, files):
+        play = [{'hosts': 'localhost', 'gather_facts': False,
+                 'vars': {'is_linux': True, 'csb_rhel': False, 'system_is_container': False, 'real_user_id': user,
+                          '_rootless_podman_files': [str(f) for f in files], '_rootless_podman_linger': False},
+                 'tasks': [{'ansible.builtin.import_tasks': str(ROOT / 'roles/common/tasks/rootless_podman.yml')}]}]
+        playbook = directory / 'play.yml'
+        playbook.write_text(yaml.safe_dump(play))
+        result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(playbook)],
+                                capture_output=True, text=True, cwd=directory,
+                                timeout=int(os.environ.get('LAPTOP_SETUP_TEST_TIMEOUT', '300')),
+                                env={**os.environ, 'ANSIBLE_LOCAL_TEMP': str(directory / 'tmp'),
+                                     'ANSIBLE_VAULT_PASSWORD_FILE': str(ROOT / 'scripts/vault-pass-ci.sh')})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_existing_range_is_kept_and_a_new_one_overlaps_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            subuid, subgid = d / 'subuid', d / 'subgid'
+            subuid.write_text('# comment\nalice:524288:65536\nme:100000:65536\n')
+            subgid.write_text('alice:100000:65536\nbob:300000:70000\n')
+            self.run_play(d, 'me', [subuid, subgid])
+            # an existing range is never rewritten; the other file gets a block above the highest end (370000)
+            self.assertEqual(subuid.read_text(), '# comment\nalice:524288:65536\nme:100000:65536\n')
+            self.assertEqual(subgid.read_text().splitlines()[-1], 'me:370000:65536')
+            self.run_play(d, 'me', [subuid, subgid])  # idempotent
+            self.assertEqual(subgid.read_text().count('me:'), 1)
+            # a user without any entry and no file yet: created at the 165536 floor
+            fresh = d / 'fresh'
+            self.run_play(d, 'newuser', [fresh])
+            self.assertEqual(fresh.read_text(), 'newuser:165536:65536\n')
+
+
 if __name__ == '__main__':
     unittest.main()
