@@ -152,6 +152,20 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(data['extraKnownMarketplaces'], {'m': {'source': {'source': 'directory', 'path': '/src/m'}}})
         self.assertEqual(run(self.path, POLICY, '--defaults', json.dumps(defaults)).stdout.strip(), 'unchanged')
 
+    def test_defaults_fill_an_existing_entrys_absent_keys_only(self):
+        defaults = {'extraKnownMarketplaces': {'m': {'source': {'source': 'github', 'repo': 'o/m'}, 'autoUpdate': True},
+                                               'n': {'source': {'source': 'github', 'repo': 'o/n'}, 'autoUpdate': True}}}
+        self.path.write_text(json.dumps({'extraKnownMarketplaces': {
+            'm': {'source': {'source': 'directory', 'path': '/src/m'}},
+            'n': {'source': {'source': 'github', 'repo': 'o/n'}, 'autoUpdate': False}}}))
+        self.path.chmod(0o600)
+        result = run(self.path, POLICY, '--defaults', json.dumps(defaults))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.load()['extraKnownMarketplaces'], {
+            'm': {'source': {'source': 'directory', 'path': '/src/m'}, 'autoUpdate': True},
+            'n': {'source': {'source': 'github', 'repo': 'o/n'}, 'autoUpdate': False}})
+        self.assertEqual(run(self.path, POLICY, '--defaults', json.dumps(defaults)).stdout.strip(), 'unchanged')
+
     def test_retire_drops_stale_user_rules_unless_policy_denies_them(self):
         self.path.write_text(json.dumps({'permissions': {'deny': ['Bash(rm -rf /*)', 'Bash(curl *)', 'Bash(sudo *)'],
                                                          'defaultMode': 'default'}}))

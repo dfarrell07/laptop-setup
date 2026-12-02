@@ -12,8 +12,8 @@ Merge rules: user keys are kept; permissions.deny is the de-duplicated union
 entries and replace earlier managed ones (a hook running the same script as a policy hook); every other policy
 key (sandbox, enableAllProjectMcpServers, crossSessionInbound, env keys) overrides
 the user's value, merging dictionaries recursively. --defaults (plugin declarations, remoteControlAtStartup)
-only adds absent keys and absent marketplace or plugin entries, so a user's entry,
-including a disabled plugin, is never changed. --retire names further deny entries to drop
+only adds absent keys, absent marketplace or plugin entries and an entry's absent keys (autoUpdate), so a
+user's value, including a disabled plugin or a marketplace's own source, is never changed. --retire names further deny entries to drop
 (claude_retired_deny) unless the policy itself still denies them.
 """
 import json
@@ -53,15 +53,16 @@ def deep_merge(base, override):
     return result
 
 
-def fill_missing(base, defaults):
-    """Add absent top-level keys and absent entries one level down (a marketplace or plugin id);
-    an entry that exists is the user's and is never changed."""
+def fill_missing(base, defaults, depth=3):
+    """Add absent keys down to `depth` levels: top-level keys, entries (a marketplace or plugin id) and an
+    entry's own keys (a marketplace's autoUpdate). A value that exists is the user's and is never changed,
+    and an existing entry's nested values (its source) are never mixed with the defaults."""
     result = dict(base)
     for key, value in defaults.items():
         if key not in result:
             result[key] = value
-        elif isinstance(value, dict) and isinstance(result[key], dict):
-            result[key] = dict(value, **result[key])
+        elif depth > 1 and isinstance(value, dict) and isinstance(result[key], dict):
+            result[key] = fill_missing(result[key], value, depth - 1)
     return result
 
 
