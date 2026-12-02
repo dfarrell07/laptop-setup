@@ -37,7 +37,7 @@ plugins={{ ansible_facts['user_dir'] }}/.config/sketchybar/plugins
   --subscribe workspaces aerospace_workspace_change aerospace_mode_change front_app_switched space_windows_change \
   display_change system_woke
 
-# Status fields, added right to left so they read in the Linux bar's order: [updates] CPU LOAD RAM [PRESSURE] disks [BAT]
+# Status fields, added right to left so they read in the Linux bar's order: [updates] CPU LOAD RAM disks [BAT]
 # VOL [MIC] [CTR] AI VPNs NET [ETH] [WIFI] time team-clocks. A field in brackets shows only when it has something to
 # say. The │ before each field is the i3bar separator; the first field shown has none (status.sh moves it).
 _status=(
@@ -55,7 +55,7 @@ _status=(
 {% for d in _desktop_macos_bar_disks | reverse %}
   disk.{{ loop.revindex0 }}
 {% endfor %}
-  pressure ram load cpu upd
+  ram load cpu upd
 )
 for item in "${_status[@]}"; do
   "$sketchybar" --add item "$item" right --set "$item" icon.drawing=on icon="│" icon.color={{ sb(desktop_bar_separator) }} \
@@ -64,20 +64,29 @@ for item in "${_status[@]}"; do
 done
 "$sketchybar" --set upd icon.drawing=off
 # Optional fields start hidden; status.sh shows them
-"$sketchybar" --set upd drawing=off --set pressure drawing=off --set bat drawing=off --set mic drawing=off \
+"$sketchybar" --set upd drawing=off --set bat drawing=off --set mic drawing=off \
   --set ctr drawing=off --set eth drawing=off --set wifi drawing=off{% if desktop_i3status_vpn | bool %} --set vpn.nc drawing=off{% endif %}{% for d in _desktop_macos_bar_disks %} --set disk.{{ loop.index0 }} drawing=off{% endfor %}
 
 
-# Clicks, as on Linux: VOL mutes (scroll: volume), MIC mutes, CPU/LOAD/RAM/PRESSURE open Activity Monitor, a disk opens
+# Clicks, as on Linux: VOL mutes (scroll: volume), MIC mutes, CPU/LOAD/RAM open Activity Monitor, a disk opens
 # in Finder, the network fields open their settings, the clocks open Calendar, the update field opens Software Update. Right-click
 # on VOL or MIC opens the Sound settings.
-for item in upd cpu load ram pressure bat vol mic net eth wifi time{% for z in desktop_i3status_timezones %} tz.{{ loop.index0 }}{% endfor %}; do
+for item in upd cpu load ram bat vol mic net eth wifi time{% for z in desktop_i3status_timezones %} tz.{{ loop.index0 }}{% endfor %}; do
   "$sketchybar" --set "$item" click_script="$plugins/click.sh $item"
 done
 {% for d in _desktop_macos_bar_disks %}
 "$sketchybar" --set disk.{{ loop.index0 }} click_script={{ ('open -- ' ~ (d | quote)) | quote }}
 {% endfor %}
 "$sketchybar" --set vol script="$plugins/click.sh vol" --subscribe vol mouse.scrolled
+
+# Hovering on RAM opens a popup that explains its color (macOS's memory pressure level), what is compressed and swapped,
+# the biggest programs and what to do (plugins/memory.sh fills it when the pointer arrives)
+"$sketchybar" --set ram script="$plugins/memory.sh" popup.align=right popup.background.color={{ sb(desktop_bar_bg) }} \
+  popup.background.border_color={{ sb(desktop_bar_separator) }} popup.background.border_width=1 \
+  popup.background.corner_radius=4 --subscribe ram mouse.entered mouse.exited mouse.exited.global
+for n in 1 2 3 4 5 6; do
+  "$sketchybar" --add item "ram.$n" popup.ram --set "ram.$n" label.padding_left=10 label.padding_right=10
+done
 
 # One driver updates every field in a single call: every 2 s as i3status (its slower probes every 10 s or more), and at
 # once on volume and power changes

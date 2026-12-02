@@ -48,6 +48,7 @@
         - {src: sketchybar-status.sh.j2, dest: plugins/status.sh}
         - {src: sketchybar-workspaces.sh.j2, dest: plugins/workspaces.sh}
         - {src: sketchybar-click.sh.j2, dest: plugins/click.sh}
+        - {src: sketchybar-memory.sh.j2, dest: plugins/memory.sh}
       loop_control:
         label: "{{ item.dest }}"
       register: _desktop_sketchybar_config

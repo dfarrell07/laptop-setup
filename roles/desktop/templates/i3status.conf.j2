@@ -62,10 +62,8 @@ load {
 }
 
 memory {
-    format = "RAM %used/%total"  # the bar wrapper strips the GiB unit
+    format = "RAM %used/%total"  # the bar wrapper strips the GiB unit and colors it by memory pressure (PSI)
     unit = "Gi"
-    threshold_degraded = "10%"
-    format_degraded = "RAM LOW %available free"
 }
 
 {% for d in _desktop_disks %}

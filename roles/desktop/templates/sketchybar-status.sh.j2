@@ -124,7 +124,10 @@ if [[ ${l1:-} =~ ^([0-9]+)\.([0-9]+)$ && -n ${l15:-} ]]; then
   set_field load "LOAD $l1 $l5 $l15" "$color"
 fi
 
-# RAM used/total in GiB to one decimal, used as Activity Monitor counts it: app memory, wired and compressed
+# RAM used/total in GiB to one decimal, used as Activity Monitor counts it: app memory, wired and compressed. Its color is
+# macOS's own memory pressure level (Activity Monitor's Memory Pressure graph), not the fraction: plain while normal
+# (1), yellow at warn (2), red at critical (4), as the other fields use yellow and red. Hovering explains it
+# (plugins/memory.sh).
 tenths() { printf -v "$1" '%d.%d' $(($2 * 10 / 1073741824 / 10)) $(($2 * 10 / 1073741824 % 10)); }  # variable bytes
 if [[ $total =~ ^[0-9]+$ ]]; then
   ps=0 anon=0 purg=0 wired=0 comp=0
@@ -142,15 +145,10 @@ if [[ $total =~ ^[0-9]+$ ]]; then
   if [[ $ps$anon$purg$wired$comp =~ ^[0-9]+$ ]] && ((ps > 0)); then
     tenths used $(((anon - purg + wired + comp) * ps + 53687091))  # rounded to the nearest tenth of a GiB
     tenths size $((total + 53687091))
-    set_field ram "RAM $used/$size"
+    case ${level:-} in 2) color=$yellow ;; 4) color=$red ;; *) color= ;; esac
+    set_field ram "RAM $used/$size" "$color"
   fi
 fi
-# PRESSURE stands in for the Linux STALL field: macOS reports memory pressure as normal (1), warn (2) or critical (4)
-case ${level:-} in
-  2) set_field pressure "PRESSURE warn" "$red" ;;
-  4) set_field pressure "PRESSURE critical" "$red" ;;
-  *) hide pressure ;;
-esac
 
 if [[ -n $slow ]]; then
   # Updates Software Update has waiting (its own list, refreshed by its background check), in yellow, as on Linux:

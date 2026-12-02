@@ -2,7 +2,7 @@
 # {{ ansible_managed }}
 # SketchyBar clicks (sketchybarrc.j2), the macOS side of the Linux bar's (i3status-bar.sh.j2): click.sh <item>.
 # VOL: click mutes, scroll changes the volume by 5; MIC: click mutes (input volume 0) and restores the previous level;
-# right-click on either opens the Sound settings. CPU, LOAD, RAM, PRESSURE: Activity Monitor. BAT, NET, ETH, WIFI and
+# right-click on either opens the Sound settings. CPU, LOAD, RAM: Activity Monitor. BAT, NET, ETH, WIFI and
 # the update field: their System Settings panes. The clocks: Calendar. A sound change redraws VOL and MIC at once.
 set -u
 plugins={{ ansible_facts['user_dir'] }}/.config/sketchybar/plugins
@@ -47,7 +47,7 @@ case $item in
       sound 'set volume input volume 0'
     fi
     ;;
-  cpu | load | ram | pressure) open -a 'Activity Monitor' ;;
+  cpu | load | ram) open -a 'Activity Monitor' ;;
   bat) settings com.apple.Battery-Settings.extension ;;
   net | eth) settings com.apple.Network-Settings.extension ;;
   wifi) settings com.apple.wifi-settings-extension ;;

@@ -214,9 +214,15 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
 
 - **Fields, left to right:** alerts ("Restart to update" in yellow on both; "Update failed" and CSB FAIL in red on
   Linux; "Update available" on macOS for a waiting update that needs no restart), CPU, LOAD, temperature (Linux), RAM,
-  STALL or PRESSURE, disks, BAT, VOL, MIC, CTR, AI, VPNs, NET, ETH, WIFI, then the clocks at the right edge. Both update every 2 s; on macOS the slower probes (disks, battery, sound,
-  containers, agents, VPNs, links) every 10 s, and the Wi-Fi signal once a minute.
-- **Clicks:** VOL mutes and scrolls the volume, MIC mutes; CPU, LOAD, RAM and STALL open htop (Linux, in
+  disks, BAT, VOL, MIC, CTR, AI, VPNs, NET, ETH, WIFI, then the clocks at
+  the right edge. Both update every 2 s; on macOS the slower probes (disks, battery, sound, containers, agents, VPNs,
+  links) every 10 s, and the Wi-Fi signal once a minute.
+- **RAM in yellow or red:** RAM shows used/total GiB, but its color is the kernel's memory pressure, not the fraction:
+  macOS's own level (warn yellow, critical red), or on Linux the share of the last 10 s that tasks waited on memory
+  (5% yellow, 20% red). Yellow means the machine is compressing and swapping, which slows everything; red means apps
+  stall. On macOS hovering over RAM shows what is compressed and swapped and the biggest programs. Quit what you
+  don't need, or give the podman VM less memory (`containers_macos_machine_memory_mb`, then recreate the machine).
+- **Clicks:** VOL mutes and scrolls the volume, MIC mutes; CPU, LOAD and RAM open htop (Linux, in
   `desktop_terminal`) or Activity Monitor (macOS); the network fields open nmtui or their System Settings pane; on macOS
   the clocks open Calendar and the update field opens Software Update. Right-click on VOL opens pavucontrol or the
   Sound settings.
