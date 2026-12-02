@@ -60,6 +60,23 @@
       it is rendered unquoted into the PATH lines of zshenv and bashrc, so $(...) in it would run in every shell.
   tags: [always]
 
+- name: Assert dotfiles_health_backup_dir is a plain path (written into zshrc)
+  ansible.builtin.assert:
+    that:
+      - dotfiles_health_backup_dir is string
+      - dotfiles_health_backup_dir is match('^(|~?/[A-Za-z0-9._/ -]*)\Z')
+    fail_msg: >-
+      dotfiles_health_backup_dir must be empty or a path starting with / or ~/ (letters, digits, space, . _ / -):
+      it is exported as HEALTH_BACKUP_DIR in zshrc.
+  tags: [always]
+
+# The Health records' backups (make backup with no TO=) go here; the folder must exist, private to this user
+- name: Create the Health backup folder
+  ansible.builtin.file:
+    path: "{{ dotfiles_health_backup_dir | regex_replace('^~', ansible_facts['user_dir']) }}"
+    state: directory
+    mode: "0700"
+  when: dotfiles_health_backup_dir | length > 0
 
 - name: Assert the Tailscale host names are host names (written into the mosh aliases in zshrc)
   ansible.builtin.assert:
