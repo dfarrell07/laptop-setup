@@ -56,6 +56,7 @@ claude_personal_plugin_settings:
   extraKnownMarketplaces:
     claude-skills:
       source: {source: github, repo: "{{ dotfiles_github_user }}/claude-skills"}
+      autoUpdate: true  # skill releases reach every home at the next session; a user's false stays
   enabledPlugins:
     claude-skills@claude-skills: true
 claude_work_plugin_settings:
