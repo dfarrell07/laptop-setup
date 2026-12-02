@@ -56,24 +56,26 @@ jobs:
   molecule:
     name: Molecule (${{ matrix.name }})
     needs: changes
-    runs-on: ${{ matrix.runner }}
+    # A documentation-only PR runs no steps here, so it takes no runner from the small macOS pool.
+    runs-on: ${{ needs.changes.outputs.ansible == 'true' && matrix.runner || 'ubuntu-24.04' }}
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {scenario: fedora, runner: ubuntu-24.04, timeout: 30, name: Fedora}
-          - {scenario: rocky, runner: ubuntu-24.04, timeout: 30, name: Rocky Linux 10}
-          - {scenario: debian, runner: ubuntu-24.04, timeout: 30, name: Debian}
-          - {scenario: container, runner: ubuntu-24.04, timeout: 30, name: container provisioning}
-          - {scenario: container-offline, runner: ubuntu-24.04, timeout: 30, name: container-offline rescue path}
-          - {scenario: container-offline-distrobox, runner: ubuntu-24.04, timeout: 30, name: container-offline-distrobox rescue path}
-          - {scenario: distrobox-role, runner: ubuntu-24.04, timeout: 30, name: distrobox-role}
-          - {scenario: packages-binaries, runner: ubuntu-24.04, timeout: 45, name: packages-binaries}
-          - {scenario: ssti-guard, runner: ubuntu-24.04, timeout: 10, name: config template injection}
-          # run_timeout: the Molecule step ends first, so a hang fails the step and its log survives (a job timeout
-          # deletes it). Successful macOS runs take 14-23 min.
+          # Longest first: GitHub starts a run's jobs in roughly this order, and runners are scarce. Successful macOS
+          # runs take 14-23 min; run_timeout ends the Molecule step first, so a hang fails the step and its log
+          # survives (a job timeout deletes it).
           - {scenario: macos, runner: macos-15, timeout: 40, run_timeout: 25, name: macOS}
+          - {scenario: debian, runner: ubuntu-24.04, timeout: 30, name: Debian}
+          - {scenario: fedora, runner: ubuntu-24.04, timeout: 30, name: Fedora}
+          - {scenario: packages-binaries, runner: ubuntu-24.04, timeout: 45, name: packages-binaries}
+          - {scenario: rocky, runner: ubuntu-24.04, timeout: 30, name: Rocky Linux 10}
+          - {scenario: ssti-guard, runner: ubuntu-24.04, timeout: 10, name: config template injection}
+          - {scenario: distrobox-role, runner: ubuntu-24.04, timeout: 30, name: distrobox-role}
+          - {scenario: container-offline, runner: ubuntu-24.04, timeout: 30, name: container-offline rescue path}
+          - {scenario: container, runner: ubuntu-24.04, timeout: 30, name: container provisioning}
+          - {scenario: container-offline-distrobox, runner: ubuntu-24.04, timeout: 30, name: container-offline-distrobox rescue path}
     steps:
       - name: Check out the repository
         if: needs.changes.outputs.ansible == 'true'
