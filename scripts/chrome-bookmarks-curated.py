@@ -5,9 +5,10 @@ Usage: chrome-bookmarks-curated.py check FILE | seal FILE | edit | decrypt --out
        [--identity FILE] [--recipients FILE] [--store DIR]
 
 The plaintext is YAML, `chrome_bookmarks:` with the sets `shared`, `work` and `personal` (at least one), each a list
-in the local_bookmarks.yml item schema (name and url, or folder and items). A work profile gets shared + work, a
-personal profile shared + personal (chrome-bookmarks-install.py). No URL may be in more than one set: a link both kinds
-of profile need belongs in shared.
+in the local_bookmarks.yml item schema (name and url, or folder and items), and optionally
+`chrome_bookmarks_bar_order:`, top-level bar names in the order the bar shows them (unlisted ones after, a top-level
+Archive folder always last). A work profile gets shared + work, a personal profile shared + personal
+(chrome-bookmarks-install.py). No URL may be in more than one set: a link both kinds of profile need belongs in shared.
 
 check validates a plaintext file. seal validates it and encrypts it with age to every key in chrome-bookmarks/recipients
 (public keys: no YubiKey needed), writing curated.yml.age and curated.counts.json (counts and the SHA-256 only).
@@ -36,6 +37,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 STORE = ROOT / 'chrome-bookmarks'
 SETS = ('shared', 'work', 'personal')
+ORDER = 'chrome_bookmarks_bar_order'  # optional: top-level bar names in the order the bar shows them
 
 
 def _module(name, path):
@@ -55,6 +57,11 @@ class Failure(Exception):
     pass
 
 
+class Sets(dict):
+    """{set: items}, plus bar_order: the chrome_bookmarks_bar_order names (empty when not given)."""
+    bar_order = ()
+
+
 def links(items):
     for item in items:
         if 'folder' in item:
@@ -64,17 +71,25 @@ def links(items):
 
 
 def parse(text, where):
-    """The validated sets of a curated plaintext: {set: items}."""
+    """The validated sets of a curated plaintext: {set: items}, with .bar_order."""
     try:  # YAML's own messages quote the offending line: name only the problem and its place
-        yaml.load(text, Loader=render.UniqueKeyLoader)  # noqa: S506 (a SafeLoader)
+        data = yaml.load(text, Loader=render.UniqueKeyLoader)  # noqa: S506 (a SafeLoader)
     except yaml.MarkedYAMLError as error:
         mark = error.problem_mark
         at = f' at line {mark.line + 1}, column {mark.column + 1}' if mark else ''
         raise Failure(f'{where}: not valid YAML ({error.problem}{at})') from None
     except yaml.YAMLError:
         raise Failure(f'{where}: not valid YAML') from None
+    order = ()
+    if isinstance(data, dict) and ORDER in data:
+        order = data.pop(ORDER)
+        if not isinstance(order, list) or not all(isinstance(n, str) and n.strip() for n in order) \
+                or len(set(order)) != len(order) or install.ARCHIVE in order:
+            raise Failure(f'{where}: {ORDER} is a list of unique, non-empty top-level bar names, without '
+                          f'{install.ARCHIVE} (always last)')
+        text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
     try:
-        sets = render.load_text(text, where)
+        sets = Sets(render.load_text(text, where))
     except render.Invalid as error:
         raise Failure(str(error)) from None
     unknown = sorted(set(sets) - set(SETS))
@@ -86,6 +101,7 @@ def parse(text, where):
             if url in owner:
                 raise Failure(f'{where}: a link is in both {owner[url]} and {name} (one set per link: shared for both)')
             owner[url] = name
+    sets.bar_order = tuple(order)
     return sets
 
 
@@ -104,9 +120,25 @@ def combine(*lists):
     return out
 
 
+def arrange(items, order=()):
+    """Top-level bar items: those named in order first, in its order (names not present skipped), then the rest in
+    their own order, then a folder named Archive last. Nested folders are not moved."""
+    rank = {n: i for i, n in enumerate(order)}
+
+    def key(pair):
+        i, item = pair
+        name = item.get('folder', item.get('name'))
+        if 'folder' in item and name == install.ARCHIVE:
+            return (2, 0, i)
+        return (0, rank[name], i) if name in rank else (1, 0, i)
+    return [item for _, item in sorted(enumerate(items), key=key)]
+
+
 def for_sets(sets, names):
-    """The items of the named sets, in the order shared, work, personal."""
-    return combine(*(sets.get(name) or [] for name in SETS if name in names))
+    """The items of the named sets, in the order shared, work, personal (same-named folders merged), arranged for the
+    bar by the sets' bar_order with Archive last."""
+    merged = combine(*(sets.get(name) or [] for name in SETS if name in names))
+    return arrange(merged, getattr(sets, 'bar_order', ()))
 
 
 def committable(path):
