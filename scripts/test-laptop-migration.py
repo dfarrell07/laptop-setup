@@ -872,6 +872,40 @@ notes && print -r -- "PWD:$PWD"
                         run_play(directory, tasks=[tasks[check], deploy_task], variables=defaults)
                 self.assertEqual((directory / '.zshrc').exists(), ok)
 
+    def test_health_backup_dir_is_created_and_exported(self):
+        # Health's `make backup` without TO= writes to HEALTH_BACKUP_DIR, a folder that must exist
+        tasks = yaml.safe_load((ROOT / 'roles/dotfiles/tasks/main.yml').read_text())
+        names = [t.get('name', '') for t in tasks]
+        check = tasks[names.index('Assert dotfiles_health_backup_dir is a plain path (written into zshrc)')]
+        create = tasks[names.index('Create the Health backup folder')]
+        deploy = dict(tasks[names.index('Deploy zshrc')])
+        deploy['ansible.builtin.template'] = dict(deploy['ansible.builtin.template'],
+                                                  src=str(ROOT / 'roles/dotfiles/templates/zshrc.j2'))
+        for value, ok in (('', True), ('~/drive/owner/health', True), ('/Volumes/Backup Disk/health', True),
+                          ('relative/dir', False), ('~/$(touch x)', False), ("~/it's", False), ('~/a\nb', False)):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as name:
+                directory = Path(name)
+                defaults = yaml.safe_load((ROOT / 'roles/dotfiles/defaults/main.yml').read_text())
+                defaults.update({'ansible_managed': 'test', 'ansible_facts': {'user_dir': name, 'system': 'Darwin'},
+                                 'profile': 'personal', 'packages_gotoolchain': 'local', 'notes_repo_path': name + '/notes',
+                                 'dotfiles_health_backup_dir': value.replace('/Volumes', name + '/Volumes')})
+                if not ok:
+                    with self.assertRaises(AssertionError):
+                        run_play(directory, tasks=[check, create, deploy], variables=defaults)
+                    self.assertFalse((directory / '.zshrc').exists())
+                    continue
+                run_play(directory, tasks=[check, create, deploy], variables=defaults)
+                zshrc = (directory / '.zshrc').read_text()
+                if not value:
+                    self.assertNotIn('HEALTH_BACKUP_DIR', zshrc)
+                    continue
+                want = value.replace('~', name, 1) if value.startswith('~') else value.replace('/Volumes', name + '/Volumes')
+                self.assertTrue(Path(want).is_dir())
+                self.assertEqual(Path(want).stat().st_mode & 0o777, 0o700)
+                exported = subprocess.run(['zsh', '-fc', re.search(r'^export HEALTH_BACKUP_DIR=.*$', zshrc, re.M).group(0)
+                                           + '; print -r -- "$HEALTH_BACKUP_DIR"'], capture_output=True, text=True).stdout
+                self.assertEqual(exported.strip(), want)
+
     def test_rendered_shell_accounts_arguments_and_environment(self):
         with tempfile.TemporaryDirectory() as name:
             directory = Path(name)
