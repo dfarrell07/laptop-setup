@@ -15,8 +15,10 @@
     "defaultMode": {{ claude_default_mode | to_json }},
     "deny": [
 {% set deny_entries = claude_deny_bash | list %}
-{# Isolate the other instances entirely; this instance keeps access to its own memory and plans. #}
-{% for instance_dir in _claude_instances if instance_dir != item %}
+{# Isolate the other instances entirely; this instance keeps access to its own memory and plans. The personal2 home is
+   another person's account: denied even where it is not an instance (a work machine provisioned before it was turned
+   off there keeps the directory). #}
+{% for instance_dir in (_claude_instances + [claude_personal2_config_dir]) | unique if instance_dir != item %}
 {% set _path = (instance_dir | replace(ansible_facts['user_dir'], '~')) + '/**' %}
 {% set _ = deny_entries.append("Read(" + _path + ")") %}
 {% set _ = deny_entries.append("Edit(" + _path + ")") %}

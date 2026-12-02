@@ -366,6 +366,22 @@ class InputGuardTests(unittest.TestCase):
             with self.subTest(override=override):
                 self.check(task, dict(base, **override), accepted)
 
+    def test_work_machine_turns_on_no_personal2_account(self):
+        """The personal2 accounts are another person's: personal machines only, whatever config.yml says."""
+        task = guard('common/tasks/pre_flight_checks.yml', 'Assert a work machine turns on no personal2 account')
+        on = [{'claude_personal2_instance_enabled': True}, {'claude_personal2_instance_enabled': 'yes'},
+              {'antigravity_personal2_enabled': True}, {'agent_getty_pairs': ['claude/personal', 'claude/personal2']},
+              {'claude_extra_config_dirs': ['/home/u/.claude-per2']}, {'claude_extra_config_dirs': ['/Users/u/.claude-per2/']},
+              {'agent_getty_pairs': 'claude/personal2'}, {'claude_extra_config_dirs': '/home/u/.claude-per2'}]
+        off = [{}, {'claude_personal2_instance_enabled': False}, {'antigravity_personal2_enabled': 'no'},
+               {'agent_getty_pairs': None}, {'claude_extra_config_dirs': None},
+               {'agent_getty_pairs': ['claude/personal', 'codex/work']}, {'claude_extra_config_dirs': ['/home/u/.claude-x']}]
+        for config in on + off:
+            for profile in (None, 'work', 'personal'):
+                raw = dict(config, **({} if profile is None else {'profile': profile}))
+                with self.subTest(config=raw):
+                    self.check(task, {'_pf_config_raw': raw}, profile == 'personal' or config in off)
+
     def test_config_ssh_port_is_a_plain_port_number(self):
         """A bool is an int to Python: true rendered Port 0 in sshd but True/tcp in firewalld."""
         task = guard('common/tasks/pre_flight_checks.yml', 'Assert ssh_port in config.yml is a plain decimal port')

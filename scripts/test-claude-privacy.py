@@ -104,6 +104,9 @@ class ClaudePrivacyTests(unittest.TestCase):
                 self.assertEqual(rendered['permissions']['deny'][:len(defaults['claude_deny_bash'])],
                                  defaults['claude_deny_bash'])
                 self.assertTrue(set(defaults['claude_deny_bash']).isdisjoint(defaults['claude_retired_deny']))
+                # The personal2 home is denied even when it is not an instance (a work machine that kept it).
+                self.assertIn('Read(~/.claude-per2/**)', rendered['permissions']['deny'])
+                self.assertIn('Edit(~/.claude-per2/**)', rendered['permissions']['deny'])
                 self.assertIs(sandbox['enableWeakerNestedSandbox'], expected, (in_container, tier))
                 self.assertEqual({k: v for k, v in sandbox.items() if k != 'enableWeakerNestedSandbox'},
                                  {'enabled': False, 'allowUnsandboxedCommands': False, 'failIfUnavailable': True})

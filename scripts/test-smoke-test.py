@@ -394,7 +394,9 @@ class SmokeTests(unittest.TestCase):
 
             def run():
                 return subprocess.run(['bash', '-eu', '-o', 'pipefail', '-c',
-                    'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; };\n' + parse + source[start:end]],
+                    'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; };\n' + parse
+                    # the managed homes on a personal machine (smoke-test.sh sets _claude_dirs from profile)
+                    + '_claude_dirs=("$HOME/.claude" "$HOME/.claude-work" "$HOME/.claude-per2")\n' + source[start:end]],
                     env=dict(os.environ, HOME=str(home), _cfg=str(config)), capture_output=True, text=True).stdout.strip()
             self.assertTrue(run().startswith('claude-cross-session-inbound FAIL no Claude config dir'))
             for name, value in [('.claude', 'accept'), ('.claude-per2', 'hold')]:

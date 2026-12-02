@@ -130,7 +130,7 @@
 - name: Validate Antigravity account settings
   ansible.builtin.assert:
     that:
-      - antigravity_model is string
+      - antigravity_model is string and (antigravity_model == '' or antigravity_model | trim | length > 0)
       - antigravity_model is not search('[\x00-\x1f\x7f]')
       - antigravity_verbosity is string and antigravity_verbosity is match('^[a-z]+$')
       - antigravity_trusted_workspaces is sequence and antigravity_trusted_workspaces is not string
@@ -174,30 +174,20 @@
   loop: "{{ antigravity_gemini_homes }}"
 
 # A model this role once seeded and agy has since dropped leaves agy on a model that no longer exists: remove it where
-# it is still exactly that value, so agy's own default applies. Any other model (chosen in agy) stays.
-- name: Read Antigravity settings for retired model seeds
-  ansible.builtin.slurp:
-    src: "{{ item }}/antigravity-cli/settings.json"
-  register: _agy_settings
-  failed_when: false  # a home seeded only in check mode has no file yet
+# it is still exactly that value, so agy's own default applies. Any other model (chosen in agy) and any file the helper
+# cannot read as a JSON object stay as they are.
+- name: Remove retired model seeds from Antigravity settings
+  ansible.builtin.command:
+    argv: >-
+      {{ [ansible_facts.get('python', {}).get('executable', 'python3'), '-I', '-c',
+          lookup('ansible.builtin.file', role_path ~ '/files/drop-agy-model.py'),
+          item ~ '/antigravity-cli/settings.json', 'Gemini 3.8 Flash (High)']
+         + (['--check'] if ansible_check_mode else []) }}
+  register: _agy_drop
+  changed_when: _agy_drop.stdout | trim == 'changed'
+  check_mode: false
   loop: "{{ antigravity_gemini_homes }}"
   when: not antigravity_model
-
-- name: Remove retired model seeds from Antigravity settings
-  vars:
-    _agy_retired_models: [Gemini 3.8 Flash (High)]
-    _agy_current: "{{ item.content | b64decode | from_json }}"
-  ansible.builtin.copy:
-    content: "{{ _agy_current | dict2items | rejectattr('key', 'equalto', 'model') | items2dict | to_nice_json(indent=2) }}\n"
-    dest: "{{ item.item }}/antigravity-cli/settings.json"
-    mode: "0600"
-  loop: "{{ _agy_settings.results | selectattr('content', 'defined') | list }}"
-  loop_control:
-    label: "{{ item.item | basename }}"
-  # Parsed only when a retired value is in the file, so agy's own unusual edits never fail the play.
-  when: >-
-    _agy_retired_models | select('in', item.content | b64decode) | list | length > 0
-    and (item.content | b64decode | from_json).get('model') in _agy_retired_models
 
 - name: Pre-trust managed repos in every Antigravity home
   ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/agent_trust.yml"
