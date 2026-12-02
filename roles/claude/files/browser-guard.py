@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Drift checks for browser control by agents (docs/chrome.md). Read-only except `record`.
+
+Usage: browser-guard.py record BASELINE   record every native messaging host (manifest, target, target SHA-256)
+       browser-guard.py hosts BASELINE    print one line per host that is new since the baseline or changed
+       browser-guard.py extension         print each browser profile that has the Playwright extension
+       browser-guard.py cic HOME...       print each Claude home whose .claude.json has claudeInChromeDefaultEnabled true
+
+The browser directories are the Chromium-family user data dirs Claude Code itself installs its native host into, under
+$HOME. `hosts` accepts Claude Code's own host (com.anthropic.claude_code_browser_extension, for the Claude extension
+only, pointing at <a Claude home>/chrome/chrome-native-host) by its manifest, whatever the baseline says, since every
+Claude Code update rewrites that target; a manifest of that name that differs is checked like any other host.
+"""
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+
+LINUX_ROOTS = ['.config/google-chrome', '.config/chromium', '.config/BraveSoftware/Brave-Browser',
+               '.config/microsoft-edge', '.config/vivaldi', '.config/opera']
+MACOS_ROOTS = ['Library/Application Support/Google/Chrome', 'Library/Application Support/Chromium',
+               'Library/Application Support/BraveSoftware/Brave-Browser', 'Library/Application Support/Microsoft Edge',
+               'Library/Application Support/Vivaldi', 'Library/Application Support/com.operasoftware.Opera',
+               'Library/Application Support/Arc/User Data']
+PLAYWRIGHT_EXTENSION = 'mmlmfjhmonkocbjadbfplnigmagldckm'
+CLAUDE_HOST = 'com.anthropic.claude_code_browser_extension.json'
+CLAUDE_ORIGIN = 'chrome-extension://fcoeoabgfenejglbffodgkkbkcdhcgfn/'
+
+
+def roots():
+    home = os.path.expanduser('~')
+    return [os.path.join(home, root) for root in (MACOS_ROOTS if sys.platform == 'darwin' else LINUX_ROOTS)]
+
+
+def sha256(path):
+    try:
+        with open(path, 'rb') as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def manifests():
+    """{manifest path: {'path': target, 'sha256': target hash or None}} for every native messaging host."""
+    found = {}
+    for root in roots():
+        directory = os.path.join(root, 'NativeMessagingHosts')
+        try:
+            names = sorted(os.listdir(directory))
+        except OSError:
+            continue
+        for name in names:
+            if not name.endswith('.json'):
+                continue
+            manifest = os.path.join(directory, name)
+            try:
+                with open(manifest, encoding='utf-8') as handle:
+                    target = json.load(handle).get('path')
+            except (OSError, ValueError, AttributeError):
+                target = None
+            target = target if isinstance(target, str) else None
+            found[manifest] = {'path': target, 'sha256': sha256(target) if target else None}
+    return found
+
+
+def claude_host(manifest):
+    """Claude Code's own host as Claude Code writes it: its name, stdio, only the Claude extension's origin, and a
+    target (followed through symlinks) under a Claude home. Claude rewrites the target on every update, so it is
+    checked by place, not by hash."""
+    if os.path.basename(manifest) != CLAUDE_HOST:
+        return False
+    try:
+        with open(manifest, encoding='utf-8') as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict) or not isinstance(data.get('path'), str):
+        return False
+    if (data.get('name') != CLAUDE_HOST[:-len('.json')] or data.get('type') != 'stdio'
+            or data.get('allowed_origins') != [CLAUDE_ORIGIN]):
+        return False
+    # The manifest names <a Claude home>/chrome/chrome-native-host, a script Claude Code rewrites on each update to
+    # exec its current binary. Followed through symlinks, it must stay in a Claude home or Claude's own install
+    # (~/.local/share/claude, which holds the versioned binaries).
+    homes = {os.path.expanduser('~'), os.path.realpath(os.path.expanduser('~'))}
+    pattern = r'/\.claude(-[A-Za-z0-9_-]+)?/chrome/chrome-native-host'
+    target = os.path.normpath(data['path'])
+    if not any(re.fullmatch(re.escape(home) + pattern, target) for home in homes):
+        return False
+    real = os.path.realpath(target)
+    install = os.path.realpath(os.path.expanduser('~/.local/share/claude')) + os.sep
+    return (any(re.fullmatch(re.escape(home) + pattern, real) for home in homes) or real.startswith(install))
+
+
+def record(baseline):
+    data = json.dumps(manifests(), indent=2, sort_keys=True) + '\n'
+    try:
+        with open(baseline, encoding='utf-8') as handle:
+            if handle.read() == data:
+                print('unchanged')
+                return
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(baseline), mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(baseline), prefix='.native-hosts-')
+    with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+        handle.write(data)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, baseline)
+    print('changed')
+
+
+def hosts(baseline):
+    try:
+        with open(baseline, encoding='utf-8') as handle:
+            known = json.load(handle)
+    except (OSError, ValueError):
+        known = {}
+    for manifest, now in manifests().items():
+        then = known.get(manifest)
+        if claude_host(manifest):
+            continue
+        if then is None:
+            print('new: %s runs %s' % (manifest, now['path']))
+        elif then.get('path') != now['path'] or then.get('sha256') != now['sha256']:
+            print('changed: %s runs %s' % (manifest, now['path']))
+
+
+def extension():
+    for root in roots():
+        try:
+            profiles = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for profile in profiles:
+            if os.path.isdir(os.path.join(root, profile, 'Extensions', PLAYWRIGHT_EXTENSION)):
+                print(os.path.join(root, profile))
+
+
+def cic(homes):
+    for home in homes:
+        try:
+            with open(os.path.join(home, '.claude.json'), encoding='utf-8') as handle:
+                if json.load(handle).get('claudeInChromeDefaultEnabled') is True:
+                    print(home)
+        except (OSError, ValueError, AttributeError):
+            continue
+
+
+def main(argv):
+    if len(argv) >= 3 and argv[1] == 'record':
+        record(argv[2])
+    elif len(argv) >= 3 and argv[1] == 'hosts':
+        hosts(argv[2])
+    elif len(argv) == 2 and argv[1] == 'extension':
+        extension()
+    elif len(argv) >= 2 and argv[1] == 'cic':
+        cic(argv[2:])
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == '__main__':
+    main(sys.argv)

@@ -315,6 +315,10 @@ _system_keymap=$(_cfg_value system_keymap)
 # (role default 'no'; 98-llmnr.conf has them in lowercase)
 _agy_personal2=$(_cfg_yes_no antigravity_personal2_enabled no)
 _agent_sync=$(_cfg_yes_no agent_config_sync_enabled yes)
+_browser_cli=$(_cfg_yes_no agents_browser_cli_enabled yes)
+_browser_cli_dl=$(_cfg_yes_no packages_install_binaries yes)
+_bc_home1=${_claude_home:-$HOME/.claude} _bc_home2=${_claude_home2:-$HOME/.claude-per2} _bc_home2_off=$_claude_home2_off
+if [[ "$(uname -s)" == Darwin ]]; then _bc_chrome="/Applications/Google Chrome.app"; else _bc_chrome=/opt/google/chrome/chrome; fi
 _llmnr_exp=$(_cfg_yes_no system_resolved_llmnr no)
 _mdns_exp=$(_cfg_yes_no system_resolved_multicast_dns no)
 [[ "$_llmnr_exp" =~ ^(no|yes|resolve)$ ]] || _llmnr_exp=no
@@ -1905,6 +1909,94 @@ if [[ "$_agent_sync" == yes && -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   unset _as_dir
 fi
 unset _agent_sync
+
+# Browser control by agents (roles/claude/tasks/browser.yml, docs/chrome.md). User scope only, like agent-config-sync:
+# not in containers or under sudo.
+#   browser-cli                 the managed playwright-cli wrapper opens about:blank headless in a session of its own
+#   claude-in-chrome-default    no claude.ai home turned Claude in Chrome on for every session
+#   chrome-native-hosts         no native messaging host new since the last apply, and no recorded one changed
+#   chrome-debug-port           no Chromium-family browser listens on a TCP port (remote debugging)
+#   playwright-extension        no browser profile has the Playwright extension
+if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
+  if [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
+    for _bc in browser-cli claude-in-chrome-default chrome-native-hosts chrome-debug-port playwright-extension; do
+      record "$_bc" "SKIP" "user scope is unreachable under sudo; re-run: make smoke-test-user"
+    done
+  else
+    _bc_status=PASS _bc_detail=""
+    _bc_to=$(command -v timeout || command -v gtimeout || true)
+    _bc_bin=$(command -v playwright-cli || true)
+    _bc_marker="$HOME/.config/laptop-setup/playwright-cli/INSTALL-INCOMPLETE"
+    _bc_fail=FAIL; [[ -n "${MOLECULE_PROJECT_DIRECTORY:-}" ]] && _bc_fail=WARN
+    if [[ "$_browser_cli" == no ]]; then
+      _bc_detail="disabled in config (agents_browser_cli_enabled)"
+    elif [[ ! -e "$_bc_chrome" ]]; then
+      _bc_detail="not applicable (Chrome not installed)"
+    elif [[ -f "$_bc_marker" ]]; then
+      _bc_status=$_bc_fail _bc_detail="install incomplete, wrapper removed: $(head -c 200 "$_bc_marker")"
+    elif [[ -z "$_bc_bin" ]]; then
+      if [[ "$_browser_cli_dl" == no ]]; then _bc_detail="not installed: packages_install_binaries is off"
+      else _bc_status=$_bc_fail _bc_detail="not installed — run: make apply CHUNK=agents NOSUDO=1"; fi
+    elif [[ "$_bc_bin" != "$HOME/.local/bin/playwright-cli" ]]; then
+      _bc_status=WARN _bc_detail="playwright-cli on PATH is $_bc_bin, not the managed wrapper ~/.local/bin/playwright-cli"
+    elif [[ -z "$_bc_to" ]]; then
+      _bc_status=WARN _bc_detail="timeout not available (install coreutils on macOS) — skipping the headless open"
+    else
+      _bc_session="smoke-$$-$RANDOM"
+      _bc_dir=$(mktemp -d)
+      # a fixed agent id, so the wrapper keeps this run's files in one scratch directory, removed below
+      if _bc_out=$(cd "$_bc_dir" && CLAUDE_CODE_SESSION_ID=smoke-test CODEX_THREAD_ID=smoke-test "$_bc_to" 60 "$_bc_bin" -s="$_bc_session" open about:blank 2>&1); then
+        _bc_out=""
+      else
+        _bc_status=$_bc_fail _bc_detail="headless open of about:blank failed: $(printf '%s' "$_bc_out" | tail -n 3 | tr '\n' ' ' | head -c 300)"
+      fi
+      # closes only this session, whatever the open did; close-all would end other agents' sessions
+      (cd "$_bc_dir" && CLAUDE_CODE_SESSION_ID=smoke-test CODEX_THREAD_ID=smoke-test "$_bc_to" 30 "$_bc_bin" -s="$_bc_session" close &>/dev/null) || true
+      rm -rf "$_bc_dir" "$HOME/.cache/playwright-cli/agents/smoketest"
+    fi
+    if [[ "$_bc_status" == PASS ]]; then record "browser-cli" "PASS" "$_bc_detail"
+    else record "browser-cli" "$_bc_status" "$_bc_detail"; fi
+
+    _bc_py=(python3 -I "$SCRIPT_DIR/../roles/claude/files/browser-guard.py")
+    if [[ ! -f "${_bc_py[2]}" ]]; then  # a copy of this script run alone (Molecule's script module)
+      for _bc in claude-in-chrome-default chrome-native-hosts playwright-extension; do
+        record "$_bc" "SKIP" "helper missing: ${_bc_py[2]}"
+      done
+    else
+      _bc_homes=("${_bc_home1/#\~/$HOME}")
+      $_bc_home2_off || _bc_homes+=("${_bc_home2/#\~/$HOME}")
+      # a plain claude, the desktop app and IDEs use ~/.claude.json, seeded while the default home is ~/.claude
+      [[ "${_bc_homes[0]%/}" == "$HOME/.claude" ]] && _bc_homes+=("$HOME")
+      _bc_out=$("${_bc_py[@]}" cic "${_bc_homes[@]}" 2>/dev/null | tr '\n' ' ')
+      if [[ -z "$_bc_out" ]]; then record "claude-in-chrome-default" "PASS"
+      else record "claude-in-chrome-default" "WARN" "claudeInChromeDefaultEnabled is true in ${_bc_out% }: Claude in Chrome loads in every session there; turn it off in /config and use cper --chrome (docs/chrome.md)"; fi
+
+      _bc_out=$("${_bc_py[@]}" hosts "$HOME/.config/laptop-setup/native-messaging-hosts.json" 2>/dev/null | head -n 5 | tr '\n' ';')
+      if [[ -z "$_bc_out" ]]; then record "chrome-native-hosts" "PASS"
+      else record "chrome-native-hosts" "WARN" "${_bc_out%;} — a native host runs outside Chrome's sandbox; review it, then make apply CHUNK=agents NOSUDO=1 records it"; fi
+
+      _bc_out=$("${_bc_py[@]}" extension 2>/dev/null | head -n 5 | tr '\n' ' ')
+      if [[ -z "$_bc_out" ]]; then record "playwright-extension" "PASS"
+      else record "playwright-extension" "WARN" "the Playwright extension (hands an agent the whole profile) is in: ${_bc_out% } — remove it (docs/chrome.md)"; fi
+    fi
+
+    if $IS_LINUX; then
+      _bc_out=$(ss -ltnpH 2>/dev/null | grep -E 'users:\(\("(chrome|chromium|chromium-browse|msedge|brave|vivaldi-bin|opera)"' | awk '{print $4}' | head -n 5 | tr '\n' ' ' || true)
+    else
+      # browsers by exact process name (lsof +c 0 escapes spaces as \x20), or any process started with a debugging port
+      _bc_dbg=$(ps -axww -o pid=,command= 2>/dev/null | awk '/--remote-debugging-port/ {print $1}' | tr '\n' ' ' || true)
+      _bc_out=$(lsof +c 0 -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk -v dbg=" $_bc_dbg" 'NR > 1 {
+          name = $1; gsub(/\\x20/, " ", name)
+          if (name ~ /^(Google Chrome( Beta| Canary| Dev)?|Chromium|Microsoft Edge( Beta| Dev| Canary)?|Brave Browser|Vivaldi|Opera|Arc)$/ \
+              || index(dbg " ", " " $2 " ")) print name " " $9 }' | head -n 5 | tr '\n' ' ' || true)
+    fi
+    if [[ -z "$_bc_out" ]]; then record "chrome-debug-port" "PASS"
+    else record "chrome-debug-port" "WARN" "a browser listens on ${_bc_out% } (remote debugging gives any local process the whole profile) — restart it without --remote-debugging-port"; fi
+    unset _bc _bc_status _bc_detail _bc_to _bc_bin _bc_session _bc_dir _bc_out _bc_py _bc_homes _bc_marker _bc_fail _bc_dbg
+  fi
+fi
+unset _browser_cli _browser_cli_dl _bc_home1 _bc_home2 _bc_home2_off _bc_chrome
+
 
 # --- Notes repo (transcrypt-encrypted) ---
 if [[ -d "$_notes_dir/.git" ]]; then

@@ -858,6 +858,9 @@
     acli_api_token | default('') | length == 0
     or acli_site | default('') | length == 0
 
+- name: Browser tools for agents (docs/chrome.md)
+  ansible.builtin.include_tasks: browser.yml
+
 - name: Keep instance CLAUDE.md on laptop-setup main between applies, recording what this run applied
   ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/agent_config_sync.yml"
   vars:

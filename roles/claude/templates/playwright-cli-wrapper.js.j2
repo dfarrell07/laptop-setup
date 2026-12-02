@@ -1,0 +1,275 @@
+// Managed by laptop-setup (roles/claude/tasks/browser.yml); edits are overwritten each run. docs/chrome.md.
+//
+// The only way agents reach playwright-cli: ~/.local/bin/playwright-cli runs this, and the package itself is in a
+// private prefix that is not on PATH. It pins the configuration (no planted ~/.playwright or ./.playwright file and no
+// PLAYWRIGHT_* variable takes effect), refuses the commands that reach a browser outside the agent's own sessions,
+// end other agents' sessions or run Playwright code, keeps every file it reads or writes in a per-agent scratch
+// directory, and prefixes session names with the agent's id. A guard against mistakes and planted configuration, not a
+// sandbox: any process running as this user can reach the private copy, and the sessions' sockets, directly.
+//
+// It parses the arguments once with the package's own parser, checks and rewrites the parsed object, and hands that
+// object to the package's program(): nothing is parsed twice, so no argument (`--` included) can change meaning
+// between the check and the run.
+'use strict';
+
+const childProcess = require('child_process');
+const fs = require('fs');
+const path = require('path');
+
+const PACKAGE = {{ (_pwcli_prefix ~ '/node_modules/@playwright/cli') | to_json }};
+const GLOBAL_DIR = {{ _pwcli_prefix | to_json }};  // holds .playwright/cli.config.json, the user-wide layer
+const CONFIG = {{ (_pwcli_prefix ~ '/.playwright/cli.config.json') | to_json }};
+const SCRATCH_BASE = {{ _pwcli_scratch | to_json }};
+// the reviewed versions (files/browser-cli/package-lock.json): this wrapper calls the package's internals
+const PIN = {{ _pwcli_pin | to_json }};
+const CORE_PIN = {{ _pwcli_core_pin | to_json }};
+const REFUSED = {
+  'attach': 'it connects to a browser outside your own sessions (the user\'s Chrome, a CDP port or an extension)',
+  'close-all': 'it ends every session in this workspace, other agents\' included; close your own with -s=<name> close',
+  'kill-all': 'it kills every playwright-cli browser on the machine, other agents\' included',
+  'install': 'installs are managed by laptop-setup',
+  'install-browser': 'it downloads a browser; playwright-cli uses the installed Google Chrome',
+  'run-code': 'Playwright code can launch or attach to any browser; use eval for JavaScript in the page',
+};
+// Processes between an agent and this one that do not identify the agent: shells and command wrappers.
+const PASS_THROUGH = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'env', 'timeout', 'gtimeout', 'nice', 'nohup',
+  'stdbuf', 'setsid', 'xargs', 'time']);
+
+function refuse(message) {
+  process.stderr.write(`playwright-cli: refused by laptop-setup: ${message}\n`);
+  process.exit(2);
+}
+
+// Agent processes by name, and the variable naming the session of each, if it exports one.
+const AGENTS = {claude: ['CLAUDE_CODE_SESSION_ID'], codex: ['CODEX_THREAD_ID', 'CODEX_SESSION_ID'], agy: [],
+  antigravity: [], gemini: []};
+
+function sanitizeId(value) {
+  return (value || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 12);
+}
+
+// The agent this call belongs to: the nearest agent among the ancestor processes, by the session id it exports, or
+// by its process id. Only that agent's own variable counts: a Codex or agy delegate started from a Claude session
+// inherits CLAUDE_CODE_SESSION_ID, and parallel delegates would otherwise share the parent's id, scratch and state.
+// With no agent ancestor (a terminal, make verify), the variables are used as given, else the nearest ancestor that
+// is not a shell or command wrapper.
+function agentId() {
+  const table = new Map();
+  try {
+    const out = childProcess.execFileSync('ps', ['-A', '-o', 'pid=,ppid=,comm='], {encoding: 'utf8'});
+    for (const line of out.split('\n')) {
+      const match = line.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/);
+      if (match)
+        table.set(Number(match[1]), {ppid: Number(match[2]), name: path.basename(match[3].trim()).replace(/^-/, '')});
+    }
+  } catch {
+  }
+  for (let pid = process.ppid, hop = 0; hop < 64 && pid > 1 && table.has(pid); pid = table.get(pid).ppid, hop++) {
+    const variables = AGENTS[table.get(pid).name];
+    if (variables === undefined)
+      continue;
+    for (const name of variables) {
+      const id = sanitizeId(process.env[name]);
+      if (id)
+        return id;
+    }
+    return `p${pid}`;
+  }
+  for (const name of ['CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'CODEX_SESSION_ID']) {
+    const id = sanitizeId(process.env[name]);
+    if (id)
+      return id;
+  }
+  let pid = process.ppid;
+  for (let hop = 0; hop < 20 && table.has(pid) && PASS_THROUGH.has(table.get(pid).name); hop++)
+    pid = table.get(pid).ppid;
+  return `p${pid}`;
+}
+
+// The real path of `file`, through its nearest existing ancestor (the rest does not exist yet), so a symlink anywhere
+// on the way is followed before the containment check.
+function realish(file) {
+  const rest = [];
+  let current = path.resolve(file);
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(current), ...rest);
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current)
+        return path.resolve(file);
+      rest.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+function inside(dir, file) {
+  const relative = path.relative(realish(dir), realish(file));
+  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+// One file name for `what`: relative names go under `base`, absolute ones must already be there.
+function confine(value, base, what) {
+  if (typeof value === 'number')
+    value = String(value);
+  if (typeof value !== 'string' || value === '')
+    refuse(`${what} takes one file name.`);
+  const file = path.isAbsolute(value) ? value : path.resolve(base, value);
+  if (!inside(base, file))
+    refuse(`${what}: ${value} is outside ${base}; give a name relative to it (agents' files stay in their scratch directory).`);
+  return file;
+}
+
+// A directory of the scratch tree: created 0700 if missing, else it must be a real directory (not a symlink) owned by
+// this user; its mode is put back to 0700. Called from the top of the tree down, so no component is a symlink.
+function ensureDir(dir) {
+  try {
+    fs.mkdirSync(dir, {mode: 0o700});
+  } catch (error) {
+    if (error.code !== 'EEXIST')
+      throw error;
+  }
+  const stat = fs.lstatSync(dir);
+  if (stat.isSymbolicLink() || !stat.isDirectory() || stat.uid !== process.getuid())
+    refuse(`${dir} must be a directory owned by you, not a symlink; remove it and retry.`);
+  if ((stat.mode & 0o777) !== 0o700)
+    fs.chmodSync(dir, 0o700);
+  return dir;
+}
+
+function sessionName(raw, own) {
+  if (raw === undefined || raw === '')
+    return own;
+  if (typeof raw !== 'string' && typeof raw !== 'number')
+    refuse('-s/--session takes one name.');
+  const name = String(raw);
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(name) || name.includes('..'))
+    refuse(`session name ${JSON.stringify(name)}: use 1-64 letters, digits, '.', '_' or '-', without '..'.`);
+  // Each agent's sessions are its own: `open` stops a running session of the same name, so two agents using -s=docs
+  // must not share one. A name this agent already got back (from list) is kept.
+  return name === own || name.startsWith(`${own}-`) ? name : `${own}-${name}`;
+}
+
+process.umask(0o077);  // snapshots, screenshots, saved state and profiles are readable by this user only
+
+const sessionFromEnv = process.env.PLAYWRIGHT_CLI_SESSION;
+for (const name of Object.keys(process.env)) {
+  if (/^(PLAYWRIGHT_|PWTEST_|PWMCP_|PW_|PWDEBUG)/.test(name))
+    delete process.env[name];
+}
+delete process.env.NODE_OPTIONS;
+delete process.env.NODE_PATH;
+
+// The daemon reads ./.playwright/cli.config.json whenever it gets no --config; refuse to run where one is planted.
+for (let dir = process.cwd(); ; dir = path.dirname(dir)) {
+  if (fs.existsSync(path.join(dir, '.playwright', 'cli.config.json')))
+    refuse(`${path.join(dir, '.playwright', 'cli.config.json')} exists; run playwright-cli from another directory, or remove it.`);
+  if (path.dirname(dir) === dir)
+    break;
+}
+
+const id = agentId();
+fs.mkdirSync(path.dirname(path.dirname(SCRATCH_BASE)), {recursive: true});  // ~/.cache
+ensureDir(path.dirname(SCRATCH_BASE));
+ensureDir(SCRATCH_BASE);
+const scratch = ensureDir(path.join(SCRATCH_BASE, id));
+const output = ensureDir(path.join(scratch, 'output'));
+process.env.NO_UPDATE_NOTIFIER = '1';
+process.env.PWTEST_CLI_GLOBAL_CONFIG = GLOBAL_DIR;  // replaces ~/.playwright/cli.config.json, which is never read
+process.env.PLAYWRIGHT_MCP_OUTPUT_DIR = output;
+
+// the package's own parser and program, so the checks see the arguments exactly as playwright-cli will
+const PROGRAM = require.resolve('playwright-core/lib/tools/cli-client/program', {paths: [PACKAGE]});
+// Codex and agy sessions can write the private copy: run only the reviewed versions.
+for (const [manifest, want] of [[path.join(PACKAGE, 'package.json'), PIN],
+  [path.join(path.dirname(PROGRAM), '..', '..', '..', 'package.json'), CORE_PIN]]) {
+  let version;
+  try {
+    version = JSON.parse(fs.readFileSync(manifest, 'utf8')).version;
+  } catch {
+  }
+  if (version !== want)
+    refuse(`${manifest} is version ${version}, not the reviewed ${want}; re-run: make apply CHUNK=agents NOSUDO=1`);
+}
+const {parseArgs, program} = require(PROGRAM);
+const argv = process.argv.slice(2);
+if (argv.includes('--'))
+  refuse('`--` is not accepted: give options before or between arguments.');
+const args = parseArgs([...argv]);
+const command = (args._ || [])[0];
+
+if (command in REFUSED)
+  refuse(`\`${command}\`: ${REFUSED[command]}.`);
+if (command === 'show' && (args.port !== undefined || args.host !== undefined))
+  refuse('`show --port/--host` serves the dashboard over the network; run `show` without them.');
+if (args.config !== undefined)
+  refuse('--config: the configuration is pinned (docs/chrome.md).');
+if (args.browser !== undefined && args.browser !== 'chrome')
+  refuse('--browser: only the installed Google Chrome (chrome) is allowed.');
+
+const session = sessionName(args.session !== undefined ? args.session : sessionFromEnv, `agent-${id}`);
+args.session = session;
+process.env.PLAYWRIGHT_CLI_SESSION = session;
+
+// Files the command writes or reads: output under output/, state under state/, uploads only from uploads/ (never
+// state/ or profiles/, which hold logins a page could ask for).
+if (args.filename !== undefined)
+  args.filename = confine(args.filename, output, '--filename');
+if (command === 'video-start' && args._[1] !== undefined)
+  args._[1] = confine(args._[1], output, 'video-start');
+if (command === 'upload' || (command === 'drop' && args.path !== undefined)) {
+  const uploads = ensureDir(path.join(scratch, 'uploads'));
+  if (command === 'upload') {
+    if (args._.length < 2)
+      refuse(`upload needs files; copy them into ${uploads} first.`);
+    args._ = [command, ...args._.slice(1).map(file => confine(file, uploads, 'upload'))];
+  } else {  // (cookie-* --path is a cookie's path, not a file)
+    args.path = [].concat(args.path).map(file => confine(file, uploads, '--path'));
+  }
+}
+if (command === 'state-save' || command === 'state-load') {
+  // Storage state is a login: cookies and local storage in plain JSON.
+  const state = ensureDir(path.join(scratch, 'state'));
+  if (args._[1] === undefined)
+    refuse(`${command} needs a file name; it goes under ${state}.`);
+  args._[1] = confine(args._[1], state, command);
+}
+if (command === 'open') {
+  args.config = CONFIG;
+  // Persistent profiles (test accounts only) live in this agent's scratch directory, never in a repository.
+  const profiles = ensureDir(path.join(scratch, 'profiles'));
+  if (args.profile !== undefined)
+    args.profile = confine(args.profile, profiles, '--profile');
+  else if (args.persistent)
+    args.profile = confine(session, profiles, '--persistent');
+}
+
+// `open` stops a running session of the same name, and subagents of one Claude session share its id (and so the
+// default name): refuse instead of silently restarting another task's browser.
+async function refuseRunningSession() {
+  const cliClient = name => require(path.join(path.dirname(PROGRAM), `${name}.js`));  // not in the package exports
+  const {Registry, createClientInfo} = cliClient('registry');
+  const {Session} = cliClient('session');
+  const entry = (await Registry.load()).entry(createClientInfo(), session);
+  if (entry && await new Session(entry).canConnect())
+    refuse(`session ${session} is already open, perhaps by another task of this agent (subagents share its default ` +
+      `name): open your own with -s=<task>. If it is yours, close it with \`-s=<name> close\`; if that hangs: ` +
+      `pkill -f "cliDaemon.js ${session}".`);
+}
+
+const json = !!args.json;
+const embedderVersion = PIN;
+(async () => {
+  if (command === 'open')
+    await refuseRunningSession();
+  await program({args, embedderVersion});
+})().catch(error => {
+  // as playwright-cli.js reports a failure
+  const message = error instanceof Error ? error.message : String(error);
+  if (json)
+    console.log(JSON.stringify({isError: true, error: message}, null, 2));
+  else
+    console.error(message);
+  process.exit(1);
+});

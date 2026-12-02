@@ -1684,6 +1684,127 @@ class ChunkVerifyTests(unittest.TestCase):
             self.assertEqual(run('rd.luks.key=/k:/dev/sdz1'), 'luks-no-keyfile PASS')
 
 
+class BrowserCheckTests(unittest.TestCase):
+    """The browser checks (browser-cli, claude-in-chrome-default, chrome-native-hosts, chrome-debug-port,
+    playwright-extension), run alone from smoke-test.sh with a fake HOME and stubbed tools."""
+
+    def setUp(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('# Browser control by agents')
+        self.block = source[start:source.index('unset _browser_cli _browser_cli_dl', start)]
+        self.dir = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.home = self.dir / 'home'
+        self.stubs = self.dir / 'stubs'
+        self.stubs.mkdir()
+        (self.home / '.local/bin').mkdir(parents=True)
+        self.chrome = self.dir / 'chrome'
+        self.chrome.write_text('')
+        self.marker = self.home / '.config/laptop-setup/playwright-cli/INSTALL-INCOMPLETE'
+        self.log = self.dir / 'cli.log'
+        self.stub('ss', '')
+        self.stub('lsof', '')
+        self.stub('ps', '')
+
+    def stub(self, name, body, directory=None):
+        path = (directory or self.stubs) / name
+        path.write_text('#!/bin/sh\n' + body + '\n')
+        path.chmod(0o755)
+
+    def wrapper(self, open_ok=True):
+        # records each call with the agent id it was given, and leaves a scratch directory as the wrapper does
+        self.stub('playwright-cli',
+                  f'echo "$CLAUDE_CODE_SESSION_ID $*" >> {shlex.quote(str(self.log))}\n'
+                  f'mkdir -p "$HOME/.cache/playwright-cli/agents/smoketest/output"\n'
+                  + ('exit 0' if open_ok else 'case "$*" in *open*) echo "chrome crashed" >&2; exit 1;; esac'),
+                  self.home / '.local/bin')
+
+    def run_block(self, linux=True, molecule='', home1=None):
+        prelude = ('record() { printf "%s|%s|%s\\n" "$1" "$2" "${3:-}"; }\n'
+                   f'CONTAINER="" SYSTEM_ONLY=false IS_LINUX={"true" if linux else "false"} '
+                   f'SCRIPT_DIR={shlex.quote(str(ROOT / "scripts"))}\n'
+                   '_browser_cli=yes _browser_cli_dl=yes _bc_home2="$HOME/.claude-per2" _bc_home2_off=false\n'
+                   f'_bc_home1={shlex.quote(home1 or str(self.home / ".claude"))} '
+                   f'_bc_chrome={shlex.quote(str(self.chrome))}\n')
+        env = {'HOME': str(self.home), 'LC_ALL': 'C',
+               'PATH': f'{self.stubs}:{self.home}/.local/bin:/usr/bin:/bin'}
+        if molecule:
+            env['MOLECULE_PROJECT_DIRECTORY'] = molecule
+        result = subprocess.run([BASH, '-c', prelude + self.block], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return {line.split('|')[0]: line.split('|', 2)[1:] for line in result.stdout.splitlines()}
+
+    def test_browser_cli_states(self):
+        self.chrome.unlink()
+        self.assertEqual(self.run_block()['browser-cli'], ['PASS', 'not applicable (Chrome not installed)'])
+        self.chrome.write_text('')
+        self.assertEqual(self.run_block()['browser-cli'][0], 'FAIL')  # not installed
+        self.assertEqual(self.run_block(molecule='/m')['browser-cli'][0], 'WARN')
+        self.wrapper()
+        self.marker.parent.mkdir(parents=True)
+        self.marker.write_text('playwright-cli 0.1.25 install started')
+        status, detail = self.run_block()['browser-cli']
+        self.assertEqual(status, 'FAIL')
+        self.assertIn('install incomplete', detail)
+        self.assertEqual(self.run_block(molecule='/m')['browser-cli'][0], 'WARN')
+        self.marker.unlink()
+        self.assertEqual(self.run_block()['browser-cli'][0], 'PASS')
+        calls = self.log.read_text().splitlines()
+        self.assertEqual(len(calls), 2)
+        self.assertRegex(calls[0], r'^smoke-test -s=smoke-\d+-\d+ open about:blank$')
+        self.assertEqual(calls[1].split()[:3], ['smoke-test', calls[0].split()[1], 'close'])
+        self.assertFalse((self.home / '.cache/playwright-cli/agents/smoketest').exists())  # nothing left behind
+        self.wrapper(open_ok=False)
+        status, detail = self.run_block()['browser-cli']
+        self.assertEqual(status, 'FAIL')
+        self.assertIn('chrome crashed', detail)
+        self.assertEqual(self.run_block(molecule='/m')['browser-cli'][0], 'WARN')
+
+    def test_claude_in_chrome_homes_include_the_home_root_state(self):
+        key = 'claudeInChromeDefaultEnabled'
+        for name in ['.claude', '.claude-per2']:
+            (self.home / name).mkdir()
+            (self.home / name / '.claude.json').write_text(json.dumps({key: False}))
+        self.assertEqual(self.run_block()['claude-in-chrome-default'][0], 'PASS')
+        (self.home / '.claude.json').write_text(json.dumps({key: True}))  # plain claude, desktop app, IDEs
+        status, detail = self.run_block()['claude-in-chrome-default']
+        self.assertEqual(status, 'WARN')
+        self.assertIn(f'true in {self.home}:', detail)
+        # another default home: ~/.claude.json is not the claude.ai login's, so it is not read
+        self.assertEqual(self.run_block(home1=str(self.home / '.claude-alt'))['claude-in-chrome-default'][0], 'PASS')
+        (self.home / '.claude-per2/.claude.json').write_text(json.dumps({key: True}))
+        self.assertIn('.claude-per2', self.run_block()['claude-in-chrome-default'][1])
+
+    def test_debug_port_on_linux_matches_browser_processes(self):
+        self.assertEqual(self.run_block()['chrome-debug-port'][0], 'PASS')
+        self.stub('ss', 'echo \'LISTEN 0 10 127.0.0.1:8080 0.0.0.0:* users:(("node",pid=7,fd=3))\'')
+        self.assertEqual(self.run_block()['chrome-debug-port'][0], 'PASS')
+        self.stub('ss', 'echo \'LISTEN 0 10 127.0.0.1:9222 0.0.0.0:* users:(("chrome",pid=8,fd=3))\'')
+        status, detail = self.run_block()['chrome-debug-port']
+        self.assertEqual(status, 'WARN')
+        self.assertIn('127.0.0.1:9222', detail)
+
+    def test_debug_port_on_macos_matches_exact_names_or_the_debugging_flag(self):
+        header = 'COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME'
+        listeners = [r'Google\x20Drive 100 u 9u IPv4 0 0t0 TCP 127.0.0.1:7000 (LISTEN)',
+                     r'Microsoft\x20Teams 200 u 9u IPv4 0 0t0 TCP 127.0.0.1:7001 (LISTEN)',
+                     r'Electron 300 u 9u IPv4 0 0t0 TCP 127.0.0.1:7002 (LISTEN)']
+        self.stub('lsof', 'printf "%s\\n" ' + ' '.join(shlex.quote(line) for line in [header] + listeners))
+        self.stub('ps', 'echo "300 /Applications/Thing.app/Thing"')
+        self.assertEqual(self.run_block(linux=False)['chrome-debug-port'][0], 'PASS')
+        self.stub('ps', 'echo "300 /Applications/Thing.app/Thing --remote-debugging-port=9333"')
+        status, detail = self.run_block(linux=False)['chrome-debug-port']
+        self.assertEqual(status, 'WARN')
+        self.assertIn('Electron 127.0.0.1:7002', detail)
+        self.assertNotIn('Drive', detail)
+        self.stub('ps', 'echo "300 /Applications/Thing.app/Thing"')
+        self.stub('lsof', 'printf "%s\\n" ' + ' '.join(
+            shlex.quote(line) for line in [header, r'Google\x20Chrome 400 u 9u IPv4 0 0t0 TCP 127.0.0.1:9222 (LISTEN)']))
+        status, detail = self.run_block(linux=False)['chrome-debug-port']
+        self.assertEqual(status, 'WARN')
+        self.assertIn('Google Chrome 127.0.0.1:9222', detail)
+
+
 class ConfigReaderTests(unittest.TestCase):
     """The config.yml readers at the top of smoke-test.sh (the cleaned copy, _cfg_value, _cfg_list and the on/off
     toggles) read what Ansible reads: YAML, the last of a duplicated key, and Ansible's own `bool` filter."""

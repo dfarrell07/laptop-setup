@@ -57,6 +57,11 @@ rollout_catalog:
       - claude-cross-session-inbound
       - agent-getty
       - agent-config-sync
+      - browser-cli
+      - claude-in-chrome-default
+      - chrome-native-hosts
+      - chrome-debug-port
+      - playwright-extension
       - codex
       - codex-work-login
       - acli-auth

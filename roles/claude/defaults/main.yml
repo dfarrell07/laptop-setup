@@ -25,6 +25,11 @@ claude_personal2_instance_enabled: "{{ profile | default('work') == 'personal' }
 # /home/<you>/.claude-<name>). Set it in config.yml as literal paths: the SSTI guard rejects Jinja there.
 claude_extra_config_dirs: []
 
+# playwright-cli, the default browser tool for Claude, Codex and agy (tasks/browser.yml, docs/chrome.md): the pinned
+# npm @playwright/cli in a private prefix behind a policy wrapper, driving the installed Chrome headless, for public
+# pages, localhost and test accounts. Off removes the wrapper and the install (not the agents' scratch directories).
+agents_browser_cli_enabled: true
+
 claude_telemetry_env:
   DISABLE_ERROR_REPORTING: "1"
   DISABLE_FEEDBACK_COMMAND: "1"

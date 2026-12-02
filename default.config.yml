@@ -686,6 +686,9 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   Shared AI working agreements: roles/common/files/agent-baseline.md (managed CLAUDE.md, AGENTS.md, GEMINI.md)
 #   agent_config_sync_enabled: true              — hourly sync of those files from laptop-setup main (docs/auto-updates.md)
 #   agent_config_sync_url / agent_config_sync_branch — default https://github.com/<dotfiles_github_user>/laptop-setup, main
+#   agents_browser_cli_enabled: true             (roles/claude/defaults) — playwright-cli, every agent's browser tool: the
+#     pinned npm @playwright/cli (not auto-updated) behind a policy wrapper, headless installed Chrome, public pages and
+#     test accounts only; off removes it. Claude in Chrome stays opt-in per session either way (docs/chrome.md)
 
 # Wider workstation audit additions:
 #   packages_extra_dnf: []             (roles/packages/defaults) — additive; e.g. [ccache, git-review, openssl-devel]
