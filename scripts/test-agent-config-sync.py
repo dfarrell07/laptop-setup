@@ -170,6 +170,13 @@ class AgentConfigSyncTests(unittest.TestCase):
 
     def test_sync_matches_the_templates_then_follows_main(self):
         rendered = self.apply()
+        # The apply ran the sync once, so the status describes this apply rather than the last hourly run. It applied
+        # the real checkout, not the stand-in main, so that run flagged it stale; the templates' output is the rest
+        self.assertRegex(self.status(), r'^stale [0-9a-f]{40} 5 targets')
+        note = b'\n\n## Machine state\n'
+        for path, content in rendered.items():
+            self.assertIn(note, content, path)
+            rendered[path] = content[:content.index(note)] + b'\n'
         conf = (self.sync_dir / 'sync.conf').read_text()
         self.assertIn('url=file://' + str(self.origin) + '\n', conf)
         self.assertIn('header=Ansible managed — do not edit\n', conf)
