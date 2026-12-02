@@ -39,7 +39,9 @@ Smoke check `personal2-homes` checks both directions.
    restored to `~/.claude.json` do not apply to `cper`.
 4. **The managed `CLAUDE.md`, `AGENTS.md` and `GEMINI.md` replace hand-written global instructions.** A rule that
    lives only there is lost on the first agents run. On the source laptop that is the scratch half of the `rm`
-   rule (cleanup under `/tmp/claude-<uid>/`); the literal-path half is now managed.
+   rule (cleanup under `/tmp/claude-<uid>/`); the literal-path half is now managed. Scratch is now aged
+   automatically (see Agent temp space), so no `rm` allow rule is managed; the source laptop's hand-written global
+   `CLAUDE.md` still names `/tmp/claude-<uid>/` for cleanup: point it at `~/tmp/t` or drop that rule.
 5. **`--plugin-dir .` loaded every start directory as a plugin while adding almost no context.** No manifest is
    needed: `skills/`, `commands/`, `agents/`, `hooks/hooks.json`, `.mcp.json`, `monitors/` and `bin/` (put on
    the Bash PATH) all load, and a same-named installed plugin is silently replaced. Measured below. Done: the
@@ -58,6 +60,52 @@ Smoke check `personal2-homes` checks both directions.
 Sound as is: one shared baseline for every agent tool, policy re-merged every run, work plugins only in the
 work home, MCP servers and hooks left to the user, memory indexes small, transcripts pruned after 30 days and
 excluded from migration.
+
+## Agent temp space
+
+Agents filled the RAM-backed `/tmp` (a tmpfs of half the RAM on Fedora): Claude Code's `/tmp/claude-<uid>` held
+gate worktrees with their own `.venv` (about 600 MB each), plus `delegate-run-*`, `mktemp` directories,
+`pip-unpack-*` and npm's `node-compile-cache`. The agents chunk (`roles/claude/tasks/agent_tmp.yml`) moves agent
+temp to `~/tmp/t` on disk, for agents only:
+
+- Claude Code: every managed instance's user settings `env` sets `CLAUDE_CODE_TMPDIR` (its scratch root,
+  `~/tmp/t/claude-<uid>`), `NODE_COMPILE_CACHE` (`~/.cache/node-compile-cache`) and, on Linux, `TMPDIR`.
+  `CLAUDE_CODE_TMPDIR` takes effect only from user or policy settings, a `--settings` flag or the shell; a
+  project's settings are ignored (checked by hand). Settings `env` applies to the Claude process and every Bash
+  command it runs (`mktemp`, Python `tempfile`, pip, npm, Codex started by a skill), however Claude was launched:
+  launchers, agent-getty, the queue, the desktop app. Running sessions keep the old values until restarted.
+- The root stays short because Claude Code is reported to put sandboxed commands' temp files back in `/tmp` when
+  `<root>/claude-<uid>` exceeds 44 bytes (unverified; the role asserts the limit). With `claude_sandbox_enabled`,
+  the sandbox mounts `TMPDIR` read-only on Fedora with or without this change.
+- `owork`, `oper`, `gper` and `gper2` export `TMPDIR` for the agent they start (Linux), and `agent-getty@.service`
+  sets it for its pairs.
+- Unchanged: owner shells, browsers and the session (no `environment.d` entry), make targets and Ansible
+  (`scripts/verify-ansible-args.sh` unsets `TMPDIR` on purpose and `ansible.cfg` pins its temp to `/tmp`), and the
+  queue poller's own files (`PrivateTmp`). On macOS `TMPDIR` is left alone: the per-user one is on disk already, and
+  `~/.zshenv` finds the podman machine's API socket through it; only Claude's scratch moves out of `/tmp`.
+- Secrets: this repository's scripts that put secret or vault-derived data in a temp file use `/run/user/<uid>`
+  (tmpfs) on Linux and the per-user temp directory on macOS, never `$TMPDIR` (`scripts/test-agent-tmp.py` guards
+  against a bare `mktemp` there). Other tools agents run keep using `$TMPDIR`: their secret-ish temp files (a
+  credential helper's scratch, a decrypted copy) now sit on the LUKS-encrypted disk for up to 7 days instead of in
+  RAM until reboot.
+- Cleanup: disk is not cleared at boot. `~/.local/bin/agent-tmp-clean`, daily from `agent-tmp-clean.timer` (Linux)
+  or the LaunchAgent `com.laptop-setup.agent-tmp-clean` (macOS), removes whole units: each top-level entry of
+  `~/tmp/t`, and in Claude's own tree (exactly `claude-<uid>`) each `<project>/<session>` directory. A unit goes only
+  when nothing in it has an mtime or ctime within 7 days and it is not in use: no running process has its working
+  directory in it, below it or between it and the root (Claude works in its project directory), and it is not the
+  directory of a live Claude session (`~/.claude*/sessions/<pid>.json` with a live pid and, on Linux, a matching
+  `procStart`), however idle. A unit that is a mount point or on another device is never touched; removal stays on
+  one file system and never follows a link, and the root stays. A failed removal makes the run exit 1 (the timer
+  shows it failed). `~/.config/user-tmpfiles.d/agent-tmp.conf` (`d ~/tmp/t 0700 - - -`) only creates the root at
+  login. Trade-off: a unit nobody has changed for 7 days goes even if a long-lived session that is not Claude's
+  means to return to it. Worktrees made directly under `~/tmp` are not aged. A scratch worktree aged out stays
+  registered in its main repository until `git worktree prune` there (`git worktree list` shows it as prunable).
+- Agents leave scratch there and delete only their own, by literal absolute path (the shared baseline says so); no
+  `rm` allow rule is managed: settings rules apply in every permission mode, and a trailing `*` matches further
+  arguments too.
+- `make smoke-test` reports `agent-tmp`: WARN when the root holds over 20 GB or over 10% of the free space on its
+  file system, when `/tmp` is over 80% used (Linux), or when the tmpfiles rule, the timer or the LaunchAgent is
+  missing.
 
 ## `--plugin-dir .`: what it added
 

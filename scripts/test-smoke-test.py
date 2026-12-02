@@ -569,6 +569,56 @@ class SmokeTests(unittest.TestCase):
             self.assertEqual(run(personal + '; _claude_home2_off=true'), ['machine-facts PASS', 'personal2-homes WARN'])
             self.assertEqual(run(work + '; CONTAINER=dev'), [])
 
+    def test_agent_tmp_warns_on_size_full_tmp_and_missing_cleanup(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('# Agent temp root on disk, aged by agent-tmp-clean')
+        end = source.index('  unset _at _at_msg _at_kb _at_free_kb _at_use', start)
+        end = source.index('fi\n', end) + 3
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            tools = only_tools(home / 'bin', 'cut', 'awk', 'sed', 'id')
+            stubs = {'du': 'printf "%s\\t%s\\n" "$DU_KB" "$3"',
+                     # -Pk: free KiB in column 4; -P: bytes used in column 5; -Pi: inodes used in column 5
+                     'df': 'case "$1" in -Pk) u=1;; -Pi) u=$DF_INODE;; *) u=$DF_USE;; esac\n'
+                           'printf "fs blocks used avail use mount\\nfs 1 1 %s %s%% /\\n" "$DF_FREE_KB" "$u"',
+                     'systemctl': 'exit "$TIMER_RC"', 'launchctl': 'exit "$LAUNCH_RC"'}
+            for name, body in stubs.items():
+                (tools / name).write_text('#!/bin/sh\n' + body + '\n')
+                (tools / name).chmod(0o755)
+
+            def run(linux=True, uid0=False, container='', system_only='false', **env):
+                values = dict(DU_KB='1024', DF_FREE_KB=str(500 * 1048576), DF_USE='35', DF_INODE='40', TIMER_RC='0',
+                              LAUNCH_RC='0')
+                values.update(env)
+                prelude = (f'record() {{ printf "%s %s %s\\n" "$1" "$2" "${{3:-}}"; }}; IS_LINUX={str(linux).lower()}; '
+                           f'CONTAINER={container}; SYSTEM_ONLY={system_only}; ' + ('FAKE_EUID=0; ' if uid0 else ''))
+                result = subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c', prelude + '\n' + source[start:end].replace(
+                                            '"$EUID"', '"${FAKE_EUID:-$EUID}"')],  # EUID is read-only
+                                        env=dict(os.environ, HOME=directory, PATH=str(tools), **values),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.strip()
+
+            self.assertIn('agent-tmp WARN ' + directory + '/tmp/t is missing', run())
+            (home / 'tmp/t').mkdir(parents=True)
+            self.assertIn('no tmpfiles rule', run())
+            (home / '.config/user-tmpfiles.d').mkdir(parents=True)
+            (home / '.config/user-tmpfiles.d/agent-tmp.conf').write_text('d x\n')
+            self.assertEqual(run(), f'agent-tmp PASS {directory}/tmp/t: 1 MB')
+            self.assertIn('holds 21 GB (over 20 GB)', run(DU_KB=str(21 * 1048576)))
+            self.assertIn('over 10% of the 50 GB free', run(DU_KB=str(6 * 1048576), DF_FREE_KB=str(50 * 1048576)))
+            self.assertEqual(run(DU_KB=str(4 * 1048576), DF_FREE_KB=str(50 * 1048576)).split()[1], 'PASS')
+            self.assertIn('/tmp is 81% full', run(DF_USE='81'))
+            self.assertEqual(run(DF_USE='80').split()[1], 'PASS')
+            self.assertIn('/tmp has used 90% of its inodes', run(DF_INODE='90'))
+            self.assertIn('agent-tmp-clean.timer is not active', run(TIMER_RC='3'))
+            # macOS: the LaunchAgent instead of the timer; /tmp is on disk there
+            self.assertEqual(run(linux=False, DF_USE='99', TIMER_RC='3').split()[1], 'PASS')
+            self.assertIn('com.laptop-setup.agent-tmp-clean not loaded', run(linux=False, LAUNCH_RC='113'))
+            self.assertEqual(run(uid0=True).split()[1], 'SKIP')
+            self.assertEqual(run(container='dev'), '')
+            self.assertEqual(run(system_only='true'), '')
+
     def test_macos_remote_access_needs_the_key_policy_and_mosh_firewall_rule(self):
         """Remote Login never counts as fine without the key-only policy; it waits for authorized_keys."""
         source = (ROOT / 'scripts/smoke-test.sh').read_text()

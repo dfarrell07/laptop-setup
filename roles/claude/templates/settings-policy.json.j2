@@ -1,6 +1,14 @@
+{# Agent temp on disk: Claude's scratch everywhere; TMPDIR (every Bash child: mktemp, pip, npm, codex) on Linux only,
+   since macOS's per-user TMPDIR is already on disk and podman's machine socket lookup (zshenv DOCKER_HOST) needs it. #}
+{% set _agent_env = {'CLAUDE_CODE_TMPDIR': _claude_agent_tmpdir,
+                     'NODE_COMPILE_CACHE': ansible_facts['user_dir'] ~ '/.cache/node-compile-cache'} %}
+{% if is_linux | bool %}
+{% set _ = _agent_env.update({'TMPDIR': _claude_agent_tmpdir}) %}
+{% endif %}
+{% set _env = claude_telemetry_env | combine(_agent_env) %}
 {
   "env": {
-{% for key, value in claude_telemetry_env.items() %}
+{% for key, value in _env.items() %}
     {{ key | to_json }}: {{ value | to_json }}{{ "," if not loop.last else "" }}
 {% endfor %}
   },

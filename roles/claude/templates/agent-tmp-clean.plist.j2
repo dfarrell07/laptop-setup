@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- {{ ansible_managed }} -->
+<!-- Daily ageing of the agent temp root, the macOS counterpart of agent-tmp-clean.timer: agent-tmp-clean removes units
+     unchanged for {{ _claude_agent_tmp_days | int }} days that no process works in (docs/agent-config.md § "Agent temp
+     space"). A run missed while the Mac slept starts when it wakes. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.laptop-setup.agent-tmp-clean</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>{{ ansible_facts['user_dir'] | e }}/.local/bin/agent-tmp-clean</string>
+    <string>{{ _claude_agent_tmpdir | e }}</string>
+    <string>{{ _claude_agent_tmp_days | int }}</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>12</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>Nice</key>
+  <integer>15</integer>
+  <key>LowPriorityIO</key>
+  <true/>
+</dict>
+</plist>

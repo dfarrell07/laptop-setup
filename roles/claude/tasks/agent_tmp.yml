@@ -1,0 +1,106 @@
+---
+# roles/claude/tasks/agent_tmp.yml
+# Agent temp root on disk (defaults: _claude_agent_tmpdir; docs/agent-config.md § "Agent temp space"). The settings
+# policy points Claude Code at it; the dotfiles launchers and agent-getty point Codex and agy at it. Disk is not
+# cleared at boot, so agent-tmp-clean removes whole units (a top-level entry, a Claude session directory) once nothing
+# in them has changed for _claude_agent_tmp_days and no process works in them: a worktree or venv in use stays whole.
+
+# Untagged on purpose (like the role's other input guards): the path goes into tmpfiles.d, a systemd unit and a plist.
+- name: Assert the agent temp root is a short plain absolute path
+  ansible.builtin.assert:
+    that:
+      - _claude_agent_tmpdir is string
+      - _claude_agent_tmpdir is match('^/[A-Za-z0-9._/-]+\Z')
+      - "'/../' not in (_claude_agent_tmpdir ~ '/') and '/./' not in (_claude_agent_tmpdir ~ '/')"
+      - _claude_agent_tmpdir | regex_replace('/+$', '') != ansible_facts['user_dir'] | regex_replace('/+$', '')
+      - (_claude_agent_tmpdir ~ '/claude-' ~ ansible_facts['user_uid']) | length <= 44
+      - _claude_agent_tmp_days | string is match('^[1-9][0-9]*\Z')
+    fail_msg: >-
+      The agent temp root {{ _claude_agent_tmpdir }} must be an absolute path below the home directory's level of
+      letters, digits, '.', '_', '-' and '/' (no '..'), and <root>/claude-<uid> at most 44 bytes (Claude Code is
+      reported to put sandboxed commands' temp files back in /tmp past that). _claude_agent_tmp_days
+      ({{ _claude_agent_tmp_days }}) is a whole number of days.
+
+# Inside ~/tmp it inherits user_tmp_t on SELinux hosts (the policy labels ~/tmp itself and nothing below it, so
+# restorecon leaves the inherited type alone).
+- name: Create the agent temp root
+  ansible.builtin.file:
+    path: "{{ _claude_agent_tmpdir }}"
+    state: directory
+    mode: "0700"
+
+- name: Deploy agent-tmp-clean
+  ansible.builtin.copy:
+    src: agent-tmp-clean.sh
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-tmp-clean"
+    mode: "0755"
+
+- name: Age the agent temp root (Linux)
+  when: is_linux and not system_is_container
+  block:
+    # Creation and mode only (at every login too); no age here: tmpfiles ages file by file, which would leave a
+    # worktree in use half deleted. agent-tmp-clean.timer does the ageing.
+    - name: Deploy the agent temp tmpfiles config (Linux)
+      ansible.builtin.copy:
+        content: |
+          # {{ ansible_managed }}
+          # Agent temp root: created 0700; agent-tmp-clean.timer ages it
+          d {{ _claude_agent_tmpdir }} 0700 - - -
+        dest: "{{ ansible_facts['user_dir'] }}/.config/user-tmpfiles.d/agent-tmp.conf"
+        mode: "0644"
+      notify: Apply claude-privacy tmpfiles
+
+    - name: Ensure the systemd user unit directory exists (Linux)
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user"
+        state: directory
+        mode: "0755"
+
+    - name: Deploy the agent temp cleanup units (Linux)
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/{{ item }}"
+        mode: "0644"
+      loop: [agent-tmp-clean.service, agent-tmp-clean.timer]
+      register: _claude_agent_tmp_units
+
+    - name: Enable the agent temp cleanup timer (Linux)
+      ansible.builtin.systemd:
+        name: agent-tmp-clean.timer
+        scope: user
+        enabled: true
+        state: started
+        daemon_reload: "{{ _claude_agent_tmp_units is changed }}"
+      register: _claude_agent_tmp_timer
+      ignore_errors: true  # no user manager (an SSH run without linger): the next run with one enables it
+
+    - name: Warn if the agent temp cleanup timer could not be enabled (Linux)
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: could not enable agent-tmp-clean.timer for the user manager
+          ({{ _claude_agent_tmp_timer.msg | default('no user manager') }}): {{ _claude_agent_tmpdir }} is then never
+          aged. Run: systemctl --user daemon-reload && systemctl --user enable --now agent-tmp-clean.timer
+      when: _claude_agent_tmp_timer.failed | default(false)
+
+- name: Age the agent temp root (macOS)
+  when: is_macos
+  block:
+    - name: Ensure the LaunchAgents directory exists (macOS)
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents"
+        state: directory
+        mode: "0755"
+
+    - name: Deploy the agent temp cleanup LaunchAgent (macOS)
+      ansible.builtin.template:
+        src: agent-tmp-clean.plist.j2
+        dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.agent-tmp-clean.plist"
+        mode: "0644"
+      register: _claude_agent_tmp_plist
+
+    - name: Load the agent temp cleanup LaunchAgent (macOS)
+      ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
+      vars:
+        _launchd_agent_label: com.laptop-setup.agent-tmp-clean
+        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.agent-tmp-clean.plist"
+        _launchd_agent_changed: "{{ _claude_agent_tmp_plist is changed }}"

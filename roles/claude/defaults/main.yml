@@ -41,6 +41,17 @@ claude_telemetry_env:
   # Do NOT set DISABLE_TELEMETRY — breaks feature flags (extended context window models)
   # Do NOT set CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC — same + disables updater
 
+# Agent temp root (docs/agent-config.md § "Agent temp space"): Claude Code's scratch (CLAUDE_CODE_TMPDIR) and, on Linux,
+# TMPDIR for everything its Bash tool, the Codex/agy launchers and agent-getty start, on disk instead of the RAM-backed
+# /tmp. Claude Code reads CLAUDE_CODE_TMPDIR from the shell, user or policy settings or a flag, never from a project's
+# settings; these go in each instance's user settings. Created 0700; agent-tmp-clean removes each unit (a top-level
+# entry, or a Claude session directory) once nothing in it has changed for _claude_agent_tmp_days and no process works
+# in it. Short on purpose: Claude Code is reported to fall back to /tmp for sandboxed commands when
+# <root>/claude-<uid> exceeds 44 bytes (unverified). Not a config.yml setting (underscore); the launchers, the
+# commit-msg hook and smoke-test.sh name the same path.
+_claude_agent_tmpdir: "{{ ansible_facts['user_dir'] }}/tmp/t"
+_claude_agent_tmp_days: 7
+
 # Claude Code's Bash sandbox (bubblewrap on Linux). Off by default: on Fedora it left every command with a read-only
 # filesystem (no writable project dir or TMPDIR). The deny lists below still apply to the Read and Edit tools.
 # When true, the policy also sets failIfUnavailable and allowUnsandboxedCommands: false, and Linux gets bubblewrap and socat.

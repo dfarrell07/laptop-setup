@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+# Removes agent temp units unchanged for {{ _claude_agent_tmp_days | int }} days that no process works in
+# (docs/agent-config.md § "Agent temp space"). Run now: systemctl --user start agent-tmp-clean
+[Unit]
+Description=Age the agent temp root {{ _claude_agent_tmpdir }}
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash %h/.local/bin/agent-tmp-clean {{ _claude_agent_tmpdir }} {{ _claude_agent_tmp_days | int }}
+Nice=19
+IOSchedulingClass=idle

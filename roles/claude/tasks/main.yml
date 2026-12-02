@@ -327,6 +327,9 @@
     dest: "{{ claude_runtime_config_dir }}/hooks/file-heredoc-guard.py"
     mode: "0644"
 
+- name: Agent temp root on disk, aged after a week
+  ansible.builtin.include_tasks: agent_tmp.yml
+
 # The helper runs on the target with the target's Python (inline via -c: the controller path
 # ansible_playbook_python does not exist inside containers or on remote hosts).
 - name: Merge security policy into instance settings.json

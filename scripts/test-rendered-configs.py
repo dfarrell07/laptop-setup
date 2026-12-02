@@ -440,6 +440,13 @@ class RenderedConfigTests(unittest.TestCase):
                                             check=False).returncode, 1)  # under /tmp but a real clone: rule applies
             with tempfile.TemporaryDirectory(dir=non_temp_dir()) as real:
                 self.assertEqual(check(Path(real) / 'work'), 1)  # a real repository still needs Signed-off-by
+                # the agents' TMPDIR (~/tmp/t) is temp; the rest of ~/tmp holds real clones
+                home_env = dict(env, HOME=real)
+                for repo, expected in [(Path(real) / 'tmp/t/scratch', 0), (Path(real) / 'tmp/clone', 1),
+                                       (Path(real) / 'tmp/tt/clone', 1)]:
+                    subprocess.run(['git', 'init', '-q', str(repo)], check=True, env=home_env)
+                    self.assertEqual(subprocess.run(['bash', str(hook), str(message)], cwd=repo, env=home_env,
+                                                    capture_output=True, check=False).returncode, expected, str(repo))
 
     def test_global_hooks_do_not_loop_with_a_repo_that_calls_them(self):
         """A repo with its own core.hooksPath whose hooks call the global hooks (Health) runs each hook once: relative and

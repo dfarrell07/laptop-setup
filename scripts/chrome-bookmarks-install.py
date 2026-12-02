@@ -62,7 +62,9 @@ def now():
 
 def decrypt(archive, identity, key=None):
     """Decrypt with an identity file, or with the one plugged-in YubiKey key (by serial: other keys stay idle)."""
-    with tempfile.TemporaryDirectory() as scratch:
+    # tmpfs on systemd Linux, never $TMPDIR (agents point it at disk); macOS has none, so its per-user TMPDIR (0700)
+    private = Path(f'/run/user/{os.getuid()}')
+    with tempfile.TemporaryDirectory(dir=private if private.is_dir() else None) as scratch:
         ids = identity
         if ids is None:
             ids = Path(scratch) / 'identity'
