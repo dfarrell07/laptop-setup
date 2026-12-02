@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""The hourly agent instruction sync renders exactly what the agents roles render, follows main, and flags agent role
+changes that need an apply (roles/common/files/agent-config-sync.sh, roles/common/tasks/agent_config_sync.yml)."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / 'roles/common/files/agent-config-sync.sh'
+ANSIBLE = ROOT / '.venv/bin/ansible-playbook'
+if not ANSIBLE.exists():
+    ANSIBLE = Path(shutil.which('ansible-playbook'))
+TEST_TIMEOUT = int(os.environ.get('LAPTOP_SETUP_TEST_TIMEOUT', '0'))
+PARTS = ['roles/common/files/agent-baseline.md', 'roles/claude/files/claude-instructions.md']
+SYNC_TASK = 'between applies, recording what this run applied'
+GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1', GIT_AUTHOR_NAME='t',
+               GIT_AUTHOR_EMAIL='t@example.invalid', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@example.invalid')
+
+
+def git(*args, cwd=None, stdin=None):
+    return subprocess.run(['git', *args], cwd=cwd, env=GIT_ENV, check=True, capture_output=True, text=True,
+                          input=stdin).stdout.strip()
+
+
+def tasks_named(role, names):
+    production = yaml.safe_load((ROOT / f'roles/{role}/tasks/main.yml').read_text())
+    selected = [task for task in production if any(name in task.get('name', '') for name in names)]
+    assert len(selected) == len(names), (role, [t.get('name') for t in selected])
+    for task in selected:
+        if 'ansible.builtin.template' in task:
+            src = task['ansible.builtin.template']['src']
+            task['ansible.builtin.template']['src'] = src if src.startswith('{{') else str(ROOT / f'roles/{role}/templates' / src)
+    return selected
+
+
+def run_play(directory, plays):
+    path = directory / 'play.yml'
+    path.write_text(yaml.safe_dump(plays))
+    env = dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh'),
+               ANSIBLE_NOCOLOR='1', ANSIBLE_FORCE_COLOR='0', ANSIBLE_ROLES_PATH=str(ROOT / 'roles'),
+               ANSIBLE_COLLECTIONS_PATH=str(ROOT / 'collections'))
+    result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(path)], cwd=ROOT, env=env,
+                            capture_output=True, text=True, timeout=max(180, TEST_TIMEOUT))
+    if result.returncode:
+        raise AssertionError(result.stdout + result.stderr)
+
+
+class AgentConfigSyncTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.home = self.dir / 'home'
+        self.home.mkdir()
+        self.sync_dir = self.home / '.config/laptop-setup/agent-sync'
+        # A stand-in for the GitHub repository: the real instruction files plus one file per agent role
+        self.src = self.dir / 'src'
+        for part in PARTS:
+            (self.src / part).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / part, self.src / part)
+        for role in ['claude', 'codex', 'antigravity']:
+            (self.src / f'roles/{role}/tasks').mkdir(parents=True)
+            (self.src / f'roles/{role}/tasks/main.yml').write_text('---\n')
+        git('init', '-q', '-b', 'main', cwd=self.src)
+        self.commit('first')
+        self.origin = self.dir / 'origin.git'
+        git('clone', '-q', '--bare', str(self.src), str(self.origin))
+        git('config', 'uploadpack.allowFilter', 'true', cwd=self.origin)
+        git('remote', 'add', 'origin', str(self.origin), cwd=self.src)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def commit(self, message):
+        git('add', '-A', cwd=self.src)
+        git('commit', '-q', '-m', message, cwd=self.src)
+        return git('rev-parse', 'HEAD', cwd=self.src)
+
+    def push(self, message):
+        sha = self.commit(message)
+        git('push', '-q', 'origin', 'main', cwd=self.src)
+        return sha
+
+    def sync(self, check=True):
+        env = {'HOME': str(self.home), 'PATH': os.environ['PATH']}
+        result = subprocess.run(['bash', str(SCRIPT)], env=env, capture_output=True, text=True, timeout=120)
+        if check:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def plays(self, codex=True, antigravity=True):
+        home = str(self.home)
+        common = {'ansible_facts': {'user_dir': home, 'system': 'Linux', 'user_uid': 'none'}, 'is_macos': False,
+                  'ansible_managed': 'Ansible managed — do not edit', 'dotfiles_github_user': 'fixture-owner',
+                  'agent_config_sync_url': 'file://' + str(self.origin), 'codex_enabled': codex,
+                  'antigravity_enabled': antigravity}
+        self.homes = {'claude': [home + '/.claude', home + '/.claude-work'],
+                      'codex': [home + '/.codex', home + '/.codex-personal'], 'antigravity': [home + '/.gemini']}
+        for paths in self.homes.values():
+            for path in paths:
+                Path(path).mkdir(mode=0o700, exist_ok=True)
+        plays = [{'hosts': 'localhost', 'gather_facts': False,
+                  'vars': dict(common, role_path=str(ROOT / 'roles/claude'), _claude_instances=self.homes['claude']),
+                  'tasks': tasks_named('claude', ['Deploy instance CLAUDE.md', SYNC_TASK])}]
+        if codex:
+            plays.append({'hosts': 'localhost', 'gather_facts': False,
+                          'vars': dict(common, role_path=str(ROOT / 'roles/codex'),
+                                       codex_work_config_dir=self.homes['codex'][0],
+                                       codex_personal_config_dir=self.homes['codex'][1]),
+                          'tasks': tasks_named('codex', ['Deploy global Codex working agreements', SYNC_TASK])})
+        if antigravity:
+            plays.append({'hosts': 'localhost', 'gather_facts': False,
+                          'vars': dict(common, role_path=str(ROOT / 'roles/antigravity'),
+                                       antigravity_gemini_homes=self.homes['antigravity']),
+                          'tasks': tasks_named('antigravity', ['Deploy global Antigravity working agreements', SYNC_TASK])})
+        return plays
+
+    def apply(self, **kwargs):
+        run_play(self.dir, self.plays(**kwargs))
+        return {path: path.read_bytes() for path in [self.home / '.claude/CLAUDE.md', self.home / '.claude-work/CLAUDE.md',
+                                                     self.home / '.codex/AGENTS.md', self.home / '.codex-personal/AGENTS.md',
+                                                     self.home / '.gemini/GEMINI.md']}
+
+    def fingerprint(self, watch):
+        listing = git('ls-tree', '--full-tree', '-r', 'HEAD', '--', *watch, cwd=self.src).splitlines()
+        listing = [line for line in listing if not line.endswith('\troles/claude/files/claude-instructions.md')]
+        return git('hash-object', '--stdin', stdin='\n'.join(listing) + '\n')
+
+    def set_applied(self, value=None):
+        """What an apply of the stand-in repository's HEAD records (or a given value) in every role's targets."""
+        for targets in (self.sync_dir / 'targets.d').iterdir():
+            lines = targets.read_text().splitlines()
+            watch = next(line for line in lines if line.startswith('#watch=')).removeprefix('#watch=').split()
+            stamp = value or self.fingerprint(watch)
+            targets.write_text('\n'.join(['#applied=' + stamp if line.startswith('#applied=') else line
+                                          for line in lines]) + '\n')
+
+    def status(self):
+        return (self.sync_dir / 'status').read_text()
+
+    def test_parts_render_identically_in_ansible_and_the_sync(self):
+        # Ansible's file lookup strips all trailing whitespace; the sync strips trailing newlines only
+        for part in PARTS:
+            data = (ROOT / part).read_bytes()
+            self.assertNotIn(b'\r', data, part)
+            self.assertTrue(data.endswith(b'\n') and not data.endswith(b'\n\n') and not data.rstrip(b'\n').endswith((b' ', b'\t')),
+                            part)
+
+    def test_sync_matches_the_templates_then_follows_main(self):
+        rendered = self.apply()
+        conf = (self.sync_dir / 'sync.conf').read_text()
+        self.assertIn('url=file://' + str(self.origin) + '\n', conf)
+        self.assertIn('header=Ansible managed — do not edit\n', conf)
+        codex = (self.sync_dir / 'targets.d/codex').read_text()
+        self.assertIn(f'\n{self.home}/.codex/AGENTS.md\t{PARTS[0]}\n{self.home}/.codex-personal/AGENTS.md\t{PARTS[0]}\n',
+                      codex)
+        self.assertRegex(codex, r'#watch=roles/codex roles/common/files/agent-config-sync\.sh ')
+        self.assertRegex(codex, r'\n#applied=([0-9a-f]{40}|dirty)\n')
+        self.assertTrue(os.access(self.home / '.local/bin/laptop-agent-config-sync', os.X_OK))
+        self.assertTrue((self.home / '.config/systemd/user/laptop-agent-config-sync.timer').is_file())
+
+        # Applied what main has: the sync rewrites nothing, byte for byte what the templates produced
+        self.set_applied()
+        self.sync()
+        for path, content in rendered.items():
+            self.assertEqual(path.read_bytes(), content, path)
+        self.assertTrue(self.status().startswith('ok '))
+
+        # An instruction change on main reaches every file, with no apply needed
+        with (self.src / PARTS[0]).open('a') as baseline:
+            baseline.write('- Fixture rule from main.\n')
+        second = self.push('baseline')
+        self.sync()
+        for path in rendered:
+            text = path.read_text()
+            self.assertIn('- Fixture rule from main.\n', text, path)
+            self.assertTrue(text.startswith('# Ansible managed — do not edit\n\n'))
+            self.assertNotIn('## Machine state', text)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertIn('# Claude-specific', (self.home / '.claude/CLAUDE.md').read_text())
+        self.assertNotIn('# Claude-specific', (self.home / '.codex/AGENTS.md').read_text())
+        self.assertTrue(self.status().startswith('ok ' + second))
+
+        # An agent role change needs an apply: every session is told once, naming the role
+        (self.src / 'roles/codex/tasks/main.yml').write_text('---\n# changed\n')
+        third = self.push('codex role')
+        self.sync()
+        for path in rendered:
+            self.assertIn('## Machine state', path.read_text(), path)
+            self.assertIn('make apply CHUNK=agents NOSUDO=1', path.read_text())
+        self.assertTrue(self.status().startswith('stale ' + third))
+        self.assertIn('last apply of: codex\n', self.status())
+        # ...until an apply records the same content (any commit: squash and rebase merges change ids, not trees)
+        self.set_applied()
+        self.sync()
+        self.assertNotIn('## Machine state', (self.home / '.gemini/GEMINI.md').read_text())
+        # An apply from uncommitted changes is never taken as current
+        self.set_applied('dirty')
+        self.sync()
+        self.assertTrue(self.status().startswith('stale '))
+
+    def test_agents_turned_off_are_no_longer_synced(self):
+        self.apply()
+        self.assertTrue((self.sync_dir / 'targets.d/codex').exists())
+        run_play(self.dir, self.plays(codex=False, antigravity=False))
+        self.assertEqual(sorted(path.name for path in (self.sync_dir / 'targets.d').iterdir()), ['claude'])
+
+    def test_sync_refuses_symlinks_and_foreign_targets(self):
+        self.apply()
+        self.set_applied()
+        outside = self.dir / 'outside.md'
+        outside.write_text('untouched\n')
+        (self.home / '.codex/AGENTS.md').unlink()
+        (self.home / '.codex/AGENTS.md').symlink_to(outside)
+        self.sync()
+        self.assertEqual(outside.read_text(), 'untouched\n')
+        targets = self.sync_dir / 'targets.d/extra'
+        for line, error in [(f'{self.home}/.ssh/authorized_keys\t{PARTS[0]}', 'refusing target'),
+                            (f'{self.home}/.claude/../.ssh/CLAUDE.md\t{PARTS[0]}', 'refusing target'),
+                            (f'{self.home}/.claude/CLAUDE.md\t../../etc/passwd', 'refusing source'),
+                            ('#watch=roles/../../x', 'refusing watch path')]:
+            with self.subTest(line=line):
+                targets.write_text(line + '\n#applied=dirty\n')
+                result = self.sync(check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+        self.assertFalse((self.home / '.ssh').exists())
+
+    def test_sync_ignores_the_users_git_config_and_mirror_hooks(self):
+        self.apply()
+        self.set_applied()
+        # A global insteadOf (e.g. GitHub to SSH, which needs a key touch) must not reach the sync's fetch
+        (self.home / '.gitconfig').write_text(f'[url "file:///nonexistent/"]\n\tinsteadOf = file://{self.origin}\n')
+        self.sync()
+        self.assertTrue(self.status().startswith('ok '))
+        # Hooks planted in the mirror never run, and replace refs never swap the text rendered
+        evil = git('hash-object', '-w', '--stdin', cwd=self.sync_dir / 'mirror.git', stdin='EVIL\n')
+        blob = git('rev-parse', f'main:{PARTS[0]}', cwd=self.sync_dir / 'mirror.git')
+        git('replace', blob, evil, cwd=self.sync_dir / 'mirror.git')
+        marker = self.dir / 'hook-ran'
+        for name in ['reference-transaction', 'post-checkout', 'pre-auto-gc']:
+            hook = self.sync_dir / 'mirror.git/hooks' / name
+            hook.write_text(f'#!/bin/sh\ntouch {marker}\n')
+            hook.chmod(0o755)
+        (self.home / '.codex/AGENTS.md').write_text('stale\n')
+        self.sync()
+        self.assertFalse(marker.exists())
+        self.assertNotIn('EVIL', (self.home / '.codex/AGENTS.md').read_text())
+        self.assertIn((ROOT / PARTS[0]).read_text().strip(), (self.home / '.codex/AGENTS.md').read_text())
+
+
+if __name__ == '__main__':
+    unittest.main()

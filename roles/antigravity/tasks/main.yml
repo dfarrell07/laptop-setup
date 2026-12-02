@@ -177,3 +177,20 @@
   vars:
     _agent_trust_kind: agy
     _agent_trust_files: "{{ antigravity_gemini_homes | map('regex_replace', '$', '/antigravity-cli/settings.json') | list }}"
+
+- name: Keep Antigravity GEMINI.md on laptop-setup main between applies, recording what this run applied
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/agent_config_sync.yml"
+  vars:
+    _agent_sync_role: antigravity
+    _agent_sync_watch:
+      - roles/antigravity
+      - roles/common/files/agent-config-sync.sh
+      - roles/common/tasks/agent_config_sync.yml
+      - roles/common/templates/laptop-agent-config-sync.service.j2
+      - roles/common/templates/laptop-agent-config-sync.timer.j2
+      - roles/common/templates/laptop-agent-config-sync.plist.j2
+      - roles/common/files/agent-trust.py
+      - roles/common/tasks/agent_trust.yml
+    _agent_sync_targets: >-
+      {{ antigravity_gemini_homes | map('regex_replace', '$', '/GEMINI.md') | map('community.general.dict_kv', 'dest')
+         | map('combine', {'parts': ['roles/common/files/agent-baseline.md']}) | list }}

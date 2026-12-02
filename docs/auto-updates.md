@@ -18,6 +18,8 @@ The dnf update set is `system_dnf_automatic_upgrade_type` (`default`: all update
 | Allowlisted npm globals (Codex) | `laptop-user-update.timer`, latest | daily | `journalctl --user -u laptop-user-update` |
 | pipx apps you installed yourself | `laptop-user-update.timer` (`pipx upgrade-all`) | daily | same |
 | Dev container packages (distrobox) | `laptop-user-update.timer` (`distrobox upgrade`) | daily | same |
+| Agent instructions (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) | `laptop-agent-config-sync.timer` | hourly | `journalctl --user -u` same |
+| `claude-skills` plugin | Claude Code's marketplace auto-update (`autoUpdate`) | each session | `/plugin` |
 | Claude Code | its own updater (native install) | on use | `claude doctor` |
 | Antigravity `agy` | its own updater | on use | `agy --version` |
 | Browser extensions | the browser | browser's schedule | browser |
@@ -29,6 +31,14 @@ The dnf update set is `system_dnf_automatic_upgrade_type` (`default`: all update
 - With AIDE on, a dnf-automatic run that installed packages queues `aide-rebaseline.service`, which accepts the package
   changes into the baseline in the background (`journalctl -u aide-rebaseline`); an interrupted run retries before
   the next AIDE check or dnf run.
+- Agent instructions: the timer (macOS: launchd agent `com.laptop-setup.agent-config-sync`, log
+  `~/.local/state/log/laptop-agent-config-sync.log`) fetches only laptop-setup `main` over HTTPS, with no user git
+  config, hooks or replace refs, into a blobless clone in `~/.config/laptop-setup/agent-sync` (which Claude sessions
+  cannot write), and renders the managed instruction files as the agents roles do. It never runs code from the fetch: a
+  change to an agent role's code or settings waits for `make apply CHUNK=agents NOSUDO=1`, and until then every rendered
+  file ends with a "Machine state" note naming the role (`make verify CHUNK=agents`: `agent-config-sync`). Instruction
+  text merged to `main` reaches every agent within the hour, so it gets the same review as code. A file applied from a
+  feature branch is replaced by `main`'s. `agent_config_sync_enabled: false` turns it off.
 - Codex lives in `~/.npm-global` (codex role), so its own update prompt and this timer update the copy the launchers run.
 - npm: only `packages_user_updates_npm` (default `@openai/codex`) is updated, so a package installed from git or an
   internal registry is never replaced by a same-named public one; a newer prerelease is left alone.

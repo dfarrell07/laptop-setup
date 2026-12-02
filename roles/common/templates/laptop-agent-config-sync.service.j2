@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Agent instruction files from laptop-setup main (CLAUDE.md, AGENTS.md, GEMINI.md)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/laptop-agent-config-sync
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=10min
+SyslogIdentifier=laptop-agent-config-sync

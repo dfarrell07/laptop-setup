@@ -1,0 +1,12 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Hourly agent instruction sync from laptop-setup main
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=10min
+# A run missed while suspended or off starts at resume or boot
+Persistent=true
+
+[Install]
+WantedBy=timers.target
