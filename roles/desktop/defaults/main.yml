@@ -420,8 +420,9 @@ desktop_macos_always_on: false
 # never sleep and the screen saver never starts, so idle never locks the screen. auto: on when System Information's
 # model name is in desktop_macos_desktop_models; MacBooks and anything else (virtual machines) keep the idle lock above.
 # true/false override the detection. The password after the screen saver or display sleep is a login-password setting
-# make apply cannot change: run sysadminctl -screenLock off -password - (smoke check macos-screen-lock says when). That
-# also drops the password when the screen saver or display sleep is started by hand (hot corner, pmset displaysleepnow).
+# make apply cannot change: run screenlock off (a zshrc function around sysadminctl -screenLock off -password -; the
+# smoke check macos-screen-lock says when). That also drops the password when the screen saver or display sleep is
+# started by hand (hot corner, pmset displaysleepnow).
 desktop_macos_stay_unlocked: auto
 desktop_macos_desktop_models: [Mac mini, Mac Studio, Mac Pro, iMac, iMac Pro]
 desktop_macos_always_on_pmset:

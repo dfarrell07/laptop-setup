@@ -735,6 +735,53 @@ class MigrationTests(unittest.TestCase):
                 variables=defaults)
             self.assertNotIn('nb()', config.read_text())
 
+    @unittest.skipUnless(shutil.which('zsh'), 'zsh required')
+    def test_screenlock_on_off_status_on_macos_only(self):
+        rendered = {}
+        for system in ('Darwin', 'Linux'):
+            with tempfile.TemporaryDirectory() as name:
+                defaults = yaml.safe_load((ROOT / 'roles/dotfiles/defaults/main.yml').read_text())
+                defaults.update({'ansible_managed': 'test', 'ansible_facts': {'user_dir': name, 'system': system},
+                                 'profile': 'personal', 'packages_gotoolchain': 'local', 'notes_repo_path': name + '/notes',
+                                 'dotfiles_homebrew_prefix': name + '/brew'})
+                config = Path(name) / 'zshrc'
+                run_play(Path(name), tasks=[{'name': 'Render shell', 'ansible.builtin.template': {
+                    'src': str(ROOT / 'roles/dotfiles/templates/zshrc.j2'), 'dest': str(config), 'mode': '0600'}}],
+                    variables=defaults)
+                rendered[system] = config.read_text()
+        self.assertNotIn('screenlock()', rendered['Linux'])
+        content = rendered['Darwin']
+        start = content.index('# Screen lock (macOS)')
+        block = content[start:content.index('\n}\n', start) + 3]
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            (directory / 'sysadminctl').write_text(  # logs its arguments; status goes to stderr, as the real one does
+                '#!/bin/sh\necho "$*" >> "$LOG"\n[ "$2" = status ] && { echo "2026-12-01 sysadminctl[1:2] screenLock is off" >&2; '
+                'exit 0; }\n[ -z "$FAIL" ]\n')
+            (directory / 'sysadminctl').chmod(0o755)
+            log = directory / 'log'
+
+            def run(script, **extra):
+                log.unlink(missing_ok=True)
+                env = dict(os.environ, PATH=f'{directory}:{os.environ["PATH"]}', LOG=str(log), **extra)
+                result = subprocess.run([shutil.which('zsh'), '-f', '-c', block + '\n' + script], env=env,
+                                        capture_output=True, text=True)
+                return result, log.read_text().splitlines() if log.exists() else []
+
+            result, calls = run('screenlock off')
+            self.assertEqual((result.returncode, result.stdout.strip()), (0, 'screenLock is off'))
+            self.assertEqual(calls, ['-screenLock off -password -', '-screenLock status'])
+            result, calls = run('screenlock on')
+            self.assertEqual(calls[0], '-screenLock immediate -password -')
+            result, calls = run('screenlock')
+            self.assertEqual((result.stdout.strip(), calls), ('screenLock is off', ['-screenLock status']))
+            result, calls = run('screenlock off', FAIL='1')  # a refused change reports nothing as done
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(calls, ['-screenLock off -password -'])
+            result, calls = run('screenlock maybe')
+            self.assertEqual((result.returncode, calls), (2, []))
+            self.assertIn('usage: screenlock on|off|status', result.stderr)
+
     @unittest.skipUnless(shutil.which('zsh'), 'zsh required for launcher regression')
     def test_rendered_shell_passes_config_values_literally(self):
         # Host names, the queue repo, the notes path and the theme come from config.yml: a quote, a space or $(...)

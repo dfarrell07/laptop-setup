@@ -167,7 +167,8 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
   it from its menu bar icon.
 - **Desktop Mac on and unlocked** (`desktop_macos_stay_unlocked`): set it to `false` and `make apply CHUNK=desktop` to bring
   back the screen saver and display sleep; the run never restores AC system sleep, so also `sudo pmset -c sleep <minutes>`
-  (the display sleep minutes or more, as the `macos-screen` WARN suggests), and `sysadminctl -screenLock immediate -password -` for the password.
+  (the display sleep minutes or more, as the `macos-screen` WARN suggests), and `screenlock on` (`sysadminctl
+  -screenLock immediate -password -`) for the password.
 - **macOS bar and borders** (`desktop_macos_bar`, `desktop_macos_borders`, on with AeroSpace): SketchyBar and JankyBorders
   run from `~/Library/LaunchAgents/com.laptop-setup.{sketchybar,borders}.plist` (logs in `~/.local/state/log/`), and the
   menu bar auto-hides (`_HIHideMenuBar`; it still slides in at the top edge). Undo: set both to `false` in `config.yml`
