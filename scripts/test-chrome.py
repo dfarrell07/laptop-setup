@@ -10,6 +10,7 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 import tempfile
 import threading
 import unittest
@@ -248,14 +249,34 @@ class ChromeHelperTests(unittest.TestCase):
             dict(consumer(), is_consented_primary_account=True))
         self.assertIn('Profile 3: sync-on', self.out('extensions'))
 
+    def stub_open(self):
+        """A PATH whose `open` (macOS's launcher, which chrome.py runs there) only logs its arguments: a test must never
+        start the real Chrome, which would open Web Store tabs in the owner's own profile."""
+        bindir = self.root / 'bin'
+        bindir.mkdir(exist_ok=True)
+        log = self.root / 'open.log'
+        # one line per argument, written whole: a temporary file renamed into place
+        (bindir / 'open').write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > \'{log}.tmp\' && mv \'{log}.tmp\' \'{log}\'\n')
+        (bindir / 'open').chmod(0o755)
+        return f'{bindir}:{os.environ["PATH"]}', log
+
     def test_open_lists_the_store_pages_of_missing_extensions(self):
         self.profile('Profile 1', {}, consumer())
+        path, log = self.stub_open()
         env = {k: v for k, v in os.environ.items() if k not in ('DISPLAY', 'WAYLAND_DISPLAY')}
         self.spec_file.write_text(json.dumps(dict(self.spec, extensions=[{'id': UBOL, 'name': 'uBOL'}])))
         out = subprocess.run([sys.executable, '-I', str(HELPER), 'open', str(self.spec_file)],
-                             capture_output=True, text=True, env=env).stdout.strip()
-        if sys.platform != 'darwin':  # macOS would open Chrome
-            self.assertEqual(out, f'Profile 1: https://chromewebstore.google.com/detail/{UBOL}')
+                             capture_output=True, text=True, env=dict(env, PATH=path)).stdout.strip()
+        url = f'https://chromewebstore.google.com/detail/{UBOL}'
+        self.assertEqual(out, f'Profile 1: {url}')
+        if sys.platform == 'darwin':  # macOS always has a display: Chrome is started through open(1)
+            deadline = time.monotonic() + 10  # started, not waited for
+            while not log.exists() and time.monotonic() < deadline:
+                time.sleep(0.1)
+            self.assertEqual(log.read_text().splitlines(), ['-na', 'Google Chrome', '--args', '--profile-directory=Profile 1',
+                                                            '--ignore-profile-directory-if-not-exists', url])
+        else:  # no display: printed only
+            self.assertFalse(log.exists())
 
     def test_only_what_the_helper_wrote_is_removed_again(self):
         # A site the user had already set in Chrome is never recorded, so dropping it from the settings leaves it.
