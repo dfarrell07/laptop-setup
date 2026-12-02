@@ -249,6 +249,22 @@ class TagTests(unittest.TestCase):
                 self.assertTrue(names)
                 self.assertTrue(all(name.startswith(f'{role} : ') for name in names), names)
 
+    def test_tailscale_trusted_zone_is_in_the_packages_chunk_and_sys_remote_access(self):
+        # tailscaled starts with packages; its inbound traffic must not wait for the high-risk chunk that runs last
+        def selected(chunk, no_sudo=False):
+            args = rollout.chunk_args(CATALOG, list(CATALOG), chunk, no_sudo=no_sudo)
+            positive = set(args[args.index('--tags') + 1].split(','))
+            skip = set(args[args.index('--skip-tags') + 1].split(',')) if '--skip-tags' in args else set()
+            return [n for n, t in self.tasks if (t & positive or 'always' in t) and not t & skip]
+        packages = selected('packages')
+        self.assertIn("packages : Check whether firewalld is running for Tailscale's zone", packages)
+        self.assertIn('packages : Assign tailscale0 to the firewall trusted zone', packages)
+        self.assertIn('system : Assign tailscale0 to firewall trusted zone', selected('sys_remote_access'))
+        self.assertNotIn('system : Assign tailscale0 to firewall trusted zone', packages)
+        # NOSUDO=1 skips the root-only assignment (a later sudo run applies it)
+        self.assertNotIn('packages : Assign tailscale0 to the firewall trusted zone', selected('packages', no_sudo=True))
+        self.assertIn('tailscale-trusted-zone', rollout.checks_for(CATALOG['packages'], linux=True))
+
     UNTAGGED_SYSTEM_TASKS = {
         'system : Gather service facts',
         'system : Ensure policycoreutils-python-utils is installed',

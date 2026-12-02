@@ -925,6 +925,28 @@ if $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY && command -v tailscale 
 fi
 unset _ts_want
 
+# The packages role puts tailscale0 in the trusted zone where it enables tailscaled (the system role's
+# firewall-tailscale-* checks cover the same rule for sys_remote_access). User level, so make verify CHUNK=packages
+# runs it; always recorded outside a container, PASS n/a where there is nothing to check, so --only passes there.
+if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
+  if ! $IS_LINUX; then record "tailscale-trusted-zone" "PASS" "not applicable (Linux firewalld only)"
+  elif ! command -v tailscale &>/dev/null; then record "tailscale-trusted-zone" "PASS" "not applicable (Tailscale not installed)"
+  elif ! command -v firewall-cmd &>/dev/null || [[ "$(systemctl is-active firewalld.service 2>/dev/null)" != active ]]; then
+    record "tailscale-trusted-zone" "PASS" "not applicable (firewalld not running)"
+  else
+    _ts_rc=0; firewall-cmd --permanent --zone=trusted --query-interface=tailscale0 &>/dev/null || _ts_rc=$?
+    if [[ $_ts_rc -eq 1 ]]; then
+      record "tailscale-trusted-zone" "FAIL" "tailscale0 not in the permanent trusted zone: inbound Tailscale traffic (Taildrop, peerapi) is dropped; run: make packages"
+    elif [[ $_ts_rc -ne 0 ]]; then record "tailscale-trusted-zone" "WARN" "firewall-cmd query failed (rc=$_ts_rc): is firewalld responding? (systemctl status firewalld)"
+    elif ip link show tailscale0 &>/dev/null \
+         && { _ts_zone=$(firewall-cmd --get-zone-of-interface=tailscale0 2>/dev/null) || _ts_zone=none; } \
+         && [[ "$_ts_zone" != trusted ]]; then
+      record "tailscale-trusted-zone" "FAIL" "tailscale0 is in zone '$_ts_zone' at runtime, expected 'trusted'; run: make packages"
+    else record "tailscale-trusted-zone" "PASS"; fi
+    unset _ts_rc _ts_zone
+  fi
+fi
+
 # Traditional scrolling (natural scrolling off), the desktop role's default on GNOME and macOS. Read as the user:
 # under sudo, gsettings and defaults would read root's values.
 if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then

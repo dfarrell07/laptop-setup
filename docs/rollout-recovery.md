@@ -67,12 +67,13 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
 
 - **Why:** CLI tools, pinned binaries, Go tools, pipx, krew, Tailscale package, virtualization (libvirt, qemu), and the daily
   user-space updater (`laptop-user-update.timer`: npm globals, pipx, dev container; see [auto-updates](auto-updates.md)).
-- **Breaks if wrong:** a pinned-binary download can fail (the run warns and goes on). System-level effects: starts and enables `tailscaled`;
+- **Breaks if wrong:** a pinned-binary download can fail (the run warns and goes on). System-level effects: starts and enables `tailscaled` and, with firewalld running, puts `tailscale0` in the
+  `trusted` zone (the same rule `sys_remote_access` sets; default zone and `wt0` untouched);
   adds you to the `libvirt` and `kvm` groups (`libvirt` membership is root-equivalent; active after the next login); enables
   `virtqemud.socket` and `virtnetworkd.socket` and, with firewalld running and `ssh_port` not 22, removes the `ssh` service from the
   `libvirt` firewalld zone so VMs cannot reach host sshd (`sys_remote_access` does the same); overwrites same-named files in
   `/usr/local/bin` with no backup.
-- **Verify:** no check mapped on Linux (macOS has one). With tailscaled running, `make smoke-test-user` reports
+- **Verify:** `make verify CHUNK=packages` (`tailscale-trusted-zone`, PASS n/a without Tailscale or firewalld; macOS adds its own). With tailscaled running, `make smoke-test-user` reports
   `tailscale-operator` and, beside NetBird, `tailscale-netbird-netfilter` (not mapped: both need a running tailscaled). `make plan CHUNK=packages` shows changed=0 for the dnf, pipx and single-file downloads (kind) only:
   check mode silently skips the helm, kustomize and k9s archives, the standalone binaries, Go tools, krew plugins and the group add.
   Check those with `scripts/smoke-test.sh --user-only --only sops,transcrypt,krew,kind,helm,kustomize,k9s` and
@@ -84,7 +85,8 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
   instead. Undo this chunk after `login_shell`, `distrobox`, `containers` and `agents`, and keep zsh while it is the login shell.
   Then `sudo gpasswd -d "$USER" libvirt; sudo gpasswd -d "$USER" kvm`,
   `sudo systemctl disable --now tailscaled virtqemud.socket virtnetworkd.socket` (`sudo firewall-cmd --permanent --zone=libvirt
-  --add-service=ssh && sudo firewall-cmd --reload` gives VMs host sshd back; before that, if wanted:
+  --add-service=ssh && sudo firewall-cmd --reload` gives VMs host sshd back) and, unless `sys_remote_access` is applied,
+  `sudo firewall-cmd --permanent --zone=trusted --remove-interface=tailscale0 && sudo firewall-cmd --reload` (before that, if wanted:
   `sudo tailscale set --operator= --netfilter-mode=on` clears the operator and restores Tailscale's netfilter rules), and delete what the role placed outside dnf:
   the pinned files in `/usr/local/bin` (oc, kubectl, opm, kind, helm, kustomize, k9s, transcrypt, sops, gitleaks, actionlint, zizmor,
   operator-sdk, cosign, tkn, ec, oras), the acli rpm (`sudo dnf remove acli`), `/var/lib/ansible-packages`, the Go tools it installed in `~/go/bin`, `~/.local/bin/subctl*`,
