@@ -24,6 +24,16 @@
   push needs a YubiKey touch: say so first; a hang or timeout means an untouched key, not
   an auth failure. Never skip push hooks (`--no-verify`, `-c core.hooksPath=`): the
   pre-push hook keeps token pushes off repos the user does not own.
+- On repositories the user owns (under their GitHub account or an org they own, such as
+  laptop-setup and claude-skills; not forks kept for upstream PRs), approval to push and open
+  PRs is standing: drive the work with full effort on your own judgment, push, open PRs,
+  force-push your own branches (never the default branch) and merge your PRs (or ones the
+  user had you review and merge) once the work is verified, passed by a panel of independent
+  reviewer agents and agreed with any peer sessions working there, without stopping to ask.
+  The other rules still hold: warn peers before a force-push; releases, repository settings
+  and each repository's own limits (such as not running provisioning) stay with the user.
+  Upstream contributions keep the rules above; a push to a PR with an approval such as `lgtm`
+  resets it, so name that when asking to push there.
 - Preserve existing local work. Keep credentials, private infrastructure details,
   conversation history and personal attribution out of public commits and PR prose.
 - Capture durable machine changes in the laptop-setup automation; locate its checkout rather
