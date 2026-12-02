@@ -11,8 +11,11 @@
 - name: Combine the Chrome settings
   ansible.builtin.set_fact:
     _chrome_manage: "{{ desktop_chrome_manage | bool }}"
+    # an _extra entry replaces the default with its id (for example Claude without install: false)
     _chrome_extensions: >-
-      {{ (desktop_chrome_extensions + desktop_chrome_extensions_extra) if desktop_chrome_manage | bool else [] }}
+      {{ (desktop_chrome_extensions
+          | rejectattr('id', 'in', desktop_chrome_extensions_extra | map(attribute='id', default='') | list) | list
+          + desktop_chrome_extensions_extra) if desktop_chrome_manage | bool else [] }}
     _chrome_policies: >-
       {{ (desktop_chrome_policies_recommended | combine(desktop_chrome_policies_recommended_extra) | dict2items
           | rejectattr('value', 'none') | items2dict) if desktop_chrome_manage | bool else {} }}
@@ -394,6 +397,7 @@
             path: "{{ _chrome_ext_dir }}/{{ item }}.json"
             state: absent
           loop: "{{ _chrome_ext_remove }}"
+          register: _chrome_ext_removed
 
     # Tagged like the root writes, so a NOSUDO=1 run that skips them does not record them either.
     - name: Record the Chrome external extensions written
@@ -402,6 +406,21 @@
         dest: "{{ _chrome_ext_state }}"
         mode: "0600"
       tags: [become]
+
+    # Once: the state file no longer lists them after this run.
+    - name: Warn that Chrome uninstalls the extensions whose files were removed
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: {{ 'would remove' if ansible_check_mode else 'removed' }} the Chrome external extension files for
+          {{ _chrome_ext_gone | join(', ') }}. At its next start Chrome then uninstalls those extensions, with their
+          local data, from every profile it installed them in.
+          {{ 'Claude (fcoeoabgfenejglbffodgkkbkcdhcgfn): install it by hand in the Agents profile only (docs/chrome.md);
+          to keep it everywhere instead, set desktop_chrome_extensions_extra: [{id: fcoeoabgfenejglbffodgkkbkcdhcgfn,
+          name: Claude}] and re-apply.' if 'fcoeoabgfenejglbffodgkkbkcdhcgfn' in _chrome_ext_gone else '' }}
+      vars:
+        _chrome_ext_gone: >-
+          {{ _chrome_ext_removed.results | default([]) | selectattr('changed') | map(attribute='item') | list }}
+      when: _chrome_ext_gone | length > 0
 
     - name: Warn that Chrome extension files from an earlier run are kept
       ansible.builtin.debug:
