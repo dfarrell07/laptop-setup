@@ -393,6 +393,8 @@ def main():
         except Refused as error:
             raise SystemExit(f'chrome-bookmarks-backup: {error}') from None
     try:
+        if args.machine == 'curated':  # chrome-bookmarks/curated.* are the curated sets
+            raise Refused('--machine curated is reserved for the curated sets: pick another name')
         if not args.machine or not MACHINE.fullmatch(args.machine):
             raise Refused('name the backup with --machine (make: MACHINE=), e.g. old-laptop: lowercase letters, digits '
                           'and hyphens, not the hostname (the file name is public)')

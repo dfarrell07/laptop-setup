@@ -8,7 +8,7 @@
        test-scripts test-poller test-gitleaks test-% \
        repos-% \
        preflight guard-not-root guard-libvirt-group \
-       pip-lock pip-sync npm setup-yubikeys collections vendor-collections migration-inventory workstation-audit chrome-bookmarks chrome-bookmarks-export chrome-bookmarks-install chrome-bookmarks-backup chrome-bookmarks-verify chrome-bookmarks-keys chrome-extensions usb-add aide-rebaseline \
+       pip-lock pip-sync npm setup-yubikeys collections vendor-collections migration-inventory workstation-audit chrome-bookmarks chrome-bookmarks-export chrome-bookmarks-install chrome-bookmarks-backup chrome-bookmarks-verify chrome-bookmarks-keys chrome-bookmarks-edit chrome-bookmarks-check chrome-bookmarks-seal chrome-bookmarks-curated-verify chrome-extensions usb-add aide-rebaseline \
        test-vm repos-dnf
 
 # *** ORDERING CRITICAL — DO NOT MOVE THESE BLOCKS ***
@@ -139,7 +139,10 @@ help:
 	@echo "  chrome-bookmarks-backup  Every Chrome profile's bookmarks, complete, encrypted to the YubiKeys (no key needed)"
 	@echo "  chrome-bookmarks-verify  Decrypt the backup with each plugged-in listed YubiKey and check it; no Chrome file touched"
 	@echo "  chrome-bookmarks-keys    Plugged-in YubiKeys by serial against chrome-bookmarks/recipients (SERIAL=<n> adds that key)"
-	@echo "  chrome-bookmarks-install Restore the backup's work and personal sets into the matching profiles (Chrome closed)"
+	@echo "  chrome-bookmarks-install Install the curated sets (or MACHINE='s backup) into the matching profiles (Chrome closed)"
+	@echo "  chrome-bookmarks-edit    Edit the curated shared/work/personal sets (one touch), validate, re-encrypt"
+	@echo "  chrome-bookmarks-check | chrome-bookmarks-seal FILE=<plaintext>  Validate | encrypt a curated file (no key)"
+	@echo "  chrome-bookmarks-curated-verify  Decrypt the curated sets with each plugged-in listed YubiKey and validate"
 	@echo "  chrome-extensions      Open the Web Store page of each declared extension a personal Chrome profile lacks"
 	@echo "  workstation-audit      Write a private JSON audit of this workstation"
 	@echo
@@ -442,7 +445,23 @@ chrome-bookmarks-verify: guard-not-root .venv
 	.venv/bin/python3 -I scripts/chrome-bookmarks-install.py --verify-only
 
 chrome-bookmarks-install: guard-not-root .venv
-	.venv/bin/python3 -I scripts/chrome-bookmarks-install.py
+	.venv/bin/python3 -I scripts/chrome-bookmarks-install.py $(if $(filter 1,$(REPLACE)),--replace)
+
+# Curated shared/work/personal sets in chrome-bookmarks/curated.yml.age (docs/chrome-bookmarks.md): edit and verify
+# decrypt with a YubiKey touch; check and seal (FILE=, a plaintext outside the repo or gitignored) need no key. Without
+# MACHINE=, chrome-bookmarks-install installs these sets once curated.yml.age exists.
+chrome-bookmarks-check chrome-bookmarks-seal: export CHROME_BOOKMARKS_FILE = $(FILE)
+chrome-bookmarks-edit: guard-not-root .venv
+	.venv/bin/python3 -I scripts/chrome-bookmarks-curated.py edit
+
+chrome-bookmarks-check: guard-not-root .venv
+	.venv/bin/python3 -I scripts/chrome-bookmarks-curated.py check
+
+chrome-bookmarks-seal: guard-not-root .venv
+	.venv/bin/python3 -I scripts/chrome-bookmarks-curated.py seal
+
+chrome-bookmarks-curated-verify: guard-not-root .venv
+	.venv/bin/python3 -I scripts/chrome-bookmarks-curated.py verify
 
 # The declared extensions a personal profile lacks (desktop_chrome_extensions, docs/chrome.md), each opened in its
 # profile to add by hand; the URLs are printed without a display. Uses the settings the last chrome chunk run rendered.
@@ -576,6 +595,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-chrome-bookmarks.py' \
 	'.venv/bin/python3 -I scripts/test-chrome-bookmarks-export.py' \
 	'.venv/bin/python3 -I scripts/test-chrome-bookmarks-install.py' \
+	'.venv/bin/python3 -I scripts/test-chrome-bookmarks-curated.py' \
 	'.venv/bin/python3 -I scripts/test-smoke-test.py' \
 	'.venv/bin/python3 -I scripts/test-workstation-audit.py' \
 	'.venv/bin/python3 -I scripts/test-go-checksum.py' \

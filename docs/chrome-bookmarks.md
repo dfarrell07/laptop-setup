@@ -2,6 +2,52 @@
 
 Each Chrome profile (work, personal) gets its own deliberate bookmark set, kept the same on every machine.
 
+## Curated sets (the source of truth)
+
+- **Three sets** in `chrome-bookmarks/curated.yml.age`, committed as age ciphertext to the YubiKeys in `recipients`:
+  `shared` (on every profile: code, AI tools, public docs), `work` and `personal`. A work profile gets shared + work,
+  a personal one shared + personal (by default; see below), on the bookmarks bar; same-named folders merge, so a shared `Code` and a work
+  `Code` are one folder. The plaintext is YAML, `chrome_bookmarks:` mapping each set to items in the
+  `local_bookmarks.yml` schema below. A link is in one set only (shared when both kinds need it); `make
+  chrome-bookmarks-check FILE=<plaintext>` validates. `curated.counts.json` holds the SHA-256, the creation time and
+  the number of links and recipients.
+- **Edited** with `make chrome-bookmarks-edit` (one touch): it decrypts into a private temporary directory (tmpfs
+  `/run/user/<uid>` on Linux; the per-user temporary directory on macOS), opens `$VISUAL` or `$EDITOR`, validates
+  (reopening the editor on an error), re-encrypts if anything changed and deletes the plaintext (also when the terminal
+  closes; vi, vim and nvim run without swap, undo, backup or viminfo files, and another editor's own backups are its
+  settings' business; an editor that returns at once, such as `code` without `--wait`, is refused); then commit
+  `chrome-bookmarks/curated.*`. A plaintext built elsewhere (an export, an agent's draft) is encrypted with `make
+  chrome-bookmarks-seal FILE=<plaintext>` (no key). Keep plaintext only outside the repository or in a gitignored
+  file: `curated.yml` is ignored everywhere, `decrypt --out` refuses a path git would pick up, and a test checks that
+  `chrome-bookmarks/` holds only ciphertext, `recipients` and counts. Move it between machines only as ciphertext.
+- **Installed** by `make chrome-bookmarks-install` (Chrome closed; one touch) once `curated.yml.age` exists: the same
+  add-only merge as below, into the profiles chosen as described next. Links curated out never come back from it;
+  the raw backups below stay the fallback (`MACHINE=`, or `--extract`). **Verified** by `make
+  chrome-bookmarks-curated-verify` with every key plugged in.
+- **Which profile gets which sets**: by default from the machine (`profile` in `config.yml`) and the profile's
+  account: on a work machine the redhat.com profile gets shared + work and the gmail.com (or googlemail.com) profile
+  shared + work + personal (work may happen there); on a personal machine the gmail.com profile gets shared + personal. Signed-out
+  profiles get nothing. `chrome_bookmarks_profiles` in `config.yml` overrides it, keyed by a profile's Chrome name
+  (as shown in the profile menu) or by `work` / `personal` (the account kind), each mapping to a list of sets; `[]`
+  skips that profile. Needed when several profiles share an account kind:
+
+  ```yaml
+  chrome_bookmarks_profiles:
+    Work: [shared, work]
+    Daniel: [shared, personal]
+    Old work: []
+  ```
+
+- **Made exact** with `make chrome-bookmarks-install REPLACE=1`: each matched profile becomes exactly shared + its
+  set (every root emptied, then filled; titles and folders as curated), so links not curated are removed from it.
+  They stay in the raw backups, and the previous file is kept as `Bookmarks.laptop-setup-bak-<time>`. A second run
+  changes nothing. It refuses a profile with Chrome Sync on, which would merge the server's bookmarks back: turn Sync
+  off or reset it first. Without `REPLACE=1` the install only adds.
+- **Chrome 158 on macOS** keeps `EncryptedBookmarks2`, a keychain-encrypted copy of `Bookmarks`; it still loads an
+  installer-edited `Bookmarks` and rewrites the copy (checked on a throwaway profile).
+
+## Raw backups and the earlier tools
+
 - **Exported** by `make chrome-bookmarks-export` (no sudo, Linux and macOS): it reads each Chrome profile's
   `Bookmarks` and `AccountBookmarks` files and profile names from `Local State` (read-only; Chrome may run) and writes
   `local_bookmarks.yml`, one entry per profile named after it, keeping the newest 5 previous files as
@@ -38,7 +84,8 @@ Each Chrome profile (work, personal) gets its own deliberate bookmark set, kept 
   and checks every file and link against the manifest, touching no Chrome file. Plug in every key at once; it says
   which listed keys it could not check. When every listed key opens it, the backup is safe to rely on (for example
   before resetting Chrome Sync).
-- **Installed** by `make chrome-bookmarks-install` (Chrome closed; one touch): `work` goes into the one profile signed
+- **Installed** by `make chrome-bookmarks-install MACHINE=<name>` (Chrome closed; one touch; without `MACHINE=` it
+  installs the curated sets once they exist): `work` goes into the one profile signed
   in to a redhat.com account and `personal` into the one signed in to a gmail.com account, whatever the profiles are
   named. Each root's items are merged into that root: folders matched by name (and order among same-named ones) or
   created, a link added unless its folder already holds it as often; links of a signed-out profile go in a folder named

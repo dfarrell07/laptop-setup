@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """Restore the backed-up work and personal bookmarks into the matching Chrome profiles; verify every link.
 
-Usage: chrome-bookmarks-install.py [--machine NAME | --archive FILE] [--identity FILE] [--chrome-dir DIR]
+Usage: chrome-bookmarks-install.py [--machine NAME | --archive FILE | --curated] [--identity FILE] [--chrome-dir DIR]
                                    [--check | --verify-only | --extract DIR]
+
+With --curated, or when no machine or archive is named and chrome-bookmarks/curated.yml.age exists, it installs the
+curated sets instead (chrome-bookmarks-curated.py): shared + work into the work profile, shared + personal into the
+personal one, on the bookmarks bar, with the same merge. The raw archives below are then the fallback, named with
+--machine.
 
 The archive (chrome-bookmarks/<NAME>.tar.age; with one archive there, that one) must be encrypted to exactly the keys in
 chrome-bookmarks/recipients and match the SHA-256 in <NAME>.counts.json. It is decrypted with age, by default with the
@@ -30,6 +35,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 STORE = ROOT / 'chrome-bookmarks'
@@ -177,8 +184,38 @@ def missing(data, by_root):
     return counts['added']
 
 
-def install(data_dir, profile_dir, by_root, check):
+def signature(data):
+    """Every link with its root, folder path and title, in order: what --replace makes exact."""
+    out = []
+
+    def walk(node, where):
+        for child in node.get('children', []) if isinstance(node.get('children'), list) else []:
+            if not isinstance(child, dict):
+                continue
+            if isinstance(child.get('url'), str):
+                out.append((where, child.get('name'), child['url']))
+            else:
+                walk(child, where + (child.get('name'),))
+    for key in KNOWN_ROOTS:
+        walk(data['roots'][key], (key,))
+    return out
+
+
+def sync_on(profile_dir):
+    """Chrome Sync set up in this profile? It would merge the server's bookmarks back over a --replace."""
+    try:
+        prefs = json.loads((profile_dir / 'Preferences').read_text(encoding='utf-8'))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+    sync = prefs.get('sync') if isinstance(prefs, dict) else None
+    return isinstance(sync, dict) and sync.get('has_setup_completed') is True and sync.get('requested') is not False
+
+
+def install(data_dir, profile_dir, by_root, check, replace=False):
     path = profile_dir / 'Bookmarks'
+    if replace and sync_on(profile_dir):
+        raise Failure(f'{profile_dir.name}: Chrome Sync is on, and it would merge the server\'s bookmarks back: turn it '
+                      'off (Settings > You and Google) or reset it first, then run again; nothing written')
     stamp = now()
     try:
         data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else empty_bookmarks(stamp)
@@ -189,8 +226,20 @@ def install(data_dir, profile_dir, by_root, check):
         raise Failure(f'{profile_dir.name}/Bookmarks lacks the standard roots')
     counts = {'added': 0, 'present': 0}
     ids = iter(range(max_id({'children': list(data['roots'].values())}) + 1, 10 ** 12))
-    place(data, by_root, ids, counts, stamp)
-    if check or not counts['added']:
+    if replace:  # the profile becomes exactly these items: every root emptied first, then filled
+        before = signature(data)
+        for key in KNOWN_ROOTS:
+            data['roots'][key]['children'] = []
+        place(data, by_root, ids, counts, stamp)
+        after = signature(data)
+        counts['removed'] = sum((Counter(before) - Counter(after)).values())
+        counts['added'] = sum((Counter(after) - Counter(before)).values())
+        counts['present'] = len(after) - counts['added']
+        if before == after:
+            counts['added'] = counts['removed'] = 0
+    else:
+        place(data, by_root, ids, counts, stamp)
+    if check or not (counts['added'] or counts.get('removed')):
         return counts
     if backup.chrome_running(data_dir):  # again: the YubiKey touch may have taken a while
         raise Failure(f'Chrome started meanwhile: quit it and run again (nothing written to {profile_dir.name}; a profile '
@@ -208,7 +257,10 @@ def install(data_dir, profile_dir, by_root, check):
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
-    left = missing(json.loads(path.read_text(encoding='utf-8')), by_root)
+    written = json.loads(path.read_text(encoding='utf-8'))
+    if replace and signature(written) != signature(data):
+        raise Failure(f'{profile_dir.name}: Bookmarks does not match the curated set after writing')
+    left = missing(written, by_root)
     if left:
         raise Failure(f'{profile_dir.name}: {left} links missing after writing')
     return counts
@@ -220,11 +272,125 @@ def pick_archive(args):
     if args.machine:
         if not backup.MACHINE.fullmatch(args.machine):
             raise Failure('--machine: lowercase letters, digits and hyphens')
-        return STORE / f'{args.machine}.tar.age'
-    found = sorted(STORE.glob('*.tar.age'))
+        return args.store / f'{args.machine}.tar.age'
+    found = sorted(args.store.glob('*.tar.age'))
     if len(found) != 1:
-        raise Failure(f'{len(found)} archives in {STORE}: name one with --machine (make: MACHINE=)')
+        raise Failure(f'{len(found)} archives in {args.store}: name one with --machine (make: MACHINE=)')
     return found[0]
+
+
+def chrome_ready(data_dir):
+    """Raise unless Chrome's data is readable here; return False (after saying so) while Chrome runs."""
+    try:
+        (data_dir / 'Local State').stat()
+    except PermissionError as error:
+        raise Failure(backup.mac_access_hint(error)) from None
+    except OSError:
+        pass
+    if not (data_dir / 'Local State').is_file():
+        raise Failure(f'no Chrome data at {data_dir}: start Chrome once and sign in')
+    if backup.chrome_running(data_dir):
+        print('chrome-bookmarks-install: running: Chrome holds its profiles; quit Chrome (every window) and run again')
+        return False
+    return True
+
+
+# Which curated sets a profile gets when chrome_bookmarks_profiles does not name it: by the machine's profile (work or
+# personal, config.yml `profile`) and the account kind. On a work machine the personal profile gets work too, since
+# that is where the work may happen.
+DEFAULT_SETS = {'work': {'work': ['shared', 'work'], 'personal': ['shared', 'work', 'personal']},
+                'personal': {'work': ['shared', 'work'], 'personal': ['shared', 'personal']}}
+
+
+class ConfigLoader(yaml.SafeLoader):
+    """config.yml as data: !unsafe marks a literal string for Ansible, nothing more here."""
+
+
+ConfigLoader.add_constructor('!unsafe', lambda loader, node: loader.construct_scalar(node))
+
+
+def read_config(path):
+    try:
+        data = yaml.load(path.read_text(encoding='utf-8'), Loader=ConfigLoader)  # noqa: S506 (a SafeLoader)
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as error:
+        raise Failure(f'{path.name} is unreadable ({type(error).__name__})') from None
+    return data if isinstance(data, dict) else {}
+
+
+def curated_targets(data_dir, config, set_names):
+    """[(profile directory, label, set names)] to fill. A profile is named in chrome_bookmarks_profiles by its Chrome
+    display name, or by the kind of its account (work: redhat.com, personal: gmail.com); unnamed ones of a kind get
+    DEFAULT_SETS. [] skips a profile. Returns the list and notes about kinds with no profile."""
+    machine = str(config.get('profile') or 'work')
+    if machine not in DEFAULT_SETS:
+        raise Failure(f'config.yml profile must be work or personal, not {machine[:20]!r}')
+    mapping = config.get('chrome_bookmarks_profiles') or {}
+    if not isinstance(mapping, dict) or not all(
+            isinstance(k, str) and isinstance(v, list) and all(n in set_names for n in v) and len(set(v)) == len(v)
+            for k, v in mapping.items()):
+        raise Failure(f'chrome_bookmarks_profiles maps a profile name (or work, personal) to a list of sets from '
+                      f'{", ".join(set_names)} ([] skips it)')
+    try:
+        cache = json.loads((data_dir / 'Local State').read_text(encoding='utf-8'))['profile']['info_cache']
+    except (OSError, ValueError, KeyError, TypeError):
+        cache = {}
+    cache = cache if isinstance(cache, dict) else {}
+    targets, notes = {}, []
+    for key, names in mapping.items():
+        if key in ACCOUNTS:
+            continue
+        dirs = [d for d, info in cache.items() if isinstance(info, dict) and info.get('name') == key
+                and (data_dir / d).is_dir()]
+        if len(dirs) != 1:
+            raise Failure(f'chrome_bookmarks_profiles: {len(dirs)} Chrome profiles are named {key!r}, not one')
+        targets[dirs[0]] = (key, names)
+    found = profiles_by_key(data_dir)
+    for kind in ACCOUNTS:
+        names = mapping.get(kind, DEFAULT_SETS[machine][kind])
+        dirs = [d for d in found[kind] if d not in targets]
+        if not names:
+            continue
+        if not dirs:
+            if not found[kind]:  # profiles of this kind that were all named above need no note
+                notes.append(f'{kind}: no Chrome profile signed in to {" or ".join(ACCOUNTS[kind])}; skipped')
+        elif len(dirs) > 1:
+            raise Failure(f'{len(dirs)} Chrome profiles are signed in to {" or ".join(ACCOUNTS[kind])}: name the one to '
+                          'fill in chrome_bookmarks_profiles (by its Chrome name; [] skips the others)')
+        else:
+            targets[dirs[0]] = (kind, names)
+    return [(d, label, names) for d, (label, names) in targets.items() if names], notes
+
+
+def install_curated(args, data_dir):
+    spec = importlib.util.spec_from_file_location('chrome_bookmarks_curated', ROOT / 'scripts/chrome-bookmarks-curated.py')
+    curated = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(curated)
+    try:
+        if args.verify_only or args.extract:
+            raise Failure('--curated installs; verify it with chrome-bookmarks-curated.py verify')
+        if not chrome_ready(data_dir):
+            return 2
+        key = curated.one_key(args.recipients, args.identity)
+        sets = curated.parse(curated.open_curated(args.store, args.recipients, args.identity, key), 'curated.yml.age')
+        targets, notes = curated_targets(data_dir, read_config(args.config), curated.SETS)
+        for note in notes:
+            print(note)
+        if not targets:
+            raise Failure('no Chrome profile to fill: sign in, or name profiles in chrome_bookmarks_profiles')
+        for directory, label, names in targets:
+            counts = install(data_dir, data_dir / directory, {'bookmark_bar': curated.for_sets(sets, names)}, args.check,
+                             args.replace)
+            verb = 'would add' if args.check else 'added'
+            gone = f', {"would remove" if args.check else "removed"} {counts["removed"]}' if args.replace else ''
+            print(f'{label} (curated: {" + ".join(names)}): profile {directory}: {verb} {counts["added"]}{gone}, '
+                  f'{counts["present"]} already in place' + ('' if args.check else
+                  ('; the profile now matches its set exactly' if args.replace else '; every link verified in place')))
+        return 0
+    except (Failure, curated.Failure, backup.Refused) as error:
+        print(f'chrome-bookmarks-install: {error}', file=sys.stderr)
+        return 1
 
 
 def main():
@@ -238,25 +404,27 @@ def main():
     mode.add_argument('--check', action='store_true')
     mode.add_argument('--verify-only', action='store_true')
     mode.add_argument('--extract', type=Path, metavar='DIR')
+    parser.add_argument('--replace', action='store_true',
+                        help='curated: make each profile exactly its set, removing other links (kept in the raw backups)')
+    parser.add_argument('--curated', action='store_true', help='install the curated sets (default when no archive is named)')
+    parser.add_argument('--store', type=Path, default=STORE, help=argparse.SUPPRESS)
+    parser.add_argument('--config', type=Path, default=ROOT / 'config.yml', help=argparse.SUPPRESS)
     args = parser.parse_args()
     data_dir = args.chrome_dir or backup.chrome_dir()
+    if args.replace and (args.machine or args.archive):
+        parser.error('--replace applies to the curated sets only')
+    if args.curated and (args.machine or args.archive):
+        parser.error('--curated installs the curated sets: leave out --machine and --archive (make: MACHINE=)')
+    if args.curated or not (args.machine or args.archive or args.verify_only or args.extract) and \
+            (args.store / 'curated.yml.age').is_file():
+        return install_curated(args, data_dir)
     try:
         archive = pick_archive(args)
         if not archive.is_file():
             raise Failure(f'no archive {archive}')
         touches_chrome = not (args.verify_only or args.extract)
-        if touches_chrome:
-            try:
-                (data_dir / 'Local State').stat()
-            except PermissionError as error:
-                raise Failure(backup.mac_access_hint(error)) from None
-            except OSError:
-                pass
-            if not (data_dir / 'Local State').is_file():
-                raise Failure(f'no Chrome data at {data_dir}: start Chrome once and sign in')
-            if backup.chrome_running(data_dir):
-                print('chrome-bookmarks-install: running: Chrome holds its profiles; quit Chrome (every window) and run again')
-                return 2
+        if touches_chrome and not chrome_ready(data_dir):
+            return 2
         recipients = backup.recipients_of(args.recipients)
         if args.identity:
             keys = [None]

@@ -22,6 +22,7 @@ FOLDER = 'laptop-setup'  # the one top-level folder an import creates; replaced 
 MAX_DEPTH = 5
 MAX_ITEMS = 2000
 MAX_NAME = 200
+REDACT = False  # True: errors name places by index only, never a folder name or URL text (curated mode)
 
 
 class Invalid(Exception):
@@ -55,7 +56,7 @@ def check_items(items, where, depth, count):
             if set(item) != {'folder', 'items'}:
                 raise Invalid(f'{place}: a folder has exactly the keys folder and items')
             check_name(item['folder'], place)
-            check_items(item['items'], f"{place} ({item['folder']})", depth + 1, count)
+            check_items(item['items'], place if REDACT else f"{place} ({item['folder']})", depth + 1, count)
         else:
             if set(item) != {'name', 'url'}:
                 raise Invalid(f'{place}: a bookmark has exactly the keys name and url')
@@ -92,7 +93,7 @@ def check_url(url, place):
         parts = urlsplit(url)
         parts.port  # raises on a port that is not a number from 0 to 65535
     except ValueError as error:
-        raise Invalid(f'{place}: url does not parse ({error})') from None
+        raise Invalid(f'{place}: url does not parse' + ('' if REDACT else f' ({error})')) from None
     if parts.scheme not in ('http', 'https') or not parts.hostname:
         raise Invalid(f'{place}: url must be http:// or https:// with a host')
     if parts.username or parts.password:
