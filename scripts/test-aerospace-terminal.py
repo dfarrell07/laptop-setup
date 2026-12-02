@@ -518,5 +518,47 @@ esac
             self.assertEqual(plistlib.loads(store.read_bytes()), prefs)
 
 
+    def test_macos_updates_are_set(self):
+        production = yaml.safe_load((ROOT / 'roles/desktop/tasks/main.yml').read_text())
+        task = next(t for t in production if t.get('name') == 'Set macOS automatic updates')
+        task = {k: v for k, v in task.items() if k not in ('become', 'tags')}  # no sudo here: a stub defaults(1)
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            # stores each value as a file named after its domain and key, and reads it back as defaults(1) prints it
+            (home / 'defaults').write_text(
+                '#!/bin/sh\nf="$STORE/$(echo "$2" | tr / _).$3"\ncase $1 in\n'
+                '  read-type) [ -f "$f" ] && echo "Type is boolean" || exit 1 ;;\n'
+                '  read) [ -f "$f" ] && cat "$f" || exit 1 ;;\n'
+                '  write) case $5 in TRUE|true|YES|1) echo 1 ;; *) echo 0 ;; esac > "$f" ;;\n'
+                '  *) exit 2 ;;\nesac\n')
+            (home / 'defaults').chmod(0o755)
+            store = home / 'store'
+            store.mkdir()
+            (store / '_Library_Preferences_com.apple.SoftwareUpdate.AutomaticDownload').write_text('1\n')  # already on
+            play = home / 'test.yml'
+
+            def run(enabled=True):
+                play.write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': False,
+                    'vars_files': [str(ROOT / 'roles/desktop/defaults/main.yml')],
+                    'tasks': [dict(task, vars={'is_macos': True, '_desktop_defaults_path': str(home),  # task vars win
+                                               'desktop_macos_auto_updates': enabled})]}]))
+                result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(play)], cwd=ROOT,
+                                        env=dict(os.environ, STORE=str(store),
+                                                 ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')),
+                                        capture_output=True, text=True, timeout=max(120, TEST_TIMEOUT))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                return result.stdout.count('changed: [localhost] => (item=')  # loop items, not tasks
+            self.assertEqual(run(enabled=False), 0)
+            self.assertEqual(len(list(store.iterdir())), 1)  # off: System Settings' choices left alone
+            self.assertEqual(run(), 5)  # all but the one already as wanted
+            on = {p.name: p.read_text().strip() for p in store.iterdir()}
+            self.assertEqual(sorted(on), sorted(f"{i['domain'].replace('/', '_')}.{i['key']}" for i in
+                             yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())[
+                                 'desktop_macos_update_settings']))
+            self.assertEqual({k.rsplit('.', 1)[1]: v for k, v in on.items() if v != '1'},
+                             {'AutomaticallyInstallMacOSUpdates': '0'})  # never restarts by itself
+            self.assertEqual(run(), 0)
+
+
 if __name__ == '__main__':
     unittest.main()

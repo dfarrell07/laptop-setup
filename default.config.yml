@@ -41,6 +41,9 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   desktop_macos_always_on: false     (roles/desktop/defaults) — macOS: pmset no system/disk sleep, restart after power
 #     loss, wake on network (desktop_macos_always_on_pmset). Display sleep and the screen saver follow
 #     desktop_wm_idle_*_timeout on every Mac but desktops; the lock delay needs: sysadminctl -screenLock immediate -password -
+#   desktop_macos_auto_updates: true   (roles/desktop/defaults) — macOS updates itself (Software Update: check, download,
+#     Security Responses and system files; App Store apps), as dnf-automatic on Linux, but never restarts by itself: the
+#     automatic macOS install is off and the bar shows "Restart to update". false leaves System Settings alone
 #   desktop_macos_stay_unlocked: auto  (roles/desktop/defaults) — desktop Macs (desktop_macos_desktop_models: Mac mini,
 #     Studio, Pro, iMac) never sleep, dim or start the screen saver on AC power; MacBooks keep the idle lock. true/false
 #     override; no password on wake needs: sysadminctl -screenLock off -password -

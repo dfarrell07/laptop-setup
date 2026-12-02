@@ -44,8 +44,8 @@ rollout_catalog:
     desc: GNOME, sway, i3 or AeroSpace configuration
     risk: low
     # scroll-direction is macOS-only here: a sway-only Linux host has no GNOME to check, and --only treats SKIP as failed
-    verify_macos: [macos-firewall, macos-always-on, macos-screen, macos-remote-access, aerospace-running, aerospace-config,
-                   macos-sketchybar, macos-borders, scroll-direction]
+    verify_macos: [macos-firewall, macos-always-on, macos-auto-updates, macos-screen, macos-remote-access,
+                   aerospace-running, aerospace-config, macos-sketchybar, macos-borders, scroll-direction]
   agents:
     desc: Claude Code, Codex and Antigravity CLI installs and settings
     risk: low
