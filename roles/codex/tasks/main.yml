@@ -340,3 +340,20 @@
         msg: >-
           WARNING: the work Codex home was not logged in with the vault API key (output hidden). Check the key with
           `make vault-view`, then re-run: make codex
+
+- name: Keep Codex AGENTS.md on laptop-setup main between applies, recording what this run applied
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/agent_config_sync.yml"
+  vars:
+    _agent_sync_role: codex
+    _agent_sync_watch:
+      - roles/codex
+      - roles/common/files/agent-config-sync.sh
+      - roles/common/tasks/agent_config_sync.yml
+      - roles/common/templates/laptop-agent-config-sync.service.j2
+      - roles/common/templates/laptop-agent-config-sync.timer.j2
+      - roles/common/templates/laptop-agent-config-sync.plist.j2
+      - roles/common/files/agent-trust.py
+      - roles/common/tasks/agent_trust.yml
+    _agent_sync_targets:
+      - {dest: "{{ codex_work_config_dir }}/AGENTS.md", parts: [roles/common/files/agent-baseline.md]}
+      - {dest: "{{ codex_personal_config_dir }}/AGENTS.md", parts: [roles/common/files/agent-baseline.md]}

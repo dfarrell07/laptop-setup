@@ -4,6 +4,18 @@ Audit of the `claude` and `codex` roles, the dotfiles launchers and the reposito
 checked against a source laptop that still uses hand-written alias launchers (November 2026). Host specifics
 stay private; what the automation does is in the roles and [migration-checklist.md](migration-checklist.md) § 4.
 
+## One source, every agent
+
+| What | Source | Reaches | On change |
+| --- | --- | --- | --- |
+| Working agreements | `agent-baseline.md` (common), `claude-instructions.md` (claude) | every instruction file | hourly from `main` |
+| Skills | the `claude-skills` plugin | every Claude home | marketplace `autoUpdate`, each session |
+| Settings, hooks, Codex approval keys, trust | the agents roles | each home | `make apply CHUNK=agents NOSUDO=1` |
+
+Instruction files are `CLAUDE.md` in every managed Claude home, `AGENTS.md` in both Codex homes and agy's `GEMINI.md`;
+the hourly sync is described in [auto-updates](auto-updates.md), and its "Machine state" note says when an apply is due.
+Codex and agy have no hook or deny-list equivalent: the baseline is their only shared guidance.
+
 ## Findings
 
 1. **Alias-era homes mix accounts.** Aliases that point `cwork` and `cper` at the same `~/.claude` leave work

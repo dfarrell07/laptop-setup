@@ -857,3 +857,22 @@
   when: >-
     acli_api_token | default('') | length == 0
     or acli_site | default('') | length == 0
+
+- name: Keep instance CLAUDE.md on laptop-setup main between applies, recording what this run applied
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/agent_config_sync.yml"
+  vars:
+    _agent_sync_role: claude
+    _agent_sync_watch:
+      - roles/claude
+      - roles/common/files/agent-config-sync.sh
+      - roles/common/tasks/agent_config_sync.yml
+      - roles/common/templates/laptop-agent-config-sync.service.j2
+      - roles/common/templates/laptop-agent-config-sync.timer.j2
+      - roles/common/templates/laptop-agent-config-sync.plist.j2
+      - roles/common/files/agent-trust.py
+      - roles/common/tasks/agent_trust.yml
+    _agent_sync_targets: >-
+      {{ _claude_instances | map('regex_replace', '$', '/CLAUDE.md')
+         | map('community.general.dict_kv', 'dest')
+         | map('combine', {'parts': ['roles/common/files/agent-baseline.md', 'roles/claude/files/claude-instructions.md']})
+         | list }}

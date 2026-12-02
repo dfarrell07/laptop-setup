@@ -1,0 +1,226 @@
+---
+# roles/common/tasks/agent_config_sync.yml — keeps the managed agent instruction files on laptop-setup's main between
+# applies (roles/common/files/agent-config-sync.sh). Each agents role includes it as its last task with:
+#   _agent_sync_role: claude | codex | antigravity
+#   _agent_sync_watch: repo paths holding that role's code and settings; their fingerprint as applied now is recorded,
+#     and the sync notes in every instruction file when main's differs (an apply is due)
+#   _agent_sync_targets: [{dest: <absolute file>, parts: [<repo path>, ...]}], the same parts its template renders
+# Settings: agent_config_sync_enabled (default true), agent_config_sync_url (default
+# https://github.com/<dotfiles_github_user>/laptop-setup), agent_config_sync_branch (default main).
+- name: Agent instruction sync ({{ _agent_sync_role }})
+  vars:
+    _agent_sync_home: "{{ ansible_facts['user_dir'] }}"
+    _agent_sync_dir: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/agent-sync"
+    _agent_sync_url: >-
+      {{ agent_config_sync_url | default('https://github.com/' ~ (dotfiles_github_user | default('CHANGE_ME')) ~ '/laptop-setup') }}
+    _agent_sync_branch: "{{ agent_config_sync_branch | default('main') }}"
+    # Only the agent instruction files in the agent homes; a role configured with another home keeps its template
+    # but is not synced
+    _agent_sync_dest_re: >-
+      {{ '^' ~ (ansible_facts['user_dir'] | regex_escape)
+         ~ '/\.(claude|codex|gemini)(-[a-z0-9][a-z0-9-]*)?/(CLAUDE|AGENTS|GEMINI)\.md\Z' }}
+    _agent_sync_synced: "{{ _agent_sync_targets | selectattr('dest', 'match', _agent_sync_dest_re) | list }}"
+  # Without a GitHub user (a standalone role run) there is no source to follow: skipped, and the agent-config-sync
+  # smoke check reports it
+  when:
+    - agent_config_sync_enabled | default(true) | bool
+    - _agent_sync_url is not search('/CHANGE_ME/')
+  block:
+    - name: Validate agent instruction sync settings
+      ansible.builtin.assert:
+        that:
+          - _agent_sync_role in ['claude', 'codex', 'antigravity']
+          - _agent_sync_url is match('^(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|file:///[A-Za-z0-9_./-]+)\Z')
+          - _agent_sync_branch is match('^[A-Za-z0-9][A-Za-z0-9_./-]*\Z')
+          - ansible_managed is match('^[^#\n][^\n]*\Z')
+          - _agent_sync_watch | reject('match', '^roles/[a-z_]+(/[A-Za-z0-9_.-]+)*\Z') | list | length == 0
+          - _agent_sync_targets | map(attribute='parts') | flatten
+            | reject('match', '^roles/[a-z_]+/files/[a-z0-9_-]+\.md\Z') | list | length == 0
+        fail_msg: >-
+          agent_config_sync_url must be https://github.com/<owner>/<repo> or a file:/// path and agent_config_sync_branch
+          a plain branch name.
+
+    - name: Report agent homes the instruction sync leaves alone
+      ansible.builtin.debug:
+        msg: >-
+          Not synced from main (outside ~/.claude*, ~/.codex*, ~/.gemini*; updated by applies only):
+          {{ _agent_sync_targets | map(attribute='dest') | reject('match', _agent_sync_dest_re) | list }}
+      when: _agent_sync_synced | length < _agent_sync_targets | length
+
+    # The fingerprint the sync compares with main's: the tree entries of the watched paths (claude-instructions.md
+    # is instruction text, synced itself), or "dirty" when the checkout has uncommitted changes there
+    - name: Read the watched agent role paths as applied
+      ansible.builtin.command:
+        argv: "{{ ['git', 'ls-tree', '--full-tree', '-r', 'HEAD', '--'] + _agent_sync_watch }}"
+        chdir: "{{ role_path }}/../.."
+      register: _agent_sync_tree
+      changed_when: false
+      failed_when: false
+      check_mode: false  # read-only
+
+    - name: Check the watched agent role paths for uncommitted changes
+      ansible.builtin.command:
+        argv: "{{ ['git', 'status', '--porcelain', '--'] + _agent_sync_watch }}"
+        chdir: "{{ role_path }}/../.."
+      register: _agent_sync_dirty
+      changed_when: false
+      failed_when: false
+      check_mode: false  # read-only
+
+    - name: Fingerprint the watched agent role paths
+      ansible.builtin.command:
+        argv: [git, hash-object, --stdin]
+        stdin: >-
+          {{ _agent_sync_tree.stdout_lines | reject('search', '\troles/claude/files/claude-instructions\.md$')
+             | join('\n') }}
+      register: _agent_sync_fp
+      changed_when: false
+      failed_when: false
+      check_mode: false  # read-only
+      when: _agent_sync_tree.rc | default(1) == 0
+
+    - name: Create the agent instruction sync directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - "{{ _agent_sync_dir }}"
+        - "{{ _agent_sync_dir }}/targets.d"
+
+    - name: Write agent instruction sync settings
+      ansible.builtin.copy:
+        dest: "{{ _agent_sync_dir }}/sync.conf"
+        mode: "0600"
+        content: |
+          # {{ ansible_managed }}
+          url={{ _agent_sync_url }}
+          branch={{ _agent_sync_branch }}
+          header={{ ansible_managed }}
+
+    - name: Write this role's agent instruction targets
+      vars:
+        _agent_sync_applied: >-
+          {{ 'dirty' if (_agent_sync_dirty.stdout | default('') | length > 0 or _agent_sync_fp.rc | default(1) != 0)
+             else _agent_sync_fp.stdout | trim }}
+      ansible.builtin.copy:
+        dest: "{{ _agent_sync_dir }}/targets.d/{{ _agent_sync_role }}"
+        mode: "0600"
+        content: |
+          #watch={{ _agent_sync_watch | join(' ') }}
+          #applied={{ _agent_sync_applied }}
+          {% for target in _agent_sync_synced %}
+          {{ target.dest }}	{{ target.parts | join(' ') }}
+          {% endfor %}
+
+    # codex and antigravity can be turned off (site.yml then skips their roles); the claude role always runs
+    - name: Drop instruction targets of agents turned off
+      ansible.builtin.file:
+        path: "{{ _agent_sync_dir }}/targets.d/{{ item }}"
+        state: absent
+      loop: >-
+        {{ ([] if codex_enabled | default(true) | bool else ['codex'])
+           + ([] if antigravity_enabled | default(true) | bool else ['antigravity']) }}
+      when: _agent_sync_role == 'claude'
+
+    - name: Create user bin, log and unit directories for the agent instruction sync
+      ansible.builtin.file:
+        path: "{{ _agent_sync_home }}/{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: >-
+        {{ ['.local/bin'] + (['Library/LaunchAgents', '.local/state/log'] if is_macos | default(false)
+                             else ['.config/systemd/user']) }}
+
+    - name: Deploy the agent instruction sync script
+      ansible.builtin.copy:
+        src: "{{ role_path }}/../common/files/agent-config-sync.sh"
+        dest: "{{ _agent_sync_home }}/.local/bin/laptop-agent-config-sync"
+        mode: "0755"
+
+    - name: Deploy the agent instruction sync service and timer
+      ansible.builtin.template:
+        src: "{{ role_path }}/../common/templates/{{ item }}.j2"
+        dest: "{{ _agent_sync_home }}/.config/systemd/user/{{ item }}"
+        mode: "0644"
+      loop:
+        - laptop-agent-config-sync.service
+        - laptop-agent-config-sync.timer
+      register: _agent_sync_units
+      when: not (is_macos | default(false))
+
+    - name: Check for a running systemd user manager
+      ansible.builtin.stat:
+        path: "/run/user/{{ ansible_facts['user_uid'] | default('none') }}/systemd/private"
+      register: _agent_sync_user_manager
+      when: not (is_macos | default(false))
+
+    - name: Enable the hourly agent instruction sync timer
+      ansible.builtin.systemd:
+        name: laptop-agent-config-sync.timer
+        scope: user
+        enabled: true
+        state: started
+        daemon_reload: "{{ _agent_sync_units is changed }}"
+      when:
+        - not (is_macos | default(false))
+        - _agent_sync_user_manager.stat.exists | default(false)
+        - not (ansible_check_mode and _agent_sync_units is changed)
+
+    - name: Agent instruction sync launchd agent (macOS)
+      when: is_macos | default(false)
+      block:
+        - name: Deploy the agent instruction sync launchd agent (macOS)
+          ansible.builtin.template:
+            src: "{{ role_path }}/../common/templates/laptop-agent-config-sync.plist.j2"
+            dest: "{{ _agent_sync_home }}/Library/LaunchAgents/com.laptop-setup.agent-config-sync.plist"
+            mode: "0644"
+          register: _agent_sync_plist
+
+        - name: Register the agent instruction sync job (macOS)
+          ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
+          vars:
+            _launchd_agent_label: com.laptop-setup.agent-config-sync
+            _launchd_agent_plist: "{{ _agent_sync_home }}/Library/LaunchAgents/com.laptop-setup.agent-config-sync.plist"
+            _launchd_agent_changed: "{{ _agent_sync_plist is changed }}"
+
+- name: Remove the agent instruction sync when turned off
+  when:
+    - not (agent_config_sync_enabled | default(true) | bool)
+    - _agent_sync_role == 'claude'
+  block:
+    - name: Stop and disable laptop-agent-config-sync.timer
+      ansible.builtin.systemd:
+        name: laptop-agent-config-sync.timer
+        scope: user
+        enabled: false
+        state: stopped
+      failed_when: false
+      when: not (is_macos | default(false))
+
+    - name: Unload the agent instruction sync launchd agent (macOS)  # noqa: command-instead-of-module
+      ansible.builtin.command:
+        argv: [/bin/launchctl, bootout, "gui/{{ ansible_facts['user_uid'] }}/com.laptop-setup.agent-config-sync"]
+      register: _agent_sync_bootout
+      changed_when: _agent_sync_bootout.rc == 0
+      failed_when: false
+      when: is_macos | default(false)
+
+    - name: Remove the agent instruction sync files
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/{{ item }}"
+        state: absent
+      loop:
+        - .config/systemd/user/laptop-agent-config-sync.service
+        - .config/systemd/user/laptop-agent-config-sync.timer
+        - .config/systemd/user/timers.target.wants/laptop-agent-config-sync.timer
+        - Library/LaunchAgents/com.laptop-setup.agent-config-sync.plist
+        - .local/bin/laptop-agent-config-sync
+        - .config/laptop-setup/agent-sync
+
+    - name: Reload the systemd user manager after removing the sync units
+      ansible.builtin.systemd:
+        scope: user
+        daemon_reload: true
+      failed_when: false
+      when: not (is_macos | default(false))

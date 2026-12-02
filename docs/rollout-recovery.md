@@ -207,7 +207,8 @@ open until you are done. To undo:
   `~/laptop-setup-backup-<timestamp>/` holds `.claude*/CLAUDE.md`, `.claude*/settings.local.json` and any hand-written `.codex*/AGENTS.md`
   or `.gemini*/GEMINI.md`.
 - **Verify:** `make verify CHUNK=agents` (`claude-privacy-tmpfiles`: the tmpfiles file exists; `claude-cross-session-inbound`: every managed
-  Claude config dir has `crossSessionInbound: accept`; `codex`: `codex --version` runs, so a failed Codex npm install, which the role only
+  Claude config dir has `crossSessionInbound: accept`; `agent-config-sync`: the hourly instruction sync is set up and its last run
+  succeeded, WARN when main changed agent roles since the last apply; `codex`: `codex --version` runs, so a failed Codex npm install, which the role only
   warns about, shows up here). Claude's sandbox settings are not mapped: check `jq .sandbox ~/.claude/settings.json` (`enabled` follows
   `claude_sandbox_enabled`). `make smoke-test` also reports `claude-remote-control` (every launcher passes `--remote-control`
   and `~/.claude` and `~/.claude-per2` have `remoteControlAtStartup` set, seeded where it was missing; it also depends on the dotfiles chunk). Antigravity has no mapped check: run `agy --version` and `ls -l ~/.gemini*/GEMINI.md`.
@@ -230,7 +231,11 @@ open until you are done. To undo:
   `~/.local/bin/agent-getty`, then `systemctl --user daemon-reload`; `agy remote-control stop`
   if agy/personal was listed. The old `claude-orchestrator.service` this replaced: `tmux kill-session -t
   personal-<claude_orchestrator_name>` if its session is still running. The `bubblewrap` and `socat` packages can stay (restoring `settings.json` removes the
-  sandbox requirement); `sudo dnf remove socat` if wanted.
+  sandbox requirement); `sudo dnf remove socat` if wanted. The hourly instruction sync rewrites restored instruction files from
+  `main`: first `systemctl --user disable --now laptop-agent-config-sync.timer` (macOS: `launchctl bootout
+  gui/$(id -u)/com.laptop-setup.agent-config-sync`), delete `~/.config/systemd/user/laptop-agent-config-sync.{service,timer}` (macOS:
+  `~/Library/LaunchAgents/com.laptop-setup.agent-config-sync.plist`), `~/.local/bin/laptop-agent-config-sync` and
+  `~/.config/laptop-setup/agent-sync`, or set `agent_config_sync_enabled: false` and re-apply.
 
 ## drive_sync
 

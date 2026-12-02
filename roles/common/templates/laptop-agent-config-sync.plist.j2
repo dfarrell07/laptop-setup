@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- {{ ansible_managed }} -->
+<!-- Hourly agent instruction sync from laptop-setup main, the macOS counterpart of laptop-agent-config-sync.timer -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.laptop-setup.agent-config-sync</string>
+  <!-- The wrapper keeps the log's last 2000 lines, then runs the script appending to it -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>/usr/bin/tail -n 2000 "$1" &gt; "$1.tmp" 2&gt;/dev/null &amp;&amp; /bin/mv -f "$1.tmp" "$1"; /bin/rm -f "$1.tmp"; exec "$2" &gt;&gt; "$1" 2&gt;&amp;1</string>
+    <string>laptop-agent-config-sync</string>
+    <string>{{ ansible_facts['user_dir'] | e }}/.local/state/log/laptop-agent-config-sync.log</string>
+    <string>{{ ansible_facts['user_dir'] | e }}/.local/bin/laptop-agent-config-sync</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StartInterval</key>
+  <integer>3600</integer>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>Nice</key>
+  <integer>15</integer>
+  <key>LowPriorityIO</key>
+  <true/>
+</dict>
+</plist>

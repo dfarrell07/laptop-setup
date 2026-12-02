@@ -56,6 +56,7 @@ rollout_catalog:
       - claude-project-modes
       - claude-cross-session-inbound
       - agent-getty
+      - agent-config-sync
       - codex
       - codex-work-login
       - acli-auth

@@ -314,6 +314,7 @@ _system_umask=$(_cfg_value system_umask)
 _system_keymap=$(_cfg_value system_keymap)
 # (role default 'no'; 98-llmnr.conf has them in lowercase)
 _agy_personal2=$(_cfg_yes_no antigravity_personal2_enabled no)
+_agent_sync=$(_cfg_yes_no agent_config_sync_enabled yes)
 _llmnr_exp=$(_cfg_yes_no system_resolved_llmnr no)
 _mdns_exp=$(_cfg_yes_no system_resolved_multicast_dns no)
 [[ "$_llmnr_exp" =~ ^(no|yes|resolve)$ ]] || _llmnr_exp=no
@@ -1850,6 +1851,32 @@ unset _getty_bad _getty_n _gp _getty_tmux
 if [[ -d "$HOME/.claude-personal" ]]; then
   record "claude-retired-home" "WARN" "$HOME/.claude-personal is no longer managed (no 0700 tmpfiles rule); review and remove it"
 fi
+
+# The hourly sync keeps CLAUDE.md, AGENTS.md and GEMINI.md on laptop-setup main (roles/common/files/agent-config-sync.sh);
+# "stale" means main changed agent roles (code, settings) since the last apply. User scope only: not in containers or
+# under sudo, where the user's timer and launchd agent are not reachable.
+if [[ "$_agent_sync" == yes && -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
+  _as_dir="$HOME/.config/laptop-setup/agent-sync"
+  if [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
+    record "agent-config-sync" "SKIP" "user scope is unreachable under sudo; re-run: make smoke-test-user"
+  elif [[ ! -f "$_as_dir/sync.conf" ]] \
+       || { $IS_LINUX && ! systemctl --user is-enabled laptop-agent-config-sync.timer &>/dev/null; } \
+       || { ! $IS_LINUX && [[ ! -f "$HOME/Library/LaunchAgents/com.laptop-setup.agent-config-sync.plist" ]]; }; then
+    record "agent-config-sync" "FAIL" "the hourly agent instruction sync is not set up — run: make apply CHUNK=agents NOSUDO=1"
+  elif [[ ! -f "$_as_dir/status" ]]; then
+    record "agent-config-sync" "WARN" "has not run yet (laptop-agent-config-sync)"
+  elif [[ -n "$(find "$_as_dir/status" -mmin +1500 2>/dev/null)" ]]; then
+    record "agent-config-sync" "WARN" "no run in a day: $(head -c 300 "$_as_dir/status")"
+  else
+    case $(head -c 300 "$_as_dir/status") in
+      ok\ *) record "agent-config-sync" "PASS" ;;
+      stale\ *) record "agent-config-sync" "WARN" "$(head -c 300 "$_as_dir/status") — run: make apply CHUNK=agents NOSUDO=1" ;;
+      *) record "agent-config-sync" "FAIL" "$(head -c 300 "$_as_dir/status")" ;;
+    esac
+  fi
+  unset _as_dir
+fi
+unset _agent_sync
 
 # --- Notes repo (transcrypt-encrypted) ---
 if [[ -d "$_notes_dir/.git" ]]; then
