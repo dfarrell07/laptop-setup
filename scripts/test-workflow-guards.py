@@ -109,7 +109,9 @@ class ScriptTestShardTests(unittest.TestCase):
     """CI runs make test-scripts as N parallel slices: no suite may fall between them."""
 
     def listed(self, *args):
-        env = {k: v for k, v in os.environ.items() if k not in ('MAKEFLAGS', 'MFLAGS', 'MAKELEVEL')}
+        # make reads the environment as variables: a CI slice's SHARD must not narrow the full list
+        env = {k: v for k, v in os.environ.items()
+               if k not in ('MAKEFLAGS', 'MFLAGS', 'MAKELEVEL', 'SHARD', 'SHARDS', 'TEST_LIST')}
         result = subprocess.run(['make', '-s', '--no-print-directory', 'test-scripts', 'TEST_LIST=1', *args], cwd=ROOT,
                                 env=env, capture_output=True, text=True, timeout=300)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
