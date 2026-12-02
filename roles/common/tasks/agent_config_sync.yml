@@ -70,9 +70,9 @@
     - name: Fingerprint the watched agent role paths
       ansible.builtin.command:
         argv: [git, hash-object, --stdin]
-        stdin: >-
-          {{ _agent_sync_tree.stdout_lines | reject('search', '\troles/claude/files/claude-instructions\.md$')
-             | join('\n') }}
+        # Double-quoted so YAML makes the join a real newline: in a block scalar Jinja gets a literal backslash-n
+        stdin: "{{ _agent_sync_tree.stdout_lines | reject('search', '\\troles/claude/files/claude-instructions\\.md$')
+          | join('\n') }}"
       register: _agent_sync_fp
       changed_when: false
       failed_when: false

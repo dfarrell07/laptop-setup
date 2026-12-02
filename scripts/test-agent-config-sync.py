@@ -142,6 +142,24 @@ class AgentConfigSyncTests(unittest.TestCase):
     def status(self):
         return (self.sync_dir / 'status').read_text()
 
+    def test_apply_records_the_fingerprint_the_sync_computes(self):
+        # A clean checkout at main must read "ok" after an apply, not stale forever
+        tasks = [t for t in yaml.safe_load((ROOT / 'roles/common/tasks/agent_config_sync.yml').read_text())
+                 if isinstance(t, dict) and 'block' in t]
+        steps = [s for t in tasks for s in t['block']
+                 if s.get('name', '').startswith(('Read the watched', 'Check the watched', 'Fingerprint the watched'))]
+        self.assertEqual(len(steps), 3)
+        (self.src / 'roles/claude/files').mkdir(parents=True, exist_ok=True)
+        (self.src / 'roles/claude/tasks/main.yml').write_text('---\n# two\n# lines\n')
+        self.commit('more entries')
+        watch = ['roles/claude', 'roles/codex', 'roles/common/files/agent-baseline.md']
+        out = self.dir / 'fp'
+        run_play(self.dir, [{'hosts': 'localhost', 'gather_facts': False,
+                             'vars': {'role_path': str(self.src / 'roles/claude'), '_agent_sync_watch': watch},
+                             'tasks': steps + [{'ansible.builtin.copy': {
+                                 'content': '{{ _agent_sync_fp.stdout }}', 'dest': str(out)}}]}])
+        self.assertEqual(out.read_text().strip(), self.fingerprint(watch))
+
     def test_parts_render_identically_in_ansible_and_the_sync(self):
         # Ansible's file lookup strips all trailing whitespace; the sync strips trailing newlines only
         for part in PARTS:
