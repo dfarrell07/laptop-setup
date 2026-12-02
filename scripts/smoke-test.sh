@@ -326,6 +326,9 @@ unset _cfg_tmp
 # The personal2 home is another person's account: off on any machine that is not profile: personal (its role default
 # follows profile, and pre_flight_checks refuses turning it on elsewhere).
 [[ "$profile" == personal ]] || _claude_home2_off=true
+# The Claude homes the claude role manages (a leftover personal2 home it no longer manages is not checked as one)
+_claude_dirs=("$HOME/.claude" "$HOME/.claude-work")
+$_claude_home2_off || _claude_dirs+=("$HOME/.claude-per2")
 # Check tools as the login shell finds them: make verify runs with make's PATH, which lacks the user bin
 # directories the dotfiles PATH puts first (the claude, codex and agy CLIs live there).
 # Never as root (sudo may keep the user's HOME), and only directories this user owns that group and others
@@ -1704,7 +1707,7 @@ done
 # Claude Code sandbox enabled (use jq if available, fall back to grep)
 # The security policy is merged into each instance's settings.json (the user settings file
 # Claude Code loads; a settings.local.json in the config dir is never read).
-for d in "$HOME/.claude" "$HOME/.claude-work" "$HOME/.claude-per2"; do
+for d in "${_claude_dirs[@]}"; do
   sec_file="$d/settings.json"
   [[ -f "$sec_file" ]] || continue
   label="${d##*/}"
@@ -1742,7 +1745,7 @@ done
 # .claude/settings.json defaultMode still outranks this one; see docs/agent-config.md "Sessions that still prompt".
 _mode_bad=""
 _mode_seen=false
-for d in "$HOME/.claude" "$HOME/.claude-work" "$HOME/.claude-per2"; do
+for d in "${_claude_dirs[@]}"; do
   [[ -f "$d/settings.json" ]] || continue
   _mode_seen=true
   _mode_got=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("permissions",{}).get("defaultMode") or "unset")' \
@@ -1772,7 +1775,7 @@ unset _pm_script _pm_out _pm_list
 unset _claude_mode _mode_bad _mode_seen _mode_got
 
 # Claude directory permissions
-for d in "$HOME/.claude" "$HOME/.claude-work" "$HOME/.claude-per2"; do
+for d in "${_claude_dirs[@]}"; do
   [[ -d "$d" ]] || continue
   perms=$(stat -c '%a' "$d" 2>/dev/null || stat -f '%Lp' "$d" 2>/dev/null || echo "?")
   if [[ "$perms" == "700" ]]; then record "perms(${d##*/})" "PASS"
@@ -1786,7 +1789,7 @@ fi
 unset _ctf
 
 # Claude project CLAUDE.md presence
-for _cd in "$HOME/.claude" "$HOME/.claude-work" "$HOME/.claude-per2"; do
+for _cd in "${_claude_dirs[@]}"; do
   [[ -d "$_cd" ]] || continue
   label="${_cd##*/}"
   if [[ -f "$_cd/CLAUDE.md" ]]; then record "claude-md($label)" 'PASS'
@@ -1800,7 +1803,7 @@ _csi_bad=()
 _csi_seen=0
 # the fixed instances plus config.yml's claude_extra_config_dirs (~/.claude-<name>, as the play asserts); other
 # ~/.claude-* dirs are not managed and not checked
-_csi_dirs=("$HOME/.claude" "$HOME/.claude-work" "$HOME/.claude-per2")
+_csi_dirs=("${_claude_dirs[@]}")
 while IFS= read -r _cd; do
   [[ "$_cd" == "$HOME/.claude-"* && "${_cd#"$HOME/.claude-"}" =~ ^[a-z0-9][a-z0-9-]*$ \
      && " ${_csi_dirs[*]} " != *" $_cd "* ]] && _csi_dirs+=("$_cd")

@@ -455,6 +455,10 @@ class MigrationTests(unittest.TestCase):
                 user_edit.write_text('{"model": "Gemini 3.8 Flash (High)", "verbosity": "high"}')
                 run_play(directory, variables=variables, roles=['antigravity'])
                 self.assertEqual(json.loads(user_edit.read_text()), {'verbosity': 'high'})
+                # A file that is not plain JSON is left alone, and the play still succeeds.
+                user_edit.write_text('{"model": "Gemini 3.8 Flash (High)", // agy comment\n}')
+                run_play(directory, variables=variables, roles=['antigravity'])
+                self.assertEqual(user_edit.read_text(), '{"model": "Gemini 3.8 Flash (High)", // agy comment\n}')
                 user_edit.write_text('{"model": "user choice"}')
                 self.assertIn('changed=0', run_play(directory, variables=variables, roles=['antigravity']))
                 self.assertEqual(user_edit.read_text(), '{"model": "user choice"}')

@@ -213,16 +213,24 @@
     - name: Assert a work machine turns on no personal2 account
       vars:
         _pf_profile: "{{ _pf_config_raw.get('profile', 'work') }}"
+        # null or a single string counts too (the claude role rejects those shapes later, after this check)
+        _pf_getty: "{{ [_pf_config_raw.agent_getty_pairs] if _pf_config_raw.get('agent_getty_pairs') is string
+                       else (_pf_config_raw.get('agent_getty_pairs') or []) }}"
+        _pf_extra: "{{ [_pf_config_raw.claude_extra_config_dirs] if _pf_config_raw.get('claude_extra_config_dirs') is string
+                       else (_pf_config_raw.get('claude_extra_config_dirs') or []) }}"
       ansible.builtin.assert:
         that:
           - _pf_profile == 'personal' or not (_pf_config_raw.get('claude_personal2_instance_enabled', false) | bool)
           - _pf_profile == 'personal' or not (_pf_config_raw.get('antigravity_personal2_enabled', false) | bool)
           - >-
             _pf_profile == 'personal'
-            or _pf_config_raw.get('agent_getty_pairs', []) | select('search', '/personal2$') | list | length == 0
+            or _pf_getty | select('search', '/personal2$') | list | length == 0
+          - >-
+            _pf_profile == 'personal'
+            or _pf_extra | select('search', '/\\.claude-per2/?$') | list | length == 0
         fail_msg: >-
-          A personal2 account (claude_personal2_instance_enabled, antigravity_personal2_enabled or an agent_getty_pairs
-          personal2 pair) is on in config.yml on a profile: {{ _pf_profile }} machine. The personal2 accounts belong to
+          A personal2 account (claude_personal2_instance_enabled, antigravity_personal2_enabled, an agent_getty_pairs
+          personal2 pair or ~/.claude-per2 in claude_extra_config_dirs) is on in config.yml on a profile: {{ _pf_profile }} machine. The personal2 accounts belong to
           another person and are used only on personal machines: turn them off, or set profile: personal if this
           machine is one.
 
