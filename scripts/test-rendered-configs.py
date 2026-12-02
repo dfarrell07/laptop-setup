@@ -81,6 +81,7 @@ CASES = {
                                    '/Volumes/Caf\u00e9 \U0001f389']}),
     'sketchybar_workspaces': ('roles/desktop/templates/sketchybar-workspaces.sh.j2', {}),
     'sketchybar_click': ('roles/desktop/templates/sketchybar-click.sh.j2', {}),
+    'sketchybar_memory': ('roles/desktop/templates/sketchybar-memory.sh.j2', {}),
     # AeroSpace with the bar on, before and after the packages chunk built SketchyBar
     'aerospace_bar': ('roles/desktop/templates/aerospace.toml.j2', {
         'desktop_environment': 'aerospace', '_desktop_sketchybar_bin': {'stat': {'executable': True}}}),
@@ -630,8 +631,10 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(labels['load'], 'LOAD 9.50 2.00 3.00')
             self.assertEqual(first['load']['label.color'], red)  # 1 min load above the CPU count
             self.assertEqual(labels['ram'], 'RAM 7.6/16.0')  # (300000 + 100000 + 100000) pages of 16 KiB
-            self.assertEqual((labels['pressure'], first['pressure']['label.color']), ('PRESSURE critical', red))
-            self.assertEqual((labels['disk.0'], first['disk.0']['label.color']), ('/ 488.3M', first['ram']['label.color']))
+            # its color is macOS's memory pressure level (critical here), not the fraction; no field of its own
+            self.assertEqual(first['ram']['label.color'], red)
+            self.assertNotIn('pressure', first)
+            self.assertEqual((labels['disk.0'], first['disk.0']['label.color']), ('/ 488.3M', first['ai']['label.color']))  # plain
             self.assertEqual(first['disk.1'], {'drawing': 'off'})  # /tmp is not a mount point on macOS
             self.assertEqual((labels['disk.2'], first['disk.2']['label.color']), ('/Volumes/My Disk 48.8M', red))  # 5% free
             self.assertEqual(labels['bat'], 'BAT ⚡85% 1:30')
@@ -651,12 +654,12 @@ class RenderedConfigTests(unittest.TestCase):
             second = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': str(1000 + 3 * 2**20)})
             # 3 MiB over the time between the runs: 1.1 s or more on a loaded machine
             self.assertRegex(second['net']['label'], r'^NET ↓(\d\.\dM| \d\dM|\d{3}K) ↑  0K$')
-            self.assertEqual(second['net']['label.color'], first['ram']['label.color'])  # traffic: not dimmed
+            self.assertEqual(second['net']['label.color'], first['ai']['label.color'])  # traffic: not dimmed
             self.assertEqual(second['wifi']['label'], 'WIFI  82%')  # (-52 + 110) / 70
             # The 2 s timer within 10 s of a full run: only the fast fields, the rest keep their labels
             routine = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': str(1000 + 3 * 2**20),
                                                                              'SENDER': 'routine'})
-            self.assertEqual(set(routine), {'cpu', 'load', 'ram', 'pressure', 'net', 'time', 'tz.0', 'tz.1'})
+            self.assertEqual(set(routine), {'cpu', 'load', 'ram', 'net', 'time', 'tz.0', 'tz.1'})
             self.assertEqual(routine['net']['label.color'], idle)  # under 1K/s down
             # No battery, no podman machine, no network: those fields hide
             stubs.update({'pmset': 'echo "Now drawing from \'AC Power\'"', 'podman': 'exit 125', 'route': 'exit 1',
@@ -889,7 +892,7 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             right = re.findall(r'--add item (\S+) right', log.read_text())
             # added right to left, so reversed they read left to right as on Linux
-            self.assertEqual(right[::-1], ['status', 'upd', 'cpu', 'load', 'ram', 'pressure', 'disk.0', 'disk.1', 'disk.2',
+            self.assertEqual(right[::-1], ['status', 'upd', 'cpu', 'load', 'ram', 'disk.0', 'disk.1', 'disk.2',
                                            'bat', 'vol', 'mic', 'ctr', 'ai', 'vpn.0', 'vpn.1', 'vpn.nc', 'net', 'eth',
                                            'wifi', 'time', 'tz.0', 'tz.1'])
             self.assertEqual(re.findall(r'--add item (ws\.\S+) left', log.read_text()),
@@ -959,6 +962,32 @@ class RenderedConfigTests(unittest.TestCase):
                                         timeout=30, env=dict(os.environ, XDG_RUNTIME_DIR=runtime,
                                                              WLR_BACKENDS='headless', WLR_RENDERER='pixman'))
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
+    def test_bar_colors_ram_by_memory_pressure(self):
+        defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
+        yellow, red = (defaults[f'desktop_alacritty_color_normal_{c}'] for c in ('yellow', 'red'))
+        for avg10, color in (('0.00', None), ('7.31', yellow), ('25.00', red)):
+            with tempfile.TemporaryDirectory() as name:
+                stubs = Path(name)
+
+                def stub(command, body):
+                    (stubs / command).write_text('#!/bin/sh\n' + body + '\n')
+                    (stubs / command).chmod(0o755)
+                stub('i3status', 'printf \'{"version":1}\\n[\\n[{"name":"memory","markup":"none","full_text":"RAM 13.9 GiB/61.4 GiB"},'
+                                 '{"name":"wireless","full_text":"WIFI"}]\\n\'')
+                for quiet in ['nmcli', 'tailscale', 'rpm', 'podman', 'ps', 'wpctl']:
+                    stub(quiet, 'exit 1')
+                psi = stubs / 'psi'
+                psi.write_text(f'some avg10={avg10} avg60=1.00 avg300=0.50 total=1\nfull avg10=0.00 avg60=0 avg300=0 total=0\n')
+                script = stubs / 'bar-status'
+                script.write_text(self.read('bar_status'))
+                result = subprocess.run(['bash', str(script)], capture_output=True, text=True, timeout=30,
+                                        env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name, BAR_PSI_MEMORY=str(psi)))
+                blocks = json.loads(result.stdout.splitlines()[-1])
+                ram = next(b for b in blocks if b['name'] == 'memory')
+                self.assertEqual((ram['full_text'], ram.get('color')), ('RAM 13.9/61.4', color), avg10)
+                self.assertFalse(any(b['name'] == 'stall' for b in blocks))  # one field: no separate stall
 
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
     def test_bar_shows_the_microphone_state_after_volume(self):
@@ -1039,6 +1068,26 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertIn(f'{term} -e htop', calls)
             # i3status redraws after each handled click (a child of the bar script); the clock click does nothing
             self.assertEqual(len([c for c in calls if re.fullmatch(r'pkill -USR1 -P \d+ -x i3status', c)]), 4)
+
+    def test_sketchybar_ram_popup_explains_its_color(self):
+        stubs = {'sysctl': 'case "$2" in kern.memorystatus_vm_pressure_level) printf "2\\n44\\n'
+                           'total = 3072.00M  used = 1730.12M  free = 1341.88M  (encrypted)\\n";; hw.pagesize) echo 16384;; esac',
+                 'vm_stat': 'printf "Pages occupied by compressor:                 453822.\\n"',
+                 'ps': 'printf "3600000 /opt/homebrew/bin/krunkit\\n300000 claude\\n250000 claude\\n'
+                       '150000 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome\\n"'}
+        with tempfile.TemporaryDirectory() as name:
+            items = self.run_sketchybar_script('sketchybar_memory', {'__dir': name, **stubs}, {'SENDER': 'mouse.entered'})
+            self.assertEqual(items['ram'], {'popup.drawing': 'on'})
+            self.assertIn("color is macOS's memory pressure level, not the fraction", items['ram.1']['label'])
+            self.assertTrue(items['ram.2']['label'].startswith('now yellow: memory pressure is high'), items['ram.2'])
+            self.assertEqual(items['ram.3']['label'], "44% free by macOS's count · 6.9 GiB compressed · 1.7 GiB swapped out")
+            self.assertEqual(items['ram.4']['label'],
+                             'Biggest now: podman VM 3.4 GiB · Claude Code ×2 0.5 GiB · Chrome 0.1 GiB')
+            self.assertIn('containers_macos_machine_memory_mb', items['ram.6']['label'])
+            # the pointer leaving, or the bar's start-up run, closes it without reading anything
+            for sender in ('mouse.exited', 'mouse.exited.global', 'forced'):
+                self.assertEqual(self.run_sketchybar_script('sketchybar_memory', {'__dir': name, 'ps': 'exit 99'},
+                                                            {'SENDER': sender}), {'ram': {'popup.drawing': 'off'}})
 
     def test_sketchybar_clicks_match_the_linux_bar(self):
         with tempfile.TemporaryDirectory() as name:

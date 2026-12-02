@@ -3,11 +3,11 @@
 # Bar status_command: runs i3status and rewrites each update. Drops the GiB unit from RAM, shortens disk units
 # (893.1G), adds watts to the battery while discharging, and adds fields i3status cannot produce: "Restart to
 # update" (a core package is newer than the boot), "Update failed" (an automatic update job failed), CSB FAIL (IT's last compliance run failed),
-# STALL (memory pressure), MIC (the default microphone: muted, or on in yellow), CTR (running rootless Podman
+# the RAM field's color (memory pressure), MIC (the default microphone: muted, or on in yellow), CTR (running rootless Podman
 # containers), AI (interactive agent sessions), with desktop_i3status_vpn one block per configured VPN (up, down or
 # missing) plus active NetworkManager VPNs, and NET (download and upload rate of the default-route network card).
 # It also takes the bar's clicks (i3bar click_events): VOL mutes, scrolls the volume and right-click opens pavucontrol;
-# MIC mutes; CPU, LOAD, temperature, RAM and STALL open htop; the network fields open nmtui.
+# MIC mutes; CPU, LOAD, temperature and RAM open htop; the network fields open nmtui.
 set -u
 show_vpn={{ desktop_i3status_vpn | bool | ternary('1', '0') }}
 # VPNs (NetBird on CSB, Tailscale, desktop_i3status_vpns_extra): names, status commands, the regex that means connected
@@ -163,7 +163,7 @@ clicks() {
       volume:4) timeout 2 wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+ ;;
       volume:5) timeout 2 wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- ;;
       mic:1) timeout 2 wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle ;;
-      cpu_usage:1 | load:1 | cpu_temperature:1 | memory:1 | stall:1) in_term htop ;;
+      cpu_usage:1 | load:1 | cpu_temperature:1 | memory:1) in_term htop ;;
       wireless:1 | ethernet:1 | net:1) in_term nmtui ;;
       *) continue ;;
     esac </dev/null >/dev/null 2>&1
@@ -214,15 +214,19 @@ i3status --config "$HOME/.config/i3status/config" </dev/null | {
     grep -qs '"status": "failed"' /run/csb_ansible_compliance.json && lead+="$(field csb 'CSB FAIL' "$red"),"
     [[ -n $lead ]] && line="[${lead}${line#[}"
 
-    # RAM without units, followed by STALL when tasks wait on memory over 5% of the last 10 s
+    # RAM used/total without units. Its color is the kernel's memory pressure (PSI: the share of the last 10 s that
+    # tasks waited on memory), not the fraction, as on the macOS bar: plain below 5%, yellow from 5%, red from 20%
     if [[ $line =~ $mem_re ]]; then
       blk=${BASH_REMATCH[0]}
       new=${blk// GiB/}
       avg10=avg10=0
-      { read -r _ avg10 _ </proc/pressure/memory; } 2>/dev/null
+      { read -r _ avg10 _ <"${BAR_PSI_MEMORY:-/proc/pressure/memory}"; } 2>/dev/null  # tests: a file of their own
       stall=${avg10#avg10=}
       stall=${stall%.*}
-      ((${stall:-0} >= 5)) && new+=",$(field stall "STALL ${stall}%" "$red")"
+      color=
+      ((${stall:-0} >= 5)) && color=$yellow
+      ((${stall:-0} >= 20)) && color=$red
+      [[ -n $color ]] && new="${new%\}},\"color\":\"$color\"}"
       line=${line/"$blk"/"$new"}
     fi
 

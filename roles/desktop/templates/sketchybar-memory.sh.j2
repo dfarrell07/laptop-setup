@@ -1,0 +1,48 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# SketchyBar: what the RAM field and its color mean, in a popup under it while the pointer is on it (sketchybarrc.j2).
+# Read when the pointer arrives: macOS's memory pressure level (which colors the field), how much macOS has compressed
+# and swapped, the programs holding the most memory, and what to do. /bin/bash 3.2.
+set -u
+PATH=${PATH:-/usr/bin:/bin}:/usr/sbin:/sbin
+sketchybar=${SKETCHYBAR:-{{ ansible_facts['user_dir'] }}/.local/bin/sketchybar}
+{% raw %}
+case ${SENDER:-} in
+  mouse.entered) ;;
+  *) exec "$sketchybar" --set ram popup.drawing=off ;;  # left, or the bar's start-up run
+esac
+
+gib() { awk -v b="$1" 'BEGIN {printf "%.1f GiB", b / 2^30}'; }
+
+{ read -r level; read -r free; read -r swap; } < <(sysctl -n kern.memorystatus_vm_pressure_level kern.memorystatus_level \
+  vm.swapusage 2>/dev/null | sed 's/.*used = \([0-9.]*\)M.*/\1/')
+case $level in
+  4) what="red: memory pressure is critical, macOS is out of memory; apps stall and may be stopped. Free some now" ;;
+  2) what="yellow: memory pressure is high, macOS is compressing and swapping, which slows apps down" ;;
+  *) what="plain: memory pressure is normal, nothing to do" ;;
+esac
+page=$(sysctl -n hw.pagesize 2>/dev/null)
+comp=$(vm_stat 2>/dev/null | awk '/occupied by compressor/ {gsub(/\./, "", $NF); print $NF}')
+compressed=$(gib $((${comp:-0} * ${page:-16384})))
+swapped=$(awk -v m="${swap:-0}" 'BEGIN {printf "%.1f GiB", m / 1024}')
+
+# Resident memory per program, named as people know them; the podman machine is its VM process
+top=$(ps -axo rss=,comm= 2>/dev/null | awk '
+  {n = $0; sub(/^ *[0-9]+ /, "", n); sub(".*/", "", n)  # names may have spaces (Google Chrome Helper)
+   if (n ~ /^(krunkit|vfkit|qemu-system-.*)$/) n = "podman VM"
+   else if (n == "claude") n = "Claude Code"
+   else if (n ~ /^Google Chrome/) n = "Chrome"
+   else if (n ~ /^Claude( Helper.*)?$/) n = "Claude app"
+   kb[n] += $1; count[n]++}
+  END {for (n in kb) printf "%d\t%s\t%d\n", kb[n], n, count[n]}' | sort -rn | head -3 |
+  awk -F'\t' '{printf "%s%s%s %.1f GiB", (NR > 1 ? " · " : ""), $2, ($3 > 1 ? " ×" $3 : ""), $1 / 2^20}')
+
+"$sketchybar" \
+  --set ram.1 label="RAM is used/total GiB. Its color is macOS's memory pressure level, not the fraction:" \
+  --set ram.2 label="now $what" \
+  --set ram.3 label="${free:-?}% free by macOS's count · ${compressed} compressed · ${swapped} swapped out" \
+  --set ram.4 label="Biggest now: ${top:-unknown}" \
+  --set ram.5 label="Yellow or red: quit sessions and apps you don't need, or give the podman VM less memory" \
+  --set ram.6 label="(containers_macos_machine_memory_mb, then recreate the machine). Click: Activity Monitor" \
+  --set ram popup.drawing=on
+{% endraw %}

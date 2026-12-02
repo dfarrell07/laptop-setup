@@ -160,6 +160,7 @@ DOTFILES=(
   .config/sketchybar/plugins/status.sh
   .config/sketchybar/plugins/workspaces.sh
   .config/sketchybar/plugins/click.sh
+  .config/sketchybar/plugins/memory.sh
   .config/systemd/user/ssh-agent.service
   .config/systemd/user/claude-queue.service
   .config/systemd/user/claude-queue.timer
