@@ -16,6 +16,8 @@ antigravity_gemini_homes: >-
         if ansible_facts['system'] == 'Linux' and antigravity_personal2_enabled | bool else []) }}
 # Seeded once into each home's antigravity-cli/settings.json (agy owns the file afterwards). Logins are browser OAuth
 # per account and machine: no token is seeded, stored in the vault or committed.
-antigravity_model: Gemini 3.8 Flash (High)
+# Empty: no `model` key, so agy uses its own current default (a pinned name went stale when agy dropped Gemini 3.8
+# Flash). Set a display name from `agy models` (e.g. "Gemini 4 Neon (Medium)") to pin new homes to it.
+antigravity_model: ""
 antigravity_verbosity: low
 antigravity_trusted_workspaces: []  # absolute paths; per machine in config.yml (agy appends as you trust workspaces)

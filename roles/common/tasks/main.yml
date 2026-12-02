@@ -23,6 +23,20 @@
     - "{{ ansible_facts['user_dir'] }}/.local/state"
     - "{{ ansible_facts['user_dir'] }}/.cache"
 
+# Machine facts for tools that run outside Ansible (claude-skills' delegate keeps the personal2 accounts, another
+# person's, to personal machines). Not secret; readers treat a missing or unreadable file as profile: work.
+- name: Ensure the machine facts directory exists
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup"
+    state: directory
+    mode: "0755"
+
+- name: Record the machine profile for runtime tools
+  ansible.builtin.copy:
+    dest: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/machine.json"
+    content: "{{ {'profile': profile | default('work')} | to_nice_json }}\n"
+    mode: "0644"
+
 - name: Ensure Linux-only prerequisite directories exist
   ansible.builtin.file:
     path: "{{ item }}"

@@ -42,8 +42,8 @@
 - name: Validate Codex model and reasoning effort settings
   ansible.builtin.assert:
     that:
-      - codex_work_model is string and codex_work_model | trim | length > 0
-      - codex_personal_model is string and codex_personal_model | trim | length > 0
+      - codex_work_model is string and (codex_work_model == '' or codex_work_model | trim | length > 0)
+      - codex_personal_model is string and (codex_personal_model == '' or codex_personal_model | trim | length > 0)
       - codex_work_model is not search('[\x00-\x1f\x7f]')
       - codex_personal_model is not search('[\x00-\x1f\x7f]')
       - codex_work_reasoning_effort in ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
@@ -77,11 +77,21 @@
 
 # Top-level keys only: a same-named key inside a [table] (for example [profiles.x]) is left alone.
 - name: Apply Codex approval and sandbox settings (top-level config.toml keys)
+  vars:
+    # Models this role once seeded as its default and has retired: removed where still set to exactly that value, so
+    # the account's own (newest) default applies; a model set by hand stays. Only while no override is configured.
+    _codex_retired_models:
+      work: [gpt-6.1-sol]
+      personal: [gpt-6-luna]
+    _codex_home_kind: "{{ 'work' if item == codex_work_config_dir else 'personal' }}"
+    _codex_override: "{{ codex_work_model if item == codex_work_config_dir else codex_personal_model }}"
   ansible.builtin.command:
     argv: >-
       {{ [ansible_facts.get('python', {}).get('executable', 'python3'), '-I', '-c',
-          lookup('ansible.builtin.file', role_path ~ '/files/set-codex-keys.py'), item ~ '/config.toml',
-          'approval_policy=' ~ (codex_approval_policy | to_json), 'sandbox_mode=' ~ (codex_sandbox_mode | to_json)]
+          lookup('ansible.builtin.file', role_path ~ '/files/set-codex-keys.py'), item ~ '/config.toml']
+         + ([] if _codex_override else
+            _codex_retired_models[_codex_home_kind] | map('to_json') | map('regex_replace', '^', '--drop=model=') | list)
+         + ['approval_policy=' ~ (codex_approval_policy | to_json), 'sandbox_mode=' ~ (codex_sandbox_mode | to_json)]
          + (['--check'] if ansible_check_mode else []) }}
   register: _codex_keys
   changed_when: _codex_keys.stdout | trim == 'changed'

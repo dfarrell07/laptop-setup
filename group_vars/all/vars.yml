@@ -25,6 +25,9 @@ notes_transcrypt_password: "{{ vault_notes_transcrypt_password | default('') }}"
 codex_api_key: "{{ vault_codex_api_key | default('') }}"
 # Second Antigravity account (gper2 and ~/.gemini-per2, Linux): opt in per machine. Fallback copies in antigravity/dotfiles defaults.
 antigravity_personal2_enabled: false
+# cper2's home (~/.claude-per2), another person's account: personal machines only (pre_flight_checks refuses it on
+# work). Fallback copies in claude/dotfiles defaults.
+claude_personal2_instance_enabled: "{{ profile | default('work') == 'personal' }}"
 
 # Atlassian API token for acli (Jira; any profile with acli_site set); passed to `acli <product> auth login --token` on stdin only
 acli_api_token: "{{ vault_acli_api_token | default('') }}"

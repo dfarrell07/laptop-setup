@@ -323,6 +323,9 @@ unset -f _cfg_read _cfg_value _cfg_list _cfg_yes_no _chunk_enabled
 unset _cfg
 [[ -z "$_cfg_tmp" ]] || { rm -f "$_cfg_tmp"; trap - EXIT; }  # the cleaned copy of config.yml
 unset _cfg_tmp
+# The personal2 home is another person's account: off on any machine that is not profile: personal (its role default
+# follows profile, and pre_flight_checks refuses turning it on elsewhere).
+[[ "$profile" == personal ]] || _claude_home2_off=true
 # Check tools as the login shell finds them: make verify runs with make's PATH, which lacks the user bin
 # directories the dotfiles PATH puts first (the claude, codex and agy CLIs live there).
 # Never as root (sudo may keep the user's HOME), and only directories this user owns that group and others
@@ -635,6 +638,28 @@ if $IS_LINUX && [[ -z "$CONTAINER" ]]; then
   else record "agy-unused-homes" "PASS"; fi
 fi
 unset _agy_personal2
+# Machine facts for runtime tools (common role): delegate reads the profile to keep the personal2 accounts, another
+# person's, to personal machines, and takes a missing file for a work machine.
+if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
+  _mj="$HOME/.local/share/laptop-setup/machine.json"
+  if [[ ! -f "$_mj" ]]; then
+    record "machine-facts" "WARN" "$_mj missing: make apply CHUNK=dotfiles (the common role writes it)"
+  elif ! grep -qE "\"profile\":[[:space:]]*\"$profile\"" "$_mj"; then
+    record "machine-facts" "WARN" "$_mj does not say profile $profile: re-run make apply CHUNK=dotfiles"
+  else record "machine-facts" "PASS"; fi
+  # On a work machine another person's account homes should not be there at all. Not deleted: local data.
+  if [[ "$profile" != personal ]]; then
+    _p2_left=()
+    # shellcheck disable=SC2088  # paths to show, not to expand
+    for _d in .claude-per2 .codex-personal2; do [[ ! -e "$HOME/$_d" ]] || _p2_left+=("~/$_d"); done
+    if (( ${#_p2_left[@]} == 0 )); then record "personal2-homes" "PASS"
+    else
+      record "personal2-homes" "WARN" "${_p2_left[*]} on a profile: $profile machine; the personal2 accounts are another person's and used only on personal machines: make backup, then move each aside (e.g. mv ~/.claude-per2 ~/.claude-per2.unused)"
+    fi
+    unset _p2_left _d
+  fi
+  unset _mj
+fi
 # Daily user-space updater (packages role; docs/auto-updates.md): Linux host only
 if $IS_LINUX && [[ -z "$CONTAINER" ]]; then
   if $_user_updates_off; then

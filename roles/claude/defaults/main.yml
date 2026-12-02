@@ -18,7 +18,8 @@ claude_queue_poller_path: "{{ ansible_facts['user_dir'] }}/.local/bin/claude-que
 claude_default_config_dir: "{{ ansible_facts['user_dir'] }}/.claude"
 claude_work_config_dir: "{{ ansible_facts['user_dir'] }}/.claude-work"
 claude_personal2_config_dir: "{{ ansible_facts['user_dir'] }}/.claude-per2"
-claude_personal2_instance_enabled: true
+# The personal2 home is another person's account: personal machines only (pre_flight_checks refuses it on work).
+claude_personal2_instance_enabled: "{{ profile | default('work') == 'personal' }}"
 # More Claude config dirs managed like the ones above (settings policy, CLAUDE.md, privacy), e.g. a second person's
 # login for a shared tool on this machine: a list of absolute paths, each /Users/<you>/.claude-<name> (Linux:
 # /home/<you>/.claude-<name>). Set it in config.yml as literal paths: the SSTI guard rejects Jinja there.
@@ -157,6 +158,9 @@ claude_deny_sensitive:
   - "~/.gemini/**"
   - "~/.gemini-per2/**"  # gper2 account
   - "~/.gemini-per2.unused/**"  # gper2 account moved aside (smoke check agy-unused-homes)
+  - "~/.claude-per2.unused/**"  # cper2 account moved aside on a work machine (smoke check personal2-homes)
+  - "~/.codex-personal2/**"  # another person's Codex account (delegate's codex:personal2; personal machines only)
+  - "~/.codex-personal2.unused/**"  # the same moved aside (smoke check personal2-homes)
   - "~/.config/claude-code-vertex/**"
   - "~/.config/submariner-release-management/**"
   - "~/.ssh/**"
