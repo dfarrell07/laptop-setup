@@ -2022,10 +2022,11 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
 fi
 unset _browser_cli _browser_cli_dl _bc_home1 _bc_home2 _bc_home2_off _bc_chrome
 
-
-# delegate (agent-baseline.md names it for every agent CLI) runs only the claude-skills marketplace clone's copy
-if ! $SYSTEM_ONLY; then
-  _dlg_cli="$HOME/.claude/plugins/marketplaces/claude-skills/skills/delegate/scripts/delegate-cli"
+# delegate (agent-baseline.md names it for every agent CLI) runs only the claude-skills marketplace clone's copy.
+# User scope on this host only: a --container run does not see the host's home.
+if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
+  _dlg_home=${_claude_home:-$HOME/.claude}
+  _dlg_cli="${_dlg_home/#\~/$HOME}/plugins/marketplaces/claude-skills/skills/delegate/scripts/delegate-cli"
   if [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
     record "delegate-command" "SKIP" "user scope is unreachable under sudo; re-run: make smoke-test-user"
   elif [[ ! -x "$HOME/.local/bin/delegate" ]]; then
@@ -2037,7 +2038,7 @@ if ! $SYSTEM_ONLY; then
   else
     record "delegate-command" "PASS"
   fi
-  unset _dlg_cli
+  unset _dlg_cli _dlg_home
 fi
 
 # --- Notes repo (transcrypt-encrypted) ---
