@@ -5,11 +5,16 @@
      | map('regex_replace', '[^A-Za-z0-9/._-]', '') | list or ['/'] %}
 {# Wired field only when a wired NIC (en*) exists; otherwise it is an always-empty slot #}
 {% set _desktop_has_wired = ansible_facts['interfaces'] | default([]) | select('match', '^en') | list | length > 0 %}
+{% macro hex(c) %}{{ c | regex_replace('[^#0-9a-fA-F]', '') }}{% endmacro %}
 
 general {
     colors = true
     interval = 2  # the bar wrapper's NET rates average over one update
     output_format = "i3bar"  # explicit: under the VPN wrapper the parent is bash, not the bar
+    # the terminal palette, as on the macOS bar, not i3status's pure #00FF00 / #FFFF00 / #FF0000
+    color_good = "{{ hex(desktop_alacritty_color_normal_green) }}"
+    color_degraded = "{{ hex(desktop_alacritty_color_normal_yellow) }}"
+    color_bad = "{{ hex(desktop_alacritty_color_normal_red) }}"
 }
 
 order += "cpu_usage"
@@ -25,14 +30,15 @@ order += "disk {{ d }}"
 order += "battery {{ desktop_i3status_battery_num | string | regex_replace('[^0-9]', '') }}"
 {% endif %}
 order += "volume master"
-order += "time"
-{% for z in desktop_i3status_timezones %}
-order += "tztime team{{ loop.index }}"
-{% endfor %}
 {% if _desktop_has_wired %}
 order += "ethernet _first_"
 {% endif %}
 order += "wireless _first_"
+# the clocks last, at the right edge; the bar wrapper puts MIC after VOL and CTR, AI, VPNs and NET before the network
+order += "time"
+{% for z in desktop_i3status_timezones %}
+order += "tztime team{{ loop.index }}"
+{% endfor %}
 
 cpu_usage {
     format = "CPU %usage"
@@ -46,7 +52,7 @@ cpu_usage {
 cpu_temperature 0 {
     format = "%degrees°C"
     path = "{{ desktop_i3status_cpu_temp_path | regex_replace('[^/a-zA-Z0-9._:-]', '') }}"
-    max_threshold = 90
+    max_threshold = {{ desktop_i3status_cpu_temp_max | int }}
 }
 {% endif %}
 
@@ -78,6 +84,8 @@ battery {{ desktop_i3status_battery_num | string | regex_replace('[^0-9]', '') }
     status_chr = "⚡"
     status_bat = ""
     status_full = ""
+    threshold_type = "percentage"  # red below 10%, as on the macOS bar (the default is under 30 minutes left)
+    low_threshold = 10
 }
 {% endif %}
 
@@ -90,7 +98,7 @@ volume master {
 }
 
 time {
-    format = "%a %d %b %H:%M"
+    format = "{{ desktop_bar_time_format | regex_replace('[\\x00-\\x1f\\x7f"\\\\]', '') }}"  # no quote, backslash or control
 }
 
 {% for z in desktop_i3status_timezones %}

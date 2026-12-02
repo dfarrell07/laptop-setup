@@ -151,6 +151,7 @@
         - .config/sketchybar/sketchybarrc
         - .config/sketchybar/plugins/status.sh
         - .config/sketchybar/plugins/workspaces.sh
+        - .config/sketchybar/plugins/click.sh
         - Library/LaunchAgents/com.laptop-setup.sketchybar.plist
         - Library/LaunchAgents/com.laptop-setup.borders.plist
       register: verify_bar_files

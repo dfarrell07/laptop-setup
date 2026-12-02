@@ -1,0 +1,57 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# SketchyBar clicks (sketchybarrc.j2), the macOS side of the Linux bar's (i3status-bar.sh.j2): click.sh <item>.
+# VOL: click mutes, scroll changes the volume by 5; MIC: click mutes (input volume 0) and restores the previous level;
+# right-click on either opens the Sound settings. CPU, LOAD, RAM, PRESSURE: Activity Monitor. BAT, NET, ETH, WIFI and
+# the update field: their System Settings panes. The clocks: Calendar. A sound change redraws VOL and MIC at once.
+set -u
+plugins={{ ansible_facts['user_dir'] }}/.config/sketchybar/plugins
+cache=$HOME/.cache/sketchybar
+{% raw %}
+item=${1:-}
+settings() { open "x-apple.systempreferences:$1"; }
+sound() {
+  osascript -e "$1" >/dev/null 2>&1
+  SENDER=volume_change "$plugins/status.sh"
+}
+
+if [[ ${SENDER:-} == mouse.scrolled ]]; then
+  [[ $item == vol && ${SCROLL_DELTA:-0} =~ ^-?[0-9]+$ ]] && ((SCROLL_DELTA != 0)) || exit 0
+  # A trackpad swipe sends many events: one step of 5 per 0.2 s, as a wheel notch is one step on Linux
+  now=$(perl -MTime::HiRes=time -e 'printf "%d", time * 1000')
+  prev=$(cat "$cache/scroll" 2>/dev/null)
+  [[ $prev =~ ^[0-9]+$ ]] && ((now - prev < 200)) && exit 0
+  mkdir -p "$cache" && echo "$now" >"$cache/scroll"
+  step=5
+  ((SCROLL_DELTA < 0)) && step=-5
+  sound "set volume output volume ((output volume of (get volume settings)) + ($step))"
+  exit
+fi
+
+# Only a click: the bar also runs VOL's script (this one, for the scroll) once when it starts (SENDER=forced)
+[[ -n ${BUTTON:-} ]] || exit 0
+if [[ $BUTTON == right ]]; then
+  case $item in vol | mic) settings com.apple.Sound-Settings.extension ;; esac
+  exit
+fi
+case $item in
+  vol) sound 'set volume output muted (not (output muted of (get volume settings)))' ;;
+  mic)
+    level=$(osascript -e 'input volume of (get volume settings)' 2>/dev/null)
+    if [[ $level == 0 ]]; then
+      level=$(cat "$cache/mic" 2>/dev/null)
+      [[ $level =~ ^[1-9][0-9]*$ ]] || level=75
+      sound "set volume input volume $level"
+    elif [[ $level =~ ^[0-9]+$ ]]; then
+      mkdir -p "$cache" && echo "$level" >"$cache/mic"
+      sound 'set volume input volume 0'
+    fi
+    ;;
+  cpu | load | ram | pressure) open -a 'Activity Monitor' ;;
+  bat) settings com.apple.Battery-Settings.extension ;;
+  net | eth) settings com.apple.Network-Settings.extension ;;
+  wifi) settings com.apple.wifi-settings-extension ;;
+  upd) settings com.apple.Software-Update-Settings.extension ;;
+  time | tz.*) open -a Calendar ;;
+esac
+{% endraw %}

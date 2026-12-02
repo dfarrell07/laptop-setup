@@ -1,11 +1,13 @@
 #!/bin/bash
 # {{ ansible_managed }}
 # Bar status_command: runs i3status and rewrites each update. Drops the GiB unit from RAM, shortens disk units
-# (893.1G), adds watts to the battery while discharging, and adds fields i3status cannot produce: REBOOT (a core
-# package is newer than the boot), UPD (an automatic update job failed), CSB FAIL (IT's last compliance run failed),
+# (893.1G), adds watts to the battery while discharging, and adds fields i3status cannot produce: "Restart to
+# update" (a core package is newer than the boot), "Update failed" (an automatic update job failed), CSB FAIL (IT's last compliance run failed),
 # STALL (memory pressure), MIC (the default microphone: muted, or on in yellow), CTR (running rootless Podman
 # containers), AI (interactive agent sessions), with desktop_i3status_vpn one block per configured VPN (up, down or
 # missing) plus active NetworkManager VPNs, and NET (download and upload rate of the default-route network card).
+# It also takes the bar's clicks (i3bar click_events): VOL mutes, scrolls the volume and right-click opens pavucontrol;
+# MIC mutes; CPU, LOAD, temperature, RAM and STALL open htop; the network fields open nmtui.
 set -u
 show_vpn={{ desktop_i3status_vpn | bool | ternary('1', '0') }}
 # VPNs (NetBird on CSB, Tailscale, desktop_i3status_vpns_extra): names, status commands, the regex that means connected
@@ -17,10 +19,11 @@ vpn_cmd_{{ loop.index0 }}=({{ v.command | map('quote') | join(' ') }})
 {% endfor %}
 battery=/sys/class/power_supply/BAT{{ desktop_i3status_battery_num | string | regex_replace('[^0-9]', '') }}
 idle={{ desktop_bar_inactive_ws_text | regex_replace('[^#0-9a-fA-F]', '') | quote }}
+red={{ desktop_alacritty_color_normal_red | regex_replace('[^#0-9a-fA-F]', '') | quote }}
+green={{ desktop_alacritty_color_normal_green | regex_replace('[^#0-9a-fA-F]', '') | quote }}
+yellow={{ desktop_alacritty_color_normal_yellow | regex_replace('[^#0-9a-fA-F]', '') | quote }}
+term={{ desktop_terminal | regex_replace('[^A-Za-z0-9._-]', '') | quote }}
 {% raw %}
-red='#FF0000'
-green='#00FF00'
-yellow='#FFFF00'
 # Packages whose update only takes effect after a reboot (the set dnf needs-restarting -r checks, trimmed)
 reboot_pkgs=(kernel-core glibc systemd dbus-broker linux-firmware microcode_ctl)
 boot_time=$(awk '/^btime/ {print $2}' /proc/stat)
@@ -117,7 +120,7 @@ agent_sessions() {
     awk '$1 != "?" && $2 ~ /^(claude|codex|agy)$/ && !seen[$1]++ {n++} END {print n + 0}'
 }
 
-# Automatic update jobs; UPD shows while any of them is in the failed state (journalctl -u / --user -u <unit>).
+# Automatic update jobs; "Update failed" shows while any of them is in the failed state (journalctl -u / --user -u <unit>).
 update_units=(dnf5-automatic.service dnf-automatic.service flatpak-update.service fwupd-refresh.service
   aide-rebaseline.service)
 user_update_units=(laptop-user-update.service)
@@ -133,6 +136,41 @@ reboot_needed() {
   [[ -n $newest ]] && ((newest > boot_time))
 }
 
+# Clicks: one JSON object per line on stdin ("[" first, then "," before each). Commands are bounded or detached, so a
+# slow one never holds the bar's pipe or the next click; afterwards SIGUSR1 makes i3status (a child of this shell)
+# print at once.
+launch() { setsid -f "$@" </dev/null >/dev/null 2>&1; }
+in_term() { # command...: in desktop_terminal, else the first terminal installed
+  local t
+  command -v "$1" >/dev/null || return
+  for t in "$term" foot alacritty ghostty xterm; do
+    if command -v "$t" >/dev/null; then launch "$t" -e "$@"; return; fi
+  done
+}
+# swaybar writes "name": "volume" (json-c's spaced form), i3bar "name":"volume"
+name_re='"name"[[:space:]]*:[[:space:]]*"([A-Za-z0-9_]+)"'
+button_re='"button"[[:space:]]*:[[:space:]]*([0-9]+)'
+clicks() {
+  local line name button
+  while IFS= read -r line; do
+    [[ $line =~ $name_re ]] || continue
+    name=${BASH_REMATCH[1]}
+    [[ $line =~ $button_re ]] || continue
+    button=${BASH_REMATCH[1]}
+    case $name:$button in
+      volume:1) timeout 2 wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle ;;
+      volume:3) command -v pavucontrol >/dev/null && launch pavucontrol ;;
+      volume:4) timeout 2 wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+ ;;
+      volume:5) timeout 2 wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- ;;
+      mic:1) timeout 2 wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle ;;
+      cpu_usage:1 | load:1 | cpu_temperature:1 | memory:1 | stall:1) in_term htop ;;
+      wireless:1 | ethernet:1 | net:1) in_term nmtui ;;
+      *) continue ;;
+    esac </dev/null >/dev/null 2>&1
+    pkill -USR1 -P $$ -x i3status
+  done
+}
+
 # Patterns live in variables: quotes inside [[ =~ ]] are shell quoting, not literal characters
 mem_re='\{"name":"memory"[^}]*\}'
 disk_re='\{"name":"disk_info"[^}]*\}'
@@ -144,9 +182,13 @@ containers_at=-100
 reboot=
 upd_failed=
 slow_at=-100
-i3status --config "$HOME/.config/i3status/config" | {
-  # i3bar protocol: a version header and the opening "[", then one JSON array per update (every 2 s)
-  IFS= read -r line && printf '%s\n' "$line"
+# the bar's clicks arrive on stdin, which a background job would otherwise get as /dev/null; it never writes to the bar
+clicks <&0 >/dev/null 2>&1 &
+clicks_pid=$!
+i3status --config "$HOME/.config/i3status/config" </dev/null | {
+  # i3bar protocol: a version header and the opening "[", then one JSON array per update (every 2 s). The header
+  # gains click_events, which i3status itself never asks for.
+  IFS= read -r line && printf '%s\n' "${line%\}},\"click_events\":true}"
   IFS= read -r line && printf '%s\n' "$line"
   while IFS= read -r line; do
     prefix=
@@ -167,8 +209,8 @@ i3status --config "$HOME/.config/i3status/config" | {
 
     # Alerts first, shown only when something needs attention
     lead=
-    [[ -n $reboot ]] && lead+="$(field reboot REBOOT "$red"),"
-    [[ -n $upd_failed ]] && lead+="$(field updates UPD "$red"),"
+    [[ -n $reboot ]] && lead+="$(field reboot 'Restart to update' "$yellow"),"
+    [[ -n $upd_failed ]] && lead+="$(field updates 'Update failed' "$red"),"
     grep -qs '"status": "failed"' /run/csb_ansible_compliance.json && lead+="$(field csb 'CSB FAIL' "$red"),"
     [[ -n $lead ]] && line="[${lead}${line#[}"
 
@@ -214,19 +256,25 @@ i3status --config "$HOME/.config/i3status/config" | {
       fi
     fi
 
-    # CTR, AI, VPN and NET go before the Wi-Fi field (or at the end)
+    # CTR, AI, VPN and NET go before the first network field (Ethernet, then Wi-Fi), else before the clocks, else at
+    # the end
     tail_fields=
     [[ -n $containers ]] && tail_fields+="$(field containers "CTR $containers"),"
     tail_fields+="$(field agents "AI $(agent_sessions)"),"
     if ((show_vpn)); then vpn_fields; tail_fields+=$vpn_cache; fi
     net_update
     tail_fields+=$net_field
-    if [[ $line == *'{"name":"wireless"'* ]]; then
-      line=${line/'{"name":"wireless"'/"$tail_fields"'{"name":"wireless"'}
-    else
-      line="${line%]},${tail_fields%,}]"
-    fi
+    placed=
+    for anchor in '{"name":"ethernet"' '{"name":"wireless"' '{"name":"tztime"' '{"name":"time"'; do
+      if [[ $line == *"$anchor"* ]]; then
+        line=${line/"$anchor"/"$tail_fields$anchor"}
+        placed=1
+        break
+      fi
+    done
+    [[ -n $placed ]] || line="${line%]},${tail_fields%,}]"
     printf '%s%s\n' "$prefix" "$line"
   done
 }
+kill "$clicks_pid" 2>/dev/null
 {% endraw %}
