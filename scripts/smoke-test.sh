@@ -313,6 +313,7 @@ _dbx_name=$(_cfg_value container_name)
 _system_umask=$(_cfg_value system_umask)
 _system_keymap=$(_cfg_value system_keymap)
 # (role default 'no'; 98-llmnr.conf has them in lowercase)
+_agy_personal2=$(_cfg_yes_no antigravity_personal2_enabled no)
 _llmnr_exp=$(_cfg_yes_no system_resolved_llmnr no)
 _mdns_exp=$(_cfg_yes_no system_resolved_multicast_dns no)
 [[ "$_llmnr_exp" =~ ^(no|yes|resolve)$ ]] || _llmnr_exp=no
@@ -624,6 +625,15 @@ else
   unset -f _home_disp
 fi
 unset _logged_out _timed_out _codex_personal
+# gper2's home left behind with antigravity_personal2_enabled off (Linux): tools that probe agy logins (delegate's
+# budget) take it for a configured account, and a signed-out agy opens a browser sign-in tab on every call.
+if $IS_LINUX && [[ -z "$CONTAINER" ]]; then
+  if [[ "$_agy_personal2" != yes && -d "$HOME/.gemini-per2" ]]; then
+    # shellcheck disable=SC2088  # a path to show, not to expand
+    record "agy-unused-homes" "WARN" "~/.gemini-per2 is there but antigravity_personal2_enabled is off; signed-out agy probes of it open sign-in tabs: make backup, then mv ~/.gemini-per2 ~/.gemini-per2.unused (or enable the account)"
+  else record "agy-unused-homes" "PASS"; fi
+fi
+unset _agy_personal2
 # Daily user-space updater (packages role; docs/auto-updates.md): Linux host only
 if $IS_LINUX && [[ -z "$CONTAINER" ]]; then
   if $_user_updates_off; then

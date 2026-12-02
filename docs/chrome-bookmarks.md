@@ -43,8 +43,9 @@ Each Chrome profile (work, personal) gets its own deliberate bookmark set, kept 
   They stay in the raw backups, and the previous file is kept as `Bookmarks.laptop-setup-bak-<time>`. A second run
   changes nothing. It refuses a profile with Chrome Sync on, which would merge the server's bookmarks back: turn Sync
   off or reset it first. Without `REPLACE=1` the install only adds.
-- **Chrome 158 on macOS** keeps `EncryptedBookmarks2`, a keychain-encrypted copy of `Bookmarks`; it still loads an
-  installer-edited `Bookmarks` and rewrites the copy (checked on a throwaway profile).
+- **Chrome's encrypted copy**: Chrome keeps `EncryptedBookmarks2` (and `.bak`), an encrypted copy of `Bookmarks`.
+  Chrome 157 on Linux loads it in place of an edited `Bookmarks` and writes the old links back, so the install moves
+  both aside as `EncryptedBookmarks2*.laptop-setup-bak-<time>`; Chrome then loads `Bookmarks` and makes a new copy.
 
 ## Raw backups and the earlier tools
 

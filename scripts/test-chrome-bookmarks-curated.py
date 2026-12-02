@@ -265,6 +265,58 @@ class CuratedTests(unittest.TestCase):
         self.assertIn('Chrome Sync is on', refused.stderr)
         self.assertEqual(self.run_install('--replace', '--machine', 'x').returncode, 2)
 
+    @unittest.skipUnless(shutil.which('google-chrome') or shutil.which('google-chrome-stable'), 'google-chrome not installed')
+    def test_a_replace_survives_chromes_encrypted_copy(self):
+        """Chrome loads EncryptedBookmarks2 in place of an edited Bookmarks and writes it back over it, at the stage a
+        server field trial (EncryptBookmarks, seen on Chrome 157 on Linux) sets; the flag forces that stage here."""
+        self.seal()
+        home = self.root / 'home'
+        env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / '.config'),
+                   XDG_CACHE_HOME=str(home / '.cache'), XDG_DATA_HOME=str(home / '.local/share'))
+        real = self.root / 'real'
+        chrome = [shutil.which('google-chrome') or shutil.which('google-chrome-stable'), f'--user-data-dir={real}',
+                  '--headless', '--no-first-run', '--disable-gpu', '--password-store=basic', '--use-mock-keychain',
+                  '--enable-features=EncryptBookmarks:stage/write_both_read_prefer_encrypted',
+                  '--dump-dom', 'data:text/html,<p>x</p>']
+        subprocess.run(chrome, env=env, capture_output=True, timeout=120)
+        (real / 'Default/Bookmarks').write_text(json.dumps({'version': 1, 'roots': {
+            'bookmark_bar': {'id': '1', 'type': 'folder', 'name': 'Bookmarks bar', 'children': [
+                {'id': '10', 'type': 'url', 'name': 'Old', 'url': 'https://old.example/'}]},
+            'other': {'id': '2', 'type': 'folder', 'name': 'Other bookmarks', 'children': []},
+            'synced': {'id': '3', 'type': 'folder', 'name': 'Mobile bookmarks', 'children': []}}}))
+        for _ in range(2):  # Chrome loads the file and saves an encrypted copy
+            subprocess.run(chrome, env=env, capture_output=True, timeout=120)
+        if not (real / 'Default/EncryptedBookmarks2').exists():
+            self.skipTest('this Chrome keeps no encrypted copy of Bookmarks')
+        state = json.loads((real / 'Local State').read_text())
+        state.setdefault('profile', {}).setdefault('info_cache', {}).setdefault('Default', {})['user_name'] = 'a@redhat.com'
+        (real / 'Local State').write_text(json.dumps(state))
+        result = subprocess.run([sys.executable, '-I', str(INSTALL), '--recipients', str(self.recipients), '--identity',
+                                 str(self.key), '--chrome-dir', str(real), '--store', str(self.store), '--config',
+                                 str(self.config), '--replace'], capture_output=True, text=True)
+        self.assertIn('matches its set exactly', result.stdout, result.stderr)
+        subprocess.run(chrome, env=env, capture_output=True, timeout=120)
+        data = json.loads((real / 'Default/Bookmarks').read_text())
+        self.assertIn('checksum', data)  # Chrome loaded the edited file and saved it
+        links = [u for _, u in bar_links(real / 'Default')]
+        self.assertNotIn('https://old.example/', links)
+        self.assertIn('https://github.com/o/r', links)
+        self.assertTrue((real / 'Default/EncryptedBookmarks2').exists())  # a new copy, made from the edit
+        self.assertTrue(list((real / 'Default').glob('EncryptedBookmarks2.laptop-setup-bak-*')))  # kept, not deleted
+        # A write Chrome has not loaded yet (no checksum) with an encrypted copy back in place, as after an interrupted
+        # run or one by an older installer: a rerun that changes nothing still moves the copy aside.
+        data.pop('checksum')
+        (real / 'Default/Bookmarks').write_text(json.dumps(data))
+        (real / 'Default/EncryptedBookmarks2').write_bytes(b'stale')
+        state = json.loads((real / 'Local State').read_text())
+        state['profile']['info_cache']['Default']['user_name'] = 'a@redhat.com'
+        (real / 'Local State').write_text(json.dumps(state))
+        again = subprocess.run([sys.executable, '-I', str(INSTALL), '--recipients', str(self.recipients), '--identity',
+                                str(self.key), '--chrome-dir', str(real), '--store', str(self.store), '--config',
+                                str(self.config), '--replace'], capture_output=True, text=True)
+        self.assertIn('added 0, removed 0', again.stdout, again.stderr)
+        self.assertFalse((real / 'Default/EncryptedBookmarks2').exists())
+
     def test_errors_name_places_never_folder_names_or_url_text(self):
         bad = TEXT.replace('    - folder: Code\n      items:\n        - {name: Repo, url: "https://github.com/o/r"}',
                            '    - folder: Secret Project\n      items:\n        - {name: Repo, url: "https://h.example:99999/"}')

@@ -22,7 +22,9 @@ Bookmarks file: folders are matched by name and by order among same-named siblin
 its folder already holds it as often as the set does. A second run adds nothing, and nothing is ever removed or
 renamed. Account storage (Sync's copy) is not counted, since it may be reset. Chrome must be closed (it rewrites the
 file from memory); this is checked again right before writing. The previous file is kept as
-Bookmarks.laptop-setup-bak-<time> (0600), and the file is read back afterwards and every link checked. Prints counts only.
+Bookmarks.laptop-setup-bak-<time> (0600), and the file is read back afterwards and every link checked. Chrome's
+encrypted copy (EncryptedBookmarks2 and its .bak), which it would load in place of the edited file, moves aside under
+the same suffix. Prints counts only.
 """
 import argparse
 from collections import Counter
@@ -45,6 +47,7 @@ backup = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(backup)
 ACCOUNTS = {'work': ('redhat.com',), 'personal': ('gmail.com', 'googlemail.com')}
 KNOWN_ROOTS = ('bookmark_bar', 'other', 'synced')
+ENCRYPTED = ('EncryptedBookmarks2', 'EncryptedBookmarks2.bak')  # Chrome's encrypted copy of Bookmarks and its backup
 
 
 class Failure(Exception):
@@ -211,6 +214,16 @@ def sync_on(profile_dir):
     return isinstance(sync, dict) and sync.get('has_setup_completed') is True and sync.get('requested') is not False
 
 
+def set_aside_encrypted(profile_dir, suffix=None):
+    """Chrome (157 on Linux, EncryptBookmarks stage write_both_read_prefer_encrypted) loads its encrypted copy when there
+    is one and writes it back over an edited Bookmarks; with the copy and its .bak moved aside it loads Bookmarks and
+    makes a new copy. Kept, not deleted."""
+    suffix = suffix or f'laptop-setup-bak-{datetime.now():%Y%m%d-%H%M%S}'
+    for name in ENCRYPTED:
+        if (profile_dir / name).exists():
+            os.replace(profile_dir / name, profile_dir / f'{name}.{suffix}')
+
+
 def install(data_dir, profile_dir, by_root, check, replace=False):
     path = profile_dir / 'Bookmarks'
     if replace and sync_on(profile_dir):
@@ -240,15 +253,19 @@ def install(data_dir, profile_dir, by_root, check, replace=False):
     else:
         place(data, by_root, ids, counts, stamp)
     if check or not (counts['added'] or counts.get('removed')):
+        if not check and path.exists() and 'checksum' not in data and not backup.chrome_running(data_dir):
+            set_aside_encrypted(profile_dir)  # written earlier (or interrupted) and not loaded by Chrome since
         return counts
     if backup.chrome_running(data_dir):  # again: the YubiKey touch may have taken a while
         raise Failure(f'Chrome started meanwhile: quit it and run again (nothing written to {profile_dir.name}; a profile '
                       'printed above as added was written)')
     data.pop('checksum', None)  # Chrome recomputes it, and gives the new nodes GUIDs, when it loads the file
+    suffix = f'laptop-setup-bak-{datetime.now():%Y%m%d-%H%M%S}'
     if path.exists():
-        kept = profile_dir / f'Bookmarks.laptop-setup-bak-{datetime.now():%Y%m%d-%H%M%S}'
+        kept = profile_dir / f'Bookmarks.{suffix}'
         shutil.copyfile(path, kept)
         os.chmod(kept, 0o600)
+    set_aside_encrypted(profile_dir, suffix)  # first: if the write then fails, Chrome loads the Bookmarks there is
     fd, temporary = tempfile.mkstemp(dir=profile_dir, prefix='.Bookmarks.')
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
