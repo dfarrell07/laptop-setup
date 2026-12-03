@@ -28,7 +28,8 @@ usage: agent-manager start --pair P --dir D --name N --prompt-file F [--group wo
 
 start          agent-start run in a new worktree of D (a git repository under the configured roots), in the owner's
                usual mode, with the prompt file's text under a fixed "relayed, not an approval" header. --group
-               defaults to auto (delegate group decides from the folder).
+               defaults to auto (delegate group decides from the folder). Only the manager itself may run it (its
+               home and folder), and F must be a file directly in the manager folder's prompts/.
 list, stop, reap   agent-start's own
 status         agent-start status without the session's screen text
 session-state  the manager's own session in claude agents --json: idle, busy, waiting, shell or missing
@@ -38,10 +39,20 @@ EOF
 
 die() { echo "agent-manager: $1" >&2; exit "${2:-1}"; }
 abspath() { (cd "$1" 2>/dev/null && pwd -P); }
+pybin() {
+	if [ -x "$PY" ]; then echo "$PY"; else command -v python3 || die "python3 is not installed"; fi
+}
+realpath_of() { "$(pybin)" -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
 under() { case $1/ in "$2"/*) return 0 ;; esac; return 1; }
 
 start() {
-	local pair='' dir='' name='' prompt='' group=auto root rp ok='' tmp rc
+	local pair='' dir='' name='' prompt='' group=auto root rp ok='' tmp rc here mdir
+	# Only the manager starts bypass agents: its own account home and its folder as the working directory. Any other
+	# session (another agent, a shell) is refused. Like agent-start's own check, a guardrail the same user can get
+	# around; every other Claude home also denies Bash(agent-manager start:*).
+	here=$(pwd -P) mdir=$(abspath "$MANAGER_DIR") || die "refused: $MANAGER_DIR is missing"
+	[ "${CLAUDE_CONFIG_DIR:-}" = "$MANAGER_HOME" ] && [ "$here" = "$mdir" ] ||
+		die "refused: agent-manager start is for the machine manager only (CLAUDE_CONFIG_DIR $MANAGER_HOME, working directory $MANAGER_DIR)"
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--pair | --dir | --name | --prompt-file | --group)
@@ -66,7 +77,11 @@ start() {
 		if [ "$dir" != "$rp" ] && under "$dir" "$rp"; then ok=1; fi
 	done
 	[ -n "$ok" ] || die "refused: --dir $dir is not inside $ROOTS (agent_manager_roots)"
-	[ -f "$prompt" ] && [ -r "$prompt" ] || die "--prompt-file $prompt is not a readable file"
+	# a regular file directly in prompts/, the one folder the manager may write, links resolved
+	rp=$(realpath_of "$prompt") || die "--prompt-file $prompt cannot be resolved"
+	[ "$(dirname "$rp")" = "$mdir/prompts" ] || die "refused: --prompt-file must be a file directly in $MANAGER_DIR/prompts"
+	[ -f "$rp" ] && [ ! -L "$rp" ] && [ -r "$rp" ] || die "refused: --prompt-file $prompt is not a readable regular file"
+	prompt=$rp
 	mkdir -p "$STATE/prompts" && chmod 700 "$STATE" "$STATE/prompts" || die "cannot create $STATE/prompts"
 	tmp=$(mktemp "$STATE/prompts/prompt.XXXXXX") || die "cannot create a prompt file in $STATE/prompts"
 	{ printf '%s\n\n' "$HEADER"; cat -- "$prompt"; } > "$tmp" || { rm -f -- "$tmp"; die "cannot read $prompt"; }
@@ -78,34 +93,33 @@ start() {
 	return "$rc"
 }
 
-# The manager's session in `claude agents --json` (its own home), found by its folder; the most active state wins when
-# there are several. The JSON's shape is read loosely: a list of objects (or one under sessions/agents) with cwd and
-# status (Claude's session records: busy, shell, idle, waiting).
+# The manager's session in `claude agents --json` (its own home): a top-level array of flat objects with pid, cwd,
+# kind ("interactive"), startedAt, sessionId, name and status ("idle" or "busy"), found by its folder. Any other shape
+# or status is unknown, and with several entries the least idle wins. A session seen is recorded (last-seen), which
+# make verify's agent-manager check reads.
 session_state() {
-	local out py
-	if [ -x "$PY" ]; then py=$PY; else py=$(command -v python3) || die "python3 is not installed"; fi
+	local out state
 	out=$(cd "$MANAGER_DIR" 2>/dev/null; CLAUDE_CONFIG_DIR=$MANAGER_HOME "$CLAUDE_BIN" agents --json </dev/null 2>/dev/null) ||
 		die "claude agents --json failed"
-	printf '%s' "$out" | "$py" -I -c '
+	state=$(printf '%s' "$out" | "$(pybin)" -I -c '
 import json, os, sys
 try:
     data = json.load(sys.stdin)
 except ValueError:
-    sys.exit("agent-manager: claude agents --json printed no JSON")
-if isinstance(data, dict):
-    data = data.get("sessions") or data.get("agents") or []
+    data = None
+if not isinstance(data, list):
+    print("unknown")
+    sys.exit()
 want = os.path.realpath(sys.argv[1])
 found = []
-for entry in data if isinstance(data, list) else []:
-    if not isinstance(entry, dict) or entry.get("kind", "interactive") != "interactive":
-        continue
-    cwd = entry.get("cwd")
-    if isinstance(cwd, str) and os.path.realpath(cwd) == want:
-        found.append(entry.get("status") if isinstance(entry.get("status"), str) else "unknown")
-order = ["busy", "waiting", "shell", "unknown", "idle"]
-found.sort(key=lambda s: order.index(s) if s in order else 0)
-print(found[0] if found else "missing")
-' "$MANAGER_DIR"
+for entry in data:
+    if isinstance(entry, dict) and entry.get("kind") == "interactive" and isinstance(entry.get("cwd"), str) \
+            and os.path.realpath(entry["cwd"]) == want:
+        found.append(entry["status"] if entry.get("status") in ("idle", "busy") else "unknown")
+print("busy" if "busy" in found else "unknown" if "unknown" in found else "idle" if found else "missing")
+' "$MANAGER_DIR") || die "cannot read claude agents --json"
+	case $state in idle | busy) mkdir -p "$STATE" && date +%s > "$STATE/last-seen" ;; esac
+	echo "$state"
 }
 
 restart_manager() {
@@ -125,8 +139,8 @@ upkeep() {
 	mkdir -p "$STATE" || die "cannot create $STATE"
 	last=$(cat "$STATE/last-restart" 2>/dev/null) || last=0
 	case $last in '' | *[!0-9]*) last=0 ;; esac
+	state=$(session_state) || exit 1 # every hour, so last-seen stays current
 	if [ "$last" -ge "$due" ]; then echo "manager restarted already today"; return 0; fi
-	state=$(session_state) || exit 1
 	if [ "$state" != idle ]; then echo "manager is $state: not restarted, the next hourly run tries again"; return 0; fi
 	restart_manager || die "the restart failed"
 	echo "$now" > "$STATE/last-restart"

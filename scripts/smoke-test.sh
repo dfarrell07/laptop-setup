@@ -2080,7 +2080,9 @@ if (( ${#_getty_bad[@]} )); then record "agent-getty" "WARN" "$(IFS=';'; echo "$
 elif (( _getty_n )); then record "agent-getty" "PASS"
 else record "agent-getty" "PASS" "no pairs in agent_getty_pairs"; fi
 # agent-manager (docs/agent-manager.md): with claude/manager in agent_getty_pairs, its unit runs, its pane lives and
-# shows Remote Control active, and the manager's CLAUDE.md and permissions are what the role last wrote. Only ever WARN.
+# its header's Remote Control badge is on ("/rc active" for a profile's first few starts, then "/rc"; "/rc connecting…"
+# is allowed for 3 minutes after a start, never failed or reconnecting), claude agents --json listed it within the last
+# day (agent-manager's last-seen), and the manager's CLAUDE.md and permissions are what the role last wrote. Only WARN.
 if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   _mgr_bad=()
   if ! grep -qxF 'claude/manager' <<< "$_getty_pairs"; then
@@ -2100,9 +2102,25 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     if ! command -v tmux &>/dev/null ||
       ! "${_mgr_tmux[@]}" tmux -L agent-getty-claude-manager -f /dev/null has-session -t =getty-claude-manager 2>/dev/null; then
       _mgr_bad+=("the manager's pane is not running (agent-getty attach claude-manager)")
-    elif ! "${_mgr_tmux[@]}" tmux -L agent-getty-claude-manager -f /dev/null capture-pane -p -t =getty-claude-manager: 2>/dev/null |
-      grep '/rc active' >/dev/null; then  # not -q: stopping at the match could kill tmux (SIGPIPE, pipefail)
-      _mgr_bad+=("the manager's header shows no '/rc active' (agent-getty attach claude-manager)")
+    else
+      _mgr_badge=$("${_mgr_tmux[@]}" tmux -L agent-getty-claude-manager -f /dev/null capture-pane -p -t =getty-claude-manager: \
+        2>/dev/null | { grep -oE '/rc( [[:alpha:]]+)?' || true; } | awk '
+          $2 == "failed" { f = 1; next }
+          $2 == "connecting" || $2 == "reconnecting" { c[$2] = 1; next }
+          { ok = 1 }
+          END { print ok ? "ok" : c["reconnecting"] ? "reconnecting" : c["connecting"] ? "connecting" : f ? "failed" : "none" }')
+      _mgr_born=$("${_mgr_tmux[@]}" tmux -L agent-getty-claude-manager -f /dev/null display-message -p \
+        -t =getty-claude-manager: '#{session_created}' 2>/dev/null || true)
+      [[ "$_mgr_born" =~ ^[0-9]+$ ]] || _mgr_born=0
+      if [[ "$_mgr_badge" != ok ]] && ! [[ "$_mgr_badge" == connecting && $(( $(date +%s) - _mgr_born )) -lt 180 ]]; then
+        _mgr_bad+=("the manager's Remote Control badge is $_mgr_badge, not /rc (agent-getty attach claude-manager)")
+      fi
+    fi
+    _mgr_seen=$(cat "$HOME/.local/state/agent-manager/last-seen" 2>/dev/null || true)
+    if ! [[ "$_mgr_seen" =~ ^[0-9]+$ ]]; then
+      _mgr_bad+=("claude agents --json has never listed the manager (agent-manager session-state)")
+    elif (( $(date +%s) - _mgr_seen > 86400 )); then
+      _mgr_bad+=("claude agents --json has not listed the manager for over a day (agent-manager session-state)")
     fi
     _mgr_sums="$HOME/.local/state/agent-manager/files.sha256"
     if [[ ! -s "$_mgr_sums" ]]; then
@@ -2113,7 +2131,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     if (( ${#_mgr_bad[@]} )); then record "agent-manager" "WARN" "$(IFS=';'; echo "${_mgr_bad[*]}")"
     else record "agent-manager" "PASS"; fi
   fi
-  unset _mgr_bad _mgr_tmux _mgr_sums
+  unset _mgr_bad _mgr_tmux _mgr_sums _mgr_badge _mgr_born _mgr_seen
 fi
 unset _getty_bad _getty_n _gp _getty_tmux _getty_pairs
 # agent-start (docs/agent-start.md; the baseline names it): deployed and runs. User scope on this host only, and only

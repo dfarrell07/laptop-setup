@@ -13,8 +13,8 @@
       "Bash(agent-manager:*)",
       "Bash(delegate budget:*)",
       "Bash(delegate where:*)",
-      {{ ('Write(' ~ _dir ~ '/prompts/**)') | to_json }},
-      {{ ('Edit(' ~ _dir ~ '/prompts/**)') | to_json }}
+      {{ ('Write(' ~ _dir ~ '/prompts/*)') | to_json }},
+      {{ ('Edit(' ~ _dir ~ '/prompts/*)') | to_json }}
     ],
     "deny": [
       "Bash(delegate run:*)",
@@ -27,6 +27,10 @@
       {{ ('Write(' ~ _dir ~ '/CLAUDE.md)') | to_json }},
       {{ ('Edit(' ~ _dir ~ '/.claude/**)') | to_json }},
       {{ ('Write(' ~ _dir ~ '/.claude/**)') | to_json }},
+      {{ ('Edit(' ~ _dir ~ '/prompts/**/CLAUDE.md)') | to_json }},
+      {{ ('Write(' ~ _dir ~ '/prompts/**/CLAUDE.md)') | to_json }},
+      {{ ('Edit(' ~ _dir ~ '/prompts/**/.claude/**)') | to_json }},
+      {{ ('Write(' ~ _dir ~ '/prompts/**/.claude/**)') | to_json }},
 {% for path in _deny_paths %}
       {{ ('Read(' ~ path ~ ')') | to_json }},
       {{ ('Edit(' ~ path ~ ')') | to_json }},

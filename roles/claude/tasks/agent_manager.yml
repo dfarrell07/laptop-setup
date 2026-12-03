@@ -43,8 +43,9 @@
         - "{{ agent_manager_dir }}/prompts"
         - "{{ _manager_state }}"
 
-    # The instance policy (deny lists, hooks, temp dir) in its user settings, with dontAsk as its default mode and
-    # Remote Control on at start; no plugins and no user CLAUDE.md, unlike the owner's instances
+    # The instance policy (deny lists, hooks, temp dir) in its user settings, with dontAsk as its default mode,
+    # messages from other sessions held for the owner, other machines' sessions isolated, and Remote Control on at
+    # start; no plugins and no user CLAUDE.md, unlike the owner's instances
     - name: Merge the security policy into the machine manager's settings.json
       ansible.builtin.command:
         argv: >-
@@ -53,9 +54,12 @@
               item ~ '/settings.json', '--defaults', {'remoteControlAtStartup': true} | to_json,
               '--retire', claude_retired_deny | to_json]
              + (['--check'] if ansible_check_mode else []) }}
-        stdin: "{{ lookup('ansible.builtin.template', 'settings-policy.json.j2') }}"
+        stdin: >-
+          {{ lookup('ansible.builtin.template', 'settings-policy.json.j2') | from_json
+             | combine({'isolatePeerMachines': true}) | to_json }}
       vars:
         claude_default_mode: dontAsk
+        claude_cross_session_inbound: hold
       loop: ["{{ agent_manager_home }}"]
       register: _manager_settings
       changed_when: _manager_settings.stdout | trim == 'changed'

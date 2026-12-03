@@ -1,11 +1,12 @@
 # {{ ansible_managed }}
-# Stops agent-start sessions that ended, finished or idled 12 hours (docs/agent-start.md, docs/agent-manager.md).
+# Stops agent-start sessions that ended or whose pane is dead, never a finished one that may wait for the owner's
+# confirmation (docs/agent-start.md, docs/agent-manager.md).
 # Run now: systemctl --user start agent-start-reap
 [Unit]
-Description=Reap finished and idle agent-start sessions
+Description=Reap ended agent-start sessions
 
 [Service]
 Type=oneshot
 Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
 WorkingDirectory=%h
-ExecStart=/bin/bash %h/.local/bin/agent-start reap --older-than 12h
+ExecStart=/bin/bash %h/.local/bin/agent-start reap --ended-only

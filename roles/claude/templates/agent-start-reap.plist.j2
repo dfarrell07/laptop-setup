@@ -12,8 +12,7 @@
     <string>/bin/bash</string>
     <string>{{ ansible_facts['user_dir'] | e }}/.local/bin/agent-start</string>
     <string>reap</string>
-    <string>--older-than</string>
-    <string>12h</string>
+    <string>--ended-only</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
