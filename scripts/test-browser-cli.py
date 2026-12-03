@@ -576,10 +576,41 @@ class RealParserTests(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.home)
 
-    def cli(self, *args, cwd=None, agent='claude', **env):
+    def cli(self, *args, cwd=None, agent='claude', platform=None, **env):
         base = {'HOME': str(self.home), 'PATH': os.environ['PATH'], 'CLAUDE_CODE_SESSION_ID': 'abc-123-def-456-789'}
-        return subprocess.run(under(self.agents / agent, ['node', self.wrapper, *args]), capture_output=True,
-                              text=True, cwd=cwd or self.work, env={**base, **env})
+        return subprocess.run(under(self.agents / agent, ['node', *self.as_platform(platform), self.wrapper, *args]),
+                              capture_output=True, text=True, cwd=cwd or self.work, env={**base, **env})
+
+    def as_platform(self, platform):
+        """Node options that make process.platform read `platform`, so the package resolves that platform's paths."""
+        if platform is None:
+            return []
+        preload = self.home / f'as-{platform}.js'
+        preload.write_text(f"Object.defineProperty(process, 'platform', {{value: {json.dumps(platform)}}});\n")
+        return ['--require', str(preload)]
+
+    def live_session(self, name, platform):
+        """A registry entry with a listening socket for `name`, where the package itself looks on `platform`
+        (Linux: ~/.cache/ms-playwright/daemon; macOS: ~/Library/Caches/ms-playwright/daemon)."""
+        registry = self.prefix / 'node_modules/playwright-core/lib/tools/cli-client/registry.js'
+        script = (f'const r = require({json.dumps(str(registry))}); const c = r.createClientInfo();'
+                  'console.log(c.daemonProfilesDir)')
+        found = subprocess.run(['node', *self.as_platform(platform), '-e', script], capture_output=True, text=True,
+                               cwd=self.work, env={'HOME': str(self.home), 'PATH': os.environ['PATH']})
+        self.assertEqual(found.returncode, 0, found.stderr)
+        daemon = Path(found.stdout.strip())
+        self.assertIn('Library/Caches' if platform == 'darwin' else '.cache', str(daemon))
+        daemon.mkdir(parents=True, exist_ok=True)
+        sockets = Path(tempfile.mkdtemp(dir='/tmp'))
+        self.addCleanup(shutil.rmtree, sockets)
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        listener.bind(str(sockets / 's'))
+        listener.listen(8)
+        entry = daemon / f'{name}.session'
+        entry.write_text(json.dumps({'name': name, 'socketPath': str(sockets / 's'), 'version': PIN}))
+        self.addCleanup(entry.unlink)
+        return listener
 
     def handed(self, *args, **env):
         result = self.cli(*args, **env)
@@ -692,24 +723,20 @@ class RealParserTests(unittest.TestCase):
         self.assertEqual(loose.stat().st_mode & 0o777, 0o700)
 
     def test_open_refuses_a_session_that_is_already_running(self):
-        # a live registry entry for this agent's default session, as a subagent of the same Claude session leaves it
-        core = self.prefix / 'node_modules/playwright-core'
-        daemon = self.home / '.cache/ms-playwright/daemon' / hashlib.sha1(str(core).encode()).hexdigest()[:16]
-        daemon.mkdir(parents=True, exist_ok=True)
-        sockets = Path(tempfile.mkdtemp(dir='/tmp'))
-        self.addCleanup(shutil.rmtree, sockets)
-        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.addCleanup(listener.close)
-        listener.bind(str(sockets / 's'))
-        listener.listen(8)
-        entry = daemon / 'agent-abc123def456.session'
-        entry.write_text(json.dumps({'name': 'agent-abc123def456', 'socketPath': str(sockets / 's'), 'version': PIN}))
-        self.addCleanup(entry.unlink)
-        self.refused('open', 'https://example.com')
-        self.assertEqual(self.handed('snapshot')['session'], 'agent-abc123def456')  # other commands still reach it
-        self.assertEqual(self.handed('-s=task2', 'open')['session'], 'agent-abc123def456-task2')
-        listener.close()  # gone: open may start it again
-        self.assertEqual(self.handed('open')['session'], 'agent-abc123def456')
+        # a live registry entry for this agent's default session, as a subagent of the same Claude session leaves it,
+        # on each platform's paths whatever the host
+        for platform in ['linux', 'darwin']:
+            with self.subTest(platform=platform):
+                listener = self.live_session('agent-abc123def456', platform)
+                self.refused('open', 'https://example.com', platform=platform)
+                # other commands still reach it, and a session of one's own opens
+                self.assertEqual(json.loads(self.cli('snapshot', platform=platform).stdout)['args']['session'],
+                                 'agent-abc123def456')
+                self.assertEqual(json.loads(self.cli('-s=task2', 'open', platform=platform).stdout)['args']['session'],
+                                 'agent-abc123def456-task2')
+                listener.close()  # gone: open may start it again
+                self.assertEqual(json.loads(self.cli('open', platform=platform).stdout)['args']['session'],
+                                 'agent-abc123def456')
 
     def test_without_a_session_id_every_call_of_one_agent_gets_the_same_id(self):
         env = {'HOME': str(self.home), 'PATH': os.environ['PATH']}
@@ -755,22 +782,10 @@ class RealParserTests(unittest.TestCase):
                          '(templates/playwright-cli-wrapper.js.j2), then update CLI_ENTRY_SHA256')
 
     def test_the_running_session_message_points_to_a_session_of_ones_own(self):
-        core = self.prefix / 'node_modules/playwright-core'
-        daemon = self.home / '.cache/ms-playwright/daemon' / hashlib.sha1(str(core).encode()).hexdigest()[:16]
-        daemon.mkdir(parents=True, exist_ok=True)
-        sockets = Path(tempfile.mkdtemp(dir='/tmp'))
-        self.addCleanup(shutil.rmtree, sockets)
-        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.addCleanup(listener.close)
-        listener.bind(str(sockets / 's'))
-        listener.listen(8)
-        entry = daemon / 'agent-abc123def456.session'
-        entry.write_text(json.dumps({'name': 'agent-abc123def456', 'socketPath': str(sockets / 's'), 'version': PIN}))
-        self.addCleanup(entry.unlink)
+        self.live_session('agent-abc123def456', None)
         message = self.cli('open').stderr
-        self.assertLess(message.index('-s=<task>'), message.index('close'))
+        self.assertLess(message.index('-s=<task>'), message.index('close'), message)
         self.assertIn('pkill -f "cliDaemon.js agent-abc123def456"', message)
-
 
 class CiTests(unittest.TestCase):
     def test_real_parser_tests_fail_without_node_under_ci(self):
