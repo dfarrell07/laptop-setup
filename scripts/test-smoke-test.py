@@ -1662,9 +1662,13 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             self.assertEqual(run('claude/work', ''), 'agent-getty PASS no pairs in agent_getty_pairs')  # not possible yet
             # a stale log line that only says Connected is not the status line
             out = run('claude/personal', 'claude-personal', 'Connected to the bridge earlier\nReconnecting...')
+            self.assertTrue(out.startswith('agent-getty WARN claude-personal runs but is not Connected'), out)
+            # a long outage's badge, past the countdown, is still reconnecting
+            out = run('claude/personal', 'claude-personal', '·/· Reconnecting · disconnected 45s')
             self.assertTrue(out.startswith('agent-getty WARN claude-personal runs but is reconnecting'), out)
-            self.assertTrue(run('claude/personal', 'claude-personal', 'Connected to the bridge earlier')
-                            .startswith('agent-getty WARN claude-personal runs but is not Connected'))
+            # a session title is not the status badge
+            out = run('claude/personal', 'claude-personal', f'{connected}\nfix the Reconnecting banner')
+            self.assertEqual(out, 'agent-getty PASS')
             # after a network blip the daemon erases its Connected block and shows only this line (2.1.334): the
             # last status line wins
             trust = 'Trust /home/me? [y/N] y'
@@ -1677,6 +1681,12 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             self.assertEqual(run('claude/personal', 'claude-personal', f'{reconnecting}\n{reconnected}'),
                              'agent-getty PASS')
             self.assertEqual(run('claude/personal', 'claude-personal', f'{reconnected}\n{connected}'), 'agent-getty PASS')
+            # the Reconnected line stays on screen: a later state drawn below it (here the start-up badge, or an
+            # error) is not connected
+            out = run('claude/personal', 'claude-personal', f'{reconnected}\n·|· Connecting · me')
+            self.assertTrue(out.startswith('agent-getty WARN claude-personal runs but is not Connected'), out)
+            out = run('claude/personal', 'claude-personal', f'{reconnected}\n{reconnecting}')
+            self.assertTrue(out.startswith('agent-getty WARN claude-personal runs but is reconnecting'), out)
             # a long screen after the status line: a reader that stops at the match must not fail the pipe (pipefail)
             self.assertEqual(run('claude/personal', 'claude-personal', tail=1 << 20),
                              'agent-getty PASS')

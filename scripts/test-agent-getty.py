@@ -325,8 +325,8 @@ class AgentGettyTests(unittest.TestCase):
 
     def test_the_daemon_log_is_capped_by_rotation(self):
         # pipe-pane copies every status redraw: one Mac pair's log reached 48 MB in 26 h. An old oversized log moves to
-        # .1 at start, a growing one at each poll, with the pane's pipe reopened on the new file, so no output is
-        # written over: every line in .1 then the log is whole and in order.
+        # .1 at start, a growing one at each poll, then the pane's pipe is replaced by one on the new file, so nothing
+        # is written over: the lines in .1 then the log are whole and in order, with at most a few dropped at a switch.
         # each line carries the Connected status, so the start-up prompt watch ends at once and the poll loop runs
         env, _ = self.script_env('capped', 'i=0; while :; do i=$((i + 1)); printf "\\302\\267\\342\\234\\224\\357\\270\\216'
                                            '\\302\\267 Connected \\302\\267 me %06d %0100d\\n" "$i" 0; sleep 0.05; done\n')
@@ -363,6 +363,16 @@ class AgentGettyTests(unittest.TestCase):
                                              for x in lines) if m]
         self.assertEqual(len(numbers), len(lines), [x for x in lines if ' me ' not in x or len(x) != 120][:3])
         self.assertEqual(numbers, sorted(set(numbers)))  # nothing written over or repeated
+        # tmux drops what it had queued for the old pipe when it switches: rare, a line or two, never a stretch
+        self.assertGreaterEqual(len(numbers), 0.9 * (numbers[-1] - numbers[0] + 1), numbers)
+
+    def test_a_log_cap_that_is_not_a_number_is_refused(self):
+        env, _ = self.script_env('badcap')
+        env['AGENT_GETTY_LOG_MAX'] = '5M'  # [ -gt ] would fail and rotation would silently stop
+        result = subprocess.run(['/bin/bash', str(self.out / 'agent-getty'), 'run', 'claude-personal'], env=env,
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('AGENT_GETTY_LOG_MAX must be a number of bytes', result.stderr)
 
     def test_a_reconnected_daemon_counts_as_connected(self):
         # After a network blip Claude erases its Connected block and shows only "Reconnected after 2s": the prompt
