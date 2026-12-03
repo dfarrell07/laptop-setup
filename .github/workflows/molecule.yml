@@ -169,23 +169,31 @@ jobs:
   notify-failure:
     name: Create Issue on Failure
     needs: [all-molecule-pass]
-    if: failure() && github.event_name == 'schedule'
+    # The weekly schedule and pushes to main: a merge that breaks main gets an issue, not just a red commit
+    if: failure() && (github.event_name == 'schedule' || github.event_name == 'push')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       issues: write
     steps:
-      - name: Create issue on failure
+      - name: Create or update the failure issue
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
         run: |
-          TITLE="Molecule tests failed (scheduled run)"
-          BODY="Weekly Molecule run failed. See run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [ "${EVENT_NAME}" = schedule ]; then
+            TITLE="Molecule tests failed (scheduled run)"
+          else
+            TITLE="Molecule tests failed on main"
+          fi
+          BODY="Molecule failed for ${SHA} (${EVENT_NAME}). See run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           EXISTING=$(gh issue list --label bug --state open \
-            --search "$TITLE in:title" --json number \
-            --jq '.[0].number // empty' 2>/dev/null || echo "")
+            --search "\"$TITLE\" in:title" --json number,title \
+            --jq "map(select(.title == \"$TITLE\")) | .[0].number // empty" 2>/dev/null || echo "")
           if [ -n "$EXISTING" ]; then
-            gh issue edit "$EXISTING" --body "$BODY"
+            gh issue comment "$EXISTING" --body "$BODY"
           else
             gh issue create --title "$TITLE" --body "$BODY" --label "bug" || \
               echo '::warning::gh issue create failed — check token permissions and label existence'

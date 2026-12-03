@@ -973,3 +973,31 @@ jobs:
               print("::error::Required jobs not successful: " + ", ".join(bad))
               sys.exit(1)
           '
+
+  notify-failure:
+    name: Create Issue on Failure
+    needs: [all-checks-pass]
+    # A push to main that fails any check gets an issue, not just a red commit (Molecule has the same job)
+    if: failure() && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Create or update the failure issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          TITLE="Linting failed on main"
+          BODY="Linting failed for ${SHA}. See run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          EXISTING=$(gh issue list --label bug --state open \
+            --search "\"$TITLE\" in:title" --json number,title \
+            --jq "map(select(.title == \"$TITLE\")) | .[0].number // empty" 2>/dev/null || echo "")
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body "$BODY"
+          else
+            gh issue create --title "$TITLE" --body "$BODY" --label "bug" || \
+              echo '::warning::gh issue create failed — check token permissions and label existence'
+          fi
