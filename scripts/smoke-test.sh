@@ -2110,7 +2110,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   elif [[ ! -x "$HOME/.local/bin/delegate" ]]; then
     record "delegate-command" "WARN" "$HOME/.local/bin/delegate missing — run: make apply CHUNK=agents NOSUDO=1"
   elif [[ ! -x "$_dlg_cli" ]]; then
-    record "delegate-command" "WARN" "the claude-skills marketplace clone has no delegate-cli: start claude once to install it"
+    record "delegate-command" "WARN" "the claude-skills marketplace clone has no delegate-cli: start claude once to install it, or run claude plugin marketplace update claude-skills if it is old"
   elif ! "$HOME/.local/bin/delegate" --help &>/dev/null; then
     record "delegate-command" "FAIL" "delegate --help failed: $_dlg_cli"
   else

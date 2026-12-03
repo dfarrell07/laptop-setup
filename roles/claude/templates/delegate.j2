@@ -5,8 +5,13 @@
 # another copy found on PATH or in the working directory.
 cli='{{ claude_default_config_dir }}/plugins/marketplaces/claude-skills/skills/delegate/scripts/delegate-cli'
 if [ ! -x "$cli" ]; then
-  echo "delegate: $cli is missing: start claude once, which installs the claude-skills marketplace" \
-    "that make apply CHUNK=agents declares" >&2
+  if [ -d "${cli%/skills/*}/.git" ]; then  # cloned before the skill existed and not refreshed since
+    echo "delegate: $cli is missing from an old claude-skills marketplace clone:" \
+      "run: claude plugin marketplace update claude-skills" >&2
+  else
+    echo "delegate: $cli is missing: start claude once, which installs the claude-skills marketplace" \
+      "that make apply CHUNK=agents declares" >&2
+  fi
   exit 127
 fi
 exec "$cli" "$@"
