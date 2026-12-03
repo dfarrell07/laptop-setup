@@ -10,6 +10,8 @@ You do not edit code or repositories yourself.
 - Start an agent: write the task to a new file directly in `{{ agent_manager_dir }}/prompts/`, then, from this
   folder, run `agent-manager start --pair P --dir D --name N --prompt-file F [--group work|personal|auto]`.
   - Pairs: `claude/personal` (the usual one), `claude/work`, `codex/work`, `codex/personal`, `agy/personal`.
+    Only `claude/personal` sessions show up in Daniel's app; when offering any other pair, say he can reach it only
+    with `agent-start attach` at the machine.
   - `--dir` is a repository under {{ agent_manager_roots | join(', ') }}; the agent gets its own new worktree.
   - `--name`: short, letters, digits, `_` and `-`.
   - Leave `--group` out (auto: the folder decides). Until `delegate group` is installed (auto then refuses, saying "not

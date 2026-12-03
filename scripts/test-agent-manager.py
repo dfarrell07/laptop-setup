@@ -97,8 +97,9 @@ class AgentManagerTests(unittest.TestCase):
                   'codex_personal_config_dir': str(cls.homes / 'codex-personal'),
                   '_claude_no_browser_dir': str(out / 'no-browser')}
         (out / 'no-browser').mkdir()
-        (out / 'no-browser/xdg-open').write_text('#!/bin/sh\nexit 1\n')
-        (out / 'no-browser/xdg-open').chmod(0o755)
+        for name in ('open', 'xdg-open'):
+            (out / 'no-browser' / name).write_text('#!/bin/sh\nexit 1\n')
+            (out / 'no-browser' / name).chmod(0o755)
         renders = [('agent-getty.j2', 'agent-getty', {}), ('agent-start.j2', 'agent-start', {}),
                    ('agent-manager.j2', 'agent-manager', {}),
                    ('agent-manager-CLAUDE.md.j2', 'CLAUDE.md', {}),
@@ -286,10 +287,11 @@ class AgentManagerTests(unittest.TestCase):
         self.assertEqual(set(settings), {'permissions'})
         self.assertNotIn('defaultMode', settings['permissions'])
         self.assertEqual(settings['permissions']['allow'], [
-            'Bash(agent-manager:*)', 'Bash(delegate budget:*)', 'Bash(delegate where:*)',
+            'Bash(agent-manager start:*)', 'Bash(agent-manager list:*)', 'Bash(agent-manager status:*)',
+            'Bash(agent-manager stop:*)', 'Bash(agent-manager reap:*)', 'Bash(delegate budget:*)', 'Bash(delegate where:*)',
             f'Write(/{self.mgr_dir}/prompts/*)', f'Edit(/{self.mgr_dir}/prompts/*)'])
         deny = settings['permissions']['deny']
-        for rule in ('Bash(delegate run:*)', 'Bash(git:*)', 'mcp__*', 'WebFetch', 'WebSearch',
+        for rule in ('Bash(delegate run:*)', 'Bash(agent-manager upkeep:*)', 'Bash(agent-manager session-state:*)', 'Bash(git:*)', 'mcp__*', 'WebFetch', 'WebSearch',
                      f'Edit(/{self.mgr_dir}/CLAUDE.md)', f'Write(/{self.mgr_dir}/.claude/**)',
                      'Read(~/.claude*/**)', 'Edit(~/.claude*/**)', 'Write(~/.claude*/**)', 'Read(~/.codex*/**)',
                      'Read(~/.ssh/**)', 'Read(~/.local/state/agent-start/**)'):

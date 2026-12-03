@@ -83,6 +83,8 @@ otherwise nothing runs it on a timer. A tmux server that cannot be reached is an
 - **Accounts:** a personal2 pair (another person's account), an unknown pair, and a pair whose home or harness is
   missing are refused. So are `claude/work` and `codex/work` on a machine whose `machine.json` says `profile:
   personal` (missing means work), `claude/work` without its `work-env`, and `claude/work` with `--group personal`.
+  An explicit `--group personal` is refused where `delegate group --dir D` answers `work` (delegate's own floor); with
+  no answer from delegate, the explicit choice stands.
 - **Requests:** a missing `--dir`; a `--dir` inside or holding an agent home (`~/.claude*`, `~/.codex*`, `~/.gemini*`,
   each pair's configured home), `~/.config/laptop-setup` or agent-start's state, so also `$HOME` itself; a name in use
   (running, or not yet stopped); more than `agent_start_max_sessions` (default 4) running, counted under a lock so

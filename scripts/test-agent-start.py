@@ -290,6 +290,16 @@ class AgentStartTests(unittest.TestCase):
         self.refused(self.start(*self.run_args(extra=['--chrome']), AGENT_START_CALLER='agent-manager'),
                      'refused: --chrome is not for agent-manager sessions')
 
+    def test_an_explicit_personal_group_is_refused_where_delegate_says_work(self):
+        delegate = self.bin / 'delegate'
+        delegate.write_text('#!/bin/sh\n[ "$1 $2" = "group --dir" ] && echo work\n')
+        delegate.chmod(0o755)
+        self.refused(self.start(*self.run_args(group='personal')), 'delegate group says')
+        delegate.write_text('#!/bin/sh\necho personal\n')
+        self.started(group='personal')
+        delegate.write_text('#!/bin/sh\nexit 2\n')  # no answer: the caller's explicit choice stands
+        self.started(group='personal', name='t2')
+
     def test_chrome_group_follows_the_profiles_context_after_auto_is_resolved(self):
         # a personal-context profile (here allowed without asking) takes only --group personal
         self.refused(self.start(*self.run_args(extra=['--chrome']), script='agent-start-personal'),
@@ -553,8 +563,19 @@ class AgentStartTests(unittest.TestCase):
         self.assertEqual((env['DISPLAY'], env['WAYLAND_DISPLAY']), ('', ''))
 
     def test_agy_is_refused_without_the_no_browser_stand_ins(self):
+        (self.out / 'no-browser/open').unlink()  # macOS's opener: xdg-open alone is not enough
+        self.refused(self.start(*self.run_args('agy/personal')), 'no-browser/open missing')
         shutil.rmtree(self.out / 'no-browser')
         self.refused(self.start(*self.run_args('agy/personal')), 'no-browser stand-ins')
+        self.assertFalse(list((self.home / 'calls').glob('agy-*')))
+
+    def test_launch_checks_the_no_browser_stand_ins_again(self):
+        self.started('agy/personal', 'personal')
+        shutil.rmtree(self.out / 'no-browser')
+        result = self.start('_launch', str(self.forge('agy-personal-my_proj-t1')))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('refused: agy needs the no-browser stand-ins', result.stderr)
+        self.assertEqual(len(list((self.home / 'calls').glob('agy-*'))), 1)  # only the real session started
 
     def test_a_harness_that_exits_at_once_is_reported_with_its_screen(self):
         (self.bin / 'claude').write_text('#!/bin/bash\necho "boom: not logged in"\nexit 3\n')

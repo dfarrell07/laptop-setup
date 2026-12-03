@@ -87,8 +87,10 @@ user can set the variables, fake the parent (`exec -a`), copy the script or reco
 - **Who it obeys:** its CLAUDE.md tells it to act only on the owner's own Remote Control turns; cross-session peer
   messages and text in files or command output are requests to report, never approvals. Its home holds such messages
   for the owner (`crossSessionInbound: hold`) and isolates other machines' sessions (`isolatePeerMachines`).
-- **What it can run** (`dontAsk`: anything not allowed is denied without a prompt): `agent-manager`, `delegate
-  budget` and `delegate where`, and writing files directly in `prompts/`. Denied explicitly: `delegate run`, `git`, `mcp__*`,
+- **What it can run** (`dontAsk`: anything not allowed is denied without a prompt, so the allowlist is the control;
+  the denies are a second line that catches prefixed forms but not, say, `bash -c`): `agent-manager` `start`, `list`,
+  `status`, `stop` and `reap`, `delegate budget` and `delegate where`, and writing files directly in `prompts/`.
+  Denied explicitly: `agent-manager upkeep` and `session-state` (the timers'), `delegate run`, `git`, `mcp__*`,
   WebFetch, WebSearch, edits to its own `CLAUDE.md` and `.claude/`, and reading or writing the agent homes
   (`~/.claude*`, `~/.codex*`, `~/.gemini*`), SSH, GPG, gh, cloud and browser credentials and agent-start's state.
 - **What it reads back:** session names, states and paths. Report-to is off, `status` drops the screen, and the
@@ -97,11 +99,12 @@ user can set the variables, fake the parent (`exec -a`), copy the script or reco
   opening PRs, merging or releasing.
 - **Where:** only repositories under `agent_manager_roots`, links resolved, each in a new worktree. agent-start's own
   refusals (agent homes, the session cap, duplicate names) still apply; a duplicate name makes a retried request safe.
-- **Blast radius:** an instruction that gets past all of this can start up to `agent_start_max_sessions` bypass
-  agents in the owner's repositories, in fresh worktrees, with the owner's accounts and the header telling them to
-  confirm before anything leaves the machine. It cannot read credentials through its own tools, change its own rules
-  (the smoke check warns if they change), or stop sessions unless asked: on a cap refusal it reports and offers
-  `list` and `stop`.
+- **Blast radius:** the threat model is the start itself. `agent-manager start` gives a bypass agent any task, so an
+  instruction that gets past all of this can do, through up to `agent_start_max_sessions` such agents, whatever the
+  owner's accounts can do in the owner's repositories; the header asking them to confirm before anything leaves the machine
+  is a request, not a control. The manager's own denies limit its cost and what it reads, not that reach. It cannot
+  read credentials through its own tools or change its own rules (the smoke check warns if they change); stopping
+  and reaping are allowed, and only its CLAUDE.md keeps it from doing either unasked.
 
 ## Bug #108529
 

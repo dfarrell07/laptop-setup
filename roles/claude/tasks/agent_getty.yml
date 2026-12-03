@@ -142,6 +142,24 @@
         daemon_reload: true
       when: _getty_unit_gone is changed
 
+# Failing browser stand-ins for unattended agy runs: this daemon block and agent-start's agy sessions, in containers too
+- name: Create the no-browser directory
+  ansible.builtin.file:
+    path: "{{ _claude_no_browser_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Install the failing browser launcher stand-ins
+  ansible.builtin.copy:
+    content: |
+      #!/bin/sh
+      # {{ ansible_managed }}: no browser in an unattended run (roles/claude defaults, _claude_no_browser_dir)
+      echo "${0##*/}: refused: no browser in an unattended run" >&2
+      exit 1
+    dest: "{{ _claude_no_browser_dir }}/{{ item }}"
+    mode: "0755"
+  loop: "{{ _claude_no_browser_commands }}"
+
 # agy has its own remote-control daemon and service (antigravity-cli-daemon on Linux): register it once, named like
 # the others, and stop it when agy/personal leaves the list. It needs agy to be signed in; until then this warns.
 - name: Antigravity remote-control daemon
@@ -160,23 +178,6 @@
     _getty_agy_bin: "{{ antigravity_bin_dir | default(ansible_facts['user_dir'] ~ '/.local/bin') }}/agy"
     _getty_agy_marker: "{{ ansible_facts['user_dir'] }}/.local/state/agent-getty/agy-daemon"
   block:
-    - name: Create the no-browser directory
-      ansible.builtin.file:
-        path: "{{ _claude_no_browser_dir }}"
-        state: directory
-        mode: "0755"
-
-    - name: Install the failing browser launcher stand-ins
-      ansible.builtin.copy:
-        content: |
-          #!/bin/sh
-          # {{ ansible_managed }}: no browser in an unattended run (roles/claude defaults, _claude_no_browser_dir)
-          echo "${0##*/}: refused: no browser in an unattended run" >&2
-          exit 1
-        dest: "{{ _claude_no_browser_dir }}/{{ item }}"
-        mode: "0755"
-      loop: "{{ _claude_no_browser_commands }}"
-
     - name: Check for agy
       ansible.builtin.stat:
         path: "{{ _getty_agy_bin }}"
