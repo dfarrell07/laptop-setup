@@ -31,6 +31,12 @@ antigravity_personal2_enabled: "{{ profile | default('work') == 'personal' }}"
 claude_personal2_instance_enabled: "{{ profile | default('work') == 'personal' }}"
 codex_personal2_enabled: "{{ profile | default('work') == 'personal' }}"
 
+# Data class of a repository, for delegate --group auto (written to machine.json by the common role): GitHub owners
+# whose repos hold work data (default: the dotfiles_work_src_dirs orgs) and owners whose repos are personal (default:
+# your own login).
+agent_work_orgs: "{{ dotfiles_work_src_dirs | default([]) }}"
+agent_personal_owners: "{{ [dotfiles_github_user] if dotfiles_github_user | default('CHANGE_ME') != 'CHANGE_ME' else [] }}"
+
 # Atlassian API token for acli (Jira; any profile with acli_site set); passed to `acli <product> auth login --token` on stdin only
 acli_api_token: "{{ vault_acli_api_token | default('') }}"
 
