@@ -203,8 +203,9 @@ definitions under `components/policy/resources/templates/policy_definitions` in 
 
 ## Agents and the browser
 
-Two tools, split by whose accounts are involved. `make verify CHUNK=agents` checks both, with five smoke checks:
-`browser-cli`, `claude-in-chrome-default`, `chrome-native-hosts`, `chrome-debug-port` and `playwright-extension`.
+Two tools, split by whose accounts are involved. `make verify CHUNK=agents` checks both, with six smoke checks:
+`browser-cli`, `claude-in-chrome-default`, `chrome-native-hosts`, `chrome-debug-port`, `playwright-extension` and
+`agents-chrome-profile`.
 
 ### playwright-cli: public pages, localhost and test accounts
 
@@ -270,10 +271,35 @@ dedicated test or low-value accounts, never the owner's real accounts.
 Claude in Chrome acts in a real, signed-in Chrome. Agents do not start it on their own: the baseline tells them to ask,
 and the owner runs `cper --chrome` (or `cper2 --chrome`) and watches.
 
-- **An Agents Chrome profile**: create a dedicated profile holding only the accounts you choose to let an agent use.
-  Install the Claude extension there only (by hand; the role allows it but no longer installs it everywhere) and remove
-  it from Default and every other profile. Sign it in with the same account and organization as the session (`cper`:
-  the personal account); `cper2` needs its own profile signed in to its account, with the extension signed in there.
+- **One agents Chrome profile per machine, matching the machine.** On a work machine (`profile: work`) it is a work
+  profile, signed in to your work accounts, so agents can act in the work context (work Slack, Gmail and the like). On
+  a personal machine it holds personal accounts only, never a work account. Claude in Chrome is installed there and
+  nowhere else. The agents chunk does not create the profile, sign it in or install the extension (Chrome extension
+  policy is machine-wide), so these steps are yours:
+  1. Work machine: set `agents_chrome_work_domains: [<your work email domain>]` in `config.yml` (it stays private
+     there) and run `make apply CHUNK=agents NOSUDO=1`. Personal machine: nothing to set (`agents_chrome_context`
+     defaults to `personal` on `profile: personal`).
+  2. Run `chrome-agents`. It opens Chrome in the profile named `Agents` (`agents_chrome_profile_name`), so one you
+     already made in Chrome's UI is reused if you rename it to that; with none, Chrome creates the directory `Agents`
+     (Chrome may name it "Person 2"; renaming it to Agents is optional).
+  3. Sign that profile in to Google. Work machine: your work account, then any other work accounts agents may use.
+     Personal machine: only the personal accounts you choose to let an agent use; never a work account. Leave Chrome
+     Sync off.
+  4. Install Claude in Chrome (`fcoeoabgfenejglbffodgkkbkcdhcgfn`) from the Chrome Web Store in that profile only, and
+     remove it from Default and every other profile. Sign the extension in with the same Claude account and
+     organization as the session that uses it: `cper --chrome` is the personal Claude account, so on a work machine
+     the extension is usually signed in to the personal Claude account while the profile holds work accounts (the
+     owner allows that for work data). `cper2` needs its own profile signed in to its account, with the extension
+     signed in there.
+  5. `make verify CHUNK=agents`: `agents-chrome-profile` should PASS.
+
+  `chrome-agents` takes only URLs and passes Chrome only `--profile-directory` (never `--remote-debugging-port` or
+  another flag); if two profiles have the name, it refuses to choose. `agents-chrome-profile` only warns: it reads
+  `Local State` and each profile's `Preferences` and `Secure Preferences` (account emails, and which profiles have
+  Claude in Chrome), never cookies, `Login Data` or tokens, and prints account counts and domains, never an address. It
+  warns when the profile is missing or its name is taken twice, when a personal-context profile has an account in
+  `agents_chrome_work_domains`, when a work-context profile has none (or the list is empty), and when Claude in Chrome
+  is missing there or installed in another profile.
 - The first `--chrome` session installs Claude Code's native messaging host and opens a Chrome tab about it; restart
   Chrome once so the extension finds it.
 - Approve with **Allow this action**, never **Always allow**, and revoke the sites you approved after the session.

@@ -35,6 +35,15 @@ claude_extra_config_dirs: []
 # pages, localhost and test accounts. Off removes the wrapper and the install (not the agents' scratch directories).
 agents_browser_cli_enabled: true
 
+# The agents' Chrome profile (tasks/chrome_agents.yml, docs/chrome.md), where the owner installs Claude in Chrome by
+# hand: one per machine, matching it. ~/.local/bin/chrome-agents opens Chrome in the profile with this display name
+# (else the directory Agents, which Chrome creates); the agents-chrome-profile smoke check reports on it.
+agents_chrome_profile_name: Agents
+# work: signed in to the owner's work accounts, so agents can act in the work context; personal: no work account.
+agents_chrome_context: "{{ 'personal' if profile | default('work') == 'personal' else 'work' }}"
+# Email domains of the owner's work accounts, e.g. [example.com]; set the real ones in config.yml, never here.
+agents_chrome_work_domains: []
+
 claude_telemetry_env:
   DISABLE_ERROR_REPORTING: "1"
   DISABLE_FEEDBACK_COMMAND: "1"

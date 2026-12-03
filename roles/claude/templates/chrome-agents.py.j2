@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+# Managed by laptop-setup (roles/claude/tasks/chrome_agents.yml); edits are overwritten each run. docs/chrome.md.
+"""chrome-agents [URL...]: open Google Chrome in the agents' profile, where Claude in Chrome is installed.
+
+The profile is the one whose display name in Chrome's Local State (profile.info_cache) is PROFILE_NAME, so a profile
+made in Chrome's UI ("Profile 3") is reused; with none, the directory Agents, which Chrome creates on first use. Two
+profiles with that name: it refuses to choose. It passes Chrome only --profile-directory and URLs: never a remote
+debugging port or any other flag, so arguments starting with - are refused.
+"""
+import json
+import os
+import shutil
+import sys
+
+PROFILE_NAME = {{ agents_chrome_profile_name | to_json }}
+FALLBACK_DIRECTORY = 'Agents'
+
+
+def fail(message, code=1):
+    print('chrome-agents: ' + message, file=sys.stderr)
+    sys.exit(code)
+
+
+def data_dir(platform):
+    home = os.path.expanduser('~')
+    if platform == 'darwin':
+        return os.path.join(home, 'Library', 'Application Support', 'Google', 'Chrome')
+    return os.path.join(home, '.config', 'google-chrome')
+
+
+def profile_directory(directory, name):
+    try:
+        with open(os.path.join(directory, 'Local State'), encoding='utf-8') as handle:
+            state = json.load(handle)
+    except FileNotFoundError:
+        return FALLBACK_DIRECTORY  # Chrome has not run yet
+    except (OSError, ValueError) as err:
+        fail("cannot read Chrome's Local State (%s); quit Chrome and retry" % type(err).__name__)
+    profile = state.get('profile') if isinstance(state, dict) else None
+    cache = profile.get('info_cache') if isinstance(profile, dict) else None
+    matches = sorted(key for key, info in (cache.items() if isinstance(cache, dict) else [])
+                     if isinstance(info, dict) and info.get('name') == name)
+    if len(matches) > 1:
+        fail('%d Chrome profiles are named %r (%s); rename or delete all but one'
+             % (len(matches), name, ', '.join(matches)))
+    if not matches:
+        return FALLBACK_DIRECTORY
+    if matches[0] in ('.', '..') or '/' in matches[0] or '\\' in matches[0]:
+        fail('profile directory %r is not a plain name' % matches[0])
+    return matches[0]
+
+
+def main(argv, platform=sys.platform):
+    if any(arg.startswith('-') for arg in argv):
+        fail('takes only URLs; it passes Chrome no flags (never remote debugging or automation)', 2)
+    flag = '--profile-directory=' + profile_directory(data_dir(platform), PROFILE_NAME)
+    if platform == 'darwin':
+        opener = shutil.which('open') or '/usr/bin/open'
+        command = [opener, '-na', 'Google Chrome', '--args', flag] + list(argv)
+    else:
+        chrome = shutil.which('google-chrome')
+        if not chrome:
+            fail('google-chrome is not installed')
+        command = [chrome, flag] + list(argv)
+    os.execv(command[0], command)
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

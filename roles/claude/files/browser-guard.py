@@ -5,6 +5,8 @@ Usage: browser-guard.py record BASELINE   record every native messaging host (ma
        browser-guard.py hosts BASELINE    print one line per host that is new since the baseline or changed
        browser-guard.py extension         print each browser profile that has the Playwright extension
        browser-guard.py cic HOME...       print each Claude home whose .claude.json has claudeInChromeDefaultEnabled true
+       browser-guard.py agents-profile DATA_DIR NAME CONTEXT DOMAINS
+                                          print STATUS|DETAIL for the agents' Chrome profile (agents-chrome-profile)
 
 The browser directories are the Chromium-family user data dirs Claude Code itself installs its native host into, under
 $HOME. `hosts` accepts Claude Code's own host (com.anthropic.claude_code_browser_extension, for the Claude extension
@@ -26,7 +28,10 @@ MACOS_ROOTS = ['Library/Application Support/Google/Chrome', 'Library/Application
                'Library/Application Support/Arc/User Data']
 PLAYWRIGHT_EXTENSION = 'mmlmfjhmonkocbjadbfplnigmagldckm'
 CLAUDE_HOST = 'com.anthropic.claude_code_browser_extension.json'
-CLAUDE_ORIGIN = 'chrome-extension://fcoeoabgfenejglbffodgkkbkcdhcgfn/'
+CLAUDE_EXTENSION = 'fcoeoabgfenejglbffodgkkbkcdhcgfn'
+CLAUDE_ORIGIN = 'chrome-extension://%s/' % CLAUDE_EXTENSION
+# the profile directory chrome-agents opens when no profile has the agents profile's name (Chrome creates it)
+AGENTS_DIRECTORY = 'Agents'
 
 
 def roots():
@@ -149,6 +154,123 @@ def cic(homes):
             continue
 
 
+def read_object(path):
+    """A JSON object from path; {} when the file is absent, None when it cannot be read or is not an object."""
+    try:
+        with open(path, encoding='utf-8') as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def has_claude_extension(prefs):
+    """Whether a profile's preferences list the Claude extension (macOS and Windows keep extension settings in Secure
+    Preferences). State 2 is an external extension the user uninstalled."""
+    for data in prefs:
+        extensions = data.get('extensions') if isinstance(data, dict) else None
+        settings = extensions.get('settings') if isinstance(extensions, dict) else None
+        entry = settings.get(CLAUDE_EXTENSION) if isinstance(settings, dict) else None
+        if isinstance(entry, dict) and entry.get('state') != 2:
+            return True
+    return False
+
+
+def account_domains(prefs, info):
+    """The email domain of each Google account signed in to a profile: Preferences' account_info and Local State's
+    user_name. Only domains leave this function, never an address."""
+    emails = set()
+    accounts = prefs.get('account_info') if isinstance(prefs, dict) else None
+    for account in accounts if isinstance(accounts, list) else []:
+        if isinstance(account, dict) and isinstance(account.get('email'), str):
+            emails.add(account['email'].strip().lower())
+    if isinstance(info, dict) and isinstance(info.get('user_name'), str):
+        emails.add(info['user_name'].strip().lower())
+    return [email.rpartition('@')[2] for email in sorted(emails) if '@' in email]
+
+
+def in_domains(domain, domains):
+    return any(domain == d or domain.endswith('.' + d) for d in domains)
+
+
+def agents_profile(data_dir, name, context, domains):
+    """(status, detail) for the agents' Chrome profile: the profile named NAME in Local State (else the directory
+    AGENTS_DIRECTORY, which chrome-agents creates). Reads only Local State and each profile's Preferences and Secure
+    Preferences; the detail names profile directories and account domains, never an address."""
+    domains = sorted({d.strip().lower().lstrip('@') for d in domains if d.strip()})
+    run = 'run chrome-agents and sign in (docs/chrome.md)'
+    if context not in ('work', 'personal'):
+        return 'WARN', 'agents_chrome_context is %r; set work or personal in config.yml' % context
+    if not os.path.isdir(data_dir):
+        return 'WARN', 'no Chrome profile named %r yet: %s' % (name, run)
+    state = read_object(os.path.join(data_dir, 'Local State'))
+    if state is None:
+        return 'WARN', "cannot read Chrome's Local State; quit Chrome and re-run"
+    profile = state.get('profile')
+    cache = profile.get('info_cache') if isinstance(profile, dict) else None
+    cache = {k: v for k, v in cache.items() if isinstance(v, dict) and safe_dir(k)} if isinstance(cache, dict) else {}
+    matches = sorted(k for k, v in cache.items() if v.get('name') == name)
+    if len(matches) > 1:
+        return 'WARN', ('%d Chrome profiles are named %r (%s): rename or delete all but one, chrome-agents refuses to '
+                        'choose' % (len(matches), name, ', '.join(matches)))
+    if not matches and AGENTS_DIRECTORY in cache:
+        matches = [AGENTS_DIRECTORY]
+    if not matches:
+        return 'WARN', 'no Chrome profile named %r: %s' % (name, run)
+    agents = matches[0]
+
+    problems = []
+    others, unreadable = [], []
+    try:
+        on_disk = [d for d in os.listdir(data_dir)
+                   if safe_dir(d) and os.path.isfile(os.path.join(data_dir, d, 'Preferences'))]
+    except OSError:
+        on_disk = []
+    agents_prefs = None
+    for directory in sorted(set(cache) | set(on_disk)):
+        prefs = read_object(os.path.join(data_dir, directory, 'Preferences'))
+        secure = read_object(os.path.join(data_dir, directory, 'Secure Preferences'))
+        if directory == agents:
+            agents_prefs = prefs
+        if prefs is None or secure is None:
+            unreadable.append(directory)
+            continue
+        if directory != agents and has_claude_extension([prefs, secure]):
+            others.append(directory)
+        elif directory == agents and not has_claude_extension([prefs, secure]):
+            problems.append('Claude in Chrome is not installed in it: install it by hand there')
+
+    found = account_domains(agents_prefs or {}, cache.get(agents))
+    work = [d for d in found if in_domains(d, domains)]
+    other = [d for d in found if not in_domains(d, domains)]
+    summary = '%s (%s, %s context): %d signed-in account(s), work %d%s, other %d%s' % (
+        agents, repr(name), context, len(found), len(work), ' [%s]' % ', '.join(sorted(set(work))) if work else '',
+        len(other), ' [%s]' % ', '.join(sorted(set(other))) if other else '')
+    if agents in unreadable:
+        problems.insert(0, 'cannot read its Preferences; quit Chrome and re-run')
+    if context == 'personal' and work:
+        problems.append('a personal-only profile has %d account(s) in agents_chrome_work_domains: sign them out'
+                        % len(work))
+    if context == 'work' and not domains:
+        problems.append('set agents_chrome_work_domains in config.yml')
+    elif context == 'work' and not work:
+        problems.append('no signed-in account in agents_chrome_work_domains: sign in to your work account there')
+    if others:
+        problems.append('Claude in Chrome is also installed in %s: remove it there' % ', '.join(others))
+    rest = [d for d in unreadable if d != agents]
+    if rest:
+        problems.append('cannot read the preferences of %s, so Claude in Chrome there is unknown' % ', '.join(rest))
+    if problems:
+        return 'WARN', summary + ' — ' + '; '.join(problems) + ' (docs/chrome.md)'
+    return 'PASS', summary + '; Claude in Chrome installed there only'
+
+
+def safe_dir(name):
+    return isinstance(name, str) and name not in ('', '.', '..') and '/' not in name and '\\' not in name
+
+
 def main(argv):
     if len(argv) >= 3 and argv[1] == 'record':
         record(argv[2])
@@ -158,6 +280,8 @@ def main(argv):
         extension()
     elif len(argv) >= 2 and argv[1] == 'cic':
         cic(argv[2:])
+    elif len(argv) == 6 and argv[1] == 'agents-profile':
+        print('%s|%s' % agents_profile(argv[2], argv[3], argv[4], argv[5].replace(',', ' ').split()))
     else:
         sys.exit(__doc__)
 

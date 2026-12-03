@@ -1,0 +1,434 @@
+#!/usr/bin/env python3
+"""The agents' Chrome profile (roles/claude/tasks/chrome_agents.yml, docs/chrome.md): the agents-chrome-profile smoke
+check (roles/claude/files/browser-guard.py agents-profile, wired in scripts/smoke-test.sh), the chrome-agents launcher
+(templates/chrome-agents.py.j2) and the role defaults per profile. Every Chrome directory here is a fake one under a
+temporary HOME; nothing reads the real Chrome profiles."""
+from pathlib import Path
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+GUARD = ROOT / 'roles/claude/files/browser-guard.py'
+SMOKE = ROOT / 'scripts/smoke-test.sh'
+ANSIBLE = ROOT / '.venv/bin/ansible-playbook'
+if not ANSIBLE.exists() and shutil.which('ansible-playbook'):
+    ANSIBLE = Path(shutil.which('ansible-playbook'))
+BASH = shutil.which('bash')
+TIMEOUT = max(180, int(os.environ.get('LAPTOP_SETUP_TEST_TIMEOUT', '0')))
+CLAUDE = 'fcoeoabgfenejglbffodgkkbkcdhcgfn'
+LINUX_DATA = '.config/google-chrome'
+MACOS_DATA = 'Library/Application Support/Google/Chrome'
+# Account addresses the fake profiles hold: no output may contain any part before the @
+WORK = 'alice.worker@example.com'
+WORK_SUB = 'bob.builder@corp.example.com'
+PERSONAL = 'carol.personal@gmail.com'
+LOCAL_PARTS = ['alice.worker', 'bob.builder', 'carol.personal']
+
+
+def write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data) if not isinstance(data, str) else data)
+
+
+def chrome(data_dir, profiles, local_state=None):
+    """A fake Chrome user data dir. profiles: {directory: {'name', 'emails', 'cic', 'secure_cic', 'prefs'}}."""
+    cache = {}
+    for directory, spec in profiles.items():
+        emails = spec.get('emails', [])
+        info = {'name': spec.get('name', directory)}
+        if emails:
+            info.update(user_name=emails[0], gaia_id='1')
+        cache[directory] = info
+        prefs = {'account_info': [{'email': e, 'gaia': '1', 'full_name': 'x'} for e in emails]}
+        if spec.get('cic'):
+            prefs['extensions'] = {'settings': {CLAUDE: {'state': 1, 'location': 1}}}
+        write_json(data_dir / directory / 'Preferences', spec.get('prefs', prefs))
+        if spec.get('secure_cic'):
+            write_json(data_dir / directory / 'Secure Preferences',
+                       {'extensions': {'settings': {CLAUDE: {'location': 1}}}})
+        # files the check must never open
+        write_json(data_dir / directory / 'Cookies', 'not json')
+        write_json(data_dir / directory / 'Login Data', 'not json')
+    write_json(data_dir / 'Local State',
+               local_state if local_state is not None else {'profile': {'info_cache': cache}})
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.home = self.dir / 'home'
+        self.home.mkdir()
+        self.outputs = []
+        self.addCleanup(self.assert_no_address)
+
+    def assert_no_address(self):
+        for output in self.outputs:
+            self.assertNotIn('@', output)
+            for part in LOCAL_PARTS:
+                self.assertNotIn(part, output)
+
+
+class HelperTests(Base):
+    """browser-guard.py agents-profile, run as the smoke check runs it."""
+
+    def check(self, context='work', domains='example.com', name='Agents', data=LINUX_DATA):
+        result = subprocess.run([sys.executable, '-I', str(GUARD), 'agents-profile', str(self.home / data), name,
+                                 context, domains], capture_output=True, text=True, env={'HOME': str(self.home)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.outputs.append(result.stdout + result.stderr)
+        status, _, detail = result.stdout.strip().partition('|')
+        self.assertIn(status, ['PASS', 'WARN'])  # never FAIL
+        return status, detail
+
+    def test_missing_profile_says_how_to_make_it(self):
+        status, detail = self.check()
+        self.assertEqual(status, 'WARN')
+        self.assertIn('run chrome-agents and sign in', detail)
+        chrome(self.home / LINUX_DATA, {'Default': {'name': 'Person 1', 'emails': [PERSONAL]}})
+        status, detail = self.check()
+        self.assertEqual(status, 'WARN')
+        self.assertIn("no Chrome profile named 'Agents'", detail)
+
+    def test_work_profile_found_by_display_name_passes(self):
+        chrome(self.home / LINUX_DATA, {'Default': {'name': 'Me', 'emails': [PERSONAL]},
+                                        'Profile 3': {'name': 'Agents', 'emails': [WORK, PERSONAL], 'cic': True}})
+        status, detail = self.check()
+        self.assertEqual(status, 'PASS', detail)
+        self.assertIn('Profile 3', detail)
+        self.assertIn('2 signed-in account(s), work 1 [example.com], other 1 [gmail.com]', detail)
+
+    def test_subdomain_counts_as_work(self):
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'emails': [WORK_SUB], 'cic': True}})
+        self.assertEqual(self.check()[0], 'PASS')
+
+    def test_fallback_directory_counts_when_no_profile_has_the_name(self):
+        chrome(self.home / LINUX_DATA, {'Agents': {'name': 'Person 2', 'emails': [WORK], 'cic': True}})
+        self.assertEqual(self.check()[0], 'PASS')
+
+    def test_custom_name(self):
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Bots', 'emails': [WORK], 'cic': True}})
+        self.assertEqual(self.check(name='Bots')[0], 'PASS')
+        self.assertEqual(self.check()[0], 'WARN')
+
+    def test_duplicate_names_warn(self):
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'emails': [WORK], 'cic': True},
+                                        'Profile 2': {'name': 'Agents'}})
+        status, detail = self.check()
+        self.assertEqual(status, 'WARN')
+        self.assertIn('2 Chrome profiles are named', detail)
+        self.assertIn('Profile 1, Profile 2', detail)
+
+    def test_work_context_needs_domains_and_a_work_account(self):
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'emails': [PERSONAL], 'cic': True}})
+        status, detail = self.check(domains='')
+        self.assertEqual(status, 'WARN')
+        self.assertIn('set agents_chrome_work_domains in config.yml', detail)
+        status, detail = self.check()
+        self.assertEqual(status, 'WARN')
+        self.assertIn('no signed-in account in agents_chrome_work_domains', detail)
+        self.assertIn('other 1 [gmail.com]', detail)
+
+    def test_personal_context_rejects_work_accounts(self):
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'emails': [PERSONAL], 'cic': True}})
+        self.assertEqual(self.check(context='personal')[0], 'PASS')
+        self.assertEqual(self.check(context='personal', domains='')[0], 'PASS')  # no domains: nothing is work
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'emails': [PERSONAL, WORK], 'cic': True}})
+        status, detail = self.check(context='personal')
+        self.assertEqual(status, 'WARN')
+        self.assertIn('a personal-only profile has 1 account(s) in agents_chrome_work_domains', detail)
+        self.assertIn('[example.com]', detail)
+
+    def test_signed_out_personal_profile_passes(self):
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'cic': True}})
+        status, detail = self.check(context='personal')
+        self.assertEqual(status, 'PASS', detail)
+        self.assertIn('0 signed-in account(s)', detail)
+
+    def test_claude_extension_only_in_the_agents_profile(self):
+        chrome(self.home / LINUX_DATA, {'Default': {'name': 'Me', 'emails': [PERSONAL]},
+                                        'Profile 1': {'name': 'Agents', 'emails': [WORK]}})
+        status, detail = self.check()
+        self.assertEqual(status, 'WARN')
+        self.assertIn('Claude in Chrome is not installed in it', detail)
+        chrome(self.home / LINUX_DATA, {'Default': {'name': 'Me', 'emails': [PERSONAL], 'cic': True},
+                                        'Profile 1': {'name': 'Agents', 'emails': [WORK], 'cic': True}})
+        status, detail = self.check()
+        self.assertEqual(status, 'WARN')
+        self.assertIn('Claude in Chrome is also installed in Default', detail)
+
+    def test_secure_preferences_count_and_uninstalled_external_does_not(self):
+        chrome(self.home / MACOS_DATA, {'Profile 1': {'name': 'Agents', 'emails': [WORK], 'secure_cic': True}})
+        self.assertEqual(self.check(data=MACOS_DATA)[0], 'PASS')
+        prefs = {'account_info': [{'email': WORK}],
+                 'extensions': {'settings': {CLAUDE: {'state': 2}}}}  # an external extension the user removed
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'prefs': prefs}})
+        self.assertIn('not installed in it', self.check()[1])
+
+    def test_unreadable_files_warn(self):
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents'}}, local_state='{broken')
+        status, detail = self.check()
+        self.assertEqual(status, 'WARN')
+        self.assertIn("cannot read Chrome's Local State", detail)
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'prefs': '{broken'}})
+        status, detail = self.check()
+        self.assertEqual(status, 'WARN')
+        self.assertIn('cannot read its Preferences', detail)
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'emails': [WORK], 'cic': True},
+                                        'Profile 2': {'name': 'Other', 'prefs': '[]'}})
+        status, detail = self.check()
+        self.assertEqual(status, 'WARN')
+        self.assertIn('cannot read the preferences of Profile 2', detail)
+
+    def test_bad_context_warns(self):
+        status, detail = self.check(context='Work')
+        self.assertEqual(status, 'WARN')
+        self.assertIn('set work or personal', detail)
+
+    def test_unsafe_profile_directory_is_ignored(self):
+        state = {'profile': {'info_cache': {'../escape': {'name': 'Agents'}}}}
+        chrome(self.home / LINUX_DATA, {}, local_state=state)
+        self.assertIn('no Chrome profile named', self.check()[1])
+
+
+class SmokeBlockTests(Base):
+    """The agents-chrome-profile check inside smoke-test.sh's browser block, on both platforms' paths."""
+
+    def setUp(self):
+        super().setUp()
+        source = SMOKE.read_text()
+        start = source.index('# Browser control by agents')
+        self.block = source[start:source.index('unset _browser_cli _browser_cli_dl', start)]
+        self.stubs = self.dir / 'stubs'
+        self.stubs.mkdir()
+        for name, body in [('ss', ''), ('lsof', ''), ('ps', ''), ('timeout', 'shift; exec "$@"')]:
+            (self.stubs / name).write_text('#!/bin/sh\n' + body + '\n')
+            (self.stubs / name).chmod(0o755)
+        self.tools = self.dir / 'tools'
+        self.tools.mkdir()
+        for name in ['mktemp', 'rm', 'head', 'tail', 'tr', 'grep', 'awk', 'mkdir', 'cat']:
+            (self.tools / name).symlink_to(shutil.which(name))
+        (self.tools / 'python3').symlink_to(sys.executable)
+        self.chrome_bin = self.dir / 'chrome'
+        self.chrome_bin.write_text('')
+
+    def run_block(self, linux=True, context='work', domains='example.com', name='Agents'):
+        prelude = ('record() { printf "%s|%s|%s\\n" "$1" "$2" "${3:-}"; }\n'
+                   f'CONTAINER="" SYSTEM_ONLY=false IS_LINUX={"true" if linux else "false"} '
+                   f'SCRIPT_DIR={shlex.quote(str(ROOT / "scripts"))}\n'
+                   '_browser_cli=yes _browser_cli_dl=yes _bc_home2="$HOME/.claude-per2" _bc_home2_off=false '
+                   '_bc_home1="$HOME/.claude"\n'
+                   f'_bc_chrome={shlex.quote(str(self.chrome_bin))} _bc_agents_name={shlex.quote(name)} '
+                   f'_bc_agents_context={shlex.quote(context)} _bc_agents_domains={shlex.quote(domains)}\n')
+        env = {'HOME': str(self.home), 'LC_ALL': 'C', 'PATH': f'{self.stubs}:{self.tools}'}
+        result = subprocess.run([BASH, '-c', prelude + self.block], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.outputs.append(result.stdout + result.stderr)
+        lines = {line.split('|')[0]: line.split('|', 2)[1:] for line in result.stdout.splitlines()}
+        return lines['agents-chrome-profile']
+
+    def test_chrome_not_installed_is_not_applicable(self):
+        self.chrome_bin.unlink()
+        self.assertEqual(self.run_block(), ['PASS', 'not applicable (Chrome not installed)'])
+
+    def test_linux_and_macos_paths(self):
+        profiles = {'Profile 3': {'name': 'Agents', 'emails': [WORK, PERSONAL], 'cic': True}}
+        chrome(self.home / MACOS_DATA, profiles)
+        self.assertEqual(self.run_block()[0], 'WARN')  # Linux reads only ~/.config/google-chrome
+        status, detail = self.run_block(linux=False)
+        self.assertEqual(status, 'PASS', detail)
+        chrome(self.home / LINUX_DATA, profiles)
+        self.assertEqual(self.run_block()[0], 'PASS')
+
+    def test_every_warning_reaches_the_record(self):
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'emails': [PERSONAL, WORK]},
+                                        'Default': {'name': 'Me', 'cic': True}})
+        status, detail = self.run_block(context='personal')
+        self.assertEqual(status, 'WARN')
+        for text in ['personal-only profile has 1 account(s)', 'not installed in it', 'also installed in Default']:
+            self.assertIn(text, detail)
+        self.assertIn('set agents_chrome_work_domains', self.run_block(domains='')[1])
+
+    def test_newline_separated_domains_from_config(self):
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'emails': [WORK], 'cic': True}})
+        self.assertEqual(self.run_block(domains='other.test\nexample.com')[0], 'PASS')
+        self.assertEqual(self.run_block(domains='other.test')[0], 'WARN')
+
+    def test_missing_helper_output_warns(self):
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'emails': [WORK], 'cic': True}})
+        (self.tools / 'python3').unlink()
+        (self.tools / 'python3').write_text('#!/bin/sh\nexit 1\n')
+        (self.tools / 'python3').chmod(0o755)
+        self.assertEqual(self.run_block(), ['WARN', 'the profile check did not run (browser-guard.py agents-profile)'])
+
+    def test_config_values_and_context_default_per_profile(self):
+        source = SMOKE.read_text()
+        readers = source[source.index('_cfg_read() { # mode key'):source.index('profile="work"\n')]
+        start = source.index("# The agents' Chrome profile (agents-chrome-profile)")
+        lines = source[start:source.index('\n', source.index('_bc_agents_domains=$(', start)) + 1]
+        config = self.dir / 'config.yml'
+
+        def read(text, profile):
+            config.write_text(text)
+            script = (readers + f'_cfg={shlex.quote(str(config))} profile={profile}\n' + lines
+                      + 'printf "%s|%s|%s" "$_bc_agents_name" "$_bc_agents_context" "${_bc_agents_domains//$\'\\n\'/,}"')
+            result = subprocess.run([BASH, '-c', script], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+        self.assertEqual(read('profile: work\n', 'work'), '|work|')
+        self.assertEqual(read('profile: personal\n', 'personal'), '|personal|')
+        self.assertEqual(read('agents_chrome_context: personal\n', 'work'), '|personal|')
+        self.assertEqual(read("agents_chrome_profile_name: 'Agent Work'\nagents_chrome_work_domains: [example.com, "
+                              'example.org]\n', 'work'), 'Agent Work|work|example.com,example.org')
+        self.assertEqual(read('agents_chrome_work_domains:\n  - example.com\n', 'work'), '|work|example.com')
+
+
+def play(home, workdir, **variables):
+    """Run tasks/chrome_agents.yml through the claude role (so its defaults apply) for a fake home; returns the
+    result and the three variables as the role saw them (None when the play failed)."""
+    tasks = [{'ansible.builtin.include_role': {'name': 'claude', 'tasks_from': 'chrome_agents', 'public': True}},
+             {'ansible.builtin.copy': {
+                 'dest': str(workdir / 'vars.json'), 'mode': '0600',
+                 'content': '{{ {"name": agents_chrome_profile_name, "context": agents_chrome_context, '
+                            '"domains": agents_chrome_work_domains} | to_json }}'}}]
+    playbook = workdir / 'play.yml'
+    playbook.write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': False, 'tasks': tasks,
+                                         'vars': {'ansible_facts': {'user_dir': str(home)}, **variables}}]))
+    (workdir / 'vars.json').unlink(missing_ok=True)
+    result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(playbook)],
+                            capture_output=True, text=True, timeout=TIMEOUT, cwd=workdir,
+                            env={**os.environ, 'HOME': str(home), 'ANSIBLE_NOCOLOR': '1',
+                                 'ANSIBLE_LOCAL_TEMP': str(workdir / 'tmp'),
+                                 'ANSIBLE_ROLES_PATH': str(ROOT / 'roles'),
+                                 'ANSIBLE_COLLECTIONS_PATH': str(ROOT / 'collections')})
+    seen = json.loads((workdir / 'vars.json').read_text()) if result.returncode == 0 else None
+    return result, seen
+
+
+class RoleTests(Base):
+    """tasks/chrome_agents.yml through the claude role (its defaults), and the launcher it deploys."""
+
+    def run_play(self, ok=True, **variables):
+        result, seen = play(self.home, self.dir, **variables)
+        self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
+        return seen if ok else result.stdout
+
+    def test_defaults_per_profile_and_validation(self):
+        self.assertEqual(self.run_play(profile='work'), {'name': 'Agents', 'context': 'work', 'domains': []})
+        self.assertEqual(self.run_play(profile='personal')['context'], 'personal')
+        self.assertEqual(self.run_play()['context'], 'work')  # no profile: the role's fallback, work
+        self.assertEqual(self.run_play(profile='personal', agents_chrome_context='work')['context'], 'work')
+        self.assertEqual(self.run_play(agents_chrome_work_domains=['Example.COM', 'corp.example.org'])['domains'],
+                         ['Example.COM', 'corp.example.org'])
+        launcher = self.home / '.local/bin/chrome-agents'
+        self.assertEqual(launcher.stat().st_mode & 0o777, 0o755)
+        for bad in [{'agents_chrome_context': 'both'}, {'agents_chrome_work_domains': 'example.com'},
+                    {'agents_chrome_work_domains': ['alice@example.com']}, {'agents_chrome_work_domains': ['']},
+                    {'agents_chrome_work_domains': [{'d': 'example.com'}]},
+                    {'agents_chrome_profile_name': ''}, {'agents_chrome_profile_name': 'A\nB'}]:
+            with self.subTest(bad=bad):
+                self.assertIn('agents_chrome_context work or personal', self.run_play(ok=False, **bad))
+
+
+class LauncherTests(Base):
+    """The deployed chrome-agents, with stub google-chrome and open that record their arguments."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp()).resolve()
+        home = cls.tmp / 'home'
+        result, _ = play(home, cls.tmp, agents_chrome_profile_name="Agents \"q\" 'x'")
+        if result.returncode != 0:
+            shutil.rmtree(cls.tmp)
+            raise AssertionError(result.stdout + result.stderr)
+        cls.source = (home / '.local/bin/chrome-agents').read_text()
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def setUp(self):
+        super().setUp()
+        self.launcher = self.dir / 'chrome-agents'
+        self.launcher.write_text(self.source)
+        self.bin = self.dir / 'bin'
+        self.bin.mkdir()
+        self.log = self.dir / 'calls'
+        for name in ['google-chrome', 'open']:
+            (self.bin / name).write_text(f'#!/bin/sh\nprintf "%s\\n" "$0" "$@" > {shlex.quote(str(self.log))}\n')
+            (self.bin / name).chmod(0o755)
+
+    def launch(self, *args, platform='linux'):
+        code = ('import importlib.machinery, sys\n'
+                'm = importlib.machinery.SourceFileLoader("chrome_agents", sys.argv[1]).load_module()\n'
+                'm.main(sys.argv[3:], sys.argv[2])\n')
+        result = subprocess.run([sys.executable, '-I', '-c', code, str(self.launcher), platform, *args],
+                                capture_output=True, text=True,
+                                env={'HOME': str(self.home), 'PATH': f'{self.bin}:/usr/bin:/bin'})
+        self.outputs.append(result.stdout + result.stderr)
+        calls = self.log.read_text().splitlines() if self.log.exists() else None
+        if self.log.exists():
+            self.log.unlink()
+        return result, calls
+
+    def test_name_is_embedded_safely(self):
+        self.assertIn('PROFILE_NAME = "Agents \\"q\\" \'x\'"', self.source)
+        self.assertTrue(self.source.startswith('#!/usr/bin/env python3\n'))
+
+    def test_fallback_without_chrome_data(self):
+        result, calls = self.launch('https://example.com/')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [str(self.bin / 'google-chrome'), '--profile-directory=Agents', 'https://example.com/'])
+
+    def test_display_name_and_fallback_on_both_platforms(self):
+        name = "Agents \"q\" 'x'"
+        chrome(self.home / LINUX_DATA, {'Default': {'name': 'Me'}, 'Profile 3': {'name': name}})
+        chrome(self.home / MACOS_DATA, {'Profile 7': {'name': name}})
+        self.assertEqual(self.launch()[1][1:], ['--profile-directory=Profile 3'])
+        result, calls = self.launch('https://example.com/', platform='darwin')
+        self.assertEqual(calls, [str(self.bin / 'open'), '-na', 'Google Chrome', '--args',
+                                 '--profile-directory=Profile 7', 'https://example.com/'])
+        chrome(self.home / LINUX_DATA, {'Default': {'name': 'Me'}, 'Profile 3': {'name': 'Agents'}})
+        self.assertEqual(self.launch()[1][1:], ['--profile-directory=Agents'])  # another name: the fallback
+
+    def test_duplicates_and_unreadable_state_refuse(self):
+        name = "Agents \"q\" 'x'"
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': name}, 'Profile 2': {'name': name}})
+        result, calls = self.launch()
+        self.assertEqual(result.returncode, 1)
+        self.assertIsNone(calls)
+        self.assertIn('2 Chrome profiles are named', result.stderr)
+        (self.home / LINUX_DATA / 'Local State').write_text('{broken')
+        result, calls = self.launch()
+        self.assertEqual(result.returncode, 1)
+        self.assertIsNone(calls)
+        self.assertIn('cannot read', result.stderr)
+
+    def test_flags_are_refused(self):
+        for args in [['--remote-debugging-port=9222'], ['https://example.com/', '--enable-automation'],
+                     ['-incognito'], ['--profile-directory=Default']]:
+            for platform in ['linux', 'darwin']:
+                with self.subTest(args=args, platform=platform):
+                    result, calls = self.launch(*args, platform=platform)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIsNone(calls)
+
+    def test_missing_chrome(self):
+        (self.bin / 'google-chrome').unlink()
+        result = subprocess.run([sys.executable, '-I', str(self.launcher)], capture_output=True, text=True,
+                                env={'HOME': str(self.home), 'PATH': str(self.bin)})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('google-chrome is not installed', result.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()
