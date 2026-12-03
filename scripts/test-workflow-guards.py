@@ -89,7 +89,8 @@ class WorkflowGuardTests(unittest.TestCase):
     def test_macos_runs_unless_every_changed_path_is_known_not_to_reach_it(self):
         cases = [(['docs/x.md'], 'false', 'false'),
                  (['molecule/fedora/converge.yml', 'scripts/test-chrome.py'], 'true', 'false'),
-                 (['roles/redhat/tasks/main.yml', 'roles/drive_sync/defaults/main.yml', 'README.md'], 'true', 'false'),
+                 (['roles/redhat/tasks/main.yml', 'README.md'], 'true', 'false'),
+                 (['roles/drive_sync/tasks/main.yml'], 'true', 'true'),  # has macOS tasks, though the scenario skips it
                  (['scripts/run-tests.py'], 'true', 'false'),
                  (['molecule/macos/converge.yml'], 'true', 'true'),
                  (['molecule/shared/verify-common.yml'], 'true', 'true'),
