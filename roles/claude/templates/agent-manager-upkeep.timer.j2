@@ -1,0 +1,10 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Hourly check for the machine manager's daily restart
+
+[Timer]
+OnCalendar=*-*-* *:00:00
+Persistent=false
+
+[Install]
+WantedBy=timers.target

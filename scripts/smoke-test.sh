@@ -2079,6 +2079,42 @@ done <<< "$_getty_pairs"
 if (( ${#_getty_bad[@]} )); then record "agent-getty" "WARN" "$(IFS=';'; echo "${_getty_bad[*]}")"
 elif (( _getty_n )); then record "agent-getty" "PASS"
 else record "agent-getty" "PASS" "no pairs in agent_getty_pairs"; fi
+# agent-manager (docs/agent-manager.md): with claude/manager in agent_getty_pairs, its unit runs, its pane lives and
+# shows Remote Control active, and the manager's CLAUDE.md and permissions are what the role last wrote. Only ever WARN.
+if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
+  _mgr_bad=()
+  if ! grep -qxF 'claude/manager' <<< "$_getty_pairs"; then
+    record "agent-manager" "PASS" "no claude/manager pair in agent_getty_pairs"
+  elif [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
+    record "agent-manager" "WARN" "user scope is unreachable under sudo; re-run: make smoke-test-user"
+  else
+    if $IS_LINUX; then
+      systemctl --user is-active --quiet agent-getty@claude-manager.service 2>/dev/null ||
+        _mgr_bad+=("agent-getty@claude-manager.service is not running (journalctl --user -u agent-getty@claude-manager)")
+      _mgr_tmux=(env "TMUX_TMPDIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/tmux")
+    else
+      launchctl list 2>/dev/null | awk '$3 ~ /\.claude-getty-claude-manager$/ && $1 != "-" { found = 1 } END { exit !found }' ||
+        _mgr_bad+=("the claude-getty-claude-manager LaunchAgent is not running (~/Library/Logs/agent-getty-claude-manager.log)")
+      _mgr_tmux=(env)
+    fi
+    if ! command -v tmux &>/dev/null ||
+      ! "${_mgr_tmux[@]}" tmux -L agent-getty-claude-manager -f /dev/null has-session -t =getty-claude-manager 2>/dev/null; then
+      _mgr_bad+=("the manager's pane is not running (agent-getty attach claude-manager)")
+    elif ! "${_mgr_tmux[@]}" tmux -L agent-getty-claude-manager -f /dev/null capture-pane -p -t =getty-claude-manager: 2>/dev/null |
+      grep '/rc active' >/dev/null; then  # not -q: stopping at the match could kill tmux (SIGPIPE, pipefail)
+      _mgr_bad+=("the manager's header shows no '/rc active' (agent-getty attach claude-manager)")
+    fi
+    _mgr_sums="$HOME/.local/state/agent-manager/files.sha256"
+    if [[ ! -s "$_mgr_sums" ]]; then
+      _mgr_bad+=("$_mgr_sums missing — run: make apply CHUNK=agents NOSUDO=1")
+    elif ! { if command -v sha256sum &>/dev/null; then sha256sum --quiet -c "$_mgr_sums"; else shasum -a 256 -c "$_mgr_sums"; fi; } &>/dev/null; then
+      _mgr_bad+=("the manager's CLAUDE.md or .claude/settings.local.json changed since provisioning (make apply CHUNK=agents NOSUDO=1 restores them)")
+    fi
+    if (( ${#_mgr_bad[@]} )); then record "agent-manager" "WARN" "$(IFS=';'; echo "${_mgr_bad[*]}")"
+    else record "agent-manager" "PASS"; fi
+  fi
+  unset _mgr_bad _mgr_tmux _mgr_sums
+fi
 unset _getty_bad _getty_n _gp _getty_tmux _getty_pairs
 # agent-start (docs/agent-start.md; the baseline names it): deployed and runs. User scope on this host only, and only
 # ever WARN: a --container run does not see the host's home.

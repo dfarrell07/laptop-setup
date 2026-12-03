@@ -524,12 +524,17 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     commands with no writable directory. Deny rules for the Read/Edit tools apply either way.
 #   agent_getty_pairs: []            (roles/claude/defaults) — remote-control daemons kept running from boot, one per
 #     harness/profile pair, so new sessions can be started from the phone/web (docs/agent-getty.md). Pairs: claude/personal,
-#     claude/personal2, codex/work, codex/personal, agy/personal; a profile: work machine never takes personal2. Linux work
+#     claude/personal2, claude/manager (docs/agent-manager.md), codex/work, codex/personal, agy/personal; a profile: work
+#     machine never takes personal2. Linux work
 #     laptop: [claude/personal, codex/work, codex/personal, agy/personal]; Mac: [claude/personal, claude/personal2,
 #     codex/personal, agy/personal]
 #   agent_getty_dir: ~                (roles/claude/defaults) — folder Claude starts new sessions in (its trust prompt is answered)
 #   agent_getty_host: <hostname>      (roles/claude/defaults) — prefix of the daemons' names in Remote Control
 #   agent_start_max_sessions: 4       (roles/claude/defaults) — most agent-start sessions running at once (docs/agent-start.md)
+#   agent_manager_home: ~/.claude-manager  (roles/claude/defaults) — the machine manager's account home (claude/manager pair
+#     in agent_getty_pairs; sign in once with /login; docs/agent-manager.md)
+#   agent_manager_dir: ~/.local/share/agent-manager  (roles/claude/defaults) — the manager's folder (CLAUDE.md, permissions)
+#   agent_manager_roots: [~/src]      (roles/claude/defaults) — folders agent-manager start may start agents in
 #   agent_work_orgs: []               (group_vars/all/vars.yml) — remotes whose repos hold work data: each an org, a
 #     host/org, a host/group/subgroup or a bare host.tld, matched case-insensitively; the common role writes it to
 #     ~/.local/share/laptop-setup/machine.json (work_orgs) for delegate --group auto, with work_dirs: ~/src/<d> for

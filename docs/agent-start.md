@@ -6,7 +6,7 @@ get back a result file. It is not an LLM and runs nothing while idle. [agent-get
 owner starts from the phone; `delegate` covers short side runs that return a file.
 
 ```text
-agent-start run --pair claude/personal --group work --dir ~/src/x --name fix-ci --prompt-file /path/task.md
+agent-start run --pair claude/personal --group work|personal|auto --dir ~/src/x --name fix-ci --prompt-file /path/task.md
 agent-start list | status S | attach S | stop S | reap [--older-than 12h]
 ```
 
@@ -20,16 +20,18 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h]
 - **Account:** the pair's home, as the launchers set it: `claude/personal` (`cper`), `claude/work` (`cwork`'s
   `work-env`, Vertex), `codex/work` and `codex/personal` (`owork`, `oper`), `agy/personal` (`gper`). The pair and
   `--group` are separate: a personal account on work data (`--pair claude/personal --group work`) is the usual case
-  and starts plainly; the group only sets the floor for the session's own delegated runs.
+  and starts plainly; the group only sets the floor for the session's own delegated runs. `--group auto` asks
+  `delegate group --dir D` (with the caller's environment) and uses its one-word answer; a missing command, a
+  non-zero exit or any other output is a refusal that names its reason and asks for `--group work` or `personal`.
 - **Environment:** built from an allowlist (`HOME`, `PATH`, locale, display, `SSH_AUTH_SOCK` and the like), plus
   `AGENT_DATA_GROUP` (`--group`), `AGENT_START_DEPTH=1`, `AGENT_START_SESSION`, `AGENT_RESULT_FILE` and, for Claude,
   `AGENT_REPORT_TO`. Nothing else from the caller or the tmux server: no other account's variables, no
   `DELEGATE_DEPTH` (a started session is a root, so it may delegate) and no caller session or messaging variables.
 - **Mode:** an explicit flag, default `auto`: Claude `--permission-mode auto`; Codex `--approve-for-me` (its reviewer
   answers approval requests, in the `workspace-write` sandbox, which has no network by default), or `read-only`
-  (`--sandbox read-only --ask-for-approval never`); agy `--mode=auto`. There is no bypass mode
-  (`bypassPermissions`, `danger-full-access`, `--dangerously-skip-permissions`): sessions that skip every check are
-  for the owner's own launchers and agent-getty.
+  (`--sandbox read-only --ask-for-approval never`); agy `--mode=auto`. `--mode bypass` (the owner's launcher flags)
+  is accepted only from [agent-manager](agent-manager.md), the machine manager's wrapper; every other caller is refused,
+  and `bypassPermissions`, `danger-full-access` and `--dangerously-skip-permissions` are unknown modes.
 - **Directory:** in a git repository, a new worktree at a random path under `~/.local/state/agent-start/worktrees/`,
   detached at `origin/HEAD` (fetch first if it may be stale), or at the current `HEAD` with `--here`; `--no-worktree`
   works in `--dir` itself. A worktree of a repository the harness already trusts is trusted too, with the role's copy
@@ -55,7 +57,8 @@ the session and removes its worktree only when it is the session's own random pa
 since `run`, the worktree has no changes and its `HEAD` is on a branch; otherwise it keeps it and says so. `reap`
 stops sessions that ended (the harness exited) or whose pane is dead, ones that wrote a result and then idled 10
 minutes, and ones idle longer than `--older-than` (default 12 h). Neither a result file nor an `exited` file ends a
-live session, and nothing runs `reap` on a timer. A tmux server that cannot be reached is an error, never "ended".
+live session. With the machine manager on, a daily timer runs `reap --older-than 12h`
+([agent-manager](agent-manager.md)); otherwise nothing runs it on a timer. A tmux server that cannot be reached is an error, never "ended".
 
 ## Refusals
 
@@ -74,8 +77,9 @@ live session, and nothing runs `reap` on a timer. A tmux server that cannot be r
 - **Stale or edited state:** the pane runs `agent-start _exec <state dir>`, which launches only a directory directly
   under the state directory, the user's own, mode 0700, not a link, not launched before, with `meta` and `env`
   matching the digest `run` wrote. That digest is an unkeyed SHA-256 the same user can recompute: a guardrail against
-  stale or hand-edited state, not a guarantee that `_exec` launches only what `run` made. The real limit is the mode,
-  checked again there against the same allowlist, so no state directory can start a bypass session.
+  stale or hand-edited state, not a guarantee that `_exec` launches only what `run` made. The mode is checked again
+  there against the same allowlist; bypass passes only for state that `run` recorded as the manager's (`via=manager`,
+  with a worktree), which a hand-edited state with a recomputed digest could also claim.
 
 ## Starting on another machine
 

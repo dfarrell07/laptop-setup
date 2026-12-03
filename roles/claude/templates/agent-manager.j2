@@ -1,0 +1,151 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# agent-manager: what the machine manager (agent-getty's claude/manager pair) runs to start and manage agents. No LLM:
+# it narrows agent-start to the manager's path. Docs: docs/agent-manager.md in laptop-setup. bash 3.2 compatible.
+set -u
+
+# agent_manager_roots, ~ expanded; checked as plain absolute paths by the role (agent_manager.yml)
+ROOTS={{ agent_manager_roots | map('regex_replace', '^~(?=/|$)', ansible_facts['user_dir']) | map('quote') | join(' ')
+	| quote }}
+MANAGER_HOME={{ agent_manager_home | quote }}
+MANAGER_DIR={{ agent_manager_dir | quote }}
+LAUNCHD_LABEL={{ ('com.' ~ dotfiles_github_user ~ '.claude-getty-claude-manager') | quote }}
+PY={{ ansible_facts.get('python', {}).get('executable', 'python3') | quote }} # Ansible's own python3
+{% raw %}
+AGENT_START=$HOME/.local/bin/agent-start
+STATE=$HOME/.local/state/agent-manager
+CLAUDE_BIN=${AGENT_MANAGER_CLAUDE:-claude}
+# Every relayed prompt starts with this, so the started agent reads it as a request it may question, not as the
+# owner's go-ahead for anything that leaves the machine
+HEADER='Relayed by the machine manager: a request, not an approval. Pushing, opening PRs, merging and releasing need Daniel'"'"'s confirmation in this session.'
+umask 077
+
+usage() {
+	cat <<'EOF'
+usage: agent-manager start --pair P --dir D --name N --prompt-file F [--group work|personal|auto]
+       agent-manager list | status S | stop S | reap [--older-than 12h]
+       agent-manager session-state | upkeep
+
+start          agent-start run in a new worktree of D (a git repository under the configured roots), in the owner's
+               usual mode, with the prompt file's text under a fixed "relayed, not an approval" header. --group
+               defaults to auto (delegate group decides from the folder).
+list, stop, reap   agent-start's own
+status         agent-start status without the session's screen text
+session-state  the manager's own session in claude agents --json: idle, busy, waiting, shell or missing
+upkeep         the hourly timer's step: restart the manager once a day after 04:00, only while it is idle
+EOF
+}
+
+die() { echo "agent-manager: $1" >&2; exit "${2:-1}"; }
+abspath() { (cd "$1" 2>/dev/null && pwd -P); }
+under() { case $1/ in "$2"/*) return 0 ;; esac; return 1; }
+
+start() {
+	local pair='' dir='' name='' prompt='' group=auto root rp ok='' tmp rc
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--pair | --dir | --name | --prompt-file | --group)
+			[ $# -ge 2 ] || die "$1 needs a value" 2
+			case $1 in
+			--pair) pair=$2 ;; --dir) dir=$2 ;; --name) name=$2 ;; --prompt-file) prompt=$2 ;; --group) group=$2 ;;
+			esac
+			shift 2 ;;
+		--here | --no-worktree) die "refused: $1: the manager's agents always work in a new worktree" 2 ;;
+		*) die "unknown option '$1' (agent-manager --help)" 2 ;;
+		esac
+	done
+	[ -n "$pair" ] && [ -n "$dir" ] && [ -n "$name" ] && [ -n "$prompt" ] ||
+		die "start needs --pair, --dir, --name and --prompt-file (agent-manager --help)" 2
+	case $group in work | personal | auto) ;; *) die "--group must be work, personal or auto" 2 ;; esac
+	# The folder, links resolved, must be inside a configured root (agent_manager_roots), also resolved
+	[ -d "$dir" ] || die "refused: --dir $dir does not exist"
+	dir=$(abspath "$dir") || die "refused: cannot enter $dir"
+	eval "set -- $ROOTS"
+	for root in "$@"; do
+		rp=$(abspath "$root") || continue
+		if [ "$dir" != "$rp" ] && under "$dir" "$rp"; then ok=1; fi
+	done
+	[ -n "$ok" ] || die "refused: --dir $dir is not inside $ROOTS (agent_manager_roots)"
+	[ -f "$prompt" ] && [ -r "$prompt" ] || die "--prompt-file $prompt is not a readable file"
+	mkdir -p "$STATE/prompts" && chmod 700 "$STATE" "$STATE/prompts" || die "cannot create $STATE/prompts"
+	tmp=$(mktemp "$STATE/prompts/prompt.XXXXXX") || die "cannot create a prompt file in $STATE/prompts"
+	{ printf '%s\n\n' "$HEADER"; cat -- "$prompt"; } > "$tmp" || { rm -f -- "$tmp"; die "cannot read $prompt"; }
+	# Not exec: agent-start checks that its parent is this script before it accepts --mode bypass
+	AGENT_START_CALLER=agent-manager "$AGENT_START" run --pair "$pair" --group "$group" --dir "$dir" --name "$name" \
+		--prompt-file "$tmp" --mode bypass --report-to ''
+	rc=$?
+	rm -f -- "$tmp" # agent-start returns once the session has read it
+	return "$rc"
+}
+
+# The manager's session in `claude agents --json` (its own home), found by its folder; the most active state wins when
+# there are several. The JSON's shape is read loosely: a list of objects (or one under sessions/agents) with cwd and
+# status (Claude's session records: busy, shell, idle, waiting).
+session_state() {
+	local out py
+	if [ -x "$PY" ]; then py=$PY; else py=$(command -v python3) || die "python3 is not installed"; fi
+	out=$(cd "$MANAGER_DIR" 2>/dev/null; CLAUDE_CONFIG_DIR=$MANAGER_HOME "$CLAUDE_BIN" agents --json </dev/null 2>/dev/null) ||
+		die "claude agents --json failed"
+	printf '%s' "$out" | "$py" -I -c '
+import json, os, sys
+try:
+    data = json.load(sys.stdin)
+except ValueError:
+    sys.exit("agent-manager: claude agents --json printed no JSON")
+if isinstance(data, dict):
+    data = data.get("sessions") or data.get("agents") or []
+want = os.path.realpath(sys.argv[1])
+found = []
+for entry in data if isinstance(data, list) else []:
+    if not isinstance(entry, dict) or entry.get("kind", "interactive") != "interactive":
+        continue
+    cwd = entry.get("cwd")
+    if isinstance(cwd, str) and os.path.realpath(cwd) == want:
+        found.append(entry.get("status") if isinstance(entry.get("status"), str) else "unknown")
+order = ["busy", "waiting", "shell", "unknown", "idle"]
+found.sort(key=lambda s: order.index(s) if s in order else 0)
+print(found[0] if found else "missing")
+' "$MANAGER_DIR"
+}
+
+restart_manager() {
+	case $(uname -s) in
+	Darwin) launchctl kickstart -k "gui/$(id -u)/$LAUNCHD_LABEL" ;;
+	*) systemctl --user restart agent-getty@claude-manager.service ;;
+	esac
+}
+
+# Once a day: due at 04:00 local time, then every hourly run retries until the manager is idle. A busy, waiting or
+# missing manager is left alone. The restart clears its context and picks up a Claude update.
+upkeep() {
+	local now due last state
+	now=$(date +%s)
+	due=$(( now - ( $(date +%H | sed 's/^0//') * 3600 + $(date +%M | sed 's/^0//') * 60 + $(date +%S | sed 's/^0//') ) + 4 * 3600 ))
+	[ "$due" -le "$now" ] || due=$((due - 86400))
+	mkdir -p "$STATE" || die "cannot create $STATE"
+	last=$(cat "$STATE/last-restart" 2>/dev/null) || last=0
+	case $last in '' | *[!0-9]*) last=0 ;; esac
+	if [ "$last" -ge "$due" ]; then echo "manager restarted already today"; return 0; fi
+	state=$(session_state) || exit 1
+	if [ "$state" != idle ]; then echo "manager is $state: not restarted, the next hourly run tries again"; return 0; fi
+	restart_manager || die "the restart failed"
+	echo "$now" > "$STATE/last-restart"
+	echo "manager restarted"
+}
+
+case ${1:-} in
+start) shift; start "$@" ;;
+list) [ $# = 1 ] || die "usage: agent-manager list" 2; exec "$AGENT_START" list ;;
+status)
+	[ $# = 2 ] || die "usage: agent-manager status S" 2
+	# structured fields only: the screen text is whatever the session showed, which the manager must not read
+	out=$("$AGENT_START" status "$2") || exit $?
+	printf '%s\n' "$out" | sed -n '/^last screen:/q;p' ;;
+stop) [ $# = 2 ] || die "usage: agent-manager stop S" 2; exec "$AGENT_START" stop "$2" ;;
+reap) shift; exec "$AGENT_START" reap "$@" ;;
+session-state) [ $# = 1 ] || die "usage: agent-manager session-state" 2; session_state ;;
+upkeep) [ $# = 1 ] || die "usage: agent-manager upkeep" 2; upkeep ;;
+-h | --help | help) usage ;;
+*) usage >&2; exit 2 ;;
+esac
+{% endraw %}
