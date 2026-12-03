@@ -529,6 +529,12 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     codex/personal, agy/personal]
 #   agent_getty_dir: ~                (roles/claude/defaults) — folder Claude starts new sessions in (its trust prompt is answered)
 #   agent_getty_host: <hostname>      (roles/claude/defaults) — prefix of the daemons' names in Remote Control
+#   agent_start_max_sessions: 4       (roles/claude/defaults) — most agent-start sessions running at once (docs/agent-start.md)
+#   agent_work_orgs: <dotfiles_work_src_dirs>  (group_vars/all/vars.yml) — repos holding work data: each an org, a
+#     host/org or a bare host.tld, matched case-insensitively; the common role writes it to
+#     ~/.local/share/laptop-setup/machine.json (work_orgs) for delegate --group auto
+#   agent_personal_owners: [<dotfiles_github_user>]  (group_vars/all/vars.yml) — owners whose repos are personal data
+#     (machine.json personal_owners)
 #   claude_queue_enabled: false        (roles/claude/defaults) — enable Claude queue poller
 #     (claude-queue-poller.sh via a systemd user timer; launchd on macOS)
 #   claude_queue_repo: ""              (roles/claude/defaults) — REQUIRED when claude_queue_enabled: true;

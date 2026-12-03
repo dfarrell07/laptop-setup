@@ -521,6 +521,9 @@
 - name: Agent-getty, remote-control daemons at boot (docs/agent-getty.md)
   ansible.builtin.include_tasks: agent_getty.yml
 
+- name: Agent-start, agent sessions started with a task (docs/agent-start.md)
+  ansible.builtin.include_tasks: agent_start.yml
+
 - name: Deploy task queue poller script
   ansible.builtin.copy:
     src: claude-queue-poller.sh

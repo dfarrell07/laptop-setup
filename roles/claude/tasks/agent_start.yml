@@ -1,0 +1,27 @@
+---
+# roles/claude/tasks/agent_start.yml — agent-start, sessions started with a task in detached tmux (docs/agent-start.md).
+- name: Assert agent_start_max_sessions is a small positive number
+  ansible.builtin.assert:
+    that:
+      - agent_start_max_sessions | string is match('^[0-9]+$')
+      - agent_start_max_sessions | int >= 1 and agent_start_max_sessions | int <= 32
+    fail_msg: agent_start_max_sessions must be a whole number from 1 to 32 (got {{ agent_start_max_sessions }}).
+
+- name: Create agent-start's helper directory
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/.local/libexec/agent-start"
+    state: directory
+    mode: "0700"
+
+# agent-start pre-trusts a new worktree of a repository the harness already trusts, with the role's own helper
+- name: Deploy agent-start's trust helper
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../common/files/agent-trust.py"
+    dest: "{{ ansible_facts['user_dir'] }}/.local/libexec/agent-start/agent-trust.py"
+    mode: "0700"
+
+- name: Deploy agent-start
+  ansible.builtin.template:
+    src: agent-start.j2
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-start"
+    mode: "0755"
