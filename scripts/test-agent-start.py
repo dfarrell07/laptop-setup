@@ -678,6 +678,13 @@ class AgentStartTests(unittest.TestCase):
         self.assertEqual(self.sessions(), ['claude-personal-my_proj-busy'])
         time.sleep(2)
         self.assertIn('--older-than takes', self.start('reap', '--older-than', '1h2').stderr)
+        self.assertEqual(self.start('reap', '--ended-only', 'x').returncode, 2)
+        # the timer's reap: a session that finished and idles (it may wait for the owner's push confirmation) stays
+        result = self.state() / 'results/claude-personal-my_proj-busy.md'
+        result.write_text('ok\n')
+        self.assertEqual(self.start('reap', '--ended-only', AGENT_START_RESULT_IDLE='0').stdout, '')
+        self.assertEqual(self.sessions(), ['claude-personal-my_proj-busy'])
+        result.unlink()
         self.assertNotIn('busy', self.start('reap', '--older-than', '1h').stdout)
         out = self.start('reap', '--older-than', '1s').stdout
         self.assertIn('reaping claude-personal-my_proj-busy (idle', out)
