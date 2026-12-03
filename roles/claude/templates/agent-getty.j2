@@ -97,21 +97,33 @@ answer_prompts() {
 	done
 }
 
-# The manager's readiness: its pane lives and its session is listed by `claude agents --json` (agent-manager
-# session-state). Nothing is answered: trust is seeded and Remote Control is a flag. Logged only, for up to 10 minutes.
+# Claude's Remote Control badge in the manager's header, from its screen: ok ("/rc active" for a profile's first few
+# starts, then "/rc"), connecting ("/rc connecting…", "/rc reconnecting…"), failed, or none
+rc_badge() {
+	{ grep -oE '/rc( [[:alpha:]]+)?' || true; } | awk '
+		$2 == "failed" { f = 1; next }
+		$2 == "connecting" || $2 == "reconnecting" { c = 1; next }
+		{ ok = 1 }
+		END { print ok ? "ok" : c ? "connecting" : f ? "failed" : "none" }'
+}
+
+# The manager's readiness: its pane lives, its header shows Remote Control on, and `claude agents --json` lists its
+# session (agent-manager session-state). Nothing is answered: trust is seeded and Remote Control is a flag. Logged
+# only, for up to 10 minutes; "connecting" is normal for the first moments.
 manager_ready() {
-	local n=0 state
+	local n=0 state='' badge=''
 	while [ "$n" -lt 120 ]; do
 		alive || return
+		badge=$(t capture-pane -p -t "=getty-$PAIR:" 2>/dev/null | rc_badge)
 		state=$(agent-manager session-state 2>/dev/null)
-		case $state in '' | missing) ;; *)
-			echo "agent-getty: claude-manager is up ($state in claude agents --json)" >&2
+		case $badge:$state in ok:idle | ok:busy)
+			echo "agent-getty: claude-manager is up (Remote Control on, $state in claude agents --json)" >&2
 			return ;;
 		esac
 		sleep 5
 		n=$((n + 1))
 	done
-	echo "agent-getty: claude-manager runs but claude agents --json does not list it (agent-getty attach claude-manager)" >&2
+	echo "agent-getty: claude-manager runs, but after 10 minutes its Remote Control badge is ${badge:-none} and claude agents --json says ${state:-nothing} (agent-getty attach claude-manager)" >&2
 }
 
 # The manager pane: trust for its folder is seeded in its own home (Claude would otherwise ask "Quick safety check",

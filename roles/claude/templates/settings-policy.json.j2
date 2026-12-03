@@ -23,6 +23,11 @@
     "defaultMode": {{ claude_default_mode | to_json }},
     "deny": [
 {% set deny_entries = claude_deny_bash | list %}
+{# Starting bypass agents through the machine manager's wrapper is for the manager's own home only
+   (docs/agent-manager.md) #}
+{% if item != agent_manager_home %}
+{% set _ = deny_entries.append("Bash(agent-manager start:*)") %}
+{% endif %}
 {# Isolate the other instances entirely; this instance keeps access to its own memory and plans. The personal2 home is
    another person's account: denied even where it is not an instance (a work machine provisioned before it was turned
    off there keeps the directory). The machine manager's home (docs/agent-manager.md) is denied the same way. #}

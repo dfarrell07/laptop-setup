@@ -7,7 +7,7 @@ owner starts from the phone; `delegate` covers short side runs that return a fil
 
 ```text
 agent-start run --pair claude/personal --group work|personal|auto --dir ~/src/x --name fix-ci --prompt-file /path/task.md
-agent-start list | status S | attach S | stop S | reap [--older-than 12h]
+agent-start list | status S | attach S | stop S | reap [--older-than 12h | --ended-only]
 ```
 
 ## What a session gets
@@ -21,8 +21,9 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h]
   `work-env`, Vertex), `codex/work` and `codex/personal` (`owork`, `oper`), `agy/personal` (`gper`). The pair and
   `--group` are separate: a personal account on work data (`--pair claude/personal --group work`) is the usual case
   and starts plainly; the group only sets the floor for the session's own delegated runs. `--group auto` asks
-  `delegate group --dir D` (with the caller's environment) and uses its one-word answer; a missing command, a
-  non-zero exit or any other output is a refusal that names its reason and asks for `--group work` or `personal`.
+  `delegate group --dir D` (D with links resolved, as `pwd -P` gives it, and the caller's environment) and uses its
+  one-word answer; a missing command, a non-zero exit or any other output is a refusal that names its reason and asks
+  for `--group work` or `personal`.
 - **Environment:** built from an allowlist (`HOME`, `PATH`, locale, display, `SSH_AUTH_SOCK` and the like), plus
   `AGENT_DATA_GROUP` (`--group`), `AGENT_START_DEPTH=1`, `AGENT_START_SESSION`, `AGENT_RESULT_FILE` and, for Claude,
   `AGENT_REPORT_TO`. Nothing else from the caller or the tmux server: no other account's variables, no
@@ -56,9 +57,10 @@ can hold whatever the screen showed); `status` shows both, and `run` reports a h
 the session and removes its worktree only when it is the session's own random path, the session's state is unchanged
 since `run`, the worktree has no changes and its `HEAD` is on a branch; otherwise it keeps it and says so. `reap`
 stops sessions that ended (the harness exited) or whose pane is dead, ones that wrote a result and then idled 10
-minutes, and ones idle longer than `--older-than` (default 12 h). Neither a result file nor an `exited` file ends a
-live session. With the machine manager on, a daily timer runs `reap --older-than 12h`
-([agent-manager](agent-manager.md)); otherwise nothing runs it on a timer. A tmux server that cannot be reached is an error, never "ended".
+minutes, and ones idle longer than `--older-than` (default 12 h); `--ended-only` stops only the first two kinds, so
+a finished session waiting for the owner's confirmation stays. Neither a result file nor an `exited` file ends a live
+session. With the machine manager on, a daily timer runs `reap --ended-only` ([agent-manager](agent-manager.md));
+otherwise nothing runs it on a timer. A tmux server that cannot be reached is an error, never "ended".
 
 ## Refusals
 
