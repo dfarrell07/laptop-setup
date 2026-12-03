@@ -38,9 +38,16 @@ jobs:
         uses: ./.github/actions/ci-setup
 
       - name: Install packages the script regression tests run (zsh launchers, age, sway -C)
+        # Each slice installs these, so a stalled mirror (apt-get update once hung 14 min on one) is retried, not waited out
+        timeout-minutes: 8
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes zsh dconf-cli dbus-x11 python3-gi python3-psutil age sway
+          apt=(timeout 150 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          for attempt in 1 2 3; do
+            sudo "${apt[@]}" update && \
+              sudo "${apt[@]}" install --yes zsh dconf-cli dbus-x11 python3-gi python3-psutil age sway && exit 0
+            echo "apt failed or stalled (attempt ${attempt}/3)"; sleep $((attempt * 5))
+          done
+          exit 1
 
       - name: Run script regression tests (slice ${{ matrix.shard }})
         env:
