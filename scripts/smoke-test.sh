@@ -315,7 +315,13 @@ _dbx_name=$(_cfg_value container_name)
 _system_umask=$(_cfg_value system_umask)
 _system_keymap=$(_cfg_value system_keymap)
 # (role default 'no'; 98-llmnr.conf has them in lowercase)
-_agy_personal2=$(_cfg_yes_no antigravity_personal2_enabled no)
+# The personal2 accounts (personal2-homes): role defaults follow profile; codex_enabled and antigravity_enabled skip a role
+_p2_default=no; [[ "$profile" != personal ]] || _p2_default=yes
+_agy_personal2=$(_cfg_yes_no antigravity_personal2_enabled "$_p2_default")
+_codex_personal2=$(_cfg_yes_no codex_personal2_enabled "$_p2_default")
+_agy_role=$(_cfg_yes_no antigravity_enabled yes)
+_codex_role=$(_cfg_yes_no codex_enabled yes)
+unset _p2_default
 _agent_sync=$(_cfg_yes_no agent_config_sync_enabled yes)
 _browser_cli=$(_cfg_yes_no agents_browser_cli_enabled yes)
 _browser_cli_dl=$(_cfg_yes_no packages_install_binaries yes)
@@ -638,15 +644,6 @@ else
   unset -f _home_disp
 fi
 unset _logged_out _timed_out _codex_personal
-# gper2's home left behind with antigravity_personal2_enabled off (Linux): tools that probe agy logins (delegate's
-# budget) take it for a configured account, and a signed-out agy opens a browser sign-in tab on every call.
-if $IS_LINUX && [[ -z "$CONTAINER" ]]; then
-  if [[ "$_agy_personal2" != yes && -d "$HOME/.gemini-per2" ]]; then
-    # shellcheck disable=SC2088  # a path to show, not to expand
-    record "agy-unused-homes" "WARN" "~/.gemini-per2 is there but antigravity_personal2_enabled is off; signed-out agy probes of it open sign-in tabs: make backup, then mv ~/.gemini-per2 ~/.gemini-per2.unused (or enable the account)"
-  else record "agy-unused-homes" "PASS"; fi
-fi
-unset _agy_personal2
 # Machine facts for runtime tools (common role): delegate reads the profile to keep the personal2 accounts, another
 # person's, to personal machines, and takes a missing file for a work machine.
 if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
@@ -656,19 +653,53 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   elif ! grep -qE "\"profile\":[[:space:]]*\"$profile\"" "$_mj"; then
     record "machine-facts" "WARN" "$_mj does not say profile $profile: re-run make apply CHUNK=dotfiles"
   else record "machine-facts" "PASS"; fi
-  # On a work machine another person's account homes should not be there at all. Not deleted: local data.
+  # The personal2 accounts (cper2, oper2, gper2) are another person's. On a work machine none of their homes (nor the
+  # .unused copies an earlier version suggested) or launchers may exist: the agents chunk deletes the homes, the
+  # dotfiles chunk renders no launchers. On a personal machine each enabled one has its home.
+  _p2_bad=() _p2_warn=()
   if [[ "$profile" != personal ]]; then
     _p2_left=()
     # shellcheck disable=SC2088  # paths to show, not to expand
-    for _d in .claude-per2 .codex-personal2; do [[ ! -e "$HOME/$_d" ]] || _p2_left+=("~/$_d"); done
-    if (( ${#_p2_left[@]} == 0 )); then record "personal2-homes" "PASS"
-    else
-      record "personal2-homes" "WARN" "${_p2_left[*]} on a profile: $profile machine; the personal2 accounts are another person's and used only on personal machines: make backup, then move each aside (e.g. mv ~/.claude-per2 ~/.claude-per2.unused)"
-    fi
-    unset _p2_left _d
+    for _d in .claude-per2 .codex-personal2 .gemini-per2; do
+      for _s in '' .unused; do [[ ! -e "$HOME/$_d$_s" && ! -L "$HOME/$_d$_s" ]] || _p2_left+=("~/$_d$_s"); done
+    done
+    (( ${#_p2_left[@]} == 0 )) || _p2_bad+=("${_p2_left[*]} present: make apply CHUNK=agents (deletes them; a home with user data needs personal2_remove_with_data: true in config.yml, after copying it elsewhere)")
+    _p2_fn='^[[:space:]]*((function[[:space:]]+)?(cper2|oper2|gper2)[[:space:]]*\(|alias[[:space:]]+(cper2|oper2|gper2)=)'
+    # shellcheck disable=SC2088  # paths to show, not to expand
+    ! grep -qE "$_p2_fn" "$HOME/.zshrc" 2>/dev/null || _p2_bad+=("personal2 launchers in ~/.zshrc: make apply CHUNK=dotfiles")
+    # shellcheck disable=SC2088
+    ! grep -qE "$_p2_fn" "$HOME/.config/zsh/local.zsh" 2>/dev/null \
+      || _p2_bad+=("personal2 launchers in ~/.config/zsh/local.zsh: remove them by hand")
+    unset _p2_left _p2_fn _d _s
+  else
+    # home, whether this machine sets it up (role on and account on)
+    _p2_on() { [[ "$1" == yes && "$2" == yes ]] && echo yes || echo no; }
+    _p2_homes=(".claude-per2 $($_claude_home2_off && echo no || echo yes) claude_personal2_instance_enabled"
+               ".codex-personal2 $(_p2_on "$_codex_role" "$_codex_personal2") codex_personal2_enabled")
+    ! $IS_LINUX || _p2_homes+=(".gemini-per2 $(_p2_on "$_agy_role" "$_agy_personal2") antigravity_personal2_enabled")
+    for _h in "${_p2_homes[@]}"; do
+      read -r _d _want _key <<<"$_h"
+      # shellcheck disable=SC2088  # paths to show, not to expand
+      if [[ "$_want" == yes && ! -d "$HOME/$_d" ]]; then _p2_warn+=("~/$_d missing: make apply CHUNK=agents")
+      elif [[ "$_want" != yes && -d "$HOME/$_d" ]]; then
+        # agy probes of a signed-out leftover home open sign-in tabs; tools that probe logins take it for an account
+        _p2_warn+=("~/$_d is there but $_key is off (or its role is): make backup, then mv ~/$_d ~/$_d.unused, or turn it on")
+      fi
+    done
+    unset -f _p2_on
+    unset _p2_homes _h _d _want _key
   fi
+  if (( ${#_p2_bad[@]} > 0 )); then
+    _p2_msg=$(printf '%s; ' "${_p2_bad[@]}")
+    record "personal2-homes" "FAIL" "profile: $profile machine (the personal2 accounts are another person's): ${_p2_msg%; }"
+  elif (( ${#_p2_warn[@]} > 0 )); then
+    _p2_msg=$(printf '%s; ' "${_p2_warn[@]}")
+    record "personal2-homes" "WARN" "${_p2_msg%; }"
+  else record "personal2-homes" "PASS"; fi
+  unset _p2_bad _p2_warn _p2_msg
   unset _mj
 fi
+unset _agy_personal2 _codex_personal2 _agy_role _codex_role
 # Daily user-space updater (packages role; docs/auto-updates.md): Linux host only
 if $IS_LINUX && [[ -z "$CONTAINER" ]]; then
   if $_user_updates_off; then

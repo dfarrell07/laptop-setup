@@ -1,0 +1,76 @@
+---
+# roles/claude/tasks/personal2_remove.yml — a work machine keeps none of the personal2 accounts (cper2, oper2, gper2:
+# another person's, personal machines only). Their homes, and the .unused copies an earlier smoke check suggested,
+# are deleted here, in the claude role, so the agents chunk converges even with codex_enabled or antigravity_enabled
+# off. The launchers go with the dotfiles chunk (zshrc.j2), agent-getty personal2 pairs with agent_getty.yml (refused
+# on work by pre-flight, so never in agent_getty_pairs there).
+# A home holding the account owner's own data (conversations, sessions, memory, history, own skills, commands or
+# agents: files/personal2-homes.py lists them) stops the run unless personal2_remove_with_data is true; nothing is
+# read to decide, only names and sizes. A home that is a symlink loses the link only, never what it points to, and a
+# home this machine uses that resolves into one stops the run. The paths are fixed (pre_flight_checks refuses
+# claude_personal2_config_dir or codex_personal2_config_dir in config.yml).
+- name: Set the personal2 homes a work machine removes
+  ansible.builtin.set_fact:
+    _p2_remove_paths: >-
+      {{ ['.claude-per2', '.codex-personal2', '.gemini-per2']
+         | product(['', '.unused']) | map('join') | map('regex_replace', '^', ansible_facts['user_dir'] ~ '/') | list }}
+
+- name: Assert personal2_remove_with_data is a boolean
+  ansible.builtin.assert:
+    that:
+      - personal2_remove_with_data is boolean
+    fail_msg: >-
+      personal2_remove_with_data must be true or false (got {{ personal2_remove_with_data | to_json }}); nothing was
+      removed.
+
+# Refused (non-zero, before anything is removed) when a home this machine uses resolves to, into or around a path to
+# remove: through a symlink (~/.gemini pointing at ~/.gemini-per2) or nesting (a home configured inside one).
+- name: SECURITY look for personal2 homes and their user data, refusing any a used home resolves into
+  vars:
+    _p2_used: >-
+      {{ (_claude_instances + claude_extra_config_dirs
+          + [claude_default_config_dir, claude_work_config_dir, claude_queue_config_dir, claude_runtime_config_dir,
+             codex_work_config_dir, codex_personal_config_dir, ansible_facts['user_dir'] ~ '/.gemini'])
+         | map('string') | unique | list }}
+  ansible.builtin.command:
+    argv: >-
+      {{ [ansible_facts.get('python', {}).get('executable', 'python3'), '-I', '-c',
+          lookup('ansible.builtin.file', role_path ~ '/files/personal2-homes.py')] + _p2_remove_paths
+         + ['--used'] + _p2_used }}
+  register: _p2_probe
+  changed_when: false
+  check_mode: false
+
+- name: Set the personal2 homes found
+  ansible.builtin.set_fact:
+    _p2_found: "{{ _p2_probe.stdout | from_json | rejectattr('kind', 'equalto', 'absent') | list }}"
+
+- name: Stop before deleting another person's data
+  ansible.builtin.fail:
+    msg: >-
+      {% for home in _p2_found if home.data and home.kind != 'link' %}{{ home.path }} holds user data
+      ({{ home.data | join('; ') }}){{ '; ' if not loop.last }}{% endfor %}. This profile: {{ profile }} machine
+      removes the personal2 accounts (another person's). Copy it elsewhere first if it is wanted (cp -a; make backup
+      does not cover these homes in full), then re-run with personal2_remove_with_data: true in config.yml (remove it
+      again afterwards). Nothing was removed.
+  when:
+    - not personal2_remove_with_data
+    - _p2_found | selectattr('data') | rejectattr('kind', 'equalto', 'link') | list | length > 0
+
+# The file module unlinks a symlink without following it, and removes a directory tree without following the links
+# inside it.
+- name: Remove the personal2 homes (a symlink loses the link only)
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ _p2_found }}"
+  loop_control:
+    label: "{{ item.path }} ({{ item.kind }})"
+
+- name: Report the personal2 homes removed
+  ansible.builtin.debug:
+    msg: >-
+      {{ 'Would remove' if ansible_check_mode else 'Removed' }} on this profile: {{ profile }} machine:
+      {% for home in _p2_found %}{{ home.path }}{{ ' (symlink only)' if home.kind == 'link' }}{{ ' (with its user data: '
+      ~ (home.data | join('; ')) ~ ')' if home.data and home.kind != 'link' }}{{ ', ' if not loop.last }}{% endfor %}
+  when: _p2_found | length > 0

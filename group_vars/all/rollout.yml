@@ -57,6 +57,7 @@ rollout_catalog:
       - claude-cross-session-inbound
       - agent-getty
       - agent-config-sync
+      - personal2-homes
       - browser-cli
       - claude-in-chrome-default
       - chrome-native-hosts

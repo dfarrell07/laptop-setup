@@ -20,6 +20,11 @@ claude_work_config_dir: "{{ ansible_facts['user_dir'] }}/.claude-work"
 claude_personal2_config_dir: "{{ ansible_facts['user_dir'] }}/.claude-per2"
 # The personal2 home is another person's account: personal machines only (pre_flight_checks refuses it on work).
 claude_personal2_instance_enabled: "{{ profile | default('work') == 'personal' }}"
+# A work machine deletes the personal2 homes (~/.claude-per2, ~/.codex-personal2, ~/.gemini-per2 and their .unused
+# copies; tasks/personal2_remove.yml) in the agents chunk, but stops at one holding user data (conversations,
+# sessions, memory, history, own skills) unless this is true: set it in config.yml after copying what
+# is wanted elsewhere, and remove it afterwards.
+personal2_remove_with_data: false
 # More Claude config dirs managed like the ones above (settings policy, CLAUDE.md, privacy), e.g. a second person's
 # login for a shared tool on this machine: a list of absolute paths, each /Users/<you>/.claude-<name> (Linux:
 # /home/<you>/.claude-<name>). Set it in config.yml as literal paths: the SSTI guard rejects Jinja there.
@@ -137,6 +142,7 @@ _getty_supported: [claude/personal, claude/personal2, codex/work, codex/personal
 _getty_not_yet: [claude/work, agy/work, codex/personal2, agy/personal2]
 codex_work_config_dir: "{{ ansible_facts['user_dir'] }}/.codex"  # fallback; mirrors roles/codex/defaults
 codex_personal_config_dir: "{{ ansible_facts['user_dir'] }}/.codex-personal"  # fallback; mirrors roles/codex/defaults
+codex_personal2_config_dir: "{{ ansible_facts['user_dir'] }}/.codex-personal2"  # fallback; mirrors roles/codex/defaults
 claude_queue_allowed_authors: []  # GitHub logins allowed to trigger queue; MUST set when enabled — empty makes the poller refuse to run
 claude_log_dir: "{{ ansible_facts['user_dir'] }}/.local/state/claude/logs"
 claude_runtime_config_dir: "{{ ansible_facts['user_dir'] }}/.config/claude"
@@ -162,10 +168,10 @@ claude_deny_sensitive:
   - "~/.codex-personal/**"
   - "~/.gemini/**"
   - "~/.gemini-per2/**"  # gper2 account
-  - "~/.gemini-per2.unused/**"  # gper2 account moved aside (smoke check agy-unused-homes)
-  - "~/.claude-per2.unused/**"  # cper2 account moved aside on a work machine (smoke check personal2-homes)
-  - "~/.codex-personal2/**"  # another person's Codex account (delegate's codex:personal2; personal machines only)
-  - "~/.codex-personal2.unused/**"  # the same moved aside (smoke check personal2-homes)
+  - "~/.gemini-per2.unused/**"  # gper2 account moved aside (a work machine's agents chunk deletes it)
+  - "~/.claude-per2.unused/**"  # cper2 account moved aside (a work machine's agents chunk deletes it)
+  - "~/.codex-personal2/**"  # another person's Codex account (oper2, delegate's codex:personal2; personal machines only)
+  - "~/.codex-personal2.unused/**"  # the same moved aside (a work machine's agents chunk deletes it)
   - "~/.config/claude-code-vertex/**"
   - "~/.config/submariner-release-management/**"
   - "~/.ssh/**"

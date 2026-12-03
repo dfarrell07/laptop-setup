@@ -13,6 +13,7 @@ import tempfile
 import re
 import tomllib
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -321,6 +322,205 @@ class MigrationTests(unittest.TestCase):
                     self.assertIn(BASELINE, agreements.read_text())
                     self.assertEqual(agreements.stat().st_mode & 0o777, 0o600)
                     self.assertEqual((directory / home).stat().st_mode & 0o777, 0o700)
+
+    def test_personal2_homes_set_up_on_personal_machines_only(self):
+        """oper2's Codex home and gper2's agy home follow profile, like cper2's, with config.yml able to turn them off."""
+        for profile, override, expected in [('personal', None, True), ('work', None, False), ('personal', False, False)]:
+            with self.subTest(profile=profile, override=override), tempfile.TemporaryDirectory() as name:
+                directory = Path(name)
+                variables = {'ansible_facts': {'user_dir': name, 'system': 'Linux'}, 'profile': profile,
+                             'packages_install_binaries': False}
+                if override is not None:
+                    variables.update({'codex_personal2_enabled': override, 'antigravity_personal2_enabled': override})
+                run_play(directory, variables=variables, roles=['codex', 'antigravity'])
+                codex, agy = directory / '.codex-personal2', directory / '.gemini-per2'
+                self.assertEqual((codex.is_dir(), agy.is_dir()), (expected, expected))
+                if expected:
+                    self.assertEqual(codex.stat().st_mode & 0o777, 0o700)
+                    seeded = tomllib.loads((codex / 'config.toml').read_text())
+                    self.assertEqual((seeded['approval_policy'], seeded['model_reasoning_effort']), ('never', 'high'))
+                    self.assertIn(BASELINE, (codex / 'AGENTS.md').read_text())
+                    self.assertIn(BASELINE, (agy / 'GEMINI.md').read_text())
+                    self.assertEqual(agy.stat().st_mode & 0o777, 0o700)
+                    self.assertTrue((agy / 'antigravity-cli/settings.json').is_file())
+                self.assertIn('changed=0', run_play(directory, variables=variables, roles=['codex', 'antigravity']))
+
+    def _personal2_remove(self, directory, extra=None, check=False):
+        name = str(directory)
+        variables = yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())
+        variables.update({'ansible_facts': {'user_dir': name}, 'profile': 'work',
+                          'role_path': str(ROOT / 'roles/claude'),
+                          '_claude_instances': [name + '/.claude', name + '/.claude-work']})
+        variables.update(extra or {})
+        tasks = yaml.safe_load((ROOT / 'roles/claude/tasks/personal2_remove.yml').read_text())
+        # one line per run: Ansible wraps long debug messages at the terminal width
+        return ' '.join(run_play(directory, tasks=tasks, variables=variables,
+                                 extra_args=['--check'] if check else []).split())
+
+    def test_work_machine_removes_personal2_homes_without_user_data(self):
+        """Tool-seeded or logged-in homes go; a symlinked home loses the link only; check mode removes nothing."""
+        with tempfile.TemporaryDirectory() as name, tempfile.TemporaryDirectory() as elsewhere:
+            directory = Path(name)
+            self.assertNotIn('Removed', self._personal2_remove(directory))
+            claude = directory / '.claude-per2'
+            (claude / 'projects').mkdir(parents=True)  # empty: no conversation
+            (claude / 'CLAUDE.md').write_text('managed baseline\n')  # the role's own file
+            (claude / 'settings.json').write_text('{}')
+            (claude / '.credentials.json').write_text('login')  # a login alone is not user data
+            (directory / '.codex-personal2.unused').mkdir()
+            (directory / '.codex-personal2.unused/config.toml').write_text('model = "x"\n')
+            (directory / '.codex-personal2.unused/sessions').mkdir()
+            (directory / '.codex-personal2.unused/sessions/empty.jsonl').write_text('')  # empty file: no data
+            target = Path(elsewhere) / 'agy'
+            (target / 'brain').mkdir(parents=True)
+            (target / 'brain/notes.md').write_text('data behind a link')
+            (directory / '.gemini-per2').symlink_to(target)
+            (directory / '.claude').mkdir()
+            (directory / '.claude/keep').write_text('the machine owner\'s own home')
+            self._personal2_remove(directory, check=True)
+            self.assertTrue(claude.is_dir() and (directory / '.gemini-per2').is_symlink())
+            output = self._personal2_remove(directory)
+            self.assertIn(f'Removed on this profile: work machine: {name}/.claude-per2, {name}/.codex-personal2.unused, '
+                          f'{name}/.gemini-per2 (symlink only)', output)
+            for leftover in ['.claude-per2', '.codex-personal2.unused', '.gemini-per2']:
+                self.assertFalse(os.path.lexists(directory / leftover))
+            self.assertEqual((target / 'brain/notes.md').read_text(), 'data behind a link')
+            self.assertTrue((directory / '.claude/keep').exists())
+            self.assertIn('changed=0', self._personal2_remove(directory))
+
+    def test_work_machine_stops_before_deleting_personal2_user_data(self):
+        """Conversations, sessions, memory or history stop the run, nothing removed, until the override is set."""
+        for home, data in [('.claude-per2', 'projects/-home-u/session.jsonl'), ('.claude-per2', 'history.jsonl'),
+                           ('.claude-per2.unused', 'projects/-home-u/memory/MEMORY.md'),
+                           ('.codex-personal2', 'sessions/2026/12/01/rollout.jsonl'),
+                           ('.codex-personal2', 'history.jsonl'), ('.gemini-per2', 'antigravity/brain/x/task.md'),
+                           ('.gemini-per2.unused', 'tmp/abc/chats/session.json')]:
+            with self.subTest(home=home, data=data), tempfile.TemporaryDirectory() as name:
+                directory = Path(name)
+                path = directory / home / data
+                path.parent.mkdir(parents=True)
+                path.write_text('another person\'s data')
+                (directory / '.claude-per2').mkdir(exist_ok=True)  # an empty home stays too: the run stops first
+                with self.assertRaisesRegex(AssertionError, failed_task('Stop before deleting another person')) as caught:
+                    self._personal2_remove(directory)
+                self.assertTrue(path.exists() and (directory / '.claude-per2').is_dir())
+                message = ' '.join(str(caught.exception).split())
+                self.assertIn(f'{name}/{home} holds user data', message)
+                self.assertIn('personal2_remove_with_data: true', message)
+                output = self._personal2_remove(directory, {'personal2_remove_with_data': True})
+                self.assertIn('with its user data', output)
+                self.assertFalse((directory / home).exists())
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            (directory / '.claude-per2').mkdir()
+            with self.assertRaisesRegex(AssertionError, failed_task('Assert personal2_remove_with_data is a boolean')):
+                self._personal2_remove(directory, {'personal2_remove_with_data': 'yes'})
+            self.assertTrue((directory / '.claude-per2').is_dir())
+        # A home this machine uses that resolves to, into or around a path to remove: refused before any removal,
+        # through a symlink or nesting, even with personal2_remove_with_data on.
+        for case in ['gemini symlink', 'claude symlink to unused', 'codex nested', 'claude instance', 'extra dir']:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as name:
+                directory = Path(name)
+                for home in ['.claude-per2', '.claude-per2.unused', '.codex-personal2', '.gemini-per2']:
+                    (directory / home / 'keep').mkdir(parents=True)
+                extra = {'personal2_remove_with_data': True}
+                if case == 'gemini symlink':
+                    (directory / '.gemini').symlink_to(directory / '.gemini-per2')
+                elif case == 'claude symlink to unused':
+                    (directory / '.claude').symlink_to(directory / '.claude-per2.unused/')
+                elif case == 'codex nested':
+                    extra['codex_personal_config_dir'] = name + '/.codex-personal2/x/'
+                elif case == 'claude instance':
+                    extra['_claude_instances'] = [name + '/.claude', name + '/.claude-per2']
+                else:
+                    extra['claude_extra_config_dirs'] = [name + '/.claude-per2.unused/sub']
+                with self.assertRaisesRegex(AssertionError, failed_task('SECURITY look for personal2 homes')) as caught:
+                    self._personal2_remove(directory, extra)
+                self.assertIn('refusing to remove personal2 homes', ' '.join(str(caught.exception).split()))
+                for home in ['.claude-per2', '.claude-per2.unused', '.codex-personal2', '.gemini-per2']:
+                    self.assertTrue((directory / home / 'keep').is_dir())
+
+    def test_personal2_probe_counts_user_data_by_name_and_size(self):
+        """Only names and sizes decide; each category the account's owner would lose counts, empty files do not."""
+        script = ROOT / 'roles/claude/files/personal2-homes.py'
+        project = 'tmp/0123456789abcdef0123'  # Gemini CLI's per-project directory: a hash of the project path
+        data = ['projects/p/s.jsonl', 'sessions/x.jsonl', 'history.jsonl', project + '/logs.json',
+                project + '/chats/c.json', project + '/shell_history', 'checkpoint-1.json', 'x/checkpoint-tag.json',
+                'skills/mine/SKILL.md', 'commands/c.md', 'agents/a.md', 'antigravity/brain/t.md',
+                'archived_sessions/a.jsonl', 'memories/m.md']
+        # .claude.json: Claude writes it on first launch, logged in or not; tmp/bin: Gemini CLI's ripgrep cache
+        none = ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md', 'settings.json', '.credentials.json', 'config.toml',
+                'antigravity-cli/settings.json', 'tmp/loose-file', 'tmp/bin/rg', 'tmp/0abc/x', '.claude.json',
+                'sub/.claude.json', 'projects/empty.jsonl']
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / '.gemini-per2'
+            for rel in data + none:
+                (home / rel).parent.mkdir(parents=True, exist_ok=True)
+                (home / rel).write_text('' if rel == 'projects/empty.jsonl' else 'x')
+            def found():
+                result = subprocess.run([sys.executable, '-I', str(script), str(home), '--used', name + '/.gemini'],
+                                        capture_output=True, text=True, check=True)
+                return json.loads(result.stdout)[0]['data']
+            self.assertEqual(len(found()), 13)  # per category; tmp/0abc/chats counts as chats, a checkpoint by its name
+            for rel in data:
+                (home / rel).unlink()
+            self.assertEqual(found(), [])
+            for rel in data:
+                with self.subTest(data=rel):
+                    (home / rel).write_text('x')
+                    self.assertEqual(len(found()), 1)
+                    (home / rel).unlink()
+            # a used home resolving into, onto or around a path to remove is refused with nothing printed
+            for used in [str(home), str(home) + '/', str(home / 'sub'), name]:
+                with self.subTest(used=used):
+                    result = subprocess.run([sys.executable, '-I', str(script), str(home), '--used', used],
+                                            capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, '')
+                    self.assertIn('SECURITY: refusing', result.stderr)
+
+    def test_personal2_probe_refuses_a_used_home_that_is_the_target_by_file_identity(self):
+        """On a case-insensitive filesystem (APFS) ~/.GEMINI-PER2 is ~/.gemini-per2 though the names differ."""
+        spec = importlib.util.spec_from_file_location('personal2_homes', ROOT / 'roles/claude/files/personal2-homes.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            for directory in ['.gemini-per2', '.GEMINI-PER2', '.codex-personal2', '.Codex-Personal2', '.claude']:
+                (home / directory).mkdir()
+            (home / '.gemini').symlink_to('.GEMINI-PER2')
+            folded = {}  # inode -> the inode the case-folded name shares on APFS
+            for lower, upper in [('.gemini-per2', '.GEMINI-PER2'), ('.codex-personal2', '.Codex-Personal2')]:
+                a, b = (home / lower).stat().st_ino, (home / upper).stat().st_ino
+                folded[a] = folded[b] = a
+            def samestat(left, right):
+                return folded.get(left.st_ino, left.st_ino) == folded.get(right.st_ino, right.st_ino)
+            targets = [str(home / '.gemini-per2'), str(home / '.codex-personal2')]
+            for used in [[str(home / '.gemini')], [str(home / '.Codex-Personal2/x/')]]:
+                with self.subTest(used=used):
+                    with mock.patch('os.path.samestat', samestat), self.assertRaises(SystemExit) as caught, \
+                            mock.patch('sys.stdout'):
+                        module.main(['personal2-homes'] + targets + ['--used'] + used)
+                    self.assertIn('refusing to remove personal2 homes', str(caught.exception.code))
+                    self.assertIn(used[0].rstrip('/'), str(caught.exception.code))
+            # without case folding they are different directories, and the probe goes ahead
+            with mock.patch('sys.stdout') as stdout:
+                module.main(['personal2-homes'] + targets + ['--used', str(home / '.gemini'), str(home / '.claude')])
+            self.assertTrue(stdout.write.called)
+
+    def test_claude_role_runs_personal2_removal_on_work_machines_only(self):
+        production = yaml.safe_load((ROOT / 'roles/claude/tasks/main.yml').read_text())
+        names = [task.get('name') for task in production]
+        task = production[names.index('Remove the personal2 account homes on a work machine')]
+        self.assertEqual(task['ansible.builtin.import_tasks'], 'personal2_remove.yml')
+        self.assertEqual(task['when'], "profile | default('work') != 'personal'")
+        self.assertNotIn('tags', task)  # the role's claude/agents tags: make apply CHUNK=agents runs it
+        self.assertLess(names.index('Remove the personal2 account homes on a work machine'),
+                        names.index('Create Claude instance config directories'))
+        site = yaml.safe_load((ROOT / 'site.yml').read_text())
+        claude = next(r for play in site for r in play.get('roles', []) if isinstance(r, dict) and r.get('role') == 'claude')
+        self.assertIn('agents', claude['tags'])
+        self.assertNotIn('when', claude)  # runs even with codex_enabled or antigravity_enabled off
 
     def test_codex_removes_only_the_retired_lock_install(self):
         for target in ['legacy', 'other']:
@@ -942,7 +1142,7 @@ notes && print -r -- "PWD:$PWD"
             defaults.update({'ansible_managed': 'test', 'ansible_facts': {'user_dir': name, 'system': 'Linux'},
                              'profile': 'work', 'packages_gotoolchain': 'local', 'antigravity_personal2_enabled': True,
                              # rendering only: a real work machine is refused these by pre_flight_checks
-                             'claude_personal2_instance_enabled': True,
+                             'claude_personal2_instance_enabled': True, 'codex_personal2_enabled': True,
                              'claude_runtime_config_dir': name + "/runtime path's config",
                              'claude_work_config_dir': name + "/work account's config",
                              'notes_repo_path': name + '/notes'})
@@ -984,6 +1184,7 @@ oper fourth
 owork fifth
 gper sixth
 gper2 seventh
+oper2 eighth
 print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBUS_SESSION_BUS_ADDRESS-unset}"
 ''')
             env = dict(os.environ, HOME=name, DBUS_SESSION_BUS_ADDRESS='fixture-bus', PATH=str(binary_dir) + ':' + os.environ['PATH'],
@@ -1019,6 +1220,10 @@ print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBU
                                                   '--mode=accept-edits', '--dangerously-skip-permissions', 'seventh'])
             self.assertEqual(records[6]['env']['DBUS_SESSION_BUS_ADDRESS'], 'unix:path=/dev/null')
             self.assertEqual(oct((Path(name) / '.gemini-per2').stat().st_mode & 0o777), '0o700')
+            self.assertEqual(records[7]['env']['CODEX_HOME'], name + '/.codex-personal2')
+            self.assertEqual(records[7]['args'], ['--ask-for-approval=never', '--sandbox=danger-full-access', 'eighth'])
+            self.assertNotIn('OPENAI_API_KEY', records[7]['env'])
+            self.assertEqual(oct((Path(name) / '.codex-personal2').stat().st_mode & 0o777), '0o700')
             self.assertEqual(rows[-1], 'PARENT:1:original:fixture-key:fixture-bus')
             # Only listed plugin repositories load as plugins, from any subdirectory or linked worktree.
             git_env = dict(env, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
@@ -1069,7 +1274,7 @@ print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBU
             content = config.read_text()
             self.assertNotIn('gper2()', content)  # Linux only: the Keychain would share gper's login
             defaults['ansible_facts']['system'] = 'Linux'
-            defaults['antigravity_personal2_enabled'] = False  # the default: no gper2 unless the machine opts in
+            defaults['antigravity_personal2_enabled'] = False  # a personal machine that turns gper2 off
             run_play(directory, tasks=[{'name': 'Render Linux zshrc without personal2', 'ansible.builtin.template': {
                 'src': str(ROOT / 'roles/dotfiles/templates/zshrc.j2'), 'dest': str(config), 'mode': '0600'}}],
                 variables=defaults)
@@ -1110,6 +1315,26 @@ print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBU
             for function in ['cwork()', 'owork()', 'cper2()']:
                 self.assertNotIn(function, personal)
             self.assertIn('oper()', personal)
+
+    def test_personal2_launchers_follow_profile_by_default(self):
+        """cper2, oper2 and gper2 (another person's accounts) render on personal machines only, from profile alone."""
+        for profile, system, expected in [('work', 'Linux', []), ('work', 'Darwin', []),
+                                          ('personal', 'Linux', ['cper2()', 'oper2()', 'gper2()']),
+                                          ('personal', 'Darwin', ['cper2()', 'oper2()'])]:
+            with self.subTest(profile=profile, system=system), tempfile.TemporaryDirectory() as name:
+                directory = Path(name)
+                defaults = yaml.safe_load((ROOT / 'roles/dotfiles/defaults/main.yml').read_text())
+                defaults.update({'ansible_managed': 'test', 'ansible_facts': {'user_dir': name, 'system': system},
+                                 'profile': profile, 'packages_gotoolchain': 'local', 'notes_repo_path': name + '/notes',
+                                 'claude_runtime_config_dir': name + '/.config/claude'})
+                config = directory / 'zshrc'
+                run_play(directory, tasks=[{'name': 'Render zshrc', 'ansible.builtin.template': {
+                    'src': str(ROOT / 'roles/dotfiles/templates/zshrc.j2'), 'dest': str(config), 'mode': '0600'}}],
+                    variables=defaults)
+                content = config.read_text()
+                self.assertEqual([f for f in ['cper2()', 'oper2()', 'gper2()'] if f in content], expected)
+                for word in ['per2', 'personal2'] if profile == 'work' else []:
+                    self.assertNotIn(word, content)
 
     def test_backup_legacy_links_private_state_and_external_link_rejection(self):
         with tempfile.TemporaryDirectory() as name:

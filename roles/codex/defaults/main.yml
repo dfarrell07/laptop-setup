@@ -9,6 +9,10 @@ codex_npm_prefix: "{{ ansible_facts['user_dir'] }}/.npm-global"
 codex_legacy_install_dir: "{{ ansible_facts['user_dir'] }}/.local/share/codex-cli"  # retired; removed by the role
 codex_work_config_dir: "{{ ansible_facts['user_dir'] }}/.codex"
 codex_personal_config_dir: "{{ ansible_facts['user_dir'] }}/.codex-personal"
+# oper2's home (~/.codex-personal2), another person's ChatGPT login: personal machines only (pre_flight_checks refuses
+# it on work, where the claude role deletes the home). Authoritative in group_vars/all/vars.yml.
+codex_personal2_enabled: "{{ profile | default('work') == 'personal' }}"
+codex_personal2_config_dir: "{{ ansible_facts['user_dir'] }}/.codex-personal2"
 # Re-run `codex login --with-api-key` for the work home even when it is already in API-key mode (key rotation).
 codex_api_key_rotate: false
 # Empty: no `model` key, so Codex uses each account's own default, which it keeps on that account's newest model.
@@ -17,7 +21,7 @@ codex_api_key_rotate: false
 codex_work_model: ""
 codex_work_reasoning_effort: medium
 codex_personal_model: ""
-codex_personal_reasoning_effort: high
+codex_personal_reasoning_effort: high  # oper2 (personal2) uses the personal model and effort too
 # Applied to config.toml on every run (other keys stay user-owned), so Codex sessions started without the owork/oper
 # launchers (which pass the same values as flags) do not ask for approval either.
 codex_approval_policy: never  # untrusted | on-request | never

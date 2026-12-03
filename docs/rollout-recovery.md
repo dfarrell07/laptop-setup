@@ -134,7 +134,7 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
   `.config/tmux/tmux.conf` also keep a copy beside them named `<file>.<pid>.<date>@<time>~`. Unmanaged git template hooks and
   `environment.d` files the role moved aside are in `~/.local/state/laptop-setup/quarantine/` (move them back, dropping the
   timestamp suffix). One-way steps: `~/.gitconfig` and `~/.tmux.conf` are moved to `<file>.pre-xdg-migration` (move back if
-  wanted) and a stock `~/.oh-my-zsh` is deleted (re-clone it). The chunk also adds the `cwork`/`cper`/`cper2` launchers (and `gper2` when opted in) to
+  wanted) and a stock `~/.oh-my-zsh` is deleted (re-clone it). The chunk also adds the `cwork`/`cper` launchers (and, on `profile: personal` only, `cper2`/`oper2`/`gper2`) to
   `~/.zshrc` (the managed `~/.bashrc` does not source `~/.config/zsh/local.zsh`, so until `login_shell` makes zsh the shell,
   run `source ~/.config/zsh/local.zsh` in bash for functions defined there) and switches the SSH agent:
   `systemctl --user unmask gcr-ssh-agent.socket gcr-ssh-agent.service`, `systemctl --user disable --now ssh-agent`,
@@ -217,13 +217,23 @@ open until you are done. To undo:
   only warn, [chrome.md](chrome.md#agents-and-the-browser)). Claude's sandbox settings are not mapped: check `jq .sandbox ~/.claude/settings.json` (`enabled` follows
   `claude_sandbox_enabled`). `make smoke-test` also reports `claude-remote-control` (every launcher passes `--remote-control`
   and `~/.claude` and `~/.claude-per2` have `remoteControlAtStartup` set, seeded where it was missing; it also depends on the dotfiles chunk). Antigravity has no mapped check: run `agy --version` and `ls -l ~/.gemini*/GEMINI.md`.
+- **personal2 accounts, `profile: work`: DELETED, no undo.** On a work machine the chunk deletes `~/.claude-per2`,
+  `~/.codex-personal2` and `~/.gemini-per2` (cper2, oper2 and gper2: another person's accounts) and their `.unused`
+  copies, logins included, and prints what it removed. A home that is a symlink loses the link only, and a home this
+  machine uses that resolves into one (a symlink, nesting or a case-only name difference) stops the run. A home
+  holding conversations, sessions, memory, history, logs, checkpoints, or its own skills, commands or agents stops the
+  run before anything is deleted, until `personal2_remove_with_data: true` is in `config.yml` (remove the key
+  afterwards). There is no undo: the data is gone unless you copied the home elsewhere first (`cp -a`; `make backup`
+  keeps only part of `~/.claude-per2` and none of the other two). The dotfiles chunk drops the `cper2`,
+  `oper2` and `gper2` launchers there. Smoke check `personal2-homes` FAILs on a work machine while any home or
+  launcher is left, and on a personal machine WARNs while an enabled account's home is missing.
 - **Retired:** the chunk deletes `~/.config/claude-sessions/machine` (and the directory once empty), which only the dropped
   session launcher read; nothing to undo.
 - **Undo:** per instance, restore the oldest `~/.claude*/settings.json.bak-<timestamp>` (written by the merge, which keeps every backup);
   if the instance had no `settings.json` before the chunk, delete `settings.json` instead (the backup then holds only the seeded file),
   and delete instance directories the chunk created (for example `~/.claude-per2`). The replaced `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` and
   legacy `settings.local.json` are only in the `make backup` directory if you ran it before the chunk. Uninstall Codex with
-  `npm uninstall -g @openai/codex` (from `~/.npm-global`), delete the seeded `config.toml` and managed `AGENTS.md` in `~/.codex` and `~/.codex-personal` (keep the directories: they
+  `npm uninstall -g @openai/codex` (from `~/.npm-global`), delete the seeded `config.toml` and managed `AGENTS.md` in `~/.codex`, `~/.codex-personal` and `~/.codex-personal2` (keep the directories: they
   also hold the Codex login and history), `~/.gemini*/GEMINI.md`, `~/.local/bin/agy` if the chunk installed it, `~/.gemini-per2` if the
   chunk created it (keep `~/.gemini`: it holds the login), `~/.config/claude/` and `~/.config/user-tmpfiles.d/claude-privacy.conf`. Jira:
   `acli jira auth logout` and delete `~/.config/laptop-setup/acli-token.sha256` and `acli-token-configured` there. If `claude_queue_enabled` was on:

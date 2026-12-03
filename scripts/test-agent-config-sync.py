@@ -111,7 +111,8 @@ class AgentConfigSyncTests(unittest.TestCase):
             plays.append({'hosts': 'localhost', 'gather_facts': False,
                           'vars': dict(common, role_path=str(ROOT / 'roles/codex'),
                                        codex_work_config_dir=self.homes['codex'][0],
-                                       codex_personal_config_dir=self.homes['codex'][1]),
+                                       codex_personal_config_dir=self.homes['codex'][1],
+                                       _codex_homes=self.homes['codex']),
                           'tasks': tasks_named('codex', ['Deploy global Codex working agreements'] + sync)})
         if antigravity:
             plays.append({'hosts': 'localhost', 'gather_facts': False,

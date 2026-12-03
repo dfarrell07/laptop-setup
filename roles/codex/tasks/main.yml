@@ -12,6 +12,7 @@
     - "{{ codex_legacy_install_dir }}"
     - "{{ codex_work_config_dir }}"
     - "{{ codex_personal_config_dir }}"
+    - "{{ codex_personal2_config_dir }}"
 
 - name: Validate resolved Codex paths before modifying account data
   ansible.builtin.command:
@@ -36,6 +37,7 @@
       - "{{ codex_legacy_install_dir }}"
       - "{{ codex_work_config_dir }}"
       - "{{ codex_personal_config_dir }}"
+      - "{{ codex_personal2_config_dir }}"
   changed_when: false
   check_mode: false
 
@@ -56,14 +58,20 @@
       - codex_sandbox_mode in ['read-only', 'workspace-write', 'danger-full-access']
     fail_msg: codex_approval_policy or codex_sandbox_mode has an unknown value.
 
+# oper2's home (personal2, another person's login) only on personal machines; on work machines the claude role
+# deletes it (roles/claude/tasks/personal2_remove.yml).
+- name: Set the Codex account homes this machine manages
+  ansible.builtin.set_fact:
+    _codex_homes: >-
+      {{ [codex_work_config_dir, codex_personal_config_dir]
+         + ([codex_personal2_config_dir] if codex_personal2_enabled | bool else []) }}
+
 - name: Create private Codex account directories
   ansible.builtin.file:
     path: "{{ item }}"
     state: directory
     mode: "0700"
-  loop:
-    - "{{ codex_work_config_dir }}"
-    - "{{ codex_personal_config_dir }}"
+  loop: "{{ _codex_homes }}"
 
 - name: Seed portable Codex settings without replacing user configuration
   ansible.builtin.template:
@@ -71,9 +79,7 @@
     dest: "{{ item }}/config.toml"
     mode: "0600"
     force: false
-  loop:
-    - "{{ codex_work_config_dir }}"
-    - "{{ codex_personal_config_dir }}"
+  loop: "{{ _codex_homes }}"
 
 # Top-level keys only: a same-named key inside a [table] (for example [profiles.x]) is left alone.
 - name: Apply Codex approval and sandbox settings (top-level config.toml keys)
@@ -101,9 +107,7 @@
   failed_when: >-
     _codex_keys.rc != 0 and (codex_approval_policy != 'never' or codex_sandbox_mode != 'danger-full-access')
   check_mode: false
-  loop:
-    - "{{ codex_work_config_dir }}"
-    - "{{ codex_personal_config_dir }}"
+  loop: "{{ _codex_homes }}"
   loop_control:
     label: "{{ item | basename }}"
 
@@ -117,22 +121,18 @@
   loop_control:
     label: "{{ item.item | basename }}"
 
-- name: Pre-trust managed repos in both Codex homes
+- name: Pre-trust managed repos in every Codex home
   ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/agent_trust.yml"
   vars:
     _agent_trust_kind: codex
-    _agent_trust_files:
-      - "{{ codex_work_config_dir }}/config.toml"
-      - "{{ codex_personal_config_dir }}/config.toml"
+    _agent_trust_files: "{{ _codex_homes | map('regex_replace', '$', '/config.toml') | list }}"
 
 - name: Deploy global Codex working agreements (managed by Ansible; edits are overwritten each run)
   ansible.builtin.template:
     src: "{{ role_path }}/../common/templates/agent-baseline.md.j2"
     dest: "{{ item }}/AGENTS.md"
     mode: "0600"
-  loop:
-    - "{{ codex_work_config_dir }}"
-    - "{{ codex_personal_config_dir }}"
+  loop: "{{ _codex_homes }}"
 
 # One Codex install: the npm global prefix (~/.npm-global, which the dotfiles role sets in ~/.npmrc and puts on PATH).
 # Codex's own update prompt suggests `npm install -g @openai/codex`, which lands in the same prefix, so the launchers
@@ -364,6 +364,6 @@
       - roles/common/templates/laptop-agent-config-sync.plist.j2
       - roles/common/files/agent-trust.py
       - roles/common/tasks/agent_trust.yml
-    _agent_sync_targets:
-      - {dest: "{{ codex_work_config_dir }}/AGENTS.md", parts: [roles/common/files/agent-baseline.md]}
-      - {dest: "{{ codex_personal_config_dir }}/AGENTS.md", parts: [roles/common/files/agent-baseline.md]}
+    _agent_sync_targets: >-
+      {{ _codex_homes | map('regex_replace', '$', '/AGENTS.md') | map('community.general.dict_kv', 'dest')
+         | map('combine', {'parts': ['roles/common/files/agent-baseline.md']}) | list }}

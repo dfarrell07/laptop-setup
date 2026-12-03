@@ -104,6 +104,11 @@
   changed_when: false
   check_mode: false
 
+# The personal2 accounts (Claude, Codex and agy) are another person's: a work machine keeps none of their homes.
+- name: Remove the personal2 account homes on a work machine
+  ansible.builtin.import_tasks: personal2_remove.yml
+  when: profile | default('work') != 'personal'
+
 # --- Install Claude Code ---
 - name: Check if Claude Code is installed
   ansible.builtin.command:
