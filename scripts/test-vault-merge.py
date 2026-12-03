@@ -367,6 +367,10 @@ vault_rh_git_key: ''
         python = self.dir / 'bin/python3'
         python.write_text('#!/bin/sh\nexec "$TEST_PYTHON" "$@"\n')
         python.chmod(0o700)
+        # The Makefile puts Homebrew first on PATH on macOS, where its python3 has no ansible: the recipe then falls
+        # back to .venv/bin/python3 in this copy, so that is the same shim
+        (self.dir / '.venv/bin').mkdir(parents=True)
+        shutil.copy2(python, self.dir / '.venv/bin/python3')
         env = dict(self.env, PATH=str(self.dir / 'bin') + os.pathsep + os.environ['PATH'],
                    TEST_PYTHON=sys.executable)
         (self.dir / 'group_vars/all').mkdir(parents=True)
