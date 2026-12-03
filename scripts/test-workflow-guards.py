@@ -122,10 +122,23 @@ class WorkflowGuardTests(unittest.TestCase):
             # Comments may name a test suite or another role; only code and data can make the scenario read a path
             text = '\n'.join(re.sub(r'(^|\s)#.*', '', line)
                               for line in path.read_text(encoding='utf-8', errors='replace').splitlines())
-            for name in [f'roles/{r}/' for r in roles] + [f'molecule/{s}/' for s in scenarios] + ['scripts/test-',
-                                                                                              'run-tests.py']:
+            for name in ([f'roles/{r}/' for r in roles] + [f'molecule/{s}/' for s in scenarios]
+                         + [f'../{s}/' for s in scenarios] + ['scripts/test-', 'run-tests.py']):
                 with self.subTest(source=str(path.relative_to(ROOT)), reference=name):
                     self.assertNotIn(name, text, 'the macOS scenario reads this path: remove it from MACOS_SKIP_PATHS')
+            # A role named bare: `role: x`, include_role/import_role `name: x`, a meta dependency `- x` or `[x, ...]`
+            for role in roles:
+                bare = (rf'(?m)(?:\b(?:role|name)\s*:\s*["\']?{role}["\']?\s*(?:$|[,}}])'
+                        rf'|^\s*-\s*["\']?{role}["\']?\s*$|\bdependencies\s*:\s*\[[^\]]*\b{role}\b)')
+                with self.subTest(source=str(path.relative_to(ROOT)), role=role):
+                    self.assertNotRegex(text, bare, 'the macOS scenario runs this role: remove it from MACOS_SKIP_PATHS')
+
+    def test_repository_scripts_run_after_the_security_checks(self):
+        """A step running a large repository script could rewrite $GITHUB_PATH or a downloaded tool for later steps."""
+        names = [step['name'] for step in JOBS['repository-guards']['steps']]
+        late = [i for i, name in enumerate(names) if re.search(r'preflight|smoke-test|queue poller', name)]
+        self.assertEqual(len(late), 3)
+        self.assertEqual(late, list(range(len(names) - 3, len(names))), 'run these after every security check')
 
     def test_hook_reads_and_documentation_are_allowed_but_writes_fail(self):
         script = step_run('repository-guards', 'Git Config Guards — Validate hook files for git config modifications')
