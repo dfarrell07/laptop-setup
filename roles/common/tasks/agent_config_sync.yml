@@ -191,6 +191,7 @@
         argv: ["{{ _agent_sync_home }}/.local/bin/laptop-agent-config-sync"]
       environment:
         HOME: "{{ _agent_sync_home }}"  # the home this apply targets, as the timer's run sees it
+      timeout: 120  # git's low-speed limit does not cover a connect that hangs; the script's trap frees its lock
       register: _agent_sync_run
       changed_when: "_agent_sync_run.stderr is search(' [1-9][0-9]* of [0-9]+ files updated')"
       failed_when: false
@@ -202,6 +203,28 @@
           WARNING: laptop-agent-config-sync failed (the hourly run retries):
           {{ _agent_sync_run.stderr_lines | default([]) | last | default('no output') }}
       when: not ansible_check_mode and _agent_sync_run.rc | default(0) != 0
+
+    - name: Read the checkout's branch for the agent instruction sync
+      ansible.builtin.command:
+        argv: [git, rev-parse, --abbrev-ref, HEAD]
+        chdir: "{{ role_path }}/../.."
+      register: _agent_sync_checkout_branch
+      changed_when: false
+      failed_when: false
+      check_mode: false  # read-only
+
+    # Instruction text follows the sync branch, so text being tried on another branch is replaced by this run
+    - name: Note that instruction text from this branch was replaced by the sync branch's
+      ansible.builtin.debug:
+        msg: >-
+          NOTE: this apply ran from {{ _agent_sync_checkout_branch.stdout | default('?') }}, but agent instruction
+          files follow {{ _agent_sync_branch }} (hourly and at each apply), so their text is {{ _agent_sync_branch }}'s.
+          To try instruction text from a branch, set agent_config_sync_enabled: false in config.yml while testing.
+      when:
+        - not ansible_check_mode
+        - _agent_sync_role == 'claude'
+        - _agent_sync_checkout_branch.rc | default(1) == 0
+        - _agent_sync_checkout_branch.stdout != _agent_sync_branch
 
 - name: Remove the agent instruction sync when turned off
   when:
