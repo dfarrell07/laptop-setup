@@ -219,8 +219,9 @@ jobs:
     # Former jobs Shell Checks, Vault Encryption Check, Script Integrity Check, Collections Integrity Check, Git
     # Config Guards, GPG Signature Verification, Secret Detection, Galaxy Collections Runtime Verification,
     # Collections Upstream Source Verification and Workflow Security, none of which needs ci-setup. Each step is
-    # prefixed with its former job name and runs even when an earlier one failed. Workflow Security comes last:
-    # it downloads its tools into the checkout.
+    # prefixed with its former job name and runs even when an earlier one failed. The three steps that run large
+    # repository scripts (preflight.sh, smoke-test.sh, make test-poller) come last, so an edit to them cannot change
+    # $GITHUB_PATH, $GITHUB_ENV or the downloaded tools before the security checks run.
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -300,48 +301,6 @@ jobs:
               sys.exit(1)
           print('✓ All hooks passed structural integrity validation')
           SUBPYEOF
-
-      - name: Shell Checks — Validate preflight JSON output
-        if: ${{ !cancelled() }}
-        run: |
-          # Exit 0 = pass, 1 = findings (valid JSON still emitted); anything else is a crash.
-          rc=0
-          out=$(bash scripts/preflight.sh --json 2>/dev/null) || rc=$?
-          if [ "$rc" -gt 1 ]; then
-            echo "::error::preflight.sh crashed with exit code $rc"
-            exit 1
-          fi
-          printf '%s' "$out" | python3 -c '
-          import json, sys
-          d = json.load(sys.stdin)
-          assert isinstance(d, dict), "top level must be an object"
-          assert isinstance(d.get("checks"), list) and d["checks"], "missing or empty checks"
-          for c in d["checks"]:
-              assert {"name", "status", "detail"} <= set(c), "malformed check entry"
-          '
-
-      - name: Shell Checks — Validate smoke-test JSON output
-        if: ${{ !cancelled() }}
-        run: |
-          # Exit 0 = pass, 1 = findings (valid JSON still emitted); anything else is a crash.
-          rc=0
-          out=$(bash scripts/smoke-test.sh --user-only --json 2>/dev/null) || rc=$?
-          if [ "$rc" -gt 1 ]; then
-            echo "::error::smoke-test.sh crashed with exit code $rc"
-            exit 1
-          fi
-          printf '%s' "$out" | python3 -c '
-          import json, sys
-          d = json.load(sys.stdin)
-          assert isinstance(d, dict), "top level must be an object"
-          assert isinstance(d.get("results"), list) and d["results"], "missing or empty results"
-          for c in d["results"]:
-              assert {"name", "status", "detail"} <= set(c), "malformed check entry"
-          '
-
-      - name: Shell Checks — Run the queue poller helper tests
-        if: ${{ !cancelled() }}
-        run: make test-poller
 
       - name: Vault Encryption Check — Ensure vault files are encrypted
         if: ${{ !cancelled() }}
@@ -639,6 +598,48 @@ jobs:
       - name: Workflow Security — Run zizmor
         if: ${{ !cancelled() }}
         run: ./zizmor .github/
+
+      - name: Shell Checks — Validate preflight JSON output
+        if: ${{ !cancelled() }}
+        run: |
+          # Exit 0 = pass, 1 = findings (valid JSON still emitted); anything else is a crash.
+          rc=0
+          out=$(bash scripts/preflight.sh --json 2>/dev/null) || rc=$?
+          if [ "$rc" -gt 1 ]; then
+            echo "::error::preflight.sh crashed with exit code $rc"
+            exit 1
+          fi
+          printf '%s' "$out" | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          assert isinstance(d, dict), "top level must be an object"
+          assert isinstance(d.get("checks"), list) and d["checks"], "missing or empty checks"
+          for c in d["checks"]:
+              assert {"name", "status", "detail"} <= set(c), "malformed check entry"
+          '
+
+      - name: Shell Checks — Validate smoke-test JSON output
+        if: ${{ !cancelled() }}
+        run: |
+          # Exit 0 = pass, 1 = findings (valid JSON still emitted); anything else is a crash.
+          rc=0
+          out=$(bash scripts/smoke-test.sh --user-only --json 2>/dev/null) || rc=$?
+          if [ "$rc" -gt 1 ]; then
+            echo "::error::smoke-test.sh crashed with exit code $rc"
+            exit 1
+          fi
+          printf '%s' "$out" | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          assert isinstance(d, dict), "top level must be an object"
+          assert isinstance(d.get("results"), list) and d["results"], "missing or empty results"
+          for c in d["results"]:
+              assert {"name", "status", "detail"} <= set(c), "malformed check entry"
+          '
+
+      - name: Shell Checks — Run the queue poller helper tests
+        if: ${{ !cancelled() }}
+        run: make test-poller
 
   node-lint:
     name: Node Lint
