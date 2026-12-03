@@ -480,6 +480,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     keeps the height free at the top
 #   desktop_macos_borders: (aerospace)   (group_vars/all/vars.yml) — JankyBorders focused-window border, in the
 #     desktop_bar_* workspace colors; desktop_macos_border_width: 4.0
+#   desktop_macos_focus_follows_mouse: true  (roles/desktop/defaults) — AeroSpace focuses the window under the pointer,
+#     as sway does; false if menu-bar popovers or screenshot area selection lose focus to it
 #   desktop_macos_defaults: [list]       (roles/desktop/defaults) — user-space `defaults write` list (key repeat, Dock,
 #     screenshots, appearance)
 #   desktop_wm_font_family: "DejaVu Sans Mono"  (roles/desktop/defaults) — WM status-bar font

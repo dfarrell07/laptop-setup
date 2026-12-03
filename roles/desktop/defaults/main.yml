@@ -343,6 +343,8 @@ desktop_macos_bar_font_size: 13.0  # macOS points render smaller than Linux ones
 # Focused-window border like sway/i3's (JankyBorders): the focused workspace color, the others in the active one
 desktop_macos_borders: "{{ desktop_environment | default('') == 'aerospace' }}"  # mirror; authoritative in group_vars/all/vars.yml
 desktop_macos_border_width: 4.0
+# AeroSpace's focus-follows-mouse (sway's default): hovering a window focuses it
+desktop_macos_focus_follows_mouse: true
 # launchd labels <prefix>.sketchybar and <prefix>.borders
 desktop_macos_agent_prefix: com.laptop-setup  # mirror; authoritative in group_vars/all/vars.yml
 desktop_macos_defaults:
