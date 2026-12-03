@@ -24,17 +24,34 @@
     - "{{ ansible_facts['user_dir'] }}/.cache"
 
 # Machine facts for tools that run outside Ansible (claude-skills' delegate keeps the personal2 accounts, another
-# person's, to personal machines). Not secret; readers treat a missing or unreadable file as profile: work.
+# person's, to personal machines; agent-start keeps work pairs to work machines). Not secret; readers treat a missing
+# or unreadable file as profile: work.
 - name: Ensure the machine facts directory exists
   ansible.builtin.file:
     path: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup"
     state: directory
     mode: "0755"
 
+# delegate --group auto reads the owners too: a repo with any remote matching work_orgs (an org, host/org, or a bare
+# host.tld) holds work data; one whose owners are all in personal_owners (GitHub logins) holds personal data. Matched
+# case-insensitively; both keys are always written as lists (agent_* in group_vars/all/vars.yml).
+- name: Assert the data-class owner lists are lists of names
+  ansible.builtin.assert:
+    that:
+      - item is sequence and item is not string and item is not mapping
+      - item | select('string') | select('match', '^\\S+$') | list | length == item | length
+    fail_msg: >-
+      agent_work_orgs and agent_personal_owners must be lists of non-empty names without whitespace (got {{ item }}).
+  loop:
+    - "{{ agent_work_orgs | default([]) }}"
+    - "{{ agent_personal_owners | default([]) }}"
+
 - name: Record the machine profile for runtime tools
   ansible.builtin.copy:
     dest: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/machine.json"
-    content: "{{ {'profile': profile | default('work')} | to_nice_json }}\n"
+    content: |
+      {{ {'profile': profile | default('work'), 'work_orgs': agent_work_orgs | default([]),
+          'personal_owners': agent_personal_owners | default([])} | to_nice_json }}
     mode: "0644"
 
 - name: Ensure Linux-only prerequisite directories exist
