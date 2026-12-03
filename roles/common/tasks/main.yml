@@ -32,26 +32,32 @@
     state: directory
     mode: "0755"
 
-# delegate --group auto reads the owners too: a repo with any remote matching work_orgs (an org, host/org, or a bare
-# host.tld) holds work data; one whose owners are all in personal_owners (GitHub logins) holds personal data. Matched
-# case-insensitively; both keys are always written as lists (agent_* in group_vars/all/vars.yml).
+# delegate --group auto reads the owners too: a repo with any remote matching work_orgs (an org, host/org,
+# host/group/subgroup or a bare host.tld) holds work data; one whose owners are all in personal_owners (GitHub logins)
+# holds personal data. Lowercased, since matching ignores case; every key is always written as a list (agent_* in
+# group_vars/all/vars.yml). work_dirs are the folders git's includeIf gives the work identity (gitconfig.j2): ~/src/<d>
+# for each dotfiles_work_src_dirs entry, on a work machine.
 - name: Assert the data-class owner lists are lists of names
   ansible.builtin.assert:
     that:
-      - item is sequence and item is not string and item is not mapping
-      - item | select('string') | select('match', '^\\S+$') | list | length == item | length
-    fail_msg: >-
-      agent_work_orgs and agent_personal_owners must be lists of non-empty names without whitespace (got {{ item }}).
+      - item.value is sequence and item.value is not string and item.value is not mapping
+      - item.value | select('string') | select('match', '^[^\\s\\x00-\\x1f\\x7f]+$') | list | length == item.value | length
+    fail_msg: "{{ item.name }} must be a list of non-empty names without whitespace (got {{ item.value }})."
   loop:
-    - "{{ agent_work_orgs | default([]) }}"
-    - "{{ agent_personal_owners | default([]) }}"
+    - {name: agent_work_orgs, value: "{{ agent_work_orgs | default([]) }}"}
+    - {name: agent_personal_owners, value: "{{ agent_personal_owners | default([]) }}"}
+  loop_control:
+    label: "{{ item.name }}"
 
 - name: Record the machine profile for runtime tools
   ansible.builtin.copy:
     dest: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/machine.json"
     content: |
-      {{ {'profile': profile | default('work'), 'work_orgs': agent_work_orgs | default([]),
-          'personal_owners': agent_personal_owners | default([])} | to_nice_json }}
+      {{ {'profile': profile | default('work'), 'work_orgs': agent_work_orgs | default([]) | map('lower') | list,
+          'personal_owners': agent_personal_owners | default([]) | map('lower') | list,
+          'work_dirs': (dotfiles_work_src_dirs | default([]) if profile | default('work') == 'work' else [])
+                       | map('regex_replace', '[^a-zA-Z0-9_-]', '') | select | map('regex_replace', '^',
+                         ansible_facts['user_dir'] ~ '/src/') | list} | to_nice_json }}
     mode: "0644"
 
 - name: Ensure Linux-only prerequisite directories exist
