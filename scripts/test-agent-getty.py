@@ -25,7 +25,7 @@ VARS_FILES = ['default.config.yml', 'group_vars/all/vars.yml', 'roles/dotfiles/d
 TASKS = ROOT / 'roles/claude/tasks/agent_getty.yml'
 
 
-def play(out, tasks, extra=None):
+def play(out, tasks, extra=None, check=False):
     """Run tasks on localhost with the role's vars; returns the CompletedProcess."""
     book = [{'hosts': 'localhost', 'gather_facts': True, 'gather_subset': ['min'],
              'vars_files': [str(ROOT / p) for p in VARS_FILES], 'tasks': tasks}]
@@ -33,7 +33,8 @@ def play(out, tasks, extra=None):
     path.write_text(yaml.safe_dump(book))
     extra_file = path.with_suffix('.json')  # extra vars: they outrank vars_files, as config.yml does
     extra_file.write_text(json.dumps(extra or {}))
-    return subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', '-e', f'@{extra_file}', str(path)], cwd=ROOT,
+    return subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', '-e', f'@{extra_file}', str(path),
+                           *(['--check'] if check else [])], cwd=ROOT,
                           env=dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')),
                           capture_output=True, text=True, timeout=180)
 
@@ -99,21 +100,33 @@ class AgentGettyTests(unittest.TestCase):
             shims = Path(name) / 'no-browser'
             # exits 9 unless the stand-ins come first on PATH and refuse
             stub.write_text('#!/bin/sh\nfor b in open xdg-open sensible-browser; do case $(command -v "$b") in '
-                            '*/no-browser/"$b") "$b" https://example.invalid 2>/dev/null && exit 9 ;; *) exit 9 ;; esac; done\n'
+                            '*/no-browser/"$b") "$b" https://example.invalid 2>/dev/null && exit 9 ;; '
+                            f'*) echo "browser $b" >>{log}; exit 9 ;; esac; done\n'
                             'printf "%s|%s|%s|%s\\n" "$1 $2" "${DISPLAY-unset}" "${WAYLAND_DISPLAY-unset}" '
                             f'"${{BROWSER-unset}}" >>{log}\n'
                             'echo "Daemon status: inactive"; echo "Instance name: testhost-agy-personal"\n')
             stub.chmod(0o755)
 
-            def run(pairs):
+            def run(pairs, check=False, container=False):
                 log.unlink(missing_ok=True)
-                result = play(name, block, {'antigravity_bin_dir': name, 'system_is_container': False,
+                result = play(name, block, {'antigravity_bin_dir': name, 'system_is_container': container,
                                               'agent_getty_pairs': pairs, 'agent_getty_host': 'testhost',
                                               '_getty_agy_marker': str(marker), '_claude_no_browser_dir': str(shims),
-                                              '_claude_no_browser_commands': DEFAULTS['_claude_no_browser_commands']})
+                                              '_claude_no_browser_commands': DEFAULTS['_claude_no_browser_commands']},
+                              check=check)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 return log.read_text().splitlines() if log.exists() else []
 
+            # make check before the stand-ins exist: it only simulates them, so agy (a real browser on macOS) never runs
+            self.assertEqual(run(['agy/personal'], check=True), [])
+            self.assertFalse(shims.exists())
+            # a container gets the stand-ins (agent-start refuses agy without them) but no daemon
+            self.assertEqual(run(['agy/personal'], container=True), [])
+            self.assertTrue((shims / 'xdg-open').exists())
+            # one stand-in not executable (PATH lookup would skip it): make check still never runs agy
+            (shims / 'sensible-browser').chmod(0o644)
+            self.assertEqual(run(['agy/personal'], check=True), [])
+            shutil.rmtree(shims)
             self.assertEqual(run(['agy/personal']), ['remote-control status|||/bin/false',
                                                      'remote-control start|||/bin/false'])
             self.assertTrue(marker.exists())

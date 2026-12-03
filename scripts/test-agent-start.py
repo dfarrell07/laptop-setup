@@ -84,7 +84,7 @@ class AgentStartTests(unittest.TestCase):
             'claude_default_config_dir': str(homes / 'claude'), 'claude_work_config_dir': str(homes / 'claude-work'),
             'claude_runtime_config_dir': str(homes / 'runtime'), 'codex_work_config_dir': str(homes / 'codex'),
             'codex_personal_config_dir': str(homes / 'codex personal'),
-            '_claude_no_browser_dir': str(cls.out / 'no-browser')})
+            '_claude_no_browser_dir': str(cls.out / 'no-browser'), '_claude_agent_tmpdir': str(cls.out / 'agent tmp')})
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
 
@@ -478,6 +478,18 @@ class AgentStartTests(unittest.TestCase):
                      'CLAUDECODE', 'TMUX', 'AGENT_START_SETTLE'):
             self.assertNotIn(gone, env)
         self.assertEqual(env['HOME'], str(self.home))
+        # Linux (uname stub): temp files on disk under the agent temp root, not the caller's TMPDIR
+        self.assertEqual(env['TMPDIR'], str(self.out / 'agent tmp'))
+
+    def test_linux_refuses_to_start_without_the_agent_temp_root(self):
+        blocker = self.out / 'agent tmp'
+        shutil.rmtree(blocker, ignore_errors=True)
+        blocker.write_text('not a directory')
+        self.addCleanup(blocker.unlink)
+        result = self.start(*self.run_args())
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('cannot create the agent temp root', result.stderr)
+        self.assertFalse((self.home / 'calls').exists())  # no harness started
 
     def test_the_tmux_server_holds_only_allowlisted_variables(self):
         # a new window (C-b c) gets the server's global environment, whichever way the server started

@@ -33,16 +33,21 @@ trap 'rm -f -- "$ref"' EXIT
 if $darwin; then touch -t "$(date -r "$cutoff" +%Y%m%d%H%M.%S)" "$ref"; else touch -d "@$cutoff" "$ref"; fi || exit 1
 
 # Working directories of running processes, one array element each (a name may hold a newline). Only this user's are
-# readable, which are the ones that matter. macOS: lsof, best effort.
-cwds=()
-if $darwin; then
-  while IFS= read -r line; do [[ $line == n/* ]] && cwds+=("${line#n}"); done < <(lsof -a -d cwd -Fn 2>/dev/null)
-else
-  for link in /proc/[0-9]*/cwd; do
-    cwd=$(readlink -- "$link" 2>/dev/null && printf x) || continue
-    cwds+=("${cwd%$'\n'x}")
-  done
-fi
+# readable, which are the ones that matter. macOS: lsof, best effort. Read again just before each removal, since a
+# process can enter an old unit while a long scan runs.
+read_cwds() {
+  local line link cwd
+  cwds=()
+  if $darwin; then
+    while IFS= read -r line; do [[ $line == n/* ]] && cwds+=("${line#n}"); done < <(lsof -a -d cwd -Fn 2>/dev/null)
+  else
+    for link in /proc/[0-9]*/cwd; do
+      cwd=$(readlink -- "$link" 2>/dev/null && printf x) || continue
+      cwds+=("${cwd%$'\n'x}")
+    done
+  fi
+}
+read_cwds
 
 # Live Claude sessions: ~/.claude*/sessions/<pid>.json names the session and its process (pid, procStart). Only the
 # *.json files are read; the same directory holds key files. On Linux procStart must match the process's start time
@@ -121,6 +126,8 @@ consider() {
   [[ -e $unit || -L $unit ]] || return 0
   [[ ! -L $unit ]] && other_fs "$unit" && return 0
   recent "$unit" && return 0
+  in_use "$unit" && return 0
+  read_cwds
   in_use "$unit" && return 0
   if remove "$unit"; then echo "removed $unit"; else echo "agent-tmp-clean: could not remove $unit" >&2; rc=1; fi
 }

@@ -183,6 +183,13 @@
         path: "{{ _getty_agy_bin }}"
       register: _getty_agy_installed
 
+    # make check simulates the stand-ins above: until they exist and run, the probe would reach the real open (macOS)
+    - name: Check for the no-browser stand-ins
+      ansible.builtin.stat:
+        path: "{{ _claude_no_browser_dir }}/{{ item }}"
+      loop: "{{ _claude_no_browser_commands }}"
+      register: _getty_no_browser
+
     - name: Check whether agent-getty started the Antigravity daemon
       ansible.builtin.stat:
         path: "{{ _getty_agy_marker }}"
@@ -199,6 +206,9 @@
       when:
         - _getty_agy_installed.stat.exists
         - "'agy/personal' in agent_getty_pairs or _getty_agy_marked.stat.exists"
+        # every one an executable file: PATH lookup skips anything else and finds the real launcher
+        - _getty_no_browser.results | map(attribute='stat') | selectattr('isreg', 'defined') | selectattr('isreg')
+          | selectattr('executable') | list | length == _claude_no_browser_commands | length
 
     - name: Start the Antigravity remote-control daemon
       ansible.builtin.command:

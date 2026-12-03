@@ -77,8 +77,8 @@ temp to `~/tmp/t` on disk, for agents only:
 - The root stays short because Claude Code is reported to put sandboxed commands' temp files back in `/tmp` when
   `<root>/claude-<uid>` exceeds 44 bytes (unverified; the role asserts the limit). With `claude_sandbox_enabled`,
   the sandbox mounts `TMPDIR` read-only on Fedora with or without this change.
-- `owork`, `oper`, `gper` and `gper2` export `TMPDIR` for the agent they start (Linux), and `agent-getty@.service`
-  sets it for its pairs.
+- `owork`, `oper`, `gper` and `gper2` export `TMPDIR` for the agent they start (Linux), `agent-getty@.service`
+  sets it for its pairs, and `agent-start` for the sessions it starts.
 - Unchanged: owner shells, browsers and the session (no `environment.d` entry), make targets and Ansible
   (`scripts/verify-ansible-args.sh` unsets `TMPDIR` on purpose and `ansible.cfg` pins its temp to `/tmp`), and the
   queue poller's own files (`PrivateTmp`). On macOS `TMPDIR` is left alone: the per-user one is on disk already, and

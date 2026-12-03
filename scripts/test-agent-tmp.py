@@ -223,6 +223,26 @@ class CleanupScriptTests(unittest.TestCase):
         self.assertTrue(stuck.exists())
         self.assertFalse(gone.exists())
 
+    @unittest.skipIf(sys.platform == 'darwin', 'PATH is pinned to the system tools there')
+    def test_a_process_that_enters_a_unit_during_the_scan_keeps_it(self):
+        late = self.make_unit('late')
+        bin_dir = self.base / 'bin'
+        bin_dir.mkdir()
+        pid_file = self.base / 'late.pid'
+        # a fake find: while the unit's age is checked, a process starts working in it
+        (bin_dir / 'find').write_text(
+            f'#!/bin/bash\nif [ "$1" = {late} ] && [ ! -e {pid_file} ]; then\n'
+            f'  (cd "$1" && exec sleep 120) </dev/null >/dev/null 2>&1 & echo $! > {pid_file}\nfi\n'
+            f'exec {shutil.which("find")} "$@"\n')
+        (bin_dir / 'find').chmod(0o755)
+        cutoff = self.set_cutoff()
+        try:
+            self.clean(cutoff, path=f'{bin_dir}:{os.environ["PATH"]}')
+            self.assertTrue((late / 'a.txt').exists())
+        finally:
+            if pid_file.exists():
+                os.kill(int(pid_file.read_text()), 9)
+
     def test_escaped_lsof_cwds_keep_every_unit_they_could_name(self):
         """macOS lsof prints a newline in a cwd as the two characters \\n (also \\t, \\\\, \\xNN): kept on the safe side."""
         text = CLEAN.read_text()
