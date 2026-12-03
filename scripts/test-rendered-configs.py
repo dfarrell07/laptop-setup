@@ -10,6 +10,7 @@ import signal
 import subprocess
 import tempfile
 import time
+import tomllib
 import unittest
 
 import jinja2
@@ -48,6 +49,7 @@ CASES = {
         'ssh_work_keyscan_hosts': [
             {'host': 'git-a.example.internal', 'fingerprint': 'SHA256:placeholder'}]}),
     'policy': ('roles/containers/templates/policy.json.j2', {'is_dnf': True}),
+    'containers_conf': ('roles/containers/templates/containers.conf.j2', {}),
     'usbguard': ('roles/system/templates/usbguard-rules.conf.j2', {}),
     'gitconfig': ('roles/dotfiles/templates/gitconfig.j2', {}),
     'gitconfig_linux': ('roles/dotfiles/templates/gitconfig.j2', {'ansible_facts': {'system': 'Linux'}}),
@@ -262,6 +264,12 @@ class RenderedConfigTests(unittest.TestCase):
                                          text, re.S)
             self.assertIsNotNone(first, template)
             self.assertRegex(first.group(1), r'^/(bin|sbin|usr/bin|usr/sbin|usr/libexec)/[a-z-]+$', template)
+
+    def test_containers_conf_finds_virtiofsd(self):
+        """podman machine (QEMU) needs virtiofsd, which Fedora installs as /usr/libexec/virtiofsd: outside podman's
+        helper directories and PATH. The list is appended to, so podman's own directories stay first."""
+        conf = tomllib.loads(self.read('containers_conf'))
+        self.assertEqual(conf['engine']['helper_binaries_dir'], ['/usr/libexec', {'append': True}])
 
     def test_usbguard_rules_have_no_name_globs(self):
         rules = [l for l in self.read('usbguard').splitlines() if l and not l.startswith('#')]
