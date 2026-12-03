@@ -333,11 +333,11 @@ class SamePathTests(unittest.TestCase):
     def test_every_consumer_names_the_same_root(self):
         self.assertEqual(DEFAULTS['_claude_agent_tmpdir'], "{{ ansible_facts['user_dir'] }}/tmp/t")
         zshrc = (ROOT / 'roles/dotfiles/templates/zshrc.j2').read_text()
-        self.assertIn('_agent_tmpdir() { mkdir -p -m 700 "$HOME/tmp/t" && export TMPDIR="$HOME/tmp/t"; }', zshrc)
+        self.assertIn('agent_tmpdir() { mkdir -p -m 700 "$HOME/tmp/t" && export TMPDIR="$HOME/tmp/t"; }', zshrc)
         for launcher in ['owork', 'oper', 'gper', 'gper2']:  # subshells, so TMPDIR stays with the agent they start
             body = zshrc[zshrc.index(launcher + '() ('):]
             body = body[:body.index('command ')]
-            self.assertIn('_agent_tmpdir || return 1', body, launcher)
+            self.assertIn('agent_tmpdir || return 1', body, launcher)
         hook = (ROOT / 'roles/dotfiles/files/git-template-commit-msg').read_text()
         self.assertIn('"$HOME"/tmp/t/*)', hook)
         self.assertNotRegex(hook, r'"\$HOME"/tmp/\*')  # not all of ~/tmp: real clones live there
