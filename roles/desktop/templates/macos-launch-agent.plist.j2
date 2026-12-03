@@ -8,6 +8,11 @@
   <string>{{ _desktop_agent.label | e }}</string>
   <key>ProgramArguments</key>
   <array>
+    <!-- through Apple's /bin/sh, whose signature never changes: macOS alerts "Background Items Added" again whenever
+         the program a job starts gets a new signature, as an upgraded sketchybar or borders would -->
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>exec "$0" "$@"</string>
 {% for arg in _desktop_agent.args %}
     <string>{{ arg | string | e }}</string>
 {% endfor %}

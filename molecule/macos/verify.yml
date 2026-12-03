@@ -259,7 +259,8 @@
       ansible.builtin.assert:
         that:
           - (verify_brew_update_plist.stdout | from_json).Label == 'com.laptop-setup.homebrew-update'
-          - (verify_brew_update_plist.stdout | from_json).ProgramArguments == [verify_brew_prefix.stdout + '/bin/brew', 'update']
+          - (verify_brew_update_plist.stdout | from_json).ProgramArguments[3:] == [verify_brew_prefix.stdout + '/bin/brew', 'update']
+          - (verify_brew_update_plist.stdout | from_json).ProgramArguments[0] == '/bin/sh'
           - (verify_brew_update_plist.stdout | from_json).StartInterval == verify_package_defaults.packages_brew_autoupdate_interval
 
     - name: Check native update job registration

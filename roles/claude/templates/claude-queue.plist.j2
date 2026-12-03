@@ -7,6 +7,11 @@
   <string>com.{{ dotfiles_github_user | e }}.claude-queue</string>
   <key>ProgramArguments</key>
   <array>
+    <!-- through Apple's /bin/sh, whose signature never changes: macOS alerts "Background Items Added" again whenever
+         the program a job starts gets a new signature, as an upgraded poller script would -->
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>exec "$0" "$@"</string>
     <string>{{ claude_queue_poller_path | e }}</string>
   </array>
   <key>StartInterval</key>

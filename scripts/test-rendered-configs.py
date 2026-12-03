@@ -246,6 +246,21 @@ class RenderedConfigTests(unittest.TestCase):
         for transport in ('docker-archive', 'oci-archive', 'dir', 'oci', 'containers-storage'):
             self.assertIn(transport, policy['transports'])
 
+    def test_launchd_jobs_start_a_system_program(self):
+        """macOS posts "Background Items Added" for a new job and again whenever the program it starts gets a new code
+        signature: an upgraded unsigned or ad hoc signed binary or script (brew, sketchybar, borders, our scripts) would
+        alert after every update. Apple's own /bin and /usr programs keep theirs, so each job starts one of them."""
+        templates = sorted(ROOT.glob('roles/*/templates/*.plist.j2'))
+        self.assertGreater(len(templates), 5)
+        for template in templates:
+            text = template.read_text()
+            program = re.search(r'<key>Program</key>\s*<string>([^<]*)</string>', text)
+            comment = r'(?:\s*<!--.*?-->)?'
+            first = program or re.search(rf'<key>ProgramArguments</key>{comment}\s*<array>{comment}\s*<string>([^<]*)</string>',
+                                         text, re.S)
+            self.assertIsNotNone(first, template)
+            self.assertRegex(first.group(1), r'^/(bin|sbin|usr/bin|usr/sbin|usr/libexec)/[a-z-]+$', template)
+
     def test_usbguard_rules_have_no_name_globs(self):
         rules = [l for l in self.read('usbguard').splitlines() if l and not l.startswith('#')]
         self.assertTrue(any(l.startswith('allow id 1050:*') for l in rules))

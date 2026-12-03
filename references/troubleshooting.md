@@ -230,6 +230,16 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
   `desktop_i3status_cpu_temp_max` in `config.yml`. The clock format is `desktop_bar_time_format`.
 - **MIC missing:** no input device (a Mac mini has none). On macOS "muted" means input volume 0, which a click restores.
 
+## macOS "Background Items Added" notifications
+
+macOS notifies when a LaunchAgent appears, named after the program it starts ("sh", "bash", "brew"), and again
+whenever that program's code signature changes. Every job laptop-setup installs starts an Apple program under `/bin` or `/usr` (`/bin/sh`,
+`/bin/bash`, `/bin/zsh`, which then runs the real one), whose signature never changes (`test-rendered-configs.py` keeps it so). So expect one notification
+per job, when a chunk first installs it, and none after Homebrew or bar upgrades. To see which job a notification was
+for: `log show --last 1d --predicate 'process == "backgroundtaskmanagementd"' | grep -E 'should post advisory|uuid='`
+and match the uuid. The notifications can be turned off in System Settings > Notifications > Login Items, at
+the cost of no warning when other software adds a background item.
+
 ## Notes repo
 
 - **Clone fails (`Permission denied`, `Repository not found`):** the repo is private. `gh auth login` (HTTPS fallback) or set
