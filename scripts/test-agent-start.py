@@ -684,9 +684,9 @@ class SmokeAndFactsTests(unittest.TestCase):
                 return data
             result = run(profile='personal', dotfiles_github_user='SomeOne', dotfiles_work_src_dirs=['proj'])
             self.assertEqual(result.returncode, 0, result.stdout[-2000:])
-            # work folders route to the work identity only on a work machine, as git's includeIf does
+            # a work folder holds work data on a personal machine too (git's work identity is work-machine only)
             self.assertEqual(written(), {'profile': 'personal', 'work_orgs': [], 'personal_owners': ['someone'],
-                                         'work_dirs': []})
+                                         'work_dirs': [f'{directory}/src/proj']})
             run(dotfiles_github_user='SomeOne', dotfiles_work_src_dirs=['proj', 'Other_x', 'bad dir;'])
             self.assertEqual(written(), {'profile': 'work', 'work_orgs': [], 'personal_owners': ['someone'],
                                          'work_dirs': [f'{directory}/src/proj', f'{directory}/src/Other_x',

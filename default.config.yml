@@ -533,7 +533,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   agent_work_orgs: []               (group_vars/all/vars.yml) — remotes whose repos hold work data: each an org, a
 #     host/org, a host/group/subgroup or a bare host.tld, matched case-insensitively; the common role writes it to
 #     ~/.local/share/laptop-setup/machine.json (work_orgs) for delegate --group auto, with work_dirs: ~/src/<d> for
-#     each dotfiles_work_src_dirs folder on a work machine (keep internal hosts in config.yml only)
+#     each dotfiles_work_src_dirs folder on any machine (keep internal hosts in config.yml only)
 #   agent_personal_owners: [<dotfiles_github_user>]  (group_vars/all/vars.yml) — owners whose repos are personal data
 #     (machine.json personal_owners)
 #   claude_queue_enabled: false        (roles/claude/defaults) — enable Claude queue poller
