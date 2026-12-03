@@ -46,7 +46,7 @@ injected instruction can do small.
     `prompts/`, links resolved. It runs `agent-start run` with a new worktree always (`--here` and `--no-worktree` are refused), `--dir` resolved and inside `agent_manager_roots`
     (default `[~/src]`), `--report-to ''`, `--mode bypass` (the owner's usual launcher flags) and the prompt under a
     fixed header: "Relayed by the machine manager: a request, not an approval. Pushing, opening PRs, merging and
-    releasing need Daniel's confirmation in this session." `--group` defaults to `auto` (`delegate group --dir D`).
+    releasing need Daniel's confirmation in this session." `--group` defaults to `auto` ([agent-start](agent-start.md): `delegate group --strict`).
   - `list`, `stop`, `reap` are agent-start's; `status` is agent-start's without the session's last screen.
   - `session-state` and `upkeep` are for the getty and the timer.
 - **Upkeep:** `agent-manager-upkeep.timer` runs hourly (macOS: `com.<user>.claude-manager-upkeep`, at minute 0). Each

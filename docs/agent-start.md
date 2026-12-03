@@ -21,12 +21,17 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
   `work-env`, Vertex), `codex/work` and `codex/personal` (`owork`, `oper`), `agy/personal` (`gper`). The pair and
   `--group` are separate: a personal account on work data (`--pair claude/personal --group work`) is the usual case
   and starts plainly; the group only sets the floor for the session's own delegated runs. `--group auto` asks
-  `delegate group --dir D` (D with links resolved, as `pwd -P` gives it, and the caller's environment) and uses its
-  one-word answer; a missing command, a non-zero exit or any other output is a refusal that names its reason and asks
-  for `--group work` or `personal`.
+  `delegate group --strict --dir D` (D with links resolved, as `pwd -P` gives it, and the caller's environment) and
+  uses its one-word answer. Exit 4 means only the machine's profile says personal: the session starts as personal
+  (`group_guessed=1` in its state) without `AGENT_DATA_GROUP`, so its own delegate guesses again and, as for any
+  guess, leaves personal2 out; such a session never gets `--chrome`. `run` asks again for the new worktree, whose
+  remotes can differ from D's (submodules not checked out, another commit), and refuses unless it too is a guess
+  or work. An explicit `--group` is the caller's confirmation and is exported as given. A `--dir` inside a submodule, whose worktree
+  cannot see the superproject, a missing command, any other non-zero exit (an older delegate without `--strict`
+  exits 2) or any other output is a refusal that names its reason and asks for `--group work` or `personal`.
 - **Environment:** built from an allowlist (`HOME`, `PATH`, locale, display, `SSH_AUTH_SOCK` and the like), plus
-  `AGENT_DATA_GROUP` (`--group`), `AGENT_START_DEPTH=1`, `AGENT_START_SESSION`, `AGENT_RESULT_FILE` and, for Claude,
-  `AGENT_REPORT_TO`. Nothing else from the caller or the tmux server: no other account's variables, no
+  `AGENT_DATA_GROUP` (`--group`, unless auto only guessed), `AGENT_START_DEPTH=1`, `AGENT_START_SESSION`,
+  `AGENT_RESULT_FILE` and, for Claude, `AGENT_REPORT_TO`. Nothing else from the caller or the tmux server: no other account's variables, no
   `DELEGATE_DEPTH` (a started session is a root, so it may delegate) and no caller session or messaging variables.
 - **Mode:** an explicit flag, default `auto`: Claude `--permission-mode auto`; Codex `--approve-for-me` (its reviewer
   answers approval requests, in the `workspace-write` sandbox, which has no network by default), or `read-only`

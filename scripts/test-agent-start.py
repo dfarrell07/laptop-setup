@@ -290,6 +290,85 @@ class AgentStartTests(unittest.TestCase):
         self.refused(self.start(*self.run_args(extra=['--chrome']), AGENT_START_CALLER='agent-manager'),
                      'refused: --chrome is not for agent-manager sessions')
 
+    def test_a_profile_only_personal_from_auto_is_not_exported(self):
+        # exported, a guess would read as confirmed to the session's own delegate, which would then offer personal2
+        delegate = self.bin / 'delegate'
+        # an older delegate without --strict: a refusal
+        delegate.write_text('#!/bin/sh\n[ "$2" = "--strict" ] && { echo "usage: delegate group [--dir DIR]" >&2; '
+                            'echo "delegate: error: unrecognized arguments: --strict" >&2; exit 2; }\necho personal\n')
+        delegate.chmod(0o755)
+        self.refused(self.start(*self.run_args(group='auto')),
+                     'delegate group gave no answer (exit 2: delegate: error: unrecognized arguments: --strict')
+        delegate.write_text('#!/bin/sh\n[ "$1 $2 $3" = "group --strict --dir" ] || exit 2\nexit 4\n')
+        self.started(group='auto')
+        _, env, _ = self.call('claude')
+        self.assertNotIn('AGENT_DATA_GROUP', env)
+        meta = (self.state() / S / 'meta').read_text()
+        self.assertIn('\ngroup=personal\n', meta)
+        self.assertIn('\ngroup_guessed=1\n', meta)
+        # a confirmed answer is exported as before
+        delegate.write_text('#!/bin/sh\n[ "$1 $2 $3" = "group --strict --dir" ] || exit 2\necho personal\n')
+        self.started(group='auto', name='t2')
+        (call,) = [c for c in (self.home / 'calls').glob('claude-*') if 'AGENT_START_SESSION=claude-personal-my_proj-t2'
+                   in (c / 'env').read_text()]
+        self.assertIn('AGENT_DATA_GROUP=personal', (call / 'env').read_text().splitlines())
+        self.assertNotIn('group_guessed', (self.state() / 'claude-personal-my_proj-t2' / 'meta').read_text())
+
+    def test_a_guessed_group_never_gets_chrome(self):
+        delegate = self.bin / 'delegate'
+        delegate.write_text('#!/bin/sh\nexit 4\n')
+        delegate.chmod(0o755)
+        self.refused(self.start(*self.run_args(group='auto', extra=['--chrome']), script='agent-start-personal'),
+                     "refused: --chrome needs a confirmed group, and only the machine's profile says personal")
+        # and at launch, from the recorded state
+        result = self.start(*self.run_args(group='personal', name='t2', extra=['--chrome']),
+                            script='agent-start-personal')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        sess = 'claude-personal-my_proj-t2'
+        meta = self.state() / sess / 'meta'
+        meta.write_text(meta.read_text() + 'group_guessed=1\n')
+        (self.state() / sess / 'meta.sum').write_text(self.digest(self.state() / sess))
+        result = self.start('_launch', str(self.forge(sess)), script='agent-start-personal')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('refused at launch: --chrome needs a confirmed group', result.stderr)
+
+    def test_a_guess_must_stay_a_guess_in_the_new_worktree(self):
+        src = self.repo()
+        delegate = self.bin / 'delegate'
+        # D only guessed; the worktree (its remotes differ, say) reads as a confirmed personal
+        delegate.write_text('#!/bin/sh\ncase $4 in */worktrees/*) echo personal ;; *) exit 4 ;; esac\n')
+        delegate.chmod(0o755)
+        self.refused(self.start(*self.run_args(group='auto', dir=src)), 'its new worktree reads differently')
+        # a folder origin/HEAD does not have: its own reason, and no worktree left either
+        (src / 'local-only').mkdir()
+        self.refused(self.start(*self.run_args(group='auto', dir=src / 'local-only')),
+                     'refused: local-only does not exist at origin/main')
+        self.assertEqual(list((self.state() / 'worktrees').iterdir()), [])
+        self.assertEqual(list((self.state() / 'worktrees').iterdir()), [])
+        self.assertNotIn('worktrees', subprocess.run(['git', '-C', str(src), 'worktree', 'list'], capture_output=True,
+                                                     text=True).stdout)
+        # still a guess there, or work: started, unexported
+        delegate.write_text('#!/bin/sh\ncase $4 in */worktrees/*) echo work ;; *) exit 4 ;; esac\n')
+        self.started(group='auto', dir=src)
+        self.assertNotIn('AGENT_DATA_GROUP', self.call('claude')[1])
+
+    def test_auto_refuses_a_submodule(self):
+        delegate = self.bin / 'delegate'
+        delegate.write_text('#!/bin/sh\necho personal\n')
+        delegate.chmod(0o755)
+        inner = self.work / 'inner'
+        git('init', '-q', '-b', 'main', str(inner), cwd=self.work)
+        git('commit', '-qm', 'one', '--allow-empty', cwd=inner)
+        outer = self.work / 'outer'
+        git('init', '-q', '-b', 'main', str(outer), cwd=self.work)
+        git('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', str(inner), 'mod', cwd=outer)
+        (outer / 'mod/deeper').mkdir()
+        self.refused(self.start(*self.run_args(group='auto', dir=outer / 'mod')), '--dir is inside a submodule')
+        # a subdirectory, and the caller's GIT_* variables (which delegate drops) cannot hide it
+        self.refused(self.start(*self.run_args(group='auto', dir=outer / 'mod/deeper'),
+                                GIT_CEILING_DIRECTORIES=str(outer / 'mod'), GIT_DIR=str(inner / '.git')),
+                     '--dir is inside a submodule')
+
     def test_an_explicit_personal_group_is_refused_where_delegate_says_work(self):
         delegate = self.bin / 'delegate'
         delegate.write_text('#!/bin/sh\n[ "$1 $2" = "group --dir" ] && echo work\n')
