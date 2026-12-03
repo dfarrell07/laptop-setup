@@ -480,20 +480,30 @@ class MigrationTests(unittest.TestCase):
                     self.assertIn('SECURITY: refusing', result.stderr)
 
     def test_personal2_probe_refuses_a_used_home_that_is_the_target_by_file_identity(self):
-        """On a case-insensitive filesystem (APFS) ~/.GEMINI-PER2 is ~/.gemini-per2 though the names differ."""
+        """On a case-insensitive filesystem (APFS) ~/.GEMINI-PER2 is ~/.gemini-per2 though the names differ. Where the
+        temporary directory folds case the real file identity is used; elsewhere samestat is patched to fold."""
         spec = importlib.util.spec_from_file_location('personal2_homes', ROOT / 'roles/claude/files/personal2-homes.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         with tempfile.TemporaryDirectory() as name:
             home = Path(name)
-            for directory in ['.gemini-per2', '.GEMINI-PER2', '.codex-personal2', '.Codex-Personal2', '.claude']:
-                (home / directory).mkdir()
+            (home / 'probe').touch()
+            folds = (home / 'PROBE').exists()
+            pairs = [('.gemini-per2', '.GEMINI-PER2'), ('.codex-personal2', '.Codex-Personal2')]
+            for lower, upper in pairs:
+                (home / lower).mkdir()
+                if not folds:
+                    (home / upper).mkdir()
+            (home / '.claude').mkdir()
             (home / '.gemini').symlink_to('.GEMINI-PER2')
             folded = {}  # inode -> the inode the case-folded name shares on APFS
-            for lower, upper in [('.gemini-per2', '.GEMINI-PER2'), ('.codex-personal2', '.Codex-Personal2')]:
+            for lower, upper in pairs:
                 a, b = (home / lower).stat().st_ino, (home / upper).stat().st_ino
                 folded[a] = folded[b] = a
+            real_samestat = os.path.samestat
             def samestat(left, right):
+                if folds:
+                    return real_samestat(left, right)
                 return folded.get(left.st_ino, left.st_ino) == folded.get(right.st_ino, right.st_ino)
             targets = [str(home / '.gemini-per2'), str(home / '.codex-personal2')]
             for used in [[str(home / '.gemini')], [str(home / '.Codex-Personal2/x/')]]:
@@ -503,10 +513,11 @@ class MigrationTests(unittest.TestCase):
                         module.main(['personal2-homes'] + targets + ['--used'] + used)
                     self.assertIn('refusing to remove personal2 homes', str(caught.exception.code))
                     self.assertIn(used[0].rstrip('/'), str(caught.exception.code))
-            # without case folding they are different directories, and the probe goes ahead
-            with mock.patch('sys.stdout') as stdout:
-                module.main(['personal2-homes'] + targets + ['--used', str(home / '.gemini'), str(home / '.claude')])
-            self.assertTrue(stdout.write.called)
+            if not folds:
+                # without case folding they are different directories, and the probe goes ahead
+                with mock.patch('sys.stdout') as stdout:
+                    module.main(['personal2-homes'] + targets + ['--used', str(home / '.gemini'), str(home / '.claude')])
+                self.assertTrue(stdout.write.called)
 
     def test_claude_role_runs_personal2_removal_on_work_machines_only(self):
         production = yaml.safe_load((ROOT / 'roles/claude/tasks/main.yml').read_text())
