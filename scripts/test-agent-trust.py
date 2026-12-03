@@ -62,6 +62,40 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(json.loads(state.read_text()), {'model': 'm', 'trustedWorkspaces': ['/a', '/b']})
         self.assertEqual(helper('agy', state, '/b').stdout.strip(), 'unchanged')
 
+    def test_remove_takes_back_only_the_trust_it_added(self):
+        claude = self.dir / '.claude.json'
+        claude.write_text(json.dumps({'projects': {'/keep': {'hasTrustDialogAccepted': True}}, 'other': 1}))
+        helper('claude', claude, '/wt')
+        self.assertEqual(helper('claude', claude, '--remove', '/wt').stdout.strip(), 'changed')
+        self.assertEqual(json.loads(claude.read_text()),
+                         {'projects': {'/keep': {'hasTrustDialogAccepted': True}}, 'other': 1})
+        self.assertEqual(helper('claude', claude, '--remove', '/wt').stdout.strip(), 'unchanged')
+        agy = self.dir / 'settings.json'
+        agy.write_text('{"trustedWorkspaces": ["/keep", "/wt"]}')
+        self.assertEqual(helper('agy', agy, '--remove', '/wt').stdout.strip(), 'changed')
+        self.assertEqual(json.loads(agy.read_text()), {'trustedWorkspaces': ['/keep']})
+        codex = self.dir / 'config.toml'
+        codex.write_text('model = "m"\n[projects."/keep"]\ntrust_level = "trusted"\n')
+        before = codex.read_text()
+        helper('codex', codex, '/wt')
+        self.assertEqual(helper('codex', codex, '--remove', '/wt').stdout.strip(), 'changed')
+        self.assertEqual(tomllib.loads(codex.read_text()), tomllib.loads(before))
+        # a table Codex itself changed is not this helper's to remove
+        codex.write_text(before + '[projects."/wt"]\ntrust_level = "untrusted"\n')
+        self.assertEqual(helper('codex', codex, '--remove', '/wt').stdout.strip(), 'unchanged')
+
+    def test_claude_and_agy_need_no_tomllib(self):
+        # an older python3 (macOS's 3.9) has no tomllib: only the Codex path imports it
+        state = self.dir / 'settings.json'
+        state.write_text('{"trustedWorkspaces": []}')
+        blocker = self.dir / 'block'
+        blocker.mkdir()
+        (blocker / 'tomllib.py').write_text('raise ImportError("no tomllib")\n')
+        result = subprocess.run([sys.executable, '-c', 'import runpy, sys; sys.path.insert(0, sys.argv[1]); '
+                                 'sys.argv = sys.argv[2:]; runpy.run_path(sys.argv[0], run_name="__main__")',
+                                 str(blocker), str(HELPER), 'agy', str(state), '/a'], capture_output=True, text=True)
+        self.assertEqual(result.stdout.strip(), 'changed', result.stderr)
+
     def test_missing_files_bad_files_and_bad_paths_are_left_alone(self):
         self.assertEqual(helper('agy', self.dir / 'none.json', '/a').stdout.strip(), 'missing')
         self.assertFalse((self.dir / 'none.json').exists())

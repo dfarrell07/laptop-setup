@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Pre-trust directories in an agent CLI's own state file, so it does not ask "trust this folder?" there.
 
-Usage: agent-trust.py claude|codex|agy STATE_FILE [--check] DIR...
+Usage: agent-trust.py claude|codex|agy STATE_FILE [--check] [--remove] DIR...
 
   claude  .claude.json: projects[DIR].hasTrustDialogAccepted = true
   codex   config.toml:  [projects."DIR"] trust_level = "trusted" (an existing [projects."DIR"] table is left alone)
   agy     antigravity-cli/settings.json: DIR appended to trustedWorkspaces
 
-Only adds trust; never removes or changes anything else. A missing state file is left missing (the tool creates it
+Only adds trust and changes nothing else; --remove instead takes back the trust entries for DIR (agent-start, for the
+worktrees it removes): Claude's project entry, agy's workspace, and a Codex table only in the exact form this adds. A missing state file is left missing (the tool creates it
 on first run; the next provisioning run adds the entries). The tools rewrite these files while running, so the write
 is skipped, not forced, when the file changes between reading and replacing it. Prints "changed", "unchanged",
 "missing" or "busy".
@@ -17,8 +18,6 @@ import os
 import re
 import sys
 import tempfile
-
-import tomllib  # Python 3.11+; Ansible's own Python runs this helper
 
 
 def claude(text, dirs):
@@ -35,6 +34,35 @@ def claude(text, dirs):
     return json.dumps(data, indent=2, ensure_ascii=False) + '\n'
 
 
+def claude_remove(text, dirs):
+    data = json.loads(text)
+    for path in dirs:
+        data.get('projects', {}).pop(path, None)
+    return json.dumps(data, indent=2, ensure_ascii=False) + '\n'
+
+
+def agy_remove(text, dirs):
+    data = json.loads(text)
+    if isinstance(data.get('trustedWorkspaces'), list):
+        data['trustedWorkspaces'] = [path for path in data['trustedWorkspaces'] if path not in dirs]
+    return json.dumps(data, indent=2, ensure_ascii=False) + '\n'
+
+
+def codex_remove(text, dirs):
+    import tomllib  # Python 3.11+, needed for Codex only
+    new = text
+    for path in dirs:
+        new = new.replace('\n[projects.%s]\ntrust_level = "trusted"\n' % json.dumps(path), '\n')
+    if new == text:
+        return text
+    old = tomllib.loads(text)
+    expected = dict(old, projects={k: v for k, v in old.get('projects', {}).items() if k not in dirs})
+    got = tomllib.loads(new)
+    if dict(got, projects=got.get('projects', {})) != expected:
+        sys.exit('agent-trust: could not remove project trust safely; remove [projects."DIR"] tables by hand')
+    return new
+
+
 def agy(text, dirs):
     data = json.loads(text)
     trusted = data.setdefault('trustedWorkspaces', [])
@@ -45,6 +73,7 @@ def agy(text, dirs):
 
 
 def codex(text, dirs):
+    import tomllib  # Python 3.11+, needed for Codex only, so Claude and agy work on an older python3 too
     old = tomllib.loads(text)
     projects = old.get('projects', {})
     missing = [path for path in dirs if path not in projects]
@@ -64,13 +93,15 @@ def codex(text, dirs):
 
 
 EDITORS = {'claude': claude, 'codex': codex, 'agy': agy}
+REMOVERS = {'claude': claude_remove, 'codex': codex_remove, 'agy': agy_remove}
 
 
 def main(argv):
-    args = [a for a in argv[1:] if a != '--check']
+    args = [a for a in argv[1:] if a not in ('--check', '--remove')]
     check = '--check' in argv
+    edit = REMOVERS if '--remove' in argv else EDITORS
     if len(args) < 2 or args[0] not in EDITORS:
-        sys.exit('agent-trust: usage: claude|codex|agy STATE_FILE [--check] DIR...')
+        sys.exit('agent-trust: usage: claude|codex|agy STATE_FILE [--check] [--remove] DIR...')
     kind, path = args[0], os.path.realpath(args[1])
     for d in args[2:]:
         if not d.startswith('/') or re.search(r'[\x00-\x1f\x7f]', d):
@@ -86,8 +117,8 @@ def main(argv):
     with open(path, encoding='utf-8') as handle:
         old = handle.read()
     try:
-        new = EDITORS[kind](old, dirs) if dirs else old
-    except (ValueError, tomllib.TOMLDecodeError) as error:
+        new = edit[kind](old, dirs) if dirs else old
+    except ValueError as error:  # tomllib.TOMLDecodeError is a ValueError
         sys.exit('agent-trust: %s does not parse (%s); left unchanged' % (path, error))
     if kind != 'codex' and json.loads(new) == json.loads(old):
         new = old  # already trusted: keep the tool's own formatting
