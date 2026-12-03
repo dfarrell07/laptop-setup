@@ -25,6 +25,7 @@ RESULTS=$STATE/results
 LOG=$STATE/agent-start.log
 MAX_PROMPT=100000 # bytes: the prompt becomes one argument, and Linux caps one argument at 128 KiB
 SETTLE=${AGENT_START_SETTLE:-20} # tenths of a second run waits for a harness that exits at once
+RESULT_IDLE=${AGENT_START_RESULT_IDLE:-600} # seconds reap waits after a session wrote its result
 # The caller's variables a started session (and the tmux server) keeps; everything else (accounts, DELEGATE_DEPTH,
 # the caller's session and messaging variables) is dropped, and the pair's own are added.
 KEEP='HOME USER LOGNAME PATH SHELL LANG LC_ALL LC_CTYPE LC_MESSAGES TZ TMPDIR XDG_RUNTIME_DIR XDG_CONFIG_HOME
@@ -35,7 +36,7 @@ usage() {
 	cat <<'EOF'
 usage: agent-start run --pair HARNESS/ACCOUNT --group work|personal|auto --dir D --name N --prompt-file F
                        [--mode M] [--here | --no-worktree] [--report-to ADDR]
-       agent-start list | status S | attach S | stop S | reap [--older-than 12h]
+       agent-start list | status S | attach S | stop S | reap [--older-than 12h | --ended-only]
 
 run      start the harness in detached tmux in D with the prompt file's text as its first message, and print
          the session name S (<pair>-<dir>-<name>). Pairs: claude/personal, claude/work, codex/work,
@@ -53,7 +54,7 @@ status   one session's details, and its last screen once the harness exited
 attach   its screen (detach: C-b d)
 stop     end it and remove its worktree when nothing would be lost (kept, and said, otherwise)
 reap     stop sessions that ended, wrote a result and then idled 10 minutes, or idled longer than --older-than
-         (s, m, h or d)
+         (s, m, h or d); --ended-only: only those that ended or whose pane is dead
 EOF
 }
 
@@ -563,10 +564,14 @@ seconds() {
 # Stop what is done: a session that ended (its harness exited) or whose pane is dead, one that wrote its result and then idled 10 minutes
 # (never one still writing or messaging), and one idle longer than the limit. A result file alone proves nothing.
 reap() {
-	local limit=43200 s why act now idle rc
+	local limit=43200 s why act now idle rc ended_only=''
 	if [ $# -gt 0 ]; then
-		[ "$1" = --older-than ] && [ $# = 2 ] || die "usage: agent-start reap [--older-than 12h]" 2
-		limit=$(seconds "$2") || exit 2
+		case $1:$# in
+		--older-than:2) limit=$(seconds "$2") || exit 2 ;;
+		# a finished session may be waiting for the owner (a push to confirm): only the timer's safe subset
+		--ended-only:1) ended_only=1 ;;
+		*) die "usage: agent-start reap [--older-than 12h | --ended-only]" 2 ;;
+		esac
 	fi
 	load_live
 	now=$(date +%s)
@@ -577,10 +582,10 @@ reap() {
 			why=ended rc=$(cat "$STATE/$s/exited" 2>/dev/null)
 			case $rc in '' | *[!0-9]*) ;; *) why="harness exited, rc $rc" ;; esac
 		elif [ "$(t display-message -p -t "=$s:" '#{pane_dead}' 2>/dev/null)" = 1 ]; then why='its pane is dead'
-		else
+		elif [ -z "$ended_only" ]; then
 			act=$(t display-message -p -t "=$s:" '#{session_activity}' 2>/dev/null) || act=$now
 			idle=$((now - act))
-			if [ -f "$RESULTS/$s.md" ] && [ "$idle" -gt 600 ]; then why="wrote its result, idle $idle s"
+			if [ -f "$RESULTS/$s.md" ] && [ "$idle" -ge "$RESULT_IDLE" ]; then why="wrote its result, idle $idle s"
 			elif [ "$idle" -gt "$limit" ]; then why="idle $idle s"; fi
 		fi
 		[ -n "$why" ] || continue
