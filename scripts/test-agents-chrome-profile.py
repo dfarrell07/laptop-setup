@@ -388,7 +388,7 @@ class RoleTests(Base):
 
     def policy(self):
         result = subprocess.run([sys.executable, '-I', str(self.home / '.local/bin/chrome-agents'), '--policy'],
-                                capture_output=True, text=True, env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin'})
+                                capture_output=True, text=True, env={'HOME': str(self.home), 'PATH': str(self.home)})  # no real opener
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
 
@@ -518,12 +518,22 @@ class LauncherTests(Base):
                 self.assertIsNone(calls)
                 self.assertIn('is not a plain name', result.stderr)
 
-    def test_missing_chrome(self):
-        (self.bin / 'google-chrome').unlink()
-        result = subprocess.run([sys.executable, '-I', str(self.launcher)], capture_output=True, text=True,
-                                env={'HOME': str(self.home), 'PATH': str(self.bin)})
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('google-chrome is not installed', result.stderr)
+    def test_missing_chrome_or_open(self):
+        # the platform is explicit and PATH holds only the stubs: on a Mac the real `open` would start the owner's
+        # real Chrome (LaunchServices ignores the test's HOME)
+        for platform, missing, text in [('linux', 'google-chrome', 'google-chrome is not installed'),
+                                        ('darwin', 'open', 'open is not on PATH')]:
+            with self.subTest(platform=platform):
+                (self.bin / missing).unlink()
+                code = ('import importlib.machinery, sys\n'
+                        'm = importlib.machinery.SourceFileLoader("chrome_agents", sys.argv[1]).load_module()\n'
+                        'm.main([], sys.argv[2])\n')
+                result = subprocess.run([sys.executable, '-I', '-c', code, str(self.launcher), platform],
+                                        capture_output=True, text=True,
+                                        env={'HOME': str(self.home), 'PATH': str(self.bin)})
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(text, result.stderr)
+                self.assertFalse(self.log.exists())
 
 
 class BaselineTests(unittest.TestCase):

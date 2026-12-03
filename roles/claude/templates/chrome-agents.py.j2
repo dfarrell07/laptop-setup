@@ -70,7 +70,9 @@ def main(argv, platform=sys.platform):
         fail('takes only URLs, none empty; it passes Chrome no flags (never remote debugging or automation)', 2)
     flag = '--profile-directory=' + profile_directory(data_dir(platform), PROFILE_NAME)
     if platform == 'darwin':
-        opener = shutil.which('open') or '/usr/bin/open'
+        opener = shutil.which('open')  # PATH only, no fixed fallback: a caller (a test) can keep the real one out
+        if not opener:
+            fail('open is not on PATH')
         command = [opener, '-na', 'Google Chrome', '--args', flag] + list(argv)
     else:
         chrome = shutil.which('google-chrome')
