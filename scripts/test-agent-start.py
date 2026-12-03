@@ -667,8 +667,9 @@ class SmokeAndFactsTests(unittest.TestCase):
     def test_machine_facts_carry_the_owner_lists(self):
         tasks = yaml.safe_load((ROOT / 'roles/common/tasks/main.yml').read_text())
         wanted = [t for t in tasks if t['name'] in ('Assert the data-class owner lists are lists of names',
+                                                    'Assert the work source folders are plain names',
                                                     'Record the machine profile for runtime tools')]
-        self.assertEqual(len(wanted), 2)
+        self.assertEqual(len(wanted), 3)
         with tempfile.TemporaryDirectory() as directory:
             facts = Path(directory) / '.local/share/laptop-setup'
             facts.mkdir(parents=True)
@@ -687,10 +688,14 @@ class SmokeAndFactsTests(unittest.TestCase):
             # a work folder holds work data on a personal machine too (git's work identity is work-machine only)
             self.assertEqual(written(), {'profile': 'personal', 'work_orgs': [], 'personal_owners': ['someone'],
                                          'work_dirs': [f'{directory}/src/proj']})
-            run(dotfiles_github_user='SomeOne', dotfiles_work_src_dirs=['proj', 'Other_x', 'bad dir;'])
+            # a folder name git's includeIf and work_dirs would both mangle (foo.bar -> foobar) fails the play
+            for bad in ['bad dir;', 'foo.bar', '..', 'a/b']:
+                result = run(dotfiles_github_user='SomeOne', dotfiles_work_src_dirs=['proj', bad])
+                self.assertNotEqual(result.returncode, 0, bad)
+                self.assertIn('plain folder names', result.stdout, bad)
+            run(dotfiles_github_user='SomeOne', dotfiles_work_src_dirs=['proj', 'Other_x'])
             self.assertEqual(written(), {'profile': 'work', 'work_orgs': [], 'personal_owners': ['someone'],
-                                         'work_dirs': [f'{directory}/src/proj', f'{directory}/src/Other_x',
-                                                       f'{directory}/src/baddir']})
+                                         'work_dirs': [f'{directory}/src/proj', f'{directory}/src/Other_x']})
             self.assertTrue((facts / 'machine.json').read_text().endswith('}\n'))
             orgs = ['Org', 'git.example.com/team', 'GitLab.example.com', 'gitlab.example.com/Group/sub.group']
             result = run(agent_work_orgs=orgs, agent_personal_owners=[], dotfiles_github_user='CHANGE_ME')
