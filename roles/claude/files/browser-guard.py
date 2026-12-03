@@ -154,16 +154,31 @@ def cic(homes):
             continue
 
 
+MAX_JSON = 64 * 1024 * 1024  # Chrome's own files stay far below; a larger one is not read
+SHOWN_DIRECTORY = re.compile(r'Default|Profile \d+|Agents')
+
+
 def read_object(path):
-    """A JSON object from path; {} when the file is absent, None when it cannot be read or is not an object."""
+    """A JSON object from path; {} when the file is absent, None when it cannot be read, is too large, nests too
+    deeply or is not an object."""
     try:
         with open(path, encoding='utf-8') as handle:
-            data = json.load(handle)
+            if os.fstat(handle.fileno()).st_size > MAX_JSON:
+                return None
+            data = json.loads(handle.read(MAX_JSON + 1))
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def directories(names):
+    """Profile directories as the check prints them: Chrome's own names (Default, Profile N, Agents) as they are,
+    any other name only counted, since a directory name can be anything."""
+    shown = sorted(n for n in names if SHOWN_DIRECTORY.fullmatch(n))
+    hidden = len(names) - len(shown)
+    return ', '.join(shown + (['%d other profile(s)' % hidden] if hidden else []))
 
 
 def has_claude_extension(prefs):
@@ -214,7 +229,7 @@ def agents_profile(data_dir, name, context, domains):
     matches = sorted(k for k, v in cache.items() if v.get('name') == name)
     if len(matches) > 1:
         return 'WARN', ('%d Chrome profiles are named %r (%s): rename or delete all but one, chrome-agents refuses to '
-                        'choose' % (len(matches), name, ', '.join(matches)))
+                        'choose' % (len(matches), name, directories(matches)))
     if not matches and AGENTS_DIRECTORY in cache:
         matches = [AGENTS_DIRECTORY]
     if not matches:
@@ -246,7 +261,8 @@ def agents_profile(data_dir, name, context, domains):
     work = [d for d in found if in_domains(d, domains)]
     other = [d for d in found if not in_domains(d, domains)]
     summary = '%s (%s, %s context): %d signed-in account(s), work %d%s, other %d%s' % (
-        agents, repr(name), context, len(found), len(work), ' [%s]' % ', '.join(sorted(set(work))) if work else '',
+        agents if SHOWN_DIRECTORY.fullmatch(agents) else 'The agents profile', repr(name), context, len(found),
+        len(work), ' [%s]' % ', '.join(sorted(set(work))) if work else '',
         len(other), ' [%s]' % ', '.join(sorted(set(other))) if other else '')
     if agents in unreadable:
         problems.insert(0, 'cannot read its Preferences; quit Chrome and re-run')
@@ -258,10 +274,10 @@ def agents_profile(data_dir, name, context, domains):
     elif context == 'work' and not work:
         problems.append('no signed-in account in agents_chrome_work_domains: sign in to your work account there')
     if others:
-        problems.append('Claude in Chrome is also installed in %s: remove it there' % ', '.join(others))
+        problems.append('Claude in Chrome is also installed in %s: remove it there' % directories(others))
     rest = [d for d in unreadable if d != agents]
     if rest:
-        problems.append('cannot read the preferences of %s, so Claude in Chrome there is unknown' % ', '.join(rest))
+        problems.append('cannot read the preferences of %s, so Claude in Chrome there is unknown' % directories(rest))
     if problems:
         return 'WARN', summary + ' — ' + '; '.join(problems) + ' (docs/chrome.md)'
     return 'PASS', summary + '; Claude in Chrome installed there only'

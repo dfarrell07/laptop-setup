@@ -267,25 +267,62 @@ class AgentStartTests(unittest.TestCase):
         self.assertEqual(argv[:5], ['--permission-mode', 'auto', '--chrome', '--name', S])
         self.assertEqual(len(argv), 6)
 
-    def test_launch_checks_chrome_again_from_the_state(self):
-        self.started()
+    def test_chrome_needs_auto_mode_the_profiles_group_and_no_manager(self):
+        for mode in ('dontAsk', 'default', 'acceptEdits', 'plan', 'bypass', 'bypassPermissions'):
+            self.refused(self.start(*self.run_args(extra=['--mode', mode, '--chrome'])),
+                         'refused: --chrome runs only in --mode auto')
+        # the agents profile on this (work) machine is a work profile
+        self.refused(self.start(*self.run_args(group='personal', extra=['--chrome'])),
+                     "refused: --chrome needs --group work (the agents Chrome profile's)")
+        self.refused(self.start(*self.run_args(extra=['--chrome']), AGENT_START_CALLER='agent-manager'),
+                     'refused: --chrome is not for agent-manager sessions')
+
+    def forge(self, session, **changes):
+        """A copy of a session's state directory, not yet launched, with meta fields changed and the digest redone."""
         forged = self.state() / 'forged'
-        shutil.copytree(self.state() / S, forged)
+        shutil.rmtree(forged, ignore_errors=True)
+        shutil.copytree(self.state() / session, forged)
         forged.chmod(0o700)
-        for f in ('launched', 'exited', 'screen.log'):
+        for f in ('launched', 'exited', 'screen.log', 'error'):
             (forged / f).unlink(missing_ok=True)
         meta = (forged / 'meta').read_text()
-        self.assertIn('\nchrome=\n', meta)
-        (forged / 'meta').write_text(meta.replace('\nchrome=\n', '\nchrome=1\n'))
+        for key, value in changes.items():
+            self.assertIn(f'\n{key}=', '\n' + meta)
+            meta = re.sub(rf'(?m)^{key}=.*$', f'{key}={value}', meta)
+        (forged / 'meta').write_text(meta)
         (forged / 'meta.sum').write_text(self.digest(forged))
-        result = self.start('_launch', str(forged), script='agent-start-ask')
-        self.assertIn('refused: --chrome is for claude/personal where chrome-agents --policy allows it', result.stderr)
+        return forged
+
+    def test_launch_checks_chrome_again_from_the_state(self):
+        self.started()
+        self.assertIn('\nchrome=\n', (self.state() / S / 'meta').read_text())
+        cases = [({'chrome': '1'}, 'agent-start-ask', "--chrome here needs the owner's go-ahead"),
+                 ({'chrome': '1', 'mode': 'dontAsk'}, 'agent-start', '--chrome runs only in --mode auto'),
+                 ({'chrome': '1', 'group': 'personal'}, 'agent-start', '--chrome needs --group work'),
+                 ({'chrome': '1', 'via': 'manager'}, 'agent-start', '--chrome is not for agent-manager sessions'),
+                 ({'chrome': 'yes'}, 'agent-start', 'chrome=yes in')]
+        for changes, script, text in cases:
+            with self.subTest(changes=changes):
+                meta = (self.state() / S / 'meta').read_text()
+                if 'via' in changes and '\nvia=' not in '\n' + meta:  # a manager run records via=manager
+                    (self.state() / S / 'meta').write_text(meta + 'via=\n')
+                    (self.state() / S / 'meta.sum').write_text(self.digest(self.state() / S))
+                result = self.start('_launch', str(self.forge(S, **changes)), script=script)
+                self.assertNotEqual(result.returncode, 0)
+                prefix = 'refused: ' if text.startswith('chrome=') else 'refused at launch: '
+                self.assertIn(prefix + text, result.stderr)
+        self.assertEqual(len(list((self.home / 'calls').glob('claude-*'))), 1)  # only the real session started
+
+    def test_launch_refuses_chrome_for_another_pair(self):
+        self.started('claude/work')
+        result = self.start('_launch', str(self.forge('claude-work-my_proj-t1', chrome='1')))
+        self.assertIn('refused at launch: --chrome needs --pair claude/personal', result.stderr)
 
     def test_ask_first_machines_start_without_chrome_as_before(self):
         result = self.start(*self.run_args(), script='agent-start-ask')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         argv, _, _ = self.call('claude')
-        self.assertEqual(argv[:4], ['--permission-mode', 'auto', '--name', S])
+        self.assertEqual(argv[:5], ['--permission-mode', 'auto', '--no-chrome', '--name', S])
 
     def test_a_name_in_use_is_refused(self):
         self.started()
@@ -357,9 +394,10 @@ class AgentStartTests(unittest.TestCase):
         self.assertIn(f'session: {S}\n', out)
         self.assertIn('remote control: on', out)
         argv, env, cwd = self.call('claude')
-        self.assertEqual(argv[:4], ['--permission-mode', 'auto', '--name', S])
-        self.assertEqual(len(argv), 5)
-        prompt = argv[4]
+        # --no-chrome: Claude in Chrome stays off unless asked for, whatever the home's claudeInChromeDefaultEnabled
+        self.assertEqual(argv[:5], ['--permission-mode', 'auto', '--no-chrome', '--name', S])
+        self.assertEqual(len(argv), 6)
+        prompt = argv[5]
         self.assertTrue(prompt.startswith(f'Task from agent-start (prompt file: {self.prompt}):\n\n-Do the thing.'))
         self.assertIn(MARKER, prompt)
         result_file = f'{self.state()}/results/{S}.md'
@@ -407,7 +445,7 @@ class AgentStartTests(unittest.TestCase):
         self.started()
         argv, env, _ = self.call('claude')
         self.assertEqual(env['AGENT_REPORT_TO'], 'session_caller1')
-        self.assertIn('to session session_caller1.', argv[4])
+        self.assertIn('to session session_caller1.', argv[-1])
         self.started('codex/personal', name='t2')
         argv, env, _ = self.call('codex')
         self.assertNotIn('AGENT_REPORT_TO', env)
@@ -425,7 +463,7 @@ class AgentStartTests(unittest.TestCase):
             self.assertNotIn(MARKER, f.read_text(errors='replace'), f)
         # the caller may delete the prompt file once run returns
         self.prompt.unlink()
-        self.assertIn(MARKER, self.call('claude')[0][4])
+        self.assertIn(MARKER, self.call('claude')[0][-1])
 
     def test_claude_work_sources_work_env_without_remote_control(self):
         out = self.started('claude/work').stdout
