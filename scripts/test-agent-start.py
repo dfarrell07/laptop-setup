@@ -83,7 +83,8 @@ class AgentStartTests(unittest.TestCase):
         result = play(cls.out, tasks, {
             'claude_default_config_dir': str(homes / 'claude'), 'claude_work_config_dir': str(homes / 'claude-work'),
             'claude_runtime_config_dir': str(homes / 'runtime'), 'codex_work_config_dir': str(homes / 'codex'),
-            'codex_personal_config_dir': str(homes / 'codex personal')})
+            'codex_personal_config_dir': str(homes / 'codex personal'),
+            '_claude_no_browser_dir': str(cls.out / 'no-browser')})
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
 
@@ -103,6 +104,12 @@ class AgentStartTests(unittest.TestCase):
             f'export CLAUDE_CONFIG_DIR={homes}/claude-work\nexport CLAUDE_CODE_USE_VERTEX=1\n'
             'export ANTHROPIC_VERTEX_PROJECT_ID=work-project\n')
         (self.home / '.gemini').mkdir(parents=True)
+        nobrowser = self.out / 'no-browser'
+        shutil.rmtree(nobrowser, ignore_errors=True)
+        nobrowser.mkdir()
+        for name in ('open', 'xdg-open'):
+            (nobrowser / name).write_text('#!/bin/sh\nexit 1\n')
+            (nobrowser / name).chmod(0o755)
         self.machine('work')
         self.bin = self.work / 'bin'
         self.bin.mkdir()
@@ -539,6 +546,15 @@ class AgentStartTests(unittest.TestCase):
         self.assertEqual(argv[:2], ['--mode=plan', '-i'])
         self.assertIn(MARKER, argv[2])
         self.assertNotIn('CLAUDE_CONFIG_DIR', env)
+        # a signed-out agy opens a browser sign-in: the failing stand-ins come first and no display is reachable
+        nobrowser = str(self.out / 'no-browser')
+        self.assertEqual(env['PATH'].split(':')[0], nobrowser)
+        self.assertEqual(env['BROWSER'], f'{nobrowser}/xdg-open')
+        self.assertEqual((env['DISPLAY'], env['WAYLAND_DISPLAY']), ('', ''))
+
+    def test_agy_is_refused_without_the_no_browser_stand_ins(self):
+        shutil.rmtree(self.out / 'no-browser')
+        self.refused(self.start(*self.run_args('agy/personal')), 'no-browser stand-ins')
 
     def test_a_harness_that_exits_at_once_is_reported_with_its_screen(self):
         (self.bin / 'claude').write_text('#!/bin/bash\necho "boom: not logged in"\nexit 3\n')

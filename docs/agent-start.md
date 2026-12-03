@@ -39,7 +39,9 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
   of `agent-trust.py` run by Ansible's python3, and `stop` takes that trust back; any other folder makes the harness
   ask first, which `run` says, and `agent-start attach` answers.
 - **Prompt:** the file's text, under a fixed first line and with a closing request to write `$AGENT_RESULT_FILE`, is
-  the harness's initial-prompt argument (`claude "<prompt>"`, `codex "<prompt>"`, `agy -i "<prompt>"`). The session
+  the harness's initial-prompt argument (`claude "<prompt>"`, `codex "<prompt>"`, `agy -i "<prompt>"`; agy runs with
+  the failing browser stand-ins first on `PATH`, `BROWSER` pointing at one and empty displays, since a signed-out agy
+  opens a sign-in page on every call, and is refused when the stand-ins are missing). The session
   reads the file as it starts, and `run` returns only after that, so the caller may delete it then. The text is in the
   harness's own arguments, but never in agent-start's command line, tmux's or the log
   (`~/.local/state/agent-start/agent-start.log`), which names the file only. The limit is 100 kB: pass paths, not
