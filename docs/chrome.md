@@ -332,8 +332,8 @@ Either way, sending, paying, accepting terms and signing wait for the owner's co
   while that Chrome runs. A session also loads Claude in Chrome without `--chrome` when its home has
   `claudeInChromeDefaultEnabled: true` (set in `/config`; `claude-in-chrome-default` warns; agent-start passes
   `--no-chrome` to every session not started with `--chrome`, the launchers do not). An unattended session that meets
-  an approval prompt in the extension waits for the owner. The only hard switch is a managed `deniedMcpServers` policy for Claude in Chrome, which needs root and is not
-  deployed by default.
+  an approval prompt in the extension waits for the owner. The only hard switch is a managed `deniedMcpServers`
+  policy for Claude in Chrome, which needs root and is not deployed by default.
 - `chrome-native-hosts` warns on a native messaging host (it runs outside Chrome's sandbox) added since the last apply,
   other than Claude Code's own (recognized by its manifest: its name, only the Claude extension's origin, and
   `<Claude home>/chrome/chrome-native-host` as its target, which may resolve into Claude's install under
