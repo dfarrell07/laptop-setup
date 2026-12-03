@@ -10,3 +10,8 @@ default_ulimits = ["nofile={{ containers_nofile_limit | int }}:{{ containers_nof
 # default network name and backend are Ansible-controlled, not compiled-in.
 network_backend = "netavark"
 default_network = "podman"
+
+[engine]
+# podman machine (QEMU) looks up virtiofsd in these directories, then PATH; Fedora installs it as /usr/libexec/virtiofsd,
+# in neither. append keeps podman's own list ahead of it.
+helper_binaries_dir = ["/usr/libexec", {append = true}]
