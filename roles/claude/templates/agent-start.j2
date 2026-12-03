@@ -1,0 +1,394 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# agent-start: start an agent session with a task, unattended, in detached tmux on this machine. No LLM: it only
+# checks the request, prepares the directory and starts the harness. Docs: docs/agent-start.md in laptop-setup.
+# bash 3.2 compatible (macOS).
+set -u
+
+CLAUDE_PERSONAL={{ claude_default_config_dir | quote }}
+CLAUDE_WORK={{ claude_work_config_dir | quote }}
+WORK_ENV={{ (claude_runtime_config_dir ~ '/work-env') | quote }}
+CODEX_WORK={{ codex_work_config_dir | quote }}
+CODEX_PERSONAL={{ codex_personal_config_dir | quote }}
+MAX={{ agent_start_max_sessions | int }}
+{% raw %}
+AGY_HOME=$HOME/.gemini # gper's home
+TRUST=$HOME/.local/libexec/agent-start/agent-trust.py
+MACHINE=$HOME/.local/share/laptop-setup/machine.json
+RUNS=$HOME/.cache/delegate/runs # delegate's run directories: a delegated child works in one
+STATE=${XDG_STATE_HOME:-$HOME/.local/state}/agent-start
+LOG=$STATE/agent-start.log
+MAX_PROMPT=100000 # bytes: the prompt becomes one argument, and Linux caps one argument at 128 KiB
+# The caller's variables a started session keeps; everything else (accounts, DELEGATE_DEPTH, the caller's session and
+# messaging variables) is dropped, and the pair's own are added.
+KEEP='HOME USER LOGNAME PATH SHELL LANG LC_ALL LC_CTYPE LC_MESSAGES TZ TMPDIR TMUX_TMPDIR XDG_RUNTIME_DIR XDG_CONFIG_HOME
+XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME DBUS_SESSION_BUS_ADDRESS SSH_AUTH_SOCK DISPLAY WAYLAND_DISPLAY COLORTERM
+EDITOR VISUAL'
+umask 077
+
+usage() {
+	cat <<'EOF'
+usage: agent-start run --pair HARNESS/ACCOUNT --group work|personal --dir D --name N --prompt-file F
+                       [--mode M [--allow-bypass]] [--here | --no-worktree] [--report-to ADDR]
+       agent-start list | status S | attach S | stop S | reap [--older-than 12h]
+
+run      start the harness in detached tmux (tmux -L agent-start) in D with the prompt file's text as its first
+         message, and print the session name S (<pair>-<dir>-<name>). Pairs: claude/personal, claude/work,
+         codex/work, codex/personal, agy/personal (never personal2: another person's account).
+         --group     the data class, exported as AGENT_DATA_GROUP (delegate picks targets by it)
+         --mode      claude: default|acceptEdits|plan|auto|dontAsk; codex: read-only|auto; agy: accept-edits|auto|plan.
+                     Default auto. Bypass (claude bypassPermissions, codex danger-full-access, agy
+                     dangerously-skip-permissions) needs --allow-bypass: it is for sessions the owner starts.
+         In a git repository D, the session works in a new worktree detached at origin/HEAD (--here: at D's
+         HEAD; --no-worktree: in D itself). It writes its summary to $AGENT_RESULT_FILE and, with --report-to
+         (default: the caller's $CLAUDE_CODE_SESSION_ID), messages that session when done.
+list     every session: running or ended, and whether it wrote its result
+status   one session's details      attach   its screen (detach: C-b d)
+stop     end it, remove its worktree when clean (kept, and said, otherwise) and keep its result
+reap     stop sessions that ended, wrote a result, or have been idle longer than --older-than (s, m, h or d)
+EOF
+}
+
+die() { echo "agent-start: $1" >&2; exit "${2:-1}"; }
+t() { env -u TMUX tmux -L agent-start -f /dev/null "$@"; }
+alive() { t has-session -t "=$1" 2>/dev/null; }
+# The log names prompt files, never their text
+log() { mkdir -p "$STATE" && printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG"; }
+abspath() { (cd "$1" 2>/dev/null && pwd -P); }
+under() { case $1/ in "$2"/*) return 0 ;; esac; return 1; }
+
+# Delegated children (DELEGATE_DEPTH, or working in delegate's runs) and sessions agent-start started never start or
+# stop sessions: only roots do.
+refuse_nested() {
+	[ -z "${DELEGATE_DEPTH:-}" ] || die "refused: DELEGATE_DEPTH is set (a delegated run does not start agents)"
+	[ -z "${AGENT_START_DEPTH:-}" ] || die "refused: AGENT_START_DEPTH is set (a session agent-start started does not start or stop others)"
+	local runs here
+	runs=$(abspath "$RUNS") || return 0
+	here=$(pwd -P)
+	! under "$here" "$runs" || die "refused: the working directory is inside delegate's runs ($RUNS)"
+	[ -z "${1:-}" ] || ! under "$1" "$runs" || die "refused: --dir is inside delegate's runs ($RUNS)"
+}
+
+# Missing or unreadable machine facts mean a work machine (the common role writes them)
+machine_profile() {
+	local p=''
+	[ -r "$MACHINE" ] && p=$(sed -n 's/^[[:space:]]*"profile":[[:space:]]*"\([a-z]*\)".*/\1/p' "$MACHINE" | head -n 1)
+	if [ "$p" = personal ]; then echo personal; else echo work; fi
+}
+
+# The pair's harness, home and account variables (the shell launchers' cper, cwork, owork, oper and gper)
+pair_setup() {
+	case $1 in
+	*/personal2) die "refused: $1 is another person's account; agent-start never starts it (delegate runs it read-only)" ;;
+	claude/personal) HARNESS=claude HOMEDIR=$CLAUDE_PERSONAL TRUSTFILE=$CLAUDE_PERSONAL/.claude.json ;;
+	claude/work) HARNESS=claude HOMEDIR=$CLAUDE_WORK TRUSTFILE=$CLAUDE_WORK/.claude.json # work-env sets the rest
+		[ "$(machine_profile)" = work ] || die "refused: claude/work runs only on a profile: work machine ($MACHINE)"
+		[ -f "$WORK_ENV" ] || die "refused: claude/work is not set up here ($WORK_ENV missing: make apply CHUNK=agents)" ;;
+	codex/work) HARNESS=codex HOMEDIR=$CODEX_WORK TRUSTFILE=$CODEX_WORK/config.toml
+		[ "$(machine_profile)" = work ] || die "refused: codex/work runs only on a profile: work machine ($MACHINE)" ;;
+	codex/personal) HARNESS=codex HOMEDIR=$CODEX_PERSONAL TRUSTFILE=$CODEX_PERSONAL/config.toml ;;
+	agy/personal) HARNESS=agy HOMEDIR=$AGY_HOME TRUSTFILE=$AGY_HOME/antigravity-cli/settings.json ;;
+	*) die "unknown pair '$1' (claude/personal, claude/work, codex/work, codex/personal, agy/personal)" 2 ;;
+	esac
+}
+
+# The pair's account variables, NUL-separated (claude/work's come from work-env at launch)
+pair_env() {
+	case $1 in
+	claude/personal) printf '%s\0' "CLAUDE_CONFIG_DIR=$CLAUDE_PERSONAL" CLAUDE_CODE_USE_VERTEX=0 ;;
+	codex/work) printf '%s\0' "CODEX_HOME=$CODEX_WORK" ;;
+	codex/personal) printf '%s\0' "CODEX_HOME=$CODEX_PERSONAL" ;;
+	esac
+}
+
+# MODEARGS: the explicit permission flags for HARNESS and MODE
+mode_args() {
+	local bypass=''
+	case $HARNESS:$MODE in
+	claude:default | claude:acceptEdits | claude:plan | claude:auto | claude:dontAsk) MODEARGS="--permission-mode $MODE" ;;
+	claude:bypassPermissions) bypass=1 MODEARGS="--permission-mode $MODE" ;;
+	codex:read-only) MODEARGS='--sandbox read-only --ask-for-approval on-request' ;;
+	codex:auto) MODEARGS='--sandbox workspace-write --ask-for-approval on-request' ;;
+	codex:danger-full-access) bypass=1 MODEARGS='--sandbox danger-full-access --ask-for-approval never' ;;
+	agy:accept-edits | agy:auto | agy:plan) MODEARGS="--mode=$MODE" ;;
+	agy:dangerously-skip-permissions) bypass=1 MODEARGS='--mode=accept-edits --dangerously-skip-permissions' ;;
+	*) die "unknown --mode '$MODE' for $HARNESS (see agent-start --help)" 2 ;;
+	esac
+	[ -z "$bypass" ] || [ -n "$ALLOW_BYPASS" ] ||
+		die "refused: --mode $MODE bypasses every permission check; pass --allow-bypass only for a session the owner asked for"
+}
+
+meta_get() { sed -n "s/^$2=//p" "$1/meta" | head -n 1; }
+
+trust_note() { echo "note: $1 is not trusted in $HOMEDIR, so the session asks first: agent-start attach $SESSION" >&2; }
+
+# Pre-trust a new worktree when its repository is trusted already (roles/common/files/agent-trust.py, the role's
+# copy); otherwise the harness asks, and the session waits for an answer.
+seed_trust() {
+	local src=$1 wt=$2 py out
+	py=$(command -v python3) && [ -f "$TRUST" ] && [ -f "$TRUSTFILE" ] || { trust_note "${wt:-$src}"; return 0; }
+	out=$("$py" -I "$TRUST" "$HARNESS" "$TRUSTFILE" --check "$src" 2>/dev/null)
+	if [ "$out" != unchanged ]; then trust_note "$src"; return 0; fi
+	[ -z "$wt" ] || out=$("$py" -I "$TRUST" "$HARNESS" "$TRUSTFILE" "$wt" 2>/dev/null)
+	case $out in changed | unchanged) ;; *) trust_note "$wt" ;; esac
+}
+
+run() {
+	local pair='' group='' dir='' name='' prompt='' wt=yes here='' report=${CLAUDE_CODE_SESSION_ID:-} n
+	MODE=auto ALLOW_BYPASS=''
+	refuse_nested ''
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--pair | --group | --dir | --name | --prompt-file | --mode | --report-to)
+			[ $# -ge 2 ] || die "$1 needs a value" 2
+			case $1 in
+			--pair) pair=$2 ;; --group) group=$2 ;; --dir) dir=$2 ;; --name) name=$2 ;; --prompt-file) prompt=$2 ;;
+			--mode) MODE=$2 ;; --report-to) report=$2 ;;
+			esac
+			shift 2 ;;
+		--worktree) wt=yes; shift ;;
+		--no-worktree) wt=''; shift ;;
+		--here) here=1; shift ;;
+		--allow-bypass) ALLOW_BYPASS=1; shift ;;
+		*) die "unknown option '$1' (agent-start --help)" 2 ;;
+		esac
+	done
+	[ -n "$pair" ] && [ -n "$group" ] && [ -n "$dir" ] && [ -n "$name" ] && [ -n "$prompt" ] ||
+		die "run needs --pair, --group, --dir, --name and --prompt-file (agent-start --help)" 2
+	case $group in work | personal) ;; *) die "--group must be work or personal" 2 ;; esac
+	case $name in *[!A-Za-z0-9_-]* | '') die "--name may hold only letters, digits, _ and -" 2 ;; esac
+	[ ${#name} -le 40 ] || die "--name is longer than 40 characters" 2
+	case $report in *[!A-Za-z0-9._:@/-]*) die "--report-to has characters a session address does not" 2 ;; esac
+	[ -d "$dir" ] || die "refused: --dir $dir does not exist"
+	dir=$(abspath "$dir") || die "refused: cannot enter $dir"
+	refuse_nested "$dir"
+	pair_setup "$pair"
+	[ "$pair:$group" != claude/work:personal ] ||
+		die "refused: claude/work (Vertex, work account) does not take --group personal"
+	[ -d "$HOMEDIR" ] || die "refused: $pair is not configured here ($HOMEDIR missing)"
+	command -v "$HARNESS" >/dev/null || die "refused: $pair is not configured here ($HARNESS not on PATH)"
+	mode_args
+	[ -f "$prompt" ] && [ -r "$prompt" ] || die "--prompt-file $prompt is not a readable file"
+	prompt=$(abspath "$(dirname "$prompt")")/$(basename "$prompt")
+	n=$(wc -c < "$prompt" | tr -d ' ')
+	[ "$n" -le "$MAX_PROMPT" ] || die "--prompt-file is $n bytes, over $MAX_PROMPT: pass paths to read, not content"
+	case $dir$prompt in *[[:cntrl:]]*) die "paths with control characters are not supported" 2 ;; esac
+	command -v tmux >/dev/null || die "tmux is not installed"
+
+	SESSION=$(printf '%s-%s-%s' "${pair%/*}-${pair#*/}" "$(basename "$dir")" "$name" | tr -c 'A-Za-z0-9_-' '_')
+	local sdir=$STATE/$SESSION wtpath=$STATE/worktrees/$SESSION start=$dir top='' sub='' base=''
+	alive "$SESSION" && die "refused: session $SESSION is running (agent-start stop $SESSION, or another --name)"
+	[ ! -e "$sdir" ] || die "refused: $SESSION was started before and not stopped (agent-start stop $SESSION)"
+	n=$(t list-sessions -F x 2>/dev/null | wc -l | tr -d ' ')
+	[ "$n" -lt "$MAX" ] || die "refused: $n sessions run already, the most this machine allows (agent_start_max_sessions); agent-start reap or stop one"
+
+	if [ -n "$wt" ] && top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) && [ -n "$top" ]; then
+		[ ! -e "$wtpath" ] || die "refused: $wtpath exists (an earlier worktree kept by stop: git worktree remove it)"
+		sub=$(git -C "$dir" rev-parse --show-prefix)
+		if [ -n "$here" ]; then
+			base=$(git -C "$dir" rev-parse --verify -q HEAD) || die "refused: $dir has no commit for --here"
+		else
+			base=$(git -C "$top" symbolic-ref -q --short refs/remotes/origin/HEAD) ||
+				die "refused: $top has no origin/HEAD (git remote set-head origin --auto), or pass --here or --no-worktree"
+		fi
+		mkdir -p "$STATE/worktrees" || die "cannot create $STATE/worktrees"
+		git -C "$top" worktree add -q --detach "$wtpath" "$base" >&2 || die "git worktree add failed in $top"
+		start=$wtpath/$sub
+		seed_trust "$top" "$wtpath"
+	else
+		wtpath=''
+		seed_trust "$dir" ''
+	fi
+
+	mkdir -p "$sdir" || die "cannot create $sdir"
+	{
+		printf 'pair=%s\ngroup=%s\nharness=%s\nmode=%s\ndir=%s\nstart=%s\n' "$pair" "$group" "$HARNESS" "$MODE" "$dir" "$start"
+		printf 'repo=%s\nworktree=%s\nprompt=%s\nreport_to=%s\nstarted=%s\n' "$top" "$wtpath" "$prompt" "$report" "$(date +%s)"
+	} > "$sdir/meta"
+	# The session's environment, NUL-separated, read by _exec
+	{
+		local v
+		for v in $KEEP; do printenv "$v" >/dev/null && printf '%s=%s\0' "$v" "$(printenv "$v")"; done
+		pair_env "$pair"
+		printf '%s\0' AGENT_START_DEPTH=1 "AGENT_START_SESSION=$SESSION" "AGENT_DATA_GROUP=$group" \
+			"AGENT_RESULT_FILE=$sdir/result.md"
+		[ -z "$report" ] || printf '%s\0' "AGENT_REPORT_TO=$report"
+	} > "$sdir/env"
+
+	# Linux: the tmux server in its own scope, so it outlives the unit of whoever started it (a getty pair's restart)
+	local self
+	self=$(abspath "$(dirname "$0")")/$(basename "$0")
+	if ! t list-sessions >/dev/null 2>&1 && [ "$(uname -s)" = Linux ] && command -v systemd-run >/dev/null &&
+		systemd-run --user --scope --quiet --collect true >/dev/null 2>&1; then
+		systemd-run --user --scope --quiet --collect -- env -u TMUX tmux -L agent-start -f /dev/null \
+			new-session -d -s "$SESSION" -x 200 -y 50 -c "$start" -- /bin/bash "$self" _exec "$sdir"
+	else
+		t new-session -d -s "$SESSION" -x 200 -y 50 -c "$start" -- /bin/bash "$self" _exec "$sdir"
+	fi || { cleanup "$SESSION" >/dev/null 2>&1; die "could not start tmux session $SESSION"; }
+	log "run $SESSION pair=$pair group=$group mode=$MODE dir=$dir start=$start prompt=$prompt"
+
+	# Wait until the session has read the prompt file, so the caller may delete it once this returns
+	n=0
+	while [ ! -e "$sdir/launched" ] && [ ! -e "$sdir/error" ] && [ "$n" -lt 100 ]; do
+		sleep 0.1
+		n=$((n + 1))
+	done
+	if [ ! -e "$sdir/launched" ]; then
+		local why
+		why=$(cat "$sdir/error" 2>/dev/null) || why='it did not start within 10 s'
+		cleanup "$SESSION" >/dev/null 2>&1
+		log "failed $SESSION: $why"
+		die "$SESSION failed: $why"
+	fi
+	echo "session: $SESSION"
+	echo "dir: $start"
+	echo "result: $sdir/result.md"
+	echo "log: $LOG"
+	echo "attach: agent-start attach $SESSION"
+	case $pair in
+	claude/work) echo "note: claude/work runs on Vertex without Remote Control: reach it with agent-start attach or a cross-session message" ;;
+	claude/*) if grep -q '"remoteControlAtStartup": *true' "$HOMEDIR/settings.json" 2>/dev/null; then
+		echo "remote control: on (as $HOMEDIR/settings.json says)"
+	else echo "remote control: off in $HOMEDIR/settings.json: reach it with agent-start attach"; fi ;;
+	esac
+}
+
+# Runs as the pane's command: replace the tmux server's environment with the session's own
+exec_session() {
+	local sdir=$1 e
+	set --
+	while IFS= read -r -d '' e; do set -- "$@" "$e"; done < "$sdir/env"
+	exec env -i "TERM=${TERM:-screen-256color}" "$@" /bin/bash "$0" _launch "$sdir"
+}
+
+fail_launch() { echo "$1" > "$SDIR/error"; exit 1; }
+
+# In the session's clean environment: read the prompt file and start the harness with it as the first message
+launch() {
+	SDIR=$1
+	unset DELEGATE_DEPTH # a root: it may delegate
+	local pair harness mode prompt text footer report
+	pair=$(meta_get "$SDIR" pair) harness=$(meta_get "$SDIR" harness) mode=$(meta_get "$SDIR" mode)
+	prompt=$(meta_get "$SDIR" prompt) report=$(meta_get "$SDIR" report_to)
+	if [ "$pair" = claude/work ]; then
+		# shellcheck disable=SC1090
+		. "$WORK_ENV" || fail_launch "$WORK_ENV failed"
+		export CLAUDE_CODE_USE_VERTEX=1
+	fi
+	command -v "$harness" >/dev/null || fail_launch "$harness is not on PATH"
+	text=$(cat -- "$prompt") || fail_launch "cannot read $prompt"
+	footer="When you are done, write a short summary of the outcome to $AGENT_RESULT_FILE"
+	if [ -n "$report" ]; then footer="$footer, then send one message with that file's path to session $report"; fi
+	footer="$footer. Then stop: agent-start reap ends sessions that wrote their result."
+	# Starts with a fixed line, so the prompt never reads as an option
+	text="Task from agent-start (prompt file: $prompt):
+
+$text
+
+---
+$footer"
+	HARNESS=$harness MODE=$mode ALLOW_BYPASS=1 # run checked the mode
+	mode_args
+	: > "$SDIR/launched"
+	# shellcheck disable=SC2086 # MODEARGS: fixed words
+	case $harness in
+	claude) exec claude $MODEARGS --name "$AGENT_START_SESSION" "$text" ;;
+	codex) exec codex $MODEARGS "$text" ;;
+	agy) exec agy $MODEARGS -i "$text" ;;
+	esac
+}
+
+# Remove a session's worktree when nothing would be lost (no changes, HEAD on some branch or remote ref); keep the
+# result; forget the session.
+cleanup() {
+	local s=$1 sdir=$STATE/$1 wt top
+	t kill-session -t "=$s" 2>/dev/null
+	wt=$(meta_get "$sdir" worktree) top=$(meta_get "$sdir" repo)
+	if [ -n "$wt" ] && [ -d "$wt" ]; then
+		# worktree remove (no --force) itself refuses changes, untracked files included
+		if [ -n "$(git -C "$wt" for-each-ref --contains HEAD --count=1 2>/dev/null)" ] &&
+			git -C "$top" worktree remove "$wt" 2>/dev/null; then
+			echo "removed worktree $wt"
+		else
+			echo "kept worktree $wt: it has changes or commits on no branch (git -C $top worktree remove $wt when done)"
+		fi
+	fi
+	if [ -f "$sdir/result.md" ]; then
+		local keep=$STATE/results/$s.md
+		mkdir -p "$STATE/results"
+		[ ! -e "$keep" ] || keep=$STATE/results/$s-$(date +%s).md
+		mv "$sdir/result.md" "$keep" && echo "result: $keep"
+	fi
+	rm -rf -- "$sdir"
+}
+
+known() {
+	case $1 in '' | */* | .*) die "no session '$1'" ;; esac
+	[ -f "$STATE/$1/meta" ] || die "no session '$1' (agent-start list)"
+}
+
+sessions() {
+	local d
+	for d in "$STATE"/*/meta; do [ -f "$d" ] && basename "$(dirname "$d")"; done
+}
+
+state_of() { if alive "$1"; then echo running; else echo ended; fi; }
+result_of() { if [ -f "$STATE/$1/result.md" ]; then echo yes; else echo no; fi; }
+
+seconds() {
+	local n=${1%[smhd]}
+	case $n in '' | *[!0-9]*) die "--older-than takes a number with s, m, h or d (e.g. 12h)" 2 ;; esac
+	case ${1#"$n"} in m) n=$((n * 60)) ;; h) n=$((n * 3600)) ;; d) n=$((n * 86400)) ;; esac
+	echo "$n"
+}
+
+reap() {
+	local limit=43200 s why act now
+	if [ $# -gt 0 ]; then
+		[ "$1" = --older-than ] && [ $# = 2 ] || die "usage: agent-start reap [--older-than 12h]" 2
+		limit=$(seconds "$2") || exit 2
+	fi
+	now=$(date +%s)
+	for s in $(sessions); do
+		why=''
+		if ! alive "$s"; then why=ended
+		elif [ -f "$STATE/$s/result.md" ]; then why='wrote its result'
+		else
+			act=$(t display-message -p -t "=$s:" '#{session_activity}' 2>/dev/null) || act=$now
+			[ $((now - act)) -le "$limit" ] || why="idle $((now - act)) s"
+		fi
+		[ -n "$why" ] || continue
+		echo "reaping $s ($why)"
+		cleanup "$s"
+		log "reap $s ($why)"
+	done
+}
+
+case ${1:-} in
+run) shift; run "$@" ;;
+_exec) [ $# = 2 ] || exit 2; exec_session "$2" ;;
+_launch) [ $# = 2 ] || exit 2; launch "$2" ;;
+list)
+	for s in $(sessions); do
+		printf '%s %s result=%s %s %s\n' "$s" "$(state_of "$s")" "$(result_of "$s")" "$(meta_get "$STATE/$s" pair)" \
+			"$(meta_get "$STATE/$s" start)"
+	done ;;
+status)
+	[ $# = 2 ] || die "usage: agent-start status S" 2
+	known "$2"
+	echo "session: $2"
+	echo "state: $(state_of "$2")"
+	sed -e '/^started=/d' "$STATE/$2/meta"
+	echo "result: $(result_of "$2") ($STATE/$2/result.md)" ;;
+attach) [ $# = 2 ] || die "usage: agent-start attach S" 2; known "$2"; t attach -t "=$2" ;;
+stop)
+	[ $# = 2 ] || die "usage: agent-start stop S" 2
+	refuse_nested ''
+	known "$2"
+	cleanup "$2"
+	log "stop $2" ;;
+reap) shift; refuse_nested ''; reap "$@" ;;
+-h | --help | help) usage ;;
+*) usage >&2; exit 2 ;;
+esac
+{% endraw %}

@@ -30,7 +30,8 @@ them. Until it has a number, a session handshakes as `provisioned-?`; a number, 
 the agent's cross-session messages where it has them (Claude Code: `SendMessage`; sessions on other machines are
 reachable over Remote Control). A session without them (Codex) opens a draft PR first (an empty signed-off commit
 is enough) and handshakes there; peers answer on that PR (until the provisioning session has `gh`, a provisioned
-session relays for it). PR comments are public: never put hostnames or other host facts in them.
+session relays for it). PR comments are public: never put hostnames or other host facts in them. To start another session on a machine
+with a task, a session there runs [agent-start](agent-start.md).
 
 ## Confirming identity
 

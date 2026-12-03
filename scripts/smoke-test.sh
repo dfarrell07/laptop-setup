@@ -2023,6 +2023,19 @@ if (( ${#_getty_bad[@]} )); then record "agent-getty" "WARN" "$(IFS=';'; echo "$
 elif (( _getty_n )); then record "agent-getty" "PASS"
 else record "agent-getty" "PASS" "no pairs in agent_getty_pairs"; fi
 unset _getty_bad _getty_n _gp _getty_tmux _getty_pairs
+# agent-start (docs/agent-start.md; the baseline names it): deployed and runs. User scope on this host only, and only
+# ever WARN: a --container run does not see the host's home.
+if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
+  if [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
+    record "agent-start" "SKIP" "user scope is unreachable under sudo; re-run: make smoke-test-user"
+  elif [[ ! -x "$HOME/.local/bin/agent-start" ]]; then
+    record "agent-start" "WARN" "$HOME/.local/bin/agent-start missing — run: make apply CHUNK=agents NOSUDO=1"
+  elif ! "$HOME/.local/bin/agent-start" --help &>/dev/null; then
+    record "agent-start" "WARN" "agent-start --help failed: re-run make apply CHUNK=agents NOSUDO=1"
+  else
+    record "agent-start" "PASS"
+  fi
+fi
 if [[ -d "$HOME/.claude-personal" ]]; then
   record "claude-retired-home" "WARN" "$HOME/.claude-personal is no longer managed (no 0700 tmpfiles rule); review and remove it"
 fi

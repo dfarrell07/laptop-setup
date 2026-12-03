@@ -251,7 +251,9 @@ open until you are done. To undo:
   gui/$(id -u)/com.<user>.claude-getty-<pair>` per pair), delete
   `~/.config/systemd/user/agent-getty@.service` (macOS: `~/Library/LaunchAgents/com.<user>.claude-getty-*.plist`) and
   `~/.local/bin/agent-getty`, then `systemctl --user daemon-reload`; `agy remote-control stop`
-  if agy/personal was listed. The old `claude-orchestrator.service` this replaced: `tmux kill-session -t
+  if agy/personal was listed. agent-start: `agent-start list`, then `agent-start stop <session>` for each (it keeps a
+  worktree with changes and says so), and delete `~/.local/bin/agent-start`, `~/.local/libexec/agent-start` and, once
+  you have read the results in it, `~/.local/state/agent-start`. The old `claude-orchestrator.service` this replaced: `tmux kill-session -t
   personal-<claude_orchestrator_name>` if its session is still running. The `bubblewrap` and `socat` packages can stay (restoring `settings.json` removes the
   sandbox requirement); `sudo dnf remove socat` if wanted. The hourly instruction sync rewrites restored instruction files from
   `main`: first `systemctl --user disable --now laptop-agent-config-sync.timer` (macOS: `launchctl bootout

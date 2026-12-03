@@ -148,6 +148,8 @@ claude_queue_enabled: false
 agent_getty_pairs: []
 agent_getty_dir: "{{ ansible_facts['user_dir'] }}"  # where Claude starts new sessions; its trust prompt is answered
 agent_getty_host: "{{ ansible_facts['hostname'] | regex_replace('[^A-Za-z0-9-]', '-') }}"  # prefix of daemon names
+# agent-start (docs/agent-start.md): the most sessions it keeps running at once on this machine
+agent_start_max_sessions: 4
 # Pairs agent-getty runs, and pairs it skips with a warning until they have a profile home or Remote Control works there
 _getty_supported: [claude/personal, claude/personal2, codex/work, codex/personal, agy/personal]
 _getty_not_yet: [claude/work, agy/work, codex/personal2, agy/personal2]
