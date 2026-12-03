@@ -24,6 +24,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       ansible: ${{ steps.filter.outputs.ansible }}
+      macos: ${{ steps.filter.outputs.macos }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -39,25 +40,38 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           if [ "${EVENT_NAME}" != "pull_request" ]; then
-            echo "ansible=true" >> "$GITHUB_OUTPUT"
+            printf 'ansible=true\nmacos=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           ANSIBLE_PATHS='^(roles/|common/|group_vars/|inventory/|site\.yml|pre-flight\.yml|ansible\.cfg|default\.config\.yml'
           ANSIBLE_PATHS+='|requirements\.yml|requirements-test\.(txt|lock)|molecule/|scripts/'
           ANSIBLE_PATHS+='|collections-dist/|Makefile$|\.github/scripts/'
           ANSIBLE_PATHS+='|\.github/workflows/molecule\.yml|\.github/actions/)'
+          # Paths that cannot change what the macOS scenario runs: the other scenarios, roles that neither the macOS
+          # converge nor anything it reads refers to, and the unit test suites. Anything else runs macOS too; a missed
+          # skip only costs time, a wrong one hides a failure (test-workflow-guards.py checks this list).
+          MACOS_SKIP_PATHS='^(molecule/(fedora|rocky|debian|container|container-offline|container-offline-distrobox'
+          MACOS_SKIP_PATHS+='|distrobox-role|packages-binaries|ssti-guard|vm)/|roles/(redhat|drive_sync)/'
+          MACOS_SKIP_PATHS+='|scripts/test-[^/]*\.(py|sh)$|scripts/run-tests\.py$)'
           changed_paths=$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")
-          if grep -Eq "$ANSIBLE_PATHS" <<< "$changed_paths"; then
+          ansible_paths=$(grep -E "$ANSIBLE_PATHS" <<< "$changed_paths" || true)
+          if [ -n "$ansible_paths" ]; then
             echo "ansible=true" >> "$GITHUB_OUTPUT"
           else
             echo "ansible=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "$ansible_paths" ] && grep -Evq "$MACOS_SKIP_PATHS" <<< "$ansible_paths"; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "macos=false" >> "$GITHUB_OUTPUT"
           fi
 
   molecule:
     name: Molecule (${{ matrix.name }})
     needs: changes
-    # A documentation-only PR runs no steps here, so it takes no runner from the small macOS pool.
-    runs-on: ${{ needs.changes.outputs.ansible == 'true' && matrix.runner || 'ubuntu-24.04' }}
+    # A scenario whose gate is off (matrix.gate, default ansible: documentation-only PRs; macos: no path the macOS
+    # scenario uses changed) runs no steps and still reports success, on an ubuntu runner, not the small macOS pool.
+    runs-on: ${{ needs.changes.outputs[matrix.gate || 'ansible'] == 'true' && matrix.runner || 'ubuntu-24.04' }}
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
@@ -66,7 +80,7 @@ jobs:
           # Longest first: GitHub starts a run's jobs in roughly this order, and runners are scarce. Successful macOS
           # runs take 14-23 min; run_timeout ends the Molecule step first, so a hang fails the step and its log
           # survives (a job timeout deletes it).
-          - {scenario: macos, runner: macos-15, timeout: 40, run_timeout: 25, name: macOS}
+          - {scenario: macos, runner: macos-15, timeout: 40, run_timeout: 25, name: macOS, gate: macos}
           - {scenario: debian, runner: ubuntu-24.04, timeout: 30, name: Debian}
           - {scenario: fedora, runner: ubuntu-24.04, timeout: 30, name: Fedora}
           - {scenario: packages-binaries, runner: ubuntu-24.04, timeout: 45, name: packages-binaries}
@@ -78,14 +92,24 @@ jobs:
           - {scenario: container-offline-distrobox, runner: ubuntu-24.04, timeout: 30, name: container-offline-distrobox rescue path}
     steps:
       - name: Check out the repository
-        if: needs.changes.outputs.ansible == 'true'
+        if: needs.changes.outputs[matrix.gate || 'ansible'] == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up CI environment
-        if: needs.changes.outputs.ansible == 'true'
+        if: needs.changes.outputs[matrix.gate || 'ansible'] == 'true'
         uses: ./.github/actions/ci-setup
+
+      - name: Cache npm downloads for the Codex install (macOS)
+        # The codex role's npm install fetches the pinned Codex archives (one about 70 MB) from the registry. npm checks
+        # every cached archive against the registry's sha512 integrity, which the role first matches to the committed
+        # roles/codex/files/package-lock.json, so a cached copy installs only if it is the reviewed archive.
+        if: needs.changes.outputs[matrix.gate || 'ansible'] == 'true' && runner.os == 'macOS'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.npm/_cacache
+          key: npm-codex-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('roles/codex/files/package-lock.json') }}
 
       - name: Give the runner a hostname that resolves locally (macOS)
         # Every fact gathering took 71 s on GitHub's macOS runners, even gather_subset=min: the platform facts'
@@ -94,7 +118,7 @@ jobs:
         # the forward lookup instant and halves each gathering to 36 s; getfqdn's reverse lookup still waits 35 s on
         # the runner's DNS server, even for 127.0.0.1 (per-zone /etc/resolver files did not help). Converge,
         # idempotence and verify each gather once. No macOS task or check reads the hostname.
-        if: needs.changes.outputs.ansible == 'true' && runner.os == 'macOS'
+        if: needs.changes.outputs[matrix.gate || 'ansible'] == 'true' && runner.os == 'macOS'
         run: |
           name=molecule-macos
           sudo scutil --set HostName "$name"
@@ -102,7 +126,7 @@ jobs:
           printf '127.0.0.1 %s\n::1 %s\n' "$name" "$name" | sudo tee -a /etc/hosts
 
       - name: Run Molecule ${{ matrix.name }} scenario
-        if: needs.changes.outputs.ansible == 'true'
+        if: needs.changes.outputs[matrix.gate || 'ansible'] == 'true'
         timeout-minutes: ${{ matrix.run_timeout || matrix.timeout }}
         env:
           SCENARIO: ${{ matrix.scenario }}
