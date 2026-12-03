@@ -99,9 +99,10 @@ refuse_nested() {
 	[ -z "${1:-}" ] || ! under "$1" "$runs" || die "refused: --dir is inside delegate's runs ($RUNS)"
 }
 
-# Agent homes and laptop-setup's own config are never a session's working directory
+# Agent homes, laptop-setup's own config and agent-start's state are never in a session's working directory, nor is it
 refuse_homes() {
 	local h hp
+	[ "$1" != / ] && [ "$1" != "$(abspath "$HOME")" ] || die "refused: --dir is $1, which holds the agent homes"
 	for h in "$HOME"/.claude* "$HOME"/.codex* "$HOME"/.gemini* "$HOME/.config/laptop-setup" "$CLAUDE_PERSONAL" \
 		"$CLAUDE_WORK" "$CODEX_WORK" "$CODEX_PERSONAL" "$STATE"; do
 		[ -d "$h" ] || continue
@@ -112,6 +113,7 @@ refuse_homes() {
 		else
 			! under "$1" "$hp" || die "refused: --dir is inside an agent home or laptop-setup config ($h)"
 		fi
+		! under "$hp" "$1" || die "refused: --dir holds an agent home or laptop-setup config ($h)"
 	done
 }
 
@@ -164,8 +166,9 @@ digest() {
 	else cat "$1/meta" "$1/env" | shasum -a 256; fi | cut -d ' ' -f 1
 }
 
-# A session's state directory, as run made it: $STATE/<name>, a real directory of this user's with mode 0700, and its
-# meta and env unchanged since (their digest)
+# A session's state directory as run left it: $STATE/<name>, a real directory of this user's with mode 0700, and its
+# meta and env unchanged since (their digest). The digest is an unkeyed SHA-256 that the same user can recompute: a
+# guardrail against stale or hand-edited state, not proof that run made it. What limits _exec is the mode allowlist.
 valid_sdir() {
 	local name=${1#"$STATE"/} # the whole path, which holds a /, unless it starts with $STATE/
 	case $name in '' | *[!A-Za-z0-9_-]*) return 1 ;; esac
@@ -193,32 +196,52 @@ seed_trust() {
 	case $out in changed | unchanged) ;; *) trust_note "$wt" ;; esac
 }
 
-# One run at a time from counting sessions to creating one, so parallel runs cannot pass the cap together. mkdir is
-# atomic everywhere; a lock whose holder is gone is broken.
+# One run at a time from counting sessions to creating one, so parallel runs cannot pass the cap together. Linux: flock
+# on a file, which the kernel releases when its holder dies. Elsewhere: a symbolic link naming the holder's pid, which
+# ln -s makes atomically. A lock whose holder is gone, or that names no pid (a crash while it was made, an older
+# version's directory) and stays so for 2 s, is broken by one waiter at a time (lock.break), and only if it still names
+# that holder, so a second waiter cannot delete the lock the first one just took. A breaker that dies mid-break leaves
+# lock.break naming a gone pid, which the next waiter removes.
 LOCKED=''
 lock() {
-	local n=0 holder
-	until mkdir "$LOCK" 2>/dev/null; do
-		holder=$(cat "$LOCK/pid" 2>/dev/null)
-		if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
-			rm -f "$LOCK/pid"
-			rmdir "$LOCK" 2>/dev/null
-			continue
+	trap unlock EXIT
+	if [ "$(uname -s)" = Linux ] && command -v flock >/dev/null; then
+		exec 9>> "$STATE/lock.flock" || die "cannot open $STATE/lock.flock"
+		flock -w 30 9 || die "another agent-start has held $STATE/lock.flock for 30 s"
+		LOCKED=flock
+		return 0
+	fi
+	local n=0 odd=0 holder stale breaker
+	# (ln -s would make the link inside a directory left at $LOCK, so a directory is never taken as free)
+	until { [ ! -d "$LOCK" ] || [ -L "$LOCK" ]; } && ln -s "$$" "$LOCK" 2>/dev/null; do
+		holder=$(readlink "$LOCK" 2>/dev/null) || holder=''
+		stale=''
+		case $holder in
+		'' | *[!0-9]*) odd=$((odd + 1)); [ "$odd" -lt 20 ] || stale=1 ;;
+		*) odd=0; ps -p "$holder" >/dev/null 2>&1 || stale=1 ;;
+		esac
+		if [ -n "$stale" ]; then
+			if ln -s "$$" "$LOCK.break" 2>/dev/null; then
+				if [ "$(readlink "$LOCK" 2>/dev/null)" = "$holder" ]; then rm -rf -- "$LOCK"; fi
+				rm -f -- "$LOCK.break"
+				odd=0
+				continue
+			fi
+			breaker=$(readlink "$LOCK.break" 2>/dev/null) && ! ps -p "$breaker" >/dev/null 2>&1 && rm -f -- "$LOCK.break"
 		fi
 		[ "$n" -lt 300 ] || die "another agent-start has held $LOCK for 30 s"
 		sleep 0.1
 		n=$((n + 1))
 	done
-	echo $$ > "$LOCK/pid"
-	LOCKED=1
+	LOCKED=symlink
 }
 unlock() {
-	[ -n "$LOCKED" ] || return 0
-	rm -f "$LOCK/pid"
-	rmdir "$LOCK" 2>/dev/null
+	case $LOCKED in
+	flock) exec 9>&- ;;
+	symlink) [ "$(readlink "$LOCK" 2>/dev/null)" != "$$" ] || rm -f -- "$LOCK" ;;
+	esac
 	LOCKED=''
 }
-trap unlock EXIT
 
 run() {
 	local pair='' group='' dir='' name='' prompt='' wt=yes here='' report=${CLAUDE_CODE_BRIDGE_SESSION_ID:-} n
@@ -248,6 +271,7 @@ run() {
 	[ -d "$dir" ] || die "refused: --dir $dir does not exist"
 	dir=$(abspath "$dir") || die "refused: cannot enter $dir"
 	refuse_nested "$dir"
+	mkdir -p "$STATE" || die "cannot create $STATE"
 	refuse_homes "$dir"
 	pair_setup "$pair"
 	[ "$pair:$group" != claude/work:personal ] ||
@@ -319,9 +343,9 @@ run() {
 	if [ -z "$LIVE" ] && [ "$(uname -s)" = Linux ] && command -v systemd-run >/dev/null &&
 		systemd-run --user --scope --quiet --collect true >/dev/null 2>&1; then
 		systemd-run --user --scope --quiet --collect -- env -i "${TENV[@]}" tmux -S "$SOCK" -f /dev/null \
-			new-session -d -s "$SESSION" -x 200 -y 50 -c "$start" -- /bin/bash "$self" _exec "$sdir"
+			new-session -d -s "$SESSION" -x 200 -y 50 -c "$start" -- /bin/bash "$self" _exec "$sdir" 9>&-
 	else
-		t new-session -d -s "$SESSION" -x 200 -y 50 -c "$start" -- /bin/bash "$self" _exec "$sdir"
+		t new-session -d -s "$SESSION" -x 200 -y 50 -c "$start" -- /bin/bash "$self" _exec "$sdir" 9>&-
 	fi || { cleanup "$SESSION" >/dev/null 2>&1; die "could not start tmux session $SESSION"; }
 	unlock
 	log "run $SESSION pair=$pair group=$group mode=$MODE dir=$dir start=$start prompt=$prompt"
@@ -486,10 +510,10 @@ seconds() {
 	echo "$n"
 }
 
-# Stop what is done: a session whose harness exited or that ended, one that wrote its result and then idled 10 minutes
+# Stop what is done: a session that ended (its harness exited) or whose pane is dead, one that wrote its result and then idled 10 minutes
 # (never one still writing or messaging), and one idle longer than the limit. A result file alone proves nothing.
 reap() {
-	local limit=43200 s why act now idle
+	local limit=43200 s why act now idle rc
 	if [ $# -gt 0 ]; then
 		[ "$1" = --older-than ] && [ $# = 2 ] || die "usage: agent-start reap [--older-than 12h]" 2
 		limit=$(seconds "$2") || exit 2
@@ -498,8 +522,11 @@ reap() {
 	now=$(date +%s)
 	for s in $(sessions); do
 		why=''
-		if [ -f "$STATE/$s/exited" ]; then why="harness exited, rc $(cat "$STATE/$s/exited")"
-		elif ! alive "$s"; then why=ended
+		# the exited marker only names the exit code of a session that is gone: anyone can write the file
+		if ! alive "$s"; then
+			why=ended rc=$(cat "$STATE/$s/exited" 2>/dev/null)
+			case $rc in '' | *[!0-9]*) ;; *) why="harness exited, rc $rc" ;; esac
+		elif [ "$(t display-message -p -t "=$s:" '#{pane_dead}' 2>/dev/null)" = 1 ]; then why='its pane is dead'
 		else
 			act=$(t display-message -p -t "=$s:" '#{session_activity}' 2>/dev/null) || act=$now
 			idle=$((now - act))

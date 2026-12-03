@@ -53,9 +53,9 @@ When the harness exits, the session records its exit code and last screen (`scre
 can hold whatever the screen showed); `status` shows both, and `run` reports a harness that exits at once. `stop` ends
 the session and removes its worktree only when it is the session's own random path, the session's state is unchanged
 since `run`, the worktree has no changes and its `HEAD` is on a branch; otherwise it keeps it and says so. `reap`
-stops sessions whose harness exited or that ended, ones that wrote a result and then idled 10 minutes, and ones idle
-longer than `--older-than` (default 12 h); a result file alone never ends a session, and nothing runs `reap` on a
-timer. A tmux server that cannot be reached is an error, never "ended".
+stops sessions that ended (the harness exited) or whose pane is dead, ones that wrote a result and then idled 10
+minutes, and ones idle longer than `--older-than` (default 12 h). Neither a result file nor an `exited` file ends a
+live session, and nothing runs `reap` on a timer. A tmux server that cannot be reached is an error, never "ended".
 
 ## Refusals
 
@@ -66,12 +66,16 @@ timer. A tmux server that cannot be reached is an error, never "ended".
 - **Accounts:** a personal2 pair (another person's account), an unknown pair, and a pair whose home or harness is
   missing are refused. So are `claude/work` and `codex/work` on a machine whose `machine.json` says `profile:
   personal` (missing means work), `claude/work` without its `work-env`, and `claude/work` with `--group personal`.
-- **Requests:** a missing `--dir`, a `--dir` inside an agent home (`~/.claude*`, `~/.codex*`, `~/.gemini*`) or
-  `~/.config/laptop-setup`, a name in use (running, or not yet stopped), more than `agent_start_max_sessions`
-  (default 4) running (counted under a lock, so parallel runs cannot pass it together), and an unknown mode.
-- **Tampering:** the pane runs `agent-start _exec <state dir>`, which launches only a directory `run` made: directly
-  under the state directory, the user's own, mode 0700, not a link, with `meta` and `env` matching the digest `run`
-  wrote, and not launched before. The mode is checked again there against the same allowlist.
+- **Requests:** a missing `--dir`; a `--dir` inside or holding an agent home (`~/.claude*`, `~/.codex*`, `~/.gemini*`,
+  each pair's configured home), `~/.config/laptop-setup` or agent-start's state, so also `$HOME` itself; a name in use
+  (running, or not yet stopped); more than `agent_start_max_sessions` (default 4) running, counted under a lock so
+  parallel runs cannot pass it together (Linux: `flock`; elsewhere a symbolic link naming the holder's pid, broken
+  when that process is gone, or after 2 s when it names none); and an unknown mode.
+- **Stale or edited state:** the pane runs `agent-start _exec <state dir>`, which launches only a directory directly
+  under the state directory, the user's own, mode 0700, not a link, not launched before, with `meta` and `env`
+  matching the digest `run` wrote. That digest is an unkeyed SHA-256 the same user can recompute: a guardrail against
+  stale or hand-edited state, not a guarantee that `_exec` launches only what `run` made. The real limit is the mode,
+  checked again there against the same allowlist, so no state directory can start a bypass session.
 
 ## Starting on another machine
 

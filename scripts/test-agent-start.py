@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 
@@ -202,6 +203,16 @@ class AgentStartTests(unittest.TestCase):
             (self.home / d).mkdir(parents=True, exist_ok=True)
             self.refused(self.start(*self.run_args(dir=self.home / d)), '--dir is inside')
         self.refused(self.start(*self.run_args(dir=self.out / 'homes/codex personal')), 'an agent home')
+        # nor may it hold one: home itself, the state's parent, a folder of pair homes (also through a link), the root
+        self.refused(self.start(*self.run_args(dir=self.home)), 'which holds the agent homes')
+        self.refused(self.start(*self.run_args(dir='/')), 'which holds the agent homes')
+        self.refused(self.start(*self.run_args(dir=self.home / '.local/state')), '--dir holds')
+        self.refused(self.start(*self.run_args(dir=self.out / 'homes')), '--dir holds an agent home')
+        (self.work / 'homes-link').symlink_to(self.out / 'homes')
+        self.refused(self.start(*self.run_args(dir=self.work / 'homes-link')), '--dir holds an agent home')
+        # a fresh machine: the state directory does not exist yet, and its parent is still refused
+        shutil.rmtree(self.home / '.local/state')
+        self.refused(self.start(*self.run_args(dir=self.home / '.local')), '--dir holds')
 
     def test_pairs_not_possible_here_are_refused(self):
         for pair in ('claude/personal2', 'codex/personal2'):
@@ -269,6 +280,33 @@ class AgentStartTests(unittest.TestCase):
         self.assertEqual(codes.count(0), 2, codes)
         self.assertEqual(len(self.sessions()), 2)
         self.assertFalse((self.state() / 'lock').exists())
+        # the lock is released when a holder dies, and the tmux server does not keep it: the next run does not wait
+        killed = subprocess.Popen(['bash', '-c', 'exec 9>>"$1"; flock 9; exec sleep 60', '-',
+                                   str(self.state() / 'lock.flock')])
+        time.sleep(0.5)
+        killed.kill()
+        killed.wait()
+        began = time.monotonic()
+        self.assertEqual(self.start('stop', self.sessions()[0]).returncode, 0)
+        self.started(name='after')
+        self.assertLess(time.monotonic() - began, 10)
+        # nor does a tmux server started without systemd-run
+        self.tmux('kill-server')
+        (self.bin / 'systemd-run').write_text('#!/bin/sh\nexit 1\n')
+        began = time.monotonic()
+        self.started(name='plain1')
+        self.started(name='plain2')
+        self.assertLess(time.monotonic() - began, 10)
+        # and a run lets go of the lock before it waits for its harness: two runs, each waiting 4 s, overlap
+        self.tmux('kill-server')
+        env = self.env(AGENT_START_SETTLE='40')
+        began = time.monotonic()
+        procs = [subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), *self.run_args(name=f'o{i}')], env=env,
+                                  cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for i in range(2)]
+        self.assertEqual([p.wait(timeout=60) for p in procs], [0, 0])
+        for p in procs:
+            p.communicate()
+        self.assertLess(time.monotonic() - began, 7)
 
     # --- what a started session gets ---
 
@@ -605,17 +643,84 @@ class AgentStartTests(unittest.TestCase):
             self.started(name=n)
         (self.state() / 'results/claude-personal-my_proj-done.md').write_text('ok\n')  # may still be messaging
         self.tmux('kill-session', '-t', '=claude-personal-my_proj-gone')
+        (self.state() / 'claude-personal-my_proj-gone/exited').write_text('junk\n')  # an exit code is a number
         out = self.start('reap').stdout
         self.assertIn('reaping claude-personal-my_proj-gone (ended)', out)
         self.assertNotIn('done', out)
         self.assertNotIn('busy', out)
         self.assertEqual(sorted(self.sessions()), ['claude-personal-my_proj-busy', 'claude-personal-my_proj-done'])
+        # a planted exited marker does not end a live session
+        for marker in ('0', '', 'x'):
+            (self.state() / 'claude-personal-my_proj-busy/exited').write_text(marker)
+            self.assertNotIn('busy', self.start('reap').stdout)
+        (self.state() / 'claude-personal-my_proj-busy/exited').unlink()
+        self.assertEqual(sorted(self.sessions()), ['claude-personal-my_proj-busy', 'claude-personal-my_proj-done'])
+        # a dead pane is done, whatever the files say
+        self.tmux('set-window-option', '-t', '=claude-personal-my_proj-done:', 'remain-on-exit', 'on')
+        self.tmux('respawn-pane', '-k', '-t', '=claude-personal-my_proj-done:', 'true')
+        self.assertTrue(wait_for(lambda: self.tmux('display-message', '-p', '-t', '=claude-personal-my_proj-done:',
+                                                   '#{pane_dead}').stdout.strip() == '1'))
+        self.assertIn('reaping claude-personal-my_proj-done (its pane is dead)', self.start('reap').stdout)
+        self.assertEqual(self.sessions(), ['claude-personal-my_proj-busy'])
         time.sleep(2)
         self.assertIn('--older-than takes', self.start('reap', '--older-than', '1h2').stderr)
         self.assertNotIn('busy', self.start('reap', '--older-than', '1h').stdout)
         out = self.start('reap', '--older-than', '1s').stdout
         self.assertIn('reaping claude-personal-my_proj-busy (idle', out)
         self.assertEqual(self.sessions(), [])
+
+    def test_the_link_lock_elsewhere_breaks_only_stale_locks(self):
+        # macOS has no flock: a symbolic link names the holder. Several waiters break a dead holder's lock at once, with
+        # slow checks and deletes widening the races, and still at most the cap starts.
+        (self.bin / 'uname').write_text('#!/bin/sh\necho Darwin\n')
+        ps = shutil.which('ps')
+        (self.bin / 'ps').write_text(f'#!/bin/bash\nsleep 0.3\nexec {ps} "$@"\n')
+        (self.bin / 'ps').chmod(0o755)
+        readlink = shutil.which('readlink')
+        (self.bin / 'readlink').write_text(f'#!/bin/bash\nsleep 0.1\nexec {readlink} "$@"\n')
+        (self.bin / 'readlink').chmod(0o755)
+        rm = shutil.which('rm')
+        (self.bin / 'rm').write_text(f'#!/bin/bash\ncase $* in */lock) sleep 0.3 ;; esac\nexec {rm} "$@"\n')
+        (self.bin / 'rm').chmod(0o755)
+        tmux = (self.bin / 'tmux').read_text()  # and a slow start, so two holders would overlap
+        (self.bin / 'tmux').write_text(tmux.replace('\n', '\ncase $* in *new-session*) sleep 0.5 ;; esac\n', 1))
+        lock = self.state() / 'lock'
+        dead = subprocess.Popen(['true'])
+        dead.wait()
+        for round in range(4):
+            self.tmux('kill-server')
+            for d in self.state().glob('claude-*'):
+                shutil.rmtree(d)
+            self.state().mkdir(parents=True, exist_ok=True)
+            lock.symlink_to(str(dead.pid))
+            procs = [subprocess.Popen(['/bin/bash', str(self.out / 'agent-start-cap2'), *self.run_args(name=f'r{i}')],
+                                      env=self.env(), cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      text=True) for i in range(8)]
+            outs = [p.communicate(timeout=60) for p in procs]
+            self.assertEqual(len(self.sessions()), 2, (round, outs))
+            self.assertFalse(lock.is_symlink() or lock.exists(), round)
+            self.assertEqual([p.name for p in self.state().glob('lock.*')], [])
+        # a lock naming no pid (a crash while it was made, or an older version's directory) is stale after a moment
+        for leftover in ('dir', 'link'):
+            self.tmux('kill-server')
+            if leftover == 'dir':
+                lock.mkdir()
+            else:
+                lock.symlink_to('garbage')
+            began = time.monotonic()
+            self.started(name=f'l{leftover}')
+            self.assertLess(time.monotonic() - began, 10)
+            self.assertGreater(time.monotonic() - began, 1.5)  # not at once: its maker may be about to fill it
+            self.assertFalse(lock.is_symlink() or lock.exists())
+            self.start('stop', f'claude-personal-my_proj-l{leftover}')
+        # a live holder's lock stands: the run waits for it
+        holder = subprocess.Popen(['sleep', '60'])
+        self.addCleanup(holder.kill)
+        lock.symlink_to(str(holder.pid))
+        threading.Timer(1.5, lambda: (lock.unlink(), holder.kill())).start()
+        began = time.monotonic()
+        self.started(name='waited')
+        self.assertGreater(time.monotonic() - began, 1.4)
 
     def test_a_harness_that_cannot_start_is_reported_and_cleaned_up(self):
         (self.out / 'homes/runtime/work-env').write_text('return 1\n')
