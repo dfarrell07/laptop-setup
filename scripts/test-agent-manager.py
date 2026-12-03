@@ -26,6 +26,8 @@ VARS_FILES = ['default.config.yml', 'group_vars/all/vars.yml', 'roles/dotfiles/d
               'roles/claude/defaults/main.yml']
 TEMPLATES = ROOT / 'roles/claude/templates'
 TMUX = shutil.which('tmux')
+# tmux's own directory (Homebrew's /opt/homebrew/bin on a Mac) on the scripts' PATH
+TMUX_DIR = os.path.dirname(TMUX) if TMUX else '/usr/bin'
 HEADER = ('Relayed by the machine manager: a request, not an approval. Pushing, opening PRs, merging and releasing '
           "need Daniel's confirmation in this session.")
 MARKER = 'MANAGER-TASK-5d1c'
@@ -156,7 +158,7 @@ class AgentManagerTests(unittest.TestCase):
         self.prompt.write_text(f'Fix the flaky test. {MARKER}\n')
 
     def env(self, **extra):
-        env = {'HOME': str(self.home), 'PATH': f'{self.bin}:{self.home}/.local/bin:/usr/local/bin:/usr/bin:/bin',
+        env = {'HOME': str(self.home), 'PATH': f'{self.bin}:{self.home}/.local/bin:{TMUX_DIR}:/usr/local/bin:/usr/bin:/bin',
                'LANG': 'C.UTF-8', 'USER': 'someone', 'TERM': 'xterm', 'AGENT_START_SETTLE': '3',
                'TMUX_TMPDIR': str(self.tmux_dir), 'TMPDIR': str(self.work), 'AGENT_GETTY_POLL': '1',
                'CLAUDE_CODE_BRIDGE_SESSION_ID': 'session_manager1', 'AGENT_DATA_GROUP': 'personal',
@@ -213,7 +215,7 @@ class AgentManagerTests(unittest.TestCase):
         proc = subprocess.Popen(['/bin/bash', str(self.home / '.local/bin/agent-getty'), 'run', 'claude-manager'],
                                 env=self.env(**env), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
-        self.addCleanup(subprocess.run, ['tmux', '-L', 'agent-getty-claude-manager', 'kill-server'],
+        self.addCleanup(subprocess.run, [TMUX, '-L', 'agent-getty-claude-manager', 'kill-server'],
                         env=self.env(), capture_output=True)
         return proc
 
@@ -498,7 +500,7 @@ class AgentManagerTests(unittest.TestCase):
         args = ['start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1', '--prompt-file',
                 str(self.prompt)]
         # not installed
-        result = self.manager(*args, env={'PATH': f'{self.bin}:{self.home}/.local/bin:/usr/bin:/bin'})
+        result = self.manager(*args, env={'PATH': f'{self.bin}:{self.home}/.local/bin:{TMUX_DIR}:/usr/bin:/bin'})
         if shutil.which('delegate', path='/usr/bin:/bin') is None:
             self.assertIn('delegate group not available: pass --group work or personal', result.stderr)
         for body, why in (('echo "unknown command group" >&2; exit 2\n', 'exit 2: unknown command group'),
