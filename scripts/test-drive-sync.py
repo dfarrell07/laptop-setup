@@ -230,10 +230,22 @@ class DriveSyncTests(unittest.TestCase):
 
     def test_secret_finding_or_missing_gitleaks_stops_the_push(self):
         (self.root / 'owner/model.bin').write_text('x')
-        result = self.run_sync('push', 'owner', gitleaks_rc=1)
+        result = self.run_sync('push', 'owner', gitleaks_rc=3)  # a finding
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('.gitleaksignore', result.stderr)
+        self.assertIn('--exit-code 3', Path(f'{self.log}.gitleaks').read_text())
+        result = self.run_sync('push', 'owner', gitleaks_rc=1)  # gitleaks' own error, such as a missing config
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('gitleaks failed (exit 1', result.stderr)
+        self.assertNotIn('finding above', result.stderr)
         (self.bin / 'gitleaks').unlink()
+        if MACOS:  # Homebrew's bin is on the test PATH: shadow it without its real gitleaks
+            shadow = self.root.parent / 'brew-bin'
+            shadow.mkdir()
+            for tool in Path(BREW, 'bin').iterdir():
+                if tool.name != 'gitleaks':
+                    (shadow / tool.name).symlink_to(tool)
+            self.env = dict(self.env, PATH=self.env['PATH'].replace(f'{BREW}/bin', str(shadow)))
         result = self.run_sync('push', 'owner')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('gitleaks not found', result.stderr)

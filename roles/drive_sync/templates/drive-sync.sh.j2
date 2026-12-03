@@ -109,9 +109,13 @@ push_one() {
   command -v gitleaks >/dev/null || die "gitleaks not found (make packages): refusing to push unscanned files"
   local ignore=()
   [[ -f $src/.gitleaksignore ]] && ignore=(--gitleaks-ignore-path "$src/.gitleaksignore")
+  # Findings exit 3; gitleaks' own errors (a missing or bad config) exit 1. Either stops the push.
+  local scan_rc=0
   gitleaks dir "$src/" --config "$GITLEAKS_CONFIG" "${ignore[@]}" --max-target-megabytes 10 --no-banner --redact -v \
-    --log-level warn >&2 ||
+    --exit-code 3 --log-level warn >&2 || scan_rc=$?
+  ((scan_rc != 3)) ||
     die "gitleaks stopped the push (finding above): fix the file, or add its Fingerprint line to $src/.gitleaksignore"
+  ((scan_rc == 0)) || die "gitleaks failed (exit $scan_rc, error above): refusing to push unscanned files (make apply CHUNK=drive_sync)"
   # Bytes to upload: local files missing on Drive or of another size (deletions free no space for 30 days, so they are
   # not subtracted). Sizes only (no hashing of 15 GB files), so a same-size rewrite counts as 0 here; if that overfills
   # Drive, the upload fails and the unit shows it.
