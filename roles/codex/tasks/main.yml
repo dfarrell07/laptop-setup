@@ -203,6 +203,7 @@
               - --ignore-scripts
               - --no-audit
               - --no-fund
+              - --prefer-offline  # a cached archive installs without asking the registry again; integrity still checked
               - --registry=https://registry.npmjs.org
               - "@openai/codex@{{ _codex_pin }}"
           timeout: 300
