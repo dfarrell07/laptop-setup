@@ -66,6 +66,7 @@ rollout_catalog:
       - chrome-native-hosts
       - chrome-debug-port
       - playwright-extension
+      - agents-chrome-profile
       - codex
       - codex-work-login
       - acli-auth

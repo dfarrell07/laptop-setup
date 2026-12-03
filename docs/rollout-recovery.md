@@ -215,8 +215,11 @@ open until you are done. To undo:
   "not applicable" without Google Chrome, FAIL while `~/.config/laptop-setup/playwright-cli/INSTALL-INCOMPLETE` exists;
   `claude-in-chrome-default`: no claude.ai home, `~/.claude.json` included, has `claudeInChromeDefaultEnabled: true`;
   `chrome-native-hosts`: no native messaging host new or changed since the last apply; `chrome-debug-port`: no browser
-  listens on a remote-debugging port; `playwright-extension`: no profile has the Playwright extension; the last four
-  only warn, [chrome.md](chrome.md#agents-and-the-browser)). Claude's sandbox settings are not mapped: check `jq .sandbox ~/.claude/settings.json` (`enabled` follows
+  listens on a remote-debugging port; `playwright-extension`: no profile has the Playwright extension;
+  `agents-chrome-profile`: one Chrome profile named `agents_chrome_profile_name` (or the directory `Agents`), signed in
+  to an account in `agents_chrome_work_domains` on a work-context machine and to none on a personal one, and the only
+  profile with Claude in Chrome; "not applicable" without Google Chrome; the last five only warn,
+  [chrome.md](chrome.md#agents-and-the-browser)). Claude's sandbox settings are not mapped: check `jq .sandbox ~/.claude/settings.json` (`enabled` follows
   `claude_sandbox_enabled`). `make smoke-test` also reports `claude-remote-control` (every launcher passes `--remote-control`
   and `~/.claude` and `~/.claude-per2` have `remoteControlAtStartup` set, seeded where it was missing; it also depends on the dotfiles chunk). Antigravity has no mapped check: run `agy --version` and `ls -l ~/.gemini*/GEMINI.md`.
 - **personal2 accounts, `profile: work`: DELETED, no undo.** On a work machine the chunk deletes `~/.claude-per2`,
@@ -267,7 +270,9 @@ open until you are done. To undo:
   `~/.config/laptop-setup/playwright-cli`), or delete both by hand; first stop open sessions with the private copy
   (the wrapper refuses it): `node ~/.config/laptop-setup/playwright-cli/node_modules/@playwright/cli/playwright-cli.js
   kill-all`. Delete `~/.cache/playwright-cli` (agents' snapshots, test-account profiles and saved
-  state) and `~/.config/laptop-setup/native-messaging-hosts.json`. The seeded `claudeInChromeDefaultEnabled: false` in
+  state) and `~/.config/laptop-setup/native-messaging-hosts.json`. Agents Chrome profile: delete
+  `~/.local/bin/chrome-agents` (the next apply puts it back); the profile, its sign-ins and Claude in Chrome are yours,
+  made by hand, so remove the extension in `chrome://extensions` or delete the profile in Chrome's profile menu. The seeded `claudeInChromeDefaultEnabled: false` in
   `~/.claude.json`, `~/.claude/.claude.json` and `~/.claude-per2/.claude.json` is an ordinary setting: change it in
   `/config`, or remove the key with Claude closed (`jq 'del(.claudeInChromeDefaultEnabled)'`); re-applying with the
   tool off still seeds it where absent.

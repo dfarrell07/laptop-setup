@@ -725,6 +725,13 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   agents_browser_cli_enabled: true             (roles/claude/defaults) — playwright-cli, every agent's browser tool: the
 #     pinned npm @playwright/cli (not auto-updated) behind a policy wrapper, headless installed Chrome, public pages and
 #     test accounts only; off removes it. Claude in Chrome stays opt-in per session either way (docs/chrome.md)
+#   agents_chrome_profile_name: Agents          (roles/claude/defaults) — display name of this machine's agents Chrome
+#     profile, the only one with Claude in Chrome (installed by hand); ~/.local/bin/chrome-agents opens Chrome in it
+#     (else in the directory Agents, which Chrome creates); smoke check agents-chrome-profile (docs/chrome.md)
+#   agents_chrome_context: work                 (roles/claude/defaults; personal on profile: personal) — work: the
+#     profile is signed in to your work accounts; personal: no work account in it
+#   agents_chrome_work_domains: []              (roles/claude/defaults) — email domains of your work accounts, e.g.
+#     [example.com]; set them here in config.yml (work context: the check warns while empty)
 
 # Wider workstation audit additions:
 #   packages_extra_dnf: []             (roles/packages/defaults) — additive; e.g. [ccache, git-review, openssl-devel]

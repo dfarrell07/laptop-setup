@@ -328,6 +328,11 @@ _agent_sync=$(_cfg_yes_no agent_config_sync_enabled yes)
 _browser_cli=$(_cfg_yes_no agents_browser_cli_enabled yes)
 _browser_cli_dl=$(_cfg_yes_no packages_install_binaries yes)
 _bc_home1=${_claude_home:-$HOME/.claude} _bc_home2=${_claude_home2:-$HOME/.claude-per2} _bc_home2_off=$_claude_home2_off
+# The agents' Chrome profile (agents-chrome-profile): role defaults Agents, personal context on profile personal machines
+_bc_agents_name=$(_cfg_value agents_chrome_profile_name)
+_bc_agents_context=$(_cfg_value agents_chrome_context)
+[[ -n "$_bc_agents_context" ]] || { [[ "$profile" == personal ]] && _bc_agents_context=personal || _bc_agents_context=work; }
+_bc_agents_domains=$(_cfg_list agents_chrome_work_domains)
 if [[ "$(uname -s)" == Darwin ]]; then _bc_chrome="/Applications/Google Chrome.app"; else _bc_chrome=/opt/google/chrome/chrome; fi
 _llmnr_exp=$(_cfg_yes_no system_resolved_llmnr no)
 _mdns_exp=$(_cfg_yes_no system_resolved_multicast_dns no)
@@ -2184,9 +2189,12 @@ unset _agent_sync
 #   chrome-native-hosts         no native messaging host new since the last apply, and no recorded one changed
 #   chrome-debug-port           no Chromium-family browser listens on a TCP port (remote debugging)
 #   playwright-extension        no browser profile has the Playwright extension
+#   agents-chrome-profile       the agents' Chrome profile exists once, holds the accounts its context wants and is the only
+#                               one with Claude in Chrome (reads Local State and Preferences only; prints no address)
 if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   if [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
-    for _bc in browser-cli claude-in-chrome-default chrome-native-hosts chrome-debug-port playwright-extension; do
+    for _bc in browser-cli claude-in-chrome-default chrome-native-hosts chrome-debug-port playwright-extension \
+               agents-chrome-profile; do
       record "$_bc" "SKIP" "user scope is unreachable under sudo; re-run: make smoke-test-user"
     done
   else
@@ -2226,7 +2234,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
 
     _bc_py=(python3 -I "$SCRIPT_DIR/../roles/claude/files/browser-guard.py")
     if [[ ! -f "${_bc_py[2]}" ]]; then  # a copy of this script run alone (Molecule's script module)
-      for _bc in claude-in-chrome-default chrome-native-hosts playwright-extension; do
+      for _bc in claude-in-chrome-default chrome-native-hosts playwright-extension agents-chrome-profile; do
         record "$_bc" "SKIP" "helper missing: ${_bc_py[2]}"
       done
     else
@@ -2245,6 +2253,21 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
       _bc_out=$("${_bc_py[@]}" extension 2>/dev/null | head -n 5 | tr '\n' ' ')
       if [[ -z "$_bc_out" ]]; then record "playwright-extension" "PASS"
       else record "playwright-extension" "WARN" "the Playwright extension (hands an agent the whole profile) is in: ${_bc_out% } — remove it (docs/chrome.md)"; fi
+
+      # Google Chrome's own data directory only; the helper prints STATUS|DETAIL with counts and domains, no address
+      if [[ ! -e "$_bc_chrome" ]]; then
+        record "agents-chrome-profile" "PASS" "not applicable (Chrome not installed)"
+      else
+        if $IS_LINUX; then _bc_data="$HOME/.config/google-chrome"
+        else _bc_data="$HOME/Library/Application Support/Google/Chrome"; fi
+        _bc_out=$("${_bc_py[@]}" agents-profile "$_bc_data" "${_bc_agents_name:-Agents}" "${_bc_agents_context:-work}" \
+          "${_bc_agents_domains:-}" 2>/dev/null | head -n 1 || true)
+        case $_bc_out in
+          PASS\|*) record "agents-chrome-profile" "PASS" "${_bc_out#PASS|}" ;;
+          WARN\|*) record "agents-chrome-profile" "WARN" "${_bc_out#WARN|}" ;;
+          *) record "agents-chrome-profile" "WARN" "the profile check did not run (browser-guard.py agents-profile)" ;;
+        esac
+      fi
     fi
 
     if $IS_LINUX; then
@@ -2259,10 +2282,11 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     fi
     if [[ -z "$_bc_out" ]]; then record "chrome-debug-port" "PASS"
     else record "chrome-debug-port" "WARN" "a browser listens on ${_bc_out% } (remote debugging gives any local process the whole profile) — restart it without --remote-debugging-port"; fi
-    unset _bc _bc_status _bc_detail _bc_to _bc_bin _bc_session _bc_dir _bc_out _bc_py _bc_homes _bc_marker _bc_fail _bc_dbg
+    unset _bc _bc_status _bc_detail _bc_to _bc_bin _bc_session _bc_dir _bc_out _bc_py _bc_homes _bc_marker _bc_fail _bc_dbg _bc_data
   fi
 fi
-unset _browser_cli _browser_cli_dl _bc_home1 _bc_home2 _bc_home2_off _bc_chrome
+unset _browser_cli _browser_cli_dl _bc_home1 _bc_home2 _bc_home2_off _bc_chrome _bc_agents_name _bc_agents_context \
+  _bc_agents_domains
 
 # delegate (agent-baseline.md names it for every agent CLI) runs only the claude-skills marketplace clone's copy.
 # User scope on this host only: a --container run does not see the host's home.

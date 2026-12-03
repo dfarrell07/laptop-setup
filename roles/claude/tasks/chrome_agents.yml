@@ -1,0 +1,38 @@
+---
+# The agents' Chrome profile (docs/chrome.md § "Claude in Chrome"): one per machine, matching it. On a work machine it
+# is signed in to the owner's work accounts, on a personal machine to personal accounts only. The owner creates it,
+# signs it in and installs Claude in Chrome there by hand (extension policy is machine-wide); this deploys only
+# ~/.local/bin/chrome-agents, which opens Chrome in it, never with a debugging port or an automation flag. The
+# agents-chrome-profile smoke check reports how the profile is set up.
+
+- name: Assert the agents Chrome profile settings
+  ansible.builtin.assert:
+    that:
+      - agents_chrome_profile_name is string
+      - agents_chrome_profile_name | trim | length > 0
+      - agents_chrome_profile_name | length <= 100
+      - agents_chrome_profile_name is not search('[\x00-\x1f\x7f]')
+      - agents_chrome_context in ['work', 'personal']
+      - agents_chrome_work_domains is sequence
+      - agents_chrome_work_domains is not string
+      - agents_chrome_work_domains is not mapping
+      - agents_chrome_work_domains | reject('string') | list | length == 0
+      - >-
+        agents_chrome_work_domains | select('string') | map('lower')
+        | reject('match', '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$') | list | length == 0
+    fail_msg: >-
+      agents_chrome_profile_name must be a Chrome profile name (1-100 characters, no control characters),
+      agents_chrome_context work or personal, and agents_chrome_work_domains a list of email domains such as
+      [example.com].
+
+- name: Ensure ~/.local/bin exists for chrome-agents
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/.local/bin"
+    state: directory
+    mode: "0755"
+
+- name: Deploy chrome-agents, which opens Chrome in the agents profile
+  ansible.builtin.template:
+    src: "{{ role_path }}/templates/chrome-agents.py.j2"
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/chrome-agents"
+    mode: "0755"
