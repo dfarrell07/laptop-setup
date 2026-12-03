@@ -37,6 +37,9 @@
 - For review panels, second opinions or side work that can run unattended, hand it to agents
   on other models and accounts: `delegate run --group work|personal --prompt-file F`, then
   `delegate wait DIR` (`delegate --help`). Use the work group for work-related data.
+- Delegating saves your context and quota, rarely total tokens. Delegate self-contained work
+  adding 20k+ tokens to a long session, or when quota is tight; hand over paths, not text.
+- To start another agent session with a task: `agent-start --help`.
 - Preserve existing local work. Keep credentials, private infrastructure details,
   conversation history and personal attribution out of public commits and PR prose.
 - Capture durable machine changes in the laptop-setup automation; locate its checkout rather
@@ -44,7 +47,6 @@
 - Never commit a `permissions.defaultMode` (or Codex `approval_policy`) in a repository's
   agent settings, and give autostarted agent sessions an explicit mode flag: a committed mode
   outranks the machine-wide no-prompt default and makes sessions there ask before each step.
-- To start another agent session with a task: `agent-start --help`.
 - Keep reusable skills in their owning repositories. Promote verified lessons into
   instructions or tests, linking instead of repeating; keep project facts and publishing
   exceptions local.
