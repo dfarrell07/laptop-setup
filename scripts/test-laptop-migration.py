@@ -1162,7 +1162,9 @@ notes && print -r -- "PWD:$PWD"
                 self.assertEqual(effective.stdout.splitlines(), ['none', 'none'])
             # Load the actual launcher block without starting plugins, tool hooks or compinit.
             content = config.read_text()
-            launchers = content[content.index('_claude_check_base_url()'):content.index('# --- Device access')]
+            launchers = content[content.index('claude_check_base_url()'):content.index('# --- Device access')]
+            # An agent's shell snapshot drops _-prefixed functions, so a launcher calling one fails there.
+            self.assertEqual(re.findall(r'^_\w*\(\)', launchers, re.M), [])
             binary_dir = directory / 'bin'
             binary_dir.mkdir()
             recorder = '#!/usr/bin/env python3\nimport os,sys,json\nprint(json.dumps({"tool":os.path.basename(sys.argv[0]),"args":sys.argv[1:],"env":{k:v for k,v in os.environ.items() if k.startswith(("CLAUDE_","ANTHROPIC_","GOOGLE_","CODEX_","OPENAI_","DBUS_"))}}))\n'
@@ -1297,7 +1299,7 @@ print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBU
             self.assertLess(effective_path.index(f'{brew}/opt/coreutils/libexec/gnubin'), effective_path.index('/bin'))
             self.assertLess(effective_path.index(f'{brew}/bin'), effective_path.index('/usr/bin'))
             self.assertEqual(len(effective_path), len(set(effective_path)))
-            launchers = content[content.index('_claude_check_base_url()'):content.index('# --- Device access')]
+            launchers = content[content.index('claude_check_base_url()'):content.index('# --- Device access')]
             probe.write_text(launchers + '\ncwork mac-work\noper mac-personal\n')
             mac_result = subprocess.run([shutil.which('zsh'), '-f', str(probe)], env=env,
                                         capture_output=True, text=True, check=True)
