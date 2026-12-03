@@ -47,7 +47,8 @@
         quiet=0
         for second in $(seq 0 5 90); do
           busy=$(podman exec "$CONTAINER" sh -c 'systemctl list-units --all --no-legend --plain \
-                   --state=activating,deactivating,auto-restart; systemctl list-jobs --no-legend')
+                   --state=activating,deactivating,auto-restart; systemctl list-jobs --no-legend') \
+            || { echo "podman exec failed"; exit 1; }
           if [ -z "$busy" ]; then quiet=$((quiet + 1)); else quiet=0; printf '%ss: %s\n' "$second" "$busy"; fi
           if [ "$quiet" -ge 4 ]; then echo "settled after ${second}s"; exit 0; fi
           sleep 5
@@ -58,7 +59,7 @@
       delegate_to: localhost
       register: _settle
       changed_when: false
-      failed_when: false
+      failed_when: _settle.rc != 0  # a container podman cannot reach is broken; busy after 90 s still continues
 
     - name: Show when systemd settled
       ansible.builtin.debug:
