@@ -2,6 +2,7 @@
 """Exercise CI hook-write detection and Go checksum defaults with real tools."""
 import importlib.util
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -65,6 +66,60 @@ class WorkflowGuardTests(unittest.TestCase):
                 self.assertTrue(runs != (top in MOLECULE_SKIPPABLE),
                                 f'{top}: ' + ('listed as skippable but runs molecule' if runs else
                                              'skips molecule: add it to ANSIBLE_PATHS or MOLECULE_SKIPPABLE'))
+
+    def filter_outputs(self, paths, event='pull_request'):
+        """Run the Detect Changes step as written, with git diff answering `paths`."""
+        steps = yaml.safe_load((ROOT / '.github/workflows/molecule.yml').read_text())['jobs']['changes']['steps']
+        script = next(s['run'] for s in steps if s.get('id') == 'filter')
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Path(directory) / 'git'
+            fake.write_text('#!/bin/sh\nprintf "%s" "$FAKE_PATHS"\n')
+            fake.chmod(0o755)
+            output = Path(directory) / 'output'
+            env = dict(os.environ, PATH=f'{directory}:{os.environ["PATH"]}', GITHUB_OUTPUT=str(output),
+                       EVENT_NAME=event, BASE_SHA='b', HEAD_SHA='h', FAKE_PATHS='\n'.join(paths) + '\n')
+            subprocess.run(['bash', '-e', '-c', script], env=env, check=True)
+            return dict(line.split('=', 1) for line in output.read_text().splitlines())
+
+    def test_macos_runs_unless_every_changed_path_is_known_not_to_reach_it(self):
+        cases = [(['docs/x.md'], 'false', 'false'),
+                 (['molecule/fedora/converge.yml', 'scripts/test-chrome.py'], 'true', 'false'),
+                 (['roles/redhat/tasks/main.yml', 'roles/drive_sync/defaults/main.yml', 'README.md'], 'true', 'false'),
+                 (['scripts/run-tests.py'], 'true', 'false'),
+                 (['molecule/macos/converge.yml'], 'true', 'true'),
+                 (['molecule/shared/verify-common.yml'], 'true', 'true'),
+                 (['roles/system/defaults/main.yml'], 'true', 'true'),
+                 (['roles/desktop/templates/sway-config.j2'], 'true', 'true'),
+                 (['scripts/smoke-test.sh'], 'true', 'true'),
+                 (['Makefile'], 'true', 'true'),
+                 (['.github/workflows/molecule.yml'], 'true', 'true'),
+                 (['molecule/fedora/verify.yml', 'roles/dotfiles/templates/zshrc.j2'], 'true', 'true')]
+        for paths, ansible, macos in cases:
+            with self.subTest(paths=paths):
+                self.assertEqual(self.filter_outputs(paths), {'ansible': ansible, 'macos': macos})
+        self.assertEqual(self.filter_outputs([], event='push'), {'ansible': 'true', 'macos': 'true'})
+
+    def test_paths_that_skip_macos_are_never_read_by_the_macos_scenario(self):
+        steps = yaml.safe_load((ROOT / '.github/workflows/molecule.yml').read_text())['jobs']['changes']['steps']
+        script = next(s['run'] for s in steps if s.get('id') == 'filter')
+        skip = ''.join(re.findall(r"MACOS_SKIP_PATHS\+?='([^']*)'", script))
+        roles = re.search(r'roles/\(([^)]*)\)/', skip).group(1).split('|')
+        scenarios = re.search(r'molecule/\(([^)]*)\)/', skip).group(1).split('|')
+        converge = yaml.safe_load((ROOT / 'molecule/macos/converge.yml').read_text())[0]['roles']
+        macos_roles = [entry['role'] for entry in converge]
+        self.assertFalse(set(roles) & set(macos_roles) | set(scenarios) & {'macos', 'shared'})
+        # Everything the macOS scenario reads: its own files, the shared includes, common, the vars and its roles
+        sources = [ROOT / 'default.config.yml', ROOT / 'scripts/smoke-test.sh']
+        for top in ['molecule/macos', 'molecule/shared', 'common', 'group_vars'] + [f'roles/{r}' for r in macos_roles]:
+            sources += [p for p in (ROOT / top).rglob('*') if p.is_file()]
+        for path in sources:
+            # Comments may name a test suite or another role; only code and data can make the scenario read a path
+            text = '\n'.join(re.sub(r'(^|\s)#.*', '', line)
+                              for line in path.read_text(encoding='utf-8', errors='replace').splitlines())
+            for name in [f'roles/{r}/' for r in roles] + [f'molecule/{s}/' for s in scenarios] + ['scripts/test-',
+                                                                                              'run-tests.py']:
+                with self.subTest(source=str(path.relative_to(ROOT)), reference=name):
+                    self.assertNotIn(name, text, 'the macOS scenario reads this path: remove it from MACOS_SKIP_PATHS')
 
     def test_hook_reads_and_documentation_are_allowed_but_writes_fail(self):
         script = JOBS['git-config-guards']['steps'][2]['run']
