@@ -310,6 +310,8 @@ grep -qiE '^packages_user_updates_enabled:[[:space:]]*["'"'"']?(false|no|off|0)[
 # claude_extra_config_dirs and drive_sync_accounts (docs/drive-sync.md): one entry per line
 _claude_extra_dirs=$(_cfg_list claude_extra_config_dirs)
 _drive_accounts=$(_cfg_list drive_sync_accounts)
+_getty_pairs=$(_cfg_list agent_getty_pairs)  # the pairs the agent-getty check wants running
+_fqin_override=$(_cfg_yes_no containers_enforce_fqin_override no)
 # Read here for checks further down: the distrobox name, umask, console keymap, LLMNR and mDNS settings
 _dbx_name=$(_cfg_value container_name)
 _system_umask=$(_cfg_value system_umask)
@@ -832,7 +834,7 @@ if $IS_LINUX && command -v podman &>/dev/null; then
   if ! $_containers_enforce_fqin; then
     record "fqin-enforcement" "PASS" "FQIN enforcement disabled (containers_enforce_fqin: false)"
   elif [[ ! -f "$HOME/.config/containers/registries.conf.d/50-fqin.conf" ]] && [[ -f /etc/containers/registries.conf ]] && grep -qE '^unqualified-search-registries\s*=' /etc/containers/registries.conf; then
-    if [[ "$(_cfg_yes_no containers_enforce_fqin_override no)" == yes ]]; then
+    if [[ "$_fqin_override" == yes ]]; then
       record "fqin-enforcement" "WARN" "containers_enforce_fqin_override: true but the FQIN drop-in is not deployed — 'podman pull nginx' resolves against docker.io (run: make apply CHUNK=containers)"
     else
       record "fqin-enforcement" "PASS" "not enforced: the system /etc/containers/registries.conf keeps short names (containers_enforce_fqin_override: false); set it true in config.yml to enforce"
@@ -1978,11 +1980,11 @@ while IFS= read -r _gp; do
       grep '✔.* Connected ·' >/dev/null; then  # not -q: stopping at the match could kill tmux (SIGPIPE, pipefail)
     _getty_bad+=("$_gp runs but is not Connected to Remote Control (agent-getty attach $_gp)")
   fi
-done < <(_cfg_list agent_getty_pairs)
+done <<< "$_getty_pairs"
 if (( ${#_getty_bad[@]} )); then record "agent-getty" "WARN" "$(IFS=';'; echo "${_getty_bad[*]}")"
 elif (( _getty_n )); then record "agent-getty" "PASS"
 else record "agent-getty" "PASS" "no pairs in agent_getty_pairs"; fi
-unset _getty_bad _getty_n _gp _getty_tmux
+unset _getty_bad _getty_n _gp _getty_tmux _getty_pairs
 if [[ -d "$HOME/.claude-personal" ]]; then
   record "claude-retired-home" "WARN" "$HOME/.claude-personal is no longer managed (no 0700 tmpfiles rule); review and remove it"
 fi

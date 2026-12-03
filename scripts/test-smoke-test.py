@@ -1567,6 +1567,15 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             passed = subprocess.run([str(bindir / 'delegate'), '--help'], capture_output=True, text=True)
             self.assertEqual((passed.returncode, passed.stdout), (0, 'usage\n'))
 
+    def test_config_readers_are_called_only_before_they_are_unset(self):
+        # smoke-test.sh unsets _cfg_read/_cfg_value/_cfg_list/_cfg_yes_no once the config values are read: a check
+        # further down that still calls one gets "command not found" and silently sees an empty value
+        lines = (ROOT / 'scripts/smoke-test.sh').read_text().splitlines()
+        unset = next(i for i, l in enumerate(lines) if l.startswith('unset -f _cfg_read'))
+        late = [f'{i + 1}: {l.strip()}' for i, l in enumerate(lines[unset + 1:], unset + 1)
+                if re.search(r'\b_cfg_(read|value|list|yes_no)\b', l) and not l.lstrip().startswith('#')]
+        self.assertEqual(late, [])
+
     def test_agent_getty_check_wants_each_pair_running_and_claude_connected(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
         start = source.index('# agent-getty (docs/agent-getty.md)')
@@ -1584,7 +1593,7 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
 
             def run(pairs, up, screen=connected, tail=0):
                 script = ('record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\nIS_LINUX=false\n'
-                          f'_cfg_list() {{ printf "%s\\n" {pairs}; }}\n' + source[start:end])
+                          f'_getty_pairs=$(printf "%s\\n" {pairs})\n' + source[start:end])
                 return subprocess.run(['bash', '-eu', '-o', 'pipefail', '-c', script], capture_output=True, text=True,
                                       env=dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}', UP=up,
                                                SCREEN=screen, TAIL=str(tail))).stdout.strip()
@@ -1718,7 +1727,7 @@ class ChunkVerifyTests(unittest.TestCase):
 
             def run(enforce, override):
                 head = (f'IS_LINUX=true; HOME={directory}; _containers_enforce_fqin={enforce}\n'
-                        f'_cfg_yes_no() {{ echo {override}; }}\n')
+                        f'_fqin_override={override}\n')
                 return self.run_snippet(head + script, str(bindir))
 
             self.assertTrue(run('true', 'no').startswith('fqin-enforcement PASS not enforced'), run('true', 'no'))
