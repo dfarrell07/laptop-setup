@@ -1282,7 +1282,7 @@ print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBU
             content = config.read_text()
             self.assertNotIn('gper2()', content)  # Linux only: the Keychain would share gper's login
             # macOS keeps its per-user TMPDIR: zshenv finds podman's machine socket through it
-            self.assertIn('_agent_tmpdir() { :; }', content)
+            self.assertIn('agent_tmpdir() { :; }', content)
             self.assertNotIn('TMPDIR="$HOME/tmp/t"', content)
             defaults['ansible_facts']['system'] = 'Linux'
             defaults['antigravity_personal2_enabled'] = False  # a personal machine that turns gper2 off
