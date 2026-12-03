@@ -117,7 +117,8 @@ jobs:
         # out its timeouts (an /etc/hosts entry for the .local name does not help). A plain name in /etc/hosts makes
         # the forward lookup instant and halves each gathering to 36 s; getfqdn's reverse lookup still waits 35 s on
         # the runner's DNS server, even for 127.0.0.1 (per-zone /etc/resolver files did not help). Converge,
-        # idempotence and verify each gather once. No macOS task or check reads the hostname.
+        # idempotence and verify each gather once. The one reader of the hostname, agent_getty_host
+        # (roles/claude/defaults/main.yml), becomes molecule-macos, a valid daemon-name prefix; CI sets no agent_getty_pairs.
         if: needs.changes.outputs[matrix.gate || 'ansible'] == 'true' && runner.os == 'macOS'
         run: |
           name=molecule-macos
