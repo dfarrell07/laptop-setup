@@ -56,7 +56,8 @@ manager.
   and the run warns first. A failing pair restarts every 30 s on both systems (no growing delay: systemd would reset
   it only on a manual start). On macOS the script's stderr goes to `~/Library/Logs/agent-getty-<pair>.log`. The
   daemon's own output (such as "not logged in") goes to `agent-getty-<pair>-daemon.log` in `~/Library/Logs` (macOS)
-  or `~/.local/state/agent-getty` (Linux).
+  or `~/.local/state/agent-getty` (Linux). It holds every status redraw, so past 5 MB (`AGENT_GETTY_LOG_MAX`) it moves
+  to `<log>.1`, replacing the one before, at start and at each 15 s check.
 - Replaces `claude_orchestrator_*` and `claude-orchestrator.service` (default off): the role removes the old unit.
 - `claude/manager` is a pair of its own kind: an interactive Claude session with Remote Control, in its own account
   home and folder, that starts agents for the owner. It answers no prompts. See [agent-manager](agent-manager.md).

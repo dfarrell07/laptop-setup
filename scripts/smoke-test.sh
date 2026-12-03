@@ -2076,10 +2076,11 @@ while IFS= read -r _gp; do
   if ! "${_getty_tmux[@]}" tmux -L "agent-getty-$_gp" -f /dev/null has-session -t "=getty-$_gp" 2>/dev/null; then
     _getty_bad+=("$_gp not running (its service restarts it every 30 s; see agent-getty-$_gp.log)")
   elif [[ $_gp == claude-* ]]; then
-    # the last status line wins: after a network blip the daemon shows "Reconnected after 2s", not the Connected line
-    # (the same program as agent-getty's daemon_status; awk reads it all, so tmux never meets a closed pipe)
+    # the last of the status block's lines wins; after a network blip the daemon shows "Reconnected after 2s" instead,
+    # connected while it is the last line (the same program as agent-getty's daemon_status, whose comment has the
+    # screens; awk reads it all, so tmux never meets a closed pipe)
     _getty_st=$("${_getty_tmux[@]}" tmux -L "agent-getty-$_gp" -f /dev/null capture-pane -p -t "=getty-$_gp:" 2>/dev/null |
-      awk '/✔.* Connected ·/ || /Reconnected after/ { s = "connected" } /Reconnecting/ { s = "reconnecting" } END { print s ? s : "none" }') ||
+      awk '/✔.* Connected ·/ { s = "connected" } /· Reconnecting ·/ { s = "reconnecting" } NF { last = $0 } END { if (last ~ /Reconnected after/) s = "connected"; print s ? s : "none" }') ||
       _getty_st=none
     case $_getty_st in
     connected) ;;

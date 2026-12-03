@@ -32,33 +32,36 @@ TMUX_BIN=${AGENT_GETTY_TMUX:-tmux}
 # pipe-pane copies every redraw of the daemon's status line (48 MB in 26 h for one pair), so past LOG_MAX bytes the
 # log moves to <log>.1 (replacing the one before), checked at start and at each poll
 LOG_MAX=${AGENT_GETTY_LOG_MAX:-5242880}
+case $LOG_MAX in *[!0-9]*) echo "agent-getty: AGENT_GETTY_LOG_MAX must be a number of bytes" >&2; exit 2 ;; esac
 
 die() { echo "agent-getty: $1" >&2; exit "${2:-1}"; }
 t() { env -u TMUX "$TMUX_BIN" -L "agent-getty-$PAIR" -f /dev/null "$@"; }
 alive() { t has-session -t "=getty-$PAIR" 2>/dev/null; }
 
-# A Claude daemon's Remote Control state from its screen: the last of its status lines wins. "✔ Connected · <account>"
-# and "[hh:mm:ss] Reconnected after 2s" (a reconnect erases the Connected block and does not redraw it) are connected,
-# "Reconnecting · retrying in 1.7s" is reconnecting; none of them is none. The same program is in smoke-test.sh.
+# A Claude daemon's Remote Control state from its screen (2.1.334). Its status block, "✔ Connected · <account>" or
+# "·|· Reconnecting · retrying in 1.7s", is redrawn in place, so the last of those wins. A reconnect erases the block and
+# prints "[hh:mm:ss] Reconnected after 2s", which stays on screen as later states are drawn below it: it counts as
+# connected only while it is the last line. Anything else (Connecting, an error) is none. The screen is all there is: a
+# daemon that dropped its link without drawing anything still reads as connected. The same program is in
+# smoke-test.sh.
 daemon_status() {
-	awk '/✔.* Connected ·/ || /Reconnected after/ { s = "connected" } /Reconnecting/ { s = "reconnecting" } END { print s ? s : "none" }'
+	awk '/✔.* Connected ·/ { s = "connected" } /· Reconnecting ·/ { s = "reconnecting" } NF { last = $0 } END { if (last ~ /Reconnected after/) s = "connected"; print s ? s : "none" }'
 }
 
 # The pane's output, appended to its log
 log_file() { printf '%s' "$LOGDIR/agent-getty-$PAIR-daemon.log"; }
-pipe_log() { t pipe-pane -o -t "=getty-$PAIR:" "cat >> $(printf %q "$(log_file)")"; }
+# No -o: with a command, pipe-pane replaces any open pipe in one step (-o would close an open one and open nothing)
+pipe_log() { t pipe-pane -t "=getty-$PAIR:" "cat >> $(printf %q "$(log_file)")"; }
 
-# Keep the daemon log under LOG_MAX: a full log moves to <log>.1. While the pane runs, its pipe is closed first (what
-# the old cat still holds lands in <log>.1) and opened again on a new file, so nothing is written over. Output in the
-# moment between the two, and any tmux still had queued for the old pipe, is not logged: a few status redraws per
-# rotation, accepted for a diagnostic log over a pipe reader that rotates its own file.
+# Keep the daemon log under LOG_MAX: a full log moves to <log>.1, then the pane's pipe is replaced by one on a new file.
+# The old cat keeps appending to <log>.1 until then, so nothing is written over and the two files follow on, except
+# for output tmux had queued at the moment of the switch, which it drops (rarely more than a line or two).
 cap_log() {
 	local f size
 	f=$(log_file)
 	[ -f "$f" ] || return 0
 	size=$(wc -c < "$f") || return 0
 	[ $((size)) -gt "$LOG_MAX" ] || return 0
-	if alive; then t pipe-pane -t "=getty-$PAIR:"; fi # no command: closes the pipe
 	mv -f "$f" "$f.1"
 	if alive; then pipe_log; fi
 }
