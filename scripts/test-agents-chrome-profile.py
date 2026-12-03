@@ -309,7 +309,8 @@ def play(home, workdir, **variables):
                             env={**os.environ, 'HOME': str(home), 'ANSIBLE_NOCOLOR': '1',
                                  'ANSIBLE_LOCAL_TEMP': str(workdir / 'tmp'),
                                  'ANSIBLE_ROLES_PATH': str(ROOT / 'roles'),
-                                 'ANSIBLE_COLLECTIONS_PATH': str(ROOT / 'collections')})
+                                 'ANSIBLE_COLLECTIONS_PATH': str(ROOT / 'collections'),
+                                 'ANSIBLE_VAULT_PASSWORD_FILE': str(ROOT / 'scripts/vault-pass-ci.sh')})
     seen = json.loads((workdir / 'vars.json').read_text()) if result.returncode == 0 else None
     return result, seen
 
