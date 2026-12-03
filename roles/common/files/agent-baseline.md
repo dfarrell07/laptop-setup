@@ -35,9 +35,10 @@
   Upstream contributions keep the rules above; a push to a PR with an approval such as `lgtm`
   resets it, so name that when asking to push there.
 - For review panels, second opinions or side work that can run unattended, hand it to agents
-  on other models and accounts: `delegate run --group auto --prompt-file F`, then `delegate
-  wait DIR` (`delegate --help`); `delegate where` shows which accounts that uses on this
-  machine. With no usable account, use built-in subagents; never route around delegate.
+  on other models and accounts: `delegate run --group auto --prompt-file F` (`--group work`
+  for work data auto cannot see, as outside its repo), then `delegate wait DIR` (`delegate
+  --help`); `delegate where` shows the accounts each group uses on this machine. With no
+  usable account, use built-in subagents; never route around delegate.
 - Delegating saves your context and quota, rarely total tokens. Delegate self-contained work
   adding 20k+ tokens to a long session, or when quota is tight; hand over paths, not text.
 - To start another agent session with a task: `agent-start --help`.
