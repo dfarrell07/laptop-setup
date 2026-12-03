@@ -87,6 +87,20 @@ jobs:
         if: needs.changes.outputs.ansible == 'true'
         uses: ./.github/actions/ci-setup
 
+      - name: Give the runner a hostname that resolves locally (macOS)
+        # Every fact gathering took 71 s on GitHub's macOS runners, even gather_subset=min: the platform facts'
+        # socket.getfqdn() looks up the runner's <name>.local hostname, which macOS sends to multicast DNS, and waits
+        # out its timeouts (an /etc/hosts entry for the .local name does not help). A plain name in /etc/hosts makes
+        # the forward lookup instant and halves each gathering to 36 s; getfqdn's reverse lookup still waits 35 s on
+        # the runner's DNS server, even for 127.0.0.1 (per-zone /etc/resolver files did not help). Converge,
+        # idempotence and verify each gather once. No macOS task or check reads the hostname.
+        if: needs.changes.outputs.ansible == 'true' && runner.os == 'macOS'
+        run: |
+          name=molecule-macos
+          sudo scutil --set HostName "$name"
+          sudo hostname "$name"
+          printf '127.0.0.1 %s\n::1 %s\n' "$name" "$name" | sudo tee -a /etc/hosts
+
       - name: Run Molecule ${{ matrix.name }} scenario
         if: needs.changes.outputs.ansible == 'true'
         timeout-minutes: ${{ matrix.run_timeout || matrix.timeout }}
