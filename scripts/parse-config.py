@@ -958,6 +958,12 @@ def _warn_unpublished(git):
     fine, so this only warns)."""
     code = git('merge-base', '--is-ancestor', 'HEAD', 'refs/remotes/origin/main', status=True)
     if code == 0:
+        # Behind main as last fetched (no network): the run would apply an older main, which is easy to miss after
+        # another session or machine pushed and fetched.
+        behind = git('rev-list', '--count', 'HEAD..refs/remotes/origin/main').decode().strip()
+        if behind != '0':
+            print('NOTE: this checkout is %s commit(s) behind origin/main as last fetched: this run applies the older '
+                  'HEAD. To apply main, stop and run make pull first.' % behind, file=sys.stderr)
         return
     detail = 'is not on origin/main' if code == 1 else 'cannot be compared with origin/main'
     print('NOTE: HEAD %s: commits only in this checkout count as tracked. Review them (git log origin/main..HEAD) '
