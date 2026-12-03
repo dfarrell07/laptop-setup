@@ -15,6 +15,8 @@ MAX={{ agent_start_max_sessions | int }}
 CHROME_ASK_FIRST={{ 0 if agents_chrome_ask_first | string | lower in ['false', 'no', '0'] else 1 }}
 # Failing open/xdg-open stand-ins (agent_getty.yml): a signed-out agy opens a browser sign-in on every call
 NOBROWSER={{ _claude_no_browser_dir | quote }}
+# Agent temp root on disk (agent_tmp.yml), as the shell launchers' agent_tmpdir uses: Linux /tmp is a small tmpfs
+AGENT_TMP={{ _claude_agent_tmpdir | quote }}
 CHROME_CONTEXT={{ 'work' if agents_chrome_context == 'work' else 'personal' }} # the --group a --chrome session needs
 TRUST_PY={{ ansible_facts.get('python', {}).get('executable', 'python3') | quote }} # Ansible's own python3
 {% raw %}
@@ -73,6 +75,12 @@ die() {
 	exit "${2:-1}"
 }
 
+# Linux: sessions keep their temp files on disk under the aging root, whatever the caller's TMPDIR (macOS keeps its own)
+if [ "$(uname -s)" = Linux ]; then
+	# shellcheck disable=SC2174 # only the root itself needs 0700
+	mkdir -p -m 700 "$AGENT_TMP" || die "cannot create the agent temp root $AGENT_TMP"
+	export TMPDIR=$AGENT_TMP
+fi
 # The caller's allowlisted variables: every tmux client runs with only these, so the server's global environment (what
 # a new window gets) holds nothing else either
 TENV=()
