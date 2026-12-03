@@ -13,6 +13,8 @@ CODEX_PERSONAL={{ codex_personal_config_dir | quote }}
 MAX={{ agent_start_max_sessions | int }}
 # 0 where the agents Chrome profile may be used without asking (chrome-agents --policy); anything unclear asks first
 CHROME_ASK_FIRST={{ 0 if agents_chrome_ask_first | string | lower in ['false', 'no', '0'] else 1 }}
+# Failing open/xdg-open stand-ins (agent_getty.yml): a signed-out agy opens a browser sign-in on every call
+NOBROWSER={{ _claude_no_browser_dir | quote }}
 CHROME_CONTEXT={{ 'work' if agents_chrome_context == 'work' else 'personal' }} # the --group a --chrome session needs
 TRUST_PY={{ ansible_facts.get('python', {}).get('executable', 'python3') | quote }} # Ansible's own python3
 {% raw %}
@@ -145,7 +147,8 @@ pair_setup() {
 	codex/work) HARNESS=codex HOMEDIR=$CODEX_WORK TRUSTFILE=$CODEX_WORK/config.toml
 		[ "$(machine_profile)" = work ] || die "refused: codex/work runs only on a profile: work machine ($MACHINE)" ;;
 	codex/personal) HARNESS=codex HOMEDIR=$CODEX_PERSONAL TRUSTFILE=$CODEX_PERSONAL/config.toml ;;
-	agy/personal) HARNESS=agy HOMEDIR=$AGY_HOME TRUSTFILE=$AGY_HOME/antigravity-cli/settings.json ;;
+	agy/personal) HARNESS=agy HOMEDIR=$AGY_HOME TRUSTFILE=$AGY_HOME/antigravity-cli/settings.json
+		[ -x "$NOBROWSER/xdg-open" ] || die "refused: agy needs the no-browser stand-ins ($NOBROWSER missing: make apply CHUNK=agents)" ;;
 	*) die "unknown pair '$1' (claude/personal, claude/work, codex/work, codex/personal, agy/personal)" 2 ;;
 	esac
 }
@@ -520,7 +523,8 @@ $footer"
 	case $HARNESS in
 	claude) claude $MODEARGS $chrome --name "$session" "$text" ;;
 	codex) codex $MODEARGS "$text" ;;
-	agy) agy $MODEARGS -i "$text" ;;
+	# never a browser: stand-ins first on PATH (macOS open ignores BROWSER), empty displays (unset falls back to wayland-0)
+	agy) PATH="$NOBROWSER:$PATH" BROWSER="$NOBROWSER/xdg-open" DISPLAY='' WAYLAND_DISPLAY='' agy $MODEARGS -i "$text" ;;
 	esac
 	rc=$?
 	t capture-pane -p -t "=$session:" 2>/dev/null | tail -n 50 | cut -c 1-300 > "$sdir/screen.log"

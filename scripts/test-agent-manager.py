@@ -94,7 +94,11 @@ class AgentManagerTests(unittest.TestCase):
                   'claude_work_config_dir': str(cls.homes / 'claude-work'),
                   'claude_runtime_config_dir': str(cls.homes / 'runtime'),
                   'codex_work_config_dir': str(cls.homes / 'codex'),
-                  'codex_personal_config_dir': str(cls.homes / 'codex-personal')}
+                  'codex_personal_config_dir': str(cls.homes / 'codex-personal'),
+                  '_claude_no_browser_dir': str(out / 'no-browser')}
+        (out / 'no-browser').mkdir()
+        (out / 'no-browser/xdg-open').write_text('#!/bin/sh\nexit 1\n')
+        (out / 'no-browser/xdg-open').chmod(0o755)
         renders = [('agent-getty.j2', 'agent-getty', {}), ('agent-start.j2', 'agent-start', {}),
                    ('agent-manager.j2', 'agent-manager', {}),
                    ('agent-manager-CLAUDE.md.j2', 'CLAUDE.md', {}),
