@@ -43,6 +43,10 @@ agents_chrome_profile_name: Agents
 agents_chrome_context: "{{ 'personal' if profile | default('work') == 'personal' else 'work' }}"
 # Email domains of the owner's work accounts, e.g. [example.com]; set the real ones in config.yml, never here.
 agents_chrome_work_domains: []
+# Whether agents ask the owner before each use of the profile (chrome-agents --policy, agent-start --chrome). The
+# owner's rule: a work profile is used without asking, a personal one only after asking. Sends, payments, terms and
+# signatures are confirmed with the owner either way.
+agents_chrome_ask_first: "{{ agents_chrome_context != 'work' }}"
 
 claude_telemetry_env:
   DISABLE_ERROR_REPORTING: "1"

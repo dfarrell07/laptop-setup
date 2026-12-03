@@ -74,7 +74,9 @@ class AgentStartTests(unittest.TestCase):
         homes = cls.out / 'homes'
         tasks = [{'name': f'render {dest}', 'ansible.builtin.template': {
             'src': str(ROOT / 'roles/claude/templates/agent-start.j2'), 'dest': str(cls.out / dest), 'mode': '0755'},
-            'vars': extra} for dest, extra in [('agent-start', {}), ('agent-start-cap2', {'agent_start_max_sessions': 2})]]
+            'vars': extra} for dest, extra in [('agent-start', {}), ('agent-start-cap2', {'agent_start_max_sessions': 2}),
+                                               ('agent-start-ask', {'agents_chrome_ask_first': True}),
+                                               ('agent-start-junk', {'agents_chrome_ask_first': 'maybe'})]]
         result = play(cls.out, tasks, {
             'claude_default_config_dir': str(homes / 'claude'), 'claude_work_config_dir': str(homes / 'claude-work'),
             'claude_runtime_config_dir': str(homes / 'runtime'), 'codex_work_config_dir': str(homes / 'codex'),
@@ -252,6 +254,38 @@ class AgentStartTests(unittest.TestCase):
         self.refused(self.start(*self.run_args()), 'pass paths to read, not content')
         self.prompt.unlink()
         self.refused(self.start(*self.run_args()), 'is not a readable file')
+
+    def test_chrome_only_for_claude_personal_and_where_the_machine_allows_it(self):
+        for pair in ('claude/work', 'codex/personal', 'agy/personal'):
+            self.refused(self.start(*self.run_args(pair, extra=['--chrome'])), '--chrome needs --pair claude/personal')
+        # a personal machine's default (agents_chrome_ask_first: true), and an unclear value, both ask first
+        for script in ('agent-start-ask', 'agent-start-junk'):
+            self.refused(self.start(*self.run_args(extra=['--chrome']), script=script),
+                         "refused: --chrome here needs the owner's go-ahead (chrome-agents --policy)")
+        self.started(extra=['--chrome'])
+        argv, _, _ = self.call('claude')
+        self.assertEqual(argv[:5], ['--permission-mode', 'auto', '--chrome', '--name', S])
+        self.assertEqual(len(argv), 6)
+
+    def test_launch_checks_chrome_again_from_the_state(self):
+        self.started()
+        forged = self.state() / 'forged'
+        shutil.copytree(self.state() / S, forged)
+        forged.chmod(0o700)
+        for f in ('launched', 'exited', 'screen.log'):
+            (forged / f).unlink(missing_ok=True)
+        meta = (forged / 'meta').read_text()
+        self.assertIn('\nchrome=\n', meta)
+        (forged / 'meta').write_text(meta.replace('\nchrome=\n', '\nchrome=1\n'))
+        (forged / 'meta.sum').write_text(self.digest(forged))
+        result = self.start('_launch', str(forged), script='agent-start-ask')
+        self.assertIn('refused: --chrome is for claude/personal where chrome-agents --policy allows it', result.stderr)
+
+    def test_ask_first_machines_start_without_chrome_as_before(self):
+        result = self.start(*self.run_args(), script='agent-start-ask')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        argv, _, _ = self.call('claude')
+        self.assertEqual(argv[:4], ['--permission-mode', 'auto', '--name', S])
 
     def test_a_name_in_use_is_refused(self):
         self.started()

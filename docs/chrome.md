@@ -266,10 +266,22 @@ dedicated test or low-value accounts, never the owner's real accounts.
   configuration; any process can still run the private copy directly.
 - `browser-cli` runs a headless open and close of `about:blank` through the wrapper, in a session of its own.
 
-### Claude in Chrome: the owner's real accounts, attended
+### Claude in Chrome: the owner's real accounts, by machine
 
-Claude in Chrome acts in a real, signed-in Chrome. Agents do not start it on their own: the baseline tells them to ask,
-and the owner runs `cper --chrome` (or `cper2 --chrome`) and watches.
+Claude in Chrome acts in a real, signed-in Chrome, in the agents profile only. Whether an agent may use it without
+asking is the machine's rule, which `chrome-agents --policy` prints, so the baseline stays the same everywhere:
+
+- **Work machine** (`agents_chrome_ask_first: false`, the default where `agents_chrome_context` is `work`): `work
+  profile: use without asking; confirm sends, payments, terms and signatures with the owner first`. An agent starts a
+  session itself: `chrome-agents` opens Chrome in the profile, then `agent-start run --pair claude/personal --chrome
+  ...` starts Claude with `--chrome` in detached tmux ([agent-start.md](agent-start.md)). The owner can still start
+  one with `cper --chrome`.
+- **Personal machine** (`agents_chrome_ask_first: true`, the default where the context is `personal`): `personal
+  profile: ask the owner before using it`. The agent asks, the owner runs `cper --chrome` (or `cper2 --chrome`) and
+  watches; `agent-start --chrome` refuses there.
+
+Either way, sending, paying, accepting terms and signing wait for the owner's confirmation, and
+`claudeInChromeDefaultEnabled` stays `false` (below), so only a session started with `--chrome` loads it.
 
 - **One agents Chrome profile per machine, matching the machine.** On a work machine (`profile: work`) it is a work
   profile, signed in to your work accounts, so agents can act in the work context (work Slack, Gmail and the like). On
@@ -308,10 +320,14 @@ and the owner runs `cper --chrome` (or `cper2 --chrome`) and watches.
   default home is `~/.claude`; never the Vertex work home or `claude_extra_config_dirs`), so Claude in Chrome loads
   only in sessions started with `--chrome` and Claude stops offering to turn it on by default (which would also wait in
   agent-getty panes). A value set in `/config` is kept; `claude-in-chrome-default` warns when it is `true`. No launcher
-  or agent-getty pair passes `--chrome`.
-- **"Attended only" is a convention, not a control.** Any agent running as you can start Chrome and `claude --chrome`
-  itself, and the extension's relay is account-wide: a session of the same account reaches the signed-in extension.
-  The only hard switch is a managed `deniedMcpServers` policy for Claude in Chrome, which needs root and is not
+  or agent-getty pair passes `--chrome`; agent-start passes it only when asked (`--chrome`).
+- **The per-machine rule is a convention, not a control.** On a work machine agents use the work profile unattended,
+  with the owner's confirmation only for sends, payments, terms and signatures; that confirmation, too, rests on the
+  agent following the baseline. On a personal machine nothing but the convention stops an agent: any agent running as
+  you can start Chrome and `claude --chrome` itself (`agent-start --chrome` refuses there, but that is a guardrail,
+  not a boundary). The extension's relay is account-wide: any session of the Claude account the extension is signed in
+  to reaches it, on any machine. An unattended session that meets an approval prompt in the extension waits for the
+  owner. The only hard switch is a managed `deniedMcpServers` policy for Claude in Chrome, which needs root and is not
   deployed by default.
 - `chrome-native-hosts` warns on a native messaging host (it runs outside Chrome's sandbox) added since the last apply,
   other than Claude Code's own (recognized by its manifest: its name, only the Claude extension's origin, and

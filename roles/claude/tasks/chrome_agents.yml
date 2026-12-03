@@ -20,10 +20,11 @@
       - >-
         agents_chrome_work_domains | select('string') | map('lower')
         | reject('match', '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$') | list | length == 0
+      - agents_chrome_ask_first | string | lower in ['true', 'false', 'yes', 'no', '1', '0']
     fail_msg: >-
       agents_chrome_profile_name must be a Chrome profile name (1-100 characters, no control characters),
-      agents_chrome_context work or personal, and agents_chrome_work_domains a list of email domains such as
-      [example.com].
+      agents_chrome_context work or personal, agents_chrome_work_domains a list of email domains such as
+      [example.com], and agents_chrome_ask_first true or false.
 
 - name: Ensure ~/.local/bin exists for chrome-agents
   ansible.builtin.file:
