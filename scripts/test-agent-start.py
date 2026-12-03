@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""agent-start (docs/agent-start.md): the rendered script against stub harnesses on a private tmux socket (refusals,
-the session's environment, prompt delivery, naming, worktrees, list/status/stop/reap, the Linux and macOS start paths),
-its smoke check, and the machine facts the common role writes. Real Ansible engine and tmux, no host changes."""
+"""agent-start (docs/agent-start.md): the rendered script against stub harnesses on its own tmux socket (refusals,
+the session's environment, prompt delivery, naming, worktrees and trust, the cap and its lock, tampered state,
+list/status/stop/reap, the Linux and macOS start paths), its smoke check, and the machine facts the common role writes.
+Real Ansible engine, tmux and git; no host changes."""
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -21,6 +24,7 @@ VARS_FILES = ['default.config.yml', 'group_vars/all/vars.yml', 'roles/dotfiles/d
               'roles/claude/defaults/main.yml']
 TMUX = shutil.which('tmux')
 MARKER = 'SECRET-PROMPT-TEXT-7f3a'
+S = 'claude-personal-my_proj-t1'
 
 
 def play(out, tasks, extra=None):
@@ -64,8 +68,8 @@ exec sleep 300
 class AgentStartTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory()
-        cls.out = Path(cls.tmp.name)
+        cls.tmp = tempfile.TemporaryDirectory(dir='/tmp')  # short: macOS caps socket paths at 104 characters
+        cls.out = Path(cls.tmp.name).resolve()
         homes = cls.out / 'homes'
         tasks = [{'name': f'render {dest}', 'ansible.builtin.template': {
             'src': str(ROOT / 'roles/claude/templates/agent-start.j2'), 'dest': str(cls.out / dest), 'mode': '0755'},
@@ -98,17 +102,18 @@ class AgentStartTests(unittest.TestCase):
         self.bin.mkdir()
         for name in ('claude', 'codex', 'agy'):
             (self.bin / name).write_text(STUB.format(name=name))
-        # tmux and systemd-run record how they are called; the real tmux does the work
-        (self.bin / 'tmux').write_text(f'#!/bin/bash\nprintf "%s\\0" "$@" >> "$HOME/tmux-argv"\nexec {TMUX} "$@"\n')
+        # tmux and systemd-run record how they are called; the real tmux does the work, unless told to fail
+        (self.bin / 'tmux').write_text(
+            '#!/bin/bash\nprintf "%s\\0" "$@" >> "$HOME/tmux-argv"\n'
+            'if [ -e "$HOME/tmux-broken" ]; then echo "error connecting to x (Permission denied)" >&2; exit 1; fi\n'
+            f'exec {TMUX} "$@"\n')
         (self.bin / 'systemd-run').write_text(
             '#!/bin/bash\necho "$*" >> "$HOME/systemd-run.log"\n'
             'while [ "$1" != -- ] && [ "$1" != true ]; do shift; done\n[ "$1" = true ] && exit 0\nshift\nexec "$@"\n')
         (self.bin / 'uname').write_text('#!/bin/sh\necho Linux\n')
         for f in self.bin.iterdir():
             f.chmod(0o755)
-        self.tmux_dir = Path(tempfile.mkdtemp(dir='/tmp'))  # short: macOS caps socket paths at 104 characters
-        self.addCleanup(shutil.rmtree, self.tmux_dir, True)
-        self.addCleanup(subprocess.run, [TMUX, '-L', 'agent-start', 'kill-server'], env=self.env(), capture_output=True)
+        self.addCleanup(subprocess.run, [TMUX, '-S', str(self.sock()), 'kill-server'], capture_output=True)
         self.dir = self.work / 'my.proj'
         self.dir.mkdir()
         self.prompt = self.work / 'task.md'
@@ -120,12 +125,13 @@ class AgentStartTests(unittest.TestCase):
         (facts / 'machine.json').write_text(json.dumps({'profile': profile, 'work_orgs': []}, indent=2) + '\n')
 
     def env(self, **extra):
-        env = {'HOME': str(self.home), 'PATH': f'{self.bin}:/usr/local/bin:/usr/bin:/bin', 'TMUX_TMPDIR': str(self.tmux_dir),
-               'LANG': 'C.UTF-8', 'USER': 'someone', 'TERM': 'xterm',
+        env = {'HOME': str(self.home), 'PATH': f'{self.bin}:/usr/local/bin:/usr/bin:/bin', 'LANG': 'C.UTF-8',
+               'USER': 'someone', 'TERM': 'xterm', 'AGENT_START_SETTLE': '3',
                # the caller's own account, session and messaging variables, which a started session must not get
                'CLAUDE_CODE_USE_VERTEX': '1', 'ANTHROPIC_VERTEX_PROJECT_ID': 'caller-project',
                'GOOGLE_APPLICATION_CREDENTIALS': '/caller/creds.json', 'OPENAI_API_KEY': 'caller-key',
-               'CLAUDE_CONFIG_DIR': '/caller/claude', 'CLAUDE_CODE_SESSION_ID': 'caller-session-1',
+               'CLAUDE_CONFIG_DIR': '/caller/claude', 'CLAUDE_CODE_SESSION_ID': 'caller-uuid',
+               'CLAUDE_CODE_BRIDGE_SESSION_ID': 'session_caller1', 'CLAUDE_CODE_MESSAGING_SOCKET': '/caller/sock',
                'AGENT_DATA_GROUP': 'personal', 'CLAUDECODE': '1'}
         env.update(extra)
         return {k: v for k, v in env.items() if v is not None}
@@ -152,13 +158,25 @@ class AgentStartTests(unittest.TestCase):
         env = dict(line.split('=', 1) for line in (call / 'env').read_text().splitlines() if '=' in line)
         return (call / 'argv').read_text().split('\0')[:-1], env, (call / 'cwd').read_text().strip()
 
-    def sessions(self):
-        r = subprocess.run([TMUX, '-L', 'agent-start', 'list-sessions', '-F', '#{session_name}'], env=self.env(),
-                           capture_output=True, text=True)
-        return r.stdout.split()
-
     def state(self):
         return self.home / '.local/state/agent-start'
+
+    def sock(self):
+        return self.state() / 'tmux.sock'
+
+    def tmux(self, *args, **env):
+        return subprocess.run([TMUX, '-S', str(self.sock()), *args], capture_output=True, text=True,
+                              env=dict(self.env(), **env))
+
+    def sessions(self):
+        return self.tmux('list-sessions', '-F', '#{session_name}').stdout.split()
+
+    def worktree(self, session):
+        (wt,) = (self.state() / 'worktrees').glob(f'{session}.*')
+        return wt
+
+    def digest(self, sdir):
+        return hashlib.sha256((sdir / 'meta').read_bytes() + (sdir / 'env').read_bytes()).hexdigest() + '\n'
 
     # --- refusals: each one starts nothing ---
 
@@ -177,6 +195,13 @@ class AgentStartTests(unittest.TestCase):
         runs.mkdir(parents=True)
         self.refused(self.start(*self.run_args(), cwd=runs), "inside delegate's runs")
         self.refused(self.start(*self.run_args(dir=runs)), "--dir is inside delegate's runs")
+
+    def test_agent_homes_are_never_the_dir(self):
+        for d in ('.claude/projects', '.claude-per2', '.codex-personal/x', '.gemini', '.config/laptop-setup',
+                  '.local/state/agent-start/results'):
+            (self.home / d).mkdir(parents=True, exist_ok=True)
+            self.refused(self.start(*self.run_args(dir=self.home / d)), '--dir is inside')
+        self.refused(self.start(*self.run_args(dir=self.out / 'homes/codex personal')), 'an agent home')
 
     def test_pairs_not_possible_here_are_refused(self):
         for pair in ('claude/personal2', 'codex/personal2'):
@@ -198,16 +223,14 @@ class AgentStartTests(unittest.TestCase):
         (self.home / '.local/share/laptop-setup/machine.json').unlink()
         self.started('claude/work')
 
-    def test_bad_requests_are_refused(self):
+    def test_bad_requests_and_every_bypass_are_refused(self):
         self.refused(self.start(*self.run_args(dir=self.work / 'missing')), 'does not exist')
         self.refused(self.start(*self.run_args(group='team')), '--group must be work or personal')
         self.refused(self.start(*self.run_args(name='a b')), '--name may hold only')
-        self.refused(self.start(*self.run_args(extra=['--mode', 'bypassPermissions'])), 'bypasses every permission')
-        self.refused(self.start(*self.run_args('codex/personal', extra=['--mode', 'danger-full-access'])),
-                     'bypasses every permission')
-        self.refused(self.start(*self.run_args('agy/personal', extra=['--mode', 'dangerously-skip-permissions'])),
-                     'bypasses every permission')
-        self.refused(self.start(*self.run_args(extra=['--mode', 'yolo'])), "unknown --mode 'yolo'")
+        for pair, mode in (('claude/personal', 'bypassPermissions'), ('codex/personal', 'danger-full-access'),
+                           ('agy/personal', 'dangerously-skip-permissions'), ('claude/personal', 'yolo')):
+            self.refused(self.start(*self.run_args(pair, extra=['--mode', mode])), f"unknown --mode '{mode}'")
+        self.refused(self.start(*self.run_args(extra=['--allow-bypass'])), "unknown option '--allow-bypass'")
         self.prompt.write_text('x' * 100001)
         self.refused(self.start(*self.run_args()), 'pass paths to read, not content')
         self.prompt.unlink()
@@ -217,9 +240,9 @@ class AgentStartTests(unittest.TestCase):
         self.started()
         result = self.start(*self.run_args())
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('session claude-personal-my_proj-t1 is running', result.stderr)
-        # ended but not stopped: its state (and result) stays until stop
-        subprocess.run([TMUX, '-L', 'agent-start', 'kill-server'], env=self.env())
+        self.assertIn(f'session {S} is running', result.stderr)
+        # ended but not stopped: its state stays until stop
+        self.tmux('kill-server')
         result = self.start(*self.run_args())
         self.assertIn('was started before and not stopped', result.stderr)
 
@@ -229,23 +252,39 @@ class AgentStartTests(unittest.TestCase):
         result = self.start(*self.run_args(name='c'), script='agent-start-cap2')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('2 sessions run already', result.stderr)
+        # the caller's tmux and state variables cannot move the socket, and so the count, elsewhere
+        other = Path(tempfile.mkdtemp(dir='/tmp'))
+        self.addCleanup(shutil.rmtree, other, True)
+        result = self.start(*self.run_args(name='d'), script='agent-start-cap2', TMUX_TMPDIR=str(other),
+                            XDG_STATE_HOME=str(other))
+        self.assertIn('2 sessions run already', result.stderr)
+
+    def test_parallel_runs_cannot_pass_the_cap_together(self):
+        procs = [subprocess.Popen(['/bin/bash', str(self.out / 'agent-start-cap2'), *self.run_args(name=f'p{i}')],
+                                  env=self.env(), cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True) for i in range(6)]
+        codes = [p.wait(timeout=60) for p in procs]
+        for p in procs:
+            p.communicate()
+        self.assertEqual(codes.count(0), 2, codes)
+        self.assertEqual(len(self.sessions()), 2)
+        self.assertFalse((self.state() / 'lock').exists())
 
     # --- what a started session gets ---
 
     def test_claude_personal_gets_a_clean_environment_and_the_prompt(self):
         # a tmux server started by a delegated child: its environment must not reach the session
-        subprocess.run([TMUX, '-L', 'agent-start', 'new-session', '-d', '-s', 'other', 'sleep 300'],
-                       env=self.env(DELEGATE_DEPTH='1'), check=True)
+        self.tmux('new-session', '-d', '-s', 'other', 'sleep 300', DELEGATE_DEPTH='1')
         out = self.started(extra=['--report-to', 'coordinator-9']).stdout
-        self.assertIn('session: claude-personal-my_proj-t1\n', out)
+        self.assertIn(f'session: {S}\n', out)
         self.assertIn('remote control: on', out)
         argv, env, cwd = self.call('claude')
-        self.assertEqual(argv[:4], ['--permission-mode', 'auto', '--name', 'claude-personal-my_proj-t1'])
+        self.assertEqual(argv[:4], ['--permission-mode', 'auto', '--name', S])
         self.assertEqual(len(argv), 5)
         prompt = argv[4]
         self.assertTrue(prompt.startswith(f'Task from agent-start (prompt file: {self.prompt}):\n\n-Do the thing.'))
         self.assertIn(MARKER, prompt)
-        result_file = f'{self.state()}/claude-personal-my_proj-t1/result.md'
+        result_file = f'{self.state()}/results/{S}.md'
         self.assertIn(f'write a short summary of the outcome to {result_file}, then send one message with that '
                       "file's path to session coordinator-9.", prompt)
         self.assertEqual(cwd, str(self.dir))
@@ -256,14 +295,46 @@ class AgentStartTests(unittest.TestCase):
         self.assertEqual(env['CLAUDE_CONFIG_DIR'], str(self.out / 'homes/claude'))
         self.assertEqual(env['CLAUDE_CODE_USE_VERTEX'], '0')
         for gone in ('DELEGATE_DEPTH', 'ANTHROPIC_VERTEX_PROJECT_ID', 'GOOGLE_APPLICATION_CREDENTIALS', 'OPENAI_API_KEY',
-                     'CLAUDE_CODE_SESSION_ID', 'CLAUDECODE', 'TMUX'):
+                     'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_BRIDGE_SESSION_ID', 'CLAUDE_CODE_MESSAGING_SOCKET',
+                     'CLAUDECODE', 'TMUX', 'AGENT_START_SETTLE'):
             self.assertNotIn(gone, env)
         self.assertEqual(env['HOME'], str(self.home))
 
-    def test_report_to_defaults_to_the_callers_session(self):
-        self.started()
+    def test_the_tmux_server_holds_only_allowlisted_variables(self):
+        # a new window (C-b c) gets the server's global environment, whichever way the server started
+        for system in ('Linux', 'Darwin'):
+            (self.bin / 'uname').write_text(f'#!/bin/sh\necho {system}\n')
+            self.started(name=system)
+            server = self.tmux('show-environment', '-g').stdout
+            for gone in ('ANTHROPIC_VERTEX_PROJECT_ID', 'OPENAI_API_KEY', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CONFIG_DIR',
+                         'AGENT_DATA_GROUP', 'CLAUDECODE'):
+                self.assertNotIn(f'\n{gone}=', '\n' + server, (system, gone))
+            self.assertIn(f'HOME={self.home}\n', server)
+            self.tmux('kill-server')
+
+    def test_a_personal_account_on_work_data_is_a_plain_start(self):
+        # the usual case: a personal-account Claude in a work repo; the group only sets its delegates' floor
+        helper = self.home / '.local/libexec/agent-start/agent-trust.py'
+        helper.parent.mkdir(parents=True)
+        shutil.copy(ROOT / 'roles/common/files/agent-trust.py', helper)
+        src = self.repo()
+        (self.out / 'homes/claude/.claude.json').write_text(
+            json.dumps({'projects': {str(src): {'hasTrustDialogAccepted': True}}}))
+        result = self.start(*self.run_args('claude/personal', 'work', dir=src))
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
         _, env, _ = self.call('claude')
-        self.assertEqual(env['AGENT_REPORT_TO'], 'caller-session-1')
+        self.assertEqual((env['AGENT_DATA_GROUP'], env['CLAUDE_CONFIG_DIR']), ('work', str(self.out / 'homes/claude')))
+
+    def test_report_to_defaults_to_the_callers_bridge_session_for_claude_only(self):
+        self.started()
+        argv, env, _ = self.call('claude')
+        self.assertEqual(env['AGENT_REPORT_TO'], 'session_caller1')
+        self.assertIn('to session session_caller1.', argv[4])
+        self.started('codex/personal', name='t2')
+        argv, env, _ = self.call('codex')
+        self.assertNotIn('AGENT_REPORT_TO', env)
+        self.assertNotIn('send one message', argv[-1])
+        self.assertIn('Then stop', argv[-1])
 
     def test_the_prompt_text_stays_out_of_tmux_argv_and_the_log(self):
         self.started()
@@ -272,7 +343,7 @@ class AgentStartTests(unittest.TestCase):
         log = (self.state() / 'agent-start.log').read_text()
         self.assertNotIn(MARKER, log)
         self.assertIn(f'prompt={self.prompt}', log)
-        for f in (self.state() / 'claude-personal-my_proj-t1').iterdir():
+        for f in (self.state() / S).iterdir():
             self.assertNotIn(MARKER, f.read_text(errors='replace'), f)
         # the caller may delete the prompt file once run returns
         self.prompt.unlink()
@@ -289,20 +360,85 @@ class AgentStartTests(unittest.TestCase):
     def test_codex_and_agy_get_their_mode_flags_and_initial_prompt(self):
         self.started('codex/personal', 'personal')
         argv, env, _ = self.call('codex')
-        self.assertEqual(argv[:4], ['--sandbox', 'workspace-write', '--ask-for-approval', 'on-request'])
-        self.assertIn(MARKER, argv[4])
+        self.assertEqual(argv[:1], ['--approve-for-me'])
+        self.assertIn(MARKER, argv[1])
         self.assertEqual(env['CODEX_HOME'], str(self.out / 'homes/codex personal'))
         self.assertEqual(env['AGENT_DATA_GROUP'], 'personal')
         self.assertNotIn('OPENAI_API_KEY', env)
+        first = list((self.home / 'calls').glob('codex-*'))
+        self.started('codex/personal', name='t3', extra=['--mode', 'read-only'])
+        self.assertTrue(wait_for(lambda: len([c for c in (self.home / 'calls').glob('codex-*')
+                                              if (c / 'cwd').exists()]) == 2))
+        calls = [c for c in (self.home / 'calls').glob('codex-*') if c not in first]
+        self.assertEqual((calls[0] / 'argv').read_text().split('\0')[:4],
+                         ['--sandbox', 'read-only', '--ask-for-approval', 'never'])
         self.started('agy/personal', 'personal', name='t2', extra=['--mode', 'plan'])
         argv, env, _ = self.call('agy')
         self.assertEqual(argv[:2], ['--mode=plan', '-i'])
         self.assertIn(MARKER, argv[2])
         self.assertNotIn('CLAUDE_CONFIG_DIR', env)
 
-    def test_bypass_needs_allow_bypass(self):
-        self.started(extra=['--mode', 'bypassPermissions', '--allow-bypass'])
-        self.assertEqual(self.call('claude')[0][:2], ['--permission-mode', 'bypassPermissions'])
+    def test_a_harness_that_exits_at_once_is_reported_with_its_screen(self):
+        (self.bin / 'claude').write_text('#!/bin/bash\necho "boom: not logged in"\nexit 3\n')
+        result = self.start(*self.run_args(), AGENT_START_SETTLE='30')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('exited at once (rc 3)', result.stderr)
+        status = self.start('status', S).stdout
+        self.assertIn('state: exited:3\n', status)
+        self.assertIn('boom: not logged in', status)
+        self.assertIn('harness exited, rc 3', self.start('reap').stdout)
+
+    # --- tampered state ---
+
+    def test_a_changed_or_misplaced_state_dir_is_never_launched(self):
+        self.started()
+        sdir = self.state() / S
+        forged = self.state() / 'forged'
+        shutil.copytree(sdir, forged)
+        forged.chmod(0o700)
+        (forged / 'launched').unlink()
+        for f in ('exited', 'screen.log'):
+            (forged / f).unlink(missing_ok=True)
+        meta = (forged / 'meta').read_text()
+
+        def launch(target, step='_launch'):
+            return self.start(step, str(target))
+        # a changed meta without its digest
+        (forged / 'meta').write_text(meta.replace('mode=auto', 'mode=default'))
+        self.assertIn('is not a state directory agent-start made', launch(forged).stderr)
+        # with the digest recomputed, a bypass mode is still not one agent-start runs
+        (forged / 'meta').write_text(meta.replace('mode=auto', 'mode=bypassPermissions'))
+        (forged / 'meta.sum').write_text(self.digest(forged))
+        result = launch(forged)
+        self.assertIn("unknown --mode 'bypassPermissions'", result.stderr)
+        self.assertIn('unknown --mode', (forged / 'error').read_text())
+        (forged / 'error').unlink()
+        (forged / 'meta').write_text(meta)
+        (forged / 'meta.sum').write_text(self.digest(forged))
+        # outside agent-start's state, a link, or not 0700
+        outside = self.work / 'outside'
+        shutil.copytree(forged, outside)
+        self.assertIn('is not a state directory', launch(outside).stderr)
+        self.assertIn('is not a state directory', launch(f'{self.state()}/../agent-start/forged').stderr)
+        link = self.state() / 'linked'
+        link.symlink_to(forged)
+        self.assertIn('is not a state directory', launch(link).stderr)
+        forged.chmod(0o750)
+        self.assertIn('is not a state directory', launch(forged).stderr)
+        forged.chmod(0o700)
+        # a state directory reached through a link
+        moved = self.work / 'moved-state'
+        self.state().rename(moved)
+        self.state().symlink_to(moved)
+        self.assertIn('is not a state directory', launch(forged).stderr)
+        self.state().unlink()
+        moved.rename(self.state())
+        # _exec checks the same, and the nesting guardrails
+        self.assertIn('is not a state directory', launch(outside, '_exec').stderr)
+        self.assertIn('DELEGATE_DEPTH is set', self.start('_exec', str(forged), DELEGATE_DEPTH='1').stderr)
+        # a launched session is not launched again
+        self.assertIn('was launched already', launch(sdir).stderr)
+        self.assertEqual(len(list((self.home / 'calls').glob('claude-*'))), 1)
 
     # --- start paths: Linux puts the tmux server in its own scope, macOS has no systemd ---
 
@@ -311,10 +447,11 @@ class AgentStartTests(unittest.TestCase):
         self.started(name='t2')
         calls = (self.home / 'systemd-run.log').read_text().splitlines()
         self.assertEqual(calls[0], '--user --scope --quiet --collect true')
-        self.assertTrue(calls[1].startswith('--user --scope --quiet --collect -- env -u TMUX tmux -L agent-start'))
+        self.assertTrue(calls[1].startswith('--user --scope --quiet --collect -- env -i HOME='), calls[1])
+        self.assertIn(f' tmux -S {self.sock()} -f /dev/null new-session', calls[1])
         self.assertEqual(len(calls), 2)  # the second session joins the running server
         (self.bin / 'systemd-run').write_text('#!/bin/sh\nexit 1\n')  # no user manager: plain tmux
-        subprocess.run([TMUX, '-L', 'agent-start', 'kill-server'], env=self.env())
+        self.tmux('kill-server')
         self.assertEqual(self.start('reap').returncode, 0)
         self.started(name='t3')
 
@@ -325,7 +462,18 @@ class AgentStartTests(unittest.TestCase):
         self.assertFalse((self.home / 'systemd-run.log').exists())
         self.assertIn(b'new-session', (self.home / 'tmux-argv').read_bytes())
 
-    # --- worktrees ---
+    def test_an_unreachable_server_is_an_error_not_ended_sessions(self):
+        self.started()
+        (self.home / 'tmux-broken').write_text('')
+        for args in (('reap',), ('stop', S), ('list',)):
+            result = self.start(*args)
+            self.assertNotEqual(result.returncode, 0, args)
+            self.assertIn('cannot be reached', result.stderr)
+        self.assertTrue((self.state() / S / 'meta').exists())
+        (self.home / 'tmux-broken').unlink()
+        self.assertEqual(self.sessions(), [S])
+
+    # --- worktrees and trust ---
 
     def repo(self):
         origin = self.work / 'origin.git'
@@ -344,10 +492,11 @@ class AgentStartTests(unittest.TestCase):
     def head(self, path, ref='HEAD'):
         return subprocess.run(['git', 'rev-parse', ref], cwd=path, capture_output=True, text=True).stdout.strip()
 
-    def test_a_repo_gets_a_worktree_at_origin_head_and_stop_removes_it_when_clean(self):
+    def test_a_repo_gets_a_random_worktree_at_origin_head_and_stop_removes_it_when_clean(self):
         src = self.repo()
         self.started(dir=src / 'sub')
-        wt = self.state() / 'worktrees/claude-personal-sub-t1'
+        wt = self.worktree('claude-personal-sub-t1')
+        self.assertRegex(wt.name, r'^claude-personal-sub-t1\.[A-Za-z0-9]{6}$')
         _, _, cwd = self.call('claude')
         self.assertEqual(cwd, str(wt / 'sub'))
         self.assertEqual(self.head(wt), self.head(src, 'origin/main'))
@@ -356,13 +505,15 @@ class AgentStartTests(unittest.TestCase):
         self.assertIn(f'removed worktree {wt}', out)
         self.assertFalse(wt.exists())
         self.assertEqual(self.sessions(), [])
+        self.started(dir=src / 'sub')
+        self.assertNotEqual(self.worktree('claude-personal-sub-t1'), wt)  # never the same path twice
 
     def test_here_uses_head_and_no_worktree_uses_the_dir(self):
         src = self.repo()
         self.started(dir=src, extra=['--here'])
-        self.assertEqual(self.head(self.state() / 'worktrees/claude-personal-src-t1'), self.head(src))
+        self.assertEqual(self.head(self.worktree('claude-personal-src-t1')), self.head(src))
         self.started(dir=src, name='t2', extra=['--no-worktree'])
-        self.assertFalse((self.state() / 'worktrees/claude-personal-src-t2').exists())
+        self.assertEqual(list((self.state() / 'worktrees').glob('claude-personal-src-t2.*')), [])
         git('remote', 'set-head', 'origin', '-d', cwd=src)
         result = self.start(*self.run_args(dir=src, name='t3'))
         self.assertIn('has no origin/HEAD', result.stderr)
@@ -371,8 +522,8 @@ class AgentStartTests(unittest.TestCase):
         src = self.repo()
         self.started(dir=src)
         self.started(dir=src, name='t2')
-        wt1 = self.state() / 'worktrees/claude-personal-src-t1'
-        wt2 = self.state() / 'worktrees/claude-personal-src-t2'
+        wt1 = self.worktree('claude-personal-src-t1')
+        wt2 = self.worktree('claude-personal-src-t2')
         (wt1 / 'new').write_text('x\n')  # uncommitted
         git('commit', '-qm', 'detached work', '--allow-empty', cwd=wt2)  # on no branch
         for name, wt in (('t1', wt1), ('t2', wt2)):
@@ -380,10 +531,31 @@ class AgentStartTests(unittest.TestCase):
             self.assertIn(f'kept worktree {wt}', out)
             self.assertTrue(wt.exists())
 
-    def test_trust_is_seeded_only_for_a_worktree_of_a_trusted_repo(self):
+    def test_stop_removes_only_the_sessions_own_worktree(self):
+        src = self.repo()
+        self.started(dir=src)
+        self.started(dir=src, name='t2')
+        wt2 = self.worktree('claude-personal-src-t2')
+        sdir = self.state() / 'claude-personal-src-t1'
+        meta = (sdir / 'meta').read_text()
+        forged = re.sub(r'worktree=.*', f'worktree={wt2}', meta)
+        (sdir / 'meta').write_text(forged)  # changed, digest not
+        self.assertIn('changed since run made it', self.start('stop', 'claude-personal-src-t1').stdout)
+        self.assertTrue(wt2.exists())
+        self.started(dir=src, name='t3')
+        sdir = self.state() / 'claude-personal-src-t3'
+        (sdir / 'meta').write_text(re.sub(r'worktree=.*', f'worktree={wt2}', (sdir / 'meta').read_text()))
+        (sdir / 'meta.sum').write_text(self.digest(sdir))  # digest recomputed: still another session's path
+        self.assertNotIn('removed', self.start('stop', 'claude-personal-src-t3').stdout)
+        self.assertTrue(wt2.exists())
+
+    def test_trust_is_seeded_for_a_trusted_repos_worktree_and_taken_back_at_stop(self):
         helper = self.home / '.local/libexec/agent-start/agent-trust.py'
         helper.parent.mkdir(parents=True)
         shutil.copy(ROOT / 'roles/common/files/agent-trust.py', helper)
+        # a python3 on PATH that cannot run it: the rendered interpreter is used
+        (self.bin / 'python3').write_text('#!/bin/sh\nexit 1\n')
+        (self.bin / 'python3').chmod(0o755)
         state = self.out / 'homes/claude/.claude.json'
         state.write_text('{"projects": {}}\n')
         src = self.repo()
@@ -393,46 +565,56 @@ class AgentStartTests(unittest.TestCase):
         state.write_text(json.dumps({'projects': {str(src): {'hasTrustDialogAccepted': True}}}))
         result = self.started(dir=src, name='t2')
         self.assertNotIn('not trusted', result.stderr)
-        projects = json.loads(state.read_text())['projects']
-        self.assertTrue(projects[str(self.state() / 'worktrees/claude-personal-src-t2')]['hasTrustDialogAccepted'])
+        wt = str(self.worktree('claude-personal-src-t2'))
+        self.assertTrue(json.loads(state.read_text())['projects'][wt]['hasTrustDialogAccepted'])
+        self.start('stop', 'claude-personal-src-t2')
+        self.assertEqual(list(json.loads(state.read_text())['projects']), [str(src)])
 
     # --- list, status, stop, reap ---
 
     def test_list_status_and_stop(self):
         self.started()
-        s = 'claude-personal-my_proj-t1'
-        self.assertEqual(self.start('list').stdout, f'{s} running result=no claude/personal {self.dir}\n')
-        (self.state() / s / 'result.md').write_text('done\n')
-        status = self.start('status', s).stdout
+        lines = self.start('list').stdout.splitlines()
+        self.assertEqual(lines[0].split(), ['SESSION', 'STATE', 'RESULT', 'STARTED', 'AGE', 'PAIR', 'DIR'])
+        row = lines[1].split()
+        self.assertEqual(row[:3], [S, 'running', 'no'])
+        self.assertRegex(row[3], r'^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
+        self.assertEqual(row[4:], ['0m', 'claude/personal', str(self.dir)])
+        result = self.state() / f'results/{S}.md'
+        result.write_text('done\n')
+        status = self.start('status', S).stdout
         self.assertIn('state: running\n', status)
-        self.assertIn(f'result: yes ({self.state()}/{s}/result.md)', status)
+        self.assertRegex(status, r'started: 20\S+Z \(age 0m\)\n')
+        self.assertIn(f'result: yes ({result})', status)
         self.assertIn(f'prompt={self.prompt}\n', status)
-        out = self.start('stop', s).stdout
-        self.assertIn(f'result: {self.state()}/results/{s}.md', out)
-        self.assertEqual((self.state() / f'results/{s}.md').read_text(), 'done\n')
+        out = self.start('stop', S).stdout
+        self.assertIn(f'result: {result}', out)
+        self.assertEqual(result.read_text(), 'done\n')  # kept where the session wrote it
         self.assertEqual(self.sessions(), [])
-        self.assertEqual(self.start('list').stdout, '')
+        self.assertEqual(len(self.start('list').stdout.splitlines()), 1)
         self.assertIn("no session 'nope'", self.start('stop', 'nope').stderr)
         (self.state().parent / 'x').mkdir()
         (self.state().parent / 'x/meta').write_text('pair=claude/personal\n')  # outside agent-start's own state
         self.assertIn("no session '../x'", self.start('status', '../x').stderr)
         self.assertIn("no session 'results/../../x'", self.start('status', 'results/../../x').stderr)
-        self.started()  # the name is free again
+        self.started()  # the name is free again; the earlier result is kept aside
+        self.assertEqual(len(list((self.state() / 'results').glob(f'{S}-*.md'))), 1)
 
-    def test_reap_stops_finished_ended_and_idle_sessions(self):
+    def test_reap_stops_exited_ended_and_idle_sessions_but_not_one_that_just_wrote_its_result(self):
         for n in ('done', 'gone', 'busy'):
             self.started(name=n)
-        (self.state() / 'claude-personal-my_proj-done/result.md').write_text('ok\n')
-        subprocess.run([TMUX, '-L', 'agent-start', 'kill-session', '-t', '=claude-personal-my_proj-gone'], env=self.env())
+        (self.state() / 'results/claude-personal-my_proj-done.md').write_text('ok\n')  # may still be messaging
+        self.tmux('kill-session', '-t', '=claude-personal-my_proj-gone')
         out = self.start('reap').stdout
-        self.assertIn('reaping claude-personal-my_proj-done (wrote its result)', out)
         self.assertIn('reaping claude-personal-my_proj-gone (ended)', out)
+        self.assertNotIn('done', out)
         self.assertNotIn('busy', out)
-        self.assertEqual(self.sessions(), ['claude-personal-my_proj-busy'])
+        self.assertEqual(sorted(self.sessions()), ['claude-personal-my_proj-busy', 'claude-personal-my_proj-done'])
         time.sleep(2)
         self.assertIn('--older-than takes', self.start('reap', '--older-than', '1h2').stderr)
         self.assertNotIn('busy', self.start('reap', '--older-than', '1h').stdout)
-        self.assertIn('reaping claude-personal-my_proj-busy (idle', self.start('reap', '--older-than', '1s').stdout)
+        out = self.start('reap', '--older-than', '1s').stdout
+        self.assertIn('reaping claude-personal-my_proj-busy (idle', out)
         self.assertEqual(self.sessions(), [])
 
     def test_a_harness_that_cannot_start_is_reported_and_cleaned_up(self):
@@ -447,6 +629,7 @@ class AgentStartTests(unittest.TestCase):
         result = self.start('--help')
         self.assertEqual(result.returncode, 0)
         self.assertTrue(result.stdout.startswith('usage: agent-start run --pair'))
+        self.assertNotIn('bypass', result.stdout.replace('Never bypass', ''))
         self.assertEqual(self.start('bogus').returncode, 2)
 
     @unittest.skipUnless(shutil.which('shellcheck'), 'shellcheck not installed')
@@ -492,24 +675,38 @@ class SmokeAndFactsTests(unittest.TestCase):
 
             def run(**extra):
                 return play(directory, wanted, dict({'ansible_facts': {'user_dir': directory}}, **extra))
-            result = run(profile='personal', dotfiles_github_user='someone', dotfiles_work_src_dirs=['work-org'])
+
+            def written():
+                data = json.loads((facts / 'machine.json').read_text())
+                self.assertIsInstance(data['work_orgs'], list)
+                self.assertIsInstance(data['personal_owners'], list)
+                self.assertIsInstance(data['work_dirs'], list)
+                return data
+            result = run(profile='personal', dotfiles_github_user='SomeOne', dotfiles_work_src_dirs=['proj'])
             self.assertEqual(result.returncode, 0, result.stdout[-2000:])
-            self.assertEqual(json.loads((facts / 'machine.json').read_text()),
-                             {'profile': 'personal', 'work_orgs': ['work-org'], 'personal_owners': ['someone']})
+            # work folders route to the work identity only on a work machine, as git's includeIf does
+            self.assertEqual(written(), {'profile': 'personal', 'work_orgs': [], 'personal_owners': ['someone'],
+                                         'work_dirs': []})
+            run(dotfiles_github_user='SomeOne', dotfiles_work_src_dirs=['proj', 'Other_x', 'bad dir;'])
+            self.assertEqual(written(), {'profile': 'work', 'work_orgs': [], 'personal_owners': ['someone'],
+                                         'work_dirs': [f'{directory}/src/proj', f'{directory}/src/Other_x',
+                                                       f'{directory}/src/baddir']})
             self.assertTrue((facts / 'machine.json').read_text().endswith('}\n'))
-            orgs = ['Org', 'git.example.com/team', 'gitlab.example.com']  # org, host/org, bare host
+            orgs = ['Org', 'git.example.com/team', 'GitLab.example.com', 'gitlab.example.com/Group/sub.group']
             result = run(agent_work_orgs=orgs, agent_personal_owners=[], dotfiles_github_user='CHANGE_ME')
-            self.assertEqual(json.loads((facts / 'machine.json').read_text()),
-                             {'profile': 'work', 'work_orgs': orgs, 'personal_owners': []})
+            self.assertEqual(written(), {'profile': 'work', 'personal_owners': [], 'work_dirs': [],
+                                         'work_orgs': ['org', 'git.example.com/team', 'gitlab.example.com',
+                                                       'gitlab.example.com/group/sub.group']})
             # an unset login is not an owner
             run(dotfiles_github_user='CHANGE_ME')
-            self.assertEqual(json.loads((facts / 'machine.json').read_text())['personal_owners'], [])
+            self.assertEqual(written()['personal_owners'], [])
             for bad in ({'agent_work_orgs': 'org'}, {'agent_work_orgs': ['ok', 'bad owner']},
                         {'agent_work_orgs': ['']}, {'agent_work_orgs': [1]}, {'agent_personal_owners': {'a': 1}},
-                        {'agent_personal_owners': ['me\t']}):
+                        {'agent_personal_owners': ['me\t']}, {'agent_work_orgs': ['a\x01b']}):
                 result = run(**bad)
                 self.assertNotEqual(result.returncode, 0, bad)
-                self.assertIn('must be lists of non-empty names', result.stdout, bad)
+                (name,) = bad
+                self.assertIn(f'{name} must be a list of non-empty names', result.stdout, bad)
 
 
 if __name__ == '__main__':

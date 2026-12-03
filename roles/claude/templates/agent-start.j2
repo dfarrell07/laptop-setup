@@ -11,62 +11,108 @@ WORK_ENV={{ (claude_runtime_config_dir ~ '/work-env') | quote }}
 CODEX_WORK={{ codex_work_config_dir | quote }}
 CODEX_PERSONAL={{ codex_personal_config_dir | quote }}
 MAX={{ agent_start_max_sessions | int }}
+TRUST_PY={{ ansible_facts.get('python', {}).get('executable', 'python3') | quote }} # Ansible's own python3
 {% raw %}
 AGY_HOME=$HOME/.gemini # gper's home
 TRUST=$HOME/.local/libexec/agent-start/agent-trust.py
 MACHINE=$HOME/.local/share/laptop-setup/machine.json
 RUNS=$HOME/.cache/delegate/runs # delegate's run directories: a delegated child works in one
-STATE=${XDG_STATE_HOME:-$HOME/.local/state}/agent-start
+# Fixed paths: neither XDG_STATE_HOME nor TMUX_TMPDIR can move the sessions, the cap or the socket elsewhere
+STATE=$HOME/.local/state/agent-start
+SOCK=$STATE/tmux.sock
+LOCK=$STATE/lock
+RESULTS=$STATE/results
 LOG=$STATE/agent-start.log
 MAX_PROMPT=100000 # bytes: the prompt becomes one argument, and Linux caps one argument at 128 KiB
-# The caller's variables a started session keeps; everything else (accounts, DELEGATE_DEPTH, the caller's session and
-# messaging variables) is dropped, and the pair's own are added.
-KEEP='HOME USER LOGNAME PATH SHELL LANG LC_ALL LC_CTYPE LC_MESSAGES TZ TMPDIR TMUX_TMPDIR XDG_RUNTIME_DIR XDG_CONFIG_HOME
-XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME DBUS_SESSION_BUS_ADDRESS SSH_AUTH_SOCK DISPLAY WAYLAND_DISPLAY COLORTERM
-EDITOR VISUAL'
+SETTLE=${AGENT_START_SETTLE:-20} # tenths of a second run waits for a harness that exits at once
+# The caller's variables a started session (and the tmux server) keeps; everything else (accounts, DELEGATE_DEPTH,
+# the caller's session and messaging variables) is dropped, and the pair's own are added.
+KEEP='HOME USER LOGNAME PATH SHELL LANG LC_ALL LC_CTYPE LC_MESSAGES TZ TMPDIR XDG_RUNTIME_DIR XDG_CONFIG_HOME
+XDG_DATA_HOME XDG_CACHE_HOME DBUS_SESSION_BUS_ADDRESS SSH_AUTH_SOCK DISPLAY WAYLAND_DISPLAY COLORTERM EDITOR VISUAL'
 umask 077
 
 usage() {
 	cat <<'EOF'
 usage: agent-start run --pair HARNESS/ACCOUNT --group work|personal --dir D --name N --prompt-file F
-                       [--mode M [--allow-bypass]] [--here | --no-worktree] [--report-to ADDR]
+                       [--mode M] [--here | --no-worktree] [--report-to ADDR]
        agent-start list | status S | attach S | stop S | reap [--older-than 12h]
 
-run      start the harness in detached tmux (tmux -L agent-start) in D with the prompt file's text as its first
-         message, and print the session name S (<pair>-<dir>-<name>). Pairs: claude/personal, claude/work,
-         codex/work, codex/personal, agy/personal (never personal2: another person's account).
+run      start the harness in detached tmux in D with the prompt file's text as its first message, and print
+         the session name S (<pair>-<dir>-<name>). Pairs: claude/personal, claude/work, codex/work,
+         codex/personal, agy/personal (never personal2: another person's account).
          --group     the data class, exported as AGENT_DATA_GROUP (delegate picks targets by it)
-         --mode      claude: default|acceptEdits|plan|auto|dontAsk; codex: read-only|auto; agy: accept-edits|auto|plan.
-                     Default auto. Bypass (claude bypassPermissions, codex danger-full-access, agy
-                     dangerously-skip-permissions) needs --allow-bypass: it is for sessions the owner starts.
+         --mode      claude: default|acceptEdits|plan|auto|dontAsk; codex: read-only|auto;
+                     agy: accept-edits|auto|plan. Default auto. Never bypass: that is for the owner's launchers.
          In a git repository D, the session works in a new worktree detached at origin/HEAD (--here: at D's
-         HEAD; --no-worktree: in D itself). It writes its summary to $AGENT_RESULT_FILE and, with --report-to
-         (default: the caller's $CLAUDE_CODE_SESSION_ID), messages that session when done.
-list     every session: running or ended, and whether it wrote its result
-status   one session's details      attach   its screen (detach: C-b d)
-stop     end it, remove its worktree when clean (kept, and said, otherwise) and keep its result
-reap     stop sessions that ended, wrote a result, or have been idle longer than --older-than (s, m, h or d)
+         HEAD; --no-worktree: in D itself). It writes its summary to $AGENT_RESULT_FILE; a Claude session also
+         messages --report-to (default: the caller's $CLAUDE_CODE_BRIDGE_SESSION_ID) when done.
+list     every session: state, result, start time and age
+status   one session's details, and its last screen once the harness exited
+attach   its screen (detach: C-b d)
+stop     end it and remove its worktree when nothing would be lost (kept, and said, otherwise)
+reap     stop sessions that ended, wrote a result and then idled 10 minutes, or idled longer than --older-than
+         (s, m, h or d)
 EOF
 }
 
-die() { echo "agent-start: $1" >&2; exit "${2:-1}"; }
-t() { env -u TMUX tmux -L agent-start -f /dev/null "$@"; }
-alive() { t has-session -t "=$1" 2>/dev/null; }
+die() {
+	[ -z "${LAUNCH_ERR:-}" ] || echo "$1" >> "$LAUNCH_ERR"
+	echo "agent-start: $1" >&2
+	exit "${2:-1}"
+}
+
+# The caller's allowlisted variables: every tmux client runs with only these, so the server's global environment (what
+# a new window gets) holds nothing else either
+TENV=()
+for v in $KEEP; do
+	if printenv "$v" >/dev/null; then TENV[${#TENV[@]}]="$v=$(printenv "$v")"; fi
+done
+t() { env -i "${TENV[@]}" tmux -S "$SOCK" -f /dev/null "$@"; }
+
+# The running sessions; a server that cannot be reached is an error, not "no sessions"
+LIVE=''
+load_live() {
+	local out
+	LIVE=''
+	[ -S "$SOCK" ] || return 0 # no server yet, or none since the last session ended
+	if out=$(t list-sessions -F '#{session_name}' 2>&1); then LIVE=$out; return 0; fi
+	case $out in
+	*'no server running'* | *'no sessions'* | *'(Connection refused)'*) ;; # the server's socket outlived it
+	*) die "the tmux server at $SOCK cannot be reached: $out" ;;
+	esac
+}
+alive() { printf '%s\n' "$LIVE" | grep -qxF -- "$1"; }
+
 # The log names prompt files, never their text
-log() { mkdir -p "$STATE" && printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG"; }
+log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG"; }
 abspath() { (cd "$1" 2>/dev/null && pwd -P); }
 under() { case $1/ in "$2"/*) return 0 ;; esac; return 1; }
 
-# Delegated children (DELEGATE_DEPTH, or working in delegate's runs) and sessions agent-start started never start or
-# stop sessions: only roots do.
+# Guardrails against a delegated child or a started session starting or stopping sessions, not a security boundary:
+# the same user can unset these. A started session is a root and may delegate.
 refuse_nested() {
 	[ -z "${DELEGATE_DEPTH:-}" ] || die "refused: DELEGATE_DEPTH is set (a delegated run does not start agents)"
 	[ -z "${AGENT_START_DEPTH:-}" ] || die "refused: AGENT_START_DEPTH is set (a session agent-start started does not start or stop others)"
-	local runs here
+	local runs
 	runs=$(abspath "$RUNS") || return 0
-	here=$(pwd -P)
-	! under "$here" "$runs" || die "refused: the working directory is inside delegate's runs ($RUNS)"
+	! under "$(pwd -P)" "$runs" || die "refused: the working directory is inside delegate's runs ($RUNS)"
 	[ -z "${1:-}" ] || ! under "$1" "$runs" || die "refused: --dir is inside delegate's runs ($RUNS)"
+}
+
+# Agent homes and laptop-setup's own config are never a session's working directory
+refuse_homes() {
+	local h hp
+	for h in "$HOME"/.claude* "$HOME"/.codex* "$HOME"/.gemini* "$HOME/.config/laptop-setup" "$CLAUDE_PERSONAL" \
+		"$CLAUDE_WORK" "$CODEX_WORK" "$CODEX_PERSONAL" "$STATE"; do
+		[ -d "$h" ] || continue
+		hp=$(abspath "$h") || continue
+		if [ "$h" = "$STATE" ]; then
+			# a session may work in another's worktree, but not in agent-start's own state
+			! under "$1" "$hp" || under "$1" "$hp/worktrees" || die "refused: --dir is inside $h"
+		else
+			! under "$1" "$hp" || die "refused: --dir is inside an agent home or laptop-setup config ($h)"
+		fi
+	done
 }
 
 # Missing or unreadable machine facts mean a work machine (the common role writes them)
@@ -76,7 +122,7 @@ machine_profile() {
 	if [ "$p" = personal ]; then echo personal; else echo work; fi
 }
 
-# The pair's harness, home and account variables (the shell launchers' cper, cwork, owork, oper and gper)
+# The pair's harness, home and trust file (the shell launchers' cper, cwork, owork, oper and gper)
 pair_setup() {
 	case $1 in
 	*/personal2) die "refused: $1 is another person's account; agent-start never starts it (delegate runs it read-only)" ;;
@@ -101,24 +147,38 @@ pair_env() {
 	esac
 }
 
-# MODEARGS: the explicit permission flags for HARNESS and MODE
+# MODEARGS: the explicit permission flags for HARNESS and MODE. No bypass mode exists here: sessions that skip every
+# check are for the owner's launchers and agent-getty.
 mode_args() {
-	local bypass=''
 	case $HARNESS:$MODE in
 	claude:default | claude:acceptEdits | claude:plan | claude:auto | claude:dontAsk) MODEARGS="--permission-mode $MODE" ;;
-	claude:bypassPermissions) bypass=1 MODEARGS="--permission-mode $MODE" ;;
-	codex:read-only) MODEARGS='--sandbox read-only --ask-for-approval on-request' ;;
-	codex:auto) MODEARGS='--sandbox workspace-write --ask-for-approval on-request' ;;
-	codex:danger-full-access) bypass=1 MODEARGS='--sandbox danger-full-access --ask-for-approval never' ;;
+	codex:read-only) MODEARGS='--sandbox read-only --ask-for-approval never' ;;
+	codex:auto) MODEARGS='--approve-for-me' ;; # Codex's own reviewer answers approvals, in workspace-write
 	agy:accept-edits | agy:auto | agy:plan) MODEARGS="--mode=$MODE" ;;
-	agy:dangerously-skip-permissions) bypass=1 MODEARGS='--mode=accept-edits --dangerously-skip-permissions' ;;
-	*) die "unknown --mode '$MODE' for $HARNESS (see agent-start --help)" 2 ;;
+	*) die "unknown --mode '$MODE' for $HARNESS (no bypass modes; see agent-start --help)" 2 ;;
 	esac
-	[ -z "$bypass" ] || [ -n "$ALLOW_BYPASS" ] ||
-		die "refused: --mode $MODE bypasses every permission check; pass --allow-bypass only for a session the owner asked for"
+}
+
+digest() {
+	if command -v sha256sum >/dev/null; then cat "$1/meta" "$1/env" | sha256sum
+	else cat "$1/meta" "$1/env" | shasum -a 256; fi | cut -d ' ' -f 1
+}
+
+# A session's state directory, as run made it: $STATE/<name>, a real directory of this user's with mode 0700, and its
+# meta and env unchanged since (their digest)
+valid_sdir() {
+	local name=${1#"$STATE"/} # the whole path, which holds a /, unless it starts with $STATE/
+	case $name in '' | *[!A-Za-z0-9_-]*) return 1 ;; esac
+	[ ! -L "$STATE" ] && [ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] || return 1
+	[ -n "$(find "$1" -maxdepth 0 -perm 700 2>/dev/null)" ] || return 1
+	[ -f "$1/meta.sum" ] && [ "$(digest "$1")" = "$(cat "$1/meta.sum")" ]
 }
 
 meta_get() { sed -n "s/^$2=//p" "$1/meta" | head -n 1; }
+
+trust_py() {
+	if [ -x "$TRUST_PY" ]; then echo "$TRUST_PY"; else command -v python3; fi
+}
 
 trust_note() { echo "note: $1 is not trusted in $HOMEDIR, so the session asks first: agent-start attach $SESSION" >&2; }
 
@@ -126,16 +186,43 @@ trust_note() { echo "note: $1 is not trusted in $HOMEDIR, so the session asks fi
 # copy); otherwise the harness asks, and the session waits for an answer.
 seed_trust() {
 	local src=$1 wt=$2 py out
-	py=$(command -v python3) && [ -f "$TRUST" ] && [ -f "$TRUSTFILE" ] || { trust_note "${wt:-$src}"; return 0; }
+	py=$(trust_py) && [ -f "$TRUST" ] && [ -f "$TRUSTFILE" ] || { trust_note "${wt:-$src}"; return 0; }
 	out=$("$py" -I "$TRUST" "$HARNESS" "$TRUSTFILE" --check "$src" 2>/dev/null)
 	if [ "$out" != unchanged ]; then trust_note "$src"; return 0; fi
 	[ -z "$wt" ] || out=$("$py" -I "$TRUST" "$HARNESS" "$TRUSTFILE" "$wt" 2>/dev/null)
 	case $out in changed | unchanged) ;; *) trust_note "$wt" ;; esac
 }
 
+# One run at a time from counting sessions to creating one, so parallel runs cannot pass the cap together. mkdir is
+# atomic everywhere; a lock whose holder is gone is broken.
+LOCKED=''
+lock() {
+	local n=0 holder
+	until mkdir "$LOCK" 2>/dev/null; do
+		holder=$(cat "$LOCK/pid" 2>/dev/null)
+		if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+			rm -f "$LOCK/pid"
+			rmdir "$LOCK" 2>/dev/null
+			continue
+		fi
+		[ "$n" -lt 300 ] || die "another agent-start has held $LOCK for 30 s"
+		sleep 0.1
+		n=$((n + 1))
+	done
+	echo $$ > "$LOCK/pid"
+	LOCKED=1
+}
+unlock() {
+	[ -n "$LOCKED" ] || return 0
+	rm -f "$LOCK/pid"
+	rmdir "$LOCK" 2>/dev/null
+	LOCKED=''
+}
+trap unlock EXIT
+
 run() {
-	local pair='' group='' dir='' name='' prompt='' wt=yes here='' report=${CLAUDE_CODE_SESSION_ID:-} n
-	MODE=auto ALLOW_BYPASS=''
+	local pair='' group='' dir='' name='' prompt='' wt=yes here='' report=${CLAUDE_CODE_BRIDGE_SESSION_ID:-} n
+	MODE=auto
 	refuse_nested ''
 	while [ $# -gt 0 ]; do
 		case $1 in
@@ -149,7 +236,6 @@ run() {
 		--worktree) wt=yes; shift ;;
 		--no-worktree) wt=''; shift ;;
 		--here) here=1; shift ;;
-		--allow-bypass) ALLOW_BYPASS=1; shift ;;
 		*) die "unknown option '$1' (agent-start --help)" 2 ;;
 		esac
 	done
@@ -162,6 +248,7 @@ run() {
 	[ -d "$dir" ] || die "refused: --dir $dir does not exist"
 	dir=$(abspath "$dir") || die "refused: cannot enter $dir"
 	refuse_nested "$dir"
+	refuse_homes "$dir"
 	pair_setup "$pair"
 	[ "$pair:$group" != claude/work:personal ] ||
 		die "refused: claude/work (Vertex, work account) does not take --group personal"
@@ -174,16 +261,20 @@ run() {
 	[ "$n" -le "$MAX_PROMPT" ] || die "--prompt-file is $n bytes, over $MAX_PROMPT: pass paths to read, not content"
 	case $dir$prompt in *[[:cntrl:]]*) die "paths with control characters are not supported" 2 ;; esac
 	command -v tmux >/dev/null || die "tmux is not installed"
+	[ "$HARNESS" = claude ] || report='' # only Claude sessions message back
 
 	SESSION=$(printf '%s-%s-%s' "${pair%/*}-${pair#*/}" "$(basename "$dir")" "$name" | tr -c 'A-Za-z0-9_-' '_')
-	local sdir=$STATE/$SESSION wtpath=$STATE/worktrees/$SESSION start=$dir top='' sub='' base=''
+	mkdir -p "$STATE" "$RESULTS" "$STATE/worktrees" || die "cannot create $STATE"
+	[ ! -L "$STATE" ] || die "refused: $STATE is a symbolic link"
+	local sdir=$STATE/$SESSION wtpath='' start=$dir top='' sub='' base='' result=$RESULTS/$SESSION.md
+	lock
+	load_live
 	alive "$SESSION" && die "refused: session $SESSION is running (agent-start stop $SESSION, or another --name)"
 	[ ! -e "$sdir" ] || die "refused: $SESSION was started before and not stopped (agent-start stop $SESSION)"
-	n=$(t list-sessions -F x 2>/dev/null | wc -l | tr -d ' ')
+	n=$(printf '%s' "$LIVE" | grep -c .)
 	[ "$n" -lt "$MAX" ] || die "refused: $n sessions run already, the most this machine allows (agent_start_max_sessions); agent-start reap or stop one"
 
 	if [ -n "$wt" ] && top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) && [ -n "$top" ]; then
-		[ ! -e "$wtpath" ] || die "refused: $wtpath exists (an earlier worktree kept by stop: git worktree remove it)"
 		sub=$(git -C "$dir" rev-parse --show-prefix)
 		if [ -n "$here" ]; then
 			base=$(git -C "$dir" rev-parse --verify -q HEAD) || die "refused: $dir has no commit for --here"
@@ -191,43 +282,52 @@ run() {
 			base=$(git -C "$top" symbolic-ref -q --short refs/remotes/origin/HEAD) ||
 				die "refused: $top has no origin/HEAD (git remote set-head origin --auto), or pass --here or --no-worktree"
 		fi
-		mkdir -p "$STATE/worktrees" || die "cannot create $STATE/worktrees"
-		git -C "$top" worktree add -q --detach "$wtpath" "$base" >&2 || die "git worktree add failed in $top"
+		# A fresh random path each time: trust given to one session's worktree never carries over to another's
+		wtpath=$(mktemp -d "$STATE/worktrees/$SESSION.XXXXXX") || die "cannot create a worktree directory"
+		git -C "$top" worktree add -q --detach "$wtpath" "$base" >&2 || {
+			rmdir "$wtpath"
+			die "git worktree add failed in $top"
+		}
 		start=$wtpath/$sub
 		seed_trust "$top" "$wtpath"
 	else
-		wtpath=''
+		top=''
 		seed_trust "$dir" ''
 	fi
 
-	mkdir -p "$sdir" || die "cannot create $sdir"
+	if [ -e "$result" ]; then # an earlier session's result under this name
+		mv "$result" "$RESULTS/$SESSION-$(date +%s).md"
+	fi
+	mkdir -m 700 "$sdir" || die "cannot create $sdir"
 	{
-		printf 'pair=%s\ngroup=%s\nharness=%s\nmode=%s\ndir=%s\nstart=%s\n' "$pair" "$group" "$HARNESS" "$MODE" "$dir" "$start"
+		printf 'pair=%s\ngroup=%s\nmode=%s\ndir=%s\nstart=%s\n' "$pair" "$group" "$MODE" "$dir" "$start"
 		printf 'repo=%s\nworktree=%s\nprompt=%s\nreport_to=%s\nstarted=%s\n' "$top" "$wtpath" "$prompt" "$report" "$(date +%s)"
 	} > "$sdir/meta"
 	# The session's environment, NUL-separated, read by _exec
 	{
-		local v
-		for v in $KEEP; do printenv "$v" >/dev/null && printf '%s=%s\0' "$v" "$(printenv "$v")"; done
+		printf '%s\0' "${TENV[@]}"
 		pair_env "$pair"
 		printf '%s\0' AGENT_START_DEPTH=1 "AGENT_START_SESSION=$SESSION" "AGENT_DATA_GROUP=$group" \
-			"AGENT_RESULT_FILE=$sdir/result.md"
+			"AGENT_RESULT_FILE=$result"
 		[ -z "$report" ] || printf '%s\0' "AGENT_REPORT_TO=$report"
 	} > "$sdir/env"
+	digest "$sdir" > "$sdir/meta.sum"
 
 	# Linux: the tmux server in its own scope, so it outlives the unit of whoever started it (a getty pair's restart)
 	local self
 	self=$(abspath "$(dirname "$0")")/$(basename "$0")
-	if ! t list-sessions >/dev/null 2>&1 && [ "$(uname -s)" = Linux ] && command -v systemd-run >/dev/null &&
+	if [ -z "$LIVE" ] && [ "$(uname -s)" = Linux ] && command -v systemd-run >/dev/null &&
 		systemd-run --user --scope --quiet --collect true >/dev/null 2>&1; then
-		systemd-run --user --scope --quiet --collect -- env -u TMUX tmux -L agent-start -f /dev/null \
+		systemd-run --user --scope --quiet --collect -- env -i "${TENV[@]}" tmux -S "$SOCK" -f /dev/null \
 			new-session -d -s "$SESSION" -x 200 -y 50 -c "$start" -- /bin/bash "$self" _exec "$sdir"
 	else
 		t new-session -d -s "$SESSION" -x 200 -y 50 -c "$start" -- /bin/bash "$self" _exec "$sdir"
 	fi || { cleanup "$SESSION" >/dev/null 2>&1; die "could not start tmux session $SESSION"; }
+	unlock
 	log "run $SESSION pair=$pair group=$group mode=$MODE dir=$dir start=$start prompt=$prompt"
 
-	# Wait until the session has read the prompt file, so the caller may delete it once this returns
+	# Wait until the session has read the prompt file, so the caller may delete it once this returns, and a moment more
+	# for a harness that exits at once
 	n=0
 	while [ ! -e "$sdir/launched" ] && [ ! -e "$sdir/error" ] && [ "$n" -lt 100 ]; do
 		sleep 0.1
@@ -240,9 +340,19 @@ run() {
 		log "failed $SESSION: $why"
 		die "$SESSION failed: $why"
 	fi
+	n=0
+	while [ ! -e "$sdir/exited" ] && [ "$n" -lt "$SETTLE" ]; do
+		sleep 0.1
+		n=$((n + 1))
+	done
+	if [ -e "$sdir/exited" ]; then
+		sleep 0.2 # its last screen
+		log "exited $SESSION rc=$(cat "$sdir/exited")"
+		die "$SESSION: $HARNESS exited at once (rc $(cat "$sdir/exited")); its last screen: agent-start status $SESSION"
+	fi
 	echo "session: $SESSION"
 	echo "dir: $start"
-	echo "result: $sdir/result.md"
+	echo "result: $result"
 	echo "log: $LOG"
 	echo "attach: agent-start attach $SESSION"
 	case $pair in
@@ -253,33 +363,39 @@ run() {
 	esac
 }
 
-# Runs as the pane's command: replace the tmux server's environment with the session's own
+# Runs as the pane's command: check the state directory, then replace the environment with the session's own
 exec_session() {
 	local sdir=$1 e
+	refuse_nested ''
+	valid_sdir "$sdir" || die "refused: $sdir is not a state directory agent-start made"
 	set --
 	while IFS= read -r -d '' e; do set -- "$@" "$e"; done < "$sdir/env"
 	exec env -i "TERM=${TERM:-screen-256color}" "$@" /bin/bash "$0" _launch "$sdir"
 }
 
-fail_launch() { echo "$1" > "$SDIR/error"; exit 1; }
-
-# In the session's clean environment: read the prompt file and start the harness with it as the first message
+# In the session's clean environment: check the request again from the verified state, read the prompt file, run the
+# harness with it as the first message, and record how the harness ended and its last screen
 launch() {
-	SDIR=$1
+	local sdir=$1 pair prompt text footer report session rc
+	valid_sdir "$sdir" || die "refused: $sdir is not a state directory agent-start made"
+	[ ! -e "$sdir/launched" ] || die "refused: $sdir was launched already"
+	LAUNCH_ERR=$sdir/error
 	unset DELEGATE_DEPTH # a root: it may delegate
-	local pair harness mode prompt text footer report
-	pair=$(meta_get "$SDIR" pair) harness=$(meta_get "$SDIR" harness) mode=$(meta_get "$SDIR" mode)
-	prompt=$(meta_get "$SDIR" prompt) report=$(meta_get "$SDIR" report_to)
+	session=${sdir#"$STATE"/}
+	pair=$(meta_get "$sdir" pair) MODE=$(meta_get "$sdir" mode)
+	prompt=$(meta_get "$sdir" prompt) report=$(meta_get "$sdir" report_to)
+	pair_setup "$pair"
+	mode_args
 	if [ "$pair" = claude/work ]; then
 		# shellcheck disable=SC1090
-		. "$WORK_ENV" || fail_launch "$WORK_ENV failed"
+		. "$WORK_ENV" || die "$WORK_ENV failed"
 		export CLAUDE_CODE_USE_VERTEX=1
 	fi
-	command -v "$harness" >/dev/null || fail_launch "$harness is not on PATH"
-	text=$(cat -- "$prompt") || fail_launch "cannot read $prompt"
+	command -v "$HARNESS" >/dev/null || die "$HARNESS is not on PATH"
+	text=$(cat -- "$prompt") || die "cannot read $prompt"
 	footer="When you are done, write a short summary of the outcome to $AGENT_RESULT_FILE"
 	if [ -n "$report" ]; then footer="$footer, then send one message with that file's path to session $report"; fi
-	footer="$footer. Then stop: agent-start reap ends sessions that wrote their result."
+	footer="$footer. Then stop: the session is ended for you."
 	# Starts with a fixed line, so the prompt never reads as an option
 	text="Task from agent-start (prompt file: $prompt):
 
@@ -287,38 +403,52 @@ $text
 
 ---
 $footer"
-	HARNESS=$harness MODE=$mode ALLOW_BYPASS=1 # run checked the mode
-	mode_args
-	: > "$SDIR/launched"
+	: > "$sdir/launched"
+	LAUNCH_ERR=''
 	# shellcheck disable=SC2086 # MODEARGS: fixed words
-	case $harness in
-	claude) exec claude $MODEARGS --name "$AGENT_START_SESSION" "$text" ;;
-	codex) exec codex $MODEARGS "$text" ;;
-	agy) exec agy $MODEARGS -i "$text" ;;
+	case $HARNESS in
+	claude) claude $MODEARGS --name "$session" "$text" ;;
+	codex) codex $MODEARGS "$text" ;;
+	agy) agy $MODEARGS -i "$text" ;;
 	esac
+	rc=$?
+	t capture-pane -p -t "=$session:" 2>/dev/null | tail -n 50 | cut -c 1-300 > "$sdir/screen.log"
+	echo "$rc" > "$sdir/exited"
+	exit "$rc"
 }
 
-# Remove a session's worktree when nothing would be lost (no changes, HEAD on some branch or remote ref); keep the
-# result; forget the session.
+# End a session, remove its worktree when nothing would be lost, take back the worktree's trust, forget the session.
+# The worktree must be the one run made for this session (its random path under $STATE/worktrees, from an unchanged
+# meta), never another path a changed meta names.
 cleanup() {
-	local s=$1 sdir=$STATE/$1 wt top
+	local s=$1 sdir=$STATE/$1 wt top pair
 	t kill-session -t "=$s" 2>/dev/null
-	wt=$(meta_get "$sdir" worktree) top=$(meta_get "$sdir" repo)
-	if [ -n "$wt" ] && [ -d "$wt" ]; then
+	if valid_sdir "$sdir"; then
+		wt=$(meta_get "$sdir" worktree) top=$(meta_get "$sdir" repo) pair=$(meta_get "$sdir" pair)
+	else
+		wt=$(meta_get "$sdir" worktree 2>/dev/null)
+		[ -z "$wt" ] || echo "kept worktree $wt: $sdir changed since run made it, so it is not removed"
+		wt=''
+	fi
+	case $wt in "$STATE/worktrees/$s".??????) ;; *) wt='' ;; esac
+	case ${wt##*.} in *[!A-Za-z0-9]*) wt='' ;; esac
+	if [ -n "$wt" ] && [ -d "$wt" ] && [ ! -L "$wt" ]; then
 		# worktree remove (no --force) itself refuses changes, untracked files included
 		if [ -n "$(git -C "$wt" for-each-ref --contains HEAD --count=1 2>/dev/null)" ] &&
 			git -C "$top" worktree remove "$wt" 2>/dev/null; then
 			echo "removed worktree $wt"
+			local py
+			if (pair_setup "$pair" 2>/dev/null) && py=$(trust_py) && [ -f "$TRUST" ]; then
+				(
+					pair_setup "$pair"
+					[ ! -f "$TRUSTFILE" ] || "$py" -I "$TRUST" "$HARNESS" "$TRUSTFILE" --remove "$wt" >/dev/null 2>&1
+				)
+			fi
 		else
 			echo "kept worktree $wt: it has changes or commits on no branch (git -C $top worktree remove $wt when done)"
 		fi
 	fi
-	if [ -f "$sdir/result.md" ]; then
-		local keep=$STATE/results/$s.md
-		mkdir -p "$STATE/results"
-		[ ! -e "$keep" ] || keep=$STATE/results/$s-$(date +%s).md
-		mv "$sdir/result.md" "$keep" && echo "result: $keep"
-	fi
+	[ ! -f "$RESULTS/$s.md" ] || echo "result: $RESULTS/$s.md"
 	rm -rf -- "$sdir"
 }
 
@@ -332,8 +462,22 @@ sessions() {
 	for d in "$STATE"/*/meta; do [ -f "$d" ] && basename "$(dirname "$d")"; done
 }
 
-state_of() { if alive "$1"; then echo running; else echo ended; fi; }
-result_of() { if [ -f "$STATE/$1/result.md" ]; then echo yes; else echo no; fi; }
+state_of() {
+	if alive "$1"; then echo running
+	elif [ -f "$STATE/$1/exited" ]; then echo "exited:$(cat "$STATE/$1/exited")"
+	else echo ended; fi
+}
+result_of() { if [ -f "$RESULTS/$1.md" ]; then echo yes; else echo no; fi; }
+
+when() { # epoch → UTC time (GNU date -d, BSD date -r)
+	date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ
+}
+age() {
+	local a=$(($(date +%s) - $1))
+	if [ "$a" -lt 3600 ]; then echo "$((a / 60))m"
+	elif [ "$a" -lt 172800 ]; then echo "$((a / 3600))h"
+	else echo "$((a / 86400))d"; fi
+}
 
 seconds() {
 	local n=${1%[smhd]}
@@ -342,20 +486,25 @@ seconds() {
 	echo "$n"
 }
 
+# Stop what is done: a session whose harness exited or that ended, one that wrote its result and then idled 10 minutes
+# (never one still writing or messaging), and one idle longer than the limit. A result file alone proves nothing.
 reap() {
-	local limit=43200 s why act now
+	local limit=43200 s why act now idle
 	if [ $# -gt 0 ]; then
 		[ "$1" = --older-than ] && [ $# = 2 ] || die "usage: agent-start reap [--older-than 12h]" 2
 		limit=$(seconds "$2") || exit 2
 	fi
+	load_live
 	now=$(date +%s)
 	for s in $(sessions); do
 		why=''
-		if ! alive "$s"; then why=ended
-		elif [ -f "$STATE/$s/result.md" ]; then why='wrote its result'
+		if [ -f "$STATE/$s/exited" ]; then why="harness exited, rc $(cat "$STATE/$s/exited")"
+		elif ! alive "$s"; then why=ended
 		else
 			act=$(t display-message -p -t "=$s:" '#{session_activity}' 2>/dev/null) || act=$now
-			[ $((now - act)) -le "$limit" ] || why="idle $((now - act)) s"
+			idle=$((now - act))
+			if [ -f "$RESULTS/$s.md" ] && [ "$idle" -gt 600 ]; then why="wrote its result, idle $idle s"
+			elif [ "$idle" -gt "$limit" ]; then why="idle $idle s"; fi
 		fi
 		[ -n "$why" ] || continue
 		echo "reaping $s ($why)"
@@ -369,22 +518,36 @@ run) shift; run "$@" ;;
 _exec) [ $# = 2 ] || exit 2; exec_session "$2" ;;
 _launch) [ $# = 2 ] || exit 2; launch "$2" ;;
 list)
+	load_live
+	printf '%-40s %-9s %-6s %-20s %-5s %-15s %s\n' SESSION STATE RESULT STARTED AGE PAIR DIR
 	for s in $(sessions); do
-		printf '%s %s result=%s %s %s\n' "$s" "$(state_of "$s")" "$(result_of "$s")" "$(meta_get "$STATE/$s" pair)" \
-			"$(meta_get "$STATE/$s" start)"
+		st=$(meta_get "$STATE/$s" started)
+		printf '%-40s %-9s %-6s %-20s %-5s %-15s %s\n' "$s" "$(state_of "$s")" "$(result_of "$s")" "$(when "$st")" \
+			"$(age "$st")" "$(meta_get "$STATE/$s" pair)" "$(meta_get "$STATE/$s" start)"
 	done ;;
 status)
 	[ $# = 2 ] || die "usage: agent-start status S" 2
 	known "$2"
+	load_live
+	st=$(meta_get "$STATE/$2" started)
 	echo "session: $2"
 	echo "state: $(state_of "$2")"
+	echo "started: $(when "$st") (age $(age "$st"))"
 	sed -e '/^started=/d' "$STATE/$2/meta"
-	echo "result: $(result_of "$2") ($STATE/$2/result.md)" ;;
-attach) [ $# = 2 ] || die "usage: agent-start attach S" 2; known "$2"; t attach -t "=$2" ;;
+	echo "result: $(result_of "$2") ($RESULTS/$2.md)"
+	if [ -f "$STATE/$2/screen.log" ]; then
+		echo "last screen:"
+		grep -v '^[[:space:]]*$' "$STATE/$2/screen.log" | tail -n 15
+	fi ;;
+attach)
+	[ $# = 2 ] || die "usage: agent-start attach S" 2
+	known "$2"
+	env -i "${TENV[@]}" "TERM=${TERM:-xterm-256color}" tmux -S "$SOCK" -f /dev/null attach -t "=$2" ;;
 stop)
 	[ $# = 2 ] || die "usage: agent-start stop S" 2
 	refuse_nested ''
 	known "$2"
+	load_live
 	cleanup "$2"
 	log "stop $2" ;;
 reap) shift; refuse_nested ''; reap "$@" ;;
