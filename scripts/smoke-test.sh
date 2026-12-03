@@ -598,7 +598,7 @@ fi
 unset _drive_accounts _drive_label
 # Agent CLI logins (personal Claude homes, extra Claude dirs, personal Codex): logging in is an interactive owner step, so WARN with the
 # command and never start one. Each Claude home is checked as cper/cper2 run it: CLAUDE_CONFIG_DIR set to that home
-# (on macOS the Keychain item depends on it) and the backend and token variables _claude_personal clears unset, so an
+# (on macOS the Keychain item depends on it) and the backend and token variables claude_personal clears unset, so an
 # exported API key cannot pass for a login. The status commands print account details (discarded) and may refresh
 # Claude's state files. Not checked: cwork (Vertex through gcloud), work Codex (codex-work-login), agy (no status
 # command); docs/migration-checklist.md lists their sign-in steps. Runs unless --only leaves it out (claude starts
