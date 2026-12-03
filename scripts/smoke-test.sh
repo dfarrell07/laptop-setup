@@ -2070,10 +2070,17 @@ while IFS= read -r _gp; do
   if ! command -v tmux &>/dev/null; then _getty_bad+=("$_gp: tmux not installed"); continue; fi
   if ! "${_getty_tmux[@]}" tmux -L "agent-getty-$_gp" -f /dev/null has-session -t "=getty-$_gp" 2>/dev/null; then
     _getty_bad+=("$_gp not running (its service restarts it every 30 s; see agent-getty-$_gp.log)")
-  elif [[ $_gp == claude-* ]] &&
-    ! "${_getty_tmux[@]}" tmux -L "agent-getty-$_gp" -f /dev/null capture-pane -p -t "=getty-$_gp:" 2>/dev/null |
-      grep '✔.* Connected ·' >/dev/null; then  # not -q: stopping at the match could kill tmux (SIGPIPE, pipefail)
-    _getty_bad+=("$_gp runs but is not Connected to Remote Control (agent-getty attach $_gp)")
+  elif [[ $_gp == claude-* ]]; then
+    # the last status line wins: after a network blip the daemon shows "Reconnected after 2s", not the Connected line
+    # (the same program as agent-getty's daemon_status; awk reads it all, so tmux never meets a closed pipe)
+    _getty_st=$("${_getty_tmux[@]}" tmux -L "agent-getty-$_gp" -f /dev/null capture-pane -p -t "=getty-$_gp:" 2>/dev/null |
+      awk '/✔.* Connected ·/ || /Reconnected after/ { s = "connected" } /Reconnecting/ { s = "reconnecting" } END { print s ? s : "none" }') ||
+      _getty_st=none
+    case $_getty_st in
+    connected) ;;
+    reconnecting) _getty_bad+=("$_gp runs but is reconnecting to Remote Control (agent-getty attach $_gp)") ;;
+    *) _getty_bad+=("$_gp runs but is not Connected to Remote Control (agent-getty attach $_gp)") ;;
+    esac
   fi
 done <<< "$_getty_pairs"
 if (( ${#_getty_bad[@]} )); then record "agent-getty" "WARN" "$(IFS=';'; echo "${_getty_bad[*]}")"
@@ -2133,7 +2140,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   fi
   unset _mgr_bad _mgr_tmux _mgr_sums _mgr_badge _mgr_born _mgr_seen
 fi
-unset _getty_bad _getty_n _gp _getty_tmux _getty_pairs
+unset _getty_bad _getty_n _gp _getty_tmux _getty_pairs _getty_st
 # agent-start (docs/agent-start.md; the baseline names it): deployed and runs. User scope on this host only, and only
 # ever WARN: a --container run does not see the host's home.
 if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then

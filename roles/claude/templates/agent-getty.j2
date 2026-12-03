@@ -29,10 +29,39 @@ POLL=${AGENT_GETTY_POLL:-15}
 case $(uname -s) in Darwin) LOGDIR=$HOME/Library/Logs ;; *) LOGDIR=${XDG_STATE_HOME:-$HOME/.local/state}/agent-getty ;; esac
 umask 077 # the logs can hold session URLs
 TMUX_BIN=${AGENT_GETTY_TMUX:-tmux}
+# pipe-pane copies every redraw of the daemon's status line (48 MB in 26 h for one pair), so past LOG_MAX bytes the
+# log moves to <log>.1 (replacing the one before), checked at start and at each poll
+LOG_MAX=${AGENT_GETTY_LOG_MAX:-5242880}
 
 die() { echo "agent-getty: $1" >&2; exit "${2:-1}"; }
 t() { env -u TMUX "$TMUX_BIN" -L "agent-getty-$PAIR" -f /dev/null "$@"; }
 alive() { t has-session -t "=getty-$PAIR" 2>/dev/null; }
+
+# A Claude daemon's Remote Control state from its screen: the last of its status lines wins. "✔ Connected · <account>"
+# and "[hh:mm:ss] Reconnected after 2s" (a reconnect erases the Connected block and does not redraw it) are connected,
+# "Reconnecting · retrying in 1.7s" is reconnecting; none of them is none. The same program is in smoke-test.sh.
+daemon_status() {
+	awk '/✔.* Connected ·/ || /Reconnected after/ { s = "connected" } /Reconnecting/ { s = "reconnecting" } END { print s ? s : "none" }'
+}
+
+# The pane's output, appended to its log
+log_file() { printf '%s' "$LOGDIR/agent-getty-$PAIR-daemon.log"; }
+pipe_log() { t pipe-pane -o -t "=getty-$PAIR:" "cat >> $(printf %q "$(log_file)")"; }
+
+# Keep the daemon log under LOG_MAX: a full log moves to <log>.1. While the pane runs, its pipe is closed first (what
+# the old cat still holds lands in <log>.1) and opened again on a new file, so nothing is written over. Output in the
+# moment between the two, and any tmux still had queued for the old pipe, is not logged: a few status redraws per
+# rotation, accepted for a diagnostic log over a pipe reader that rotates its own file.
+cap_log() {
+	local f size
+	f=$(log_file)
+	[ -f "$f" ] || return 0
+	size=$(wc -c < "$f") || return 0
+	[ $((size)) -gt "$LOG_MAX" ] || return 0
+	if alive; then t pipe-pane -t "=getty-$PAIR:"; fi # no command: closes the pipe
+	mv -f "$f" "$f.1"
+	if alive; then pipe_log; fi
+}
 
 # The pair's daemon, with only that profile's account (the variables mirror cper, cper2, owork and oper in zshrc.j2).
 command_for() {
@@ -77,7 +106,7 @@ answer_prompts() {
 		alive || return
 		screen=$(t capture-pane -p -t "=getty-$PAIR:" 2>/dev/null)
 		q=''
-		if printf '%s\n' "$screen" | grep -q '✔.* Connected ·'; then
+		if [ "$(printf '%s\n' "$screen" | daemon_status)" = connected ]; then
 			return
 		elif printf '%s\n' "$screen" | grep -qxF "$trust"; then
 			q=$trust count=$trust_answers
@@ -165,15 +194,17 @@ run() {
 	if ! alive; then
 		t kill-server 2>/dev/null # a server whose session died: start clean
 		mkdir -p "$LOGDIR"
+		cap_log
 		# The pane waits for one Enter, sent once its output is piped to the log, so even a daemon that prints one
 		# error and exits at once leaves it in the log
 		t new-session -d -s "getty-$PAIR" -x 200 -y 50 -c "$RUNDIR" -- sh -c 'read -r _; exec "$@"' sh "${CMD[@]}" ||
 			die "could not start getty-$PAIR"
-		t pipe-pane -o -t "=getty-$PAIR:" "cat >> $(printf %q "$LOGDIR/agent-getty-$PAIR-daemon.log")"
+		pipe_log
 		t send-keys -t "=getty-$PAIR:" Enter
 		case $PAIR in claude-manager) manager_ready ;; claude-*) answer_prompts ;; esac
 	fi
 	while alive; do
+		cap_log
 		sleep "$POLL" &
 		wait $! # so a stop signal is handled at once, not after the sleep
 	done

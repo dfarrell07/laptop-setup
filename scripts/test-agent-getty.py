@@ -312,6 +312,65 @@ class AgentGettyTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: daemon_log.exists() and 'not logged in' in daemon_log.read_text()),
                         daemon_log.read_text() if daemon_log.exists() else 'no log')
 
+    def test_the_daemon_log_is_capped_by_rotation(self):
+        # pipe-pane copies every status redraw: one Mac pair's log reached 48 MB in 26 h. An old oversized log moves to
+        # .1 at start, a growing one at each poll, with the pane's pipe reopened on the new file, so no output is
+        # written over: every line in .1 then the log is whole and in order.
+        # each line carries the Connected status, so the start-up prompt watch ends at once and the poll loop runs
+        env, _ = self.script_env('capped', 'i=0; while :; do i=$((i + 1)); printf "\\302\\267\\342\\234\\224\\357\\270\\216'
+                                           '\\302\\267 Connected \\302\\267 me %06d %0100d\\n" "$i" 0; sleep 0.05; done\n')
+        env['AGENT_GETTY_LOG_MAX'] = '6000'
+        logs = self.home / 'Library/Logs' if sys.platform == 'darwin' else self.out / 'state-capped/agent-getty'
+        logs.mkdir(parents=True, exist_ok=True)
+        daemon_log = logs / 'agent-getty-claude-personal-daemon.log'
+        old = Path(f'{daemon_log}.1')
+        daemon_log.write_text('OLDHEAD\n' + 'x' * 20000 + '\n')
+        claude = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, claude)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        self.assertTrue(wait_for(lambda: daemon_log.exists() and ' me 000001 ' in daemon_log.read_text()))
+        self.assertIn('OLDHEAD', old.read_text())  # moved aside before the pane started
+        self.assertNotIn('OLDHEAD', daemon_log.read_text())
+        def size():  # the log is briefly absent between a move and the next output
+            try:
+                return daemon_log.stat().st_size
+            except FileNotFoundError:
+                return 0
+        sizes = []
+        for _ in range(16):  # about 2.5 KB/s against a 1 s poll: never far past the cap
+            sizes.append(size())
+            time.sleep(0.5)
+        self.assertLess(max(sizes), 6000 + 6000, sizes)
+        self.assertNotIn('OLDHEAD', old.read_text())  # rotated again while running
+        before = size()
+        self.assertTrue(wait_for(lambda: size() not in (0, before), timeout=5))  # still written after a cut
+        claude.terminate()  # no rotation between the two reads below
+        claude.communicate(timeout=15)
+        text = old.read_text() + daemon_log.read_text()
+        lines = [x for x in text.replace('\r', '').split('\n') if x]
+        numbers = [int(m.group(1)) for m in (re.fullmatch(r'·✔︎· Connected · me (\d{6}) 0{100}', x)
+                                             for x in lines) if m]
+        self.assertEqual(len(numbers), len(lines), [x for x in lines if ' me ' not in x or len(x) != 120][:3])
+        self.assertEqual(numbers, sorted(set(numbers)))  # nothing written over or repeated
+
+    def test_a_reconnected_daemon_counts_as_connected(self):
+        # After a network blip Claude erases its Connected block and shows only "Reconnected after 2s": the prompt
+        # watch ends there, so a later question is left for the owner, not answered
+        prompt = ('echo "[12:59:56] Reconnected after 2s"; sleep 3; '
+                  f'echo "Trust {self.home}? [y/N]"; read -r a; echo "answer $a" >> LOG\n')
+        env, log = self.script_env('reconnected', prompt.replace('LOG', str(self.out / 'log-reconnected')))
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        self.assertTrue(wait_for(lambda: log.exists()))
+        time.sleep(8)
+        self.assertNotIn('answer', log.read_text())
+
+    def test_smoke_test_reads_the_daemon_status_as_agent_getty_does(self):
+        getty = (ROOT / 'roles/claude/templates/agent-getty.j2').read_text()
+        program = re.search(r"^\tawk '(.*)'$", getty[getty.index('daemon_status() {'):], re.M).group(1)
+        self.assertIn(f"awk '{program}'", (ROOT / 'scripts/smoke-test.sh').read_text())
+
     def test_stopping_the_run_stops_the_daemon(self):
         env, log = self.script_env('stop')
         proc = self.getty(env, 'run', 'codex-work')
