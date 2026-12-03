@@ -10,7 +10,11 @@
 {
   "permissions": {
     "allow": [
-      "Bash(agent-manager:*)",
+      "Bash(agent-manager start:*)",
+      "Bash(agent-manager list:*)",
+      "Bash(agent-manager status:*)",
+      "Bash(agent-manager stop:*)",
+      "Bash(agent-manager reap:*)",
       "Bash(delegate budget:*)",
       "Bash(delegate where:*)",
       {{ ('Write(' ~ _dir ~ '/prompts/*)') | to_json }},
@@ -18,6 +22,8 @@
     ],
     "deny": [
       "Bash(delegate run:*)",
+      "Bash(agent-manager upkeep:*)",
+      "Bash(agent-manager session-state:*)",
       "Bash(git:*)",
       "mcp__*",
       "WebFetch",

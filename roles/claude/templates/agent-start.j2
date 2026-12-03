@@ -148,7 +148,9 @@ pair_setup() {
 		[ "$(machine_profile)" = work ] || die "refused: codex/work runs only on a profile: work machine ($MACHINE)" ;;
 	codex/personal) HARNESS=codex HOMEDIR=$CODEX_PERSONAL TRUSTFILE=$CODEX_PERSONAL/config.toml ;;
 	agy/personal) HARNESS=agy HOMEDIR=$AGY_HOME TRUSTFILE=$AGY_HOME/antigravity-cli/settings.json
-		[ -x "$NOBROWSER/xdg-open" ] || die "refused: agy needs the no-browser stand-ins ($NOBROWSER missing: make apply CHUNK=agents)" ;;
+		for c in open xdg-open; do
+			[ -x "$NOBROWSER/$c" ] || die "refused: agy needs the no-browser stand-ins ($NOBROWSER/$c missing: make apply CHUNK=agents)"
+		done ;;
 	*) die "unknown pair '$1' (claude/personal, claude/work, codex/work, codex/personal, agy/personal)" 2 ;;
 	esac
 }
@@ -343,7 +345,12 @@ run() {
 	refuse_nested "$dir"
 	mkdir -p "$STATE" || die "cannot create $STATE"
 	refuse_homes "$dir"
-	if [ "$group" = auto ]; then auto_group "$dir"; group=$GROUP; fi
+	if [ "$group" = auto ]; then auto_group "$dir"; group=$GROUP
+	elif [ "$group" = personal ] && command -v delegate >/dev/null &&
+		[ "$(delegate group --dir "$dir" 2>/dev/null)" = work ]; then
+		# delegate's own floor: an explicit personal never lowers what delegate knows is work
+		die "refused: delegate group says $dir holds work data: pass --group work (a personal pair on work data is fine)"
+	fi
 	if [ -n "$chrome" ]; then
 		# after --group auto is resolved; VIA (bypass) or AGENT_START_CALLER (any run agent-manager starts) mark the
 		# manager path

@@ -86,7 +86,12 @@ class AgentGettyTests(unittest.TestCase):
     def test_agy_daemon_tasks_run_agy_only_when_used_and_with_no_display_or_browser(self):
         # A signed-out agy opens a browser sign-in on every call, and macOS's `open` ignores the display variables:
         # agy runs only for a listed agy/personal or a daemon agent-getty started (the marker), never otherwise.
-        block = next(t for t in yaml.safe_load(TASKS.read_text()) if t.get('name') == 'Antigravity remote-control daemon')
+        tasks = yaml.safe_load(TASKS.read_text())
+        # the stand-ins come before the block, outside its container condition (agent-start's agy sessions use them too)
+        names = ['Create the no-browser directory', 'Install the failing browser launcher stand-ins',
+                 'Antigravity remote-control daemon']
+        block = [next(t for t in tasks if t.get('name') == n) for n in names]
+        self.assertFalse(any('when' in t for t in block[:2]))
         with tempfile.TemporaryDirectory() as name:
             stub = Path(name) / 'agy'
             log = Path(name) / 'env.log'
@@ -102,7 +107,7 @@ class AgentGettyTests(unittest.TestCase):
 
             def run(pairs):
                 log.unlink(missing_ok=True)
-                result = play(name, [block], {'antigravity_bin_dir': name, 'system_is_container': False,
+                result = play(name, block, {'antigravity_bin_dir': name, 'system_is_container': False,
                                               'agent_getty_pairs': pairs, 'agent_getty_host': 'testhost',
                                               '_getty_agy_marker': str(marker), '_claude_no_browser_dir': str(shims),
                                               '_claude_no_browser_commands': DEFAULTS['_claude_no_browser_commands']})
