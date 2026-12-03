@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise CI hook-write detection and Go checksum defaults with real tools."""
 import importlib.util
+import json
 import os
 import re
 from pathlib import Path
@@ -21,6 +22,10 @@ MOLECULE_SKIPPABLE = {'.ansible-lint', '.claude', '.githooks', '.github', '.giti
                       '.markdownlint.yml', '.npmrc', '.yamllint', 'AGENTS.md', 'CLAUDE.md', 'LICENSE', 'Makefile.sha256',
                       'README.md', 'SECURITY.md', 'commitlint.config.js', 'docs', 'package-lock.json', 'package.json',
                       'chrome-bookmarks', 'local_bookmarks.yml.example', 'references', 'test-var-override.sh'}
+
+
+def step_run(job, name):
+    return next(step['run'] for step in JOBS[job]['steps'] if step.get('name') == name)
 
 
 class WorkflowGuardTests(unittest.TestCase):
@@ -122,7 +127,7 @@ class WorkflowGuardTests(unittest.TestCase):
                     self.assertNotIn(name, text, 'the macOS scenario reads this path: remove it from MACOS_SKIP_PATHS')
 
     def test_hook_reads_and_documentation_are_allowed_but_writes_fail(self):
-        script = JOBS['git-config-guards']['steps'][2]['run']
+        script = step_run('repository-guards', 'Git Config Guards — Validate hook files for git config modifications')
         cases = [('# git config --local core.hooksPath /dev/null\n', True),
                  ('value=$(git config --local --get core.hooksPath || true)\n', True),
                  ('git config --local core.hooksPath /dev/null\n', False),
@@ -140,7 +145,7 @@ class WorkflowGuardTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('go'), 'Go is needed to verify its effective settings')
     def test_go_default_passes_and_disabled_verification_fails(self):
-        script = JOBS['gpg-signatures']['steps'][2]['run']
+        script = step_run('repository-guards', 'GPG Signature Verification — Validate Go module checksum database (GOSUMDB)')
         with tempfile.TemporaryDirectory() as directory:
             for value, accepted in [(None, True), ('off', False)]:
                 with self.subTest(value=value):
@@ -151,6 +156,37 @@ class WorkflowGuardTests(unittest.TestCase):
                     result = subprocess.run(['bash', '-eu', '-c', script], cwd=directory, env=env,
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0 if accepted else 1, result.stderr)
+
+
+class AggregatorTests(unittest.TestCase):
+    """Branch protection requires only the aggregators, so each must fail unless every check it stands for passed."""
+
+    WORKFLOWS = {'linting.yml': 'all-checks-pass', 'molecule.yml': 'all-molecule-pass'}
+
+    def verdict(self, script, results):
+        needs = json.dumps({job: {'result': result, 'outputs': {}} for job, result in results.items()})
+        return subprocess.run(['bash', '-e', '-c', script], env=dict(os.environ, NEEDS=needs),
+                              capture_output=True, text=True).returncode == 0
+
+    def test_aggregators_pass_only_when_every_needed_job_succeeded(self):
+        for workflow, key in self.WORKFLOWS.items():
+            jobs = yaml.safe_load((ROOT / '.github/workflows' / workflow).read_text())['jobs']
+            aggregator = jobs[key]
+            script = aggregator['steps'][-1]['run']
+            needs = aggregator['needs']
+            with self.subTest(workflow=workflow):
+                self.assertEqual(aggregator.get('if'), 'always()', 'the aggregator must report when a needed job fails')
+                # Every job except the aggregator and what runs after it is needed, so no check can drop out of the gate
+                after = {job for job, value in jobs.items() if key in (value.get('needs') or [])}
+                self.assertEqual(set(needs), set(jobs) - {key} - after)
+                # A needed job with an `if:` would be skipped, which the aggregator rightly rejects
+                self.assertEqual([job for job in needs if 'if' in jobs[job]], [])
+                self.assertTrue(self.verdict(script, dict.fromkeys(needs, 'success')))
+                self.assertFalse(self.verdict(script, {}))
+            for job in needs:
+                for result in ('failure', 'cancelled', 'skipped'):
+                    with self.subTest(workflow=workflow, job=job, result=result):
+                        self.assertFalse(self.verdict(script, dict(dict.fromkeys(needs, 'success'), **{job: result})))
 
 
 def load_runner():

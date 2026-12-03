@@ -74,8 +74,9 @@ Hooks live in `.githooks/` and run with user privileges; `make hooks` (called by
 - `pre-push` re-checks vault encryption, signoff, signing policy and gitleaks for every pushed ref
 - `prepare-commit-msg` fails when `core.hooksPath` points at a missing directory
 
-A local `git config --local core.hooksPath /dev/null` silences hooks. CI cannot see a developer's local config; the `git-config-guards` job
-only verifies that the `make hooks` recipe still sets `.githooks` and that no hook or commit in a PR writes `core.hooksPath`.
+A local `git config --local core.hooksPath /dev/null` silences hooks. CI cannot see a developer's local config; the `Git Config Guards` steps
+(Repository Guards job) only verify that the `make hooks` recipe still sets `.githooks` and that no hook or commit in a PR writes
+`core.hooksPath`.
 **Do not override this setting.**
 
 ### Hook bypass prohibition
@@ -87,9 +88,10 @@ history on the server before CI can reject the PR.
 
 Compensating controls:
 
-1. CI job `vault-encryption` runs on pull requests to main and on pushes to main (feature-branch pushes without a PR are not scanned)
-2. It is a required status check on main, so unencrypted secrets cannot merge
-3. Other required checks (`Secret Detection`, `Git Config Guards`) cover secrets and hook tampering
+1. The `Vault Encryption Check` steps (Repository Guards job) run on pull requests to main and on pushes to main (feature-branch
+   pushes without a PR are not scanned)
+2. `All Checks Pass`, a required check on main, fails when they fail, so unencrypted secrets cannot merge
+3. Other checks under it (`Secret Detection`, `Git Config Guards`) cover secrets and hook tampering
 
 There is no safe bypass: no hook honours an environment override, and the only environment override is `SKIP_GPG_VERIFY=1` (set by CI and
 by the wrapper for `--syntax-check`), which skips just the missing-key GPG check in collection verification. Fix the failing check
@@ -108,11 +110,12 @@ shellcheck (syntax), a CI behavioral scan, and owner review.
 
 ## Supply-Chain Validation
 
-Branch protection on main requires every job in the `needs:` list of `all-checks-pass` in `.github/workflows/linting.yml`, the
-per-platform Molecule jobs, and the aggregates `All Checks Pass`, `All Molecule Checks Pass` and `Supply-Chain Validation Gate`. Renaming
-or deleting a job blocks merges until branch protection is updated. The supply-chain checks are `GPG Signature Verification` (signoff, plus
-signatures when enforced), `Node Lint` (signoff, commit conventions, npm lockfile), `Secret Detection`, `Script Integrity Check` and the
-collections jobs.
+Branch protection on main requires the aggregates `All Checks Pass` and `All Molecule Checks Pass` (and `Check Markdown Links`). Each
+aggregate fails unless every job in its `needs:` succeeded; skipped or cancelled counts as failure, and `scripts/test-workflow-guards.py`
+checks that every other job of the workflow is in that list. Most checks are named steps of the Repository Guards and Ansible Checks jobs,
+each step prefixed with the check's name. The supply-chain checks are `GPG Signature Verification` (signoff, plus signatures when
+enforced), `Node Lint` (signoff, commit conventions, npm lockfile), `Secret Detection`, `Script Integrity Check` and the collections
+checks. A failed push to main opens or updates a `bug` issue.
 
 ## Supply-Chain Commits: -s vs -S
 

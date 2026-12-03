@@ -155,14 +155,14 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
-          # Neither job has an `if:` (doc-only PRs skip steps, not jobs), so any
-          # result other than success, including skipped, is a failure.
+          # Neither job has an `if:` (doc-only PRs and the macOS path filter skip steps, not jobs), so any result
+          # other than success, including skipped and cancelled, fails. test-workflow-guards.py runs this.
           python3 -c '
           import json, os, sys
-          bad = [j + ": " + v["result"] for j, v in json.loads(os.environ["NEEDS"]).items()
-                 if v["result"] != "success"]
-          if bad:
-              print("::error::Required jobs not successful: " + ", ".join(bad))
+          needs = json.loads(os.environ["NEEDS"])
+          bad = [j + ": " + v["result"] for j, v in needs.items() if v["result"] != "success"]
+          if not needs or bad:
+              print("::error::Required jobs not successful: " + (", ".join(bad) or "no jobs reported"))
               sys.exit(1)
           '
 
