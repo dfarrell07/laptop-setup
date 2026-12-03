@@ -499,7 +499,7 @@ class AgentManagerTests(unittest.TestCase):
         result = self.manager('start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1',
                               '--prompt-file', str(self.prompt))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.home / 'delegate.log').read_text(), f'group --dir {src}|personal\n')
+        self.assertEqual((self.home / 'delegate.log').read_text(), f'group --strict --dir {src}|personal\n')
         self.assertEqual(self.call('claude')[1]['AGENT_DATA_GROUP'], 'personal')
 
     def test_group_auto_refuses_without_a_clear_answer(self):

@@ -47,13 +47,14 @@ run      start the harness in detached tmux in D with the prompt file's text as 
          the session name S (<pair>-<dir>-<name>). Pairs: claude/personal, claude/work, codex/work,
          codex/personal, agy/personal (never personal2: another person's account).
          --group     the data class, exported as AGENT_DATA_GROUP (delegate picks targets by it); auto asks
-                     delegate group --dir D
+                     delegate group --strict --dir D (a profile-only personal is not exported)
          --mode      claude: default|acceptEdits|plan|auto|dontAsk; codex: read-only|auto;
                      agy: accept-edits|auto|plan. Default auto. Skipping every check is for the owner's
                      launchers and agent-manager only.
          --chrome    start Claude with --chrome (Claude in Chrome, in the agents Chrome profile; open it with
                      chrome-agents): claude/personal, --mode auto and the profile's --group only (auto resolved
-                     first), never for agent-manager, and refused where chrome-agents --policy says ask first.
+                     first; never a group only the machine's profile guessed), never for agent-manager, and
+                     refused where chrome-agents --policy says ask first.
                      Without it Claude gets --no-chrome.
          In a git repository D, the session works in a new worktree detached at origin/HEAD (--here: at D's
          HEAD; --no-worktree: in D itself). It writes its summary to $AGENT_RESULT_FILE; a Claude session also
@@ -197,15 +198,20 @@ manager_caller() {
 
 # --group auto: delegate group decides from the folder (work_orgs, work_dirs, work_delegation in machine.json). It
 # prints work or personal and exits 0, or exits non-zero with its reason on stderr; anything else is a refusal.
+# --strict exits 4 when only the machine's profile says personal: that guess stays a guess (GUESSED=1, no
+# AGENT_DATA_GROUP), so the session's own delegate guesses again and keeps personal2 off unconfirmed data. An older
+# delegate without --strict exits 2: a refusal.
 auto_group() {
 	local out err rc
+	GUESSED=''
 	command -v delegate >/dev/null || die "delegate group not available: pass --group work or personal"
 	err=$(mktemp "$STATE/group.XXXXXX") || die "cannot create a temporary file in $STATE"
-	out=$(delegate group --dir "$1" 2>"$err")
+	out=$(delegate group --strict --dir "$1" 2>"$err")
 	rc=$?
 	local why
-	why=$(head -n 1 "$err" | tr -d '[:cntrl:]' | cut -c 1-200)
+	why=$({ grep -m 1 'error:' "$err" || head -n 1 "$err"; } | tr -d '[:cntrl:]' | cut -c 1-200)
 	rm -f -- "$err"
+	if [ "$rc" -eq 4 ]; then GROUP=personal GUESSED=1; return; fi
 	if [ "$rc" -ne 0 ]; then die "refused: delegate group gave no answer (exit $rc${why:+: $why}): pass --group work or personal"; fi
 	case $out in
 	work | personal) GROUP=$out ;;
@@ -310,6 +316,7 @@ unlock() {
 
 run() {
 	local pair='' group='' dir='' name='' prompt='' wt=yes here='' report=${CLAUDE_CODE_BRIDGE_SESSION_ID:-} n chrome=''
+	GUESSED=''
 	MODE=auto VIA=''
 	refuse_nested ''
 	while [ $# -gt 0 ]; do
@@ -345,7 +352,14 @@ run() {
 	refuse_nested "$dir"
 	mkdir -p "$STATE" || die "cannot create $STATE"
 	refuse_homes "$dir"
-	if [ "$group" = auto ]; then auto_group "$dir"; group=$GROUP
+	if [ "$group" = auto ]; then
+		# a submodule's worktree cannot see its superproject, so delegate there could answer differently than for D
+		[ -z "$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM \
+			git -C "$dir" rev-parse --show-superproject-working-tree 2>/dev/null)" ] ||
+			die "refused: --dir is inside a submodule, which --group auto cannot judge: pass --group work or personal"
+		auto_group "$dir"; group=$GROUP
+		[ -z "$chrome" ] || [ -z "$GUESSED" ] ||
+			die "refused: --chrome needs a confirmed group, and only the machine's profile says personal: pass --group" 2
 	elif [ "$group" = personal ] && command -v delegate >/dev/null &&
 		[ "$(delegate group --dir "$dir" 2>/dev/null)" = work ]; then
 		# delegate's own floor: an explicit personal never lowers what delegate knows is work
@@ -397,6 +411,20 @@ run() {
 			die "git worktree add failed in $top"
 		}
 		start=$wtpath/$sub
+		if [ -n "$GUESSED" ]; then
+			# delegate in the session judges the worktree, whose remotes can differ from D's (submodules not checked
+			# out, another commit): it must not read as a confirmed personal there
+			local again rc=0
+			[ -d "$start" ] || {
+				git -C "$top" worktree remove --force "$wtpath" >/dev/null 2>&1
+				die "refused: ${sub%/} does not exist at $base, so its worktree cannot be judged: pass --group work or personal"
+			}
+			again=$(delegate group --strict --dir "$start" 2>/dev/null) || rc=$?
+			if [ "$rc" != 4 ] && { [ "$rc" != 0 ] || [ "$again" != work ]; }; then
+				git -C "$top" worktree remove --force "$wtpath" >/dev/null 2>&1
+				die "refused: only the machine's profile says $dir is personal, but its new worktree reads differently: pass --group work or personal"
+			fi
+		fi
 		seed_trust "$top" "$wtpath"
 	else
 		[ -z "$VIA" ] || die "refused: agent-manager sessions need a git repository with origin/HEAD (got $dir)"
@@ -413,13 +441,14 @@ run() {
 		printf 'repo=%s\nworktree=%s\nprompt=%s\nreport_to=%s\nstarted=%s\n' "$top" "$wtpath" "$prompt" "$report" "$(date +%s)"
 		[ -z "$VIA" ] || printf 'via=%s\n' "$VIA"
 		printf 'chrome=%s\n' "$chrome"
+		[ -z "$GUESSED" ] || printf 'group_guessed=1\n'
 	} > "$sdir/meta"
 	# The session's environment, NUL-separated, read by _exec
 	{
 		printf '%s\0' "${TENV[@]}"
 		pair_env "$pair"
-		printf '%s\0' AGENT_START_DEPTH=1 "AGENT_START_SESSION=$SESSION" "AGENT_DATA_GROUP=$group" \
-			"AGENT_RESULT_FILE=$result"
+		printf '%s\0' AGENT_START_DEPTH=1 "AGENT_START_SESSION=$SESSION" "AGENT_RESULT_FILE=$result"
+		[ -n "$GUESSED" ] || printf '%s\0' "AGENT_DATA_GROUP=$group"
 		[ -z "$report" ] || printf '%s\0' "AGENT_REPORT_TO=$report"
 	} > "$sdir/env"
 	digest "$sdir" > "$sdir/meta.sum"
@@ -503,6 +532,7 @@ launch() {
 	'') chrome=--no-chrome ;; # even where a home turned Claude in Chrome on for every session
 	1)
 		chrome=$(chrome_refusal "$pair" "$(meta_get "$sdir" group)" "$MODE" "$(meta_get "$sdir" via)")
+		[ -n "$chrome" ] || [ -z "$(meta_get "$sdir" group_guessed)" ] || chrome="--chrome needs a confirmed group"
 		[ -z "$chrome" ] || die "refused at launch: $chrome"
 		chrome=--chrome ;;
 	*) die "refused: chrome=$chrome in $sdir/meta" ;;
