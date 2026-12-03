@@ -236,11 +236,17 @@ class AgentStartTests(unittest.TestCase):
 
     def test_bad_requests_and_every_bypass_are_refused(self):
         self.refused(self.start(*self.run_args(dir=self.work / 'missing')), 'does not exist')
-        self.refused(self.start(*self.run_args(group='team')), '--group must be work or personal')
+        self.refused(self.start(*self.run_args(group='team')), '--group must be work, personal or auto')
         self.refused(self.start(*self.run_args(name='a b')), '--name may hold only')
         for pair, mode in (('claude/personal', 'bypassPermissions'), ('codex/personal', 'danger-full-access'),
                            ('agy/personal', 'dangerously-skip-permissions'), ('claude/personal', 'yolo')):
             self.refused(self.start(*self.run_args(pair, extra=['--mode', mode])), f"unknown --mode '{mode}'")
+        # bypass is the manager's alone (scripts/test-agent-manager.py): a caller that is not agent-manager is refused,
+        # with or without the manager's marker variable
+        for pair in ('claude/personal', 'codex/personal', 'agy/personal'):
+            self.refused(self.start(*self.run_args(pair, extra=['--mode', 'bypass'])), 'only for agent-manager')
+            self.refused(self.start(*self.run_args(pair, extra=['--mode', 'bypass']), AGENT_START_CALLER='agent-manager'),
+                         'only for agent-manager')
         self.refused(self.start(*self.run_args(extra=['--allow-bypass'])), "unknown option '--allow-bypass'")
         self.prompt.write_text('x' * 100001)
         self.refused(self.start(*self.run_args()), 'pass paths to read, not content')
@@ -451,6 +457,14 @@ class AgentStartTests(unittest.TestCase):
         self.assertIn("unknown --mode 'bypassPermissions'", result.stderr)
         self.assertIn('unknown --mode', (forged / 'error').read_text())
         (forged / 'error').unlink()
+        # nor is the manager's bypass, from a state directory run did not record as the manager's, or one naming no
+        # worktree (the manager's sessions always have one)
+        for forged_meta in (meta.replace('mode=auto', 'mode=bypass'),
+                            meta.replace('mode=auto', 'mode=bypass') + 'via=manager\n'):
+            (forged / 'meta').write_text(forged_meta)
+            (forged / 'meta.sum').write_text(self.digest(forged))
+            self.assertIn('--mode bypass is only for agent-manager', launch(forged).stderr)
+            (forged / 'error').unlink()
         (forged / 'meta').write_text(meta)
         (forged / 'meta.sum').write_text(self.digest(forged))
         # outside agent-start's state, a link, or not 0700

@@ -33,16 +33,18 @@ umask 077
 
 usage() {
 	cat <<'EOF'
-usage: agent-start run --pair HARNESS/ACCOUNT --group work|personal --dir D --name N --prompt-file F
+usage: agent-start run --pair HARNESS/ACCOUNT --group work|personal|auto --dir D --name N --prompt-file F
                        [--mode M] [--here | --no-worktree] [--report-to ADDR]
        agent-start list | status S | attach S | stop S | reap [--older-than 12h]
 
 run      start the harness in detached tmux in D with the prompt file's text as its first message, and print
          the session name S (<pair>-<dir>-<name>). Pairs: claude/personal, claude/work, codex/work,
          codex/personal, agy/personal (never personal2: another person's account).
-         --group     the data class, exported as AGENT_DATA_GROUP (delegate picks targets by it)
+         --group     the data class, exported as AGENT_DATA_GROUP (delegate picks targets by it); auto asks
+                     delegate group --dir D
          --mode      claude: default|acceptEdits|plan|auto|dontAsk; codex: read-only|auto;
-                     agy: accept-edits|auto|plan. Default auto. Never bypass: that is for the owner's launchers.
+                     agy: accept-edits|auto|plan. Default auto. Skipping every check is for the owner's
+                     launchers and agent-manager only.
          In a git repository D, the session works in a new worktree detached at origin/HEAD (--here: at D's
          HEAD; --no-worktree: in D itself). It writes its summary to $AGENT_RESULT_FILE; a Claude session also
          messages --report-to (default: the caller's $CLAUDE_CODE_BRIDGE_SESSION_ID) when done.
@@ -149,15 +151,52 @@ pair_env() {
 	esac
 }
 
-# MODEARGS: the explicit permission flags for HARNESS and MODE. No bypass mode exists here: sessions that skip every
-# check are for the owner's launchers and agent-getty.
+# MODEARGS: the explicit permission flags for HARNESS and MODE. Mode bypass, the owner's own launcher flags
+# (dotfiles_claude_launcher_args, dotfiles_codex_launcher_args, dotfiles_gemini_launcher_args), is accepted only on
+# the manager path: from agent-manager (manager_caller) in run, and from a state directory run recorded as the
+# manager's (via=manager) in _launch. Every other caller gets "unknown --mode".
 mode_args() {
-	case $HARNESS:$MODE in
-	claude:default | claude:acceptEdits | claude:plan | claude:auto | claude:dontAsk) MODEARGS="--permission-mode $MODE" ;;
-	codex:read-only) MODEARGS='--sandbox read-only --ask-for-approval never' ;;
-	codex:auto) MODEARGS='--approve-for-me' ;; # Codex's own reviewer answers approvals, in workspace-write
-	agy:accept-edits | agy:auto | agy:plan) MODEARGS="--mode=$MODE" ;;
-	*) die "unknown --mode '$MODE' for $HARNESS (no bypass modes; see agent-start --help)" 2 ;;
+	case $HARNESS:$MODE:${VIA:-} in
+	claude:default:* | claude:acceptEdits:* | claude:plan:* | claude:auto:* | claude:dontAsk:*) MODEARGS="--permission-mode $MODE" ;;
+	codex:read-only:*) MODEARGS='--sandbox read-only --ask-for-approval never' ;;
+	codex:auto:*) MODEARGS='--approve-for-me' ;; # Codex's own reviewer answers approvals, in workspace-write
+	agy:accept-edits:* | agy:auto:* | agy:plan:*) MODEARGS="--mode=$MODE" ;;
+	claude:bypass:manager) MODEARGS='--permission-mode bypassPermissions' ;;
+	codex:bypass:manager) MODEARGS='--ask-for-approval=never --sandbox=danger-full-access' ;;
+	agy:bypass:manager) MODEARGS='--mode=accept-edits --dangerously-skip-permissions' ;;
+	*:bypass:*) die "refused: --mode bypass is only for agent-manager (docs/agent-manager.md)" 2 ;;
+	*) die "unknown --mode '$MODE' for $HARNESS (see agent-start --help)" 2 ;;
+	esac
+}
+
+# Whether agent-manager called this run: its marker variable, and the parent process is the deployed agent-manager
+# script itself. A guardrail against a plain agent passing --mode bypass by accident or on a relayed instruction, not a
+# security boundary: the same user can set the variable and run the script through a copy of agent-manager.
+MANAGER=$HOME/.local/bin/agent-manager
+manager_caller() {
+	local args
+	[ "${AGENT_START_CALLER:-}" = agent-manager ] || return 1
+	args=$(ps -o args= -p "$PPID" 2>/dev/null) || return 1
+	args=${args#"${args%%[! ]*}"}
+	case $args in "/bin/bash $MANAGER start "* | "bash $MANAGER start "*) return 0 ;; esac
+	return 1
+}
+
+# --group auto: delegate group decides from the folder (work_orgs, work_dirs, work_delegation in machine.json). It
+# prints work or personal and exits 0, or exits non-zero with its reason on stderr; anything else is a refusal.
+auto_group() {
+	local out err rc
+	command -v delegate >/dev/null || die "delegate group not available: pass --group work or personal"
+	err=$(mktemp "$STATE/group.XXXXXX") || die "cannot create a temporary file in $STATE"
+	out=$(delegate group --dir "$1" 2>"$err")
+	rc=$?
+	local why
+	why=$(head -n 1 "$err" | tr -d '[:cntrl:]' | cut -c 1-200)
+	rm -f -- "$err"
+	if [ "$rc" -ne 0 ]; then die "refused: delegate group gave no answer (exit $rc${why:+: $why}): pass --group work or personal"; fi
+	case $out in
+	work | personal) GROUP=$out ;;
+	*) die "refused: delegate group printed no work or personal${why:+ ($why)}: pass --group work or personal" ;;
 	esac
 }
 
@@ -245,7 +284,7 @@ unlock() {
 
 run() {
 	local pair='' group='' dir='' name='' prompt='' wt=yes here='' report=${CLAUDE_CODE_BRIDGE_SESSION_ID:-} n
-	MODE=auto
+	MODE=auto VIA=''
 	refuse_nested ''
 	while [ $# -gt 0 ]; do
 		case $1 in
@@ -264,7 +303,13 @@ run() {
 	done
 	[ -n "$pair" ] && [ -n "$group" ] && [ -n "$dir" ] && [ -n "$name" ] && [ -n "$prompt" ] ||
 		die "run needs --pair, --group, --dir, --name and --prompt-file (agent-start --help)" 2
-	case $group in work | personal) ;; *) die "--group must be work or personal" 2 ;; esac
+	case $group in work | personal | auto) ;; *) die "--group must be work, personal or auto" 2 ;; esac
+	if [ "$MODE" = bypass ]; then
+		manager_caller || die "refused: --mode bypass is only for agent-manager (docs/agent-manager.md)" 2
+		VIA=manager
+		# the manager path always works in a fresh worktree
+		[ -n "$wt" ] && [ -z "$here" ] || die "refused: agent-manager sessions always get a new worktree" 2
+	fi
 	case $name in *[!A-Za-z0-9_-]* | '') die "--name may hold only letters, digits, _ and -" 2 ;; esac
 	[ ${#name} -le 40 ] || die "--name is longer than 40 characters" 2
 	case $report in *[!A-Za-z0-9._:@/-]*) die "--report-to has characters a session address does not" 2 ;; esac
@@ -273,6 +318,7 @@ run() {
 	refuse_nested "$dir"
 	mkdir -p "$STATE" || die "cannot create $STATE"
 	refuse_homes "$dir"
+	if [ "$group" = auto ]; then auto_group "$dir"; group=$GROUP; fi
 	pair_setup "$pair"
 	[ "$pair:$group" != claude/work:personal ] ||
 		die "refused: claude/work (Vertex, work account) does not take --group personal"
@@ -315,6 +361,7 @@ run() {
 		start=$wtpath/$sub
 		seed_trust "$top" "$wtpath"
 	else
+		[ -z "$VIA" ] || die "refused: agent-manager sessions need a git repository with origin/HEAD (got $dir)"
 		top=''
 		seed_trust "$dir" ''
 	fi
@@ -326,6 +373,7 @@ run() {
 	{
 		printf 'pair=%s\ngroup=%s\nmode=%s\ndir=%s\nstart=%s\n' "$pair" "$group" "$MODE" "$dir" "$start"
 		printf 'repo=%s\nworktree=%s\nprompt=%s\nreport_to=%s\nstarted=%s\n' "$top" "$wtpath" "$prompt" "$report" "$(date +%s)"
+		[ -z "$VIA" ] || printf 'via=%s\n' "$VIA"
 	} > "$sdir/meta"
 	# The session's environment, NUL-separated, read by _exec
 	{
@@ -348,7 +396,7 @@ run() {
 		t new-session -d -s "$SESSION" -x 200 -y 50 -c "$start" -- /bin/bash "$self" _exec "$sdir" 9>&-
 	fi || { cleanup "$SESSION" >/dev/null 2>&1; die "could not start tmux session $SESSION"; }
 	unlock
-	log "run $SESSION pair=$pair group=$group mode=$MODE dir=$dir start=$start prompt=$prompt"
+	log "run $SESSION pair=$pair group=$group mode=$MODE${VIA:+ via=$VIA} dir=$dir start=$start prompt=$prompt"
 
 	# Wait until the session has read the prompt file, so the caller may delete it once this returns, and a moment more
 	# for a harness that exits at once
@@ -406,7 +454,9 @@ launch() {
 	LAUNCH_ERR=$sdir/error
 	unset DELEGATE_DEPTH # a root: it may delegate
 	session=${sdir#"$STATE"/}
-	pair=$(meta_get "$sdir" pair) MODE=$(meta_get "$sdir" mode)
+	pair=$(meta_get "$sdir" pair) MODE=$(meta_get "$sdir" mode) VIA=$(meta_get "$sdir" via)
+	# the manager's bypass sessions were made in a fresh worktree; a state directory naming none is not one of them
+	[ "$VIA" != manager ] || [ -n "$(meta_get "$sdir" worktree)" ] || VIA=''
 	prompt=$(meta_get "$sdir" prompt) report=$(meta_get "$sdir" report_to)
 	pair_setup "$pair"
 	mode_args
