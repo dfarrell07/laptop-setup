@@ -208,10 +208,13 @@ runs `git_repos` for one `repo_category`. `make help` lists everything; scenario
   rejects a symlinked `collections`.
 - Molecule scenarios (Podman, no libvirt): fedora, rocky, debian, container, container-offline, container-offline-distrobox,
   distrobox-role, packages-binaries, ssti-guard; macos needs a macOS runner; vm needs `make bootstrap-test`. CI runs lint plus these on
-  every PR and skips molecule for doc-only PRs.
+  every PR and skips molecule for doc-only PRs; the macOS scenario also skips when only other scenarios, the redhat role or the
+  unit test suites change.
 - Third-party GitHub Actions are SHA-pinned; actionlint, zizmor and gitleaks are SHA256-verified binary downloads. Branch protection on
-  main requires every lint/supply-chain job, the per-platform Molecule jobs and the `All Checks Pass` / `All Molecule Checks Pass`
-  aggregates: renaming or deleting a job blocks merges until protection is updated. Force push is blocked; history is linear.
+  main requires only the `All Checks Pass` / `All Molecule Checks Pass` aggregates and `Check Markdown Links` (jobs can be
+  renamed or sharded if the aggregates still cover them), and not up-to-date branches: merge once a PR's own CI is green; rebase
+  only on a conflict. Owner merges skip missing checks, so never merge before the aggregates report green. Force push is
+  blocked; history is linear.
 - Collections are vendored in `collections-dist/` with SHA256 and Python-manifest checks (`scripts/verify-collections.sh`); changing them
   follows SECURITY.md § "Ansible Collections Supply Chain".
 
