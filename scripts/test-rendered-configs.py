@@ -87,6 +87,9 @@ CASES = {
         'desktop_environment': 'aerospace', '_desktop_sketchybar_bin': {'stat': {'executable': True}}}),
     'aerospace_bar_unbuilt': ('roles/desktop/templates/aerospace.toml.j2', {
         'desktop_environment': 'aerospace', '_desktop_sketchybar_bin': {'stat': {'exists': False}}}),
+    'aerospace_no_ffm': ('roles/desktop/templates/aerospace.toml.j2', {
+        'desktop_environment': 'aerospace', '_desktop_sketchybar_bin': {'stat': {'exists': False}},
+        'desktop_macos_focus_follows_mouse': False}),
     'audit': ('roles/system/templates/auditd-system.rules.j2', {}),
     'sshd_macos': ('roles/desktop/templates/sshd-macos.conf.j2', {}),
     # what the play keeps on a Mac whose OpenSSH predates ML-KEM
@@ -880,6 +883,11 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertEqual(built['exec-on-workspace-change'][1:], ['--trigger', 'aerospace_workspace_change'])
         self.assertEqual(unbuilt['gaps']['outer']['top'], 0)  # no empty strip while the menu bar still shows
         self.assertNotIn('exec-on-workspace-change', unbuilt)
+
+    def test_aerospace_focus_follows_the_mouse_like_sway_unless_turned_off(self):
+        import tomllib
+        self.assertIs(tomllib.loads(self.read('aerospace_bar'))['focus-follows-mouse']['enabled'], True)
+        self.assertIs(tomllib.loads(self.read('aerospace_no_ffm'))['focus-follows-mouse']['enabled'], False)
 
     def test_sketchybarrc_adds_status_fields_in_the_i3status_order(self):
         with tempfile.TemporaryDirectory() as name:

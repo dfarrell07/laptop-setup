@@ -13,6 +13,11 @@ start-at-login = true
 # i3 has no hidden windows: an app hidden with cmd-h comes back, so it never leaves a hole in the layout
 automatically-unhide-macos-hidden-apps = true
 
+# As in sway (its default): the window under the pointer takes focus, so sweeping the mouse across two tiled windows
+# switches between them. Mouse moves only, never while a button is held; menu-bar popovers and screenshot area
+# selection can lose focus to it (desktop_macos_focus_follows_mouse: false turns it off)
+focus-follows-mouse.enabled = {{ desktop_macos_focus_follows_mouse | bool | lower }}
+
 after-login-command = []
 after-startup-command = []
 {% if _desktop_macos_bar_on | bool %}
