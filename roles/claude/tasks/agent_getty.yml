@@ -149,16 +149,34 @@
   # A signed-out agy opens a browser sign-in on every call; an Ansible run must never do that. So agy runs only where
   # agent-getty uses it (agy/personal listed, or a daemon it started and must stop: the marker file), with a timeout,
   # and on Linux with empty display variables (not unset: libwayland falls back to wayland-0) and a refusing BROWSER.
-  # macOS's `open` ignores those, which is why the probe is not run unconditionally.
+  # macOS's `open` ignores those, so failing stand-ins for open, xdg-open and the like come first on PATH as well.
   environment:
     DISPLAY: ""
     WAYLAND_DISPLAY: ""
     BROWSER: /bin/false
+    PATH: "{{ _claude_no_browser_dir }}:{{ ansible_facts['env']['PATH'] | default('/usr/local/bin:/usr/bin:/bin') }}"
   vars:
     # the antigravity role's install path, off Ansible's PATH
     _getty_agy_bin: "{{ antigravity_bin_dir | default(ansible_facts['user_dir'] ~ '/.local/bin') }}/agy"
     _getty_agy_marker: "{{ ansible_facts['user_dir'] }}/.local/state/agent-getty/agy-daemon"
   block:
+    - name: Create the no-browser directory
+      ansible.builtin.file:
+        path: "{{ _claude_no_browser_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Install the failing browser launcher stand-ins
+      ansible.builtin.copy:
+        content: |
+          #!/bin/sh
+          # {{ ansible_managed }}: no browser in an unattended run (roles/claude defaults, _claude_no_browser_dir)
+          echo "${0##*/}: refused: no browser in an unattended run" >&2
+          exit 1
+        dest: "{{ _claude_no_browser_dir }}/{{ item }}"
+        mode: "0755"
+      loop: "{{ _claude_no_browser_commands }}"
+
     - name: Check for agy
       ansible.builtin.stat:
         path: "{{ _getty_agy_bin }}"

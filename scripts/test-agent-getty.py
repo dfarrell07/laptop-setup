@@ -16,6 +16,7 @@ import unittest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+DEFAULTS = yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())
 ANSIBLE = ROOT / '.venv/bin/ansible-playbook'
 if not ANSIBLE.exists():
     ANSIBLE = Path(shutil.which('ansible-playbook'))
@@ -90,7 +91,11 @@ class AgentGettyTests(unittest.TestCase):
             stub = Path(name) / 'agy'
             log = Path(name) / 'env.log'
             marker = Path(name) / 'state' / 'agy-daemon'
-            stub.write_text('#!/bin/sh\nprintf "%s|%s|%s|%s\\n" "$1 $2" "${DISPLAY-unset}" "${WAYLAND_DISPLAY-unset}" '
+            shims = Path(name) / 'no-browser'
+            # exits 9 unless the stand-ins come first on PATH and refuse
+            stub.write_text('#!/bin/sh\nfor b in open xdg-open sensible-browser; do case $(command -v "$b") in '
+                            '*/no-browser/"$b") "$b" https://example.invalid 2>/dev/null && exit 9 ;; *) exit 9 ;; esac; done\n'
+                            'printf "%s|%s|%s|%s\\n" "$1 $2" "${DISPLAY-unset}" "${WAYLAND_DISPLAY-unset}" '
                             f'"${{BROWSER-unset}}" >>{log}\n'
                             'echo "Daemon status: inactive"; echo "Instance name: testhost-agy-personal"\n')
             stub.chmod(0o755)
@@ -99,7 +104,8 @@ class AgentGettyTests(unittest.TestCase):
                 log.unlink(missing_ok=True)
                 result = play(name, [block], {'antigravity_bin_dir': name, 'system_is_container': False,
                                               'agent_getty_pairs': pairs, 'agent_getty_host': 'testhost',
-                                              '_getty_agy_marker': str(marker)})
+                                              '_getty_agy_marker': str(marker), '_claude_no_browser_dir': str(shims),
+                                              '_claude_no_browser_commands': DEFAULTS['_claude_no_browser_commands']})
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 return log.read_text().splitlines() if log.exists() else []
 
@@ -111,6 +117,11 @@ class AgentGettyTests(unittest.TestCase):
             self.assertFalse(marker.exists())
             # never used here: agy is not run at all
             self.assertEqual(run([]), [])
+            # every stand-in refuses, and the probe saw them first on PATH (the stub exits 9 if a browser opened)
+            for command in DEFAULTS['_claude_no_browser_commands']:
+                refused = subprocess.run([str(shims / command), 'https://example.invalid'], capture_output=True, text=True)
+                self.assertEqual(refused.returncode, 1, command)
+                self.assertIn('refused', refused.stderr)
 
     def test_supported_pairs_pass(self):
         for pairs, profile, enabled in [
