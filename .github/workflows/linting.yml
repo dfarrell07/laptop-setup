@@ -56,31 +56,38 @@ jobs:
           SHARDS: 3
         run: make test-scripts SHARD="${SHARD}/${SHARDS}"
 
-  ansible-lint:
-    name: Ansible Lint
+  ansible-checks:
+    name: Ansible Checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
+    # Former jobs Ansible Lint, Vars Sync Check, Ansible Syntax Check, Critical Assertions Guard and Collection
+    # Manifest Verification: one runner and one ci-setup. Each step is prefixed with its former job name and runs
+    # even when an earlier one failed, so one run reports every failing check.
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up CI environment
         uses: ./.github/actions/ci-setup
 
-      # The advisory database changes without code changes, so audit the lockfile in one job only.
-      - name: Audit locked dependencies for known CVEs
+      - name: Ansible Lint — Audit locked dependencies for known CVEs
+        if: ${{ !cancelled() }}
         run: pip-audit -r requirements-test.lock
 
-      - name: Run ansible-lint
+      - name: Ansible Lint — Run ansible-lint
+        if: ${{ !cancelled() }}
         run: ansible-lint
 
-      - name: Run yamllint
+      - name: Ansible Lint — Run yamllint
+        if: ${{ !cancelled() }}
         # ansible-lint skips yaml[line-length] (yamllint --strict enforces it); yamllint also lints .github/
         run: yamllint --strict .
 
-      - name: Check lock file drift
+      - name: Ansible Lint — Check lock file drift
+        if: ${{ !cancelled() }}
         # Verify requirements-test.lock satisfies the version bounds in requirements-test.txt.
         # Dependabot bumps bounds in .txt but does NOT regenerate .lock; this catches that gap.
         # Uses `packaging` which is already installed by ci-setup from requirements-test.lock.
@@ -118,7 +125,6 @@ jobs:
                       f'{req.name}: locked at {locked[key]}, but {req.specifier} required'
                   )
 
-
           if drift:
               for d in drift:
                   print(f'::error::{d}')
@@ -127,38 +133,94 @@ jobs:
           print(f'Lock file satisfies all {len(reqs)} direct requirements.')
           PYEOF
 
-  check-vars-sync:
-    name: Vars Sync Check
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: '3.14'
-          cache: pip
-          cache-dependency-path: requirements-test.lock
-
-      - name: Install pyyaml and packaging from lockfile
-        run: |
-          test -z "${PIP_INDEX_URL:-}" || (echo 'PIP_INDEX_URL must not be set in CI' && exit 1)
-          pip install --require-hashes -r <(awk '
-            /^[A-Za-z0-9_.-]+==/ {selected = ($0 ~ /^(pyyaml|packaging)==/)}
-            selected {print}
-          ' requirements-test.lock)
-
-      - name: Check vars sync
+      - name: Vars Sync Check — Check vars sync
+        if: ${{ !cancelled() }}
         run: python3 scripts/check-vars-sync.py
 
-  shell-checks:
-    name: Shell Checks
+      - name: Ansible Syntax Check — Run syntax check
+        if: ${{ !cancelled() }}
+        run: |
+          # Sanitize env vars that could be injected on a self-hosted or compromised runner.
+          # Mirrors the subset of sanitization performed by scripts/verify-ansible-args.sh
+          # for the vars that affect plugin loading and Python/linker behaviour.
+          # PATH is intentionally NOT pinned here to preserve the ci-setup Python venv path.
+          unset ANSIBLE_LIBRARY ANSIBLE_VARS_PLUGINS ANSIBLE_FILTER_PLUGINS \
+                ANSIBLE_LOOKUP_PLUGINS ANSIBLE_CALLBACK_PLUGINS \
+                PYTHONPATH LD_PRELOAD PYTHONHOME GIT_TEMPLATE_DIR \
+                TMPDIR TEMP TMP
+          ansible-playbook site.yml --syntax-check
+
+      - name: Critical Assertions Guard — Verify critical preflight assertions with YAML-aware validation
+        if: ${{ !cancelled() }}
+        run: |
+          if ! python3 .github/scripts/verify-critical-assertions.py; then
+            echo "::error::Critical assertions verification failed"
+            exit 1
+          fi
+
+      - name: Collection Manifest Verification — Validate Python manifest is well-formed JSON
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -c "import json; json.load(open('collections-dist/PYTHON_MANIFEST.json'))"
+
+      - name: Collection Manifest Verification — Verify manifest contains all pinned collections
+        if: ${{ !cancelled() }}
+        run: |
+          python3 - <<'PYEOF'
+          import json
+          import yaml
+
+          with open('requirements.yml') as f:
+              reqs = yaml.safe_load(f)
+          with open('collections-dist/PYTHON_MANIFEST.json') as f:
+              manifest = json.load(f)
+
+          pinned_collections = {c['name']: c['version'] for c in reqs.get('collections', [])}
+          manifest_entries = set(manifest.keys())
+
+          # Convert collection names to tarball format (community.general -> community-general)
+          expected_entries = {name.replace('.', '-') + '-' + version + '.tar' for name, version in pinned_collections.items()}
+
+          missing = expected_entries - manifest_entries
+          if missing:
+              print(f'ERROR: Manifest missing entries for: {missing}')
+              exit(1)
+
+          print(f'✓ Manifest contains all {len(expected_entries)} pinned collections')
+          PYEOF
+
+      - name: Collection Manifest Verification — Verify committed manifest exactly matches the archives
+        if: ${{ !cancelled() }}
+        run: |
+          generated_manifest=$(mktemp)
+          trap 'rm -f "$generated_manifest"' EXIT
+          python3 scripts/gen-collection-manifest.py collections-dist "$generated_manifest"
+          cmp collections-dist/PYTHON_MANIFEST.json "$generated_manifest"
+
+      - name: Collection Manifest Verification — Ensure requirements.yml and PYTHON_MANIFEST.json are both updated
+        if: ${{ !cancelled() && (github.event_name == 'pull_request') }}
+        run: |
+          # If PR modifies requirements.yml, PYTHON_MANIFEST.json must also be updated
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+
+          changed_paths=$(git diff --name-only "$BASE_SHA..$HEAD_SHA")
+          if grep -Fxq 'requirements.yml' <<< "$changed_paths" &&
+             ! grep -Fxq 'collections-dist/PYTHON_MANIFEST.json' <<< "$changed_paths"; then
+              echo "::error::PR modifies requirements.yml but PYTHON_MANIFEST.json is not updated"
+              echo "  Run: scripts/gen-collection-manifest.py collections-dist collections-dist/PYTHON_MANIFEST.json"
+              exit 1
+          fi
+
+  repository-guards:
+    name: Repository Guards
     runs-on: ubuntu-24.04
-    timeout-minutes: 10  # the script regression suites run in Script Tests
+    timeout-minutes: 30
+    # Former jobs Shell Checks, Vault Encryption Check, Script Integrity Check, Collections Integrity Check, Git
+    # Config Guards, GPG Signature Verification, Secret Detection, Galaxy Collections Runtime Verification,
+    # Collections Upstream Source Verification and Workflow Security, none of which needs ci-setup. Each step is
+    # prefixed with its former job name and runs even when an earlier one failed. Workflow Security comes last:
+    # it downloads its tools into the checkout.
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -166,14 +228,16 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Run shellcheck
+      - name: Shell Checks — Run shellcheck
+        if: ${{ !cancelled() }}
         run: |
           shellcheck -S warning scripts/*.sh
           shellcheck -S warning roles/claude/files/*.sh
           shellcheck -S warning .githooks/pre-commit .githooks/commit-msg .githooks/prepare-commit-msg .githooks/pre-push
           shellcheck -S warning roles/dotfiles/files/git-template-* roles/dotfiles/files/vpn-stranded
 
-      - name: Validate git hooks — prevent malicious exfiltration patterns
+      - name: Shell Checks — Validate git hooks — prevent malicious exfiltration patterns
+        if: ${{ !cancelled() }}
         run: |
           # SECURITY: Behavioral validation of hook changes to prevent key exfiltration attacks.
           # This complements shellcheck (syntax validation) with intent/behavior checks.
@@ -198,7 +262,8 @@ jobs:
           done
           exit "$failed"
 
-      - name: Validate hook structural integrity (detect behavioral bypasses)
+      - name: Shell Checks — Validate hook structural integrity (detect behavioral bypasses)
+        if: ${{ !cancelled() }}
         run: |
           python3 << 'SUBPYEOF'
           import sys
@@ -236,8 +301,8 @@ jobs:
           print('✓ All hooks passed structural integrity validation')
           SUBPYEOF
 
-
-      - name: Validate preflight JSON output
+      - name: Shell Checks — Validate preflight JSON output
+        if: ${{ !cancelled() }}
         run: |
           # Exit 0 = pass, 1 = findings (valid JSON still emitted); anything else is a crash.
           rc=0
@@ -255,7 +320,8 @@ jobs:
               assert {"name", "status", "detail"} <= set(c), "malformed check entry"
           '
 
-      - name: Validate smoke-test JSON output
+      - name: Shell Checks — Validate smoke-test JSON output
+        if: ${{ !cancelled() }}
         run: |
           # Exit 0 = pass, 1 = findings (valid JSON still emitted); anything else is a crash.
           rc=0
@@ -273,85 +339,12 @@ jobs:
               assert {"name", "status", "detail"} <= set(c), "malformed check entry"
           '
 
-      - name: Run the queue poller helper tests
+      - name: Shell Checks — Run the queue poller helper tests
+        if: ${{ !cancelled() }}
         run: make test-poller
 
-  collections-manifest:
-    name: Collection Manifest Verification
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      - name: Set up manifest verification dependencies
-        uses: ./.github/actions/ci-setup
-
-      - name: Validate Python manifest is well-formed JSON
-        run: |
-          python3 -c "import json; json.load(open('collections-dist/PYTHON_MANIFEST.json'))"
-
-      - name: Verify manifest contains all pinned collections
-        run: |
-          python3 - <<'PYEOF'
-          import json
-          import yaml
-
-          with open('requirements.yml') as f:
-              reqs = yaml.safe_load(f)
-          with open('collections-dist/PYTHON_MANIFEST.json') as f:
-              manifest = json.load(f)
-
-          pinned_collections = {c['name']: c['version'] for c in reqs.get('collections', [])}
-          manifest_entries = set(manifest.keys())
-
-          # Convert collection names to tarball format (community.general -> community-general)
-          expected_entries = {name.replace('.', '-') + '-' + version + '.tar' for name, version in pinned_collections.items()}
-
-          missing = expected_entries - manifest_entries
-          if missing:
-              print(f'ERROR: Manifest missing entries for: {missing}')
-              exit(1)
-
-          print(f'✓ Manifest contains all {len(expected_entries)} pinned collections')
-          PYEOF
-
-      - name: Verify committed manifest exactly matches the archives
-        run: |
-          generated_manifest=$(mktemp)
-          trap 'rm -f "$generated_manifest"' EXIT
-          python3 scripts/gen-collection-manifest.py collections-dist "$generated_manifest"
-          cmp collections-dist/PYTHON_MANIFEST.json "$generated_manifest"
-
-      - name: Ensure requirements.yml and PYTHON_MANIFEST.json are both updated
-        if: github.event_name == 'pull_request'
-        run: |
-          # If PR modifies requirements.yml, PYTHON_MANIFEST.json must also be updated
-          BASE_SHA="${{ github.event.pull_request.base.sha }}"
-          HEAD_SHA="${{ github.event.pull_request.head.sha }}"
-
-          changed_paths=$(git diff --name-only "$BASE_SHA..$HEAD_SHA")
-          if grep -Fxq 'requirements.yml' <<< "$changed_paths" &&
-             ! grep -Fxq 'collections-dist/PYTHON_MANIFEST.json' <<< "$changed_paths"; then
-              echo "::error::PR modifies requirements.yml but PYTHON_MANIFEST.json is not updated"
-              echo "  Run: scripts/gen-collection-manifest.py collections-dist collections-dist/PYTHON_MANIFEST.json"
-              exit 1
-          fi
-
-  vault-encryption:
-    name: Vault Encryption Check
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Ensure vault files are encrypted
+      - name: Vault Encryption Check — Ensure vault files are encrypted
+        if: ${{ !cancelled() }}
         run: |
           failed=0
           while IFS= read -r f; do
@@ -369,7 +362,8 @@ jobs:
           done < <(find . -name '*vault.yml' -not -path './node_modules/*' -not -path './collections/*' -not -path './.venv/*')
           exit "$failed"
 
-      - name: Ensure vault is not encrypted with CI dummy password
+      - name: Vault Encryption Check — Ensure vault is not encrypted with CI dummy password
+        if: ${{ !cancelled() }}
         run: |
           python3 - <<'PYEOF'
           # Verify no vault file was encrypted with the known CI dummy password.
@@ -421,17 +415,8 @@ jobs:
           sys.exit(1 if failed else 0)
           PYEOF
 
-  script-integrity:
-    name: Script Integrity Check
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Verify verify-collections.sh integrity
+      - name: Script Integrity Check — Verify verify-collections.sh integrity
+        if: ${{ !cancelled() }}
         run: |
           cd scripts
           if ! sha256sum -c verify-collections.sh.sha256; then
@@ -444,17 +429,8 @@ jobs:
           fi
           echo "✓ verify-collections.sh integrity verified"
 
-  collections-integrity:
-    name: Collections Integrity Check
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Verify upstream hashes and any configured collection signature
+      - name: Collections Integrity Check — Verify upstream hashes and any configured collection signature
+        if: ${{ !cancelled() }}
         env:
           SKIP_GPG_VERIFY: "1"
         run: |
@@ -470,63 +446,8 @@ jobs:
           fi
           scripts/verify-collections.sh
 
-  syntax-check:
-    name: Ansible Syntax Check
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up CI environment
-        uses: ./.github/actions/ci-setup
-
-      - name: Run syntax check
-        run: |
-          # Sanitize env vars that could be injected on a self-hosted or compromised runner.
-          # Mirrors the subset of sanitization performed by scripts/verify-ansible-args.sh
-          # for the vars that affect plugin loading and Python/linker behaviour.
-          # PATH is intentionally NOT pinned here to preserve the ci-setup Python venv path.
-          unset ANSIBLE_LIBRARY ANSIBLE_VARS_PLUGINS ANSIBLE_FILTER_PLUGINS \
-                ANSIBLE_LOOKUP_PLUGINS ANSIBLE_CALLBACK_PLUGINS \
-                PYTHONPATH LD_PRELOAD PYTHONHOME GIT_TEMPLATE_DIR \
-                TMPDIR TEMP TMP
-          ansible-playbook site.yml --syntax-check
-
-  critical-assertions-guard:
-    name: Critical Assertions Guard
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up CI environment
-        uses: ./.github/actions/ci-setup
-
-      - name: Verify critical preflight assertions with YAML-aware validation
-        run: |
-          if ! python3 .github/scripts/verify-critical-assertions.py; then
-            echo "::error::Critical assertions verification failed"
-            exit 1
-          fi
-
-  git-config-guards:
-    name: Git Config Guards
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Verify hook installer targets the tracked hooks directory
+      - name: Git Config Guards — Verify hook installer targets the tracked hooks directory
+        if: ${{ !cancelled() }}
         run: |
           # Repo-content check: the Makefile must install hooks from .githooks.
           grep -qE 'git config --local core\.hooksPath \.githooks$' Makefile || {
@@ -535,7 +456,8 @@ jobs:
           }
           test -d .githooks || { echo "::error::.githooks/ directory missing"; exit 1; }
 
-      - name: Validate hook files for git config modifications
+      - name: Git Config Guards — Validate hook files for git config modifications
+        if: ${{ !cancelled() }}
         run: |
           # SECURITY: Prevent hook-disabling patterns (git config core.hooksPath writes)
           # that could bypass hook enforcement at development time.
@@ -550,8 +472,8 @@ jobs:
           done
           exit "$failed"
 
-      - name: Validate commit history for git config hook-disabling patterns
-        if: github.event_name == 'pull_request'
+      - name: Git Config Guards — Validate commit history for git config hook-disabling patterns
+        if: ${{ !cancelled() && (github.event_name == 'pull_request') }}
         run: |
           # SECURITY: Check PR commit history for attempts to disable hooks via git config.
           # An attacker could write git config --local core.hooksPath /dev/null in a hook,
@@ -574,19 +496,8 @@ jobs:
           done
           exit "$failed"
 
-  gpg-signatures:
-    name: GPG Signature Verification
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    if: github.event_name != 'workflow_dispatch'
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Verify signatures on commits modifying critical supply-chain files
+      - name: GPG Signature Verification — Verify signatures on commits modifying critical supply-chain files
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -644,7 +555,8 @@ jobs:
             exit 1
           fi
 
-      - name: Validate Go module checksum database (GOSUMDB)
+      - name: GPG Signature Verification — Validate Go module checksum database (GOSUMDB)
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |
           # SECURITY: Reject empty or disabled GOSUMDB to prevent Go module tampering.
           # Go binaries in the supply chain (kind, helm, kustomize, k9s, oc, etc.) must verify
@@ -662,6 +574,71 @@ jobs:
               ;;
           esac
           echo "✓ GOSUMDB validation passed: $gosumdb"
+
+      - name: Secret Detection — Download gitleaks  # Last bumped: 2026-08-05; check https://github.com/gitleaks/gitleaks/releases
+        if: ${{ !cancelled() }}
+        env:
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          # Download outside the checkout so repository files cannot shadow it.
+          mkdir -p "${RUNNER_TEMP}/gitleaks-bin"
+          cd "${RUNNER_TEMP}/gitleaks-bin"
+          curl -sSLO --fail --retry 3 --retry-delay 5 --retry-all-errors \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "${GITLEAKS_SHA256}  gitleaks_8.30.1_linux_x64.tar.gz" | sha256sum -c -
+          tar xzf gitleaks_8.30.1_linux_x64.tar.gz gitleaks
+          chmod +x gitleaks
+
+      - name: Secret Detection — Verify secret scanner exceptions remain narrow
+        if: ${{ !cancelled() }}
+        # The test locates gitleaks via PATH; only the runner-temp dir (never the
+        # checkout) is prepended, and the binary is invoked by absolute path below.
+        run: PATH="${RUNNER_TEMP}/gitleaks-bin:${PATH}" python3 scripts/test-gitleaks-config.py
+
+      - name: Secret Detection — Run gitleaks
+        if: ${{ !cancelled() }}
+        run: |
+          "${RUNNER_TEMP}/gitleaks-bin/gitleaks" git . --redact --max-decode-depth 2 --config .gitleaks.toml
+
+      - name: Galaxy Collections Runtime Verification — Re-verify collections against Galaxy API at CI time
+        if: ${{ !cancelled() }}
+        run: |
+          # SECURITY: detect drift between vendored tarballs and the Galaxy API at CI time.
+          scripts/verify-collections-galaxy.sh
+
+      - name: Collections Upstream Source Verification — Verify runtime Python filenames and content against upstream release tags
+        if: ${{ !cancelled() }}
+        run: scripts/verify-vendor-tarball.sh
+
+      - name: Workflow Security — Download actionlint  # Last bumped: 2026-08-05; check https://github.com/rhysd/actionlint/releases
+        if: ${{ !cancelled() }}
+        env:
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          curl -fsSLO --retry 3 --retry-delay 5 --retry-all-errors \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "${ACTIONLINT_SHA256}  actionlint_1.7.12_linux_amd64.tar.gz" | sha256sum -c -
+          tar xzf actionlint_1.7.12_linux_amd64.tar.gz actionlint
+          chmod +x actionlint
+
+      - name: Workflow Security — Run actionlint
+        if: ${{ !cancelled() }}
+        run: ./actionlint -color
+
+      - name: Workflow Security — Download zizmor  # Last bumped: 2026-08-05; check https://github.com/zizmorcore/zizmor/releases
+        if: ${{ !cancelled() }}
+        env:
+          ZIZMOR_SHA256: dd96df044a6e8538d5f423790f453bdd03d49e5b2bcc38214acc41a2f1297839
+        run: |
+          curl -fsSLO --retry 3 --retry-delay 5 --retry-all-errors \
+            https://github.com/zizmorcore/zizmor/releases/download/v1.29.0/zizmor-x86_64-unknown-linux-gnu.tar.gz
+          echo "${ZIZMOR_SHA256}  zizmor-x86_64-unknown-linux-gnu.tar.gz" | sha256sum -c -
+          tar xzf zizmor-x86_64-unknown-linux-gnu.tar.gz zizmor
+          chmod +x zizmor
+
+      - name: Workflow Security — Run zizmor
+        if: ${{ !cancelled() }}
+        run: ./zizmor .github/
 
   node-lint:
     name: Node Lint
@@ -778,160 +755,6 @@ jobs:
       - name: Check for known vulnerabilities
         run: npm audit --audit-level=moderate
 
-  gitleaks:
-    name: Secret Detection
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Download gitleaks  # Last bumped: 2026-08-05; check https://github.com/gitleaks/gitleaks/releases
-        env:
-          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-        run: |
-          # Download outside the checkout so repository files cannot shadow it.
-          mkdir -p "${RUNNER_TEMP}/gitleaks-bin"
-          cd "${RUNNER_TEMP}/gitleaks-bin"
-          curl -sSLO --fail --retry 3 --retry-delay 5 --retry-all-errors \
-            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
-          echo "${GITLEAKS_SHA256}  gitleaks_8.30.1_linux_x64.tar.gz" | sha256sum -c -
-          tar xzf gitleaks_8.30.1_linux_x64.tar.gz gitleaks
-          chmod +x gitleaks
-
-      - name: Verify secret scanner exceptions remain narrow
-        # The test locates gitleaks via PATH; only the runner-temp dir (never the
-        # checkout) is prepended, and the binary is invoked by absolute path below.
-        run: PATH="${RUNNER_TEMP}/gitleaks-bin:${PATH}" python3 scripts/test-gitleaks-config.py
-
-      - name: Run gitleaks
-        run: |
-          "${RUNNER_TEMP}/gitleaks-bin/gitleaks" git . --redact --max-decode-depth 2 --config .gitleaks.toml
-
-  workflow-security:
-    name: Workflow Security
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Download actionlint  # Last bumped: 2026-08-05; check https://github.com/rhysd/actionlint/releases
-        env:
-          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-        run: |
-          curl -fsSLO --retry 3 --retry-delay 5 --retry-all-errors \
-            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
-          echo "${ACTIONLINT_SHA256}  actionlint_1.7.12_linux_amd64.tar.gz" | sha256sum -c -
-          tar xzf actionlint_1.7.12_linux_amd64.tar.gz actionlint
-          chmod +x actionlint
-
-      - name: Run actionlint
-        run: ./actionlint -color
-
-      - name: Download zizmor  # Last bumped: 2026-08-05; check https://github.com/zizmorcore/zizmor/releases
-        env:
-          ZIZMOR_SHA256: dd96df044a6e8538d5f423790f453bdd03d49e5b2bcc38214acc41a2f1297839
-        run: |
-          curl -fsSLO --retry 3 --retry-delay 5 --retry-all-errors \
-            https://github.com/zizmorcore/zizmor/releases/download/v1.29.0/zizmor-x86_64-unknown-linux-gnu.tar.gz
-          echo "${ZIZMOR_SHA256}  zizmor-x86_64-unknown-linux-gnu.tar.gz" | sha256sum -c -
-          tar xzf zizmor-x86_64-unknown-linux-gnu.tar.gz zizmor
-          chmod +x zizmor
-
-      - name: Run zizmor
-        run: ./zizmor .github/
-
-  galaxy-recheck:
-    name: Galaxy Collections Runtime Verification
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Re-verify collections against Galaxy API at CI time
-        run: |
-          # SECURITY: detect drift between vendored tarballs and the Galaxy API at CI time.
-          scripts/verify-collections-galaxy.sh
-
-  upstream-collections-check:
-    name: Collections Upstream Source Verification
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Verify runtime Python filenames and content against upstream release tags
-        run: scripts/verify-vendor-tarball.sh
-
-  supply-chain-validation-gate:
-    name: Supply-Chain Validation Gate
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    if: github.event_name == 'pull_request'
-    needs:
-      - gpg-signatures
-      - node-lint
-      - gitleaks
-    # Kept because branch protection requires this check name.
-    steps:
-      - name: Verify supply-chain validation jobs succeeded
-        run: |
-          # SECURITY: Enforce that supply-chain validation gates pass before merge.
-          # This is a secondary gate (redundant with branch protection) that validates:
-          #   1. GPG Signature Verification (signoff and configured signing policy)
-          #   2. Node Lint (enforces Signed-off-by requirement in non-Dependabot PR commits)
-          #   3. Secret Detection/gitleaks (no credentials leaked in history)
-          # If this job fails, the PR cannot be merged (in addition to branch protection).
-          # If this job succeeds, it confirms that all supply-chain validation has passed.
-          failed=0
-          echo "Supply-chain validation gate results:"
-          echo "  - GPG Signature Verification: ${{ needs.gpg-signatures.result }}"
-          echo "  - Node Lint: ${{ needs.node-lint.result }}"
-          echo "  - Secret Detection (gitleaks): ${{ needs.gitleaks.result }}"
-
-          if [ "${{ needs.gpg-signatures.result }}" != "success" ]; then
-            echo "::error::GPG Signature Verification failed"
-            failed=1
-          fi
-          if [ "${{ needs.node-lint.result }}" != "success" ]; then
-            echo "::error::Node Lint failed (Signed-off-by validation)"
-            failed=1
-          fi
-          if [ "${{ needs.gitleaks.result }}" != "success" ]; then
-            echo "::error::Secret Detection (gitleaks) failed"
-            failed=1
-          fi
-
-          if [ "$failed" -eq 0 ]; then
-            echo ""
-            echo "✓ All supply-chain validation checks PASSED"
-            echo "The configured supply-chain checks passed."
-          else
-            echo ""
-            echo "Supply-chain validation FAILED. Review errors above."
-            echo ""
-            echo "NOTE: Ensure GitHub branch protection is configured with required checks:"
-            echo "  Required checks on 'main' branch MUST include:"
-            echo "    - Node Lint (enforces Signed-off-by: on non-Dependabot PR commits)"
-            echo "    - GPG Signature Verification (enforces configured signing policy)"
-            echo "    - Secret Detection (gitleaks) (detects leaked credentials)"
-            echo ""
-            echo "See SECURITY.md § 'Supply-Chain Validation' for configuration details."
-            exit 1
-          fi
-
   all-checks-pass:
     name: All Checks Pass
     runs-on: ubuntu-24.04
@@ -939,38 +762,22 @@ jobs:
     if: always()
     needs:
       - script-tests
-      - ansible-lint
-      - check-vars-sync
-      - shell-checks
-      - script-integrity
-      - vault-encryption
-      - collections-integrity
-      - syntax-check
-      - critical-assertions-guard
-      - git-config-guards
-      - gpg-signatures
+      - ansible-checks
+      - repository-guards
       - node-lint
-      - gitleaks
-      - workflow-security
-      - collections-manifest
-      - galaxy-recheck
-      - upstream-collections-check
     steps:
       - name: Verify every required job succeeded
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
-          # Only gpg-signatures has an `if:` (skipped on workflow_dispatch); every
-          # other job must succeed, so an unexpected skip is a failure.
+          # No needed job has an `if:` (checks that do not apply skip steps, not jobs), so anything other than
+          # success, including skipped and cancelled, fails. test-workflow-guards.py runs this with each result.
           python3 -c '
           import json, os, sys
-          bad = []
-          for job, v in json.loads(os.environ["NEEDS"]).items():
-              ok = {"success"} | ({"skipped"} if job == "gpg-signatures" else set())
-              if v["result"] not in ok:
-                  bad.append(job + ": " + v["result"])
-          if bad:
-              print("::error::Required jobs not successful: " + ", ".join(bad))
+          needs = json.loads(os.environ["NEEDS"])
+          bad = [job + ": " + v["result"] for job, v in needs.items() if v["result"] != "success"]
+          if not needs or bad:
+              print("::error::Required jobs not successful: " + (", ".join(bad) or "no jobs reported"))
               sys.exit(1)
           '
 
