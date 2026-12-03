@@ -794,7 +794,8 @@ class SmokeAndFactsTests(unittest.TestCase):
             # a work folder holds work data on a personal machine too (git's work identity is work-machine only)
             # a personal machine hands work data to the user's own personal accounts unless config says work
             self.assertEqual(written(), {'profile': 'personal', 'work_orgs': [], 'personal_owners': ['someone'],
-                                         'work_dirs': [f'{directory}/src/proj'], 'work_delegation': 'personal'})
+                                         'work_dirs': [f'{directory}/src/proj'],
+                                         'work_delegation': 'personal'})
             run(profile='personal', agent_work_delegation='work')
             self.assertEqual(written()['work_delegation'], 'work')
             run(agent_work_delegation='personal')
