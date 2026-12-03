@@ -1736,6 +1736,12 @@ class BrowserCheckTests(unittest.TestCase):
         self.stub('ss', '')
         self.stub('lsof', '')
         self.stub('ps', '')
+        # timeout runs the command (on macOS it exists only with coreutils, which would turn browser-cli into WARN)
+        self.stub('timeout', 'shift; exec "$@"')
+        # only these host tools, so what else the host has (coreutils, a real playwright-cli, Chrome) cannot matter
+        self.tools = only_tools(self.dir / 'tools', 'mktemp', 'rm', 'head', 'tail', 'tr', 'grep', 'awk',
+                                'mkdir', 'cat')
+        (self.tools / 'python3').symlink_to(sys.executable)
 
     def stub(self, name, body, directory=None):
         path = (directory or self.stubs) / name
@@ -1758,7 +1764,7 @@ class BrowserCheckTests(unittest.TestCase):
                    f'_bc_home1={shlex.quote(home1 or str(self.home / ".claude"))} '
                    f'_bc_chrome={shlex.quote(str(self.chrome))}\n')
         env = {'HOME': str(self.home), 'LC_ALL': 'C',
-               'PATH': f'{self.stubs}:{self.home}/.local/bin:/usr/bin:/bin'}
+               'PATH': f'{self.stubs}:{self.home}/.local/bin:{self.tools}'}
         if molecule:
             env['MOLECULE_PROJECT_DIRECTORY'] = molecule
         result = subprocess.run([BASH, '-c', prelude + self.block], env=env, capture_output=True, text=True)
