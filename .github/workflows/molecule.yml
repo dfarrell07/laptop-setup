@@ -51,7 +51,7 @@ jobs:
           # converge nor anything it reads refers to, and the unit test suites. Anything else runs macOS too; a missed
           # skip only costs time, a wrong one hides a failure (test-workflow-guards.py checks this list).
           MACOS_SKIP_PATHS='^(molecule/(fedora|rocky|debian|container|container-offline|container-offline-distrobox'
-          MACOS_SKIP_PATHS+='|distrobox-role|packages-binaries|ssti-guard|vm)/|roles/(redhat|drive_sync)/'
+          MACOS_SKIP_PATHS+='|distrobox-role|packages-binaries|ssti-guard|vm)/|roles/(redhat)/'
           MACOS_SKIP_PATHS+='|scripts/test-[^/]*\.(py|sh)$|scripts/run-tests\.py$)'
           changed_paths=$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")
           ansible_paths=$(grep -E "$ANSIBLE_PATHS" <<< "$changed_paths" || true)
