@@ -150,8 +150,14 @@ agent_getty_dir: "{{ ansible_facts['user_dir'] }}"  # where Claude starts new se
 agent_getty_host: "{{ ansible_facts['hostname'] | regex_replace('[^A-Za-z0-9-]', '-') }}"  # prefix of daemon names
 # agent-start (docs/agent-start.md): the most sessions it keeps running at once on this machine
 agent_start_max_sessions: 4
+# The machine manager (docs/agent-manager.md), the claude/manager pair in agent_getty_pairs: its own account home (the
+# owner signs it in once with /login), its folder (the role writes its CLAUDE.md and permissions there), and the
+# folders it may start agents in (agent-manager start --dir must resolve inside one of them).
+agent_manager_home: "{{ ansible_facts['user_dir'] }}/.claude-manager"
+agent_manager_dir: "{{ ansible_facts['user_dir'] }}/.local/share/agent-manager"
+agent_manager_roots: ["{{ ansible_facts['user_dir'] }}/src"]
 # Pairs agent-getty runs, and pairs it skips with a warning until they have a profile home or Remote Control works there
-_getty_supported: [claude/personal, claude/personal2, codex/work, codex/personal, agy/personal]
+_getty_supported: [claude/personal, claude/personal2, claude/manager, codex/work, codex/personal, agy/personal]
 _getty_not_yet: [claude/work, agy/work, codex/personal2, agy/personal2]
 codex_work_config_dir: "{{ ansible_facts['user_dir'] }}/.codex"  # fallback; mirrors roles/codex/defaults
 codex_personal_config_dir: "{{ ansible_facts['user_dir'] }}/.codex-personal"  # fallback; mirrors roles/codex/defaults

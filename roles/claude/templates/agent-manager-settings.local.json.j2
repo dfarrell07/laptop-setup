@@ -1,0 +1,37 @@
+{# The manager's permissions (docs/agent-manager.md). It runs with --permission-mode dontAsk on its command line, so
+   anything not allowed here is denied without a prompt; the deny list repeats the dangerous cases explicitly. No
+   defaultMode: the mode is the pane command's flag only. Absolute paths take Claude's // prefix. #}
+{% set _dir = '/' ~ agent_manager_dir %}
+{% set _deny_paths = ['~/.claude*/**', '~/.codex*/**', '~/.gemini*/**', '~/.ssh/**', '~/.gnupg/**', '~/.config/gh/**',
+                      '~/.config/claude/**', '~/.config/claude-code-vertex/**', '~/.config/gcloud/**', '~/.aws/**',
+                      '~/.netrc', '~/.local/share/keyrings/**', '~/.config/google-chrome/**', '~/.config/chromium/**',
+                      '~/Library/Application Support/Google/Chrome/**', '~/Library/Keychains/**',
+                      '~/.local/state/agent-start/**', '~/.local/state/agent-manager/**'] %}
+{
+  "permissions": {
+    "allow": [
+      "Bash(agent-manager:*)",
+      "Bash(delegate budget:*)",
+      "Bash(delegate where:*)",
+      {{ ('Write(' ~ _dir ~ '/prompts/**)') | to_json }},
+      {{ ('Edit(' ~ _dir ~ '/prompts/**)') | to_json }}
+    ],
+    "deny": [
+      "Bash(delegate run:*)",
+      "Bash(git:*)",
+      "mcp__*",
+      "WebFetch",
+      "WebSearch",
+      "NotebookEdit",
+      {{ ('Edit(' ~ _dir ~ '/CLAUDE.md)') | to_json }},
+      {{ ('Write(' ~ _dir ~ '/CLAUDE.md)') | to_json }},
+      {{ ('Edit(' ~ _dir ~ '/.claude/**)') | to_json }},
+      {{ ('Write(' ~ _dir ~ '/.claude/**)') | to_json }},
+{% for path in _deny_paths %}
+      {{ ('Read(' ~ path ~ ')') | to_json }},
+      {{ ('Edit(' ~ path ~ ')') | to_json }},
+      {{ ('Write(' ~ path ~ ')') | to_json }}{{ ',' if not loop.last else '' }}
+{% endfor %}
+    ]
+  }
+}

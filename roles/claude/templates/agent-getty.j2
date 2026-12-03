@@ -6,7 +6,9 @@
 #                               then wait while it lives; exit 1 when it ends, so the service manager restarts it
 #   agent-getty attach <pair>   attach to the pair's daemon (detach: C-b d)
 #   agent-getty ls              each enabled pair and whether it runs
-# Pairs: claude-personal, claude-personal2, codex-work, codex-personal. Each has its own tmux server
+#   agent-getty manager-pane    the claude-manager pane's own command (seeds trust, then runs Claude); not for people
+# Pairs: claude-personal, claude-personal2, codex-work, codex-personal, and claude-manager, an interactive Claude session
+# with Remote Control that starts agents for the owner (docs/agent-manager.md). Each has its own tmux server
 # (tmux -L agent-getty-<pair>), so a stop or a crash takes down that pair only. bash 3.2 compatible (macOS).
 set -u
 
@@ -18,6 +20,10 @@ CODEX_PERSONAL={{ codex_personal_config_dir | quote }}
 CLAUDE_PERSONAL={{ claude_default_config_dir | quote }}
 CLAUDE_PERSONAL2={{ claude_personal2_config_dir | quote }}
 MODE={{ claude_default_mode | quote }}
+MANAGER_HOME={{ agent_manager_home | quote }}
+MANAGER_DIR={{ agent_manager_dir | quote }}
+TRUST_PY={{ ansible_facts.get('python', {}).get('executable', 'python3') | quote }} # Ansible's own python3
+TRUST=$HOME/.local/libexec/agent-start/agent-trust.py # deployed with agent-start
 POLL=${AGENT_GETTY_POLL:-15}
 # The daemon's own output (e.g. "not logged in"), kept after its pane is gone
 case $(uname -s) in Darwin) LOGDIR=$HOME/Library/Logs ;; *) LOGDIR=${XDG_STATE_HOME:-$HOME/.local/state}/agent-getty ;; esac
@@ -42,7 +48,16 @@ command_for() {
 	codex-personal)
 		mkdir -p "$CODEX_PERSONAL" && chmod 700 "$CODEX_PERSONAL" || die "cannot create $CODEX_PERSONAL"
 		CMD=(env "${vertex[@]}" "${openai[@]}" "CODEX_HOME=$CODEX_PERSONAL" codex remote-control --no-daemon); return ;;
-	*) die "unknown pair '$1' (claude-personal, claude-personal2, codex-work, codex-personal)" 2 ;;
+	# The manager: its own account home, no claude.ai MCP servers, and no data group of its own (delegate group decides
+	# per folder); the pane runs this script's manager-pane, which seeds trust and starts Claude. TMPDIR stays as the
+	# unit set it.
+	claude-manager)
+		CMD=(env "${vertex[@]}" "${openai[@]}" -u AGENT_DATA_GROUP -u DELEGATE_DEPTH -u AGENT_START_DEPTH
+			CLAUDE_CODE_USE_VERTEX=0 "CLAUDE_CONFIG_DIR=$MANAGER_HOME" ENABLE_CLAUDEAI_MCP_SERVERS=false
+			/bin/bash "$SELF" manager-pane)
+		RUNDIR=$MANAGER_DIR
+		return ;;
+	*) die "unknown pair '$1' (claude-personal, claude-personal2, codex-work, codex-personal, claude-manager)" 2 ;;
 	esac
 	# Sessions started from the phone run in the mode the shell launchers' sessions do (claude_default_mode).
 	CMD+=(claude remote-control --name "$HOST-$1" --permission-mode "$MODE")
@@ -82,6 +97,45 @@ answer_prompts() {
 	done
 }
 
+# The manager's readiness: its pane lives and its session is listed by `claude agents --json` (agent-manager
+# session-state). Nothing is answered: trust is seeded and Remote Control is a flag. Logged only, for up to 10 minutes.
+manager_ready() {
+	local n=0 state
+	while [ "$n" -lt 120 ]; do
+		alive || return
+		state=$(agent-manager session-state 2>/dev/null)
+		case $state in '' | missing) ;; *)
+			echo "agent-getty: claude-manager is up ($state in claude agents --json)" >&2
+			return ;;
+		esac
+		sleep 5
+		n=$((n + 1))
+	done
+	echo "agent-getty: claude-manager runs but claude agents --json does not list it (agent-getty attach claude-manager)" >&2
+}
+
+# The manager pane: trust for its folder is seeded in its own home (Claude would otherwise ask "Quick safety check",
+# whose default exits), then an interactive Claude with Remote Control under a name with the start time, so the
+# newest entry in the app is the live one. macOS: caffeinate -s keeps the Mac awake (on AC) while it runs.
+manager_pane() {
+	local py name
+	mkdir -p "$MANAGER_HOME" "$MANAGER_DIR" && chmod 700 "$MANAGER_HOME" || die "cannot create $MANAGER_HOME"
+	# A home not signed in yet has no state file; an empty one lets the trust entry go in before the first start
+	[ -e "$MANAGER_HOME/.claude.json" ] || (umask 077 && echo '{}' > "$MANAGER_HOME/.claude.json")
+	if [ -x "$TRUST_PY" ]; then py=$TRUST_PY; else py=$(command -v python3); fi
+	if [ -n "$py" ] && [ -f "$TRUST" ]; then
+		"$py" -I "$TRUST" claude "$MANAGER_HOME/.claude.json" "$MANAGER_DIR" >/dev/null ||
+			echo "agent-getty: could not seed trust for $MANAGER_DIR" >&2
+	else
+		echo "agent-getty: $TRUST is missing: Claude will ask to trust $MANAGER_DIR (make apply CHUNK=agents)" >&2
+	fi
+	cd "$MANAGER_DIR" || die "cannot enter $MANAGER_DIR"
+	name="$HOST-manager-$(date +%m%d-%H%M)"
+	set -- claude --remote-control "$name" --permission-mode dontAsk --model sonnet --autocompact 100000 --no-chrome \
+		'Run `agent-manager list` and report the result in one line.'
+	case $(uname -s) in Darwin) exec caffeinate -s "$@" ;; *) exec "$@" ;; esac
+}
+
 # Stopping the service stops the daemon too: tmux built with systemd support moves each pane into its own scope, outside
 # the unit's cgroup, and launchd's bootout misses the tmux server (setsid). The pane's process group and the server go.
 stop() {
@@ -93,6 +147,7 @@ stop() {
 
 run() {
 	PAIR=$1
+	RUNDIR=$DIR
 	command_for "$PAIR"
 	trap stop TERM INT HUP # before starting: a stop during start-up must not leave the daemon behind
 	if ! alive; then
@@ -100,11 +155,11 @@ run() {
 		mkdir -p "$LOGDIR"
 		# The pane waits for one Enter, sent once its output is piped to the log, so even a daemon that prints one
 		# error and exits at once leaves it in the log
-		t new-session -d -s "getty-$PAIR" -x 200 -y 50 -c "$DIR" -- sh -c 'read -r _; exec "$@"' sh "${CMD[@]}" ||
+		t new-session -d -s "getty-$PAIR" -x 200 -y 50 -c "$RUNDIR" -- sh -c 'read -r _; exec "$@"' sh "${CMD[@]}" ||
 			die "could not start getty-$PAIR"
 		t pipe-pane -o -t "=getty-$PAIR:" "cat >> $(printf %q "$LOGDIR/agent-getty-$PAIR-daemon.log")"
 		t send-keys -t "=getty-$PAIR:" Enter
-		case $PAIR in claude-*) answer_prompts ;; esac
+		case $PAIR in claude-manager) manager_ready ;; claude-*) answer_prompts ;; esac
 	fi
 	while alive; do
 		sleep "$POLL" &
@@ -113,7 +168,9 @@ run() {
 	die "getty-$PAIR ended"
 }
 
+SELF=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
 case ${1:-} in
+manager-pane) [ $# = 1 ] || die "usage: agent-getty manager-pane" 2; manager_pane ;;
 run) [ $# = 2 ] || die "usage: agent-getty run <pair>" 2; run "$2" ;;
 attach) [ $# = 2 ] || die "usage: agent-getty attach <pair>" 2; PAIR=$2; command_for "$PAIR"; t attach -t "=getty-$PAIR" ;;
 ls)

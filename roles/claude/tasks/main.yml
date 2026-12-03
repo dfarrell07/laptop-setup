@@ -524,6 +524,9 @@
 - name: Agent-start, agent sessions started with a task (docs/agent-start.md)
   ansible.builtin.include_tasks: agent_start.yml
 
+- name: Machine manager, the claude/manager pair's folder, wrapper and timers (docs/agent-manager.md)
+  ansible.builtin.include_tasks: agent_manager.yml
+
 - name: Deploy task queue poller script
   ansible.builtin.copy:
     src: claude-queue-poller.sh
@@ -645,6 +648,7 @@
                                       'podman-prune.service', 'podman-prune.timer',
                                       'laptop-user-update.service', 'laptop-user-update.timer',
                                       'drive-sync-push.service', 'drive-sync-push.timer']
+        + (_manager_units | default([]) if _manager_on | default(false) or ansible_check_mode else [])
         + (['agent-getty@.service'] if _getty_enabled | default([]) | length > 0 or ansible_check_mode else [])
         + (['antigravity-cli-daemon.service'] if 'agy/personal' in agent_getty_pairs | default([]) or ansible_check_mode
            else [])
@@ -821,6 +825,22 @@
           'template': 'agent-getty.plist.j2',
           'enabled': (item | replace('-', '/', 1)) in agent_getty_pairs}] }}
   loop: "{{ _getty_all }}"
+  when: is_macos
+
+# The machine manager's daily restart and agent-start's daily reap (agent_manager.yml deploys the Linux timers)
+- name: Add the machine manager upkeep jobs to the launchd agent list (macOS)
+  ansible.builtin.set_fact:
+    _claude_launchd_agents: >-
+      {{ _claude_launchd_agents + [{'label': item.label,
+          'plist_path': ansible_facts['user_dir'] ~ '/Library/LaunchAgents/com.' ~ dotfiles_github_user ~
+          '.claude-' ~ item.label ~ '.plist',
+          'template': item.template,
+          'enabled': 'claude/manager' in agent_getty_pairs}] }}
+  loop:
+    - {label: manager-upkeep, template: agent-manager-upkeep.plist.j2}
+    - {label: agent-reap, template: agent-start-reap.plist.j2}
+  loop_control:
+    label: "{{ item.label }}"
   when: is_macos
 
 # --- macOS: launchd cleanup when disabled ---

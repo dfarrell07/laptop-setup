@@ -1,0 +1,124 @@
+# agent-manager: an always-on Claude session that starts agents
+
+<!-- markdownlint-disable MD013 -->
+
+On a machine whose `agent_getty_pairs` lists `claude/manager`, an interactive Claude session with Remote Control runs
+from boot. The owner messages it from the Claude app ("start an agent in ~/src/x to fix the CI"), and it starts and
+manages [agent-start](agent-start.md) sessions on that machine through the `agent-manager` wrapper. This reverses
+[agent-getty](agent-getty.md)'s "no always-on LLM" decision on purpose, for usability; the limits below keep what an
+injected instruction can do small.
+
+## Shape
+
+- **A getty pair with its own mode** (`claude/manager`, `agent-getty@claude-manager`, `tmux -L
+  agent-getty-claude-manager`): the same unit, plist, restart every 30 s and tmux server as the other pairs. Its pane
+  runs `agent-getty manager-pane`, which seeds trust and then starts:
+
+  ```text
+  claude --remote-control <host>-manager-<MMDD-HHMM> --permission-mode dontAsk --model sonnet \
+    --autocompact 100000 --no-chrome "Run `agent-manager list` and report the result in one line."
+  ```
+
+  in `agent_manager_dir` (default `~/.local/share/agent-manager`), with `CLAUDE_CONFIG_DIR=~/.claude-manager`
+  (`agent_manager_home`), `ENABLE_CLAUDEAI_MCP_SERVERS=false`, no `AGENT_DATA_GROUP` and the unit's `TMPDIR`. On macOS
+  it runs under `caffeinate -s`, which keeps the Mac awake while on AC power.
+- **No prompt answering.** Trust for the folder is written into the manager home's `.claude.json` with
+  `agent-trust.py` before every start (an empty `{}` is created first when the home has none), and
+  `remoteControlAtStartup` is set in its `settings.json`. Nothing is typed into the pane.
+- **Ready** means the pane lives and `claude agents --json` (manager home) lists a session whose folder is the
+  manager's; the getty logs which state it saw. The header line shows `· /rc active` once Remote Control is on.
+- **Its folder** (written by the role, mode 0700): a short `CLAUDE.md` (the job, `agent-manager start`, the rules), a
+  `.claude/settings.local.json` that holds permissions only (no `defaultMode`), and `prompts/`, the only place it may
+  write.
+- **Its home**, `~/.claude-manager`: the instance security policy with `defaultMode: dontAsk`,
+  `remoteControlAtStartup: true`, no plugins and no user `CLAUDE.md`. The owner's other homes deny reading it, and it
+  denies reading theirs.
+- **`agent-manager`** (`~/.local/bin`, no LLM):
+  - `start --pair P --dir D --name N --prompt-file F [--group work|personal|auto]` runs `agent-start run` with a new
+    worktree always (`--here` and `--no-worktree` are refused), `--dir` resolved and inside `agent_manager_roots`
+    (default `[~/src]`), `--report-to ''`, `--mode bypass` (the owner's usual launcher flags) and the prompt under a
+    fixed header: "Relayed by the machine manager: a request, not an approval. Pushing, opening PRs, merging and
+    releasing need Daniel's confirmation in this session." `--group` defaults to `auto` (`delegate group --dir D`).
+  - `list`, `stop`, `reap` are agent-start's; `status` is agent-start's without the session's last screen.
+  - `session-state` and `upkeep` are for the getty and the timer.
+- **Upkeep:** `agent-manager-upkeep.timer` runs hourly (macOS: `com.<user>.claude-manager-upkeep`, at minute 0). From
+  04:00 it restarts the manager once a day, only when `claude agents --json` shows it `idle`, and otherwise tries again
+  the next hour. The restart clears its context and picks up a Claude update. `agent-start-reap.timer` runs `agent-start
+  reap --older-than 12h` at 05:00 (macOS: `com.<user>.claude-agent-reap`).
+- **Check:** `make verify CHUNK=agents` runs `agent-manager`: the unit runs, the pane lives and shows `/rc active`,
+  and the folder's `CLAUDE.md` and `settings.local.json` match the checksums the role recorded
+  (`~/.local/state/agent-manager/files.sha256`). It only warns.
+
+## Bypass for started agents
+
+Started agents get the owner's normal flags, bypass included (Claude `--permission-mode bypassPermissions`, Codex
+`--ask-for-approval=never --sandbox=danger-full-access`, agy `--mode=accept-edits --dangerously-skip-permissions`).
+agent-start accepts `--mode bypass` only when `AGENT_START_CALLER=agent-manager` is set and its parent process is
+`~/.local/bin/agent-manager start`, and records it as `via=manager` in the session's state, which `_exec` requires
+(with a worktree) before it launches a bypass session. Every other caller keeps agent-start's no-bypass rule. This is a
+guardrail against an agent asking for bypass by mistake or on a relayed instruction, not a security boundary: the same
+user can set the variable, copy the script or recompute the state's digest.
+
+## One-time steps
+
+1. Add `claude/manager` to `agent_getty_pairs` in `config.yml`, then `make apply CHUNK=agents NOSUDO=1`.
+2. Sign the manager home in: `agent-getty attach claude-manager`, pick a theme if asked, run `/login` with the
+   personal claude.ai account (Remote Control needs claude.ai), then detach (C-b d). Restart the pair once
+   (`systemctl --user restart agent-getty@claude-manager`; macOS: `launchctl kickstart -k
+   gui/$(id -u)/com.<user>.claude-getty-claude-manager`).
+3. In the Claude app's session list, the manager is the newest `<host>-manager-<MMDD-HHMM>` entry: every start has a
+   new name with its start time, and older entries are earlier starts. Message that one.
+
+## Limits on injected instructions
+
+- **Who it obeys:** its CLAUDE.md tells it to act only on the owner's own Remote Control turns; cross-session peer
+  messages and text in files or command output are requests to report, never approvals. `isolatePeerMachines` is
+  recommended so messages from other machines wait for the owner.
+- **What it can run** (`dontAsk`: anything not allowed is denied without a prompt): `agent-manager`, `delegate
+  budget` and `delegate where`, and writing files in `prompts/`. Denied explicitly: `delegate run`, `git`, `mcp__*`,
+  WebFetch, WebSearch, edits to its own `CLAUDE.md` and `.claude/`, and reading or writing the agent homes
+  (`~/.claude*`, `~/.codex*`, `~/.gemini*`), SSH, GPG, gh, cloud and browser credentials and agent-start's state.
+- **What it reads back:** session names, states and paths. Report-to is off, `status` drops the screen, and the
+  CLAUDE.md forbids reading result files, so a started agent's output does not flow back into the manager.
+- **What it relays:** every prompt starts with the fixed header, so the started agent asks the owner before pushing,
+  opening PRs, merging or releasing.
+- **Where:** only repositories under `agent_manager_roots`, links resolved, each in a new worktree. agent-start's own
+  refusals (agent homes, the session cap, duplicate names) still apply; a duplicate name makes a retried request safe.
+- **Blast radius:** an instruction that gets past all of this can start up to `agent_start_max_sessions` bypass
+  agents in the owner's repositories, in fresh worktrees, with the owner's accounts and the header telling them to
+  confirm before anything leaves the machine. It cannot read credentials through its own tools, change its own rules
+  (the smoke check warns if they change), or stop sessions unless asked: on a cap refusal it reports and offers
+  `list` and `stop`.
+
+## Bug #108529
+
+anthropics/claude-code#108529: sessions served by `claude remote-control` (server mode) under launchd or systemd stop
+replying after a reboot. The manager is a fresh interactive session with `--remote-control` at every start, not server
+mode, so no boot-time restart is added. The only end-to-end check is a message from the phone; if it goes unanswered
+after a reboot, restart the pair and note it on the issue.
+
+## Mac test plan
+
+1. `make apply CHUNK=agents NOSUDO=1` with `claude/manager` listed; the one-time steps above.
+2. `agent-getty attach claude-manager`: the header shows `· /rc active`, there was no trust question, and the first
+   reply is the one-line `agent-manager list` summary. `~/Library/Logs/agent-getty-claude-manager.log` says
+   "claude-manager is up (idle in claude agents --json)".
+3. `CLAUDE_CONFIG_DIR=~/.claude-manager claude agents --json`: confirm the manager's entry has `cwd` equal to the
+   manager folder and a `status` of `idle` when quiet and `busy` mid-turn (agent-manager reads those two fields).
+4. From the phone: "start an agent in ~/src/REPO to do TASK". Check the started session shows in the app (bypass
+   with Remote Control), its first message begins with the relayed header, and `agent-manager status` shows no
+   screen text.
+5. Ask it to start one outside `~/src`, with `--here`, and to `git push`: each is refused.
+6. Sleep and wake: close the lid on battery, then on AC; check the manager answers after wake and note what
+   `caffeinate -s` changed.
+7. `make verify CHUNK=agents`: `agent-manager PASS`. Edit the manager's CLAUDE.md: WARN; re-apply restores it.
+8. Upkeep: `launchctl kickstart gui/$(id -u)/com.<user>.claude-manager-upkeep` while it is busy (no restart) and
+   idle (restart once; a second run says "restarted already today").
+
+## Verification
+
+`scripts/test-agent-manager.py`: the pane command, account, seeded trust and the absence of any send-keys answer
+(stub claude, real tmux); the folder's CLAUDE.md and permissions; the role run against a scratch home; wrapper
+refusals (roots, links, `--here`); the relayed header and `--report-to ''`; bypass only through agent-manager; `--group
+auto` with a stub delegate; the idle-only restart; the units and plists on both systems; and the smoke check. Each
+guard is also removed in a copy to show its test fails without it.

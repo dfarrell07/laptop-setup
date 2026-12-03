@@ -1,0 +1,160 @@
+---
+# roles/claude/tasks/agent_manager.yml — the machine manager (docs/agent-manager.md): the claude/manager getty pair's
+# account home, its folder (CLAUDE.md, permissions, prompts), the agent-manager wrapper and its upkeep timers.
+# agent_getty.yml runs the pair itself; the macOS timers are in main.yml's launchd agent list.
+
+# Untagged on purpose, like the role's other input guards: these paths go into a script, units and permission rules.
+- name: Assert the machine manager's paths are plain
+  ansible.builtin.assert:
+    that:
+      - agent_manager_dir is string and agent_manager_dir is match('^/[A-Za-z0-9._/-]+\Z')
+      - "'/../' not in (agent_manager_dir ~ '/') and '/./' not in (agent_manager_dir ~ '/')"
+      - agent_manager_dir | regex_replace('/+$', '') != ansible_facts['user_dir'] | regex_replace('/+$', '')
+      - agent_manager_home is match('^' ~ (ansible_facts['user_dir'] | regex_escape) ~ '/\.claude-[a-z0-9][a-z0-9-]*\Z')
+      - agent_manager_home not in _claude_instances | default([]) + [claude_personal2_config_dir]
+      - agent_manager_roots is sequence and agent_manager_roots is not string and agent_manager_roots | length > 0
+      - agent_manager_roots | reject('match', '^(/|~/)[A-Za-z0-9._/-]*\Z') | list | length == 0
+      - agent_manager_roots | select('search', '(^|/)\.\.?(/|$)') | list | length == 0
+      - agent_manager_roots | map('regex_replace', '/+$', '') | select('in', ['', '~']) | list | length == 0
+    fail_msg: >-
+      agent_manager_dir must be a plain absolute path other than the home directory, agent_manager_home a
+      {{ ansible_facts['user_dir'] }}/.claude-<name> home of its own (not one of the Claude instances), and
+      agent_manager_roots a non-empty list of plain absolute or ~/ paths below / and ~ (got {{ agent_manager_roots }}).
+
+- name: Set whether the machine manager runs here
+  ansible.builtin.set_fact:
+    _manager_on: "{{ 'claude/manager' in agent_getty_pairs }}"
+    _manager_state: "{{ ansible_facts['user_dir'] }}/.local/state/agent-manager"
+    _manager_units: [agent-manager-upkeep.service, agent-manager-upkeep.timer, agent-start-reap.service,
+                     agent-start-reap.timer]
+
+- name: Machine manager files
+  when: _manager_on
+  block:
+    - name: Create the machine manager's home, folder and state directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - "{{ agent_manager_home }}"
+        - "{{ agent_manager_dir }}"
+        - "{{ agent_manager_dir }}/.claude"
+        - "{{ agent_manager_dir }}/prompts"
+        - "{{ _manager_state }}"
+
+    # The instance policy (deny lists, hooks, temp dir) in its user settings, with dontAsk as its default mode and
+    # Remote Control on at start; no plugins and no user CLAUDE.md, unlike the owner's instances
+    - name: Merge the security policy into the machine manager's settings.json
+      ansible.builtin.command:
+        argv: >-
+          {{ [ansible_facts.get('python', {}).get('executable', 'python3'), '-I', '-c',
+              lookup('ansible.builtin.file', role_path ~ '/files/merge-claude-settings.py'),
+              item ~ '/settings.json', '--defaults', {'remoteControlAtStartup': true} | to_json,
+              '--retire', claude_retired_deny | to_json]
+             + (['--check'] if ansible_check_mode else []) }}
+        stdin: "{{ lookup('ansible.builtin.template', 'settings-policy.json.j2') }}"
+      vars:
+        claude_default_mode: dontAsk
+      loop: ["{{ agent_manager_home }}"]
+      register: _manager_settings
+      changed_when: _manager_settings.stdout | trim == 'changed'
+      check_mode: false
+
+    - name: Deploy the machine manager's CLAUDE.md and permissions
+      ansible.builtin.template:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        mode: "0600"
+      loop:
+        - {src: agent-manager-CLAUDE.md.j2, dest: "{{ agent_manager_dir }}/CLAUDE.md"}
+        - {src: agent-manager-settings.local.json.j2, dest: "{{ agent_manager_dir }}/.claude/settings.local.json"}
+      loop_control:
+        label: "{{ item.dest | basename }}"
+
+    - name: Deploy agent-manager
+      ansible.builtin.template:
+        src: agent-manager.j2
+        dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-manager"
+        mode: "0755"
+
+    # make verify's agent-manager check compares the folder's files with what this run wrote
+    - name: Read the checksums of the machine manager's folder files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        checksum_algorithm: sha256
+      loop:
+        - "{{ agent_manager_dir }}/CLAUDE.md"
+        - "{{ agent_manager_dir }}/.claude/settings.local.json"
+      register: _manager_sums
+
+    - name: Record the checksums of the machine manager's folder files
+      ansible.builtin.copy:
+        content: |
+          {% for file in _manager_sums.results if file.stat.exists %}
+          {{ file.stat.checksum }}  {{ file.item }}
+          {% endfor %}
+        dest: "{{ _manager_state }}/files.sha256"
+        mode: "0600"
+
+- name: Remove agent-manager (no claude/manager pair)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ ansible_facts['user_dir'] }}/.local/bin/agent-manager"
+    - "{{ _manager_state }}/files.sha256"
+  when: not _manager_on
+
+- name: Machine manager upkeep timers (Linux)
+  when:
+    - is_linux
+    - not (system_is_container)
+  block:
+    - name: Deploy the machine manager upkeep units (Linux)
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/{{ item }}"
+        mode: "0644"
+      loop: "{{ _manager_units }}"
+      register: _manager_unit_files
+      when: _manager_on
+
+    - name: Enable the machine manager upkeep timers (Linux)
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        scope: user
+        enabled: true
+        state: started
+        daemon_reload: "{{ _manager_unit_files is changed }}"
+      loop: [agent-manager-upkeep.timer, agent-start-reap.timer]
+      register: _manager_timers
+      ignore_errors: true  # no user manager (an SSH run without linger): the next run with one enables them
+      when:
+        - _manager_on
+        - not (ansible_check_mode and _manager_unit_files is changed)
+
+    - name: Warn if a machine manager upkeep timer could not be enabled (Linux)
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: {{ item.item }}: {{ item.msg | default('no user manager') }}. Run: systemctl --user daemon-reload &&
+          systemctl --user enable --now {{ item.item }}
+      loop: "{{ _manager_timers.results | default([]) | selectattr('failed', 'defined') | selectattr('failed') | list }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Stop the machine manager upkeep timers (no claude/manager pair)
+      ansible.builtin.command:
+        argv: [systemctl, --user, disable, --now, "{{ item }}"]
+      loop: [agent-manager-upkeep.timer, agent-start-reap.timer]
+      register: _manager_timers_off
+      changed_when: _manager_timers_off.rc == 0 and 'Removed' in _manager_timers_off.stderr
+      failed_when: false
+      when: not _manager_on
+
+    - name: Remove the machine manager upkeep units (no claude/manager pair)
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/{{ item }}"
+        state: absent
+      loop: "{{ _manager_units }}"
+      when: not _manager_on

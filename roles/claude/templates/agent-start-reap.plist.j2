@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- {{ ansible_managed }} -->
+<!-- Daily agent-start reap, the macOS counterpart of agent-start-reap.timer (docs/agent-manager.md). A run missed
+     while the Mac slept starts when it wakes. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.{{ dotfiles_github_user | e }}.claude-agent-reap</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>{{ ansible_facts['user_dir'] | e }}/.local/bin/agent-start</string>
+    <string>reap</string>
+    <string>--older-than</string>
+    <string>12h</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>{{ ansible_facts['user_dir'] | e }}/.local/bin:{{ ansible_facts['user_dir'] | e }}/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>WorkingDirectory</key>
+  <string>{{ ansible_facts['user_dir'] | e }}</string>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>5</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+  <key>StandardErrorPath</key>
+  <string>{{ ansible_facts['user_dir'] | e }}/Library/Logs/agent-start-reap.log</string>
+  <key>ProcessType</key>
+  <string>Background</string>
+</dict>
+</plist>

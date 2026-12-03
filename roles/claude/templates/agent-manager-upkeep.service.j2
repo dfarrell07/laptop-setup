@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+# The machine manager's daily restart (docs/agent-manager.md): from 04:00, each hourly run restarts
+# agent-getty@claude-manager once the manager shows idle in claude agents --json. Run now: systemctl --user start
+# agent-manager-upkeep
+[Unit]
+Description=Restart the machine manager once a day while it is idle
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/bin/bash %h/.local/bin/agent-manager upkeep

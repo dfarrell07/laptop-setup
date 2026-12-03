@@ -58,6 +58,7 @@ rollout_catalog:
       - claude-project-modes
       - claude-cross-session-inbound
       - agent-getty
+      - agent-manager
       - agent-config-sync
       - personal2-homes
       - browser-cli

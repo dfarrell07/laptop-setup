@@ -58,6 +58,8 @@ manager.
   daemon's own output (such as "not logged in") goes to `agent-getty-<pair>-daemon.log` in `~/Library/Logs` (macOS)
   or `~/.local/state/agent-getty` (Linux).
 - Replaces `claude_orchestrator_*` and `claude-orchestrator.service` (default off): the role removes the old unit.
+- `claude/manager` is a pair of its own kind: an interactive Claude session with Remote Control, in its own account
+  home and folder, that starts agents for the owner. It answers no prompts. See [agent-manager](agent-manager.md).
 
 ## Not possible yet
 
