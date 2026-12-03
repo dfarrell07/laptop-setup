@@ -18,16 +18,18 @@ import sys
 import time
 
 
-# Seconds of test time per suite, summed over its split pieces: what make test-scripts printed in CI (the three
+# Seconds of test time per suite, summed over its split pieces: medians of what make test-scripts printed in CI (the
 # Script Tests slices, four commands at once on a 4-CPU runner). They balance --shard and order the start; a suite
-# missing here counts DEFAULT_WEIGHT and still runs.
+# missing here counts DEFAULT_WEIGHT and still runs. Refresh them when a suite is added or grows.
 WEIGHTS = {
-    'test-laptop-migration.py': 411, 'test-config-parser.py': 380, 'test-ansible-input-guards.py': 309,
-    'test-workstation-audit.py': 264, 'test-rendered-configs.py': 202, 'test-aerospace-terminal.py': 132,
-    'test-repos-dnf.py': 120, 'test-agent-config-sync.py': 101, 'test-agent-getty.py': 79, 'test-git-repos.py': 66,
-    'test-chrome.py': 64, 'test-auto-updates.py': 63, 'test-vault-shared.py': 61, 'test-checkout-guard.py': 59,
-    'test-smoke-test.py': 52, 'test-vault-merge.py': 43, 'test-chrome-bookmarks-curated.py': 24, 'test-rollout.py': 23,
-    'test-claude-privacy.py': 20, 'test-chrome-bookmarks-install.py': 19,
+    'test-laptop-migration.py': 798, 'test-ansible-input-guards.py': 405, 'test-browser-cli.py': 352,
+    'test-config-parser.py': 266, 'test-repos-dnf.py': 244, 'test-aerospace-terminal.py': 234,
+    'test-workstation-audit.py': 230, 'test-rendered-configs.py': 194, 'test-vault-shared.py': 131,
+    'test-agent-config-sync.py': 116, 'test-chrome.py': 99, 'test-agent-getty.py': 86, 'test-git-repos.py': 68,
+    'test-smoke-test.py': 63, 'test-auto-updates.py': 55, 'test-vault-merge.py': 45,
+    'test-chrome-bookmarks-curated.py': 41, 'test-checkout-guard.py': 40, 'test-rollout.py': 38,
+    'test-claude-privacy.py': 28, 'test-ssh-known-hosts.py': 20, 'test-chrony-template.py': 17,
+    'test-chrome-bookmarks-install.py': 15,
 }
 DEFAULT_WEIGHT = 10
 
