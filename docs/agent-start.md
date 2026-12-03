@@ -48,6 +48,10 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
   A Claude session is also asked to message `--report-to` (default: the caller's `CLAUDE_CODE_BRIDGE_SESSION_ID`, a
   `session_…` id, which SendMessage accepts when it appears in the session's own prompt; not tried end to end). A
   coordinator can instead wait with SendMessage's `notify_when_idle`.
+- **Claude in Chrome:** `--chrome` (with `--pair claude/personal` only: the extension is signed in to the personal
+  Claude account) starts Claude with `--chrome`, so it acts in the agents Chrome profile; open Chrome there first
+  with `chrome-agents`. Refused where `chrome-agents --policy` says to ask first (`agents_chrome_ask_first`, true on
+  personal machines by default); [chrome.md](chrome.md#agents-and-the-browser).
 - **Remote Control:** Claude sessions register when the home's `remoteControlAtStartup` is on, as `run` reports.
   `claude/work` runs on Vertex without it: reach it with `agent-start attach` or a cross-session message. agy has its
   own `--remote-control` flag, which agent-start does not pass.

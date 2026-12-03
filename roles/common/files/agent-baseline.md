@@ -60,5 +60,6 @@
   when `~/drive/README.md` exists, follow it.
 - Browse public pages, localhost and test accounts with `playwright-cli` if installed (as a
   subagent, `-s=<task>`), and `close` the session after; cut `snapshot` by `--depth`, a ref
-  or `find` (full pages cost 10-25k tokens). Never sign in to the user's real accounts; for
-  those, ask the user for a Claude in Chrome session (`cper --chrome`).
+  or `find` (full pages cost 10-25k tokens). Real accounts: only Claude in Chrome in the
+  agents Chrome profile; `chrome-agents --policy` says whether to ask first here. Always
+  confirm sends, payments, terms and signatures with the user.

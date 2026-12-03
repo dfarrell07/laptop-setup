@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Managed by laptop-setup (roles/claude/tasks/chrome_agents.yml); edits are overwritten each run. docs/chrome.md.
 """chrome-agents [URL...]: open Google Chrome in the agents' profile, where Claude in Chrome is installed.
+chrome-agents --policy: print this machine's rule for agents using that profile.
 
 The profile is the one whose display name in Chrome's Local State (profile.info_cache) is PROFILE_NAME, so a profile
 made in Chrome's UI ("Profile 3") is reused; with none, the directory Agents, which Chrome creates on first use. Two
@@ -14,6 +15,15 @@ import sys
 
 PROFILE_NAME = {{ agents_chrome_profile_name | to_json }}
 FALLBACK_DIRECTORY = 'Agents'
+# agents_chrome_context and agents_chrome_ask_first; anything but a clear false asks first
+CONTEXT = {{ agents_chrome_context | to_json }}
+ASK_FIRST = {{ 'False' if agents_chrome_ask_first | string | lower in ['false', 'no', '0'] else 'True' }}
+
+
+def policy():
+    if ASK_FIRST:
+        return '%s profile: ask the owner before using it' % CONTEXT
+    return '%s profile: use without asking; confirm sends, payments, terms and signatures with the owner first' % CONTEXT
 
 
 def fail(message, code=1):
@@ -51,6 +61,9 @@ def profile_directory(directory, name):
 
 
 def main(argv, platform=sys.platform):
+    if list(argv) == ['--policy']:
+        print(policy())
+        return
     if any(arg.startswith('-') for arg in argv):
         fail('takes only URLs; it passes Chrome no flags (never remote debugging or automation)', 2)
     flag = '--profile-directory=' + profile_directory(data_dir(platform), PROFILE_NAME)

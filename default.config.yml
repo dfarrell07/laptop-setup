@@ -732,6 +732,9 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     profile is signed in to your work accounts; personal: no work account in it
 #   agents_chrome_work_domains: []              (roles/claude/defaults) — email domains of your work accounts, e.g.
 #     [example.com]; set them here in config.yml (work context: the check warns while empty)
+#   agents_chrome_ask_first: false              (roles/claude/defaults; true when agents_chrome_context is personal) —
+#     whether agents ask you before using the agents profile (chrome-agents --policy; agent-start --chrome refuses
+#     when true); sends, payments, terms and signatures are confirmed with you either way
 
 # Wider workstation audit additions:
 #   packages_extra_dnf: []             (roles/packages/defaults) — additive; e.g. [ccache, git-review, openssl-devel]

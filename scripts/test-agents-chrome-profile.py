@@ -299,7 +299,8 @@ def play(home, workdir, **variables):
              {'ansible.builtin.copy': {
                  'dest': str(workdir / 'vars.json'), 'mode': '0600',
                  'content': '{{ {"name": agents_chrome_profile_name, "context": agents_chrome_context, '
-                            '"domains": agents_chrome_work_domains} | to_json }}'}}]
+                            '"domains": agents_chrome_work_domains, '
+                            '"ask_first": agents_chrome_ask_first | bool} | to_json }}'}}]
     playbook = workdir / 'play.yml'
     playbook.write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': False, 'tasks': tasks,
                                          'vars': {'ansible_facts': {'user_dir': str(home)}, **variables}}]))
@@ -323,11 +324,28 @@ class RoleTests(Base):
         self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
         return seen if ok else result.stdout
 
+    def policy(self):
+        result = subprocess.run([sys.executable, '-I', str(self.home / '.local/bin/chrome-agents'), '--policy'],
+                                capture_output=True, text=True, env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
     def test_defaults_per_profile_and_validation(self):
-        self.assertEqual(self.run_play(profile='work'), {'name': 'Agents', 'context': 'work', 'domains': []})
-        self.assertEqual(self.run_play(profile='personal')['context'], 'personal')
+        self.assertEqual(self.run_play(profile='work'),
+                         {'name': 'Agents', 'context': 'work', 'domains': [], 'ask_first': False})
+        self.assertEqual(self.policy(), 'work profile: use without asking; confirm sends, payments, terms and '
+                                        'signatures with the owner first\n')
+        self.assertEqual(self.run_play(profile='personal'),
+                         {'name': 'Agents', 'context': 'personal', 'domains': [], 'ask_first': True})
+        self.assertEqual(self.policy(), 'personal profile: ask the owner before using it\n')
         self.assertEqual(self.run_play()['context'], 'work')  # no profile: the role's fallback, work
-        self.assertEqual(self.run_play(profile='personal', agents_chrome_context='work')['context'], 'work')
+        self.assertEqual(self.run_play(profile='personal', agents_chrome_context='work'),
+                         {'name': 'Agents', 'context': 'work', 'domains': [], 'ask_first': False})
+        # the owner can make a work machine ask first, or (his call) a personal one not
+        self.assertTrue(self.run_play(profile='work', agents_chrome_ask_first=True)['ask_first'])
+        self.assertEqual(self.policy(), 'work profile: ask the owner before using it\n')
+        self.assertFalse(self.run_play(profile='personal', agents_chrome_ask_first='no')['ask_first'])
+        self.assertIn('personal profile: use without asking', self.policy())
         self.assertEqual(self.run_play(agents_chrome_work_domains=['Example.COM', 'corp.example.org'])['domains'],
                          ['Example.COM', 'corp.example.org'])
         launcher = self.home / '.local/bin/chrome-agents'
@@ -335,7 +353,8 @@ class RoleTests(Base):
         for bad in [{'agents_chrome_context': 'both'}, {'agents_chrome_work_domains': 'example.com'},
                     {'agents_chrome_work_domains': ['alice@example.com']}, {'agents_chrome_work_domains': ['']},
                     {'agents_chrome_work_domains': [{'d': 'example.com'}]},
-                    {'agents_chrome_profile_name': ''}, {'agents_chrome_profile_name': 'A\nB'}]:
+                    {'agents_chrome_profile_name': ''}, {'agents_chrome_profile_name': 'A\nB'},
+                    {'agents_chrome_ask_first': 'sometimes'}, {'agents_chrome_ask_first': ''}]:
             with self.subTest(bad=bad):
                 self.assertIn('agents_chrome_context work or personal', self.run_play(ok=False, **bad))
 
@@ -416,7 +435,8 @@ class LauncherTests(Base):
 
     def test_flags_are_refused(self):
         for args in [['--remote-debugging-port=9222'], ['https://example.com/', '--enable-automation'],
-                     ['-incognito'], ['--profile-directory=Default']]:
+                     ['-incognito'], ['--profile-directory=Default'], ['--policy', 'https://example.com/'],
+                     ['https://example.com/', '--policy']]:
             for platform in ['linux', 'darwin']:
                 with self.subTest(args=args, platform=platform):
                     result, calls = self.launch(*args, platform=platform)
@@ -429,6 +449,23 @@ class LauncherTests(Base):
                                 env={'HOME': str(self.home), 'PATH': str(self.bin)})
         self.assertEqual(result.returncode, 1)
         self.assertIn('google-chrome is not installed', result.stderr)
+
+
+class BaselineTests(unittest.TestCase):
+    """The shared agent baseline's line on real accounts: machine-independent, short, and pointing at --policy."""
+
+    def test_real_accounts_line(self):
+        text = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
+        start = text.index('Real accounts:')
+        end = text.index('signatures with the user.', start) + len('signatures with the user.')
+        line_start = text.rindex('\n', 0, start) + 1
+        lines = text[line_start:end].splitlines()
+        self.assertTrue(all(len(line) <= 93 for line in lines), [len(line) for line in lines])
+        rule = ' '.join(line.strip() for line in text[start:end].splitlines())
+        self.assertEqual(rule, 'Real accounts: only Claude in Chrome in the agents Chrome profile; '
+                               '`chrome-agents --policy` says whether to ask first here. Always confirm sends, '
+                               'payments, terms and signatures with the user.')
+        self.assertNotIn('cper --chrome', text)  # the machine's rule comes from --policy, not the baseline
 
 
 if __name__ == '__main__':

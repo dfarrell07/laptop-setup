@@ -11,6 +11,8 @@ WORK_ENV={{ (claude_runtime_config_dir ~ '/work-env') | quote }}
 CODEX_WORK={{ codex_work_config_dir | quote }}
 CODEX_PERSONAL={{ codex_personal_config_dir | quote }}
 MAX={{ agent_start_max_sessions | int }}
+# 0 where the agents Chrome profile may be used without asking (chrome-agents --policy); anything unclear asks first
+CHROME_ASK_FIRST={{ 0 if agents_chrome_ask_first | string | lower in ['false', 'no', '0'] else 1 }}
 TRUST_PY={{ ansible_facts.get('python', {}).get('executable', 'python3') | quote }} # Ansible's own python3
 {% raw %}
 AGY_HOME=$HOME/.gemini # gper's home
@@ -35,7 +37,7 @@ umask 077
 usage() {
 	cat <<'EOF'
 usage: agent-start run --pair HARNESS/ACCOUNT --group work|personal|auto --dir D --name N --prompt-file F
-                       [--mode M] [--here | --no-worktree] [--report-to ADDR]
+                       [--mode M] [--here | --no-worktree] [--report-to ADDR] [--chrome]
        agent-start list | status S | attach S | stop S | reap [--older-than 12h | --ended-only]
 
 run      start the harness in detached tmux in D with the prompt file's text as its first message, and print
@@ -46,6 +48,8 @@ run      start the harness in detached tmux in D with the prompt file's text as 
          --mode      claude: default|acceptEdits|plan|auto|dontAsk; codex: read-only|auto;
                      agy: accept-edits|auto|plan. Default auto. Skipping every check is for the owner's
                      launchers and agent-manager only.
+         --chrome    claude/personal only: start Claude with --chrome (Claude in Chrome, in the agents Chrome
+                     profile; open it with chrome-agents). Refused where chrome-agents --policy says ask first.
          In a git repository D, the session works in a new worktree detached at origin/HEAD (--here: at D's
          HEAD; --no-worktree: in D itself). It writes its summary to $AGENT_RESULT_FILE; a Claude session also
          messages --report-to (default: the caller's $CLAUDE_CODE_BRIDGE_SESSION_ID) when done.
@@ -284,7 +288,7 @@ unlock() {
 }
 
 run() {
-	local pair='' group='' dir='' name='' prompt='' wt=yes here='' report=${CLAUDE_CODE_BRIDGE_SESSION_ID:-} n
+	local pair='' group='' dir='' name='' prompt='' wt=yes here='' report=${CLAUDE_CODE_BRIDGE_SESSION_ID:-} n chrome=''
 	MODE=auto VIA=''
 	refuse_nested ''
 	while [ $# -gt 0 ]; do
@@ -299,6 +303,7 @@ run() {
 		--worktree) wt=yes; shift ;;
 		--no-worktree) wt=''; shift ;;
 		--here) here=1; shift ;;
+		--chrome) chrome=1; shift ;;
 		*) die "unknown option '$1' (agent-start --help)" 2 ;;
 		esac
 	done
@@ -320,6 +325,11 @@ run() {
 	mkdir -p "$STATE" || die "cannot create $STATE"
 	refuse_homes "$dir"
 	if [ "$group" = auto ]; then auto_group "$dir"; group=$GROUP; fi
+	if [ -n "$chrome" ]; then
+		# Claude in Chrome is signed in to the personal Claude account (docs/chrome.md)
+		[ "$pair" = claude/personal ] || die "--chrome needs --pair claude/personal" 2
+		[ "$CHROME_ASK_FIRST" = 0 ] || die "refused: --chrome here needs the owner's go-ahead (chrome-agents --policy)"
+	fi
 	pair_setup "$pair"
 	[ "$pair:$group" != claude/work:personal ] ||
 		die "refused: claude/work (Vertex, work account) does not take --group personal"
@@ -375,6 +385,7 @@ run() {
 		printf 'pair=%s\ngroup=%s\nmode=%s\ndir=%s\nstart=%s\n' "$pair" "$group" "$MODE" "$dir" "$start"
 		printf 'repo=%s\nworktree=%s\nprompt=%s\nreport_to=%s\nstarted=%s\n' "$top" "$wtpath" "$prompt" "$report" "$(date +%s)"
 		[ -z "$VIA" ] || printf 'via=%s\n' "$VIA"
+		printf 'chrome=%s\n' "$chrome"
 	} > "$sdir/meta"
 	# The session's environment, NUL-separated, read by _exec
 	{
@@ -449,7 +460,7 @@ exec_session() {
 # In the session's clean environment: check the request again from the verified state, read the prompt file, run the
 # harness with it as the first message, and record how the harness ended and its last screen
 launch() {
-	local sdir=$1 pair prompt text footer report session rc
+	local sdir=$1 pair prompt text footer report session rc chrome
 	valid_sdir "$sdir" || die "refused: $sdir is not a state directory agent-start made"
 	[ ! -e "$sdir/launched" ] || die "refused: $sdir was launched already"
 	LAUNCH_ERR=$sdir/error
@@ -458,9 +469,14 @@ launch() {
 	pair=$(meta_get "$sdir" pair) MODE=$(meta_get "$sdir" mode) VIA=$(meta_get "$sdir" via)
 	# the manager's bypass sessions were made in a fresh worktree; a state directory naming none is not one of them
 	[ "$VIA" != manager ] || [ -n "$(meta_get "$sdir" worktree)" ] || VIA=''
-	prompt=$(meta_get "$sdir" prompt) report=$(meta_get "$sdir" report_to)
+	prompt=$(meta_get "$sdir" prompt) report=$(meta_get "$sdir" report_to) chrome=$(meta_get "$sdir" chrome)
 	pair_setup "$pair"
 	mode_args
+	case $pair:$chrome:$CHROME_ASK_FIRST in
+	*::*) chrome='' ;;
+	claude/personal:1:0) chrome=--chrome ;;
+	*) die "refused: --chrome is for claude/personal where chrome-agents --policy allows it" ;;
+	esac
 	if [ "$pair" = claude/work ]; then
 		# shellcheck disable=SC1090
 		. "$WORK_ENV" || die "$WORK_ENV failed"
@@ -482,7 +498,7 @@ $footer"
 	LAUNCH_ERR=''
 	# shellcheck disable=SC2086 # MODEARGS: fixed words
 	case $HARNESS in
-	claude) claude $MODEARGS --name "$session" "$text" ;;
+	claude) claude $MODEARGS $chrome --name "$session" "$text" ;;
 	codex) codex $MODEARGS "$text" ;;
 	agy) agy $MODEARGS -i "$text" ;;
 	esac
