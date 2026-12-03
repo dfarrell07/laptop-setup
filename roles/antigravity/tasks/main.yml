@@ -89,7 +89,7 @@
         state: directory
         mode: "0755"
 
-    - name: Install agy {{ _agy_manifest.version }}
+    - name: Install agy {{ _agy_manifest.version | default('(skipped)') }}
       ansible.builtin.copy:
         src: "{{ _agy_staging.path }}/antigravity"
         dest: "{{ antigravity_bin_dir }}/agy"
