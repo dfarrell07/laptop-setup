@@ -44,8 +44,7 @@
 - Never commit a `permissions.defaultMode` (or Codex `approval_policy`) in a repository's
   agent settings, and give autostarted agent sessions an explicit mode flag: a committed mode
   outranks the machine-wide no-prompt default and makes sessions there ask before each step.
-- Start a separate agent session for a task with `agent-start run` (`agent-start --help`):
-  it sets the account, data group and an explicit mode, and gives back a result file.
+- To start another agent session with a task: `agent-start --help`.
 - Keep reusable skills in their owning repositories. Promote verified lessons into
   instructions or tests, linking instead of repeating; keep project facts and publishing
   exceptions local.

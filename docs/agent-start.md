@@ -12,46 +12,66 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h]
 
 ## What a session gets
 
-- **tmux:** a detached session in its own server, `tmux -L agent-start`, named `<pair>-<dir>-<name>` (other
-  characters become `_`). It is not a getty pair's server, since stopping a pair kills its server. On Linux the server
-  runs in its own systemd scope, so it outlives the unit of whoever started it.
+- **tmux:** a detached session in agent-start's own server, on the fixed socket `~/.local/state/agent-start/tmux.sock`
+  (not a getty pair's server, which a pair's stop kills; `TMUX_TMPDIR` and `XDG_STATE_HOME` do not move it). It is
+  named `<pair>-<dir>-<name>` (other characters become `_`). On Linux the server runs in its own systemd scope, so it
+  outlives the unit of whoever started it. Every tmux client runs with the allowlisted environment only, so a new
+  window (C-b c) gets nothing else either.
 - **Account:** the pair's home, as the launchers set it: `claude/personal` (`cper`), `claude/work` (`cwork`'s
-  `work-env`, Vertex), `codex/work` and `codex/personal` (`owork`, `oper`), `agy/personal` (`gper`).
+  `work-env`, Vertex), `codex/work` and `codex/personal` (`owork`, `oper`), `agy/personal` (`gper`). The pair and
+  `--group` are separate: a personal account on work data (`--pair claude/personal --group work`) is the usual case
+  and starts plainly; the group only sets the floor for the session's own delegated runs.
 - **Environment:** built from an allowlist (`HOME`, `PATH`, locale, display, `SSH_AUTH_SOCK` and the like), plus
-  `AGENT_DATA_GROUP` (`--group`), `AGENT_START_DEPTH=1`, `AGENT_START_SESSION`, `AGENT_RESULT_FILE` and, when known,
+  `AGENT_DATA_GROUP` (`--group`), `AGENT_START_DEPTH=1`, `AGENT_START_SESSION`, `AGENT_RESULT_FILE` and, for Claude,
   `AGENT_REPORT_TO`. Nothing else from the caller or the tmux server: no other account's variables, no
   `DELEGATE_DEPTH` (a started session is a root, so it may delegate) and no caller session or messaging variables.
-- **Mode:** an explicit flag, default `auto` (Claude `--permission-mode auto`; Codex `--sandbox workspace-write
-  --ask-for-approval on-request`; agy `--mode=auto`). Bypass (`bypassPermissions`, `danger-full-access`,
-  `dangerously-skip-permissions`) needs `--allow-bypass`: it is for sessions the owner asked for.
-- **Directory:** in a git repository, a new worktree under `~/.local/state/agent-start/worktrees/<session>`, detached
-  at `origin/HEAD` (fetch first if it may be stale), or at the current `HEAD` with `--here`; `--no-worktree` works in
-  `--dir` itself. A worktree of a repository the harness already trusts is trusted too (the role's copy of
-  `agent-trust.py`); any other folder makes the harness ask first, which `run` says, and `agent-start attach` answers.
-- **Prompt:** the file's text, under a fixed first line and with a closing request to write `$AGENT_RESULT_FILE` and
-  message `$AGENT_REPORT_TO`, is the harness's initial-prompt argument (`claude "<prompt>"`, `codex "<prompt>"`, `agy -i
-  "<prompt>"`). The session reads the file as it starts, and `run` returns only after that, so the caller may delete it
-  then. The text is in the harness's own arguments, but never in agent-start's command line, tmux's or the log
+- **Mode:** an explicit flag, default `auto`: Claude `--permission-mode auto`; Codex `--approve-for-me` (its reviewer
+  answers approval requests, in the `workspace-write` sandbox, which has no network by default), or `read-only`
+  (`--sandbox read-only --ask-for-approval never`); agy `--mode=auto`. There is no bypass mode
+  (`bypassPermissions`, `danger-full-access`, `--dangerously-skip-permissions`): sessions that skip every check are
+  for the owner's own launchers and agent-getty.
+- **Directory:** in a git repository, a new worktree at a random path under `~/.local/state/agent-start/worktrees/`,
+  detached at `origin/HEAD` (fetch first if it may be stale), or at the current `HEAD` with `--here`; `--no-worktree`
+  works in `--dir` itself. A worktree of a repository the harness already trusts is trusted too, with the role's copy
+  of `agent-trust.py` run by Ansible's python3, and `stop` takes that trust back; any other folder makes the harness
+  ask first, which `run` says, and `agent-start attach` answers.
+- **Prompt:** the file's text, under a fixed first line and with a closing request to write `$AGENT_RESULT_FILE`, is
+  the harness's initial-prompt argument (`claude "<prompt>"`, `codex "<prompt>"`, `agy -i "<prompt>"`). The session
+  reads the file as it starts, and `run` returns only after that, so the caller may delete it then. The text is in the
+  harness's own arguments, but never in agent-start's command line, tmux's or the log
   (`~/.local/state/agent-start/agent-start.log`), which names the file only. The limit is 100 kB: pass paths, not
   content.
+- **Result:** `AGENT_RESULT_FILE` is `~/.local/state/agent-start/results/<session>.md`, which `stop` and `reap` keep.
+  A Claude session is also asked to message `--report-to` (default: the caller's `CLAUDE_CODE_BRIDGE_SESSION_ID`, a
+  `session_…` id, which SendMessage accepts when it appears in the session's own prompt; not tried end to end). A
+  coordinator can instead wait with SendMessage's `notify_when_idle`.
 - **Remote Control:** Claude sessions register when the home's `remoteControlAtStartup` is on, as `run` reports.
-  `claude/work` runs on Vertex without it: reach it with `agent-start attach` or a cross-session message.
+  `claude/work` runs on Vertex without it: reach it with `agent-start attach` or a cross-session message. agy has its
+  own `--remote-control` flag, which agent-start does not pass.
 
-`--report-to` defaults to the caller's `CLAUDE_CODE_SESSION_ID`. `stop` ends the session, removes its worktree when it
-has no changes and its `HEAD` is on a branch (otherwise keeps it and says so), and moves `result.md` to
-`~/.local/state/agent-start/results/`. `reap` stops sessions that ended, wrote a result, or were idle longer than
-`--older-than` (default 12 h); nothing runs it on a timer.
+When the harness exits, the session records its exit code and last screen (`screen.log` in its state directory, which
+can hold whatever the screen showed); `status` shows both, and `run` reports a harness that exits at once. `stop` ends
+the session and removes its worktree only when it is the session's own random path, the session's state is unchanged
+since `run`, the worktree has no changes and its `HEAD` is on a branch; otherwise it keeps it and says so. `reap`
+stops sessions whose harness exited or that ended, ones that wrote a result and then idled 10 minutes, and ones idle
+longer than `--older-than` (default 12 h); a result file alone never ends a session, and nothing runs `reap` on a
+timer. A tmux server that cannot be reached is an error, never "ended".
 
 ## Refusals
 
 - **Nesting:** `run`, `stop` and `reap` refuse when `DELEGATE_DEPTH` or `AGENT_START_DEPTH` is set, or when the
-  working directory or `--dir` is in delegate's runs (`~/.cache/delegate/runs`). delegate's `nodelegate/` shim also
-  hides the command from its children.
+  working directory or `--dir` is in delegate's runs (`~/.cache/delegate/runs`); delegate's `nodelegate/` shim also
+  hides the command from its children. These are guardrails against mistakes, not a security boundary: the same user
+  can unset the variables or call the script by path.
 - **Accounts:** a personal2 pair (another person's account), an unknown pair, and a pair whose home or harness is
   missing are refused. So are `claude/work` and `codex/work` on a machine whose `machine.json` says `profile:
   personal` (missing means work), `claude/work` without its `work-env`, and `claude/work` with `--group personal`.
-- **Requests:** a missing `--dir`, a name in use (running, or not yet stopped), more than `agent_start_max_sessions`
-  (default 4) running, and an unknown or unallowed mode.
+- **Requests:** a missing `--dir`, a `--dir` inside an agent home (`~/.claude*`, `~/.codex*`, `~/.gemini*`) or
+  `~/.config/laptop-setup`, a name in use (running, or not yet stopped), more than `agent_start_max_sessions`
+  (default 4) running (counted under a lock, so parallel runs cannot pass it together), and an unknown mode.
+- **Tampering:** the pane runs `agent-start _exec <state dir>`, which launches only a directory `run` made: directly
+  under the state directory, the user's own, mode 0700, not a link, with `meta` and `env` matching the digest `run`
+  wrote, and not launched before. The mode is checked again there against the same allowlist.
 
 ## Starting on another machine
 
@@ -61,6 +81,7 @@ and gives it the task, or a session there gets a cross-session message asking it
 
 ## Verification
 
-`scripts/test-agent-start.py` runs the rendered script against stub harnesses on a private tmux socket: every refusal,
-the environment, the prompt's path through argv and the log, names, worktrees and trust, list, status, stop and reap,
-and the Linux and macOS start paths. `make smoke-test` reports `agent-start` (WARN while it is missing or broken).
+`scripts/test-agent-start.py` runs the rendered script against stub harnesses on its own tmux socket: every refusal,
+the environment of the session and of the tmux server, the prompt's path through argv and the log, names, worktrees
+and trust, the cap under parallel runs, tampered state, list, status, stop and reap, and the Linux and macOS start
+paths. `make smoke-test` reports `agent-start` (WARN while it is missing or broken).
