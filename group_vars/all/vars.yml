@@ -36,6 +36,9 @@ codex_personal2_enabled: "{{ profile | default('work') == 'personal' }}"
 # owners whose repos are personal (default: your own login).
 agent_work_orgs: []
 agent_personal_owners: "{{ [dotfiles_github_user] if dotfiles_github_user | default('CHANGE_ME') != 'CHANGE_ME' else [] }}"
+# Which of your accounts delegate may hand work data to on this machine (machine.json work_delegation): work accounts, or
+# your own personal ones (never personal2, another person's). Personal machines default to personal.
+agent_work_delegation: "{{ 'personal' if profile | default('work') == 'personal' else 'work' }}"
 
 # Atlassian API token for acli (Jira; any profile with acli_site set); passed to `acli <product> auth login --token` on stdin only
 acli_api_token: "{{ vault_acli_api_token | default('') }}"

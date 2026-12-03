@@ -773,8 +773,9 @@ class SmokeAndFactsTests(unittest.TestCase):
         tasks = yaml.safe_load((ROOT / 'roles/common/tasks/main.yml').read_text())
         wanted = [t for t in tasks if t['name'] in ('Assert the data-class owner lists are lists of names',
                                                     'Assert the work source folders are plain names',
+                                                    'Assert the work delegation setting is work or personal',
                                                     'Record the machine profile for runtime tools')]
-        self.assertEqual(len(wanted), 3)
+        self.assertEqual(len(wanted), 4)
         with tempfile.TemporaryDirectory() as directory:
             facts = Path(directory) / '.local/share/laptop-setup'
             facts.mkdir(parents=True)
@@ -791,8 +792,17 @@ class SmokeAndFactsTests(unittest.TestCase):
             result = run(profile='personal', dotfiles_github_user='SomeOne', dotfiles_work_src_dirs=['proj'])
             self.assertEqual(result.returncode, 0, result.stdout[-2000:])
             # a work folder holds work data on a personal machine too (git's work identity is work-machine only)
+            # a personal machine hands work data to the user's own personal accounts unless config says work
             self.assertEqual(written(), {'profile': 'personal', 'work_orgs': [], 'personal_owners': ['someone'],
-                                         'work_dirs': [f'{directory}/src/proj']})
+                                         'work_dirs': [f'{directory}/src/proj'], 'work_delegation': 'personal'})
+            run(profile='personal', agent_work_delegation='work')
+            self.assertEqual(written()['work_delegation'], 'work')
+            run(agent_work_delegation='personal')
+            self.assertEqual(written()['work_delegation'], 'personal')
+            for bad in ('Personal', 'personal2', ''):
+                result = run(agent_work_delegation=bad)
+                self.assertNotEqual(result.returncode, 0, bad)
+                self.assertIn('agent_work_delegation must be work or personal', result.stdout, bad)
             # a folder name git's includeIf and work_dirs would both mangle (foo.bar -> foobar) fails the play
             for bad in ['bad dir;', 'foo.bar', '..', 'a/b']:
                 result = run(dotfiles_github_user='SomeOne', dotfiles_work_src_dirs=['proj', bad])
@@ -800,12 +810,13 @@ class SmokeAndFactsTests(unittest.TestCase):
                 self.assertIn('plain folder names', result.stdout, bad)
             run(dotfiles_github_user='SomeOne', dotfiles_work_src_dirs=['proj', 'Other_x'])
             self.assertEqual(written(), {'profile': 'work', 'work_orgs': [], 'personal_owners': ['someone'],
-                                         'work_dirs': [f'{directory}/src/proj', f'{directory}/src/Other_x']})
+                                         'work_dirs': [f'{directory}/src/proj', f'{directory}/src/Other_x'],
+                                         'work_delegation': 'work'})
             self.assertTrue((facts / 'machine.json').read_text().endswith('}\n'))
             orgs = ['Org', 'git.example.com/team', 'GitLab.example.com', 'gitlab.example.com/Group/sub.group']
             result = run(agent_work_orgs=orgs, agent_personal_owners=[], dotfiles_github_user='CHANGE_ME')
             self.assertEqual(written(), {'profile': 'work', 'personal_owners': [], 'work_dirs': [],
-                                         'work_orgs': ['org', 'git.example.com/team', 'gitlab.example.com',
+                                         'work_delegation': 'work', 'work_orgs': ['org', 'git.example.com/team', 'gitlab.example.com',
                                                        'gitlab.example.com/group/sub.group']})
             # an unset login is not an owner
             run(dotfiles_github_user='CHANGE_ME')
