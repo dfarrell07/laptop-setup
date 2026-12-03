@@ -92,8 +92,9 @@ class AgentConfigSyncTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
         return result
 
-    def plays(self, codex=True, antigravity=True):
+    def plays(self, codex=True, antigravity=True, run_sync=True):
         home = str(self.home)
+        sync = [SYNC_TASK] if run_sync else []  # without it, only what the templates render
         common = {'ansible_facts': {'user_dir': home, 'system': 'Linux', 'user_uid': 'none'}, 'is_macos': False,
                   'ansible_managed': 'Ansible managed — do not edit', 'dotfiles_github_user': 'fixture-owner',
                   'agent_config_sync_url': 'file://' + str(self.origin), 'codex_enabled': codex,
@@ -105,18 +106,18 @@ class AgentConfigSyncTests(unittest.TestCase):
                 Path(path).mkdir(mode=0o700, exist_ok=True)
         plays = [{'hosts': 'localhost', 'gather_facts': False,
                   'vars': dict(common, role_path=str(ROOT / 'roles/claude'), _claude_instances=self.homes['claude']),
-                  'tasks': tasks_named('claude', ['Deploy instance CLAUDE.md', SYNC_TASK])}]
+                  'tasks': tasks_named('claude', ['Deploy instance CLAUDE.md'] + sync)}]
         if codex:
             plays.append({'hosts': 'localhost', 'gather_facts': False,
                           'vars': dict(common, role_path=str(ROOT / 'roles/codex'),
                                        codex_work_config_dir=self.homes['codex'][0],
                                        codex_personal_config_dir=self.homes['codex'][1]),
-                          'tasks': tasks_named('codex', ['Deploy global Codex working agreements', SYNC_TASK])})
+                          'tasks': tasks_named('codex', ['Deploy global Codex working agreements'] + sync)})
         if antigravity:
             plays.append({'hosts': 'localhost', 'gather_facts': False,
                           'vars': dict(common, role_path=str(ROOT / 'roles/antigravity'),
                                        antigravity_gemini_homes=self.homes['antigravity']),
-                          'tasks': tasks_named('antigravity', ['Deploy global Antigravity working agreements', SYNC_TASK])})
+                          'tasks': tasks_named('antigravity', ['Deploy global Antigravity working agreements'] + sync)})
         return plays
 
     def apply(self, **kwargs):
@@ -169,14 +170,15 @@ class AgentConfigSyncTests(unittest.TestCase):
                             part)
 
     def test_sync_matches_the_templates_then_follows_main(self):
-        rendered = self.apply()
+        rendered = self.apply(run_sync=False)  # the templates' bytes
+        applied = self.apply()
         # The apply ran the sync once, so the status describes this apply rather than the last hourly run. It applied
-        # the real checkout, not the stand-in main, so that run flagged it stale; the templates' output is the rest
+        # the real checkout, not the stand-in main, so that run flagged it stale; before the note it is the templates'
         self.assertRegex(self.status(), r'^stale [0-9a-f]{40} 5 targets')
         note = b'\n\n## Machine state\n'
-        for path, content in rendered.items():
+        for path, content in applied.items():
             self.assertIn(note, content, path)
-            rendered[path] = content[:content.index(note)] + b'\n'
+            self.assertEqual(content[:content.index(note)] + b'\n', rendered[path], path)
         conf = (self.sync_dir / 'sync.conf').read_text()
         self.assertIn('url=file://' + str(self.origin) + '\n', conf)
         self.assertIn('header=Ansible managed — do not edit\n', conf)
