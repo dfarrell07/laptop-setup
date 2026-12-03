@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import importlib.util
+import io
 import os
 from pathlib import Path
 import pty
@@ -502,6 +503,30 @@ class CheckoutTests(unittest.TestCase):
             self.assertEqual(len(found), 1, found)
             self.assertIn('inventory outside the checkout', found[0])
         self.assertEqual(self.check(inventories=('inventory', 'localhost,')), ([], []))
+
+    def test_head_behind_or_off_origin_main_is_noted(self):
+        def note(setup):
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                make_checkout(root, TRACKED)
+                setup(root)
+                with mock.patch('sys.stderr', new_callable=io.StringIO) as err:
+                    parser._warn_unpublished(parser._git_runner(root))
+                return err.getvalue()
+
+        def behind(root):
+            commit(root, {'scripts/new.py': 'x = 2\n'})
+            git(root, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+            git(root, 'reset', '-q', '--hard', 'HEAD~1')
+        self.assertIn('1 commit(s) behind origin/main', note(behind))
+        self.assertIn('make pull', note(behind))
+        self.assertEqual(note(lambda root: git(root, 'update-ref', 'refs/remotes/origin/main', 'HEAD')), '')
+
+        def ahead(root):
+            git(root, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+            commit(root, {'scripts/new.py': 'x = 2\n'})
+        self.assertIn('is not on origin/main', note(ahead))
+        self.assertIn('cannot be compared with origin/main', note(lambda root: None))
 
     def test_this_checkout_passes_the_check_mode(self):
         """The repository (with whatever uncommitted work a gate runs on) passes what syntax checks and Molecule get."""
