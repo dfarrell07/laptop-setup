@@ -599,7 +599,7 @@ class RealParserTests(unittest.TestCase):
                                cwd=self.work, env={'HOME': str(self.home), 'PATH': os.environ['PATH']})
         self.assertEqual(found.returncode, 0, found.stderr)
         daemon = Path(found.stdout.strip())
-        self.assertIn('Library/Caches' if platform == 'darwin' else '.cache', str(daemon))
+        self.assertIn('Library/Caches' if (platform or sys.platform) == 'darwin' else '.cache', str(daemon))
         daemon.mkdir(parents=True, exist_ok=True)
         sockets = Path(tempfile.mkdtemp(dir='/tmp'))
         self.addCleanup(shutil.rmtree, sockets)
