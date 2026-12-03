@@ -21,7 +21,7 @@ class BrewUpdateTests(unittest.TestCase):
                                               packages_brew_autoupdate_interval=interval,
                                               ansible_facts={'user_dir': home})
                     agent = plistlib.loads(content.encode())
-                    self.assertEqual(agent['ProgramArguments'], [prefix + '/bin/brew', 'update'])
+                    self.assertEqual(agent['ProgramArguments'], ['/bin/sh', '-c', 'exec "$0" "$@"', prefix + '/bin/brew', 'update'])
                     self.assertEqual(agent['StartInterval'], interval)
                     self.assertEqual(agent['StandardOutPath'], home + '/.local/state/log/homebrew-update.log')
 

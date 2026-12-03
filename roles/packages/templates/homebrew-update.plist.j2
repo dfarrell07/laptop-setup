@@ -6,6 +6,11 @@
   <string>com.laptop-setup.homebrew-update</string>
   <key>ProgramArguments</key>
   <array>
+    <!-- through Apple's /bin/sh, whose signature never changes: macOS alerts "Background Items Added" again whenever
+         the program a job starts gets a new signature, as an upgraded brew would -->
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>exec "$0" "$@"</string>
     <string>{{ _packages_brew_prefix.stdout | e }}/bin/brew</string>
     <string>update</string>
   </array>
