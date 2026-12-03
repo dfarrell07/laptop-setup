@@ -23,7 +23,9 @@ ASK_FIRST = {{ 'False' if agents_chrome_ask_first | string | lower in ['false', 
 def policy():
     if ASK_FIRST:
         return '%s profile: ask the owner before using it' % CONTEXT
-    return '%s profile: use without asking; confirm sends, payments, terms and signatures with the owner first' % CONTEXT
+    return ('%s profile: use without asking; confirm sends, payments, terms and signatures with the owner first; open '
+            'with `chrome-agents`; start with `agent-start run --pair claude/personal --group %s --chrome`'
+            % (CONTEXT, CONTEXT))
 
 
 def fail(message, code=1):
@@ -64,8 +66,8 @@ def main(argv, platform=sys.platform):
     if list(argv) == ['--policy']:
         print(policy())
         return
-    if any(arg.startswith('-') for arg in argv):
-        fail('takes only URLs; it passes Chrome no flags (never remote debugging or automation)', 2)
+    if any(not arg.strip() or arg.strip().startswith('-') for arg in argv):
+        fail('takes only URLs, none empty; it passes Chrome no flags (never remote debugging or automation)', 2)
     flag = '--profile-directory=' + profile_directory(data_dir(platform), PROFILE_NAME)
     if platform == 'darwin':
         opener = shutil.which('open') or '/usr/bin/open'

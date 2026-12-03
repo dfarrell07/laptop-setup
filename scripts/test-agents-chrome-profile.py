@@ -30,7 +30,8 @@ MACOS_DATA = 'Library/Application Support/Google/Chrome'
 WORK = 'alice.worker@example.com'
 WORK_SUB = 'bob.builder@corp.example.com'
 PERSONAL = 'carol.personal@gmail.com'
-LOCAL_PARTS = ['alice.worker', 'bob.builder', 'carol.personal']
+LOOKALIKE = 'dave.lookalike@notexample.com'  # not a work domain: example.com matches only itself and its subdomains
+LOCAL_PARTS = ['alice.worker', 'bob.builder', 'carol.personal', 'dave.lookalike']
 
 
 def write_json(path, data):
@@ -39,15 +40,17 @@ def write_json(path, data):
 
 
 def chrome(data_dir, profiles, local_state=None):
-    """A fake Chrome user data dir. profiles: {directory: {'name', 'emails', 'cic', 'secure_cic', 'prefs'}}."""
+    """A fake Chrome user data dir. profiles: {directory: {'name', 'emails', 'cic', 'secure_cic', 'prefs'}};
+    'user_name' (Local State only) and 'accounts' (Preferences only) override where the emails go."""
     cache = {}
     for directory, spec in profiles.items():
         emails = spec.get('emails', [])
         info = {'name': spec.get('name', directory)}
-        if emails:
-            info.update(user_name=emails[0], gaia_id='1')
+        user_name = spec.get('user_name', emails[0] if emails else None)
+        if user_name:
+            info.update(user_name=user_name, gaia_id='1')
         cache[directory] = info
-        prefs = {'account_info': [{'email': e, 'gaia': '1', 'full_name': 'x'} for e in emails]}
+        prefs = {'account_info': [{'email': e, 'gaia': '1', 'full_name': 'x'} for e in spec.get('accounts', emails)]}
         if spec.get('cic'):
             prefs['extensions'] = {'settings': {CLAUDE: {'state': 1, 'location': 1}}}
         write_json(data_dir / directory / 'Preferences', spec.get('prefs', prefs))
@@ -198,6 +201,65 @@ class HelperTests(Base):
         chrome(self.home / LINUX_DATA, {}, local_state=state)
         self.assertIn('no Chrome profile named', self.check()[1])
 
+    def test_each_account_source_counts_alone(self):
+        # the work account only in Local State's user_name, then only in Preferences' account_info
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'user_name': WORK, 'accounts': [PERSONAL],
+                                                      'cic': True}})
+        status, detail = self.check()
+        self.assertEqual(status, 'PASS', detail)
+        self.assertIn('work 1 [example.com], other 1 [gmail.com]', detail)
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'user_name': PERSONAL, 'accounts': [WORK],
+                                                      'cic': True}})
+        self.assertEqual(self.check()[0], 'PASS')
+        status, detail = self.check(context='personal')
+        self.assertEqual(status, 'WARN')
+        self.assertIn('personal-only profile has 1 account(s)', detail)
+
+    def test_a_lookalike_domain_is_not_work(self):
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'emails': [LOOKALIKE], 'cic': True}})
+        status, detail = self.check()
+        self.assertEqual(status, 'WARN')
+        self.assertIn('work 0, other 1 [notexample.com]', detail)
+        self.assertEqual(self.check(context='personal')[0], 'PASS')
+
+    def test_claude_extension_only_in_another_profiles_secure_preferences(self):
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'emails': [WORK], 'cic': True},
+                                        'Profile 2': {'name': 'Me', 'secure_cic': True}})
+        status, detail = self.check()
+        self.assertEqual(status, 'WARN')
+        self.assertIn('Claude in Chrome is also installed in Profile 2', detail)
+
+    def test_only_chrome_style_directory_names_are_printed(self):
+        odd = 'Work <b>x'
+        chrome(self.home / LINUX_DATA, {odd: {'name': 'Agents', 'emails': [WORK], 'cic': True},
+                                        'Profile 2': {'name': 'Agents'}})
+        status, detail = self.check()
+        self.assertIn('Profile 2, 1 other profile(s)', detail)
+        self.assertNotIn(odd, detail)
+        chrome(self.home / LINUX_DATA, {odd: {'name': 'Agents', 'emails': [WORK]},
+                                        'Other dir': {'name': 'Me', 'cic': True},
+                                        'Third': {'name': 'You', 'prefs': '{broken'}})
+        status, detail = self.check()
+        self.assertEqual(status, 'WARN')
+        self.assertTrue(detail.startswith("The agents profile ('Agents', work context)"), detail)
+        self.assertIn('also installed in 1 other profile(s)', detail)
+        self.assertIn('cannot read the preferences of 1 other profile(s)', detail)
+        for name in (odd, 'Other dir', 'Third'):
+            self.assertNotIn(name, detail)
+
+    def test_huge_or_deeply_nested_files_are_unreadable(self):
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'emails': [WORK], 'cic': True}})
+        prefs = self.home / LINUX_DATA / 'Profile 1/Preferences'
+        prefs.write_text('[' * 200000 + ']' * 200000)
+        self.assertIn('cannot read its Preferences', self.check()[1])
+        prefs.unlink()
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'emails': [WORK], 'cic': True}})
+        self.assertEqual(self.check()[0], 'PASS')
+        state = self.home / LINUX_DATA / 'Local State'
+        with open(state, 'a') as handle:  # still valid JSON, but over the 64 MiB cap
+            handle.write(' ' * (64 * 1024 * 1024))
+        self.assertIn("cannot read Chrome's Local State", self.check()[1])
+
 
 class SmokeBlockTests(Base):
     """The agents-chrome-profile check inside smoke-test.sh's browser block, on both platforms' paths."""
@@ -334,7 +396,8 @@ class RoleTests(Base):
         self.assertEqual(self.run_play(profile='work'),
                          {'name': 'Agents', 'context': 'work', 'domains': [], 'ask_first': False})
         self.assertEqual(self.policy(), 'work profile: use without asking; confirm sends, payments, terms and '
-                                        'signatures with the owner first\n')
+                                        'signatures with the owner first; open with `chrome-agents`; start with '
+                                        '`agent-start run --pair claude/personal --group work --chrome`\n')
         self.assertEqual(self.run_play(profile='personal'),
                          {'name': 'Agents', 'context': 'personal', 'domains': [], 'ask_first': True})
         self.assertEqual(self.policy(), 'personal profile: ask the owner before using it\n')
@@ -436,12 +499,24 @@ class LauncherTests(Base):
     def test_flags_are_refused(self):
         for args in [['--remote-debugging-port=9222'], ['https://example.com/', '--enable-automation'],
                      ['-incognito'], ['--profile-directory=Default'], ['--policy', 'https://example.com/'],
-                     ['https://example.com/', '--policy']]:
+                     ['https://example.com/', '--policy'], [' --remote-debugging-port=9222'],
+                     ['\t-incognito'], [''], ['https://example.com/', '  ']]:
             for platform in ['linux', 'darwin']:
                 with self.subTest(args=args, platform=platform):
                     result, calls = self.launch(*args, platform=platform)
                     self.assertEqual(result.returncode, 2)
                     self.assertIsNone(calls)
+
+    def test_a_profile_key_that_is_not_a_plain_directory_name_is_refused(self):
+        name = "Agents \"q\" 'x'"
+        for key in ['../escape', 'a/b', '..', '.']:
+            with self.subTest(key=key):
+                state = {'profile': {'info_cache': {key: {'name': name}}}}
+                write_json(self.home / LINUX_DATA / 'Local State', state)
+                result, calls = self.launch()
+                self.assertEqual(result.returncode, 1)
+                self.assertIsNone(calls)
+                self.assertIn('is not a plain name', result.stderr)
 
     def test_missing_chrome(self):
         (self.bin / 'google-chrome').unlink()
@@ -461,10 +536,11 @@ class BaselineTests(unittest.TestCase):
         line_start = text.rindex('\n', 0, start) + 1
         lines = text[line_start:end].splitlines()
         self.assertTrue(all(len(line) <= 93 for line in lines), [len(line) for line in lines])
+        self.assertEqual(len(lines), 3)
         rule = ' '.join(line.strip() for line in text[start:end].splitlines())
         self.assertEqual(rule, 'Real accounts: only Claude in Chrome in the agents Chrome profile; '
-                               '`chrome-agents --policy` says whether to ask first here. Always confirm sends, '
-                               'payments, terms and signatures with the user.')
+                               '`chrome-agents --policy` says whether to ask first (no chrome-agents here: ask). '
+                               'Always confirm sends, payments, terms and signatures with the user.')
         self.assertNotIn('cper --chrome', text)  # the machine's rule comes from --policy, not the baseline
 
 
