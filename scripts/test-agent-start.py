@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -76,7 +77,9 @@ class AgentStartTests(unittest.TestCase):
             'src': str(ROOT / 'roles/claude/templates/agent-start.j2'), 'dest': str(cls.out / dest), 'mode': '0755'},
             'vars': extra} for dest, extra in [('agent-start', {}), ('agent-start-cap2', {'agent_start_max_sessions': 2}),
                                                ('agent-start-ask', {'agents_chrome_ask_first': True}),
-                                               ('agent-start-junk', {'agents_chrome_ask_first': 'maybe'})]]
+                                               ('agent-start-junk', {'agents_chrome_ask_first': 'maybe'}),
+                                               ('agent-start-personal', {'agents_chrome_context': 'personal',
+                                                                         'agents_chrome_ask_first': False})]]
         result = play(cls.out, tasks, {
             'claude_default_config_dir': str(homes / 'claude'), 'claude_work_config_dir': str(homes / 'claude-work'),
             'claude_runtime_config_dir': str(homes / 'runtime'), 'codex_work_config_dir': str(homes / 'codex'),
@@ -268,14 +271,57 @@ class AgentStartTests(unittest.TestCase):
         self.assertEqual(len(argv), 6)
 
     def test_chrome_needs_auto_mode_the_profiles_group_and_no_manager(self):
-        for mode in ('dontAsk', 'default', 'acceptEdits', 'plan', 'bypass', 'bypassPermissions'):
+        for mode in ('dontAsk', 'default', 'acceptEdits', 'plan', 'bypassPermissions'):
             self.refused(self.start(*self.run_args(extra=['--mode', mode, '--chrome'])),
                          'refused: --chrome runs only in --mode auto')
+        # bypass outside agent-manager stops earlier; through it, test_the_managers_bypass_never_gets_chrome
+        self.refused(self.start(*self.run_args(extra=['--mode', 'bypass', '--chrome'])),
+                     'refused: --mode bypass is only for agent-manager')
         # the agents profile on this (work) machine is a work profile
         self.refused(self.start(*self.run_args(group='personal', extra=['--chrome'])),
                      "refused: --chrome needs --group work (the agents Chrome profile's)")
         self.refused(self.start(*self.run_args(extra=['--chrome']), AGENT_START_CALLER='agent-manager'),
                      'refused: --chrome is not for agent-manager sessions')
+
+    def test_chrome_group_follows_the_profiles_context_after_auto_is_resolved(self):
+        # a personal-context profile (here allowed without asking) takes only --group personal
+        self.refused(self.start(*self.run_args(extra=['--chrome']), script='agent-start-personal'),
+                     "refused: --chrome needs --group personal (the agents Chrome profile's)")
+        result = self.start(*self.run_args(group='personal', extra=['--chrome']), script='agent-start-personal')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('--chrome', self.call('claude')[0])
+        self.start('stop', S)
+        # --group auto: delegate's answer is the group the check sees
+        delegate = self.bin / 'delegate'
+        delegate.write_text('#!/bin/sh\necho personal\n')
+        delegate.chmod(0o755)
+        shutil.rmtree(self.home / 'calls', ignore_errors=True)
+        self.refused(self.start(*self.run_args(group='auto', extra=['--chrome'])),
+                     "refused: --chrome needs --group work (the agents Chrome profile's)")
+        delegate.write_text('#!/bin/sh\necho work\n')
+        self.started(group='auto', extra=['--chrome'])
+        argv, env, _ = self.call('claude')
+        self.assertIn('--chrome', argv)
+        self.assertEqual(env['AGENT_DATA_GROUP'], 'work')
+
+    def test_the_managers_bypass_never_gets_chrome(self):
+        manager = self.home / '.local/bin/agent-manager'
+        run = shlex.join(['/bin/bash', str(self.out / 'agent-start'),
+                          *self.run_args(dir=self.repo(), extra=['--mode', 'bypass', '--chrome'])])
+        # exec -a makes the parent look like agent-manager start, as scripts/test-agent-manager.py does
+        result = subprocess.run(['bash', '-c', f'exec -a {shlex.quote(f"/bin/bash {manager} start")} bash -c '
+                                 + shlex.quote(run + '; true')], env=self.env(AGENT_START_CALLER='agent-manager'),
+                                capture_output=True, text=True, cwd=self.work, timeout=60)
+        self.assertIn('refused: --chrome runs only in --mode auto', result.stderr)
+        self.assertFalse((self.home / 'calls').exists())
+        # the same request without --chrome is the manager's bypass session (the faked parent passes)
+        result = subprocess.run(['bash', '-c', f'exec -a {shlex.quote(f"/bin/bash {manager} start")} bash -c '
+                                 + shlex.quote(run.replace(' --chrome', '') + '; true')],
+                                env=self.env(AGENT_START_CALLER='agent-manager'),
+                                capture_output=True, text=True, cwd=self.work, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = self.call('claude')[0]
+        self.assertEqual(argv[:3], ['--permission-mode', 'bypassPermissions', '--no-chrome'])
 
     def forge(self, session, **changes):
         """A copy of a session's state directory, not yet launched, with meta fields changed and the digest redone."""

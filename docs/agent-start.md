@@ -51,10 +51,12 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
 - **Claude in Chrome:** `--chrome` starts Claude with `--chrome`, so it acts in the agents Chrome profile; open
   Chrome there first with `chrome-agents`. Only with `--pair claude/personal` (the extension is signed in to the
   personal Claude account), `--mode auto` (which stops for sends, payments, terms and signatures; never `dontAsk` or
-  a bypass), `--group` equal to the profile's context (`agents_chrome_context`: `--group work` on a work machine),
-  and not from agent-manager. Refused where `chrome-agents --policy` says to ask first (`agents_chrome_ask_first`,
-  true on personal machines by default). `run` and the session's launch both check this. Every other Claude session
-  gets `--no-chrome`, so a home with `claudeInChromeDefaultEnabled: true` cannot load it either;
+  a bypass), `--group` equal to the profile's context (`agents_chrome_context`: `--group work` on a work machine;
+  `--group auto` counts as what `delegate group` resolves it to), and not from agent-manager (`AGENT_START_CALLER`
+  set, or a manager session's recorded `via=manager`). Refused where `chrome-agents --policy` says to ask first
+  (`agents_chrome_ask_first`, true on personal machines by default). `run` and the session's launch both check this,
+  except the caller variable, which only `run` sees. Every other Claude session, the manager's bypass sessions
+  included, gets `--no-chrome`, so a home with `claudeInChromeDefaultEnabled: true` cannot load it either;
   [chrome.md](chrome.md#agents-and-the-browser).
 - **Remote Control:** Claude sessions register when the home's `remoteControlAtStartup` is on, as `run` reports.
   `claude/work` runs on Vertex without it: reach it with `agent-start attach` or a cross-session message. agy has its

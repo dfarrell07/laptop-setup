@@ -336,10 +336,11 @@ class AgentManagerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('session: claude-personal-proj-t1', result.stdout)
         argv, env, cwd = self.call('claude')
-        self.assertEqual(argv[:4], ['--permission-mode', 'bypassPermissions', '--name', 'claude-personal-proj-t1'])
-        body = argv[4].split('):\n\n', 1)[1]
+        self.assertEqual(argv[:5], ['--permission-mode', 'bypassPermissions', '--no-chrome', '--name',
+                                   'claude-personal-proj-t1'])
+        body = argv[-1].split('):\n\n', 1)[1]
         self.assertTrue(body.startswith(HEADER + '\n\nFix the flaky test. ' + MARKER), body)
-        self.assertNotIn('send one message', argv[4])  # --report-to '' although the manager has a bridge id
+        self.assertNotIn('send one message', argv[-1])  # --report-to '' although the manager has a bridge id
         self.assertNotIn('AGENT_REPORT_TO', env)
         self.assertNotIn('AGENT_START_CALLER', env)
         self.assertEqual(env['AGENT_DATA_GROUP'], 'work')
