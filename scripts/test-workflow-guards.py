@@ -222,6 +222,18 @@ class ScriptTestShardTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout.splitlines()
 
+    def test_shard_and_listing_come_only_from_the_command_line(self):
+        """A SHARD or TEST_LIST left in the environment must not turn make gate into one slice or a mere listing."""
+        env = {k: v for k, v in os.environ.items() if k not in ('MAKEFLAGS', 'MFLAGS', 'MAKELEVEL')}
+        suites = "TEST_SCRIPTS='true' 'bash -c true'"
+        for name, value in [('TEST_LIST', '1'), ('SHARD', '2/2')]:
+            with self.subTest(variable=name):
+                result = subprocess.run(['make', '-s', '--no-print-directory', 'test-scripts', suites], cwd=ROOT,
+                                        env=dict(env, **{name: value}), capture_output=True, text=True, timeout=300)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('2/2 passed', result.stdout, 'both suites ran, not a listing or a slice')
+        self.assertEqual(self.listed(suites, 'SHARD=2/2'), ['bash -c true'])
+
     def test_slices_partition_every_command_list(self):
         shard = load_runner().shard
         commands = [f'python3 scripts/test-{n}.py' for n in range(25)] + ['bash x.sh', 'python3 scripts/test-config-parser.py']

@@ -622,13 +622,15 @@ TEST_SCRIPTS := \
 
 # Suites run in parallel (one per CPU; JOBS=1 for serial order); each failure prints its full output. The
 # TEST_SPLIT suites, the slowest, run one process per test method (per class for a class with setUpClass).
-# SHARD=K/N runs slice K of N (CI runs the slices as parallel jobs); TEST_LIST=1 prints the commands instead.
+# SHARD=K/N runs slice K of N (CI runs the slices as parallel jobs); TEST_LIST=1 prints the commands instead. Both count
+# only on the make command line: a stray environment variable must not shrink make gate to a slice or a listing.
 TEST_SPLIT := test-laptop-migration.py test-workstation-audit.py test-ansible-input-guards.py test-config-parser.py \
 	test-rendered-configs.py test-aerospace-terminal.py test-browser-cli.py
 
 test-scripts: .venv
-	.venv/bin/python3 -I scripts/run-tests.py $(addprefix --split ,$(TEST_SPLIT)) $(if $(SHARD),--shard $(SHARD)) \
-		$(if $(TEST_LIST),--list) -- $(TEST_SCRIPTS)
+	.venv/bin/python3 -I scripts/run-tests.py $(addprefix --split ,$(TEST_SPLIT)) \
+		$(if $(filter command line,$(origin SHARD)),--shard $(SHARD)) \
+		$(if $(filter command line,$(origin TEST_LIST)),--list) -- $(TEST_SCRIPTS)
 
 # Local pre-commit gate: lint, syntax-check, check-vars-sync and test-scripts side by side.
 gate: .venv
