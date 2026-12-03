@@ -6,9 +6,11 @@ antigravity_enabled: true
 packages_install_binaries: true  # shared offline switch
 antigravity_manifest_base: https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests
 antigravity_bin_dir: "{{ ansible_facts['user_dir'] }}/.local/bin"
-# Second agy account (gper2, Linux only), opt in per machine. Off by default: an existing ~/.gemini-per2 reads as a
-# configured account to tools that probe agy logins, and a logged-out agy opens a browser sign-in on every call.
-antigravity_personal2_enabled: false
+# Second agy account (gper2, Linux only), another person's: personal machines only (pre_flight_checks refuses it on
+# work, where the claude role deletes ~/.gemini-per2). A personal machine that does not use it sets false in
+# config.yml: an existing ~/.gemini-per2 reads as a configured account to tools that probe agy logins, and a
+# logged-out agy opens a browser sign-in on every call. Authoritative in group_vars/all/vars.yml.
+antigravity_personal2_enabled: "{{ profile | default('work') == 'personal' }}"
 # Homes that get the managed GEMINI.md (shared agent baseline): gper's, and gper2's when enabled (zshrc.j2).
 antigravity_gemini_homes: >-
   {{ [ansible_facts['user_dir'] ~ '/.gemini']

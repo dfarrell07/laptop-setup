@@ -8,8 +8,10 @@
 # encrypted value. common/tasks/pre_flight_checks.yml fails the play if one appears.
 
 # profile: work  # default; set 'personal' on a personal machine (skips work tooling and internal hosts). Only a personal
-# machine gets the personal2 accounts (cper2, gper2, codex personal2: another person's); the common role records the
-# profile in ~/.local/share/laptop-setup/machine.json for runtime tools such as claude-skills' delegate.
+# machine gets the personal2 accounts (cper2, oper2, gper2: another person's); on a work machine the agents chunk
+# DELETES their homes (~/.claude-per2, ~/.codex-personal2, ~/.gemini-per2 and .unused copies; a home holding user
+# data stops the run until personal2_remove_with_data: true). The common role records the profile in
+# ~/.local/share/laptop-setup/machine.json for runtime tools such as claude-skills' delegate.
 desktop_environment: CHANGE_ME  # Linux: sway/i3/gnome; macOS: aerospace; set explicitly before provisioning
 # Sway and i3 configs are managed (rewritten with a config.<timestamp>~ backup); hand edits go in
 # ~/.config/{sway,i3}/config.local, which they include and laptop-setup never touches.
@@ -652,9 +654,10 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   codex_enabled: true                          (roles/codex/defaults)
 #   antigravity_enabled: true                    (roles/antigravity/defaults) — agy for gper/gper2; installed when missing,
 #     then self-updating; packages_install_binaries: false skips it
-#   antigravity_personal2_enabled: false         (roles/antigravity/defaults) — gper2 and its ~/.gemini-per2 home (Linux);
-#     opt in only where that account is signed in: a logged-out home opens a browser sign-in whenever a tool probes it.
-#     Off does not delete an existing ~/.gemini-per2 (smoke check agy-unused-homes warns): after make backup, move it aside
+#   antigravity_personal2_enabled: <profile == personal>  (roles/antigravity/defaults) — gper2 and its ~/.gemini-per2
+#     home (Linux). A personal machine where that account is not signed in sets false (a logged-out home opens a
+#     browser sign-in whenever a tool probes it); off there does not delete ~/.gemini-per2 (smoke check personal2-homes
+#     warns: after make backup, move it aside). Refused on a profile: work machine, whose agents chunk deletes the home
 #   antigravity_model: ""                        (roles/antigravity/defaults) — empty: agy's own default; a display name pins new homes
 #   antigravity_verbosity: low                   (roles/antigravity/defaults) — seed-only
 #   antigravity_trusted_workspaces: []           (roles/antigravity/defaults) — seed-only; per-machine absolute paths
@@ -665,7 +668,13 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   codex_work_reasoning_effort: medium           (roles/codex/defaults)
 #   codex_personal_reasoning_effort: high         (roles/codex/defaults)
 #   claude_personal2_instance_enabled: <profile == personal>  (roles/claude/defaults) — cper2's ~/.claude-per2;
-#     refused on a profile: work machine, like antigravity_personal2_enabled and personal2 agent_getty_pairs
+#     refused on a profile: work machine, like the other personal2 toggles and personal2 agent_getty_pairs
+#   codex_personal2_enabled: <profile == personal>  (roles/codex/defaults) — oper2's ~/.codex-personal2 (another
+#     person's ChatGPT login; personal model and effort); refused on a profile: work machine
+#   personal2_remove_with_data: false            (roles/claude/defaults) — profile: work only. The agents chunk deletes
+#     the personal2 homes and their .unused copies (a symlink: the link only), but stops at one holding conversations,
+#     sessions, memory, history or its own skills, commands or agents (names and sizes, never contents). Copy what is wanted elsewhere
+#     (cp -a; make backup does not cover these homes in full), set true for one run, then remove it. No undo
 #   claude_extra_config_dirs: []                  (roles/claude/defaults) — more Claude config dirs managed like
 #     the others, e.g. [/Users/<you>/.claude-<name>] (Linux: /home/<you>/...) for a second person's login
 #   dotfiles_claude_launcher_args: [--dangerously-skip-permissions]

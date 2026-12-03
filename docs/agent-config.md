@@ -14,9 +14,18 @@ stay private; what the automation does is in the roles and [migration-checklist.
 | Settings, hooks, Codex approval keys, trust | the agents roles | each home | `make apply CHUNK=agents NOSUDO=1` |
 | Browser tool (`playwright-cli`, [chrome.md](chrome.md)) | `roles/claude/files/browser-cli` pin | every agent's shell | reviewed pin bump, then an apply |
 
-Instruction files are `CLAUDE.md` in every managed Claude home, `AGENTS.md` in both Codex homes and agy's `GEMINI.md`;
+Instruction files are `CLAUDE.md` in every managed Claude home, `AGENTS.md` in every Codex home and agy's `GEMINI.md`;
 the hourly sync is described in [auto-updates](auto-updates.md), and its "Machine state" note says when an apply is due.
 Codex and agy have no hook or deny-list equivalent: the baseline is their only shared guidance.
+
+The personal2 accounts (`cper2`'s `~/.claude-per2`, `oper2`'s `~/.codex-personal2`, `gper2`'s `~/.gemini-per2` on
+Linux) are another person's: `claude_personal2_instance_enabled`, `codex_personal2_enabled` and
+`antigravity_personal2_enabled` default to `profile == 'personal'`, so a personal machine gets each home, its managed
+settings and instructions, and its launcher. On `profile: work` pre-flight refuses turning one on, the launchers are not
+rendered, and the agents chunk deletes the three homes and their `.unused` copies (a symlink loses the link only),
+stopping first at a home that holds the owner's data (conversations, history, own skills, commands or agents) until
+`personal2_remove_with_data: true` ([rollout-recovery](rollout-recovery.md): no undo). The Claude settings policy keeps denying the paths everywhere.
+Smoke check `personal2-homes` checks both directions.
 
 ## Findings
 

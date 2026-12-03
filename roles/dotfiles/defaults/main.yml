@@ -114,9 +114,11 @@ claude_default_config_dir: "{{ ansible_facts['user_dir'] }}/.claude"
 claude_runtime_config_dir: "{{ ansible_facts['user_dir'] }}/.config/claude"
 claude_personal2_config_dir: "{{ ansible_facts['user_dir'] }}/.claude-per2"
 claude_personal2_instance_enabled: "{{ profile | default('work') == 'personal' }}"  # mirrors roles/claude/defaults
-antigravity_personal2_enabled: false  # mirrors roles/antigravity/defaults
+antigravity_personal2_enabled: "{{ profile | default('work') == 'personal' }}"  # mirrors roles/antigravity/defaults
+codex_personal2_enabled: "{{ profile | default('work') == 'personal' }}"  # mirrors roles/codex/defaults
 codex_work_config_dir: "{{ ansible_facts['user_dir'] }}/.codex"
 codex_personal_config_dir: "{{ ansible_facts['user_dir'] }}/.codex-personal"
+codex_personal2_config_dir: "{{ ansible_facts['user_dir'] }}/.codex-personal2"  # fallback; mirrors roles/codex/defaults
 # Health records repository: where its `make backup` writes without TO= (HEALTH_BACKUP_DIR in zshrc), e.g.
 # ~/drive/owner/health so the Drive sync pushes the ciphertext off the machine; created 0700. Empty: not set.
 dotfiles_health_backup_dir: ""

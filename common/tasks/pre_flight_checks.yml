@@ -209,7 +209,8 @@
           decision and remove this assertion — do not silently accept the reduced security posture.
 
     # The personal2 homes (cper2, gper2, codex personal2) are another person's accounts: personal machines only.
-    # Their defaults follow profile; this refuses turning one on in config.yml on a profile: work machine.
+    # Their defaults follow profile; this refuses turning one on in config.yml on a profile: work machine, where the
+    # agents chunk deletes their homes (roles/claude/tasks/personal2_remove.yml).
     - name: Assert a work machine turns on no personal2 account
       vars:
         _pf_profile: "{{ _pf_config_raw.get('profile', 'work') }}"
@@ -222,6 +223,7 @@
         that:
           - _pf_profile == 'personal' or not (_pf_config_raw.get('claude_personal2_instance_enabled', false) | bool)
           - _pf_profile == 'personal' or not (_pf_config_raw.get('antigravity_personal2_enabled', false) | bool)
+          - _pf_profile == 'personal' or not (_pf_config_raw.get('codex_personal2_enabled', false) | bool)
           - >-
             _pf_profile == 'personal'
             or _pf_getty | select('search', '/personal2$') | list | length == 0
@@ -229,10 +231,22 @@
             _pf_profile == 'personal'
             or _pf_extra | select('search', '/\\.claude-per2/?$') | list | length == 0
         fail_msg: >-
-          A personal2 account (claude_personal2_instance_enabled, antigravity_personal2_enabled, an agent_getty_pairs
-          personal2 pair or ~/.claude-per2 in claude_extra_config_dirs) is on in config.yml on a profile:
+          A personal2 account (claude_personal2_instance_enabled, antigravity_personal2_enabled,
+          codex_personal2_enabled, an agent_getty_pairs personal2 pair or ~/.claude-per2 in claude_extra_config_dirs)
+          is on in config.yml on a profile:
           {{ _pf_profile }} machine. The personal2 accounts belong to another person and are used only on personal
           machines: turn them off, or set profile: personal if this machine is one.
+
+    # The personal2 homes have fixed paths: a work machine deletes exactly ~/.claude-per2, ~/.codex-personal2 and
+    # ~/.gemini-per2 (roles/claude/tasks/personal2_remove.yml), and smoke check personal2-homes checks them there.
+    - name: Assert config.yml does not move the personal2 homes
+      ansible.builtin.assert:
+        that:
+          - "'claude_personal2_config_dir' not in _pf_config_raw"
+          - "'codex_personal2_config_dir' not in _pf_config_raw"
+        fail_msg: >-
+          claude_personal2_config_dir and codex_personal2_config_dir cannot be set in config.yml: the personal2 homes
+          stay at ~/.claude-per2 and ~/.codex-personal2, the paths a work machine removes and the smoke checks look at.
 
     - name: Assert system_selinux_policy is an allowlisted value (SELinux policy weakening guard)
       ansible.builtin.assert:

@@ -320,7 +320,8 @@ class InputGuardTests(unittest.TestCase):
         codex = guard('roles/codex/tasks/main.yml', 'Validate Codex installation method and paths')
         base = {'ansible_facts': {'user_dir': home}, 'codex_install_method': 'npm',
                 'codex_npm_prefix': home + '/.npm-global', 'codex_legacy_install_dir': home + '/.local/share/codex-cli',
-                'codex_work_config_dir': home + '/.codex', 'codex_personal_config_dir': home + '/.codex-personal'}
+                'codex_work_config_dir': home + '/.codex', 'codex_personal_config_dir': home + '/.codex-personal',
+                'codex_personal2_config_dir': home + '/.codex-personal2'}
         for value, accepted in [(home + '/.codex', True), (home + '/../other/.codex', False),
                                 (home + '/x/../.codex', False), (home + '/./.codex', False), (home + '//.codex', False)]:
             with self.subTest(codex_work_config_dir=value):
@@ -395,8 +396,10 @@ class InputGuardTests(unittest.TestCase):
         on = [{'claude_personal2_instance_enabled': True}, {'claude_personal2_instance_enabled': 'yes'},
               {'antigravity_personal2_enabled': True}, {'agent_getty_pairs': ['claude/personal', 'claude/personal2']},
               {'claude_extra_config_dirs': ['/home/u/.claude-per2']}, {'claude_extra_config_dirs': ['/Users/u/.claude-per2/']},
-              {'agent_getty_pairs': 'claude/personal2'}, {'claude_extra_config_dirs': '/home/u/.claude-per2'}]
+              {'agent_getty_pairs': 'claude/personal2'}, {'claude_extra_config_dirs': '/home/u/.claude-per2'},
+              {'codex_personal2_enabled': True}, {'codex_personal2_enabled': 'yes'}]
         off = [{}, {'claude_personal2_instance_enabled': False}, {'antigravity_personal2_enabled': 'no'},
+               {'codex_personal2_enabled': False},
                {'agent_getty_pairs': None}, {'claude_extra_config_dirs': None},
                {'agent_getty_pairs': ['claude/personal', 'codex/work']}, {'claude_extra_config_dirs': ['/home/u/.claude-x']}]
         for config in on + off:
@@ -404,6 +407,16 @@ class InputGuardTests(unittest.TestCase):
                 raw = dict(config, **({} if profile is None else {'profile': profile}))
                 with self.subTest(config=raw):
                     self.check(task, {'_pf_config_raw': raw}, profile == 'personal' or config in off)
+
+    def test_config_cannot_move_the_personal2_homes(self):
+        """A work machine removes fixed paths and the smoke check looks there: config.yml cannot move them."""
+        task = guard('common/tasks/pre_flight_checks.yml', 'Assert config.yml does not move the personal2 homes')
+        for raw, accepted in [({}, True), ({'profile': 'personal'}, True),
+                              ({'claude_personal2_config_dir': '/home/u/.claude-per2'}, False),
+                              ({'codex_personal2_config_dir': '/home/u/.codex-other'}, False),
+                              ({'codex_personal2_config_dir': None}, False)]:
+            with self.subTest(raw=raw):
+                self.check(task, {'_pf_config_raw': raw}, accepted)
 
     def test_config_ssh_port_is_a_plain_port_number(self):
         """A bool is an int to Python: true rendered Port 0 in sshd but True/tcp in firewalld."""

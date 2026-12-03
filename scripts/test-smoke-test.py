@@ -511,48 +511,63 @@ class SmokeTests(unittest.TestCase):
             self.assertFalse(calls.exists())
             self.assertEqual(run('CONTAINER=dev'), 'agent-cli-logins SKIP host-only')
 
-    def test_agy_unused_homes_warns_about_a_left_over_second_home(self):
-        source = (ROOT / 'scripts/smoke-test.sh').read_text()
-        start = source.index("# gper2's home left behind")
-        end = source.index('unset _agy_personal2', start)
-        with tempfile.TemporaryDirectory() as home:
-            def run(prelude):
-                result = subprocess.run(['bash', '-eu', '-o', 'pipefail', '-c',
-                    'record() { printf "%s %s\\n" "$1" "$2"; }; IS_LINUX=true; CONTAINER=; ' + prelude + '\n'
-                    + source[start:end]], env=dict(os.environ, HOME=home), capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                return result.stdout.strip()
-
-            self.assertEqual(run('_agy_personal2=no'), 'agy-unused-homes PASS')
-            (Path(home) / '.gemini-per2').mkdir()
-            self.assertEqual(run('_agy_personal2=no'), 'agy-unused-homes WARN')
-            self.assertEqual(run('_agy_personal2=yes'), 'agy-unused-homes PASS')
-            self.assertEqual(run('_agy_personal2=no; CONTAINER=dev'), '')
-            self.assertEqual(run('_agy_personal2=no; IS_LINUX=false'), '')
-
-    def test_machine_facts_and_personal2_homes_on_work_machines(self):
+    def test_machine_facts_and_personal2_homes(self):
+        """Work: any personal2 home, .unused copy, symlink or launcher fails. Personal: each enabled home is there."""
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
         start = source.index('# Machine facts for runtime tools')
         end = source.index('  unset _mj\nfi\n', start) + len('  unset _mj\nfi\n')
         with tempfile.TemporaryDirectory() as home:
+            h = Path(home)
             def run(prelude):
                 result = subprocess.run(['bash', '-eu', '-o', 'pipefail', '-c',
-                    'record() { printf "%s %s\\n" "$1" "$2"; }; CONTAINER=; SYSTEM_ONLY=false; ' + prelude + '\n'
-                    + source[start:end]], env=dict(os.environ, HOME=home), capture_output=True, text=True)
+                    'record() { printf "%s %s\\n" "$1" "$2"; }; CONTAINER=; SYSTEM_ONLY=false; IS_LINUX=true; '
+                    '_claude_home2_off=false; _codex_role=yes; _agy_role=yes; _codex_personal2=no; _agy_personal2=no; '
+                    + prelude + '\n' + source[start:end]], env=dict(os.environ, HOME=home), capture_output=True,
+                    text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 return result.stdout.strip().splitlines()
+            work = 'profile=work; _claude_home2_off=true'
 
-            self.assertEqual(run('profile=work'), ['machine-facts WARN', 'personal2-homes PASS'])
-            facts = Path(home) / '.local/share/laptop-setup'
+            self.assertEqual(run(work), ['machine-facts WARN', 'personal2-homes PASS'])
+            facts = h / '.local/share/laptop-setup'
             facts.mkdir(parents=True)
             (facts / 'machine.json').write_text('{\n  "profile": "work"\n}\n')
-            self.assertEqual(run('profile=work'), ['machine-facts PASS', 'personal2-homes PASS'])
-            self.assertEqual(run('profile=personal'), ['machine-facts WARN'])
-            (Path(home) / '.claude-per2').mkdir()
-            self.assertEqual(run('profile=work'), ['machine-facts PASS', 'personal2-homes WARN'])
+            self.assertEqual(run(work), ['machine-facts PASS', 'personal2-homes PASS'])
+            # every home and .unused copy fails on a work machine, a dangling symlink too
+            for name in ['.claude-per2', '.codex-personal2', '.gemini-per2', '.claude-per2.unused',
+                         '.codex-personal2.unused', '.gemini-per2.unused']:
+                with self.subTest(name=name):
+                    (h / name).mkdir()
+                    self.assertEqual(run(work), ['machine-facts PASS', 'personal2-homes FAIL'])
+                    (h / name).rmdir()
+            (h / '.gemini-per2').symlink_to(h / 'nowhere')
+            self.assertEqual(run(work), ['machine-facts PASS', 'personal2-homes FAIL'])
+            (h / '.gemini-per2').unlink()
+            # launchers: rendered in ~/.zshrc or defined by hand in local.zsh
+            for path, text in [('.zshrc', 'oper2() (\n'), ('.zshrc', 'cper2() { _claude_personal x; }\n'),
+                               ('.config/zsh/local.zsh', 'function gper2 () {\n'),
+                               ('.config/zsh/local.zsh', "alias cper2='claude'\n")]:
+                with self.subTest(path=path, text=text):
+                    (h / path).parent.mkdir(parents=True, exist_ok=True)
+                    (h / path).write_text('oper() (\n' + text)
+                    self.assertEqual(run(work), ['machine-facts PASS', 'personal2-homes FAIL'])
+                    (h / path).write_text('oper() (\ncper() { x; }\n')
+                    self.assertEqual(run(work), ['machine-facts PASS', 'personal2-homes PASS'])
+            # personal: each enabled account's home must be there; Linux only for gper2
             (facts / 'machine.json').write_text('{"profile": "personal"}\n')
-            self.assertEqual(run('profile=personal'), ['machine-facts PASS'])  # the home belongs there
-            self.assertEqual(run('profile=work; CONTAINER=dev'), [])
+            personal = 'profile=personal; _codex_personal2=yes; _agy_personal2=yes'
+            self.assertEqual(run(personal), ['machine-facts PASS', 'personal2-homes WARN'])
+            for name in ['.claude-per2', '.codex-personal2']:
+                (h / name).mkdir()
+            self.assertEqual(run(personal), ['machine-facts PASS', 'personal2-homes WARN'])  # gper2 missing
+            self.assertEqual(run(personal + '; IS_LINUX=false'), ['machine-facts PASS', 'personal2-homes PASS'])
+            (h / '.gemini-per2').mkdir()
+            self.assertEqual(run(personal), ['machine-facts PASS', 'personal2-homes PASS'])
+            # a home left behind with its account (or role) off warns, as agy-unused-homes did
+            self.assertEqual(run(personal + '; _agy_personal2=no'), ['machine-facts PASS', 'personal2-homes WARN'])
+            self.assertEqual(run(personal + '; _agy_role=no'), ['machine-facts PASS', 'personal2-homes WARN'])
+            self.assertEqual(run(personal + '; _claude_home2_off=true'), ['machine-facts PASS', 'personal2-homes WARN'])
+            self.assertEqual(run(work + '; CONTAINER=dev'), [])
 
     def test_macos_remote_access_needs_the_key_policy_and_mosh_firewall_rule(self):
         """Remote Login never counts as fine without the key-only policy; it waits for authorized_keys."""

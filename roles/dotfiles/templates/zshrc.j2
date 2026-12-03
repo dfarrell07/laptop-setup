@@ -231,6 +231,15 @@ oper() (
   mkdir -p "$CODEX_HOME" && chmod 700 "$CODEX_HOME" || return 1
   command codex {{ dotfiles_codex_launcher_args | map('quote') | join(' ') }} "$@"
 )
+{% if codex_personal2_enabled | bool %}
+# Second personal Codex account (another person's ChatGPT login): personal machines only.
+oper2() (
+  unset OPENAI_API_KEY CODEX_API_KEY OPENAI_BASE_URL OPENAI_ORG_ID OPENAI_PROJECT_ID
+  export CODEX_HOME={{ codex_personal2_config_dir | quote }}
+  mkdir -p "$CODEX_HOME" && chmod 700 "$CODEX_HOME" || return 1
+  command codex {{ dotfiles_codex_launcher_args | map('quote') | join(' ') }} "$@"
+)
+{% endif %}
 # Antigravity CLI is a separate vendor tool from npm's Gemini CLI.
 gper() { command agy {{ dotfiles_gemini_launcher_args | map('quote') | join(' ') }} "$@"; }
 {% if _system == 'Linux' and antigravity_personal2_enabled | bool %}
