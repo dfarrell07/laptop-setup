@@ -68,7 +68,7 @@ class AgentGettyTests(unittest.TestCase):
         result = play(out, tasks, {
             'agent_getty_pairs': ['claude/personal', 'codex/personal', 'agy/personal'],
             'agent_getty_dir': str(cls.home), 'agent_getty_host': 'testhost',
-            '_getty_enabled': ['claude-personal', 'codex-personal'],
+            '_getty_enabled': ['claude-personal', 'codex-personal', 'codex-work'],
             'codex_personal_config_dir': str(out / 'codex personal'), 'dotfiles_github_user': 'someone'})
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
@@ -217,7 +217,7 @@ class AgentGettyTests(unittest.TestCase):
                                 text=True)
         self.assertEqual(result.returncode, 0, result.stdout)
 
-    def script_env(self, fake, claude_prompt=None):
+    def script_env(self, fake, claude_prompt=None, codex_body=None):
         """A bin dir whose claude and codex log their arguments and environment, then wait."""
         bindir = self.out / f'bin-{fake}'
         bindir.mkdir(exist_ok=True)
@@ -229,6 +229,9 @@ class AgentGettyTests(unittest.TestCase):
                 # like Claude: the screen clears once the question is answered
                 body += claude_prompt or (f'echo "Trust {self.home}? [y/N]"; read -r a; echo "answer $a" >> {log}; '
                                           "printf '\\033[2J\\033[H'\n")
+            if name == 'codex':  # codex login status answers without starting anything
+                body = ('#!/bin/bash\nif [ "$1" = login ]; then echo "${FAKE_LOGIN:-Logged in using ChatGPT}"; exit 0; fi\n'
+                        + body.split('\n', 1)[1] + (codex_body or ''))
             body += f'echo $$ > {log}.pid; exec sleep 300\n'
             (bindir / name).write_text(body)
             (bindir / name).chmod(0o755)
@@ -270,7 +273,7 @@ class AgentGettyTests(unittest.TestCase):
         self.assertIsNone(second.poll())
         listing = subprocess.run(['/bin/bash', str(self.out / 'agent-getty'), 'ls'], env=env, capture_output=True,
                                  text=True)
-        self.assertEqual(listing.stdout, 'claude-personal running\ncodex-personal stopped\n')
+        self.assertEqual(listing.stdout, 'claude-personal running\ncodex-personal stopped\ncodex-work stopped\n')
         os.kill(int(Path(f'{log}.pid').read_text()), 15)  # the daemon ends
         for proc in (first, second):
             _, err = proc.communicate(timeout=20)
@@ -435,6 +438,126 @@ class AgentGettyTests(unittest.TestCase):
         self.assertTrue(line.startswith('start codex remote-control --no-daemon |'), line)
         self.assertTrue(line.endswith(f'CODEX_HOME={self.out}/codex personal'), line)
         self.assertEqual((self.out / 'codex personal').stat().st_mode & 0o777, 0o700)
+
+    # what codex remote-control 0.173 prints when it cannot connect, an API-key sign-in and a network outage alike
+    ERRORED = 'echo "Error: Remote control is enabled on testhost but the connection is errored."; exit 1\n'
+    API_KEY = 'WARNING: proceeding, even though we could not create PATH aliases\nAPI key configured - sk-svc***abcde'
+
+    def unavailable_env(self, fake, body='', login=None):
+        env, log = self.script_env(fake, codex_body=body)
+        env['AGENT_GETTY_RECHECK'] = '2'
+        if login:
+            env['FAKE_LOGIN'] = login
+        logs = self.home / 'Library/Logs' if sys.platform == 'darwin' else self.out / f'state-{fake}/agent-getty'
+        mark = logs / 'agent-getty-codex-work.unavailable'
+        self.addCleanup(lambda: mark.unlink(missing_ok=True))  # macOS: every test shares HOME's log folder
+        return env, log, mark
+
+    def listing(self, env):
+        return subprocess.run(['/bin/bash', str(self.out / 'agent-getty'), 'ls'], env=env, capture_output=True,
+                              text=True).stdout
+
+    def run_once(self, env, timeout=30):
+        self.addCleanup(self.stop_server, env, 'codex-work')
+        return subprocess.run(['/bin/bash', str(self.out / 'agent-getty'), 'run', 'codex-work'], env=env,
+                              capture_output=True, text=True, timeout=timeout)
+
+    def test_codex_signed_in_with_an_api_key_is_unavailable_and_checked_again_later(self):
+        # a work service account: Remote Control needs a ChatGPT sign-in. The daemon is never started; the run waits
+        # (RECHECK, 1 h by default) and exits for the restart instead of a restart every 30 s
+        env, log, mark = self.unavailable_env('apikey', login=self.API_KEY)
+        begin = time.monotonic()
+        result = self.run_once(env)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertGreaterEqual(time.monotonic() - begin, 2)
+        self.assertIn('codex-work: Remote Control is not available: Codex is signed in with an API key', result.stderr)
+        self.assertNotIn('sk-', result.stderr + mark.read_text())  # the key's shown part goes nowhere
+        self.assertFalse(log.exists() and 'start codex' in log.read_text())  # no daemon
+        self.assertTrue(mark.read_text().startswith('Codex is signed in with an API key'))
+        self.assertIn('codex-work unavailable: Codex is signed in with an API key', self.listing(env))
+        old = time.time() - 3 * 3600  # a stale mark (a pair stopped long ago) lists as stopped
+        os.utime(mark, (old, old))
+        self.assertIn('codex-work stopped', self.listing(env))
+
+    def test_the_wait_keeps_its_mark_fresh(self):
+        # sleep counts only time awake: the mark is touched through the wait, so a suspend in it does not make the
+        # pair look stopped for the rest of the hour
+        env, log, mark = self.unavailable_env('fresh', login=self.API_KEY)
+        env.update(AGENT_GETTY_RECHECK='6', AGENT_GETTY_RECHECK_STEP='1')
+        proc = self.getty(env, 'run', 'codex-work')
+        self.addCleanup(self.reap, proc)
+        self.assertTrue(wait_for(mark.exists))
+        old = time.time() - 3 * 3600  # as after a night suspended
+        os.utime(mark, (old, old))
+        self.assertTrue(wait_for(lambda: mark.stat().st_mtime > time.time() - 60, timeout=5))
+        self.assertIn('codex-work unavailable', self.listing(env))
+
+    def test_a_log_moved_aside_during_the_start_still_shows_disabled(self):
+        # the log was just under its cap: the daemon's first output pushes it over, cap_log moves it to .1, and the
+        # daemon's message lands in a new, short log
+        # (alive at a poll, so cap_log does move it); and when the message itself crosses the cap, it is read in .1
+        for fake, body in (('rotated', 'echo x%s; sleep 2.5; echo "Remote control is disabled on testhost."; exit 1\n'
+                                       % ('x' * 40)),
+                           ('rotated1', 'echo "Remote control is disabled on testhost."; sleep 2.5; exit 1\n'),
+                           # moved aside, and the new log has grown past the old one's start offset by the time it ends
+                           ('rotated2', 'echo "Remote control is disabled on testhost."; sleep 2.5; head -c 3995 /dev/zero'
+                                        ' | tr "\\0" y; echo; sleep 0.5; exit 1\n')):
+            env, log, mark = self.unavailable_env(fake, body)
+            env['AGENT_GETTY_LOG_MAX'] = '4000'
+            mark.parent.mkdir(parents=True, exist_ok=True)
+            daemon_log = mark.parent / 'agent-getty-codex-work-daemon.log'
+            daemon_log.write_text('x' * 3990 + '\n')
+            result = self.run_once(env)
+            self.assertIn('the daemon says Remote Control is disabled', result.stderr, fake)
+            self.assertTrue(Path(f'{daemon_log}.1').exists(), fake)  # the log was moved aside during the start
+
+    def test_a_daemon_saying_remote_control_is_disabled_is_unavailable(self):
+        env, log, mark = self.unavailable_env('disabled', 'echo "Remote control is disabled on testhost."; exit 1\n')
+        result = self.run_once(env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('the daemon says Remote Control is disabled', result.stderr)
+        self.assertIn('the daemon says Remote Control is disabled', mark.read_text())
+
+    def test_connection_errors_and_other_failures_restart_as_before_and_clear_the_mark(self):
+        # "connection is errored" is also what a network outage prints: never a reason to back off. An older line in
+        # the log that said disabled does not count either: only this start's output is read
+        env, log, mark = self.unavailable_env('errored', self.ERRORED)
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        (mark.parent / 'agent-getty-codex-work-daemon.log').write_text('Remote control is disabled on testhost.\n')
+        mark.write_text('Codex is signed in with an API key\n')  # from an earlier start
+        begin = time.monotonic()
+        result = self.run_once(env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('getty-codex-work ended', result.stderr)
+        self.assertNotIn('not available', result.stderr)
+        self.assertLess(time.monotonic() - begin, 10)
+        self.assertFalse(mark.exists())  # a plain failure again: smoke-test warns
+
+    def test_the_mark_goes_once_a_daemon_stays_up(self):
+        env, log, mark = self.unavailable_env('rcback')
+        env['AGENT_GETTY_QUICK'] = '2'
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text('Codex is signed in with an API key\n')
+        proc = self.getty(env, 'run', 'codex-work')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'codex-work')
+        self.assertTrue(wait_for(lambda: not mark.exists(), timeout=15))
+        self.assertIn('codex-work running', self.listing(env))
+        self.assertIsNone(proc.poll())
+
+    def test_a_stop_during_the_wait_ends_it_at_once(self):
+        env, log, mark = self.unavailable_env('stopwait', login=self.API_KEY)
+        env['AGENT_GETTY_RECHECK'] = '287'
+        proc = self.getty(env, 'run', 'codex-work')
+        self.addCleanup(self.reap, proc)
+        self.assertTrue(wait_for(mark.exists))
+        time.sleep(0.5)
+        begin = time.monotonic()
+        proc.terminate()
+        _, err = proc.communicate(timeout=10)  # EOF: no sleep of the wait holds the pipes
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertLess(time.monotonic() - begin, 5)
+        self.assertNotEqual(subprocess.run(['pgrep', '-f', '^sleep 287$'], capture_output=True).returncode, 0)
 
     def test_unknown_pair_is_refused(self):
         env, _ = self.script_env('none')

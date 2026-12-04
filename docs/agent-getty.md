@@ -54,10 +54,18 @@ manager.
 - A new build of the script or unit does not restart a running pair, since that ends the sessions its daemon started:
   the run warns and names the restart command. On macOS a changed plist does reload the job, which restarts the pair,
   and the run warns first. A failing pair restarts every 30 s on both systems (no growing delay: systemd would reset
-  it only on a manual start). On macOS the script's stderr goes to `~/Library/Logs/agent-getty-<pair>.log`. The
-  daemon's own output (such as "not logged in") goes to `agent-getty-<pair>-daemon.log` in `~/Library/Logs` (macOS)
-  or `~/.local/state/agent-getty` (Linux). It holds every status redraw, so past 5 MB (`AGENT_GETTY_LOG_MAX`) it moves
-  to `<log>.1`, replacing the one before, at start and at each 15 s check.
+  it only on a manual start). The exception is an account that cannot have Remote Control: Codex signed in with an
+  API key (a work service account; Remote Control needs a ChatGPT sign-in, and `codex remote-control` only prints
+  "the connection is errored" and exits), found with `codex login status` before the daemon starts, or a daemon that
+  says "Remote control is disabled" and ends within 60 s. The pair is marked unavailable
+  (`agent-getty-<pair>.unavailable` beside the daemon log, holding the reason), and the run waits an hour before it
+  exits for the restart, which checks again. `agent-getty ls` shows the reason, smoke-test passes the check with it as
+  the detail (`--json` shows it), the other pairs are untouched, and any other failure removes the mark. A connection
+  error alone never counts, so a network outage keeps the 30 s restart. On macOS the script's stderr goes to
+  `~/Library/Logs/agent-getty-<pair>.log`. The daemon's own output (such as "not logged in") goes to
+  `agent-getty-<pair>-daemon.log` in `~/Library/Logs` (macOS) or `~/.local/state/agent-getty` (Linux). It holds
+  every status redraw, so past 5 MB (`AGENT_GETTY_LOG_MAX`) it moves to `<log>.1`, replacing the one before, at start
+  and at each 15 s check.
 - Replaces `claude_orchestrator_*` and `claude-orchestrator.service` (default off): the role removes the old unit.
 - `claude/manager` is a pair of its own kind: an interactive Claude session with Remote Control, in its own account
   home and folder, that starts agents for the owner. It answers no prompts. See [agent-manager](agent-manager.md).
