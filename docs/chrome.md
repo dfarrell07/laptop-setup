@@ -288,13 +288,17 @@ Either way, sending, paying, accepting terms and signing wait for the owner's co
   profile, signed in to your work accounts, so agents can act in the work context (work Slack, Gmail and the like). On
   a personal machine it holds personal accounts only, never a work account. Claude in Chrome is installed there and
   nowhere else. The agents chunk does not create the profile, sign it in or install the extension (Chrome extension
-  policy is machine-wide), so these steps are yours:
+  policy is machine-wide), so these steps are yours. `make chrome-agents-setup` does every part that needs no person
+  (installs Claude Code's native host, so no Chrome restart is needed later), prints each profile's state (the name
+  on Chrome's profile button, whether Chrome is signed in, account domains, where Claude in Chrome is), opens only
+  the pages still needed, and prints the clicks left with the window to do them in; re-run it until it says ready,
+  then it prints the Gmail check (`NOOPEN=1` prints the pages instead of opening them):
   1. Work machine: set `agents_chrome_work_domains: [<your work email domain>]` in `config.yml` (it stays private
      there) and run `make apply CHUNK=agents NOSUDO=1`. Personal machine: nothing to set (`agents_chrome_context`
      defaults to `personal` on `profile: personal`).
   2. Run `chrome-agents`. It opens Chrome in the profile named `Agents` (`agents_chrome_profile_name`), so one you
      already made in Chrome's UI is reused if you rename it to that; with none, Chrome creates the directory `Agents`
-     (Chrome may name it "Person 2"; renaming it to Agents is optional).
+     (Chrome may name it "Person N" or "Your Chrome"; renaming it to Agents is optional).
   3. Sign that profile in to Google. Work machine: your work account, then any other work accounts agents may use.
      Personal machine: only the personal accounts you choose to let an agent use; never a work account. Leave Chrome
      Sync off.
@@ -314,7 +318,8 @@ Either way, sending, paying, accepting terms and signing wait for the owner's co
   `agents_chrome_work_domains`, when a work-context profile has none (or the list is empty), and when Claude in Chrome
   is missing there or installed in another profile.
 - The first `--chrome` session installs Claude Code's native messaging host and opens a Chrome tab about it; restart
-  Chrome once so the extension finds it.
+  Chrome once so the extension finds it. `make chrome-agents-setup` installs the host before the extension is added,
+  so no restart is needed then.
 - Approve with **Allow this action**, never **Always allow**, and revoke the sites you approved after the session.
 - `claudeInChromeDefaultEnabled: false` is seeded where absent in the claude.ai homes (`~/.claude/.claude.json`,
   `~/.claude-per2/.claude.json`, and `~/.claude.json`, which a plain `claude`, the desktop app and IDEs use, while the

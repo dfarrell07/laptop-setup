@@ -8,7 +8,7 @@
        test-scripts test-poller test-gitleaks test-% \
        repos-% \
        preflight guard-not-root guard-libvirt-group \
-       pip-lock pip-sync npm setup-yubikeys collections vendor-collections migration-inventory workstation-audit chrome-bookmarks chrome-bookmarks-export chrome-bookmarks-install chrome-bookmarks-backup chrome-bookmarks-verify chrome-bookmarks-keys chrome-bookmarks-edit chrome-bookmarks-check chrome-bookmarks-seal chrome-bookmarks-curated-verify chrome-extensions usb-add aide-rebaseline \
+       pip-lock pip-sync npm setup-yubikeys collections vendor-collections migration-inventory workstation-audit chrome-bookmarks chrome-bookmarks-export chrome-bookmarks-install chrome-bookmarks-backup chrome-bookmarks-verify chrome-bookmarks-keys chrome-bookmarks-edit chrome-bookmarks-check chrome-bookmarks-seal chrome-bookmarks-curated-verify chrome-extensions chrome-agents-setup usb-add aide-rebaseline \
        test-vm repos-dnf
 
 # *** ORDERING CRITICAL — DO NOT MOVE THESE BLOCKS ***
@@ -146,6 +146,7 @@ help:
 	@echo "  chrome-bookmarks-check | chrome-bookmarks-seal FILE=<plaintext>  Validate | encrypt a curated file (no key)"
 	@echo "  chrome-bookmarks-curated-verify  Decrypt the curated sets with each plugged-in listed YubiKey and validate"
 	@echo "  chrome-extensions      Open the Web Store page of each declared extension a personal Chrome profile lacks"
+	@echo "  chrome-agents-setup    Ready the agents Chrome profile for Claude in Chrome; prints only the clicks left (NOOPEN=1)"
 	@echo "  workstation-audit      Write a private JSON audit of this workstation"
 	@echo
 	@echo "Development:"
@@ -472,6 +473,11 @@ chrome-extensions: guard-not-root
 	@test -f "$$HOME/.config/laptop-setup/chrome.json" || { echo "Chrome is not set up yet: run make apply CHUNK=chrome first"; exit 1; }
 	python3 -I roles/desktop/files/chrome.py open "$$HOME/.config/laptop-setup/chrome.json"
 
+# The agents' Chrome profile (docs/chrome.md § Claude in Chrome): installs Claude Code's native host, reports every
+# profile, opens only the pages still needed and prints the clicks left. Re-run after the clicks; NOOPEN=1 prints.
+chrome-agents-setup: guard-not-root
+	python3 -I scripts/chrome-agents-setup.py $(if $(filter 1,$(NOOPEN)),--no-open)
+
 
 preflight:
 	scripts/preflight.sh
@@ -597,6 +603,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-agent-trust.py' \
 	'.venv/bin/python3 -I scripts/test-browser-cli.py' \
 	'.venv/bin/python3 -I scripts/test-agents-chrome-profile.py' \
+	'.venv/bin/python3 -I scripts/test-chrome-agents-setup.py' \
 	'.venv/bin/python3 -I scripts/test-git-repos.py' \
 	'.venv/bin/python3 -I scripts/test-agent-getty.py' \
 	'.venv/bin/python3 -I scripts/test-agent-start.py' \

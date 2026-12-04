@@ -32,6 +32,23 @@
     state: directory
     mode: "0755"
 
+- name: Create the laptop-setup state directory for the agents profile settings
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup"
+    state: directory
+    mode: "0700"
+
+# No secrets: make chrome-agents-setup reads it (scripts/chrome-agents-setup.py). The launcher is cper, the personal
+# claude.ai home's, which Claude in Chrome pairs with on either kind of machine (docs/chrome.md).
+- name: Write the agents profile settings for make chrome-agents-setup
+  ansible.builtin.copy:
+    content: >-
+      {{ {'profile_name': agents_chrome_profile_name, 'context': agents_chrome_context,
+          'work_domains': agents_chrome_work_domains | map('lower') | list,
+          'claude_home': claude_default_config_dir, 'launcher': 'cper'} | to_nice_json(sort_keys=true) }}
+    dest: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/agents-chrome.json"
+    mode: "0600"
+
 - name: Deploy chrome-agents, which opens Chrome in the agents profile
   ansible.builtin.template:
     src: "{{ role_path }}/templates/chrome-agents.py.j2"
