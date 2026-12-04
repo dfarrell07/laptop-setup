@@ -1735,14 +1735,35 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
                 '#!/bin/sh\ncase " $UNSET " in *" $3 "*) exit 1 ;; esac\n'
                 'for kv in $VALUES; do [ "${kv%%=*}" = "$3" ] && { echo "${kv#*=}"; exit 0; }; done\necho 1\n')
             (bindir / 'defaults').chmod(0o755)
+            # a stub softwareupdate --schedule: on or off as SCHEDULE says
+            (bindir / 'softwareupdate').write_text(
+                '#!/bin/sh\n[ "$1" = --schedule ] || exit 2\n[ "$SCHEDULE" = fail ] && exit 1\n'
+                'echo "Automatic checking for updates is turned $SCHEDULE"\n')
+            (bindir / 'softwareupdate').chmod(0o755)
 
-            def run(values='AutomaticallyInstallMacOSUpdates=0', unset='', enabled='true'):
+            def run(values='AutomaticallyInstallMacOSUpdates=0', unset='', enabled='true', schedule='off'):
                 script = (f'record() {{ printf "%s %s %s\\n" "$1" "$2" "${{3:-}}"; }}\n_macos_auto_updates={enabled}\n'
                           + source[start:end])
                 return subprocess.run(['bash', '-eu', '-o', 'pipefail', '-c', script], capture_output=True, text=True,
                                       env=dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}', VALUES=values,
-                                               UNSET=unset)).stdout.strip()
+                                               UNSET=unset, SCHEDULE=schedule)).stdout.strip()
             self.assertEqual(run(), 'macos-auto-updates PASS')
+            # softwareupdated drops the key once checking is on: softwareupdate --schedule decides
+            self.assertEqual(run(unset='AutomaticCheckEnabled', schedule='on'), 'macos-auto-updates PASS')
+            self.assertEqual(run(unset='AutomaticCheckEnabled'),
+                             'macos-auto-updates WARN AutomaticCheckEnabled is unset — run: make apply CHUNK=desktop '
+                             '(needs sudo)')
+            # the schedule answers only for the check key, and a failing softwareupdate warns without aborting
+            self.assertEqual(run(unset='AutomaticDownload', schedule='on'),
+                             'macos-auto-updates WARN AutomaticDownload is unset — run: make apply CHUNK=desktop '
+                             '(needs sudo)')
+            self.assertEqual(run(unset='AutomaticCheckEnabled', schedule='fail'),
+                             'macos-auto-updates WARN AutomaticCheckEnabled is unset — run: make apply CHUNK=desktop '
+                             '(needs sudo)')
+            # an explicit off is off, whatever the schedule says
+            self.assertEqual(run('AutomaticallyInstallMacOSUpdates=0 AutomaticCheckEnabled=0', schedule='on'),
+                             'macos-auto-updates WARN AutomaticCheckEnabled is off — run: make apply CHUNK=desktop '
+                             '(needs sudo)')
             # macOS installing (and so restarting) by itself, a download switched off and an unset check
             self.assertEqual(run('AutomaticallyInstallMacOSUpdates=1 AutomaticDownload=0', 'AutomaticCheckEnabled'),
                              'macos-auto-updates WARN AutomaticCheckEnabled is unset, AutomaticDownload is off, '
