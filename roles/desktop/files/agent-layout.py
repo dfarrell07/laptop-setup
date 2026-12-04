@@ -19,21 +19,20 @@ import time
 import traceback
 
 NAME = re.compile(r"^[A-Za-z0-9._-]{1,24}$")
+SAFE_WS = re.compile(r'^[^"\\;\x00-\x1f]{1,64}$')  # a workspace name safe inside "..." in a command
 WS_NAME = re.compile(r"^(\d{1,2})(?::([A-Za-z0-9._-]{1,24}))?$")
 AGENTS = {"claude", "codex", "agy"}
-TERMINAL_APPS = {"Alacritty", "foot", "footclient", "kitty", "com.mitchellh.ghostty", "ghostty"}
+# terminals with one process per window: the process tree tells which window runs which agent (footclient, kitty's
+# single instance and ghostty share one process across windows, so their windows cannot be told apart)
+TERMINAL_APPS = {"Alacritty", "foot"}
 BROWSER_APPS = {"google-chrome", "Google-chrome", "chromium", "Chromium", "chromium-browser", "firefox",
                 "firefox-esr", "org.mozilla.firefox"}
 # argv per terminal: a shell in a folder, and a titled window running a command
 TERMINALS = {
-    "alacritty": {"shell": lambda d: ["alacritty", "--working-directory", d],
+    "alacritty": {"shell": lambda t, d: ["alacritty", "--title", t, "--working-directory", d],
                   "run": lambda t, argv: ["alacritty", "--title", t, "-e", *argv]},
-    "foot": {"shell": lambda d: ["foot", "--working-directory", d],
+    "foot": {"shell": lambda t, d: ["foot", "--title", t, "--working-directory", d],
              "run": lambda t, argv: ["foot", "--title", t, *argv]},
-    "kitty": {"shell": lambda d: ["kitty", "--directory", d],
-              "run": lambda t, argv: ["kitty", "--title", t, *argv]},
-    "ghostty": {"shell": lambda d: ["ghostty", "--working-directory=" + d],
-                "run": lambda t, argv: ["ghostty", "--title=" + t, "-e", *argv]},
 }
 DEFAULTS = {"projects": [], "min_column_width": 700, "follow": True, "open_shells": True, "open_started": True,
             "terminal": "alacritty"}
@@ -41,6 +40,7 @@ DEFAULTS = {"projects": [], "min_column_width": 700, "follow": True, "open_shell
 # most the browser's own suffix after it, so a page that merely starts with the name does not move a window
 BROWSER_SUFFIX = re.compile(r" [-—] (Google Chrome|Chromium|Mozilla Firefox)$")
 VIEWER = "agent: "
+SHELL_TITLE = VIEWER + "shell "
 HOME = Path.home()
 STATE_DIR = HOME / ".local/state/agent-layout"
 START_SOCKET = HOME / ".local/state/agent-start/tmux.sock"
@@ -99,6 +99,16 @@ def read_procs(root="/proc"):
         except (OSError, ValueError, IndexError):
             continue
     return table
+
+
+def started_at(ticks):
+    """A process start time (clock ticks since boot, /proc/PID/stat field 22) as epoch seconds."""
+    try:
+        with open("/proc/uptime") as f:
+            boot = time.time() - float(f.read().split()[0])
+        return boot + ticks / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError):
+        return float(ticks)
 
 
 def proc_cwd(pid, root="/proc"):
@@ -163,8 +173,10 @@ class Projects:
             common = Path(out.stdout.strip()) if out.returncode == 0 else None
         except (OSError, subprocess.SubprocessError):
             common = None
-        if common and common.name == ".git" and NAME.match(common.parent.name):
-            return common.parent.name, str(common.parent)
+        if common and common.name == ".git":
+            if NAME.match(common.parent.name):
+                return common.parent.name, str(common.parent)
+            log(f"{common.parent}: the folder name is not a project name ({NAME.pattern}); add it to projects")
         src = os.path.realpath(self.home / "src")
         if path.startswith(src + "/"):
             first = path[len(src) + 1:].split("/")[0]
@@ -200,20 +212,21 @@ class Model:
         self.nodes, self.parent, self.ws_of = {}, {}, {}
         self.workspaces = {}  # name -> workspace node
         self.focused = self.focused_ws = None
-        self._index(tree, None, None)
+        self.floating = set()
+        self._index(tree, None, None, False)
         self.windows = {}
         for cid, n in self.nodes.items():
             if n.get("type") in ("con", "floating_con") and not n.get("nodes") and self.ws_of.get(cid) \
                     and (n.get("pid") or n.get("window")):
                 w = {"id": cid, "pid": n.get("pid"), "xid": n.get("window"), "title": n.get("name") or "",
                      "app": n.get("app_id") or (n.get("window_properties") or {}).get("class") or "",
-                     "workspace": self.ws_of[cid], "floating": n.get("type") == "floating_con"
+                     "workspace": self.ws_of[cid], "floating": cid in self.floating
                      or bool(n.get("fullscreen_mode")), "kind": "other", "project": None, "order": 0, "root": None}
                 if not w["floating"]:
                     w.update(classify_window(w))
                 self.windows[cid] = w
 
-    def _index(self, n, parent, ws):
+    def _index(self, n, parent, ws, floating):
         cid = n.get("id")
         if n.get("type") == "workspace":
             ws = n.get("name")
@@ -221,6 +234,8 @@ class Model:
                 self.workspaces[ws] = n
         if cid is not None:
             self.nodes[cid] = n
+            if floating:
+                self.floating.add(cid)
             self.parent[cid] = parent
             if ws and ws != "__i3_scratch":
                 self.ws_of[cid] = ws
@@ -230,9 +245,7 @@ class Model:
             self.focused_ws = n.get("name")
         for key in ("nodes", "floating_nodes"):
             for c in n.get(key) or []:
-                if key == "floating_nodes":
-                    c = dict(c, type="floating_con")
-                self._index(c, cid, ws)
+                self._index(c, cid, ws, floating or key == "floating_nodes")
 
     def agents(self, project=None, ws=None):
         found = [w for w in self.windows.values() if w["kind"] == "agent"
@@ -294,7 +307,7 @@ def target_workspace(model, project, config):
 
     def adoptable(name):
         n = model.ws_number(name)
-        return name.isdigit() and n not in claimed and pins.get(n, project) == project \
+        return name.isdigit() and n is not None and n not in claimed and pins.get(n, project) == project \
             and all(w["project"] == project for w in model.agents(ws=name))
 
     def empty(name):
@@ -303,8 +316,8 @@ def target_workspace(model, project, config):
 
     pinned = next((n for n, name in pins.items() if name == project), None)
     if pinned and pinned not in claimed:
-        if str(pinned) in model.workspaces and adoptable(str(pinned)):
-            return f"{pinned}:{project}", str(pinned)
+        if str(pinned) in model.workspaces:
+            return f"{pinned}:{project}", str(pinned)  # a pin wins: other projects' agents there move when placed
         if not any(model.ws_number(n) == pinned for n in model.workspaces):
             return f"{pinned}:{project}", None
     held = sorted({w["workspace"] for w in model.agents(project) if adoptable(w["workspace"])}, key=int)
@@ -345,11 +358,12 @@ def placement(model, wid, ws, config):
     col = min(cols, key=lambda c: (agents_in(c), model.nodes[c].get("layout") in ("tabbed", "stacked"),
                                    -cols.index(c)))
     node = model.nodes[col]
+    leaves = [x for x in model.leaves(col) if x != wid]
     if not node.get("nodes"):
         return ("stack", col, col, None)
     if node.get("layout") in ("tabbed", "stacked"):
-        return ("stack", model.leaves(col)[0], col, "down")
-    return ("stack", model.leaves(col)[-1], None, None)
+        return ("stack", leaves[0], col, "down")
+    return ("stack", leaves[-1], None, "down")  # "down" only if it landed in a tab group (see _unstack)
 
 
 def group_plan(model, ws, project, config):
@@ -371,8 +385,8 @@ def group_plan(model, ws, project, config):
         if w["kind"] == "shell":
             todo.append(w["id"])
         elif w["kind"] == "browser" and w["project"] == project:
-            if model.column_of(w["id"]) == w["id"]:
-                continue  # a column of its own already
+            if model.column_of(w["id"]) == w["id"] and spare:
+                continue  # a column of its own already, and there is room for it
             if spare and column is None:
                 column = w["id"]
             else:
@@ -459,30 +473,33 @@ class Layout:
     def __init__(self, ipc, config, proc_root="/proc"):
         self.ipc, self.config, self.proc_root = ipc, config, proc_root
         self.projects = Projects(config)
-        self.sessions = {}      # agent-start session -> (folder, created)
-        self.shell_pids = {}    # pid of a shell we opened -> project
+        self.sessions = {}      # agent-start session -> (folder, created epoch)
+        self.shell_pids = {}    # pid of a shell agent-layout opened -> project
+        self.shell_wanted = {}  # project -> when its shell was opened, until the window shows up
         self.procs = {}
+        self.project_names = set()
+        self.title_hints = {}   # con id -> project, from a shell's first title "agent: shell <project>"
 
     # -- model
     def classify(self, w):
-        pid = w["pid"] or x_pid(w["xid"])
         title = w["title"]
         if title.startswith(VIEWER) and title[len(VIEWER):] in self.sessions:
             folder, created = self.sessions[title[len(VIEWER):]]
             project, root = self.projects.root_of(folder)
             return {"kind": "agent" if project else "other", "project": project, "root": root, "order": created,
                     "session": title[len(VIEWER):]}
-        if pid in self.shell_pids:
-            return {"kind": "shell", "project": self.shell_pids[pid]}
+        pid = w["pid"] or (x_pid(w["xid"]) if w["app"] in TERMINAL_APPS else None)
         if pid and w["app"] in TERMINAL_APPS:
             agent = topmost_agent(pid, self.procs)
             if agent:
                 project, root = self.projects.root_of(proc_cwd(agent, self.proc_root))
-                ticks = self.procs[agent]["start"]
-                return {"kind": "agent" if project else "other", "project": project, "root": root, "order": ticks}
-            return {"kind": "shell"}
+                return {"kind": "agent" if project else "other", "project": project, "root": root, "pid": pid,
+                        "agent_pid": agent, "order": started_at(self.procs[agent]["start"])}
+            # a shell agent-layout opened: by its pid here, or by the title it opened with (another process did)
+            project = self.shell_pids.get(pid) or self.title_hints.get(w["id"])
+            return {"kind": "shell", "project": project, "pid": pid}
         if w["app"] in BROWSER_APPS:
-            name = BROWSER_SUFFIX.sub("", w["title"])
+            name = BROWSER_SUFFIX.sub("", title)
             if name in self.project_names:
                 return {"kind": "browser", "project": name}
         return {}
@@ -502,17 +519,7 @@ class Layout:
         self.project_names = names
         return Model(tree, self.classify)
 
-    # -- actions
-    def ensure_workspace(self, model, project):
-        """The project's workspace name, renaming the bare one it adopts; (name, it was already the project's)."""
-        name, rename = target_workspace(model, project, self.config)
-        if not name:
-            log(f"no free workspace for {project}: its windows stay where they are")
-            return None, False
-        if rename:
-            self.ipc.run(f'rename workspace "{rename}" to "{name}"')
-        return name, name in model.workspaces
-
+    # -- primitives
     def _join(self, wid, anchor):
         """Put a window next to another one (inside the anchor's container), by a temporary mark."""
         self.ipc.run(f"[con_id={anchor}] mark --add _al_anchor", f"[con_id={wid}] move container to mark _al_anchor",
@@ -526,6 +533,44 @@ class Layout:
             if p is None or m.nodes[p].get("type") == "workspace":
                 return
             self.ipc.run(f"[con_id={wid}] move {direction}")
+
+    def _unstack(self, wid, direction, tries=3):
+        """Move a window out of a tab group it landed in, into the column around the group."""
+        for _ in range(tries):
+            m = self.model()
+            if m.nodes.get(m.parent.get(wid), {}).get("layout") not in ("tabbed", "stacked"):
+                return
+            self.ipc.run(f"[con_id={wid}] move {direction}")
+
+    def _front(self, m, ws, first):
+        """Bring the first agent to the front of its tab group. Only a focus command does that in sway/i3, so focus
+        it and return focus at once; skipped when the workspace is hidden on another output than the focused one,
+        where the focus would leave that output showing it."""
+        try:
+            info = {w["name"]: w for w in self.ipc.get("get_workspaces")}
+        except (RuntimeError, ValueError):
+            return
+        here, there = info.get(m.focused_ws or ""), info.get(ws)
+        if not there or (not there.get("visible") and here and there.get("output") != here.get("output")):
+            return
+        if m.focused:
+            back = f"[con_id={m.focused}] focus"
+        elif m.focused_ws and SAFE_WS.match(m.focused_ws):
+            back = f'workspace "{m.focused_ws}"'
+        else:
+            return
+        self.ipc.run(f"[con_id={first}] focus", back)
+
+    # -- actions
+    def ensure_workspace(self, model, project):
+        """The project's workspace name, renaming the bare one it adopts; (name, it was already the project's)."""
+        name, rename = target_workspace(model, project, self.config)
+        if not name:
+            log(f"no free workspace for {project}: its windows stay where they are")
+            return None, False
+        if rename:
+            self.ipc.run(f'rename workspace "{rename}" to "{name}"')
+        return name, name in model.workspaces
 
     def place_agent(self, wid, follow=None):
         """Move one agent window to its project's workspace and fit it in; True when it moved."""
@@ -550,84 +595,105 @@ class Layout:
                 self.ipc.run(f"[con_id={wrap}] splitv")
             self._join(wid, anchor)
             if direction:
-                self.ipc.run(f"[con_id={wid}] move {direction}")
+                self._unstack(wid, direction)
+        self.ipc.run(f'[con_id={wid}] title_format "{w["project"]} · %title"')
         moved = how[0] != "ok"
         if moved and had_focus and (self.config["follow"] if follow is None else follow):
             self.ipc.run(f'workspace "{ws}"', f"[con_id={wid}] focus")
-        self.arrange(ws, w["project"])
         if not existed and self.config["open_shells"]:
             self.open_shell(w["project"], w.get("root"))
         return moved
 
-    def arrange(self, ws, project):
-        """Titles, the project's browser column, and the shells and browser tabbed behind the first agent."""
+    def arrange(self, ws, project, only=None):
+        """Tab shells (and the project's browser, when no column is spare) behind the first agent: every one on the
+        workspace for a tidy, otherwise only the windows in `only`, so what Daniel arranged stays."""
         m = self.model()
         if ws not in m.workspaces:
             return
         first, todo, column = group_plan(m, ws, project, self.config)
         if first is None:
             return
-        self.ipc.run(*(f'[con_id={a["id"]}] title_format "{project} · %title"' for a in m.agents(project, ws)))
+        if only is not None:
+            todo = [x for x in todo if x in only]
+            column = column if column in only else None
         if column:
-            cols = agent_columns(m, ws)
-            self._join(column, m.leaves(cols[-1])[-1])
+            self._join(column, m.leaves(agent_columns(m, ws)[-1])[-1])
             self._eject(column)
             m = self.model()
         if not todo:
             return
         if m.nodes[m.parent[first]].get("layout") not in ("tabbed", "stacked"):
             self.ipc.run(f"[con_id={first}] splith", f"[con_id={first}] layout tabbed")
-        focus = m.focused
         self.ipc.run(f"[con_id={first}] mark --add _al_anchor",
                      *(f"[con_id={x}] move container to mark _al_anchor" for x in todo), "unmark _al_anchor")
-        # the agent in front, unless a window just tabbed behind it is the one in use; focus returns where it was
-        if focus not in todo:
-            back = f"[con_id={focus}] focus" if focus else f'workspace "{m.focused_ws}"' if m.focused_ws else None
-            self.ipc.run(f"[con_id={first}] focus", *([back] if back else []))
+        if m.focused not in todo:  # a window just tabbed behind that Daniel is typing in stays in front
+            self._front(m, ws, first)
+
+    def regroup(self):
+        """After a close: shells left in a tab group whose agent is gone go behind the next agent there."""
+        m = self.model()
+        for ws in list(m.workspaces):
+            project = m.ws_project(ws)
+            agents = m.agents(project, ws) if project else []
+            if not agents:
+                continue
+            orphans = []
+            for c in m.nodes.values():
+                if c.get("layout") in ("tabbed", "stacked") and m.ws_of.get(c["id"]) == ws:
+                    leaves = m.leaves(c["id"])
+                    if leaves and all(m.windows[x]["kind"] in ("shell", "browser") for x in leaves):
+                        orphans += leaves
+            if orphans:
+                self.arrange(ws, project, only=set(orphans))
 
     def open_shell(self, project, root):
-        if not root or not os.path.isdir(root):
+        """A plain terminal in the project's root; no_focus in the WM config keeps it from taking keystrokes."""
+        if not root or not os.path.isdir(root) or time.monotonic() - self.shell_wanted.get(project, -60) < 30:
             return
-        pid = spawn(TERMINALS[self.config["terminal"]]["shell"](root), cwd=root)
+        pid = spawn(TERMINALS[self.config["terminal"]]["shell"](SHELL_TITLE + project, root), cwd=root)
         if pid:
             self.shell_pids[pid] = project
+            self.shell_wanted[project] = time.monotonic()
 
     def place_aux(self, wid):
-        """A shell agent-layout opened, or the project's browser, goes to its project's workspace; a shell opened
-        on a project workspace is tabbed behind the first agent there."""
+        """A shell agent-layout opened, or a browser named for a project, goes to the project's workspace; a new
+        terminal on a project workspace is tabbed behind its first agent."""
         m = self.model()
         w = m.windows.get(wid)
         if not w or w["floating"] or w["kind"] not in ("shell", "browser"):
-            return
+            return False
         project = w.get("project") or m.ws_project(w["workspace"])
-        if not project:
-            return
-        ws = next((n for n in m.workspaces if m.ws_project(n) == project), None)
+        ws = next((n for n in m.workspaces if m.ws_project(n) == project), None) if project else None
         if not ws or not m.agents(project, ws):
-            return
+            return False
+        self.shell_wanted.pop(project, None) if w["kind"] == "shell" else None
         if w["workspace"] != ws:
             self.ipc.run(f'[con_id={wid}] move container to workspace "{ws}"')
-        self.arrange(ws, project)
+        self.arrange(ws, project, only={wid})
+        return True
 
     def refresh_sessions(self):
         self.sessions = started_sessions()
 
-    def open_viewers(self, seen):
+    def open_viewer(self, name):
+        spawn(TERMINALS[self.config["terminal"]]["run"](VIEWER + name,
+                                                        [str(HOME / ".local/bin/agent-start"), "attach", name]))
+
+    def new_sessions(self, seen):
         """A viewer for each agent-start session not seen before; returns the seen set, pruned to live sessions.
         A viewer Daniel closes is not reopened: only `tidy` opens one for every live session."""
-        m = self.model()
-        shown = {w.get("session") for w in m.windows.values()}
-        for name, (_, created) in self.sessions.items():
-            key = f"{name}@{created}"
-            if key not in seen and name not in shown and self.config["open_started"]:
-                spawn(TERMINALS[self.config["terminal"]]["run"](VIEWER + name,
-                                                                [str(HOME / ".local/bin/agent-start"), "attach", name]))
-            seen.add(key)
-        return {k for k in seen if k.rsplit("@", 1)[0] in self.sessions}
+        if self.config["open_started"]:
+            shown = {w.get("session") for w in self.model().windows.values()}
+            for name, (_, created) in self.sessions.items():
+                if f"{name}@{created}" not in seen and name not in shown:
+                    self.open_viewer(name)
+        live = {f"{n}@{c}" for n, (_, c) in self.sessions.items()}
+        return (seen | live) & live
 
     def tidy(self, ws=None):
-        """Place every agent (of one workspace's project, or all), arrange each project workspace, and open what
-        is missing: a shell per project workspace and a viewer per agent-start session."""
+        """Place every agent (of one workspace's project, or all), gather named browsers, tab every shell behind
+        its first agent, and open what is missing: a shell per project workspace, a viewer per agent-start session.
+        This is the only thing that rearranges windows that are already placed."""
         self.refresh_sessions()
         m = self.model()
         project = m.ws_project(ws) if ws else None
@@ -635,21 +701,25 @@ class Layout:
             if ws is None or w["workspace"] == ws or w["project"] == project:
                 self.place_agent(w["id"], follow=False)
         m = self.model()
+        for w in list(m.windows.values()):
+            if w["kind"] == "browser" and (ws is None or w["project"] == project):
+                self.place_aux(w["id"])
+        m = self.model()
         for name in list(m.workspaces):
             p = m.ws_project(name)
             if not p or (ws and name != ws and p != project):
                 continue
+            self.ipc.run(*(f'[con_id={a["id"]}] title_format "{p} · %title"' for a in m.agents(p, name)) or ["nop"])
             self.arrange(name, p)
             agents = m.agents(p, name)
             if agents and self.config["open_shells"] and not any(
                     x["kind"] == "shell" and x["workspace"] == name for x in m.windows.values()):
                 self.open_shell(p, agents[0].get("root"))
-        if self.config["open_started"]:
+        if self.config["open_started"] and ws is None:
             shown = {w.get("session") for w in self.model().windows.values()}
             for name in self.sessions:
                 if name not in shown:
-                    spawn(TERMINALS[self.config["terminal"]]["run"](
-                        VIEWER + name, [str(HOME / ".local/bin/agent-start"), "attach", name]))
+                    self.open_viewer(name)
 
 
 # ---------------------------------------------------------------------------------------------- daemon
@@ -709,26 +779,111 @@ def take_lock(replace):
     return f
 
 
+class Daemon:
+    """Window events in, placements out. Only windows new to the daemon are placed: what exists when it starts (a
+    reload restarts it) and whatever it has placed once is Daniel's to arrange, until he runs `agent-layout tidy`."""
+
+    SETTLE = 0.6    # seconds a window's titles must be quiet before it is classified
+    MAX_WAIT = 2.0  # ... or this long after its first event
+
+    def __init__(self, layout):
+        self.layout = layout
+        self.done = set()     # con ids decided: placed, or not ours to place
+        self.due = {}         # con id -> when to classify it
+        self.first = {}       # con id -> its first pending event
+        self.fresh = set()    # con ids whose pending events include "new": only those place a shell
+        self.seen = load_seen()
+
+    def start(self):
+        m = self.layout.model()
+        self.done = set(m.windows)
+        self.layout.refresh_sessions()
+        self.seen = self.layout.new_sessions(self.seen) if self.seen else \
+            {f"{n}@{c}" for n, (_, c) in self.layout.sessions.items()}
+        save_seen(self.seen)
+
+    def event(self, event):
+        con = event.get("container") or {}
+        cid, change = con.get("id"), event.get("change")
+        if cid is None:
+            return
+        if change == "close":
+            self.done.discard(cid)
+            self.due.pop(cid, None)
+            self.first.pop(cid, None)
+            self.fresh.discard(cid)
+            self.layout.title_hints.pop(cid, None)
+            if not paused():
+                self.layout.regroup()
+        elif change in ("new", "title") and cid not in self.done:
+            app = con.get("app_id") or (con.get("window_properties") or {}).get("class") or ""
+            title = con.get("name") or ""
+            if change == "new":
+                self.fresh.add(cid)
+                if title.startswith(SHELL_TITLE):
+                    self.layout.title_hints[cid] = title[len(SHELL_TITLE):]
+            if change == "new" or app in TERMINAL_APPS | BROWSER_APPS:
+                # trailing edge (a shell's title as `claude` starts comes before the process does), but at most
+                # MAX_WAIT after the first event, since a busy agent's title never stops changing
+                now = time.monotonic()
+                first = self.first.setdefault(cid, now)
+                self.due[cid] = min(now + self.SETTLE, first + self.MAX_WAIT)
+
+    def settle(self, now):
+        ready = [c for c, t in self.due.items() if t <= now]
+        if ready and not paused():
+            self.layout.refresh_sessions()  # a viewer that `agent-layout tidy` just opened
+        for cid in ready:
+            del self.due[cid]
+            self.first.pop(cid, None)
+            fresh = cid in self.fresh
+            self.fresh.discard(cid)
+            if paused():
+                continue
+            w = self.layout.model().windows.get(cid)
+            if not w or w["floating"]:
+                continue
+            if w["kind"] == "agent":
+                self.done.add(cid)
+                self.layout.place_agent(cid)
+            elif w["kind"] == "shell" and fresh:
+                self.layout.place_aux(cid)  # once: a shell Daniel moves later stays where he put it
+            elif w["kind"] == "browser":
+                self.done.add(cid)
+                self.layout.place_aux(cid)
+            elif w["kind"] == "other" and w.get("session") is None and w["app"] in TERMINAL_APPS:
+                self.done.add(cid)  # an agent with no project (in ~): never look again
+
+    def poll(self):
+        reap()
+        self.layout.refresh_sessions()
+        if not paused():
+            seen = self.layout.new_sessions(self.seen)
+            if seen != self.seen:
+                self.seen = seen
+                save_seen(seen)
+
+    def next_timeout(self, next_poll):
+        return max(0.0, min([next_poll] + list(self.due.values())) - time.monotonic())
+
+
 def daemon(layout, replace=False):
     lock = take_lock(replace)
     if lock is None:
         print("agent-layout: a daemon is already running (use --replace)", file=sys.stderr)
         return 1
     log(f"daemon {os.getpid()} started")
-    seen = load_seen()
-    layout.refresh_sessions()
-    seen = layout.open_viewers(seen) if not seen else seen | {f"{n}@{c}" for n, (_, c) in layout.sessions.items()}
-    save_seen(seen)
-    if not paused():
-        try:
-            layout.tidy()
-        except Exception:
-            log(traceback.format_exc())
+    d = Daemon(layout)
+    d.start()
     sub = layout.ipc.subscribe()
-    buf, agents_known, last_title = b"", set(), {}
-    next_poll = time.monotonic() + 5
+
+    def stop(*_):
+        sub.terminate()
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, stop)
+    buf, next_poll = b"", time.monotonic() + 5
     while True:
-        ready, _, _ = select.select([sub.stdout], [], [], max(0.0, next_poll - time.monotonic()))
+        ready, _, _ = select.select([sub.stdout], [], [], d.next_timeout(next_poll))
         if ready:
             chunk = os.read(sub.stdout.fileno(), 65536)
             if not chunk:
@@ -744,56 +899,17 @@ def daemon(layout, replace=False):
             if "container" not in event and event.get("change") in ("exit", "restart"):
                 return 0  # the shutdown event: sway/i3 starts a new daemon through exec_always
             try:
-                handle(layout, event, agents_known, last_title)
+                d.event(event)
             except Exception:
                 log(traceback.format_exc())
-        if time.monotonic() >= next_poll:
-            next_poll = time.monotonic() + 5
-            reap()
-            try:
-                layout.refresh_sessions()
-                if not paused():
-                    new = layout.open_viewers(seen)
-                    if new != seen:
-                        seen = new
-                        save_seen(seen)
-            except Exception:
-                log(traceback.format_exc())
-
-
-def handle(layout, event, agents_known, last_title):
-    """One window event: place a new agent, a new shell or a named browser; re-form tab groups after a close."""
-    if paused():
-        return
-    con = event.get("container") or {}
-    cid, change = con.get("id"), event.get("change")
-    if change == "close":
-        agents_known.discard(cid)
-        last_title.pop(cid, None)
-        m = layout.model()
-        for name in list(m.workspaces):
-            if m.ws_project(name):
-                layout.arrange(name, m.ws_project(name))
-        return
-    if change not in ("new", "title") or cid is None or cid in agents_known:
-        return
-    app = con.get("app_id") or (con.get("window_properties") or {}).get("class") or ""
-    if change == "title":
-        # terminals not yet known as agents and browsers, each at most once a second (Claude's title spins)
-        if app not in TERMINAL_APPS | BROWSER_APPS or time.monotonic() - last_title.get(cid, 0) < 1:
-            return
-        last_title[cid] = time.monotonic()
-    else:
-        time.sleep(0.2)  # let a terminal start its shell
-    m = layout.model()
-    w = m.windows.get(cid)
-    if not w:
-        return
-    if w["kind"] == "agent":
-        agents_known.add(cid)
-        layout.place_agent(cid)
-    elif (w["kind"] == "shell" and change == "new") or w["kind"] == "browser":
-        layout.place_aux(cid)
+        now = time.monotonic()
+        try:
+            d.settle(now)
+            if now >= next_poll:
+                next_poll = now + 5
+                d.poll()
+        except Exception:
+            log(traceback.format_exc())
 
 
 # ---------------------------------------------------------------------------------------------- status, CLI
@@ -816,8 +932,7 @@ def status(layout):
     print("daemon: " + ("paused" if paused() else "running" if daemon_running() else "not running"))
     rows = []
     for w in m.agents():
-        agent = topmost_agent(w["pid"], layout.procs) if w["pid"] else None
-        state = busy.get(agent, "") if agent else ""
+        state = busy.get(w.get("agent_pid"), "")
         title = re.sub(r"^\W+\s*", "", w["title"])[:50]
         rows.append((w["workspace"], w["project"], title, state, w.get("session", "")))
     for row in sorted(rows, key=lambda r: (m.ws_number(r[0]) or 99, r[1], r[2])):
@@ -832,8 +947,9 @@ def main(argv=None):
     d = sub.add_parser("daemon", help="follow window events (started by the sway/i3 config)")
     d.add_argument("--replace", action="store_true", help="stop a running daemon first")
     t = sub.add_parser("tidy", help="place every agent now, then tab the shells behind")
-    t.add_argument("workspace", nargs="?", help="only this workspace (default: all)")
-    t.add_argument("--all", action="store_true", help="every workspace (the default)")
+    t.add_argument("workspace", nargs="?", help="only this workspace's project (default: all)")
+    c = sub.add_parser("check-config", help="validate a config.json (the apply runs this before installing one)")
+    c.add_argument("file", nargs="?", help="default: ~/.config/agent-layout/config.json")
     sub.add_parser("status", help="agents by workspace and project, busy or idle")
     for name, text in (("pause", "stop automatic changes"), ("resume", "start them again"),
                        ("toggle", "pause or resume")):
@@ -849,8 +965,10 @@ def main(argv=None):
         print("paused" if stop else "resumed")
         return 0
     try:
-        config = load_config()
-    except ValueError as e:
+        config = load_config(getattr(args, "file", None))
+        if args.cmd == "check-config":
+            return 0
+    except (ValueError, OSError) as e:
         print(f"agent-layout: config: {e}", file=sys.stderr)
         return 2
     layout = Layout(IPC(), config)
@@ -859,7 +977,7 @@ def main(argv=None):
     if args.cmd == "status":
         status(layout)
         return 0
-    layout.tidy(None if args.all else args.workspace)
+    layout.tidy(args.workspace)
     return 0
 
 

@@ -19,8 +19,10 @@ exec_always --no-startup-id nm-applet
 exec_always --no-startup-id autorandr --change
 {% if desktop_agent_layout_enabled %}
 exec_always --no-startup-id {{ ansible_facts['user_dir'] }}/.local/bin/agent-layout daemon --replace
-bindsym $mod+Shift+a exec {{ ansible_facts['user_dir'] }}/.local/bin/agent-layout toggle
-bindsym $mod+Shift+t exec {{ ansible_facts['user_dir'] }}/.local/bin/agent-layout tidy --all
+bindsym $mod+Shift+a exec --no-startup-id {{ ansible_facts['user_dir'] }}/.local/bin/agent-layout toggle
+bindsym $mod+Shift+t exec --no-startup-id {{ ansible_facts['user_dir'] }}/.local/bin/agent-layout tidy
+# windows agent-layout opens (a project's shell, an agent-start viewer) never take the keyboard on their own
+no_focus [title="^agent: "]
 {% endif %}
 
 # Floating window drag/resize with mouse

@@ -21,31 +21,14 @@
     fail_msg: "desktop_wm_titlebars must be true or false (got {{ desktop_wm_titlebars | string | truncate(40) }})."
   when: desktop_environment in ['sway', 'i3']
 
-# agent-layout (docs/agent-layout.md): the script validates config.json itself at every start and says what is wrong;
-# this catches the common mistakes at apply time.
+# agent-layout (docs/agent-layout.md). The script is the one validator of its config: the template runs
+# `agent-layout check-config` on the rendered file before installing it.
 - name: Agent-layout, project workspaces for agent windows (sway/i3)
   when:
     - is_linux
     - desktop_environment in ['sway', 'i3']
     - desktop_agent_layout_enabled | bool
   block:
-    - name: Assert the agent-layout settings
-      ansible.builtin.assert:
-        that:
-          - desktop_agent_layout is mapping
-          - _al.projects is sequence and _al.projects is not string
-          - _al.projects | reject('mapping') | list | length == 0
-          - _al.projects | map(attribute='name', default='') | reject('match', '^[A-Za-z0-9._-]{1,24}$') | list | length == 0
-          - _al.projects | map(attribute='workspace', default=1) | reject('in', range(1, 11)) | list | length == 0
-          - _al.projects | map(attribute='paths', default=[]) | flatten | reject('match', '^(/|~/)') | list | length == 0
-          - _al.terminal in ['alacritty', 'foot', 'kitty', 'ghostty']
-        fail_msg: >-
-          desktop_agent_layout: projects need a name of letters, digits, . _ - (at most 24), an optional workspace
-          from 1 to 10 and paths starting with / or ~/; terminal is alacritty, foot, kitty or ghostty
-          (docs/agent-layout.md).
-      vars:
-        _al: "{{ desktop_agent_layout_defaults | combine(desktop_agent_layout) }}"
-
     - name: Ensure the agent-layout folders exist
       ansible.builtin.file:
         path: "{{ ansible_facts['user_dir'] }}/{{ item }}"
@@ -64,6 +47,7 @@
         src: agent-layout-config.json.j2
         dest: "{{ ansible_facts['user_dir'] }}/.config/agent-layout/config.json"
         mode: "0644"
+        validate: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-layout check-config %s"
 
 # desktop_wm_browser and desktop_terminal go into the sway/i3 exec lines and environment.d (TERMINAL=): a known name only
 # (no paths, so no shells, sudo or env), as on macOS (scripts/parse-config.py --policy checks the same).

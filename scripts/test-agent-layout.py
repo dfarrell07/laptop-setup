@@ -86,37 +86,22 @@ class ConfigTests(unittest.TestCase):
                 self.load(bad)
 
 
-class AnsibleTests(unittest.TestCase):
-    """The apply-time assert, run through ansible-playbook on good and bad settings."""
+class CheckConfigTests(unittest.TestCase):
+    """`agent-layout check-config FILE`, which the apply runs on the rendered config before installing it."""
 
-    def run_assert(self, settings, terminal="alacritty"):
-        import yaml
-        tasks = yaml.safe_load((ROOT / "roles/desktop/tasks/main.yml").read_text())
-        block = next(t for t in tasks if t.get("name", "").startswith("Agent-layout"))
-        check = block["block"][0]
-        defaults = yaml.safe_load((ROOT / "roles/desktop/defaults/main.yml").read_text())
+    def run_check(self, data):
         with tempfile.TemporaryDirectory() as d:
-            book = Path(d) / "play.yml"
-            extra = Path(d) / "extra.json"
-            book.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": [check]}]))
-            extra.write_text(json.dumps({"desktop_agent_layout": settings, "desktop_terminal": terminal,
-                                         "desktop_agent_layout_defaults": defaults["desktop_agent_layout_defaults"]}))
-            return subprocess.run([str(ROOT / ".venv/bin/ansible-playbook"), "-i", "localhost,", "-c", "local",
-                                   "-e", f"@{extra}", str(book)], cwd=ROOT, capture_output=True, text=True,
-                                  timeout=180)
+            p = Path(d) / "config.json"
+            p.write_text(json.dumps(data))
+            return subprocess.run(["python3", "-I", str(SCRIPT), "check-config", str(p)], capture_output=True,
+                                  text=True, timeout=30)
 
-    @unittest.skipUnless((ROOT / ".venv/bin/ansible-playbook").exists(), "needs the repository's .venv")
-    def test_assert(self):
-        good = self.run_assert({"projects": [{"name": "evpn", "paths": ["~/src/evpn"], "workspace": 1},
-                                             {"name": "laptop-setup", "paths": ["/x"]}]})
-        self.assertEqual(good.returncode, 0, good.stdout[-1500:])
-        self.assertEqual(self.run_assert({}, terminal="gnome-terminal").returncode, 0)  # falls back to alacritty
-        for bad in ({"projects": [{"name": "a b"}]}, {"projects": [{"name": "a", "workspace": 0}]},
-                    {"projects": [{"name": "a", "paths": ["rel"]}]}, {"projects": "evpn"}, {"terminal": "xterm"}):
-            with self.subTest(bad=bad):
-                result = self.run_assert(bad)
-                self.assertNotEqual(result.returncode, 0, bad)
-                self.assertIn("desktop_agent_layout:", result.stdout)
+    def test_exit_codes(self):
+        self.assertEqual(self.run_check({"projects": [{"name": "evpn", "paths": ["~/src/evpn"], "workspace": 1}]})
+                         .returncode, 0)
+        bad = self.run_check({"projects": [{"name": "a b"}]})
+        self.assertEqual(bad.returncode, 2)
+        self.assertIn("each project needs a name", bad.stderr)
 
 
 class ProjectTests(unittest.TestCase):
@@ -195,6 +180,14 @@ class WorkspaceTests(unittest.TestCase):
         m = model(Tree().workspace("1"), {})
         self.assertEqual(al.target_workspace(m, "x", CONFIG), ("1:x", "1"))
 
+    def test_a_pin_wins_and_odd_numbers_are_not_adopted(self):
+        config = dict(CONFIG, projects=[{"name": "evpn", "workspace": 1}])
+        m = model(Tree().workspace("1", (5, 1)).workspace("2", (6, 1)), {5: ("agent", "beta"), 6: ("agent", "evpn")})
+        self.assertEqual(al.target_workspace(m, "evpn", config), ("1:evpn", "1"))
+        self.assertEqual(al.target_workspace(m, "beta", config), ("3:beta", None))
+        m = model(Tree().workspace("100", (5, 1)), {5: ("agent", "x")})
+        self.assertEqual(al.target_workspace(m, "x", CONFIG), ("1:x", None))
+
     def test_ten_taken(self):
         t = Tree()
         for n in range(1, 11):
@@ -236,6 +229,32 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(al.group_plan(m, "1:x", "x", CONFIG), (5, [8, 9], None))
         m = model(Tree(3000).workspace("1:x", ["tabbed", [(5, 1), (8, 1)]], ["splitv", [(6, 1), (9, 1)]]), kinds)
         self.assertEqual(al.group_plan(m, "1:x", "x", CONFIG), (5, [], 9))
+        # a browser column on a full workspace goes behind the first agent rather than squeeze the agents
+        m = model(Tree(1400).workspace("1:x", (5, 1), (6, 1), (9, 1)), kinds)
+        self.assertEqual(al.group_plan(m, "1:x", "x", CONFIG), (5, [9], None))
+
+    def test_floating_windows_inside_floating_containers(self):
+        tree = Tree().workspace("1:x", (5, 1)).build()
+        ws = tree["nodes"][0]["nodes"][0]
+        ws["floating_nodes"] = [{"id": 50, "type": "floating_con", "nodes": [
+            {"id": 51, "type": "con", "pid": 2, "app_id": "Alacritty", "nodes": [], "floating_nodes": []}],
+            "floating_nodes": []}]
+        m = al.Model(tree, lambda w: {"kind": "agent", "project": "x"})
+        self.assertTrue(m.windows[51]["floating"])
+        self.assertFalse(m.windows[5]["floating"])
+
+    def test_an_agent_in_a_shell_agent_layout_opened_is_an_agent(self):
+        layout = al.Layout.__new__(al.Layout)
+        layout.sessions, layout.title_hints, layout.project_names = {}, {}, set()
+        layout.shell_pids = {10: "alpha"}
+        layout.procs = {10: {"ppid": 1, "comm": "alacritty", "start": 1}, 11: {"ppid": 10, "comm": "claude",
+                                                                               "start": 2}}
+        layout.proc_root = "/nonexistent"
+        layout.projects = type("P", (), {"root_of": staticmethod(lambda cwd: ("alpha", "/r"))})()
+        w = {"id": 1, "pid": 10, "xid": None, "title": "x", "app": "Alacritty"}
+        self.assertEqual(layout.classify(w)["kind"], "agent")
+        layout.procs = {10: layout.procs[10]}
+        self.assertEqual(layout.classify(w), {"kind": "shell", "project": "alpha", "pid": 10})
 
 
 # ---------------------------------------------------------------------------------------------- headless sway
@@ -258,7 +277,9 @@ class HeadlessSwayTests(unittest.TestCase):
         (self.home / "bin").mkdir(parents=True)
         shutil.copy(shutil.which("sleep"), self.home / "bin/claude")
         config = self.dir / "sway.conf"
-        config.write_text("output HEADLESS-1 resolution 1600x900\ndefault_border normal 2\n")
+        # as the sway template: windows agent-layout opens never take the keyboard
+        config.write_text("output HEADLESS-1 resolution 1600x900\ndefault_border normal 2\n"
+                          'no_focus [title="^agent: "]\n')
         env = {k: v for k, v in os.environ.items() if not k.startswith(("SWAYSOCK", "I3SOCK", "WAYLAND", "DISPLAY"))}
         env.update(XDG_RUNTIME_DIR=str(self.run_dir), WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1",
                    WLR_RENDERER="pixman", HOME=str(self.home))
@@ -356,6 +377,14 @@ class HeadlessSwayTests(unittest.TestCase):
                     out[ws["name"]] = [node(c) for c in ws["nodes"]]
         return out
 
+    def front(self, ws):
+        """The window in front of the first tab group on a workspace (the head of its focus order)."""
+        for o in self.msg("-t", "get_tree")["nodes"]:
+            for w in o["nodes"]:
+                if w["name"] == ws:
+                    group = next(c for c in w["nodes"] if c.get("layout") == "tabbed")
+                    return group["focus"][0]
+
     def visible(self):
         return [w["name"] for w in self.msg("-t", "get_workspaces") if w["focused"]]
 
@@ -393,6 +422,24 @@ class HeadlessSwayTests(unittest.TestCase):
         self.assertEqual(self.visible(), ["1:alpha"])  # it had focus, so focus followed it
         self.assertEqual(self.shape()["1:alpha"], [("splitv", ["A1", "A4"]), ("splitv", ["A2", "A3"])])
 
+    def test_stacking_next_to_the_tab_group_never_hides_an_agent(self):
+        self.msg("workspace number 1")
+        self.window("A1", "alpha")
+        self.window("plain")
+        self.window("A2", "alpha")
+        self.layout.tidy()
+        self.msg("workspace number 4")
+        for name in ("A3", "A4"):
+            self.layout.place_agent(self.window(name, "alpha"), follow=False)
+        self.assertEqual(self.shape()["1:alpha"], [("splitv", [("tabbed", ["A1", "plain"]), "A4"]),
+                                                   ("splitv", ["A2", "A3"])])
+        self.msg(f"[con_id={self.find('A4')}] kill")
+        time.sleep(0.5)
+        self.layout.place_agent(self.window("A5", "alpha"), follow=False)
+        col = self.shape()["1:alpha"][0]
+        self.assertIn("A5", col[1], self.shape())  # in the column, not a hidden tab
+        self.assertEqual(col[1][0], ("tabbed", ["A1", "plain"]))
+
     def test_shell_opened_for_a_new_project_workspace_goes_behind(self):
         self.config["open_shells"] = True
         self.msg("workspace number 1")
@@ -412,39 +459,101 @@ class HeadlessSwayTests(unittest.TestCase):
         self.assertEqual(ws[0][0], "tabbed")
         self.assertEqual(ws[0][1][0], "A1")
         self.assertEqual(len(ws[0][1]), 2)
+        self.assertEqual(self.front("2:alpha"), wid)  # the agent is the tab in front, and keeps the keyboard
+        self.assertEqual(self.layout.model().focused, wid)
+
+    def start_daemon(self, *flags):
+        conf = self.home / ".config/agent-layout"
+        conf.mkdir(parents=True, exist_ok=True)
+        (conf / "config.json").write_text(json.dumps(dict(self.config)))
+        proc = subprocess.Popen(["python3", "-I", str(SCRIPT), "daemon", *flags], env=self.env,
+                                start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.procs = getattr(self, "procs", []) + [proc]
+        self.assertTrue(self._until(lambda: "daemon: running" in self.cli("status")), "daemon did not start")
+        time.sleep(0.5)  # subscribed
+        return proc
+
+    def cli(self, *args):
+        return subprocess.run(["python3", "-I", str(SCRIPT), *args], env=self.env, capture_output=True, text=True,
+                              timeout=30).stdout
 
     def test_daemon_places_new_agents_and_pause_stops_it(self):
-        conf = self.home / ".config/agent-layout"
-        conf.mkdir(parents=True)
-        (conf / "config.json").write_text(json.dumps(dict(self.config)))
-        env = dict(self.env)
-        daemon = subprocess.Popen(["python3", "-I", str(SCRIPT), "daemon"], env=env, start_new_session=True,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        self.procs = getattr(self, "procs", []) + [daemon]
-        time.sleep(1)
+        daemon = self.start_daemon()
         self.msg("workspace number 3")
         self.window("A1", "alpha")
-        self.assertTrue(self._until(lambda: "1:alpha" in self.shape() or "3:alpha" in self.shape()), self.shape())
-        shown = subprocess.run(["python3", "-I", str(SCRIPT), "status"], env=env, capture_output=True, text=True,
-                               timeout=30).stdout
-        self.assertIn("daemon: running", shown)
-        self.assertRegex(shown, r"3:alpha +alpha .*A1")
-        subprocess.run(["python3", "-I", str(SCRIPT), "pause"], env=env, check=True, capture_output=True)
+        self.assertTrue(self._until(lambda: "3:alpha" in self.shape()), self.shape())  # adopted in place
+        self.assertRegex(self.cli("status"), r"3:alpha +alpha .*A1")
+        self.cli("pause")
         self.msg("workspace number 5")
         self.window("B1", "beta")
         time.sleep(1.5)
         self.assertNotIn("beta", " ".join(self.shape()))
-        subprocess.run(["python3", "-I", str(SCRIPT), "resume"], env=env, check=True, capture_output=True)
-        subprocess.run(["python3", "-I", str(SCRIPT), "tidy"], env=env, check=True, capture_output=True)
-        self.assertTrue(self._until(lambda: any(k.endswith(":beta") for k in self.shape())), self.shape())
+        self.cli("resume")
+        self.msg("workspace number 6")
+        self.window("B2", "beta")  # still alive: the next new agent joins B1, which adopts its workspace
+        self.assertTrue(self._until(lambda: self.shape().get("5:beta") == ["B1", "B2"]), self.shape())
         # a second daemon refuses; --replace takes over
-        second = subprocess.run(["python3", "-I", str(SCRIPT), "daemon"], env=env, capture_output=True, text=True,
-                                timeout=10)
+        second = subprocess.run(["python3", "-I", str(SCRIPT), "daemon"], env=self.env, capture_output=True,
+                                text=True, timeout=10)
         self.assertEqual(second.returncode, 1, second.stderr)
-        replacement = subprocess.Popen(["python3", "-I", str(SCRIPT), "daemon", "--replace"], env=env,
-                                       start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.procs.append(replacement)
+        self.start_daemon("--replace")
         self.assertTrue(self._until(lambda: daemon.poll() is not None), "the old daemon kept running")
+
+    def test_claude_started_in_an_open_shell_is_placed(self):
+        self.start_daemon()
+        self.msg("workspace number 1")
+        self.window("A1", "alpha")
+        self.assertTrue(self._until(lambda: "1:alpha" in self.shape()), self.shape())
+        self.msg("workspace number 4")
+        # a shell whose title changes as the command starts, before the agent process exists; no title after
+        claude = self.home / "bin/claude"
+        self.procs.append(subprocess.Popen(
+            ["foot", "-T", "sh", "--working-directory", str(self.home / "src/alpha"), "sh", "-c",
+             f"sleep 1; printf '\\033]2;running\\007'; exec {claude} 3600"], env=self.env, start_new_session=True,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        self.assertTrue(self._until(lambda: self.shape().get("1:alpha") == ["A1", "running"]), self.shape())
+
+    def test_manual_arrangements_survive_a_reload_and_closes(self):
+        self.msg("workspace number 1")
+        self.window("A1", "alpha")
+        self.window("plain")
+        self.window("A2", "alpha")
+        self.layout.tidy()
+        self.assertEqual(self.shape()["1:alpha"], [("tabbed", ["A1", "plain"]), "A2"])
+        self.start_daemon()
+        # Daniel takes the shell out beside the agents and moves A2 away
+        self.msg(f"[con_id={self.find('plain')}] move right")
+        self.msg(f"[con_id={self.find('A2')}] move container to workspace number 7")
+        manual = self.shape()
+        self.window("X", "beta")  # an unrelated window opens and closes
+        self.msg(f"[con_id={self.find('X')}] kill")
+        time.sleep(1.5)
+        self.start_daemon("--replace")  # what `swaymsg reload` does
+        time.sleep(1.5)
+        after = self.shape()
+        self.assertEqual(after["1:alpha"], manual["1:alpha"])
+        self.assertEqual(after["7"], ["A2"])
+
+    def test_tab_group_reforms_behind_the_next_agent(self):
+        self.msg("workspace number 1")
+        self.window("A1", "alpha")
+        self.window("plain")
+        self.window("A2", "alpha")
+        self.layout.tidy()
+        self.start_daemon()
+        self.msg(f"[con_id={self.find('A1')}] kill")
+        self.assertTrue(self._until(lambda: self.shape()["1:alpha"] == [("tabbed", ["A2", "plain"])]),
+                        self.shape())
+
+    def test_tidy_opens_one_shell_per_project(self):
+        self.config["open_shells"] = True
+        self.msg("workspace number 1")
+        self.window("A1", "alpha")
+        self.layout.tidy()
+        self.layout.tidy()
+        time.sleep(1.5)
+        kinds = [w["kind"] for w in self.layout.model().windows.values()]
+        self.assertEqual(kinds.count("shell"), 1, kinds)
 
     def _until(self, check, timeout=8):
         end = time.monotonic() + timeout
