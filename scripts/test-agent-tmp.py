@@ -127,12 +127,12 @@ class CleanupScriptTests(unittest.TestCase):
         self.addCleanup(process.kill)
         return process
 
-    def clean(self, cutoff, root=None, expect=0, prefix=(), path=None):
+    def clean(self, cutoff, root=None, expect=0, prefix=(), path=None, args=None):
         env = dict(os.environ, AGENT_TMP_CLEAN_CUTOFF=str(int(cutoff)), HOME=str(self.home))
         if path:
             env['PATH'] = path
-        result = subprocess.run([*prefix, 'bash', str(CLEAN), str(root or self.root), '7'], capture_output=True,
-                                text=True, timeout=60, env=env)
+        result = subprocess.run([*prefix, 'bash', str(CLEAN), *(args or [str(root or self.root), '7'])],
+                                capture_output=True, text=True, timeout=60, env=env)
         self.assertEqual(result.returncode, expect, result.stdout + result.stderr)
         return result.stdout
 
@@ -243,6 +243,23 @@ class CleanupScriptTests(unittest.TestCase):
             if pid_file.exists():
                 os.kill(int(pid_file.read_text()), 9)
 
+    def test_a_session_resumed_during_the_scan_keeps_its_directory(self):
+        late = self.make_unit(f'claude-{UID}/-home-u-src/resumed')
+        bin_dir = self.base / 'bin'
+        bin_dir.mkdir()
+        sleeper = self.live(self.base)
+        sessions = self.home / '.claude/sessions'
+        sessions.mkdir(parents=True)
+        # a fake find: while the session's age is checked, Claude resumes it (its process works elsewhere)
+        record = json.dumps({'pid': sleeper.pid, 'sessionId': 'resumed'})
+        (bin_dir / 'find').write_text(
+            f'#!/bin/bash\nif [ "$1" = {late} ]; then printf %s {shlex.quote(record)} > {sessions}/1.json; fi\n'
+            f'exec {shutil.which("find")} "$@"\n')
+        (bin_dir / 'find').chmod(0o755)
+        cutoff = self.set_cutoff()
+        self.clean(cutoff, path=f'{bin_dir}:{os.environ["PATH"]}')
+        self.assertTrue((late / 'a.txt').exists())
+
     def test_escaped_lsof_cwds_keep_every_unit_they_could_name(self):
         """macOS lsof prints a newline in a cwd as the two characters \\n (also \\t, \\\\, \\xNN): kept on the safe side."""
         text = CLEAN.read_text()
@@ -303,9 +320,84 @@ class CleanupScriptTests(unittest.TestCase):
         self.assertIn('rc=1', result.stdout, result.stderr)  # the nested mount stops that unit's removal
         self.assertEqual(result.stdout.split('rc=1', 1)[1].split(), ['keep', 'keep'], result.stderr)
 
+    def test_claude_only_ages_just_this_users_claude_tree_in_a_shared_root(self):
+        # the shared /tmp: Claude Code's scratch of sessions started without CLAUDE_CODE_TMPDIR is aged there, nothing
+        # else in it (the owner's files, other users', the system's)
+        shared = self.base / 'shared'
+        mine = f'claude-{UID}'
+        other_files = self.make_unit('../../shared/tmp.owner')
+        dead = self.make_unit(f'../../shared/{mine}/-home-u-src/dead-session/scratchpad/wt')
+        stray = self.make_unit(f'../../shared/{mine}/fswatch-probe-x')
+        idle = self.make_unit(f'../../shared/{mine}/-home-u-src/live-session/scratchpad')
+        (self.home / '.claude/sessions').mkdir(parents=True)
+        sleeper = self.live(self.base)
+        (self.home / '.claude/sessions/1.json').write_text(
+            json.dumps({'pid': sleeper.pid, 'sessionId': 'live-session'}))
+        cutoff = self.set_cutoff()
+        self.clean(cutoff, args=['--claude-only', str(shared), '2'])
+        self.assertTrue((other_files / 'a.txt').exists())  # not Claude's: never touched
+        self.assertFalse((shared / mine / '-home-u-src/dead-session').exists())
+        self.assertFalse(stray.exists())
+        self.assertTrue((idle / 'a.txt').exists())  # a live session, however idle
+        self.assertTrue((shared / mine).is_dir())
+
+    def test_claude_only_follows_a_root_that_is_a_link(self):
+        # macOS: /tmp is a link to private/tmp, where Claude Code's tree really is
+        dead = self.make_unit(f'../../private/tmp/claude-{UID}/-p/dead')
+        owner = self.make_unit('../../private/tmp/owner-files')
+        (self.base / 'tmp-link').symlink_to(self.base / 'private/tmp')
+        cutoff = self.set_cutoff()
+        self.clean(cutoff, args=['--claude-only', str(self.base / 'tmp-link'), '2'])
+        self.assertFalse(dead.exists())
+        self.assertTrue((owner / 'a.txt').exists())  # not Claude's
+        self.clean(cutoff, args=[str(self.base / 'tmp-link'), '7'])  # any other root: a link is not followed
+        self.assertTrue((owner / 'a.txt').exists())
+
+    def test_claude_only_skips_a_claude_dir_that_is_a_link(self):
+        shared = self.base / 'shared'
+        shared.mkdir()
+        target = self.make_unit('../../target/-p/s')
+        (shared / f'claude-{UID}').symlink_to(self.base / 'target')
+        cutoff = self.set_cutoff()
+        self.clean(cutoff, args=['--claude-only', str(shared), '2'])
+        self.assertTrue((target / 'a.txt').exists())
+        self.assertTrue((shared / f'claude-{UID}').is_symlink())
+
+    def test_every_group_runs_and_the_worst_status_wins(self):
+        shared = self.base / 'shared'
+        dead = self.make_unit(f'../../shared/claude-{UID}/-p/dead')
+        stuck = self.make_unit('stuck')
+        bin_dir = self.base / 'bin'
+        bin_dir.mkdir()
+        (bin_dir / 'rm').write_text('#!/bin/sh\ncase "$*" in *stuck*) exit 1;; esac\nexec ' + shutil.which('rm')
+                                    + ' "$@"\n')
+        (bin_dir / 'rm').chmod(0o755)
+        path = None if sys.platform == 'darwin' else f'{bin_dir}:{os.environ["PATH"]}'
+        if sys.platform == 'darwin':
+            subprocess.run(['chflags', 'uchg', str(stuck / 'a.txt')], check=True)
+            self.addCleanup(subprocess.run, ['chflags', 'nouchg', str(stuck / 'a.txt')])
+        cutoff = self.set_cutoff()
+        self.clean(cutoff, expect=1, path=path, args=[str(self.root), '7', '--claude-only', str(shared), '2'])
+        self.assertTrue(stuck.exists())
+        self.assertFalse(dead.exists())  # the second group ran although the first failed
+        # a bad later group is a usage error, found before any group is cleaned
+        left = self.make_unit('left')
+        for bad in ([str(shared), 'x'], ['--claude-only'], ['--dry-run'], [str(shared)]):
+            result = subprocess.run(['bash', str(CLEAN), str(self.root), '7', *bad], capture_output=True, text=True,
+                                    timeout=60, env=dict(os.environ, HOME=str(self.home),
+                                                         AGENT_TMP_CLEAN_CUTOFF=str(int(time.time() + 5))))
+            self.assertEqual(result.returncode, 2, bad)
+            self.assertTrue(left.exists(), bad)
+
     def test_refuses_home_and_relative_roots_and_ignores_a_missing_root(self):
-        for args in [[str(Path.home()), '7'], ['tmp/t', '7'], [str(self.root), '0'], [str(self.root), 'x'], ['/', '7']]:
-            result = subprocess.run(['bash', str(CLEAN), *args], capture_output=True, text=True, timeout=60)
+        # the home is the one the script sees (HOME below); /tmp and /var/tmp are links on macOS, refused by name too
+        for args in [[str(self.home), '7'], ['tmp/t', '7'], [str(self.root), '0'], [str(self.root), 'x'], ['/', '7'],
+                     ['/tmp', '7'], ['/var/tmp', '7'], ['/private/tmp', '7'], ['--claude-only', '/', '7'],
+                     ['--claude-only', str(self.home), '7'], [str(self.root), '213503982334601'],
+                     [str(self.root), '7', str(self.root), '100000']]:
+            # a cutoff at the epoch: should a guard ever break, nothing in a real root is old enough to go
+            result = subprocess.run(['bash', str(CLEAN), *args], capture_output=True, text=True, timeout=60,
+                                    env=dict(os.environ, AGENT_TMP_CLEAN_CUTOFF='0', HOME=str(self.home)))
             self.assertEqual(result.returncode, 2, args)
         self.assertEqual(self.clean(time.time(), root=self.root / 'missing'), '')
 
@@ -332,12 +424,13 @@ class CleanupWiringTests(unittest.TestCase):
             timer_unit = render('agent-tmp-clean.timer.j2', tmp, ansible_managed='managed', ansible_facts=facts)
             plist = plistlib.loads(render('agent-tmp-clean.plist.j2', tmp, ansible_managed='managed',
                                           ansible_facts=facts).encode())
-        self.assertIn('ExecStart=/bin/bash %h/.local/bin/agent-tmp-clean /home/u/tmp/t 7\n', service)
+        self.assertIn('ExecStart=/bin/bash %h/.local/bin/agent-tmp-clean /home/u/tmp/t 7 --claude-only /tmp 2\n', service)
         self.assertIn('Type=oneshot\n', service)
         for line in ['OnCalendar=daily', 'Persistent=true', 'WantedBy=timers.target']:
             self.assertIn(line + '\n', timer_unit)
         self.assertEqual(plist['Label'], 'com.laptop-setup.agent-tmp-clean')
-        self.assertEqual(plist['ProgramArguments'], ['/bin/bash', '/home/u/.local/bin/agent-tmp-clean', '/home/u/tmp/t', '7'])
+        self.assertEqual(plist['ProgramArguments'], ['/bin/bash', '/home/u/.local/bin/agent-tmp-clean', '/home/u/tmp/t', '7',
+                                                     '--claude-only', '/tmp', '2'])
         self.assertEqual(plist['StartCalendarInterval'], {'Hour': 12, 'Minute': 30})
         loader = task_named('roles/claude/tasks/agent_tmp.yml', 'Load the agent temp cleanup LaunchAgent (macOS)')
         self.assertEqual(loader['vars']['_launchd_agent_label'], 'com.laptop-setup.agent-tmp-clean')

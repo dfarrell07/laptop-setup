@@ -14,6 +14,7 @@ import re
 import selectors
 import signal
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -323,13 +324,72 @@ def agy_usage(text):
     return False
 
 
+AGY_BROWSER_STUB = '#!/bin/sh\nexit 1\n'
+
+
+def agy_stub_dir():
+    """One private folder of browser stand-ins, reused by every run: delayed vendor browser children must still find
+    them after the probe, so they are never deleted, and a fresh folder per run piled up in the temp dir."""
+    runtime = os.environ.get('XDG_RUNTIME_DIR', '')
+    # $XDG_RUNTIME_DIR when it is a usable absolute path that exists (a stale one, kept in a tmux environment after
+    # logout, is not); otherwise ~/.cache
+    usable = os.path.isabs(runtime) and ':' not in runtime and os.path.isdir(runtime)
+    base = Path(runtime) if usable else Path.home() / '.cache'
+    try:
+        if ':' in str(base) or not base.is_absolute():
+            raise OSError('not usable on PATH')
+        # Nobody else may swap the folder or anything above it, checked before anything is made: every directory up to
+        # / (by its real path) is root's or ours and writable by no one else, or sticky (like /tmp, where only an
+        # entry's owner can rename it), and the base itself is ours and writable by us alone. A missing ~/.cache is
+        # made only once the home above it has passed.
+        if not base.exists():
+            home = base.parent.resolve(strict=True)
+            for path in (home, *home.parents):
+                info = path.lstat()
+                if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.getuid())
+                        or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX)):
+                    raise OSError('a directory above it is not safe')
+            base.mkdir(mode=0o700, exist_ok=True)
+        base = base.resolve(strict=True)
+        if ':' in str(base):  # the real path goes on PATH too
+            raise OSError('not usable on PATH')
+        for path in (base, *base.parents):
+            info = path.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.getuid())
+                    or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX)):
+                raise OSError('a directory above it is not safe')
+        info = base.lstat()
+        if info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise OSError('not a private base')
+        directory = base / 'laptop-setup-logins-agy'
+        directory.mkdir(mode=0o700, exist_ok=True)
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise OSError('not a private directory')
+    except OSError:
+        return Path(tempfile.mkdtemp(prefix='logins-agy-'))  # rare: a private folder of its own, as before
+    return directory
+
+
 def check_agy(args, run):
-    # Keep the private stubs: delayed vendor browser children must still find them.
-    directory = Path(tempfile.mkdtemp(prefix='logins-agy-'))
+    directory = agy_stub_dir()
     for browser in ('xdg-open', 'open', 'sensible-browser', 'x-www-browser', 'www-browser', 'gnome-open', 'kde-open'):
         stub = directory / browser
-        stub.write_text('#!/bin/sh\nexit 1\n')
-        stub.chmod(0o700)
+        try:  # exact bytes: a CRLF copy would read the same as text, yet not run
+            current = stub.read_bytes() if not stub.is_symlink() else None
+        except OSError:
+            current = None
+        # replaced whole, and only when wrong: another run's child may start one now
+        if current != AGY_BROWSER_STUB.encode() or not os.access(stub, os.X_OK):
+            fd, temporary = tempfile.mkstemp(dir=directory, prefix='.stub-')
+            try:
+                with os.fdopen(fd, 'w') as handle:
+                    handle.write(AGY_BROWSER_STUB)
+                os.chmod(temporary, 0o700)
+                os.replace(temporary, stub)
+            except BaseException:
+                Path(temporary).unlink(missing_ok=True)
+                raise
     env = dict(os.environ)
     env.pop('DISPLAY', None)
     env.update(WAYLAND_DISPLAY='', BROWSER=str(directory / 'xdg-open'), PATH=str(directory) + ':' + env.get('PATH', ''))

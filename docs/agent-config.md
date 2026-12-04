@@ -100,12 +100,20 @@ temp to `~/tmp/t` on disk, for agents only:
   login. Trade-off: a unit nobody has changed for 7 days goes even if a long-lived session that is not Claude's
   means to return to it. Worktrees made directly under `~/tmp` are not aged. A scratch worktree aged out stays
   registered in its main repository until `git worktree prune` there (`git worktree list` shows it as prunable).
+- The same run ages Claude Code's own tree in the shared `/tmp` (`--claude-only /tmp`, after
+  `_claude_agent_tmp_shared_days`, 2): sessions started before the move, or without `CLAUDE_CODE_TMPDIR`, still put
+  their scratch in `/tmp/claude-<uid>`; sessions from before the move once left gate worktrees there that used 90% of
+  the tmpfs's 1M inodes at 39% of its space. Only that tree, owned by the user and not a link,
+  is touched, with the same rules: session directories go whole, never a live session's. The rest of `/tmp` is left
+  to systemd-tmpfiles (`q /tmp ... 10d`) and to reboots; the tmpfs size and inode cap stay as systemd sets them
+  (half the RAM, 1M inodes), since tmpfs inodes are kernel memory outside the size limit and a fuller `/tmp` means a
+  leak to fix, not a limit to raise.
 - Agents leave scratch there and delete only their own, by literal absolute path (the shared baseline says so); no
   `rm` allow rule is managed: settings rules apply in every permission mode, and a trailing `*` matches further
   arguments too.
 - `make smoke-test` reports `agent-tmp`: WARN when the root holds over 20 GB or over 10% of the free space on its
-  file system, when `/tmp` is over 80% used (Linux), or when the tmpfiles rule, the timer or the LaunchAgent is
-  missing.
+  file system, when `/tmp` is over 80% used, of space or inodes (Linux), or when the tmpfiles rule, the timer or the
+  LaunchAgent is missing.
 
 ## `--plugin-dir .`: what it added
 

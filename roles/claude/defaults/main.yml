@@ -64,6 +64,10 @@ claude_telemetry_env:
 # commit-msg hook and smoke-test.sh name the same path.
 _claude_agent_tmpdir: "{{ ansible_facts['user_dir'] }}/tmp/t"
 _claude_agent_tmp_days: 7
+# The same cleaner also ages Claude Code's own tree in the shared /tmp (/tmp/claude-<uid>, RAM-backed on Fedora), where
+# sessions started without CLAUDE_CODE_TMPDIR still put their scratch: its session directories go after this many days
+# unchanged, live sessions never. Short, since /tmp is memory and a 1M-inode tmpfs.
+_claude_agent_tmp_shared_days: 2
 
 # Failing stand-ins for the commands vendor CLIs open a browser with (open on macOS, xdg-open and friends on Linux).
 # Unattended agy runs put this directory first on PATH: macOS's `open` ignores DISPLAY and BROWSER, so a signed-out agy
