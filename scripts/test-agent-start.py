@@ -350,9 +350,11 @@ class AgentStartTests(unittest.TestCase):
         self.assertEqual(list((self.state() / 'worktrees').iterdir()), [])
         self.assertNotIn('worktrees', subprocess.run(['git', '-C', str(src), 'worktree', 'list'], capture_output=True,
                                                      text=True).stdout)
-        # still a guess there, or work: started, unexported
-        delegate.write_text('#!/bin/sh\ncase $4 in */worktrees/*) echo work ;; *) exit 4 ;; esac\n')
-        self.started(group='auto', dir=src)
+        # still a guess there, or work: started, unexported; the caller's AGENT_DATA_GROUP never reaches delegate
+        delegate.write_text('#!/bin/sh\n[ -z "${AGENT_DATA_GROUP+x}" ] || exit 9\n'
+                            'case $4 in */worktrees/*) echo work ;; *) exit 4 ;; esac\n')
+        result = self.start(*self.run_args(group='auto', dir=src), AGENT_DATA_GROUP='work')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn('AGENT_DATA_GROUP', self.call('claude')[1])
 
     def test_auto_refuses_a_submodule(self):
@@ -380,7 +382,7 @@ class AgentStartTests(unittest.TestCase):
         # no answer (too old, in conflict) or nothing to ask: refused, never the caller's word alone
         for body in ('exit 2\n', 'exit 3\n', 'echo maybe\n'):
             delegate.write_text('#!/bin/sh\n' + body)
-            self.refused(self.start(*self.run_args(group='personal')), 'pass --group work (personal only for')
+            self.refused(self.start(*self.run_args(group='personal')), 'pass --group work')
         delegate.unlink()
         self.refused(self.start(*self.run_args(group='personal')), 'delegate group not available')
         # confirmed: exported; the caller's own AGENT_DATA_GROUP never reaches delegate

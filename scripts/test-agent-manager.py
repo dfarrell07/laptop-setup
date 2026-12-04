@@ -515,7 +515,7 @@ class AgentManagerTests(unittest.TestCase):
         (self.bin / 'delegate').unlink()
         result = self.manager(*args, env={'PATH': f'{self.bin}:{self.home}/.local/bin:{TMUX_DIR}:/usr/bin:/bin'})
         if shutil.which('delegate', path='/usr/bin:/bin') is None:
-            self.assertIn('delegate group not available: pass --group work (personal only for', result.stderr)
+            self.assertIn('delegate group not available: pass --group work', result.stderr)
         for body, why in (('echo "unknown command group" >&2; exit 2\n', 'exit 2: unknown command group'),
                           ('echo "conflict: work org, personal dir" >&2; exit 2\n', 'conflict: work org'),
                           ('echo maybe\n', 'printed no work or personal'),
@@ -524,7 +524,7 @@ class AgentManagerTests(unittest.TestCase):
             result = self.manager(*args)
             self.assertNotEqual(result.returncode, 0, body)
             self.assertIn(why, result.stderr, body)
-            self.assertIn('pass --group work (personal only for a repo you know is yours)', result.stderr, body)
+            self.assertIn('pass --group work', result.stderr, body)
         self.assertTrue(self.no_calls())
         # an explicit work never asks
         (self.home / 'delegate.log').unlink()

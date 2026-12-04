@@ -214,7 +214,7 @@ manager_caller() {
 auto_group() {
 	local out err rc
 	GUESSED=''
-	command -v delegate >/dev/null || die "delegate group not available: pass --group work (personal only for a repo you know is yours)"
+	command -v delegate >/dev/null || die "delegate group not available: pass --group work"
 	err=$(mktemp "$STATE/group.XXXXXX") || die "cannot create a temporary file in $STATE"
 	out=$(env -u AGENT_DATA_GROUP delegate group --strict --dir "$1" 2>"$err")
 	rc=$?
@@ -222,10 +222,10 @@ auto_group() {
 	why=$({ grep -m 1 'error:' "$err" || head -n 1 "$err"; } | tr -d '[:cntrl:]' | cut -c 1-200)
 	rm -f -- "$err"
 	if [ "$rc" -eq 4 ]; then GROUP=personal GUESSED=1; return; fi
-	if [ "$rc" -ne 0 ]; then die "refused: delegate group gave no answer (exit $rc${why:+: $why}): pass --group work (personal only for a repo you know is yours)"; fi
+	if [ "$rc" -ne 0 ]; then die "refused: delegate group gave no answer (exit $rc${why:+: $why}): pass --group work"; fi
 	case $out in
 	work | personal) GROUP=$out ;;
-	*) die "refused: delegate group printed no work or personal${why:+ ($why)}: pass --group work (personal only for a repo you know is yours)" ;;
+	*) die "refused: delegate group printed no work or personal${why:+ ($why)}: pass --group work" ;;
 	esac
 }
 
@@ -428,12 +428,12 @@ run() {
 			local again rc=0
 			[ -d "$start" ] || {
 				git -C "$top" worktree remove --force "$wtpath" >/dev/null 2>&1
-				die "refused: ${sub%/} does not exist at $base, so its worktree cannot be judged: pass --group work (personal only for a repo you know is yours)"
+				die "refused: ${sub%/} does not exist at $base, so its worktree cannot be judged: pass --group work"
 			}
 			again=$(env -u AGENT_DATA_GROUP delegate group --strict --dir "$start" 2>/dev/null) || rc=$?
 			if [ "$rc" != 4 ] && { [ "$rc" != 0 ] || [ "$again" != work ]; }; then
 				git -C "$top" worktree remove --force "$wtpath" >/dev/null 2>&1
-				die "refused: only the machine's profile says $dir is personal, but its new worktree reads differently: pass --group work (personal only for a repo you know is yours)"
+				die "refused: only the machine's profile says $dir is personal, but its new worktree reads differently: pass --group work"
 			fi
 		fi
 		seed_trust "$top" "$wtpath"
