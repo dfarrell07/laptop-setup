@@ -40,6 +40,20 @@ if [[ -n ${NO_COLOR:-} ]]; then R='' G='' Y='' N=''; else R='\033[0;31m' G='\033
 die()  { printf "${R}ERROR: %s${N}\n" "$*" >&2; exit 1; }
 ok()   { printf "${G}OK:    %s${N}\n" "$*"; }
 warn() { printf "${Y}WARN:  %s${N}\n" "$*" >&2; }
+# The YubiKey often waits in silence: age-plugin-yubikey asks for the PIN only on the first use after plugging in and
+# may show no touch prompt, and ykman's and ssh's prompts drown in the collection checks and the commit hook's output.
+# So every step that needs the key says so itself, on stderr (stdout may be the vault password), the moment it starts
+# waiting, with a terminal bell. The generated helpers below carry the same line (CUE_SH).
+# gpg's scdaemon can hold the YubiKey's smart-card (CCID) interface, and the age plugin's PIV decrypt then fails at once
+# ("Failed to decrypt YubiKey stanza", no PIN or touch asked). It is stopped before each use of the card; gpg-agent
+# starts it again on demand. ykman's OTP touch and ssh's FIDO signing use other interfaces and are unaffected.
+# gpgconf --kill only asks scdaemon to exit, so this waits up to a second for it to go (POSIX sh: the helpers run it).
+RELEASE_SH='if command -v gpgconf >/dev/null 2>&1 && gpgconf --kill scdaemon >/dev/null 2>&1; then _n=0; while [ "$_n" -lt 10 ] && pgrep -u "$(id -u)" -x scdaemon >/dev/null 2>&1; do sleep 0.1; _n=$((_n + 1)); done; fi'
+release_card() { eval "$RELEASE_SH" || true; }
+yk() { release_card; printf '\n>>> YubiKey: %s\n' "$*" >&2; [[ ! -t 2 ]] || printf '\a' >&2; return 0; }
+CUE_SH="printf '\\n>>> YubiKey: enter its PIV PIN if asked, then touch it when it blinks (opening the vault password)\\n' >&2; [ ! -t 2 ] || printf '\\a' >&2"
+# A helper that prints the password sealed in $1: the cue on stderr, then age (PIN, touch)
+age_helper() { printf '#!/bin/sh\n{ set +x; } 2>/dev/null\n%s\n%s\nexec age -d -i %q %q\n' "$RELEASE_SH" "$CUE_SH" "$IDS" "$1"; }
 is_vault() { head -c 14 "$1" 2>/dev/null | grep -qF "\$ANSIBLE_VAULT"; }
 need() { command -v "$1" >/dev/null || die "$1 is not installed: sudo dnf install $1 (Fedora; age-plugin-yubikey: make packages) or brew install $2 (macOS)"; }
 
@@ -71,6 +85,8 @@ write_helper() {
 $MARK
 # Prints the vault password: age opens $S/vault-pass.age with a plugged-in enrolled YubiKey (PIN, touch).
 { set +x; } 2>/dev/null
+$RELEASE_SH
+$CUE_SH
 exec age -d -i '$IDS' '$S/vault-pass.age'
 EOF
   chmod 700 "$tmp"
@@ -280,9 +296,18 @@ commit_push() {
     [[ ! -e $S/$f ]] || git -C "$S" add -- "$f"
   done
   if git -C "$S" diff --cached --quiet; then return 0; fi
-  # Signed, always: the other machines refuse an unsigned commit (a touch of the signing YubiKey).
-  git -C "$S" commit -q -s -S -m "$1" ||
-    die "signed commit in $S failed (commit signing needs your SSH signing key: make dotfiles)"
+  # Signed, always: the other machines refuse an unsigned commit (a touch of the signing YubiKey). git runs the SSH
+  # signing program after the commit hooks, so a wrapper around it gives the cue at that moment. git keeps that
+  # program's stderr to itself (shown only on failure), so the cue goes to the terminal, as ssh's own prompts do.
+  local signer sign_wrap=${TXN_DIR:-$CONF}/sign-cue tty=${VAULT_CUE_TTY:-/dev/tty}
+  signer=$(git -C "$S" config gpg.ssh.program 2>/dev/null || echo ssh-keygen)
+  printf '#!/bin/sh\n%s\nexec %q "$@"\n' \
+    "{ printf '\\n>>> YubiKey: signing the commit: the signing key file'\\''s passphrase if it asks, then the YubiKey PIN, then touch it when it blinks\\n\\a' >$(printf %q "$tty"); } 2>/dev/null || true" \
+    "$signer" >"$sign_wrap"
+  chmod 700 "$sign_wrap"
+  git -C "$S" -c gpg.ssh.program="$sign_wrap" commit -q -s -S -m "$1" ||
+    die "signed commit in $S failed: the signing key file ~/.ssh/id_ed25519_sk_signing must load (its passphrase, if it has one) and its YubiKey be plugged in (make dotfiles installs the key file)"
+  rm -f "$sign_wrap"
   TXN_PUSHING=$(git -C "$S" rev-parse HEAD)
   git -C "$S" push -q || die "push from $S failed (offline, or another machine pushed first): run the command again"
   TXN_PUSHING=
@@ -341,6 +366,7 @@ cmd_add_key() {
     rec=$(age-plugin-yubikey --list 2>/dev/null | grep '^age1yubikey' | head -n 1 || true)
     if [[ -z $rec ]]; then
       # Firmware 5.7+ ships an AES management key the plugin cannot use: switch it to a PIN-protected TDES one first.
+      release_card
       if command -v ykman >/dev/null && ykman piv info 2>/dev/null | grep -q 'default Management key' &&
         ykman piv info 2>/dev/null | grep -Eq 'Management key algorithm:[[:space:]]*AES'; then
         printf 'This YubiKey has an AES factory management key, which age-plugin-yubikey cannot use; ykman makes a\n'
@@ -349,8 +375,10 @@ cmd_add_key() {
           -m 010203040506070801020304050607080102030405060708 || die "ykman could not change the management key"
       fi
       if $nopin; then
+        yk "making an age key on this YubiKey: touch it when it blinks"
         age-plugin-yubikey --generate --pin-policy never --touch-policy always >/dev/null || die "age-plugin-yubikey --generate failed"
       else
+        yk "making an age key on this YubiKey: its PIV PIN (a new key has 123456), then touch it when it blinks"
         age-plugin-yubikey --generate >/dev/null || die "age-plugin-yubikey --generate failed (a new key's PIN is 123456)"
       fi
       rec=$(age-plugin-yubikey --list 2>/dev/null | grep '^age1yubikey' | head -n 1 || true)
@@ -372,7 +400,7 @@ cmd_add_key() {
   local next=$TXN_DIR/recipients.next
   { [[ ! -f $S/recipients ]] || cat "$S/recipients"; printf '# %s\n%s\n' "$label" "$rec"; } >"$next"
   if [[ -f $S/vault-pass.age ]]; then
-    printf 'Re-encrypting the vault password to the new list (an enrolled key opens it: PIN, then touch)...\n'
+    yk "re-encrypting the vault password to the new list: an enrolled key opens it (PIV PIN if asked, then touch)"
     local pass
     pass=$(age -d -i "$IDS" "$S/vault-pass.age") || die "could not open vault-pass.age with an enrolled key"
     printf '%s' "$pass" | seal_password "$next"
@@ -413,11 +441,11 @@ rotate() {
   local list=$2 helper=$TXN_DIR/helper newpass=$TXN_DIR/vault-pass.age.next
   need age age
   new_password | age -R "$list" -o "$newpass" || die "age could not encrypt the new password"
-  printf '#!/bin/sh\n{ set +x; } 2>/dev/null\nexec age -d -i %q %q\n' "$IDS" "$newpass" >"$helper"
+  age_helper "$newpass" >"$helper"
   chmod 700 "$helper"
   "$DISPATCH" ansible-vault rekey --new-vault-password-file "$helper" "$S/vault.yml" ||
     die "ansible-vault rekey failed (the key you remove cannot be the only one plugged in)"
-  printf 'Checking the new password opens with a key you keep (PIN, then touch)...\n'
+  yk "checking the new password opens with a key you keep: PIV PIN if asked, then touch it when it blinks"
   age -d -i "$IDS" "$newpass" >/dev/null || die "no plugged-in key opens the new password"
   cp -f "$newpass" "$S/vault-pass.age"
   cp -f "$list" "$S/recipients"
@@ -456,9 +484,14 @@ cmd_init() {
   new_password | seal_password
   cp -f -- "$VAULT" "$S/vault.yml" && chmod 600 "$S/vault.yml"
   local helper=$TXN_DIR/helper
-  printf '#!/bin/sh\n{ set +x; } 2>/dev/null\nexec age -d -i %q %q\n' "$IDS" "$S/vault-pass.age" >"$helper"
+  age_helper "$S/vault-pass.age" >"$helper"
   chmod 700 "$helper"
-  printf 'Re-encrypting the vault: touch the YubiKey for the current password, then PIN and touch for the new one...\n'
+  printf 'The YubiKey is needed four times; each time a ">>> YubiKey:" line (with a bell) says what to do:\n'
+  printf '  1. touch: the current vault password\n'
+  printf '  2. PIV PIN (first use after plugging in) and touch: the new password\n'
+  printf '  3. touch: a check that the shared vault opens\n'
+  printf '  4. signing the commit: the signing key file passphrase if it has one, the YubiKey PIN, touch\n'
+  yk "touch it when it blinks: the current vault password (ykman also says \"Touch your YubiKey...\")"
   "$DISPATCH" ansible-vault rekey --new-vault-password-file "$helper" "$S/vault.yml" || die "ansible-vault rekey failed"
   write_helper
   prove_opens "$S/vault.yml"
@@ -515,7 +548,7 @@ cmd_join() {
   ok "the shared vault is active here"
 }
 prove_opens_with_age() {
-  printf 'Opening the vault password (an enrolled YubiKey: PIN, then touch)...\n'
+  yk "opening the vault password: plug in an enrolled key, PIV PIN if asked, then touch it when it blinks"
   age -d -i "$IDS" "$S/vault-pass.age" >/dev/null || die "no enrolled YubiKey opened vault-pass.age: plug one in, or enrol this one on a joined machine (make vault-add-key)"
 }
 

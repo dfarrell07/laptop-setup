@@ -108,9 +108,62 @@ class SharedVault(unittest.TestCase):
         a = self.machine('a', 'vault_codex_api_key: secret-a\n')
         run(['git', 'clone', '-q', str(self.remote), str(self.tmp / 'secrets-a')], env=self.env('a', a))
         self.shared('a', a, 'add-key', RECIPIENT=self.keys['a'][1])
-        result = self.shared('a', a, 'init')
+        extra = {'VAULT_CUE_TTY': str(self.cue_tty)} if getattr(self, 'cue_tty', None) else {}
+        result = self.shared('a', a, 'init', **extra)
         self.assertIn('the shared vault is active', result.stdout)
+        self.init_result = result
         return a
+
+    def test_each_wait_for_the_yubikey_says_so_when_it_starts(self):
+        # The plugin may wait for a touch in silence: every step that needs the key prints a ">>> YubiKey:" line on
+        # stderr, in order (the steps listed first), and the signing one comes from git's signing program itself
+        tty = self.tmp / 'tty'  # the signing cue goes to the terminal (git keeps the signer's stderr to itself)
+        self.cue_tty = tty
+        a = self.init_a()
+        err = self.init_result.stderr + tty.read_text()
+        cues = [line for line in err.splitlines() if line.startswith('>>> YubiKey:')]
+        self.assertIn('The YubiKey is needed four times', self.init_result.stdout)
+        self.assertEqual(len(cues), 4, err)
+        self.assertIn('the current vault password', cues[0])
+        self.assertIn('opening the vault password', cues[1])  # the new password, through the rekey's helper
+        self.assertIn('opening the vault password', cues[2])  # the check, through the installed helper
+        self.assertIn('signing the commit', cues[3])
+        # the helper's stdout is the password alone: the cue goes to stderr
+        helper = run([str(a / 'scripts/vault-pass.sh')], cwd=a, env=self.env('a', a))
+        self.assertNotIn('YubiKey', helper.stdout)
+        self.assertEqual(len(helper.stdout.strip().splitlines()), 1)
+        self.assertIn('>>> YubiKey: enter its PIV PIN if asked', helper.stderr)
+        self.assertIn('secret-a', self.view('a', a))
+        self.assertEqual(list((self.tmp / 'home-a/.config/laptop-setup').glob('txn.*')), [])  # wrapper went with it
+
+    def test_scdaemon_is_stopped_before_each_use_of_the_card(self):
+        # gpg's scdaemon can hold the smart-card interface the age plugin needs: every age step stops it first
+        fake = self.tmp / 'fakebin'
+        fake.mkdir()
+        calls = self.tmp / 'gpgconf.calls'
+        (fake / 'gpgconf').write_text(f'#!/bin/sh\necho "$*" >> {calls}\n')
+        (fake / 'gpgconf').chmod(0o755)
+        a = self.machine('a', 'vault_codex_api_key: secret-a\n')
+        env = self.env('a', a)
+        run(['git', 'clone', '-q', str(self.remote), str(self.tmp / 'secrets-a')], env=env)
+        self.shared('a', a, 'add-key', RECIPIENT=self.keys['a'][1])
+        path = f'{fake}:{env["PATH"]}'
+        self.shared('a', a, 'init', PATH=path)
+        # the current password, the new one (rekey helper) and the check (installed helper)
+        self.assertGreaterEqual(calls.read_text().count('--kill scdaemon'), 3)
+        calls.unlink()
+        helper = run([str(a / 'scripts/vault-pass.sh')], cwd=a, env=dict(env, PATH=path))
+        self.assertEqual(calls.read_text(), '--kill scdaemon\n')  # every play's decrypt too
+        self.assertNotIn('scdaemon', helper.stdout)
+        # a gpgconf that fails stops nothing: the command and the helper go on
+        (fake / 'gpgconf').write_text('#!/bin/sh\necho noise; exit 3\n')
+        helper = run([str(a / 'scripts/vault-pass.sh')], cwd=a, env=dict(env, PATH=path))
+        self.assertEqual(len(helper.stdout.strip().splitlines()), 1)
+        self.assertNotIn('noise', helper.stdout)
+        probe = run(['bash', '-c', 'set -euo pipefail; eval "$(sed -n "/^RELEASE_SH=/p;/^release_card()/p" "$1")"; '
+                     'release_card; echo survived', 'x', str(a / 'scripts/vault-shared.sh')],
+                    env=dict(env, PATH=path))
+        self.assertEqual(probe.stdout.strip(), 'survived')
 
     def test_init_moves_the_vault_and_a_random_password_seals_it(self):
         a = self.init_a()
