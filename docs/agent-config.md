@@ -193,11 +193,12 @@ more often.
   `--autocompact` flag and the `autoCompactWindow` key.
 - **Handoff.** Detail lost to earlier compaction is what the handoff file is for. `agent-handoff path` names one file
   per checkout (its git top level, a readable slug plus a hash of the path) or, outside a repository, per session
-  (`CLAUDE_CODE_SESSION_ID`, which compaction keeps and `/clear` replaces) in `~/.local/state/agent-handoff/`; the baseline asks agents to keep it under a page and current at each commit, PR or
-  decision. A SessionStart hook (`agent-handoff session-start`) puts it back into the context after a compaction or
-  `/clear`, so a fresh context continues from it, and a PreCompact hook (`agent-handoff pre-compact`) has the
-  compaction summary written as a handoff that keeps what the file lacks. Both were tested live (December 2026):
-  after `/clear` and after `/compact` a session answered from the reinjected file.
+  (`CLAUDE_CODE_SESSION_ID`, which compaction keeps and `/clear` replaces) in `~/.local/state/agent-handoff/`; the
+  baseline asks agents to keep it under a page and current at each commit, PR or decision. A SessionStart hook
+  (`agent-handoff session-start`) puts it back into the context after a compaction or `/clear`, so a fresh context
+  continues from it, and a PreCompact hook (`agent-handoff pre-compact`) has the compaction summary written as a handoff
+  that keeps what the file lacks. Both were tested live (December 2026): after `/clear` and after `/compact` a session
+  answered from the reinjected file.
 - **Boundaries.** Unrelated work starts fresh, a new session or `/clear`, rather than on top of a finished task. The
   agent decides when a task is finished: it runs `agent-handoff done`, which writes `<handoff>.done`
   (`{"done_at": epoch, "cwd": checkout}`). A Stop hook (`agent-handoff stop`, reading the transcript's last 4 MB)
