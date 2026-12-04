@@ -255,7 +255,7 @@ manager_pane() {
 	# clear the context.
 	if [ -e "$MANAGER_FRESH" ]; then
 		rm -f "$MANAGER_FRESH"
-	elif ls "$MANAGER_HOME/projects/$(printf %s "$MANAGER_DIR" | tr -c 'A-Za-z0-9' -)/"*.jsonl >/dev/null 2>&1; then
+	elif ls "$MANAGER_HOME/projects/$(pwd -P | LC_ALL=C tr -c 'A-Za-z0-9\n' - | tr -d '\n')/"*.jsonl >/dev/null 2>&1; then
 		started=$SECONDS
 		manager_launch claude --continue "$@" && exit 0
 		[ $((SECONDS - started)) -lt 30 ] || exit 1

@@ -265,7 +265,7 @@ class AgentManagerTests(unittest.TestCase):
 
     def transcript(self):
         # where Claude keeps the manager folder's conversations: its path with every other character a dash
-        d = self.mgr_home / 'projects' / re.sub(r'[^A-Za-z0-9]', '-', str(self.mgr_dir))
+        d = self.mgr_home / 'projects' / re.sub(r'[^A-Za-z0-9]', '-', os.path.realpath(self.mgr_dir))
         d.mkdir(parents=True)
         (d / 'earlier.jsonl').write_text('{}\n')
 
@@ -582,6 +582,13 @@ class AgentManagerTests(unittest.TestCase):
     def restarts(self, name='systemctl'):
         log = self.home / f'{name}.log'
         return log.read_text().splitlines() if log.exists() else []
+
+    def test_a_failed_restart_leaves_no_fresh_start_behind(self):
+        self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
+        executable(self.bin / 'systemctl', '#!/bin/sh\nexit 1\n')
+        self.assertNotEqual(self.manager('upkeep').returncode, 0)
+        self.assertFalse((self.home / '.local/state/agent-manager/fresh-start').exists(),
+                         'a later crash or reboot must still continue the conversation')
 
     def test_upkeep_restarts_only_an_idle_manager_once_a_day(self):
         other = {'cwd': str(self.work), 'status': 'idle', 'kind': 'interactive'}
