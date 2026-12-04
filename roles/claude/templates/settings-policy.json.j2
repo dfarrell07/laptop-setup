@@ -41,6 +41,11 @@
 {% if claude_default_mode == 'bypassPermissions' %}
   "skipDangerousModePermissionPrompt": true,
 {% endif %}
+{#- The owner's own subscription home: the main sessions' model (docs/agent-config.md § "Context"); a role that needs
+    judgment starts with --model opus. Other homes keep their own (the work home's provider offers other models). #}
+{% if item == claude_default_config_dir and claude_main_model | length %}
+  "model": {{ claude_main_model | to_json }},
+{% endif %}
   "permissions": {
     "defaultMode": {{ claude_default_mode | to_json }},
     "deny": [

@@ -88,6 +88,24 @@ class AgentHandoffTests(unittest.TestCase):
         self.assertIn('300k', out['systemMessage'])
         self.assertEqual(self.stop(self.transcript(300000, '2000-01-01T00:00:00Z')), '')  # once
 
+    def test_clear_after_a_finished_task_points_to_the_handoff_only(self):
+        handoff = Path(self.run_it('path').stdout.strip())
+        handoff.write_text('goal: old task\n')
+        self.run_it('done')
+        out = self.hook('clear', self.repo).stdout
+        self.assertNotIn('old task', out)
+        self.assertIn('finished', out)
+        self.assertIn('old task', self.hook('compact', self.repo).stdout)  # a compaction continues the same task
+        os.utime(handoff, (handoff.stat().st_mtime + 5,) * 2)  # handoff written again: a task in progress
+        self.assertIn('old task', self.hook('clear', self.repo).stdout)
+
+    def test_a_named_handoff_from_the_environment(self):
+        self.env['AGENT_HANDOFF_NAME'] = 'triage'
+        p = Path(self.run_it('path', cwd=self.home).stdout.strip())
+        self.assertEqual(p.name, 'name-triage.md')
+        p.write_text('goal: triage\n')
+        self.assertIn('goal: triage', self.hook('compact', self.home).stdout)
+
     def test_hook_caps_size_and_never_fails(self):
         Path(self.run_it('path').stdout.strip()).write_text('x' * 20000)
         out = self.hook('compact', self.repo)

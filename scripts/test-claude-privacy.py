@@ -111,6 +111,8 @@ class ClaudePrivacyTests(unittest.TestCase):
                 self.assertTrue(stop['command'].endswith(' agent-handoff') and ' stop ' in stop['command'])
                 self.assertEqual(rendered['env']['CLAUDE_CODE_AUTO_COMPACT_WINDOW'], '200000')
                 self.assertEqual(rendered['env']['CLAUDE_CODE_SUBAGENT_MODEL'], 'sonnet')
+                self.assertNotIn('BASH_MAX_OUTPUT_LENGTH', rendered['env'])
+                self.assertEqual(rendered.get('model'), 'sonnet' if tier == 'host-only' else None)
                 # delegate nudge, only in the owner's default home: its one line, never its errors, and never a failure
                 if tier != 'host-only':
                     self.assertEqual(len(starts), 1)
