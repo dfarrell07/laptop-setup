@@ -102,3 +102,8 @@ time: the commands take a lock (`flock`; Homebrew's on macOS). The repository ma
   files.
 - `make vault-view` works offline from the working copy; changes need the network.
 - The plugin talks to the key through `pcscd` (installed and enabled with the YubiKey packages).
+- gpg's `scdaemon` can hold the key's smart-card interface; the plugin then fails at once with "Failed to decrypt
+  YubiKey stanza" and asks for no PIN or touch. The vault commands and the vault password helper stop it before each
+  use of the key (`gpgconf --kill scdaemon`; gpg-agent starts it again when gpg needs it).
+- Each step that waits on the key prints a `>>> YubiKey:` line with a bell: the plugin asks for the PIN only on the
+  first use after the key is plugged in and may wait for a touch in silence.
