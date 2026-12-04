@@ -60,18 +60,12 @@
       dotfiles_work_src_dirs entries must be plain folder names under ~/src (letters, digits, _ and -); got
       {{ dotfiles_work_src_dirs | default([]) | reject('match', '^[A-Za-z0-9_-]+$') | list }}.
 
-- name: Assert the work delegation setting is work or personal
-  ansible.builtin.assert:
-    that: agent_work_delegation | default('work') in ['work', 'personal']
-    fail_msg: "agent_work_delegation must be work or personal (got {{ agent_work_delegation }})."
-
 - name: Record the machine profile for runtime tools
   ansible.builtin.copy:
     dest: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/machine.json"
     content: |
       {{ {'profile': profile | default('work'), 'work_orgs': agent_work_orgs | default([]) | map('lower') | list,
           'personal_owners': agent_personal_owners | default([]) | map('lower') | list,
-          'work_delegation': agent_work_delegation | default('work'),
           'work_dirs': dotfiles_work_src_dirs | default([])
                        | map('regex_replace', '[^a-zA-Z0-9_-]', '') | select | map('regex_replace', '^',
                          ansible_facts['user_dir'] ~ '/src/') | list} | to_nice_json }}

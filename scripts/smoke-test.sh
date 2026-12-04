@@ -712,9 +712,10 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     record "machine-facts" "WARN" "$_mj missing: make apply CHUNK=dotfiles (the common role writes it)"
   elif ! grep -qE "\"profile\":[[:space:]]*\"$profile\"" "$_mj"; then
     record "machine-facts" "WARN" "$_mj does not say profile $profile: re-run make apply CHUNK=dotfiles"
-  elif ! grep -q '"work_dirs"' "$_mj" || ! grep -q '"work_delegation"' "$_mj"; then
-    # delegate's work floor reads them: without work_dirs a work folder outside a work_orgs repo reads as the profile
-    record "machine-facts" "WARN" "$_mj lacks work_dirs or work_delegation (written by an older apply): re-run make apply CHUNK=dotfiles"
+  elif ! grep -q '"work_dirs"' "$_mj" || grep -q '"work_delegation"' "$_mj"; then
+    # delegate's work floor reads work_dirs: without it a work folder outside a work_orgs repo reads as the profile.
+    # work_delegation is retired (work data never goes to personal accounts); a delegate before 0.17 still reads it.
+    record "machine-facts" "WARN" "$_mj lacks work_dirs or still has work_delegation (written by an older apply): re-run make apply CHUNK=dotfiles"
   else record "machine-facts" "PASS"; fi
   # The personal2 accounts (cper2, oper2, gper2) are another person's. On a work machine none of their homes (nor the
   # .unused copies an earlier version suggested) or launchers may exist: the agents chunk deletes the homes, the
