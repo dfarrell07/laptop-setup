@@ -936,7 +936,11 @@ class RenderedConfigTests(unittest.TestCase):
     def test_aerospace_keeps_room_for_the_bar_only_once_it_is_built(self):
         import tomllib
         built, unbuilt = (tomllib.loads(self.read(n)) for n in ('aerospace_bar', 'aerospace_bar_unbuilt'))
-        self.assertEqual(built['gaps']['outer']['top'], 30)
+        self.assertEqual(built['gaps']['outer']['top'], 22)  # desktop_macos_bar_height
+        # the bar is as tall as the room AeroSpace keeps, and its item boxes leave 3 points above and below
+        rc = self.read('sketchybarrc')
+        self.assertIn(' height=22 ', rc)
+        self.assertIn('background.height=16 ', rc)
         self.assertRegex(built['on-mode-changed'][0], r'^exec-and-forget /\S+/\.local/bin/sketchybar --trigger aerospace_mode_change$')
         self.assertEqual(built['exec-on-workspace-change'][1:], ['--trigger', 'aerospace_workspace_change'])
         self.assertEqual(unbuilt['gaps']['outer']['top'], 0)  # no empty strip while the menu bar still shows
