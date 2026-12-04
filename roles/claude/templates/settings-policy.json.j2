@@ -5,6 +5,15 @@
 {% if is_linux | bool %}
 {% set _ = _agent_env.update({'TMPDIR': _claude_agent_tmpdir}) %}
 {% endif %}
+{#- Context and subagent cost (docs/agent-config.md § "Context"): the env form wins over a session's flag or settings key,
+    so every session compacts by this window; the manager keeps its smaller one. Unnamed subagents run on this model. #}
+{% set _window = claude_agent_manager_compact_window if item == agent_manager_home else claude_auto_compact_window %}
+{% if _window | string | length %}
+{% set _ = _agent_env.update({'CLAUDE_CODE_AUTO_COMPACT_WINDOW': _window | string}) %}
+{% endif %}
+{% if claude_subagent_model | length %}
+{% set _ = _agent_env.update({'CLAUDE_CODE_SUBAGENT_MODEL': claude_subagent_model}) %}
+{% endif %}
 {% set _env = claude_telemetry_env | combine(_agent_env) %}
 {
   "env": {
@@ -16,11 +25,16 @@
   "enableAllProjectMcpServers": {{ claude_enable_all_project_mcp_servers | to_json }},
   "crossSessionInbound": {{ claude_cross_session_inbound | to_json }},
   "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": {{ ('/usr/bin/python3 -I ' ~ (claude_runtime_config_dir ~ '/hooks/file-heredoc-guard.py') | quote) | to_json }}}]}]
-{#- The owner's own subscription home: delegate nudge prints one line of context when this account's quota is behind
-    pace (nothing when on pace, in delegated runs, or from a delegate without nudge), so sessions hand heavy work on #}
+{#- Compaction writes its summary as a handoff (PreCompact's output is its instructions), and after a compaction or
+    /clear agent-handoff puts the checkout's handoff file back into the context. The owner's own
+    subscription home also runs delegate nudge: one line of context when this account's quota is behind pace (nothing
+    when on pace, in delegated runs, or from a delegate without nudge), so sessions hand heavy work on #}
+    , "SessionStart": [{"hooks": [{"type": "command", "timeout": 10, "command": {{ ('/bin/sh -c ' ~ (('exec 2>/dev/null; ' ~ (ansible_facts['user_dir'] ~ '/.local/bin/agent-handoff') | quote ~ ' session-start || true') | quote) ~ ' agent-handoff') | to_json }}}
 {% if item == claude_default_config_dir %}
-    , "SessionStart": [{"hooks": [{"type": "command", "timeout": 10, "command": {{ ('/bin/sh -c ' ~ (('exec 2>/dev/null; ' ~ (ansible_facts['user_dir'] ~ '/.local/bin/delegate') | quote ~ ' nudge || true') | quote) ~ ' delegate-nudge') | to_json }}}]}]
+      , {"type": "command", "timeout": 10, "command": {{ ('/bin/sh -c ' ~ (('exec 2>/dev/null; ' ~ (ansible_facts['user_dir'] ~ '/.local/bin/delegate') | quote ~ ' nudge || true') | quote) ~ ' delegate-nudge') | to_json }}}
 {% endif %}
+    ]}]
+    , "PreCompact": [{"hooks": [{"type": "command", "timeout": 10, "command": {{ ('/bin/sh -c ' ~ (('exec 2>/dev/null; ' ~ (ansible_facts['user_dir'] ~ '/.local/bin/agent-handoff') | quote ~ ' pre-compact || true') | quote) ~ ' agent-handoff') | to_json }}}]}]
   },
 {% if claude_default_mode == 'bypassPermissions' %}
   "skipDangerousModePermissionPrompt": true,

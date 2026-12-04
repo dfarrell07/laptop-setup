@@ -708,6 +708,9 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     Defaults also seed tui: fullscreen and mobile notifications. CLI edits to existing settings.json are preserved.
 #   claude_default_mode: bypassPermissions       (roles/claude/defaults) — "default" to be asked again
 #   claude_cross_session_inbound: accept          — messages from your other sessions (accept / hold / refuse)
+#   claude_auto_compact_window: 200000            — compact sessions by this context window (tokens; docs/agent-config.md)
+#   claude_agent_manager_compact_window: 100000   — the machine manager's window
+#   claude_subagent_model: sonnet                 — model for subagents that name none ('' inherits the session's)
 #   claude_project_mode_override: true          (roles/claude/defaults) — write claude_default_mode into each checkout's
 #                                                  git-ignored .claude/settings.local.json when its committed settings pick
 #                                                  another mode; roots/depth: claude_project_mode_roots, _depth;

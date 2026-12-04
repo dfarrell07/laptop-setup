@@ -41,6 +41,11 @@
   keep it local), then `delegate wait DIR` (`delegate --help`); `delegate where` shows the
   accounts each group uses on this machine. With no usable account, use built-in
   subagents; never route around delegate.
+- Context is most of the cost: every turn rereads it. Keep file dumps and long logs out of the
+  conversation. For work beyond a few turns, keep a handoff at `agent-handoff path` (one per
+  checkout; `agent-handoff path NAME` outside a repo): goal, decisions and why, done, next,
+  branches/PRs/paths, peers; under a page, updated at each commit, PR or decision. Start
+  unrelated work fresh (a new session, or `/clear`), not on top of a finished task.
 - Delegating saves your context and quota, rarely total tokens. Delegate self-contained work
   adding 20k+ tokens to a long session; hand over paths, not text. When `delegate nudge`
   (shown at session start) or `delegate budget` shows your own pool behind pace, send
