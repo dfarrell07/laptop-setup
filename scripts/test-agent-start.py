@@ -279,6 +279,15 @@ class AgentStartTests(unittest.TestCase):
         self.assertEqual(argv[:5], ['--permission-mode', 'auto', '--chrome', '--name', S])
         self.assertEqual(len(argv), 6)
 
+    def test_model_only_for_claude_and_passed_through(self):
+        self.refused(self.start(*self.run_args('codex/personal', extra=['--model', 'sonnet'])),
+                     '--model is for claude pairs')
+        for bad in ('-x', 'son net', 'a;b'):
+            self.refused(self.start(*self.run_args(extra=['--model', bad])), '--model may hold only')
+        self.started(extra=['--model', 'sonnet'])
+        argv, _, _ = self.call('claude')
+        self.assertEqual(argv[:6], ['--permission-mode', 'auto', '--model', 'sonnet', '--no-chrome', '--name'])
+
     def test_chrome_needs_auto_mode_the_profiles_group_and_no_manager(self):
         for mode in ('dontAsk', 'default', 'acceptEdits', 'plan', 'bypassPermissions'):
             self.refused(self.start(*self.run_args(extra=['--mode', mode, '--chrome'])),

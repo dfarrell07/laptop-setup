@@ -107,6 +107,8 @@ class ClaudePrivacyTests(unittest.TestCase):
                 self.assertTrue(starts[0]['command'].endswith(' agent-handoff'), starts[0]['command'])
                 (pre,) = [h for g in rendered['hooks']['PreCompact'] for h in g['hooks']]
                 self.assertTrue(pre['command'].endswith(' agent-handoff') and 'pre-compact' in pre['command'])
+                (stop,) = [h for g in rendered['hooks']['Stop'] for h in g['hooks']]
+                self.assertTrue(stop['command'].endswith(' agent-handoff') and ' stop ' in stop['command'])
                 self.assertEqual(rendered['env']['CLAUDE_CODE_AUTO_COMPACT_WINDOW'], '200000')
                 self.assertEqual(rendered['env']['CLAUDE_CODE_SUBAGENT_MODEL'], 'sonnet')
                 # delegate nudge, only in the owner's default home: its one line, never its errors, and never a failure
