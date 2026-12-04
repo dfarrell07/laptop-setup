@@ -4,7 +4,7 @@
 arranges agent windows on sway or i3 so each project has its own workspace and every window there can be told apart.
 It is a window manager client, not an agent: it reads the window tree and the processes behind each window and sends
 ordinary `swaymsg`/`i3-msg` commands, each addressed to one window (`[con_id=N]`), so it never switches the view on its
-own. macOS is covered at the end: the same model, mapped onto tmux.
+own. macOS is planned (end of this page).
 
 ## Why
 
@@ -39,14 +39,17 @@ One workspace per project, named `N:<project>`: `$mod+N` still reaches it and th
 - **Titles say which agent.** Agent windows get `title_format "<project> · %title"`; Claude sets `%title` to its
   session name with its busy spinner, so title bars and tabs read `evpn · ✳ EVPN Reviews`.
 
-Floating and fullscreen windows, other applications, and anything Daniel arranged by hand stay where they are: an
-agent already on its project's workspace is never moved again, except a later agent that ended up hidden in the tab
-group (a terminal there in which he started `claude`), which gets its own place.
+Floating and fullscreen windows, other applications, and anything Daniel arranged by hand stay where they are. The
+daemon places a window once, when it first sees it; after that it is his to move, and only `agent-layout tidy`
+rearranges again. An agent already on its project's workspace is never moved, except a later agent that ended up
+hidden in the tab group (a terminal there in which he started `claude`), which gets its own place.
 
 ## Projects
 
 A window is an agent window when its terminal's process tree has an agent CLI (`claude`, `codex`, `agy`; the one
-nearest the terminal counts), or it is a viewer agent-layout opened for an agent-start session. The project comes from
+nearest the terminal counts), or it is a viewer agent-layout opened for an agent-start session. That needs a terminal
+with one process per window (Alacritty, foot); `footclient`, a single-instance kitty or ghostty share one process
+across windows, so their windows cannot be told apart. The project comes from
 that process's working directory (a viewer's: its tmux pane's):
 
 1. the longest matching `paths` prefix in the config's `projects` (grouping, such as `~/src/evpn` → `evpn`);
@@ -55,6 +58,9 @@ that process's working directory (a viewer's: its tmux pane's):
 3. else a folder directly under `~/src` (`~/src/submariner-io`);
 4. else none: the window is not managed (a session in `~` stays where it is).
 
+Two repositories with the same folder name share a project; a `projects` entry tells them apart. A folder name that is
+not a valid project name (letters, digits, `.`, `_`, `-`, at most 24) is logged and needs a `projects` entry.
+
 Interactive agents on Linux run straight in a terminal (`alacritty` → `zsh` → `claude`), not in tmux; only
 agent-start sessions and the agent-getty daemons live in tmux servers.
 
@@ -62,7 +68,8 @@ agent-start sessions and the agent-getty daemons live in tmux servers.
 
 The workspace names are the state: a live `N:project` is that project's number. A project without one gets, in order:
 
-1. its pinned number from the config, unless another project holds it;
+1. its pinned number from the config, unless another project's `N:name` workspace holds it (a bare workspace with that
+   number is renamed, and other projects' agents on it move to their own when placed);
 2. the lowest bare-numbered workspace that holds its agents and no other project's, renamed in place
    (`rename workspace "3" to "3:laptop-setup"`), so adopting a running desktop moves as little as possible, and agents
    spread over several workspaces gather on the lowest;
@@ -75,15 +82,21 @@ rename.
 ## When it acts
 
 The daemon (`agent-layout daemon`, started by the WM config; a newer one replaces the old, so `swaymsg reload` restarts
-it) listens to window events:
+it) leaves the windows that exist when it starts alone: run `agent-layout tidy` once to adopt a running desktop. Then
+it listens to window events:
 
-- **A new window, or a title change of a terminal not yet known as an agent** (at most once a second per window,
-  since Claude's title spins): an agent moves to its project's workspace and takes its place there. When it had
-  focus, focus follows it (`follow`, default on); otherwise the view stays.
+- **A new window, or a title change of a terminal not yet known as an agent:** classified once its titles have been
+  quiet for 0.6 s (at most 2 s after the first event, since a busy agent's title never stops), so `claude` started in
+  an open shell is caught. An agent moves to its project's workspace and takes its place there; when it had focus,
+  focus follows it (`follow`, default on), otherwise the view stays. A new terminal on a project workspace goes
+  behind the first agent. A terminal that later runs another project's agent stays put until `agent-layout tidy`.
 - **A project workspace is created** (`open_shells`, default on): a plain terminal opens in the project's root and
   goes behind the first agent. One Daniel closes is not reopened until `agent-layout tidy`.
-- **A window closes:** project workspaces re-form their tab group, behind the next-oldest agent when the first one
-  went.
+- **A window closes:** a tab group left without its agent goes behind the next-oldest agent there; nothing else
+  moves.
+- Windows agent-layout opens (titled `agent: ...`) never take the keyboard (`no_focus` in the WM config). Bringing the
+  agent to the front of its tab group needs a focus command, which returns focus at once; it is skipped where it
+  would change what another output shows.
 - **A new agent-start session** (polled every 5 s from agent-start's tmux socket; `open_started`, default on): a
   viewer opens, `<terminal> --title "agent: <session>"` running `agent-start attach <session>`. Closing the viewer
   only detaches, and the daemon does not reopen it (the sessions it has seen are in
@@ -92,8 +105,9 @@ it) listens to window events:
 
 Commands:
 
-- `agent-layout tidy [WORKSPACE]` (`$mod+Shift+t`): place every agent now, re-form the tab groups and open what is
-  missing (a shell per project workspace, a viewer per agent-start session).
+- `agent-layout tidy [WORKSPACE]` (`$mod+Shift+t`): place every agent and named browser now, tab every plain terminal
+  of a project workspace behind its first agent, and open what is missing (a shell per project workspace, a viewer
+  per agent-start session).
 - `agent-layout status`: agents by workspace and project, with busy or idle from `claude agents --json`.
 - `agent-layout pause | resume | toggle` (`$mod+Shift+a` toggles): while paused nothing moves.
 
@@ -103,7 +117,8 @@ Log: `~/.local/state/agent-layout/agent-layout.log` (1 MB, one rotation).
 
 `desktop_agent_layout_enabled` (default true; acts where `desktop_environment` is sway or i3) and
 `desktop_agent_layout` in config.yml, merged over `desktop_agent_layout_defaults` and rendered to
-`~/.config/agent-layout/config.json`, which the script validates at every start:
+`~/.config/agent-layout/config.json`. The script is its only validator: the apply runs `agent-layout check-config` on
+the rendered file before installing it, and every start checks it again.
 
 ```yaml
 desktop_agent_layout:
@@ -114,7 +129,7 @@ desktop_agent_layout:
   follow: true                    # focus follows a moved agent that had focus
   open_shells: true               # a plain terminal per new project workspace
   open_started: true              # a viewer per new agent-start session
-  terminal: alacritty             # alacritty, foot, kitty or ghostty (default: desktop_terminal when one of these)
+  terminal: alacritty             # alacritty or foot (default: desktop_terminal when one of them)
 ```
 
 ## Not covered
@@ -130,14 +145,8 @@ desktop_agent_layout:
 the sway mechanics on a private headless sway with foot windows whose fake agents are a copy of `sleep` named
 `claude` (skipped where sway or foot is missing, as on the CI runners).
 
-## macOS (designed, not built)
+## macOS (planned)
 
-The Mac is an always-on machine driven mostly from the phone: its project agents run in detached tmux sessions and few
-windows exist. There the project's unit is a tmux session rather than a workspace:
-
-- shared with Linux: the projects map, identity (`claude agents --json`: pid, working directory, name, busy/idle,
-  with the process walk for Codex and Antigravity) and `agent-layout status`, readable over SSH or Remote Control;
-- per project, one tmux session: the agent in window 0, a shell in the project root as window 1 behind it, and a
-  status line naming the project and its agents' state;
-- windows only on request: `agent-layout show <project>` opens one terminal attached to the project's session and
-  moves it to AeroSpace workspace N (`aerospace move-node-to-workspace --window-id`); no daemon.
+The Mac's agents mostly run in detached tmux sessions driven from the phone, with few windows. The plan there: a tmux
+session per project (the agent in window 0, a shell in window 1), the same projects map and `status`, and a window only
+on request (`agent-layout show <project>`, moved to AeroSpace workspace N), with no daemon.

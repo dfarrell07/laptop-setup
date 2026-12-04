@@ -11,7 +11,7 @@ desktop_agent_layout_defaults:
   follow: true
   open_shells: true
   open_started: true
-  terminal: "{{ desktop_terminal if desktop_terminal in ['alacritty', 'foot', 'kitty', 'ghostty'] else 'alacritty' }}"
+  terminal: "{{ desktop_terminal if desktop_terminal in ['alacritty', 'foot'] else 'alacritty' }}"
 
 desktop_alacritty_font_family: DejaVu Sans Mono
 desktop_alacritty_font_size: 9.0
