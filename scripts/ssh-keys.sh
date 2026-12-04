@@ -79,9 +79,9 @@ if [[ ${#added[@]} -gt 0 ]]; then
     warn "the new keys may not be on GitHub yet: make github-ssh-keys"
   fi
 fi
-# vault-init fills only the empty stub lines: keys added after that go in by hand.
+# vault-init fills only the empty stub lines: keys added after that go in with make vault-ssh-auth-keys.
 if grep -qx "vault_ssh_auth_key_pub: ''" "$(dirname "$0")/../group_vars/all/vault.yml" 2>/dev/null; then
   ok "Next: insert one YubiKey, then make vault-init"
 elif [[ ${#added[@]} -gt 0 ]]; then
-  warn "the vault already has SSH keys: add each new .pub (${added[*]}) as a line of vault_ssh_auth_key_pub (SECURITY.md § Replacing SSH keys)"
+  warn "the vault already has SSH keys: add the new ones (${added[*]}) with make vault-ssh-auth-keys (a YubiKey touch)"
 fi

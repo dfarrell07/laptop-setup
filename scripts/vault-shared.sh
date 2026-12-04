@@ -570,6 +570,21 @@ cmd_signing_key() {
   [[ $(sha256sum "$S/vault.yml") != "$before" ]] || { ok "no change"; return 0; }
   publish_change "Vault: signing key"
 }
+# make vault-ssh-auth-keys: this machine's YubiKey SSH public keys into the shared vault, published like an edit.
+cmd_ssh_auth_keys() {
+  cmd_pull
+  check_approved
+  local before py
+  before=$(sha256sum "$S/vault.yml")
+  py=$(command -v python3)
+  "$py" -I -c 'import ansible' 2>/dev/null || py=.venv/bin/python3
+  local rc=0
+  "$py" -I scripts/vault-set-ssh-auth-keys.py "$1" "$S/vault.yml" || rc=$?
+  [[ $rc != 3 ]] || return 0  # the vault already lists them
+  [[ $rc == 0 ]] || exit "$rc"
+  [[ $(sha256sum "$S/vault.yml") != "$before" ]] || { ok "no change"; return 0; }
+  publish_change "Vault: SSH auth keys"
+}
 # make acli-token: the Atlassian API token (asked for with echo off) into the shared vault, published like an edit.
 cmd_acli_token() {
   cmd_pull
@@ -641,6 +656,7 @@ case ${1:-} in
   pull) cmd_pull ;;
   edit) cmd_edit ;;
   signing-key) shift; cmd_signing_key "${1:?usage: vault-shared.sh signing-key KEY}" ;;
+  ssh-auth-keys) shift; cmd_ssh_auth_keys "${1:?usage: vault-shared.sh ssh-auth-keys SSH_DIR}" ;;
   acli-token) cmd_acli_token ;;
   drive-token) shift; cmd_drive_token "${1:?usage: vault-shared.sh drive-token ACCOUNT CONF}" "${2:?usage: vault-shared.sh drive-token ACCOUNT CONF}" ;;
   view) cmd_view ;;

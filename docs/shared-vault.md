@@ -41,6 +41,9 @@ shared repository is signed, a touch of the signing YubiKey).
 
 ## Day to day
 
+- A machine's own YubiKey SSH keys (`make ssh-keys`) reach every machine's `authorized_keys` with
+  `make vault-ssh-auth-keys` (one touch; it appends the missing `.pub` lines and pushes), then
+  `make apply CHUNK=ssh_authorized_keys` on each machine after its `make vault-pull`.
 - `make vault-edit` pulls, edits, commits and pushes; other machines pick it up with `make vault-pull` (or their next
   `make vault-edit`/`vault-view`). `make vault-status` shows the state without opening anything.
 - Plays run as before: Ansible runs `vault-pass.sh`, so a run asks for the YubiKey PIN (once per key session) and a touch.
