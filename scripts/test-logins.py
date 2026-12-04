@@ -123,7 +123,7 @@ if name == 'gh' and 'api' in args:
 if name == 'agy':
     assert 'DISPLAY' not in os.environ and os.environ['WAYLAND_DISPLAY'] == ''
     first = os.environ['PATH'].split(':')[0]
-    assert os.environ['BROWSER'] == first + '/xdg-open'
+    assert first.startswith('/') and os.environ['BROWSER'] == first + '/xdg-open'
     assert args == ['--prompt=/usage', '--gemini_dir=' + os.environ['HOME'] + '/.gemini', '--mode=plan']
     import subprocess
     for browser in ['xdg-open', 'open', 'sensible-browser', 'x-www-browser', 'www-browser', 'gnome-open', 'kde-open']:
@@ -551,6 +551,70 @@ sys.exit(int(os.environ.get('ACLI_RC', '0')))
                                                                      'WAYLAND_DISPLAY': 'wayland-0'}).stdout)['logins'][0]
                 self.assertEqual(row['state'], state)
         self.assertEqual(json.loads(self.run_tool([self.entry('agy')], '--json', env={'SCENARIO': 'malformed'}).stdout)['logins'][0]['state'], 'unknown')
+        # every agy probe reuses one private folder of browser stand-ins, never a new temp folder per run
+        stubs = self.home / '.cache/laptop-setup-logins-agy'
+        self.assertEqual(sorted(p.name for p in stubs.iterdir()),
+                         sorted(['xdg-open', 'open', 'sensible-browser', 'x-www-browser', 'www-browser', 'gnome-open',
+                                 'kde-open']))
+        self.assertEqual(stubs.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(list(self.home.glob('logins-agy-*')), [])
+        (stubs / 'open').write_text('#!/bin/sh\nexit 0\n')  # a wrong stand-in is put right
+        (stubs / 'xdg-open').chmod(0o600)
+        (stubs / 'kde-open').write_bytes(b'#!/bin/sh\r\nexit 1\r\n')  # reads the same as text, but /bin/sh\r is no shell
+        (stubs / 'gnome-open').write_bytes(b'\xff\xfe not text')
+        self.run_tool([self.entry('agy')], '--json')
+        for name in ('open', 'kde-open', 'gnome-open'):
+            self.assertEqual((stubs / name).read_bytes(), b'#!/bin/sh\nexit 1\n', name)
+        self.assertEqual((stubs / 'xdg-open').stat().st_mode & 0o777, 0o700)
+        self.assertEqual([p.name for p in stubs.iterdir() if p.name.startswith('.stub-')], [])
+        # $XDG_RUNTIME_DIR when it is usable; a relative one is not (PATH and BROWSER would follow the working folder)
+        runtime = self.home / 'run'
+        runtime.mkdir(mode=0o700)
+        self.run_tool([self.entry('agy')], '--json', env={'XDG_RUNTIME_DIR': str(runtime)})
+        self.assertTrue((runtime / 'laptop-setup-logins-agy/xdg-open').exists())
+        self.assertEqual(json.loads(self.run_tool([self.entry('agy')], '--json', env={'XDG_RUNTIME_DIR': 'run'}).stdout)
+                         ['logins'][0]['state'], 'ok')
+        self.assertFalse((self.home / 'run/run').exists())
+        # a missing ~/.cache under a home others can write to is not made; nor is a base whose real path has a colon
+        wild = self.home / 'wild'
+        (wild / '.gemini').mkdir(parents=True)
+        wild.chmod(0o777)
+        colon = self.home / 'a:b'
+        colon.mkdir(mode=0o700)
+        (self.home / 'colon-link').symlink_to(colon)
+        for env in ({'HOME': str(wild)}, {'XDG_RUNTIME_DIR': str(self.home / 'colon-link')}):
+            before = len(list(self.home.glob('logins-agy-*')))
+            self.run_tool([self.entry('agy')], '--json', env=env)
+            self.assertEqual(len(list(self.home.glob('logins-agy-*'))), before + 1, env)
+        self.assertFalse((wild / '.cache').exists())
+        self.assertFalse((colon / 'laptop-setup-logins-agy').exists())
+        wild.chmod(0o700)
+        # a stale $XDG_RUNTIME_DIR (gone after logout) uses ~/.cache, not a new folder per run
+        before = len(list(self.home.glob('logins-agy-*')))
+        self.run_tool([self.entry('agy')], '--json', env={'XDG_RUNTIME_DIR': str(self.home / 'gone')})
+        self.assertEqual(len(list(self.home.glob('logins-agy-*'))), before)
+        self.assertFalse((self.home / 'gone').exists())
+        # a folder above it that others may write to (not sticky), or a base others may write to: not used, and
+        # nothing is made there; a private folder of its own instead
+        shared = self.home / 'shared'
+        (shared / 'run').mkdir(parents=True, mode=0o700)
+        open_base = self.home / 'open'
+        open_base.mkdir(mode=0o700)
+        open_base.chmod(0o777)
+        sticky_base = self.home / 'sticky'  # like /tmp: safe to be inside, not to be the base
+        sticky_base.mkdir(mode=0o700)
+        sticky_base.chmod(0o1777)
+        shared.chmod(0o777)
+        for runtime in (shared / 'run', open_base, sticky_base):
+            before = len(list(self.home.glob('logins-agy-*')))
+            self.run_tool([self.entry('agy')], '--json', env={'XDG_RUNTIME_DIR': str(runtime)})
+            self.assertEqual(len(list(self.home.glob('logins-agy-*'))), before + 1)
+            self.assertFalse((runtime / 'laptop-setup-logins-agy').exists())
+        shared.chmod(0o700)
+        stubs.chmod(0o755)  # a folder others can read is not used: a private one of its own instead
+        before = len(list(self.home.glob('logins-agy-*')))
+        self.assertEqual(json.loads(self.run_tool([self.entry('agy')], '--json').stdout)['logins'][0]['state'], 'ok')
+        self.assertEqual(len(list(self.home.glob('logins-agy-*'))), before + 1)
         config = self.home / 'rclone.conf'
         entry = self.entry('rclone', config=str(config), remote='drive-test')
         for contents, state in [('', 'missing'), ('[other]\ntoken = fake\n', 'missing'),

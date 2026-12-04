@@ -1,5 +1,9 @@
 #!/bin/bash
-# agent-tmp-clean ROOT DAYS (installed by roles/claude; docs/agent-config.md § "Agent temp space")
+# agent-tmp-clean [--claude-only] ROOT DAYS [[--claude-only] ROOT DAYS ...] (installed by roles/claude; docs/agent-config.md
+# § "Agent temp space"). Each ROOT DAYS group is cleaned in turn, all of them even when one fails; the exit status is
+# the worst. --claude-only cleans only Claude Code's own tree in ROOT (claude-<this uid>, owned by this user): that is
+# how the shared /tmp is aged, where Claude Code keeps its scratch for sessions started without CLAUDE_CODE_TMPDIR (for
+# example before the agent temp root existed). /tmp, /var/tmp and macOS /private/tmp are refused without it.
 # Removes whole units under the agent temp root, never single files, so a worktree or venv still in use is never left
 # half deleted. A unit is each top-level entry of ROOT; inside Claude Code's own tree (exactly claude-<this uid>), each
 # <project>/<session> directory (scratchpads sit one level deeper) and each other entry. A unit is kept when anything
@@ -10,11 +14,42 @@
 # Daily from agent-tmp-clean.timer (Linux) or the com.laptop-setup.agent-tmp-clean LaunchAgent (macOS).
 # AGENT_TMP_CLEAN_CUTOFF (epoch seconds) replaces now - DAYS (tests).
 set -uo pipefail
+usage() { echo "usage: agent-tmp-clean [--claude-only] /ROOT DAYS [[--claude-only] /ROOT DAYS ...]" >&2; exit 2; }
+# Every group's form is checked before any is cleaned, so a mistyped later group stops the run before it starts (a
+# group refused for what it names, such as the home folder, cleans nothing when its turn comes)
+rest=("$@")
+while (( ${#rest[@]} )); do
+  [[ ${rest[0]} == --claude-only ]] && rest=("${rest[@]:1}")
+  (( ${#rest[@]} >= 2 )) && [[ ${rest[1]} =~ ^[1-9][0-9]{0,4}$ && ${rest[0]} == /* ]] || usage  # days: at most 99999
+  rest=("${rest[@]:2}")
+done
+claude_only=false
+[[ ${1:-} == --claude-only ]] && { claude_only=true; shift; }
 root=${1:-} days=${2:-}
-[[ $days =~ ^[1-9][0-9]*$ && $root == /* ]] || { echo "usage: agent-tmp-clean /ROOT DAYS" >&2; exit 2; }
+[[ $days =~ ^[1-9][0-9]{0,4}$ && $root == /* ]] || usage
+if (( $# > 2 )); then  # more groups: this one, then the rest, each a run of its own
+  first=("$root" "$days")
+  $claude_only && first=(--claude-only "${first[@]}")
+  shift 2
+  /bin/bash "$0" "${first[@]}"; rc_first=$?
+  /bin/bash "$0" "$@"; rc_rest=$?
+  (( rc_rest > rc_first )) && rc_first=$rc_rest
+  exit "$rc_first"
+fi
+shared_tmp() {  # refuse a shared temp dir without --claude-only, by its name and by its real path
+  case $1 in
+  /tmp | /tmp/ | /var/tmp | /var/tmp/ | /private/tmp | /private/tmp/ | /private/var/tmp | /private/var/tmp/)
+    $claude_only || { echo "agent-tmp-clean: refusing to clean all of $1 (--claude-only cleans Claude's tree there)" >&2; exit 2; } ;;
+  esac
+}
+shared_tmp "$root"
+# --claude-only may name a root through a link (macOS: /tmp is a link to private/tmp); the claude-<uid> directory in
+# it is checked on its own. Any other root must be a directory itself, not a link.
+$claude_only && [[ -L $root ]] && { root=$(cd -P -- "$root" 2>/dev/null && pwd -P) || exit 0; }
 [[ -d $root && ! -L $root ]] || exit 0
 root=$(cd -P -- "$root" && pwd -P) || exit 1
 case $root in /|"${HOME%/}") echo "agent-tmp-clean: refusing to clean $root" >&2; exit 2 ;; esac
+shared_tmp "$root"
 darwin=false
 [[ $(uname -s) == Darwin ]] && darwin=true
 # macOS: the system tools only. Homebrew's gnubin first on PATH would give GNU stat, date and find, whose -f, -r and -x
@@ -52,23 +87,29 @@ read_cwds
 # Live Claude sessions: ~/.claude*/sessions/<pid>.json names the session and its process (pid, procStart). Only the
 # *.json files are read; the same directory holds key files. On Linux procStart must match the process's start time
 # (field 22 of /proc/<pid>/stat), so a reused pid does not keep a dead session; where it does not have that form (or on
-# macOS) a live pid is enough.
-live_sessions=" "
-# Only instances under ~/.claude and ~/.claude-* (every managed home) are seen; a CLAUDE_CONFIG_DIR elsewhere would not count as live.
-for json in "$HOME"/.claude/sessions/*.json "$HOME"/.claude-*/sessions/*.json; do
-  [[ -f $json && ! -L $json ]] || continue
-  text=$(tr -d '\n' <"$json" 2>/dev/null) || continue
-  id=$(printf '%s' "$text" | grep -o '"sessionId": *"[A-Za-z0-9-]*"' | head -n 1 | sed 's/.*"\([A-Za-z0-9-]*\)"$/\1/')
-  pid=$(printf '%s' "$text" | grep -o '"pid": *[0-9]*' | head -n 1 | sed 's/.*[^0-9]//')
-  start=$(printf '%s' "$text" | grep -o '"procStart": *"\{0,1\}[0-9]*' | head -n 1 | sed 's/.*[^0-9]//')
-  { [[ -n $id && -n $pid ]] && kill -0 "$pid" 2>/dev/null; } || continue
-  if ! $darwin && [[ -n $start && -r /proc/$pid/stat ]]; then
-    stat_line=$(cat "/proc/$pid/stat" 2>/dev/null) || continue
-    read -r -a fields <<<"${stat_line##*) }"  # after the command name, which may hold spaces; starts at field 3
-    [[ ${fields[19]:-} == "$start" ]] || continue
-  fi
-  live_sessions+="$id "
-done
+# macOS) a live pid is enough. Read again just before each removal, like the cwds: a session can be resumed while a
+# long scan runs.
+read_sessions() {
+  local json text id pid start stat_line
+  local -a fields
+  live_sessions=" "
+  # Only instances under ~/.claude and ~/.claude-* (every managed home) are seen; a CLAUDE_CONFIG_DIR elsewhere would not count as live.
+  for json in "$HOME"/.claude/sessions/*.json "$HOME"/.claude-*/sessions/*.json; do
+    [[ -f $json && ! -L $json ]] || continue
+    text=$(tr -d '\n' <"$json" 2>/dev/null) || continue
+    id=$(printf '%s' "$text" | grep -o '"sessionId": *"[A-Za-z0-9-]*"' | head -n 1 | sed 's/.*"\([A-Za-z0-9-]*\)"$/\1/')
+    pid=$(printf '%s' "$text" | grep -o '"pid": *[0-9]*' | head -n 1 | sed 's/.*[^0-9]//')
+    start=$(printf '%s' "$text" | grep -o '"procStart": *"\{0,1\}[0-9]*' | head -n 1 | sed 's/.*[^0-9]//')
+    { [[ -n $id && -n $pid ]] && kill -0 "$pid" 2>/dev/null; } || continue
+    if ! $darwin && [[ -n $start && -r /proc/$pid/stat ]]; then
+      stat_line=$(cat "/proc/$pid/stat" 2>/dev/null) || continue
+      read -r -a fields <<<"${stat_line##*) }"  # after the command name, which may hold spaces; starts at field 3
+      [[ ${fields[19]:-} == "$start" ]] || continue
+    fi
+    live_sessions+="$id "
+  done
+}
+read_sessions
 
 in_use() {  # a process works in the unit, below it, or in a directory between ROOT and it
   local cwd prefix
@@ -129,12 +170,20 @@ consider() {
   in_use "$unit" && return 0
   read_cwds
   in_use "$unit" && return 0
+  read_sessions
+  [[ $live_sessions == *" ${unit##*/} "* ]] && return 0  # a session resumed meanwhile
   if remove "$unit"; then echo "removed $unit"; else echo "agent-tmp-clean: could not remove $unit" >&2; rc=1; fi
 }
 
 shopt -s nullglob dotglob
 claude_dir="$root/claude-$(id -u)"
-for entry in "$root"/*; do
+entries=("$root"/*)
+if $claude_only; then
+  # only this user's own directory: in a shared /tmp another user (or a planted link) may hold the name
+  entries=()
+  [[ -d $claude_dir && ! -L $claude_dir && -O $claude_dir ]] && entries=("$claude_dir")
+fi
+for entry in ${entries[@]+"${entries[@]}"}; do
   if [[ $entry == "$claude_dir" && -d $entry && ! -L $entry ]] && ! other_fs "$entry"; then
     for item in "$entry"/*; do
       if [[ ${item##*/} == -* && -d $item && ! -L $item ]] && ! other_fs "$item"; then  # a project: sessions inside

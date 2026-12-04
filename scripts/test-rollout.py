@@ -39,6 +39,7 @@ def config(text):
 
 
 ANSIBLE_TMP = tempfile.mkdtemp(prefix='rollout-test-ansible-')  # keep ansible out of the real ~/.ansible
+atexit.register(shutil.rmtree, ANSIBLE_TMP, True)
 ANSIBLE_ENV = {'ANSIBLE_LOCAL_TEMP': ANSIBLE_TMP, 'ANSIBLE_REMOTE_TEMP': ANSIBLE_TMP}
 
 

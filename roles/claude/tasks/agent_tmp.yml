@@ -14,12 +14,14 @@
       - "'/../' not in (_claude_agent_tmpdir ~ '/') and '/./' not in (_claude_agent_tmpdir ~ '/')"
       - _claude_agent_tmpdir | regex_replace('/+$', '') != ansible_facts['user_dir'] | regex_replace('/+$', '')
       - (_claude_agent_tmpdir ~ '/claude-' ~ ansible_facts['user_uid']) | length <= 44
-      - _claude_agent_tmp_days | string is match('^[1-9][0-9]*\Z')
+      - _claude_agent_tmp_days | string is match('^[1-9][0-9]{0,4}\Z')
+      - _claude_agent_tmp_shared_days | string is match('^[1-9][0-9]{0,4}\Z')
     fail_msg: >-
       The agent temp root {{ _claude_agent_tmpdir }} must be an absolute path below the home directory's level of
       letters, digits, '.', '_', '-' and '/' (no '..'), and <root>/claude-<uid> at most 44 bytes (Claude Code is
       reported to put sandboxed commands' temp files back in /tmp past that). _claude_agent_tmp_days
-      ({{ _claude_agent_tmp_days }}) is a whole number of days.
+      ({{ _claude_agent_tmp_days }}) and _claude_agent_tmp_shared_days ({{ _claude_agent_tmp_shared_days }}) are whole
+      numbers of days, at most 99999.
 
 # Inside ~/tmp it inherits user_tmp_t on SELinux hosts (the policy labels ~/tmp itself and nothing below it, so
 # restorecon leaves the inherited type alone).
