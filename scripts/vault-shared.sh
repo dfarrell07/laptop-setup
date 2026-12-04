@@ -27,6 +27,8 @@
 set -euo pipefail
 # SECURITY: this script decrypts the vault password; never let xtrace record it.
 { set +x; } 2>/dev/null
+# git output here is shown inline (a pager would hide the prompt that follows it).
+export GIT_PAGER=cat
 cd "$(dirname "$0")/.."
 
 VAULT=group_vars/all/vault.yml

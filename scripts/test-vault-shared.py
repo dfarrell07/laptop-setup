@@ -6,10 +6,12 @@ Two fake checkouts ("machines") share a bare git remote. Machine A moves its vau
 no longer opens it. ansible-vault comes from the dev venv; the tests skip when age is not installed.
 """
 import os
+import pty
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -457,6 +459,41 @@ class SharedVault(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('confirm the newest vault change', result.stderr)
         self.assertIn('Recipients: add a key', result.stderr)  # what it would trust is shown
+
+    @staticmethod
+    def _drain(fd):
+        try:
+            while os.read(fd, 4096):
+                pass
+        except OSError:
+            pass
+
+    def test_a_fresh_join_shows_the_head_without_a_pager(self):
+        # On a terminal git would page the commit it shows, hiding the confirmation prompt behind less.
+        a = self.init_a()
+        self.shared('a', a, 'add-key', RECIPIENT=self.keys['b'][1])
+        b = self.machine('b', None)
+        marker = self.tmp / 'paged'
+        pager = self.tmp / 'pager'
+        pager.write_text(f'#!/bin/sh\ntouch "{marker}"\ncat\n')
+        pager.chmod(0o755)
+        env = dict(self.env('b', b), PAGER=str(pager), TERM='dumb')
+        with open(env['GIT_CONFIG_GLOBAL'], 'a') as f:
+            f.write(f'[core]\n\tpager = {pager}\n')
+        primary, secondary = pty.openpty()
+        # Drain the terminal so a full buffer cannot block the script.
+        drain = threading.Thread(target=lambda: self._drain(primary), daemon=True)
+        drain.start()
+        try:
+            result = subprocess.run(['bash', str(b / 'scripts/vault-shared.sh'), 'join'], cwd=b, env=env,
+                                    stdout=subprocess.PIPE, stderr=secondary, stdin=subprocess.DEVNULL, timeout=120,
+                                    check=False)
+        finally:
+            os.close(secondary)
+            drain.join(5)
+            os.close(primary)
+        self.assertEqual(result.returncode, 0)
+        self.assertFalse(marker.exists(), 'vault-join ran git through a pager')
 
     def test_an_interrupt_after_the_push_landed_keeps_the_change(self):
         a = self.init_a()

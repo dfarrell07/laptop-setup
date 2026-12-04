@@ -37,7 +37,8 @@ shared repository is signed, a touch of the signing YubiKey).
    as `scripts/vault-pass.sh.pre-shared`): read it with
    `.venv/bin/ansible-vault view --vault-password-file scripts/vault-pass.sh.pre-shared group_vars/all/vault.yml.pre-shared`
    (the make wrapper refuses that option on purpose), move any values only it has with `make vault-edit`, then delete
-   both files.
+   both files. A machine can open the vault only with keys it has seen: plug in each other enrolled key once and run
+   `make vault-add-key`, which records it here and changes nothing in the repository.
 
 ## Day to day
 
