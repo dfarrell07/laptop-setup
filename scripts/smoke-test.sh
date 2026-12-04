@@ -1213,6 +1213,11 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
       _au_key=${_au#*:}
       _au_key=${_au_key%:*}
       _au_have=$(defaults read "/Library/Preferences/com.apple.${_au%%:*}" "$_au_key" 2>/dev/null) || _au_have=
+      # softwareupdated drops AutomaticCheckEnabled once it is on (macOS 27), so unset asks softwareupdate itself
+      if [[ "$_au_key" == AutomaticCheckEnabled && -z "$_au_have" &&
+        "$(softwareupdate --schedule 2>/dev/null || true)" == *"checking for updates is turned on"* ]]; then
+        _au_have=1
+      fi
       if [[ "$_au_have" != "${_au##*:}" ]]; then
         case $_au_have in 1) _au_bad+=("$_au_key is on") ;; 0) _au_bad+=("$_au_key is off") ;; *) _au_bad+=("$_au_key is unset") ;; esac
       fi
