@@ -207,6 +207,12 @@ more often.
 - **Main model.** The default home runs Sonnet (`claude_main_model`), which matched Opus on routine fixes at half the
   cost in a trial on real past tasks; roles where judgment is the work (product engineering, review coordinators,
   career writing) start with `claude --model opus`. `agent-start run --model M` picks one for a task.
+- **Model mix.** Work spreads over model families and accounts through delegate, not through agents' choices: runs go
+  to the account with the most spare quota for its pace (so accounts drain evenly; every pool is account-wide), a
+  panel (`--diverse 3`) takes one member per family and a family's repeats take its next model, and while the
+  session's own Claude pool has spare a panel also suggests a built-in reviewer on the other Claude model. Machine
+  rules hold underneath: personal2 only where `machine.json` says personal, work content only on work-allowed
+  accounts (`delegate where` lists both groups).
 - **Not capped: Bash output.** Tool results are half of context growth, but as many small ones (median about 140
   tokens; results over 2k tokens are 9% of growth), so a `BASH_MAX_OUTPUT_LENGTH` cap would trim little; the weekly
   report watches it.

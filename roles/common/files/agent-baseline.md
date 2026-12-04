@@ -36,7 +36,9 @@
   resets it, so name that when asking to push there.
 - For review panels, second opinions, audits or side work that can run unattended, hand it
   to agents on other models and accounts: `delegate run --group auto --prompt-file F`
-  (`--group work` for work data auto cannot see, as outside its repo; `--group personal`
+  (`--diverse 3` for a panel: one per model family; delegate spreads runs over accounts and
+  models by remaining quota, so name `--target` only for a reason; `--group work` for work
+  data auto cannot see, as outside its repo; `--group personal`
   for personal material outside a repository, such as career, health or finance notes, or
   keep it local), then `delegate wait DIR` (`delegate --help`); `delegate where` shows the
   accounts each group uses on this machine. With no usable account, use built-in
