@@ -30,9 +30,9 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
   personal (exit 0, exported) or only guesses (exit 4, handled as above); `--group work` is exported as given. A
   `--dir` inside a submodule, whose worktree cannot see the superproject, a missing command, any other non-zero
   exit (an older delegate without `--strict` exits 2) or any other output is a refusal that names its reason and
-  asks for `--group work` (personal only for a repository you know is yours).
+  asks for `--group work` (an explicit personal takes the same checks, so it cannot get past one).
 - **Environment:** built from an allowlist (`HOME`, `PATH`, locale, display, `SSH_AUTH_SOCK` and the like), plus
-  `AGENT_DATA_GROUP` (`--group`, unless auto only guessed), `AGENT_START_DEPTH=1`, `AGENT_START_SESSION`,
+  `AGENT_DATA_GROUP` (`--group`, unless delegate only guessed, for auto or personal), `AGENT_START_DEPTH=1`, `AGENT_START_SESSION`,
   `AGENT_RESULT_FILE` and, for Claude, `AGENT_REPORT_TO`. Nothing else from the caller or the tmux server: no other account's variables, no
   `DELEGATE_DEPTH` (a started session is a root, so it may delegate) and no caller session or messaging variables.
 - **Mode:** an explicit flag, default `auto`: Claude `--permission-mode auto`; Codex `--approve-for-me` (its reviewer

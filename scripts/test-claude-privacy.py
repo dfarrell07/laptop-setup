@@ -107,6 +107,8 @@ class ClaudePrivacyTests(unittest.TestCase):
                     self.assertNotIn('SessionStart', rendered['hooks'])
                 else:
                     (hook,) = [h for g in rendered['hooks']['SessionStart'] for h in g['hooks']]
+                    # the settings merge knows its own hooks by the command's last word: keep it stable
+                    self.assertTrue(hook['command'].endswith(' delegate-nudge'), hook['command'])
                     stub = Path(tmp) / '.local/bin/delegate'
                     stub.parent.mkdir(parents=True, exist_ok=True)
                     for body, out in (('[ "$1" = nudge ] && echo "delegate: behind pace"', 'delegate: behind pace\n'),
