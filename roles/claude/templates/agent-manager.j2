@@ -44,7 +44,7 @@ reap           stop sessions that ended, or wrote a result and then idled 10 min
                ended), the safe way to clean up what is done.
 attach         none here: Daniel attaches at the machine with `agent-start attach S` (detach: C-b d)
 Exit codes: 0 done, 2 bad usage, anything else a refusal or failure, explained on stderr.
-session-state  the manager's own session in claude agents --json: idle, busy, waiting, shell or missing
+session-state  the manager's own session in claude agents --json: idle, busy, unknown (unreadable or another status) or missing
 upkeep         the hourly timer's step: restart the manager once a day after 04:00, only while it is idle
 EOF
 }
