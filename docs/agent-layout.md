@@ -82,8 +82,8 @@ rename.
 ## When it acts
 
 The daemon (`agent-layout daemon`, started by the WM config; a newer one replaces the old, so `swaymsg reload` restarts
-it) leaves the windows that exist when it starts alone: run `agent-layout tidy` once to adopt a running desktop. Then
-it listens to window events:
+it) leaves the windows that exist when it starts alone (a plain terminal in which `claude` starts later still counts as
+new): run `agent-layout tidy` once to adopt a running desktop. Then it listens to window events:
 
 - **A new window, or a title change of a terminal not yet known as an agent:** classified once its titles have been
   quiet for 0.6 s (at most 2 s after the first event, since a busy agent's title never stops), so `claude` started in
@@ -92,8 +92,8 @@ it listens to window events:
   behind the first agent. A terminal that later runs another project's agent stays put until `agent-layout tidy`.
 - **A project workspace is created** (`open_shells`, default on): a plain terminal opens in the project's root and
   goes behind the first agent. One Daniel closes is not reopened until `agent-layout tidy`.
-- **A window closes:** a tab group left without its agent goes behind the next-oldest agent there; nothing else
-  moves.
+- **A window closes:** a tab group agent-layout formed that is left without its agent goes behind the next-oldest
+  agent there; nothing else moves.
 - Windows agent-layout opens (titled `agent: ...`) never take the keyboard (`no_focus` in the WM config). Bringing the
   agent to the front of its tab group needs a focus command, which returns focus at once; it is skipped where it
   would change what another output shows.
@@ -141,9 +141,9 @@ desktop_agent_layout:
 
 ## Tests
 
-`scripts/test-agent-layout.py`: the decisions on synthetic trees, the apply-time assert through ansible-playbook, and
-the sway mechanics on a private headless sway with foot windows whose fake agents are a copy of `sleep` named
-`claude` (skipped where sway or foot is missing, as on the CI runners).
+`scripts/test-agent-layout.py`: the decisions on synthetic trees, `check-config`, and the sway mechanics and the daemon
+on a private headless sway with foot windows whose fake agents are a copy of `sleep` named `claude` (skipped where sway
+or foot is missing, as on the CI runners).
 
 ## macOS (planned)
 

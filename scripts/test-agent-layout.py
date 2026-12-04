@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "roles/desktop/files/agent-layout.py"
@@ -232,6 +233,13 @@ class PlacementTests(unittest.TestCase):
         # a browser column on a full workspace goes behind the first agent rather than squeeze the agents
         m = model(Tree(1400).workspace("1:x", (5, 1), (6, 1), (9, 1)), kinds)
         self.assertEqual(al.group_plan(m, "1:x", "x", CONFIG), (5, [9], None))
+
+    def test_a_tmux_failure_keeps_the_known_sessions(self):
+        layout = al.Layout.__new__(al.Layout)
+        layout.sessions = {"s": ("/r", 1)}
+        with unittest.mock.patch.object(al, "started_sessions", return_value=None):
+            self.assertFalse(layout.refresh_sessions())
+        self.assertEqual(layout.sessions, {"s": ("/r", 1)})
 
     def test_floating_windows_inside_floating_containers(self):
         tree = Tree().workspace("1:x", (5, 1)).build()
@@ -499,19 +507,32 @@ class HeadlessSwayTests(unittest.TestCase):
         self.start_daemon("--replace")
         self.assertTrue(self._until(lambda: daemon.poll() is not None), "the old daemon kept running")
 
+    def shell_then_claude(self, delay):
+        """A shell whose title changes as the command starts, before the agent process exists; no title after."""
+        claude = self.home / "bin/claude"
+        self.procs.append(subprocess.Popen(
+            ["foot", "-T", "sh", "--working-directory", str(self.home / "src/alpha"), "sh", "-c",
+             f"sleep {delay}; printf '\\033]2;running\\007'; exec {claude} 3600"], env=self.env,
+            start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+
     def test_claude_started_in_an_open_shell_is_placed(self):
         self.start_daemon()
         self.msg("workspace number 1")
         self.window("A1", "alpha")
         self.assertTrue(self._until(lambda: "1:alpha" in self.shape()), self.shape())
         self.msg("workspace number 4")
-        # a shell whose title changes as the command starts, before the agent process exists; no title after
-        claude = self.home / "bin/claude"
-        self.procs.append(subprocess.Popen(
-            ["foot", "-T", "sh", "--working-directory", str(self.home / "src/alpha"), "sh", "-c",
-             f"sleep 1; printf '\\033]2;running\\007'; exec {claude} 3600"], env=self.env, start_new_session=True,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        self.shell_then_claude(1)
         self.assertTrue(self._until(lambda: self.shape().get("1:alpha") == ["A1", "running"]), self.shape())
+
+    def test_claude_started_in_a_shell_older_than_the_daemon_is_placed(self):
+        self.msg("workspace number 1")
+        self.window("A1", "alpha")
+        self.layout.tidy()
+        self.msg("workspace number 4")
+        self.shell_then_claude(6)  # open before the daemon starts (a login or a reload)
+        self.assertTrue(self._until(lambda: self.shape().get("4") == ["sh"]), self.shape())
+        self.start_daemon()
+        self.assertTrue(self._until(lambda: self.shape().get("1:alpha") == ["A1", "running"], 12), self.shape())
 
     def test_manual_arrangements_survive_a_reload_and_closes(self):
         self.msg("workspace number 1")
@@ -544,6 +565,24 @@ class HeadlessSwayTests(unittest.TestCase):
         self.msg(f"[con_id={self.find('A1')}] kill")
         self.assertTrue(self._until(lambda: self.shape()["1:alpha"] == [("tabbed", ["A2", "plain"])]),
                         self.shape())
+
+    def test_a_close_leaves_tab_groups_daniel_made(self):
+        self.msg("workspace number 1")
+        self.window("A1", "alpha")
+        self.layout.tidy()
+        self.start_daemon()
+        # two shells he tabs together in a column of their own
+        one, two = self.window("one"), self.window("two")
+        time.sleep(1.5)  # the daemon tabs each new shell behind A1
+        for _ in range(3):
+            self.msg(f"[con_id={one}] move right")
+        self.msg(f"[con_id={one}] splith; [con_id={one}] layout tabbed; [con_id={one}] mark --add m; "
+                 f"[con_id={two}] move container to mark m; unmark m")
+        manual = self.shape()["1:alpha"]
+        self.assertIn(("tabbed", ["one", "two"]), manual)
+        self.msg(f"[con_id={self.window('X', 'beta')}] kill")
+        time.sleep(1.5)
+        self.assertEqual(self.shape()["1:alpha"], manual)
 
     def test_tidy_opens_one_shell_per_project(self):
         self.config["open_shells"] = True
