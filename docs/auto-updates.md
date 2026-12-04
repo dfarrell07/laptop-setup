@@ -20,7 +20,7 @@ The dnf update set is `system_dnf_automatic_upgrade_type` (`default`: all update
 | pipx apps you installed yourself | `laptop-user-update.timer` (`pipx upgrade-all`) | daily | same |
 | Dev container packages (distrobox) | `laptop-user-update.timer` (`distrobox upgrade`) | daily | same |
 | Agent instructions (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) | `laptop-agent-config-sync.timer` | hourly | `journalctl --user -u` same |
-| `claude-skills` plugin | Claude Code's marketplace auto-update (`autoUpdate`) | each session | `/plugin` |
+| `claude-skills` plugin | Claude Code's marketplace auto-update (`autoUpdate`); the agents apply | each session; each apply | `/plugin` |
 | Claude Code | its own updater (native install) | on use | `claude doctor` |
 | Antigravity `agy` | its own updater | on use | `agy --version` |
 | Browser extensions | the browser | browser's schedule | browser |

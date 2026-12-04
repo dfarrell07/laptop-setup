@@ -9,7 +9,7 @@ stay private; what the automation does is in the roles and [migration-checklist.
 | What | Source | Reaches | On change |
 | --- | --- | --- | --- |
 | Working agreements | `agent-baseline.md` (common), `claude-instructions.md` (claude) | every instruction file | hourly from `main` |
-| Skills | the `claude-skills` plugin | every Claude home | marketplace `autoUpdate`, each session |
+| Skills | the `claude-skills` plugin | every Claude home | marketplace `autoUpdate`, each session; each agents apply |
 | `delegate` command | `~/.local/bin/delegate` (claude role) runs the plugin's copy | every agent CLI | with the plugin; each agents apply |
 | Quota nudge | `SessionStart` hook: `delegate nudge` | `~/.claude` sessions | a line only when behind pace |
 | Settings, hooks, Codex approval keys, trust | the agents roles | each home | `make apply CHUNK=agents NOSUDO=1` |

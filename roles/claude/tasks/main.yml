@@ -517,37 +517,45 @@
     dest: "{{ ansible_facts['user_dir'] }}/.local/bin/delegate"
     mode: "0755"
 
-# The wrapper runs the default home's marketplace clone, which autoUpdate refreshes only when a session starts there:
-# an apply brings delegate's fixes at once. Best effort: offline, or before the first session made the clone, the
-# next session's autoUpdate still does it. Claude's own update first; where it fails (it exits 1 silently inside a
-# Claude session), a fast-forward of the clone.
-- name: Find the claude-skills marketplace clone that delegate runs from
+# The wrapper runs the default home's marketplace clone, and a session runs its own home's installed copy; autoUpdate
+# refreshes both only when a session starts in that home. An apply brings delegate's fixes to every home at once: per
+# home with a clone, Claude's marketplace update (it exits 1 silently inside a Claude session, so then a fast-forward
+# of the clone), then the installed plugin's update, which the marketplace update alone leaves behind. Best effort:
+# offline, or before the first session made the clone, that home's next session's autoUpdate still does it.
+- name: Find the claude-skills marketplace clone in each Claude home
   ansible.builtin.stat:
-    path: "{{ claude_default_config_dir }}/plugins/marketplaces/claude-skills/.git"
+    path: "{{ item }}/plugins/marketplaces/claude-skills/.git"
+  loop: "{{ _claude_instances }}"
   register: _delegate_clone
 
-- name: Refresh the claude-skills marketplace that delegate runs from
+- name: Refresh the claude-skills marketplace and installed plugin in each Claude home
   ansible.builtin.shell:
     cmd: >-
-      {{ claude_bin_path | quote }} plugin marketplace update claude-skills ||
-      git -C {{ (claude_default_config_dir ~ '/plugins/marketplaces/claude-skills') | quote }} pull --ff-only -q
+      { {{ claude_bin_path | quote }} plugin marketplace update claude-skills ||
+      git -C {{ (item.item ~ '/plugins/marketplaces/claude-skills') | quote }} pull --ff-only -q; } &&
+      {{ claude_bin_path | quote }} plugin update -s user claude-skills@claude-skills
   environment:
-    CLAUDE_CONFIG_DIR: "{{ claude_default_config_dir }}"
+    CLAUDE_CONFIG_DIR: "{{ item.item }}"
     GIT_TERMINAL_PROMPT: "0"
+  loop: "{{ _delegate_clone.results | selectattr('stat.isdir', 'defined') | selectattr('stat.isdir') | list }}"
+  loop_control:
+    label: "{{ item.item }}"
   register: _delegate_marketplace
   changed_when: false  # neither says whether anything changed
   failed_when: false
   timeout: 120
   ignore_errors: true  # a timeout fails the task before failed_when is read: warn below and go on
-  when: _delegate_clone.stat.isdir | default(false)
 
-- name: Warn when the claude-skills marketplace refresh failed
+- name: Warn when a claude-skills refresh failed
   ansible.builtin.debug:
     msg: >-
-      The claude-skills marketplace refresh failed (delegate keeps its current copy):
-      {{ ([_delegate_marketplace.stderr | default(''), _delegate_marketplace.stdout | default(''),
-          _delegate_marketplace.msg | default('')] | map('trim') | select | first | default('no reason given'))[:300] }}
-  when: _delegate_marketplace.rc | default(0) != 0 or _delegate_marketplace.failed | default(false)
+      The claude-skills refresh in {{ item.item.item }} failed (that home keeps its current copy):
+      {{ ([item.stderr | default(''), item.stdout | default(''), item.msg | default('')]
+          | map('trim') | select | first | default('no reason given'))[:300] }}
+  loop: "{{ _delegate_marketplace.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.item | default('') }}"
+  when: item.rc | default(0) != 0 or item.failed | default(false)
 
 # Before the queue's unit guard below: agent-getty writes, or removes, its own unit and agy's daemon first
 - name: Agent-getty, remote-control daemons at boot (docs/agent-getty.md)
