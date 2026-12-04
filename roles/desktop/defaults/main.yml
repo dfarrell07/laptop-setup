@@ -350,7 +350,7 @@ desktop_macos_update_settings:  # System Settings' switches; scripts/smoke-test.
   - {domain: /Library/Preferences/com.apple.SoftwareUpdate, key: CriticalUpdateInstall, value: true}
   - {domain: /Library/Preferences/com.apple.SoftwareUpdate, key: ConfigDataInstall, value: true}
   - {domain: /Library/Preferences/com.apple.commerce, key: AutoUpdate, value: true}  # System Settings' App Store switch
-desktop_macos_bar_height: 30  # the menu bar's height on a non-notched display (macOS 27); AeroSpace keeps it free
+desktop_macos_bar_height: 22  # compact: 13-point text with 3 points above and below its box; AeroSpace keeps it free
 desktop_macos_bar_font_size: 13.0  # macOS points render smaller than Linux ones (desktop_wm_font_size 8)
 # Focused-window border like sway/i3's (JankyBorders): the focused workspace color, the others in the active one
 desktop_macos_borders: "{{ desktop_environment | default('') == 'aerospace' }}"  # mirror; authoritative in group_vars/all/vars.yml

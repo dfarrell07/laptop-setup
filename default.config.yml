@@ -481,7 +481,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   desktop_macos_bar: (aerospace)       (group_vars/all/vars.yml) — SketchyBar replaces the menu bar (workspaces, mode,
 #     the i3status fields) and the menu bar auto-hides; false removes the bar's LaunchAgent, shows the menu bar again and
 #     skips the build
-#   desktop_macos_bar_height: 30 / desktop_macos_bar_font_size: 13.0  (roles/desktop/defaults) — bar size; AeroSpace
+#   desktop_macos_bar_height: 22 / desktop_macos_bar_font_size: 13.0  (roles/desktop/defaults) — bar size; AeroSpace
 #     keeps the height free at the top
 #   desktop_macos_borders: (aerospace)   (group_vars/all/vars.yml) — JankyBorders focused-window border, in the
 #     desktop_bar_* workspace colors; desktop_macos_border_width: 4.0
