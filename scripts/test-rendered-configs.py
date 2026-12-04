@@ -55,8 +55,12 @@ CASES = {
     'gitconfig_linux': ('roles/dotfiles/templates/gitconfig.j2', {'ansible_facts': {'system': 'Linux'}}),
     'gitconfig_darwin': ('roles/dotfiles/templates/gitconfig.j2', {'ansible_facts': {'system': 'Darwin'}}),
     'sway': ('roles/desktop/templates/sway.config.j2', {}),
+    'sway_agent_layout_off': ('roles/desktop/templates/sway.config.j2', {'desktop_agent_layout_enabled': False}),
     'swaylock': ('roles/desktop/templates/swaylock.config.j2', {}),
     'i3': ('roles/desktop/templates/i3.config.j2', {}),
+    'i3_agent_layout_off': ('roles/desktop/templates/i3.config.j2', {'desktop_agent_layout_enabled': False}),
+    'agent_layout_config': ('roles/desktop/templates/agent-layout-config.json.j2', {
+        'desktop_agent_layout': {'projects': [{'name': 'demo', 'paths': ['~/src/demo'], 'workspace': 3}]}}),
     'sway_pixel': ('roles/desktop/templates/sway.config.j2', {'desktop_wm_titlebars': False}),
     'i3_pixel': ('roles/desktop/templates/i3.config.j2', {'desktop_wm_titlebars': False}),
     'tmux': ('roles/dotfiles/templates/tmux.conf.j2', {}),
@@ -195,6 +199,19 @@ class RenderedConfigTests(unittest.TestCase):
                 lines = [line for line in self.read(wm).splitlines() if line.strip()]
                 self.assertEqual(lines[-1], f'include ~/.config/{wm}/config.local')
                 self.assertEqual(sum(line.startswith('include ') for line in lines), 1)
+
+    def test_agent_layout_rendering_and_feature_toggle(self):
+        import json
+        config = json.loads(self.read('agent_layout_config'))
+        self.assertEqual(config['projects'], [{'name': 'demo', 'paths': ['~/src/demo'], 'workspace': 3}])
+        self.assertEqual(config['min_column_width'], 700)
+        self.assertTrue(config['follow'] and config['open_shells'] and config['open_started'])
+        for wm in ('sway', 'i3'):
+            enabled, disabled = self.read(wm), self.read(wm + '_agent_layout_off')
+            self.assertIn('/.local/bin/agent-layout daemon --replace', enabled)
+            self.assertIn('bindsym $mod+Shift+a exec ', enabled)
+            self.assertIn('bindsym $mod+Shift+t exec ', enabled)
+            self.assertNotIn('agent-layout', disabled)
 
     @unittest.skipUnless(shutil.which('i3'), 'i3 not installed')
     def test_rendered_i3_config_validates_with_and_without_config_local(self):
