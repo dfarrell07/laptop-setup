@@ -2067,9 +2067,14 @@ unset _csi_dirs _claude_extra_dirs _rc_bad _f _rc_homes _cd _claude_home _claude
 # daemon's status line shows Connected to Remote Control. agy runs its own daemon, and the pairs not possible yet are
 # skipped. On Linux the unit keeps tmux's sockets in $XDG_RUNTIME_DIR/tmux (agent-getty@.service), which only
 # interactive shells export: set it here too, for ssh, cron and make verify.
+# A pair agent-getty marked unavailable (its account cannot have Remote Control, such as Codex signed in with an API
+# key; it is checked again every hour) is reported, not warned about, while the mark is fresh (2 h).
 _getty_bad=()
+_getty_off=()
 _getty_tmux=(env)
 $IS_LINUX && _getty_tmux=(env "TMUX_TMPDIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/tmux")
+_getty_logs=${XDG_STATE_HOME:-$HOME/.local/state}/agent-getty
+$IS_LINUX || _getty_logs=$HOME/Library/Logs
 _getty_n=0
 while IFS= read -r _gp; do
   case $_gp in claude/personal | claude/personal2 | codex/work | codex/personal) ;; *) continue ;; esac
@@ -2077,7 +2082,11 @@ while IFS= read -r _gp; do
   _getty_n=$((_getty_n + 1))
   if ! command -v tmux &>/dev/null; then _getty_bad+=("$_gp: tmux not installed"); continue; fi
   if ! "${_getty_tmux[@]}" tmux -L "agent-getty-$_gp" -f /dev/null has-session -t "=getty-$_gp" 2>/dev/null; then
-    _getty_bad+=("$_gp not running (its service restarts it every 30 s; see agent-getty-$_gp.log)")
+    if [[ -n $(find "$_getty_logs/agent-getty-$_gp.unavailable" -mmin -121 2>/dev/null) ]]; then
+      _getty_off+=("$_gp unavailable: $(head -n 1 "$_getty_logs/agent-getty-$_gp.unavailable" 2>/dev/null || true)")
+    else
+      _getty_bad+=("$_gp not running (its service restarts it every 30 s; see agent-getty-$_gp.log)")
+    fi
   elif [[ $_gp == claude-* ]]; then
     # the last of the status block's lines wins; after a network blip the daemon shows "Reconnected after 2s" instead,
     # connected while it is the last line (the same program as agent-getty's daemon_status, whose comment has the
@@ -2092,7 +2101,9 @@ while IFS= read -r _gp; do
     esac
   fi
 done <<< "$_getty_pairs"
-if (( ${#_getty_bad[@]} )); then record "agent-getty" "WARN" "$(IFS=';'; echo "${_getty_bad[*]}")"
+if (( ${#_getty_bad[@]} )); then
+  _getty_bad+=(${_getty_off[@]+"${_getty_off[@]}"}); record "agent-getty" "WARN" "$(IFS=';'; echo "${_getty_bad[*]}")"
+elif (( ${#_getty_off[@]} )); then record "agent-getty" "PASS" "$(IFS=';'; echo "${_getty_off[*]}")"
 elif (( _getty_n )); then record "agent-getty" "PASS"
 else record "agent-getty" "PASS" "no pairs in agent_getty_pairs"; fi
 # agent-manager (docs/agent-manager.md): with claude/manager in agent_getty_pairs, its unit runs, its pane lives and
@@ -2149,7 +2160,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   fi
   unset _mgr_bad _mgr_tmux _mgr_sums _mgr_badge _mgr_born _mgr_seen
 fi
-unset _getty_bad _getty_n _gp _getty_tmux _getty_pairs _getty_st
+unset _getty_bad _getty_n _gp _getty_tmux _getty_pairs _getty_st _getty_off _getty_logs
 # agent-start (docs/agent-start.md; the baseline names it): deployed and runs. User scope on this host only, and only
 # ever WARN: a --container run does not see the host's home.
 if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then

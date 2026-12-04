@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import time
 import shutil
 
 import yaml
@@ -1654,11 +1655,15 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             # the real daemon's status line (claude remote-control 2.1.334), account renamed
             connected = '\u00b7\u2714\ufe0e\u00b7 Connected \u00b7 me\n    Capacity: 0/32 \u00b7 New sessions will be created here'
 
+            home = bindir / 'home'
+            marks = home / 'Library/Logs'  # IS_LINUX=false: agent-getty's macOS log folder
+            marks.mkdir(parents=True)
+
             def run(pairs, up, screen=connected, tail=0):
                 script = ('record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\nIS_LINUX=false\n'
                           f'_getty_pairs=$(printf "%s\\n" {pairs})\n' + source[start:end])
                 return subprocess.run(['bash', '-eu', '-o', 'pipefail', '-c', script], capture_output=True, text=True,
-                                      env=dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}', UP=up,
+                                      env=dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}', UP=up, HOME=str(home),
                                                SCREEN=screen, TAIL=str(tail))).stdout.strip()
             self.assertEqual(run('', ''), 'agent-getty PASS no pairs in agent_getty_pairs')
             self.assertEqual(run('claude/personal codex/personal agy/personal', 'claude-personal codex-personal'),
@@ -1668,6 +1673,21 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             out = run('claude/personal', 'claude-personal', 'Enable Remote Control? (y/n)')
             self.assertEqual(out, 'agent-getty WARN claude-personal runs but is not Connected to Remote Control '
                                   '(agent-getty attach claude-personal)')
+            # a pair agent-getty marked unavailable (its account cannot have Remote Control) is reported, not warned
+            # about, while the mark is fresh; a stale one (its service stopped long ago) is a plain not running again
+            mark = marks / 'agent-getty-codex-work.unavailable'
+            mark.write_text('Codex is signed in with an API key; Remote Control needs a ChatGPT sign-in (codex login)\n')
+            reason = 'codex-work unavailable: Codex is signed in with an API key; Remote Control needs a ChatGPT sign-in'
+            self.assertEqual(run('claude/personal codex/work', 'claude-personal'),
+                             f'agent-getty PASS {reason} (codex login)')
+            out = run('codex/personal codex/work', '')
+            self.assertTrue(out.startswith('agent-getty WARN codex-personal not running'), out)
+            self.assertTrue(out.endswith(f';{reason} (codex login)'), out)
+            old = time.time() - 3 * 3600
+            os.utime(mark, (old, old))
+            out = run('claude/personal codex/work', 'claude-personal')
+            self.assertTrue(out.startswith('agent-getty WARN codex-work not running'), out)
+            mark.unlink()
             self.assertEqual(run('claude/work', ''), 'agent-getty PASS no pairs in agent_getty_pairs')  # not possible yet
             # a stale log line that only says Connected is not the status line
             out = run('claude/personal', 'claude-personal', 'Connected to the bridge earlier\nReconnecting...')
