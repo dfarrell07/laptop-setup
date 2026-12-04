@@ -667,14 +667,15 @@ seconds() {
 # Stop what is done: a session that ended (its harness exited) or whose pane is dead, one that wrote its result and then idled 10 minutes
 # (never one still writing or messaging), and one idle longer than the limit. A result file alone proves nothing.
 reap() {
-	local limit=43200 s why act now idle rc ended_only='' dry=''
+	local limit=43200 s why act now idle rc ended_only='' dry='' older=''
 	local usage="usage: agent-start reap [--older-than 12h | --ended-only] [--dry-run]"
 	while [ $# -gt 0 ]; do
 		case $1 in
-		--older-than) [ $# -ge 2 ] && [ -z "$ended_only" ] || die "$usage" 2; limit=$(seconds "$2") || exit 2; shift ;;
+		--older-than) [ $# -ge 2 ] && [ -z "$ended_only$older" ] || die "$usage" 2; limit=$(seconds "$2") || exit 2
+			older=1; shift ;;
 		# a finished session may be waiting for the owner (a push to confirm): only the timer's safe subset
-		--ended-only) [ "$limit" = 43200 ] || die "$usage" 2; ended_only=1 ;;
-		--dry-run) dry=1 ;;
+		--ended-only) [ -z "$ended_only$older" ] || die "$usage" 2; ended_only=1 ;;
+		--dry-run) [ -z "$dry" ] || die "$usage" 2; dry=1 ;;
 		*) die "$usage" 2 ;;
 		esac
 		shift

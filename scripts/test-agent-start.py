@@ -939,7 +939,9 @@ class AgentStartTests(unittest.TestCase):
         self.assertEqual(len(self.start('list').stdout.splitlines()), 4, 'a dry run stops nothing')
         self.assertIn('would reap claude-personal-my_proj-gone',
                       self.start('reap', '--ended-only', '--dry-run').stdout)
-        self.assertEqual(self.start('reap', '--ended-only', '--older-than', '1h').returncode, 2)
+        for bad in (('--ended-only', '--older-than', '1h'), ('--older-than', '12h', '--ended-only'),
+                    ('--older-than', '1h', '--older-than', '2h'), ('--dry-run', '--dry-run'), ('--older-than',)):
+            self.assertEqual(self.start('reap', *bad).returncode, 2, bad)
         # IDLE: - once it isn't running
         gone = [ln for ln in self.start('list').stdout.splitlines() if 'my_proj-gone' in ln][0].split()
         self.assertEqual(gone[1:2] + gone[5:6], ['ended', '-'])
