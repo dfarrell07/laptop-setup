@@ -41,6 +41,7 @@ DEFAULTS = {"projects": [], "min_column_width": 700, "follow": True, "open_shell
 BROWSER_SUFFIX = re.compile(r" [-—] (Google Chrome|Chromium|Mozilla Firefox)$")
 VIEWER = "agent: "
 SHELL_TITLE = VIEWER + "shell "
+GROUP_MARK = "_al_group_"  # on the tab groups agent-layout formed
 HOME = Path.home()
 STATE_DIR = HOME / ".local/state/agent-layout"
 START_SOCKET = HOME / ".local/state/agent-start/tmux.sock"
@@ -186,7 +187,7 @@ class Projects:
 
 
 def started_sessions():
-    """agent-start's live tmux sessions: name -> (folder, created epoch)."""
+    """agent-start's live tmux sessions: name -> (folder, created epoch); None when tmux could not say."""
     if not START_SOCKET.exists() or not shutil.which("tmux"):
         return {}
     try:
@@ -194,9 +195,12 @@ def started_sessions():
                               "#{session_name}\t#{session_created}\t#{pane_current_path}"],
                              capture_output=True, text=True, timeout=3)
     except (OSError, subprocess.SubprocessError):
-        return {}
+        return None
+    if out.returncode != 0:
+        # no server on the socket is "no sessions"; anything else is a failure to retry
+        return {} if "no server running" in out.stderr or "error connecting" in out.stderr else None
     sessions = {}
-    for line in out.stdout.splitlines() if out.returncode == 0 else []:
+    for line in out.stdout.splitlines():
         parts = line.split("\t")
         if len(parts) == 3 and parts[1].isdigit():
             sessions[parts[0]] = (parts[2], int(parts[1]))
@@ -550,6 +554,7 @@ class Layout:
             info = {w["name"]: w for w in self.ipc.get("get_workspaces")}
         except (RuntimeError, ValueError):
             return
+        m = Model(self.ipc.get("get_tree"), lambda w: {})  # focus now, not when the caller read the tree
         here, there = info.get(m.focused_ws or ""), info.get(ws)
         if not there or (not there.get("visible") and here and there.get("output") != here.get("output")):
             return
@@ -626,11 +631,15 @@ class Layout:
             self.ipc.run(f"[con_id={first}] splith", f"[con_id={first}] layout tabbed")
         self.ipc.run(f"[con_id={first}] mark --add _al_anchor",
                      *(f"[con_id={x}] move container to mark _al_anchor" for x in todo), "unmark _al_anchor")
+        group = self.model().parent.get(first)
+        if group is not None:  # a mark, so the daemon knows the groups a one-shot `tidy` formed, across reloads
+            self.ipc.run(f"[con_id={group}] mark --add {GROUP_MARK}{group}")
         if m.focused not in todo:  # a window just tabbed behind that Daniel is typing in stays in front
             self._front(m, ws, first)
 
     def regroup(self):
-        """After a close: shells left in a tab group whose agent is gone go behind the next agent there."""
+        """After a close: shells left in a tab group agent-layout formed, whose agent is gone, go behind the next
+        agent there. Tab groups Daniel made himself are not touched."""
         m = self.model()
         for ws in list(m.workspaces):
             project = m.ws_project(ws)
@@ -639,7 +648,7 @@ class Layout:
                 continue
             orphans = []
             for c in m.nodes.values():
-                if c.get("layout") in ("tabbed", "stacked") and m.ws_of.get(c["id"]) == ws:
+                if any(k.startswith(GROUP_MARK) for k in c.get("marks") or []) and c.get("layout") in ("tabbed", "stacked") and m.ws_of.get(c["id"]) == ws:
                     leaves = m.leaves(c["id"])
                     if leaves and all(m.windows[x]["kind"] in ("shell", "browser") for x in leaves):
                         orphans += leaves
@@ -673,7 +682,12 @@ class Layout:
         return True
 
     def refresh_sessions(self):
-        self.sessions = started_sessions()
+        """True when the sessions are known; on a tmux failure the last known ones stay."""
+        sessions = started_sessions()
+        if sessions is None:
+            return False
+        self.sessions = sessions
+        return True
 
     def open_viewer(self, name):
         spawn(TERMINALS[self.config["terminal"]]["run"](VIEWER + name,
@@ -709,7 +723,6 @@ class Layout:
             p = m.ws_project(name)
             if not p or (ws and name != ws and p != project):
                 continue
-            self.ipc.run(*(f'[con_id={a["id"]}] title_format "{p} · %title"' for a in m.agents(p, name)) or ["nop"])
             self.arrange(name, p)
             agents = m.agents(p, name)
             if agents and self.config["open_shells"] and not any(
@@ -795,9 +808,12 @@ class Daemon:
         self.seen = load_seen()
 
     def start(self):
+        """Windows that exist now are left where they are; plain terminals stay watched, so `claude` started in one
+        later is still placed."""
         m = self.layout.model()
-        self.done = set(m.windows)
-        self.layout.refresh_sessions()
+        self.done = {cid for cid, w in m.windows.items() if w["kind"] in ("agent", "browser", "other")}
+        if not self.layout.refresh_sessions():
+            return
         self.seen = self.layout.new_sessions(self.seen) if self.seen else \
             {f"{n}@{c}" for n, (_, c) in self.layout.sessions.items()}
         save_seen(self.seen)
@@ -848,16 +864,14 @@ class Daemon:
                 self.layout.place_agent(cid)
             elif w["kind"] == "shell" and fresh:
                 self.layout.place_aux(cid)  # once: a shell Daniel moves later stays where he put it
-            elif w["kind"] == "browser":
+            elif w["kind"] == "browser" and self.layout.place_aux(cid):
                 self.done.add(cid)
-                self.layout.place_aux(cid)
             elif w["kind"] == "other" and w.get("session") is None and w["app"] in TERMINAL_APPS:
                 self.done.add(cid)  # an agent with no project (in ~): never look again
 
     def poll(self):
         reap()
-        self.layout.refresh_sessions()
-        if not paused():
+        if self.layout.refresh_sessions() and not paused():
             seen = self.layout.new_sessions(self.seen)
             if seen != self.seen:
                 self.seen = seen
@@ -874,8 +888,11 @@ def daemon(layout, replace=False):
         return 1
     log(f"daemon {os.getpid()} started")
     d = Daemon(layout)
-    d.start()
-    sub = layout.ipc.subscribe()
+    sub = layout.ipc.subscribe()  # before looking: a window that maps meanwhile still brings its event
+    try:
+        d.start()
+    except Exception:
+        log(traceback.format_exc())
 
     def stop(*_):
         sub.terminate()
@@ -968,7 +985,7 @@ def main(argv=None):
         config = load_config(getattr(args, "file", None))
         if args.cmd == "check-config":
             return 0
-    except (ValueError, OSError) as e:
+    except (ValueError, TypeError, OSError) as e:
         print(f"agent-layout: config: {e}", file=sys.stderr)
         return 2
     layout = Layout(IPC(), config)

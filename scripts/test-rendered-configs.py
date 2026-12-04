@@ -211,6 +211,8 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertIn('/.local/bin/agent-layout daemon --replace', enabled)
             self.assertIn('bindsym $mod+Shift+a exec ', enabled)
             self.assertIn('bindsym $mod+Shift+t exec ', enabled)
+            self.assertIn('agent-layout tidy\n', enabled)
+            self.assertIn('no_focus [title="^agent: "]', enabled)
             self.assertNotIn('agent-layout', disabled)
 
     @unittest.skipUnless(shutil.which('i3'), 'i3 not installed')
