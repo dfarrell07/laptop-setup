@@ -17,6 +17,11 @@ exec --no-startup-id {{ desktop_i3_polkit_agent }}
 exec --no-startup-id clipit -n
 exec_always --no-startup-id nm-applet
 exec_always --no-startup-id autorandr --change
+{% if desktop_agent_layout_enabled %}
+exec_always --no-startup-id {{ ansible_facts['user_dir'] }}/.local/bin/agent-layout daemon --replace
+bindsym $mod+Shift+a exec {{ ansible_facts['user_dir'] }}/.local/bin/agent-layout toggle
+bindsym $mod+Shift+t exec {{ ansible_facts['user_dir'] }}/.local/bin/agent-layout tidy --all
+{% endif %}
 
 # Floating window drag/resize with mouse
 floating_modifier $mod

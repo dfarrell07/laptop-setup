@@ -35,6 +35,11 @@ exec wl-paste --watch cliphist store
 # Qt6 Wayland-native polkit agent (lxqt-policykit pkg); polkit-gnome removed Fedora 41+
 exec_always {{ desktop_sway_polkit_agent }}
 exec_always nm-applet
+{% if desktop_agent_layout_enabled %}
+exec_always {{ ansible_facts['user_dir'] }}/.local/bin/agent-layout daemon --replace
+bindsym $mod+Shift+a exec {{ ansible_facts['user_dir'] }}/.local/bin/agent-layout toggle
+bindsym $mod+Shift+t exec {{ ansible_facts['user_dir'] }}/.local/bin/agent-layout tidy --all
+{% endif %}
 
 # Wallpaper
 output * bg {{ desktop_bar_bg | regex_replace('[^#0-9A-Fa-f]', '') }} solid_color
