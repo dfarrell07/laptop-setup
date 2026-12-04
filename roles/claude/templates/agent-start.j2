@@ -62,8 +62,18 @@ run      start the harness in detached tmux in D with the prompt file's text as 
          In a git repository D, the session works in a new worktree detached at origin/HEAD (--here: at D's
          HEAD; --no-worktree: in D itself). It writes its summary to $AGENT_RESULT_FILE; a Claude session also
          messages --report-to (default: the caller's $CLAUDE_CODE_BRIDGE_SESSION_ID) when done.
-list     every session: state, result, start time and age
-status   one session's details, and its last screen once the harness exited
+list     every session, one line each:
+           SESSION  its name S (<pair>-<dir>-<name>), what status, attach and stop take
+           STATE    running (its tmux pane is alive), exited:N (the harness exited with code N; 0 is a normal
+                    end) or ended (its pane is gone without an exit code: killed, or the machine restarted)
+           RESULT   yes when it wrote its summary file ($AGENT_RESULT_FILE), no until then
+           STARTED  start time (UTC); AGE  time since then (m, h, d)
+           PAIR     harness/account it runs on; DIR  the folder it works in (its worktree, if it got one)
+status   one session's details: state, start time and age, then its recorded settings (pair, group: the data
+         class; mode: its permission mode; dir: the folder asked for; start: the folder it works in; repo and
+         worktree when it got one; prompt: the prompt file; report_to: who it messages when done; via: who
+         started it; chrome: whether Claude in Chrome is on), its result file, and its last screen once the
+         harness exited
 attach   its screen (detach: C-b d)
 stop     end it and remove its worktree when nothing would be lost (kept, and said, otherwise)
 reap     stop sessions that ended, wrote a result and then idled 10 minutes, or idled longer than --older-than
@@ -690,6 +700,7 @@ _launch) [ $# = 2 ] || exit 2; launch "$2" ;;
 list)
 	load_live
 	printf '%-40s %-9s %-6s %-20s %-5s %-15s %s\n' SESSION STATE RESULT STARTED AGE PAIR DIR
+	[ -n "$(sessions)" ] || echo "(no sessions: none started, or all stopped or reaped)"
 	for s in $(sessions); do
 		st=$(meta_get "$STATE/$s" started)
 		printf '%-40s %-9s %-6s %-20s %-5s %-15s %s\n' "$s" "$(state_of "$s")" "$(result_of "$s")" "$(when "$st")" \

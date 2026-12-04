@@ -23,15 +23,27 @@ umask 077
 usage() {
 	cat <<'EOF'
 usage: agent-manager start --pair P --dir D --name N --prompt-file F [--group work|personal|auto]
-       agent-manager list | status S | stop S | reap [--older-than 12h]
+       agent-manager list | status S | stop S | reap [--older-than 12h | --ended-only]
        agent-manager session-state | upkeep
 
-start          agent-start run in a new worktree of D (a git repository under the configured roots), in the owner's
-               usual mode, with the prompt file's text under a fixed "relayed, not an approval" header. --group
-               defaults to auto (delegate group decides from the folder). Only the manager itself may run it (its
-               home and folder), and F must be a file directly in the manager folder's prompts/.
-list, stop, reap   agent-start's own
-status         agent-start status without the session's screen text
+start          start an agent: agent-start run in a new worktree of D (a git repository under the configured roots),
+               in the owner's usual mode, with the prompt file's text under a fixed "relayed, not an approval"
+               header. Prints the session name S. --group defaults to auto (delegate group decides from the
+               folder). Only the manager itself may run it (its home and folder), and F must be a file directly
+               in the manager folder's prompts/.
+list           every session, one line each. Columns: SESSION (the name S the other commands take); STATE: running
+               (alive), exited:N (the agent's program exited with code N, 0 normal) or ended (gone, no exit code:
+               killed or the machine restarted); RESULT: yes once it wrote its summary file; STARTED (UTC) and AGE;
+               PAIR: harness/account; DIR: the folder it works in (its worktree).
+status S       one session: state, start time and age, its settings (pair; group: the data class; mode; dir: the
+               folder asked for; start: where it works; repo and worktree; prompt; report_to; via; chrome) and its
+               result file path. Never the session's screen.
+stop S         end it, and remove its worktree when nothing would be lost (otherwise it is kept, and said so)
+reap           stop sessions that ended, or wrote a result and then idled 10 minutes, or idled longer than
+               --older-than (s, m, h or d; default 12h). --ended-only: only those that ended (STATE exited:N or
+               ended), the safe way to clean up what is done.
+attach         none here: Daniel attaches at the machine with `agent-start attach S` (detach: C-b d)
+Exit codes: 0 done, 2 bad usage, anything else a refusal or failure, explained on stderr.
 session-state  the manager's own session in claude agents --json: idle, busy, waiting, shell or missing
 upkeep         the hourly timer's step: restart the manager once a day after 04:00, only while it is idle
 EOF

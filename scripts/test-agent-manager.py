@@ -328,6 +328,7 @@ class AgentManagerTests(unittest.TestCase):
         self.assertEqual(set(settings), {'permissions'})
         self.assertNotIn('defaultMode', settings['permissions'])
         self.assertEqual(settings['permissions']['allow'], [
+            'Bash(agent-manager --help)', 'Bash(agent-manager help)', 'Bash(delegate --help)',
             'Bash(agent-manager start:*)', 'Bash(agent-manager list:*)', 'Bash(agent-manager status:*)',
             'Bash(agent-manager stop:*)', 'Bash(agent-manager reap:*)', 'Bash(delegate budget:*)', 'Bash(delegate where:*)',
             f'Edit(/{self.mgr_dir}/prompts/*)'])

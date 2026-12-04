@@ -893,6 +893,11 @@ class AgentStartTests(unittest.TestCase):
 
     # --- list, status, stop, reap ---
 
+    def test_an_empty_list_says_so(self):
+        lines = self.start('list').stdout.splitlines()
+        self.assertTrue(lines[0].startswith('SESSION'), lines)
+        self.assertEqual(lines[1:], ['(no sessions: none started, or all stopped or reaped)'])
+
     def test_list_status_and_stop(self):
         self.started()
         lines = self.start('list').stdout.splitlines()
@@ -912,7 +917,8 @@ class AgentStartTests(unittest.TestCase):
         self.assertIn(f'result: {result}', out)
         self.assertEqual(result.read_text(), 'done\n')  # kept where the session wrote it
         self.assertEqual(self.sessions(), [])
-        self.assertEqual(len(self.start('list').stdout.splitlines()), 1)
+        self.assertEqual(self.start('list').stdout.splitlines()[1:],
+                         ['(no sessions: none started, or all stopped or reaped)'])
         self.assertIn("no session 'nope'", self.start('stop', 'nope').stderr)
         (self.state().parent / 'x').mkdir()
         (self.state().parent / 'x/meta').write_text('pair=claude/personal\n')  # outside agent-start's own state
