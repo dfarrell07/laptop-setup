@@ -806,16 +806,27 @@ class Daemon:
         self.first = {}       # con id -> its first pending event
         self.fresh = set()    # con ids whose pending events include "new": only those place a shell
         self.seen = load_seen()
+        self.baseline = False
 
     def start(self):
         """Windows that exist now are left where they are; plain terminals stay watched, so `claude` started in one
         later is still placed."""
+        known = self.layout.refresh_sessions()  # first, so existing viewers classify as agents
         m = self.layout.model()
-        self.done = {cid for cid, w in m.windows.items() if w["kind"] in ("agent", "browser", "other")}
-        if not self.layout.refresh_sessions():
-            return
-        self.seen = self.layout.new_sessions(self.seen) if self.seen else \
-            {f"{n}@{c}" for n, (_, c) in self.layout.sessions.items()}
+        self.done = {cid for cid, w in m.windows.items() if w["kind"] in ("agent", "browser", "other")
+                     or (w["title"].startswith(VIEWER) and not w["title"].startswith(SHELL_TITLE))}
+        self.baseline = not self.seen  # no record yet: the sessions live now count as seen, not as new
+        if known:
+            self.sync_seen()
+
+    def sync_seen(self):
+        if self.baseline:
+            self.seen, self.baseline = {f"{n}@{c}" for n, (_, c) in self.layout.sessions.items()}, False
+        else:
+            seen = self.layout.new_sessions(self.seen)
+            if seen == self.seen:
+                return
+            self.seen = seen
         save_seen(self.seen)
 
     def event(self, event):
@@ -872,10 +883,7 @@ class Daemon:
     def poll(self):
         reap()
         if self.layout.refresh_sessions() and not paused():
-            seen = self.layout.new_sessions(self.seen)
-            if seen != self.seen:
-                self.seen = seen
-                save_seen(seen)
+            self.sync_seen()
 
     def next_timeout(self, next_poll):
         return max(0.0, min([next_poll] + list(self.due.values())) - time.monotonic())

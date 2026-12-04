@@ -241,6 +241,36 @@ class PlacementTests(unittest.TestCase):
             self.assertFalse(layout.refresh_sessions())
         self.assertEqual(layout.sessions, {"s": ("/r", 1)})
 
+    def test_daemon_start_reads_sessions_first_and_baselines_seen(self):
+        class Stub:
+            sessions, calls = {}, []
+
+            def refresh_sessions(self):
+                self.calls.append("refresh")
+                if self.fail:
+                    return False
+                self.sessions = {"s1": ("/r", 5)}
+                return True
+
+            def model(self):
+                self.calls.append("model")
+                viewer = {"kind": "agent" if self.sessions else "shell", "title": "agent: s1"}
+                return type("M", (), {"windows": {7: viewer, 8: {"kind": "shell", "title": "agent: shell x"}}})()
+
+            def new_sessions(self, seen):
+                raise AssertionError("a first run opens no viewers")
+        stub = Stub()
+        stub.fail = True
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(al, "STATE_DIR", Path(d)):
+            daemon = al.Daemon(stub)
+            daemon.start()
+            self.assertEqual(stub.calls[:2], ["refresh", "model"])
+            self.assertEqual(daemon.done, {7})  # the viewer stays put even before tmux answers; the shell is watched
+            stub.fail = False
+            with unittest.mock.patch.object(al, "paused", return_value=False):
+                daemon.poll()
+            self.assertEqual(daemon.seen, {"s1@5"})
+
     def test_floating_windows_inside_floating_containers(self):
         tree = Tree().workspace("1:x", (5, 1)).build()
         ws = tree["nodes"][0]["nodes"][0]
