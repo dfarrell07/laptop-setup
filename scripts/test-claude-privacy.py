@@ -2,6 +2,7 @@
 """Exercise the production tmpfiles template without changing the real home."""
 from pathlib import Path
 import json
+import shlex
 import os
 import shutil
 import subprocess
@@ -110,7 +111,17 @@ class ClaudePrivacyTests(unittest.TestCase):
                 (stop,) = [h for g in rendered['hooks']['Stop'] for h in g['hooks']]
                 self.assertTrue(stop['command'].endswith(' agent-handoff') and ' stop ' in stop['command'])
                 self.assertEqual(rendered['env']['CLAUDE_CODE_AUTO_COMPACT_WINDOW'], '200000')
-                self.assertEqual(rendered['env']['CLAUDE_CODE_SUBAGENT_MODEL'], 'sonnet')
+                # the subagent model and the main model only in the owner's default home
+                self.assertEqual(rendered['env'].get('CLAUDE_CODE_SUBAGENT_MODEL'),
+                                 'sonnet' if tier == 'host-only' else None)
+                # the merge keys hooks on the command's last word, and each command runs and never fails
+                for event in ('SessionStart', 'PreCompact', 'Stop'):
+                    for h in [h for g in rendered['hooks'][event] for h in g['hooks']]:
+                        self.assertIn(shlex.split(h['command'])[-1], ('agent-handoff', 'delegate-nudge'))
+                        if shlex.split(h['command'])[-1] == 'agent-handoff':
+                            ran = subprocess.run(h['command'], shell=True, input='{}', capture_output=True,
+                                                 text=True, env={**os.environ, 'HOME': tmp})
+                            self.assertEqual((ran.returncode, ran.stderr), (0, ''))
                 self.assertNotIn('BASH_MAX_OUTPUT_LENGTH', rendered['env'])
                 self.assertEqual(rendered.get('model'), 'sonnet' if tier == 'host-only' else None)
                 # delegate nudge, only in the owner's default home: its one line, never its errors, and never a failure
@@ -242,6 +253,33 @@ class ClaudePrivacyTests(unittest.TestCase):
                     env={**os.environ, 'ANSIBLE_LOCAL_TEMP': tmp, 'ANSIBLE_REMOTE_TEMP': tmp, 'HOME': tmp})
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(json.loads(out.read_text()).get('remoteControlAtStartup'), expected, home)
+
+    def test_context_settings_reach_each_home_as_intended(self):
+        defaults = yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())
+        ansible = ROOT / '.venv/bin/ansible'
+        if not ansible.exists():
+            self.skipTest('no .venv ansible')
+        # home: (compact window, subagent model, main model)
+        for home, expected in [('.claude', ('200000', 'sonnet', 'sonnet')), ('.claude-work', ('200000', None, None)),
+                               ('.claude-manager', ('100000', None, None)), ('.claude-per2', (None, None, None))]:
+            with tempfile.TemporaryDirectory() as tmp:
+                vars_file = Path(tmp) / 'v.json'
+                vars_file.write_text(json.dumps({
+                    **defaults, 'system_is_container': False, 'needs_container_tier': 'host-only',
+                    'ansible_facts': {'user_dir': tmp, 'user_uid': 1000}, '_claude_instances': [],
+                    'item': f'{tmp}/{home}'}))
+                out = Path(tmp) / 'o.json'
+                result = subprocess.run(
+                    [str(ansible), 'localhost', '-m', 'template', '-a',
+                     f'src={ROOT}/roles/claude/templates/settings-policy.json.j2 dest={out}',
+                     '-e', f'@{vars_file}', '-i', 'localhost,', '-c', 'local'],
+                    capture_output=True, text=True, timeout=120, cwd=tmp,
+                    env={**os.environ, 'ANSIBLE_LOCAL_TEMP': tmp, 'ANSIBLE_REMOTE_TEMP': tmp, 'HOME': tmp})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                rendered = json.loads(out.read_text())
+                got = (rendered['env'].get('CLAUDE_CODE_AUTO_COMPACT_WINDOW'),
+                       rendered['env'].get('CLAUDE_CODE_SUBAGENT_MODEL'), rendered.get('model'))
+                self.assertEqual(got, expected, home)
 
     def test_a_seeded_key_never_overrides_the_users_choice(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """agent-handoff: the short state file that lets a fresh context pick up a task (docs/agent-config.md § "Context").
 
-  agent-handoff path [NAME]   the handoff file for this checkout (its git top level; NAME for work outside a repo)
-  agent-handoff show [NAME]   print it
+  agent-handoff path          the handoff file: one per checkout (its git top level), or outside a repository one per
+                              session (CLAUDE_CODE_SESSION_ID: kept through compaction; /clear starts a new one)
+  agent-handoff show          print it
   agent-handoff session-start Claude Code SessionStart hook: after a compaction or /clear, put this checkout's
                               handoff into the new context (stdin: the hook's JSON; prints nothing when there is none)
-  agent-handoff done [NAME]   mark the task finished, after the handoff is saved: <handoff>.done records when
+  agent-handoff done          mark the task finished, after the handoff is saved: <handoff>.done records when
   agent-handoff pre-compact   Claude Code PreCompact hook: instructions for the compaction summary (its stdout)
   agent-handoff stop          Claude Code Stop hook: once a task is marked done in a large context, tell the person
                               /clear would start the next one fresh (the manager clears tmux sessions itself)
 
-Files live outside the repository, in ~/.local/state/agent-handoff/, one per checkout: a worktree per task gives a
-file per task. Agents write them with their normal file tools.
+Files live outside the repository, in ~/.local/state/agent-handoff/: a worktree per task gives a file per task.
+Agents write them with their normal file tools.
 """
+import hashlib
 import json
 import os
 import re
@@ -27,6 +29,8 @@ DIR = HOME / ".local/state/agent-handoff"
 LIMIT = 8000  # characters injected; a handoff is a page, not a log
 SOURCES = ("compact", "clear")
 NUDGE_AT = 100_000  # context tokens above which a finished task is worth a fresh start
+TAIL = 4 << 20  # bytes of the transcript the Stop hook reads: its end holds the last reply
+SESSION_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 
 
 def top_level(cwd):
@@ -39,39 +43,46 @@ def top_level(cwd):
     return Path(out.stdout.strip()) if out.returncode == 0 and out.stdout.strip() else None
 
 
-def key(cwd, name=None):
-    """A file name for the checkout at cwd, or for NAME; None in the home folder without a NAME (sessions there share
-    it, so each names its own)."""
-    if name:
-        base = "name-" + name
-    else:
-        root = top_level(cwd) or Path(cwd).resolve()
-        if root == HOME.resolve():
-            return None
-        try:
-            base = str(root.relative_to(HOME.resolve()))
-        except ValueError:
-            base = str(root).lstrip("/")
-    return re.sub(r"[^A-Za-z0-9._-]+", "_", base)[:150] + ".md"
+def key(cwd, session=None):
+    """The handoff's file name: the checkout's (a readable slug plus a hash of the full path, so no two checkouts
+    share one), or outside a repository the session's; None when neither is known."""
+    root = top_level(cwd)
+    if root is None:
+        return f"session-{session}.md" if session and SESSION_ID.match(session) else None
+    root = root.resolve()
+    try:
+        slug = str(root.relative_to(HOME.resolve()))
+    except ValueError:
+        slug = "root/" + str(root).lstrip("/")
+    digest = hashlib.sha256(str(root).encode()).hexdigest()[:10]
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", slug)[:80] + f"-{digest}.md"
 
 
-def path_for(cwd, name=None):
-    k = key(cwd, name or os.environ.get("AGENT_HANDOFF_NAME") or None)
+def path_for(cwd, session=None):
+    k = key(cwd, session)
     return DIR / k if k else None
+
+
+def hook_path(hook):
+    return path_for(hook.get("cwd") or os.getcwd(), hook.get("session_id"))
+
+
+def finished(p):
+    """Whether the task this handoff describes was marked done and not taken up again since."""
+    try:
+        return done_path(p).stat().st_mtime >= p.stat().st_mtime
+    except OSError:
+        return False
 
 
 def session_start(hook):
     if hook.get("source") not in SOURCES:
         return
-    p = path_for(hook.get("cwd") or os.getcwd())
+    p = hook_path(hook)
     if not p or not p.is_file():
         return
-    try:
-        finished = done_path(p).stat().st_mtime >= p.stat().st_mtime
-    except OSError:
-        finished = False
-    if finished and hook.get("source") == "clear":  # the next task is a new one: only say where the last one is
-        print(f"The previous task in this checkout is finished; its handoff is {p} if the next task needs it.")
+    if finished(p):  # whatever comes next is a new task: only say where the last one is
+        print(f"The previous task here is finished; its handoff is {p} if the next task needs it.")
         return
     text = p.read_text(errors="replace")
     cut = len(text) > LIMIT
@@ -80,8 +91,8 @@ def session_start(hook):
 
 
 def pre_compact(hook):
-    p = path_for(hook.get("cwd") or os.getcwd())
-    have = p is not None and p.is_file()
+    p = hook_path(hook)
+    have = p is not None and p.is_file() and not finished(p)
     print("Write the summary as a handoff a fresh context can continue from: the goal; decisions and why; what is "
           "done; what is next; branches, PRs, paths and commands that matter; peers and what was agreed with them; the "
           "user's instructions that still apply, verbatim; open questions. Drop tool output, file contents and "
@@ -103,49 +114,72 @@ def mark_done(p, cwd):
 
 
 def last_turns(transcript):
-    """(context tokens of the last main-thread reply, epoch of the last message a person or peer typed)."""
-    context, human = 0, 0.0
-    with open(transcript) as f:
-        for line in f:
+    """(context tokens of the last main-thread reply, epoch of the last message a person or peer typed; when none is in
+    the part read, the epoch of the first entry read, which is later than any such message)."""
+    context, human, first = 0, None, None
+    with open(transcript, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        f.seek(max(0, size - TAIL))
+        if size > TAIL:
+            f.readline()  # a partial line
+        data = f.read().decode("utf-8", errors="replace")
+    for line in data.splitlines():
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(d, dict):
+            continue
+        try:
+            at = datetime.fromisoformat(str(d.get("timestamp")).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            at = None
+        if first is None and at is not None:
+            first = at
+        if d.get("isSidechain"):
+            continue
+        msg = d.get("message") if isinstance(d.get("message"), dict) else {}
+        if d.get("type") == "assistant" and isinstance(msg.get("usage"), dict):
+            u = msg["usage"]
             try:
-                d = json.loads(line)
-            except ValueError:
-                continue
-            if d.get("isSidechain"):
-                continue
-            msg = d.get("message") or {}
-            if d.get("type") == "assistant" and isinstance(msg.get("usage"), dict):
-                u = msg["usage"]
                 context = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens",
                                                             "cache_creation_input_tokens"))
-            elif d.get("type") == "user" and not d.get("isMeta"):
-                c = msg.get("content")
-                typed = isinstance(c, str) or any(isinstance(x, dict) and x.get("type") == "text" for x in c or [])
-                if typed:
-                    try:
-                        human = datetime.fromisoformat(d["timestamp"].replace("Z", "+00:00")).timestamp()
-                    except (KeyError, ValueError, AttributeError):
-                        pass
+            except (TypeError, ValueError):
+                pass
+        elif d.get("type") == "user" and not d.get("isMeta") and at is not None:
+            c = msg.get("content")
+            if isinstance(c, str) or (isinstance(c, list) and any(isinstance(x, dict) and x.get("type") == "text"
+                                                                   for x in c)):
+                human = at
+    if human is None:
+        human = first if size > TAIL and first is not None else 0.0
     return context, human
 
 
 def stop(hook):
-    p = path_for(hook.get("cwd") or os.getcwd())
-    if not p:
+    p = hook_path(hook)
+    if not p or not finished(p):
         return
     try:
         done = json.loads(done_path(p).read_text())["done_at"]
     except (OSError, ValueError, KeyError, TypeError):
         return
     shown = done_path(p).with_suffix(".shown")
-    if shown.exists() and shown.read_text().strip() == str(done):
-        return  # once per finished task
+    try:
+        if shown.read_text().strip() == str(done):
+            return  # once per finished task
+    except OSError:
+        pass
     context, human = last_turns(hook["transcript_path"])
-    if done <= human or context < NUDGE_AT:
+    if done <= human:  # a message came after it: the session moved on, never nudge for this one again
+        shown.write_text(str(done))
+        return
+    if context < NUDGE_AT:
         return
     shown.write_text(str(done))
     print(json.dumps({"systemMessage": f"Task done and its handoff saved, with {context // 1000}k tokens of context: "
-                                       f"/clear starts the next task fresh (the handoff comes back by itself)."}))
+                                       f"/clear starts the next task fresh."}))
 
 
 def main(argv):
@@ -158,9 +192,10 @@ def main(argv):
         except Exception:  # a hook must never fail a session
             pass
         return 0
-    p = path_for(os.getcwd(), argv[1] if len(argv) > 1 else None)
+    p = path_for(os.getcwd(), os.environ.get("CLAUDE_CODE_SESSION_ID"))
     if not p:
-        print("agent-handoff: in the home folder, name it: agent-handoff path NAME", file=sys.stderr)
+        print("agent-handoff: outside a repository the handoff is per session, and no session id is set "
+              "(CLAUDE_CODE_SESSION_ID): work from a checkout", file=sys.stderr)
         return 2
     if argv[0] == "path":
         DIR.mkdir(parents=True, exist_ok=True)
