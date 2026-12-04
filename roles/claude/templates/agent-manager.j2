@@ -23,7 +23,7 @@ umask 077
 usage() {
 	cat <<'EOF'
 usage: agent-manager start --pair P --dir D --name N --prompt-file F [--group work|personal|auto]
-       agent-manager list | status S | stop S | reap [--older-than 12h | --ended-only]
+       agent-manager list | status S | stop S | reap [--older-than 12h | --ended-only] [--dry-run]
        agent-manager session-state | upkeep
 
 start          start an agent: agent-start run in a new worktree of D (a git repository under the configured roots),
@@ -34,6 +34,8 @@ start          start an agent: agent-start run in a new worktree of D (a git rep
 list           every session, one line each. Columns: SESSION (the name S the other commands take); STATE: running
                (alive), exited:N (the agent's program exited with code N, 0 normal) or ended (gone, no exit code:
                killed or the machine restarted); RESULT: yes once it wrote its summary file; STARTED (UTC) and AGE;
+               IDLE: time since its screen last changed (near 0m while it works; long: waiting or stuck; -: not
+               running);
                PAIR: harness/account; DIR: the folder it works in (its worktree).
 status S       one session: state, start time and age, its settings (pair; group: the data class; mode; dir: the
                folder asked for; start: where it works; repo and worktree; prompt; report_to; via; chrome) and its
@@ -41,11 +43,12 @@ status S       one session: state, start time and age, its settings (pair; group
 stop S         end it, and remove its worktree when nothing would be lost (otherwise it is kept, and said so)
 reap           stop sessions that ended, or wrote a result and then idled 10 minutes, or idled longer than
                --older-than (s, m, h or d; default 12h). --ended-only: only those that ended (STATE exited:N or
-               ended), the safe way to clean up what is done.
+               ended), the safe way to clean up what is done. --dry-run: list what it would stop, stop nothing.
 attach         none here: Daniel attaches at the machine with `agent-start attach S` (detach: C-b d)
-Exit codes: 0 done, 2 bad usage, anything else a refusal or failure, explained on stderr.
-session-state  the manager's own session in claude agents --json: idle, busy, unknown (unreadable or another status) or missing
+session-state  the manager's own session in claude agents --json: idle, busy, unknown (unreadable or another
+               status) or missing
 upkeep         the hourly timer's step: restart the manager once a day after 04:00, only while it is idle
+Exit codes: 0 done, 2 bad usage, anything else a refusal or failure, explained on stderr.
 EOF
 }
 

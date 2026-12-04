@@ -43,7 +43,7 @@ usage() {
 	cat <<'EOF'
 usage: agent-start run --pair HARNESS/ACCOUNT --group work|personal|auto --dir D --name N --prompt-file F
                        [--mode M] [--here | --no-worktree] [--report-to ADDR] [--chrome]
-       agent-start list | status S | attach S | stop S | reap [--older-than 12h | --ended-only]
+       agent-start list | status S | attach S | stop S | reap [--older-than 12h | --ended-only] [--dry-run]
 
 run      start the harness in detached tmux in D with the prompt file's text as its first message, and print
          the session name S (<pair>-<dir>-<name>). Pairs: claude/personal, claude/work, codex/work,
@@ -68,6 +68,8 @@ list     every session, one line each:
                     end) or ended (its pane is gone without an exit code: killed, or the machine restarted)
            RESULT   yes when it wrote its summary file ($AGENT_RESULT_FILE), no until then
            STARTED  start time (UTC); AGE  time since then (m, h, d)
+           IDLE     time since its screen last changed (a working agent's spinner keeps it near 0m; a long
+                    IDLE means it is waiting for input or stuck); - when it isn't running
            PAIR     harness/account it runs on; DIR  the folder it works in (its worktree, if it got one)
 status   one session's details: state, start time and age, then its recorded settings (pair, group: the data
          class; mode: its permission mode; dir: the folder asked for; start: the folder it works in; repo and
@@ -77,7 +79,8 @@ status   one session's details: state, start time and age, then its recorded set
 attach   its screen (detach: C-b d)
 stop     end it and remove its worktree when nothing would be lost (kept, and said, otherwise)
 reap     stop sessions that ended, wrote a result and then idled 10 minutes, or idled longer than --older-than
-         (s, m, h or d); --ended-only: only those that ended or whose pane is dead
+         (s, m, h or d); --ended-only: only those that ended or whose pane is dead; --dry-run: print which it would
+         stop and why ("would reap S (...)"), stop nothing
 EOF
 }
 
@@ -637,8 +640,10 @@ sessions() {
 
 state_of() {
 	if alive "$1"; then echo running
-	elif [ -f "$STATE/$1/exited" ]; then echo "exited:$(cat "$STATE/$1/exited")"
-	else echo ended; fi
+	else # as reap reads it: only a number is an exit code
+		local rc; rc=$(cat "$STATE/$1/exited" 2>/dev/null)
+		case $rc in '' | *[!0-9]*) echo ended ;; *) echo "exited:$rc" ;; esac
+	fi
 }
 result_of() { if [ -f "$RESULTS/$1.md" ]; then echo yes; else echo no; fi; }
 
@@ -662,15 +667,18 @@ seconds() {
 # Stop what is done: a session that ended (its harness exited) or whose pane is dead, one that wrote its result and then idled 10 minutes
 # (never one still writing or messaging), and one idle longer than the limit. A result file alone proves nothing.
 reap() {
-	local limit=43200 s why act now idle rc ended_only=''
-	if [ $# -gt 0 ]; then
-		case $1:$# in
-		--older-than:2) limit=$(seconds "$2") || exit 2 ;;
+	local limit=43200 s why act now idle rc ended_only='' dry=''
+	local usage="usage: agent-start reap [--older-than 12h | --ended-only] [--dry-run]"
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--older-than) [ $# -ge 2 ] && [ -z "$ended_only" ] || die "$usage" 2; limit=$(seconds "$2") || exit 2; shift ;;
 		# a finished session may be waiting for the owner (a push to confirm): only the timer's safe subset
-		--ended-only:1) ended_only=1 ;;
-		*) die "usage: agent-start reap [--older-than 12h | --ended-only]" 2 ;;
+		--ended-only) [ "$limit" = 43200 ] || die "$usage" 2; ended_only=1 ;;
+		--dry-run) dry=1 ;;
+		*) die "$usage" 2 ;;
 		esac
-	fi
+		shift
+	done
 	load_live
 	now=$(date +%s)
 	for s in $(sessions); do
@@ -687,6 +695,7 @@ reap() {
 			elif [ "$idle" -gt "$limit" ]; then why="idle $idle s"; fi
 		fi
 		[ -n "$why" ] || continue
+		if [ -n "$dry" ]; then echo "would reap $s ($why)"; continue; fi
 		echo "reaping $s ($why)"
 		cleanup "$s"
 		log "reap $s ($why)"
@@ -699,12 +708,15 @@ _exec) [ $# = 2 ] || exit 2; exec_session "$2" ;;
 _launch) [ $# = 2 ] || exit 2; launch "$2" ;;
 list)
 	load_live
-	printf '%-40s %-9s %-6s %-20s %-5s %-15s %s\n' SESSION STATE RESULT STARTED AGE PAIR DIR
+	printf '%-40s %-9s %-6s %-20s %-5s %-5s %-15s %s\n' SESSION STATE RESULT STARTED AGE IDLE PAIR DIR
 	[ -n "$(sessions)" ] || echo "(no sessions: none started, or all stopped or reaped)"
 	for s in $(sessions); do
-		st=$(meta_get "$STATE/$s" started)
-		printf '%-40s %-9s %-6s %-20s %-5s %-15s %s\n' "$s" "$(state_of "$s")" "$(result_of "$s")" "$(when "$st")" \
-			"$(age "$st")" "$(meta_get "$STATE/$s" pair)" "$(meta_get "$STATE/$s" start)"
+		st=$(meta_get "$STATE/$s" started) idle=-
+		if alive "$s" && act=$(t display-message -p -t "=$s:" '#{session_activity}' 2>/dev/null) && [ -n "$act" ]; then
+			idle=$(age "$act")
+		fi
+		printf '%-40s %-9s %-6s %-20s %-5s %-5s %-15s %s\n' "$s" "$(state_of "$s")" "$(result_of "$s")" "$(when "$st")" \
+			"$(age "$st")" "$idle" "$(meta_get "$STATE/$s" pair)" "$(meta_get "$STATE/$s" start)"
 	done ;;
 status)
 	[ $# = 2 ] || die "usage: agent-start status S" 2
