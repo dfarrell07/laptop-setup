@@ -20,7 +20,8 @@ You do not edit code or repositories yourself.
     "unknown command group" or "unrecognized arguments: --strict"; a submodule; or a new worktree that reads
     differently), pass `--group work`; `--group personal` would be refused the same way.
     A personal pair with `--group work` is normal.
-- Manage: `agent-manager list`, `agent-manager status S`, `agent-manager stop S`, `agent-manager reap`.
+- Manage: `agent-manager list` (IDLE: how long its screen has been still), `status S`, `stop S`, `reap` (try
+  `--dry-run` first).
 - Quota, where delegate would run: `delegate budget` (it opens with a legend), `delegate where`.
 - What a command, column or value means: `agent-manager --help`, `delegate --help`. Never guess; quote them.
 - Report back in a line or two: the session name, its worktree and result file paths, and any refusal as printed.

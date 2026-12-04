@@ -901,11 +901,11 @@ class AgentStartTests(unittest.TestCase):
     def test_list_status_and_stop(self):
         self.started()
         lines = self.start('list').stdout.splitlines()
-        self.assertEqual(lines[0].split(), ['SESSION', 'STATE', 'RESULT', 'STARTED', 'AGE', 'PAIR', 'DIR'])
+        self.assertEqual(lines[0].split(), ['SESSION', 'STATE', 'RESULT', 'STARTED', 'AGE', 'IDLE', 'PAIR', 'DIR'])
         row = lines[1].split()
         self.assertEqual(row[:3], [S, 'running', 'no'])
         self.assertRegex(row[3], r'^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
-        self.assertEqual(row[4:], ['0m', 'claude/personal', str(self.dir)])
+        self.assertEqual(row[4:], ['0m', '0m', 'claude/personal', str(self.dir)])
         result = self.state() / f'results/{S}.md'
         result.write_text('done\n')
         status = self.start('status', S).stdout
@@ -933,6 +933,16 @@ class AgentStartTests(unittest.TestCase):
         (self.state() / 'results/claude-personal-my_proj-done.md').write_text('ok\n')  # may still be messaging
         self.tmux('kill-session', '-t', '=claude-personal-my_proj-gone')
         (self.state() / 'claude-personal-my_proj-gone/exited').write_text('junk\n')  # an exit code is a number
+        # --dry-run names the same sessions and stops none
+        dry = self.start('reap', '--dry-run')
+        self.assertEqual(dry.stdout, 'would reap claude-personal-my_proj-gone (ended)\n')
+        self.assertEqual(len(self.start('list').stdout.splitlines()), 4, 'a dry run stops nothing')
+        self.assertIn('would reap claude-personal-my_proj-gone',
+                      self.start('reap', '--ended-only', '--dry-run').stdout)
+        self.assertEqual(self.start('reap', '--ended-only', '--older-than', '1h').returncode, 2)
+        # IDLE: - once it isn't running
+        gone = [ln for ln in self.start('list').stdout.splitlines() if 'my_proj-gone' in ln][0].split()
+        self.assertEqual(gone[1:2] + gone[5:6], ['ended', '-'])
         out = self.start('reap').stdout
         self.assertIn('reaping claude-personal-my_proj-gone (ended)', out)
         self.assertNotIn('done', out)
