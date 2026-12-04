@@ -179,6 +179,28 @@ each saving below is an A/B of otherwise identical sessions, repeated.
   7,900, of which the first-provision sections (proposal 3) are 2,186.
 - MCP tools and claude.ai connectors load on demand; only their names and server instructions count.
 
+## Context
+
+Every turn rereads the whole context, so its size is most of the cost: on the laptop in December 2026, 77% of the main
+sessions' spend was on turns above 200k tokens, and long-lived sessions ran near 1M. Cache rewrites after idle gaps
+(about 1%) and compaction itself (about 1%) are small. Replaying the sessions' real growth with a reset to a 30k
+summary, a 200k window saves about 42%, 400k (Claude's default on 1M models) 24%.
+
+- **Window.** Each home's settings env sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (`claude_auto_compact_window`, 200000;
+  the manager's home `claude_agent_manager_compact_window`, 100000). The env form wins over a session's
+  `--autocompact` flag and the `autoCompactWindow` key.
+- **Handoff.** Detail lost to earlier compaction is what the handoff file is for. `agent-handoff path` names one file
+  per checkout (its git top level; `agent-handoff path NAME` outside a repository) in
+  `~/.local/state/agent-handoff/`; the baseline asks agents to keep it under a page and current at each commit, PR or
+  decision. A SessionStart hook (`agent-handoff session-start`) puts it back into the context after a compaction or
+  `/clear`, so a fresh context continues from it, and a PreCompact hook (`agent-handoff pre-compact`) has the
+  compaction summary written as a handoff that keeps what the file lacks. Both were tested live (December 2026):
+  after `/clear` and after `/compact` a session answered from the reinjected file.
+- **Boundaries.** Unrelated work starts fresh, a new session or `/clear`, rather than on top of a finished task.
+- **Subagents.** `CLAUDE_CODE_SUBAGENT_MODEL` (`claude_subagent_model`, `sonnet`) runs subagents that name no model on
+  Sonnet; an explicit `model` still wins, and forks keep the session's model. The instructions ask for haiku for
+  lookups, sonnet for routine work, opus only where judgment is the work.
+
 ## Proposals
 
 1. **Migration checklist § 4**, three lines (findings 1-3, 7):

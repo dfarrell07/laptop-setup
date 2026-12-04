@@ -327,6 +327,14 @@
     dest: "{{ claude_runtime_config_dir }}/hooks/file-heredoc-guard.py"
     mode: "0644"
 
+# The handoff file a fresh context picks a task up from (docs/agent-config.md § "Context"); on PATH for every agent CLI,
+# and Claude's SessionStart hook puts it back into the context after a compaction or /clear
+- name: Deploy agent-handoff
+  ansible.builtin.copy:
+    src: agent-handoff.py
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-handoff"
+    mode: "0755"
+
 - name: Agent temp root on disk, aged after a week
   ansible.builtin.include_tasks: agent_tmp.yml
 

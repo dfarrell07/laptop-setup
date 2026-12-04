@@ -102,12 +102,18 @@ class ClaudePrivacyTests(unittest.TestCase):
                 self.assertNotIn('remoteControlAtStartup', rendered)  # seeded through --defaults, never enforced
                 self.assertEqual(rendered['hooks']['PreToolUse'], [{'matcher': 'Bash', 'hooks': [{
                     'type': 'command', 'command': f'/usr/bin/python3 -I {tmp}/.config/claude/hooks/file-heredoc-guard.py'}]}])
+                # the settings merge knows its own hooks by the command's last word: keep it stable
+                starts = [h for g in rendered['hooks']['SessionStart'] for h in g['hooks']]
+                self.assertTrue(starts[0]['command'].endswith(' agent-handoff'), starts[0]['command'])
+                (pre,) = [h for g in rendered['hooks']['PreCompact'] for h in g['hooks']]
+                self.assertTrue(pre['command'].endswith(' agent-handoff') and 'pre-compact' in pre['command'])
+                self.assertEqual(rendered['env']['CLAUDE_CODE_AUTO_COMPACT_WINDOW'], '200000')
+                self.assertEqual(rendered['env']['CLAUDE_CODE_SUBAGENT_MODEL'], 'sonnet')
                 # delegate nudge, only in the owner's default home: its one line, never its errors, and never a failure
                 if tier != 'host-only':
-                    self.assertNotIn('SessionStart', rendered['hooks'])
+                    self.assertEqual(len(starts), 1)
                 else:
-                    (hook,) = [h for g in rendered['hooks']['SessionStart'] for h in g['hooks']]
-                    # the settings merge knows its own hooks by the command's last word: keep it stable
+                    (hook,) = starts[1:]
                     self.assertTrue(hook['command'].endswith(' delegate-nudge'), hook['command'])
                     stub = Path(tmp) / '.local/bin/delegate'
                     stub.parent.mkdir(parents=True, exist_ok=True)

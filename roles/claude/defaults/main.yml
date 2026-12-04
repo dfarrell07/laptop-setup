@@ -124,6 +124,13 @@ claude_default_mode: bypassPermissions
 # Messages from your other Claude sessions (SendMessage): accept delivers them whatever either session's permission
 # mode, hold parks them for your review, refuse opts out. Any session on this account can then steer this one.
 claude_cross_session_inbound: accept
+
+# Context and subagent cost (docs/agent-config.md § "Context"), set in each home's settings env, which outranks a
+# session's --autocompact flag: compact by this window (tokens; '' leaves Claude's default, 400k on 1M models), the
+# manager by its own; subagents that name no model run on claude_subagent_model ('' inherits the session's).
+claude_auto_compact_window: 200000
+claude_agent_manager_compact_window: 100000
+claude_subagent_model: sonnet
 # remoteControlAtStartup seeded (set only when absent; turning it off in /config sticks) in ~/.claude and
 # ~/.claude-per2, so plain `claude` starts with Remote Control like the launchers. Not in the work home (under Vertex
 # Claude starts normally and Remote Control stays off) nor in claude_extra_config_dirs (another person's login).
