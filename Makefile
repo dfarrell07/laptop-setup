@@ -2,7 +2,7 @@
        dotfiles packages repos notes \
        ssh desktop system repos_dnf redhat containers claude codex container \
        container-rebuild csb-audit ssh-keys github-ssh-keys vault-init vault-import vault-edit vault-view pull vault-share-init vault-join vault-add-key \
-       vault-remove-key vault-pull vault-status vault-signing-key vault-drive-token vault-merge acli-token acli-login update hooks pw-migrate gate \
+       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token vault-merge acli-token acli-login update hooks pw-migrate gate \
        smoke-test-container smoke-test-user logins relogin \
        ci syntax-check shellcheck markdownlint commitlint check-vars-sync \
        test-scripts test-poller test-gitleaks test-% \
@@ -121,6 +121,7 @@ help:
 	@echo "  vault-share-init       Move this machine's vault into the shared laptop-secrets repo (first machine, once)"
 	@echo "  vault-join             Use the shared vault on this machine (vault-pull: fetch changes; vault-status)"
 	@echo "  vault-signing-key      Copy ~/.ssh/id_ed25519_sk_signing (KEY=...) into the vault, nothing to paste"
+	@echo "  vault-ssh-auth-keys    Add this machine's YubiKey SSH public keys (make ssh-keys) to the vault's authorized keys"
 	@echo "  vault-drive-token ACCOUNT=a  Copy drive-a's authorized Drive token into the vault (seeds other machines)"
 	@echo "  vault-merge FILE=path  Merge a private YAML fragment into the local vault [FORCE=1] [DRY_RUN=1] [ADD_AUTH_KEYS=1]"
 	@echo "  acli-token             Ask for an Atlassian API token (hidden), store it in the vault, then make acli-login"
@@ -626,6 +627,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-vault-import.py' \
 	'.venv/bin/python3 -I scripts/test-vault-shared.py' \
 	'.venv/bin/python3 -I scripts/test-vault-signing-key.py' \
+	'.venv/bin/python3 -I scripts/test-vault-ssh-auth-keys.py' \
 	'.venv/bin/python3 -I scripts/test-vault-acli-token.py' \
 	'.venv/bin/python3 -I scripts/test-vault-merge.py' \
 	'.venv/bin/python3 -I scripts/test-repos-dnf.py' \
@@ -743,6 +745,14 @@ vault-signing-key: guard-not-root
 	sh -c 'if scripts/vault-shared.sh active; then exec scripts/vault-shared.sh signing-key "$$KEY"; fi; \
 	py=$$(command -v python3); "$$py" -I -c "import ansible" 2>/dev/null || py=.venv/bin/python3; \
 	"$$py" -I scripts/vault-set-signing-key.py "$$KEY" group_vars/all/vault.yml; rc=$$?; [ $$rc -eq 3 ] && rc=0; exit $$rc'
+
+# Append this machine's YubiKey SSH public keys (~/.ssh/id_ed25519_sk*.pub from make ssh-keys) that the vault's
+# vault_ssh_auth_key_pub lacks, so every machine's authorized_keys takes them; public keys only, nothing removed. With
+# the shared vault active it is committed and pushed like vault-edit.
+vault-ssh-auth-keys: guard-not-root
+	@sh -c 'if scripts/vault-shared.sh active; then exec scripts/vault-shared.sh ssh-auth-keys "$$HOME/.ssh"; fi; \
+	py=$$(command -v python3); "$$py" -I -c "import ansible" 2>/dev/null || py=.venv/bin/python3; \
+	"$$py" -I scripts/vault-set-ssh-auth-keys.py "$$HOME/.ssh" group_vars/all/vault.yml; rc=$$?; [ $$rc -eq 3 ] && rc=0; exit $$rc'
 
 # Copy the Drive token `drive-sync auth ACCOUNT` stored in ~/.config/rclone/drive-sync.conf (CONF=...) into the vault as
 # vault_drive_tokens.ACCOUNT, printing nothing secret; make apply CHUNK=drive_sync then seeds it on machines that have

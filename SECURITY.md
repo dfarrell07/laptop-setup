@@ -560,10 +560,11 @@ re-run `make setup-yubikeys` (which generates a new secret and so changes the va
 decrypted file, then re-encrypt it with `make vault-init`. (`rekey` needs an encrypted file and fails on plaintext.) Adding a backup
 YubiKey later is the same procedure with every key.
 
-**Replacing SSH keys** (new, lost or rotated YubiKey): `make ssh-keys` with the new key, then edit the vault (`make vault-edit`, or the
-decrypted file directly). `vault_ssh_auth_key_pub` holds one `.pub` line per YubiKey: add the new one and delete a lost one. Its
-first line must match `vault_ssh_auth_key`: if the lost key was `id_ed25519_sk`, set `vault_ssh_auth_key` to a surviving key file (such
-as `id_ed25519_sk_backup`) and move its `.pub` line first. Once the vault is encrypted (`make vault-init` after a decrypt), run
+**Replacing SSH keys** (new, lost or rotated YubiKey): `make ssh-keys` with the new key, then `make vault-ssh-auth-keys`
+(adds each new `.pub`); for a lost key, edit the vault (`make vault-edit`, or the decrypted file directly).
+`vault_ssh_auth_key_pub` holds one `.pub` line per YubiKey: add the new one and delete a lost one. Its first line must match
+`vault_ssh_auth_key`: if the lost key was `id_ed25519_sk`, set `vault_ssh_auth_key` to a surviving key file (such as
+`id_ed25519_sk_backup`) and move its `.pub` line first. Once the vault is encrypted (`make vault-init` after a decrypt), run
 `make apply CHUNK=ssh_client`, then `make apply CHUNK=ssh_authorized_keys` at the console with a second session open.
 
 **Recovering with the saved password:**
