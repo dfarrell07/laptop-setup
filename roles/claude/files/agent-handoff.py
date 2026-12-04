@@ -5,7 +5,10 @@
   agent-handoff show [NAME]   print it
   agent-handoff session-start Claude Code SessionStart hook: after a compaction or /clear, put this checkout's
                               handoff into the new context (stdin: the hook's JSON; prints nothing when there is none)
+  agent-handoff done [NAME]   mark the task finished, after the handoff is saved: <handoff>.done records when
   agent-handoff pre-compact   Claude Code PreCompact hook: instructions for the compaction summary (its stdout)
+  agent-handoff stop          Claude Code Stop hook: once a task is marked done in a large context, tell the person
+                              /clear would start the next one fresh (the manager clears tmux sessions itself)
 
 Files live outside the repository, in ~/.local/state/agent-handoff/, one per checkout: a worktree per task gives a
 file per task. Agents write them with their normal file tools.
@@ -15,12 +18,15 @@ import os
 import re
 import subprocess
 import sys
+import time
+from datetime import datetime
 from pathlib import Path
 
 HOME = Path.home()
 DIR = HOME / ".local/state/agent-handoff"
 LIMIT = 8000  # characters injected; a handoff is a page, not a log
 SOURCES = ("compact", "clear")
+NUDGE_AT = 100_000  # context tokens above which a finished task is worth a fresh start
 
 
 def top_level(cwd):
@@ -77,13 +83,71 @@ def pre_compact(hook):
              f"keep what it lacks." if have else ""))
 
 
+def done_path(handoff):
+    return handoff.with_suffix(".done")
+
+
+def mark_done(p, cwd):
+    """<handoff>.done: {"done_at": epoch, "cwd": checkout}, written atomically (agent-manager reads it)."""
+    DIR.mkdir(parents=True, exist_ok=True)
+    tmp = done_path(p).with_suffix(".done.tmp")
+    tmp.write_text(json.dumps({"done_at": time.time(), "cwd": str(top_level(cwd) or Path(cwd).resolve())}))
+    tmp.replace(done_path(p))
+
+
+def last_turns(transcript):
+    """(context tokens of the last main-thread reply, epoch of the last message a person or peer typed)."""
+    context, human = 0, 0.0
+    with open(transcript) as f:
+        for line in f:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if d.get("isSidechain"):
+                continue
+            msg = d.get("message") or {}
+            if d.get("type") == "assistant" and isinstance(msg.get("usage"), dict):
+                u = msg["usage"]
+                context = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens",
+                                                            "cache_creation_input_tokens"))
+            elif d.get("type") == "user" and not d.get("isMeta"):
+                c = msg.get("content")
+                typed = isinstance(c, str) or any(isinstance(x, dict) and x.get("type") == "text" for x in c or [])
+                if typed:
+                    try:
+                        human = datetime.fromisoformat(d["timestamp"].replace("Z", "+00:00")).timestamp()
+                    except (KeyError, ValueError, AttributeError):
+                        pass
+    return context, human
+
+
+def stop(hook):
+    p = path_for(hook.get("cwd") or os.getcwd())
+    if not p:
+        return
+    try:
+        done = json.loads(done_path(p).read_text())["done_at"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    shown = done_path(p).with_suffix(".shown")
+    if shown.exists() and shown.read_text().strip() == str(done):
+        return  # once per finished task
+    context, human = last_turns(hook["transcript_path"])
+    if done <= human or context < NUDGE_AT:
+        return
+    shown.write_text(str(done))
+    print(json.dumps({"systemMessage": f"Task done and its handoff saved, with {context // 1000}k tokens of context: "
+                                       f"/clear starts the next task fresh (the handoff comes back by itself)."}))
+
+
 def main(argv):
-    if not argv or argv[0] not in ("path", "show", "session-start", "pre-compact"):
+    if not argv or argv[0] not in ("path", "show", "done", "session-start", "pre-compact", "stop"):
         print(__doc__.strip(), file=sys.stderr)
         return 2
-    if argv[0] in ("session-start", "pre-compact"):
+    if argv[0] in ("session-start", "pre-compact", "stop"):
         try:
-            (session_start if argv[0] == "session-start" else pre_compact)(json.load(sys.stdin))
+            {"session-start": session_start, "pre-compact": pre_compact, "stop": stop}[argv[0]](json.load(sys.stdin))
         except Exception:  # a hook must never fail a session
             pass
         return 0
@@ -94,6 +158,12 @@ def main(argv):
     if argv[0] == "path":
         DIR.mkdir(parents=True, exist_ok=True)
         print(p)
+        return 0
+    if argv[0] == "done":
+        if not p.is_file():
+            print(f"agent-handoff: write the handoff first ({p})", file=sys.stderr)
+            return 1
+        mark_done(p, os.getcwd())
         return 0
     if not p.is_file():
         print(f"agent-handoff: none yet ({p})", file=sys.stderr)

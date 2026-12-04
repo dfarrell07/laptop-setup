@@ -196,7 +196,13 @@ summary, a 200k window saves about 42%, 400k (Claude's default on 1M models) 24%
   `/clear`, so a fresh context continues from it, and a PreCompact hook (`agent-handoff pre-compact`) has the
   compaction summary written as a handoff that keeps what the file lacks. Both were tested live (December 2026):
   after `/clear` and after `/compact` a session answered from the reinjected file.
-- **Boundaries.** Unrelated work starts fresh, a new session or `/clear`, rather than on top of a finished task.
+- **Boundaries.** Unrelated work starts fresh, a new session or `/clear`, rather than on top of a finished task. The
+  agent decides when a task is finished: it runs `agent-handoff done`, which writes `<handoff>.done`
+  (`{"done_at": epoch, "cwd": checkout}`). The manager clears an idle tmux session from that marker (newer than the
+  last message, idle 5 minutes, context over 100k); in a terminal or Remote Control session a Stop hook
+  (`agent-handoff stop`) tells the person once that `/clear` would start the next task fresh.
+- **Role models.** Main sessions stay on Opus, where judgment concentrates; execution roles (the manager, Mac setup,
+  migration upkeep) run Sonnet: `claude --model sonnet` at launch, or `agent-start run --model sonnet`.
 - **Subagents.** `CLAUDE_CODE_SUBAGENT_MODEL` (`claude_subagent_model`, `sonnet`) runs subagents that name no model on
   Sonnet; an explicit `model` still wins, and forks keep the session's model. The instructions ask for haiku for
   lookups, sonnet for routine work, opus only where judgment is the work.

@@ -58,6 +58,8 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
   A Claude session is also asked to message `--report-to` (default: the caller's `CLAUDE_CODE_BRIDGE_SESSION_ID`, a
   `session_…` id, which SendMessage accepts when it appears in the session's own prompt; not tried end to end). A
   coordinator can instead wait with SendMessage's `notify_when_idle`.
+- **Model:** `--model M` (Claude pairs) starts the session on that model; without it the home's setting applies.
+  Sonnet for execution work, Opus where judgment is the work (`docs/agent-config.md` § "Context").
 - **Claude in Chrome:** `--chrome` starts Claude with `--chrome`, so it acts in the agents Chrome profile; open
   Chrome there first with `chrome-agents`. Only with `--pair claude/personal` (the extension is signed in to the
   personal Claude account), `--mode auto` (which stops for sends, payments, terms and signatures; never `dontAsk` or

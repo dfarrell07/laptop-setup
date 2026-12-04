@@ -60,6 +60,34 @@ class AgentHandoffTests(unittest.TestCase):
         Path(self.run_it('path').stdout.strip()).write_text('goal\n')
         self.assertIn('put back', self.run_it('pre-compact', stdin=json.dumps({'cwd': str(self.repo)})).stdout)
 
+    def transcript(self, context, human_at):
+        t = self.home / 't.jsonl'
+        lines = [{'type': 'user', 'timestamp': human_at, 'message': {'content': 'do the task'}},
+                 {'type': 'user', 'timestamp': '2099-01-01T00:00:00Z',
+                  'message': {'content': [{'type': 'tool_result', 'content': 'x'}]}},  # not typed by anyone
+                 {'type': 'assistant', 'isSidechain': True, 'message': {'usage': {'input_tokens': 999999}}},
+                 {'type': 'assistant', 'message': {'usage': {'input_tokens': 10, 'cache_read_input_tokens': context,
+                                                             'cache_creation_input_tokens': 0}}}]
+        t.write_text('\n'.join(json.dumps(x) for x in lines))
+        return str(t)
+
+    def stop(self, transcript):
+        return self.run_it('stop', stdin=json.dumps({'cwd': str(self.repo), 'transcript_path': transcript})).stdout
+
+    def test_done_marks_the_task_and_stop_nudges_once(self):
+        self.assertEqual(self.run_it('done').returncode, 1)  # no handoff yet
+        Path(self.run_it('path').stdout.strip()).write_text('goal\n')
+        self.assertEqual(self.stop(self.transcript(300000, '2000-01-01T00:00:00Z')), '')  # nothing done yet
+        self.assertEqual(self.run_it('done').returncode, 0)
+        marker = json.loads(Path(self.run_it('path').stdout.strip()).with_suffix('.done').read_text())
+        self.assertEqual(marker['cwd'], str(self.repo.resolve()))
+        self.assertEqual(self.stop(self.transcript(50000, '2000-01-01T00:00:00Z')), '')  # small context
+        self.assertEqual(self.stop(self.transcript(300000, '2099-01-01T00:00:00Z')), '')  # a newer message
+        out = json.loads(self.stop(self.transcript(300000, '2000-01-01T00:00:00Z')))
+        self.assertIn('/clear', out['systemMessage'])
+        self.assertIn('300k', out['systemMessage'])
+        self.assertEqual(self.stop(self.transcript(300000, '2000-01-01T00:00:00Z')), '')  # once
+
     def test_hook_caps_size_and_never_fails(self):
         Path(self.run_it('path').stdout.strip()).write_text('x' * 20000)
         out = self.hook('compact', self.repo)
