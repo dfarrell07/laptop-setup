@@ -10,8 +10,8 @@ stay private; what the automation does is in the roles and [migration-checklist.
 | --- | --- | --- | --- |
 | Working agreements | `agent-baseline.md` (common), `claude-instructions.md` (claude) | every instruction file | hourly from `main` |
 | Skills | the `claude-skills` plugin | every Claude home | marketplace `autoUpdate`, each session |
-| `delegate` command | `~/.local/bin/delegate` (claude role) runs the plugin's own copy | every agent CLI | with the plugin; an agents apply also runs `claude plugin marketplace update claude-skills` |
-| Quota nudge | a `SessionStart` hook running `delegate nudge` in the default home (`~/.claude`) | sessions there | one line of context only when that account is behind pace |
+| `delegate` command | `~/.local/bin/delegate` (claude role) runs the plugin's copy | every agent CLI | with the plugin; each agents apply |
+| Quota nudge | `SessionStart` hook: `delegate nudge` | `~/.claude` sessions | a line only when behind pace |
 | Settings, hooks, Codex approval keys, trust | the agents roles | each home | `make apply CHUNK=agents NOSUDO=1` |
 | Browser tool (`playwright-cli`, [chrome.md](chrome.md)) | `roles/claude/files/browser-cli` pin | every agent's shell | reviewed pin bump, then an apply |
 

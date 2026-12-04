@@ -22,10 +22,11 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
   `--group` are separate: a personal account on work data (`--pair claude/personal --group work`) is the usual case
   and starts plainly; the group only sets the floor for the session's own delegated runs. `--group auto` asks
   `delegate group --strict --dir D` (D with links resolved, as `pwd -P` gives it, and the caller's environment
-  without `AGENT_DATA_GROUP`, which delegate would otherwise echo back) and uses its one-word answer. Exit 4 means only the machine's profile says personal: the session starts as personal
-  (`group_guessed=1` in its state) without `AGENT_DATA_GROUP`, so its own delegate guesses again and, as for any
-  guess, leaves personal2 out; such a session never gets `--chrome` (start it from a repository of yours, which delegate confirms). `run` asks again for the new worktree, whose
-  remotes can differ from D's (submodules not checked out, another commit), and refuses unless it too is a guess
+  without `AGENT_DATA_GROUP`, which delegate would otherwise echo back) and uses its one-word answer. Exit 4
+  means only the machine's profile says personal: the session starts as personal (`group_guessed=1` in its state)
+  without `AGENT_DATA_GROUP`, so its own delegate guesses again and, as for any guess, leaves personal2 out; such a
+  session never gets `--chrome` (start it from a repository of yours, which delegate confirms). `run` asks again
+  for the new worktree, whose remotes can differ from D's (submodules not checked out, another commit), and refuses unless it too is a guess
   or work. An explicit `--group personal` asks the same and is refused unless delegate answers
   personal (exit 0, exported) or only guesses (exit 4, handled as above); `--group work` is exported as given. A
   `--dir` inside a submodule, whose worktree cannot see the superproject, a missing command, any other non-zero
