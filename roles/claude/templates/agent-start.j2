@@ -376,7 +376,7 @@ run() {
 	case $report in *[!A-Za-z0-9._:@/-]*) die "--report-to has characters a session address does not" 2 ;; esac
 	if [ -n "$model" ]; then
 		case $pair in claude/*) ;; *) die "--model is for claude pairs" 2 ;; esac
-		case $model in *[!A-Za-z0-9._-]* | -*) die "--model may hold only letters, digits, '.', '_' and '-'" 2 ;; esac
+		case $model in *[!]A-Za-z0-9._@:[-]* | -*) die "--model may hold only letters, digits and . _ @ : [ ] -" 2 ;; esac
 	fi
 	[ -d "$dir" ] || die "refused: --dir $dir does not exist"
 	dir=$(abspath "$dir") || die "refused: cannot enter $dir"
@@ -560,7 +560,7 @@ launch() {
 	[ "$VIA" != manager ] || [ -n "$(meta_get "$sdir" worktree)" ] || VIA=''
 	prompt=$(meta_get "$sdir" prompt) report=$(meta_get "$sdir" report_to) chrome=$(meta_get "$sdir" chrome)
 	model=$(meta_get "$sdir" model)
-	case $model in *[!A-Za-z0-9._-]* | -*) die "refused: model=$model in $sdir/meta" ;; esac
+	case $model in *[!]A-Za-z0-9._@:[-]* | -*) die "refused: model=$model in $sdir/meta" ;; esac
 	pair_setup "$pair"
 	mode_args
 	case $chrome in

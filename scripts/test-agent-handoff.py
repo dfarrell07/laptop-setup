@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -35,13 +36,30 @@ class AgentHandoffTests(unittest.TestCase):
         path = self.run_it('path').stdout.strip()
         self.assertEqual(path, self.run_it('path', cwd=self.repo / 'sub').stdout.strip())
         self.assertEqual(Path(path).parent, self.home / '.local/state/agent-handoff')
-        self.assertEqual(Path(path).name, 'src_proj.md')
+        self.assertRegex(Path(path).name, r'^src_proj-[0-9a-f]{10}\.md$')
         self.assertEqual(self.run_it('show').returncode, 1)
 
-    def test_home_needs_a_name(self):
+    def test_outside_a_repo_one_per_session(self):
+        self.assertEqual(self.run_it('path', cwd=self.home).returncode, 2)  # no session id
+        self.env['CLAUDE_CODE_SESSION_ID'] = 'abcd1234-ef'
+        p = Path(self.run_it('path', cwd=self.home).stdout.strip())
+        self.assertEqual(p.name, 'session-abcd1234-ef.md')
+        p.write_text('goal: triage\n')
+        hook = {'source': 'compact', 'cwd': str(self.home), 'session_id': 'abcd1234-ef'}
+        self.assertIn('goal: triage', self.run_it('session-start', stdin=json.dumps(hook)).stdout)
+        self.assertEqual(self.run_it('session-start', stdin=json.dumps(dict(hook, session_id='other-session'))).stdout,
+                         '')
+        self.env['CLAUDE_CODE_SESSION_ID'] = '../../etc'
         self.assertEqual(self.run_it('path', cwd=self.home).returncode, 2)
-        named = self.run_it('path', 'triage', cwd=self.home)
-        self.assertEqual(Path(named.stdout.strip()).name, 'name-triage.md')
+
+    def test_no_two_checkouts_share_a_file(self):
+        other = self.home / 'src/proj_x'  # same slug as src/proj/x would have had
+        (self.home / 'src/proj2').mkdir()
+        names = set()
+        for d in (self.repo, self.home / 'src/proj2'):
+            subprocess.run(['git', 'init', '-q', str(d)], check=True, env=self.env)
+            names.add(self.run_it('path', cwd=d).stdout.strip())
+        self.assertEqual(len(names), 2)
 
     def test_hook_reinjects_after_compact_and_clear_only(self):
         Path(self.run_it('path').stdout.strip()).write_text('goal: ship it\n')
@@ -65,10 +83,13 @@ class AgentHandoffTests(unittest.TestCase):
         lines = [{'type': 'user', 'timestamp': human_at, 'message': {'content': 'do the task'}},
                  {'type': 'user', 'timestamp': '2099-01-01T00:00:00Z',
                   'message': {'content': [{'type': 'tool_result', 'content': 'x'}]}},  # not typed by anyone
-                 {'type': 'assistant', 'isSidechain': True, 'message': {'usage': {'input_tokens': 999999}}},
                  {'type': 'assistant', 'message': {'usage': {'input_tokens': 10, 'cache_read_input_tokens': context,
-                                                             'cache_creation_input_tokens': 0}}}]
-        t.write_text('\n'.join(json.dumps(x) for x in lines))
+                                                             'cache_creation_input_tokens': 0}}},
+                 {'type': 'assistant', 'isSidechain': True, 'message': {'usage': {'input_tokens': 999999}}},
+                 {'type': 'user', 'isSidechain': True, 'timestamp': '2099-01-01T00:00:00Z',
+                  'message': {'content': 'a subagent prompt'}},
+                 None, [], 123, {'type': 'assistant', 'message': 'odd'}]
+        t.write_text('\n'.join(json.dumps(x) for x in lines) + '\nnot json\n\xff')
         return str(t)
 
     def stop(self, transcript):
@@ -83,6 +104,9 @@ class AgentHandoffTests(unittest.TestCase):
         self.assertEqual(marker['cwd'], str(self.repo.resolve()))
         self.assertEqual(self.stop(self.transcript(50000, '2000-01-01T00:00:00Z')), '')  # small context
         self.assertEqual(self.stop(self.transcript(300000, '2099-01-01T00:00:00Z')), '')  # a newer message
+        self.assertEqual(self.stop(self.transcript(300000, '2000-01-01T00:00:00Z')), '')  # ...retires this one
+        time.sleep(0.05)
+        self.run_it('done')  # the next task finishes
         out = json.loads(self.stop(self.transcript(300000, '2000-01-01T00:00:00Z')))
         self.assertIn('/clear', out['systemMessage'])
         self.assertIn('300k', out['systemMessage'])
@@ -95,16 +119,22 @@ class AgentHandoffTests(unittest.TestCase):
         out = self.hook('clear', self.repo).stdout
         self.assertNotIn('old task', out)
         self.assertIn('finished', out)
-        self.assertIn('old task', self.hook('compact', self.repo).stdout)  # a compaction continues the same task
+        self.assertNotIn('old task', self.hook('compact', self.repo).stdout)  # a new task compacting: still stale
+        pre = self.run_it('pre-compact', stdin=json.dumps({'cwd': str(self.repo)})).stdout
+        self.assertNotIn('put back', pre)
         os.utime(handoff, (handoff.stat().st_mtime + 5,) * 2)  # handoff written again: a task in progress
         self.assertIn('old task', self.hook('clear', self.repo).stdout)
 
-    def test_a_named_handoff_from_the_environment(self):
-        self.env['AGENT_HANDOFF_NAME'] = 'triage'
-        p = Path(self.run_it('path', cwd=self.home).stdout.strip())
-        self.assertEqual(p.name, 'name-triage.md')
-        p.write_text('goal: triage\n')
-        self.assertIn('goal: triage', self.hook('compact', self.home).stdout)
+    def test_stop_reads_only_the_end_of_a_long_transcript(self):
+        Path(self.run_it('path').stdout.strip()).write_text('goal\n')
+        t = self.home / 'long.jsonl'
+        old = json.dumps({'type': 'user', 'timestamp': '2000-01-01T00:00:00Z', 'message': {'content': 'start'}})
+        filler = json.dumps({'type': 'progress', 'timestamp': '2000-01-02T00:00:00Z', 'data': 'x' * 1000})
+        last = json.dumps({'type': 'assistant', 'message': {'usage': {'cache_read_input_tokens': 250000}}})
+        t.write_text('\n'.join([old] + [filler] * 5000 + [last]) + '\n')  # about 5 MB
+        self.run_it('done')
+        out = self.stop(str(t))
+        self.assertIn('250k', json.loads(out)['systemMessage'])
 
     def test_hook_caps_size_and_never_fails(self):
         Path(self.run_it('path').stdout.strip()).write_text('x' * 20000)

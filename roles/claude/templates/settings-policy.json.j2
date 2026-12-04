@@ -6,13 +6,17 @@
 {% set _ = _agent_env.update({'TMPDIR': _claude_agent_tmpdir}) %}
 {% endif %}
 {#- Context and subagent cost (docs/agent-config.md § "Context"): the env form wins over a session's flag or settings key,
-    so every session compacts by this window; the manager keeps its smaller one. Unnamed subagents run on this model. #}
-{% set _window = claude_agent_manager_compact_window if item == agent_manager_home else claude_auto_compact_window %}
-{% if _window | string | length %}
-{% set _ = _agent_env.update({'CLAUDE_CODE_AUTO_COMPACT_WINDOW': _window | string}) %}
+    so the owner's sessions compact by this window (the manager by its smaller one; another person's home keeps its
+    own). Unnamed subagents run on this model in the owner's default home only: the work home's provider offers other
+    models. '' stops setting a value; the last one stays in settings.json until removed there. #}
+{% set _window = (claude_agent_manager_compact_window if item == agent_manager_home
+                  else claude_auto_compact_window) | default('', true) | string %}
+{% if _window | length and item != claude_personal2_config_dir %}
+{% set _ = _agent_env.update({'CLAUDE_CODE_AUTO_COMPACT_WINDOW': _window}) %}
 {% endif %}
-{% if claude_subagent_model | length %}
-{% set _ = _agent_env.update({'CLAUDE_CODE_SUBAGENT_MODEL': claude_subagent_model}) %}
+{% set _subagent_model = claude_subagent_model | default('', true) | string %}
+{% if _subagent_model | length and item == claude_default_config_dir %}
+{% set _ = _agent_env.update({'CLAUDE_CODE_SUBAGENT_MODEL': _subagent_model}) %}
 {% endif %}
 {% set _env = claude_telemetry_env | combine(_agent_env) %}
 {
@@ -43,7 +47,7 @@
 {% endif %}
 {#- The owner's own subscription home: the main sessions' model (docs/agent-config.md § "Context"); a role that needs
     judgment starts with --model opus. Other homes keep their own (the work home's provider offers other models). #}
-{% if item == claude_default_config_dir and claude_main_model | length %}
+{% if item == claude_default_config_dir and claude_main_model | default('', true) | string | length %}
   "model": {{ claude_main_model | to_json }},
 {% endif %}
   "permissions": {

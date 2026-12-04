@@ -192,18 +192,19 @@ more often.
   the manager's home `claude_agent_manager_compact_window`, 100000). The env form wins over a session's
   `--autocompact` flag and the `autoCompactWindow` key.
 - **Handoff.** Detail lost to earlier compaction is what the handoff file is for. `agent-handoff path` names one file
-  per checkout (its git top level; `agent-handoff path NAME` outside a repository) in
-  `~/.local/state/agent-handoff/`; the baseline asks agents to keep it under a page and current at each commit, PR or
+  per checkout (its git top level, a readable slug plus a hash of the path) or, outside a repository, per session
+  (`CLAUDE_CODE_SESSION_ID`, which compaction keeps and `/clear` replaces) in `~/.local/state/agent-handoff/`; the baseline asks agents to keep it under a page and current at each commit, PR or
   decision. A SessionStart hook (`agent-handoff session-start`) puts it back into the context after a compaction or
   `/clear`, so a fresh context continues from it, and a PreCompact hook (`agent-handoff pre-compact`) has the
   compaction summary written as a handoff that keeps what the file lacks. Both were tested live (December 2026):
   after `/clear` and after `/compact` a session answered from the reinjected file.
 - **Boundaries.** Unrelated work starts fresh, a new session or `/clear`, rather than on top of a finished task. The
   agent decides when a task is finished: it runs `agent-handoff done`, which writes `<handoff>.done`
-  (`{"done_at": epoch, "cwd": checkout}`). A Stop hook (`agent-handoff stop`) then tells the person once, when the
-  context is over 100k, that `/clear` would start the next task fresh; after such a `/clear` the hook injects only
-  a pointer to the finished task's handoff, not its body. Nothing clears a session unattended: the only long-lived
-  session in tmux is the manager, which restarts daily. Outside a repository, `AGENT_HANDOFF_NAME` names the file.
+  (`{"done_at": epoch, "cwd": checkout}`). A Stop hook (`agent-handoff stop`, reading the transcript's last 4 MB)
+  then tells the person once, when the context is over 100k, that `/clear` would start the next task fresh. A
+  finished handoff is never reinjected as the current task: after a `/clear` or a later compaction the hook gives
+  only its path, until the agent writes the file again. Nothing clears a session unattended: the only long-lived
+  session in tmux is the manager, which restarts daily.
 - **Main model.** The default home runs Sonnet (`claude_main_model`), which matched Opus on routine fixes at half the
   cost in a trial on real past tasks; roles where judgment is the work (product engineering, review coordinators,
   career writing) start with `claude --model opus`. `agent-start run --model M` picks one for a task.

@@ -45,7 +45,7 @@
   subagents; never route around delegate.
 - Context is most of the cost: every turn rereads it. Keep file dumps and long logs out of the
   conversation. For work beyond a few turns, keep a handoff at `agent-handoff path` (one per
-  checkout; `agent-handoff path NAME` outside a repo): goal, decisions and why, done, next,
+  checkout; outside a repo, per session): goal, decisions and why, done, next,
   branches/PRs/paths, peers; under a page, updated at each commit, PR or decision. When a task
   is finished and reported, run `agent-handoff done`; unrelated work then starts fresh (a new
   session, or `/clear`), not on top of the finished task.

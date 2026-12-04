@@ -282,7 +282,7 @@ class AgentStartTests(unittest.TestCase):
     def test_model_only_for_claude_and_passed_through(self):
         self.refused(self.start(*self.run_args('codex/personal', extra=['--model', 'sonnet'])),
                      '--model is for claude pairs')
-        for bad in ('-x', 'son net', 'a;b'):
+        for bad in ('-x', 'son net', 'a;b', 'a$b'):
             self.refused(self.start(*self.run_args(extra=['--model', bad])), '--model may hold only')
         self.started(extra=['--model', 'sonnet'])
         argv, _, _ = self.call('claude')
@@ -486,6 +486,14 @@ class AgentStartTests(unittest.TestCase):
                 prefix = 'refused: ' if text.startswith('chrome=') else 'refused at launch: '
                 self.assertIn(prefix + text, result.stderr)
         self.assertEqual(len(list((self.home / 'calls').glob('claude-*'))), 1)  # only the real session started
+
+    def test_launch_checks_the_model_again_from_the_state(self):
+        self.started(extra=['--model', 'sonnet[1m]'])
+        self.assertIn('\nmodel=sonnet[1m]\n', (self.state() / S / 'meta').read_text())
+        result = self.start('_launch', str(self.forge(S, model='x;rm')))
+        self.assertIn('refused: model=x;rm in', result.stderr)
+        argv, _, _ = self.call('claude')
+        self.assertEqual(argv[2:4], ['--model', 'sonnet[1m]'])
 
     def test_launch_refuses_chrome_for_another_pair(self):
         self.started('claude/work')
