@@ -517,6 +517,28 @@
     dest: "{{ ansible_facts['user_dir'] }}/.local/bin/delegate"
     mode: "0755"
 
+# The wrapper runs the default home's marketplace clone, which autoUpdate refreshes only when a session starts there:
+# an apply brings delegate's fixes at once. Best effort: offline, or before the first session made the clone, the
+# next session's autoUpdate still does it.
+- name: Refresh the claude-skills marketplace that delegate runs from
+  ansible.builtin.command:
+    argv: ["{{ claude_bin_path }}", plugin, marketplace, update, claude-skills]
+  environment:
+    CLAUDE_CONFIG_DIR: "{{ claude_default_config_dir }}"
+  register: _delegate_marketplace
+  changed_when: false  # Claude reports no difference between an update and a no-op
+  failed_when: false
+  when:
+    - claude_bin_path is exists
+    - (claude_default_config_dir ~ '/plugins/marketplaces/claude-skills/.git') is exists
+
+- name: Warn when the claude-skills marketplace refresh failed
+  ansible.builtin.debug:
+    msg: >-
+      claude plugin marketplace update claude-skills failed (delegate keeps its current copy):
+      {{ (_delegate_marketplace.stderr | default('', true) | trim)[:300] }}
+  when: _delegate_marketplace.rc | default(0) != 0
+
 # Before the queue's unit guard below: agent-getty writes, or removes, its own unit and agy's daemon first
 - name: Agent-getty, remote-control daemons at boot (docs/agent-getty.md)
   ansible.builtin.include_tasks: agent_getty.yml

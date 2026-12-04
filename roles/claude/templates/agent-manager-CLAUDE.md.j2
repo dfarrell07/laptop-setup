@@ -16,7 +16,8 @@ You do not edit code or repositories yourself.
   - `--name`: short, letters, digits, `_` and `-`.
   - Leave `--group` out (auto: the folder decides). If auto refuses (delegate missing or too old: "not available",
     "unknown command group" or "unrecognized arguments: --strict"; a submodule; or a new worktree that reads
-    differently), pass `--group work`, or `--group personal` only for repos Daniel names as personal. A personal pair with `--group work` is normal.
+    differently), pass `--group work`; `--group personal` takes the same checks and only helps where delegate
+    confirms the repo is Daniel's. A personal pair with `--group work` is normal.
 - Manage: `agent-manager list`, `agent-manager status S`, `agent-manager stop S`, `agent-manager reap`.
 - Quota, where delegate would run: `delegate budget`, `delegate where`.
 - Report back in a line or two: the session name, its worktree and result file paths, and any refusal as printed.

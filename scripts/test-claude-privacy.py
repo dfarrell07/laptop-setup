@@ -83,7 +83,8 @@ class ClaudePrivacyTests(unittest.TestCase):
                 vars_file = Path(tmp) / 'v.json'
                 vars_file.write_text(json.dumps({
                     **defaults, 'system_is_container': in_container, 'needs_container_tier': tier,
-                    'ansible_facts': {'user_dir': tmp, 'user_uid': 1000}, '_claude_instances': [], 'item': tmp}))
+                    'ansible_facts': {'user_dir': tmp, 'user_uid': 1000}, '_claude_instances': [],
+                    'item': f'{tmp}/.claude' if tier == 'host-only' else tmp}))
                 out = Path(tmp) / 'o.json'
                 result = subprocess.run(
                     [str(ansible), 'localhost', '-m', 'template', '-a',
@@ -101,6 +102,19 @@ class ClaudePrivacyTests(unittest.TestCase):
                 self.assertNotIn('remoteControlAtStartup', rendered)  # seeded through --defaults, never enforced
                 self.assertEqual(rendered['hooks']['PreToolUse'], [{'matcher': 'Bash', 'hooks': [{
                     'type': 'command', 'command': f'/usr/bin/python3 -I {tmp}/.config/claude/hooks/file-heredoc-guard.py'}]}])
+                # delegate nudge, only in the owner's default home: its one line, never its errors, and never a failure
+                if tier != 'host-only':
+                    self.assertNotIn('SessionStart', rendered['hooks'])
+                else:
+                    (hook,) = [h for g in rendered['hooks']['SessionStart'] for h in g['hooks']]
+                    stub = Path(tmp) / '.local/bin/delegate'
+                    stub.parent.mkdir(parents=True, exist_ok=True)
+                    for body, out in (('[ "$1" = nudge ] && echo "delegate: behind pace"', 'delegate: behind pace\n'),
+                                      ('echo "delegate: unknown command nudge" >&2; exit 2', '')):
+                        stub.write_text(f'#!/bin/sh\n{body}\n')
+                        stub.chmod(0o755)
+                        ran = subprocess.run(hook['command'], shell=True, capture_output=True, text=True)
+                        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, out, ''))
                 self.assertEqual(rendered['permissions']['deny'][:len(defaults['claude_deny_bash'])],
                                  defaults['claude_deny_bash'])
                 self.assertTrue(set(defaults['claude_deny_bash']).isdisjoint(defaults['claude_retired_deny']))

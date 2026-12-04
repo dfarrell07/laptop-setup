@@ -34,13 +34,18 @@
   and each repository's own limits (such as not running provisioning) stay with the user.
   Upstream contributions keep the rules above; a push to a PR with an approval such as `lgtm`
   resets it, so name that when asking to push there.
-- For review panels, second opinions or side work that can run unattended, hand it to agents
-  on other models and accounts: `delegate run --group auto --prompt-file F` (`--group work`
-  for work data auto cannot see, as outside its repo), then `delegate wait DIR` (`delegate
-  --help`); `delegate where` shows the accounts each group uses on this machine. With no
-  usable account, use built-in subagents; never route around delegate.
+- For review panels, second opinions, audits or side work that can run unattended, hand it
+  to agents on other models and accounts: `delegate run --group auto --prompt-file F`
+  (`--group work` for work data auto cannot see, as outside its repo; `--group personal`
+  for personal material outside a repository, such as career, health or finance notes, or
+  keep it local), then `delegate wait DIR` (`delegate --help`); `delegate where` shows the
+  accounts each group uses on this machine. With no usable account, use built-in
+  subagents; never route around delegate.
 - Delegating saves your context and quota, rarely total tokens. Delegate self-contained work
-  adding 20k+ tokens to a long session, or when quota is tight; hand over paths, not text.
+  adding 20k+ tokens to a long session; hand over paths, not text. When `delegate nudge`
+  (shown at session start) or `delegate budget` shows your own pool behind pace, send
+  panels, reviews, audits and self-contained side tasks through delegate, not built-in
+  subagents, which spend your own pool.
 - To start another agent session with a task: `agent-start --help`.
 - Preserve existing local work. Keep credentials, private infrastructure details,
   conversation history and personal attribution out of public commits and PR prose.

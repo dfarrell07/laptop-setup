@@ -115,6 +115,8 @@ class AgentStartTests(unittest.TestCase):
         self.bin.mkdir()
         for name in ('claude', 'codex', 'agy'):
             (self.bin / name).write_text(STUB.format(name=name))
+        # an explicit --group personal asks delegate: by default it confirms
+        (self.bin / 'delegate').write_text('#!/bin/sh\necho personal\n')
         # tmux and systemd-run record how they are called; the real tmux does the work, unless told to fail
         (self.bin / 'tmux').write_text(
             '#!/bin/bash\nprintf "%s\\0" "$@" >> "$HOME/tmux-argv"\n'
@@ -319,8 +321,9 @@ class AgentStartTests(unittest.TestCase):
         delegate.write_text('#!/bin/sh\nexit 4\n')
         delegate.chmod(0o755)
         self.refused(self.start(*self.run_args(group='auto', extra=['--chrome']), script='agent-start-personal'),
-                     "refused: --chrome needs a confirmed group, and only the machine's profile says personal")
-        # and at launch, from the recorded state
+                     "refused: --chrome needs a group delegate confirms, and only the machine's profile says personal")
+        # and at launch, from the recorded state (started confirmed, the state then edited)
+        delegate.write_text('#!/bin/sh\necho personal\n')
         result = self.start(*self.run_args(group='personal', name='t2', extra=['--chrome']),
                             script='agent-start-personal')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -371,13 +374,31 @@ class AgentStartTests(unittest.TestCase):
 
     def test_an_explicit_personal_group_is_refused_where_delegate_says_work(self):
         delegate = self.bin / 'delegate'
-        delegate.write_text('#!/bin/sh\n[ "$1 $2" = "group --dir" ] && echo work\n')
+        delegate.write_text('#!/bin/sh\n[ "$1 $2 $3" = "group --strict --dir" ] && echo work\n')
         delegate.chmod(0o755)
         self.refused(self.start(*self.run_args(group='personal')), 'delegate group says')
-        delegate.write_text('#!/bin/sh\necho personal\n')
+        # no answer (too old, in conflict) or nothing to ask: refused, never the caller's word alone
+        for body in ('exit 2\n', 'exit 3\n', 'echo maybe\n'):
+            delegate.write_text('#!/bin/sh\n' + body)
+            self.refused(self.start(*self.run_args(group='personal')), 'pass --group work (personal only for')
+        delegate.unlink()
+        self.refused(self.start(*self.run_args(group='personal')), 'delegate group not available')
+        # confirmed: exported; the caller's own AGENT_DATA_GROUP never reaches delegate
+        delegate.write_text('#!/bin/sh\n[ -z "${AGENT_DATA_GROUP+x}" ] || exit 9\necho personal\n')
+        delegate.chmod(0o755)
+        result = self.start(*self.run_args(group='personal'), AGENT_DATA_GROUP='personal')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.call('claude')[1]['AGENT_DATA_GROUP'], 'personal')
+
+    def test_an_explicit_personal_the_profile_only_guesses_stays_a_guess(self):
+        delegate = self.bin / 'delegate'
+        delegate.write_text('#!/bin/sh\nexit 4\n')
+        delegate.chmod(0o755)
+        self.refused(self.start(*self.run_args(group='personal', extra=['--chrome']), script='agent-start-personal'),
+                     '--chrome needs a group delegate confirms')
         self.started(group='personal')
-        delegate.write_text('#!/bin/sh\nexit 2\n')  # no answer: the caller's explicit choice stands
-        self.started(group='personal', name='t2')
+        self.assertNotIn('AGENT_DATA_GROUP', self.call('claude')[1])
+        self.assertIn('\ngroup_guessed=1\n', (self.state() / S / 'meta').read_text())
 
     def test_chrome_group_follows_the_profiles_context_after_auto_is_resolved(self):
         # a personal-context profile (here allowed without asking) takes only --group personal

@@ -531,7 +531,11 @@ class SmokeTests(unittest.TestCase):
             self.assertEqual(run(work), ['machine-facts WARN', 'personal2-homes PASS'])
             facts = h / '.local/share/laptop-setup'
             facts.mkdir(parents=True)
+            # written by an older apply: no work floor for delegate
             (facts / 'machine.json').write_text('{\n  "profile": "work"\n}\n')
+            self.assertEqual(run(work), ['machine-facts WARN', 'personal2-homes PASS'])
+            (facts / 'machine.json').write_text('{\n  "profile": "work",\n  "work_delegation": "work",\n'
+                                                '  "work_dirs": []\n}\n')
             self.assertEqual(run(work), ['machine-facts PASS', 'personal2-homes PASS'])
             # every home and .unused copy fails on a work machine, a dangling symlink too
             for name in ['.claude-per2', '.codex-personal2', '.gemini-per2', '.claude-per2.unused',
@@ -554,7 +558,7 @@ class SmokeTests(unittest.TestCase):
                     (h / path).write_text('oper() (\ncper() { x; }\n')
                     self.assertEqual(run(work), ['machine-facts PASS', 'personal2-homes PASS'])
             # personal: each enabled account's home must be there; Linux only for gper2
-            (facts / 'machine.json').write_text('{"profile": "personal"}\n')
+            (facts / 'machine.json').write_text('{"profile": "personal", "work_delegation": "work", "work_dirs": []}\n')
             personal = 'profile=personal; _codex_personal2=yes; _agy_personal2=yes'
             self.assertEqual(run(personal), ['machine-facts PASS', 'personal2-homes WARN'])
             for name in ['.claude-per2', '.codex-personal2']:
@@ -1616,8 +1620,13 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             cli.write_text('#!/bin/sh\n[ "$1" = --help ] && [ "$2" = x ] && echo usage && exit 0\nexit 3\n')
             cli.chmod(0o755)
             self.assertTrue(run().startswith('delegate-command FAIL delegate --help failed'), run())
+            # answers --help but is too old for agent-start: no group --strict
             cli.write_text('#!/bin/sh\n[ "$1" = --help ] && echo usage\n')
-            self.assertEqual(run(), 'delegate-command PASS')
+            self.assertTrue(run().startswith('delegate-command FAIL delegate group --strict exits 1'), run())
+            for rc in (0, 4):  # work or personal, or a profile-only personal
+                cli.write_text('#!/bin/sh\n[ "$1" = --help ] && echo usage && exit 0\n'
+                               f'[ "$1 $2 $3 $4" = "group --strict --dir {directory}" ] && exit {rc}\nexit 2\n')
+                self.assertEqual(run(), 'delegate-command PASS')
             passed = subprocess.run([str(bindir / 'delegate'), '--help'], capture_output=True, text=True)
             self.assertEqual((passed.returncode, passed.stdout), (0, 'usage\n'))
 

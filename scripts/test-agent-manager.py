@@ -151,6 +151,8 @@ class AgentManagerTests(unittest.TestCase):
         for name in ('claude', 'codex', 'agy'):
             executable(self.bin / name, STUB.format(name=name, extra=''))
         executable(self.bin / 'uname', '#!/bin/sh\necho Linux\n')
+        # an explicit --group personal asks delegate: by default it confirms
+        executable(self.bin / 'delegate', '#!/bin/sh\necho personal\n')
         # systemd-run as agent-start uses it, running the command in place
         executable(self.bin / 'systemd-run', '#!/bin/bash\nwhile [ "$1" != -- ] && [ "$1" != true ]; do shift; done\n'
                                              '[ "$1" = true ] && exit 0\nshift\nexec "$@"\n')
@@ -289,16 +291,18 @@ class AgentManagerTests(unittest.TestCase):
         self.assertEqual(settings['permissions']['allow'], [
             'Bash(agent-manager start:*)', 'Bash(agent-manager list:*)', 'Bash(agent-manager status:*)',
             'Bash(agent-manager stop:*)', 'Bash(agent-manager reap:*)', 'Bash(delegate budget:*)', 'Bash(delegate where:*)',
-            f'Write(/{self.mgr_dir}/prompts/*)', f'Edit(/{self.mgr_dir}/prompts/*)'])
+            f'Edit(/{self.mgr_dir}/prompts/*)'])
+        # Claude Code matches Write and every other file tool by Edit rules: a Write(...) rule never matches
+        self.assertFalse([r for p in settings['permissions'].values() for r in p if r.startswith('Write(')])
         deny = settings['permissions']['deny']
         for rule in ('Bash(delegate run:*)', 'Bash(agent-manager upkeep:*)', 'Bash(agent-manager session-state:*)', 'Bash(git:*)', 'mcp__*', 'WebFetch', 'WebSearch',
-                     f'Edit(/{self.mgr_dir}/CLAUDE.md)', f'Write(/{self.mgr_dir}/.claude/**)',
-                     'Read(~/.claude*/**)', 'Edit(~/.claude*/**)', 'Write(~/.claude*/**)', 'Read(~/.codex*/**)',
+                     f'Edit(/{self.mgr_dir}/CLAUDE.md)', f'Edit(/{self.mgr_dir}/.claude/**)',
+                     'Read(~/.claude*/**)', 'Edit(~/.claude*/**)', 'Read(~/.codex*/**)',
                      'Read(~/.ssh/**)', 'Read(~/.local/state/agent-start/**)'):
             self.assertIn(rule, deny)
         # under prompts/, only instruction and settings files are denied (deny wins over the allow)
         self.assertEqual(sorted(r for r in deny if 'prompts' in r), sorted(
-            f'{tool}(/{self.mgr_dir}/prompts/**/{leaf})' for tool in ('Edit', 'Write')
+            f'{tool}(/{self.mgr_dir}/prompts/**/{leaf})' for tool in ('Edit',)
             for leaf in ('CLAUDE.md', '.claude/**')))
 
     # --- the wrapper ---
@@ -493,13 +497,14 @@ class AgentManagerTests(unittest.TestCase):
     def delegate(self, body):
         executable(self.bin / 'delegate', '#!/bin/bash\necho "$*|${AGENT_DATA_GROUP-unset}" >> "$HOME/delegate.log"\n' + body)
 
-    def test_group_auto_asks_delegate_group_with_the_callers_environment(self):
+    def test_group_auto_asks_delegate_group_without_the_callers_data_group(self):
         src = self.repo()
         self.delegate('echo personal; echo "personal repo" >&2\n')
         result = self.manager('start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1',
                               '--prompt-file', str(self.prompt))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.home / 'delegate.log').read_text(), f'group --strict --dir {src}|personal\n')
+        # the manager's own AGENT_DATA_GROUP would be echoed back by delegate's auto: the folder decides
+        self.assertEqual((self.home / 'delegate.log').read_text(), f'group --strict --dir {src}|unset\n')
         self.assertEqual(self.call('claude')[1]['AGENT_DATA_GROUP'], 'personal')
 
     def test_group_auto_refuses_without_a_clear_answer(self):
@@ -507,9 +512,10 @@ class AgentManagerTests(unittest.TestCase):
         args = ['start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1', '--prompt-file',
                 str(self.prompt)]
         # not installed
+        (self.bin / 'delegate').unlink()
         result = self.manager(*args, env={'PATH': f'{self.bin}:{self.home}/.local/bin:{TMUX_DIR}:/usr/bin:/bin'})
         if shutil.which('delegate', path='/usr/bin:/bin') is None:
-            self.assertIn('delegate group not available: pass --group work or personal', result.stderr)
+            self.assertIn('delegate group not available: pass --group work (personal only for', result.stderr)
         for body, why in (('echo "unknown command group" >&2; exit 2\n', 'exit 2: unknown command group'),
                           ('echo "conflict: work org, personal dir" >&2; exit 2\n', 'conflict: work org'),
                           ('echo maybe\n', 'printed no work or personal'),
@@ -518,9 +524,9 @@ class AgentManagerTests(unittest.TestCase):
             result = self.manager(*args)
             self.assertNotEqual(result.returncode, 0, body)
             self.assertIn(why, result.stderr, body)
-            self.assertIn('pass --group work or personal', result.stderr, body)
+            self.assertIn('pass --group work (personal only for a repo you know is yours)', result.stderr, body)
         self.assertTrue(self.no_calls())
-        # an explicit group never asks
+        # an explicit work never asks
         (self.home / 'delegate.log').unlink()
         self.assertEqual(self.manager(*args, '--group', 'work').returncode, 0)
         self.assertFalse((self.home / 'delegate.log').exists())

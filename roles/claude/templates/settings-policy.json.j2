@@ -15,7 +15,13 @@
   "sandbox": {"enabled": {{ claude_sandbox_enabled | bool | lower }}, "allowUnsandboxedCommands": false, "failIfUnavailable": true, "enableWeakerNestedSandbox": {{ claude_nested_sandbox | bool | lower }}},
   "enableAllProjectMcpServers": {{ claude_enable_all_project_mcp_servers | to_json }},
   "crossSessionInbound": {{ claude_cross_session_inbound | to_json }},
-  "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": {{ ('/usr/bin/python3 -I ' ~ (claude_runtime_config_dir ~ '/hooks/file-heredoc-guard.py') | quote) | to_json }}}]}]},
+  "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": {{ ('/usr/bin/python3 -I ' ~ (claude_runtime_config_dir ~ '/hooks/file-heredoc-guard.py') | quote) | to_json }}}]}]
+{#- The owner's own subscription home: delegate nudge prints one line of context when this account's quota is behind
+    pace (nothing when on pace, in delegated runs, or from a delegate without nudge), so sessions hand heavy work on #}
+{% if item == claude_default_config_dir %}
+    , "SessionStart": [{"hooks": [{"type": "command", "timeout": 10, "command": {{ ('/bin/sh -c ' ~ (('exec 2>/dev/null; ' ~ (ansible_facts['user_dir'] ~ '/.local/bin/delegate') | quote ~ ' nudge || true') | quote)) | to_json }}}]}]
+{% endif %}
+  },
 {% if claude_default_mode == 'bypassPermissions' %}
   "skipDangerousModePermissionPrompt": true,
 {% endif %}
