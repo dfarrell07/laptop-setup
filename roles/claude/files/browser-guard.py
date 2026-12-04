@@ -287,6 +287,54 @@ def safe_dir(name):
     return isinstance(name, str) and name not in ('', '.', '..') and '/' not in name and '\\' not in name
 
 
+def button_name(info):
+    """The name Chrome shows for a profile: the Google account's name while the profile keeps a default name
+    ("Person 1"), else its own; '' when none, or when it holds an @ (it could be an address)."""
+    shown = info.get('name')
+    if info.get('is_using_default_name'):
+        shown = next((n for n in (info.get('gaia_given_name'), info.get('gaia_name')) if isinstance(n, str) and n.strip()),
+                     shown)
+    return shown if isinstance(shown, str) and '@' not in shown else ''
+
+
+def profiles(data_dir, name):
+    """One dict per Chrome profile for chrome-agents --setup: directory, display name, whether it is the agents
+    profile, whether Chrome itself is signed in (Local State user_name), the domains of its signed-in Google accounts
+    and whether Claude in Chrome is installed (None: unreadable). Domains only, never an address. None when Local
+    State cannot be read."""
+    if not os.path.isdir(data_dir):
+        return []
+    state = read_object(os.path.join(data_dir, 'Local State'))
+    if state is None:
+        return None
+    profile = state.get('profile')
+    cache = profile.get('info_cache') if isinstance(profile, dict) else None
+    cache = {k: v for k, v in cache.items() if isinstance(v, dict) and safe_dir(k)} if isinstance(cache, dict) else {}
+    named = sorted(k for k, v in cache.items() if v.get('name') == name)
+    agents = named[0] if len(named) == 1 else (AGENTS_DIRECTORY if not named and AGENTS_DIRECTORY in cache else None)
+    try:  # the same profiles agents_profile() checks: Local State's and any folder holding Preferences
+        on_disk = [d for d in os.listdir(data_dir)
+                   if safe_dir(d) and os.path.isfile(os.path.join(data_dir, d, 'Preferences'))]
+    except OSError:
+        on_disk = []
+    rows = []
+    for directory in sorted(set(cache) | set(on_disk)):
+        info = cache.get(directory, {})
+        prefs = read_object(os.path.join(data_dir, directory, 'Preferences'))
+        secure = read_object(os.path.join(data_dir, directory, 'Secure Preferences'))
+        readable = prefs is not None and secure is not None
+        rows.append({
+            'directory': directory,
+            'name': button_name(info),
+            'agents': directory == agents,
+            'duplicate_name': len(named) > 1 and directory in named,
+            'chrome_signed_in': bool(isinstance(info.get('user_name'), str) and info['user_name'].strip()),
+            'domains': account_domains(prefs or {}, info),
+            'claude': has_claude_extension([prefs, secure]) if readable else None,
+        })
+    return rows
+
+
 def main(argv):
     if len(argv) >= 3 and argv[1] == 'record':
         record(argv[2])
@@ -298,6 +346,11 @@ def main(argv):
         cic(argv[2:])
     elif len(argv) == 6 and argv[1] == 'agents-profile':
         print('%s|%s' % agents_profile(argv[2], argv[3], argv[4], argv[5].replace(',', ' ').split()))
+    elif len(argv) == 4 and argv[1] == 'profiles':
+        rows = profiles(argv[2], argv[3])
+        if rows is None:
+            sys.exit("browser-guard: cannot read Chrome's Local State; quit Chrome and re-run")
+        print(json.dumps(rows))
     else:
         sys.exit(__doc__)
 

@@ -413,6 +413,13 @@ class RoleTests(Base):
                          ['Example.COM', 'corp.example.org'])
         launcher = self.home / '.local/bin/chrome-agents'
         self.assertEqual(launcher.stat().st_mode & 0o777, 0o755)
+        # make chrome-agents-setup's settings: the same values, domains lowercased, the personal claude.ai home
+        settings = self.home / '.config/laptop-setup/agents-chrome.json'
+        self.assertEqual(json.loads(settings.read_text()),
+                         {'profile_name': 'Agents', 'context': 'work', 'work_domains': ['example.com',
+                                                                                        'corp.example.org'],
+                          'claude_home': str(self.home / '.claude'), 'launcher': 'cper'})
+        self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
         for bad in [{'agents_chrome_context': 'both'}, {'agents_chrome_work_domains': 'example.com'},
                     {'agents_chrome_work_domains': ['alice@example.com']}, {'agents_chrome_work_domains': ['']},
                     {'agents_chrome_work_domains': [{'d': 'example.com'}]},
