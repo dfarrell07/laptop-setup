@@ -86,7 +86,7 @@ claude_nested_sandbox: "{{ (system_is_container | default(false)) or (needs_cont
 
 # Seed-only user preferences; CLI edits remain user-owned.
 claude_user_preferences:
-  model: opus
+  model: opus  # other homes' first value; the default home's comes from claude_main_model
   effortLevel: medium
   alwaysThinkingEnabled: false
   includeCoAuthoredBy: false
@@ -131,6 +131,9 @@ claude_cross_session_inbound: accept
 claude_auto_compact_window: 200000
 claude_agent_manager_compact_window: 100000
 claude_subagent_model: sonnet
+# The default home's model for main sessions, enforced at every apply ('' leaves it to the seed and /model): Sonnet,
+# with Opus by role (claude --model opus) where judgment is the work (docs/agent-config.md § "Context").
+claude_main_model: sonnet
 # remoteControlAtStartup seeded (set only when absent; turning it off in /config sticks) in ~/.claude and
 # ~/.claude-per2, so plain `claude` starts with Remote Control like the launchers. Not in the work home (under Vertex
 # Claude starts normally and Remote Control stays off) nor in claude_extra_config_dirs (another person's login).

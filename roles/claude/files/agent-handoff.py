@@ -56,7 +56,7 @@ def key(cwd, name=None):
 
 
 def path_for(cwd, name=None):
-    k = key(cwd, name)
+    k = key(cwd, name or os.environ.get("AGENT_HANDOFF_NAME") or None)
     return DIR / k if k else None
 
 
@@ -65,6 +65,13 @@ def session_start(hook):
         return
     p = path_for(hook.get("cwd") or os.getcwd())
     if not p or not p.is_file():
+        return
+    try:
+        finished = done_path(p).stat().st_mtime >= p.stat().st_mtime
+    except OSError:
+        finished = False
+    if finished and hook.get("source") == "clear":  # the next task is a new one: only say where the last one is
+        print(f"The previous task in this checkout is finished; its handoff is {p} if the next task needs it.")
         return
     text = p.read_text(errors="replace")
     cut = len(text) > LIMIT
@@ -78,7 +85,7 @@ def pre_compact(hook):
     print("Write the summary as a handoff a fresh context can continue from: the goal; decisions and why; what is "
           "done; what is next; branches, PRs, paths and commands that matter; peers and what was agreed with them; the "
           "user's instructions that still apply, verbatim; open questions. Drop tool output, file contents and "
-          "anything finished that the next steps do not need."
+          "anything finished that the next steps do not need. Keep it under about 2,000 tokens."
           + (f" The handoff file {p} is put back into the context after compaction: do not repeat what it says, "
              f"keep what it lacks." if have else ""))
 

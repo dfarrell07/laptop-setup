@@ -183,8 +183,10 @@ each saving below is an A/B of otherwise identical sessions, repeated.
 
 Every turn rereads the whole context, so its size is most of the cost: on the laptop in December 2026, 77% of the main
 sessions' spend was on turns above 200k tokens, and long-lived sessions ran near 1M. Cache rewrites after idle gaps
-(about 1%) and compaction itself (about 1%) are small. Replaying the sessions' real growth with a reset to a 30k
-summary, a 200k window saves about 42%, 400k (Claude's default on 1M models) 24%.
+(about 1%) and compaction itself (about 1%) are small. Replaying the sessions' real growth (a compaction resets to the
+measured 68k, a fresh start to 38k), a 200k window saves about 38% (34% on pessimistic assumptions), 400k (Claude's
+default on 1M models) 22%, and adding fresh starts at task boundaries about 45%; 150k adds little and compacts 60%
+more often.
 
 - **Window.** Each home's settings env sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (`claude_auto_compact_window`, 200000;
   the manager's home `claude_agent_manager_compact_window`, 100000). The env form wins over a session's
@@ -198,11 +200,16 @@ summary, a 200k window saves about 42%, 400k (Claude's default on 1M models) 24%
   after `/clear` and after `/compact` a session answered from the reinjected file.
 - **Boundaries.** Unrelated work starts fresh, a new session or `/clear`, rather than on top of a finished task. The
   agent decides when a task is finished: it runs `agent-handoff done`, which writes `<handoff>.done`
-  (`{"done_at": epoch, "cwd": checkout}`). The manager clears an idle tmux session from that marker (newer than the
-  last message, idle 5 minutes, context over 100k); in a terminal or Remote Control session a Stop hook
-  (`agent-handoff stop`) tells the person once that `/clear` would start the next task fresh.
-- **Role models.** Main sessions stay on Opus, where judgment concentrates; execution roles (the manager, Mac setup,
-  migration upkeep) run Sonnet: `claude --model sonnet` at launch, or `agent-start run --model sonnet`.
+  (`{"done_at": epoch, "cwd": checkout}`). A Stop hook (`agent-handoff stop`) then tells the person once, when the
+  context is over 100k, that `/clear` would start the next task fresh; after such a `/clear` the hook injects only
+  a pointer to the finished task's handoff, not its body. Nothing clears a session unattended: the only long-lived
+  session in tmux is the manager, which restarts daily. Outside a repository, `AGENT_HANDOFF_NAME` names the file.
+- **Main model.** The default home runs Sonnet (`claude_main_model`), which matched Opus on routine fixes at half the
+  cost in a trial on real past tasks; roles where judgment is the work (product engineering, review coordinators,
+  career writing) start with `claude --model opus`. `agent-start run --model M` picks one for a task.
+- **Not capped: Bash output.** Tool results are half of context growth, but as many small ones (median about 140
+  tokens; results over 2k tokens are 9% of growth), so a `BASH_MAX_OUTPUT_LENGTH` cap would trim little; the weekly
+  report watches it.
 - **Subagents.** `CLAUDE_CODE_SUBAGENT_MODEL` (`claude_subagent_model`, `sonnet`) runs subagents that name no model on
   Sonnet; an explicit `model` still wins, and forks keep the session's model. The instructions ask for haiku for
   lookups, sonnet for routine work, opus only where judgment is the work.
