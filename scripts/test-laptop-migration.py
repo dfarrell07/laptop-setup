@@ -948,6 +948,12 @@ class MigrationTests(unittest.TestCase):
             for tool, body in stubs.items():
                 (bindir / tool).write_text(f'#!/bin/sh\n{body}\n')
                 (bindir / tool).chmod(0o755)
+            shutil.copy(ROOT / 'roles/dotfiles/files/netbird-login', bindir / 'netbird-login')  # nb's netbird up
+            # its pgrep sees only this test's processes, not a real netbird up on the machine running the tests
+            (bindir / 'pgrep').write_text(f'#!/bin/bash\nfound=1\nfor p in $(/usr/bin/pgrep "$@"); do\n'
+                                          f'  tr "\\0" " " < /proc/$p/cmdline | grep -q {directory} && {{ echo $p; found=0; }}\n'
+                                          'done\nexit $found\n')
+            (bindir / 'pgrep').chmod(0o755)
             log, status = directory / 'log', directory / 'ts.json'
 
             def run(script, peers, state='Running', **extra):
@@ -966,9 +972,10 @@ class MigrationTests(unittest.TestCase):
             self.assertNotIn('100.101.2.3', result.stderr)
             result = run('nb', ['100.121.4.5'], state='Stopped')  # Tailscale down: nothing to warn about
             self.assertEqual((result.returncode, result.stderr), (0, ''))
-            result = run('nb', ['100.121.4.5'], UP_FAIL='1')  # a failed up returns its status and checks nothing
+            result = run('nb', ['100.121.4.5'], UP_FAIL='1')  # a failed login returns its status and checks nothing
             self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(result.stderr, '')
+            self.assertNotIn('Tailscale', result.stderr)
+            self.assertIn('netbird-login: NetBird is still logged out', result.stderr)
             defaults['ansible_facts']['system'] = 'Darwin'
             run_play(directory, tasks=[{'name': 'Render macOS shell', 'ansible.builtin.template': {
                 'src': str(ROOT / 'roles/dotfiles/templates/zshrc.j2'), 'dest': str(config), 'mode': '0600'}}],

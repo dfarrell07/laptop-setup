@@ -52,7 +52,7 @@ _logins_catalog:
     title: NetBird VPN
     kind: netbird
     args: {}
-    fix: netbird up
+    fix: netbird-login  # netbird up, one at a time, retried when the browser callback misses (roles/dotfiles/files)
     lasts: IT's SSO session, about a week
     refreshable: false
     when: {os: [Linux], profile: [work], var: _logins_netbird_installed}

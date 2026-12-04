@@ -31,7 +31,7 @@ applicable without rendering the catalog again. Missing required tools report `u
 
 | Name | Machines | Recovery command | Fresh login lasts | Storage |
 | --- | --- | --- | --- | --- |
-| `netbird` | Linux work, NetBird installed | `netbird up` | IT's SSO session, about a week | Per machine |
+| `netbird` | Linux work, NetBird installed | `netbird-login` | IT's SSO session, about a week | Per machine |
 | `tailscale` | Linux and macOS | `tailscale up` (Linux beside NetBird: `tailscale up --netfilter-mode=off`) | Node key 180 days; disable key expiry in the admin console to never expire | Per machine |
 | `gh` | All | `gh auth login --git-protocol https --web` (answer No to git credentials) | Until revoked | Per machine |
 | `github-ssh` | All | `make github-ssh-keys` in this checkout | Until key removed; signing needs PIN and touch | Public registration per machine; hardware private key stays on device |

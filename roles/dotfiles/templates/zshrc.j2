@@ -280,11 +280,11 @@ mac-claude() { mosh {{ dotfiles_mac_tailscale_host | quote }} -- tmux new-sessio
 {% endif %}
 {% if _system == 'Linux' %}
 # NetBird (IT's VPN on CSB machines): nb up, nbd down, nbs status. The daemon keeps its management URL and profile, so
-# up takes no flags; an expired login opens the browser for SSO (nb --no-browser prints the link). NetBird's routes
-# take priority over Tailscale's, so after up nb names any Tailscale peer now routed into NetBird.
+# up takes no flags; an expired login opens the browser for SSO (nb --no-browser prints the link) through netbird-login.
+# NetBird's routes take priority over Tailscale's, so after up nb names any Tailscale peer now routed into NetBird.
 if (( $+commands[netbird] )); then
   nb() {
-    netbird up "$@" || return
+    netbird-login "$@" || return  # netbird up, retried when the SSO callback misses
     # NetBird adds its routes after it connects: let them settle, then name connections they stranded (opened over
     # Wi-Fi before, now routed into wt0 with the wrong source address, so they hang). Kernel routes come with the
     # address, so only NetBird's own count; run `vpn-stranded` again whenever a page hangs.
