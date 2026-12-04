@@ -17,7 +17,6 @@
       "Bash(agent-manager reap:*)",
       "Bash(delegate budget:*)",
       "Bash(delegate where:*)",
-      {{ ('Write(' ~ _dir ~ '/prompts/*)') | to_json }},
       {{ ('Edit(' ~ _dir ~ '/prompts/*)') | to_json }}
     ],
     "deny": [
@@ -30,17 +29,12 @@
       "WebSearch",
       "NotebookEdit",
       {{ ('Edit(' ~ _dir ~ '/CLAUDE.md)') | to_json }},
-      {{ ('Write(' ~ _dir ~ '/CLAUDE.md)') | to_json }},
       {{ ('Edit(' ~ _dir ~ '/.claude/**)') | to_json }},
-      {{ ('Write(' ~ _dir ~ '/.claude/**)') | to_json }},
       {{ ('Edit(' ~ _dir ~ '/prompts/**/CLAUDE.md)') | to_json }},
-      {{ ('Write(' ~ _dir ~ '/prompts/**/CLAUDE.md)') | to_json }},
       {{ ('Edit(' ~ _dir ~ '/prompts/**/.claude/**)') | to_json }},
-      {{ ('Write(' ~ _dir ~ '/prompts/**/.claude/**)') | to_json }},
 {% for path in _deny_paths %}
       {{ ('Read(' ~ path ~ ')') | to_json }},
-      {{ ('Edit(' ~ path ~ ')') | to_json }},
-      {{ ('Write(' ~ path ~ ')') | to_json }}{{ ',' if not loop.last else '' }}
+      {{ ('Edit(' ~ path ~ ')') | to_json }}{{ ',' if not loop.last else '' }}
 {% endfor %}
     ]
   }

@@ -712,6 +712,9 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     record "machine-facts" "WARN" "$_mj missing: make apply CHUNK=dotfiles (the common role writes it)"
   elif ! grep -qE "\"profile\":[[:space:]]*\"$profile\"" "$_mj"; then
     record "machine-facts" "WARN" "$_mj does not say profile $profile: re-run make apply CHUNK=dotfiles"
+  elif ! grep -q '"work_dirs"' "$_mj" || ! grep -q '"work_delegation"' "$_mj"; then
+    # delegate's work floor reads them: without work_dirs a work folder outside a work_orgs repo reads as the profile
+    record "machine-facts" "WARN" "$_mj lacks work_dirs or work_delegation (written by an older apply): re-run make apply CHUNK=dotfiles"
   else record "machine-facts" "PASS"; fi
   # The personal2 accounts (cper2, oper2, gper2) are another person's. On a work machine none of their homes (nor the
   # .unused copies an earlier version suggested) or launchers may exist: the agents chunk deletes the homes, the
@@ -2310,7 +2313,16 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   elif ! "$HOME/.local/bin/delegate" --help &>/dev/null; then
     record "delegate-command" "FAIL" "delegate --help failed: $_dlg_cli"
   else
-    record "delegate-command" "PASS"
+    # agent-start's --group auto and personal need group --strict (exit 0, or 4 for a profile-only personal); an
+    # older clone answers --help but has no group, where or work floor
+    _dlg_rc=0
+    "$HOME/.local/bin/delegate" group --strict --dir "$HOME" &>/dev/null || _dlg_rc=$?
+    if [[ "$_dlg_rc" != 0 && "$_dlg_rc" != 4 ]]; then
+      record "delegate-command" "FAIL" "delegate group --strict exits $_dlg_rc (too old?): claude plugin marketplace update claude-skills"
+    else
+      record "delegate-command" "PASS"
+    fi
+    unset _dlg_rc
   fi
   unset _dlg_cli _dlg_home
 fi
