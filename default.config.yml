@@ -541,9 +541,6 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     each dotfiles_work_src_dirs folder on any machine (keep internal hosts in config.yml only)
 #   agent_personal_owners: [<dotfiles_github_user>]  (group_vars/all/vars.yml) — owners whose repos are personal data
 #     (machine.json personal_owners)
-#   agent_work_delegation: work|personal  (group_vars/all/vars.yml; default: personal on a personal machine, else work) —
-#     accounts delegate hands work data to here: work ones, or your own personal ones, never personal2 (machine.json
-#     work_delegation; a missing value reads as work)
 #   claude_queue_enabled: false        (roles/claude/defaults) — enable Claude queue poller
 #     (claude-queue-poller.sh via a systemd user timer; launchd on macOS)
 #   claude_queue_repo: ""              (roles/claude/defaults) — REQUIRED when claude_queue_enabled: true;

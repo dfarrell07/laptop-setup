@@ -205,7 +205,7 @@ manager_caller() {
 	return 1
 }
 
-# --group auto: delegate group decides from the folder (work_orgs, work_dirs, work_delegation in machine.json). It
+# --group auto: delegate group decides from the folder (work_orgs and work_dirs in machine.json). It
 # prints work or personal and exits 0, or exits non-zero with its reason on stderr; anything else is a refusal.
 # --strict exits 4 when only the machine's profile says personal: that guess stays a guess (GUESSED=1, no
 # AGENT_DATA_GROUP), so the session's own delegate guesses again and keeps personal2 off unconfirmed data. An older

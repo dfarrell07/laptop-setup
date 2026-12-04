@@ -535,8 +535,11 @@ class SmokeTests(unittest.TestCase):
             # written by an older apply: no work floor for delegate
             (facts / 'machine.json').write_text('{\n  "profile": "work"\n}\n')
             self.assertEqual(run(work), ['machine-facts WARN', 'personal2-homes PASS'])
-            (facts / 'machine.json').write_text('{\n  "profile": "work",\n  "work_delegation": "work",\n'
+            # a retired work_delegation an older delegate still reads warns until the next apply drops it
+            (facts / 'machine.json').write_text('{\n  "profile": "work",\n  "work_delegation": "personal",\n'
                                                 '  "work_dirs": []\n}\n')
+            self.assertEqual(run(work), ['machine-facts WARN', 'personal2-homes PASS'])
+            (facts / 'machine.json').write_text('{\n  "profile": "work",\n  "work_dirs": []\n}\n')
             self.assertEqual(run(work), ['machine-facts PASS', 'personal2-homes PASS'])
             # every home and .unused copy fails on a work machine, a dangling symlink too
             for name in ['.claude-per2', '.codex-personal2', '.gemini-per2', '.claude-per2.unused',
@@ -559,7 +562,7 @@ class SmokeTests(unittest.TestCase):
                     (h / path).write_text('oper() (\ncper() { x; }\n')
                     self.assertEqual(run(work), ['machine-facts PASS', 'personal2-homes PASS'])
             # personal: each enabled account's home must be there; Linux only for gper2
-            (facts / 'machine.json').write_text('{"profile": "personal", "work_delegation": "work", "work_dirs": []}\n')
+            (facts / 'machine.json').write_text('{"profile": "personal", "work_dirs": []}\n')
             personal = 'profile=personal; _codex_personal2=yes; _agy_personal2=yes'
             self.assertEqual(run(personal), ['machine-facts PASS', 'personal2-homes WARN'])
             for name in ['.claude-per2', '.codex-personal2']:
