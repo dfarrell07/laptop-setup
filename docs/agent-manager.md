@@ -15,9 +15,15 @@ injected instruction can do small.
   runs `agent-getty manager-pane`, which seeds trust and then starts:
 
   ```text
-  claude --remote-control <host>-manager-<MMDD-HHMM> --permission-mode dontAsk --model sonnet \
+  claude [--continue] -n <host>-manager --remote-control --permission-mode dontAsk --model sonnet \
     --autocompact 100000 --no-chrome "Run `agent-manager list` and report the result in one line."
   ```
+
+  A restart continues the manager's last conversation (`--continue`), so the app and peer lists keep one entry under
+  one name. `-n` sets that name exactly: a name given to `--remote-control` gets a new random suffix at every start.
+  The first start, a conversation Claude can't continue (it exits within 30 s), and `agent-manager upkeep`'s daily
+  restart (which leaves `~/.local/state/agent-manager/fresh-start` to clear the context) start a new one under the
+  same name.
 
   in `agent_manager_dir` (default `~/.local/share/agent-manager`), with `CLAUDE_CONFIG_DIR=~/.claude-manager`
   (`agent_manager_home`), `ENABLE_CLAUDEAI_MCP_SERVERS=false`, no `AGENT_DATA_GROUP` and the unit's `TMPDIR`. On macOS
@@ -79,8 +85,8 @@ user can set the variables, fake the parent (`exec -a`), copy the script or reco
    personal claude.ai account (Remote Control needs claude.ai), then detach (C-b d). Restart the pair once
    (`systemctl --user restart agent-getty@claude-manager`; macOS: `launchctl kickstart -k
    gui/$(id -u)/com.<user>.claude-getty-claude-manager`).
-3. In the Claude app's session list, the manager is the newest `<host>-manager-<MMDD-HHMM>` entry: every start has a
-   new name with its start time, and older entries are earlier starts. Message that one.
+3. In the Claude app's session list, and to other sessions, the manager is `<host>-manager` (for example
+   `macmini-manager`). Restarts continue the same conversation under that name.
 
 ## Limits on injected instructions
 
