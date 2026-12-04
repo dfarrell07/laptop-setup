@@ -1265,5 +1265,145 @@ class RenderingTests(unittest.TestCase):
                             'that': "('openshift-cli' in (" + expression[3:-3] + ')) == ' + str(expected).lower()}}])
 
 
+
+NETBIRD_STUB = """#!/bin/bash
+# netbird up exits with the next code from $UP_RESULTS ("hang" sleeps); status says Connected once $CONNECTED exists
+echo "netbird $*" >> "$LOG"
+sub=$1
+for a; do [ "$a" = up ] && sub=up; done
+case $sub in
+status) [ -e "$CONNECTED" ] && echo 'Management: Connected' || echo 'Daemon status: NeedsLogin'; exit 0 ;;
+up)
+  n=$(grep -c '^netbird up' "$LOG")
+  code=$(echo "$UP_RESULTS" | cut -d' ' -f"$n")
+  # not exec: the process stays "netbird up"; TERM (timeout) stops the sleep too
+  [ "$code" = hang ] && { trap 'kill $! 2>/dev/null; exit 143' TERM; sleep 30 & wait; exit 1; }
+  [ "$code" = 0 ] && touch "$CONNECTED"
+  # browser: a long-lived child (a browser it started) outlives the login
+  [ "$code" = browser ] && { touch "$CONNECTED"; sleep 30 >/dev/null 2>&1 & echo $! > "$LOG.browser"; exit 0; }
+  # spawn: another netbird up starts waiting (a GUI, another terminal), then this one fails
+  [ "$code" = spawn ] && { LOG=$LOG.other UP_RESULTS=hang "$0" up >/dev/null 2>&1 & echo $! > "$LOG.pid"; exit 1; }
+  exit "${code:-1}" ;;
+esac
+"""
+
+
+@unittest.skipUnless(sys.platform.startswith('linux') and shutil.which('timeout') and shutil.which('pgrep'),
+                     'netbird-login is Linux only')
+class NetbirdLoginTests(unittest.TestCase):
+    """netbird-login: NetBird's SSO callback on localhost:53000 lives for one waiting `netbird up`, one request and
+    5 minutes, so a missed or stale callback leaves the login waiting on nothing: one up at a time, bounded, retried."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.bin = self.dir / 'bin'
+        self.bin.mkdir()
+        (self.bin / 'netbird').write_text(NETBIRD_STUB)
+        (self.bin / 'netbird').chmod(0o755)
+        # pgrep sees only this test's processes, not a real netbird up on the machine running the tests
+        (self.bin / 'pgrep').write_text(f'#!/bin/bash\nfound=1\nfor p in $(/usr/bin/pgrep "$@"); do\n'
+                                        f'  tr "\\0" " " < /proc/$p/cmdline | grep -q {self.dir} && {{ echo $p; found=0; }}\n'
+                                        'done\nexit $found\n')
+        (self.bin / 'pgrep').chmod(0o755)
+        self.log = self.dir / 'log'
+        self.log.touch()
+
+    def run_login(self, results, *args, **env):
+        env = dict(os.environ, PATH=f'{self.bin}:/usr/bin:/bin', LOG=str(self.log), UP_RESULTS=results,
+                   CONNECTED=str(self.dir / 'connected'), XDG_RUNTIME_DIR=str(self.dir), **env)
+        return subprocess.run(['bash', str(ROOT / 'roles/dotfiles/files/netbird-login'), *args], env=env,
+                              capture_output=True, text=True, timeout=60)
+
+    def ups(self):
+        return [line for line in self.log.read_text().splitlines() if line.startswith('netbird up')]
+
+    def test_a_missed_callback_is_tried_again_and_options_pass_through(self):
+        result = self.run_login('1 0', '--no-browser')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.ups(), ['netbird up --no-browser'] * 2)
+        self.assertIn('trying again with a new login tab', result.stderr)
+
+    def test_gives_up_after_three_tries_naming_the_callback_tabs(self):
+        result = self.run_login('1 1 1 0')
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(self.ups()), 3)
+        self.assertIn('Close every tab on localhost:53000', result.stderr)
+
+    def test_a_hung_up_is_stopped_and_tried_again(self):
+        start = time.monotonic()
+        result = self.run_login('hang 0', NETBIRD_LOGIN_TIMEOUT='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.ups()), 2)
+        self.assertLess(time.monotonic() - start, 15)  # the hung one sleeps 30 s unless the timeout stops it
+
+    def test_never_starts_beside_another_waiting_up(self):
+        # a second netbird up cancels the first one's wait, and the browser's callback then finds nothing; options may
+        # come before up, and sudo's netbird up is root's
+        for argv in (['up'], ['--log-level', 'debug', 'up', '--no-browser']):
+            other = subprocess.Popen([str(self.bin / 'netbird'), *argv], env=dict(
+                os.environ, LOG=str(self.dir / 'other-log'), UP_RESULTS='hang hang', CONNECTED=str(self.dir / 'x')))
+            time.sleep(0.3)
+            self.addCleanup(other.wait)
+            self.addCleanup(other.kill)
+            result = self.run_login('0')
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(f'another netbird up is waiting (pid {other.pid})', result.stderr)
+            self.assertEqual(self.ups(), [])
+            other.kill()
+            other.wait()
+        self.assertIn('pgrep -x netbird)', (ROOT / 'roles/dotfiles/files/netbird-login').read_text())  # any user's
+        # a shell whose command text says netbird up is not a waiting up
+        shell = subprocess.Popen(['bash', '-c', f'sleep 30; : {self.bin}/netbird up'])
+        self.addCleanup(shell.wait)
+        self.addCleanup(shell.kill)
+        self.assertEqual(self.run_login('0').returncode, 0)
+
+    def test_a_browser_the_login_started_does_not_hold_the_lock(self):
+        self.assertEqual(self.run_login('browser').returncode, 0)
+        browser = int(Path(f'{self.log}.browser').read_text())
+        self.addCleanup(os.kill, browser, signal.SIGKILL)
+        result = self.run_login('browser 0')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_failed_up_fails_even_when_netbird_is_connected(self):
+        (self.dir / 'connected').touch()
+        result = self.run_login('1 1 1')
+        self.assertEqual(result.returncode, 1)
+
+    def test_one_netbird_login_at_a_time_and_retries_check_again(self):
+        first = subprocess.Popen(['bash', str(ROOT / 'roles/dotfiles/files/netbird-login')], env=dict(
+            os.environ, PATH=f'{self.bin}:/usr/bin:/bin', LOG=str(self.log), UP_RESULTS='hang',
+            CONNECTED=str(self.dir / 'connected'), XDG_RUNTIME_DIR=str(self.dir)), stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL)
+        self.addCleanup(first.wait)
+        self.addCleanup(first.terminate)
+        deadline = time.monotonic() + 20
+        while not self.ups() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(self.ups(), 'first netbird-login never started netbird up')
+        result = self.run_login('0')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('another netbird-login is running', result.stderr)
+        self.assertEqual(len(self.ups()), 1)
+        first.terminate()
+        first.wait()
+
+    def test_each_retry_checks_for_another_up_again(self):
+        result = self.run_login('spawn 0')
+        pid = int(Path(f'{self.log}.pid').read_text())
+        self.addCleanup(lambda: subprocess.run(['pkill', '-P', str(pid)]) and None)
+        self.addCleanup(os.kill, pid, signal.SIGKILL)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f'another netbird up is waiting (pid {pid})', result.stderr)
+        self.assertEqual(len(self.ups()), 1)
+
+    def test_relogin_and_nb_use_it(self):
+        catalog = yaml.safe_load((ROOT / 'group_vars/all/logins.yml').read_text())['_logins_catalog']
+        self.assertEqual(next(e for e in catalog if e['name'] == 'netbird')['fix'], 'netbird-login')
+        self.assertIn('    netbird-login "$@" || return', (ROOT / 'roles/dotfiles/templates/zshrc.j2').read_text())
+
+
 if __name__ == '__main__':
     unittest.main()

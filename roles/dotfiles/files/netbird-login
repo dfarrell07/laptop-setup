@@ -1,0 +1,44 @@
+#!/bin/bash
+# netbird-login [netbird up options]: `netbird up` that survives NetBird's one-shot SSO callback (relogin and nb use
+# it; docs/logins.md). The daemon answers the browser's redirect to http://localhost:53000 only while one `netbird up`
+# waits, for at most 5 minutes, and stops at the first request it gets, a stale one included (an old callback tab
+# that Chrome reloads, a second click). A later `netbird up` also cancels an earlier one's wait. The redirect then
+# finds nothing ("This site can't be reached") and the login never completes. So: one `netbird up` at a time, each
+# bounded, and a failed one is tried again: by then the browser holds the SSO session, so the new tab finishes the
+# login at once. A login started in the NetBird tray app (netbird-ui) is not seen: do not run both at once.
+set -uo pipefail
+trap 'exit 130' INT
+attempts=3
+wait_s=${NETBIRD_LOGIN_TIMEOUT:-330}  # NetBird's PKCE flow lasts 300 s
+
+# Processes named netbird (sudo's too) with an `up` argument; never a shell whose command text says netbird up
+waiting_ups() {
+  local pid arg found=1
+  for pid in $(pgrep -x netbird); do
+    while IFS= read -r -d '' arg; do
+      [[ $arg == up ]] && { echo "$pid"; found=0; break; }
+    done < "/proc/$pid/cmdline" 2>/dev/null
+  done
+  return $found
+}
+
+# One netbird-login at a time (two would cancel each other's wait), and no other `netbird up`, any user's (sudo) and
+# with options before up, before each attempt
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/netbird-login.$(id -u).lock" || exit 1
+flock -n 9 || { echo "netbird-login: another netbird-login is running; finish that one first" >&2; exit 1; }
+for ((try = 1; try <= attempts; try++)); do
+  if others=$(waiting_ups); then
+    echo "netbird-login: another netbird up is waiting (pid $(echo "$others" | paste -sd ' ')); a second one cancels" \
+      "its login: finish it or stop it (Ctrl-C in its terminal), then run this again" >&2
+    exit 1
+  fi
+  # -k: also when netbird ignores TERM. 9>&-: the browser it starts must not hold the lock for its whole life
+  timeout --foreground -k 10 "$wait_s" netbird up "$@" 9>&-
+  rc=$?
+  ((rc == 0)) && exit 0
+  ((try < attempts)) || break
+  echo "netbird-login: the browser login did not reach NetBird (exit $rc); trying again with a new login tab" >&2
+done
+echo "netbird-login: NetBird is still logged out. Close every tab on localhost:53000 (an old one reloading ends a" \
+  "new login), then run netbird-login again" >&2
+exit 1

@@ -184,9 +184,15 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
   move the host to `public` or `FedoraWorkstation` (or set `system_firewall_manage_zone: true`) before re-running.
 - **Screen lock from the shell (macOS):** `screenlock on` (password as soon as the screen saver or display sleep starts),
   `screenlock off` (never; desktop Macs), `screenlock status`. Each asks for the login password; `make apply` cannot set it.
-- **NetBird from the shell (Linux, where installed):** `nb` (`netbird up`; an expired login opens the browser for SSO),
-  `nbd` (down), `nbs` (status). After up, `nb` waits for NetBird's routes, then names connections they stranded and Tailscale
-  peers they shadow (see the next two items).
+- **NetBird from the shell (Linux, where installed):** `nb` (`netbird-login`, a retried `netbird up`; an expired login
+  opens the browser for SSO), `nbd` (down), `nbs` (status). After up, `nb` waits for NetBird's routes, then names
+  connections they stranded and Tailscale peers they shadow (see the next two items).
+- **NetBird SSO ends on "This site can't be reached" at `localhost:53000`:** the daemon answers that callback only while
+  one `netbird up` waits, for 5 minutes, and stops at the first request, a stale one included (an old callback tab
+  Chrome reloads); a second `netbird up` also cancels the first one's wait. `netbird-login` (and `nb`, `make relogin`)
+  refuses to start beside another `netbird up` and tries a missed login again, which the browser's SSO session then
+  finishes at once. Still failing: close every `localhost:53000` tab, stop any other `netbird up` and any login in the
+  NetBird tray app, then run it again.
 - **A site hangs after NetBird comes up (Jira, SSO), while curl and new browsers work:** NetBird adds some routes on demand,
   after its DNS answers for an address (Red Hat SSO's Akamai addresses), so a connection opened over Wi-Fi in that gap keeps
   the Wi-Fi source address once the route moves its peer into `wt0`, and the tunnel drops it. Chrome reuses such a pooled

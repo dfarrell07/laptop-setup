@@ -356,6 +356,13 @@
     dest: "{{ ansible_facts['user_dir'] }}/.config/git/pushsk"
     mode: "0755"
 
+- name: Deploy netbird-login (netbird up that survives a missed SSO callback; relogin and nb use it)
+  ansible.builtin.copy:
+    src: netbird-login
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/netbird-login"
+    mode: "0755"
+  when: ansible_facts['system'] == 'Linux'
+
 - name: Deploy vpn-stranded (connections a VPN route change left hanging; nb and the smoke test use it)
   ansible.builtin.copy:
     src: vpn-stranded
