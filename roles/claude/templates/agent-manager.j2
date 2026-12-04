@@ -130,7 +130,8 @@ restart_manager() {
 }
 
 # Once a day: due at 04:00 local time, then every hourly run retries until the manager is idle. A busy, waiting or
-# missing manager is left alone. The restart clears its context and picks up a Claude update.
+# missing manager is left alone. The restart clears its context (fresh-start: agent-getty starts a new conversation under
+# the same name instead of continuing) and picks up a Claude update.
 upkeep() {
 	local now due last state
 	now=$(date +%s)
@@ -142,6 +143,7 @@ upkeep() {
 	state=$(session_state) || exit 1 # every hour, so last-seen stays current
 	if [ "$last" -ge "$due" ]; then echo "manager restarted already today"; return 0; fi
 	if [ "$state" != idle ]; then echo "manager is $state: not restarted, the next hourly run tries again"; return 0; fi
+	touch "$STATE/fresh-start" || die "cannot write $STATE/fresh-start" # agent-getty: a new conversation, not --continue
 	restart_manager || die "the restart failed"
 	echo "$now" > "$STATE/last-restart"
 	echo "manager restarted"

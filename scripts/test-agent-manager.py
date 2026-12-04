@@ -235,10 +235,10 @@ class AgentManagerTests(unittest.TestCase):
         executable(self.bin / 'agent-manager', '#!/bin/sh\n[ "$1" = session-state ] && echo idle\n')
         proc = self.getty()
         argv, env, cwd = self.call('claude')
-        self.assertEqual(argv[0], '--remote-control')
-        self.assertRegex(argv[1], r'^testhost-manager-\d{4}-\d{4}$')
-        self.assertEqual(argv[2:], ['--permission-mode', 'dontAsk', '--model', 'sonnet', '--autocompact', '100000',
-                                    '--no-chrome', 'Run `agent-manager list` and report the result in one line.'])
+        # one stable name, set with -n: a name given to --remote-control gets a random suffix at every start
+        self.assertEqual(argv, ['-n', 'testhost-manager', '--remote-control', '--permission-mode', 'dontAsk',
+                                '--model', 'sonnet', '--autocompact', '100000', '--no-chrome',
+                                'Run `agent-manager list` and report the result in one line.'])  # first start
         self.assertEqual(cwd, str(self.mgr_dir))
         self.assertEqual(env['CLAUDE_CONFIG_DIR'], str(self.mgr_home))
         self.assertEqual(env['ENABLE_CLAUDEAI_MCP_SERVERS'], 'false')
@@ -260,8 +260,47 @@ class AgentManagerTests(unittest.TestCase):
         executable(self.bin / 'agent-manager', '#!/bin/sh\necho missing\n')
         self.getty()
         argv, _, _ = self.call('claude')
-        self.assertEqual(argv[0], '--remote-control')
+        self.assertEqual(argv[:3], ['-n', 'testhost-manager', '--remote-control'])
         self.assertEqual((self.home / 'caffeinate').read_text(), '-s\n')
+
+    def transcript(self):
+        # where Claude keeps the manager folder's conversations: its path with every other character a dash
+        d = self.mgr_home / 'projects' / re.sub(r'[^A-Za-z0-9]', '-', str(self.mgr_dir))
+        d.mkdir(parents=True)
+        (d / 'earlier.jsonl').write_text('{}\n')
+
+    def started(self, harness, n):
+        calls = self.home / 'calls'
+        self.assertTrue(wait_for(lambda: len([c for c in calls.glob(f'{harness}-*') if (c / 'cwd').exists()]) >= n),
+                        f'{harness} did not start {n} times')
+        found = sorted((c for c in calls.glob(f'{harness}-*') if (c / 'cwd').exists()), key=lambda c: c.stat().st_mtime)
+        return [(c / 'argv').read_text().split('\0')[:-1] for c in found]
+
+    def test_a_restart_continues_the_last_conversation_under_the_same_name(self):
+        self.transcript()
+        self.getty()
+        (argv,) = self.started('claude', 1)
+        self.assertEqual(argv[:4], ['--continue', '-n', 'testhost-manager', '--remote-control'])
+
+    def test_the_daily_restart_starts_a_new_conversation_once(self):
+        self.transcript()
+        fresh = self.home / '.local/state/agent-manager/fresh-start'
+        fresh.parent.mkdir(parents=True, exist_ok=True)
+        fresh.touch()
+        self.getty()
+        (argv,) = self.started('claude', 1)
+        self.assertEqual(argv[:3], ['-n', 'testhost-manager', '--remote-control'])
+        self.assertFalse(fresh.exists(), 'fresh-start is for one start only')
+
+    def test_a_conversation_that_cannot_be_continued_gives_way_to_a_new_one(self):
+        self.transcript()
+        executable(self.bin / 'claude', STUB.format(name='claude', extra=(
+            'case " $* " in *" --continue "*) echo "No conversation found to continue"; exit 1 ;; esac')))
+        self.getty()
+        first, second = self.started('claude', 2)
+        self.assertEqual(first[0], '--continue')
+        self.assertEqual(second[:3], ['-n', 'testhost-manager', '--remote-control'])
+        self.assertNotIn('--continue', second)
 
     def test_an_existing_state_file_keeps_its_keys_and_gets_trust(self):
         self.mgr_home.mkdir(parents=True)
@@ -576,6 +615,8 @@ class AgentManagerTests(unittest.TestCase):
         self.agents_json(other, {'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
         self.assertIn('manager restarted', self.manager('upkeep').stdout)
         self.assertEqual(self.restarts(), ['--user restart agent-getty@claude-manager.service'])
+        self.assertTrue((self.home / '.local/state/agent-manager/fresh-start').exists(),
+                        'the daily restart asks agent-getty for a new conversation')
         # the next hourly runs the same day leave it alone
         self.assertIn('restarted already today', self.manager('upkeep').stdout)
         self.assertEqual(len(self.restarts()), 1)

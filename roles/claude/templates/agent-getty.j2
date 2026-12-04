@@ -22,6 +22,7 @@ CLAUDE_PERSONAL2={{ claude_personal2_config_dir | quote }}
 MODE={{ claude_default_mode | quote }}
 MANAGER_HOME={{ agent_manager_home | quote }}
 MANAGER_DIR={{ agent_manager_dir | quote }}
+MANAGER_FRESH=$HOME/.local/state/agent-manager/fresh-start # agent-manager upkeep: start a new conversation once
 TRUST_PY={{ ansible_facts.get('python', {}).get('executable', 'python3') | quote }} # Ansible's own python3
 TRUST=$HOME/.local/libexec/agent-start/agent-trust.py # deployed with agent-start
 POLL=${AGENT_GETTY_POLL:-15}
@@ -226,10 +227,14 @@ manager_ready() {
 }
 
 # The manager pane: trust for its folder is seeded in its own home (Claude would otherwise ask "Quick safety check",
-# whose default exits), then an interactive Claude with Remote Control under a name with the start time, so the
-# newest entry in the app is the live one. macOS: caffeinate -s keeps the Mac awake (on AC) while it runs.
+# whose default exits), then an interactive Claude with Remote Control named <host>-manager. A restart continues the
+# last conversation, so the app and peer lists keep one entry under that one name: -n sets the name exactly, where a
+# name given to --remote-control gets a new random suffix at every start. macOS: caffeinate -s keeps the Mac awake (on
+# AC) while it runs.
+manager_launch() { case $(uname -s) in Darwin) caffeinate -s "$@" ;; *) "$@" ;; esac; }
+
 manager_pane() {
-	local py name
+	local py name started
 	mkdir -p "$MANAGER_HOME" "$MANAGER_DIR" && chmod 700 "$MANAGER_HOME" || die "cannot create $MANAGER_HOME"
 	# A home not signed in yet has no state file; an empty one lets the trust entry go in before the first start
 	[ -e "$MANAGER_HOME/.claude.json" ] || (umask 077 && echo '{}' > "$MANAGER_HOME/.claude.json")
@@ -241,10 +246,22 @@ manager_pane() {
 		echo "agent-getty: $TRUST is missing: Claude will ask to trust $MANAGER_DIR (make apply CHUNK=agents)" >&2
 	fi
 	cd "$MANAGER_DIR" || die "cannot enter $MANAGER_DIR"
-	name="$HOST-manager-$(date +%m%d-%H%M)"
-	set -- claude --remote-control "$name" --permission-mode dontAsk --model sonnet --autocompact 100000 --no-chrome \
+	name="$HOST-manager"
+	set -- -n "$name" --remote-control --permission-mode dontAsk --model sonnet --autocompact 100000 --no-chrome \
 		'Run `agent-manager list` and report the result in one line.'
-	case $(uname -s) in Darwin) exec caffeinate -s "$@" ;; *) exec "$@" ;; esac
+	# Claude keeps a folder's conversations under its path with every other character a dash. The first start has none
+	# to continue (--continue would exit), and one that cannot be continued (claude exits within 30 s) gives way to a
+	# new conversation under the same name. agent-manager upkeep's daily restart asks for a new one (fresh-start), to
+	# clear the context.
+	if [ -e "$MANAGER_FRESH" ]; then
+		rm -f "$MANAGER_FRESH"
+	elif ls "$MANAGER_HOME/projects/$(printf %s "$MANAGER_DIR" | tr -c 'A-Za-z0-9' -)/"*.jsonl >/dev/null 2>&1; then
+		started=$SECONDS
+		manager_launch claude --continue "$@" && exit 0
+		[ $((SECONDS - started)) -lt 30 ] || exit 1
+		echo "agent-getty: the manager's last conversation could not be continued; starting a new one" >&2
+	fi
+	case $(uname -s) in Darwin) exec caffeinate -s claude "$@" ;; *) exec claude "$@" ;; esac
 }
 
 # Stopping the service stops the daemon too: tmux built with systemd support moves each pane into its own scope, outside
