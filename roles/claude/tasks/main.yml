@@ -538,6 +538,7 @@
   changed_when: false  # neither says whether anything changed
   failed_when: false
   timeout: 120
+  ignore_errors: true  # a timeout fails the task before failed_when is read: warn below and go on
   when: _delegate_clone.stat.isdir | default(false)
 
 - name: Warn when the claude-skills marketplace refresh failed
