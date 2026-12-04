@@ -172,9 +172,35 @@ class HelperTests(Base):
         chrome(self.home / MACOS_DATA, {'Profile 1': {'name': 'Agents', 'emails': [WORK], 'secure_cic': True}})
         self.assertEqual(self.check(data=MACOS_DATA)[0], 'PASS')
         prefs = {'account_info': [{'email': WORK}],
-                 'extensions': {'settings': {CLAUDE: {'state': 2}}}}  # an external extension the user removed
+                 # an external extension the user removed keeps its location
+                 'extensions': {'settings': {CLAUDE: {'state': 2, 'location': 1, 'path': 'x'}}}}
         chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'prefs': prefs}})
         self.assertIn('not installed in it', self.check()[1])
+
+    def test_empty_entry_left_after_an_uninstall_does_not_count(self):
+        """Chrome on macOS keeps an empty Secure Preferences entry for an extension the user removed."""
+        chrome(self.home / MACOS_DATA, {'Profile 1': {'name': 'Agents', 'emails': [WORK], 'secure_cic': True},
+                                        'Default': {'name': 'Me', 'emails': [PERSONAL]}})
+        write_json(self.home / MACOS_DATA / 'Default/Secure Preferences', {'extensions': {'settings': {CLAUDE: {}}}})
+        self.assertEqual(self.check(data=MACOS_DATA)[0], 'PASS')
+        write_json(self.home / MACOS_DATA / 'Profile 1/Secure Preferences', {'extensions': {'settings': {CLAUDE: {}}}})
+        self.assertIn('not installed in it', self.check(data=MACOS_DATA)[1])
+
+    def test_disabled_or_path_only_entry_still_counts(self):
+        """Removing it is what matters: a disabled copy, or one recorded by path only, is still installed."""
+        for entry in ({'location': 1, 'disable_reasons': [1]}, {'path': 'fcoe/1.0_0'}, {'state': 0, 'location': 1}):
+            with self.subTest(entry=entry):
+                chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'emails': [WORK], 'cic': True},
+                                                'Default': {'name': 'Me', 'emails': [PERSONAL]}})
+                write_json(self.home / LINUX_DATA / 'Default/Preferences', {'extensions': {'settings': {CLAUDE: entry}}})
+                self.assertIn('also installed in Default', self.check()[1])
+
+    def test_chrome_internal_profiles_are_left_out(self):
+        """System Profile and Guest Profile are Chrome's own, even when listed in Local State or unreadable."""
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'emails': [WORK], 'cic': True},
+                                        'Guest Profile': {'name': 'Guest', 'cic': True}})
+        write_json(self.home / LINUX_DATA / 'System Profile/Preferences', 'not json')
+        self.assertEqual(self.check()[0], 'PASS')
 
     def test_unreadable_files_warn(self):
         chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents'}}, local_state='{broken')
