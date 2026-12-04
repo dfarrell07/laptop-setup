@@ -78,7 +78,7 @@ class SetupTests(unittest.TestCase):
 
     def run_setup(self, *args, env=None):
         environment = {'HOME': str(self.home), 'PATH': '%s:%s' % (self.bin, os.environ.get('PATH', '')),
-                       'DISPLAY': ':0', 'CHROME_AGENTS_SETUP_HOST_WAIT': '10', 'CHROME_AGENTS_SETUP_OPEN_GAP': '0.2', 'TMUX_TMPDIR': str(self.dir)}
+                       'DISPLAY': ':0', 'CHROME_AGENTS_SETUP_HOST_WAIT': '10', 'TMUX_TMPDIR': str(self.dir)}
         environment.update(env or {})
         result = subprocess.run([sys.executable, '-I', str(SCRIPT), *args], capture_output=True, text=True,
                                 env=environment, timeout=60)
@@ -123,11 +123,93 @@ class SetupTests(unittest.TestCase):
         self.assertIn('"Your Chrome"', result.stdout)
         self.assertIn('<- the agents profile', result.stdout)
         self.assertNotIn('Sign in, in', result.stdout)  # already signed in to a personal account
+        # one window at a time: the agents profile first, the removal on the next run
+        self.assertIn('it opens the page to remove Claude in Chrome from "Person 1" next', result.stdout)
+        self.assertEqual(self.opened(1), ['chrome-agents ' + STORE])
+        self.log.unlink()
+        chrome(self.data, {'Default': {'name': 'Person 1', 'emails': [PERSONAL], 'cic': True},
+                           'Agents': {'name': 'Your Chrome', 'emails': [PERSONAL], 'cic': True}})
+        result = self.run_setup()
+        self.assertIn('Remove Claude in Chrome from the profile "Person 1", in the Chrome window this command '
+                      'opens', result.stdout)
+        opened = self.opened(1)
+        self.assertEqual(len(opened), 1)
+        self.assertIn('--profile-directory=Default ' + STORE, opened[0])
+
+    def test_profiles_showing_the_same_name_are_told_apart_by_folder(self):
+        """Signed in to one account, both profiles' buttons show its name: each step names the folder too."""
+        self.host()
+        chrome(self.data, {'Default': {'name': 'Dana', 'emails': [PERSONAL], 'cic': True},
+                           'Agents': {'name': 'Dana', 'emails': [PERSONAL], 'cic': True}})
+        result = self.run_setup()
+        self.assertIn('"Dana" (folder Default; another profile shows the same name)', result.stdout)
+        self.assertIn('Remove Claude in Chrome from the profile "Dana" (folder Default', result.stdout)
+
+    def test_two_other_profiles_with_claude_are_cleared_one_window_per_run(self):
+        self.host()
+        chrome(self.data, {'Agents': {'name': 'Agents', 'emails': [PERSONAL], 'cic': True},
+                           'Default': {'name': 'Person 1', 'emails': [PERSONAL], 'cic': True},
+                           'Profile 2': {'name': 'Bots', 'cic': True}})
+        result = self.run_setup()
         self.assertIn('Remove Claude in Chrome from the profile "Person 1"', result.stdout)
-        opened = sorted(self.opened(2))
-        self.assertEqual(opened[0], 'chrome-agents ' + STORE)
-        self.assertIn('--profile-directory=Default ' + STORE, opened[1])
-        self.assertEqual(len(opened), 2)
+        self.assertIn('remove Claude in Chrome from "Bots" next', result.stdout)
+        opened = self.opened(1)
+        self.assertEqual(len(opened), 1)
+        self.assertIn('--profile-directory=Default ' + STORE, opened[0])
+
+    def test_a_sign_out_step_does_not_hold_back_the_removal(self):
+        """Only a step with its own window defers the removal page; signing out needs none."""
+        self.host()
+        chrome(self.data, {'Agents': {'name': 'Agents', 'emails': [WORK], 'cic': True},
+                           'Default': {'name': 'Person 1', 'emails': [PERSONAL], 'cic': True}})
+        result = self.run_setup()
+        self.assertIn('Sign out the work account', result.stdout)
+        self.assertIn('Remove Claude in Chrome from the profile "Person 1"', result.stdout)
+        self.assertEqual(len(self.opened(1)), 1)
+        # the window opened is Default's: the sign-out step must not call the agents window the newest one
+        sign_out = next(line for line in result.stdout.splitlines() if 'Sign out the work account' in line)
+        self.assertNotIn('newest', sign_out)
+
+    def test_unreadable_settings_open_nothing_while_asking_to_quit_chrome(self):
+        self.host()
+        chrome(self.data, {'Agents': {'name': 'Agents', 'emails': [PERSONAL], 'cic': True},
+                           'Default': {'name': 'Person 1', 'emails': [PERSONAL], 'cic': True},
+                           'Profile 2': {'name': 'Bots'}})
+        (self.data / 'Profile 2/Secure Preferences').write_text('not json')
+        result = self.run_setup()
+        self.assertIn('could not be read in "Bots"', result.stdout)
+        self.assertNotIn('Remove Claude', result.stdout)
+        self.assertEqual(self.opened(), [])
+
+    def test_unreadable_agents_profile_opens_no_sign_in(self):
+        """Unreadable settings look like no sign-in and no extension: ask to quit Chrome, never open its pages."""
+        self.host()
+        chrome(self.data, {'Agents': {'name': 'Agents', 'emails': [PERSONAL], 'cic': True}})
+        (self.data / 'Agents/Preferences').write_text('not json')
+        result = self.run_setup()
+        self.assertIn('could not be read in "Agents"', result.stdout)
+        self.assertNotIn('Sign in', result.stdout)
+        self.assertNotIn('Install Claude', result.stdout)
+        self.assertEqual(self.opened(), [])
+
+    def test_internal_profiles_listed_in_local_state_are_ignored_too(self):
+        self.host()
+        chrome(self.data, {'Agents': {'name': 'Agents', 'emails': [PERSONAL], 'cic': True},
+                           'Guest Profile': {'name': 'Guest', 'cic': True},
+                           'System Profile': {'name': 'System'}})
+        (self.data / 'System Profile/Secure Preferences').write_text('not json')
+        result = self.run_setup()
+        self.assertIn('Agents profile ready', result.stdout)
+        self.assertNotIn('Guest', result.stdout)
+
+    def test_chrome_internal_profiles_are_not_listed(self):
+        self.host()
+        chrome(self.data, {'Agents': {'name': 'Agents', 'emails': [PERSONAL], 'cic': True}})
+        profile_tests.write_json(self.data / 'System Profile/Preferences', {})
+        profile_tests.write_json(self.data / 'Guest Profile/Preferences', {})
+        result = self.run_setup()
+        self.assertNotIn('unnamed profile', result.stdout)
+        self.assertIn('Agents profile ready', result.stdout)
 
     def test_ready_profile_prints_the_gmail_check_and_opens_nothing(self):
         self.host()
@@ -195,7 +277,7 @@ class SetupTests(unittest.TestCase):
         chrome(self.data, {'Default': {'name': 'Person 1', 'emails': [PERSONAL], 'cic': True}})
         result = self.run_setup('--no-open')
         self.assertIn('chrome-agents %s %s' % (SIGN_IN, STORE), result.stdout)
-        self.assertIn('in the profile "Person 1": ' + STORE, result.stdout)
+        self.assertIn('remove Claude in Chrome from "Person 1" next', result.stdout)
         self.assertEqual(self.opened(), [])
 
     def test_missing_host_is_installed_by_a_detached_claude(self):
@@ -256,7 +338,7 @@ class SetupTests(unittest.TestCase):
         self.host()
         chrome(self.data, {'Agents': {'name': 'Agents', 'emails': [PERSONAL], 'cic': True}})
         profile_tests.write_json(self.data / 'Profile 7/Preferences',
-                                 {'extensions': {'settings': {'fcoeoabgfenejglbffodgkkbkcdhcgfn': {'state': 1}}}})
+                                 {'extensions': {'settings': {'fcoeoabgfenejglbffodgkkbkcdhcgfn': {'state': 1, 'location': 1}}}})
         result = self.run_setup()
         self.assertIn('Remove Claude in Chrome from the profile an unnamed profile (folder Profile 7)', result.stdout)
 

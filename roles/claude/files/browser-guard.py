@@ -32,6 +32,8 @@ CLAUDE_EXTENSION = 'fcoeoabgfenejglbffodgkkbkcdhcgfn'
 CLAUDE_ORIGIN = 'chrome-extension://%s/' % CLAUDE_EXTENSION
 # the profile directory chrome-agents opens when no profile has the agents profile's name (Chrome creates it)
 AGENTS_DIRECTORY = 'Agents'
+# Chrome's own System and Guest profiles hold Preferences but are no window the owner signs in to
+INTERNAL_PROFILES = {'System Profile', 'Guest Profile'}
 
 
 def roots():
@@ -183,12 +185,13 @@ def directories(names):
 
 def has_claude_extension(prefs):
     """Whether a profile's preferences list the Claude extension (macOS and Windows keep extension settings in Secure
-    Preferences). State 2 is an external extension the user uninstalled."""
+    Preferences). State 2 is an external extension the user uninstalled. Chrome leaves an empty entry behind after an
+    uninstall (seen on macOS in Secure Preferences), so only an entry with an install location or path counts."""
     for data in prefs:
         extensions = data.get('extensions') if isinstance(data, dict) else None
         settings = extensions.get('settings') if isinstance(extensions, dict) else None
         entry = settings.get(CLAUDE_EXTENSION) if isinstance(settings, dict) else None
-        if isinstance(entry, dict) and entry.get('state') != 2:
+        if isinstance(entry, dict) and entry.get('state') != 2 and ('location' in entry or 'path' in entry):
             return True
     return False
 
@@ -225,7 +228,8 @@ def agents_profile(data_dir, name, context, domains):
         return 'WARN', "cannot read Chrome's Local State; quit Chrome and re-run"
     profile = state.get('profile')
     cache = profile.get('info_cache') if isinstance(profile, dict) else None
-    cache = {k: v for k, v in cache.items() if isinstance(v, dict) and safe_dir(k)} if isinstance(cache, dict) else {}
+    cache = ({k: v for k, v in cache.items() if isinstance(v, dict) and safe_dir(k) and k not in INTERNAL_PROFILES}
+             if isinstance(cache, dict) else {})
     matches = sorted(k for k, v in cache.items() if v.get('name') == name)
     if len(matches) > 1:
         return 'WARN', ('%d Chrome profiles are named %r (%s): rename or delete all but one, chrome-agents refuses to '
@@ -244,7 +248,7 @@ def agents_profile(data_dir, name, context, domains):
     except OSError:
         on_disk = []
     agents_prefs = None
-    for directory in sorted(set(cache) | set(on_disk)):
+    for directory in sorted((set(cache) | set(on_disk)) - INTERNAL_PROFILES):
         prefs = read_object(os.path.join(data_dir, directory, 'Preferences'))
         secure = read_object(os.path.join(data_dir, directory, 'Secure Preferences'))
         if directory == agents:
@@ -309,7 +313,8 @@ def profiles(data_dir, name):
         return None
     profile = state.get('profile')
     cache = profile.get('info_cache') if isinstance(profile, dict) else None
-    cache = {k: v for k, v in cache.items() if isinstance(v, dict) and safe_dir(k)} if isinstance(cache, dict) else {}
+    cache = ({k: v for k, v in cache.items() if isinstance(v, dict) and safe_dir(k) and k not in INTERNAL_PROFILES}
+             if isinstance(cache, dict) else {})
     named = sorted(k for k, v in cache.items() if v.get('name') == name)
     agents = named[0] if len(named) == 1 else (AGENTS_DIRECTORY if not named and AGENTS_DIRECTORY in cache else None)
     try:  # the same profiles agents_profile() checks: Local State's and any folder holding Preferences
@@ -318,7 +323,7 @@ def profiles(data_dir, name):
     except OSError:
         on_disk = []
     rows = []
-    for directory in sorted(set(cache) | set(on_disk)):
+    for directory in sorted((set(cache) | set(on_disk)) - INTERNAL_PROFILES):
         info = cache.get(directory, {})
         prefs = read_object(os.path.join(data_dir, directory, 'Preferences'))
         secure = read_object(os.path.join(data_dir, directory, 'Secure Preferences'))

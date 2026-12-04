@@ -28,7 +28,6 @@ SIGN_IN = 'https://accounts.google.com/'
 STORE = 'https://chromewebstore.google.com/detail/fcoeoabgfenejglbffodgkkbkcdhcgfn'
 HOST_WAIT = int(os.environ.get('CHROME_AGENTS_SETUP_HOST_WAIT', '60'))
 TMUX_SOCKET = 'chrome-agents-setup'
-OPEN_GAP = float(os.environ.get('CHROME_AGENTS_SETUP_OPEN_GAP', '3'))
 
 
 def load_guard():
@@ -143,8 +142,20 @@ def open_profile(directory, urls):
 
 
 # --- report ---
+def annotate(rows):
+    """Profiles whose buttons show the same name (two profiles signed in to one account both show its name) also get
+    their folder, so each step still names one window."""
+    names = [r['name'] for r in rows if r['name']]
+    for row in rows:
+        row['same_name'] = bool(row['name']) and names.count(row['name']) > 1
+    return rows
+
+
 def label(row):
     """How the owner finds a profile's window: the name on Chrome's profile button."""
+    if row['name'] and row.get('same_name'):
+        return '"%s" (folder %s; another profile shows the same name)' % (
+            row['name'], row['directory'] if guard.SHOWN_DIRECTORY.fullmatch(row['directory']) else 'other')
     if row['name']:
         return '"%s"' % row['name']
     if guard.SHOWN_DIRECTORY.fullmatch(row['directory']):
@@ -181,9 +192,17 @@ def plan(rows, settings):
         return (['Two or more profiles are named "%s" (%s). In Chrome, click the profile button (round icon at the top '
                  'right, left of the three-dot menu) > the pencil next to the name, and rename all but one; then '
                  're-run make chrome-agents-setup.' % (name, dupes)], [], [])
-    where = ('the agents profile\'s window: its profile button (round icon at the top right, left of the three-dot '
-             'menu) shows %s when you click it' % (label(agents) if agents else
-                                                  '"Person N" or "Your Chrome" (the newest Chrome window)'))
+    unreadable = [r for r in rows if r['claude'] is None]
+    if unreadable:
+        # what an unreadable profile holds is unknown, and Chrome must be quit: open nothing, ask only that
+        return (['Chrome\'s settings could not be read in %s: quit Chrome (Cmd-Q on macOS) and re-run make '
+                 'chrome-agents-setup.' % ', '.join(label(r) for r in unreadable)], [], [])
+    button = ('its profile button (round icon at the top right, left of the three-dot menu) shows %s when you click '
+              'it%s' % (label(agents) if agents else '"Person N" or "Your Chrome"',
+                        ', and your Google name once you sign in' if agents is None or not agents['domains'] else ''))
+    where = 'the agents profile\'s window: ' + button
+    # for a step whose page this run opens in the agents profile
+    opened = 'the agents profile\'s window, the newest Chrome window (opened now): ' + button
     if agents is None and any(r['directory'] != 'Default' for r in rows):
         # one of them may be a profile the owner made for agents: ask before chrome-agents makes another
         return (['No profile is named "%s", and Chrome has other profiles besides Default (%s). If one of them is meant '
@@ -204,7 +223,7 @@ def plan(rows, settings):
             agents_urls.append(SIGN_IN)
         steps.append('Sign in, in %s: on the "Sign in - Google Accounts" tab, sign in with %s%s. If Chrome then asks '
                      '"Turn on sync?", click "No thanks" (sync stays off). %s'
-                     % (where, account_kind, ' only, never a work account' if context == 'personal' else '',
+                     % (opened, account_kind, ' only, never a work account' if context == 'personal' else '',
                         same_account))
     elif context == 'personal' and work_here:
         steps.append('Sign out the work account, in %s: click the account picture on any google.com page > "Sign '
@@ -214,22 +233,26 @@ def plan(rows, settings):
     elif context == 'work' and not work_here:
         agents_urls.append(SIGN_IN)
         steps.append('Sign in to your work Google account too, in %s, on the "Sign in - Google Accounts" tab. %s'
-                     % (where, same_account))
+                     % (opened, same_account))
     if agents is None or agents['claude'] is False:
         agents_urls.append(STORE)
         steps.append('Install Claude in Chrome, in %s: on the "Claude - Chrome Web Store" tab click "Add to Chrome", '
                      'then "Add extension". Click the puzzle-piece icon in the toolbar > the pin next to Claude. Click '
-                     'the Claude icon and sign in with the Claude account %s uses.' % (where, settings['launcher']))
-    unreadable = [r for r in rows if r['claude'] is None]
-    if unreadable:
-        steps.append('Chrome\'s extension settings could not be read in %s: quit Chrome (Cmd-Q on macOS) and re-run '
-                     'make chrome-agents-setup.' % ', '.join(label(r) for r in unreadable))
-    for row in rows:
-        if not row['agents'] and row['claude']:
-            other_opens.append((row['directory'], [STORE]))
-            steps.append('Remove Claude in Chrome from the profile %s (a different window, %s): on its "Claude - Chrome '
-                         'Web Store" tab click "Remove from Chrome", then "Remove". Its own sign-ins stay as they are.'
-                         % (label(row), 'signed in' if row['chrome_signed_in'] else 'not signed in'))
+                     'the Claude icon and sign in with the Claude account %s uses.' % (opened, settings['launcher']))
+    window_steps = bool(agents_urls)  # the agents profile's own pages open on this run
+    others = [r for r in rows if not r['agents'] and r['claude']]
+    # One window at a time: a removal page opens only on a run that opens nothing else, one profile per run, so the
+    # newest Chrome window is always the one the steps are about.
+    if others and not window_steps:
+        row, others = others[0], others[1:]
+        other_opens.append((row['directory'], [STORE]))
+        steps.append('Remove Claude in Chrome from the profile %s, in the Chrome window this command opens (the newest '
+                     'one, %s): on its "Claude - Chrome Web Store" tab click "Remove from Chrome", then "Remove". Its '
+                     'own sign-ins stay as they are.'
+                     % (label(row), 'signed in' if row['chrome_signed_in'] else 'not signed in'))
+    if others:
+        steps.append('Then re-run make chrome-agents-setup: it opens the page to remove Claude in Chrome from %s next. '
+                     'Do not remove it anywhere before that.' % ', '.join(label(r) for r in others))
     return steps, list(dict.fromkeys(agents_urls)), other_opens
 
 
@@ -259,6 +282,7 @@ def main(argv):
     rows = guard.profiles(str(data_dir()), settings['profile_name'])
     if rows is None:
         fail("cannot read Chrome's Local State; quit Chrome and re-run")
+    annotate(rows)
     domains = work_domains(settings)
     print('\nChrome profiles (the name is what Chrome shows on the profile button, top right):')
     for row in rows:
@@ -281,9 +305,7 @@ def main(argv):
     if opening:
         if agents_urls:
             open_agents(agents_urls)
-        for directory, urls in other_opens:
-            if agents_urls:  # two launches at once can race for Chrome's data folder while Chrome starts
-                time.sleep(OPEN_GAP)
+        for directory, urls in other_opens:  # plan() opens at most one window per run
             open_profile(directory, urls)
     pages = bool(agents_urls or other_opens)
     print('\n%s, then re-run make chrome-agents-setup:' % ('Do these steps' if not pages else
