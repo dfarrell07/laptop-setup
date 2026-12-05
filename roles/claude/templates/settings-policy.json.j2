@@ -14,6 +14,12 @@
 {% if _window | length and item != claude_personal2_config_dir %}
 {% set _ = _agent_env.update({'CLAUDE_CODE_AUTO_COMPACT_WINDOW': _window}) %}
 {% endif %}
+{# Written explicitly because the settings merge retains env keys a later policy omits. '' stops writing it (an
+   existing value remains); 0 is written literally, though Claude Code's 100000-token floor still applies. #}
+{% set _idle_compact = claude_idle_compact_min_tokens | default('') | string %}
+{% if _idle_compact | length and item == claude_default_config_dir %}
+{% set _ = _agent_env.update({'CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS': _idle_compact}) %}
+{% endif %}
 {% set _subagent_model = claude_subagent_model | default('', true) | string %}
 {% if _subagent_model | length and item == claude_default_config_dir %}
 {% set _ = _agent_env.update({'CLAUDE_CODE_SUBAGENT_MODEL': _subagent_model}) %}

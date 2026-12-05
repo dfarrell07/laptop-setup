@@ -21,7 +21,7 @@ import re
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 HOME = Path.home()
@@ -31,6 +31,7 @@ SOURCES = ("compact", "clear")
 NUDGE_AT = 100_000  # context tokens above which a finished task is worth a fresh start
 TAIL = 4 << 20  # bytes of the transcript the Stop hook reads: its end holds the last reply
 SESSION_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
+APPLIED_STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 
 def top_level(cwd):
@@ -157,29 +158,151 @@ def last_turns(transcript):
     return context, human
 
 
-def stop(hook):
-    p = hook_path(hook)
-    if not p or not finished(p):
-        return
+def applied_stamp():
+    """The successful agents apply time; absent or malformed state is not a signal."""
+    state = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state")
+    stamp = state / "laptop-setup/applied/agents.json"
     try:
-        done = json.loads(done_path(p).read_text())["done_at"]
+        stamp.stat()
+        value = json.loads(stamp.read_text())
+        text = value["last_success"]["time"]
+        if not isinstance(text, str) or not APPLIED_STAMP.fullmatch(text):
+            return None
+        return text, datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
     except (OSError, ValueError, KeyError, TypeError):
-        return
-    shown = done_path(p).with_suffix(".shown")
+        return None
+
+
+def parent_pid(pid):
+    """Read a process's parent portably."""
+    if sys.platform.startswith("linux"):
+        try:
+            for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+                if line.startswith("PPid:"):
+                    return int(line.split()[1])
+        except (OSError, ValueError, IndexError):
+            return None
     try:
-        if shown.read_text().strip() == str(done):
-            return  # once per finished task
-    except OSError:
-        pass
+        out = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True, timeout=2)
+        return int(out.stdout.strip()) if out.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def process_command(pid):
+    """Process name and command line, used to find the nearest Claude CLI ancestor."""
+    if sys.platform.startswith("linux"):
+        try:
+            comm = Path(f"/proc/{pid}/comm").read_text().strip()
+            cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+            return comm + " " + cmdline
+        except OSError:
+            return None
+    try:
+        out = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=2)
+        return out.stdout.strip() if out.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def process_start_time(pid):
+    """Return process start as epoch seconds, or None when the platform cannot establish it."""
+    # A narrow seam for deterministic hook tests; production reads the OS process table.
+    fake = os.environ.get("LAPTOP_SETUP_TEST_CLAUDE_START_TIME")
+    if fake:
+        try:
+            if not APPLIED_STAMP.fullmatch(fake):
+                return None
+            return datetime.strptime(fake, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+        except ValueError:
+            return None
+    if sys.platform.startswith("linux"):
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+            fields = stat[stat.rfind(")") + 2:].split()  # begins with field 3 (state)
+            start_ticks = int(fields[19])  # field 22: starttime
+            btime = next(int(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines()
+                         if line.startswith("btime "))
+            return btime + start_ticks / os.sysconf("SC_CLK_TCK")
+        except (OSError, ValueError, IndexError, StopIteration):
+            return None
+    try:
+        out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=2)
+        return datetime.strptime(out.stdout.strip(), "%a %b %d %H:%M:%S %Y").astimezone().timestamp() \
+            if out.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def claude_start_time():
+    """Walk up from the hook's parent to the nearest Claude CLI process."""
+    if os.environ.get("LAPTOP_SETUP_TEST_CLAUDE_START_TIME"):
+        return process_start_time(os.getppid())
+    pid, seen = os.getppid(), set()
+    while pid > 1 and pid not in seen:
+        seen.add(pid)
+        command = process_command(pid)
+        if command is None:
+            return None
+        if "claude" in command.lower() and "agent-handoff" not in command.lower():
+            return process_start_time(pid)
+        pid = parent_pid(pid)
+        if pid is None:
+            return None
+    return None
+
+
+def stale_settings_candidate(hook):
+    """Cheap checks first; return the apply stamp and marker only when the session predates it."""
+    stamp = applied_stamp()
+    session = hook.get("session_id")
+    if stamp is None or not isinstance(session, str) or not SESSION_ID.fullmatch(session):
+        return None
+    text, applied_at = stamp
+    marker_key = hashlib.sha256(f"{session}\0{text}".encode()).hexdigest()
+    marker = DIR / f"stale-settings-{marker_key}.shown"
+    if marker.exists():
+        return None
+    started = claude_start_time()
+    return (text, marker) if started is not None and started < applied_at else None
+
+
+def stop(hook):
+    stale = stale_settings_candidate(hook)
+    p = hook_path(hook)
+    done, shown = None, None
+    if p and finished(p):
+        try:
+            done = json.loads(done_path(p).read_text())["done_at"]
+            shown = done_path(p).with_suffix(".shown")
+        except (OSError, ValueError, KeyError, TypeError):
+            done = None
+        if done is not None:
+            try:
+                if shown.read_text().strip() == str(done):
+                    done = None  # once per finished task
+            except OSError:
+                pass
+    if stale is None and done is None:
+        return
     context, human = last_turns(hook["transcript_path"])
-    if done <= human:  # a message came after it: the session moved on, never nudge for this one again
-        shown.write_text(str(done))
-        return
-    if context < NUDGE_AT:
-        return
-    shown.write_text(str(done))
-    print(json.dumps({"systemMessage": f"Task done and its handoff saved, with {context // 1000}k tokens of context: "
-                                       f"/clear starts the next task fresh."}))
+    messages = []
+    if done is not None:
+        if done <= human:  # a message came after it: the session moved on, never nudge for this one again
+            shown.write_text(str(done))
+        elif context >= NUDGE_AT:
+            shown.write_text(str(done))
+            messages.append(f"Task done and its handoff saved, with {context // 1000}k tokens of context: "
+                            f"/clear starts the next task fresh.")
+    if stale is not None:
+        stamp, marker = stale
+        if context > NUDGE_AT:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(stamp)
+            messages.append(f"agent settings were applied after this session started ({stamp}); restart it at an idle "
+                            f"point with no background work running (same launcher, --continue) to pick them up.")
+    if messages:
+        print(json.dumps({"systemMessage": "\n".join(messages)}))
 
 
 def main(argv):

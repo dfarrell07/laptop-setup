@@ -130,6 +130,9 @@ claude_cross_session_inbound: accept
 # manager by its own; subagents that name no model run on claude_subagent_model ('' inherits the session's).
 claude_auto_compact_window: 200000
 claude_agent_manager_compact_window: 100000
+# Built-in idle compaction runs after about 54 min, before the 1 h cache expires; 100000 is its floor. Only the
+# default home needs this: the manager's 100000 window compacts sooner.
+claude_idle_compact_min_tokens: 100000
 claude_subagent_model: sonnet
 # The default home's model for main sessions, enforced at every apply ('' leaves it to the seed and /model): Sonnet,
 # with Opus by role (claude --model opus) where judgment is the work (docs/agent-config.md § "Context").

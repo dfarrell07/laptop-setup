@@ -93,7 +93,64 @@ class AgentHandoffTests(unittest.TestCase):
         return str(t)
 
     def stop(self, transcript):
-        return self.run_it('stop', stdin=json.dumps({'cwd': str(self.repo), 'transcript_path': transcript})).stdout
+        return self.run_it('stop', stdin=json.dumps({'cwd': str(self.repo), 'transcript_path': transcript,
+                                                     'session_id': 'session-id-1234'})).stdout
+
+    def applied_stamp(self, value):
+        applied = self.home / '.local/state/laptop-setup/applied/agents.json'
+        applied.parent.mkdir(parents=True, exist_ok=True)
+        applied.write_text(json.dumps({'last_success': value}))
+        return applied
+
+    def stale_settings_stop(self, context, stamp):
+        applied = self.applied_stamp({'time': stamp} if stamp is not None else None)
+        self.env['XDG_STATE_HOME'] = str(self.home / '.local/state')
+        self.env['LAPTOP_SETUP_TEST_CLAUDE_START_TIME'] = '2025-01-01T00:00:00Z'
+        out = self.stop(self.transcript(context, '2000-01-01T00:00:00Z'))
+        return out, applied
+
+    def test_stop_notifies_once_when_settings_were_applied_after_session_start(self):
+        out, _ = self.stale_settings_stop(300000, '2025-01-02T03:04:05Z')
+        self.assertIn('agent settings were applied after this session started (2025-01-02T03:04:05Z)', out)
+        self.assertIn('restart it at an idle point with no background work running', out)
+        self.assertIn('--continue', out)
+        self.assertEqual(self.stop(self.transcript(300000, '2000-01-01T00:00:00Z')), '')
+
+    def test_stop_omits_stale_settings_notice_when_stamp_is_not_newer_or_usable(self):
+        cases = [
+            ('2024-12-31T23:59:59Z',),
+            (None,),
+            ('malformed',),
+        ]
+        for (stamp,) in cases:
+            with self.subTest(stamp=stamp):
+                out, _ = self.stale_settings_stop(300000, stamp)
+                self.assertEqual(out, '')
+        applied = self.home / '.local/state/laptop-setup/applied/agents.json'
+        applied.unlink()
+        self.env.pop('XDG_STATE_HOME', None)
+        self.env.pop('LAPTOP_SETUP_TEST_CLAUDE_START_TIME', None)
+        out = self.stop(self.transcript(300000, '2000-01-01T00:00:00Z'))
+        self.assertEqual(out, '')  # missing stamp
+
+    def test_stop_omits_stale_settings_notice_for_small_context(self):
+        out, _ = self.stale_settings_stop(50000, '2025-01-02T03:04:05Z')
+        self.assertEqual(out, '')
+
+    def test_stop_keeps_stale_settings_and_task_done_notices_independent(self):
+        handoff = Path(self.run_it('path').stdout.strip())
+        handoff.write_text('goal\n')
+        self.run_it('done')
+        self.applied_stamp({'time': '2025-01-02T03:04:05Z'})
+        self.env['XDG_STATE_HOME'] = str(self.home / '.local/state')
+        self.env['LAPTOP_SETUP_TEST_CLAUDE_START_TIME'] = '2025-01-01T00:00:00Z'
+        transcript = self.transcript(300000, '2000-01-01T00:00:00Z')
+        out = json.loads(self.stop(transcript))['systemMessage']
+        self.assertIn('agent settings were applied', out)
+        self.assertIn('/clear starts the next task fresh', out)
+        self.assertTrue(handoff.with_suffix('.shown').is_file())
+        self.assertEqual(len(list((self.home / '.local/state/agent-handoff').glob('stale-settings-*.shown'))), 1)
+        self.assertEqual(self.stop(transcript), '')
 
     def test_done_marks_the_task_and_stop_nudges_once(self):
         self.assertEqual(self.run_it('done').returncode, 1)  # no handoff yet
