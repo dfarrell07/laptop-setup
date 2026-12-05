@@ -89,7 +89,7 @@ if ! $stub && ! cmp -s "$PASS_SH" "$prev"; then
 fi
 ok "$PASS_SH is the standard YubiKey helper (no secret in it)"
 
-printf 'Opening the imported vault to prove a key works (insert one YubiKey and touch it when it blinks)...\n'
+printf 'Opening the imported vault to prove a key works (a programmed YubiKey: touch it when it blinks)...\n'
 "$DISPATCH" ansible-vault decrypt --output - "$tmp" >/dev/null ||
   die "the YubiKey did not open the vault: insert a key programmed with the same secret as the source machine's, then re-run (nothing was changed)"
 ok "a YubiKey opened the imported vault"

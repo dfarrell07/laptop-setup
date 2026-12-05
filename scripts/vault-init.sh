@@ -66,7 +66,7 @@ if $encrypted; then
   exit 0
 fi
 
-printf 'Encrypting %s (insert one YubiKey and touch it when it blinks)...\n' "$VAULT"
+printf 'Encrypting %s (a programmed YubiKey: touch it when it blinks)...\n' "$VAULT"
 printf '%s\n' "$filled" | "$DISPATCH" ansible-vault encrypt --output "$VAULT" - \
   || die "encrypt failed: insert the YubiKey and re-run make vault-init (safe to repeat)"
 ok "vault encrypted. Next: CLAUDE.md steps 3a-3c (usb-add, preflight, backup, make check), then chunks in make status order"

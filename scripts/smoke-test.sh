@@ -965,8 +965,10 @@ if [[ -z "${MOLECULE_PROJECT_DIRECTORY:-}" ]]; then
   # Shared vault (docs/shared-vault.md): once the helper is the shared one, the working copy must match the shared
   # repository's vault and the tools must be here. Never opens anything (no PIN or touch).
   if [[ -f "$_vp" ]] && grep -qxF '# laptop-setup shared vault helper (scripts/vault-shared.sh)' "$_vp"; then
-    _vs_secrets=$(sed -n "s/^exec age -d -i '[^']*' '\(.*\)\/vault-pass.age'$/\1/p" "$_vp")
-    _vs_ids=$(sed -n "s/^exec age -d -i '\([^']*\)' .*/\1/p" "$_vp")
+    # The helper's age line names the secrets clone; yk_wait_ids (older helpers: the exec line) the identities.
+    _vs_secrets=$(sed -n -e "s/^exec age -d -i '[^']*' '\(.*\)\/vault-pass.age'$/\1/p" \
+      -e "s/^printf '%s\\\\n' \"\$_ids\" | age -d -i - '\(.*\)\/vault-pass.age'$/\1/p" "$_vp")
+    _vs_ids=$(sed -n -e "s/^exec age -d -i '\([^']*\)' .*/\1/p" -e "s/^_ids=\$(yk_wait_ids '\([^']*\)' .*/\1/p" "$_vp")
     if [[ -z "$_vs_secrets" || ! -f "$_vs_secrets/vault-pass.age" ]]; then
       record "vault-shared" "FAIL" "vault-pass.sh points at a missing laptop-secrets clone ($_vs_secrets); run: make vault-join"
     elif ! command -v age >/dev/null || ! command -v age-plugin-yubikey >/dev/null; then

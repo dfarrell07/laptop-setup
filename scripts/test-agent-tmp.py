@@ -476,7 +476,8 @@ class SamePathTests(unittest.TestCase):
 
 # Scripts that put secret or vault-derived data in temp files: the private runtime dir, never $TMPDIR (agents set it).
 SECRET_SCRIPTS = ['scripts/setup-yubikeys.sh', 'scripts/vault-import.sh', 'scripts/vault-init.sh',
-                  'scripts/vault-shared.sh', 'scripts/write-vault-pass.sh', 'scripts/ssh-keys.sh',
+                  'scripts/vault-shared.sh', 'scripts/yubikey-lib.sh', 'scripts/write-vault-pass.sh',
+                  'scripts/ssh-keys.sh',
                   'scripts/github-ssh-keys.sh', 'scripts/vault-merge.py', 'scripts/vault-set-acli-token.py',
                   'scripts/vault-set-signing-key.py', 'scripts/chrome-bookmarks-install.py',
                   'scripts/chrome-bookmarks-backup.py', 'scripts/chrome-bookmarks-curated.py']

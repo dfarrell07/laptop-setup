@@ -46,35 +46,29 @@ warn() { printf "${Y}WARN:  %s${N}\n" "$*" >&2; }
 # may show no touch prompt, and ykman's and ssh's prompts drown in the collection checks and the commit hook's output.
 # So every step that needs the key says so itself, on stderr (stdout may be the vault password), the moment it starts
 # waiting, with a terminal bell. The generated helpers below carry the same line (CUE_SH).
-# gpg's scdaemon can hold the YubiKey's smart-card (CCID) interface, and the age plugin's PIV decrypt then fails at once
-# ("Failed to decrypt YubiKey stanza", no PIN or touch asked). It is stopped before each use of the card; gpg-agent
-# starts it again on demand. ykman's OTP touch and ssh's FIDO signing use other interfaces and are unaffected.
-# gpgconf --kill only asks scdaemon to exit, so this waits up to a second for it to go (POSIX sh: the helpers run it).
-RELEASE_SH='if command -v gpgconf >/dev/null 2>&1 && gpgconf --kill scdaemon >/dev/null 2>&1; then _n=0; while [ "$_n" -lt 10 ] && pgrep -u "$(id -u)" -x scdaemon >/dev/null 2>&1; do sleep 0.1; _n=$((_n + 1)); done; fi'
-release_card() { eval "$RELEASE_SH" || true; }
+# The key choice lives in yubikey-lib.sh (sourced here and copied into each generated helper): only plugged-in enrolled
+# keys reach age, and with none plugged in it waits for one instead of letting age ask about each missing key.
+LIB=scripts/yubikey-lib.sh
+# shellcheck source=scripts/yubikey-lib.sh
+. "$LIB"
+release_card() { yk_release; }
 yk() { release_card; printf '\n>>> YubiKey: %s\n' "$*" >&2; [[ ! -t 2 ]] || printf '\a' >&2; return 0; }
-CUE_SH="printf '\\n>>> YubiKey: enter its PIV PIN if asked, then touch it when it blinks (opening the vault password; only plugged-in keys are tried, and with none plugged in age asks for one: press 2 to skip a key you do not have)\\n' >&2; [ ! -t 2 ] || printf '\\a' >&2"
-# age walks the identities in order and asks to insert each enrolled YubiKey it cannot reach, so every decrypt passes it
-# only the stubs of the keys plugged in (age-plugin-yubikey --identity lists them; a stub is the same line). With none
-# of them listed (no plugin, scdaemon holding the card, no enrolled key plugged in) it falls back to the whole file,
-# where age asks for a key. The helpers' last line stays a plain exec: smoke-test.sh reads the paths from it.
-# awk, not grep -f: only identity lines take part (a blank or comment line would match the plugin's own output, and
-# grep implementations differ on an empty pattern).
-PICK_AWK='NR == FNR { if ($0 ~ /^AGE-/) want[$0] = 1; next } ($0 in want)'
-plugged_ids() { age-plugin-yubikey --identity 2>/dev/null | awk "$PICK_AWK" "$IDS" - || true; }
+CUE_SH="printf '\\n>>> YubiKey: enter its PIV PIN if asked, then touch it when it blinks (opening the vault password)\\n' >&2; [ ! -t 2 ] || printf '\\a' >&2"
+# age_open FILE [RECIPIENTS]: FILE opened with the plugged-in enrolled keys (waiting for one if none is plugged in).
 age_open() {
   local ids
-  ids=$(plugged_ids)
-  if [[ -n $ids ]]; then printf '%s\n' "$ids" | age -d -i - "$1"; else age -d -i "$IDS" "$1"; fi
+  ids=$(yk_wait_ids "$IDS" "${2:-$S/recipients}") || return 1
+  printf '%s\n' "$ids" | age -d -i - "$1"
 }
-# The same for the POSIX sh helpers: age on the plugged-in stubs of $IDS, else on all of them, opening $1.
+# The same for the POSIX sh helpers: lines that open $1 with the keys $IDS or the recipients file $2 enrol. smoke-test.sh
+# reads the paths from the yk_wait_ids and age lines.
 age_lines() {
-  printf '%s\n' "_ids=\$(age-plugin-yubikey --identity 2>/dev/null | awk '$PICK_AWK' '$IDS' -) || _ids=''" \
-    "if [ -n \"\$_ids\" ]; then printf '%s\\n' \"\$_ids\" | age -d -i - '$1'; exit; fi" \
-    "exec age -d -i '$IDS' '$1'"
+  [[ $IDS$1$2 != *"'"* ]] || die "a path with a single quote cannot go in the helper: $IDS $1 $2"
+  printf '%s\n' "_ids=\$(yk_wait_ids '$IDS' '$2') || exit 1" "$CUE_SH" \
+    "printf '%s\\n' \"\$_ids\" | age -d -i - '$1'"
 }
-# A helper that prints the password sealed in $1: the cue on stderr, then age (PIN, touch)
-age_helper() { printf '#!/bin/sh\n{ set +x; } 2>/dev/null\n%s\n%s\n' "$RELEASE_SH" "$CUE_SH"; age_lines "$1"; }
+# A helper that prints the password sealed in $1 for the recipients in $2: the key choice, the cue, then age.
+age_helper() { printf '#!/bin/sh\n{ set +x; } 2>/dev/null\n'; cat "$LIB"; age_lines "$1" "$2"; }
 is_vault() { head -c 14 "$1" 2>/dev/null | grep -qF "\$ANSIBLE_VAULT"; }
 need() { command -v "$1" >/dev/null || die "$1 is not installed: sudo dnf install $1 (Fedora; age-plugin-yubikey: make packages) or brew install $2 (macOS)"; }
 
@@ -99,14 +93,15 @@ shared_helper() { [[ -f $PASS_SH ]] && grep -qxF "$MARK" "$PASS_SH"; }
 active() { [[ -n $S ]] && shared_helper && [[ -f $S/vault-pass.age ]]; }
 
 helper_text() {
+  # checked here too: age_lines' own check runs in the command substitution below, where die would not stop this
+  [[ $IDS$S != *"'"* ]] || die "a path with a single quote cannot go in the helper: $IDS $S"
   cat <<EOF
 #!/bin/sh
 $MARK
 # Prints the vault password: age opens $S/vault-pass.age with a plugged-in enrolled YubiKey (PIN, touch).
 { set +x; } 2>/dev/null
-$RELEASE_SH
-$CUE_SH
-$(age_lines "$S/vault-pass.age")
+$(cat "$LIB")
+$(age_lines "$S/vault-pass.age" "$S/recipients")
 EOF
 }
 write_helper() {
@@ -318,21 +313,39 @@ txn_rollback() {
 # signed commit records the serial of the YubiKey that signed it (when exactly one was plugged in), so the next one can
 # name the key it needs before ssh asks for a passphrase and PIN that would end in "invalid format".
 SIGNING_KEYS=$CONF/signing-yubikeys
-plugged_serials() { command -v ykman >/dev/null && ykman list --serials 2>/dev/null | grep -E '^[0-9]+$' || true; }
+plugged_serials() { yk_plugged_serials; }
+# Before signing: when the recorded signing key is not plugged in, one message, then a check every second until it
+# is (YUBIKEY_WAIT seconds, default 300), no question asked. Enter (or Ctrl-D) signs with the plugged-in key anyway.
 want_signing_key() {
   [[ -s $SIGNING_KEYS ]] || return 0
-  local want plugged
-  want=$(grep -E '^[0-9]+$' "$SIGNING_KEYS" | paste -sd' ' - || true)
+  command -v ykman >/dev/null || return 0
+  local want plugged said='' rc left=${YUBIKEY_WAIT:-300}
+  [[ $left =~ ^[0-9]+$ ]] || left=300
+  want=$(grep -E '^[0-9]+$' "$SIGNING_KEYS" | sort -nu | paste -sd' ' - || true)
   [[ -n $want ]] || return 0
   while true; do
-    plugged=$(plugged_serials)
-    [[ -n $plugged ]] || return 0  # no ykman, or it sees no key: leave it to ssh
-    ! grep -qxFf <(tr ' ' '\n' <<<"$want") <<<"$plugged" || return 0
-    yk "the signing key is on YubiKey $want (plugged in: $(paste -sd' ' - <<<"$plugged")): plug it in"
-    [[ -t 0 && -t 2 ]] || return 0
-    printf 'Enter checks again; Ctrl-D signs with the plugged-in key anyway (if it now holds the signing key, it is\n' >&2
-    printf 'recorded; to forget the old ones, delete %s); Ctrl-C stops, nothing is pushed.\n' "$SIGNING_KEYS" >&2
-    read -r -p "Plug in YubiKey $want, then press Enter " _ || { printf '\n' >&2; return 0; }
+    plugged=$(plugged_serials | paste -sd' ' - || true)
+    if [[ -n $plugged ]] && grep -qxFf <(tr ' ' '\n' <<<"$want") <(tr ' ' '\n' <<<"$plugged"); then
+      [[ -z $said ]] || printf '>>> YubiKey: found it\n' >&2
+      return 0
+    fi
+    if [[ -z $said ]]; then
+      yk "the signing key is on YubiKey ${want// / or } (plugged in now: ${plugged:-none}): plug it in"
+      [[ -t 0 && -t 2 ]] || return 0
+      printf '    Waiting up to %ss; Enter signs with the plugged-in key anyway (recorded if it signs; to forget the\n' "$left" >&2
+      printf '    old ones, delete %s); Ctrl-C stops, nothing is pushed.\n' "$SIGNING_KEYS" >&2
+      said=1
+    fi
+    if ((left <= 0)); then
+      printf '>>> YubiKey: signing with the plugged-in key (%s)\n' "${plugged:-none}" >&2
+      return 0
+    fi
+    rc=0
+    read -r -t 1 _ || rc=$?
+    # a line (or, on bash 4+, end of input): sign with what is plugged in. bash 3.2 (macOS /bin/bash) returns 1 on a
+    # timeout as on end of input, so there only Enter stops the wait.
+    ((rc > 128 || (rc == 1 && BASH_VERSINFO[0] < 4))) || return 0
+    left=$((left - 1))
   done
 }
 record_signing_key() {
@@ -435,7 +448,7 @@ cmd_add_key() {
     [[ ! -f $S/vault-pass.age ]]; then
     die "$S is missing its files: make vault-join (or git -C $S checkout -- .) first"
   fi
-  local rec label nopin=false
+  local rec='' label='' nopin=false
   [[ ${1:-} == --no-pin ]] && nopin=true
   if [[ -n ${RECIPIENT:-} ]]; then
     [[ $RECIPIENT =~ ^age1[a-z0-9]+$ ]] || die "RECIPIENT must be an age recipient (age1...)"
@@ -443,31 +456,60 @@ cmd_add_key() {
   else
     need age-plugin-yubikey age-plugin-yubikey
     [[ -t 0 ]] || die "run it in your own terminal (the YubiKey asks for its PIN and a touch)"
-    rec=$(age-plugin-yubikey --list 2>/dev/null | grep '^age1yubikey' | head -n 1 || true)
+    # Which plugged-in key to enrol, without asking: the first (lowest serial) whose age recipient is not in the list
+    # yet, else the first with no age slot (one is made on it), else the first (already enrolled: its stub is added).
+    release_card
+    local serial='' have mine s r
+    mine=$(age-plugin-yubikey --list 2>/dev/null |
+      awk '/Serial:/ { s = $3; sub(/,$/, "", s) } /^age1/ { print s, $0 }' | sort -n || true)
+    have=$(plugged_serials)
+    [[ -n $have ]] || have=$(awk '{ print $1 }' <<<"$mine")  # no ykman: the keys with an age slot
+    if [[ -z $have ]] && command -v ykman >/dev/null; then
+      die "no YubiKey is plugged in: plug in the one to enrol and re-run"
+    fi
+    while read -r s r; do
+      [[ -n $r ]] && ! recipients_of "$S/recipients" | grep -qxF "$r" && { serial=$s rec=$r; break; }
+    done <<<"$mine"
+    if [[ -z $serial ]]; then
+      for s in $have; do grep -q "^$s " <<<"$mine" || { serial=$s; break; }; done
+    fi
+    if [[ -z $serial && -n $mine ]]; then
+      read -r serial rec <<<"$mine"
+    fi
+    [[ $(wc -w <<<"$have") -le 1 ]] || printf 'YubiKeys plugged in: %s; enrolling %s\n' "$(paste -sd' ' - <<<"$have")" "$serial"
     if [[ -z $rec ]]; then
+      # Without ykman and with no age slot on any plugged-in key the serial is unknown: the plugin picks the key.
+      local gen=(--generate --serial "$serial") which="YubiKey $serial"
+      [[ -n $serial ]] || { gen=(--generate) which='the plugged-in YubiKey'; }
       # Firmware 5.7+ ships an AES management key the plugin cannot use: switch it to a PIN-protected TDES one first.
-      release_card
-      if command -v ykman >/dev/null && ykman piv info 2>/dev/null | grep -q 'default Management key' &&
-        ykman piv info 2>/dev/null | grep -Eq 'Management key algorithm:[[:space:]]*AES'; then
+      if command -v ykman >/dev/null && ykman --device "$serial" piv info 2>/dev/null | grep -q 'default Management key' &&
+        ykman --device "$serial" piv info 2>/dev/null | grep -Eq 'Management key algorithm:[[:space:]]*AES'; then
         printf 'This YubiKey has an AES factory management key, which age-plugin-yubikey cannot use; ykman makes a\n'
         printf 'PIN-protected TDES one (enter the PIV PIN; a new key has 123456).\n'
-        ykman piv access change-management-key -a TDES --protect \
+        ykman --device "$serial" piv access change-management-key -a TDES --protect \
           -m 010203040506070801020304050607080102030405060708 || die "ykman could not change the management key"
       fi
       if $nopin; then
-        yk "making an age key on this YubiKey: touch it when it blinks"
-        age-plugin-yubikey --generate --pin-policy never --touch-policy always >/dev/null || die "age-plugin-yubikey --generate failed"
+        yk "making an age key on $which: touch it when it blinks"
+        age-plugin-yubikey "${gen[@]}" --pin-policy never --touch-policy always >/dev/null ||
+          die "age-plugin-yubikey --generate failed"
       else
-        yk "making an age key on this YubiKey: its PIV PIN (a new key has 123456), then touch it when it blinks"
-        age-plugin-yubikey --generate >/dev/null || die "age-plugin-yubikey --generate failed (a new key's PIN is 123456)"
+        yk "making an age key on $which: its PIV PIN (a new key has 123456), then touch it when it blinks"
+        age-plugin-yubikey "${gen[@]}" >/dev/null ||
+          die "age-plugin-yubikey --generate failed (a new key's PIN is 123456)"
       fi
-      rec=$(age-plugin-yubikey --list 2>/dev/null | grep '^age1yubikey' | head -n 1 || true)
-      [[ -n $rec ]] || die "no age slot on the YubiKey after --generate"
+      mine=$(age-plugin-yubikey --list 2>/dev/null |
+        awk '/Serial:/ { s = $3; sub(/,$/, "", s) } /^age1/ { print s, $0 }' | sort -n || true)
+      while read -r s r; do
+        [[ -n $r && ( -z $serial || $s == "$serial" ) ]] && ! recipients_of "$S/recipients" | grep -qxF "$r" &&
+          { serial=$s rec=$r; break; }
+      done <<<"$mine"
+      [[ -n $rec ]] || die "no new age slot on $which after --generate"
     elif $nopin; then
       warn "this YubiKey already has an age slot; its own PIN setting stays"
     fi
     identity_stubs || die "age-plugin-yubikey listed no identity for the plugged-in key"
-    label="YubiKey $(ykman list --serials 2>/dev/null | head -n 1 || echo '?'), added $(date +%F) on $(hostname -s)"
+    label="YubiKey $serial, added $(date +%F) on $(hostname -s)"
   fi
   if recipients_of "$S/recipients" | grep -qxF "$rec"; then
     ok "already a recipient: $rec"
@@ -521,12 +563,12 @@ rotate() {
   local list=$2 helper=$TXN_DIR/helper newpass=$TXN_DIR/vault-pass.age.next
   need age age
   new_password | age -R "$list" -o "$newpass" || die "age could not encrypt the new password"
-  age_helper "$newpass" >"$helper"
+  age_helper "$newpass" "$list" >"$helper"
   chmod 700 "$helper"
   "$DISPATCH" ansible-vault rekey --new-vault-password-file "$helper" "$S/vault.yml" ||
     die "ansible-vault rekey failed (the key you remove cannot be the only one plugged in)"
   yk "checking the new password opens with a key you keep: PIV PIN if asked, then touch it when it blinks"
-  age_open "$newpass" >/dev/null || die "no plugged-in key opens the new password"
+  age_open "$newpass" "$list" >/dev/null || die "no plugged-in key opens the new password"
   cp -f "$newpass" "$S/vault-pass.age"
   cp -f "$list" "$S/recipients"
   commit_push "$1"
@@ -564,7 +606,7 @@ cmd_init() {
   new_password | seal_password
   cp -f -- "$VAULT" "$S/vault.yml" && chmod 600 "$S/vault.yml"
   local helper=$TXN_DIR/helper
-  age_helper "$S/vault-pass.age" >"$helper"
+  age_helper "$S/vault-pass.age" "$S/recipients" >"$helper"
   chmod 700 "$helper"
   printf 'The YubiKey is needed four times; each time a ">>> YubiKey:" line (with a bell) says what to do:\n'
   printf '  1. touch: the current vault password\n'
