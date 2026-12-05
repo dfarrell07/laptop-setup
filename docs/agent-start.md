@@ -36,6 +36,8 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
   `AGENT_DATA_GROUP` (`--group`, unless delegate only guessed, for auto or personal), `AGENT_START_DEPTH=1`, `AGENT_START_SESSION`,
   `AGENT_RESULT_FILE` and, for Claude, `AGENT_REPORT_TO`. Nothing else from the caller or the tmux server: no other account's variables, no
   `DELEGATE_DEPTH` (a started session is a root, so it may delegate) and no caller session or messaging variables.
+  `claude/personal` sessions run with `ENABLE_CLAUDEAI_MCP_SERVERS=false`, as the manager does: the account's claude.ai
+  connectors (mail, calendar, travel and the like) added 5.1k tokens to every turn (measured December 2026).
 - **Mode:** an explicit flag, default `auto`: Claude `--permission-mode auto`; Codex `--approve-for-me` (its reviewer
   answers approval requests, in the `workspace-write` sandbox, which has no network by default), or `read-only`
   (`--sandbox read-only --ask-for-approval never`); agy `--mode=auto`. `--mode bypass` (the owner's launcher flags)
