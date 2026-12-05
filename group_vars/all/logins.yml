@@ -40,6 +40,19 @@ _logins_acli_enabled: "{{ acli_site | default('') | length > 0 }}"
 _logins_agy_enabled: "{{ antigravity_enabled | default(true) }}"
 _logins_codex_enabled: "{{ codex_enabled | default(true) }}"
 _logins_personal2_enabled: "{{ claude_personal2_instance_enabled | default(true) }}"
+_logins_codex_personal2_enabled: "{{ codex_enabled | default(true) | bool and codex_personal2_enabled | default(false) | bool }}"
+_logins_agy_personal2_enabled: >-
+  {{ antigravity_enabled | default(true) | bool and antigravity_personal2_enabled | default(false) | bool }}
+_logins_machine_registry_enabled: >-
+  {{ containers_macos_machine_enabled | default(true) | bool
+     and 'registry.redhat.io' in containers_macos_machine_registries | default([]) }}
+# `podman machine ssh` with a command has no terminal, so podman login in the VM cannot prompt: zsh prompts here and
+# the token reaches the VM only over stdin (print is a builtin, so it is never in argv).
+_logins_machine_registry_manual: >-
+  read -r 'u?registry.redhat.io username: ' && read -rs 'p?registry.redhat.io token: ' && echo &&
+  print -r -- "$p" | SSH_AUTH_SOCK= podman machine ssh
+  {{ containers_macos_machine_name | default('podman-machine-default') | quote }}
+  "sudo podman login --authfile /root/.config/containers/auth.json --username ${(qq)u} --password-stdin registry.redhat.io"
 _logins_ci_connection: >-
   {{ dict(server=dotfiles_ci_api_url, registries=dotfiles_ci_registries,
           kubeconfig=ansible_facts['user_dir'] ~ '/.kube/ci-config')
@@ -124,6 +137,16 @@ _logins_catalog:
     lasts: provider-managed OAuth refresh; exact lifetime not exposed
     refreshable: false
     when: {var: _logins_codex_enabled}
+  - name: codex-personal2
+    title: Codex second personal account (oper2)
+    kind: codex
+    args: {config_dir: "{{ codex_personal2_config_dir | default(ansible_facts['user_dir'] ~ '/.codex-personal2') }}"}
+    fix: >-
+      CODEX_HOME={{ codex_personal2_config_dir | default(ansible_facts['user_dir'] ~ '/.codex-personal2')
+      | regex_replace('^~(?=/|$)', ansible_facts['user_dir']) | quote }} codex login
+    lasts: provider-managed OAuth refresh; exact lifetime not exposed
+    refreshable: false
+    when: {profile: [personal], var: _logins_codex_personal2_enabled}
   - name: konflux
     title: Konflux
     kind: oc
@@ -161,6 +184,22 @@ _logins_catalog:
     lasts: registry service-account token, until revoked
     refreshable: false
     when: {profile: [work]}
+  # Root's podman inside the macOS podman machine, which rootful pulls and builds use; the host client's login above
+  # does not reach it. The vault login is the containers role's (roles/containers/tasks/macos.yml).
+  - name: registry-redhat-machine
+    title: Red Hat registry in the podman machine (root)
+    kind: podman-machine-registry
+    args:
+      registry: registry.redhat.io
+      machine: "{{ containers_macos_machine_name | default('podman-machine-default') }}"
+      timeout: 60
+    fix: >-
+      {{ ('make -C ' ~ (playbook_dir | quote) ~ ' containers')
+      if 'registry.redhat.io' in (registry_tokens | default([]) | map(attribute='registry') | list)
+      else _logins_machine_registry_manual }}
+    lasts: registry service-account token, until revoked
+    refreshable: false
+    when: {os: [Darwin], var: _logins_machine_registry_enabled}
   - name: gcloud-adc
     title: Google ADC for Vertex (cwork)
     kind: gcloud-adc
@@ -178,3 +217,16 @@ _logins_catalog:
     lasts: until revoked
     refreshable: false
     when: {var: _logins_agy_enabled}
+  # gper2: a second Antigravity home on Linux, its login kept out of the desktop keyring by a null session bus
+  - name: agy-personal2
+    title: Antigravity second personal account (gper2; finish sign-in in the browser)
+    kind: agy
+    args: {config_dir: "{{ ansible_facts['user_dir'] }}/.gemini-per2", timeout: 60, isolated_keyring: true}
+    fix: >-
+      mkdir -p {{ (ansible_facts['user_dir'] ~ '/.gemini-per2') | quote }} &&
+      chmod 700 {{ (ansible_facts['user_dir'] ~ '/.gemini-per2') | quote }} &&
+      DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null agy {{ ('--gemini_dir=' ~ ansible_facts['user_dir'] ~ '/.gemini-per2') | quote }}
+      {{ dotfiles_gemini_launcher_args | map('quote') | join(' ') }}
+    lasts: until revoked
+    refreshable: false
+    when: {os: [Linux], profile: [personal], var: _logins_agy_personal2_enabled}

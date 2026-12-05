@@ -367,6 +367,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   system_logind_idle_sec: 900           (roles/system/defaults) — seconds idle before logind locks screen
 #   containers_macos_machine_enabled: true  (roles/containers/defaults) — macOS: podman machine VM, started at login;
 #     size at creation with containers_macos_machine_cpus / _memory_mb / _disk_gb (4 / 4096 / 60)
+#   containers_macos_machine_registries: [registry.redhat.io] on work, [] on personal  (group_vars/all/vars.yml) —
+#     macOS: vault registries (registry_tokens) root inside the podman machine logs in to, for rootful pulls and builds
 #   containers_docker_config_link: true  (roles/containers/defaults) — Linux: link ~/.docker/config.json to the Podman
 #     auth file after registry login, so oc image extract and SRM preflight see it; preserve existing Docker configs
 #   containers_log_driver: k8s-file  (roles/containers/defaults) — log driver (global; set for kind compatibility)

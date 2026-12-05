@@ -109,6 +109,71 @@
       retries: 30
       delay: 10
 
+    # Root's podman in the machine pulls for rootful builds (bootc-image-builder): log it in to the vault registries
+    # listed in containers_macos_machine_registries, as the Linux tasks in main.yml do for the user. The login goes to
+    # /root/.config/containers/auth.json, which persists across VM restarts (/run/containers/0 does not) and which
+    # podman also reads. The token goes only over stdin; a login under the right username is left alone.
+    - name: Podman machine registry logins (macOS)
+      block:
+        - name: Log root in the podman machine in to vault registries (macOS)
+          ansible.builtin.command:
+            argv:
+              - "{{ containers_podman_bin }}"
+              - machine
+              - ssh
+              - "{{ containers_macos_machine_name }}"
+              - >-
+                a=/root/.config/containers/auth.json;
+                [ "$(sudo podman login --authfile $a --get-login {{ item.registry | quote }} </dev/null 2>/dev/null)" =
+                {{ item.username | quote }} ] && exit 0;
+                sudo podman login --authfile $a --username {{ item.username | quote }} --password-stdin
+                {{ item.registry | quote }} >/dev/null && echo changed
+            stdin: "{{ item.token }}"
+          environment:
+            SSH_AUTH_SOCK: ""
+          timeout: 120
+          register: _containers_machine_login
+          changed_when: "'changed' in _containers_machine_login.stdout"
+          failed_when: false  # each registry is tried; failures are warned below
+          loop: "{{ registry_tokens | default([]) | selectattr('registry', 'in', containers_macos_machine_registries) | list }}"
+          loop_control:
+            label: "{{ item.registry }}"
+          no_log: true
+
+        # each result's item holds the token: keep only the registry, rc and stderr before printing anything
+        - name: Collect failed podman machine registry logins (macOS)
+          ansible.builtin.set_fact:
+            _containers_machine_login_failures: >-
+              {{ _containers_machine_login_failures | default([])
+                 + [{'registry': item.item.registry, 'rc': item.rc,
+                     'stderr': item.stderr | default('') | trim | truncate(300)}] }}
+          loop: "{{ _containers_machine_login.results }}"
+          when: item.rc | default(0) != 0
+          no_log: true
+
+        - name: Warn about podman machine registry logins that failed (macOS)
+          ansible.builtin.debug:
+            msg: >-
+              WARNING: root in the podman machine is not logged in to {{ item.registry }}
+              (rc={{ item.rc }}: {{ item.stderr }}). Check the vault token, then retry with make containers.
+          loop: "{{ _containers_machine_login_failures | default([]) }}"
+          loop_control:
+            label: "{{ item.registry }}"
+      # a VM that does not answer within the timeout must not stop the rest of the chunk
+      rescue:
+        - name: Warn that a podman machine registry login failed (macOS)
+          ansible.builtin.debug:
+            msg: >-
+              WARNING: root in the podman machine could not log in to every registry in containers_macos_machine_registries
+              (machine not answering, or a wrong vault token). Retry with make containers once podman machine ssh works.
+
+    - name: Note podman machine registries with no vault token (macOS)
+      ansible.builtin.debug:
+        msg: >-
+          {{ item }} is in containers_macos_machine_registries but not in the vault's registry_tokens: add it to the
+          vault, or log in by hand (relogin registry-redhat-machine prompts for registry.redhat.io)
+      loop: "{{ containers_macos_machine_registries | difference(registry_tokens | default([]) | map(attribute='registry') | list) }}"
+
     - name: Ensure LaunchAgents and log directories exist (macOS)
       ansible.builtin.file:
         path: "{{ item }}"

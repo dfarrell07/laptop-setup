@@ -178,6 +178,10 @@ containers_registries: >-
 
 # macOS podman machine: the containers role creates it; the dotfiles zshenv points DOCKER_HOST at its API socket.
 containers_macos_machine_name: podman-machine-default
+# Vault registries (registry_tokens) that root inside the macOS podman machine logs in to, for rootful pulls and
+# builds in the VM (containers role); logins checks registry.redhat.io there. Work by default; a personal Mac that
+# builds Red Hat images opts in from config.yml.
+containers_macos_machine_registries: "{{ ['registry.redhat.io'] if profile | default('work') == 'work' else [] }}"
 
 # Repo roots the agent CLIs trust without asking "trust this folder?" (Claude Code projects in .claude.json, Codex
 # [projects] trust_level, Antigravity trustedWorkspaces). Trust lets a repo's own agent config (hooks, MCP servers,
