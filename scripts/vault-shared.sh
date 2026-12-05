@@ -6,7 +6,7 @@
 #   vault-pass.age  that password, encrypted with age to every enrolled YubiKey (age-plugin-yubikey, PIV)
 #   recipients      the enrolled keys' public age recipients
 #
-# group_vars/all/vault.yml stays the working copy every play and check reads; this script keeps it in step with the
+# The resolved local vault is the working copy; this script keeps it in step with the
 # shared one. scripts/vault-pass.sh becomes `age -d` of vault-pass.age (a YubiKey PIN and touch). Any enrolled key
 # opens the vault on any machine; dropping a key is a recipients change plus a new password, nothing to reprogram.
 #
@@ -15,7 +15,7 @@
 #   add-key [--no-pin]   enrol the plugged-in YubiKey (--no-pin: a spare opened by touch alone); RECIPIENT=age1...
 #                        adds a recipient enrolled elsewhere instead
 #   remove-key RECIPIENT drop a recipient and re-encrypt a NEW password (the old one stays in git history)
-#   pull                 fetch the shared vault into group_vars/all/vault.yml
+#   pull                 fetch the shared vault into the local working copy
 #   edit | view          edit (then commit and push) or view the shared vault
 #   acli-token           set vault_acli_api_token (asked for, never echoed), then commit and push
 #   drive-token ACCOUNT CONF  set vault_drive_tokens.ACCOUNT from rclone's CONF (never echoed), then commit and push
@@ -31,7 +31,9 @@ set -euo pipefail
 export GIT_PAGER=cat
 cd "$(dirname "$0")/.."
 
-VAULT=group_vars/all/vault.yml
+# shellcheck source=scripts/vault-path.sh
+. scripts/vault-path.sh
+VAULT=$(vault_path) || exit 1
 PASS_SH=scripts/vault-pass.sh
 DISPATCH=scripts/verify-ansible-args.sh
 MARK='# laptop-setup shared vault helper (scripts/vault-shared.sh)'
@@ -405,13 +407,13 @@ commit_push() {
 }
 
 install_local() {
+  # Refuse before changing either the helper or the working copy when protection cannot be set.
+  git update-index --skip-worktree -- "$VAULT" || die "cannot mark $VAULT skip-worktree; shared vault not installed"
   # A shared-vault helper written by an older version of this script is brought up to date (it holds no secret).
   if active && [[ $(helper_text) != "$(cat "$PASS_SH")" ]]; then
     write_helper
     ok "scripts/vault-pass.sh updated to this version"
   fi
-  # skip-worktree first, so the encrypted vault is never a change git would stage (SECURITY.md)
-  git update-index --skip-worktree -- "$VAULT" 2>/dev/null || true
   if ! cmp -s "$S/vault.yml" "$VAULT"; then
     cp -f -- "$S/vault.yml" "$VAULT.shared.tmp" && chmod 600 "$VAULT.shared.tmp" && mv -f -- "$VAULT.shared.tmp" "$VAULT"
     ok "$VAULT updated from the shared vault"

@@ -13,7 +13,9 @@ set -euo pipefail
 # SECURITY: ansible-vault runs vault-pass.sh, which prints the vault password; never trace it.
 { set +x; } 2>/dev/null
 cd "$(dirname "$0")/.."
-VAULT=group_vars/all/vault.yml
+# shellcheck source=scripts/vault-path.sh
+. scripts/vault-path.sh
+VAULT=$(vault_path) || exit 1
 PASS_SH=scripts/vault-pass.sh
 DISPATCH=scripts/verify-ansible-args.sh
 die() { printf '\033[0;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
@@ -61,15 +63,16 @@ FROM=${FROM%/}
 if [[ -e $FROM ]]; then
   src=$FROM
   if [[ -d $FROM ]]; then
-    # a checkout or a copied folder has vault.yml at the top; a make backup directory holds
-    # <repo path>/group_vars/all/vault.yml
+    # Accept a plain vault folder, either checkout layout, or either layout inside a backup.
+    vault_paths_safe "$FROM" || exit 1
     found=()
     [[ ! -f $FROM/vault.yml ]] || found+=("$FROM/vault.yml")
     while IFS= read -r f; do found+=("$f"); done < <(
-      find "$FROM" -maxdepth 6 -type f -path '*/group_vars/all/vault.yml' 2>/dev/null)
+      find "$FROM" -maxdepth 6 -type f \( -path '*/group_vars/all/vault.yml' -o -path '*/secrets/vault.yml' \) 2>/dev/null)
     [[ ${#found[@]} -eq 1 ]] || die "expected exactly one vault.yml under $FROM, found ${#found[@]}: give the file itself"
     src=${found[0]}
   fi
+  vault_no_symlinks "$src" || exit 1
   cat -- "$src" >"$tmp" || die "cannot read $src"
 elif [[ $FROM == *:* ]]; then
   printf 'Copying %s over SSH...\n' "$FROM"

@@ -4,6 +4,7 @@ import base64
 import hashlib
 import importlib.util
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+fixture_vault = runpy.run_path(str(ROOT / 'scripts/vault-test-fixture.py'))['fixture_vault']
 VAULT_BIN = ROOT / '.venv/bin/ansible-vault'
 PRIVATE = '-----BEGIN OPENSSH PRIVATE KEY-----\nZmFrZS1wcml2YXRlLWtleQ==\n-----END OPENSSH PRIVATE KEY-----\n'
 PUB_TYPE = 'sk-ssh-ed25519@openssh.com'
@@ -33,6 +35,8 @@ REGISTRY = {'registry': 'registry.example.test:5000', 'username': 'private-user@
 
 @unittest.skipUnless(VAULT_BIN.exists(), 'no dev venv (make bootstrap)')
 class VaultMerge(unittest.TestCase):
+    VAULT = 'group_vars/all/vault.yml'
+
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir, True)
@@ -44,7 +48,7 @@ class VaultMerge(unittest.TestCase):
         self.password_helper.chmod(0o700)
         self.env = dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(self.password_helper),
                         PYTHONDONTWRITEBYTECODE='1')
-        self.vault = self.dir / 'vault.yml'
+        self.vault = fixture_vault(self.dir, self.VAULT)
         self.fragment = self.dir / 'fragment.yml'
         self.secret_values = [PRIVATE, 'ZmFrZS1wcml2YXRlLWtleQ==', REGISTRY['username'], REGISTRY['token'],
                               *SCALARS.values(), 'untouched-private-value']
@@ -373,9 +377,6 @@ vault_rh_git_key: ''
         shutil.copy2(python, self.dir / '.venv/bin/python3')
         env = dict(self.env, PATH=str(self.dir / 'bin') + os.pathsep + os.environ['PATH'],
                    TEST_PYTHON=sys.executable)
-        (self.dir / 'group_vars/all').mkdir(parents=True)
-        self.vault.rename(self.dir / 'group_vars/all/vault.yml')
-        self.vault = self.dir / 'group_vars/all/vault.yml'
         self.fragment = self.dir / 'fragment with spaces.yml'
         self.fragment.write_text(yaml.safe_dump(SCALARS))
         self.fragment.chmod(0o600)
@@ -424,6 +425,10 @@ vault_rh_git_key: ''
         result = self.run_script(SCALARS)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.vault.read_bytes(), before)
+
+
+class VaultMergeSecrets(VaultMerge):
+    VAULT = 'secrets/vault.yml'
 
 
 if __name__ == '__main__':

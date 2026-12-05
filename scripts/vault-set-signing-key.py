@@ -27,6 +27,22 @@ def die(message):
     sys.exit(1)
 
 
+def vault_file(path):
+    """Resolve local vault arguments through the shared Bash helper; shared-repo files stay explicit.
+
+    Calling Bash also works under Python -I without a second copy of the path/symlink policy.
+    """
+    root = Path(__file__).absolute().parent.parent
+    vault = Path(os.path.abspath(path))
+    if vault in (root / 'group_vars/all/vault.yml', root / 'secrets/vault.yml'):
+        result = subprocess.run(['bash', str(root / 'scripts/vault-path.sh'), str(root)],
+                                capture_output=True, text=True, check=False)
+        if result.returncode:
+            die(result.stderr.strip() or 'could not resolve the local vault path')
+        vault = root / result.stdout.strip()
+    return vault
+
+
 def read_key(path):
     if not path.strip():
         die('KEY is empty: give the private key file, e.g. KEY=~/.ssh/id_ed25519_sk_signing')
@@ -83,7 +99,7 @@ def update_vault(vault, values, entries, label, prepare=None, dry_run=False):
     written for it. Returns False when the vault already holds those values (nothing is written). Dies, leaving the
     vault untouched, on anything unexpected. Also used by vault-set-acli-token.py and vault-merge.py. Optional
     prepare(before) computes (values, entries) after the single decrypt; dry_run verifies the edit without writing."""
-    vault = Path(vault)
+    vault = vault_file(vault)
     raw = vault.read_bytes()
     if not raw.startswith(b'$ANSIBLE_VAULT'):
         die(f'{vault} is not encrypted: make vault-init first')

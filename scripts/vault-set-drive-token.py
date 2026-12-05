@@ -61,6 +61,7 @@ def main():
     if len(sys.argv) != 4:
         helpers.die('usage: vault-set-drive-token.py ACCOUNT CONF VAULT_FILE')
     account, conf, vault = sys.argv[1:]
+    vault = helpers.vault_file(vault)
     if not ACCOUNT_RE.match(account):
         helpers.die(f"ACCOUNT '{account}' is not a drive_sync_accounts name (a-z, 0-9, '-', starting with a letter)")
     if not Path(vault).is_file() or not Path(vault).read_bytes().startswith(b'$ANSIBLE_VAULT'):

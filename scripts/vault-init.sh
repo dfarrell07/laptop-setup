@@ -8,7 +8,9 @@ set -euo pipefail
 { set +x; } 2>/dev/null
 
 cd "$(dirname "$0")/.."
-VAULT=group_vars/all/vault.yml
+# shellcheck source=scripts/vault-path.sh
+. scripts/vault-path.sh
+VAULT=$(vault_path) || exit 1
 PASS_SH=scripts/vault-pass.sh
 DISPATCH=scripts/verify-ansible-args.sh
 KEY=$HOME/.ssh/id_ed25519_sk

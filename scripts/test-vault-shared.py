@@ -56,6 +56,8 @@ def run(cmd, cwd=None, env=None, input=None, check=True):
 @unittest.skipUnless(AGE and shutil.which('age-keygen'), 'age is not installed')
 @unittest.skipUnless((VENV_BIN / 'ansible-vault').exists(), 'no dev venv (make bootstrap)')
 class SharedVault(unittest.TestCase):
+    VAULT = 'group_vars/all/vault.yml'
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
@@ -77,8 +79,9 @@ class SharedVault(unittest.TestCase):
         """A checkout with the script, a fake dispatch wrapper and a vault encrypted with this machine's password."""
         repo = self.tmp / f'machine-{name}'
         (repo / 'scripts').mkdir(parents=True)
-        (repo / 'group_vars/all').mkdir(parents=True)
+        (repo / self.VAULT).parent.mkdir(parents=True)
         shutil.copy(SCRIPT, repo / 'scripts/vault-shared.sh')
+        shutil.copy(ROOT / 'scripts/vault-path.sh', repo / 'scripts/vault-path.sh')
         shutil.copy(ROOT / 'scripts/yubikey-lib.sh', repo / 'scripts/yubikey-lib.sh')
         shutil.copy(ROOT / 'scripts/vault-set-signing-key.py', repo / 'scripts/vault-set-signing-key.py')
         shutil.copy(ROOT / 'scripts/vault-set-acli-token.py', repo / 'scripts/vault-set-acli-token.py')
@@ -92,7 +95,7 @@ class SharedVault(unittest.TestCase):
         (repo / 'scripts/vault-pass.sh').write_text(f'#!/bin/sh\necho old-password-{name}\n')
         (repo / 'scripts/vault-pass.sh').chmod(0o700)
         (repo / 'config.yml').write_text("dotfiles_github_user: !unsafe 'tester'  # comment\n")
-        vault = repo / 'group_vars/all/vault.yml'
+        vault = repo / self.VAULT
         vault.write_text('vault_placeholder: ""\n')
         env = self.env(name, repo)
         run(['git', 'init', '-q', str(repo)], env=env)
@@ -128,8 +131,8 @@ class SharedVault(unittest.TestCase):
         return run(['bash', str(repo / 'scripts/vault-shared.sh'), *args], cwd=repo,
                    env=dict(self.env(name, repo), **extra), check=check)
 
-    def view(self, name, repo, path='group_vars/all/vault.yml'):
-        return run([str(VENV_BIN / 'ansible-vault'), 'view', path], cwd=repo, env=self.env(name, repo)).stdout
+    def view(self, name, repo, path=None):
+        return run([str(VENV_BIN / 'ansible-vault'), 'view', path or self.VAULT], cwd=repo, env=self.env(name, repo)).stdout
 
     def init_a(self):
         a = self.machine('a', 'vault_codex_api_key: secret-a\n')
@@ -195,17 +198,17 @@ class SharedVault(unittest.TestCase):
         a = self.init_a()
         secrets = self.tmp / 'secrets-a'
         self.assertIn('secret-a', self.view('a', a))
-        self.assertEqual((a / 'group_vars/all/vault.yml').read_bytes(), (secrets / 'vault.yml').read_bytes())
+        self.assertEqual((a / self.VAULT).read_bytes(), (secrets / 'vault.yml').read_bytes())
         helper = (a / 'scripts/vault-pass.sh').read_text()
         self.assertIn('yk_wait_ids', helper)
         self.assertIn('age -d -i -', helper)
         self.assertNotIn('old-password', helper)
-        self.assertEqual((a / 'group_vars/all/vault.yml').stat().st_mode & 0o777, 0o600)
+        self.assertEqual((a / self.VAULT).stat().st_mode & 0o777, 0o600)
         pushed = run(['git', f'--git-dir={self.remote}', 'ls-tree', '--name-only', 'main']).stdout.split()
         self.assertEqual(sorted(pushed), ['.gitattributes', 'README.md', 'recipients', 'vault-pass.age', 'vault.yml'])
         # Nothing but ciphertext is pushed: no password file, and the vault is still a vault.
         self.assertTrue((secrets / 'vault.yml').read_text().startswith('$ANSIBLE_VAULT'))
-        self.assertTrue((a / 'group_vars/all/vault.yml.pre-shared').exists())
+        self.assertTrue((a / (self.VAULT + '.pre-shared')).exists())
 
     def test_join_with_a_plaintext_stub_then_edit_reaches_the_other_machine(self):
         a = self.init_a()
@@ -213,7 +216,7 @@ class SharedVault(unittest.TestCase):
         b = self.machine('b', None)  # never ran vault-init: the plaintext stub
         self.shared('b', b, 'join')
         self.assertIn('secret-a', self.view('b', b))
-        self.assertFalse((b / 'group_vars/all/vault.yml.pre-shared').exists())  # the stub is not kept as a vault
+        self.assertFalse((b / (self.VAULT + '.pre-shared')).exists())  # the stub is not kept as a vault
         self.shared('a', a, 'edit')
         self.shared('b', b, 'pull')
         self.assertIn('vault_codex_api_key: edited', self.view('b', b))
@@ -377,11 +380,11 @@ class SharedVault(unittest.TestCase):
         a = self.init_a()
         self.shared('a', a, 'add-key', RECIPIENT=self.keys['b'][1])
         b = self.machine('b', 'vault_only_on_b: x\n')
-        own = (b / 'group_vars/all/vault.yml').read_bytes()
+        own = (b / self.VAULT).read_bytes()
         self.shared('b', b, 'join')
         self.shared('a', a, 'edit')
         self.shared('b', b, 'join')
-        self.assertEqual((b / 'group_vars/all/vault.yml.pre-shared').read_bytes(), own)
+        self.assertEqual((b / (self.VAULT + '.pre-shared')).read_bytes(), own)
 
     def snapshot(self, name):
         secrets = self.tmp / f'secrets-{name}'
@@ -596,12 +599,12 @@ class SharedVault(unittest.TestCase):
         shim = self.tmp / 'no-ykman'
         shim.mkdir()
         for d in os.environ['PATH'].split(os.pathsep):
-            if not os.path.isdir(d) or d in ('/usr/bin', '/bin', '/usr/sbin', '/sbin'):
+            if not os.path.isdir(d):
                 continue
             for name in os.listdir(d):
                 if name != 'ykman' and not (shim / name).exists() and os.access(os.path.join(d, name), os.X_OK):
                     (shim / name).symlink_to(os.path.join(d, name))
-        path = f'{plugin}:{VENV_BIN}:{shim}:/usr/bin:/bin:/usr/sbin:/sbin'
+        path = f'{plugin}:{shim}'
         bash = '/bin/bash' if os.path.exists('/bin/bash') else 'bash'
         primary, secondary = pty.openpty()
         self.addCleanup(os.close, primary)
@@ -971,6 +974,10 @@ class SharedVault(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('is not encrypted here', result.stderr)
         self.assertEqual((a / 'scripts/vault-pass.sh').read_text(), before)
+
+
+class SharedVaultSecrets(SharedVault):
+    VAULT = 'secrets/vault.yml'
 
 
 if __name__ == '__main__':

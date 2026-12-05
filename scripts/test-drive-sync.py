@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import runpy
 import plistlib
 import re
 from pathlib import Path
@@ -15,6 +16,7 @@ import unittest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+fixture_vault = runpy.run_path(str(ROOT / 'scripts/vault-test-fixture.py'))['fixture_vault']
 ANSIBLE = ROOT / '.venv/bin/ansible-playbook'
 if not ANSIBLE.exists():
     ANSIBLE = Path(shutil.which('ansible-playbook'))
@@ -649,6 +651,8 @@ class RoleTests(unittest.TestCase):
 @unittest.skipUnless((ROOT / '.venv/bin/ansible-vault').exists(), 'no dev venv (make bootstrap)')
 class VaultDriveTokenTests(unittest.TestCase):
     """scripts/vault-set-drive-token.py (make vault-drive-token): a throwaway vault and a fake vault-pass.sh."""
+
+    VAULT = 'group_vars/all/vault.yml'
     TOKEN = '{"access_token":"ya29.x","token_type":"Bearer","refresh_token":"1//0secret","expiry":"2026-12-02T10:00:00Z"}'
 
     def setUp(self):
@@ -659,7 +663,7 @@ class VaultDriveTokenTests(unittest.TestCase):
             shutil.copy(ROOT / 'scripts' / name, self.dir / 'scripts' / name)
         (self.dir / 'scripts/vault-pass.sh').write_text('#!/bin/sh\necho test-password\n')
         (self.dir / 'scripts/vault-pass.sh').chmod(0o700)
-        self.vault = self.dir / 'vault.yml'
+        self.vault = fixture_vault(self.dir, self.VAULT)
         self.vault.write_text("vault_ssh_auth_key: 'keep-me'\nvault_drive_tokens:\n  partner: '{\"refresh_token\":\"p\"}'\n")
         self.env = dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(self.dir / 'scripts/vault-pass.sh'))
         subprocess.run([str(ROOT / '.venv/bin/ansible-vault'), 'encrypt', str(self.vault)], env=self.env, check=True,
@@ -719,7 +723,7 @@ class VaultDriveTokenTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         # make -n is refused in this repository: read the recipe instead
         recipe = re.search(r'(?ms)^vault-drive-token:.*?\n\n', (ROOT / 'Makefile').read_text()).group(0)
-        self.assertIn('scripts/vault-set-drive-token.py "$$ACCOUNT" "$$CONF" group_vars/all/vault.yml', recipe)
+        self.assertIn('scripts/vault-set-drive-token.py "$$ACCOUNT" "$$CONF" "$$vault"', recipe)
         self.assertIn('vault-shared.sh drive-token "$$ACCOUNT" "$$CONF"', recipe)  # the shared vault: published
         self.assertIn('[ $$rc -eq 3 ] && rc=0', recipe)  # already in the vault is not an error
         shared = (ROOT / 'scripts/vault-shared.sh').read_text()
@@ -778,6 +782,10 @@ class RealToolTests(unittest.TestCase):
             (src / 'proj/sub/.pulled').mkdir(parents=True)  # nested .pulled is pushed, so it is scanned
             (src / 'proj/sub/.pulled/t.txt').write_text(f'token = "{token}"\n')
             self.assertEqual(subprocess.run(scan, capture_output=True, text=True).returncode, 1)
+
+
+class VaultDriveTokenSecrets(VaultDriveTokenTests):
+    VAULT = 'secrets/vault.yml'
 
 
 if __name__ == '__main__':

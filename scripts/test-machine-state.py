@@ -442,6 +442,7 @@ class StateFileTests(unittest.TestCase):
     def test_shared_inputs_and_exclusions(self):
         for path in ('common/new/subtask.yml', 'site.yml', 'group_vars/all/new.yml', 'ansible.cfg',
                      'collections-dist/nested/archive', 'group_vars/all/rollout.yml', 'group_vars/all/vault.yml',
+                     'secrets/vault.yml',
                      'group_vars/all/nested/private.yml'):
             with self.subTest(path=path):
                 self.stamp()
@@ -451,7 +452,7 @@ class StateFileTests(unittest.TestCase):
                     stream.write('# fixture\n')
                 self.commit()
                 row = self.report()['chunks'][0]
-                shared = path not in ('group_vars/all/rollout.yml', 'group_vars/all/vault.yml',
+                shared = path not in ('group_vars/all/rollout.yml', 'group_vars/all/vault.yml', 'secrets/vault.yml',
                                       'group_vars/all/nested/private.yml')
                 self.assertEqual(row['state'], 'DIRTY' if shared else 'UNKNOWN')
                 if shared:

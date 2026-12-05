@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """scripts/vault-set-signing-key.py (make vault-signing-key): a throwaway vault, fake key files, a fake vault-pass.sh."""
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+fixture_vault = runpy.run_path(str(ROOT / 'scripts/vault-test-fixture.py'))['fixture_vault']
 SCRIPT = ROOT / 'scripts/vault-set-signing-key.py'
 VAULT_BIN = ROOT / '.venv/bin/ansible-vault'
 PRIVATE = '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\nZmFrZQ==\n-----END OPENSSH PRIVATE KEY-----\n'
@@ -19,6 +21,8 @@ PUBLIC = 'sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29t si
 
 @unittest.skipUnless(VAULT_BIN.exists(), 'no dev venv (make bootstrap)')
 class VaultSigningKey(unittest.TestCase):
+    VAULT = 'group_vars/all/vault.yml'
+
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir, True)
@@ -26,7 +30,7 @@ class VaultSigningKey(unittest.TestCase):
         shutil.copy(SCRIPT, self.dir / 'scripts/vault-set-signing-key.py')
         (self.dir / 'scripts/vault-pass.sh').write_text('#!/bin/sh\necho test-password\n')
         (self.dir / 'scripts/vault-pass.sh').chmod(0o700)
-        self.vault = self.dir / 'vault.yml'
+        self.vault = fixture_vault(self.dir, self.VAULT)
         # The mistake this target replaces: paths pasted where the key contents belong.
         self.vault.write_text("vault_ssh_auth_key: 'keep-me'\n"
                               "vault_ssh_signing_key: /home/me/.ssh/id_ed25519_sk_signing\n"
@@ -47,6 +51,25 @@ class VaultSigningKey(unittest.TestCase):
         out = subprocess.run([str(VAULT_BIN), 'view', str(self.vault)], env=self.env, check=True, capture_output=True,
                              text=True)
         return yaml.safe_load(out.stdout)
+
+    def test_ambiguous_and_symlinked_local_vaults_are_refused_before_decryption(self):
+        other_name = 'secrets/vault.yml' if self.VAULT.startswith('group_vars') else 'group_vars/all/vault.yml'
+        other = self.dir / other_name
+        other.parent.mkdir(parents=True, exist_ok=True)
+        other.write_bytes(self.vault.read_bytes())
+        helper = self.dir / 'scripts/vault-pass.sh'
+        touched = self.dir / 'unexpected-touch'
+        helper.write_text('#!/bin/sh\ntouch unexpected-touch\nexit 99\n')
+        result = self.run_script()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('both vault paths', result.stderr)
+        self.assertFalse(touched.exists())
+        other.unlink()
+        other.symlink_to(self.vault)
+        result = self.run_script()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('symlink', result.stderr)
+        self.assertFalse(touched.exists())
 
     def test_sets_both_entries_and_keeps_the_rest(self):
         result = self.run_script()
@@ -111,6 +134,10 @@ class VaultSigningKey(unittest.TestCase):
         result = self.run_script(key=' ')
         self.assertIn('KEY is empty', result.stderr)
         self.assertNotIn('Traceback', result.stderr)
+
+class VaultSigningKeySecrets(VaultSigningKey):
+    VAULT = 'secrets/vault.yml'
+
 
 if __name__ == '__main__':
     unittest.main()

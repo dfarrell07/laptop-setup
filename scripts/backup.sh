@@ -32,7 +32,10 @@ if [[ -n "$GITHUB_USER" && ! "$GITHUB_USER" =~ ^[a-zA-Z0-9_-]+$ ]]; then
 fi
 
 # Refuse before creating any snapshot directory so an abort leaves no partial backup.
-_vault_yml="${SCRIPT_DIR}/../group_vars/all/vault.yml"
+# shellcheck source=scripts/vault-path.sh
+. "$SCRIPT_DIR/vault-path.sh"
+_vault_rel=$(vault_path "$SCRIPT_DIR/..") || exit 1
+_vault_yml="$SCRIPT_DIR/../$_vault_rel"
 # shellcheck disable=SC2016  # Intentional: literal $ANSIBLE_VAULT header
 if [[ -f "$_vault_yml" ]] && ! head -1 "$_vault_yml" | grep -q '^\$ANSIBLE_VAULT'; then
   if ! python3 -I "$SCRIPT_DIR/verify-vault-stub.py" < "$_vault_yml"; then
@@ -216,7 +219,7 @@ if [[ "$_repo_dir" == "$HOME/"* ]]; then
   _repo_rel="${_repo_dir#"$HOME/"}"
   OPTIONAL_FILES+=(
     "$_repo_rel/config.yml" "$_repo_rel/scripts/vault-pass.sh"
-    "$_repo_rel/group_vars/all/vault.yml" "$_repo_rel/CLAUDE.local.md"
+    "$_repo_rel/$_vault_rel" "$_repo_rel/CLAUDE.local.md"
   )
 fi
 

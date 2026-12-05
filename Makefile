@@ -270,7 +270,7 @@ bootstrap: guard-not-root bootstrap-hooks
 	@echo ""
 	$(INSTALL_COLLECTIONS)
 	@# pre_flight_checks.yml requires vault.yml 0600; a umask-022 checkout leaves it 0644 until vault-init
-	@[ ! -f group_vars/all/vault.yml ] || chmod 600 group_vars/all/vault.yml
+	@vault=$$(bash scripts/vault-path.sh) || exit $$?; [ ! -f "$$vault" ] || chmod 600 "$$vault"
 	$(MAKE) npm
 	$(MAKE) hooks
 	@# make all/check/minimal need .venv for rollout.py; only status/plan/apply/verify build it themselves.
@@ -654,6 +654,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-drive-sync.py' \
 	'.venv/bin/python3 -I scripts/test-chrome.py' \
 	'.venv/bin/python3 -I scripts/test-pull.py' \
+	'.venv/bin/python3 -I scripts/test-vault-path.py' \
 	'.venv/bin/python3 -I scripts/test-laptop-migration.py' \
 	'.venv/bin/python3 -I scripts/test-claude-privacy.py' \
 	'.venv/bin/python3 -I scripts/test-agent-tmp.py' \
@@ -745,16 +746,16 @@ vault-import: guard-not-root
 # Once the shared vault is active here (docs/shared-vault.md), edit and view go through it: pull first, and an edit is
 # committed and pushed to the laptop-secrets repository for every machine.
 vault-edit:
-	@if scripts/vault-shared.sh active; then scripts/vault-shared.sh edit; else \
-	EDITOR= VISUAL= ANSIBLE_EDITOR= $(VERIFY_AND_RUN) ansible-vault edit group_vars/all/vault.yml; fi
+	@vault=$$(bash scripts/vault-path.sh) || exit $$?; if scripts/vault-shared.sh active; then scripts/vault-shared.sh edit; else \
+	EDITOR= VISUAL= ANSIBLE_EDITOR= $(VERIFY_AND_RUN) ansible-vault edit "$$vault"; fi
 
 # Fast-forward this checkout, keeping a local vault marked skip-worktree (plain git pull refuses when the stub changes)
 pull:
 	@scripts/pull.sh
 
 vault-view:
-	@if scripts/vault-shared.sh active; then scripts/vault-shared.sh view; else \
-	PAGER= ANSIBLE_PAGER= MANPAGER= SYSTEMD_PAGER= EDITOR= VISUAL= ANSIBLE_EDITOR= $(VERIFY_AND_RUN) ansible-vault view group_vars/all/vault.yml; fi
+	@vault=$$(bash scripts/vault-path.sh) || exit $$?; if scripts/vault-shared.sh active; then scripts/vault-shared.sh view; else \
+	PAGER= ANSIBLE_PAGER= MANPAGER= SYSTEMD_PAGER= EDITOR= VISUAL= ANSIBLE_EDITOR= $(VERIFY_AND_RUN) ansible-vault view "$$vault"; fi
 
 # Shared vault (docs/shared-vault.md). NOPIN, RECIPIENT and FORCE reach the script through the environment only when
 # given on the command line.
@@ -779,17 +780,17 @@ vault-pull: guard-not-root
 # KEY and KEY.pub, prints nothing secret. With the shared vault active it is committed and pushed like vault-edit.
 vault-signing-key: guard-not-root
 	@$(if $(filter command line,$(origin KEY)),,KEY="$$HOME/.ssh/id_ed25519_sk_signing" )\
-	sh -c 'if scripts/vault-shared.sh active; then exec scripts/vault-shared.sh signing-key "$$KEY"; fi; \
+	sh -c 'vault=$$(bash scripts/vault-path.sh) || exit $$?; if scripts/vault-shared.sh active; then exec scripts/vault-shared.sh signing-key "$$KEY"; fi; \
 	py=$$(command -v python3); "$$py" -I -c "import ansible" 2>/dev/null || py=.venv/bin/python3; \
-	"$$py" -I scripts/vault-set-signing-key.py "$$KEY" group_vars/all/vault.yml; rc=$$?; [ $$rc -eq 3 ] && rc=0; exit $$rc'
+	"$$py" -I scripts/vault-set-signing-key.py "$$KEY" "$$vault"; rc=$$?; [ $$rc -eq 3 ] && rc=0; exit $$rc'
 
 # Append this machine's YubiKey SSH public keys (~/.ssh/id_ed25519_sk*.pub from make ssh-keys) that the vault's
 # vault_ssh_auth_key_pub lacks, so every machine's authorized_keys takes them; public keys only, nothing removed. With
 # the shared vault active it is committed and pushed like vault-edit.
 vault-ssh-auth-keys: guard-not-root
-	@sh -c 'if scripts/vault-shared.sh active; then exec scripts/vault-shared.sh ssh-auth-keys "$$HOME/.ssh"; fi; \
+	@sh -c 'vault=$$(bash scripts/vault-path.sh) || exit $$?; if scripts/vault-shared.sh active; then exec scripts/vault-shared.sh ssh-auth-keys "$$HOME/.ssh"; fi; \
 	py=$$(command -v python3); "$$py" -I -c "import ansible" 2>/dev/null || py=.venv/bin/python3; \
-	"$$py" -I scripts/vault-set-ssh-auth-keys.py "$$HOME/.ssh" group_vars/all/vault.yml; rc=$$?; [ $$rc -eq 3 ] && rc=0; exit $$rc'
+	"$$py" -I scripts/vault-set-ssh-auth-keys.py "$$HOME/.ssh" "$$vault"; rc=$$?; [ $$rc -eq 3 ] && rc=0; exit $$rc'
 
 # Copy the Drive token `drive-sync auth ACCOUNT` stored in ~/.config/rclone/drive-sync.conf (CONF=...) into the vault as
 # vault_drive_tokens.ACCOUNT, printing nothing secret; make apply CHUNK=drive_sync then seeds it on machines that have
@@ -797,24 +798,24 @@ vault-ssh-auth-keys: guard-not-root
 vault-drive-token: guard-not-root
 	@[ "$(origin ACCOUNT)" = "command line" ] && [ -n "$$ACCOUNT" ] || { echo "usage: make vault-drive-token ACCOUNT=<account> [CONF=~/.config/rclone/drive-sync.conf]" >&2; exit 2; }
 	@$(if $(filter command line,$(origin CONF)),,CONF="$$HOME/.config/rclone/drive-sync.conf" )\
-	sh -c 'if scripts/vault-shared.sh active; then exec scripts/vault-shared.sh drive-token "$$ACCOUNT" "$$CONF"; fi; \
+	sh -c 'vault=$$(bash scripts/vault-path.sh) || exit $$?; if scripts/vault-shared.sh active; then exec scripts/vault-shared.sh drive-token "$$ACCOUNT" "$$CONF"; fi; \
 	py=$$(command -v python3); "$$py" -I -c "import ansible" 2>/dev/null || py=.venv/bin/python3; \
-	"$$py" -I scripts/vault-set-drive-token.py "$$ACCOUNT" "$$CONF" group_vars/all/vault.yml; rc=$$?; [ $$rc -eq 3 ] && rc=0; exit $$rc'
+	"$$py" -I scripts/vault-set-drive-token.py "$$ACCOUNT" "$$CONF" "$$vault"; rc=$$?; [ $$rc -eq 3 ] && rc=0; exit $$rc'
 
 # Merge a mode-0600 plaintext fragment without displaying private values. Shared-vault edits use vault-edit instead.
 vault-merge: guard-not-root
 	@[ "$(origin FILE)" = "command line" ] && [ -n "$$FILE" ] || { echo "usage: make vault-merge FILE=<path> [FORCE=1] [DRY_RUN=1] [ADD_AUTH_KEYS=1]" >&2; exit 2; }
-	@sh -c 'if scripts/vault-shared.sh active; then echo "ERROR: shared vault is active; use make vault-edit" >&2; exit 1; fi; \
+	@sh -c 'vault=$$(bash scripts/vault-path.sh) || exit $$?; if scripts/vault-shared.sh active; then echo "ERROR: shared vault is active; use make vault-edit" >&2; exit 1; fi; \
 	py=$$(command -v python3); "$$py" -I -c "import ansible" 2>/dev/null || py=.venv/bin/python3; \
-	"$$py" -I scripts/vault-merge.py "$$FILE" group_vars/all/vault.yml $(if $(filter 1,$(FORCE)),--force) $(if $(filter 1,$(DRY_RUN)),--dry-run) $(if $(filter 1,$(ADD_AUTH_KEYS)),--add-auth-keys); \
+	"$$py" -I scripts/vault-merge.py "$$FILE" "$$vault" $(if $(filter 1,$(FORCE)),--force) $(if $(filter 1,$(DRY_RUN)),--dry-run) $(if $(filter 1,$(ADD_AUTH_KEYS)),--add-auth-keys); \
 	rc=$$?; [ $$rc -eq 3 ] && rc=0; exit $$rc'
 
 # Store an Atlassian API token in the vault (asked for with echo off, never printed), then log acli in with it. With the
 # shared vault active it is committed and pushed like vault-edit. Exit 3 from the helper: the vault already held it.
 acli-token: guard-not-root
-	@sh -c 'if scripts/vault-shared.sh active; then scripts/vault-shared.sh acli-token || exit $$?; else \
+	@sh -c 'vault=$$(bash scripts/vault-path.sh) || exit $$?; if scripts/vault-shared.sh active; then scripts/vault-shared.sh acli-token || exit $$?; else \
 	py=$$(command -v python3); "$$py" -I -c "import ansible" 2>/dev/null || py=.venv/bin/python3; \
-	"$$py" -I scripts/vault-set-acli-token.py group_vars/all/vault.yml; rc=$$?; [ $$rc -eq 3 ] || [ $$rc -eq 0 ] || exit $$rc; fi'
+	"$$py" -I scripts/vault-set-acli-token.py "$$vault"; rc=$$?; [ $$rc -eq 3 ] || [ $$rc -eq 0 ] || exit $$rc; fi'
 	@$(MAKE) --no-print-directory acli-login
 
 vault-status:

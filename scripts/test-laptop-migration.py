@@ -116,7 +116,7 @@ class MigrationTests(unittest.TestCase):
                 fixture.mkdir()
                 scripts = directory / 'project/scripts'
                 scripts.mkdir(parents=True)
-                for filename in ['backup.sh', 'verify-vault-stub.py']:
+                for filename in ['backup.sh', 'verify-vault-stub.py', 'vault-path.sh']:
                     shutil.copy(ROOT / 'scripts' / filename, scripts / filename)
                 vault = scripts.parent / 'group_vars/all/vault.yml'
                 vault.parent.mkdir(parents=True)
@@ -1373,6 +1373,7 @@ print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBU
             scripts = directory / 'project/scripts'
             scripts.mkdir(parents=True)
             shutil.copy(ROOT / 'scripts/backup.sh', scripts / 'backup.sh')
+            shutil.copy(ROOT / 'scripts/vault-path.sh', scripts / 'vault-path.sh')
             shutil.copy(ROOT / 'scripts/verify-vault-stub.py', scripts / 'verify-vault-stub.py')
             (scripts.parent / 'config.yml').write_text("dotfiles_github_user: !unsafe 'fixture-owner'\n")
             vault = scripts.parent / 'group_vars/all/vault.yml'

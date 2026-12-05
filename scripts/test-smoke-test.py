@@ -2603,6 +2603,7 @@ class PreflightConfigTagTests(unittest.TestCase):
             (Path(tmp) / 'scripts').mkdir()
             script = Path(tmp) / 'scripts/preflight.sh'
             script.write_bytes((Path(__file__).resolve().parent / 'preflight.sh').read_bytes())
+            shutil.copy(ROOT / 'scripts/vault-path.sh', script.with_name('vault-path.sh'))
             (Path(tmp) / 'config.yml').write_text(config + '\n')
             result = subprocess.run(['bash', str(script), '--json'], capture_output=True, text=True, timeout=120,
                                     env=dict(os.environ, PATH=f"{stubs}:{os.environ['PATH']}"))

@@ -40,7 +40,7 @@ def main():
     helpers = load_vault_helpers()
     if len(sys.argv) != 2:
         helpers.die('usage: vault-set-acli-token.py VAULT_FILE')
-    vault = Path(sys.argv[1])
+    vault = helpers.vault_file(sys.argv[1])
     if not vault.is_file() or not vault.read_bytes().startswith(b'$ANSIBLE_VAULT'):
         helpers.die(f'{vault} is not an encrypted vault: make vault-init (or vault-import) first; nothing changed')
     try:
