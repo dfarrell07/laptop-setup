@@ -37,8 +37,8 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
   `AGENT_RESULT_FILE` and, for Claude, `AGENT_REPORT_TO`. Nothing else from the caller or the tmux server: no other account's variables, no
   `DELEGATE_DEPTH` (a started session is a root, so it may delegate) and no caller session or messaging variables.
   `claude/personal` sessions run with `ENABLE_CLAUDEAI_MCP_SERVERS=false`, as the manager does: the account's claude.ai
-  connectors (mail, calendar, travel and the like) put about 130 deferred tool names and their instructions, roughly
-  2k tokens, into every turn of an interactive session (counted December 2026; a `claude -p` run does not load them).
+  connectors (mail, calendar, travel and the like) put about 130 deferred tool names and their instructions, about
+  4k tokens, into every turn of an interactive session (measured with `/context`, December 2026; a `claude -p` run does not load them).
 - **Mode:** an explicit flag, default `auto`: Claude `--permission-mode auto`; Codex `--approve-for-me` (its reviewer
   answers approval requests, in the `workspace-write` sandbox, which has no network by default), or `read-only`
   (`--sandbox read-only --ask-for-approval never`); agy `--mode=auto`. `--mode bypass` (the owner's launcher flags)

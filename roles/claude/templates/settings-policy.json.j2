@@ -18,8 +18,9 @@
 {% if _subagent_model | length and item == claude_default_config_dir %}
 {% set _ = _agent_env.update({'CLAUDE_CODE_SUBAGENT_MODEL': _subagent_model}) %}
 {% endif %}
-{% if not (claude_claudeai_connectors | default(true) | bool) and item in [claude_default_config_dir, agent_manager_home] %}
-{% set _ = _agent_env.update({'ENABLE_CLAUDEAI_MCP_SERVERS': 'false'}) %}
+{# Written as 'true' too: the merge keeps env keys a later policy omits, so leaving it out would not undo 'false'. #}
+{% if item in [claude_default_config_dir, agent_manager_home] %}
+{% set _ = _agent_env.update({'ENABLE_CLAUDEAI_MCP_SERVERS': (claude_claudeai_connectors | default(true) | bool) | string | lower}) %}
 {% endif %}
 {% set _env = claude_telemetry_env | combine(_agent_env) %}
 {
