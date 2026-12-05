@@ -798,7 +798,7 @@ class WrapperBashTests(unittest.TestCase):
         if version.isdigit() and int(version) < 4:  # macOS: the real wrapper under the system bash
             out = subprocess.run([str(old_bash), str(ROOT / 'scripts/verify-ansible-args.sh'), 'ansible-playbook',
                                   '--syntax-check', '-i', 'x', 'site.yml'], capture_output=True, text=True, timeout=30)
-            self.assertEqual(out.returncode, 1)
+            self.assertEqual(out.returncode, 125)  # pre-exec refusal: make records no attempt
             self.assertIn('needs bash 4 or later', out.stderr)
 
 
