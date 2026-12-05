@@ -29,6 +29,59 @@ constraints: [design-principles.md](design-principles.md). Undo steps: [rollout-
   notice.
   `make verify` reports a missing key (`authorized-keys-ed25519`).
 
+## Reading machine state
+
+`make state` runs the normal smoke checks once as the login user. The report shows evidence and the next command
+for each enabled chunk. Without an apply stamp, real passing checks give `APPLIED (inferred from checks)`.
+PASS details saying not applicable, n/a, not installed or skipped are retained but provide no evidence. A selected
+check absent from the smoke JSON is `UNKNOWN` on Linux and `N/A` elsewhere. A success stamp alone never establishes
+`APPLIED`: chunks without usable checks (including redhat, repos_dnf and desktop on Linux) report `UNKNOWN`,
+`last applied <time> at <sha>; no no-root check`, and `make plan CHUNK=x`. Authorization-denied probes are unknown,
+not failing checks. An apply that skipped root tasks is labeled when those tasks are still pending. State uses
+`smoke-test.sh --json --only <union>` as the logged-in user, like `make verify`; login-status probes never print
+secrets and remain valid evidence, including `git-token-guard` and `drive-sync-auth`/`drive-sync-push`.
+
+A failed apply, a failing check or ordinary warning after an apply, or changed inputs since the last success
+give `DIRTY`. A success recorded from a dirty tree also reports `DIRTY` with `applied from a dirty tree`.
+Drift compares the stamp commit with the working tree, including staged edits and untracked inputs. Inputs include
+`config.yml`, the chunk's catalog `paths`, and the shared inputs `common/**`,
+`site.yml`, `ansible.cfg`, `collections-dist/**` and `group_vars/all/*.yml` (except `rollout.yml` and
+`vault.yml`). Shared changes are marked `shared:` in the evidence. The agents chunk also reads the existing
+agent-config-sync fingerprint result against main. The repos chunk checks local clone destinations for the
+profile's enabled entries, including `local_repos.yml`. It accepts a `.git` file or directory and lists
+missing destination basenames. Host rows cover the running kernel and Tailscale.
+
+Reports live in `${XDG_STATE_HOME:-~/.local/state}/laptop-setup`. A full run saves the smoke JSON with its
+selection, time, repo SHA, config hash and checkout path in `smoke.json`. `make state QUICK=1` reuses smoke results
+younger than 30 minutes only when HEAD, config hash and checkout path still match, and shows their age.
+Set `MACHINE_STATE_SMOKE_MAX_AGE` in minutes to change the limit (zero disables reuse).
+Without fresh results, quick mode reports stamps and drift only. Both modes update `state.json` and `state.md`.
+`JSON=1` prints the JSON report. `make state-summary` reads its saved summary, age and commit without needing PyYAML.
+
+### Apply stamp interface (schema 1)
+
+Each selected chunk has a private `applied/<chunk>.json` file under the report directory. Once the wrapper starts
+Ansible, its exit updates `last_attempt`. A wrapper refusal before exec (untracked files, declined confirmation,
+rejected arguments or another pre-exec failure) returns reserved exit code 125, retains the refusal messages,
+and leaves both records untouched. Other command exits keep their own status even if stamping fails.
+
+Exit zero updates `last_success` only for whole-chunk coverage; it remains null until the first complete success.
+Partial role selections (`claude` or `codex` for agents, `notes` or `git_repos` for repos), `make minimal`, and the
+packages portion of `make offline` update only `last_attempt`, preserving any prior success. Whole-chunk role
+selectors such as desktop, ssh and system can record successes for their selected chunks.
+Both records have exactly the fields shown below. `covered` lists enabled chunks touched by the run on this OS
+after skip tags; it does not promise whole-chunk coverage. `target` identifies which target ran.
+
+```text
+{"schema":1,"chunk":str,"last_success":STAMP|null,"last_attempt":STAMP}
+STAMP = {"time":"YYYY-MM-DDTHH:MM:SSZ","sha":str,"dirty_tree":bool,"host":str,"os":str,
+         "config_sha256":str|null,"ansible_core":str|null,"target":str,"exit_code":int,
+         "nosudo":bool,"covered":[str]}
+```
+
+`time` is UTC. `config_sha256` is null without `config.yml`, and `ansible_core` is null when the version
+is unavailable. Stamp and report files use mode 0600 and their directories use 0700.
+
 ## Rolling out on a CSB laptop
 
 1. Prerequisites: `make setup-yubikeys`, `make ssh-keys`, then `make vault-init` to encrypt the vault with the ed25519-sk keys,

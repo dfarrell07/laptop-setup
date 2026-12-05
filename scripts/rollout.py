@@ -12,8 +12,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-from ansible.parsing.dataloader import DataLoader
-
 ROOT = Path(__file__).resolve().parent.parent
 REGISTRY = ROOT / 'group_vars/all/rollout.yml'
 CONFIG = ROOT / 'config.yml'
@@ -31,12 +29,16 @@ def type_name(value):
     return next(t.__name__ for t in type(value).__mro__ if t.__module__ == 'builtins')
 
 
-def load_yaml(path):
+def load_yaml(path, parser=None):
     path = Path(path)
     if not path.exists():
         return {}
     try:
-        data = DataLoader().load(path.read_text(), show_content=False)
+        if parser is None:
+            from ansible.parsing.dataloader import DataLoader
+            data = DataLoader().load(path.read_text(), show_content=False)
+        else:
+            data = parser(path.read_text())
     except Exception as error:  # ansible raises several parser error types
         raise RolloutError(f'{path.name} is not valid YAML ({type(error).__name__}); fix it and retry') from None
     if data is None:
@@ -46,9 +48,9 @@ def load_yaml(path):
     return data
 
 
-def load_catalog(registry=REGISTRY):
+def load_catalog(registry=REGISTRY, parser=None):
     """Return (catalog, default) with the catalog validated; order is the file order."""
-    data = load_yaml(registry)
+    data = load_yaml(registry, parser)
     catalog = data.get('rollout_catalog')
     if not isinstance(catalog, dict) or not catalog:
         raise RolloutError('rollout_catalog must be a non-empty mapping')
@@ -62,7 +64,7 @@ def load_catalog(registry=REGISTRY):
             raise RolloutError(f'chunk {name}: desc is required')
         if entry.get('risk') not in RISKS:
             raise RolloutError(f'chunk {name}: risk must be one of {", ".join(RISKS)}')
-        for field in ('requires', 'verify', 'verify_macos'):
+        for field in ('requires', 'verify', 'verify_macos', 'paths'):
             value = entry.get(field, [])
             if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
                 raise RolloutError(f'chunk {name}: {field} must be a list of strings')
@@ -104,9 +106,9 @@ def enabled_chunks(catalog, setting):
     return [n for n in names if n in wanted]
 
 
-def resolve(registry=REGISTRY, config=CONFIG):
-    catalog, default = load_catalog(registry)
-    setting = load_yaml(config).get('rollout_enable', default)
+def resolve(registry=REGISTRY, config=CONFIG, parser=None):
+    catalog, default = load_catalog(registry, parser)
+    setting = load_yaml(config, parser).get('rollout_enable', default)
     return catalog, enabled_chunks(catalog, setting)
 
 

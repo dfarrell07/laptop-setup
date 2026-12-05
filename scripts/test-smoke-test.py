@@ -35,6 +35,54 @@ def resource_hard_allows(n):
 
 
 class SmokeTests(unittest.TestCase):
+    def test_firewall_port_authorization_is_not_a_negative_answer(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('    if [[ "$zone" == "drop" ]]; then\n      # Only check')
+        end = source.index('    # Check permanent rule', start)
+        helper_start = source.find('firewall_rule_check() {')
+        helper = '' if helper_start < 0 else source[helper_start:source.index('\n}\n', helper_start) + 3]
+        for code, reply, expected in [(0, 'yes', 'PASS'), (1, 'no', 'FAIL'),
+                (253, 'Authorization failed.\n    Make sure polkit agent is running or run the application as superuser.', 'WARN'),
+                (252, 'Error: NotAuthorizedException: Not Authorized', 'WARN'),
+                (11, 'Error: ACCESS_DENIED: org.freedesktop.DBus.Error.AccessDenied', 'WARN')]:
+            with self.subTest(code=code):
+                script = ('record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\n'
+                          'firewall-cmd() { echo "$REPLY" >&2; return "$RC"; }\n'
+                          'zone=drop; _ssh_port=; _cfg_ssh_port=722; _csb_non_fedora=false\n'
+                          + helper + source[start:end])
+                run = subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c', script],
+                    env=dict(os.environ, RC=str(code), REPLY=reply), capture_output=True, text=True)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertTrue(run.stdout.startswith('firewall-ssh-port ' + expected), run.stdout)
+                if expected == 'WARN':
+                    self.assertIn('requires root', run.stdout)
+
+    def test_denied_default_firewall_query_has_no_failures(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('  # Firewall default zone = drop')
+        end = source.index('  # Verify sshd is enabled', start)
+        helper_start = source.index('firewall_rule_check() {')
+        helper = source[helper_start:source.index('\n}\n', helper_start) + 3]
+        script = ('record() { printf "%s %s\\n" "$1" "$2"; }\n'
+                  'firewall-cmd() { echo "Authorization failed." >&2; return 253; }\n'
+                  'ip() { return 1; }; grep() { return 1; }\n'
+                  '_ssh_port=; _cfg_ssh_port=722; _csb_non_fedora=false; CSB_HOST=false\n'
+                  + helper + source[start:end])
+        run = subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c', script], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertNotIn(' FAIL', run.stdout)
+        self.assertNotIn(' PASS', run.stdout)
+        self.assertIn('firewall-zone WARN', run.stdout)
+
+    def test_unavailable_route_does_not_abort_other_smoke_checks(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('    _primary_iface=$(ip route')
+        end = source.index('    unset _primary_iface', start)
+        run = subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c',
+                              'ip() { return 1; }; zone=drop\n' + source[start:end] + 'echo continued'],
+                             capture_output=True, text=True)
+        self.assertEqual((run.returncode, run.stdout), (0, 'continued\n'))
+
     def test_native_power_baseline_does_not_require_tlp(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
         start = source.index('  # TLP is an explicit opt-in;')
@@ -1511,12 +1559,13 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
         self.assertLess(source.index('if ! $SYSTEM_ONLY; then'), start)  # user scope, not the --user-only-skipped block
 
         def run(linux=True, tailscale=True, firewalld=True, active='active', query_rc=0, link=True, zone='trusted',
-                zone_rc=0, container=''):
+                zone_rc=0, zone_stderr='', container=''):
             with tempfile.TemporaryDirectory() as directory:
                 bin_dir = only_tools(Path(directory) / 'bin', 'cat')
                 stubs = {'systemctl': f'echo {active}',
                          'firewall-cmd': (f'case "$*" in *--query-interface*) exit {query_rc};; '
-                                          f'*--get-zone-of-interface*) echo {zone}; exit {zone_rc};; esac; exit 9'),
+                                          f'*--get-zone-of-interface*) printf %s {shlex.quote(zone)}; '
+                                          f'printf %s {shlex.quote(zone_stderr)} >&2; exit {zone_rc};; esac; exit 9'),
                          'ip': f'exit {0 if link else 1}'}
                 if tailscale:
                     stubs['tailscale'] = 'exit 0'
@@ -1539,10 +1588,22 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
         self.assertEqual(run(firewalld=False), 'tailscale-trusted-zone PASS not applicable (firewalld not running)')
         self.assertEqual(run(active='inactive'), 'tailscale-trusted-zone PASS not applicable (firewalld not running)')
         self.assertTrue(run(query_rc=1).startswith('tailscale-trusted-zone FAIL tailscale0 not in the permanent trusted'))
+        self.assertIn('requires root', run(query_rc=253))
         self.assertIn('rc=11', run(query_rc=11))
         self.assertTrue(run(query_rc=11).startswith('tailscale-trusted-zone WARN'))
         self.assertIn("zone 'drop' at runtime", run(zone='drop'))
-        self.assertIn("zone 'none' at runtime", run(zone='', zone_rc=2))
+        for code, reply in [(253, 'Authorization failed.'), (11, 'Error: INVALID_INTERFACE: tailscale0')]:
+            with self.subTest(zone_rc=code):
+                out = run(zone='', zone_rc=code, zone_stderr=reply)
+                self.assertTrue(out.startswith('tailscale-trusted-zone WARN'), out)
+                self.assertNotIn("zone '", out)
+                self.assertNotIn(reply, out)
+                if code == 253:
+                    self.assertIn('requires root', out)
+                else:
+                    self.assertIn(f'rc={code}', out)
+        self.assertTrue(run(zone='', zone_rc=2).startswith('tailscale-trusted-zone WARN'))
+        self.assertEqual(run(zone_stderr='a diagnostic'), 'tailscale-trusted-zone PASS')
         self.assertEqual(run(container='box'), '')  # the container run checks the container, not the host firewall
 
     @unittest.skipIf(os.geteuid() == 0, 'reads user settings: not as root')
@@ -1948,6 +2009,33 @@ class ChunkVerifyTests(unittest.TestCase):
             (aide / 'aide.db.gz').write_text('')
             self.assertEqual(run('true'), 'aide-baseline PASS')
 
+    def test_setuid_scan_timer_honors_disabled_without_probing(self):
+        snippet = self.slice('  # Setuid binary scan timer', '  # Chrony NTS:')
+        with tempfile.TemporaryDirectory() as directory:
+            d = Path(directory)
+            bindir = only_tools(d / 'bin', 'grep')
+            release = d / 'os-release'
+            release.write_text('ID=fedora\n')
+            calls = d / 'calls'
+            self.stub(bindir, 'systemctl', 'echo "$*" >> "$CALLS"\n'
+                      'case "$1" in\ncat) exit "$DEPLOYED_RC";;\n'
+                      'is-enabled) exit "$ENABLED_RC";;\nis-active) exit "$ACTIVE_RC";;\nesac\n')
+            snippet = snippet.replace('/etc/os-release', str(release))
+            for deployed in (0, 1):
+                with self.subTest(disabled=True, deployed=deployed):
+                    calls.unlink(missing_ok=True)
+                    result = self.run_snippet('_setuid_scan_enabled=false; _csb_non_fedora=false\n' + snippet,
+                        str(bindir), dict(CALLS=str(calls), DEPLOYED_RC=str(deployed), ENABLED_RC='1', ACTIVE_RC='1'))
+                    self.assertEqual(result, 'setuid-scan-timer PASS not applicable (disabled)')
+                    self.assertFalse(calls.exists())
+            for deployed, enabled, active, expected in ((0, 0, 0, 'PASS'), (0, 0, 1, 'WARN'),
+                                                       (0, 1, 1, 'WARN'), (1, 1, 1, 'WARN')):
+                with self.subTest(deployed=deployed, enabled=enabled, active=active):
+                    result = self.run_snippet('_setuid_scan_enabled=true; _csb_non_fedora=false\n' + snippet,
+                        str(bindir), dict(CALLS=str(calls), DEPLOYED_RC=str(deployed),
+                                          ENABLED_RC=str(enabled), ACTIVE_RC=str(active)))
+                    self.assertTrue(result.startswith('setuid-scan-timer ' + expected), result)
+
     def test_luks_keyfile_on_an_unencrypted_partition_is_not_a_pass(self):
         snippet = self.slice('  # Stale rd.luks.key param', '  _ssh_port=""  # empty so')
         with tempfile.TemporaryDirectory() as directory:
@@ -2289,6 +2377,13 @@ class ConfigReaderTests(unittest.TestCase):
         'desktop_macos_remote_login': 'follows desktop_macos_always_on, which the shell starts from as well',
         'claude_personal2_instance_enabled': 'follows profile, which the shell applies right after the config block',
     }
+
+    def test_setuid_scan_toggle_defaults_on_and_reads_explicit_off(self):
+        for config, expected in (('', 'true'), ('system_setuid_scan_enabled: false\n', 'false'),
+                                 ('system_setuid_scan_enabled: true\n', 'true')):
+            with self.subTest(config=config), tempfile.TemporaryDirectory() as directory:
+                self.assertEqual(self.run_block(directory, config,
+                    self.BLOCK + '\nprintf "%s" "${_setuid_scan_enabled-true}"'), expected)
 
     class Loader(yaml.SafeLoader):
         """PyYAML plus the tags Ansible reads: !unsafe on scalars and lists, !vault."""

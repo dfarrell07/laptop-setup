@@ -65,6 +65,18 @@ record() { # name status [detail]
   return 0  # recording a successful check must not trigger set -e
 }
 
+# Boolean firewalld queries: rc=1 means no, authorization errors mean unknown.
+firewall_rule_check() {
+  local name="$1" detail="$2" reply rc
+  shift 2
+  reply=$(firewall-cmd "$@" 2>&1) && rc=0 || rc=$?
+  if [[ "$rc" -eq 253 || "$reply" =~ [Nn]ot[[:space:]_]*[Aa]uthorized|[Aa]ccess[._[:space:]]*[Dd]enied|[Pp]ermission[[:space:]]denied|[Aa]uthorization[[:space:]]failed ]]; then
+    record "$name" "WARN" "firewalld query requires root (authorization denied)"
+  elif [[ "$rc" -eq 0 ]]; then record "$name" "PASS"
+  elif [[ "$rc" -eq 1 ]]; then record "$name" "FAIL" "$detail"
+  else record "$name" "WARN" "firewalld query unavailable (rc=$rc)"; fi
+}
+
 # Detect profile from config.yml so work-only checks are correctly gated.
 # 'profile' is an Ansible variable never exported to the shell; read it here.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -238,6 +250,8 @@ _rpmfusion_free=true
 grep -qiE '^repo_rpmfusion_free:[[:space:]]*["'"'"']?(false|no|off|0)["'"'"']?([[:space:]]|$)' "$_cfg" 2>/dev/null && _rpmfusion_free=false
 _aide_enabled=false
 grep -qiE '^system_aide_enabled:[[:space:]]*["'"'"']?(true|yes|on|1)["'"'"']?([[:space:]]|$)' "$_cfg" 2>/dev/null && _aide_enabled=true
+_setuid_scan_enabled=true
+grep -qiE '^system_setuid_scan_enabled:[[:space:]]*["'"'"']?(false|no|off|0)["'"'"']?([[:space:]]|$)' "$_cfg" 2>/dev/null && _setuid_scan_enabled=false
 _devshm_noexec=true
 grep -qiE '^system_devshm_noexec:[[:space:]]*["'"'"']?(false|no|off|0)["'"'"']?([[:space:]]|$)' "$_cfg" 2>/dev/null && _devshm_noexec=false
 _agent_fwd=$(_cfg_yes_no system_ssh_allow_agent_forwarding no)
@@ -555,7 +569,7 @@ else
   elif [[ -z "$_acli_bin" ]]; then
     record "acli-auth" "WARN" "the vault holds an acli token but acli is not installed: make packages"
   else
-    record "acli-auth" "WARN" "acli (jira) is not logged in to $_acli_site: make acli-token from a desktop session (expired tokens too; no Jira here: acli_site: '' in config.yml)"
+    record "acli-auth" "WARN" "acli (jira) is not logged in to the configured Jira site: make acli-token from a desktop session (expired tokens too; no Jira here: acli_site: '' in config.yml)"
   fi
   unset _acli_out _acli_bin _acli_locked
 fi
@@ -1066,11 +1080,18 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     _ts_rc=0; firewall-cmd --permanent --zone=trusted --query-interface=tailscale0 &>/dev/null || _ts_rc=$?
     if [[ $_ts_rc -eq 1 ]]; then
       record "tailscale-trusted-zone" "FAIL" "tailscale0 not in the permanent trusted zone: inbound Tailscale traffic (Taildrop, peerapi) is dropped; run: make packages"
+    elif [[ $_ts_rc -eq 253 ]]; then record "tailscale-trusted-zone" "WARN" "firewalld query requires root (authorization denied)"
     elif [[ $_ts_rc -ne 0 ]]; then record "tailscale-trusted-zone" "WARN" "firewall-cmd query failed (rc=$_ts_rc): is firewalld responding? (systemctl status firewalld)"
-    elif ip link show tailscale0 &>/dev/null \
-         && { _ts_zone=$(firewall-cmd --get-zone-of-interface=tailscale0 2>/dev/null) || _ts_zone=none; } \
-         && [[ "$_ts_zone" != trusted ]]; then
-      record "tailscale-trusted-zone" "FAIL" "tailscale0 is in zone '$_ts_zone' at runtime, expected 'trusted'; run: make packages"
+    elif ip link show tailscale0 &>/dev/null; then
+      _ts_rc=0
+      _ts_zone=$(firewall-cmd --get-zone-of-interface=tailscale0 2>/dev/null) || _ts_rc=$?
+      if [[ $_ts_rc -eq 253 ]]; then
+        record "tailscale-trusted-zone" "WARN" "firewalld query requires root (authorization denied)"
+      elif [[ $_ts_rc -ne 0 ]]; then
+        record "tailscale-trusted-zone" "WARN" "firewall-cmd runtime zone query failed (rc=$_ts_rc): is firewalld responding? (systemctl status firewalld)"
+      elif [[ "$_ts_zone" != trusted ]]; then
+        record "tailscale-trusted-zone" "FAIL" "tailscale0 is in zone '$_ts_zone' at runtime, expected 'trusted'; run: make packages"
+      else record "tailscale-trusted-zone" "PASS"; fi
     else record "tailscale-trusted-zone" "PASS"; fi
     unset _ts_rc _ts_zone
   fi
@@ -2586,13 +2607,15 @@ if ! $USER_ONLY && [[ -z "$CONTAINER" ]] && $IS_LINUX; then
   _ssh_port=""  # empty so ${_ssh_port:-$_cfg_ssh_port} at the listeners check substitutes 722 on non-root runs
   # Firewall default zone = drop, SSH port open, tailscale0 in trusted zone
   if command -v firewall-cmd &>/dev/null; then
-    zone=$(firewall-cmd --get-default-zone 2>/dev/null || echo "?")
+    _zone_rc=0
+    zone=$(firewall-cmd --get-default-zone 2>&1) || _zone_rc=$?
+    if [[ $_zone_rc -eq 0 ]]; then
     if [[ "$zone" == "drop" ]]; then record "firewall-zone" "PASS"
     elif $_csb_non_fedora; then record "firewall-zone" "WARN" "zone='$zone' — IT manages zone policy on RHEL CSB; drop zone not applied"
     else record "firewall-zone" "FAIL" "'$zone', expected 'drop'"; fi
-    _primary_iface=$(ip route show default 2>/dev/null | awk '/default/{print $5; exit}')
+    _primary_iface=$(ip route show default 2>/dev/null | awk '/default/{print $5; exit}') || _primary_iface=""
     if [[ -n "$_primary_iface" && "$zone" == "drop" ]]; then
-      _iface_zone=$(firewall-cmd --get-zone-of-interface="$_primary_iface" 2>/dev/null || true)
+      _iface_zone=$(firewall-cmd --get-zone-of-interface="$_primary_iface" 2>&1 || true)
       if [[ "$_iface_zone" == "drop" ]]; then
         record "firewall-primary-iface-zone" "PASS"
       elif [[ -z "$_iface_zone" ]]; then
@@ -2628,16 +2651,15 @@ if ! $USER_ONLY && [[ -z "$CONTAINER" ]] && $IS_LINUX; then
     fi
     if [[ "$zone" == "drop" ]]; then
       # Only check drop-zone-specific rules when the drop zone is actually active
-      if firewall-cmd --zone=drop --query-port="${_ssh_port:-$_cfg_ssh_port}/tcp" &>/dev/null; then record "firewall-ssh-port" "PASS"
-      else record "firewall-ssh-port" "FAIL" "port ${_ssh_port:-$_cfg_ssh_port}/tcp not open in drop zone"; fi
+      firewall_rule_check "firewall-ssh-port" "port ${_ssh_port:-$_cfg_ssh_port}/tcp not open in drop zone" \
+        --zone=drop --query-port="${_ssh_port:-$_cfg_ssh_port}/tcp"
     elif $_csb_non_fedora; then record "firewall-ssh-port" "WARN" "skipped on RHEL CSB — drop zone not active (IT manages zones)"
     else record "firewall-ssh-port" "FAIL" "port ${_ssh_port:-$_cfg_ssh_port}/tcp not open in drop zone"; fi
     # Check permanent rule regardless of whether tailscale0 is up (catches post-snapshot regressions)
-    if firewall-cmd --permanent --zone=trusted --query-interface=tailscale0 &>/dev/null; then
-      record "firewall-tailscale-permanent" "PASS"
-    else record "firewall-tailscale-permanent" "FAIL" "tailscale0 not in permanent trusted zone config"; fi
+    firewall_rule_check "firewall-tailscale-permanent" "tailscale0 not in permanent trusted zone config" \
+      --permanent --zone=trusted --query-interface=tailscale0
     if ip link show tailscale0 &>/dev/null; then
-      ts_zone=$(firewall-cmd --get-zone-of-interface=tailscale0 2>/dev/null || echo "?")
+      ts_zone=$(firewall-cmd --get-zone-of-interface=tailscale0 2>&1 || true)
       if [[ "$ts_zone" == "trusted" ]]; then record "firewall-tailscale-zone" "PASS"
       else record "firewall-tailscale-zone" "FAIL" "tailscale0 in zone '$ts_zone', expected 'trusted'"; fi
     fi
@@ -2647,14 +2669,19 @@ if ! $USER_ONLY && [[ -z "$CONTAINER" ]] && $IS_LINUX; then
     if $CSB_HOST && firewall-cmd --permanent --zone=redhat --query-interface=wt0 &>/dev/null; then
       wt_expect="redhat"
     fi
-    if firewall-cmd --permanent --zone="$wt_expect" --query-interface=wt0 &>/dev/null; then
+    _wt_rc=0
+    firewall-cmd --permanent --zone="$wt_expect" --query-interface=wt0 &>/dev/null || _wt_rc=$?
+    if [[ $_wt_rc -eq 0 ]]; then
       record "firewall-wt0-permanent" "PASS"
+    elif [[ $_wt_rc -eq 253 ]]; then
+      record "firewall-wt0-permanent" "WARN" "firewalld query requires root (authorization denied)"
     elif $CSB_HOST; then
       # nm.yml never moves wt0 on any CSB tier; IT's firewall role owns it
       record "firewall-wt0-permanent" "WARN" "wt0 in neither redhat nor trusted zone on CSB — playbook does not move wt0 there (IT manages zones)"
     else record "firewall-wt0-permanent" "FAIL" "wt0 not in permanent trusted zone config — NetBird peer traffic will be dropped (run: make apply CHUNK=sys_remote_access)"; fi
+    unset _wt_rc
     if ip link show wt0 &>/dev/null; then
-      wt_zone=$(firewall-cmd --get-zone-of-interface=wt0 2>/dev/null || echo "?")
+      wt_zone=$(firewall-cmd --get-zone-of-interface=wt0 2>&1 || true)
       if [[ "$wt_zone" == "$wt_expect" ]]; then record "firewall-wt0-zone" "PASS"
       elif $CSB_HOST && [[ "$wt_zone" != "trusted" && "$wt_zone" != "redhat" ]]; then
         record "firewall-wt0-zone" "WARN" "wt0 in zone '$wt_zone' on CSB — playbook does not move wt0 there (IT manages zones)"
@@ -2662,22 +2689,28 @@ if ! $USER_ONLY && [[ -z "$CONTAINER" ]] && $IS_LINUX; then
     fi
     # ICMP block-inversion must be enabled when drop zone is active
     if [[ "$zone" == "drop" ]]; then
-      if firewall-cmd --zone=drop --query-icmp-block-inversion &>/dev/null; then record "firewall-icmp-inversion" "PASS"
-      else record "firewall-icmp-inversion" "FAIL" "icmp-block-inversion not enabled in drop zone — NDP and PMTU discovery broken"; fi
+      firewall_rule_check "firewall-icmp-inversion" "icmp-block-inversion not enabled in drop zone — NDP and PMTU discovery broken" \
+        --zone=drop --query-icmp-block-inversion
     elif $_csb_non_fedora; then record "firewall-icmp-inversion" "WARN" "skipped on RHEL CSB — drop zone not active"
     else record "firewall-icmp-inversion" "FAIL" "icmp-block-inversion not enabled in drop zone"; fi
     # libvirt zone must not have ssh enabled (VMs could reach host sshd — lateral movement path)
     if firewall-cmd --info-zone=libvirt &>/dev/null; then
-      if firewall-cmd --zone=libvirt --query-service=ssh &>/dev/null; then
+      _lv_rc=0
+      firewall-cmd --zone=libvirt --query-service=ssh &>/dev/null || _lv_rc=$?
+      if [[ $_lv_rc -eq 0 ]]; then
         record "firewall-libvirt-no-ssh" "FAIL" "ssh service in libvirt zone — VMs on virbr0 can reach host sshd"
-      else record "firewall-libvirt-no-ssh" "PASS"; fi
+      elif [[ $_lv_rc -eq 1 ]]; then record "firewall-libvirt-no-ssh" "PASS"
+      elif [[ $_lv_rc -eq 253 ]]; then record "firewall-libvirt-no-ssh" "WARN" "firewalld query requires root (authorization denied)"
+      else record "firewall-libvirt-no-ssh" "WARN" "firewalld query unavailable (rc=$_lv_rc)"; fi
+      unset _lv_rc
     fi
     # FedoraWorkstation zone cleanup — broad port ranges and permissive services must be removed
     # A mid-play failure before the FedoraWorkstation cleanup tasks in firewall.yml leaves these rules
     # intact; any NIC later assigned to FedoraWorkstation would expose all high ports.
     if grep -qiE '^ID=fedora' /etc/os-release 2>/dev/null && ! $CSB_HOST; then
-      _fw_ports=$(firewall-cmd --zone=FedoraWorkstation --list-ports 2>/dev/null || true)
-      _fw_svcs=$(firewall-cmd --zone=FedoraWorkstation --list-services 2>/dev/null || true)
+      _fw_ports_rc=0 _fw_svcs_rc=0
+      _fw_ports=$(firewall-cmd --zone=FedoraWorkstation --list-ports 2>&1) || _fw_ports_rc=$?
+      _fw_svcs=$(firewall-cmd --zone=FedoraWorkstation --list-services 2>&1) || _fw_svcs_rc=$?
       _fw_fail=false
       _fw_msgs=()
       if echo "$_fw_ports" | grep -qE '1025-65535/tcp'; then
@@ -2691,14 +2724,27 @@ if ! $USER_ONLY && [[ -z "$CONTAINER" ]] && $IS_LINUX; then
           _fw_fail=true; _fw_msgs+=("service '$_svc' still present")
         fi
       done
-      if $_fw_fail; then
+      if [[ $_fw_ports_rc -eq 253 || $_fw_svcs_rc -eq 253 ]]; then
+        record "firewall-fedora-workstation-cleanup" "WARN" "firewalld query requires root (authorization denied)"
+      elif [[ $_fw_ports_rc -ne 0 || $_fw_svcs_rc -ne 0 ]]; then
+        record "firewall-fedora-workstation-cleanup" "WARN" "firewalld zone query unavailable"
+      elif $_fw_fail; then
         record "firewall-fedora-workstation-cleanup" "FAIL" \
           "FedoraWorkstation zone not hardened — ${_fw_msgs[*]}; run: make apply CHUNK=sys_remote_access"
       else
         record "firewall-fedora-workstation-cleanup" "PASS"
       fi
-      unset _fw_ports _fw_svcs _fw_fail _fw_msgs _svc
+      unset _fw_ports _fw_svcs _fw_ports_rc _fw_svcs_rc _fw_fail _fw_msgs _svc
     fi
+    else
+      _fw_detail="firewalld default-zone query unavailable (rc=$_zone_rc)"
+      [[ $_zone_rc -ne 253 ]] || _fw_detail="firewalld query requires root (authorization denied)"
+      for _fw_check in firewall-zone firewall-ssh-port firewall-tailscale-permanent firewall-wt0-permanent firewall-icmp-inversion; do
+        record "$_fw_check" "WARN" "$_fw_detail"
+      done
+      unset _fw_detail _fw_check
+    fi
+    unset _zone_rc
   else
     if grep -qiE '^ID=debian' /etc/os-release 2>/dev/null; then
       record "firewall-present" "WARN" "firewalld not installed on Debian — apt systems use nftables without firewalld; firewall checks skipped"
@@ -3181,7 +3227,9 @@ EOF
   else record "aide-baseline" "FAIL" "aide installed but no baseline /var/lib/aide/aide.db.gz — run: make apply CHUNK=sys_optional (it builds the baseline at its end)"; fi
 
   # Setuid binary scan timer
-  if systemctl cat setuid-scan.timer &>/dev/null; then
+  if ! $_setuid_scan_enabled; then
+    record "setuid-scan-timer" "PASS" "not applicable (disabled)"
+  elif systemctl cat setuid-scan.timer &>/dev/null; then
     if systemctl is-enabled setuid-scan.timer &>/dev/null && systemctl is-active setuid-scan.timer &>/dev/null; then
       record "setuid-scan-timer" "PASS"
     elif systemctl is-enabled setuid-scan.timer &>/dev/null; then
