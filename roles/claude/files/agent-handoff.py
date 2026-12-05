@@ -81,7 +81,7 @@ def finished(p):
 def session_start(hook):
     if hook.get("source") not in SESSION_START_SOURCES:
         return
-    root = top_level(hook.get("cwd") or os.getcwd())
+    root = checkout_root(hook.get("cwd") or os.getcwd())
     if root is not None:
         machine_state_line(root)
     if hook.get("source") not in SOURCES:
@@ -96,6 +96,17 @@ def session_start(hook):
     cut = len(text) > LIMIT
     print(f"Handoff for this checkout ({p}), written by the agent before the context was reset; continue from it "
           f"and keep it current:\n\n{text[:LIMIT]}" + ("\n\n[cut: read the file for the rest]" if cut else ""))
+
+
+def checkout_root(cwd):
+    """The nearest directory at or above cwd holding .git, by stat alone: no git process on every session start."""
+    try:
+        for d in (Path(cwd).resolve(), *Path(cwd).resolve().parents):
+            if (d / ".git").exists():
+                return d
+    except (OSError, RuntimeError):
+        pass
+    return None
 
 
 def machine_state_line(root):
