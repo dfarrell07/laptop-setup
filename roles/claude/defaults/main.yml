@@ -134,6 +134,11 @@ claude_subagent_model: sonnet
 # The default home's model for main sessions, enforced at every apply ('' leaves it to the seed and /model): Sonnet,
 # with Opus by role (claude --model opus) where judgment is the work (docs/agent-config.md § "Context").
 claude_main_model: sonnet
+# claude.ai connectors (Gmail, Calendar, Drive, Docs ...) in the owner's Claude Code sessions: about 4k tokens on every
+# turn, and 2 calls in a month across both machines (December 2026). false sets ENABLE_CLAUDEAI_MCP_SERVERS=false in
+# the default and manager homes; the claude.ai app keeps them. One launch: claude --settings
+# '{"env":{"ENABLE_CLAUDEAI_MCP_SERVERS":"true"}}'; one folder: that env in its .claude/settings.local.json.
+claude_claudeai_connectors: false
 # remoteControlAtStartup seeded (set only when absent; turning it off in /config sticks) in ~/.claude and
 # ~/.claude-per2, so plain `claude` starts with Remote Control like the launchers. Not in the work home (under Vertex
 # Claude starts normally and Remote Control stays off) nor in claude_extra_config_dirs (another person's login).

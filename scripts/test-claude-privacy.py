@@ -259,9 +259,11 @@ class ClaudePrivacyTests(unittest.TestCase):
         ansible = ROOT / '.venv/bin/ansible'
         if not ansible.exists():
             self.skipTest('no .venv ansible')
-        # home: (compact window, subagent model, main model)
-        for home, expected in [('.claude', ('200000', 'sonnet', 'sonnet')), ('.claude-work', ('200000', None, None)),
-                               ('.claude-manager', ('100000', None, None)), ('.claude-per2', (None, None, None))]:
+        # home: (compact window, subagent model, main model, claude.ai connectors)
+        for home, expected in [('.claude', ('200000', 'sonnet', 'sonnet', 'false')),
+                               ('.claude-work', ('200000', None, None, None)),
+                               ('.claude-manager', ('100000', None, None, 'false')),
+                               ('.claude-per2', (None, None, None, None))]:
             with tempfile.TemporaryDirectory() as tmp:
                 vars_file = Path(tmp) / 'v.json'
                 vars_file.write_text(json.dumps({
@@ -278,7 +280,8 @@ class ClaudePrivacyTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 rendered = json.loads(out.read_text())
                 got = (rendered['env'].get('CLAUDE_CODE_AUTO_COMPACT_WINDOW'),
-                       rendered['env'].get('CLAUDE_CODE_SUBAGENT_MODEL'), rendered.get('model'))
+                       rendered['env'].get('CLAUDE_CODE_SUBAGENT_MODEL'), rendered.get('model'),
+                       rendered['env'].get('ENABLE_CLAUDEAI_MCP_SERVERS'))
                 self.assertEqual(got, expected, home)
 
     def test_a_seeded_key_never_overrides_the_users_choice(self):
