@@ -628,6 +628,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-usb-add.py' \
 	'.venv/bin/python3 -I scripts/test-vault-import.py' \
 	'.venv/bin/python3 -I scripts/test-vault-shared.py' \
+	'.venv/bin/python3 -I scripts/test-yubikey-lib.py' \
 	'.venv/bin/python3 -I scripts/test-vault-signing-key.py' \
 	'.venv/bin/python3 -I scripts/test-vault-ssh-auth-keys.py' \
 	'.venv/bin/python3 -I scripts/test-vault-acli-token.py' \

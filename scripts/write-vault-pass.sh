@@ -24,10 +24,29 @@ unset BASH_ENV
 set -euo pipefail
 _CHALRESP_HEX=$(printf '%s' 'ansible-vault-laptop-setup' | od -An -tx1 | tr -d ' \n')
 _to=timeout; command -v timeout >/dev/null 2>&1 || _to=gtimeout
-"$_to" 20 ykman otp calculate 2 "$_CHALRESP_HEX" || {
-  echo "ERROR: vault password unavailable: insert exactly one programmed YubiKey and touch it when it blinks (ykman message above)" >&2
-  exit 1
-}
+# Every programmed key gives the same password, so each plugged-in one is tried by serial, lowest first (one that is
+# not programmed fails at once). With none plugged in: one message, then a check every second, up to YUBIKEY_WAIT
+# seconds (default 300) when stderr is a terminal.
+_left=${YUBIKEY_WAIT:-300}; [[ $_left =~ ^[0-9]+$ ]] || _left=300; [[ -t 2 ]] || _left=0; _said=''
+command -v ykman >/dev/null 2>&1 || { echo "ERROR: vault password unavailable: ykman is not installed (make bootstrap)" >&2; exit 1; }
+while :; do
+  _serials=$(ykman list --serials 2>/dev/null | grep -E '^[0-9]+$' | sort -n || true)
+  for _s in $_serials; do
+    printf '\n>>> YubiKey %s: touch it when it blinks (vault password)\n' "$_s" >&2
+    "$_to" 20 ykman --device "$_s" otp calculate 2 "$_CHALRESP_HEX" && exit 0
+  done
+  if [[ -n $_serials ]]; then
+    echo "ERROR: vault password unavailable: YubiKey ${_serials//$'\n'/, } gave none (slot 2 not programmed by make setup-yubikeys, or no touch within 20 s; ykman message above)" >&2
+    exit 1
+  fi
+  if [[ -z $_said ]]; then
+    printf '\n>>> YubiKey: plug in a YubiKey programmed by make setup-yubikeys (none is plugged in)\n' >&2
+    ((_left == 0)) || printf '    Waiting up to %ss for it; Ctrl-C stops.\a\n' "$_left" >&2
+    _said=1
+  fi
+  ((_left > 0)) || { echo "ERROR: vault password unavailable: no YubiKey plugged in" >&2; exit 1; }
+  sleep 1; _left=$((_left - 1))
+done
 VAULTPASS
 mv "$_tmp" "$VAULT_PASS_SH"
 

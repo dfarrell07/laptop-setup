@@ -112,12 +112,17 @@ time: the commands take a lock (`flock`; Homebrew's on macOS). The repository ma
 - Any enrolled key opens the vault, but only the YubiKey that holds the signing key can sign the commit (another one
   fails after the touch with "invalid format"). Each machine records the serial of the key that signed
   (`~/.config/laptop-setup/signing-yubikeys`, when one key was plugged in); with ykman installed, the next commit names
-  that key and waits for it if a different one is plugged in.
+  that key and waits for it if a different one is plugged in (Enter signs with the plugged-in one anyway).
 - Signing asks for two secrets: the key file's passphrase, then the FIDO2 PIN set by `make ssh-keys` (not the PIV PIN
   that opens the vault). ssh reports a wrong FIDO2 PIN as "incorrect passphrase", so the vault commands name both.
-- Every decrypt offers age only the identity stubs of the YubiKeys plugged in (as `age-plugin-yubikey --identity`
-  lists them), so either enrolled key, or both, opens the vault without being asked for the other. With no enrolled
-  key plugged in, age gets every stub and asks to insert one (`Please insert YubiKey with serial ...`); `2` skips a
-  key you do not have. The next vault command brings an older `scripts/vault-pass.sh` up to date.
+- One helper, `scripts/yubikey-lib.sh`, picks the key for every decrypt (the vault commands and the generated
+  `scripts/vault-pass.sh`): age gets only the identity stubs of enrolled YubiKeys that are plugged in, so it never asks
+  to insert a key (`Please insert YubiKey with serial ...`, 1 or 2). A plugged-in key counts as enrolled when its stub
+  is in `~/.config/laptop-setup/age-identities` or its recipient is in the secrets repository's `recipients`, so a
+  joined machine opens the vault with any enrolled key. Both plugged in: the first one the plugin lists, one PIN and
+  touch. None plugged in: one `>>> YubiKey: plug in YubiKey <serials>` line, then it waits for one (`YUBIKEY_WAIT`
+  seconds, default 300, on a terminal; Ctrl-C stops). The signing step waits the same way for the signing key, and
+  `make vault-add-key` with several keys plugged in enrols the first one not yet a recipient. The next vault command
+  brings an older `scripts/vault-pass.sh` up to date.
 - Each step that waits on the key prints a `>>> YubiKey:` line with a bell: the plugin asks for the PIN only on the
   first use after the key is plugged in and may wait for a touch in silence.

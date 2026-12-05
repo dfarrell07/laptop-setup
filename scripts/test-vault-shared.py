@@ -6,8 +6,10 @@ Two fake checkouts ("machines") share a bare git remote. Machine A moves its vau
 no longer opens it. ansible-vault comes from the dev venv; the tests skip when age is not installed.
 """
 import os
-import re
 import pty
+import time
+import select
+import re
 import shutil
 import subprocess
 import sys
@@ -20,6 +22,27 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / 'scripts/vault-shared.sh'
 VENV_BIN = ROOT / '.venv/bin'
 AGE = shutil.which('age')
+
+
+def plugin_stub(payload):
+    """A well-formed AGE-PLUGIN-YUBIKEY- identity (bech32), as age parses it before it would run the plugin."""
+    charset, gen = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l', [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]
+    hrp = 'age-plugin-yubikey-'
+    data, acc, bits = [], 0, 0
+    for byte in payload:
+        acc, bits = (acc << 8) | byte, bits + 8
+        while bits >= 5:
+            bits -= 5
+            data.append((acc >> bits) & 31)
+    if bits:
+        data.append((acc << (5 - bits)) & 31)
+    values, chk = [ord(c) >> 5 for c in hrp] + [0] + [ord(c) & 31 for c in hrp] + data + [0] * 6, 1
+    for v in values:
+        top, chk = chk >> 25, (chk & 0x1ffffff) << 5 ^ v
+        for i in range(5):
+            chk ^= gen[i] if (top >> i) & 1 else 0
+    checksum = [((chk ^ 1) >> 5 * (5 - i)) & 31 for i in range(6)]
+    return (hrp + '1' + ''.join(charset[d] for d in data + checksum)).upper()
 
 
 def run(cmd, cwd=None, env=None, input=None, check=True):
@@ -56,6 +79,7 @@ class SharedVault(unittest.TestCase):
         (repo / 'scripts').mkdir(parents=True)
         (repo / 'group_vars/all').mkdir(parents=True)
         shutil.copy(SCRIPT, repo / 'scripts/vault-shared.sh')
+        shutil.copy(ROOT / 'scripts/yubikey-lib.sh', repo / 'scripts/yubikey-lib.sh')
         shutil.copy(ROOT / 'scripts/vault-set-signing-key.py', repo / 'scripts/vault-set-signing-key.py')
         shutil.copy(ROOT / 'scripts/vault-set-acli-token.py', repo / 'scripts/vault-set-acli-token.py')
         # The real wrapper pins ANSIBLE_VAULT_PASSWORD_FILE to scripts/vault-pass.sh; so does this stand-in, and it
@@ -163,9 +187,8 @@ class SharedVault(unittest.TestCase):
         helper = run([str(a / 'scripts/vault-pass.sh')], cwd=a, env=dict(env, PATH=path))
         self.assertEqual(len(helper.stdout.strip().splitlines()), 1)
         self.assertNotIn('noise', helper.stdout)
-        probe = run(['bash', '-c', 'set -euo pipefail; eval "$(sed -n "/^RELEASE_SH=/p;/^release_card()/p" "$1")"; '
-                     'release_card; echo survived', 'x', str(a / 'scripts/vault-shared.sh')],
-                    env=dict(env, PATH=path))
+        probe = run(['bash', '-c', 'set -euo pipefail; . "$1"; yk_release; echo survived', 'x',
+                     str(a / 'scripts/yubikey-lib.sh')], env=dict(env, PATH=path))
         self.assertEqual(probe.stdout.strip(), 'survived')
 
     def test_init_moves_the_vault_and_a_random_password_seals_it(self):
@@ -174,7 +197,8 @@ class SharedVault(unittest.TestCase):
         self.assertIn('secret-a', self.view('a', a))
         self.assertEqual((a / 'group_vars/all/vault.yml').read_bytes(), (secrets / 'vault.yml').read_bytes())
         helper = (a / 'scripts/vault-pass.sh').read_text()
-        self.assertIn('exec age -d -i', helper)
+        self.assertIn('yk_wait_ids', helper)
+        self.assertIn('age -d -i -', helper)
         self.assertNotIn('old-password', helper)
         self.assertEqual((a / 'group_vars/all/vault.yml').stat().st_mode & 0o777, 0o600)
         pushed = run(['git', f'--git-dir={self.remote}', 'ls-tree', '--name-only', 'main']).stdout.split()
@@ -470,50 +494,170 @@ class SharedVault(unittest.TestCase):
         (bin_dir / 'ykman').chmod(0o755)
         return f'{bin_dir}:{VENV_BIN}:{os.environ["PATH"]}'
 
-    def test_only_the_plugged_in_yubikeys_are_tried(self):
-        # age asks to insert each enrolled key it cannot reach: every decrypt passes it only the stubs that
-        # age-plugin-yubikey --identity lists as plugged in. A line age cannot use stands in for an absent key, and
-        # for a plugged-in key this machine has not enrolled: passing either to age fails the decrypt.
+    def test_an_absent_yubikey_is_never_named_to_age(self):
+        # age asks to insert each YubiKey identity it cannot reach ("press 1 / 2"): the helper passes it only the plain
+        # keys and the stubs of plugged-in enrolled keys. An absent stub in the identities file would fail the decrypt.
         a = self.init_a()
         ids = self.keys['a'][0]
-        stub = {k: next(line for line in self.keys[k][0].read_text().splitlines() if line.startswith('AGE-SECRET-KEY-'))
-                for k in ('a', 'b')}
-        absent, stranger = 'AGE-PLUGIN-YUBIKEY-1ABSENTKEYSTANDSINHERE', 'AGE-PLUGIN-YUBIKEY-1NOTENROLLEDHERE'
-        ids.write_text(f'# enrolled keys\n\n{absent}\n{stub["a"]}\n{stub["b"]}\n')
+        password = run(['age', '-d', '-i', str(ids), str(self.tmp / 'secrets-a/vault-pass.age')]).stdout
+        absent = 'AGE-PLUGIN-YUBIKEY-1ABSENTKEYSTANDSINHERE'
+        ids.write_text(f'{absent}\n{ids.read_text()}')
         env = self.env('a', a)
+        empty = self.tmp / 'no-plugin'
+        empty.mkdir()
+        (empty / 'age-plugin-yubikey').write_text('#!/bin/sh\nexit 0\n')
+        (empty / 'age-plugin-yubikey').chmod(0o755)
+        helper = run([str(a / 'scripts/vault-pass.sh')], cwd=a, env=dict(env, PATH=f'{empty}:{env["PATH"]}'))
+        self.assertEqual(helper.stdout, password)
+        self.assertNotIn('insert', helper.stderr.lower())
+        # with only the absent stub enrolled, it says which keys it accepts and stops (no terminal: no wait)
+        ids.write_text(f'{absent}\n')
+        failed = run([str(a / 'scripts/vault-pass.sh')], cwd=a, env=dict(env, PATH=f'{empty}:{env["PATH"]}'),
+                     check=False)
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn('>>> YubiKey: plug in', failed.stderr)
+        self.assertIn('no enrolled YubiKey', failed.stderr)
+        self.assertEqual(failed.stdout, '')
+        # a helper an older version wrote (a plain exec of age on the whole file) is brought up to date by the next sync
+        current = (a / 'scripts/vault-pass.sh').read_text()
+        ids.write_text(self.keys['a'][0].read_text().replace(f'{absent}\n', ''))
+        old_style = current.split('# shellcheck shell=sh')[0] + f"exec age -d -i '{ids}' '{self.tmp}/secrets-a/vault-pass.age'\n"
+        (a / 'scripts/vault-pass.sh').write_text(old_style)
+        self.assertIn('vault-pass.sh updated', self.shared('a', a, 'pull').stdout)
+        self.assertEqual((a / 'scripts/vault-pass.sh').read_text(), current)
+        self.assertNotIn('vault-pass.sh updated', self.shared('a', a, 'pull').stdout)
+        # smoke-test.sh reads the clone and the identities file from these two lines
+        self.assertRegex(current, r"(?m)^_ids=\$\(yk_wait_ids '[^']*' '[^']*'\) \|\| exit 1$")
+        self.assertRegex(current, r"(?m)^printf '%s\\n' \"\$_ids\" \| age -d -i - '.*/vault-pass\.age'$")
+
+    def test_add_key_enrols_the_plugged_in_key_that_is_not_yet_a_recipient(self):
+        # Two YubiKeys plugged in, one already enrolled: add-key picks the other by itself and labels it by serial
+        a = self.init_a()
         plugin = self.tmp / 'fake-plugin'
         plugin.mkdir()
-        path = f'{plugin}:{env["PATH"]}'
+        (plugin / 'age-plugin-yubikey').write_text(
+            '#!/bin/sh\ncase "$1" in\n'
+            f'--list) printf "#       Serial: 36202556, Slot: 1\\n%s\\n#       Serial: 36202585, Slot: 1\\n%s\\n" '
+            f'"{self.keys["a"][1]}" "{self.keys["b"][1]}";;\n'
+            f'--identity) echo {plugin_stub(b"36202585")};;\n*) exit 1;;\nesac\n')
+        (plugin / 'age-plugin-yubikey').chmod(0o755)
+        path = f'{plugin}:{self.fake_ykman(["36202585", "36202556"])}'
+        # add-key wants a terminal on stdin (the PIN prompt): a pseudo-terminal stands in
+        primary, secondary = pty.openpty()
+        self.addCleanup(os.close, primary)
+        with os.fdopen(secondary, 'rb') as stdin:
+            result = subprocess.run(['bash', str(a / 'scripts/vault-shared.sh'), 'add-key'], cwd=a, stdin=stdin,
+                                    env=dict(self.env('a', a), PATH=path), capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('enrolling 36202585', result.stdout)
+        recipients = (self.tmp / 'secrets-a/recipients').read_text()
+        self.assertIn(self.keys['b'][1], recipients)
+        self.assertIn('# YubiKey 36202585, added', recipients)
 
-        def plugged(*keys):
-            # The plugin's output: comments and blank lines around each key's stub, plus a key not enrolled here.
-            body = ''.join(f'echo "#       Serial: 1, Slot: 1"\necho {stub[k]}\necho\n' for k in keys)
-            (plugin / 'age-plugin-yubikey').write_text(f'#!/bin/sh\n[ "$1" = --identity ] || exit 1\n{body}'
-                                                       f'echo "# enrolled keys"\necho\necho {stranger}\n')
-            (plugin / 'age-plugin-yubikey').chmod(0o755)
+    def test_add_key_makes_an_age_slot_on_a_new_plugged_in_key(self):
+        # A new YubiKey with no age slot yet: add-key generates one on that serial and enrols its recipient
+        a = self.init_a()
+        plugin = self.tmp / 'fake-plugin'
+        plugin.mkdir()
+        made, args = self.tmp / 'made', self.tmp / 'generate-args'
+        (plugin / 'age-plugin-yubikey').write_text(
+            '#!/bin/sh\ncase "$1" in\n'
+            f'--list) printf "#       Serial: 36202556, Slot: 1\\n%s\\n" "{self.keys["a"][1]}"\n'
+            f'  [ ! -e {made} ] || printf "#       Serial: 36202585, Slot: 2\\n%s\\n" "{self.keys["b"][1]}";;\n'
+            f'--generate) echo "$*" > {args}; touch {made};;\n'
+            f'--identity) echo {plugin_stub(b"36202585")};;\n*) exit 1;;\nesac\n')
+        (plugin / 'age-plugin-yubikey').chmod(0o755)
+        path = f'{plugin}:{self.fake_ykman(["36202585"])}'
+        primary, secondary = pty.openpty()
+        self.addCleanup(os.close, primary)
+        with os.fdopen(secondary, 'rb') as stdin:
+            result = subprocess.run(['bash', str(a / 'scripts/vault-shared.sh'), 'add-key'], cwd=a, stdin=stdin,
+                                    env=dict(self.env('a', a), PATH=path), capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(args.read_text().split(), ['--generate', '--serial', '36202585'])
+        recipients = (self.tmp / 'secrets-a/recipients').read_text()
+        self.assertIn(self.keys['b'][1], recipients)
+        self.assertIn('# YubiKey 36202585, added', recipients)
 
-        unfiltered = run([str(a / 'scripts/vault-pass.sh')], cwd=a, env=env, check=False)
-        self.assertNotEqual(unfiltered.returncode, 0)  # without the plugin's list, the absent key is in the way
-        self.assertIn(str(ids), unfiltered.stderr)
-        # the script's own decrypts filter the same way: adding b opens the current password with a alone
-        plugged('a')
-        self.shared('a', a, 'add-key', RECIPIENT=self.keys['b'][1], PATH=path)
-        sealed = self.tmp / 'secrets-a/vault-pass.age'
-        password = run(['age', '-d', '-i', str(self.keys['b'][0]), str(sealed)]).stdout
-        for keys in (('a',), ('b',), ('a', 'b'), ('b', 'a')):
-            plugged(*keys)
-            helper = run([str(a / 'scripts/vault-pass.sh')], cwd=a, env=dict(env, PATH=path))
-            self.assertEqual(helper.stdout, password, keys)
-        # a helper an older version wrote (one plain exec) is brought up to date by the next sync
-        current = (a / 'scripts/vault-pass.sh').read_text()
-        old_style = re.sub(r"(?s)_ids=.*?\n(?=exec age)", '', current)
-        self.assertNotEqual(old_style, current)
-        (a / 'scripts/vault-pass.sh').write_text(old_style)
-        self.assertIn('vault-pass.sh updated', self.shared('a', a, 'pull', PATH=path).stdout)
-        self.assertEqual((a / 'scripts/vault-pass.sh').read_text(), current)
-        self.assertNotIn('vault-pass.sh updated', self.shared('a', a, 'pull', PATH=path).stdout)
-        # the helper keeps the plain line smoke-test.sh reads the paths from
-        self.assertRegex(current, r"(?m)^exec age -d -i '[^']*' '.*/vault-pass\.age'$")
+    def test_add_key_without_ykman_makes_an_age_slot_on_the_plugged_in_key(self):
+        # No ykman (Linux), a new key with no age slot: the plugin generates on the plugged-in key, under macOS'
+        # bash 3.2 too (set -u and empty arrays)
+        a = self.init_a()
+        plugin = self.tmp / 'fake-plugin'
+        plugin.mkdir()
+        made, args = self.tmp / 'made', self.tmp / 'generate-args'
+        (plugin / 'age-plugin-yubikey').write_text(
+            '#!/bin/sh\ncase "$1" in\n'
+            f'--list) [ ! -e {made} ] || printf "#       Serial: 36202585, Slot: 1\\n%s\\n" "{self.keys["b"][1]}";;\n'
+            f'--generate) echo "$*" > {args}; touch {made};;\n'
+            f'--identity) echo {plugin_stub(b"36202585")};;\n*) exit 1;;\nesac\n')
+        (plugin / 'age-plugin-yubikey').chmod(0o755)
+        # every tool on PATH except ykman
+        shim = self.tmp / 'no-ykman'
+        shim.mkdir()
+        for d in os.environ['PATH'].split(os.pathsep):
+            if not os.path.isdir(d) or d in ('/usr/bin', '/bin', '/usr/sbin', '/sbin'):
+                continue
+            for name in os.listdir(d):
+                if name != 'ykman' and not (shim / name).exists() and os.access(os.path.join(d, name), os.X_OK):
+                    (shim / name).symlink_to(os.path.join(d, name))
+        path = f'{plugin}:{VENV_BIN}:{shim}:/usr/bin:/bin:/usr/sbin:/sbin'
+        bash = '/bin/bash' if os.path.exists('/bin/bash') else 'bash'
+        primary, secondary = pty.openpty()
+        self.addCleanup(os.close, primary)
+        with os.fdopen(secondary, 'rb') as stdin:
+            result = subprocess.run([bash, str(a / 'scripts/vault-shared.sh'), 'add-key'], cwd=a, stdin=stdin,
+                                    env=dict(self.env('a', a), PATH=path), capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(args.read_text().split(), ['--generate'])
+        self.assertIn('# YubiKey 36202585, added', (self.tmp / 'secrets-a/recipients').read_text())
+
+    def test_signing_waits_on_a_terminal_until_its_yubikey_is_plugged_in(self):
+        self.signing_wait(shutil.which('bash'))
+
+    @unittest.skipUnless(os.path.exists('/bin/bash'), 'no /bin/bash')
+    def test_signing_waits_under_the_system_bash_too(self):
+        # bash 3.2 (macOS /bin/bash) reports read's timeout as end of input: it must keep waiting there too
+        self.signing_wait('/bin/bash')
+
+    def signing_wait(self, bash):
+        a = self.init_a()
+        record = self.tmp / 'home-a' / '.config' / 'laptop-setup' / 'signing-yubikeys'
+        record.write_text('36202556\n')
+        fake = self.tmp / 'ykman-later'
+        fake.mkdir()
+        count = fake / 'count'
+        count.write_text('')
+        (fake / 'ykman').write_text(
+            f'#!/bin/sh\n[ "$1 $2" = "list --serials" ] || exit 1\necho x >> {count}\n'
+            f'if [ "$(wc -l < {count})" -ge 4 ]; then echo 36202556; else echo 36202585; fi\n')
+        (fake / 'ykman').chmod(0o755)
+        primary, secondary = pty.openpty()
+        proc = subprocess.Popen([bash, str(a / 'scripts/vault-shared.sh'), 'add-key'], cwd=a, stdin=secondary,
+                                stdout=subprocess.PIPE, stderr=secondary,
+                                env=dict(self.env('a', a), PATH=f'{fake}:{VENV_BIN}:{os.environ["PATH"]}',
+                                         RECIPIENT=self.keys['b'][1], YUBIKEY_WAIT='30',
+                                         VAULT_CUE_TTY='/dev/null'))
+        os.close(secondary)
+        err, deadline = b'', time.monotonic() + 120
+        while time.monotonic() < deadline:
+            if select.select([primary], [], [], 0.2)[0]:
+                try:
+                    chunk = os.read(primary, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                err += chunk
+            elif proc.poll() is not None:
+                break
+        proc.communicate(timeout=60)
+        os.close(primary)
+        text = err.decode(errors='replace')
+        self.assertEqual(proc.returncode, 0, text)
+        self.assertIn('the signing key is on YubiKey 36202556', text)
+        self.assertIn('found it', text)
+        self.assertGreaterEqual(len(count.read_text().splitlines()), 4)
 
     def test_a_signed_commit_records_the_yubikey_that_signed(self):
         a = self.machine('a', 'vault_codex_api_key: secret-a\n')
@@ -530,7 +674,7 @@ class SharedVault(unittest.TestCase):
         record.write_text('36202556\n')
         result = self.shared('a', a, 'add-key', RECIPIENT=self.keys['b'][1], PATH=self.fake_ykman(['36202585']))
         self.assertIn('the signing key is on YubiKey 36202556', result.stderr)
-        self.assertIn('plugged in: 36202585', result.stderr)
+        self.assertIn('plugged in now: 36202585', result.stderr)
 
     def test_signing_says_nothing_when_its_yubikey_is_plugged_in(self):
         a = self.init_a()

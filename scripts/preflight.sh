@@ -165,22 +165,20 @@ fi
 if [[ "$yk_found" == true ]]; then
   if command -v ykman &>/dev/null; then yk_count=$(ykman list --serials 2>/dev/null | grep -c . || true)
   else yk_count=$(lsusb 2>/dev/null | grep -ciE "yubico|1050:" || true); fi
-  if [[ ${yk_count:-0} -gt 1 ]]; then
-    record "yubikey_present" "warn" "${yk_count} YubiKeys inserted: unplug all but one (the touch test and vault-pass.sh need exactly one)"
-  else
-    record "yubikey_present" "pass" "detected via ${yk_detect_method}"
-  fi
+  record "yubikey_present" "pass" "${yk_count:-1} detected via ${yk_detect_method}"
   if command -v ykman &>/dev/null; then
     if [[ "$JSON" == false ]]; then
       if ! command -v timeout &>/dev/null; then
         record "yubikey_chalresp" "skip" "timeout not available (brew install coreutils on macOS)"
       else
         _yk_timeout=15
-        echo "Touch your YubiKey for HMAC-SHA1 challenge-response test..." >&2
-        if timeout "$_yk_timeout" ykman otp calculate 2 "$(printf '%s' 'preflight-test' | od -An -tx1 | tr -d ' \n')" &>/dev/null; then
+        # Several keys plugged in: the lowest serial is tested (vault-pass.sh tries each in that order)
+        _yk_serial=$(ykman list --serials 2>/dev/null | grep -E '^[0-9]+$' | sort -n | head -n 1 || true)
+        echo "Touch your YubiKey${_yk_serial:+ $_yk_serial} for HMAC-SHA1 challenge-response test..." >&2
+        if timeout "$_yk_timeout" ykman ${_yk_serial:+--device "$_yk_serial"} otp calculate 2 "$(printf '%s' 'preflight-test' | od -An -tx1 | tr -d ' \n')" &>/dev/null; then
           record "yubikey_chalresp" "pass" "Slot 2 HMAC-SHA1 responding"
         else
-          record "yubikey_chalresp" "warn" "no HMAC-SHA1 response from slot 2 (touch timed out after ${_yk_timeout}s, slot 2 empty, or more than one YubiKey inserted); see the vault line"
+          record "yubikey_chalresp" "warn" "no HMAC-SHA1 response from slot 2 (touch timed out after ${_yk_timeout}s, or slot 2 empty); see the vault line"
         fi
       fi
     else
