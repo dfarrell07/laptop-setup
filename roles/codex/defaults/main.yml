@@ -1,5 +1,6 @@
 ---
 codex_enabled: true
+codex_work_login_enabled: true  # false disables API-key login without disabling Codex itself
 # Version and platform package integrity pins live in files/package{-lock,}.json.
 codex_install_method: npm  # npm or skip (CI/config-only)
 packages_install_binaries: true  # shared offline switch

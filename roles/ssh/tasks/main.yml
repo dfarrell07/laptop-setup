@@ -90,54 +90,51 @@
     loop_var: _keyscan_host
   when: profile == 'work'
 
-- name: Assert SSH auth public key type is accepted by sshd hardening
-  ansible.builtin.assert:
-    that:
-      - ssh_auth_key_pub.splitlines() | map('split') | map('first') | difference(ssh_pubkey_accepted_algorithms) | length == 0
-    fail_msg: >-
-      SECURITY: a line of vault_ssh_auth_key_pub is not a public key of an accepted type (one key per line; a private
-      key pasted here also fails). PubkeyAcceptedAlgorithms in sshd-hardening.conf.j2 (Linux) and sshd-macos.conf.j2
-      (macOS) rejects other types at login, a lockout. Use only {{ ssh_pubkey_accepted_algorithms | join(', ') }}.
-  when:
-    - ansible_facts['system'] in ['Linux', 'Darwin']  # the system role hardens sshd on Linux, the desktop role on macOS
-    - ssh_auth_key_pub | trim | length > 0
-  tags: [always, ssh_authorized_keys]
-
 - name: Assert the vault auth key is a private key block, not a file path
+  tags: [secret]
   ansible.builtin.assert:
-    that: ssh_auth_key is search('-----BEGIN [A-Z ]*PRIVATE KEY-----')
+    that: _secrets.vault_ssh_auth_key | default('') is search('-----BEGIN [A-Z ]*PRIVATE KEY-----')
     fail_msg: >-
       vault_ssh_auth_key is not a private key (it does not start with -----BEGIN ... PRIVATE KEY-----; a file path
       pasted instead of the file's contents is the usual cause). Nothing was written. In make vault-edit, paste the
       key file's contents as a | block, every line indented two spaces.
     quiet: true
-  when: ssh_auth_key | trim | length > 0
+  when: _secrets.vault_ssh_auth_key | default('') | trim | length > 0
 
 - name: Deploy SSH auth key
+  tags: [secret]
   ansible.builtin.copy:
-    content: "{{ ssh_auth_key }}"
+    content: "{{ _secrets.vault_ssh_auth_key | default('') }}"
     dest: "{{ ansible_facts['user_dir'] }}/.ssh/{{ dotfiles_ssh_hardware_key_basename }}"
     mode: "0600"
   no_log: true
-  when: ssh_auth_key | trim | length > 0
+  when: _secrets.vault_ssh_auth_key | default('') | trim | length > 0
 
 - name: Deploy SSH auth public key
+  tags: [secret]
   ansible.builtin.copy:
-    content: "{{ ssh_auth_key_pub.splitlines() | first }}"  # the key of vault_ssh_auth_key; later lines are backup keys
+    # the key of vault_ssh_auth_key; later lines are backup keys
+    content: >-
+      {{ (_secrets.vault_ssh_auth_key_pub | default('', true)).splitlines()
+         | map('trim') | reject('match', '^(#|$)') | join('\n') | split('\n') | first }}
     dest: "{{ ansible_facts['user_dir'] }}/.ssh/{{ dotfiles_ssh_hardware_key_basename }}.pub"
     mode: "0644"
-  when: ssh_auth_key_pub | trim | length > 0
+  when: >-
+    (_secrets.vault_ssh_auth_key_pub | default('', true)).splitlines()
+    | map('trim') | reject('match', '^(#|$)') | join('\n') | trim | length > 0
 
 - name: Stat authorized_keys before writing (symlink-to-device guard)
   ansible.builtin.stat:
     path: "{{ ansible_facts['user_dir'] }}/.ssh/authorized_keys"
+    follow: false
   register: _ssh_authkeys_stat
   tags: [always, ssh_authorized_keys]
 
 - name: Assert authorized_keys is not a symlink
   ansible.builtin.assert:
     that:
-      - not _ssh_authkeys_stat.stat.exists or _ssh_authkeys_stat.stat.isreg
+      - not _ssh_authkeys_stat.stat.exists or
+        (_ssh_authkeys_stat.stat.isreg and not _ssh_authkeys_stat.stat.islnk)
     fail_msg: >-
       SECURITY: ~/.ssh/authorized_keys is a symlink (target:
       {{ _ssh_authkeys_stat.stat.lnk_target | default('unknown') }}).
@@ -145,155 +142,113 @@
       Remove the symlink and re-run provisioning.
   tags: [always, ssh_authorized_keys]
 
-- name: Assert — vault empty and no authorized_keys present (SSH lockout risk after reboot)
-  ansible.builtin.assert:
-    that:
-      - ssh_allow_empty_authorized_keys | default(false)
-    fail_msg: >-
-      CRITICAL: SSH Lockout Risk — Vault Empty + No authorized_keys.
-      vault_ssh_auth_key_pub is not populated AND ~/.ssh/authorized_keys does not exist.
-      After reboot, sshd will be on port 722 with PubkeyAcceptedAlgorithms restricted to
-      ed25519/FIDO2 and PasswordAuthentication disabled. You will have NO SSH access.
-      REQUIRED ACTIONS BEFORE RUNNING 'make all':
-      (1) Generate ed25519 key: ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_local
-      (2) Add to authorized_keys: cat ~/.ssh/id_ed25519_local.pub >> ~/.ssh/authorized_keys
-      OR populate vault with vault_ssh_auth_key_pub (ed25519) and re-run.
-      To acknowledge this risk and continue without a key (first provision without vault keys),
-      set ssh_allow_empty_authorized_keys: true in config.yml.
-  when:
-    - ansible_facts['system'] == 'Linux'  # macOS setup configures an SSH client, not sshd
-    - ssh_auth_key_pub | trim | length == 0
-    - not _ssh_authkeys_stat.stat.exists
-    - lookup('env', 'SSH_CONNECTION') | length > 0  # console runs: pre-flight prints a notice instead
-  tags: [always, ssh_authorized_keys]
-
-- name: Read existing authorized_keys
+- name: Read existing authorized_keys before replacement
   ansible.builtin.slurp:
     src: "{{ ansible_facts['user_dir'] }}/.ssh/authorized_keys"
   register: _authkeys_slurp
   no_log: true
-  tags: [ssh_authorized_keys]
+  tags: [ssh_authorized_keys, secret]
   when: _ssh_authkeys_stat.stat.exists
-
-- name: Validate existing authorized_keys key types when vault is empty
-  tags: [ssh_authorized_keys]
-  when:
-    - ansible_facts['system'] in ['Linux', 'Darwin']  # the desktop role's macOS sshd takes the same key types
-    - ssh_auth_key_pub | trim | length == 0  # vault empty
-    - _ssh_authkeys_stat.stat.exists
-  block:
-    - name: Select active authorized_keys entries
-      ansible.builtin.set_fact:
-        _existing_key_lines: >-
-          {{ (_authkeys_slurp.content | b64decode).splitlines()
-             | map('trim') | reject('equalto', '') | reject('match', '^#') | list }}
-        # OpenSSH options occupy one token, but quoted option values may contain spaces.
-        _ssh_authorized_key_pattern: >-
-          ^(?:(?:[^\s"]+|"(?:[^"\\]|\\.)*")+\s+)?((?:ssh|ecdsa|sk-ssh|sk-ecdsa)-\S+)\s+\S+(?:\s+.*)?$
-
-    - name: Assert existing authorized_keys entries have recognizable key types
-      ansible.builtin.assert:
-        that:
-          - _existing_key_lines | reject('match', _ssh_authorized_key_pattern) | list | length == 0
-          - >-
-            _existing_key_lines | length > 0 or ssh_allow_empty_authorized_keys | default(false)
-            or lookup('env', 'SSH_CONNECTION') | length == 0
-        fail_msg: >-
-          SECURITY: authorized_keys is empty or contains an unrecognized entry.
-          Supply a compatible Ed25519/FIDO2 key before enabling SSH hardening.
-
-    - name: Parse key types from authorized_keys
-      ansible.builtin.set_fact:
-        _existing_key_types: >-
-          {{ _existing_key_lines | map('regex_findall', _ssh_authorized_key_pattern)
-             | flatten | list }}
-
-    - name: Assert all existing authorized_keys are compatible with sshd hardening
-      ansible.builtin.assert:
-        that:
-          - _existing_key_types | difference(ssh_pubkey_accepted_algorithms) | length == 0
-        fail_msg: >-
-          CRITICAL: SSH Lockout Risk — Vault Empty + Incompatible authorized_keys.
-          Your vault is empty (vault_ssh_auth_key_pub not populated), so no ed25519 key
-          will be deployed. However, ~/.ssh/authorized_keys contains key types that will
-          be REJECTED by sshd hardening: {{ _existing_key_types | difference(ssh_pubkey_accepted_algorithms) | join(', ') }}.
-          After provisioning, sshd will restrict PubkeyAcceptedAlgorithms to {{ ssh_pubkey_accepted_algorithms | join(', ') }}.
-          On reboot, sshd moves to port 722 with hardening that rejects RSA/incompatible keys.
-          You will be LOCKED OUT. REQUIRED ACTIONS BEFORE RUNNING 'make all':
-          (1) Generate ed25519 key: ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_bootstrap
-          (2) Add to authorized_keys: cat ~/.ssh/id_ed25519_bootstrap.pub >> ~/.ssh/authorized_keys
-          (3) Test login with ed25519 key before rebooting
-          OR populate vault with vault_ssh_auth_key_pub (ed25519) and re-run.
-      when:
-        - _existing_key_types | length > 0
-        - lookup('env', 'SSH_CONNECTION') | length > 0  # console runs: pre-flight prints a notice instead
 
 - name: Warn when exclusive authorized_keys write will remove existing backup keys
   ansible.builtin.debug:
     msg: >-
       NOTE: authorized_keys contains keys not in vault_ssh_auth_key_pub; exclusive: true removes them.
       To keep a backup key (e.g. a second YubiKey), add its .pub as another line of vault_ssh_auth_key_pub.
-  tags: [ssh_authorized_keys]
+  tags: [ssh_authorized_keys, secret]
   when:
-    - ssh_auth_key_pub | trim | length > 0
+    - >-
+      (_secrets.vault_ssh_auth_key_pub | default('', true)).splitlines()
+      | map('trim') | reject('match', '^(#|$)') | join('\n') | trim | length > 0
     - _ssh_authkeys_stat.stat.exists
     - >-
       (_authkeys_slurp.content | b64decode).splitlines()
       | map('trim') | reject('eq', '') | reject('match', '^#')
-      | map('split') | map('join', ' ') | reject('in', ssh_auth_key_pub.splitlines() | map('split') | map('join', ' ') | list)
+      | map('split') | map('join', ' ')
+      | reject('in', (_secrets.vault_ssh_auth_key_pub | default('', true)).splitlines()
+        | map('trim') | reject('match', '^(#|$)') | join('\n') | split('\n')
+        | map('split') | map('join', ' ') | list)
       | list | length > 0
 
 - name: Add SSH auth public keys to authorized_keys
   ansible.posix.authorized_key:
     user: "{{ ansible_facts['user_id'] }}"
-    key: "{{ ssh_auth_key_pub }}"
+    key: >-
+      {{ (_secrets.vault_ssh_auth_key_pub | default('', true)).splitlines()
+         | map('trim') | reject('match', '^(#|$)') | join('\n') }}
     state: present
     exclusive: true
-  tags: [ssh_authorized_keys]
-  when: ssh_auth_key_pub | trim | length > 0
+  tags: [ssh_authorized_keys, secret]
+  when: >-
+    (_secrets.vault_ssh_auth_key_pub | default('', true)).splitlines()
+    | map('trim') | reject('match', '^(#|$)') | join('\n') | trim | length > 0
 
 # A file path pasted into the vault instead of the key would overwrite the real key file with that text.
 - name: Assert the vault signing key is a private key block, not a file path
+  tags: [secret]
   ansible.builtin.assert:
-    that: ssh_signing_key is search('-----BEGIN [A-Z ]*PRIVATE KEY-----')
+    that: _secrets.vault_ssh_signing_key | default('') is search('-----BEGIN [A-Z ]*PRIVATE KEY-----')
     fail_msg: >-
       vault_ssh_signing_key is not a private key (it does not start with -----BEGIN ... PRIVATE KEY-----; a file
       path pasted instead of the file's contents is the usual cause). Nothing was written. In make vault-edit, paste
       the key file's contents as a | block, every line indented two spaces.
     quiet: true
-  when: ssh_signing_key | trim | length > 0
+  when: _secrets.vault_ssh_signing_key | default('') | trim | length > 0
 
 - name: Deploy SSH signing key
+  tags: [secret]
   ansible.builtin.copy:
-    content: "{{ ssh_signing_key }}"
+    content: "{{ _secrets.vault_ssh_signing_key | default('') }}"
     dest: "{{ ansible_facts['user_dir'] }}/.ssh/{{ ssh_signing_key_basename }}"
     mode: "0600"
   no_log: true
-  when: ssh_signing_key | trim | length > 0
+  when: _secrets.vault_ssh_signing_key | default('') | trim | length > 0
 
 # The ssh role runs before dotfiles, so this check (also made there) must come before the .pub file is written.
 - name: Assert the vault signing public key is one key line, not a file path
+  tags: [secret]
   ansible.builtin.assert:
-    that: ssh_signing_key_pub is regex('^(ssh-|ecdsa-|sk-)[a-zA-Z0-9@._+-]+ [A-Za-z0-9+/]+={0,2}( [^\x00-\x1f\x7f]*)?$')
+    that: >-
+      _secrets.vault_ssh_signing_key_pub | default('') | trim
+      is regex('^(ssh-|ecdsa-|sk-)[a-zA-Z0-9@._+-]+ [A-Za-z0-9+/]+={0,2}( [^\x00-\x1f\x7f]*)?$')
     fail_msg: >-
       vault_ssh_signing_key_pub is not a single public key line (a file path pasted instead of the .pub file's contents
       is the usual cause). Nothing was written. Fix it with make vault-signing-key, or paste the line in make vault-edit.
     quiet: true
-  when: ssh_signing_key_pub | trim | length > 0
+  when: _secrets.vault_ssh_signing_key_pub | default('') | trim | length > 0
 
 - name: Deploy SSH signing public key
+  tags: [secret]
   ansible.builtin.copy:
-    content: "{{ ssh_signing_key_pub }}"
+    content: "{{ _secrets.vault_ssh_signing_key_pub | default('') | trim }}"
     dest: "{{ ansible_facts['user_dir'] }}/.ssh/{{ ssh_signing_key_basename }}.pub"
     mode: "0644"
-  when: ssh_signing_key_pub | trim | length > 0
+  when: _secrets.vault_ssh_signing_key_pub | default('') | trim | length > 0
 
 - name: Deploy Red Hat internal git key
+  tags: [secret]
   ansible.builtin.copy:
-    content: "{{ rh_git_key }}"
+    content: "{{ _secrets.vault_rh_git_key | default('') }}"
     dest: "{{ ansible_facts['user_dir'] }}/.ssh/{{ dotfiles_ssh_redhat_key_basename }}"
     mode: "0600"
   no_log: true
   when:
-    - rh_git_key | trim | length > 0
+    - ssh_rh_git_key_enabled | bool
+    - _secrets.vault_rh_git_key | default('') | trim | length > 0
     - profile == 'work'
+
+- name: Ensure git signing directory exists
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/.config/git"
+    state: directory
+    mode: "0755"
+  tags: [secret]
+  when: _secrets.vault_ssh_signing_key_pub | default('') | trim | length > 0
+
+- name: Deploy allowed signers file
+  ansible.builtin.template:
+    src: allowed_signers.j2
+    dest: "{{ ansible_facts['user_dir'] }}/.config/git/allowed_signers"
+    mode: "0644"
+  tags: [secret]
+  when: _secrets.vault_ssh_signing_key_pub | default('') | trim | length > 0

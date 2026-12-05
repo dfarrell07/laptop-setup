@@ -18,6 +18,7 @@ linting.yml match the packages defaults.
 import re
 import sys
 import pathlib
+import json
 import yaml
 from packaging.version import Version
 from packaging.requirements import InvalidRequirement, Requirement
@@ -33,6 +34,15 @@ LINTING_CI_FILE = REPO_ROOT / ".github/workflows/linting.yml"
 # Cross-role mirror: vars.yml is authoritative; these role defaults must match.
 # Checked so standalone molecule invocations use the same defaults as full playbook runs.
 CROSS_ROLE_MIRROR_KEYS = {
+    "containers_registry_login_hosts": [REPO_ROOT / "roles/containers/defaults/main.yml",
+                                       REPO_ROOT / "roles/dotfiles/defaults/main.yml"],
+    "ssh_rh_git_key_enabled": [REPO_ROOT / "roles/ssh/defaults/main.yml"],
+    "notes_transcrypt_enabled": [REPO_ROOT / "roles/notes/defaults/main.yml"],
+    "codex_work_login_enabled": [REPO_ROOT / "roles/codex/defaults/main.yml"],
+    "acli_login_enabled": [REPO_ROOT / "roles/claude/defaults/main.yml"],
+    "containers_registry_login_enabled": [REPO_ROOT / "roles/containers/defaults/main.yml"],
+    "drive_sync_oauth_enabled": [REPO_ROOT / "roles/drive_sync/defaults/main.yml"],
+    "drive_sync_seed_tokens": [REPO_ROOT / "roles/drive_sync/defaults/main.yml"],
     # Standalone ssh and system role invocations need the same accepted-algorithms list.
     "ssh_pubkey_accepted_algorithms": [
         REPO_ROOT / "roles/ssh/defaults/main.yml",
@@ -570,6 +580,39 @@ def main():
     packages_data = load_yaml(PACKAGES_DEFAULTS_FILE)
 
     errors = []
+    secret_map_path = REPO_ROOT / "scripts/secret-vars.json"
+    try:
+        secret_map = json.loads(secret_map_path.read_text())
+    except (OSError, ValueError):
+        secret_map = {}
+        errors.append(f"  MISSING OR INVALID: {secret_map_path.relative_to(REPO_ROOT)}")
+    if not isinstance(secret_map, dict) or not secret_map or any(
+            not isinstance(alias, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", alias)
+            or not isinstance(field, str) or not re.fullmatch(r"vault_[a-z0-9_]+", field)
+            for alias, field in secret_map.items()):
+        errors.append("  INVALID: secret-vars.json must map former alias names to vault field names")
+    else:
+        for path in [VARS_FILE] + sorted((REPO_ROOT / "roles").glob("*/defaults/main.yml")):
+            aliases_left = set(load_yaml(path)) & set(secret_map)
+            if aliases_left:
+                errors.append(f"  STALE: {path.relative_to(REPO_ROOT)} still defines former secret aliases: "
+                              + ", ".join(sorted(aliases_left)))
+    stale_vault_exprs = sorted(set(re.findall(r"\bvault_[A-Za-z0-9_]+\b", VARS_FILE.read_text())))
+    if stale_vault_exprs:
+        errors.append("  STALE: group_vars/all/vars.yml still references vault fields: "
+                       + ", ".join(stale_vault_exprs))
+    jinja_vault = re.compile(r"\{\{[^}]*\bvault_[A-Za-z0-9_]+\b[^}]*\}\}", re.DOTALL)
+    var_files = [
+        p for p in sorted((REPO_ROOT / "group_vars/all").glob("*.yml")) if p.name != "vault.yml"
+    ] + sorted(REPO_ROOT.glob("roles/*/defaults/main.yml")) + sorted(REPO_ROOT.glob("roles/*/vars/main.yml"))
+    for var_file in var_files:
+        if jinja_vault.search(var_file.read_text()):
+            errors.append(f"  STALE: {var_file.relative_to(REPO_ROOT)} still contains a Jinja vault_* expression")
+    if errors:
+        _fail_on_errors(errors, "vault alias policy is inconsistent:",
+                        "Keep former aliases in scripts/secret-vars.json and read secrets through _secrets.")
+    print("OK: former vault aliases are centrally reserved and vars.yml has no vault expressions")
+
     for key, expected_type in REQUIRED_KEYS.items():
         val = vars_data.get(key)
         if val is None:

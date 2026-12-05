@@ -1300,7 +1300,7 @@ class RenderingTests(unittest.TestCase):
                                           ('Darwin', True, True), ('Linux', False, False)]:
                 variables = dict(self.variables, ansible_facts={'system': system, 'user_dir': directory},
                     profile='work', containers_docker_config_link=False,
-                    registry_tokens=[{'registry': 'registry.redhat.io'}] if vault else [])
+                    containers_registry_login_hosts=['registry.redhat.io'] if vault else [])
                 if custom:
                     variables.update(containers_config_dir=directory,
                                      containers_auth_file="{{ containers_config_dir }}/custom registry's auth.json")
@@ -1402,7 +1402,25 @@ class RenderingTests(unittest.TestCase):
             self.assertEqual(rows[-1]['title'], extra['title'])
             self.assertEqual(rows[-1]['args']['argv'][1:], [directory + '/my path', {'nested': [directory + '/.config/extra']}])
 
-    def test_podman_machine_registry_catalog_follows_profile_opt_in_and_vault(self):
+    def test_disabled_registry_login_uses_manual_repairs_without_vault_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            tasks = []
+            for system in ('Linux', 'Darwin'):
+                variables = dict(self.variables, ansible_facts={'system': system, 'user_dir': directory}, profile='work',
+                                 containers_registry_login_hosts=['registry.redhat.io'], containers_registry_login_enabled=False,
+                                 containers_macos_machine_registries=['registry.redhat.io'])
+                tasks.append({'vars': variables, 'ansible.builtin.template': {
+                    'src': str(ROOT / 'roles/dotfiles/templates/logins.json.j2'), 'dest': str(home / (system + '.json'))}})
+            self.run_play(home, tasks=tasks)
+            for system in ('Linux', 'Darwin'):
+                rows = json.loads((home / (system + '.json')).read_text())
+                for entry in rows:
+                    if entry['name'] in ('registry-redhat', 'registry-redhat-machine'):
+                        self.assertNotIn('make -C', entry['fix'])
+                        self.assertIn('podman', entry['fix'])
+
+    def test_podman_machine_registry_catalog_follows_profile_opt_in_and_public_hosts(self):
         machine_registries = yaml.safe_load((ROOT / 'group_vars/all/vars.yml').read_text())[
             'containers_macos_machine_registries']
         cases = [('Darwin', 'work', None, True), ('Darwin', 'work', None, False), ('Darwin', 'personal', None, True),
@@ -1416,7 +1434,7 @@ class RenderingTests(unittest.TestCase):
                                  profile=profile,
                                  containers_macos_machine_registries=machine_registries if registries is None else registries,
                                  containers_macos_machine_name="machine's name",
-                                 registry_tokens=[{'registry': 'registry.redhat.io'}] if vault else [],
+                                 containers_registry_login_hosts=['registry.redhat.io'] if vault else [],
                                  containers_macos_machine_enabled=vault != 'machine off')
                 tasks.append({'name': f'Render {index}', 'vars': variables, 'ansible.builtin.template': {
                     'src': str(ROOT / 'roles/dotfiles/templates/logins.json.j2'), 'dest': str(home / f'{index}.json')}})

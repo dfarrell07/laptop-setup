@@ -39,17 +39,28 @@
       # rclone keeps the Drive tokens in drive_sync_config: a normalized path inside the home
       - drive_sync_config is match('^' ~ (ansible_facts['user_dir'] | regex_escape) ~ '/[a-zA-Z0-9/._-]+\Z')
       - drive_sync_config.split('/')[1:] | select('in', ['', '.', '..']) | list | length == 0
-      # vault_drive_tokens: {account: token}, each one line of rclone's token JSON (or the same as a mapping)
-      - drive_sync_tokens is mapping
-      - drive_sync_tokens.values() | reject('string') | reject('mapping') | list | length == 0
-      - drive_sync_tokens.values() | select('string') | select('search', '[\r\n]') | list | length == 0
     fail_msg: >-
       drive_sync_accounts must be a list of distinct short names (a-z, 0-9, '-', starting with a letter). With any
       account, drive_sync_host must be set in config.yml to a name unique to this machine (a-z, 0-9, '-'), not a
       generic one such as {{ _generic_hosts | join(', ') }}: two machines pushing the same Drive folder delete each
       other's files. drive_sync_config must be a normalized path inside the home (no . or .. segments).
-      vault_drive_tokens must map account names to one-line token JSON (make vault-drive-token writes it).
   when: is_linux or is_macos
+
+- name: Validate drive sync vault tokens
+  ansible.builtin.assert:
+    that:
+      # vault_drive_tokens: {account: token}, each one line of rclone's token JSON (or the same as a mapping)
+      - (_secrets.vault_drive_tokens | default({})) is mapping
+      - (_secrets.vault_drive_tokens | default({})).values() | reject('string') | reject('mapping') | list | length == 0
+      - (_secrets.vault_drive_tokens | default({})).values() | select('string') | select('search', '[\r\n]') | list | length == 0
+    fail_msg: >-
+      vault_drive_tokens must map account names to one-line token JSON (make vault-drive-token writes it).
+  when:
+    - is_linux or is_macos
+    - drive_sync_accounts | length > 0
+    - drive_sync_oauth_enabled | bool
+    - drive_sync_seed_tokens | bool
+  tags: [secret]
 
 - name: Set up Drive sync
   when:
@@ -73,15 +84,20 @@
       loop: "{{ ['.local/bin'] + (['.config/systemd/user'] if is_linux else ['Library/LaunchAgents', '.local/state/log']) }}"
 
     - name: Warn that the OAuth client is not in the vault
+      tags: [secret]
       ansible.builtin.debug:
         msg: >-
           WARNING: vault_drive_oauth_client_id / vault_drive_oauth_client_secret are empty, so no Drive remote was
           configured. Create the OAuth client (docs/drive-sync.md), add both with make vault-edit, then make apply
           CHUNK=drive_sync.
-      when: drive_sync_client_id | length == 0 or drive_sync_client_secret | length == 0
+      when: >-
+        drive_sync_oauth_enabled | bool
+        and (_secrets.vault_drive_oauth_client_id | default('') | length == 0
+        or _secrets.vault_drive_oauth_client_secret | default('') | length == 0)
 
     # Only the remote's settings are managed; the token rclone writes into the same section is left alone.
     - name: Configure the Drive remotes
+      tags: [secret]
       community.general.ini_file:
         path: "{{ drive_sync_config }}"
         section: "drive-{{ item.0 }}"
@@ -92,18 +108,22 @@
       loop: >-
         {{ drive_sync_accounts | product([
              {'key': 'type', 'value': 'drive'},
-             {'key': 'client_id', 'value': drive_sync_client_id},
-             {'key': 'client_secret', 'value': drive_sync_client_secret},
+             {'key': 'client_id', 'value': _secrets.vault_drive_oauth_client_id | default('')},
+             {'key': 'client_secret', 'value': _secrets.vault_drive_oauth_client_secret | default('')},
              {'key': 'scope', 'value': 'drive.file'}]) | list }}
       loop_control:
         label: "drive-{{ item.0 }} {{ item.1.key }}"
       no_log: true  # client secret
-      when: drive_sync_client_id | length > 0 and drive_sync_client_secret | length > 0
+      when: >-
+        drive_sync_oauth_enabled | bool
+        and _secrets.vault_drive_oauth_client_id | default('') | length > 0
+        and _secrets.vault_drive_oauth_client_secret | default('') | length > 0
 
     # A token is seeded only where the remote has none: rclone refreshes the access token in place, so the machine's
     # own copy is newer than the vault's. The refresh token is the same on every machine (Google keeps it valid until
     # the account revokes the client), so no machine but the first needs the browser consent.
     - name: Check which Drive remotes already hold a token
+      tags: [secret]
       ansible.builtin.command:
         argv:
           - awk
@@ -111,28 +131,34 @@
           - "s=[drive-{{ item }}]"
           - '$0 == s { f = 1; next } /^\[/ { f = 0 } f && /^token[[:space:]]*=/ { found = 1 } END { exit !found }'
           - "{{ drive_sync_config }}"
-      loop: "{{ drive_sync_accounts | select('in', drive_sync_tokens) | list }}"
+      loop: "{{ drive_sync_accounts | select('in', (_secrets.vault_drive_tokens | default({}))) | list }}"
       register: _drive_sync_has_token
       changed_when: false
       failed_when: false  # 1: no token, 2: no config yet
       check_mode: false  # read-only probe; only the presence of the line is read
-      when: drive_sync_client_id | length > 0 and drive_sync_client_secret | length > 0
+      when: >-
+        drive_sync_oauth_enabled | bool and drive_sync_seed_tokens | bool
+        and _secrets.vault_drive_oauth_client_id | default('') | length > 0
+        and _secrets.vault_drive_oauth_client_secret | default('') | length > 0
 
     - name: Seed Drive tokens from the vault
+      tags: [secret]
       community.general.ini_file:
         path: "{{ drive_sync_config }}"
         section: "drive-{{ item.item }}"
         option: token
         value: >-
-          {{ drive_sync_tokens[item.item] if drive_sync_tokens[item.item] is string
-             else drive_sync_tokens[item.item] | to_json(separators=(',', ':')) }}
+          {{ (_secrets.vault_drive_tokens | default({}))[item.item] if (_secrets.vault_drive_tokens | default({}))[item.item] is string
+             else (_secrets.vault_drive_tokens | default({}))[item.item] | to_json(separators=(',', ':')) }}
         mode: "0600"
         no_extra_spaces: false
       loop: "{{ _drive_sync_has_token.results | default([]) }}"
       loop_control:
         label: "drive-{{ item.item }}"
       no_log: true  # the token
-      when: item.rc | default(0) != 0
+      when:
+        - drive_sync_oauth_enabled | bool
+        - item.rc | default(0) != 0
 
     - name: Deploy the gitleaks rules for pushes
       ansible.builtin.template:
@@ -188,6 +214,7 @@
       when: _drive_sync_rclone.rc != 0
 
     - name: Enable the push timer once the OAuth client is configured
+      tags: [secret]
       ansible.builtin.systemd:
         name: drive-sync-push.timer
         scope: user
@@ -198,7 +225,10 @@
         - is_linux
         - _drive_sync_user_manager.stat.exists
         - not (ansible_check_mode and _drive_sync_units is changed)
-        - drive_sync_client_id | length > 0 and drive_sync_client_secret | length > 0
+        - drive_sync_oauth_enabled | bool
+        - >-
+          _secrets.vault_drive_oauth_client_id | default('') | length > 0
+          and _secrets.vault_drive_oauth_client_secret | default('') | length > 0
         - _drive_sync_rclone.rc == 0
 
     - name: Stop the push timer while rclone is missing
@@ -216,10 +246,13 @@
     # macOS: a LaunchAgent every 30 minutes, in the GUI login domain or the user domain when no one is logged in at the
     # console (an SSH-only session), as the user update agent does.
     - name: Push agent (macOS)
+      tags: [secret]
       when: is_macos
       vars:
         _drive_sync_on: >-
-          {{ drive_sync_client_id | length > 0 and drive_sync_client_secret | length > 0
+          {{ drive_sync_oauth_enabled | bool
+             and _secrets.vault_drive_oauth_client_id | default('') | length > 0
+             and _secrets.vault_drive_oauth_client_secret | default('') | length > 0
              and _drive_sync_rclone.rc == 0 }}
       block:
         - name: Deploy the push agent (macOS)

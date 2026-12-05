@@ -87,14 +87,13 @@ dotfiles_macos_launchd_gnu_tools: true
 # macOS: the Homebrew Python whose unversioned python/python3/pip lead PATH (matches packages_pipx_python)
 dotfiles_macos_python: python@3.14
 dotfiles_homebrew_prefix: /opt/homebrew  # fallback; authoritative value in group_vars/all/vars.yml; Intel x86 uses /usr/local (set there)
+# Public registry repair hints; mirrors group_vars/all/vars.yml for standalone templates.
+containers_registry_login_hosts: "{{ ['registry.redhat.io'] if profile | default('work') == 'work' else [] }}"
 containers_macos_machine_name: podman-machine-default  # mirrors group_vars/all/vars.yml: zshenv's DOCKER_HOST socket
 # mirrors group_vars/all/vars.yml: the logins catalog's registry-redhat-machine entry
 containers_macos_machine_registries: "{{ ['registry.redhat.io'] if profile | default('work') == 'work' else [] }}"
 ssh_port: 722  # fallback for standalone molecule invocation; authoritative value in group_vars/all/vars.yml
 ssh_signing_key_basename: id_ed25519_sk_signing  # fallback; authoritative value in group_vars/all/vars.yml
-# Fallback; authoritative in group_vars/all/vars.yml (vault-backed). Not settable in config.yml: pre-flight rejects it,
-# because the key file is deployed only from the vault.
-ssh_signing_key_pub: ""
 # fallback; authoritative in group_vars/all/vars.yml
 ssh_ciphers: 'chacha20-poly1305@openssh.com,aes256-gcm@openssh.com'
 ssh_macs: 'hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com'

@@ -37,8 +37,8 @@
       when: ansible_pkg_mgr in ['dnf', 'dnf5']
     - role: common
     - role: packages
-    - role: dotfiles
     - role: ssh
+    - role: dotfiles
     - role: git_repos
     - role: notes
     - role: redhat
@@ -75,8 +75,10 @@
         profile: personal  # personal Drive sync is refused on work machines (the play's profile)
         drive_sync_accounts: [owner, partner]
         drive_sync_host: molecule-fedora
-        drive_sync_client_id: ci-client.apps.googleusercontent.com
-        drive_sync_client_secret: ci-not-a-secret
+        _secrets:
+          vault_drive_oauth_client_id: ci-client.apps.googleusercontent.com
+          vault_drive_oauth_client_secret: ci-not-a-secret
+          vault_drive_tokens: {}
 
     - name: Run shared converge post-tasks
       ansible.builtin.include_tasks: ../shared/converge-post-common.yml

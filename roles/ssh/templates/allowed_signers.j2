@@ -1,0 +1,6 @@
+# {{ ansible_managed }}
+# Git commit signing allowed signers
+# See: https://git-scm.com/docs/gitformat-signature
+{% if _secrets.vault_ssh_signing_key_pub | default('') | trim | length > 0 %}
+{{ dotfiles_user_email_work | regex_replace("[\\n\\r].*", "") }},{{ dotfiles_user_email_personal | regex_replace("[\\n\\r].*", "") }} namespaces="git" {{ _secrets.vault_ssh_signing_key_pub | default('') | regex_replace("[\\n\\r].*", "") }}
+{% endif %}

@@ -580,7 +580,9 @@ class RenderTests(unittest.TestCase):
 class RoleTests(unittest.TestCase):
     """The role in a throwaway home: vault tokens seed; a work machine refuses accounts and loses an earlier setup."""
 
-    def run_role(self, home, **variables):
+    def run_role(self, home, nokey=False, **variables):
+        import runpy
+        fixture = runpy.run_path(str(ROOT / 'scripts/secret-test-fixture.py'))['secret_fixture']
         play = [{'hosts': 'localhost', 'gather_facts': False,
                  'vars': {'ansible_facts': {'user_dir': str(home), 'user_uid': 'none', 'system': 'Linux'},
                           'is_linux': True, 'is_macos': False, 'profile': 'personal',
@@ -588,11 +590,28 @@ class RoleTests(unittest.TestCase):
                           'drive_sync_host': 'lap1', 'drive_sync_client_id': 'id.apps.googleusercontent.com',
                           'drive_sync_client_secret': 'not-secret', **variables},
                  'roles': [{'role': str(ROOT / 'roles/drive_sync')}]}]
+        play[0]['vars'], play[0]['vars_files'] = fixture(home.parent, play[0]['vars'])
+        if nokey:
+            play[0]['vars_files'] = []
         (home.parent / 'role.yml').write_text(yaml.safe_dump(play))
-        return subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(home.parent / 'role.yml')],
-                              capture_output=True, text=True, timeout=300, cwd=ROOT,
-                              env=dict(os.environ, ANSIBLE_NOCOLOR='1',
-                                       ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')))
+        command = [str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(home.parent / 'role.yml')]
+        env = dict(os.environ, ANSIBLE_NOCOLOR='1',
+                   ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh'))
+        if nokey:
+            command += ['--skip-tags', 'secret']
+            env.pop('ANSIBLE_VAULT_PASSWORD_FILE', None)
+        return subprocess.run(command, capture_output=True, text=True, timeout=300, cwd=ROOT, env=env)
+
+    def test_keyless_preserves_existing_rclone_remotes_without_vault_vars(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            config = home / '.config/rclone/drive-sync.conf'
+            config.parent.mkdir(parents=True)
+            before = '[drive-owner]\nclient_id = existing\nclient_secret = existing\ntoken = existing\n'
+            config.write_text(before)
+            result = self.run_role(home, nokey=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(config.read_text(), before)
 
     def test_push_mode_deploys_the_timer_and_seeds_vault_tokens(self):
         with tempfile.TemporaryDirectory() as name:
@@ -659,7 +678,7 @@ class RoleTests(unittest.TestCase):
 class VaultDriveTokenTests(unittest.TestCase):
     """scripts/vault-set-drive-token.py (make vault-drive-token): a throwaway vault and a fake vault-pass.sh."""
 
-    VAULT = 'group_vars/all/vault.yml'
+    VAULT = 'secrets/vault.yml'
     TOKEN = '{"access_token":"ya29.x","token_type":"Bearer","refresh_token":"1//0secret","expiry":"2026-12-02T10:00:00Z"}'
 
     def setUp(self):

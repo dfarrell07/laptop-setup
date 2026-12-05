@@ -27,14 +27,14 @@
     - name: Fetch SSH host keys for {{ _ks_host }}
       ansible.builtin.command:
         cmd: ssh-keyscan -t ed25519,ecdsa -T 5 {{ _ks_host }}
-      register: ssh_keyscan_result
+      register: _ssh_keyscan_result
       check_mode: false
       timeout: 10
       changed_when: false
       ignore_errors: true
       retries: 1
       delay: 5
-      until: ssh_keyscan_result.rc == 0 and ssh_keyscan_result.stdout | length > 0
+      until: _ssh_keyscan_result.rc == 0 and _ssh_keyscan_result.stdout | length > 0
 
     - name: Warn — TOFU key acceptance (no fingerprint configured) for {{ _ks_host }}
       ansible.builtin.debug:
@@ -43,7 +43,7 @@
           no fingerprint pin configured. To guard against MITM on first provision,
           obtain the expected SHA256 fingerprint via an out-of-band channel and set
           it in ssh_work_keyscan_hosts as: {host: {{ _ks_host }}, fingerprint: "SHA256:..."}.
-      when: _ks_fingerprint | length == 0 and ssh_keyscan_result.rc == 0
+      when: _ks_fingerprint | length == 0 and _ssh_keyscan_result.rc == 0
 
     # With a pin, seed only the key whose own fingerprint is the pin: one matching key proves
     # the host, but a man-in-the-middle could replay it next to a key type of its own.
@@ -56,14 +56,14 @@
             fp=$(printf '%s\n' "$line" | ssh-keygen -lf - | awk '{print $2}')
             if [ "$fp" = "$KS_PIN" ]; then printf '%s\n' "$line"; fi
           done
-        stdin: "{{ ssh_keyscan_result.stdout }}"
+        stdin: "{{ _ssh_keyscan_result.stdout }}"
         executable: /bin/bash
       environment:
         KS_PIN: "{{ _ks_fingerprint }}"
       register: _ks_pinned_lines
       check_mode: false
       changed_when: false
-      when: _ks_fingerprint | length > 0 and ssh_keyscan_result is succeeded
+      when: _ks_fingerprint | length > 0 and _ssh_keyscan_result is succeeded
 
     # An unreachable host (e.g. off VPN) is reported below, not as a key mismatch
     - name: Abort — fingerprint mismatch (MITM risk) for {{ _ks_host }}
@@ -73,7 +73,7 @@
           Expected {{ _ks_fingerprint }} — aborting, possible MITM attack.
       when:
         - _ks_fingerprint | length > 0
-        - ssh_keyscan_result is succeeded
+        - _ssh_keyscan_result is succeeded
         - (_ks_pinned_lines.stdout_lines | default([])) | length == 0
 
     - name: Seed known_hosts entries for {{ _ks_host }}
@@ -84,7 +84,7 @@
         hash_host: true
       loop: >-
         {{ ((_ks_pinned_lines.stdout_lines | default([])) if _ks_fingerprint | length > 0
-           else (ssh_keyscan_result.stdout_lines | default([])))
+           else (_ssh_keyscan_result.stdout_lines | default([])))
            | select('match', '^' + (_ks_host | regex_escape))
            | list }}
       loop_control:
@@ -96,12 +96,12 @@
           WARNING: ssh-keyscan output contained no lines starting with '{{ _ks_host }}'.
           known_hosts was not pre-seeded — SSH repos on this host are skipped by git_repos until a matching key is seeded.
       when:
-        - ssh_keyscan_result is succeeded  # an unreachable host is reported at the end of the block
-        - (ssh_keyscan_result.stdout_lines | select('match', '^' + (_ks_host | regex_escape)) | list | length) == 0
+        - _ssh_keyscan_result is succeeded  # an unreachable host is reported at the end of the block
+        - (_ssh_keyscan_result.stdout_lines | select('match', '^' + (_ks_host | regex_escape)) | list | length) == 0
 
     - name: Warn — could not fetch host keys for {{ _ks_host }}
       ansible.builtin.debug:
         msg: >
           WARNING: Could not fetch {{ _ks_host }} SSH host keys
           (VPN may be required). known_hosts not pre-seeded.
-      when: ssh_keyscan_result is failed
+      when: _ssh_keyscan_result is failed

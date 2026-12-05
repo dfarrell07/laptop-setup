@@ -7,6 +7,7 @@
 # them as --skip-tags, so with the default nothing is skipped and a run is identical to one
 # without this file.
 #
+# secrets: whether any task in the chunk reads the vault (including optional secret tasks).
 # Fields: desc, risk (low|medium|high), sudo (default true; false = needs no sudo), requires (chunks
 # that must also be enabled; listed earlier in this file), verify (scripts/smoke-test.sh check names
 # proving the chunk applied; verify_macos: more, checked only on macOS),
@@ -22,29 +23,35 @@ rollout_enable: all
 
 rollout_catalog:
   packages:
+    secrets: false
     desc: Packages, pinned binaries, Go tools, pipx, krew, daily user-space updater
     paths: [roles/packages/**, roles/common/tasks/launchd-agent.yml, common/tasks/csb-failure-handler.yml,
             common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: low
     verify: [tailscale-trusted-zone]  # PASS n/a without Tailscale or firewalld, and on macOS
     verify_macos: [tailscaled-daemon, usr-local-bin, macos-dev-tools, user-updates]
   ssh_client:
+    secrets: true
     desc: Pinned known_hosts and vault-backed SSH and signing keys
     paths: [roles/ssh/**,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: low
     sudo: false
     verify: [known-hosts-github]
   dotfiles:
+    secrets: false
     desc: Shell, git (incl. commit signing), ssh client config, tmux and tool config
     paths: [roles/dotfiles/**, group_vars/all/logins.yml, roles/common/tasks/launchd-agent.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: low
     sudo: false
@@ -58,25 +65,29 @@ rollout_catalog:
       - ssh-config-github-strict
     verify_macos: [macos-zshenv-path, macos-launchd-ssh-auth-sock, macos-launchd-path, macos-git-difftool]
   desktop:
+    secrets: false
     desc: GNOME, sway, i3 or AeroSpace configuration
     paths: [roles/desktop/tasks/main.yml, roles/desktop/tasks/macos_*.yml, roles/desktop/defaults/main.yml,
             roles/desktop/files/agent-layout.py, roles/desktop/files/terminal_profiles.py, roles/desktop/templates/**,
             roles/common/tasks/launchd-agent.yml, common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: low
     # scroll-direction is macOS-only here: a sway-only Linux host has no GNOME to check, and --only treats SKIP as failed
     verify_macos: [macos-firewall, macos-always-on, macos-auto-updates, macos-screen, macos-remote-access,
                    aerospace-running, aerospace-config, macos-sketchybar, macos-borders, scroll-direction]
   agents:
+    secrets: true
     desc: Claude Code, Codex and Antigravity CLI installs and settings
     paths: [roles/claude/**, roles/codex/**, roles/antigravity/**, roles/common/tasks/agent*.yml, roles/common/files/agent-*,
             roles/common/templates/agent-baseline.md.j2, roles/common/templates/laptop-agent-config-sync.*.j2,
             roles/dotfiles/defaults/main.yml, roles/dotfiles/templates/ssh-agent.service.j2,
             roles/common/tasks/launchd-agent.yml, common/tasks/csb-failure-handler.yml, common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: low
     sudo_macos: false  # its root steps (claude package installs) are Linux-only
@@ -101,30 +112,36 @@ rollout_catalog:
       - codex-work-login
       - acli-auth
   drive_sync:
+    secrets: true
     desc: ~/drive directories pushed one way to Google Drive (opt-in per account)
     paths: [roles/drive_sync/**, roles/common/tasks/launchd-agent.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: low
     sudo: false
     requires: [packages]
     verify: [drive-sync-auth, drive-sync-push]
   repos:
+    secrets: true
     desc: Git repository clones and the notes repo (when notes_enabled)
     paths: [roles/git_repos/**, roles/notes/**, group_vars/all/repos.yml, common/tasks/git-lfs-setup.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: low
     sudo: false
     requires: [packages, ssh_client, dotfiles]  # SSH keys, known_hosts and ~/.ssh/config decide which hosts clone
   containers:
+    secrets: true
     desc: Podman config, pull policy and registries, subuid/subgid, linger, kind modules; the podman machine VM on macOS
     paths: [roles/containers/**, roles/common/tasks/rootless_podman.yml, roles/common/tasks/launchd-agent.yml,
             common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: medium
     sudo_macos: false  # its root steps (subuid/subgid, linger, kind modules) are Linux-only
@@ -132,10 +149,12 @@ rollout_catalog:
     verify: [fqin-enforcement, containers-policy]
     verify_macos: [podman-machine, docker-shim]
   distrobox:
+    secrets: false
     desc: Dev container provisioning
     paths: [roles/distrobox/**, common/tasks/csb-failure-handler.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: low
     linux_only: true
@@ -143,11 +162,13 @@ rollout_catalog:
     requires: [containers]
     verify: [distrobox-container]
   chrome:
+    secrets: false
     desc: Personal Chrome profiles (extensions, policies, profile settings, page zoom; docs/chrome.md)
     paths: [roles/desktop/tasks/main.yml, roles/desktop/defaults/main.yml, roles/desktop/tasks/chrome.yml,
             roles/desktop/files/chrome.py, common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: medium  # root writes Chrome policy and extension files where machine policy is ours
     requires: [desktop]  # its tasks live in the desktop role and carry that role's tag
@@ -155,10 +176,12 @@ rollout_catalog:
     # start, or by hand on a CSB laptop, so it would fail a verify right after a correct apply.
     verify: [chrome-profiles, chrome-policy]
   login_shell:
+    secrets: false
     desc: zsh as the login shell (usermod or SSSD override)
     paths: [roles/desktop/tasks/main.yml, roles/desktop/defaults/main.yml, common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: medium
     nosudo: false
@@ -166,23 +189,28 @@ rollout_catalog:
     requires: [packages, desktop, dotfiles]
     verify: [login-shell-zsh]
   redhat:
+    secrets: false
     desc: Red Hat IT tooling (VPN client; RHEL CSB also certificates, splunk shell)
     paths: [roles/redhat/**, common/tasks/csb-failure-handler.yml, common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: medium
     linux_only: true
   repos_dnf:
+    secrets: false
     desc: Third-party dnf repositories
     paths: [roles/repos_dnf/**, common/tasks/csb-failure-handler.yml, common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: medium
     nosudo: false
     linux_only: true
   sys_baseline:
+    secrets: false
     desc: Baseline settings (SELinux, masking, logind, journald, cron, dconf, firmware, timezone)
     paths: [roles/system/tasks/bolt.yml, roles/system/tasks/service_masking.yml, roles/system/tasks/power_management.yml,
             roles/system/tasks/logind.yml, roles/system/tasks/services.yml, roles/system/tasks/firmware.yml,
@@ -191,12 +219,14 @@ rollout_catalog:
             roles/system/templates/journald-99-hardening.conf.j2, roles/system/*/main.yml, roles/system/tasks/hardening_core.yml,
             common/tasks/csb-failure-handler.yml, common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: medium
     linux_only: true
     verify: [selinux, login-banner, cron-allow-root, journald-persistent, ctrl-alt-del-masked, logind-idle-sec, fwupd-refresh-timer]
   sys_sysctl:
+    secrets: false
     desc: sysctl hardening, core dumps, module blacklist, kind kernel modules
     paths: [roles/system/tasks/kernel_modules_blacklist.yml, roles/system/tasks/sysctl.yml, roles/system/tasks/coredumps.yml,
             roles/system/tasks/kernel_modules_kind.yml, roles/system/tasks/kernel_modules_lockdown.yml,
@@ -204,12 +234,14 @@ rollout_catalog:
             roles/system/templates/coredump.conf.j2, roles/system/templates/kernel-modules-lockdown.service.j2,
             roles/system/*/main.yml, roles/system/tasks/hardening_core.yml, common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: medium
     linux_only: true
     verify: [coredump-configured, modprobe-hardening, sysctl-ptrace-scope, sysctl-no-accept-ra]
   sys_time_dns:
+    secrets: false
     desc: chrony NTS, DNS-over-TLS, dnf-automatic, Flatpak update timer
     paths: [roles/system/tasks/chrony.yml, roles/system/tasks/dnf_automatic.yml, roles/system/tasks/dns_over_tls.yml,
             roles/system/templates/chrony-nts.conf.j2, roles/system/templates/dnf-automatic.conf.j2,
@@ -217,12 +249,14 @@ rollout_catalog:
             roles/system/files/aide-rebaseline.service, roles/system/*/main.yml, roles/system/tasks/hardening_core.yml,
             common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: medium
     linux_only: true
     verify: [llmnr-disabled, chronyd-service, dnf-automatic]
   sys_optional:
+    secrets: true
     desc: Session timeout, AIDE, setuid scan, GRUB password, module-load lock
     paths: [roles/system/tasks/session_timeout.yml, roles/system/tasks/aide*.yml, roles/system/tasks/grub_password.yml,
             roles/system/tasks/kernel_modules_lockdown.yml, roles/system/templates/kernel-modules-lockdown.service.j2,
@@ -230,81 +264,96 @@ rollout_catalog:
             roles/system/files/aide-check.service, roles/system/files/aide-notify@.service, roles/system/*/main.yml,
             roles/system/tasks/hardening_core.yml, common/tasks/csb-failure-handler.yml, common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: medium
     linux_only: true
     requires: [sys_sysctl]
     verify: [setuid-scan-timer, aide-baseline]
   sys_mounts:
+    secrets: false
     desc: Mount hardening (tmpfs and fstab options)
     paths: [roles/system/tasks/mounts.yml, roles/system/*/main.yml, roles/system/tasks/hardening_core.yml,
             common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: high
     linux_only: true
     verify: [tmp-hardening, shm-hardening, home-nosuid, boot-hardening, boot-efi-hardening]
   sys_lockdown:
+    secrets: false
     desc: Kernel lockdown and boot arguments (needs a reboot)
     paths: [roles/system/tasks/kernel_lockdown.yml, roles/system/files/kernel-cmdline.py, roles/system/*/main.yml,
             roles/system/tasks/hardening_core.yml, common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: high
     linux_only: true
     verify: [kernel-lockdown, kernel-cmdline]
   sys_auditd:
+    secrets: false
     desc: auditd rules
     paths: [roles/system/tasks/auditd.yml, roles/system/files/audit-policy.py, roles/system/templates/auditd*.j2,
             roles/system/*/main.yml, roles/system/tasks/hardening_core.yml, common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: high
     linux_only: true
     verify: [auditd-service, auditd-rules]
   sys_usbguard:
+    secrets: false
     desc: USBGuard (blocks unlisted USB devices)
     paths: [roles/system/tasks/usbguard.yml, roles/system/templates/usbguard-rules.conf.j2, roles/system/*/main.yml,
             roles/system/tasks/hardening_core.yml, common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: high
     linux_only: true
     verify: [usbguard, usbguard-implicit-policy, usbguard-yubikey-rule]
   sys_signin:
+    secrets: false
     desc: Sudoers defaults, account hardening, authselect and PAM
     paths: [roles/system/tasks/account_hardening.yml, roles/system/tasks/pam.yml, roles/system/tasks/logrotate_sudo.yml,
             roles/system/tasks/authselect_fingerprint.yml, roles/system/files/pam-faillock-debian.py, roles/system/*/main.yml,
             roles/system/tasks/hardening_core.yml, roles/common/tasks/rootless_podman.yml,
             roles/claude/templates/claude-queue-poller-logrotate.j2, common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: high
     linux_only: true
     verify: [authselect-check, authselect-faillock, authselect-pwhistory, sudoers-hardening, pam-wheel]
   ssh_authorized_keys:
+    secrets: true
     desc: Exclusive authorized_keys from the vault (can lock out remote access)
     paths: [roles/ssh/tasks/main.yml, roles/ssh/defaults/main.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: high
     sudo: false
     requires: [ssh_client]
     verify: [authorized-keys-exists, authorized-keys-ed25519]
   sys_remote_access:
+    secrets: false
     desc: Firewall, NetworkManager zones, sshd (port 722, Tailscale inbound SSH)
     paths: [roles/system/tasks/firewall.yml, roles/system/tasks/nm.yml, roles/system/tasks/sshd.yml,
             roles/system/templates/sshd-hardening.conf.j2, roles/system/*/main.yml, roles/system/tasks/hardening_core.yml,
             common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
-            common/tasks/pre_flight_checks.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
     risk: high
     linux_only: true
