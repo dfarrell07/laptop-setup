@@ -208,12 +208,16 @@ more often.
   session in tmux is the manager, which restarts daily.
 - **claude.ai connectors.** The account's connectors (Gmail, Calendar, Drive, Docs, Sheets, Slides, Claude Docs and
   the like) cost a fresh interactive session 4.2k tokens on every turn, by `/context` (42.2k with, 38.0k without; the
-  Google ones about 2k, Claude Docs about 1.2k). Transcripts showed 2 Google calls in about a month across both
-  machines. So `claude_claudeai_connectors: false` sets `ENABLE_CLAUDEAI_MCP_SERVERS=false` in the default and manager
-  homes, and `agent-start` task sessions run without them too; the claude.ai app keeps them. To use them: for one
-  launch, `claude --settings '{"env":{"ENABLE_CLAUDEAI_MCP_SERVERS":"true"}}'`, which outranks the policy (tested); for
-  a folder, the same `env` in its `.claude/settings.local.json`. Claude Code's per-server switch (`/mcp`) is kept per
-  folder in `~/.claude.json`, which this role leaves alone.
+  Google ones about 2k, Claude Docs about 1.2k). Transcripts over about a month on both machines showed 2 Google calls
+  and 29 Claude Docs calls, nearly all for design docs. So `claude_claudeai_connectors: false` sets
+  `ENABLE_CLAUDEAI_MCP_SERVERS=false` in the default and manager homes. Every Claude Code session on those homes goes
+  without them: launchers, Remote Control sessions from the phone (agent-getty), and the desktop app's Claude Code
+  sessions. `agent-start` task sessions always run without them. Chats in the claude.ai app (web, desktop, phone)
+  keep them. To use them, usually for a Claude Docs document: for one launch,
+  `cper --settings '{"env":{"ENABLE_CLAUDEAI_MCP_SERVERS":"true"}}'`, which outranks the policy (tested); for a folder,
+  the same `env` in its `.claude/settings.local.json`, which outranks user settings by Claude Code's documented order
+  (not tested here); for every session, including Remote Control, `claude_claudeai_connectors: true` and an apply,
+  which writes `"true"` (an omitted key would leave the earlier `"false"`, since the merge keeps env keys).
 - **Main model.** The default home runs Sonnet (`claude_main_model`), which matched Opus on routine fixes at half the
   cost in a trial on real past tasks; roles where judgment is the work (product engineering, review coordinators,
   career writing) start with `claude --model opus`. `agent-start run --model M` picks one for a task.

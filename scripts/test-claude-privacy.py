@@ -259,15 +259,22 @@ class ClaudePrivacyTests(unittest.TestCase):
         ansible = ROOT / '.venv/bin/ansible'
         if not ansible.exists():
             self.skipTest('no .venv ansible')
-        # home: (compact window, subagent model, main model, claude.ai connectors)
-        for home, expected in [('.claude', ('200000', 'sonnet', 'sonnet', 'false')),
-                               ('.claude-work', ('200000', None, None, None)),
-                               ('.claude-manager', ('100000', None, None, 'false')),
-                               ('.claude-per2', (None, None, None, None))]:
+        # home: (compact window, subagent model, main model, claude.ai connectors); then connectors switched back on,
+        # which must write 'true' (the merge keeps an env key a later policy leaves out, so omitting it keeps 'false')
+        for home, expected, extra in [('.claude', ('200000', 'sonnet', 'sonnet', 'false'), {}),
+                                      ('.claude-work', ('200000', None, None, None), {}),
+                                      ('.claude-manager', ('100000', None, None, 'false'), {}),
+                                      ('.claude-per2', (None, None, None, None), {}),
+                                      ('.claude-friend', ('200000', None, None, None), {}),
+                                      ('.claude', ('200000', 'sonnet', 'sonnet', 'true'),
+                                       {'claude_claudeai_connectors': True}),
+                                      ('.claude-manager', ('100000', None, None, 'true'),
+                                       {'claude_claudeai_connectors': True})]:
             with tempfile.TemporaryDirectory() as tmp:
                 vars_file = Path(tmp) / 'v.json'
                 vars_file.write_text(json.dumps({
-                    **defaults, 'system_is_container': False, 'needs_container_tier': 'host-only',
+                    **defaults, **extra, 'claude_extra_config_dirs': [f'{tmp}/.claude-friend'],
+                    'system_is_container': False, 'needs_container_tier': 'host-only',
                     'ansible_facts': {'user_dir': tmp, 'user_uid': 1000}, '_claude_instances': [],
                     'item': f'{tmp}/{home}'}))
                 out = Path(tmp) / 'o.json'
@@ -282,7 +289,7 @@ class ClaudePrivacyTests(unittest.TestCase):
                 got = (rendered['env'].get('CLAUDE_CODE_AUTO_COMPACT_WINDOW'),
                        rendered['env'].get('CLAUDE_CODE_SUBAGENT_MODEL'), rendered.get('model'),
                        rendered['env'].get('ENABLE_CLAUDEAI_MCP_SERVERS'))
-                self.assertEqual(got, expected, home)
+                self.assertEqual(got, expected, (home, extra))
 
     def test_a_seeded_key_never_overrides_the_users_choice(self):
         with tempfile.TemporaryDirectory() as tmp:
