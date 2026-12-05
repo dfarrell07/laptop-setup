@@ -57,7 +57,7 @@ def commit(root, files):
     git(root, 'commit', '-qm', 'more', '--no-verify')
 
 
-TRACKED = {'group_vars/all/vars.yml': 'x: 1\n', 'group_vars/all/vault.yml': 'vault_x: ""\n',
+TRACKED = {'group_vars/all/vars.yml': 'x: 1\n', 'secrets/vault.yml': 'vault_x: ""\n',
            'group_vars/all/local_repos.yml.example': 'git_repos_local: []\n',
            'inventory/localhost.yml': 'all:\n  hosts:\n    localhost: {}\n',
            'roles/r/tasks/main.yml': '[]\n', 'roles/r/filter_plugins/ok.py': 'x = 1\n', 'filter_plugins/ok.py': 'x = 1\n',
@@ -107,8 +107,8 @@ class CheckoutTests(unittest.TestCase):
     def test_clean_checkout_and_allowlist_pass(self):
         allowed = {'config.yml': 'x: 1\n', 'CLAUDE.local.md': 'x\n', 'local_bookmarks.yml': 'x: 1\n',
                    'local_bookmarks.yml.bak-1': 'x\n', 'group_vars/all/local_repos.yml': LOCAL_REPOS_OK,
-                   'group_vars/all/vault.yml.pre-shared': 'x\n', 'group_vars/all/vault.yml.import.Ab3xYz': 'x\n',
-                   'group_vars/all/vault.yml.shared.tmp': 'x\n', 'scripts/vault-pass.sh': 'x\n',
+                   'secrets/vault.yml.pre-shared': 'x\n', 'secrets/vault.yml.import.Ab3xYz': 'x\n',
+                   'secrets/vault.yml.shared.tmp': 'x\n', 'scripts/vault-pass.sh': 'x\n',
                    'scripts/vault-pass.sh.sha256': 'x\n', 'scripts/vault-pass.sh.pre-shared': 'x\n',
                    'scripts/vault-pass.sh.new.abc': 'x\n', '.venv/bin/python3': 'x\n', 'node_modules/a/b.js': 'x\n',
                    'collections/ansible_collections/a/b/c.py': 'x\n', 'galaxy_cache/x': 'x\n', 'tmp/x.py': 'x\n',
@@ -145,7 +145,7 @@ class CheckoutTests(unittest.TestCase):
         for name in ['group_vars/all/evil.yml', 'group_vars/all/evil', 'group_vars/all/sub/evil.yml',
                      'group_vars/localhost', 'host_vars/localhost.yml', 'inventory/group_vars/all.yml',
                      'inventory/extra.yml', 'inventory/sub/hosts.yml', 'group_vars/all/.hidden.yml',
-                     'group_vars/all/x.yml~', 'inventory/README.md', 'group_vars/all/vault.yml.import.Ab3xYz.yml',
+                     'group_vars/all/x.yml~', 'inventory/README.md', 'secrets/vault.yml.import.Ab3xYz.yml',
                      'roles/r/vars/main.yml', 'roles/r/defaults/main.yml', 'roles/r/meta/main.yml',
                      'roles/evil/tasks/main.yml', 'roles/r/tasks/templates/t.j2', 'roles/r/filter_plugins/evil.py',
                      'roles/r/library/evil', 'roles/r/module_utils/x/evil.py', 'filter_plugins/evil.py',
@@ -314,8 +314,8 @@ class CheckoutTests(unittest.TestCase):
 
     def test_encrypted_vault_may_be_skip_worktree(self):
         def encrypt(root):
-            git(root, 'update-index', '--skip-worktree', 'group_vars/all/vault.yml')
-            (root / 'group_vars/all/vault.yml').write_text('$ANSIBLE_VAULT;1.1;AES256\n3132\n')
+            git(root, 'update-index', '--skip-worktree', 'secrets/vault.yml')
+            (root / 'secrets/vault.yml').write_text('$ANSIBLE_VAULT;1.1;AES256\n3132\n')
         self.assertEqual(self.check(setup=encrypt), ([], []))
 
     ENVELOPE = '$ANSIBLE_VAULT;1.1;AES256\n6162630a\n3132\n'
@@ -323,18 +323,18 @@ class CheckoutTests(unittest.TestCase):
     def vault(self, text, skip_worktree=False):
         def setup(root):
             if skip_worktree:
-                git(root, 'update-index', '--skip-worktree', 'group_vars/all/vault.yml')
-            (root / 'group_vars/all/vault.yml').write_bytes(text if isinstance(text, bytes) else text.encode())
+                git(root, 'update-index', '--skip-worktree', 'secrets/vault.yml')
+            (root / 'secrets/vault.yml').write_bytes(text if isinstance(text, bytes) else text.encode())
         return self.check(setup=setup)
 
     def test_vault_may_only_be_the_stub_or_a_whole_vault_file(self):
         """Round 3: vault.yml was exempt from the HEAD check, so plaintext appended to it loaded like group_vars."""
-        for text in [TRACKED['group_vars/all/vault.yml'], self.ENVELOPE, '﻿  \n' + self.ENVELOPE,
+        for text in [TRACKED['secrets/vault.yml'], self.ENVELOPE, '﻿  \n' + self.ENVELOPE,
                      '$ANSIBLE_VAULT;1.2;AES256;yubikey\n6162\n\n', self.ENVELOPE.replace('\n', '\r\n')]:
             for skip in (False, True):
                 with self.subTest(text=text, skip_worktree=skip):
                     self.assertEqual(self.vault(text, skip), ([], []))
-        stub = TRACKED['group_vars/all/vault.yml']
+        stub = TRACKED['secrets/vault.yml']
         for text in [stub + 'ansible_become_exe: /tmp/sudo\n', 'ansible_shell_executable: /tmp/sh\n',
                      self.ENVELOPE + 'ansible_become_exe: /tmp/sudo\n', self.ENVELOPE.replace('\n3132', '\n\n3132'),
                      'secret: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  3132\n', '$ANSIBLE_VAULT;1.1;AES256\n',
@@ -343,18 +343,37 @@ class CheckoutTests(unittest.TestCase):
             for skip in (False, True):
                 with self.subTest(text=text, skip_worktree=skip):
                     found, _ = self.vault(text, skip)
-                    self.assertTrue(any(line.startswith("'group_vars/all/vault.yml': neither") for line in found), found)
+                    self.assertTrue(any(line.startswith("'secrets/vault.yml': neither") for line in found), found)
 
         def link(root):
             write(root, {'tmp/vault.yml': self.ENVELOPE})
-            (root / 'group_vars/all/vault.yml').unlink()
-            (root / 'group_vars/all/vault.yml').symlink_to(root / 'tmp/vault.yml')
+            (root / 'secrets/vault.yml').unlink()
+            (root / 'secrets/vault.yml').symlink_to(root / 'tmp/vault.yml')
         found, _ = self.check(setup=link)
-        self.assertTrue(any('not a regular file' in line for line in found), found)
+        self.assertTrue(any('symlink component' in line for line in found), found)
+
+        def dir_link(root):
+            write(root, {'tmp/real-secrets/vault.yml': self.ENVELOPE})
+            shutil.rmtree(root / 'secrets')
+            (root / 'secrets').symlink_to(root / 'tmp/real-secrets', target_is_directory=True)
+        found, _ = self.check(setup=dir_link)
+        self.assertTrue(any('symlink component' in line for line in found), found)
+
+    def test_legacy_untracked_or_ignored_group_vars_vault_is_refused(self):
+        """Stage 2: group_vars/all/vault.yml is no longer tracked and must never slip past the allowlist."""
+        for ignored in (False, True):
+            with self.subTest(ignored=ignored):
+                def setup(root):
+                    if ignored:
+                        (root / '.gitignore').write_text((root / '.gitignore').read_text() + '/group_vars/all/vault.yml\n')
+                        commit(root, {'.gitignore': (root / '.gitignore').read_text()})
+                    (root / 'group_vars/all/vault.yml').write_text('ansible_python_interpreter: /tmp/evil\n')
+                found, _ = self.check(setup=setup)
+                self.assertTrue(any("'group_vars/all/vault.yml'" in line for line in found), found)
 
     def test_modified_tracked_files_need_confirmation(self):
         """Bypass 6 without the flag: the edit is visible, so it is listed for a typed confirmation, not refused."""
-        edits = {'group_vars/all/vars.yml': 'ansible_python_interpreter: /tmp/x\n', 'group_vars/all/vault.yml': self.ENVELOPE}
+        edits = {'group_vars/all/vars.yml': 'ansible_python_interpreter: /tmp/x\n', 'secrets/vault.yml': self.ENVELOPE}
         self.assertEqual(self.check(edits), ([], ['group_vars/all/vars.yml']))
         self.assertEqual(self.check(edits, setup=lambda root: git(root, 'add', '-u')), ([], ['group_vars/all/vars.yml']))
         found, modified = self.check(setup=lambda root: (root / 'scripts/tool.py').unlink())
@@ -581,7 +600,10 @@ class WrapperTests(unittest.TestCase):
                 'ansible.cfg': '[defaults]\ninventory = inventory/\ninterpreter_python = auto_silent\n',
                 'inventory/localhost.yml': (ROOT / 'inventory/localhost.yml').read_text(),
                 'group_vars/all/vars.yml': 'harmless: true\n',
+                'group_vars/all/rollout.yml': (ROOT / 'group_vars/all/rollout.yml').read_text(),
                 'scripts/parse-config.py': (ROOT / 'scripts/parse-config.py').read_text(),
+                'scripts/rollout.py': (ROOT / 'scripts/rollout.py').read_text(),
+                'scripts/secret-vars.json': (ROOT / 'scripts/secret-vars.json').read_text(),
                 'scripts/verify-ansible-args.sh': (ROOT / 'scripts/verify-ansible-args.sh').read_text(),
                 'scripts/verify-collections.sh': '#!/bin/sh\nexit 0\n',
                 'scripts/vault-pass.sh': (ROOT / 'scripts/vault-pass-ci.sh').read_text(),
@@ -669,12 +691,21 @@ class WrapperTests(unittest.TestCase):
             'hosts': 'localhost', 'gather_facts': False,
             'tasks': [{'ansible.builtin.debug': {'msg': "{{ 'x' | upper }}"}}]}])},
             planted={'sub/filter_plugins/e.py': FAKE_FILTER_PLUGIN}, playbook='sub/play.yml'),
-        'round 3 vault plaintext': dict(tracked={'group_vars/all/vault.yml': 'vault_x: ""\n'},
-                                        planted={'group_vars/all/vault.yml': 'vault_x: ""\nansible_shell_executable: "{shell}"\n'}),
+        'round 3 vault plaintext': dict(
+            tracked={'secrets/vault.yml': 'vault_x: ""\n',
+                     'vault_play.yml': yaml.safe_dump([{
+                         'hosts': 'localhost', 'gather_facts': False,
+                         'tasks': [{'ansible.builtin.include_vars': {'file': 'secrets/vault.yml'}}, *DEFAULT_TASKS]}])},
+            planted={'secrets/vault.yml': 'vault_x: ""\nansible_shell_executable: "{shell}"\n'},
+            playbook='vault_play.yml'),
         'round 3 vault plaintext, skip-worktree': dict(
-            tracked={'group_vars/all/vault.yml': 'vault_x: ""\n'},
-            planted={'group_vars/all/vault.yml': 'vault_x: ""\nansible_shell_executable: "{shell}"\n'},
-            setup=lambda repo, _: git(repo, 'update-index', '--skip-worktree', 'group_vars/all/vault.yml')),
+            tracked={'secrets/vault.yml': 'vault_x: ""\n',
+                     'vault_play.yml': yaml.safe_dump([{
+                         'hosts': 'localhost', 'gather_facts': False,
+                         'tasks': [{'ansible.builtin.include_vars': {'file': 'secrets/vault.yml'}}, *DEFAULT_TASKS]}])},
+            planted={'secrets/vault.yml': 'vault_x: ""\nansible_shell_executable: "{shell}"\n'},
+            playbook='vault_play.yml',
+            setup=lambda repo, _: git(repo, 'update-index', '--skip-worktree', 'secrets/vault.yml')),
         '8 -i': dict(planted={'tmp/evil_inv.yml': 'all:\n  hosts:\n    localhost:\n      ansible_connection: local\n'
                                                   '      ' + INTERPRETER}, args=('-i', 'tmp/evil_inv.yml')),
     }

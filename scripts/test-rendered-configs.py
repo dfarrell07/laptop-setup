@@ -1617,12 +1617,11 @@ class ShippedFileTests(unittest.TestCase):
             self.assertTrue(re.search(pattern, block), deploy)
             for wrong in ('/home/me/.ssh/id_ed25519_sk_signing', '~/.ssh/id_ed25519_sk', 'sk-ssh-ed25519@openssh.com AAAA'):
                 self.assertFalse(re.search(pattern, wrong), (deploy, wrong))
-        dot = yaml.safe_load((ROOT / 'roles/dotfiles/tasks/main.yml').read_text())
-        signers = next(t for t in dot if t.get('name') == 'Validate and deploy git allowed signers')
-        first = signers['block'][0]['ansible.builtin.assert']['that']
-        path_re = re.search(r"match\('(.*)'\)", first).group(1).replace('\\\\', '\\')
-        self.assertTrue(re.match(path_re, '/home/me/.ssh/id_ed25519_sk_signing.pub'))
-        self.assertFalse(re.match(path_re, 'sk-ssh-ed25519@openssh.com AAAAC3 signing'))
+        loader = yaml.safe_load((ROOT / 'common/tasks/load_secrets.yml').read_text())
+        guard = next(t for t in loader if t.get('name') == 'Validate the selected signing public key before any writes')
+        pattern = re.search(r"match\('(.*)'\)", guard['ansible.builtin.assert']['that']).group(1)
+        self.assertFalse(re.match(pattern, '/home/me/.ssh/id_ed25519_sk_signing.pub'))
+        self.assertTrue(re.match(pattern, 'sk-ssh-ed25519@openssh.com AAAAC3 signing'))
 
     def test_acli_token_goes_only_over_stdin_with_no_log(self):
         tasks = yaml.safe_load((ROOT / 'roles/claude/tasks/acli.yml').read_text())
@@ -1631,14 +1630,14 @@ class ShippedFileTests(unittest.TestCase):
             for task in items:
                 yield task
                 yield from walk(task.get('block', []))
-        using = [t for t in walk(tasks) if 'block' not in t and re.search(r'{{[^}]*\bacli_api_token', yaml.safe_dump(t))]
+        using = [t for t in walk(tasks) if 'block' not in t and re.search(r'{{[^}]*\b_secrets\.vault_acli_api_token', yaml.safe_dump(t))]
         self.assertTrue(using)
         for task in using:
             self.assertTrue(task.get('no_log'), task.get('name'))
             command = task.get('ansible.builtin.command', {})
             self.assertNotIn('acli_api_token', yaml.safe_dump(command.get('argv', [])), task.get('name'))
             self.assertIn('acli_api_token', command.get('stdin', ''), task.get('name'))
-        stub = subprocess.run(['git', 'show', 'HEAD:group_vars/all/vault.yml'], cwd=ROOT,
+        stub = subprocess.run(['git', 'show', ':secrets/vault.yml'], cwd=ROOT,
                               check=True, capture_output=True, text=True).stdout
         self.assertIn("vault_acli_api_token: ''", stub)
 
@@ -1680,8 +1679,9 @@ class ShippedFileTests(unittest.TestCase):
         main = yaml.safe_load((ROOT / 'roles/claude/tasks/main.yml').read_text())
         cleanup = next(t for t in main if t.get('name') == 'Remove the acli token marker when no acli login is configured')
         self.assertEqual(cleanup['ansible.builtin.file']['state'], 'absent')
-        for condition in ('acli_api_token', 'acli_site'):
+        for condition in ('acli_login_enabled', 'acli_site'):
             self.assertIn(condition, cleanup['when'])
+        self.assertNotIn('_secrets', cleanup['when'])
         self.assertNotIn('profile', cleanup['when'])  # the login runs on every profile, so the marker stays on each
         decide = next(t for t in tasks if t.get('name') == 'Decide whether the keyring allows an acli login')
         self.assertIn('_acli_keychain', decide['ansible.builtin.set_fact']['_acli_keyring_ok'])

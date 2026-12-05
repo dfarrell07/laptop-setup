@@ -57,14 +57,15 @@ and `make apply CHUNK=repos`; until then those hosts and their repos are skipped
 1. `make bootstrap` (fresh Fedora/RHEL: `sudo dnf install -y make` first; macOS: `xcode-select --install` and Homebrew first).
 2. `cp default.config.yml config.yml`, then replace every `CHANGE_ME` in it (preflight fails while any remain).
    Also set `system_timezone` (default `UTC`; not a `CHANGE_ME` sentinel; preflight fails if the key is absent from `config.yml`).
-3. First thing after config, before any chunk: `make setup-yubikeys` programs the keys and writes `vault-pass.sh` (it
+3. Before applying secret tasks: `make setup-yubikeys` programs the keys and writes `vault-pass.sh` (it
    does not touch the vault); `make ssh-keys` sets each key's FIDO2 PIN and makes its SSH key; then `make vault-init` marks
-   `group_vars/all/vault.yml` skip-worktree (the committed vault must stay the plaintext stub; CI rejects a real one) and encrypts it
+   `secrets/vault.yml` skip-worktree (the committed vault must stay the plaintext stub; CI rejects a real one) and encrypts it
    with those keys filled in (later edits: `make vault-edit`).
-   From then on every make target that starts Ansible needs the key inserted and a touch. A first provision without secrets works at the
-   console from the plaintext stub: container provisioning is deferred (`make container`) and internal git hosts with placeholder
-   fingerprints are skipped (`make apply CHUNK=ssh_client`, then `make apply CHUNK=repos`). Provisioning over SSH with no ed25519/FIDO2
-   key is blocked. **WARNING**: with an empty vault no `authorized_keys` is written; after reboot sshd is on port 722 and hardening rejects
+   Only selected secret tasks need the key inserted and a touch. Use `NOKEY=1` to skip them; selections with no secret tasks run
+   keyless automatically. A first provision without secrets uses `NOKEY=1` at the console with the plaintext stub:
+   internal git hosts with placeholder fingerprints are skipped (`make apply CHUNK=ssh_client`, then `make apply CHUNK=repos`).
+   Provisioning over SSH with no ed25519/FIDO2 key is blocked. **WARNING**: with an empty vault no `authorized_keys` is written;
+   after reboot sshd is on port 722 and hardening rejects
    RSA/ECDSA keys (only ed25519 and `sk-ssh-ed25519`, plain or certificate variants), so an RSA-only `authorized_keys` locks you out.
    Put an ed25519 key in the vault or in `authorized_keys` before rebooting.
 3a. USB devices, early, with the YubiKeys still plugged in: connect every device you use (dock, Moonlander, drives), run `lsusb`, then
@@ -95,9 +96,10 @@ and `make apply CHUNK=repos`; until then those hosts and their repos are skipped
 
 ```bash
 make state [QUICK=1] [JSON=1]  # no-root per-chunk applied/pending/dirty/unknown; saved to ~/.local/state/laptop-setup/state.json
-make status                 # chunks on/off (rollout_enable); list: group_vars/all/rollout.yml
+make status                 # chunks on/off and needs: none, key, root or both; group_vars/all/rollout.yml
 make plan CHUNK=x           # preview one chunk (--check --diff); whole enabled list: make check
 make apply CHUNK=x          # apply one enabled chunk (high-risk ones need a typed name and a terminal)
+make apply CHUNK=x NOKEY=1  # skip secret tasks, with no vault password helper
 make apply CHUNK=x NOSUDO=1 # same, no sudo prompt: skips root-only (become) tasks; a later sudo run applies them
 make verify CHUNK=x         # smoke checks for that chunk (all enabled if no CHUNK); fails on WARN/SKIP; sys_* need sudo; exits 1 for chunks with no check (repos redhat repos_dnf; desktop on Linux): use make plan
 make all | offline | minimal  # full / no binary downloads / dotfiles+ssh+repos only, no sudo
@@ -189,7 +191,7 @@ runs `git_repos` for one `repo_category`. `make help` lists everything; scenario
 
 ## Vault
 
-- One vault file, `group_vars/all/vault.yml`; password from a YubiKey via `make setup-yubikeys`; `make vault-edit|vault-view`.
+- One vault file, `secrets/vault.yml`; password from a YubiKey via `make setup-yubikeys`; `make vault-edit|vault-view`.
   `vault-pass.sh` is written by `scripts/write-vault-pass.sh`. Shared across machines (`make vault-share-init`,
   `vault-join`, `vault-add-key`): [docs/shared-vault.md](docs/shared-vault.md).
 - **Never define `vault_*` variables in `config.yml`**: its values (`set_fact`, precedence 19) outrank `group_vars` and silently shadow the

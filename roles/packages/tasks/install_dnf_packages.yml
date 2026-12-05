@@ -54,6 +54,7 @@
           dnf install -y --setopt=tsflags=noscripts,notriggers
           {{ _packages_dnf_all | join(' ') }}
       become: true
+      tags: [become]
       register: _packages_dnf_container_result
       changed_when: "'Nothing to do' not in _packages_dnf_container_result.stdout"
       failed_when: _packages_dnf_container_result.rc != 0
@@ -98,6 +99,7 @@
       changed_when: "_packages_dnf_each_container.rc == 0 and 'Nothing to do' not in _packages_dnf_each_container.stdout"
       failed_when: false
       become: true
+      tags: [become]
       when: csb_rhel and system_is_container and _packages_dnf_repos.rc | default(1) == 0
 
     - name: List the dnf packages that still failed (CSB)
@@ -166,6 +168,7 @@
       - /usr/lib/golang/bin/gofmt
     creates: /etc/alternatives/go
   become: true
+  tags: [become]
   when:
     - is_dnf
     - system_is_container

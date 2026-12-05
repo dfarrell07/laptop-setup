@@ -398,7 +398,7 @@
   failed_when: false
   become: true
   check_mode: false  # read-only probe — must run in check mode
-  tags: [login_shell]
+  tags: [login_shell, become]
   when:
     - is_linux
     - _zsh_local_user_check.rc | default(1) != 0

@@ -114,7 +114,7 @@
       SECURITY: config.yml sets variables or characters it must not (config.yml values outrank inventory,
       ansible.cfg and group_vars, and Play 1 runs as root):
       {{ ((_pf_config_policy.stdout | default('')) ~ ' ' ~ (_pf_config_policy.stderr | default(''))) | trim }}.
-      Remove these keys from config.yml (vault values belong in group_vars/all/vault.yml: make vault-edit)
+      Remove these keys from config.yml (vault values belong in secrets/vault.yml: make vault-edit)
       and control characters (tab, newline, NUL, ...) from every key and value.
   when:
     - _pf_config_yml_stat.stat.exists

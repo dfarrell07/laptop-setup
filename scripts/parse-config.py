@@ -120,8 +120,6 @@ def sysctl_name(key):
 # line and paragraph separators. A NUL reaches files such as /etc/sysctl.d, where systemd treats it
 # as a line break.
 CONTROL_CHARS = re.compile('[\x00-\x1f\x7f-\x9f\u2028\u2029]')
-JINJA_EXPRESSION = re.compile(r'\{\{.*?\}\}', re.DOTALL)
-VAULT_NAME = re.compile(r'\bvault_[A-Za-z0-9_]+')
 
 
 def json_default(value):
@@ -176,37 +174,17 @@ def protected_keys_pattern(root=ROOT):
     return re.compile(match.group(1))
 
 
-def _strings(value):
-    if isinstance(value, dict):
-        for item in value.values():
-            yield from _strings(item)
-    elif isinstance(value, list):
-        for item in value:
-            yield from _strings(item)
-    elif isinstance(value, str):
-        yield value
-
-
 def vault_mappings(root=ROOT):
-    """{variable: vault_* names its Jinja value reads}: a config.yml key of that name shadows the vault."""
-    files = [p for p in sorted((root / 'group_vars/all').glob('*.yml')) if p.name != 'vault.yml']
-    files += sorted(root.glob('roles/*/defaults/main.yml')) + sorted(root.glob('roles/*/vars/main.yml'))
-    mapped = {}
-    for path in files:
-        try:
-            data = yaml.load(path.read_text(), Loader=_VarsLoader)  # noqa: S506 - SafeLoader subclass
-        except Exception as error:  # the message would quote the offending line
-            raise PolicySourceError('%s in %s' % (type(error).__name__, path.name)) from None
-        if not isinstance(data, dict):
-            continue
-        for key, value in data.items():
-            names = {name for text in _strings(value) for expression in JINJA_EXPRESSION.findall(text)
-                     for name in VAULT_NAME.findall(expression)}
-            if names and not str(key).startswith('vault_'):
-                mapped[str(key)] = names
-    if not mapped:
-        raise PolicySourceError('no vault_* mappings found under group_vars/all or roles/*/defaults')
-    return mapped
+    """Read the reviewed alias -> vault-field map shared by every input guard."""
+    try:
+        mapped = json.loads((root / 'scripts/secret-vars.json').read_text())
+    except (OSError, ValueError):
+        raise PolicySourceError('scripts/secret-vars.json is missing or invalid') from None
+    if not isinstance(mapped, dict) or not mapped or any(
+            not isinstance(alias, str) or not isinstance(field, str) or not alias or not field
+            for alias, field in mapped.items()):
+        raise PolicySourceError('scripts/secret-vars.json must map variable names to vault fields')
+    return {alias: {field} for alias, field in mapped.items()}
 
 
 def _control_chars(value, path):
@@ -238,8 +216,9 @@ def policy_violations(data, root=ROOT):
             found.append('%s: derived at run time, not configuration' % ascii(key))
         elif protected.fullmatch(key) and key not in CONFIG_SETTABLE_PROTECTED:
             found.append('%s: protected variable (_protected_keys in scripts/verify-ansible-args.sh)' % ascii(key))
-        elif key in vault_mapped:
-            found.append('%s: comes from the vault; set it in group_vars/all/vault.yml (make vault-edit)' % ascii(key))
+        elif key.startswith('vault_') or key == '_secrets' or key in vault_mapped:
+            found.append('%s: reserved vault or secret namespace variable; edit secrets/vault.yml with make vault-edit'
+                         % ascii(key))
         elif key in FIXED_EXECUTABLE_KEYS:
             found.append('%s: an executable the roles run from a fixed location' % ascii(key))
         elif key in ALLOWED_EXECUTABLE_VALUES and not (
@@ -504,7 +483,7 @@ def user_level_violations(data, root=ROOT, home=None):
 # .git or .venv directly (SECURITY.md).
 LOCAL_REPOS = 'group_vars/all/local_repos.yml'
 LOCAL_REPOS_KEYS = frozenset({'git_repos_local'})  # local_repos.yml.example documents no other key
-VAULT = 'group_vars/all/vault.yml'  # tracked, skip-worktree once encrypted (make vault-init)
+VAULT = 'secrets/vault.yml'  # tracked, skip-worktree once encrypted (make vault-init)
 # Untracked or gitignored paths a normal checkout has: configuration (config.yml, CLAUDE.local.md, the Chrome
 # bookmark list), local_repos.yml (checked below), the side files the vault scripts leave beside vault.yml and
 # vault-pass.sh, and generated or scratch directories: .venv/ (Ansible's own interpreter), collections/
@@ -513,8 +492,9 @@ UNTRACKED_ALLOWED = re.compile(r'''(?x)
     config\.yml | CLAUDE\.local\.md
   | local_bookmarks\.yml | local_bookmarks\.yml\.bak-[^/]+ | \.local_bookmarks\.yml\.[^/]+
   | group_vars/all/(?: local_repos\.yml )
-  | (?: group_vars/all | secrets )/(?: vault\.yml
-      | vault\.yml\.pre-shared (?: \.[A-Za-z0-9]{6} )?
+  | secrets/vault\.yml
+  | (?: group_vars/all | secrets )/(?:
+      vault\.yml\.pre-shared (?: \.[A-Za-z0-9]{6} )?
       | vault\.yml\.(?:shared|import|pull)\.[A-Za-z0-9]{6}
       | vault\.yml\.shared\.tmp | \.vault-set\.[a-z0-9_]{8} )
   | scripts/vault-pass\.sh (?: \.sha256 | \.pre-shared[^/]* | \.new\.[^/]+ | \.[A-Za-z0-9]{6} )?
@@ -678,9 +658,16 @@ def _vault_violations(root, head_blobs, algorithm):
     """vault.yml is the only tracked file whose content may differ from HEAD, and only as one whole Ansible Vault
     envelope: plaintext appended to it (ansible_become_exe, ansible_shell_executable) would load like any group_vars."""
     path = root / VAULT
+    if (root / 'secrets').is_symlink():
+        return ["'secrets': symlink component; refusing to read the vault"]
     if VAULT not in head_blobs:
         return []
     try:
+        current = root
+        for part in Path(VAULT).parts:
+            current = current / part
+            if current.is_symlink():
+                return ['%s: symlink component; replace it with a regular directory/file' % ascii(str(current.relative_to(root)))]
         if not stat.S_ISREG(os.lstat(path).st_mode):
             return ['%s: not a regular file; restore it with git checkout -- %s' % (ascii(VAULT), VAULT)]
         data = path.read_bytes()
@@ -882,6 +869,8 @@ def checkout_violations(root=ROOT, inventories=(), mode='provision', remove_byte
         elif _holds_plugin_code(root, name):  # check mode: plugins beside a playbook load even for --syntax-check
             found.append('%s: untracked plugin code; Ansible loads a playbook- or role-adjacent plugin dir even for '
                          'a syntax check: commit it or move it out of the checkout' % ascii(name))
+    if os.path.lexists(root / 'group_vars/all/vault.yml'):
+        found.append("'group_vars/all/vault.yml': legacy vault path; run make pull to finish the vault move before Ansible")
     found += _replaced_history(root, git)
     for entry in _paths(git('ls-files', '-v', '-z')):
         tag, name = entry[:1], entry[2:]

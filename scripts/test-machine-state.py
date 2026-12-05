@@ -311,6 +311,31 @@ class StateFileTests(unittest.TestCase):
             self.stamp()
         self.assertFalse(self.report(False, {'one': 'PASS'})['chunks'][0]['root_pending'])
 
+    def test_nokey_stamp_reports_secret_pending_and_clears_on_full_apply(self):
+        self.registry.write_text(self.registry.read_text().replace('risk: low,', 'risk: low, secrets: true,'))
+        self.commit()
+        with mock.patch.dict(os.environ, NOKEY='1'):
+            self.stamp()
+        report = self.report(False, {'one': 'PASS'})
+        row = report['chunks'][0]
+        self.assertTrue(row['secret_pending'])
+        self.assertIn('secret tasks pending (applied with NOKEY=1)', row['evidence'])
+        self.assertIn('(secret tasks pending)', state.text_row(row))
+        self.assertIn('with secret tasks pending', report['summary'])
+        self.assertIn('generated_at', report)
+        self.assertIn('head', report['repo'])
+        with mock.patch.dict(os.environ, NOKEY='0'):
+            self.stamp()
+        self.assertFalse(self.report(False, {'one': 'PASS'})['chunks'][0]['secret_pending'])
+
+    def test_stamp_records_nokey_from_environment_and_selector(self):
+        for value, expected in [('0', False), ('1', True)]:
+            with self.subTest(value=value), mock.patch.dict(os.environ, NOKEY=value):
+                self.assertIs(self.stamp()['last_success']['nokey'], expected)
+        with mock.patch.dict(os.environ, NOKEY='0'):
+            state.write_stamps(self.root, self.directory, 'apply', 0, ['demo'], ['--skip-tags', 'secret'])
+        self.assertTrue(state.read_json(self.directory / 'applied/demo.json')['last_success']['nokey'])
+
     def test_stamp_interface_and_covered_chunks(self):
         self.registry.write_text(self.registry.read_text() + '  other: {desc: Other, risk: low}\n')
         state.write_stamps(self.root, self.directory, 'all', 0, [])
@@ -320,7 +345,7 @@ class StateFileTests(unittest.TestCase):
             self.assertEqual((stamp['schema'], stamp['chunk']), (1, name))
             attempt = stamp['last_attempt']
             self.assertEqual(set(attempt), {'time', 'sha', 'host', 'os', 'dirty_tree', 'config_sha256',
-                                           'ansible_core', 'target', 'exit_code', 'nosudo', 'covered'})
+                                           'ansible_core', 'target', 'exit_code', 'nosudo', 'nokey', 'covered'})
             self.assertRegex(attempt['time'], r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
             self.assertEqual(attempt['covered'], ['demo', 'other'])
             self.assertEqual(attempt, stamp['last_success'])

@@ -211,7 +211,7 @@ ensure_signers() {
   [[ -z $raw || $raw =~ :[[:space:]]*[^[:space:]#] ]] ||
     die "secrets_signing_fingerprints in config.yml must be one quoted string (\"SHA256:... SHA256:...\"), not a list"
   pins=${VAULT_SIGNING_FINGERPRINTS:-$(printf '%s' "$raw" | sed 's/^secrets_signing_fingerprints:[[:space:]]*//; s/[[:space:]]#.*//; s/^!unsafe[[:space:]]*//' | tr -d "\"'")}
-  # Rebuilt every run from allowed_signers (managed by make dotfiles), so a retired key stops being trusted; its
+  # Rebuilt every run from allowed_signers (managed by make ssh), so a retired key stops being trusted; its
   # its options pass through to ssh-keygen (valid-before compares the commit's own date, so it is a weak limit).
   if [[ -s $HOME/.config/git/allowed_signers ]]; then
     entries=$(signer_entries "$HOME/.config/git/allowed_signers"); from=allowed_signers
@@ -222,7 +222,7 @@ ensure_signers() {
       grep -oE '(sk-)?ssh-[a-z0-9@.-]+ [A-Za-z0-9+/=]+' | sed 's/^/namespaces="git"|/' || true)
     from=github
   fi
-  [[ -n $entries ]] || die "no SSH signing key to check the shared vault's commits: make dotfiles (writes ~/.config/git/allowed_signers from the vault), or put your signing key on GitHub with make github-ssh-keys"
+  [[ -n $entries ]] || die "no SSH signing key to check the shared vault's commits: make ssh (writes ~/.config/git/allowed_signers from the vault), or put your signing key on GitHub with make github-ssh-keys"
   local opts key fp kept=''
   while IFS='|' read -r opts key; do
     fp=$(printf '%s\n' "$key" | ssh-keygen -lf - 2>/dev/null | awk '{print $2}' || true)
@@ -234,7 +234,7 @@ ensure_signers() {
   [[ -n $kept ]] || die "none of the signing keys from $from match secrets_signing_fingerprints in config.yml"
   if [[ $from == github && -z $pins ]]; then
     # Keys GitHub lists are only as trustworthy as the GitHub account that can also push: confirm them by eye once.
-    [[ -t 0 ]] || die "confirm the signing keys above in a terminal, or pin them (secrets_signing_fingerprints in config.yml), or run make dotfiles first"
+    [[ -t 0 ]] || die "confirm the signing keys above in a terminal, or pin them (secrets_signing_fingerprints in config.yml), or run make ssh first"
     local answer
     read -r -p "Are these your signing keys (compare: ssh-keygen -lf <your signing key>.pub)? [y/N] " answer
     [[ $answer == [yY] ]] || die "not confirmed: nothing was trusted"
@@ -255,7 +255,7 @@ verify_all() {  # every commit reachable from $1 must be signed by an allowed si
     [[ $(git -C "$S" cat-file commit "$c" | sed '/^$/q' | grep -c '^gpgsig ') == 1 ]] &&
       git -C "$S" cat-file commit "$c" | sed '/^$/q' | grep -q '^gpgsig -----BEGIN SSH SIGNATURE-----' &&
       git -C "$S" -c gpg.ssh.allowedSignersFile="$SIGNERS" -c gpg.program=false -c gpg.openpgp.program=false \
-        -c gpg.x509.program=false verify-commit "$c" >/dev/null 2>&1 ||
+        -c gpg.x509.program=false -c gpg.ssh.program=/usr/bin/ssh-keygen verify-commit "$c" >/dev/null 2>&1 ||
       die "commit $c in $S is not signed by your signing key: nothing was merged or used. Inspect it (git -C $S show --show-signature $c)"
     printf '%s\n' "$c" >>"$VERIFIED"
   done
@@ -393,7 +393,7 @@ commit_push() {
     elif grep -q 'incorrect passphrase' "$commit_err"; then
       why="a wrong passphrase for the key file, or a wrong FIDO2 PIN at \"Enter PIN for ED25519-SK key\" (the PIN make ssh-keys set, not the PIV PIN; three wrong in a row need the key unplugged and back)"
     else
-      why="the signing key file ~/.ssh/id_ed25519_sk_signing must load (make dotfiles installs it) and the YubiKey that holds it must be plugged in"
+      why="the signing key file ~/.ssh/id_ed25519_sk_signing must load (make ssh installs it) and the YubiKey that holds it must be plugged in"
     fi
     rm -f "$commit_err"
     die "signed commit in $S failed: $why"

@@ -93,6 +93,9 @@ rollout_py=python3
 [[ -x .venv/bin/python3 ]] && rollout_py=.venv/bin/python3
 expected_skip=$("$rollout_py" scripts/rollout.py skip-tags)
 site_out=$(scripts/verify-ansible-args.sh "$fake_ansible" site.yml --syntax-check)
+# Syntax checks also skip secret tasks without a password helper. Inspect chunk skips separately.
+site_out=${site_out//$'\n--skip-tags\nsecret'/}
+site_out=${site_out//$'--skip-tags\nsecret'/}
 if [[ -n "$expected_skip" ]]; then
   [[ "$site_out" == *$'--skip-tags\n'"$expected_skip" ]] \
     || { echo 'FAIL: wrapper did not append --skip-tags for site.yml' >&2; exit 1; }
@@ -100,6 +103,8 @@ else
   [[ "$site_out" != *--skip-tags* ]] || { echo 'FAIL: wrapper added --skip-tags with every chunk enabled' >&2; exit 1; }
 fi
 other_out=$(scripts/verify-ansible-args.sh "$fake_ansible" other.yml --syntax-check)  # check mode: runs on uncommitted work
+other_out=${other_out//$'\n--skip-tags\nsecret'/}
+other_out=${other_out//$'--skip-tags\nsecret'/}
 [[ "$other_out" != *--skip-tags* ]] || { echo 'FAIL: wrapper added --skip-tags to a non-site.yml run' >&2; exit 1; }
 
 # All inherited ANSIBLE_* (not in the pinned set) and shell-trace vars must be cleared.

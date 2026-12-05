@@ -9,6 +9,7 @@ ssh_github_known_hosts_fallback:
 dotfiles_ssh_hardware_key_basename: id_ed25519_sk  # fallback; authoritative in group_vars/all/vars.yml
 profile: work  # fallback for standalone invocation
 dotfiles_ssh_redhat_key_basename: id_rsa_redhat  # fallback; authoritative in group_vars/all/vars.yml
+ssh_rh_git_key_enabled: true  # false disables deploying vault_rh_git_key on work machines; mirrored in group_vars/all/vars.yml
 ssh_signing_key_basename: id_ed25519_sk_signing  # fallback; authoritative value in group_vars/all/vars.yml
 # Set in config.yml as a list of dicts: [{host: gitlab.example.com, fingerprint: "SHA256:..."}]
 # fingerprint is optional; when set, the scanned key fingerprint is asserted before seeding known_hosts.

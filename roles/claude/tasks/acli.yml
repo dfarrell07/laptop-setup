@@ -98,13 +98,14 @@
   when: _acli_path.rc == 0 and not _acli_keyring_ok | bool and (_acli_timeout.stdout | default('') | trim) != ''
 
 - name: Log acli in to each product
+  tags: [secret]
   when: _acli_path.rc == 0 and _acli_keyring_ok | bool and _acli_timeout_bin != ''
   vars:
     _acli_timeout_bin: "{{ _acli_timeout.stdout | default('') | trim }}"
     _acli_bin: "{{ _acli_path.stdout | trim }}"
     # A digest of the token (never the token) shows when the vault holds a new one, so a rotation logs in again.
     _acli_digest_file: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/acli-token.sha256"
-    _acli_digest: "{{ acli_api_token | hash('sha256') }}"
+    _acli_digest: "{{ _secrets.vault_acli_api_token | default('') | hash('sha256') }}"
   block:
     - name: Read acli login state
       ansible.builtin.command:
@@ -142,7 +143,7 @@
       ansible.builtin.command:
         argv: ["{{ _acli_timeout_bin }}", "60", "{{ _acli_bin }}", "{{ item }}", auth, login, --site, "{{ acli_site }}",
                --email, "{{ acli_email }}", --token]
-        stdin: "{{ acli_api_token }}"
+        stdin: "{{ _secrets.vault_acli_api_token | default('') }}"
         stdin_add_newline: false
       loop: "{{ _acli_need }}"
       no_log: true

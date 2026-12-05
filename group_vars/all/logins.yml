@@ -177,7 +177,8 @@ _logins_catalog:
     # The owner runs provisioning; relogin may reuse the existing unprivileged vault login automation.
     fix: >-
       {{ ('make -C ' ~ (playbook_dir | quote) ~ ' containers')
-      if ansible_facts['system'] == 'Linux' and 'registry.redhat.io' in (registry_tokens | default([]) | map(attribute='registry') | list)
+      if ansible_facts['system'] == 'Linux' and (containers_registry_login_enabled | default(true) | bool)
+      and 'registry.redhat.io' in containers_registry_login_hosts
       else 'podman login' ~ (' --authfile ' ~ (containers_auth_file
       | regex_replace('^(~|\$HOME|\$\{HOME\})(?=/|$)', ansible_facts['user_dir']) | quote)
       if containers_auth_file is defined else '') ~ ' registry.redhat.io' }}
@@ -195,7 +196,7 @@ _logins_catalog:
       timeout: 60
     fix: >-
       {{ ('make -C ' ~ (playbook_dir | quote) ~ ' containers')
-      if 'registry.redhat.io' in (registry_tokens | default([]) | map(attribute='registry') | list)
+      if (containers_registry_login_enabled | default(true) | bool) and 'registry.redhat.io' in containers_registry_login_hosts
       else _logins_machine_registry_manual }}
     lasts: registry service-account token, until revoked
     refreshable: false

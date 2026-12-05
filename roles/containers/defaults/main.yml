@@ -1,5 +1,8 @@
 ---
 containers_auth_file: "{{ containers_config_dir }}/auth.json"
+containers_registry_login_enabled: true  # false disables vault-backed registry logins
+# Public hosts with vault-managed credentials, used by logins.json without opening the vault.
+containers_registry_login_hosts: "{{ ['registry.redhat.io'] if profile | default('work') == 'work' else [] }}"
 
 # Linux: let Docker-compatible tools see Podman logins, preserving any existing Docker config.
 containers_docker_config_link: true
@@ -57,7 +60,6 @@ containers_registries: []  # authoritative value in group_vars/all/vars.yml; emp
 #     - docker.io
 containers_registries_extra: []
 
-registry_tokens: []  # fallback; authoritative in group_vars/all/vars.yml
 
 containers_prune_enabled: false
 containers_prune_schedule: weekly  # OnCalendar value for podman-prune.timer; any systemd calendar expression

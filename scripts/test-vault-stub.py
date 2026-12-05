@@ -11,10 +11,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 VERIFY = ROOT / 'scripts/verify-vault-stub.py'
-# The committed stub from the index: after make vault-init the working-tree vault is ciphertext (skip-worktree).
 HAVE_YAML = subprocess.run(['python3', '-I', '-c', 'import yaml'], capture_output=True).returncode == 0
-STUB = subprocess.run(['git', '-C', str(ROOT), 'show', ':group_vars/all/vault.yml'],
-                      capture_output=True, text=True, check=True).stdout
+# Generate the restricted template fixture in the test's own temp repository. Never inspect the machine's vault.
+STUB = "---\n# fixture\nvault_placeholder: \"encrypt-me\"\nvault_ssh_auth_key: ''\nvault_ssh_auth_key_pub: ''\n"
 
 
 class VaultStubTests(unittest.TestCase):
@@ -78,7 +77,8 @@ class VaultModeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             repo = Path(name)
             (repo / 'group_vars/all').mkdir(parents=True)
-            vault = repo / 'group_vars/all/vault.yml'
+            (repo / 'secrets').mkdir()
+            vault = repo / 'secrets/vault.yml'
             self.assertEqual(self.run_slice(repo).returncode, 0)  # no vault yet: nothing to do
             vault.write_text('---\n')
             vault.chmod(0o644)
@@ -101,7 +101,7 @@ class VaultModeTests(unittest.TestCase):
 class VaultInitTests(unittest.TestCase):
     """make vault-init: refuses the stub or missing keys, sets skip-worktree, encrypts the filled stub once."""
 
-    VAULT = 'group_vars/all/vault.yml'
+    VAULT = 'secrets/vault.yml'
 
     def setUp(self):
         self.repo = Path(tempfile.mkdtemp())
