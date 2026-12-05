@@ -187,13 +187,45 @@ class SmokeTests(unittest.TestCase):
                     with self.subTest(suffix=suffix, valid=valid):
                         fixture.write_text(content if valid else '')
                         result = subprocess.run(['bash', '-c', 'record() { printf "%s %s\\n" "$1" "$2"; };\n'
-                            '_csb_non_fedora=false;\n' + loop],
+                            '_flk_deny=5; _flk_unlock=900; _csb_non_fedora=false;\n' + loop],
                             capture_output=True, text=True)
                         self.assertEqual(result.returncode, 0, result.stderr)
                         rows = [line.split() for line in result.stdout.splitlines()]
                         self.assertTrue(rows)
                         self.assertTrue(all(key.startswith({'flk': 'faillock-', 'pwq': 'pwquality-', 'pwh': 'pwhistory-'}[suffix])
                                             and status == ('PASS' if valid else 'FAIL') for key, status in rows), rows)
+
+    def test_faillock_thresholds_follow_config(self):
+        """deny and unlock_time are what config.yml sets (the owner's 10 and 60), else group_vars' 5 and 900."""
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        reads = source[source.index('_flk_deny=$(_cfg_value'):]
+        reads = reads[:reads.index('_flk_unlock=900\n') + len('_flk_unlock=900\n')]
+        start = source.index('  for _flk in \\\n')
+        end = source.index('\n  done', start) + len('\n  done')
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / 'faillock.conf'
+            loop = source[start:end].replace('/etc/security/faillock.conf', str(fixture))
+            cases = [  # config deny, config unlock, file content, expected deny and unlock status
+                ('10', '60', 'deny = 10\nunlock_time = 60 # owner\nlocal_users_only\n', 'PASS', 'PASS'),
+                ('10', '60', 'deny=5\nunlock_time=900\nlocal_users_only\n', 'FAIL', 'FAIL'),
+                ('10', '60', 'deny=100\nunlock_time=600\nlocal_users_only\n', 'FAIL', 'FAIL'),
+                ('', '', 'deny=5\nunlock_time=900\nlocal_users_only\n', 'PASS', 'PASS'),
+                ('5|.*', '$(id)', 'deny=5\nunlock_time=900\nlocal_users_only\n', 'PASS', 'PASS'),
+                ('5|.*', '$(id)', 'deny=7\nunlock_time=1\nlocal_users_only\n', 'FAIL', 'FAIL'),
+            ]
+            for deny, unlock, content, want_deny, want_unlock in cases:
+                with self.subTest(deny=deny, unlock=unlock, content=content):
+                    fixture.write_text(content)
+                    result = subprocess.run(
+                        ['bash', '-c', 'record() { printf "%s %s\\n" "$1" "$2"; };\n'
+                         '_cfg_value() { case $1 in system_faillock_deny) printf %s "$D";; '
+                         'system_faillock_unlock_time) printf %s "$U";; esac; }; _csb_non_fedora=false;\n'
+                         + reads + loop],
+                        env=dict(os.environ, D=deny, U=unlock), capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    rows = dict(line.split()[:2] for line in result.stdout.splitlines())
+                    self.assertEqual((rows['faillock-deny'], rows['faillock-unlock-time'], rows['faillock-local-only']),
+                                     (want_deny, want_unlock, 'PASS'), result.stdout)
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux system checks')
     def test_system_only_keeps_json_clean_and_excludes_user_checks(self):

@@ -338,6 +338,9 @@ _llmnr_exp=$(_cfg_yes_no system_resolved_llmnr no)
 _mdns_exp=$(_cfg_yes_no system_resolved_multicast_dns no)
 [[ "$_llmnr_exp" =~ ^(no|yes|resolve)$ ]] || _llmnr_exp=no
 [[ "$_mdns_exp" =~ ^(no|yes|resolve)$ ]] || _mdns_exp=no
+# faillock thresholds the PAM checks expect: config.yml's, else group_vars' (5 and 900)
+_flk_deny=$(_cfg_value system_faillock_deny); [[ "$_flk_deny" =~ ^[0-9]+$ ]] || _flk_deny=5
+_flk_unlock=$(_cfg_value system_faillock_unlock_time); [[ "$_flk_unlock" =~ ^[0-9]+$ ]] || _flk_unlock=900
 unset -f _cfg_read _cfg_value _cfg_list _cfg_yes_no _chunk_enabled
 unset _cfg
 [[ -z "$_cfg_tmp" ]] || { rm -f "$_cfg_tmp"; trap - EXIT; }  # the cleaned copy of config.yml
@@ -3284,17 +3287,18 @@ EOF
     else record "authselect-check" "FAIL" "authselect PAM files differ from the active profile — inspect authselect check"; fi
   fi
 
-  # faillock.conf (deny=5, unlock_time=900, local_users_only for SSSD safety)
+  # faillock.conf (deny and unlock_time as config.yml sets them (read above), else group_vars' 5 and 900; local_users_only for SSSD safety)
   # CSB RHEL: IPA/SSSD owns PAM policy; faillock.conf not written by Ansible — WARN not FAIL
   for _flk in \
-    '^deny[[:space:]]*=[[:space:]]*5[[:space:]]*(#.*)?$|faillock-deny|faillock deny not set to 5' \
+    "^deny[[:space:]]*=[[:space:]]*${_flk_deny}[[:space:]]*(#.*)?\$|faillock-deny|faillock deny not set to ${_flk_deny}" \
     '^local_users_only|faillock-local-only|faillock missing local_users_only (SSSD double-lockout risk)' \
-    '^unlock_time[[:space:]]*=[[:space:]]*900[[:space:]]*(#.*)?$|faillock-unlock-time|faillock unlock_time not set to 900'; do
+    "^unlock_time[[:space:]]*=[[:space:]]*${_flk_unlock}[[:space:]]*(#.*)?\$|faillock-unlock-time|faillock unlock_time not set to ${_flk_unlock}"; do
     _pat=${_flk%%|*}; _rest=${_flk#*|}; _key=${_rest%%|*}; _msg=${_rest#*|}
     if grep -qE "$_pat" /etc/security/faillock.conf 2>/dev/null; then record "$_key" "PASS"
     elif $_csb_non_fedora; then record "$_key" "WARN" "skipped on RHEL CSB — IT policy governs faillock thresholds"
     else record "$_key" "FAIL" "$_msg"; fi
   done
+  unset _flk_deny _flk_unlock
 
   # pwquality.conf (minlen=14 + complexity settings — CIS 5.3.x)
   # CSB RHEL: IPA/SSSD owns password policy; pwquality.conf not written by Ansible — WARN not FAIL
