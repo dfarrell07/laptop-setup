@@ -1,0 +1,5 @@
+#!/bin/sh
+# {{ ansible_managed }}
+# token-stats: every account this machine should use, with the tokens left in each window and when each resets, and a
+# warning for any that should be logged in here and are not (claude-skills `delegate tokens`).
+exec {{ (ansible_facts['user_dir'] ~ '/.local/bin/delegate') | quote }} tokens "$@"

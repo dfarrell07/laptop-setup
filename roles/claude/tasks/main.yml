@@ -525,6 +525,12 @@
     dest: "{{ ansible_facts['user_dir'] }}/.local/bin/delegate"
     mode: "0755"
 
+- name: Deploy the token-stats command (runs delegate tokens)
+  ansible.builtin.template:
+    src: token-stats.j2
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/token-stats"
+    mode: "0755"
+
 # The wrapper runs the default home's marketplace clone, and a session runs its own home's installed copy; autoUpdate
 # refreshes both only when a session starts in that home. An apply brings delegate's fixes to every home at once: per
 # home with a clone, Claude's marketplace update (it exits 1 silently inside a Claude session, so then a fast-forward
