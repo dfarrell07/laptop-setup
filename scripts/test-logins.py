@@ -687,6 +687,67 @@ sys.exit(int(os.environ.get('ACLI_RC', '0')))
         self.assertNotIn('ssh ', calls)
         self.assertNotIn('ssh-keygen', calls)
 
+    def test_podman_machine_registry_checks_root_in_a_running_machine_only(self):
+        self.stub('podman', """
+import os, sys, time
+assert not sys.stdin.read(), 'probe stdin must be closed'
+assert os.environ.get('SSH_AUTH_SOCK') == '', 'podman uses the machine key, not the agent'
+assert os.environ.get('TMPDIR'), 'podman needs TMPDIR for the machine runtime files'
+with open(os.environ['CALLS'], 'a') as log: log.write(repr(sys.argv[1:]) + '\\n')
+scenario = os.environ.get('SCENARIO', 'ok')
+if sys.argv[1:3] == ['machine', 'inspect']:
+    assert sys.argv[3:] == ['--format', '{{.State}}', 'test machine']
+    if scenario == 'absent': sys.exit('Error: test machine: VM does not exist')
+    if scenario == 'broken': sys.exit('Error: cannot read the machine config')
+    print('stopped' if scenario == 'stopped' else 'running'); sys.exit(0)
+assert sys.argv[1:] == ['machine', 'ssh', 'test machine', 'sudo podman login --authfile /root/.config/containers/auth.json --get-login registry.invalid']
+if scenario == 'timeout': time.sleep(5)
+if scenario == 'missing': sys.exit('Error: not logged into registry.invalid')
+if scenario == 'ssh-error': sys.exit('ssh: connect to host localhost port 53388: Connection refused')
+print('service-account-user')
+""")
+        entry = self.entry('podman-machine-registry', registry='registry.invalid', machine='test machine')
+        for scenario, state, ssh in [('ok', 'ok', True), ('missing', 'missing', True), ('stopped', 'unknown', False),
+                                     ('absent', 'n/a', False), ('broken', 'unknown', False),
+                                     ('ssh-error', 'unknown', True), ('timeout', 'unknown', True)]:
+            with self.subTest(scenario=scenario):
+                self.calls.unlink(missing_ok=True)
+                entry['args']['timeout'] = .5 if scenario == 'timeout' else 5
+                result = self.run_tool([entry], '--json', env={'SCENARIO': scenario, 'SSH_AUTH_SOCK': '/agent.sock'})
+                row = json.loads(result.stdout)['logins'][0]
+                self.assertEqual(row['state'], state, row)
+                self.assertNotIn('service-account-user', result.stdout)
+                # never starts the machine; ssh only into a running one
+                calls = self.calls.read_text()
+                self.assertNotIn("'start'", calls)
+                self.assertEqual("'ssh'" in calls, ssh)
+        # launchd starts the status refresh without TMPDIR: the probe supplies the user temp dir (getconf, macOS)
+        self.stub('getconf', "import sys; assert sys.argv[1:] == ['DARWIN_USER_TEMP_DIR']; print('/private/var/test/T/')")
+        environment = dict(self.env, SCENARIO='ok')
+        del environment['TMPDIR']
+        self.config.write_text(json.dumps([dict(entry, args=dict(entry['args'], timeout=5))]))
+        result = subprocess.run([sys.executable, '-I', str(TOOL), '--config', str(self.config), '--json'],
+                                env=environment, capture_output=True, text=True, timeout=10)
+        self.assertEqual(json.loads(result.stdout)['logins'][0]['state'], 'ok', result.stderr)
+
+    def test_agy_isolated_keyring_uses_a_null_session_bus(self):
+        self.stub('agy', """
+import os, sys
+with open(os.environ['CALLS'], 'a') as log:
+    log.write(os.environ.get('DBUS_SESSION_BUS_ADDRESS', '<unset>') + ' ' + sys.argv[2] + '\\n')
+print('pool\\tlimit name\\t25%\\t2026-01-01T00:00:00Z')
+""")
+        (self.home / '.gemini-per2').mkdir()
+        # generous deadlines: this test is about the environment, and a loaded host can start Python slowly
+        entries = [self.entry('agy', name='agy', timeout=30),
+                   self.entry('agy', name='agy-personal2', config_dir=str(self.home / '.gemini-per2'), timeout=30,
+                              isolated_keyring=True)]
+        result = self.run_tool(entries, '--json', env={'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/1/bus'})
+        self.assertEqual([row['state'] for row in json.loads(result.stdout)['logins']], ['ok', 'ok'], result.stdout)
+        self.assertEqual(sorted(self.calls.read_text().splitlines()),
+                         sorted(['unix:path=/run/user/1/bus --gemini_dir=' + str(self.home / '.gemini'),
+                                 'unix:path=/dev/null --gemini_dir=' + str(self.home / '.gemini-per2')]))
+
     def test_duplicate_name_warns_and_preserves_the_rest_of_the_catalog(self):
         first = self.entry('command', name='first', argv=['gh', 'auth', 'status'])
         duplicate = dict(first, args={'argv': ['must-not-run']})
@@ -1195,6 +1256,9 @@ class RenderingTests(unittest.TestCase):
                 self.assertIn('ci-registry', names)
                 self.assertEqual(names.count('claude-dir-claude-third'), 1)
                 self.assertEqual(names.count('claude-personal2'), 1 if profile == 'personal' else 0)  # #282: personal machines only
+                self.assertEqual('codex-personal2' in names, profile == 'personal')  # oper2: personal machines only
+                self.assertEqual('agy-personal2' in names, system == 'Linux' and profile == 'personal')  # gper2: Linux
+                self.assertNotIn('registry-redhat-machine', names)  # no macOS work machine in this fixture
                 self.assertIn('claude-dir-claude-personal2', names)
                 self.assertIn('agy', names)  # no ~/.gemini at render time
                 self.assertNotIn('claude-per2', names)
@@ -1236,6 +1300,68 @@ class RenderingTests(unittest.TestCase):
             self.assertNotIn('ci-registry', names)
             self.assertEqual(rows[-1]['title'], extra['title'])
             self.assertEqual(rows[-1]['args']['argv'][1:], [directory + '/my path', {'nested': [directory + '/.config/extra']}])
+
+    def test_podman_machine_registry_catalog_follows_profile_opt_in_and_vault(self):
+        machine_registries = yaml.safe_load((ROOT / 'group_vars/all/vars.yml').read_text())[
+            'containers_macos_machine_registries']
+        cases = [('Darwin', 'work', None, True), ('Darwin', 'work', None, False), ('Darwin', 'personal', None, True),
+                 ('Darwin', 'personal', ['registry.redhat.io'], True), ('Linux', 'work', None, True),
+                 ('Darwin', 'work', ['quay.io'], True), ('Darwin', 'work', None, 'machine off'), ('Darwin', 'work', [], True)]
+        with tempfile.TemporaryDirectory(prefix="machine checkout's ") as directory:
+            home = Path(directory)
+            tasks = []
+            for index, (system, profile, registries, vault) in enumerate(cases):
+                variables = dict(self.variables, ansible_facts={'system': system, 'user_dir': directory},
+                                 profile=profile,
+                                 containers_macos_machine_registries=machine_registries if registries is None else registries,
+                                 containers_macos_machine_name="machine's name",
+                                 registry_tokens=[{'registry': 'registry.redhat.io'}] if vault else [],
+                                 containers_macos_machine_enabled=vault != 'machine off')
+                tasks.append({'name': f'Render {index}', 'vars': variables, 'ansible.builtin.template': {
+                    'src': str(ROOT / 'roles/dotfiles/templates/logins.json.j2'), 'dest': str(home / f'{index}.json')}})
+            self.run_play(home, tasks=tasks)
+            for index, (system, profile, registries, vault) in enumerate(cases):
+                with self.subTest(system=system, profile=profile, registries=registries, vault=vault):
+                    rows = json.loads((home / f'{index}.json').read_text())
+                    entry = next((row for row in rows if row['name'] == 'registry-redhat-machine'), None)
+                    expected = system == 'Darwin' and vault != 'machine off' and 'registry.redhat.io' in (
+                        (['registry.redhat.io'] if profile == 'work' else []) if registries is None else registries)
+                    self.assertEqual(entry is not None, expected)
+                    if not expected:
+                        continue
+                    self.assertEqual(entry['args'], {'registry': 'registry.redhat.io', 'machine': "machine's name",
+                                                     'timeout': 60})
+                    if vault:
+                        self.assertEqual(shlex.split(entry['fix']), ['make', '-C', directory, 'containers'])
+                    else:
+                        self.check_manual_machine_login(home, entry['fix'])
+
+    def check_manual_machine_login(self, home, fix):
+        # The VM side has no terminal: zsh prompts locally and the token goes to the VM only over stdin.
+        zsh = shutil.which('zsh')
+        if not zsh:
+            return  # CI images without zsh still check the rest of the catalog
+        bin_dir = home / 'manual-bin'
+        bin_dir.mkdir(exist_ok=True)
+        stub = bin_dir / 'podman'
+        stub.write_text('#!' + sys.executable + '\nimport json, os, sys\n'
+                        "json.dump({'argv': sys.argv[1:], 'stdin': sys.stdin.read(), "
+                        "'agent': os.environ.get('SSH_AUTH_SOCK')}, open(os.environ['OUT'], 'w'))\n")
+        stub.chmod(0o700)
+        out = home / 'manual.json'
+        result = subprocess.run([zsh, '-f', '-c', fix], input="o'brien $USER \"x\"\nsecret token\n", capture_output=True,
+                                text=True, timeout=10, env={'PATH': f'{bin_dir}:/usr/bin:/bin', 'OUT': str(out),
+                                                            'SSH_AUTH_SOCK': '/agent.sock', 'HOME': str(home)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        call = json.loads(out.read_text())
+        self.assertEqual(call['argv'][:3], ['machine', 'ssh', "machine's name"])
+        self.assertEqual(shlex.split(call['argv'][3]), ['sudo', 'podman', 'login', '--authfile',
+                         '/root/.config/containers/auth.json', '--username', "o'brien $USER \"x\"", '--password-stdin',
+                         'registry.redhat.io'])
+        self.assertEqual(len(call['argv']), 4)
+        self.assertEqual(call['stdin'], 'secret token\n')
+        self.assertEqual(call['agent'], '')
+        self.assertNotIn('secret token', ' '.join(call['argv']) + result.stdout + result.stderr)
 
     def test_catalog_deployment_validation_and_disabled_ci_cleanup(self):
         tasks = yaml.safe_load((ROOT / 'roles/dotfiles/tasks/logins.yml').read_text())

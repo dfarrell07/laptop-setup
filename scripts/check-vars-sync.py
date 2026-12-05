@@ -92,6 +92,11 @@ CROSS_ROLE_MIRROR_KEYS = {
         REPO_ROOT / "roles/containers/defaults/main.yml",
         REPO_ROOT / "roles/dotfiles/defaults/main.yml",
     ],
+    # The containers role logs the machine's root in; the logins catalog checks it.
+    "containers_macos_machine_registries": [
+        REPO_ROOT / "roles/containers/defaults/main.yml",
+        REPO_ROOT / "roles/dotfiles/defaults/main.yml",
+    ],
     "is_linux": [
         REPO_ROOT / "roles/claude/defaults/main.yml",
         REPO_ROOT / "roles/containers/defaults/main.yml",

@@ -41,11 +41,14 @@ applicable without rendering the catalog again. Missing required tools report `u
 | `claude-personal2` | All, when enabled | `CLAUDE_CONFIG_DIR=~/.claude-per2 claude auth login` | Until revoked (refreshes itself) | Per machine |
 | `claude-dir-<basename>` | All, extra managed personal homes (basename normalized to kebab-case) | `CLAUDE_CONFIG_DIR=<home> claude auth login` | Until revoked (refreshes itself) | Per machine |
 | `codex-personal` | All, when Codex enabled | `CODEX_HOME=~/.codex-personal codex login` | Provider-managed OAuth refresh; exact lifetime not exposed | Per machine |
+| `codex-personal2` | Personal, when Codex enabled; `n/a` until `oper2` creates its home | `CODEX_HOME=~/.codex-personal2 codex login` | Provider-managed OAuth refresh; exact lifetime not exposed | Per machine |
 | `konflux` | Work, API URL configured | `env -u KUBECONFIG oc login --web --kubeconfig ~/.kube/config <url>` | About 24 hours (cluster OAuth policy); relogin each working day | Per machine |
 | `ci-registry` | All, `dotfiles_ci_registry_enabled` | `ci-login` | About 30 days (app.ci OAuth token) | Per machine; dedicated kubeconfig, configured Podman authfile |
 | `registry-redhat` | Work | `make containers` in this checkout on Linux when vault registry tokens cover it; otherwise `podman login registry.redhat.io` | Registry service-account token, until revoked | Vault-backed when configured, otherwise per machine |
+| `registry-redhat-machine` | macOS, `registry.redhat.io` in `containers_macos_machine_registries` (work by default) | `make containers` in this checkout when vault registry tokens cover it; otherwise prompts for the username and token and passes the token over stdin to `sudo podman login --authfile /root/.config/containers/auth.json --password-stdin` in the machine | Registry service-account token, until revoked | Vault-backed when configured; root inside the podman machine |
 | `gcloud-adc` | Work, Vertex for `cwork` | `gcloud auth application-default login` | Until revoked or Google asks to reauthenticate | Per machine |
 | `agy` | Antigravity enabled; `n/a` until `~/.gemini` exists | `agy` with `gper`'s configured launcher arguments; finish browser sign-in | Until revoked | Per-machine keyring |
+| `agy-personal2` | Linux, personal, Antigravity enabled; `n/a` until `gper2` creates `~/.gemini-per2` | `agy --gemini_dir=~/.gemini-per2` with `gper`'s launcher arguments and a null session bus, as `gper2` runs it | Until revoked | Per machine, outside the desktop keyring |
 | `drive-sync-<account>` | Linux, configured Drive accounts | `drive-sync auth <account>` | Until revoked (refreshes itself) | Per-machine OAuth grant; shared OAuth client configuration is vault-backed |
 
 <!-- markdownlint-enable MD013 -->
@@ -53,9 +56,14 @@ applicable without rendering the catalog again. Missing required tools report `u
 Paths in the rendered list follow the configured Claude/Codex homes. Work Codex (`owork`) uses
 `vault_codex_api_key` and is not a manual login entry. Jira (`acli`) is a required machine login when
 `acli_site` is set, recovered from `vault_acli_api_token` with `make acli-login` (YubiKey touch).
-Their existing smoke checks remain part of chunk verification. Registry vault authentication currently
-runs only on Linux; macOS uses the manual Podman command. `gper2` is a separate optional
-Antigravity home; the initial catalog probes only the default home, as the previous check did.
+Their existing smoke checks remain part of chunk verification. Host registry vault authentication runs
+only on Linux; macOS uses the manual Podman command for the host client. On macOS, rootful pulls and
+builds run as root inside the podman machine, which the host login does not reach: the containers role
+logs root there in to each vault registry listed in `containers_macos_machine_registries` (work by
+default; a personal Mac opts in from `config.yml`), writing `/root/.config/containers/auth.json`, which
+survives VM restarts. `registry-redhat-machine` checks it with `podman machine ssh` and never starts the
+machine: a stopped or unresponsive machine is `unknown`. The personal2 entries (`claude-personal2`,
+`codex-personal2`, `agy-personal2`) render only where their homes are enabled, which is personal machines.
 
 Enable CI with `dotfiles_ci_registry_enabled: true` in `config.yml`. The dotfiles role installs the
 standalone `ci-login` executable when enabled and removes it when disabled. macOS installs Homebrew's
@@ -182,12 +190,15 @@ Add one entry to the catalog in `group_vars/all/logins.yml` (the `_logins_catalo
 ```
 
 All `when` fields are optional and combined with AND; `var` names a boolean config variable that
-must be true. Available kinds are `command`, `claude`, `codex`, `oc`, `podman-registry`, `tailscale`,
-`netbird`, `gh`, `github-ssh`, `gcloud-adc`, `agy` and `rclone`. `command` takes an argv array and expects exit 0;
-exit 75 denotes an inconclusive check. `args.timeout` overrides the probe timeout. Claude/Codex use
+must be true. Available kinds are `command`, `claude`, `codex`, `oc`, `podman-registry`,
+`podman-machine-registry`, `tailscale`, `netbird`, `gh`, `github-ssh`, `gcloud-adc`, `agy` and `rclone`.
+`command` takes an argv array and expects exit 0; exit 75 denotes an inconclusive check.
+`args.timeout` overrides the probe timeout. Claude/Codex use
 `config_dir` (omitted for the default environment); oc uses `kubeconfig`, `server` and optional
 `registries`; registry checks use `registry`; both accept an optional `authfile`. The registry catalog
 uses `containers_auth_file` when defined, and its repair command writes the same file.
+`podman-machine-registry` uses `registry` and `machine`. `agy` accepts `config_dir` and
+`isolated_keyring` (a null session bus, as `gper2` uses).
 Rclone uses `config` and `remote`.
 
 For a single machine, use `logins_list_extra: []` in `config.yml` with the same entry form. Names must

@@ -88,6 +88,8 @@ dotfiles_macos_launchd_gnu_tools: true
 dotfiles_macos_python: python@3.14
 dotfiles_homebrew_prefix: /opt/homebrew  # fallback; authoritative value in group_vars/all/vars.yml; Intel x86 uses /usr/local (set there)
 containers_macos_machine_name: podman-machine-default  # mirrors group_vars/all/vars.yml: zshenv's DOCKER_HOST socket
+# mirrors group_vars/all/vars.yml: the logins catalog's registry-redhat-machine entry
+containers_macos_machine_registries: "{{ ['registry.redhat.io'] if profile | default('work') == 'work' else [] }}"
 ssh_port: 722  # fallback for standalone molecule invocation; authoritative value in group_vars/all/vars.yml
 ssh_signing_key_basename: id_ed25519_sk_signing  # fallback; authoritative value in group_vars/all/vars.yml
 # Fallback; authoritative in group_vars/all/vars.yml (vault-backed). Not settable in config.yml: pre-flight rejects it,

@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import selectors
+import shlex
 import signal
 import shutil
 import stat
@@ -248,6 +249,34 @@ def check_registry(registry, authfile=None):
     return 'missing', None, ''
 
 
+def check_machine_registry(args, run):
+    """Root's podman inside the macOS podman machine; never starts the machine or reads credential values."""
+    env = dict(os.environ, SSH_AUTH_SOCK='')  # podman uses the machine's own key
+    if not env.get('TMPDIR'):
+        # launchd leaves TMPDIR unset, but podman keeps the machine's runtime files under $TMPDIR/podman
+        try:
+            env['TMPDIR'] = subprocess.run(['getconf', 'DARWIN_USER_TEMP_DIR'], capture_output=True, text=True,
+                                           stdin=subprocess.DEVNULL, timeout=5, check=True).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    machine = args['machine']
+    rc, output, error = run(['podman', 'machine', 'inspect', '--format', '{{.State}}', machine], env=env)
+    if rc:
+        if 'does not exist' in error:
+            return 'n/a', None, 'no podman machine'
+        return 'unknown', None, 'podman machine state unavailable'
+    if output.strip() != 'running':
+        return 'unknown', None, 'podman machine not running'
+    rc, output, error = run(['podman', 'machine', 'ssh', machine,
+                             'sudo podman login --authfile /root/.config/containers/auth.json --get-login '
+                     + shlex.quote(args['registry'])], env=env)
+    if rc == 0 and output.strip():
+        return 'ok', None, ''
+    if re.search(r'not logged in', output + '\n' + error, re.I):
+        return 'missing', None, ''
+    return 'unknown', None, 'podman machine login status unavailable'
+
+
 def check_oc(args, warn_days, run):
     if not shutil.which('oc'):
         raise ProbeUnknown('oc not installed: make packages')
@@ -393,6 +422,9 @@ def check_agy(args, run):
     env = dict(os.environ)
     env.pop('DISPLAY', None)
     env.update(WAYLAND_DISPLAY='', BROWSER=str(directory / 'xdg-open'), PATH=str(directory) + ':' + env.get('PATH', ''))
+    if args.get('isolated_keyring'):
+        # like gper2: a null session bus keeps this home's login out of the desktop keyring the default home uses
+        env['DBUS_SESSION_BUS_ADDRESS'] = 'unix:path=/dev/null'
     _, output, error = run(['agy', '--prompt=/usage', '--gemini_dir=' + args.get('config_dir', str(Path.home() / '.gemini')),
                             '--mode=plan'], env=env,
                            stop_when=lambda text: agy_usage(text) or 'Authentication required' in text)
@@ -425,6 +457,8 @@ def check(entry):
             return check_acli(args, run)
         if kind == 'podman-registry':
             return check_registry(args['registry'], args.get('authfile'))
+        if kind == 'podman-machine-registry':
+            return check_machine_registry(args, run)
         if kind == 'tailscale':
             rc, output, _ = run(['tailscale', 'status', '--json'])
             if rc:
