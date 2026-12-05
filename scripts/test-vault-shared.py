@@ -6,6 +6,7 @@ Two fake checkouts ("machines") share a bare git remote. Machine A moves its vau
 no longer opens it. ansible-vault comes from the dev venv; the tests skip when age is not installed.
 """
 import os
+import re
 import pty
 import shutil
 import subprocess
@@ -468,6 +469,51 @@ class SharedVault(unittest.TestCase):
         (bin_dir / 'ykman').write_text(f'#!/bin/sh\n[ "$1 $2" = "list --serials" ] || exit 1\n{lines}')
         (bin_dir / 'ykman').chmod(0o755)
         return f'{bin_dir}:{VENV_BIN}:{os.environ["PATH"]}'
+
+    def test_only_the_plugged_in_yubikeys_are_tried(self):
+        # age asks to insert each enrolled key it cannot reach: every decrypt passes it only the stubs that
+        # age-plugin-yubikey --identity lists as plugged in. A line age cannot use stands in for an absent key, and
+        # for a plugged-in key this machine has not enrolled: passing either to age fails the decrypt.
+        a = self.init_a()
+        ids = self.keys['a'][0]
+        stub = {k: next(line for line in self.keys[k][0].read_text().splitlines() if line.startswith('AGE-SECRET-KEY-'))
+                for k in ('a', 'b')}
+        absent, stranger = 'AGE-PLUGIN-YUBIKEY-1ABSENTKEYSTANDSINHERE', 'AGE-PLUGIN-YUBIKEY-1NOTENROLLEDHERE'
+        ids.write_text(f'# enrolled keys\n\n{absent}\n{stub["a"]}\n{stub["b"]}\n')
+        env = self.env('a', a)
+        plugin = self.tmp / 'fake-plugin'
+        plugin.mkdir()
+        path = f'{plugin}:{env["PATH"]}'
+
+        def plugged(*keys):
+            # The plugin's output: comments and blank lines around each key's stub, plus a key not enrolled here.
+            body = ''.join(f'echo "#       Serial: 1, Slot: 1"\necho {stub[k]}\necho\n' for k in keys)
+            (plugin / 'age-plugin-yubikey').write_text(f'#!/bin/sh\n[ "$1" = --identity ] || exit 1\n{body}'
+                                                       f'echo "# enrolled keys"\necho\necho {stranger}\n')
+            (plugin / 'age-plugin-yubikey').chmod(0o755)
+
+        unfiltered = run([str(a / 'scripts/vault-pass.sh')], cwd=a, env=env, check=False)
+        self.assertNotEqual(unfiltered.returncode, 0)  # without the plugin's list, the absent key is in the way
+        self.assertIn(str(ids), unfiltered.stderr)
+        # the script's own decrypts filter the same way: adding b opens the current password with a alone
+        plugged('a')
+        self.shared('a', a, 'add-key', RECIPIENT=self.keys['b'][1], PATH=path)
+        sealed = self.tmp / 'secrets-a/vault-pass.age'
+        password = run(['age', '-d', '-i', str(self.keys['b'][0]), str(sealed)]).stdout
+        for keys in (('a',), ('b',), ('a', 'b'), ('b', 'a')):
+            plugged(*keys)
+            helper = run([str(a / 'scripts/vault-pass.sh')], cwd=a, env=dict(env, PATH=path))
+            self.assertEqual(helper.stdout, password, keys)
+        # a helper an older version wrote (one plain exec) is brought up to date by the next sync
+        current = (a / 'scripts/vault-pass.sh').read_text()
+        old_style = re.sub(r"(?s)_ids=.*?\n(?=exec age)", '', current)
+        self.assertNotEqual(old_style, current)
+        (a / 'scripts/vault-pass.sh').write_text(old_style)
+        self.assertIn('vault-pass.sh updated', self.shared('a', a, 'pull', PATH=path).stdout)
+        self.assertEqual((a / 'scripts/vault-pass.sh').read_text(), current)
+        self.assertNotIn('vault-pass.sh updated', self.shared('a', a, 'pull', PATH=path).stdout)
+        # the helper keeps the plain line smoke-test.sh reads the paths from
+        self.assertRegex(current, r"(?m)^exec age -d -i '[^']*' '.*/vault-pass\.age'$")
 
     def test_a_signed_commit_records_the_yubikey_that_signed(self):
         a = self.machine('a', 'vault_codex_api_key: secret-a\n')
