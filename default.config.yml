@@ -715,6 +715,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   claude_subagent_model: sonnet                 — model for subagents that name none ('' inherits the session's)
 #   claude_main_model: sonnet                     — the default home's main-session model (Opus by role: --model opus)
 #   claude_claudeai_connectors: false             — claude.ai connectors in Claude Code sessions (opt in per launch/folder)
+#   claude_idle_compact_min_tokens: 100000        — built-in idle compaction after about 54 min; 100k floor; default home only
 #   claude_project_mode_override: true          (roles/claude/defaults) — write claude_default_mode into each checkout's
 #                                                  git-ignored .claude/settings.local.json when its committed settings pick
 #                                                  another mode; roots/depth: claude_project_mode_roots, _depth;

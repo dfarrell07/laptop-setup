@@ -190,7 +190,14 @@ more often.
 
 - **Window.** Each home's settings env sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (`claude_auto_compact_window`, 200000;
   the manager's home `claude_agent_manager_compact_window`, 100000). The env form wins over a session's
-  `--autocompact` flag and the `autoCompactWindow` key.
+  `--autocompact` flag and the `autoCompactWindow` key. The 200k window applies only to sessions started after the apply;
+  a running session keeps its old window until restarted.
+- **Idle compaction.** The default home sets `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS=100000`, Claude Code's floor;
+  built-in idle compaction runs after about 54 minutes, before the 1-hour cache expires. The manager already compacts
+  at its 100k window.
+- **Stale settings.** At Stop, a session started before the latest successful agents apply gets a one-time restart
+  notice when its context is over 100k; one pre-window session used 150M tokens above 200k after the cutoff. Restart
+  at an idle point with no background work, using the same launcher and `--continue`.
 - **Handoff.** Detail lost to earlier compaction is what the handoff file is for. `agent-handoff path` names one file
   per checkout (its git top level, a readable slug plus a hash of the path) or, outside a repository, per session
   (`CLAUDE_CODE_SESSION_ID`, which compaction keeps and `/clear` replaces) in `~/.local/state/agent-handoff/`; the

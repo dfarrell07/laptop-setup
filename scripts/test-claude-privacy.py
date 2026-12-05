@@ -259,16 +259,16 @@ class ClaudePrivacyTests(unittest.TestCase):
         ansible = ROOT / '.venv/bin/ansible'
         if not ansible.exists():
             self.skipTest('no .venv ansible')
-        # home: (compact window, subagent model, main model, claude.ai connectors); then connectors switched back on,
+        # home: (compact window, idle compact minimum, subagent model, main model, claude.ai connectors); then connectors switched back on,
         # which must write 'true' (the merge keeps an env key a later policy leaves out, so omitting it keeps 'false')
-        for home, expected, extra in [('.claude', ('200000', 'sonnet', 'sonnet', 'false'), {}),
-                                      ('.claude-work', ('200000', None, None, None), {}),
-                                      ('.claude-manager', ('100000', None, None, 'false'), {}),
-                                      ('.claude-per2', (None, None, None, None), {}),
-                                      ('.claude-friend', ('200000', None, None, None), {}),
-                                      ('.claude', ('200000', 'sonnet', 'sonnet', 'true'),
+        for home, expected, extra in [('.claude', ('200000', '100000', 'sonnet', 'sonnet', 'false'), {}),
+                                      ('.claude-work', ('200000', None, None, None, None), {}),
+                                      ('.claude-manager', ('100000', None, None, None, 'false'), {}),
+                                      ('.claude-per2', (None, None, None, None, None), {}),
+                                      ('.claude-friend', ('200000', None, None, None, None), {}),
+                                      ('.claude', ('200000', '100000', 'sonnet', 'sonnet', 'true'),
                                        {'claude_claudeai_connectors': True}),
-                                      ('.claude-manager', ('100000', None, None, 'true'),
+                                      ('.claude-manager', ('100000', None, None, None, 'true'),
                                        {'claude_claudeai_connectors': True})]:
             with tempfile.TemporaryDirectory() as tmp:
                 vars_file = Path(tmp) / 'v.json'
@@ -287,6 +287,7 @@ class ClaudePrivacyTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 rendered = json.loads(out.read_text())
                 got = (rendered['env'].get('CLAUDE_CODE_AUTO_COMPACT_WINDOW'),
+                       rendered['env'].get('CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS'),
                        rendered['env'].get('CLAUDE_CODE_SUBAGENT_MODEL'), rendered.get('model'),
                        rendered['env'].get('ENABLE_CLAUDEAI_MCP_SERVERS'))
                 self.assertEqual(got, expected, (home, extra))
