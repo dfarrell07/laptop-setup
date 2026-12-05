@@ -206,6 +206,9 @@ more often.
   continues from it, and a PreCompact hook (`agent-handoff pre-compact`) has the compaction summary written as a handoff
   that keeps what the file lacks. Both were tested live (December 2026): after `/clear` and after `/compact` a session
   answered from the reinjected file.
+- **Machine state.** In a laptop-setup checkout, every SessionStart source prints the saved `state.json` summary, age and
+  checked HEAD; it reads that file directly and runs no checkout code. State older than 1 hour or for a different HEAD is
+  marked stale and includes `make state QUICK=1` as the refresh command.
 - **Boundaries.** Unrelated work starts fresh, a new session or `/clear`, rather than on top of a finished task. The
   agent decides when a task is finished: it runs `agent-handoff done`, which writes `<handoff>.done`
   (`{"done_at": epoch, "cwd": checkout}`). A Stop hook (`agent-handoff stop`, reading the transcript's last 4 MB)

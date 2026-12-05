@@ -4,8 +4,9 @@
   agent-handoff path          the handoff file: one per checkout (its git top level), or outside a repository one per
                               session (CLAUDE_CODE_SESSION_ID: kept through compaction; /clear starts a new one)
   agent-handoff show          print it
-  agent-handoff session-start Claude Code SessionStart hook: after a compaction or /clear, put this checkout's
-                              handoff into the new context (stdin: the hook's JSON; prints nothing when there is none)
+  agent-handoff session-start Claude Code SessionStart hook: show saved laptop-setup machine state in every source;
+                              after a compaction or /clear, also put this checkout's handoff into the new context
+                              (stdin: the hook's JSON; prints nothing when there is none)
   agent-handoff done          mark the task finished, after the handoff is saved: <handoff>.done records when
   agent-handoff pre-compact   Claude Code PreCompact hook: instructions for the compaction summary (its stdout)
   agent-handoff stop          Claude Code Stop hook: once a task is marked done in a large context, tell the person
@@ -28,6 +29,7 @@ HOME = Path.home()
 DIR = HOME / ".local/state/agent-handoff"
 LIMIT = 8000  # characters injected; a handoff is a page, not a log
 SOURCES = ("compact", "clear")
+SESSION_START_SOURCES = ("startup", "resume", "clear", "compact")
 NUDGE_AT = 100_000  # context tokens above which a finished task is worth a fresh start
 TAIL = 4 << 20  # bytes of the transcript the Stop hook reads: its end holds the last reply
 SESSION_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
@@ -77,6 +79,11 @@ def finished(p):
 
 
 def session_start(hook):
+    if hook.get("source") not in SESSION_START_SOURCES:
+        return
+    root = top_level(hook.get("cwd") or os.getcwd())
+    if root is not None:
+        machine_state_line(root)
     if hook.get("source") not in SOURCES:
         return
     p = hook_path(hook)
@@ -89,6 +96,50 @@ def session_start(hook):
     cut = len(text) > LIMIT
     print(f"Handoff for this checkout ({p}), written by the agent before the context was reset; continue from it "
           f"and keep it current:\n\n{text[:LIMIT]}" + ("\n\n[cut: read the file for the rest]" if cut else ""))
+
+
+def machine_state_line(root):
+    """Print a short, untrusted-data-only status line for a laptop-setup checkout."""
+    if not (root / "site.yml").is_file() or not (root / "scripts/machine-state.py").is_file():
+        return
+    try:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        result = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True,
+                                text=True, timeout=2, env=env)
+        current = result.stdout.strip()
+        if result.returncode != 0 or not re.fullmatch(r"[0-9a-fA-F]{40,64}", current):
+            return
+        state_home = Path(os.environ.get("XDG_STATE_HOME") or (HOME / ".local/state"))
+        state_file = state_home / "laptop-setup/state.json"
+        try:
+            raw = state_file.read_text()
+        except FileNotFoundError:
+            print("laptop-setup: machine state never checked; run make state (no root)")
+            return
+        saved = json.loads(raw)
+        generated = saved["generated_at"]
+        stamp = datetime.strptime(generated, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        saved_head = saved["repo"]["head"]
+        summary = saved["summary"]
+        if (not isinstance(saved_head, str) or not re.fullmatch(r"[0-9a-fA-F]{40,64}", saved_head)
+                or not isinstance(summary, str)):
+            return
+        age = max(0, (datetime.now(timezone.utc) - stamp).total_seconds())
+        for unit, scale in (("d", 86400), ("h", 3600), ("m", 60), ("s", 1)):
+            if age >= scale or scale == 1:
+                age_text = f"{int(age) // scale}{unit}"
+                break
+        changed = current.lower() != saved_head.lower()
+        stale = age > 3600 or changed
+        suffix = f"; checked {age_text} ago at {saved_head[:8]}"
+        if changed:
+            suffix += f" (this checkout at {current[:8]})"
+        if stale:
+            suffix += "; stale, refresh: make state QUICK=1"
+        body = " ".join(summary.splitlines())
+        print(body[:max(0, 250 - len(suffix))] + suffix)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return
 
 
 def pre_compact(hook):

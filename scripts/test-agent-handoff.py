@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -33,6 +34,58 @@ class AgentHandoffTests(unittest.TestCase):
 
     def hook(self, source, cwd):
         return self.run_it('session-start', cwd=self.home, stdin=json.dumps({'source': source, 'cwd': str(cwd)}))
+
+    def laptop_checkout(self):
+        (self.repo / 'site.yml').write_text('---\n')
+        (self.repo / 'scripts').mkdir(exist_ok=True)
+        (self.repo / 'scripts/machine-state.py').write_text('# untrusted checkout code\n')
+        subprocess.run(['git', '-C', str(self.repo), 'add', 'site.yml', 'scripts/machine-state.py'], check=True, env=self.env)
+        subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+                        'commit', '-qm', 'fixture'], check=True, env=self.env)
+        head = subprocess.run(['git', '-C', str(self.repo), 'rev-parse', 'HEAD'], check=True, capture_output=True,
+                              text=True, env=self.env).stdout.strip()
+        self.env['XDG_STATE_HOME'] = str(self.home / 'state-root')
+        state_dir = Path(self.env['XDG_STATE_HOME']) / 'laptop-setup'
+        state_dir.mkdir(parents=True)
+        return head, state_dir / 'state.json'
+
+    def write_machine_state(self, path, *, head, generated=None, summary='laptop-setup: 3 applied'):
+        path.write_text(json.dumps({'generated_at': generated or datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                                    'repo': {'head': head}, 'summary': summary}))
+
+    def test_session_start_machine_state_is_fresh_for_matching_head(self):
+        head, path = self.laptop_checkout()
+        self.write_machine_state(path, head=head, summary='laptop-setup: 3 applied\n1 pending')
+        out = self.hook('resume', self.repo / 'sub')
+        self.assertEqual(out.returncode, 0)
+        self.assertIn('laptop-setup: 3 applied 1 pending; checked ', out.stdout)
+        self.assertIn(f' at {head[:8]}', out.stdout)
+        self.assertNotIn('stale', out.stdout)
+
+    def test_session_start_machine_state_old_and_different_head_are_stale(self):
+        head, path = self.laptop_checkout()
+        old = (datetime.now(timezone.utc) - timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        self.write_machine_state(path, head=head, generated=old)
+        out = self.hook('compact', self.repo)
+        self.assertIn('; stale, refresh: make state QUICK=1', out.stdout)
+        different = '0' * 40 if head != '0' * 40 else '1' * 40
+        self.write_machine_state(path, head=different)
+        out = self.hook('clear', self.repo)
+        self.assertIn(f'(this checkout at {head[:8]}); stale, refresh: make state QUICK=1', out.stdout)
+
+    def test_session_start_machine_state_missing_or_malformed(self):
+        _, path = self.laptop_checkout()
+        out = self.hook('startup', self.repo)
+        self.assertIn('laptop-setup: machine state never checked; run make state (no root)', out.stdout)
+        path.write_text('{broken')
+        self.assertEqual(self.hook('startup', self.repo).stdout, '')
+
+    def test_session_start_machine_state_startup_does_not_need_a_handoff(self):
+        head, path = self.laptop_checkout()
+        self.write_machine_state(path, head=head)
+        out = self.hook('startup', self.repo)
+        self.assertIn('laptop-setup: 3 applied', out.stdout)
+        self.assertNotIn('Handoff for this checkout', out.stdout)
 
     def test_one_file_per_checkout_outside_the_repo(self):
         path = self.run_it('path').stdout.strip()

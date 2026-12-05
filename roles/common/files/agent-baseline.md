@@ -58,7 +58,7 @@
 - Preserve existing local work. Keep credentials, private infrastructure details,
   conversation history and personal attribution out of public commits and PR prose.
 - Capture durable machine changes in the laptop-setup automation; locate its checkout rather
-  than assuming its path.
+  than assuming its path; `make state` there reports what is applied (no root).
 - Never commit a `permissions.defaultMode` (or Codex `approval_policy`) in a repository's
   agent settings, and give autostarted agent sessions an explicit mode flag: a committed mode
   outranks the machine-wide no-prompt default and makes sessions there ask before each step.
