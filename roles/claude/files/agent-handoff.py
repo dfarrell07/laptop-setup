@@ -166,89 +166,81 @@ def applied_stamp():
         stamp.stat()
         value = json.loads(stamp.read_text())
         text = value["last_success"]["time"]
-        if not isinstance(text, str) or not APPLIED_STAMP.fullmatch(text):
-            return None
-        return text, datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+        seconds = utc_seconds(text)
+        return None if seconds is None else (text, seconds)
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
-def parent_pid(pid):
-    """Read a process's parent portably."""
-    if sys.platform.startswith("linux"):
-        try:
-            for line in Path(f"/proc/{pid}/status").read_text().splitlines():
-                if line.startswith("PPid:"):
-                    return int(line.split()[1])
-        except (OSError, ValueError, IndexError):
-            return None
+MAX_DEPTH = 16  # ancestors walked from the hook to its Claude process
+
+
+def utc_seconds(text):
+    """Epoch seconds for a 'YYYY-MM-DDTHH:MM:SSZ' stamp, or None."""
+    if not isinstance(text, str) or not APPLIED_STAMP.fullmatch(text):
+        return None
     try:
-        out = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True, timeout=2)
-        return int(out.stdout.strip()) if out.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError):
+        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
         return None
 
 
-def process_command(pid):
-    """Process name and command line, used to find the nearest Claude CLI ancestor."""
-    if sys.platform.startswith("linux"):
-        try:
-            comm = Path(f"/proc/{pid}/comm").read_text().strip()
-            cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
-            return comm + " " + cmdline
-        except OSError:
-            return None
+def linux_process(pid):
+    """(parent, start epoch, process name and command line) from /proc, or None."""
     try:
-        out = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=2)
-        return out.stdout.strip() if out.returncode == 0 else None
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        fields = stat[stat.rfind(")") + 2:].split()  # begins with field 3 (state)
+        btime = next(int(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines()
+                     if line.startswith("btime "))
+        start = btime + int(fields[19]) / os.sysconf("SC_CLK_TCK")  # field 22: starttime
+        command = Path(f"/proc/{pid}/comm").read_text().strip() + " " + \
+            Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+        return int(fields[1]), start, command  # field 4: ppid
+    except (OSError, ValueError, IndexError, StopIteration):
+        return None
+
+
+def ps_processes():
+    """pid -> (parent, start epoch, command) from one ps snapshot (macOS), or {} on failure."""
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,lstart=,command="], capture_output=True, text=True,
+                             timeout=3, env={**os.environ, "LC_ALL": "C"})
     except (OSError, subprocess.SubprocessError):
-        return None
+        return {}
+    table = {}
+    for line in out.stdout.splitlines() if out.returncode == 0 else []:
+        parts = line.split(None, 7)  # pid, ppid, five lstart words ("Sat Dec  5 02:16:00 2026"), command
+        try:
+            start = datetime.strptime(" ".join(parts[2:7]), "%a %b %d %H:%M:%S %Y").astimezone().timestamp()
+            table[int(parts[0])] = int(parts[1]), start, parts[7] if len(parts) > 7 else ""
+        except (ValueError, IndexError):
+            continue
+    return table
 
 
-def process_start_time(pid):
-    """Return process start as epoch seconds, or None when the platform cannot establish it."""
-    # A narrow seam for deterministic hook tests; production reads the OS process table.
-    fake = os.environ.get("LAPTOP_SETUP_TEST_CLAUDE_START_TIME")
-    if fake:
-        try:
-            if not APPLIED_STAMP.fullmatch(fake):
-                return None
-            return datetime.strptime(fake, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
-        except ValueError:
-            return None
-    if sys.platform.startswith("linux"):
-        try:
-            stat = Path(f"/proc/{pid}/stat").read_text()
-            fields = stat[stat.rfind(")") + 2:].split()  # begins with field 3 (state)
-            start_ticks = int(fields[19])  # field 22: starttime
-            btime = next(int(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines()
-                         if line.startswith("btime "))
-            return btime + start_ticks / os.sysconf("SC_CLK_TCK")
-        except (OSError, ValueError, IndexError, StopIteration):
-            return None
-    try:
-        out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=2)
-        return datetime.strptime(out.stdout.strip(), "%a %b %d %H:%M:%S %Y").astimezone().timestamp() \
-            if out.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
+def is_claude(command):
+    """Whether a process is the Claude CLI: its name, or the basename of argv[0] or argv[1] (a node or shell launcher),
+    is claude. The hook's own `sh -c '... agent-handoff stop'` wrapper does not match."""
+    return any(os.path.basename(word) == "claude" for word in command.split()[:3])
 
 
 def claude_start_time():
-    """Walk up from the hook's parent to the nearest Claude CLI process."""
-    if os.environ.get("LAPTOP_SETUP_TEST_CLAUDE_START_TIME"):
-        return process_start_time(os.getppid())
-    pid, seen = os.getppid(), set()
-    while pid > 1 and pid not in seen:
-        seen.add(pid)
-        command = process_command(pid)
-        if command is None:
+    """Start time of the nearest Claude CLI ancestor of this hook, or None."""
+    fake = os.environ.get("LAPTOP_SETUP_TEST_CLAUDE_START_TIME")  # test seam
+    if fake:
+        return utc_seconds(fake)
+    lookup = linux_process if sys.platform.startswith("linux") else ps_processes().get
+    pid = os.getppid()
+    for _ in range(MAX_DEPTH):
+        info = lookup(pid)
+        if info is None:
             return None
-        if "claude" in command.lower() and "agent-handoff" not in command.lower():
-            return process_start_time(pid)
-        pid = parent_pid(pid)
-        if pid is None:
+        parent, start, command = info
+        if is_claude(command):
+            return start
+        if parent <= 1:
             return None
+        pid = parent
     return None
 
 

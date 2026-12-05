@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """agent-handoff: one handoff file per checkout, reinjected by the SessionStart hook after a compaction or /clear."""
+import importlib.util
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -200,6 +202,55 @@ class AgentHandoffTests(unittest.TestCase):
         self.assertIn('[cut:', out.stdout)
         bad = self.run_it('session-start', stdin='not json')
         self.assertEqual((bad.returncode, bad.stdout), (0, ''))
+
+
+class ProcessStartTests(unittest.TestCase):
+    """The stale-settings check reads real process start times: /proc on Linux, one ps snapshot elsewhere."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location('agent_handoff', SCRIPT)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+
+    def started_child(self):
+        child = subprocess.Popen(['sleep', '30'])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        return child, time.time()
+
+    def test_linux_process_reads_parent_and_start(self):
+        if not sys.platform.startswith('linux'):
+            self.skipTest('Linux /proc')
+        child, now = self.started_child()
+        parent, start, command = self.mod.linux_process(child.pid)
+        self.assertEqual(parent, os.getpid())
+        self.assertLess(abs(start - now), 5)
+        self.assertIn('sleep', command)
+
+    def test_ps_snapshot_reads_parent_and_start(self):
+        child, now = self.started_child()
+        table = self.mod.ps_processes()
+        if not table:
+            self.skipTest('ps unavailable')
+        parent, start, command = table[child.pid]
+        self.assertEqual(parent, os.getpid())
+        self.assertLess(abs(start - now), 5)  # lstart has one-second resolution
+        self.assertIn('sleep', command)
+
+    def test_walk_finds_the_nearest_claude_ancestor(self):
+        with tempfile.TemporaryDirectory() as d:
+            claude = Path(d) / 'claude'
+            # Not exec: the shell stays as the hook's parent, named like the CLI.
+            claude.write_text('#!/bin/sh\n"$@"\nexit $?\n')
+            claude.chmod(0o755)
+            code = ('import importlib.util as u; s = u.spec_from_file_location("h", %r); m = u.module_from_spec(s); '
+                    's.loader.exec_module(m); print(m.claude_start_time())' % str(SCRIPT))
+            env = {k: v for k, v in os.environ.items() if k != 'LAPTOP_SETUP_TEST_CLAUDE_START_TIME'}
+            now = time.time()
+            out = subprocess.run([str(claude), sys.executable, '-I', '-c', code], capture_output=True, text=True,
+                                 env=env, timeout=30, check=True).stdout.strip()
+        self.assertNotEqual(out, 'None')
+        self.assertLess(abs(float(out) - now), 5)
 
 
 if __name__ == '__main__':
