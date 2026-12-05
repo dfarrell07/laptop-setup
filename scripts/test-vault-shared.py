@@ -460,6 +460,48 @@ class SharedVault(unittest.TestCase):
         self.assertIn('confirm the newest vault change', result.stderr)
         self.assertIn('Recipients: add a key', result.stderr)  # what it would trust is shown
 
+    def fake_ykman(self, serials):
+        # A ykman that reports these YubiKey serials as plugged in.
+        bin_dir = self.tmp / 'fake-ykman'
+        bin_dir.mkdir(exist_ok=True)
+        lines = ''.join(f'echo {s}\n' for s in serials)
+        (bin_dir / 'ykman').write_text(f'#!/bin/sh\n[ "$1 $2" = "list --serials" ] || exit 1\n{lines}')
+        (bin_dir / 'ykman').chmod(0o755)
+        return f'{bin_dir}:{VENV_BIN}:{os.environ["PATH"]}'
+
+    def test_a_signed_commit_records_the_yubikey_that_signed(self):
+        a = self.machine('a', 'vault_codex_api_key: secret-a\n')
+        run(['git', 'clone', '-q', str(self.remote), str(self.tmp / 'secrets-a')], env=self.env('a', a))
+        path = self.fake_ykman(['36202556'])
+        self.shared('a', a, 'add-key', RECIPIENT=self.keys['a'][1], PATH=path)
+        self.shared('a', a, 'init', PATH=path)
+        record = self.tmp / 'home-a' / '.config' / 'laptop-setup' / 'signing-yubikeys'
+        self.assertEqual(record.read_text().split(), ['36202556'])
+
+    def test_signing_names_the_yubikey_it_needs_when_another_is_plugged_in(self):
+        a = self.init_a()
+        record = self.tmp / 'home-a' / '.config' / 'laptop-setup' / 'signing-yubikeys'
+        record.write_text('36202556\n')
+        result = self.shared('a', a, 'add-key', RECIPIENT=self.keys['b'][1], PATH=self.fake_ykman(['36202585']))
+        self.assertIn('the signing key is on YubiKey 36202556', result.stderr)
+        self.assertIn('plugged in: 36202585', result.stderr)
+
+    def test_signing_says_nothing_when_its_yubikey_is_plugged_in(self):
+        a = self.init_a()
+        record = self.tmp / 'home-a' / '.config' / 'laptop-setup' / 'signing-yubikeys'
+        record.write_text('36202556\n')
+        result = self.shared('a', a, 'add-key', RECIPIENT=self.keys['b'][1],
+                             PATH=self.fake_ykman(['36202585', '36202556']))
+        self.assertNotIn('the signing key is on YubiKey', result.stderr)
+        self.assertEqual(record.read_text().split(), ['36202556'])  # two keys plugged in: nothing recorded
+
+    def test_a_record_without_serials_is_ignored(self):
+        a = self.init_a()
+        record = self.tmp / 'home-a' / '.config' / 'laptop-setup' / 'signing-yubikeys'
+        record.write_text('\n# hand edit\n')
+        result = self.shared('a', a, 'add-key', RECIPIENT=self.keys['b'][1], PATH=self.fake_ykman(['36202585']))
+        self.assertIn('committed and pushed', result.stdout)
+
     @staticmethod
     def _drain(fd):
         try:
