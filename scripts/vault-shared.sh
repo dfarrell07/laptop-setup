@@ -53,9 +53,28 @@ warn() { printf "${Y}WARN:  %s${N}\n" "$*" >&2; }
 RELEASE_SH='if command -v gpgconf >/dev/null 2>&1 && gpgconf --kill scdaemon >/dev/null 2>&1; then _n=0; while [ "$_n" -lt 10 ] && pgrep -u "$(id -u)" -x scdaemon >/dev/null 2>&1; do sleep 0.1; _n=$((_n + 1)); done; fi'
 release_card() { eval "$RELEASE_SH" || true; }
 yk() { release_card; printf '\n>>> YubiKey: %s\n' "$*" >&2; [[ ! -t 2 ]] || printf '\a' >&2; return 0; }
-CUE_SH="printf '\\n>>> YubiKey: enter its PIV PIN if asked, then touch it when it blinks (opening the vault password; if age asks for a YubiKey that is not plugged in, press 2 to skip it)\\n' >&2; [ ! -t 2 ] || printf '\\a' >&2"
+CUE_SH="printf '\\n>>> YubiKey: enter its PIV PIN if asked, then touch it when it blinks (opening the vault password; only plugged-in keys are tried, and with none plugged in age asks for one: press 2 to skip a key you do not have)\\n' >&2; [ ! -t 2 ] || printf '\\a' >&2"
+# age walks the identities in order and asks to insert each enrolled YubiKey it cannot reach, so every decrypt passes it
+# only the stubs of the keys plugged in (age-plugin-yubikey --identity lists them; a stub is the same line). With none
+# of them listed (no plugin, scdaemon holding the card, no enrolled key plugged in) it falls back to the whole file,
+# where age asks for a key. The helpers' last line stays a plain exec: smoke-test.sh reads the paths from it.
+# awk, not grep -f: only identity lines take part (a blank or comment line would match the plugin's own output, and
+# grep implementations differ on an empty pattern).
+PICK_AWK='NR == FNR { if ($0 ~ /^AGE-/) want[$0] = 1; next } ($0 in want)'
+plugged_ids() { age-plugin-yubikey --identity 2>/dev/null | awk "$PICK_AWK" "$IDS" - || true; }
+age_open() {
+  local ids
+  ids=$(plugged_ids)
+  if [[ -n $ids ]]; then printf '%s\n' "$ids" | age -d -i - "$1"; else age -d -i "$IDS" "$1"; fi
+}
+# The same for the POSIX sh helpers: age on the plugged-in stubs of $IDS, else on all of them, opening $1.
+age_lines() {
+  printf '%s\n' "_ids=\$(age-plugin-yubikey --identity 2>/dev/null | awk '$PICK_AWK' '$IDS' -) || _ids=''" \
+    "if [ -n \"\$_ids\" ]; then printf '%s\\n' \"\$_ids\" | age -d -i - '$1'; exit; fi" \
+    "exec age -d -i '$IDS' '$1'"
+}
 # A helper that prints the password sealed in $1: the cue on stderr, then age (PIN, touch)
-age_helper() { printf '#!/bin/sh\n{ set +x; } 2>/dev/null\n%s\n%s\nexec age -d -i %q %q\n' "$RELEASE_SH" "$CUE_SH" "$IDS" "$1"; }
+age_helper() { printf '#!/bin/sh\n{ set +x; } 2>/dev/null\n%s\n%s\n' "$RELEASE_SH" "$CUE_SH"; age_lines "$1"; }
 is_vault() { head -c 14 "$1" 2>/dev/null | grep -qF "\$ANSIBLE_VAULT"; }
 need() { command -v "$1" >/dev/null || die "$1 is not installed: sudo dnf install $1 (Fedora; age-plugin-yubikey: make packages) or brew install $2 (macOS)"; }
 
@@ -79,18 +98,21 @@ recipients_of() { [[ -f $1 ]] && grep -Ev '^[[:space:]]*(#|$)' "$1" | tr -d ' \t
 shared_helper() { [[ -f $PASS_SH ]] && grep -qxF "$MARK" "$PASS_SH"; }
 active() { [[ -n $S ]] && shared_helper && [[ -f $S/vault-pass.age ]]; }
 
-write_helper() {
-  local tmp
-  tmp=$(mktemp "$PASS_SH.XXXXXX")
-  cat >"$tmp" <<EOF
+helper_text() {
+  cat <<EOF
 #!/bin/sh
 $MARK
 # Prints the vault password: age opens $S/vault-pass.age with a plugged-in enrolled YubiKey (PIN, touch).
 { set +x; } 2>/dev/null
 $RELEASE_SH
 $CUE_SH
-exec age -d -i '$IDS' '$S/vault-pass.age'
+$(age_lines "$S/vault-pass.age")
 EOF
+}
+write_helper() {
+  local tmp
+  tmp=$(mktemp "$PASS_SH.XXXXXX")
+  helper_text >"$tmp"
   chmod 700 "$tmp"
   mv -f "$tmp" "$PASS_SH"
   (cd scripts && sha256sum vault-pass.sh >vault-pass.sh.sha256)
@@ -370,6 +392,11 @@ commit_push() {
 }
 
 install_local() {
+  # A shared-vault helper written by an older version of this script is brought up to date (it holds no secret).
+  if active && [[ $(helper_text) != "$(cat "$PASS_SH")" ]]; then
+    write_helper
+    ok "scripts/vault-pass.sh updated to this version"
+  fi
   # skip-worktree first, so the encrypted vault is never a change git would stage (SECURITY.md)
   git update-index --skip-worktree -- "$VAULT" 2>/dev/null || true
   if ! cmp -s "$S/vault.yml" "$VAULT"; then
@@ -455,7 +482,7 @@ cmd_add_key() {
   if [[ -f $S/vault-pass.age ]]; then
     yk "re-encrypting the vault password to the new list: an enrolled key opens it (PIV PIN if asked, then touch)"
     local pass
-    pass=$(age -d -i "$IDS" "$S/vault-pass.age") || die "could not open vault-pass.age with an enrolled key"
+    pass=$(age_open "$S/vault-pass.age") || die "could not open vault-pass.age with an enrolled key"
     printf '%s' "$pass" | seal_password "$next"
     unset pass
   fi
@@ -499,7 +526,7 @@ rotate() {
   "$DISPATCH" ansible-vault rekey --new-vault-password-file "$helper" "$S/vault.yml" ||
     die "ansible-vault rekey failed (the key you remove cannot be the only one plugged in)"
   yk "checking the new password opens with a key you keep: PIV PIN if asked, then touch it when it blinks"
-  age -d -i "$IDS" "$newpass" >/dev/null || die "no plugged-in key opens the new password"
+  age_open "$newpass" >/dev/null || die "no plugged-in key opens the new password"
   cp -f "$newpass" "$S/vault-pass.age"
   cp -f "$list" "$S/recipients"
   commit_push "$1"
@@ -602,7 +629,7 @@ cmd_join() {
 }
 prove_opens_with_age() {
   yk "opening the vault password: plug in an enrolled key, PIV PIN if asked, then touch it when it blinks"
-  age -d -i "$IDS" "$S/vault-pass.age" >/dev/null || die "no enrolled YubiKey opened vault-pass.age: plug one in, or enrol this one on a joined machine (make vault-add-key)"
+  age_open "$S/vault-pass.age" >/dev/null || die "no enrolled YubiKey opened vault-pass.age: plug one in, or enrol this one on a joined machine (make vault-add-key)"
 }
 
 cmd_pull() {
