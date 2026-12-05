@@ -22,10 +22,12 @@ modes are in `references/troubleshooting.md`; undo steps are in `docs/rollout-re
 
 If a chunk or role is given, handle only that. Otherwise follow the phases below.
 
-**Who runs what.** Agents do not run provisioning (`docs/design-principles.md` § 6). Run read-only and no-sudo commands yourself
-(`make status`, `scripts/preflight.sh --json`, `make verify`, `scripts/smoke-test.sh --user-only`). For anything that applies changes or
-needs sudo (`make plan`, `make apply CHUNK=x`, role targets, `make check`), give the owner the exact command to run at the console and read the
-output they paste back. Never use `--start-at-task`, `-e` overrides or `--skip-tags` to get around the chunk wrapper.
+**Who runs what.** First run `make state QUICK=1` (or read `~/.local/state/laptop-setup/state.md`) to see the saved applied state.
+Agents do not run provisioning (`docs/design-principles.md` § 6). Read-only status and check paths need no root; run them yourself:
+`make state`, `make state-summary`, `make status`, `make verify` for non-sys chunks, `scripts/preflight.sh --json`, and
+`scripts/smoke-test.sh --user-only`. For anything that applies changes or needs sudo (`make plan`, `make apply CHUNK=x`, role targets,
+`make check`), give the owner the exact command to run at the console and read the output they paste back. Never use `--start-at-task`,
+`-e` overrides or `--skip-tags` to get around the chunk wrapper.
 
 ## Phase 0: Peers on other machines
 
