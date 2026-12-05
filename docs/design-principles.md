@@ -51,6 +51,10 @@ what pace. `make all` means "every chunk enabled in `config.yml`", never more.
   `ansible_skip_tags`. Tags on `include_tasks` are not inherited by children.
 - **Variable visibility.** Role defaults are invisible to other plays. Variables read outside their role live in
   `group_vars/all/vars.yml`, mirrored and checked by `scripts/check-vars-sync.py`.
+- **Secret selection.** The vault lives outside inventory discovery in `secrets/vault.yml`. Only the Play 0
+  loader reads it, into `_secrets`; every consumer carries `secret`. `NOKEY=1` skips those tasks and supplies no
+  password helper. `secret` is skip-only. Selected fields must validate before provisioning writes. Former
+  aliases stay reserved in `scripts/secret-vars.json`, shared by both input guards and the sync check.
 - **No guard bypass.** `always`-tagged assertions, the SSTI guard and `scripts/verify-ansible-args.sh` stay in
   force: no `--start-at-task`, no skipping `always`. The wrapper rejects `-e` overrides of `rollout_enable` and
   `rollout_catalog`.

@@ -277,9 +277,11 @@
 - name: Log the work Codex home in with the vault API key
   when:
     - profile | default('work') == 'work'
-    - codex_api_key | default('') | length > 0
+    - codex_work_login_enabled | bool
+    - _secrets.vault_codex_api_key | length > 0
   vars:
     _codex_bin: "{{ codex_npm_prefix }}/bin/codex"
+  tags: [secret]
   block:
     - name: SECURITY assert the API key targets only the work Codex home
       ansible.builtin.assert:
@@ -326,7 +328,7 @@
     - name: Run codex login --with-api-key for the work home
       ansible.builtin.command:
         argv: ["{{ _codex_bin }}", login, --with-api-key]
-        stdin: "{{ codex_api_key }}"
+        stdin: "{{ _secrets.vault_codex_api_key }}"
         stdin_add_newline: false
       environment:
         CODEX_HOME: "{{ codex_work_config_dir }}"

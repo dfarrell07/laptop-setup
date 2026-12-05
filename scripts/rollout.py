@@ -6,6 +6,7 @@ names; every other chunk is skipped with --skip-tags. Exit status 2 means invali
 """
 import argparse
 import difflib
+import json
 import platform
 import re
 import subprocess
@@ -17,7 +18,7 @@ REGISTRY = ROOT / 'group_vars/all/rollout.yml'
 CONFIG = ROOT / 'config.yml'
 RISKS = ('low', 'medium', 'high')
 NAME = re.compile(r'^[a-z][a-z0-9_]*$')
-RESERVED = {'all', 'always', 'become', 'common', 'never', 'system', 'tagged', 'untagged'}  # tags with a meaning of their own
+RESERVED = {'all', 'always', 'become', 'common', 'never', 'secret', 'system', 'tagged', 'untagged'}  # tags with a meaning of their own
 
 
 class RolloutError(Exception):
@@ -75,6 +76,9 @@ def load_catalog(registry=REGISTRY, parser=None):
             if need not in seen:
                 raise RolloutError(f'chunk {name}: requires {need}, which must be listed earlier')
         seen.append(name)
+    for name, entry in catalog.items():
+        if type(entry.get('secrets', False)) is not bool:
+            raise RolloutError(f'chunk {name}: secrets must be true or false')
     return catalog, data.get('rollout_enable', 'all')
 
 
@@ -172,7 +176,7 @@ def chunk_args(catalog, enabled, name, linux=None, no_sudo=False):
     # System sub-chunks share the `system` role tag (its untagged prerequisites must run), so they are
     # selected by complement; every other chunk is selected by its own tag. Required chunks stay unskipped:
     # intra-role features inherit their parent's tag (login_shell inside desktop) and a system chunk must still
-    # run the always-tagged guards of a required non-system chunk (the ssh role's lockout check). Other
+    # keep required non-system chunks unskipped for tasks selected by their inherited tags. Other
     # system chunks stay skipped, because the `system` tag would otherwise select them too.
     required = closure(catalog, name)
     keep = {name} | (required if not system else {n for n in required if not n.startswith('sys_')})
@@ -186,6 +190,124 @@ def chunk_args(catalog, enabled, name, linux=None, no_sudo=False):
     if sudo:
         args.append('--ask-become-pass')
     return args
+
+
+# Only public switches belong here. Secret values never participate in key selection.
+SECRET_SETTINGS = ('profile', 'notes_enabled', 'system_grub_password_enabled', 'codex_enabled',
+                   'codex_work_login_enabled', 'notes_transcrypt_enabled', 'drive_sync_oauth_enabled', 'drive_sync_seed_tokens',
+                   'acli_login_enabled', 'acli_site', 'containers_registry_login_enabled',
+                   'drive_sync_accounts', 'ssh_rh_git_key_enabled', 'containers_macos_machine_enabled',
+                   'containers_macos_machine_registries', 'csb_ca_cert_paths')
+
+
+def enabled_switch(config, name, default=False):
+    value = config.get(name, default)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.lower() in ('true', 'yes', 'on', '1', 'false', 'no', 'off', '0'):
+        return value.lower() in ('true', 'yes', 'on', '1')
+    raise RolloutError(f'{name} must be true or false')
+
+
+def host_grub_eligible(config=None):
+    """Mirror the GRUB RHEL CSB guard before eager CLI password loading.
+
+    Play 0 supplies the authoritative gathered-fact result instead. For the
+    wrapper only RHEL needs the CSB unit/CA probes (same criteria as csb_detect).
+    """
+    release = Path('/etc/os-release')
+    if not release.exists() or not re.search(r'^ID=["\']?rhel["\']?$', release.read_text(), re.M):
+        return True
+    variables = load_yaml(ROOT / 'group_vars/all/vars.yml')
+    anchors = Path('/etc/pki/ca-trust/source/anchors')
+    paths = (config or {}).get('csb_ca_cert_paths', variables.get('csb_ca_cert_paths', []))
+    if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+        raise RolloutError('csb_ca_cert_paths must be a list of paths')
+    has_ca = any(Path(path).exists() for path in paths) or any(anchors.glob('*RH*IT*Root*CA*')) or any(anchors.glob('*RH*Eng*CA*'))
+    if not has_ca:
+        return True
+    try:
+        unit = subprocess.run(['systemctl', 'list-unit-files', 'fapolicyd.service'],
+                              capture_output=True, text=True, timeout=10, check=False)
+        return not (unit.returncode == 0 and 'fapolicyd.service' in unit.stdout)
+    except (OSError, subprocess.TimeoutExpired):
+        return True  # let Play 0 resolve eligibility; never silently omit a required secret
+
+
+def secret_fields(catalog, enabled, tags=(), skipped=(), config=None, linux=None, grub_eligible=None):
+    """Fields read by the effective secret tasks, after role tags and chunk exclusions.
+
+    A skipped inherited tag suppresses the task even when another tag selects it. Keep
+    this aligned with the static tag/registry regression in test-keyless.py.
+    """
+    config = config or {}
+    for switch in SECRET_SETTINGS:
+        if switch not in ('profile', 'acli_site', 'drive_sync_accounts', 'containers_macos_machine_registries', 'csb_ca_cert_paths') and switch in config:
+            enabled_switch(config, switch)
+    linux = host_is_linux() if linux is None else linux
+    tags = {tag.strip() for group in tags for tag in group.split(',') if tag.strip()} or {'all'}
+    skipped = {tag.strip() for group in skipped for tag in group.split(',') if tag.strip()}
+    if 'secret' in tags:
+        raise RolloutError("secret is skip-only; use NOKEY=1 or --skip-tags secret, never --tags secret")
+    skipped.update(skip_tags(catalog, enabled))
+    skipped.update(not_here(catalog, list(catalog), linux))
+    if skipped.intersection({'secret', 'all', 'tagged'}):
+        return []
+
+    def selected(*inherited):
+        inherited = set(inherited) | {'secret'}
+        return not inherited.intersection(skipped) and bool(tags.intersection(inherited | {'all', 'tagged'}))
+
+    fields = set()
+    if selected('ssh', 'ssh_client'):
+        fields.update(('vault_ssh_auth_key', 'vault_ssh_auth_key_pub', 'vault_ssh_signing_key', 'vault_ssh_signing_key_pub'))
+        if config.get('profile', 'work') == 'work' and enabled_switch(config, 'ssh_rh_git_key_enabled', True):
+            fields.add('vault_rh_git_key')
+    # Only a selected authorized_keys writer needs the vault's replacement keys.
+    if selected('ssh', 'ssh_client', 'ssh_authorized_keys'):
+        fields.add('vault_ssh_auth_key_pub')
+    if selected('notes', 'repos') and enabled_switch(config, 'notes_enabled') and enabled_switch(config, 'notes_transcrypt_enabled', True):
+        fields.add('vault_notes_transcrypt_password')
+    if selected('codex', 'agents') and config.get('profile', 'work') == 'work' and enabled_switch(config, 'codex_enabled', True) and enabled_switch(config, 'codex_work_login_enabled', True):
+        fields.add('vault_codex_api_key')
+    site = config.get('acli_site', 'redhat.atlassian.net' if config.get('profile', 'work') == 'work' else '')
+    if selected('claude', 'agents', 'acli') and enabled_switch(config, 'acli_login_enabled', True) and site:
+        fields.add('vault_acli_api_token')
+    if (selected('containers') and enabled_switch(config, 'containers_registry_login_enabled', True)
+            and (linux or (enabled_switch(config, 'containers_macos_machine_enabled', True)
+                           and config.get('containers_macos_machine_registries',
+                                          ['registry.redhat.io'] if config.get('profile', 'work') == 'work' else [])))):
+        fields.add('vault_registry_tokens')
+    if selected('drive_sync') and config.get('profile', 'work') != 'work' and config.get('drive_sync_accounts', []) and enabled_switch(config, 'drive_sync_oauth_enabled', True):
+        fields.update(('vault_drive_oauth_client_id', 'vault_drive_oauth_client_secret'))
+        if enabled_switch(config, 'drive_sync_seed_tokens', True):
+            fields.add('vault_drive_tokens')
+    # Disabling deployed protection also requires authorization from the key.
+    if linux and selected('system', 'sys_optional', 'become'):
+        eligible = host_grub_eligible(config) if grub_eligible is None else grub_eligible
+        if eligible:
+            fields.add('vault_grub_password_hash')
+    return sorted(fields)
+
+
+def fields_from_cli(catalog, enabled, arguments, config_path=CONFIG):
+    # Reuse Ansible's option and -e parsers, including repeated selectors and
+    # clustered short options. Parsing never starts a CLI or password helper.
+    from ansible.cli.playbook import PlaybookCLI
+    from ansible.parsing.dataloader import DataLoader
+    from ansible.parsing.splitter import parse_kv
+    cli = PlaybookCLI(['ansible-playbook'] + list(arguments))
+    cli.init_parser()
+    options = cli.parser.parse_args(cli.args[1:])
+    config = load_yaml(config_path)
+    for value in options.extra_vars:
+        if value.startswith('@'):
+            raise RolloutError('@file extra-vars are forbidden')
+        extra = DataLoader().load(value) if value.startswith(('{', '[')) else parse_kv(value)
+        if not isinstance(extra, dict):
+            raise RolloutError('extra-vars must be a mapping')
+        config.update(extra)
+    return secret_fields(catalog, enabled, options.tags, options.skip_tags, config)
 
 
 def confirm_high_risk(catalog, name):
@@ -246,29 +368,51 @@ def next_hint(catalog, enabled):
 
 def status_table(catalog, enabled, linux=None):
     width = max(len(n) for n in catalog)
-    lines = [f'{"#":>2}  {"chunk":<{width}}  {"risk":<6}  {"state":<5}  {"sudo":<4}  description']
+    lines = [f'{"#":>2}  {"chunk":<{width}}  {"risk":<6}  {"state":<5}  {"needs":<5}  description']
     for i, (name, entry) in enumerate(catalog.items(), 1):
         state = 'n/a' if not_here(catalog, [name], linux) else 'ON' if name in enabled else 'off'
-        sudo = 'yes' if needs_sudo(entry, linux) else 'no'
-        lines.append(f'{i:>2}  {name:<{width}}  {entry["risk"]:<6}  {state:<5}  {sudo:<4}  {entry["desc"]}')
+        root, key = needs_sudo(entry, linux), entry.get('secrets', False)
+        needs = 'both' if root and key else 'root' if root else 'key' if key else 'none'
+        lines.append(f'{i:>2}  {name:<{width}}  {entry["risk"]:<6}  {state:<5}  {needs:<5}  {entry["desc"]}')
     return lines
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('command', choices=['skip-tags', 'status', 'chunk-args', 'banner', 'verify', 'next-step'])
+    parser.add_argument('command', choices=['skip-tags', 'status', 'chunk-args', 'banner', 'verify', 'next-step', 'secret-fields', 'secret-settings'])
     parser.add_argument('chunk', nargs='?', default='')
+    parser.add_argument('--request', help='JSON tags, skipped, config and linux from Play 0')
+    parser.add_argument('--ansible-args', nargs=argparse.REMAINDER)
+    parser.add_argument('--no-key', action='store_true', help='skip secret tasks and use no vault password')
     parser.add_argument('--no-sudo', action='store_true', help='chunk-args without sudo: skip root-only (become) tasks')
     parser.add_argument('--preview', action='store_true', help='chunk-args for a read-only preview: skip the high-risk confirmation')
     parser.add_argument('--config', default=str(CONFIG))
     args = parser.parse_args(argv)
+    if args.command == 'secret-settings':
+        print(json.dumps(SECRET_SETTINGS))
+        return 0
     try:
-        catalog, enabled = resolve(config=args.config)
+        if args.command == 'secret-fields' and args.request:
+            request = json.loads(args.request)
+            catalog, default = load_catalog()
+            enabled = enabled_chunks(catalog, request.pop('enabled', default))
+        else:
+            catalog, enabled = resolve(config=args.config)
     except RolloutError as error:
         print(f'ERROR: {error}', file=sys.stderr)
         return 2
     off = skip_tags(catalog, enabled)
-    if args.command == 'skip-tags':
+    if args.command == 'secret-fields':
+        try:
+            if args.request:
+                fields = secret_fields(catalog, enabled, **request)
+            else:
+                fields = fields_from_cli(catalog, enabled, args.ansible_args or [], args.config)
+            print(json.dumps(fields))
+        except (RolloutError, ValueError, TypeError) as error:
+            print(f'ERROR: {error}', file=sys.stderr)
+            return 2
+    elif args.command == 'skip-tags':
         print(','.join(off))
     elif args.command == 'banner':
         if off:
@@ -294,6 +438,8 @@ def main(argv=None):
                 if not name:
                     raise RolloutError('chunk-args needs a chunk name')
                 result = chunk_args(catalog, enabled, name, no_sudo=args.no_sudo)
+                if args.no_key:
+                    result += ['--skip-tags', 'secret']
                 if args.no_sudo and needs_sudo(catalog[name]):
                     # stderr, never stdout: make captures stdout as ansible-playbook arguments
                     print(f"NOSUDO: root-only tasks of '{name}' are skipped (shown as skipping), including any "

@@ -27,8 +27,11 @@ TEST_TIMEOUT = int(os.environ.get('LAPTOP_SETUP_TEST_TIMEOUT', '0'))
 
 
 def run_play(directory, tasks=None, variables=None, roles=None, extra_args=()):
+    import runpy
+    fixture = runpy.run_path(str(ROOT / 'scripts/secret-test-fixture.py'))['secret_fixture']
+    variables, secret_files = fixture(directory, variables)
     play = {'name': 'Migration regression', 'hosts': 'localhost', 'gather_facts': False,
-            'vars': variables or {}}
+            'vars': variables or {}, 'vars_files': secret_files}
     if tasks:
         play['tasks'] = tasks
     if roles:
@@ -120,7 +123,7 @@ class MigrationTests(unittest.TestCase):
                 for filename in ['backup.sh', 'verify-vault-stub.py', 'vault-path.sh']:
                     shutil.copy(ROOT / 'scripts' / filename, scripts / filename)
                 vault = runpy.run_path(str(ROOT / 'scripts/vault-test-fixture.py'))['fixture_vault'](
-                    scripts.parent, 'group_vars/all/vault.yml')
+                    scripts.parent, 'secrets/vault.yml')
                 vault.write_text('vault_placeholder: "encrypt-me"\nvault_key: ""\n')
                 tools = directory / 'bin'
                 tools.mkdir()
@@ -638,12 +641,12 @@ class MigrationTests(unittest.TestCase):
         run = by_name['Run codex login --with-api-key for the work home']
         self.assertIs(run['no_log'], True)
         self.assertIs(by_name['Read the work Codex login method']['no_log'], True)
-        self.assertEqual(run['ansible.builtin.command']['stdin'], '{{ codex_api_key }}')
+        self.assertEqual(run['ansible.builtin.command']['stdin'], '{{ _secrets.vault_codex_api_key }}')
         self.assertEqual(run['environment'], {'CODEX_HOME': '{{ codex_work_config_dir }}'})
         self.assertNotIn('codex_api_key', json.dumps(run['ansible.builtin.command']['argv']))
         self.assertNotIn('codex_personal_config_dir }}', json.dumps(login['block'][1:]))
         text = (ROOT / 'roles/codex/tasks/main.yml').read_text()
-        self.assertEqual(text.count('codex_api_key }}'), 1)
+        self.assertEqual(text.count('_secrets.vault_codex_api_key }}'), 1)
 
     def test_antigravity_account_homes_and_seed_only_settings(self):
         for system, enabled, homes in [('Linux', True, ['.gemini', '.gemini-per2']), ('Linux', False, ['.gemini']),
@@ -1378,7 +1381,7 @@ print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBU
             shutil.copy(ROOT / 'scripts/verify-vault-stub.py', scripts / 'verify-vault-stub.py')
             (scripts.parent / 'config.yml').write_text("dotfiles_github_user: !unsafe 'fixture-owner'\n")
             vault = runpy.run_path(str(ROOT / 'scripts/vault-test-fixture.py'))['fixture_vault'](
-                scripts.parent, 'group_vars/all/vault.yml')
+                scripts.parent, 'secrets/vault.yml')
             vault.write_text('vault_placeholder: "encrypt-me"\nvault_key: ""\n')
             dotfiles = fixture / '.dotfiles'
             dotfiles.mkdir()

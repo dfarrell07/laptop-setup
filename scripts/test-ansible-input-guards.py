@@ -33,6 +33,13 @@ def guard(filename, name):
 SSH_ENV = {'SSH_CONNECTION': '192.0.2.1 50000 192.0.2.2 22'}
 
 
+def generated_key():
+    with tempfile.TemporaryDirectory(prefix='guard-public-key-') as directory:
+        key = Path(directory) / 'key'
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'fixture', '-f', str(key)], check=True)
+        return key.with_suffix('.pub').read_text().strip()
+
+
 class InputGuardTests(unittest.TestCase):
     def test_personal2_config_path_cannot_inject_tmpfiles_directives(self):
         task = guard('roles/claude/tasks/main.yml', 'SECURITY assert active Claude instance paths cannot inject tmpfiles directives')
@@ -58,10 +65,13 @@ class InputGuardTests(unittest.TestCase):
 
     def check(self, task, variables, accepted, env=None):
         with tempfile.TemporaryDirectory() as directory:
+            import runpy
+            fixture = runpy.run_path(str(ROOT / 'scripts/secret-test-fixture.py'))['secret_fixture']
+            variables, secret_files = fixture(directory, variables)
             playbook = Path(directory) / 'guard.yml'
             playbook.write_text(yaml.safe_dump([{
                 'name': 'Production input guard regression', 'hosts': 'localhost',
-                'gather_facts': False, 'vars': variables, 'tasks': task if isinstance(task, list) else [task],
+                'gather_facts': False, 'vars': variables, 'vars_files': secret_files, 'tasks': task if isinstance(task, list) else [task],
             }], allow_unicode=True))
             env_vars = dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh'))
             env_vars.pop('SSH_CONNECTION', None)  # lockout guards differ for runs made over SSH
@@ -153,29 +163,27 @@ class InputGuardTests(unittest.TestCase):
                 }, accepted)
 
     def test_existing_ssh_authorized_key_types(self):
-        tasks = yaml.safe_load((ROOT / 'roles/ssh/tasks/main.yml').read_text())
-        block = next(t['block'] for t in tasks if t.get('name', '').startswith('Validate existing authorized_keys'))
-        # Execute the production parser and assertions with slurped fixture data.
-        checks = block
-        cases = [
-            ('ssh-ed25519 AAAA comment\n', True),
-            ('sk-ssh-ed25519@openssh.com AAAA comment\n', True),
-            ('# comment\n  ssh-ed25519 AAAA\n', True),
-            ('restrict,command="echo hello" ssh-ed25519 AAAA comment\n', True),
-            ('ssh-rsa AAAA comment\n', False),
-            ('restrict,command="echo hello" ssh-rsa AAAA\n', False),
-            ('ssh-ed25519 AAAA\nssh-rsa BBBB\n', False),
-            ('malformed entry\n', False),
-            ('# no key\n', False),
-        ]
-        # Over SSH every incompatible case blocks; at the console only malformed entries do.
+        source = yaml.safe_load((ROOT / 'common/tasks/ssh_lockout_guard.yml').read_text())
+        checks = [t for t in source if t.get('name') in (
+            'Decode existing authorized_keys with OpenSSH before counting a login path',
+            'Determine whether hardened sshd will accept any key',
+            'SECURITY CRITICAL — Block provisioning over SSH when hardening would lock the session out')]
+        self.assertEqual(len(checks), 3)
+        public = generated_key()
+        cases = [(public + '\n', True), ('sk-ssh-ed25519@openssh.com AAAA comment\n', False),
+                 ('# comment\n  ' + public + '\n', True),
+                 ('restrict,command="echo hello" ' + public + '\n', True),
+                 ('ssh-rsa AAAA comment\n', False),
+                 ('restrict,command="echo hello" ssh-rsa AAAA\n', False),
+                 (public + '\nssh-rsa BBBB\n', True),
+                 ('ssh-ed25519 AAAA fixture\n', False), ('malformed entry\n', False), ('# no key\n', False)]
         for over_ssh in (True, False):
             for content, accepted in cases:
-                expected = accepted or (not over_ssh and content != 'malformed entry\n')
+                expected = accepted or not over_ssh
                 with self.subTest(content=content, over_ssh=over_ssh):
                     self.check(checks, {
-                        '_authkeys_slurp': {'content': base64.b64encode(content.encode()).decode()},
-                        'ssh_pubkey_accepted_algorithms': ['ssh-ed25519', 'sk-ssh-ed25519@openssh.com'],
+                        'common_project_root': str(ROOT),
+                        '_pf_authorized_keys': {'content': base64.b64encode(content.encode()).decode()},
                     }, expected, SSH_ENV if over_ssh else None)
 
     def test_go_checksum_server(self):
@@ -326,7 +334,8 @@ class InputGuardTests(unittest.TestCase):
                                 (home + '/x/../.codex', False), (home + '/./.codex', False), (home + '//.codex', False)]:
             with self.subTest(codex_work_config_dir=value):
                 self.check(codex, dict(base, codex_work_config_dir=value), accepted)
-        drive = guard('roles/drive_sync/tasks/main.yml', 'Validate drive sync settings')
+        drive = [guard('roles/drive_sync/tasks/main.yml', 'Validate drive sync settings'),
+                 guard('roles/drive_sync/tasks/main.yml', 'Validate drive sync vault tokens')]
         base = {'ansible_facts': {'user_dir': home}, 'is_linux': True, 'drive_sync_accounts': [],
                 'drive_sync_host': 'fixture-host', 'drive_sync_tokens': {}}
         for value, accepted in [(home + '/.config/rclone/drive-sync.conf', True),
@@ -336,10 +345,11 @@ class InputGuardTests(unittest.TestCase):
                 self.check(drive, dict(base, drive_sync_config=value), accepted)
 
     def test_drive_sync_tokens_and_host(self):
-        drive = guard('roles/drive_sync/tasks/main.yml', 'Validate drive sync settings')
+        drive = [guard('roles/drive_sync/tasks/main.yml', 'Validate drive sync settings'),
+                 guard('roles/drive_sync/tasks/main.yml', 'Validate drive sync vault tokens')]
         home = '/home/fixture'
         base = {'ansible_facts': {'user_dir': home}, 'is_linux': True, 'drive_sync_accounts': ['owner'],
-                'drive_sync_host': 'lap1', 'drive_sync_tokens': {},
+                'drive_sync_host': 'lap1', 'drive_sync_tokens': {}, 'drive_sync_oauth_enabled': True, 'drive_sync_seed_tokens': True,
                 'drive_sync_config': home + '/.config/rclone/drive-sync.conf'}
         cases = [({}, True), ({'drive_sync_host': ''}, False), ({'drive_sync_host': 'fedora'}, False),
                  ({'drive_sync_host': 'bad host'}, False), ({'drive_sync_accounts': [], 'drive_sync_host': ''}, True),
@@ -499,13 +509,13 @@ class InputGuardTests(unittest.TestCase):
         root_file = {'exists': True, 'uid': 0, 'islnk': False, 'wgrp': False, 'woth': False}
         root_dirs = {'results': [{'stat': {'uid': 0, 'wgrp': False, 'woth': False}} for _ in range(4)]}
         linux = {'ansible_facts': {'os_family': 'RedHat'}, 'notes_transcrypt_bin_path': '/usr/local/bin/transcrypt',
-                 'notes_transcrypt_bin': {'stat': root_file}, '_notes_transcrypt_dirs': root_dirs}
-        cases = [({}, True), ({'notes_transcrypt_bin': {'stat': {'exists': False}}}, True),
+                 '_notes_transcrypt_bin': {'stat': root_file}, '_notes_transcrypt_dirs': root_dirs}
+        cases = [({}, True), ({'_notes_transcrypt_bin': {'stat': {'exists': False}}}, True),
                  ({'notes_transcrypt_bin_path': '/home/user/bin/transcrypt'}, False),
-                 ({'notes_transcrypt_bin': {'stat': dict(root_file, uid=1000)}}, False),
-                 ({'notes_transcrypt_bin': {'stat': dict(root_file, woth=True)}}, False),
-                 ({'notes_transcrypt_bin': {'stat': dict(root_file, wgrp=True)}}, False),
-                 ({'notes_transcrypt_bin': {'stat': dict(root_file, islnk=True)}}, False),
+                 ({'_notes_transcrypt_bin': {'stat': dict(root_file, uid=1000)}}, False),
+                 ({'_notes_transcrypt_bin': {'stat': dict(root_file, woth=True)}}, False),
+                 ({'_notes_transcrypt_bin': {'stat': dict(root_file, wgrp=True)}}, False),
+                 ({'_notes_transcrypt_bin': {'stat': dict(root_file, islnk=True)}}, False),
                  ({'_notes_transcrypt_dirs': {'results': [{'stat': {'uid': 1000, 'wgrp': False, 'woth': False}}]}}, False),
                  ({'_notes_transcrypt_dirs': {'results': [{'stat': {'uid': 0, 'wgrp': False, 'woth': True}}]}}, False),
                  ({'ansible_facts': {'os_family': 'Darwin'}, 'dotfiles_homebrew_prefix': '/opt/homebrew',
@@ -537,23 +547,28 @@ class InputGuardTests(unittest.TestCase):
                     self.check(task, {'is_linux': True, variable: value}, value in [0, 4096])
 
     def test_ssh_lockout_scope(self):
-        task = guard('roles/ssh/tasks/main.yml', 'Assert — vault empty and no authorized_keys')
-        for system, key, over_ssh, accepted in [('Darwin', '', True, True), ('Linux', '', True, False),
-                                                 ('Linux', '', False, True),
-                                                 ('Linux', 'ssh-ed25519 fixture', True, True)]:
-            with self.subTest(system=system, key=key, over_ssh=over_ssh):
-                self.check(task, {'ansible_facts': {'system': system}, 'ssh_auth_key_pub': key,
-                                  '_ssh_authkeys_stat': {'stat': {'exists': False}}}, accepted,
-                           SSH_ENV if over_ssh else None)
+        source = yaml.safe_load((ROOT / 'common/tasks/ssh_lockout_guard.yml').read_text())
+        checks = [t for t in source if t.get('name') in (
+            'Determine whether hardened sshd will accept any key',
+            'SECURITY CRITICAL — Block provisioning over SSH when hardening would lock the session out')]
+        self.assertEqual(len(checks), 2)
+        for system, ready, over_ssh, accepted in [('Darwin', False, True, False), ('Linux', False, True, False),
+                                                  ('Linux', False, False, True), ('Linux', True, True, False)]:
+            with self.subTest(system=system, ready=ready, over_ssh=over_ssh):
+                self.check(checks, {'ansible_facts': {'system': system}, '_secret_authorized_keys_ready': ready,
+                                   '_pf_decoded_authorized_keys': {'rc': 1}},
+                           accepted, SSH_ENV if over_ssh else None)
 
     def test_ssh_auth_key_types_every_line(self):
         """vault_ssh_auth_key_pub may hold backup keys, one per line: every line must pass the sshd type check."""
-        task = guard('roles/ssh/tasks/main.yml', 'Assert SSH auth public key type is accepted by sshd hardening')
-        primary, backup, rsa = 'ssh-ed25519 AAAA a', 'sk-ssh-ed25519@openssh.com AAAA b', 'ssh-rsa AAAA c'
+        task = next(t for t in yaml.safe_load((ROOT / 'common/tasks/load_secrets.yml').read_text())
+                    if t.get('name') == 'Validate every selected authentication public key before replacement')
+        primary, backup, rsa = generated_key(), generated_key(), 'ssh-rsa AAAA c'
         cases = [(primary, True), (primary + '\n' + backup + '\n', True), (primary + '\n' + rsa, False)]
         for (key, accepted), system in [(c, s) for c in cases for s in ('Linux', 'Darwin')]:  # the Mac's sshd too
             with self.subTest(key=key, system=system):
-                self.check(task, {'ansible_facts': {'system': system}, 'ssh_auth_key_pub': key,
+                self.check(task, {'ansible_facts': {'system': system}, 'ssh_auth_key_pub': key, 'common_project_root': str(ROOT),
+                                  '_secret_fields': ['vault_ssh_auth_key_pub'],
                                   'ssh_pubkey_accepted_algorithms': ['ssh-ed25519', 'sk-ssh-ed25519@openssh.com']},
                            accepted)
 
@@ -813,7 +828,8 @@ class IsolatedPythonTests(unittest.TestCase):
             shutil.copy2(ROOT / 'scripts/parse-config.py', root / 'scripts/parse-config.py')
             # the --policy step reads the wrapper's protected-key list
             shutil.copy2(ROOT / 'scripts/verify-ansible-args.sh', root / 'scripts/verify-ansible-args.sh')
-            # and the vault_* mappings in the tracked group_vars (fails closed without any)
+            shutil.copy2(ROOT / 'scripts/secret-vars.json', root / 'scripts/secret-vars.json')
+            # and the tracked baseline variables
             (root / 'group_vars/all').mkdir(parents=True)
             for name in ('vars.yml', 'rollout.yml'):
                 if (ROOT / 'group_vars/all' / name).exists():

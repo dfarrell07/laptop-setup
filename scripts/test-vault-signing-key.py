@@ -23,7 +23,7 @@ PUBLIC = 'sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29t si
 
 @unittest.skipUnless(VAULT_BIN.exists(), 'no dev venv (make bootstrap)')
 class VaultSigningKey(unittest.TestCase):
-    VAULT = 'group_vars/all/vault.yml'
+    VAULT = 'secrets/vault.yml'
 
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())

@@ -1,0 +1,72 @@
+---
+# Play 0, after secret validation and before any provisioning (including Distrobox).
+# A future Play 2 key cannot protect a Play 1 sshd reload.
+- name: Stat SSH directory without following symlinks
+  ansible.builtin.stat:
+    path: "{{ real_user_home | trim }}/.ssh"
+    follow: false
+  register: _pf_ssh_directory
+
+- name: Stat existing authorized_keys without following symlinks
+  ansible.builtin.stat:
+    path: "{{ real_user_home | trim }}/.ssh/authorized_keys"
+    follow: false
+  register: _pf_authorized_keys_stat
+
+- name: Refuse unsafe authorized_keys paths before hardening or replacement
+  ansible.builtin.assert:
+    that:
+      - not (_pf_ssh_directory.stat.islnk | default(false))
+      - not (_pf_authorized_keys_stat.stat.islnk | default(false))
+      - not _pf_authorized_keys_stat.stat.exists or _pf_authorized_keys_stat.stat.isreg | default(false)
+    fail_msg: "SECURITY: ~/.ssh and authorized_keys must not be symlinks; authorized_keys must be a regular file."
+
+- name: Read existing authorized_keys for an ed25519 bootstrap key
+  ansible.builtin.slurp:
+    src: "{{ real_user_home | trim }}/.ssh/authorized_keys"
+  register: _pf_authorized_keys
+  when: _pf_authorized_keys_stat.stat.isreg | default(false)
+  no_log: true
+
+- name: Decode existing authorized_keys with OpenSSH before counting a login path
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - -I
+      - "{{ common_project_root }}/scripts/validate-ssh-keys.py"
+      - --any
+    stdin: "{{ _pf_authorized_keys.content | default('') | b64decode }}"
+  register: _pf_decoded_authorized_keys
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Determine whether hardened sshd will accept any key
+  vars:
+    _pf_hardening_selected: >-
+      {{ ansible_run_tags | default(['all']) | intersect(['all', 'tagged', 'system', 'sys_remote_access', 'become']) | length > 0
+         and ansible_skip_tags | default([]) | intersect(['all', 'tagged', 'system', 'sys_remote_access', 'become']) | length == 0 }}
+  ansible.builtin.set_fact:
+    _pf_ssh_login_ok: >-
+      {{ _pf_decoded_authorized_keys.rc == 0
+         or (not (_pf_hardening_selected | bool) and _secret_authorized_keys_ready | default(false) | bool) }}
+
+- name: Notice — no SSH login key yet (console run)
+  ansible.builtin.debug:
+    msg: >-
+      NOTICE: no ed25519/FIDO2 key is deployed or selected for authorized_keys.
+      SSH hardening will prevent remote login until one is added; console login is unaffected.
+      Add an ed25519 key locally, or populate secrets/vault.yml and apply ssh_authorized_keys first.
+  when:
+    - not (_pf_ssh_login_ok | bool)
+    - lookup('env', 'SSH_CONNECTION') | length == 0
+
+- name: SECURITY CRITICAL — Block provisioning over SSH when hardening would lock the session out
+  ansible.builtin.assert:
+    that: _pf_ssh_login_ok | bool
+    fail_msg: >-
+      SECURITY CRITICAL: SSH LOCKOUT RISK — provisioning over SSH blocked.
+      No usable ed25519/FIDO2 key exists in the actual authorized_keys before sshd hardening.
+      Add a compatible key at the console, or apply CHUNK=ssh_authorized_keys first with a populated secrets/vault.yml.
+  when: lookup('env', 'SSH_CONNECTION') | length > 0

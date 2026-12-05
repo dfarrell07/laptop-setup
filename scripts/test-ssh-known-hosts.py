@@ -25,9 +25,7 @@ KEY = yaml.safe_load((ROOT / 'roles/ssh/defaults/main.yml').read_text())['ssh_gi
 ANSIBLE = ROOT / '.venv/bin/ansible-playbook'
 if not ANSIBLE.exists():
     ANSIBLE = shutil.which('ansible-playbook')
-STALE_KEY = next(task['ansible.builtin.set_fact']['ssh_signing_key_pub']
-                 for task in yaml.safe_load((ROOT / 'molecule/shared/system-container-overrides.yml').read_text())
-                 if 'ssh_signing_key_pub' in task.get('ansible.builtin.set_fact', {}))
+STALE_KEY = yaml.safe_load((ROOT / 'molecule/shared/ci-default-vars.yml').read_text())['_secrets']['vault_ssh_signing_key_pub']
 
 
 class KnownHostsTests(unittest.TestCase):

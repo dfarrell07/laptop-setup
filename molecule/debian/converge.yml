@@ -34,8 +34,8 @@
   roles:
     - role: common
     - role: packages
-    - role: dotfiles
     - role: ssh
+    - role: dotfiles
     - role: git_repos
     - role: notes
     - role: containers

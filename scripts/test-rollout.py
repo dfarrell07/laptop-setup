@@ -608,7 +608,7 @@ class NoSudoTests(unittest.TestCase):
         self.assertNotIn('--ask-become-pass', mac)
         self.assertIn('become', mac[mac.index('--skip-tags') + 1].split(','))
         row = next(line for line in rollout.status_table(CATALOG, list(CATALOG), linux=False) if ' containers ' in line)
-        self.assertRegex(row, r'containers\s+medium\s+ON\s+no\s')
+        self.assertRegex(row, r'containers\s+medium\s+ON\s+key\s')
         bad = config('rollout_catalog:\n  a: {desc: x, risk: low, sudo_macos: maybe}\n')
         with self.assertRaises(rollout.RolloutError):
             rollout.load_catalog(bad)

@@ -41,6 +41,29 @@ class WorkflowGuardTests(unittest.TestCase):
         runner = (ROOT / 'scripts/run-tests.py').read_text(encoding='utf-8')
         self.assertRegex(runner, r"os\.environ\['ANSIBLE_VAULT_PASSWORD_FILE'\] = .*\n.*'vault-pass-ci\.sh'")
 
+    def test_ci_requires_the_canonical_vault_to_remain_a_stub(self):
+        # Build fixtures outside the checkout so the checkout guard never sees them.
+        script = next(step['run'] for job in JOBS.values() for step in job.get('steps', [])
+                      if step.get('name') == 'Vault Encryption Check — Ensure vault files are encrypted')
+        with tempfile.TemporaryDirectory(prefix='ci-vault-stub-') as directory:
+            root = Path(directory)
+            (root / 'secrets').mkdir()
+            (root / 'scripts').mkdir()
+            shutil.copy2(ROOT / 'scripts/verify-vault-stub.py', root / 'scripts/verify-vault-stub.py')
+            shutil.copy2(ROOT / 'scripts/verify-vault-history.py', root / 'scripts/verify-vault-history.py')
+            subprocess.run(['git', 'init', '-q'], cwd=root, check=True)
+            subprocess.run(['git', '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.test',
+                            '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'fixture'], cwd=root, check=True)
+            env = dict(os.environ, VAULT_HISTORY_BASE='', VAULT_HISTORY_HEAD='HEAD', RUNNER_TEMP=str(root))
+            cases = [('vault_placeholder: "encrypt-me"\nvault_key: \'\'\n', True),
+                     ('$ANSIBLE_VAULT;1.1;AES256\n6162\n', False),
+                     ('vault_placeholder: "encrypt-me"\nvault_key: populated\n', False)]
+            for content, accepted in cases:
+                with self.subTest(accepted=accepted, content=content):
+                    (root / 'secrets/vault.yml').write_text(content)
+                    result = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', script], cwd=root, env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, accepted, result.stdout + result.stderr)
+
     def test_the_runner_keeps_isolated_suites_from_writing_bytecode(self):
         """python3 -I ignores PYTHONDONTWRITEBYTECODE, so a suite importing a script would leave __pycache__ in the
         checkout mid-run (test-checkout-guard refuses it); run-tests.py adds -B to every python3 -I command."""

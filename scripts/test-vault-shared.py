@@ -59,7 +59,7 @@ def run(cmd, cwd=None, env=None, input=None, check=True):
 @unittest.skipUnless(AGE and shutil.which('age-keygen'), 'age is not installed')
 @unittest.skipUnless((VENV_BIN / 'ansible-vault').exists(), 'no dev venv (make bootstrap)')
 class SharedVault(unittest.TestCase):
-    VAULT = 'group_vars/all/vault.yml'
+    VAULT = 'secrets/vault.yml'
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -916,6 +916,27 @@ class SharedVault(unittest.TestCase):
         sha = run(['git', '-C', str(secrets_a), 'hash-object', '-t', 'commit', '-w', '--stdin'], env=env,
                   input=forged).stdout.strip()
         run(['git', '-C', str(secrets_a), 'push', '-qf', 'origin', f'{sha}:main'], env=env)
+
+    def test_local_ssh_verifier_cannot_accept_a_tampered_signature(self):
+        a, b = self.joined_pair()
+        secrets_a, secrets_b = self.tmp / 'secrets-a', self.tmp / 'secrets-b'
+        env = self.env('a', a)
+        (secrets_a / 'README.md').write_text('changed\n')
+        run(['git', '-C', str(secrets_a), 'commit', '-S', '-qam', 'signed-message'], env=env)
+        raw = run(['git', '-C', str(secrets_a), 'cat-file', 'commit', 'HEAD'], env=env).stdout
+        tampered = raw.replace('signed-message', 'tampered-message')
+        self.assertNotEqual(raw, tampered)
+        sha = run(['git', '-C', str(secrets_a), 'hash-object', '-t', 'commit', '-w', '--stdin'], env=env,
+                  input=tampered).stdout.strip()
+        run(['git', '-C', str(secrets_a), 'push', '-qf', 'origin', f'{sha}:main'], env=env)
+        verifier = self.tmp / 'accept-signature'
+        called = self.tmp / 'untrusted-verifier-called'
+        verifier.write_text('#!/bin/sh\ntouch "' + str(called) + '"\n'
+                            "echo 'Good \"git\" signature for t@t with ED25519 key SHA256:fixture'\n")
+        verifier.chmod(0o755)
+        run(['git', '-C', str(secrets_b), 'config', 'gpg.ssh.program', str(verifier)], env=self.env('b', b))
+        self.assert_refused_and_unchanged(b, self.shared('b', b, 'pull', check=False), 'not signed')
+        self.assertFalse(called.exists())
 
     def test_a_second_signature_header_is_refused(self):
         a, b = self.joined_pair()

@@ -5,10 +5,10 @@
     - name: Gather notes repo stat
       ansible.builtin.stat:
         path: "{{ notes_repo_path }}/.git/config"
-      register: notes_repo_stat
+      register: _notes_repo_stat
 
     - name: Clone notes repo (SSH, then HTTPS fallback)
-      when: not notes_repo_stat.stat.exists
+      when: not _notes_repo_stat.stat.exists
       block:
         - name: Clone notes repo via SSH
           ansible.builtin.git:  # noqa: latest[git]
@@ -39,26 +39,26 @@
               environment:
                 GIT_TERMINAL_PROMPT: "0"  # prevent interactive credential prompt from hanging make all
               timeout: 60
-              register: notes_https_clone_result
+              register: _notes_https_clone_result
           rescue:
             - name: Log HTTPS clone failure reason
               ansible.builtin.debug:
                 msg: >-
                   HTTPS clone failed:
-                  {{ notes_https_clone_result.stderr | default('', true) or notes_https_clone_result.msg | default('unknown') }}
+                  {{ _notes_https_clone_result.stderr | default('', true) or _notes_https_clone_result.msg | default('unknown') }}
 
     - name: Gather notes repo stat after clone
       ansible.builtin.stat:
         path: "{{ notes_repo_path }}/.git/config"
-      register: notes_repo_post_clone
-      when: not notes_repo_stat.stat.exists
+      register: _notes_repo_post_clone
+      when: not _notes_repo_stat.stat.exists
 
     - name: Set notes repo available fact
       ansible.builtin.set_fact:
-        notes_repo_available: "{{ notes_repo_stat.stat.exists or (notes_repo_post_clone.stat.exists | default(false)) }}"
+        _notes_repo_available: "{{ _notes_repo_stat.stat.exists or (_notes_repo_post_clone.stat.exists | default(false)) }}"
 
     - name: Set up notes repo
-      when: notes_repo_available
+      when: _notes_repo_available
       block:
         - name: Set up git-lfs smudge/clean filter drivers
           ansible.builtin.include_tasks: "{{ common_project_root }}/common/tasks/git-lfs-setup.yml"
@@ -75,7 +75,7 @@
         - name: Gather transcrypt binary stat
           ansible.builtin.stat:
             path: "{{ notes_transcrypt_bin_path }}"
-          register: notes_transcrypt_bin
+          register: _notes_transcrypt_bin
           check_mode: false
 
         # transcrypt receives the notes vault password (-p). On Linux the packages role installs it as root;
@@ -96,9 +96,9 @@
                 notes_transcrypt_bin_path == ('/usr/local/bin/transcrypt' if ansible_facts['os_family'] != 'Darwin'
                 else dotfiles_homebrew_prefix | default('/opt/homebrew') ~ '/bin/transcrypt')
               - >-
-                ansible_facts['os_family'] == 'Darwin' or not notes_transcrypt_bin.stat.exists
-                or (notes_transcrypt_bin.stat.uid == 0 and not notes_transcrypt_bin.stat.islnk
-                and not notes_transcrypt_bin.stat.wgrp and not notes_transcrypt_bin.stat.woth
+                ansible_facts['os_family'] == 'Darwin' or not _notes_transcrypt_bin.stat.exists
+                or (_notes_transcrypt_bin.stat.uid == 0 and not _notes_transcrypt_bin.stat.islnk
+                and not _notes_transcrypt_bin.stat.wgrp and not _notes_transcrypt_bin.stat.woth
                 and _notes_transcrypt_dirs.results | rejectattr('stat.uid', 'equalto', 0) | list | length == 0
                 and _notes_transcrypt_dirs.results | selectattr('stat.wgrp') | list | length == 0
                 and _notes_transcrypt_dirs.results | selectattr('stat.woth') | list | length == 0)
@@ -109,9 +109,10 @@
               notes_transcrypt_* override and run make packages.
 
         - name: Check transcrypt initialization status
+          tags: [secret]
           when:
-            - notes_transcrypt_bin.stat.exists
-
+            - notes_transcrypt_enabled | bool
+            - _notes_transcrypt_bin.stat.exists
           block:
             - name: Verify transcrypt initialized
               ansible.builtin.command:
@@ -119,50 +120,54 @@
                   - "{{ notes_transcrypt_bin_path }}"
                   - --display
                 chdir: "{{ notes_repo_path }}"
-              register: notes_transcrypt_check
+              register: _notes_transcrypt_check
               changed_when: false
-              failed_when: notes_transcrypt_check.rc not in [0, 1]
+              failed_when: _notes_transcrypt_check.rc not in [0, 1]
               check_mode: false  # always executes, even with --check (read-only, no state change)
               no_log: true
 
             - name: Set transcrypt initialized fact
               ansible.builtin.set_fact:
-                notes_transcrypt_inited: "{{ notes_transcrypt_check.rc == 0 }}"
+                _notes_transcrypt_inited: "{{ _notes_transcrypt_check.rc == 0 }}"
+
         - name: Initialize transcrypt
+          tags: [secret]
           ansible.builtin.command:
             argv:
               - "{{ notes_transcrypt_bin_path }}"
               - -c
               - "{{ notes_transcrypt_cipher }}"
               - -p
-              - "{{ notes_transcrypt_password }}"
+              - "{{ _secrets.vault_notes_transcrypt_password }}"
               - -y
             chdir: "{{ notes_repo_path }}"
-          register: notes_transcrypt_init_result
+          register: _notes_transcrypt_init_result
           no_log: true
-          changed_when: notes_transcrypt_init_result.rc == 0
+          changed_when: _notes_transcrypt_init_result.rc == 0
           failed_when: false  # reported by the warning below (e.g. a dirty checkout or wrong password)
           when:
-            - notes_transcrypt_bin.stat.exists
-            - not notes_transcrypt_inited
-            - notes_transcrypt_password | length > 0
+            - notes_transcrypt_enabled | bool
+            - _notes_transcrypt_bin.stat.exists
+            - not (_notes_transcrypt_inited | default(false))
 
         - name: Warn if transcrypt initialization failed
+          tags: [secret]
           ansible.builtin.debug:
             msg: >-
-              transcrypt initialization exited {{ notes_transcrypt_init_result.rc | default('unknown') }} —
+              transcrypt initialization exited {{ _notes_transcrypt_init_result.rc | default('unknown') }} —
               notes may not be decrypted. Check the password in vault.yml.
           when:
-            - notes_transcrypt_bin.stat.exists
+            - notes_transcrypt_enabled | bool
+            - _notes_transcrypt_bin.stat.exists
             # default(0) required: skipped tasks have no .rc; prevents UndefinedError
-            - notes_transcrypt_init_result.rc | default(0) != 0
+            - _notes_transcrypt_init_result.rc | default(0) != 0
 
         # Only an encrypted repo may skip secret scanning: in a plaintext checkout (no password,
         # transcrypt missing, init failed) this allowlist would let secrets be committed unscanned.
         - name: Deploy gitleaks repo protection
           when: >-
-            notes_transcrypt_bin.stat.exists and (notes_transcrypt_inited
-            or (notes_transcrypt_init_result.rc | default(1)) == 0)
+            _notes_transcrypt_bin.stat.exists and (_notes_transcrypt_inited | default(false)
+            or (_notes_transcrypt_init_result.rc | default(1)) == 0)
           block:
             - name: Deploy gitleaks allowlist for notes repo
               ansible.builtin.copy:
@@ -186,6 +191,7 @@
 
         # password rotation is not automatic; manual re-init required if vault_notes_transcrypt_password changes
         - name: Warn if transcrypt already initialized
+          tags: [secret]
           ansible.builtin.debug:
             verbosity: 1
             msg: >-
@@ -194,8 +200,9 @@
               cd {{ notes_repo_path | quote }} && transcrypt --flush-credentials &&
               transcrypt -c {{ notes_transcrypt_cipher }} -p <new_password> -y
           when:
-            - notes_transcrypt_bin.stat.exists
-            - notes_transcrypt_inited
+            - notes_transcrypt_enabled | bool
+            - _notes_transcrypt_bin.stat.exists
+            - _notes_transcrypt_inited | default(false)
 
         - name: Warn if transcrypt not available
           ansible.builtin.debug:
@@ -203,17 +210,8 @@
               transcrypt not found at {{ notes_transcrypt_bin_path }} — 'make packages' installs it
               on Linux; on other platforms install it manually.
           when:
-            - not notes_transcrypt_bin.stat.exists
+            - not _notes_transcrypt_bin.stat.exists
 
-        - name: Warn if transcrypt password not set
-          ansible.builtin.debug:
-            msg: >-
-              notes_transcrypt_password is empty — transcrypt not initialized.
-              Set vault_notes_transcrypt_password in vault.yml to enable.
-          when:
-            - notes_transcrypt_bin.stat.exists
-            - not notes_transcrypt_inited
-            - notes_transcrypt_password | length == 0
 
     - name: Warn if notes repo could not be cloned
       ansible.builtin.debug:
@@ -221,4 +219,4 @@
           Could not clone notes repo via SSH or HTTPS.
           Run 'gh auth login' or load SSH keys, then re-run 'make notes'.
       # check mode never clones, so a missing checkout is expected there
-      when: not notes_repo_available and not ansible_check_mode
+      when: not _notes_repo_available and not ansible_check_mode

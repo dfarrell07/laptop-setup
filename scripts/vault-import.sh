@@ -4,7 +4,7 @@
 # new secret and orphan that vault.
 #
 #   FROM=PATH        an encrypted vault.yml, or a directory holding one (a make backup directory, a checkout)
-#   FROM=HOST:PATH   the same over SSH (scp), e.g. FROM=laptop:src/laptop-setup/group_vars/all/vault.yml
+#   FROM=HOST:PATH   the same over SSH (scp), e.g. FROM=laptop:src/laptop-setup/secrets/vault.yml
 #
 # Steps: write the standard scripts/vault-pass.sh (no secret in it), fetch the vault to a temp file, check it is an
 # Ansible vault, prove a YubiKey opens it (touch the key; the plaintext goes to /dev/null), install it 0600 and mark it

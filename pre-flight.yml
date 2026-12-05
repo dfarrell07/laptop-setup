@@ -111,3 +111,35 @@
           that is not enabled must be passed as --skip-tags. Run through make (or scripts/verify-ansible-args.sh),
           which adds them. Disabled: {{ _rollout_disabled | join(', ') }}. Skipped: {{ ansible_skip_tags | join(', ') }}.
       tags: [always]
+
+    - name: Resolve the selected secret fields on localhost
+      vars:
+        _secret_option_names: >-
+          {{ lookup('ansible.builtin.pipe', (ansible_playbook_python | quote) ~ ' -I '
+             ~ ((common_project_root ~ '/scripts/rollout.py') | quote) ~ ' secret-settings') | from_json }}
+        _secret_request:
+          enabled: "{{ rollout_enable }}"
+          tags: "{{ ansible_run_tags }}"
+          skipped: "{{ ansible_skip_tags }}"
+          config: "{{ vars | dict2items | selectattr('key', 'in', _secret_option_names) | items2dict }}"
+          linux: "{{ is_linux }}"
+          grub_eligible: "{{ not (system_is_container or csb_rhel) }}"
+      ansible.builtin.set_fact:
+        _secret_fields: >-
+          {{ lookup('ansible.builtin.pipe', (ansible_playbook_python | quote) ~ ' -I '
+             ~ ((common_project_root ~ '/scripts/rollout.py') | quote) ~ ' secret-fields --request '
+             ~ (_secret_request | to_json | quote)) | from_json }}
+      tags: [always]
+
+    - name: Load and validate selected secrets before any provisioning write
+      ansible.builtin.include_tasks:
+        file: "{{ common_project_root }}/common/tasks/load_secrets.yml"
+        apply:
+          tags: [always, secret]
+      when: _secret_fields | length > 0
+      tags: [always, secret]
+
+    - name: Check SSH lockout safety before any host or container writes
+      ansible.builtin.import_tasks: common/tasks/ssh_lockout_guard.yml
+      when: is_linux or is_macos
+      tags: [always]

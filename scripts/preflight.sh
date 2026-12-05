@@ -2,11 +2,14 @@
 # preflight.sh — Pre-flight checks for workstation Ansible playbook.
 # Exit 0 if ready, 1 if failures. Usage: preflight.sh [--json] [--profile work|personal]
 set -euo pipefail
+# Preflight probes only the pinned helper, explicitly and only for selected secret steps.
+unset ANSIBLE_VAULT_PASSWORD_FILE ANSIBLE_VAULT_IDENTITY_LIST
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-JSON=false PROFILE=""
+JSON=false PROFILE="" NOKEY="${NOKEY:-0}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --json) JSON=true; shift ;;
+    --no-key) NOKEY=1; shift ;;
     --profile)
       [[ $# -ge 2 ]] || { echo "Error: --profile requires a value (work|personal)" >&2; exit 2; }
       shift
@@ -14,8 +17,8 @@ while [[ $# -gt 0 ]]; do
         work|personal) PROFILE="$1"; shift ;;
         *) echo "Error: --profile must be 'work' or 'personal', got '$1'" >&2; exit 2 ;;
       esac ;;
-    -h|--help) echo "Usage: $0 [--json] [--profile work|personal]"; exit 0 ;;
-    *) echo "Unknown option: $1. Usage: $0 [--json] [--profile work|personal]" >&2; exit 2 ;;
+    -h|--help) echo "Usage: $0 [--json] [--no-key] [--profile work|personal]"; exit 0 ;;
+    *) echo "Unknown option: $1. Usage: $0 [--json] [--no-key] [--profile work|personal]" >&2; exit 2 ;;
   esac
 done
 if [[ -t 1 ]] && ! $JSON; then
@@ -150,7 +153,34 @@ else
   record "ansible_collections" "fail" "missing: ${missing_cols[*]} — run: make collections (fresh machine: make bootstrap)"
 fi
 
+# secret-selection: begin
+# The same selector as the Ansible wrapper: disabled chunks and optional secret
+# uses must not make the preflight prerequisite ask for a key either.
+_keyless_reason='NOKEY=1'
+if [[ "$JSON" == true ]]; then
+  NOKEY=1
+  _keyless_reason='--json mode'
+elif [[ "$NOKEY" != 1 ]]; then
+  _key_python="$SCRIPT_DIR/../.venv/bin/python3"
+  [[ -x "$_key_python" ]] || _key_python=python3
+  if ! _key_fields=$("$_key_python" -I "$SCRIPT_DIR/rollout.py" secret-fields \
+      --ansible-args site.yml -e "profile=$PROFILE"); then
+    record "secret_selection" "fail" "could not resolve secret selection; no key probe was run"
+    exit 1
+  fi
+  if [[ "$_key_fields" == '[]' ]]; then
+    NOKEY=1
+    _keyless_reason='no selected secret tasks'
+  fi
+  unset _key_python _key_fields
+fi
+# secret-selection: end
+
 # --- YubiKey presence ---
+if [[ "$NOKEY" == 1 ]]; then
+  record "yubikey_present" "skip" "skipped (${_keyless_reason})"
+  record "yubikey_chalresp" "skip" "skipped (${_keyless_reason})"
+else
 yk_found=false
 yk_detect_possible=true
 if command -v lsusb &>/dev/null && lsusb 2>/dev/null | grep -iE "yubico|1050:" >/dev/null; then
@@ -195,9 +225,13 @@ else
   fi
 fi
 
+fi
+
 # --- Vault password scripts ---
 vscript="${SCRIPT_DIR}/vault-pass.sh"
-if [[ -x "$vscript" ]]; then
+if [[ "$NOKEY" == "1" ]]; then
+  record "vault" "skip" "skipped (${_keyless_reason})"
+elif [[ -x "$vscript" ]]; then
   if [[ "$JSON" == false ]]; then
     # The password must not reach an xtrace log (bash -x): trace off while it is held
     _xtrace=false

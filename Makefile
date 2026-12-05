@@ -59,6 +59,8 @@ unexport KUBECONFIG KUBE_CONFIG_PATH KUBE_CONTEXT KUBE_APISERVER KUBE_TOKEN KUBE
 unexport EDITOR VISUAL ANSIBLE_EDITOR
 unexport PAGER MANPAGER SYSTEMD_PAGER GIT_PAGER GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 
+export NOKEY
+
 CONTAINER ?= fedora-dev
 
 define INSTALL_COLLECTIONS
@@ -117,6 +119,7 @@ help:
 	@echo "  state-summary          Show the saved summary and its age"
 	@echo "  plan CHUNK=<name>      Preview one chunk (--check --diff)"
 	@echo "  apply CHUNK=<name>     Apply one chunk"
+	@echo "    NOKEY=1              skip secret tasks; other selections automatically run without the key"
 	@echo "    NOSUDO=1             plan/apply a sudo chunk without a password, skipping its root-only tasks"
 	@echo "  verify [CHUNK=<name>]  Run smoke checks for a chunk (all enabled if omitted)"
 	@echo
@@ -507,7 +510,8 @@ chrome-agents-setup: guard-not-root
 preflight:
 	scripts/preflight.sh
 
-csb-audit: guard-not-root preflight
+csb-audit: guard-not-root
+	scripts/preflight.sh --no-key
 	$(VERIFY_AND_RUN) ansible-playbook site.yml --tags common --check -v --skip-tags become
 
 # Full dry run of every play, including the sudo system play; run before 'make all'.
@@ -533,13 +537,13 @@ status: .venv
 
 plan: guard-not-root .venv rollout-banner
 	@[ -n "$$CHUNK" ] || { echo "usage: make plan CHUNK=<name>  (the whole enabled list: make check; names: make status)" >&2; exit 2; }
-	@args=$$(.venv/bin/python3 -I scripts/rollout.py chunk-args --preview $(if $(filter 1,$(NOSUDO)),--no-sudo) "$$CHUNK") || exit 2; \
+	@args=$$(.venv/bin/python3 -I scripts/rollout.py chunk-args --preview $(if $(filter 1,$(NOSUDO)),--no-sudo) $(if $(filter 1,$(NOKEY)),--no-key) "$$CHUNK") || exit 2; \
 	  $(VERIFY_AND_RUN) ansible-playbook site.yml $$args --check --diff
 
 # CHUNK reaches each recipe through the environment, never as shell text (no injection via its value).
 apply: guard-not-root .venv
 	@[ "$(origin CHUNK)" = "command line" ] && [ -n "$$CHUNK" ] || { echo "usage: make apply CHUNK=<name>  (names: make status)" >&2; exit 2; }
-	@args=$$(.venv/bin/python3 -I scripts/rollout.py chunk-args $(if $(filter 1,$(NOSUDO)),--no-sudo) "$$CHUNK") || exit 2; \
+	@args=$$(.venv/bin/python3 -I scripts/rollout.py chunk-args $(if $(filter 1,$(NOSUDO)),--no-sudo) $(if $(filter 1,$(NOKEY)),--no-key) "$$CHUNK") || exit 2; \
 	  $(VERIFY_AND_RUN) ansible-playbook site.yml $$args; rc=$$?; \
 	  if [ $$rc -ne 125 ]; then $(STAMP_STATE) stamp --target apply --exit-code $$rc "$$CHUNK" --wrapper-args $$args || true; fi; \
 	  if [ $$rc -eq 0 ]; then .venv/bin/python3 -I scripts/rollout.py next-step "$$CHUNK"; fi; exit $$rc
@@ -671,6 +675,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-repos-dnf.py' \
 	'.venv/bin/python3 -I scripts/test-collection-source-verifier.py' \
 	'.venv/bin/python3 -I scripts/test-machine-state.py' \
+	'.venv/bin/python3 -I scripts/test-keyless.py' \
 	'.venv/bin/python3 -I scripts/test-rollout.py' \
 	'bash test-var-override.sh'
 

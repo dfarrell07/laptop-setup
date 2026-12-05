@@ -251,52 +251,69 @@
     backup: true
   when: is_macos
 
+# Presence only: no vault read and no user-writable Git directives are included.
+- name: Check deployed SSH signing files without reading their contents
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+  loop:
+    - "{{ ansible_facts['user_dir'] }}/.ssh/{{ ssh_signing_key_basename }}.pub"
+    - "{{ ansible_facts['user_dir'] }}/.config/git/allowed_signers"
+  register: _dotfiles_signing_files
+
+- name: Record whether SSH signing is deployed
+  ansible.builtin.set_fact:
+    _dotfiles_signing_ready: >-
+      {{ _dotfiles_signing_files.results | selectattr('stat.isreg', 'defined') | selectattr('stat.isreg')
+         | rejectattr('stat.islnk') | selectattr('stat.uid', 'equalto', ansible_facts['user_uid'] | int)
+         | list | length == 2 }}
+
 # git reads ~/.gitconfig after ~/.config/git/config, so its keys override the managed ones, and
 # tmux reads ~/.tmux.conf before the XDG file: a legacy file would override or mix with the managed one.
+- name: Check whether legacy gitconfig requires signing before migration
+  ansible.builtin.command:
+    argv: [git, config, --includes, --file, "{{ item }}", --type=bool, --get-regexp, '^(commit|tag)\.gpgsign$']
+  loop:
+    - "{{ ansible_facts['user_dir'] }}/.gitconfig"
+    - "{{ ansible_facts['user_dir'] }}/.config/git/config"
+  register: _dotfiles_legacy_signing
+  changed_when: false
+  failed_when: _dotfiles_legacy_signing.rc not in [0, 1]
+  check_mode: false
+  when: not (_dotfiles_signing_ready | bool)
+
+- name: Record whether existing signing must be preserved
+  ansible.builtin.set_fact:
+    _dotfiles_preserve_signing: >-
+      {{ not (_dotfiles_signing_ready | bool)
+         and (_dotfiles_legacy_signing.results | default([]) | map(attribute='stdout')
+              | select('search', '(?m) true$') | list | length > 0) }}
+
+# Preserve existing signing policy until the replacement's signing files are deployed.
+- name: Migrate legacy gitconfig to XDG
+  ansible.builtin.include_tasks: xdg_migrate.yml
+  vars:
+    _legacy_path: '~/.gitconfig'
+    _backup_path: '~/.gitconfig.pre-xdg-migration'
+  when: not (_dotfiles_preserve_signing | bool)
+
 - name: Migrate legacy dotfiles to XDG paths
   ansible.builtin.include_tasks: xdg_migrate.yml
   vars:
     _legacy_path: '{{ item.legacy }}'
     _backup_path: '{{ item.backup }}'
   loop:
-    - {legacy: '~/.gitconfig', backup: '~/.gitconfig.pre-xdg-migration'}
     - {legacy: '~/.tmux.conf', backup: '~/.tmux.conf.pre-xdg-migration'}
 
 - name: Deploy gitconfig
+  when: not (_dotfiles_preserve_signing | default(false) | bool)
   ansible.builtin.template:
     src: gitconfig.j2
     dest: "{{ ansible_facts['user_dir'] }}/.config/git/config"
     mode: "0644"
     backup: true  # hand edits survive as <file>.<timestamp>~ (written only when content changes)
-
-- name: Validate and deploy git allowed signers
-  when: ssh_signing_key_pub | trim | length > 0
-  block:
-    - name: Assert ssh_signing_key_pub is the key itself, not a file path
-      ansible.builtin.assert:
-        that: not (ssh_signing_key_pub | trim) is match('^(/|~|\\$HOME|[A-Za-z0-9_.-]+/)')
-        fail_msg: >-
-          vault_ssh_signing_key_pub holds a file path ({{ ssh_signing_key_pub | trim }}), not the key. In make vault-edit,
-          paste the single line of that .pub file instead (cat it to copy: sk-ssh-ed25519@openssh.com AAAA... comment),
-          and the private key file's contents into vault_ssh_signing_key (a | block, every line indented two spaces).
-
-    - name: Assert ssh_signing_key_pub contains no newlines or control characters
-      ansible.builtin.assert:
-        that:
-          - ssh_signing_key_pub | regex_search('[\x00-\x1f\x7f]') is none
-          - ssh_signing_key_pub is regex('^(ssh-|ecdsa-|sk-)[a-zA-Z0-9@._+-]+ [A-Za-z0-9+/]+={0,2}( [^\x00-\x1f\x7f]*)?$')
-        fail_msg: >-
-          ssh_signing_key_pub='{{ ssh_signing_key_pub }}' contains newlines,
-          control characters, or disallowed characters. SSH public keys must be single-line
-          and contain a key algorithm, base64 key, and optional comment. A newline would inject arbitrary entries into
-          ~/.config/git/allowed_signers,
-          allowing arbitrary signers (e.g., 'root') to forge commits. Correct vault.yml.
-
-    - name: Deploy allowed signers file
-      ansible.builtin.template:
-        src: allowed_signers.j2
-        dest: "{{ ansible_facts['user_dir'] }}/.config/git/allowed_signers"
-        mode: "0644"
 
 - name: Find files in git hooks directory
   ansible.builtin.find:

@@ -303,9 +303,31 @@ jobs:
           SUBPYEOF
 
       - name: Vault Encryption Check — Ensure vault files are encrypted
+        env:
+          VAULT_HISTORY_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          VAULT_HISTORY_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         if: ${{ !cancelled() }}
         run: |
           failed=0
+          if [ -n "$VAULT_HISTORY_BASE" ] && [ "$VAULT_HISTORY_BASE" != 0000000000000000000000000000000000000000 ]; then
+            git rev-list "$VAULT_HISTORY_BASE..$VAULT_HISTORY_HEAD" > "$RUNNER_TEMP/vault-commits"
+          else
+            git rev-list "$VAULT_HISTORY_HEAD" > "$RUNNER_TEMP/vault-commits"
+          fi
+          if ! python3 -I scripts/verify-vault-history.py < "$RUNNER_TEMP/vault-commits"; then
+            failed=1
+          fi
+          if [ -L secrets ] || [ -L secrets/vault.yml ] || [ ! -f secrets/vault.yml ]; then
+            echo "::error::secrets/vault.yml must be a regular, non-symlinked file"
+            failed=1
+          elif ! python3 -I scripts/verify-vault-stub.py < secrets/vault.yml; then
+            echo "::error::The committed secrets/vault.yml must be the empty plaintext stub; keep the encrypted vault local"
+            failed=1
+          fi
+          if [ -e group_vars/all/vault.yml ] || [ -L group_vars/all/vault.yml ]; then
+            echo "::error::legacy group_vars/all/vault.yml must not exist (vault lives at secrets/vault.yml)"
+            failed=1
+          fi
           while IFS= read -r f; do
             # shellcheck disable=SC2016
             if head -1 "$f" | grep -q '^\$ANSIBLE_VAULT'; then

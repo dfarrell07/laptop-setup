@@ -76,7 +76,7 @@ after skip tags; it does not promise whole-chunk coverage. `target` identifies w
 {"schema":1,"chunk":str,"last_success":STAMP|null,"last_attempt":STAMP}
 STAMP = {"time":"YYYY-MM-DDTHH:MM:SSZ","sha":str,"dirty_tree":bool,"host":str,"os":str,
          "config_sha256":str|null,"ansible_core":str|null,"target":str,"exit_code":int,
-         "nosudo":bool,"covered":[str]}
+         "nosudo":bool,"nokey":bool,"covered":[str]}
 ```
 
 `time` is UTC. `config_sha256` is null without `config.yml`, and `ansible_core` is null when the version

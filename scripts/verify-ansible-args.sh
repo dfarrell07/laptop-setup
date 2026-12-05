@@ -70,9 +70,10 @@ for ((_ci=0; _ci<${#args[@]}; _ci++)); do
     [[ "$_ca" == --?* ]] || continue
     _cn="${_ca%%=*}"; _cr="${_ca#"$_cn"}"
     [[ ${#_cn} -ge 3 ]] || continue
-    for _cg in --start-at-task --extra-vars --vault-id --vault-password-file --vault-pass-file --skip-tags; do
+    for _cg in --start-at-task --extra-vars --vault-id --vault-password-file --vault-pass-file --ask-vault-password --ask-vault-pass --skip-tags --tags; do
         if [[ "$_cg" == "$_cn"* ]]; then
             [[ "$_cg" == --vault-pass-file ]] && _cg=--vault-password-file
+            [[ "$_cg" == --ask-vault-password ]] && _cg=--ask-vault-pass
             args[_ci]="${_cg}${_cr}"
             break
         fi
@@ -98,14 +99,18 @@ for arg in "${args[@]}"; do
         echo "ERROR: --skip-tags abbreviation or always-skip '$arg' rejected by VERIFY_AND_RUN" >&2
         exit 1
     fi
+    if [[ "$arg" == --ask-vault-pass || "$arg" == --ask-vault-pass=* || "$arg" =~ ^-[A-Za-z]*J ]]; then
+        echo "ERROR: caller vault password prompts rejected by VERIFY_AND_RUN" >&2
+        exit 1
+    fi
     # Block --vault-password-file (bare or = form)
-    # ANSIBLE_VAULT_PASSWORD_FILE is already pinned; a CLI-supplied --vault-password-file
+    # The wrapper supplies the pinned password helper only when needed; a CLI-supplied --vault-password-file
     # adds a second vault source and executes the named script as the invoking user before
     # the first task runs. No legitimate caller needs this flag.
     if [[ "$arg" == '--vault-password-file' || "$arg" == --vault-password-file=* ]]; then
         cat >&2 <<EOF
 ERROR: --vault-password-file rejected by VERIFY_AND_RUN
-Reason: ANSIBLE_VAULT_PASSWORD_FILE is already pinned to scripts/vault-pass.sh.
+Reason: the wrapper alone selects scripts/vault-pass.sh when secrets are selected.
         A CLI-supplied --vault-password-file executes an additional script as the
         invoking user before any task runs, bypassing vault source controls.
 SECURITY RISK: Arbitrary code execution via attacker-controlled vault password script.
@@ -139,8 +144,8 @@ for ((i=0; i<${#args[@]}-1; i++)); do
     if [[ "${args[$i]}" == '--skip-tags' && "${args[$((i+1))]}" == *always* ]]; then
         cat >&2 <<EOF
 ERROR: --skip-tags always rejected by VERIFY_AND_RUN
-Reason: --skip-tags always bypasses Play 2's [always]-tagged pre_tasks (vault
-        healthcheck, CSB re-detection, identity assertions) and the [always]-tagged
+Reason: --skip-tags always bypasses Play 2's [always]-tagged pre_tasks (CSB
+        re-detection, identity assertions) and the [always]-tagged
         Play 0 pre-flight checks.
 Solution: Do not use --skip-tags always with site.yml.
          Use a scoped make target instead (make claude, make packages, make ssh, etc.).
@@ -159,7 +164,7 @@ done
 # pre-defining one would let an assertion pass. Matched at a name boundary, so foo_bar stays allowed.
 # ansible_* and the magic variables are refused too: -e overrides inventory_hostname, group_names and the
 # connection and become variables (ansible_python_interpreter, ansible_become_exe, ...).
-_protected_keys='csb_rhel|(^|[^A-Za-z0-9_])_[A-Za-z0-9_]+|(^|[^A-Za-z0-9_])ansible_[A-Za-z0-9_]+|(^|[^A-Za-z0-9_])(inventory_hostname|inventory_hostname_short|inventory_dir|inventory_file|group_names|groups|hostvars|play_hosts|role_name|role_names|role_path|playbook_dir|omit|environment)([^A-Za-z0-9_]|$)|system_sysctl_hardening|common_project_root|rollout_enable|rollout_catalog'
+_protected_keys='csb_rhel|(^|[^A-Za-z0-9_])_[A-Za-z0-9_]+|(^|[^A-Za-z0-9_])ansible_[A-Za-z0-9_]+|(^|[^A-Za-z0-9_])(inventory_hostname|inventory_hostname_short|inventory_dir|inventory_file|group_names|groups|hostvars|play_hosts|role_name|role_names|role_path|playbook_dir|omit|environment)([^A-Za-z0-9_]|$)|system_sysctl_hardening|common_project_root|rollout_enable|rollout_catalog|real_user_home|is_linux|(^|[^A-Za-z0-9_])vault_[A-Za-z0-9_]+'
 _check_extra_value() {
     local v="$1"
     if [[ "$v" == @* ]]; then
@@ -332,7 +337,6 @@ done
 unset _v _keep_ok_hosts _keep_result_format
 
 export ANSIBLE_CONFIG="${_repo_root}/ansible.cfg"
-export ANSIBLE_VAULT_PASSWORD_FILE="${_repo_root}/scripts/vault-pass.sh"
 export ANSIBLE_VAULT_ID_MATCH=False  # prevent ANSIBLE_VAULT_ID_MATCH=true lockout: default encryption (ansible-vault encrypt) uses @default label; if an attacker sets ID_MATCH=true and label mismatches, all vault-sourced vars (SSH keys, authorized_keys, registry tokens) fail to decrypt — post-reboot host becomes SSH-inaccessible on port 722
 # No ~/.ansible/collections: every FQCN used resolves to the four vendored collections, and a user-writable path
 # would only be a place to plant one that verify-collections.sh never sees.
@@ -494,20 +498,46 @@ export ANSIBLE_BECOME_USER=root  # pin become_user — ANSIBLE_BECOME_USER env v
 unset SKIP_GPG_VERIFY  # only this wrapper may set it (below); an inherited one would soften verify-collections.sh
 _is_syntax_only=false
 for _arg in "${args[@]}"; do
-    [[ "$_arg" == '--syntax-check' ]] && _is_syntax_only=true && break
+    [[ "$_arg" == '--syntax-check' || "$_arg" == --list-tasks || "$_arg" == --list-tags || "$_arg" == --list-hosts ]] && _is_syntax_only=true && break
 done
 if "$_is_syntax_only"; then
     export SKIP_GPG_VERIFY=1
 fi
+# One former-alias list shared with the config policy and check-vars-sync.
+# Read it only after the environment and executable search path have been scrubbed.
+_alias_py=/usr/bin/python3
+_secret_keys=$("$_alias_py" -I -S -c 'import json, re, sys; print("|".join(re.escape(k) for k in json.load(open(sys.argv[1]))))'     "${_repo_root}/scripts/secret-vars.json") || exit 2
+_check_secret_alias() {
+    if [[ "$1" =~ (^|[^A-Za-z0-9_])($_secret_keys)([^A-Za-z0-9_]|$) ]]; then
+        echo "ERROR: extra-vars containing a former vault alias rejected by VERIFY_AND_RUN" >&2
+        exit 1
+    fi
+}
+for ((i=1; i<${#args[@]}; i++)); do
+    _a="${args[$i]}"
+    if [[ "$_a" == --extra-vars=* ]]; then
+        _check_secret_alias "${_a#*=}"
+    elif [[ "$_a" == --extra-vars || "$_a" =~ ^-[A-Za-z]*e$ ]]; then
+        (( i+1 >= ${#args[@]} )) || _check_secret_alias "${args[$((i+1))]}"
+    elif [[ "$_a" == -[A-Za-z]* && "$_a" == *e* ]]; then
+        _check_secret_alias "${_a#*e}"
+    fi
+done
+unset _alias_py _secret_keys _a
 # vault-mode: begin
+# An old inventory-discovered vault is recovery state, never an alternate vars source.
+if [[ -e "${_repo_root}/group_vars/all/vault.yml" || -L "${_repo_root}/group_vars/all/vault.yml" ]]; then
+    echo "SECURITY: legacy vault path remains; run make pull to finish the vault move before running Ansible" >&2
+    exit 2
+fi
 # A checkout or branch switch recreates the tracked vault.yml placeholder under the umask (0644), and the pre-flight
 # requires 0600, so every run restores it. Only tightens, only a regular file this user owns, never through a symlink.
-_vault_yml="${_repo_root}/group_vars/all/vault.yml"
-if [[ -L "$_vault_yml" ]]; then
-    echo "SECURITY: group_vars/all/vault.yml is a symlink; replace it with the file itself" >&2
+_vault_yml="${_repo_root}/secrets/vault.yml"
+if [[ -L "${_repo_root}/secrets" || -L "$_vault_yml" ]]; then
+    echo "SECURITY: secrets/vault.yml is a symlink; replace it with the file itself" >&2
     exit 2
 elif [[ -f "$_vault_yml" && -O "$_vault_yml" && -n "$(find "$_vault_yml" -prune ! -perm 600)" ]]; then
-    chmod 600 "$_vault_yml" || { echo "ERROR: could not restore mode 0600 on group_vars/all/vault.yml" >&2; exit 1; }
+    chmod 600 "$_vault_yml" || { echo "ERROR: could not restore mode 0600 on secrets/vault.yml" >&2; exit 1; }
 fi
 # vault-mode: end
 # vars-files: begin
@@ -633,6 +663,29 @@ if [[ "$(basename "${args[0]}")" == ansible-playbook ]]; then
         fi
     done
 fi
+# Password selection happens after the final chunk skip list is known. NOKEY
+# is skip-only; a non-secret selection automatically gets the same keyless path.
+case "$(basename "${args[0]}")" in
+    ansible-playbook)
+        [[ "${NOKEY:-0}" != 1 ]] || args+=(--skip-tags secret)
+        _py="${_repo_root}/.venv/bin/python3"
+        [[ -x "$_py" ]] || _py=python3
+        _secret_args=()
+        for ((_i=1; _i<${#args[@]}; _i++)); do _secret_args+=("${args[$_i]}"); done
+        _secret_fields=$("$_py" -I "${_repo_root}/scripts/rollout.py" secret-fields --ansible-args \
+            "${_secret_args[@]+"${_secret_args[@]}"}") || exit 2
+        unset _secret_args
+        if [[ "$_secret_fields" != '[]' ]] && ! "$_is_syntax_only"; then
+            export ANSIBLE_VAULT_PASSWORD_FILE="${_repo_root}/scripts/vault-pass.sh"
+        else
+            args+=(--skip-tags secret)
+        fi
+        unset _secret_fields
+        ;;
+    ansible-vault)
+        export ANSIBLE_VAULT_PASSWORD_FILE="${_repo_root}/scripts/vault-pass.sh"
+        ;;
+esac
 # Become password: ask for it here and check it with sudo before Ansible starts, so a typo
 # re-prompts at once instead of failing after the pre-flight play. Ansible then reads it from
 # stdin (no file, argv or environment). -k with a command neither uses nor updates sudo's cached

@@ -114,6 +114,10 @@
     # /root/.config/containers/auth.json, which persists across VM restarts (/run/containers/0 does not) and which
     # podman also reads. The token goes only over stdin; a login under the right username is left alone.
     - name: Podman machine registry logins (macOS)
+      tags: [secret]
+      when:
+        - containers_registry_login_enabled | bool
+        - containers_macos_machine_registries | length > 0
       block:
         - name: Log root in the podman machine in to vault registries (macOS)
           ansible.builtin.command:
@@ -135,7 +139,9 @@
           register: _containers_machine_login
           changed_when: "'changed' in _containers_machine_login.stdout"
           failed_when: false  # each registry is tried; failures are warned below
-          loop: "{{ registry_tokens | default([]) | selectattr('registry', 'in', containers_macos_machine_registries) | list }}"
+          loop: >-
+            {{ _secrets.vault_registry_tokens | default([])
+               | selectattr('registry', 'in', containers_macos_machine_registries) | list }}
           loop_control:
             label: "{{ item.registry }}"
           no_log: true
@@ -168,11 +174,15 @@
               (machine not answering, or a wrong vault token). Retry with make containers once podman machine ssh works.
 
     - name: Note podman machine registries with no vault token (macOS)
+      tags: [secret]
       ansible.builtin.debug:
         msg: >-
-          {{ item }} is in containers_macos_machine_registries but not in the vault's registry_tokens: add it to the
+          {{ item }} is in containers_macos_machine_registries but not in the vault's registry token list: add it to the
           vault, or log in by hand (relogin registry-redhat-machine prompts for registry.redhat.io)
-      loop: "{{ containers_macos_machine_registries | difference(registry_tokens | default([]) | map(attribute='registry') | list) }}"
+      loop: >-
+        {{ containers_macos_machine_registries
+           | difference(_secrets.vault_registry_tokens | default([]) | map(attribute='registry') | list) }}
+      when: containers_registry_login_enabled | bool
 
     - name: Ensure LaunchAgents and log directories exist (macOS)
       ansible.builtin.file:
