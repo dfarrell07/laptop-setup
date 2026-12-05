@@ -592,6 +592,7 @@ class AgentStartTests(unittest.TestCase):
         self.assertEqual(env['AGENT_REPORT_TO'], 'coordinator-9')
         self.assertEqual(env['CLAUDE_CONFIG_DIR'], str(self.out / 'homes/claude'))
         self.assertEqual(env['CLAUDE_CODE_USE_VERTEX'], '0')
+        self.assertEqual(env['ENABLE_CLAUDEAI_MCP_SERVERS'], 'false')  # no claude.ai connectors in task sessions
         for gone in ('DELEGATE_DEPTH', 'ANTHROPIC_VERTEX_PROJECT_ID', 'GOOGLE_APPLICATION_CREDENTIALS', 'OPENAI_API_KEY',
                      'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_BRIDGE_SESSION_ID', 'CLAUDE_CODE_MESSAGING_SOCKET',
                      'CLAUDECODE', 'TMUX', 'AGENT_START_SETTLE'):
