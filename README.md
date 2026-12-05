@@ -21,11 +21,15 @@ make setup-yubikeys             # optional: programs YubiKey slot 2 (overwrites 
 make ssh-keys && make vault-init  # FIDO2 PIN and SSH key per YubiKey, then encrypt the vault with them
 make preflight                  # prerequisite checks; fix each [FAIL] line, then re-run (re-run after editing config.yml too)
 make backup-dry-run && make backup   # copy dotfiles, SSH and agent config to ~/laptop-setup-backup-<timestamp> (0700) first
-make status                     # which chunks are on, their risk, whether they need sudo, and the next suggestion
+make status                     # which chunks are on, their risk, key/root needs, and the next suggestion
 ```
 
-Skip `make setup-yubikeys`, `make ssh-keys` and `make vault-init` for a first run without secrets (the vault stays a stub;
-preflight warns), and on a machine that reuses an existing vault: see [docs/migration-checklist.md](docs/migration-checklist.md).
+`make status` lists each chunk’s needs: none, key, root or both. `make state` marks secret tasks pending after `NOKEY=1`.
+
+For a first run without secrets, use `NOKEY=1` and skip `make setup-yubikeys`, `make ssh-keys` and `make vault-init`.
+Selections without secret tasks run keyless automatically. Before selecting a secret chunk, populate its required fields
+with `make vault-edit`; empty selected fields fail before provisioning writes. Optional secret uses have explicit toggles
+in `default.config.yml`. Reusing an existing vault: see [docs/migration-checklist.md](docs/migration-checklist.md).
 
 Then roll out one chunk at a time, in `make status` order:
 
@@ -61,7 +65,7 @@ Tailscale); `make help` lists the main targets.
 
 `default.config.yml` is the tracked set of defaults; `config.yml` (gitignored) holds your overrides, including
 `profile` (`work` by default, or `personal`), `desktop_environment` (sway, i3, gnome or aerospace), the identity
-variables and feature toggles. Secrets live in the Ansible vault (`group_vars/all/vault.yml`), never in `config.yml`.
+variables and feature toggles. Secrets live in the Ansible vault (`secrets/vault.yml`), never in `config.yml`.
 
 ## Documentation
 

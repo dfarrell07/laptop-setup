@@ -10,9 +10,10 @@ them. It lives in the owner's private `laptop-secrets` repository, next to the o
 | `vault-pass.age` | That password, encrypted with [age](https://age-encryption.org) to every enrolled YubiKey |
 | `recipients` | The enrolled YubiKeys' public age recipients (`age-plugin-yubikey`, PIV), one per line |
 
-`group_vars/all/vault.yml` stays the working copy that every play and check reads; `scripts/vault-shared.sh` keeps it in
+`secrets/vault.yml` is the working copy loaded only for selected secret tasks; `scripts/vault-shared.sh` keeps it in
 step. `scripts/vault-pass.sh` becomes `age -d` of `vault-pass.age`: a plugged-in enrolled YubiKey, its PIV PIN and a
-touch. GitHub holds only ciphertext and sees file sizes, commit times and messages.
+touch. `NOKEY=1` skips secret tasks; chunks without secrets run keyless automatically.
+`make vault-edit` still opens the vault with the key. GitHub holds only ciphertext and sees file sizes, commit times and messages.
 
 The design follows the Health repository's: each key is its own recipient, so a key is added or dropped without
 reprogramming the others, and a spare can open by touch alone.
@@ -20,22 +21,22 @@ reprogramming the others, and a spare can open by touch alone.
 ## Set up
 
 Before anything else on each machine: `gh auth login` (the repository is private), `make packages` (age and
-age-plugin-yubikey), and commit signing working (`make vault-signing-key`, then `make dotfiles`; every commit to the
+age-plugin-yubikey), and commit signing working (`make vault-signing-key`, then `make ssh dotfiles`; every commit to the
 shared repository is signed, a touch of the signing YubiKey).
 
 1. **First machine, once** (the one with the current vault and a YubiKey):
    `gh repo create <user>/laptop-secrets --private --clone` (run in `~/src/<user>`), then `make vault-share-init`. It
    enrols the plugged-in YubiKey if none is listed, seals a new random password to it, re-encrypts the vault with that
    password, switches `vault-pass.sh` and pushes. The old helper and vault stay beside the originals
-   (`scripts/vault-pass.sh.pre-shared.*`, `group_vars/all/vault.yml.pre-shared`) until every machine has joined.
+   (`scripts/vault-pass.sh.pre-shared.*`, `secrets/vault.yml.pre-shared`) until every machine has joined.
 2. **Every other YubiKey**: plug in only that key and run `make vault-add-key` (`NOPIN=1` for a spare kept somewhere safe: touch
    only). The first use on a key makes its age slot; a key with firmware 5.7 or later first gets a PIN-protected TDES
    management key, because the plugin cannot use the factory AES one. Re-encrypting the password needs a key that is
    already enrolled; the plugin asks for it.
 3. **Every other machine**: `make packages` (age and the plugin), then `make vault-join` with an enrolled key plugged
-   in. A machine that had its own encrypted vault keeps it as `group_vars/all/vault.yml.pre-shared` (and its old helper
+   in. A machine that had its own encrypted vault keeps it as `secrets/vault.yml.pre-shared` (and its old helper
    as `scripts/vault-pass.sh.pre-shared`): read it with
-   `.venv/bin/ansible-vault view --vault-password-file scripts/vault-pass.sh.pre-shared group_vars/all/vault.yml.pre-shared`
+   `.venv/bin/ansible-vault view --vault-password-file scripts/vault-pass.sh.pre-shared secrets/vault.yml.pre-shared`
    (the make wrapper refuses that option on purpose), move any values only it has with `make vault-edit`, then delete
    both files. A machine can open the vault only with keys it has seen: plug in each other enrolled key once and run
    `make vault-add-key`, which records it here and changes nothing in the repository.

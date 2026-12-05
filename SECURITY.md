@@ -11,7 +11,7 @@ Do not open a public issue for security vulnerabilities.
 
 This is a personal workstation provisioning playbook. Security-relevant areas:
 
-- **Ansible Vault** — secrets template in `group_vars/all/vault.yml` (encrypt after populating)
+- **Ansible Vault** — secrets template in `secrets/vault.yml` (encrypt after populating)
 - **SSH key management** — YubiKey FIDO2 key deployment, post-quantum key exchange
 - **System hardening** — the defaults are in `roles/system/defaults/main.yml`; highlights: firewalld drop zone, sysctl hardening set,
   auditd (immutable rules, user persistence monitoring), kernel lockdown, SELinux enforcing, USBGuard, crypto policy `DEFAULT:NO-SHA1`,
@@ -212,7 +212,8 @@ The wrapper (`VERIFY_AND_RUN` in the Makefile):
   names, and magic variables `-e` would override, such as `inventory_hostname`, `group_names` and `omit`
 - canonicalizes abbreviated long options before scanning
 - turns shell tracing off and clears `BASH_XTRACEFD`, `PS4`, `SHELLOPTS`, `BASHOPTS` and 90+ other environment variables
-  (`ANSIBLE_*`, `LD_*`, `PYTHON*`, `GIT_*`, Go, container and registry variables), pins `ANSIBLE_VAULT_PASSWORD_FILE`, and checks `HOME`
+  (`ANSIBLE_*`, `LD_*`, `PYTHON*`, `GIT_*`, Go, container and registry variables), selects the pinned vault helper only for secret tasks
+  (and wrapped `ansible-vault`), and checks `HOME`
 - runs `scripts/verify-collections.sh` before exec
 
 Pre-flight reads `config.yml` once (slurp) and sets its values with `set_fact` (precedence 19, above inventory, `ansible.cfg`,
@@ -221,7 +222,7 @@ values are data, not templates. The dev container play (Play 3) reuses that dict
 distrobox validators on the values it provisions with. Before that, `common/tasks/config_ssti_guard.yml` (`scripts/parse-config.py
 --policy`) rejects keys that change what runs or how: `ansible_*` (`ansible_python_interpreter`, `ansible_become_exe`, ...), every
 underscore-prefixed internal key, magic variables such as `omit`, facts Play 0 sets before the load (`real_user_home`, ...), the wrapper's
-`_protected_keys` except `rollout_enable`, and names mapped from `vault_*` values (derived from `group_vars/all` and the role defaults).
+`_protected_keys` except `rollout_enable`, and names mapped from `vault_*` values (reserved in the shared `scripts/secret-vars.json` mapping).
 It also rejects C0 and C1 control characters (tab and newline included), DEL and U+2028/U+2029 in every key and value: a NUL reaches
 `/etc/sysctl.d`, where systemd reads it as a line break. `default.config.yml` is loaded by absolute path, and pre-flight refuses to run
 while a copy of either file exists in `vars/`, `common/tasks/` or `common/tasks/vars/` (Ansible's relative include search tries those
@@ -262,7 +263,7 @@ plugin there is imported as soon as templating starts. So before it starts `ansi
 - **Always refused**, because `git status` hides them: gitignored files outside the allowlist below, skip-worktree or assume-unchanged
   flags on anything but `vault.yml`, and tracked byte code. `vault.yml` itself must be the committed stub byte for byte, or one whole
   Ansible Vault file (an optional BOM and leading whitespace, a `$ANSIBLE_VAULT;1.1` or `1.2;AES256` header, then only hex lines):
-  plaintext beside the encrypted vault, inline `!vault` values included, would load like any `group_vars` file, so it is refused
+  plaintext beside the encrypted vault, inline `!vault` values included, could escape whole-file protection, so it is refused
   whatever its skip-worktree bit says. Untracked `__pycache__` directories are deleted (Python would run a `.pyc`
   whose header matches the source; a cache is never needed), a symlinked one is refused, and `PYTHONDONTWRITEBYTECODE` keeps new ones
   from being written.
@@ -507,6 +508,9 @@ lockdown activates. Both protections are needed.
 
 ## Vault Security
 
+- `secrets/vault.yml` is outside inventory discovery. Play 0 loads and validates it only for selected `secret` tasks.
+  `NOKEY=1` skips those tasks without a password helper; non-secret chunks run keyless automatically. Secrets still need the key.
+  `make vault-edit` is unchanged.
 - Vault ships as a plaintext stub (`vault_placeholder`); `make vault-init` encrypts it with the SSH keys from `make ssh-keys`
   (`make vault-edit` for later changes)
 - The production vault password is derived from YubiKey HMAC-SHA1 challenge-response
@@ -537,8 +541,8 @@ make ssh-keys && make vault-init
 ```
 
 With skip-worktree set, a pull that changes the committed stub aborts ("would be overwritten"); nothing is lost. To take it:
-copy `group_vars/all/vault.yml` aside, `git update-index --no-skip-worktree group_vars/all/vault.yml`,
-`git checkout -- group_vars/all/vault.yml`, pull, `git update-index --skip-worktree group_vars/all/vault.yml`, then copy the
+copy `secrets/vault.yml` aside, `git update-index --no-skip-worktree secrets/vault.yml`,
+`git checkout -- secrets/vault.yml`, pull, `git update-index --skip-worktree secrets/vault.yml`, then copy the
 encrypted file back (in that order, so the encrypted vault is never a stageable change).
 
 ### Lost or Compromised YubiKey
@@ -555,7 +559,7 @@ per-machine HMAC-SHA1 vault.
    password and refuses to continue until you answer y that it is saved in your password manager (it cannot verify that).
 
 The HMAC secret cannot be read back from a YubiKey and the script never displays it, so a replacement key cannot be cloned afterwards.
-To rotate to new keys, decrypt with a surviving key (`ansible-vault decrypt group_vars/all/vault.yml`) or the saved password (below),
+To rotate to new keys, decrypt with a surviving key (`ansible-vault decrypt secrets/vault.yml`) or the saved password (below),
 re-run `make setup-yubikeys` (which generates a new secret and so changes the vault password), update the SSH keys (below) in the
 decrypted file, then re-encrypt it with `make vault-init`. (`rekey` needs an encrypted file and fails on plaintext.) Adding a backup
 YubiKey later is the same procedure with every key.
@@ -582,8 +586,8 @@ YubiKey later is the same procedure with every key.
 3. Call `ansible-vault` directly. Do not use `make vault-*`, because the wrapper pins `scripts/vault-pass.sh`:
 
    ```bash
-   ansible-vault view --vault-password-file "$tmp/vault-pass-temp.sh" group_vars/all/vault.yml
-   ansible-vault decrypt --vault-password-file "$tmp/vault-pass-temp.sh" group_vars/all/vault.yml
+   ansible-vault view --vault-password-file "$tmp/vault-pass-temp.sh" secrets/vault.yml
+   ansible-vault decrypt --vault-password-file "$tmp/vault-pass-temp.sh" secrets/vault.yml
    ```
 
    After `decrypt`, program the replacement key with `make setup-yubikeys`, update the SSH keys (Replacing SSH keys above) and
@@ -591,8 +595,8 @@ YubiKey later is the same procedure with every key.
 
 4. Shred the temporary script and unset the variable: `shred -u "$tmp/vault-pass-temp.sh"; rmdir "$tmp"; unset VAULT_PASS`
 
-**No YubiKey and no saved password** — the vault is permanently inaccessible. Re-create the secrets, replace `group_vars/all/vault.yml`
-with the stub (`git show HEAD:group_vars/all/vault.yml > group_vars/all/vault.yml`), move the lost keys' `~/.ssh/id_ed25519_sk*`
+**No YubiKey and no saved password** — the vault is permanently inaccessible. Re-create the secrets, replace `secrets/vault.yml`
+with the stub (`git show HEAD:secrets/vault.yml > secrets/vault.yml`), move the lost keys' `~/.ssh/id_ed25519_sk*`
 files aside (`vault-init` would fill them in), then run `make setup-yubikeys`, `make ssh-keys` and `make vault-init`.
 
 ## Internal SSH Git Host Setup

@@ -431,5 +431,6 @@ claude_deny_write_only:
 # Work profile only by default, so a personal machine that shares the vault stays off Red Hat's Jira unless its
 # config.yml names a site. Another site: set it in config.yml; '' turns the login and its smoke check off.
 acli_site: "{{ 'redhat.atlassian.net' if profile | default('work') == 'work' else '' }}"
+acli_login_enabled: true  # false disables acli token use and stale-marker cleanup
 acli_email: "{{ dotfiles_user_email_work | default('') }}"
 acli_products: [jira]  # confluence works with the same token

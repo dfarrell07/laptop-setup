@@ -3,7 +3,7 @@
 [user]
 	name = {{ dotfiles_user_name | trim | regex_replace('[\r\n].*', '') }}
 	email = {{ (dotfiles_user_email_work if profile == 'work' else dotfiles_user_email_personal) | regex_replace('[\r\n].*', '') }}
-{% if ssh_signing_key_pub | trim | length > 0 %}
+{% if _dotfiles_signing_ready | default(false) | bool %}
 	signingkey = ~/.ssh/{{ ssh_signing_key_basename }}.pub
 
 [commit]
@@ -20,7 +20,7 @@
 	sort = -committerdate
 
 [tag]
-{% if ssh_signing_key_pub | trim | length > 0 %}
+{% if _dotfiles_signing_ready | default(false) | bool %}
 	gpgsign = true
 {% endif %}
 	sort = -version:refname

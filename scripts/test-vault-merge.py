@@ -35,7 +35,7 @@ REGISTRY = {'registry': 'registry.example.test:5000', 'username': 'private-user@
 
 @unittest.skipUnless(VAULT_BIN.exists(), 'no dev venv (make bootstrap)')
 class VaultMerge(unittest.TestCase):
-    VAULT = 'group_vars/all/vault.yml'
+    VAULT = 'secrets/vault.yml'
 
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())

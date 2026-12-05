@@ -51,6 +51,7 @@ class PrePushTests(unittest.TestCase):
         helper.parent.mkdir()
         shutil.copy2(HOOK.parent.parent / "scripts/gpg-policy.sh", helper)
         shutil.copy2(HOOK.parent.parent / "scripts/verify-vault-stub.py", helper.with_name("verify-vault-stub.py"))
+        shutil.copy2(HOOK.parent.parent / "scripts/verify-vault-history.py", helper.with_name("verify-vault-history.py"))
         self.base = self.git("rev-parse", "HEAD").strip()
         self.git("update-ref", "refs/remotes/origin/main", self.base)
 
@@ -163,6 +164,98 @@ class PrePushTests(unittest.TestCase):
         self.git("rm", "-q", "vault.yml")
         self.git("-c", "commit.gpgsign=false", "commit", "-qsm", "Remove vault")
         result = self.run_hook([self.update(self.git("rev-parse", "HEAD").strip())])
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_canonical_vault_ciphertext_in_earlier_commit_is_rejected_without_helper(self):
+        from ansible.parsing.vault import VaultLib, VaultSecret
+        marker = self.root / 'decrypt-called'
+        decrypt = self.tools / 'ansible-vault'
+        decrypt.write_text('#!/bin/sh\ntouch ' + str(marker) + '\nexit 0\n')
+        decrypt.chmod(0o755)
+        (self.repo / 'scripts/vault-pass-ci.sh').write_text('#!/bin/sh\nexit 91\n')
+        for path, final in [('secrets/vault.yml', 'restore'),
+                            ('group_vars/all/vault.yml', 'delete'),
+                            ('group_vars/all/vault.yml', 'migrate')]:
+            with self.subTest(path=path, final=final):
+                self.git('reset', '--hard', self.base)
+                vault = self.repo / path
+                vault.parent.mkdir(parents=True, exist_ok=True)
+                vault.write_bytes(VaultLib([('default', VaultSecret(b'fixture-password'))]).encrypt(
+                    b'vault_test_token: fixture-value\n'))
+                self.git('add', path)
+                bad = self.commit()
+                if final == 'restore':
+                    vault.write_text('vault_placeholder: encrypt-me\n')
+                    self.git('add', path)
+                else:
+                    self.git('rm', '-q', path)
+                    if final == 'migrate':
+                        replacement = self.repo / 'secrets/vault.yml'
+                        replacement.parent.mkdir(parents=True, exist_ok=True)
+                        replacement.write_text('vault_placeholder: encrypt-me\n')
+                        self.git('add', 'secrets/vault.yml')
+                tip = self.commit(filename='restored.txt')
+                result = self.run_hook([self.update(tip)])
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertIn(path + '@' + bad[:12], result.stderr)
+                self.assertIn('stub', result.stderr)
+                self.assertFalse(marker.exists())
+
+    def test_ci_checks_each_pr_commit_with_shared_history_verifier(self):
+        import yaml
+        workflow = yaml.safe_load((HOOK.parent.parent / '.github/workflows/linting.yml').read_text())
+        steps = [step for job in workflow['jobs'].values() for step in job.get('steps', [])]
+        step = next(step for step in steps if step.get('name') == 'Vault Encryption Check — Ensure vault files are encrypted')
+        self.assertIn('pull_request.base.sha', step['env']['VAULT_HISTORY_BASE'])
+        self.assertIn('pull_request.head.sha', step['env']['VAULT_HISTORY_HEAD'])
+        # Execute CI's exact range selection and shared verifier; later worktree
+        # checks are separate from this history regression.
+        run = step['run'].split('          if [ -L secrets ]')[0]
+        run = run.split('if [ -L secrets ]')[0] + '\nexit "$failed"\n'
+        for path, final in [('secrets/vault.yml', 'restore'),
+                            ('group_vars/all/vault.yml', 'delete'),
+                            ('group_vars/all/vault.yml', 'migrate')]:
+            with self.subTest(path=path, final=final):
+                self.git('reset', '--hard', self.base)
+                vault = self.repo / path
+                vault.parent.mkdir(parents=True, exist_ok=True)
+                vault.write_text('$ANSIBLE_VAULT;1.1;AES256\n616263\n')
+                self.git('add', path)
+                bad = self.commit()
+                # A commit that inherits the bad blob must also fail.
+                inherited = self.commit(filename='inherits.txt')
+                if final == 'restore':
+                    vault.write_text('vault_placeholder: encrypt-me\n')
+                    self.git('add', path)
+                else:
+                    self.git('rm', '-q', path)
+                    if final == 'migrate':
+                        replacement = self.repo / 'secrets/vault.yml'
+                        replacement.parent.mkdir(parents=True, exist_ok=True)
+                        replacement.write_text('vault_placeholder: encrypt-me\n')
+                        self.git('add', 'secrets/vault.yml')
+                tip = self.commit(filename='restores.txt')
+                env = dict(self.env, VAULT_HISTORY_BASE=self.base, VAULT_HISTORY_HEAD=tip, RUNNER_TEMP=str(self.root))
+                result = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', run], cwd=self.repo, env=env,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(path + '@' + bad[:12], result.stderr)
+                self.assertIn(path + '@' + inherited[:12], result.stderr)
+                good = subprocess.run(['python3', '-I', str(self.repo / 'scripts/verify-vault-history.py')],
+                                      input=tip + '\n', cwd=self.repo, env=env, capture_output=True, text=True)
+                self.assertEqual(good.returncode, 0, good.stderr)
+
+    def test_history_accepts_stub_or_absence_at_both_canonical_paths(self):
+        tips = [self.base]
+        for path in ('group_vars/all/vault.yml', 'secrets/vault.yml'):
+            vault = self.repo / path
+            vault.parent.mkdir(parents=True, exist_ok=True)
+            vault.write_text('vault_placeholder: encrypt-me\n')
+            self.git('add', path)
+            tips.append(self.commit(filename=path + '.txt'))
+        result = subprocess.run(['python3', '-I', str(self.repo / 'scripts/verify-vault-history.py')],
+                                input='\n'.join(tips) + '\n', cwd=self.repo, env=self.env,
+                                capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_secret_scanner_failure_blocks_push(self):

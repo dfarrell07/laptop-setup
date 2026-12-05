@@ -53,23 +53,8 @@
       (e.g. '*.redhat.com') or literal private owners; only literals and '*' globs are supported.
     quiet: true
 
-# Deferred (not failed) while the vault is the empty stub; 'make container' completes it once the
-# vault is populated. Play 3 asserts non-empty vault_ssh_auth_key(_pub) (site.yml vault healthcheck)
-# although provisioning reads neither; defer here instead of failing that play.
-- name: Defer container provisioning until vault SSH keys exist
-  when:
-    - not (_pf_is_molecule | default(false))
-    - (vault_ssh_auth_key | default('') | length == 0) or (vault_ssh_auth_key_pub | default('') | length == 0)
-  block:
-    - name: Notice — container provisioning deferred
-      ansible.builtin.debug:
-        msg: >-
-          NOTICE: skipping dev container provisioning — vault_ssh_auth_key(_pub) is empty.
-          Run 'make setup-yubikeys', 'make ssh-keys', 'make vault-init', then 'make container'.
-          (Or set distrobox_enabled: false in config.yml to stop this notice.)
-
-    - name: End the distrobox role for this run
-      ansible.builtin.meta: end_role
+# Play 0 checks actual authorized_keys before any host or container provisioning.
+# Container setup uses the deployed SSH client and does not consume the vault.
 
 # --- Detect container tool ---
 - name: Warn when container_release overrides but digest may be stale

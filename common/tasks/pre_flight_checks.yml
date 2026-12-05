@@ -95,7 +95,27 @@
           Impact: machine appears fully provisioned but carries no OS hardening.
           Fix: run make all on a bare-metal host, VM, or WSL target — not from inside a container.
 
+    - name: SECURITY — Reject symlinks in the secrets vault path before reading it
+      vars:
+        _pf_secret_vault_dir: "{{ common_project_root | default(playbook_dir) }}/secrets"
+        _pf_secret_vault_file: "{{ _pf_secret_vault_dir }}/vault.yml"
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop:
+        - "{{ _pf_secret_vault_dir }}"
+        - "{{ _pf_secret_vault_file }}"
+      register: _pf_secret_vault_path
+
+    - name: Assert secrets vault path contains no symlinks
+      ansible.builtin.assert:
+        that:
+          - not (item.stat.islnk | default(false))
+        fail_msg: "SECURITY: secrets/vault.yml and its parent must not be symlinks ({{ item.item }})."
+      loop: "{{ _pf_secret_vault_path.results }}"
+
     - name: SECURITY CRITICAL — Block vault.yml encryption with weak vault-pass.sh stub
+      when: "'secret' not in (ansible_skip_tags | default([]))"
       block:
         - name: Check if vault-pass.sh contains hardcoded CHANGE_ME placeholder
           ansible.builtin.slurp:
@@ -106,7 +126,7 @@
 
         - name: Check if vault.yml exists and may be plaintext
           ansible.builtin.slurp:
-            src: "{{ playbook_dir }}/group_vars/all/vault.yml"
+            src: "{{ common_project_root | default(playbook_dir) }}/secrets/vault.yml"
           register: _pf_vault_yml
           failed_when: false
           no_log: true
@@ -117,9 +137,9 @@
               - _pf_vault_pass_sh.content is defined
               - _pf_vault_yml.content is defined
             fail_msg: >-
-              SECURITY: could not read scripts/vault-pass.sh or group_vars/all/vault.yml
+              SECURITY: could not read scripts/vault-pass.sh or secrets/vault.yml
               (slurp failed), so the CHANGE_ME stub / plaintext vault checks cannot run.
-              group_vars/all/vault.yml ships in this repo; scripts/vault-pass.sh is gitignored and is
+              secrets/vault.yml ships in this repo; scripts/vault-pass.sh is gitignored and is
               created by make bootstrap (CI stub) or make setup-yubikeys. Restore the missing one and re-run.
               vault-pass.sh: {{ _pf_vault_pass_sh.msg | default('ok') }};
               vault.yml: {{ _pf_vault_yml.msg | default('ok') }}
@@ -145,9 +165,9 @@
               Input: scripts/vault-pass.sh is the CHANGE_ME stub or the CI dummy script.
               Mechanism: ansible-vault uses vault-pass.sh output as the encryption key; the
               'CHANGE_ME' placeholder produces a trivially guessable key.
-              Example: echo CHANGE_ME | ansible-vault decrypt group_vars/all/vault.yml decrypts all secrets.
+              Example: echo CHANGE_ME | ansible-vault decrypt secrets/vault.yml decrypts all secrets.
               Impact: all vault secrets (SSH keys, git keys, registry tokens, GRUB hash) are exposed.
-              Fix: decrypt it with the stub first ('ansible-vault decrypt group_vars/all/vault.yml';
+              Fix: decrypt it with the stub first ('ansible-vault decrypt secrets/vault.yml';
               make setup-yubikeys refuses an encrypted vault), run 'make setup-yubikeys' to replace the stub with
               YubiKey HMAC-SHA1 vault-pass.sh, then 'make ssh-keys' (if not done) and re-encrypt: 'make vault-init'.
               See SECURITY.md for manual vault-pass.sh setup.
@@ -158,14 +178,18 @@
           ansible.builtin.stat:
             path: "{{ playbook_dir }}/scripts/vault-pass.sh"
           register: _pf_stat_vault_pass
+          when: "'secret' not in (ansible_skip_tags | default([]))"
 
         - name: Stat vault.yml
           ansible.builtin.stat:
-            path: "{{ playbook_dir }}/group_vars/all/vault.yml"
+            path: "{{ common_project_root | default(playbook_dir) }}/secrets/vault.yml"
+            follow: false
           register: _pf_stat_vault_yml
 
         - name: Assert vault-pass.sh is mode 0700
-          when: _pf_stat_vault_pass.stat.exists
+          when:
+            - "'secret' not in (ansible_skip_tags | default([]))"
+            - _pf_stat_vault_pass.stat.exists
           ansible.builtin.assert:
             that:
               - _pf_stat_vault_pass.stat.mode == '0700'
@@ -180,9 +204,9 @@
             that:
               - _pf_stat_vault_yml.stat.mode == '0600'
             fail_msg: >-
-              SECURITY: group_vars/all/vault.yml has mode {{ _pf_stat_vault_yml.stat.mode }}, expected 0600.
+              SECURITY: secrets/vault.yml has mode {{ _pf_stat_vault_yml.stat.mode }}, expected 0600.
               Mode 0600 limits read access to the owner only.
-              Restrict it: chmod 0600 group_vars/all/vault.yml.
+              Restrict it: chmod 0600 secrets/vault.yml.
 
     - name: Assert ssh_port in config.yml is a plain decimal port number (sshd injection guard)
       vars:
@@ -664,77 +688,3 @@
               Got: '{{ desktop_environment }}'.
               {% if desktop_environment == 'CHANGE_ME' %}This is the CHANGE_ME sentinel — set sway, i3 or gnome (Linux),
               or aerospace (macOS), in config.yml.{% else %}Check config.yml for typos.{% endif %}
-
-    - name: Read existing authorized_keys for an ed25519 bootstrap key
-      when:
-        - is_linux
-      ansible.builtin.slurp:
-        src: "{{ real_user_home | trim }}/.ssh/authorized_keys"
-      register: _pf_authorized_keys
-      failed_when: false
-
-    - name: Determine whether hardened sshd will accept any key
-      when:
-        - is_linux
-      ansible.builtin.set_fact:
-        # Fix option 2 below: a pre-existing ed25519/FIDO2 key keeps SSH usable after hardening
-        # The vault key counts only when this run deploys it (a --tags common,system run does not).
-        _pf_ssh_login_ok: >-
-          {{ ((ssh_auth_key_pub | default('') | trim | regex_search('^(sk-)?ssh-ed25519') is not none)
-              and ('all' in ansible_run_tags or ansible_run_tags | intersect(['ssh', 'ssh_authorized_keys']) | length > 0))
-             or ((_pf_authorized_keys.content | default('') | b64decode).splitlines()
-                 | select('match', '^\s*((?:[^\s"#]|"(?:[^"\\]|\\.)*")+\s+)?(ssh-ed25519|sk-ssh-ed25519@openssh\.com)\s+\S')
-                 | list | length > 0) }}
-
-    # At the console a keyless sshd only means "no remote SSH yet"; over SSH it strands the session.
-    - name: Notice — no SSH login key yet (console run)
-      when:
-        - is_linux
-        - not (_pf_ssh_login_ok | bool)
-        - lookup('env', 'SSH_CONNECTION') | length == 0
-      ansible.builtin.debug:
-        msg: >-
-          NOTICE: no ed25519/FIDO2 SSH key will be usable after this run (no ed25519/FIDO2 key in authorized_keys;
-          {{ 'the vault key is populated but this run does not deploy it - apply the ssh_authorized_keys chunk
-          (make apply CHUNK=ssh_authorized_keys)'
-          if (ssh_auth_key_pub | default('') | trim | length > 0) else 'vault empty' }}).
-          After hardening, sshd accepts no logins until one is added — console login is
-          unaffected. If the vault is empty, run 'make setup-yubikeys', 'make ssh-keys' and 'make vault-init'; then run
-          'make apply CHUNK=ssh_authorized_keys' before 'make apply CHUNK=sys_remote_access'.
-
-    - name: SECURITY CRITICAL — Block provisioning over SSH when hardening would lock the session out
-      when:
-        - is_linux
-        - lookup('env', 'SSH_CONNECTION') | length > 0
-      ansible.builtin.assert:
-        that:
-          - _pf_ssh_login_ok | bool
-        fail_msg: >-
-          SECURITY CRITICAL: SSH LOCKOUT RISK — provisioning over SSH blocked (this session would be stranded).
-          Input: ssh_auth_key_pub is {{ 'EMPTY' if (ssh_auth_key_pub | default('') | trim | length == 0)
-          else ('not an ed25519/FIDO2 key' if (ssh_auth_key_pub | trim | regex_search('^(sk-)?ssh-ed25519') is none)
-          else 'populated but this run does not deploy it (run make apply CHUNK=ssh_authorized_keys first)') }}.
-          Mechanism: SSHD hardening applies PasswordAuthentication no + SSH port {{ ssh_port | default(722) }}
-          + PubkeyAcceptedAlgorithms restricts to ed25519 variants only.
-          Impact: After reboot, SSH login impossible — no password auth, existing RSA keys rejected,
-          non-standard port. Physical console access required to recover.
-
-          REQUIRED FIX (choose ONE):
-
-          1. Populate vault.yml BEFORE provisioning (RECOMMENDED):
-             a. Run: make setup-yubikeys
-             b. Run: make ssh-keys, then make vault-init
-             c. Run: make all
-
-          2. Bootstrap at local console (temporary workaround):
-             a. Generate ed25519 key: ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_local
-             b. Replace authorized_keys: cat ~/.ssh/id_ed25519_local.pub > ~/.ssh/authorized_keys
-             c. Run: make all (at console, NOT over SSH)
-             d. Reboot (SSH will work with ed25519 key on port {{ ssh_port | default(722) }})
-             e. Later: populate vault and re-provision to replace bootstrap key
-
-          Current state:
-          - ssh_auth_key_pub: {{ 'EMPTY' if (ssh_auth_key_pub | default('') | trim | length == 0) else 'POPULATED' }}
-          - ssh_port: {{ ssh_port | default(722) }}
-          - PasswordAuthentication will be: no
-          - PubkeyAcceptedAlgorithms will be: {{ ssh_pubkey_accepted_algorithms | default(['ssh-ed25519*']) | join(',') }}

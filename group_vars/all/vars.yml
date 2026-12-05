@@ -1,28 +1,8 @@
 ---
 packages_bpfman_enabled: false  # shared opt-in flag; also used before the packages role
-# Indirection layer between vault secrets and role variables.
-# Roles reference these; vault_ prefixed variables come from vault.yml.
-
 # Replaces DEFAULT_MANAGED_STR (removed in ansible-core 2.23); all templates use {{ ansible_managed }}
 ansible_managed: 'Ansible managed — do not edit'
 
-# SSH keys (deployed by ssh role when vault is populated)
-ssh_auth_key: "{{ vault_ssh_auth_key | default('') }}"
-# One public key per line (backup YubiKeys after the first); blank and # lines dropped.
-ssh_auth_key_pub: "{{ (vault_ssh_auth_key_pub | default('', true)).splitlines() | map('trim') | reject('match', '^(#|$)') | join('\n') }}"
-# Not overridable in config.yml (pre-flight rejects it): key files are deployed only from the vault,
-# so an override would enable git signing with no key.
-ssh_signing_key: "{{ vault_ssh_signing_key | default('') }}"
-ssh_signing_key_pub: "{{ vault_ssh_signing_key_pub | default('') | trim }}"
-
-# Red Hat internal git key
-rh_git_key: "{{ vault_rh_git_key | default('') }}"
-
-# Notes repo transcrypt password
-notes_transcrypt_password: "{{ vault_notes_transcrypt_password | default('') }}"
-
-# Codex API key for the work Codex home (owork); passed to `codex login --with-api-key` on stdin only
-codex_api_key: "{{ vault_codex_api_key | default('') }}"
 # The personal2 accounts (cper2's ~/.claude-per2, oper2's ~/.codex-personal2, gper2's ~/.gemini-per2 on Linux) are
 # another person's: set up on personal machines only. pre_flight_checks refuses turning one on for profile: work, and
 # there the agents chunk deletes their homes (roles/claude/tasks/personal2_remove.yml). Fallback copies in the
@@ -37,13 +17,6 @@ codex_personal2_enabled: "{{ profile | default('work') == 'personal' }}"
 agent_work_orgs: []
 agent_personal_owners: "{{ [dotfiles_github_user] if dotfiles_github_user | default('CHANGE_ME') != 'CHANGE_ME' else [] }}"
 
-# Atlassian API token for acli (Jira; any profile with acli_site set); passed to `acli <product> auth login --token` on stdin only
-acli_api_token: "{{ vault_acli_api_token | default('') }}"
-
-# GRUB bootloader password hash
-system_grub_password_hash: "{{ vault_grub_password_hash | default('') }}"
-
-registry_tokens: "{{ vault_registry_tokens | default([]) }}"
 
 # CSB / OS detection baselines — csb_detect.yml overrides on Linux via set_fact at runtime;
 # macOS values depend on a separate fact-computation step in pre-flight.yml
@@ -79,6 +52,17 @@ proxy_url: ''           # runtime set_fact in csb_detect.yml, handed to the dev 
 # during full playbook runs via pre_flight_checks.yml include_vars).
 packages_install_binaries: true  # fallback copies in packages/claude/codex/distrobox defaults; add one per new consumer
 profile: work  # fallback copies in dotfiles/packages/repos_dnf/system/git_repos/claude/ssh defaults; add a fallback for new consuming roles
+
+# Explicit gates for optional secret consumers; mirrored in role defaults for standalone runs.
+ssh_rh_git_key_enabled: true
+notes_transcrypt_enabled: true
+codex_work_login_enabled: true
+acli_login_enabled: true
+containers_registry_login_enabled: true
+# Public hosts with vault-managed credentials, used by logins.json without opening the vault.
+containers_registry_login_hosts: "{{ ['registry.redhat.io'] if profile | default('work') == 'work' else [] }}"
+drive_sync_oauth_enabled: true
+drive_sync_seed_tokens: true  # false allows first-machine browser authorization without a vault token
 
 # Feature toggle baselines (single source of truth) — eliminates | default(X) in role tasks.
 # Users override these in config.yml (higher precedence via set_fact).
@@ -178,7 +162,7 @@ containers_registries: >-
 
 # macOS podman machine: the containers role creates it; the dotfiles zshenv points DOCKER_HOST at its API socket.
 containers_macos_machine_name: podman-machine-default
-# Vault registries (registry_tokens) that root inside the macOS podman machine logs in to, for rootful pulls and
+# Vault-managed registries that root inside the macOS podman machine logs in to, for rootful pulls and
 # builds in the VM (containers role); logins checks registry.redhat.io there. Work by default; a personal Mac that
 # builds Red Hat images opts in from config.yml.
 containers_macos_machine_registries: "{{ ['registry.redhat.io'] if profile | default('work') == 'work' else [] }}"

@@ -933,10 +933,10 @@
   ansible.builtin.include_tasks:
     file: acli.yml
     apply:
-      tags: [acli]
-  tags: [acli]  # make acli-login runs only these
+      tags: [acli, secret]
+  tags: [acli, secret]  # make acli-login runs only these
   when:
-    - acli_api_token | default('') | length > 0
+    - acli_login_enabled | bool
     - acli_site | default('') | length > 0
 
 # acli.yml writes this marker (no secret) while the vault holds a token; without a token or a site a stale one would
@@ -947,8 +947,7 @@
     state: absent
   tags: [acli]
   when: >-
-    acli_api_token | default('') | length == 0
-    or acli_site | default('') | length == 0
+    not (acli_login_enabled | bool) or acli_site | default('') | length == 0
 
 - name: Browser tools for agents (docs/chrome.md)
   ansible.builtin.include_tasks: browser.yml

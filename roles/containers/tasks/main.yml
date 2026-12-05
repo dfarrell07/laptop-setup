@@ -97,7 +97,7 @@
 - name: Stat auth.json
   ansible.builtin.stat:
     path: "{{ containers_auth_file }}"
-  register: containers_auth_stat
+  register: _containers_auth_stat
   when: is_linux
 
 - name: Set auth.json permissions if exists
@@ -106,24 +106,27 @@
     mode: "0600"
   when:
     - is_linux
-    - containers_auth_stat.stat.exists | default(false)
+    - _containers_auth_stat.stat.exists | default(false)
 
 - name: Check vault registry pre-auth status
+  tags: [secret]
   ansible.builtin.command:
     argv: ["podman", "login", "--authfile", "{{ containers_auth_file }}", "--get-login", "{{ item.registry }}"]
-  loop: "{{ registry_tokens }}"
+  loop: "{{ _secrets.vault_registry_tokens | default([]) }}"
   loop_control:
     label: "{{ item.registry }}"
   no_log: true
-  register: containers_vault_pre_auth
+  register: _containers_vault_pre_auth
   changed_when: false
   failed_when: false  # intentional: rc!=0 = not yet logged in (expected on unauthenticated host); auth task + Warn verify success
   check_mode: false  # read-only probe — must run in check mode
   when:
     - is_linux
-    - registry_tokens | length > 0
+    - containers_registry_login_enabled | bool
+    - _secrets.vault_registry_tokens | default([]) | length > 0
 
 - name: Authenticate to container registries from vault
+  tags: [secret]
   ansible.builtin.command:
     argv:
       - podman
@@ -137,7 +140,7 @@
     stdin: "{{ item.item.token }}"
   timeout: 60
   register: _vault_login_result
-  loop: "{{ containers_vault_pre_auth.results | default([]) }}"
+  loop: "{{ _containers_vault_pre_auth.results | default([]) }}"
   loop_control:
     label: "{{ item.item.registry }}"
   no_log: true
@@ -148,51 +151,58 @@
   failed_when: false
   when:
     - is_linux
-    - registry_tokens | length > 0
+    - containers_registry_login_enabled | bool
+    - _secrets.vault_registry_tokens | default([]) | length > 0
     # re-login if: not currently authenticated (rc!=0) or logged in as wrong user (stdout != username)
     - item.rc != 0 or (item.stdout | trim) != item.item.username
 
 - name: Check registry auth status after vault login
+  tags: [secret]
   ansible.builtin.command:
     argv: ["podman", "login", "--authfile", "{{ containers_auth_file }}", "--get-login", "{{ item.registry }}"]
-  loop: "{{ registry_tokens }}"
+  loop: "{{ _secrets.vault_registry_tokens | default([]) }}"
   loop_control:
     label: "{{ item.registry }}"
   no_log: true
-  register: containers_vault_auth_status
+  register: _containers_vault_auth_status
   changed_when: false
   failed_when: false  # intentional: rc!=0 = registry not authenticated; Warn task verifies and surfaces
   check_mode: false  # read-only probe — must run in check mode
   when:
     - is_linux
-    - registry_tokens | length > 0
+    - containers_registry_login_enabled | bool
+    - _secrets.vault_registry_tokens | default([]) | length > 0
 
 - name: Warn if vault registry login did not persist credentials
+  tags: [secret]
   ansible.builtin.debug:
     msg: >-
       WARNING: vault registry auth for {{ item.item.registry }} is not active
       (podman login --get-login returned rc={{ item.rc }}).
       If login was attempted, credentials may not have persisted; check
       vault_registry_tokens username/token and registry reachability.
-  loop: "{{ containers_vault_auth_status.results | default([]) }}"
+  loop: "{{ _containers_vault_auth_status.results | default([]) }}"
   loop_control:
     label: "{{ item.item.registry | default('unknown') }}"
   no_log: true
   when:
     - is_linux
-    - registry_tokens | length > 0
+    - containers_registry_login_enabled | bool
+    - _secrets.vault_registry_tokens | default([]) | length > 0
     - not ansible_check_mode
     - item.rc != 0 or (item.stdout | trim) != item.item.username
 
 - name: Set auth.json permissions after vault auth
+  tags: [secret]
   ansible.builtin.file:
     path: "{{ containers_auth_file }}"
     mode: "0600"
   when:
     - is_linux
-    - registry_tokens | length > 0
+    - containers_registry_login_enabled | bool
+    - _secrets.vault_registry_tokens | default([]) | length > 0
     - >-
-      (containers_vault_auth_status.results | default([]) |
+      (_containers_vault_auth_status.results | default([]) |
       selectattr('rc', 'equalto', 0) | list | length > 0)
 
 - name: Link Docker registry config
@@ -205,12 +215,12 @@
   ansible.builtin.command:
     argv: ["podman", "login", "--authfile", "{{ containers_auth_file }}", "--get-login", "{{ item }}"]
   vars:
-    _vault_registries: "{{ registry_tokens | map(attribute='registry') | list }}"
+    _vault_registries: "{{ containers_registry_login_hosts if containers_registry_login_enabled | bool else [] }}"
     _check_registries: "{{ (containers_registries + containers_registries_extra) | unique | reject('in', _vault_registries) | list }}"
   loop: "{{ _check_registries }}"
   loop_control:
     label: "{{ item }}"
-  register: containers_auth_status
+  register: _containers_auth_status
   changed_when: false
   failed_when: false  # intentional: rc!=0 = not yet authenticated; Report task surfaces unauthenticated registries
   check_mode: false  # read-only probe — must run in check mode
@@ -221,7 +231,7 @@
     msg: >-
       Registry {{ item.item }} not authenticated.
       Run: podman login --authfile {{ containers_auth_file }} {{ item.item }}
-  loop: "{{ containers_auth_status.results | default([]) }}"
+  loop: "{{ _containers_auth_status.results | default([]) }}"
   loop_control:
     label: "{{ item.item | default('unknown') }}"
   when:

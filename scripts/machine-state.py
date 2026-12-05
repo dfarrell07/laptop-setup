@@ -5,7 +5,7 @@ Published stamp interface under ${XDG_STATE_HOME:-~/.local/state}/laptop-setup/a
 {"schema":1, "chunk":str, "last_success":STAMP|null, "last_attempt":STAMP}.
 STAMP = {"time":UTC YYYY-MM-DDTHH:MM:SSZ, "sha":str, "dirty_tree":bool, "host":str,
          "os":str, "config_sha256":str|null, "ansible_core":str|null, "target":str,
-         "exit_code":int, "nosudo":bool, "covered":[str]}.
+         "exit_code":int, "nosudo":bool, "nokey":bool, "covered":[str]}.
 Started runs update last_attempt. Only exit zero with whole-chunk coverage replaces last_success.
 """
 import argparse
@@ -330,7 +330,8 @@ def write_stamps(root, directory, target, exit_code, names, wrapper_args=()):
     skips_root = 'become' in skipped or (target == 'apply' and os.environ.get('NOSUDO') == '1')
     attempt = dict(sha=repo['head'], dirty_tree=repo['dirty_tree'], host=socket.gethostname(), covered=chunks,
                    os=platform.system(), config_sha256=digest, ansible_core=ansible_version,
-                   target=target, exit_code=exit_code, nosudo=skips_root)
+                   target=target, exit_code=exit_code, nosudo=skips_root,
+                   nokey=('secret' in skipped or os.environ.get('NOKEY') == '1'))
     # Serialize the read/modify/write so a concurrent failure cannot erase a success.
     private_dir(directory)
     with locked_directory(directory / 'applied'):
@@ -531,6 +532,7 @@ def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick)
         stamp = read_json(directory / 'applied' / (name + '.json'))
         checks = {}
         pending = False
+        secret_pending = False
         checked_at = now
         if name in na:
             state, evidence, command = 'N/A', 'Linux-only chunk', ''
@@ -560,8 +562,11 @@ def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick)
             pending = bool(state != 'N/A' and success and success['nosudo'] and rollout.needs_sudo(entry, linux))
             if pending:
                 evidence += '. root tasks pending (applied with NOSUDO=1)'
+            secret_pending = bool(state != 'N/A' and success and success.get('nokey', False) and entry.get('secrets', False))
+            if secret_pending:
+                evidence += '. secret tasks pending (applied with NOKEY=1)'
         rows.append(dict(name=name, state=state, evidence=evidence, next=command, checked_at=checked_at,
-                         stamp=stamp, checks=checks, inferred=(state == 'APPLIED' and not (stamp and stamp.get('last_success'))), root_pending=pending))
+                         stamp=stamp, checks=checks, inferred=(state == 'APPLIED' and not (stamp and stamp.get('last_success'))), root_pending=pending, secret_pending=secret_pending))
     return rows
 
 
@@ -578,6 +583,9 @@ def summary_text(rows, counts):
     pending = sum(row['root_pending'] for row in rows)
     if pending:
         parts.append(f'{pending} with root tasks pending')
+    secret_pending = sum(row.get('secret_pending', False) for row in rows)
+    if secret_pending:
+        parts.append(f'{secret_pending} with secret tasks pending')
     return short_summary('laptop-setup: ' + ', '.join(parts), 145)
 
 
@@ -601,6 +609,8 @@ def label(row):
         suffix += ' (inferred from checks)'
     if row.get('root_pending'):
         suffix += ' (root tasks pending)'
+    if row.get('secret_pending'):
+        suffix += ' (secret tasks pending)'
     return row['state'] + suffix
 
 

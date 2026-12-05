@@ -61,7 +61,7 @@ def read_key(path):
     pub = public.read_text().strip()
     if '\n' in pub or not PUB_RE.match(pub):
         die(f'{public} is not a single public key line')
-    # Vault values are templated through group_vars/all/vars.yml: refuse template markers anywhere (a header line's
+    # Vault values reach trusted templates through the protected namespace: refuse template markers anywhere (a header line's
     # value, the public key's comment) and line breaks that splitlines would honour.
     for text, name in ((key, private), (pub, public)):
         if any(m in text for m in ('{{', '{%', '{#')) or set(text) & set('\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029'):

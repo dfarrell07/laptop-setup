@@ -106,27 +106,25 @@ class ConfigPolicyTests(unittest.TestCase):
 
     def vars_root(self, directory, files):
         root = Path(directory)
-        for name, text in dict({'vars.yml': 'mapped_secret: "{{ vault_mapped_secret | default(\'\') }}"\n'}, **files).items():
+        for name, text in files.items():
             (root / 'group_vars/all').mkdir(parents=True, exist_ok=True)
             (root / 'group_vars/all' / name).write_text(text)
+        (root / 'scripts').mkdir(parents=True, exist_ok=True)
+        (root / 'scripts/secret-vars.json').write_text('{"mapped_secret":"vault_mapped_secret"}')
         return root
 
-    def test_vars_files_with_ansible_tags_or_lists_still_load(self):
+    def test_vault_alias_map_is_read_from_the_shared_json(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = self.vars_root(directory, {
-                'local_repos.yml': "git_repos_local: !unsafe [{url: 'git@internal.example:a/b.git'}]\n"
-                                   "tagged: !unsafe '{{ vault_tagged }}'\n"
-                                   "secret: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  3132\n",
-                'list.yml': '- one\n- two\n', 'empty.yml': ''})
-            self.assertEqual(parser.vault_mappings(root), {'mapped_secret': {'vault_mapped_secret'}, 'tagged': {'vault_tagged'}})
+            root = self.vars_root(directory, {})
+            self.assertEqual(parser.vault_mappings(root), {'mapped_secret': {'vault_mapped_secret'}})
 
     def test_unreadable_vars_file_error_names_the_file_not_its_content(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = self.vars_root(directory, {'local_repos.yml': 'repos: [git@internal-secret-host.example:x\n  bad: {\n'})
+            root = self.vars_root(directory, {})
+            (root / 'scripts/secret-vars.json').write_text('{')
             with self.assertRaises(parser.PolicySourceError) as raised:
                 parser.vault_mappings(root)
-            self.assertIn('local_repos.yml', str(raised.exception))
-            self.assertNotIn('internal-secret-host', str(raised.exception))
+            self.assertIn('secret-vars.json', str(raised.exception))
             self.assertIsNone(raised.exception.__cause__)
 
     def test_rejects_magic_variables(self):
@@ -145,20 +143,15 @@ class ConfigPolicyTests(unittest.TestCase):
                 self.assertRejected(key + ': 0\n', repr(key))
 
     def test_rejects_every_name_mapped_from_the_vault(self):
-        for key in ['acli_api_token', 'drive_sync_client_id', 'drive_sync_client_secret', 'codex_api_key',
-                    'ssh_auth_key', 'ssh_auth_key_pub', 'ssh_signing_key', 'rh_git_key', 'registry_tokens',
-                    'notes_transcrypt_password', 'system_grub_password_hash']:
+        for key in parser.vault_mappings():
             with self.subTest(key=key):
                 self.assertRejected(key + ': x\n', repr(key))
+        self.assertEqual(self.violations('drive_sync_accounts: [owner]\n'), [])
 
-    def test_every_vault_variable_is_mapped(self):
-        """A new vault_* variable needs a mapping that the derived shadow list can see."""
-        stub = subprocess.run(['git', 'show', 'HEAD:group_vars/all/vault.yml'], cwd=ROOT,
-                              check=True, capture_output=True, text=True).stdout
-        documented = set(re.findall(r'\bvault_[A-Za-z0-9_]+', stub)) - {'vault_placeholder'}
-        self.assertIn('vault_grub_password_hash', documented)  # named in the stub's comments only
-        mapped = set().union(*parser.vault_mappings().values())
-        self.assertEqual(documented - mapped, set())
+    def test_rejects_all_vault_fields_and_namespace(self):
+        for key in ['vault_unknown_field', '_secrets']:
+            with self.subTest(key=key):
+                self.assertRejected(key + ': x\n', repr(key))
 
     def test_rejects_control_characters_in_keys_and_values(self):
         for content, needle in [
