@@ -233,7 +233,10 @@ fi
 
 # vault_encrypted is a file-only check — no YubiKey interaction needed — runs in --json mode unlike the vault script test above
 # --- Vault encryption check ---
-VAULT_FILE="$SCRIPT_DIR/../group_vars/all/vault.yml"
+# shellcheck source=scripts/vault-path.sh
+. "$SCRIPT_DIR/vault-path.sh"
+VAULT_REL=$(vault_path "$SCRIPT_DIR/..") || exit 1
+VAULT_FILE="$SCRIPT_DIR/../$VAULT_REL"
 if [[ -f "$VAULT_FILE" ]]; then
   # shellcheck disable=SC2016  # Intentional: matching literal $ANSIBLE_VAULT header
   if head -1 "$VAULT_FILE" | grep -q '^\$ANSIBLE_VAULT'; then
@@ -246,7 +249,7 @@ if [[ -f "$VAULT_FILE" ]]; then
     fi
   fi
 else
-  record "vault_encrypted" "fail" "group_vars/all/vault.yml missing — restore it with: git checkout group_vars/all/vault.yml"
+  record "vault_encrypted" "fail" "$VAULT_REL missing — restore it with: git checkout $VAULT_REL"
 fi
 
 # --- config.yml ---

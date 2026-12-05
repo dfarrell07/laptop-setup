@@ -6,7 +6,7 @@
 #   vault-pass.age  that password, encrypted with age to every enrolled YubiKey (age-plugin-yubikey, PIV)
 #   recipients      the enrolled keys' public age recipients
 #
-# group_vars/all/vault.yml stays the working copy every play and check reads; this script keeps it in step with the
+# The resolved local vault is the working copy; this script keeps it in step with the
 # shared one. scripts/vault-pass.sh becomes `age -d` of vault-pass.age (a YubiKey PIN and touch). Any enrolled key
 # opens the vault on any machine; dropping a key is a recipients change plus a new password, nothing to reprogram.
 #
@@ -15,7 +15,7 @@
 #   add-key [--no-pin]   enrol the plugged-in YubiKey (--no-pin: a spare opened by touch alone); RECIPIENT=age1...
 #                        adds a recipient enrolled elsewhere instead
 #   remove-key RECIPIENT drop a recipient and re-encrypt a NEW password (the old one stays in git history)
-#   pull                 fetch the shared vault into group_vars/all/vault.yml
+#   pull                 fetch the shared vault into the local working copy
 #   edit | view          edit (then commit and push) or view the shared vault
 #   acli-token           set vault_acli_api_token (asked for, never echoed), then commit and push
 #   drive-token ACCOUNT CONF  set vault_drive_tokens.ACCOUNT from rclone's CONF (never echoed), then commit and push
@@ -29,9 +29,13 @@ set -euo pipefail
 { set +x; } 2>/dev/null
 # git output here is shown inline (a pager would hide the prompt that follows it).
 export GIT_PAGER=cat
+# shellcheck source=scripts/vault-path.sh
+. "$(dirname "$0")/vault-path.sh"
+vault_require_standard_git_environment || exit 1
+vault_run_locked "$(dirname "$0")/.." "$@"
 cd "$(dirname "$0")/.."
-
-VAULT=group_vars/all/vault.yml
+CHECKOUT_ROOT=$(pwd -P)
+VAULT=$(vault_path) || exit 1
 PASS_SH=scripts/vault-pass.sh
 DISPATCH=scripts/verify-ansible-args.sh
 MARK='# laptop-setup shared vault helper (scripts/vault-shared.sh)'
@@ -274,12 +278,13 @@ txn_begin() {
   TXN_HEAD=$(git -C "$S" rev-parse -q --verify HEAD 2>/dev/null || true)
   local f
   for f in vault.yml vault-pass.age recipients; do [[ ! -f $S/$f ]] || cp -p "$S/$f" "$TXN_DIR/$f"; done
-  trap txn_rollback EXIT
+  trap 'txn_rollback' EXIT
   trap 'exit 130' INT TERM
 }
-txn_end() { trap - EXIT INT TERM; [[ -z ${TXN_DIR:-} ]] || rm -rf "$TXN_DIR"; TXN_DIR=''; }
+txn_end() { trap - EXIT; trap 'exit 130' INT TERM; [[ -z ${TXN_DIR:-} ]] || rm -rf "$TXN_DIR"; TXN_DIR=''; }
 txn_rollback() {
   local rc=$? f remote
+  trap - EXIT
   set +e  # the restore runs to the end even when a step in it fails (offline: ls-remote fails too)
   trap '' INT TERM  # a second Ctrl-C must not stop the restore halfway
   # Interrupted while git push was finishing: if GitHub already has the new commit, the change is done, not undone.
@@ -404,19 +409,43 @@ commit_push() {
   ok "committed and pushed: $1"
 }
 
+preserve_local() {
+  local kept=$VAULT.pre-shared tmp
+  vault_cleanup_temps "$VAULT" pre-shared || die "cannot remove abandoned preservation temp"
+  vault_no_symlinks . "$kept" || die "unsafe preservation path $kept"
+  if [[ -e $kept ]]; then
+    cmp -s "$VAULT" "$kept" || die "$kept differs from the current local vault; reconcile it before replacement"
+    chmod 600 "$kept" || die "cannot protect $kept (0600)"
+    return 0
+  fi
+  tmp=$(mktemp "$kept.XXXXXX") || die "cannot create private preservation temp"
+  if ! { cp -- "$VAULT" "$tmp" && chmod 600 "$tmp" && ln -- "$tmp" "$kept"; }; then
+    rm -f -- "$tmp"
+    die "could not preserve the current local vault at $kept"
+  fi
+  rm -f -- "$tmp" || die "could not remove preservation temp $tmp"
+}
+
 install_local() {
+  vault_cleanup_temps "$VAULT" shared || die "cannot remove abandoned shared-vault temp"
+  # Refuse before changing either the helper or the working copy when protection cannot be set.
+  git update-index --skip-worktree -- "$VAULT" || die "cannot mark $VAULT skip-worktree; shared vault not installed"
   # A shared-vault helper written by an older version of this script is brought up to date (it holds no secret).
   if active && [[ $(helper_text) != "$(cat "$PASS_SH")" ]]; then
     write_helper
     ok "scripts/vault-pass.sh updated to this version"
   fi
-  # skip-worktree first, so the encrypted vault is never a change git would stage (SECURITY.md)
-  git update-index --skip-worktree -- "$VAULT" 2>/dev/null || true
+  local updated=false tmp
   if ! cmp -s "$S/vault.yml" "$VAULT"; then
-    cp -f -- "$S/vault.yml" "$VAULT.shared.tmp" && chmod 600 "$VAULT.shared.tmp" && mv -f -- "$VAULT.shared.tmp" "$VAULT"
-    ok "$VAULT updated from the shared vault"
+    tmp=$(mktemp "$VAULT.shared.XXXXXX") || die "cannot create private shared-vault temp"
+    if ! { cp -- "$S/vault.yml" "$tmp" && chmod 600 "$tmp" && mv -f -- "$tmp" "$VAULT"; }; then
+      rm -f -- "$tmp"
+      die "could not install $VAULT from the shared vault"
+    fi
+    updated=true
   fi
-  chmod 600 "$VAULT"
+  chmod 600 "$VAULT" || die "could not protect $VAULT (0600)"
+  if $updated; then ok "$VAULT updated from the shared vault"; fi
 }
 
 prove_opens() {
@@ -617,7 +646,7 @@ cmd_init() {
   "$DISPATCH" ansible-vault rekey --new-vault-password-file "$helper" "$S/vault.yml" || die "ansible-vault rekey failed"
   write_helper
   prove_opens "$S/vault.yml"
-  [[ -e $VAULT.pre-shared ]] || { cp -p "$VAULT" "$VAULT.pre-shared" && chmod 600 "$VAULT.pre-shared"; }
+  preserve_local
   write_repo_files
   commit_push "Shared vault: initial"
   txn_end
@@ -659,8 +688,8 @@ cmd_join() {
   prove_opens_with_age
   if ! shared_helper; then
     # This machine's own vault and helper are kept once, never overwritten by a later join.
-    if is_vault "$VAULT" && ! cmp -s "$S/vault.yml" "$VAULT" && [[ ! -e $VAULT.pre-shared ]]; then
-      cp -p "$VAULT" "$VAULT.pre-shared" && chmod 600 "$VAULT.pre-shared"
+    if is_vault "$VAULT" && ! cmp -s "$S/vault.yml" "$VAULT"; then
+      preserve_local
       warn "this machine's own vault is kept as $VAULT.pre-shared: move any values only it has with make vault-edit"
     fi
     [[ ! -f $PASS_SH || -e $PASS_SH.pre-shared ]] || cp -p "$PASS_SH" "$PASS_SH.pre-shared"
@@ -710,14 +739,25 @@ publish_change() {
   install_local
 }
 
+ansible_python() {
+  local py
+  py=$(command -v python3) || py=''
+  if [[ -n $py ]] && "$py" -I -c 'import ansible' 2>/dev/null; then
+    printf '%s\n' "$py"
+  elif "$CHECKOUT_ROOT/.venv/bin/python3" -I -c 'import ansible' 2>/dev/null; then
+    printf '%s\n' "$CHECKOUT_ROOT/.venv/bin/python3"
+  else
+    die "no Python interpreter can import ansible (tried python3 on PATH and $CHECKOUT_ROOT/.venv/bin/python3); run make bootstrap in $CHECKOUT_ROOT"
+  fi
+}
+
 # make vault-signing-key: the key files into the shared vault, then published like an edit.
 cmd_signing_key() {
   cmd_pull
   check_approved
   local before py
   before=$(sha256sum "$S/vault.yml")
-  py=$(command -v python3)
-  "$py" -I -c 'import ansible' 2>/dev/null || py=.venv/bin/python3
+  py=$(ansible_python) || return 1
   local rc=0
   "$py" -I scripts/vault-set-signing-key.py "$1" "$S/vault.yml" || rc=$?
   [[ $rc != 3 ]] || return 0  # already the vault's signing key
@@ -731,8 +771,7 @@ cmd_ssh_auth_keys() {
   check_approved
   local before py
   before=$(sha256sum "$S/vault.yml")
-  py=$(command -v python3)
-  "$py" -I -c 'import ansible' 2>/dev/null || py=.venv/bin/python3
+  py=$(ansible_python) || return 1
   local rc=0
   "$py" -I scripts/vault-set-ssh-auth-keys.py "$1" "$S/vault.yml" || rc=$?
   [[ $rc != 3 ]] || return 0  # the vault already lists them
@@ -746,8 +785,7 @@ cmd_acli_token() {
   check_approved
   local before py
   before=$(sha256sum "$S/vault.yml")
-  py=$(command -v python3)
-  "$py" -I -c 'import ansible' 2>/dev/null || py=.venv/bin/python3
+  py=$(ansible_python) || return 1
   local rc=0
   "$py" -I scripts/vault-set-acli-token.py "$S/vault.yml" || rc=$?
   [[ $rc != 3 ]] || return 0  # already the vault's token
@@ -761,8 +799,7 @@ cmd_drive_token() {
   check_approved
   local before py
   before=$(sha256sum "$S/vault.yml")
-  py=$(command -v python3)
-  "$py" -I -c 'import ansible' 2>/dev/null || py=.venv/bin/python3
+  py=$(ansible_python) || return 1
   local rc=0
   "$py" -I scripts/vault-set-drive-token.py "$1" "$2" "$S/vault.yml" || rc=$?
   [[ $rc != 3 ]] || return 0  # already the vault's token
@@ -816,6 +853,9 @@ case ${1:-} in
   drive-token) shift; cmd_drive_token "${1:?usage: vault-shared.sh drive-token ACCOUNT CONF}" "${2:?usage: vault-shared.sh drive-token ACCOUNT CONF}" ;;
   view) cmd_view ;;
   status) cmd_status ;;
-  active) active ;;
+  active)
+    if ! shared_helper; then exit 3; fi
+    [[ -n $S && -f $S/vault-pass.age ]] || die "shared vault helper is installed but its sealed password is missing; restore the secrets repository, then run make vault-pull"
+    exit 0 ;;
   *) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

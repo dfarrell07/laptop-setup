@@ -101,13 +101,17 @@ class VaultModeTests(unittest.TestCase):
 class VaultInitTests(unittest.TestCase):
     """make vault-init: refuses the stub or missing keys, sets skip-worktree, encrypts the filled stub once."""
 
+    VAULT = 'group_vars/all/vault.yml'
+
     def setUp(self):
         self.repo = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.repo)
         (self.repo / 'scripts').mkdir()
-        (self.repo / 'group_vars/all').mkdir(parents=True)
+        (self.repo / self.VAULT).parent.mkdir(parents=True)
         shutil.copy(ROOT / 'scripts/vault-init.sh', self.repo / 'scripts/vault-init.sh')
-        (self.repo / 'group_vars/all/vault.yml').write_text(STUB)
+        shutil.copy(ROOT / 'scripts/vault-path.sh', self.repo / 'scripts/vault-path.sh')
+        shutil.copy(ROOT / 'scripts/vault-lock.py', self.repo / 'scripts/vault-lock.py')
+        (self.repo / self.VAULT).write_text(STUB)
         dispatch = self.repo / 'scripts/verify-ansible-args.sh'
         dispatch.write_text(FAKE_DISPATCH)
         dispatch.chmod(0o700)
@@ -135,14 +139,14 @@ class VaultInitTests(unittest.TestCase):
         return r.returncode, r.stdout + r.stderr
 
     def plain(self):
-        return self.repo / 'group_vars/all/vault.yml.plain'
+        return self.repo / (self.VAULT + '.plain')
 
     def calls(self):
         log = self.repo / 'scripts/calls.log'
         return log.read_text().splitlines() if log.exists() else []
 
     def skip_worktree(self):
-        out = subprocess.run(['git', '-C', str(self.repo), 'ls-files', '-v', 'group_vars/all/vault.yml'],
+        out = subprocess.run(['git', '-C', str(self.repo), 'ls-files', '-v', self.VAULT],
                              capture_output=True, text=True, check=True).stdout
         return out.startswith('S ')
 
@@ -173,7 +177,7 @@ class VaultInitTests(unittest.TestCase):
         rc, out = self.run_init()
         self.assertEqual(rc, 0, out)
         self.assertTrue(self.skip_worktree())
-        vault = self.repo / 'group_vars/all/vault.yml'
+        vault = self.repo / self.VAULT
         self.assertTrue(vault.read_text().startswith('$ANSIBLE_VAULT'))
         data = yaml.safe_load(self.plain().read_text())
         self.assertEqual(data['vault_ssh_auth_key'], (self.home / '.ssh/id_ed25519_sk').read_text())
@@ -187,7 +191,7 @@ class VaultInitTests(unittest.TestCase):
     @unittest.skipUnless(HAVE_YAML, 'vault-init checks YAML only when python3 has PyYAML')
     def test_hand_filled_vault_kept_and_bad_yaml_refused(self):
         self.write_pass("pass='real-yubikey-derived'")
-        vault = self.repo / 'group_vars/all/vault.yml'
+        vault = self.repo / self.VAULT
         stub = vault.read_text()
         filled = stub.replace("vault_ssh_auth_key: ''", "vault_ssh_auth_key: a").replace("_pub: ''", "_pub: b", 1)
         vault.write_text(filled.replace("vault_ssh_auth_key: a", "vault_ssh_auth_key: |\n  -----BEGIN\n x: SECRET"))
@@ -200,6 +204,10 @@ class VaultInitTests(unittest.TestCase):
         rc, out = self.run_init()
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.plain().read_text(), filled)
+
+
+class VaultInitSecretsTests(VaultInitTests):
+    VAULT = 'secrets/vault.yml'
 
 
 if __name__ == '__main__':

@@ -719,6 +719,21 @@ class WrapperTests(unittest.TestCase):
                 result, ran = self.run_wrapper(direct=True, **case)
                 self.assertTrue(ran, result.stdout + result.stderr)
 
+    def test_ignored_vault_copies_and_temps_pass_the_real_wrapper_guard(self):
+        files = {directory + '/' + name: '$ANSIBLE_VAULT;1.1;AES256\n3132\n'
+                 for directory in ('group_vars/all', 'secrets')
+                 for name in ('.vault-set.abcd1234', 'vault.yml.shared.ABC123',
+                              'vault.yml.pre-shared.ABC123', 'vault.yml.import.ABC123', 'vault.yml.pull.ABC123')}
+        files['secrets/vault.yml'] = '$ANSIBLE_VAULT;1.1;AES256\n3132\n'
+        result, ran = self.run_wrapper(files, tracked={'.gitignore': (ROOT / '.gitignore').read_text()})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PLAY [', result.stdout)
+        self.assertFalse(ran)
+        files['secrets/unexpected.secret'] = 'unexpected: file\n'
+        result, _ = self.run_wrapper(files, tracked={'.gitignore': (ROOT / '.gitignore').read_text()})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('unexpected.secret', result.stderr)
+
     def test_clean_checkout_runs(self):
         result, ran = self.run_wrapper({'group_vars/all/local_repos.yml': LOCAL_REPOS_OK})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

@@ -8,6 +8,7 @@ the vault file is replaced atomically, mode 0600.
 
 Usage: vault-set-signing-key.py KEY VAULT_FILE
 """
+import importlib.util
 import os
 import re
 import subprocess
@@ -25,6 +26,22 @@ KEYS = ('vault_ssh_signing_key', 'vault_ssh_signing_key_pub')
 def die(message):
     print(f'ERROR: {message}', file=sys.stderr)
     sys.exit(1)
+
+
+def vault_file(path):
+    """Resolve local vault arguments through the shared Bash helper; shared-repo files stay explicit.
+
+    Calling Bash also works under Python -I without a second copy of the path/symlink policy.
+    """
+    root = Path(__file__).resolve().parent.parent
+    vault = Path(os.path.abspath(path))
+    result = subprocess.run(['bash', str(root / 'scripts/vault-path.sh'), str(root)],
+                            capture_output=True, text=True, check=False)
+    if result.returncode:
+        die(result.stderr.strip() or 'could not resolve the local vault path')
+    if vault.parent.resolve() / vault.name in (root / 'group_vars/all/vault.yml', root / 'secrets/vault.yml'):
+        vault = root / result.stdout.strip()
+    return vault
 
 
 def read_key(path):
@@ -78,17 +95,46 @@ def replace_entries(text, entries, sequence_keys=()):
     return ''.join(out)
 
 
+def lock_helpers():
+    spec = importlib.util.spec_from_file_location('vault_lock', Path(__file__).with_name('vault-lock.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def ensure_vault_lock():
+    lock_helpers().ensure_locked(Path(__file__).resolve().parent.parent)
+
+
 def update_vault(vault, values, entries, label, prepare=None, dry_run=False):
+    """Hold the checkout lock through resolution, reading and atomic installation."""
+    root = Path(__file__).resolve().parent.parent
+    lock = lock_helpers()
+    try:
+        with lock.checkout_lock(root):
+            vault = vault_file(vault)
+            for abandoned in vault.parent.iterdir():
+                if re.fullmatch(r'\.vault-set\.[a-z0-9_]{8}', abandoned.name) and not abandoned.is_symlink():
+                    if abandoned.is_file():
+                        abandoned.unlink()
+            return _update_vault(vault, values, entries, label, prepare, dry_run)
+    except lock.LockError as error:
+        print('ERROR: ' + str(error), file=sys.stderr)
+        sys.exit(error.status)
+
+
+def _update_vault(vault, values, entries, label, prepare=None, dry_run=False):
     """Set top-level keys in an encrypted vault: values maps each key to its new value, entries to the YAML lines
     written for it. Returns False when the vault already holds those values (nothing is written). Dies, leaving the
     vault untouched, on anything unexpected. Also used by vault-set-acli-token.py and vault-merge.py. Optional
     prepare(before) computes (values, entries) after the single decrypt; dry_run verifies the edit without writing."""
-    vault = Path(vault)
+    vault = vault_file(vault)
     raw = vault.read_bytes()
     if not raw.startswith(b'$ANSIBLE_VAULT'):
         die(f'{vault} is not encrypted: make vault-init first')
     print('Opening the vault (touch the YubiKey when it blinks)...', file=sys.stderr)
-    password = subprocess.run(['scripts/vault-pass.sh'], stdout=subprocess.PIPE, check=False)  # its prompts stay visible
+    password = subprocess.run(['scripts/vault-pass.sh'], stdout=subprocess.PIPE, check=False,
+                              pass_fds=(int(os.environ['VAULT_LOCK_FD']),))  # its prompts stay visible
     if password.returncode or not password.stdout.strip():
         die('scripts/vault-pass.sh gave no password (YubiKey plugged in and touched?)')
     vault_lib = VaultLib([('default', VaultSecret(password.stdout.strip()))])
@@ -146,6 +192,7 @@ def update_vault(vault, values, entries, label, prepare=None, dry_run=False):
 
 
 def main():
+    ensure_vault_lock()
     if len(sys.argv) != 3:
         die('usage: vault-set-signing-key.py KEY VAULT_FILE')
     key, pub = read_key(sys.argv[1])

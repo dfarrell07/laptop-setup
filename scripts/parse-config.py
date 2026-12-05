@@ -512,8 +512,11 @@ VAULT = 'group_vars/all/vault.yml'  # tracked, skip-worktree once encrypted (mak
 UNTRACKED_ALLOWED = re.compile(r'''(?x)
     config\.yml | CLAUDE\.local\.md
   | local_bookmarks\.yml | local_bookmarks\.yml\.bak-[^/]+ | \.local_bookmarks\.yml\.[^/]+
-  | group_vars/all/(?: local_repos\.yml | vault\.yml\.pre-shared | vault\.yml\.shared\.tmp
-                      | vault\.yml\.import\.[A-Za-z0-9]{6} )
+  | group_vars/all/(?: local_repos\.yml )
+  | (?: group_vars/all | secrets )/(?: vault\.yml
+      | vault\.yml\.pre-shared (?: \.[A-Za-z0-9]{6} )?
+      | vault\.yml\.(?:shared|import|pull)\.[A-Za-z0-9]{6}
+      | vault\.yml\.shared\.tmp | \.vault-set\.[a-z0-9_]{8} )
   | scripts/vault-pass\.sh (?: \.sha256 | \.pre-shared[^/]* | \.new\.[^/]+ | \.[A-Za-z0-9]{6} )?
   | (?: \.venv | node_modules | collections | galaxy_cache | tmp | \.claude ) (?: /.* )?
 ''')
@@ -856,6 +859,11 @@ def checkout_violations(root=ROOT, inventories=(), mode='provision', remove_byte
     # git's own walk of the whole tree (no untracked cache, no fsmonitor): untracked dirs collapse to "dir/"
     entries = _paths(git('status', '--porcelain=v1', '-z', '--ignored',
                          '--untracked-files=normal', '--no-renames'))
+    # The canonical vault and private temps can make the entire new directory ignored. Expand
+    # that one collapsed entry, then apply the same file allowlist (never allow the directory wholesale).
+    if any(entry[:2] in ('??', '!!') and entry[3:].rstrip('/') == 'secrets' for entry in entries):
+        entries = [entry for entry in entries if entry[3:].rstrip('/') != 'secrets'] + _paths(
+            git('status', '--porcelain=v1', '-z', '--ignored', '--untracked-files=all', '--no-renames', '--', 'secrets/'))
     other = sorted((entry[3:].rstrip('/'), entry[:2] == '!!') for entry in entries if entry[:2] in ('??', '!!'))
     caches = sorted({match.group(1) for match in (PYCACHE.fullmatch(name) for name, _ in other) if match})
     for directory in caches:

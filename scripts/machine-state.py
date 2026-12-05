@@ -124,7 +124,7 @@ def head(root):
 def repo_info(root):
     # Do not let git refresh/hash the vault or the local password script.
     status = git(root, 'status', '--porcelain', '--untracked-files=normal', '--', '.',
-                 ':(exclude)group_vars/all/vault.yml', ':(exclude)scripts/vault-pass.sh',
+                 ':(exclude)group_vars/all/vault.yml', ':(exclude)secrets/vault.yml', ':(exclude)scripts/vault-pass.sh',
                  ':(exclude)vault-pass.sh')
     return {'path': str(root), 'head': head(root), 'dirty_tree': bool(status.stdout)}
 
@@ -368,7 +368,7 @@ def drift(root, current_head, config_sha, entry, stamp):
         reasons.append(f'apply commit {sha[:8]} unknown to git')
     else:
         paths = [*entry.get('paths', []), *SHARED_PATHS,
-                 ':(exclude)group_vars/all/rollout.yml', ':(exclude)group_vars/all/vault.yml']
+                 ':(exclude)group_vars/all/rollout.yml', ':(exclude)group_vars/all/vault.yml', ':(exclude)secrets/vault.yml']
         changes = git(root, 'diff', '--name-only', '--no-renames', '--no-ext-diff', '--no-textconv',
                       '-z', sha, '--', *paths).stdout
         changes += git(root, 'ls-files', '--others', '--exclude-standard', '-z', '--', *paths).stdout

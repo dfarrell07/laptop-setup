@@ -62,5 +62,40 @@ class BaselineTests(unittest.TestCase):
             check(False)
 
 
+class CanonicalVaultTests(unittest.TestCase):
+    def check_blob(self, path, content, accepted):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+            vault = repo / path
+            vault.parent.mkdir(parents=True)
+            vault.write_text(content)
+            subprocess.run(['git', 'add', path], cwd=repo, check=True)
+            # Check the staged blob, even with a harmless worktree stub over it.
+            vault.write_text('vault_placeholder: encrypt-me\n')
+            hook = (ROOT / '.githooks/pre-commit').read_text()
+            begin = hook.index('# Block unencrypted vault files')
+            end = hook.index('# Secret scanning', begin)
+            result = subprocess.run(['bash', '-c', 'failed=0\n_repo_root=$1\n' + hook[begin:end] +
+                                     '\nexit "$failed"', 'fixture', str(ROOT)], cwd=repo,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0 if accepted else 1, result.stderr)
+
+    def test_old_canonical_path_refuses_ciphertext(self):
+        self.check_blob('group_vars/all/vault.yml', '$ANSIBLE_VAULT;1.1;AES256\n616263\n', False)
+
+    def test_new_canonical_path_refuses_ciphertext(self):
+        self.check_blob('secrets/vault.yml', '$ANSIBLE_VAULT;1.1;AES256\n616263\n', False)
+
+    def test_both_canonical_paths_accept_only_stubs(self):
+        for path in ('group_vars/all/vault.yml', 'secrets/vault.yml'):
+            with self.subTest(path=path):
+                self.check_blob(path, 'vault_placeholder: encrypt-me\nvault_key: ""\n', True)
+                self.check_blob(path, 'vault_placeholder: encrypt-me\nvault_key: secret\n', False)
+
+    def test_other_vault_paths_still_accept_ciphertext(self):
+        self.check_blob('other/vault.yml', '$ANSIBLE_VAULT;1.1;AES256\n616263\n', True)
+
+
 if __name__ == '__main__':
     unittest.main()

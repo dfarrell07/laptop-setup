@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """scripts/vault-set-acli-token.py (make acli-token): a throwaway vault, the token on stdin, a fake vault-pass.sh."""
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -11,12 +12,15 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+fixture_vault = runpy.run_path(str(ROOT / 'scripts/vault-test-fixture.py'))['fixture_vault']
 VAULT_BIN = ROOT / '.venv/bin/ansible-vault'
 TOKEN = 'ATATT3xFfGF0test-token_value=ABC123'
 
 
 @unittest.skipUnless(VAULT_BIN.exists(), 'no dev venv (make bootstrap)')
 class VaultAcliToken(unittest.TestCase):
+    VAULT = 'group_vars/all/vault.yml'
+
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir, True)
@@ -25,7 +29,7 @@ class VaultAcliToken(unittest.TestCase):
             shutil.copy(ROOT / 'scripts' / name, self.dir / 'scripts' / name)
         (self.dir / 'scripts/vault-pass.sh').write_text('#!/bin/sh\necho test-password\n')
         (self.dir / 'scripts/vault-pass.sh').chmod(0o700)
-        self.vault = self.dir / 'vault.yml'
+        self.vault = fixture_vault(self.dir, self.VAULT)
         self.vault.write_text("vault_ssh_auth_key: 'keep-me'\nvault_acli_api_token: ''\nvault_codex_api_key: ''\n")
         self.env = dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(self.dir / 'scripts/vault-pass.sh'))
         self.encrypt()
@@ -93,6 +97,10 @@ class VaultAcliToken(unittest.TestCase):
         result = self.run_script(TOKEN)  # refused before any prompt
         self.assertIn('is not an encrypted vault', result.stderr)
         self.assertEqual(self.vault.read_text(), "vault_acli_api_token: ''\n")
+
+
+class VaultAcliTokenSecrets(VaultAcliToken):
+    VAULT = 'secrets/vault.yml'
 
 
 if __name__ == '__main__':

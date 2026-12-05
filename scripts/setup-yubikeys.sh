@@ -24,6 +24,11 @@ set -euo pipefail
 { set +x; } 2>/dev/null
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=scripts/vault-path.sh
+. "$SCRIPT_DIR/vault-path.sh"
+vault_run_locked "$SCRIPT_DIR/.." "$@"
+VAULT_REL=$(vault_path "$SCRIPT_DIR/..") || exit 1
+VAULT_FILE="$SCRIPT_DIR/../$VAULT_REL"
 VAULT_PASS_SH="$SCRIPT_DIR/vault-pass.sh"
 CHALLENGE="ansible-vault-laptop-setup"
 # ykman otp calculate requires hex-encoded challenge (ykchalresp accepted raw ASCII)
@@ -83,11 +88,11 @@ printf "\n"
 # ── Refuse to orphan an encrypted vault ──────────────────────────────────────
 # The new secret replaces the one in slot 2, so a vault encrypted with the old password could
 # never be decrypted again. Decrypt it first (with a currently programmed key), then re-run.
-VAULT_FILE="$SCRIPT_DIR/../group_vars/all/vault.yml"
-if head -c 14 "$VAULT_FILE" 2>/dev/null | grep -qF "\$ANSIBLE_VAULT"; then
-  die "group_vars/all/vault.yml is encrypted with the current YubiKey password. Reprogramming
+vault_header=$(head -n 1 "$VAULT_FILE") || die "cannot read the first line of $VAULT_REL; refusing to program YubiKeys"
+if [[ $vault_header == \$ANSIBLE_VAULT* ]]; then
+  die "$VAULT_REL is encrypted with the current YubiKey password. Reprogramming
        would make it permanently undecryptable. First decrypt it with a currently programmed key:
-         ansible-vault decrypt group_vars/all/vault.yml
+         ansible-vault decrypt $VAULT_REL
        then re-run make setup-yubikeys and re-encrypt it with make vault-init."
 fi
 
@@ -362,7 +367,7 @@ printf "%s\n\n" "═════════════════════
 printf "Next steps:\n\n"
 printf "  1. FIDO2 PIN and SSH key on each YubiKey (optionally added to GitHub):\n"
 printf "       make ssh-keys\n\n"
-printf "  2. Encrypt group_vars/all/vault.yml with those keys (from now on every Ansible make target needs a key and a touch):\n"
+printf "  2. Encrypt %s with those keys (from now on every Ansible make target needs a key and a touch):\n" "$VAULT_REL"
 printf "       make vault-init\n"
 printf "     Optional commit-signing key: SECURITY.md § SSH Key Rotation (signing key only).\n\n"
 printf "  3. Last, at the console with a second session open: make apply CHUNK=ssh_authorized_keys (see docs/rollout-plan.md).\n"

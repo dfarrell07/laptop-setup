@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="$(cd -P "$(dirname "$0")" && pwd -P)"
 
 # Reject hostile HOME overrides (e.g. HOME=/tmp/attacker make backup)
 if command -v getent >/dev/null 2>&1; then
@@ -32,7 +32,14 @@ if [[ -n "$GITHUB_USER" && ! "$GITHUB_USER" =~ ^[a-zA-Z0-9_-]+$ ]]; then
 fi
 
 # Refuse before creating any snapshot directory so an abort leaves no partial backup.
-_vault_yml="${SCRIPT_DIR}/../group_vars/all/vault.yml"
+# shellcheck source=scripts/vault-path.sh
+. "$SCRIPT_DIR/vault-path.sh"
+vault_run_locked "$SCRIPT_DIR/.." "$@"
+# macOS can spell the same home /var/... and /private/var/.... After lock re-exec
+# and the HOME guard, use one physical boundary without resolving its children.
+HOME="$(cd -P "$HOME" && pwd -P)"
+_vault_rel=$(vault_path "$SCRIPT_DIR/..") || exit 1
+_vault_yml="$SCRIPT_DIR/../$_vault_rel"
 # shellcheck disable=SC2016  # Intentional: literal $ANSIBLE_VAULT header
 if [[ -f "$_vault_yml" ]] && ! head -1 "$_vault_yml" | grep -q '^\$ANSIBLE_VAULT'; then
   if ! python3 -I "$SCRIPT_DIR/verify-vault-stub.py" < "$_vault_yml"; then
@@ -211,13 +218,15 @@ OPTIONAL_FILES=(
 )
 
 # Follow the actual checkout location (including ~/src/<user>/laptop-setup).
-_repo_dir="${SCRIPT_DIR%/scripts}"
+_repo_dir="$(cd -P "$SCRIPT_DIR/.." && pwd -P)"
 if [[ "$_repo_dir" == "$HOME/"* ]]; then
   _repo_rel="${_repo_dir#"$HOME/"}"
   OPTIONAL_FILES+=(
     "$_repo_rel/config.yml" "$_repo_rel/scripts/vault-pass.sh"
-    "$_repo_rel/group_vars/all/vault.yml" "$_repo_rel/CLAUDE.local.md"
+    "$_repo_rel/$_vault_rel" "$_repo_rel/CLAUDE.local.md"
   )
+else
+  echo "WARNING: checkout is outside HOME: $_repo_dir; its private files are NOT backed up (config.yml, scripts/vault-pass.sh, $_vault_rel, CLAUDE.local.md)" >&2
 fi
 
 count=0

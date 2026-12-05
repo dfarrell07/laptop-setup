@@ -1638,7 +1638,9 @@ class ShippedFileTests(unittest.TestCase):
             command = task.get('ansible.builtin.command', {})
             self.assertNotIn('acli_api_token', yaml.safe_dump(command.get('argv', [])), task.get('name'))
             self.assertIn('acli_api_token', command.get('stdin', ''), task.get('name'))
-        self.assertIn("vault_acli_api_token: ''", (ROOT / 'group_vars/all/vault.yml').read_text())
+        stub = subprocess.run(['git', 'show', 'HEAD:group_vars/all/vault.yml'], cwd=ROOT,
+                              check=True, capture_output=True, text=True).stdout
+        self.assertIn("vault_acli_api_token: ''", stub)
 
     def test_acli_login_runs_alone_under_its_tag_with_a_default_site(self):
         """make acli-login runs --tags common,acli: the include and every task it pulls in carry the acli tag."""

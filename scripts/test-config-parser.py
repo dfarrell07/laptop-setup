@@ -153,7 +153,8 @@ class ConfigPolicyTests(unittest.TestCase):
 
     def test_every_vault_variable_is_mapped(self):
         """A new vault_* variable needs a mapping that the derived shadow list can see."""
-        stub = (ROOT / 'group_vars/all/vault.yml').read_text()
+        stub = subprocess.run(['git', 'show', 'HEAD:group_vars/all/vault.yml'], cwd=ROOT,
+                              check=True, capture_output=True, text=True).stdout
         documented = set(re.findall(r'\bvault_[A-Za-z0-9_]+', stub)) - {'vault_placeholder'}
         self.assertIn('vault_grub_password_hash', documented)  # named in the stub's comments only
         mapped = set().union(*parser.vault_mappings().values())

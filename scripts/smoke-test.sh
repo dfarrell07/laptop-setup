@@ -982,6 +982,9 @@ if [[ -z "${MOLECULE_PROJECT_DIRECTORY:-}" ]]; then
   # Shared vault (docs/shared-vault.md): once the helper is the shared one, the working copy must match the shared
   # repository's vault and the tools must be here. Never opens anything (no PIN or touch).
   if [[ -f "$_vp" ]] && grep -qxF '# laptop-setup shared vault helper (scripts/vault-shared.sh)' "$_vp"; then
+    # shellcheck source=scripts/vault-path.sh
+    . "$SCRIPT_DIR/vault-path.sh"
+    _vs_vault=$(vault_path "$SCRIPT_DIR/..") || exit 1
     # The helper's age line names the secrets clone; yk_wait_ids (older helpers: the exec line) the identities.
     _vs_secrets=$(sed -n -e "s/^exec age -d -i '[^']*' '\(.*\)\/vault-pass.age'$/\1/p" \
       -e "s/^printf '%s\\\\n' \"\$_ids\" | age -d -i - '\(.*\)\/vault-pass.age'$/\1/p" "$_vp")
@@ -992,12 +995,12 @@ if [[ -z "${MOLECULE_PROJECT_DIRECTORY:-}" ]]; then
       record "vault-shared" "FAIL" "age or age-plugin-yubikey is missing, so the vault cannot open; run: make packages"
     elif ! grep -q '^AGE-PLUGIN-YUBIKEY-' "$_vs_ids" 2>/dev/null; then
       record "vault-shared" "FAIL" "no YubiKey identity stubs in $_vs_ids; plug in an enrolled key and run: make vault-join"
-    elif ! cmp -s "$_vs_secrets/vault.yml" "$SCRIPT_DIR/../group_vars/all/vault.yml"; then
-      record "vault-shared" "WARN" "group_vars/all/vault.yml differs from the shared vault; run: make vault-pull"
+    elif ! cmp -s "$_vs_secrets/vault.yml" "$SCRIPT_DIR/../$_vs_vault"; then
+      record "vault-shared" "WARN" "$_vs_vault differs from the shared vault; run: make vault-pull"
     else
       record "vault-shared" "PASS"
     fi
-    unset _vs_secrets _vs_ids
+    unset _vs_secrets _vs_ids _vs_vault
   fi
   unset _vp
 fi

@@ -7,8 +7,11 @@ set -euo pipefail
 # SECURITY: ansible-vault runs vault-pass.sh, which prints the vault password; never trace it.
 { set +x; } 2>/dev/null
 
+# shellcheck source=scripts/vault-path.sh
+. "$(dirname "$0")/vault-path.sh"
+vault_run_locked "$(dirname "$0")/.." "$@"
 cd "$(dirname "$0")/.."
-VAULT=group_vars/all/vault.yml
+VAULT=$(vault_path) || exit 1
 PASS_SH=scripts/vault-pass.sh
 DISPATCH=scripts/verify-ansible-args.sh
 KEY=$HOME/.ssh/id_ed25519_sk

@@ -3,6 +3,7 @@
 import json
 import os
 import platform
+import runpy
 import re
 import shlex
 from pathlib import Path
@@ -2603,6 +2604,8 @@ class PreflightConfigTagTests(unittest.TestCase):
             (Path(tmp) / 'scripts').mkdir()
             script = Path(tmp) / 'scripts/preflight.sh'
             script.write_bytes((Path(__file__).resolve().parent / 'preflight.sh').read_bytes())
+            runpy.run_path(str(ROOT / 'scripts/vault-test-fixture.py'))['fixture_vault'](
+                Path(tmp), 'group_vars/all/vault.yml')
             (Path(tmp) / 'config.yml').write_text(config + '\n')
             result = subprocess.run(['bash', str(script), '--json'], capture_output=True, text=True, timeout=120,
                                     env=dict(os.environ, PATH=f"{stubs}:{os.environ['PATH']}"))
