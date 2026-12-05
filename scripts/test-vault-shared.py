@@ -495,6 +495,30 @@ class SharedVault(unittest.TestCase):
         self.assertNotIn('the signing key is on YubiKey', result.stderr)
         self.assertEqual(record.read_text().split(), ['36202556'])  # two keys plugged in: nothing recorded
 
+    def failing_signer(self, message):
+        # Environment for an SSH signing program that fails the way ssh-keygen does.
+        signer = self.tmp / 'failing-signer'
+        signer.write_text('#!/bin/sh\ncase " $* " in *" -Y sign "*)\n'
+                          f'  echo "Couldn\'t sign message: {message}?" >&2; exit 255;;\nesac\nexec ssh-keygen "$@"\n')
+        signer.chmod(0o755)
+        return dict(GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='gpg.ssh.program', GIT_CONFIG_VALUE_0=str(signer))
+
+    def test_a_wrong_fido_pin_is_named_as_such(self):
+        # ssh-keygen reports a wrong FIDO2 PIN as "incorrect passphrase", which reads like the key file's.
+        a = self.init_a()
+        result = self.shared('a', a, 'add-key', RECIPIENT=self.keys['b'][1], check=False,
+                             **self.failing_signer('incorrect passphrase supplied to decrypt private key'))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('FIDO2 PIN', result.stderr)
+        self.assertIn('not the PIV PIN', result.stderr)
+
+    def test_the_wrong_yubikey_is_named_as_such(self):
+        a = self.init_a()
+        result = self.shared('a', a, 'add-key', RECIPIENT=self.keys['b'][1], check=False,
+                             PATH=self.fake_ykman(['36202585']), **self.failing_signer('invalid format'))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('YubiKey 36202585 does not hold the signing key', result.stderr)
+
     def test_a_record_without_serials_is_ignored(self):
         a = self.init_a()
         record = self.tmp / 'home-a' / '.config' / 'laptop-setup' / 'signing-yubikeys'
