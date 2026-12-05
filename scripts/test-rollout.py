@@ -71,6 +71,9 @@ class RegistryTests(unittest.TestCase):
                         continue  # recorded by the _ug_chk helper, which records PASS generically
                     if re.search(r'^\s*_sysctl_check "[^"]+"\s+"[^"]*"\s+"' + re.escape(check) + '"', script, re.M):
                         continue  # recorded by the _sysctl_check helper
+                    if re.search(r'firewall_rule_check "' + re.escape(check) + r'"', script):
+                        self.assertIn('record "$name" "PASS"', script)
+                        continue  # boolean firewalld queries share the recorder
                     self.assertRegex(script, r'record "' + re.escape(check) + r'"')
                     # --only treats anything but PASS as unverified: a check that can never PASS is useless here
                     self.assertRegex(script, r'record [\'"]' + re.escape(check) + r'[\'"] [\'"]PASS[\'"]')

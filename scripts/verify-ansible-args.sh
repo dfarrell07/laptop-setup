@@ -4,7 +4,7 @@ unset BASH_ENV  # SECURITY: prevent BASH_ENV=/tmp/evil.sh sourcing before saniti
 # space, which would hide arguments from the scans below. Fail closed rather than scan wrongly.
 if [ -z "${BASH_VERSINFO:-}" ] || [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
     echo "verify-ansible-args: needs bash 4 or later, found ${BASH_VERSION:-unknown} (macOS: brew install bash)" >&2
-    exit 1
+    exit 125
 fi
 # SECURITY: Reject --start-at-task flag and other dangerous ansible-playbook flags
 # to prevent bypassing pre-flight validation checks.
@@ -23,6 +23,9 @@ fi
 #   8. verify-collections.sh — supply-chain integrity check before exec
 
 set -euo pipefail
+# Reserved for refusal before exec: callers must not record an Ansible attempt.
+# A successful exec replaces the shell, so the command retains its own exit status.
+trap 'exit 125' EXIT
 IFS=$'\n\t'  # SECURITY: reset IFS to safe value; prevents word-splitting bypass if a caller set IFS to a custom value before invoking this script
 
 # SECURITY: Defense-in-depth against BASH_ENV/ENV/ZDOTDIR shell-init injection.

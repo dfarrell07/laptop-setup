@@ -1,0 +1,690 @@
+#!/usr/bin/env python3
+"""Report machine state, read a saved summary, or record the outcome of a make target.
+
+Published stamp interface under ${XDG_STATE_HOME:-~/.local/state}/laptop-setup/applied/<chunk>.json:
+{"schema":1, "chunk":str, "last_success":STAMP|null, "last_attempt":STAMP}.
+STAMP = {"time":UTC YYYY-MM-DDTHH:MM:SSZ, "sha":str, "dirty_tree":bool, "host":str,
+         "os":str, "config_sha256":str|null, "ansible_core":str|null, "target":str,
+         "exit_code":int, "nosudo":bool, "covered":[str]}.
+Started runs update last_attempt. Only exit zero with whole-chunk coverage replaces last_success.
+"""
+import argparse
+from collections import Counter
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import fcntl
+from functools import lru_cache
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+
+# -I omits the checkout from sys.path. Load siblings by their exact paths and
+# keep read-only commands from leaving untracked __pycache__ files in a worktree.
+sys.dont_write_bytecode = True
+SCRIPTS = Path(__file__).resolve().parent
+ROOT = SCRIPTS.parent
+
+
+def sibling(name):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / (name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+rollout = sibling('rollout')
+host_probes = sibling('machine_state_host')
+ROOT_WARN = re.compile(r'\b(?:requires root|needs root|re-run as root|re-run with sudo|run with sudo for (?:a )?full check)\b', re.I)
+NO_EVIDENCE = re.compile(r'\b(?:not applicable|n/a|not installed|skipped)\b', re.I)
+STATES = ('APPLIED', 'PENDING', 'DIRTY', 'UNKNOWN', 'OFF', 'N/A')
+# Role selectors from site.yml and their inherited chunk tags.
+TAG_CHUNKS = {
+    'desktop': ('desktop', 'login_shell', 'chrome'),
+    'ssh': ('ssh_client', 'ssh_authorized_keys'),
+    'git_repos': ('repos',),
+    'notes': ('repos',), 'claude': ('agents',), 'codex': ('agents',),
+}
+SHARED_PATHS = ('common/**', 'site.yml', ':(glob)group_vars/all/*.yml', 'ansible.cfg', 'collections-dist/**')
+
+
+class StateError(Exception):
+    pass
+
+
+def utc_now():
+    return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def state_dir():
+    base = os.environ.get('XDG_STATE_HOME')
+    return (Path(base) if base and Path(base).is_absolute() else Path.home() / '.local/state') / 'laptop-setup'
+
+
+def private_dir(path):
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.is_symlink() or not path.is_dir():
+        raise StateError(f'expected a state directory at {path}')
+    path.chmod(0o700)
+
+
+@contextmanager
+def locked_directory(path):
+    private_dir(path)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def atomic_write(path, content):
+    # mkstemp creates a private file on the destination filesystem.
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix='.' + path.name + '-')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(content)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def read_json(path):
+    if path.is_symlink():
+        raise StateError(f'refusing symbolic link {path.name}')
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return None
+
+
+def git(root, *args, check=True):
+    # A missing object in a partial clone is unknown here. Never fetch it or
+    # invoke the transport's credential helper while reporting local state.
+    env = dict(os.environ, GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='', GIT_TERMINAL_PROMPT='0')
+    return subprocess.run(['git', '--no-optional-locks', '-c', 'core.fsmonitor=false', *args],
+                          cwd=root, capture_output=True, text=True, errors='backslashreplace',
+                          stdin=subprocess.DEVNULL, check=check, env=env)
+
+
+def head(root):
+    return git(root, 'rev-parse', '--verify', 'HEAD').stdout.strip()
+
+
+def repo_info(root):
+    # Do not let git refresh/hash the vault or the local password script.
+    status = git(root, 'status', '--porcelain', '--untracked-files=normal', '--', '.',
+                 ':(exclude)group_vars/all/vault.yml', ':(exclude)scripts/vault-pass.sh',
+                 ':(exclude)vault-pass.sh')
+    return {'path': str(root), 'head': head(root), 'dirty_tree': bool(status.stdout)}
+
+
+def config_hash(root):
+    config = root / 'config.yml'
+    try:
+        if config.is_symlink():
+            raise StateError('refusing a symlinked config.yml')
+        return hashlib.sha256(config.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+@lru_cache(maxsize=1)
+def vars_loader():
+    return sibling('parse-config')._VarsLoader
+
+
+@lru_cache(maxsize=1)
+def yaml_module():
+    try:
+        import yaml
+    except ImportError:
+        raise StateError('machine state needs Python 3 with PyYAML (in .venv or system python3)') from None
+    return yaml
+
+
+def parse_yaml(content):
+    return yaml_module().load(content, Loader=vars_loader())
+
+
+def selection(root):
+    # Check the parsing dependency here, before rollout wraps YAML errors.
+    yaml_module()
+    return rollout.resolve(root / 'group_vars/all/rollout.yml', root / 'config.yml', parser=parse_yaml)
+
+
+def repo_enabled(value, settings):
+    # Ansible rejects exactly false (including numeric zero). A plain string
+    # stays a string unless the entry explicitly uses the bool filter.
+    if isinstance(value, str) and '{{' in value:
+        match = re.fullmatch(r'\s*{{\s*(repo_\w+)(\s*\|\s*bool)?\s*}}\s*', value)
+        if not match or match[1] not in settings:
+            return None
+        value = settings[match[1]]
+        if '{{' in str(value):
+            return None
+        if match[2]:
+            return str(value).lower() in ('true', 'yes', 'on', '1')
+    return value != False  # noqa: E712 - mirrors rejectattr('enabled', 'equalto', false)
+
+
+def repos_present(root):
+    """Read git_repos and opt-in notes clone destinations, without using remotes."""
+    settings = {}
+    for filename in ('roles/git_repos/defaults/main.yml', 'roles/notes/defaults/main.yml', 'group_vars/all/repos.yml',
+                     'group_vars/all/local_repos.yml', 'group_vars/all/vars.yml', 'default.config.yml', 'config.yml'):
+        path = root / filename
+        if path.is_symlink():
+            return 'UNKNOWN', 'repo settings unavailable (symlink)'
+        settings.update(rollout.load_yaml(path, parser=parse_yaml))
+    home = Path.home()
+    base = str(settings['git_repos_base_dir']).replace("{{ ansible_facts['user_dir'] }}", str(home))
+    base = Path(base).expanduser()
+    if not base.is_relative_to(home) or '..' in base.parts or '{{' in str(base):
+        return 'UNKNOWN', 'cannot resolve repo base directory'
+    category = settings.get('git_repos_category_filter', "{{ repo_category | default('') }}")
+    if category == "{{ repo_category | default('') }}":
+        category = settings.get('repo_category')
+    profile = 'work' if settings.get('profile') == 'work' else 'personal'
+    categories = [category] if category else settings[f'git_repos_{profile}_categories']
+    entries = settings['git_repos_list']
+    categories_known = isinstance(categories, list) and all(isinstance(c, str) and '{{' not in c for c in categories)
+    selection_uncertain = not categories_known
+    unresolved = False
+    if not isinstance(entries, list):
+        # Only expand this role's concatenation and scalar substitutions. Never
+        # evaluate arbitrary Jinja from a config or print repo URLs on error.
+        unresolved = entries != '{{ git_repos_public + (git_repos_local | default([])) }}'
+        entries = settings.get('git_repos_public', []) + settings.get('git_repos_local', [])
+    missing = []
+    total = 0
+    present = 0
+    destinations = []
+    for entry in entries:
+        if categories_known and entry.get('category') not in categories:
+            continue
+        enabled = repo_enabled(entry.get('enabled', True), settings)
+        if enabled is False:
+            continue
+        selection_uncertain |= enabled is None
+        total += 1
+        dest = re.sub(r'{{\s*dotfiles_github_user\s*}}', lambda _: str(settings.get('dotfiles_github_user', 'CHANGE_ME')),
+                      entry['dest'])
+        relative = Path(dest)
+        if not relative.name or relative.is_absolute() or '..' in relative.parts or '{{' in dest or not dest.isprintable():
+            unresolved = True
+            continue
+        destinations.append(base / relative)
+    if str(settings.get('notes_enabled', False)).lower() in ('true', 'yes', 'on', '1'):
+        total += 1
+        dest = str(settings['notes_repo_path']).replace("{{ ansible_facts['user_dir'] }}", str(home))
+        dest = re.sub(r'{{\s*notes_repo_name\s*}}', lambda _: str(settings['notes_repo_name']), dest)
+        path = Path(dest).expanduser()
+        if not path.name or not path.is_absolute() or '..' in path.parts or '{{' in dest or not dest.isprintable():
+            unresolved = True
+        else:
+            destinations.append(path)
+    for dest in destinations:
+        try:
+            if clone_present(dest):
+                present += 1
+            else:
+                missing.append(dest.name)
+        except (FileNotFoundError, NotADirectoryError):
+            missing.append(dest.name)
+        except OSError:
+            return 'UNKNOWN', 'cannot inspect repo destinations'
+    evidence = f'{present}/{total} repos present'
+    if missing:
+        evidence += '; missing: ' + ', '.join(missing)
+    if unresolved or (selection_uncertain and missing):
+        return 'UNKNOWN', evidence + '; repo selection unresolved'
+    return ('UNKNOWN' if not total else 'FAIL' if missing else 'PASS'), evidence
+
+
+def clone_present(destination):
+    marker = destination / '.git'
+    mode = marker.stat().st_mode
+    if stat.S_ISDIR(mode):
+        return True
+    if stat.S_ISREG(mode):
+        with marker.open(encoding='utf-8', errors='replace') as stream:
+            line = stream.readline().rstrip('\r\n')
+        return line.startswith('gitdir: ') and bool(line[8:]) and (destination / line[8:]).is_dir()
+    return False
+
+
+def targets_for(target, names, catalog, enabled, linux, tags, skipped):
+    # verify-ansible-args.sh adds rollout.py skip-tags to the recipe's literal selectors.
+    excluded = set(rollout.skip_tags(catalog, enabled)) | set(rollout.not_here(catalog, enabled, linux)) | skipped
+    if names:
+        for name in names:
+            rollout.require_enabled(catalog, enabled, name)
+        wanted = names
+    elif not tags and target in ('all', 'update', 'offline'):
+        wanted = enabled
+    elif tags:
+        wanted = set()
+        for tag in tags - skipped:
+            if tag == 'system':
+                wanted.update(n for n in enabled if n.startswith('sys_'))
+            else:
+                wanted.update(TAG_CHUNKS.get(tag, (tag,)))
+    else:
+        raise StateError(f'no chunk selection for target {target}')
+    if 'become' in skipped:
+        excluded.update(n for n in enabled if n.startswith('sys_') or not catalog[n].get('nosudo', True))
+    return [name for name in enabled if name in wanted and name not in excluded]
+
+
+def write_stamps(root, directory, target, exit_code, names, wrapper_args=()):
+    from importlib.metadata import PackageNotFoundError, version
+    digest = config_hash(root)
+    catalog, enabled = selection(root)
+    linux = rollout.host_is_linux()
+    selectors = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    selectors.add_argument('--tags', action='append', default=[])
+    selectors.add_argument('--skip-tags', action='append', default=[])
+    options, _ = selectors.parse_known_args(wrapper_args)
+    tags = {tag for group in options.tags for tag in group.split(',')}
+    skipped = {tag for group in options.skip_tags for tag in group.split(',')}
+    if not wrapper_args and not names and target not in ('all', 'update', 'offline'):
+        # Standalone stamp calls predate --wrapper-args. Make always supplies its
+        # actual arguments, including targets such as containers that vary by OS.
+        tags = {'minimal': {'dotfiles', 'ssh', 'git_repos'}, 'container': {'distrobox'},
+                'container-rebuild': {'distrobox'}, 'repos': {'git_repos'}}.get(
+                    target, {'git_repos'} if target.startswith('repos-') else {target})
+        if not any(tag == 'system' or tag in TAG_CHUNKS or tag in catalog for tag in tags):
+            raise StateError(f'no chunk selection for target {target}')
+        if target in ('minimal', 'dotfiles', 'ssh', 'repos', 'notes', 'codex', 'container', 'container-rebuild') or (
+                target == 'containers' and not linux) or target.startswith('repos-'):
+            skipped.add('become')
+    chunks = targets_for(target, names, catalog, enabled, linux, tags, skipped)
+    # These aliases select whole chunks. Other role aliases cover only fragments
+    # (e.g. claude omits codex and antigravity; git_repos omits notes).
+    whole = set(names) | (set(chunks) if not tags else tags & set(catalog))
+    for tag in tags & {'desktop', 'ssh', 'system'}:
+        whole.update(n for n in chunks if (tag == 'system' and n.startswith('sys_'))
+                     or n in TAG_CHUNKS.get(tag, ()))
+    if target == 'minimal':
+        whole.clear()
+    if target == 'offline':
+        whole.difference_update({'packages', 'agents', 'distrobox'})
+    if target.startswith('repos-'):
+        whole.discard('repos')
+    repo = repo_info(root)
+    try:
+        ansible_version = version('ansible-core')
+    except PackageNotFoundError:
+        ansible_version = None
+    skips_root = 'become' in skipped or (target == 'apply' and os.environ.get('NOSUDO') == '1')
+    attempt = dict(sha=repo['head'], dirty_tree=repo['dirty_tree'], host=socket.gethostname(), covered=chunks,
+                   os=platform.system(), config_sha256=digest, ansible_core=ansible_version,
+                   target=target, exit_code=exit_code, nosudo=skips_root)
+    # Serialize the read/modify/write so a concurrent failure cannot erase a success.
+    private_dir(directory)
+    with locked_directory(directory / 'applied'):
+        attempt['time'] = utc_now()
+        for name in chunks:
+            path = directory / 'applied' / (name + '.json')
+            success = attempt
+            if exit_code or name not in whole:
+                old = read_json(path) or {}
+                success = old.get('last_success')
+                if success and 'schema' not in old:
+                    # Before schema 1 the only provable covered chunk was the file's own.
+                    success['host'] = success.pop('hostname', success.get('host', 'unknown'))
+                    success['covered'] = [name]
+                    success['time'] = success['time'].replace('+00:00', 'Z')
+            stamp = dict(schema=1, chunk=name, last_attempt=attempt, last_success=success)
+            atomic_write(path, json.dumps(stamp, indent=2) + '\n')
+
+
+def drift(root, current_head, config_sha, entry, stamp):
+    if not stamp:
+        return []
+    reasons = []
+    attempt = stamp['last_attempt']
+    if attempt['exit_code'] != 0:
+        reasons.append(f"last apply failed at {attempt['sha'][:7]} rc={attempt['exit_code']}")
+    success = stamp['last_success']
+    if success is None:
+        return reasons
+    if success.get('dirty_tree'):
+        reasons.append('applied from a dirty tree')
+    sha = success['sha']
+    if not re.fullmatch(r'[0-9a-f]{4,64}', sha) or git(
+            root, 'cat-file', '-e', sha + '^{commit}', check=False).returncode:
+        reasons.append(f'apply commit {sha[:8]} unknown to git')
+    else:
+        paths = [*entry.get('paths', []), *SHARED_PATHS,
+                 ':(exclude)group_vars/all/rollout.yml', ':(exclude)group_vars/all/vault.yml']
+        changes = git(root, 'diff', '--name-only', '--no-renames', '--no-ext-diff', '--no-textconv',
+                      '-z', sha, '--', *paths).stdout
+        changes += git(root, 'ls-files', '--others', '--exclude-standard', '-z', '--', *paths).stdout
+        if changes:
+            shared, owned = [], []
+            for path in dict.fromkeys(changes.rstrip('\0').split('\0')):
+                group = shared if (path in ('site.yml', 'ansible.cfg') or path.startswith(('common/', 'collections-dist/'))
+                                   or Path(path).match('group_vars/all/*.yml')) else owned
+                display = path if path.isprintable() else ascii(path)
+                group.append('shared: ' + display if group is shared else display)
+            files = owned[:2 if shared else 3]
+            reasons.append('changed since apply: ' + ', '.join(files + shared[:3 - len(files)]))
+    if config_sha != success['config_sha256']:
+        reasons.append('config.yml changed since apply')
+    return reasons
+
+
+def smoke_results(root, names):
+    if not names:
+        return {'results': []}
+    command = [str(root / 'scripts/smoke-test.sh'), '--json', '--only', ','.join(names)]
+    proc = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+    # --only returns 1 for any non-PASS, including a selected check that didn't run.
+    if proc.returncode not in (0, 1):
+        raise StateError(f'smoke-test.sh exited {proc.returncode}')
+    return json.loads(proc.stdout)
+
+
+def smoke_checks(payload):
+    results = {}
+    for row in payload['results']:
+        status = row['status']
+        detail = row.get('detail', '')
+        if status in ('WARN', 'FAIL') and ROOT_WARN.search(detail):
+            status = 'ROOT-UNKNOWN'
+        elif status == 'PASS' and NO_EVIDENCE.search(detail):
+            status = 'N/A'
+        elif status == 'SKIP':
+            status = 'UNKNOWN'
+        elif status not in ('PASS', 'FAIL', 'WARN'):
+            raise StateError(f'unrecognized smoke status {status!r}')
+        results[row['name']] = dict(status=status, detail=detail)
+    return results
+
+
+def age_seconds(then, now):
+    return (datetime.fromisoformat(now.replace('Z', '+00:00')) -
+            datetime.fromisoformat(then.replace('Z', '+00:00'))).total_seconds()
+
+
+def age_text(seconds):
+    for unit, scale in [('d', 86400), ('h', 3600), ('m', 60), ('s', 1)]:
+        if seconds >= scale or scale == 1:
+            return f'{int(seconds) // scale}{unit}'
+
+
+def cached_smoke(directory, now, root, repo_head, digest):
+    limit = float(os.environ.get('MACHINE_STATE_SMOKE_MAX_AGE', '30')) * 60
+    try:
+        cache = read_json(directory / 'smoke.json')
+        if (cache and cache.get('sha') == repo_head and cache.get('path') == str(root)
+                and 'config_sha256' in cache and cache['config_sha256'] == digest
+                and 0 <= age_seconds(cache['time'], now) < limit):
+            if isinstance(cache['selected'], list) and isinstance(cache['smoke']['results'], list):
+                return cache
+    except (KeyError, TypeError, ValueError):
+        # A missing timestamp or an incomplete JSON document cannot establish freshness.
+        pass
+    return None
+
+
+def agents_fingerprint_drift():
+    # agent_config_sync.yml records #applied in targets.d/<role>. The hourly sync
+    # compares it to its main mirror and writes status for the agent-config-sync
+    # smoke probe. Reuse that verdict, including in quick mode, without fetching
+    # main or calculating a competing fingerprint against this checkout.
+    sync = Path.home() / '.config/laptop-setup/agent-sync'
+    try:
+        with (sync / 'status').open('rb') as stream:
+            if stream.read(6) == b'stale ':
+                return ['agent-config-sync fingerprint differs from main']
+    except FileNotFoundError:
+        pass
+    for role in ('claude', 'codex', 'antigravity'):
+        try:
+            with (sync / 'targets.d' / role).open('rb') as manifest:
+                if b'#applied=dirty' in manifest.read(4096).splitlines():
+                    return [f'agent-config-sync fingerprint recorded dirty for {role}']
+        except FileNotFoundError:
+            pass
+    return []
+
+
+def classify(name, stamp, checks, changes, quick, needs_sudo=True):
+    """State, evidence, and the command that can settle an unresolved state."""
+    plan = 'make plan CHUNK=' + name
+    apply = plan + ' then make apply CHUNK=' + name + ('' if needs_sudo else ' NOSUDO=1')
+    # Missing macOS check results also use N/A, but only an explicit smoke PASS
+    # with a non-applicable detail establishes that nothing is configured.
+    if checks and all(c['status'] == 'N/A' and NO_EVIDENCE.search(c['detail']) for c in checks.values()):
+        details = dict.fromkeys(c['detail'] for c in checks.values())
+        return 'N/A', 'nothing configured: ' + '; '.join(details), ''
+    statuses = {n: c['status'] for n, c in checks.items()}
+    failed = [n for n, s in statuses.items() if s == 'FAIL']
+    warned = [n for n, s in statuses.items() if s == 'WARN']
+    root_only = [n for n, s in statuses.items() if s == 'ROOT-UNKNOWN']
+    missing = [n for n, s in statuses.items() if s == 'UNKNOWN']
+    reasons = list(changes)
+    if failed:
+        reasons.append('failed checks: ' + ', '.join(failed))
+    if warned:
+        reasons.append('warning checks: ' + ', '.join(warned))
+    if reasons:
+        return ('DIRTY' if stamp or changes else 'PENDING'), '. '.join(reasons), apply
+    success = stamp and stamp.get('last_success')
+    last_applied = (f"last applied {success['time']} at {success['sha'][:8]}; no no-root check"
+                    if success else 'no no-root check')
+    if quick:
+        if success:
+            return 'UNKNOWN', last_applied, plan
+        return 'UNKNOWN', 'not checked (quick)', 'make state'
+    if missing:
+        reason = 'checks unavailable: ' + ', '.join(missing)
+        return 'UNKNOWN', reason + f'. {plan} shows changed=0 if applied', plan
+    passed = 'PASS' in statuses.values()
+    if root_only and not (success and passed):
+        if success:
+            return 'UNKNOWN', last_applied, plan
+        if name.startswith('sys_'):
+            command = 'sudo scripts/smoke-test.sh --system-only --only ' + ','.join(root_only)
+            return 'UNKNOWN', 'only root-readable checks: ' + command, command
+        return 'UNKNOWN', f'checks need root. {plan} shows changed=0 if applied', plan
+    if passed:
+        if success:
+            evidence = 'apply stamp, checks passed'
+            if root_only:
+                evidence = '1 check needs root' if len(root_only) == 1 else f'{len(root_only)} checks need root'
+            return 'APPLIED', evidence, ''
+        return 'APPLIED', 'inferred from checks (no apply stamp)', ''
+    return 'UNKNOWN', last_applied, plan
+
+
+def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick):
+    linux = rollout.host_is_linux()
+    na = rollout.not_here(catalog, catalog, linux)
+    active = {n: rollout.checks_for(catalog[n], linux) for n in enabled if n not in na}
+    selected = dict.fromkeys(check for names in active.values() for check in names)
+    if quick:
+        cache = cached_smoke(directory, now, root, repo_head, digest)
+    else:
+        payload = smoke_results(root, selected)
+        cache = dict(time=utc_now(), sha=repo_head, config_sha256=digest, path=str(root),
+                     selected=list(selected), smoke=payload)
+    results = smoke_checks(cache['smoke']) if cache else {}
+    if not quick:
+        private_dir(directory)
+        atomic_write(directory / 'smoke.json', json.dumps(cache) + '\n')
+    rows = []
+    for name, entry in catalog.items():
+        stamp = read_json(directory / 'applied' / (name + '.json'))
+        checks = {}
+        pending = False
+        checked_at = now
+        if name in na:
+            state, evidence, command = 'N/A', 'Linux-only chunk', ''
+        elif name not in enabled:
+            state, evidence, command = 'OFF', 'disabled in rollout_enable', ''
+        else:
+            notes = []
+            if cache:
+                for n in active[name]:
+                    missing = 'N/A' if not linux and n in cache['selected'] else 'UNKNOWN'
+                    checks[n] = results.get(n, dict(status=missing, detail='not returned by smoke check'))
+                if active[name]:
+                    checked_at = cache['time']
+                    if quick:
+                        notes.append(f'checks from {age_text(age_seconds(checked_at, now))} ago')
+                if name == 'repos':
+                    status, observation = repos_present(root)
+                    checks['repos-present'] = dict(status=status, detail=observation)
+                    notes.append(observation)
+            changes = drift(root, repo_head, digest, entry, stamp)
+            if name == 'agents':
+                changes += agents_fingerprint_drift()
+            state, evidence, command = classify(name, stamp, checks, changes, cache is None, rollout.needs_sudo(entry, linux))
+            if notes:
+                evidence = '. '.join([evidence, *notes])
+            success = stamp and stamp['last_success']
+            pending = bool(state != 'N/A' and success and success['nosudo'] and rollout.needs_sudo(entry, linux))
+            if pending:
+                evidence += '. root tasks pending (applied with NOSUDO=1)'
+        rows.append(dict(name=name, state=state, evidence=evidence, next=command, checked_at=checked_at,
+                         stamp=stamp, checks=checks, inferred=(state == 'APPLIED' and not (stamp and stamp.get('last_success'))), root_pending=pending))
+    return rows
+
+
+def summary_text(rows, counts):
+    parts = []
+    for state in ('PENDING', 'DIRTY'):
+        if counts[state]:
+            names = [row['name'] for row in rows if row['state'] == state]
+            parts.append(f'{len(names)} {state.lower()} (' + ', '.join(names) + ')')
+    if counts['UNKNOWN']:
+        parts.append(f"{counts['UNKNOWN']} unknown")
+    if not parts:
+        parts.extend(f'{counts[s]} {s.lower()}' for s in ('APPLIED', 'OFF', 'N/A') if counts[s])
+    pending = sum(row['root_pending'] for row in rows)
+    if pending:
+        parts.append(f'{pending} with root tasks pending')
+    return short_summary('laptop-setup: ' + ', '.join(parts), 145)
+
+
+def short_summary(summary, limit):
+    """Shorten the longest name list first, retaining counts and the age/HEAD suffix."""
+    while len(summary) > limit:
+        groups = [m for m in re.finditer(r'\(([^()]*)\)', summary) if m[1] != '...']
+        if not groups:
+            return summary[:limit - 3] + '...'
+        group = max(groups, key=lambda m: len(m[1]))
+        names = group[1].removesuffix(', ...').split(', ')[:-1]
+        summary = summary[:group.start()] + '(' + ', '.join(names + ['...']) + ')' + summary[group.end():]
+    return summary
+
+
+def label(row):
+    suffix = ''
+    if row['state'] == 'N/A' and row['evidence'] == 'Linux-only chunk':
+        suffix += ' (Linux-only)'
+    if row.get('inferred'):
+        suffix += ' (inferred from checks)'
+    if row.get('root_pending'):
+        suffix += ' (root tasks pending)'
+    return row['state'] + suffix
+
+
+def text_row(row):
+    line = f"{row['name']}  {label(row)}  {row['evidence']}"
+    return line + (' -> ' + row['next'] if row['next'] else '')
+
+
+def markdown(report):
+    lines = [report['summary'], '']
+    for section in ('chunks', 'host'):
+        lines += [f"| {'Chunk' if section == 'chunks' else 'Host check'} | State | Evidence | Next |",
+                  '| --- | --- | --- | --- |']
+        for row in report[section]:
+            cells = (row['name'], label(row), row['evidence'], row['next'])
+            lines.append('| ' + ' | '.join(c.replace('|', '\\|').replace('\n', ' ') for c in cells) + ' |')
+        lines.append('')
+    return '\n'.join(lines)
+
+
+def report(root, directory, quick):
+    digest = config_hash(root)
+    catalog, enabled = selection(root)
+    repo = repo_info(root)
+    now = utc_now()
+    rows = chunk_rows(root, directory, catalog, enabled, repo['head'], digest, now, quick)
+    counts = Counter(row['state'] for row in rows)
+    host = host_probes.host_notes()
+    result = dict(schema=1, generated_at=utc_now(), repo=repo, hostname=socket.gethostname(), os=platform.system(),
+                  host=host, mode='quick' if quick else 'full', summary=summary_text(rows, counts),
+                  counts={s: counts[s] for s in STATES}, chunks=rows)
+    with locked_directory(directory):
+        atomic_write(directory / 'state.md', markdown(result))
+        atomic_write(directory / 'state.json', json.dumps(result, indent=2) + '\n')
+    return result
+
+
+def saved_summary(root, directory):
+    saved = read_json(directory / 'state.json')
+    if saved is None:
+        return 'laptop-setup: state never checked; run make state'
+    age = age_text(max(0, age_seconds(saved['generated_at'], utc_now())))
+    sha = saved['repo']['head']
+    current = head(root)
+    suffix = f'; checked {age} ago at {sha[:8]}'
+    if current != sha:
+        suffix += f' (repo now {current[:8]})'
+    summary = ' '.join(saved['summary'].splitlines())
+    return short_summary(summary, 200 - len(suffix)) + suffix
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    cmd = commands.add_parser('report')
+    cmd.add_argument('--json', action='store_true')
+    cmd.add_argument('--quick', action='store_true')
+    commands.add_parser('summary')
+    cmd = commands.add_parser('stamp')
+    cmd.add_argument('--target', required=True)
+    cmd.add_argument('--exit-code', type=int, required=True)
+    cmd.add_argument('chunks', nargs='*')
+    cmd.add_argument('--wrapper-args', nargs=argparse.REMAINDER, default=[])
+    args = parser.parse_args(argv)
+    try:
+        if os.geteuid() == 0:
+            raise StateError('run as your own user; machine state belongs to the login user')
+        directory = state_dir()
+        if args.command == 'summary':
+            print(saved_summary(ROOT, directory))
+        elif args.command == 'stamp':
+            write_stamps(ROOT, directory, args.target, args.exit_code, args.chunks, args.wrapper_args)
+        else:
+            result = report(ROOT, directory, args.quick)
+            if args.json:
+                print(json.dumps(result, indent=2))
+            else:
+                for row in result['chunks'] + result['host']:
+                    print(text_row(row))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, rollout.RolloutError, StateError) as error:
+        print('ERROR: ' + str(error), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

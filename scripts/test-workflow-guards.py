@@ -122,6 +122,13 @@ class WorkflowGuardTests(unittest.TestCase):
             # Comments may name a test suite or another role; only code and data can make the scenario read a path
             text = '\n'.join(re.sub(r'(^|\s)#.*', '', line)
                               for line in path.read_text(encoding='utf-8', errors='replace').splitlines())
+            if path == ROOT / 'group_vars/all/rollout.yml':
+                # machine-state passes literal catalog paths to git diff. Only a template
+                # in this field could make loading the vars read another file.
+                registry = yaml.safe_load(text)
+                for chunk in registry['rollout_catalog'].values():
+                    chunk['paths'] = [p for p in chunk.get('paths', []) if '{{' in p or '{%' in p]
+                text = yaml.safe_dump(registry)
             for name in ([f'roles/{r}/' for r in roles] + [f'molecule/{s}/' for s in scenarios]
                          + [f'../{s}/' for s in scenarios] + ['scripts/test-', 'run-tests.py']):
                 with self.subTest(source=str(path.relative_to(ROOT)), reference=name):

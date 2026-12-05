@@ -94,6 +94,7 @@ and `make apply CHUNK=repos`; until then those hosts and their repos are skipped
    - Log out and back in for libvirt/kvm group changes; on CSB/hybrid machines run `make container`; re-run `make smoke-test`.
 
 ```bash
+make state [QUICK=1] [JSON=1]  # no-root per-chunk applied/pending/dirty/unknown; saved to ~/.local/state/laptop-setup/state.json
 make status                 # chunks on/off (rollout_enable); list: group_vars/all/rollout.yml
 make plan CHUNK=x           # preview one chunk (--check --diff); whole enabled list: make check
 make apply CHUNK=x          # apply one enabled chunk (high-risk ones need a typed name and a terminal)

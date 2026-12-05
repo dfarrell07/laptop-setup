@@ -688,7 +688,7 @@ class WrapperTests(unittest.TestCase):
         result, ran = self.run_wrapper({'molecule/x/filter_plugins/e.py': FAKE_FILTER_PLUGIN}, setup=fake_molecule,
                                        command=['tmp/bin/molecule', 'converge', '-s', 'x'])
         self.assertFalse(ran, result.stdout + result.stderr)
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
         self.assertIn("'molecule", result.stderr)  # the untracked scenario, as git collapses it
         result, ran = self.run_wrapper(self.MODIFIED['planted'], setup=fake_molecule,
                                        command=['tmp/bin/molecule', 'converge', '-s', 'x'])
@@ -700,7 +700,7 @@ class WrapperTests(unittest.TestCase):
         result, ran = self.run_wrapper({'host_vars/localhost.yml': INTERPRETER, '--syntax-check': play},
                                        args=('--', '--syntax-check'))
         self.assertFalse(ran, result.stdout + result.stderr)
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
         self.assertIn('-- rejected by VERIFY_AND_RUN', result.stderr)
 
     def test_planted_code_never_runs(self):
@@ -708,7 +708,7 @@ class WrapperTests(unittest.TestCase):
             with self.subTest(name=name):
                 result, ran = self.run_wrapper(**case)
                 self.assertFalse(ran, 'the planted code ran: ' + result.stdout + result.stderr)
-                self.assertIn(result.returncode, (1, 2), result.stdout + result.stderr)
+                self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
                 self.assertRegex(result.stderr, 'SECURITY: refusing to start Ansible|rejected by VERIFY_AND_RUN')
                 self.assertNotIn('PLAY [', result.stdout)  # Ansible never started
 
@@ -750,7 +750,7 @@ class WrapperTests(unittest.TestCase):
 
     def test_modified_tracked_files_without_a_terminal_are_refused(self):
         result, _ = self.run_wrapper(**self.MODIFIED)
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
         self.assertIn("'group_vars/all/vars.yml'", result.stderr)
         self.assertIn('without a terminal', result.stderr)
         self.assertNotIn('PLAY [', result.stdout)
@@ -762,7 +762,7 @@ class WrapperTests(unittest.TestCase):
         for answer in ('y', 'no', ''):
             with self.subTest(answer=answer):
                 result, _ = self.run_wrapper(answer=answer, **self.MODIFIED)
-                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
                 self.assertIn('not confirmed', result.stderr)
                 self.assertNotIn('PLAY [', result.stdout)
 
@@ -776,14 +776,14 @@ class WrapperTests(unittest.TestCase):
                 result, _ = self.run_wrapper(setup=work, args=args, **self.MODIFIED)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         result, _ = self.run_wrapper(setup=work, **self.MODIFIED)  # a run that executes plays refuses
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
 
     def test_inventory_and_module_path_options_are_rejected(self):
         for args in (('-i', 'x'), ('-ix',), ('-vi', 'x'), ('--inventory=x',), ('--inv', 'x'), ('--inventory-file', 'x'),
                      ('-M', 'x'), ('--module-path', 'x'), ('--mod=x',)):
             with self.subTest(args=args):
                 result, _ = self.run_wrapper(args=args)
-                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
                 self.assertIn('rejected by VERIFY_AND_RUN', result.stderr)
 
     def test_a_pth_file_in_venv_cannot_end_the_check(self):
@@ -793,7 +793,7 @@ class WrapperTests(unittest.TestCase):
             (site_dir / 'zz.pth').write_text('import os; os._exit(0)\n')
         result, ran = self.run_wrapper({'host_vars/localhost.yml': INTERPRETER}, real_venv=True, setup=plant)
         self.assertFalse(ran, result.stdout + result.stderr)
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
         self.assertIn("zz.pth': runs at Python startup", result.stderr)
         self.assertIn("'host_vars': not tracked by git", result.stderr)
 
@@ -803,13 +803,13 @@ class WrapperTests(unittest.TestCase):
             write(repo, {'host_vars/localhost.yml': INTERPRETER.format(python=marker.parent / 'python')})
         result, ran = self.run_wrapper(answer='yes', on_prompt=plant, **self.MODIFIED)
         self.assertFalse(ran, result.stdout + result.stderr)
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
         self.assertIn('the checkout changed after the first check', result.stderr)
 
         def edit_again(repo, _):  # the confirmed file, edited once more
             write(repo, {'group_vars/all/vars.yml': 'harmless: maybe\n'})
         result, _ = self.run_wrapper(answer='yes', on_prompt=edit_again, **self.MODIFIED)
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
         self.assertNotIn('PLAY [', result.stdout)
 
     def test_head_outside_origin_main_is_only_noted(self):
@@ -820,7 +820,7 @@ class WrapperTests(unittest.TestCase):
     def test_planted_vars_plugin_never_runs_under_a_syntax_check(self):
         result, ran = self.run_wrapper({'vars_plugins/evil.py': FAKE_FILTER_PLUGIN}, args=('--syntax-check',))
         self.assertFalse(ran, result.stdout + result.stderr)
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
         self.assertIn("'vars_plugins': untracked plugin code", result.stderr)
         result, ran = self.run_wrapper({'vars_plugins/evil.py': FAKE_FILTER_PLUGIN}, args=('--syntax-check',),
                                        direct=True)

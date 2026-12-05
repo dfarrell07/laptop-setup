@@ -1,4 +1,4 @@
-.PHONY: status plan apply verify rollout-banner bootstrap-hooks help all minimal offline backup backup-dry-run bootstrap bootstrap-test lint check test smoke-test \
+.PHONY: state state-summary status plan apply verify rollout-banner bootstrap-hooks help all minimal offline backup backup-dry-run bootstrap bootstrap-test lint check test smoke-test \
        dotfiles packages repos notes \
        ssh desktop system repos_dnf redhat containers claude codex container \
        container-rebuild csb-audit ssh-keys github-ssh-keys vault-init vault-import vault-edit vault-view pull vault-share-init vault-join vault-add-key \
@@ -39,6 +39,9 @@ override MAKEFLAGS :=
 # defeats command-line variable assignments, the same mechanism used to lock MAKEFLAGS above.
 override SHELL := /bin/bash
 
+# Preserve the caller's Python before Homebrew changes recipe command lookup.
+override STATE_CALLER_PYTHON := $(shell command -v python3)
+
 # Bootstrap installs the Homebrew runtime and checksum tools used below.
 # coreutils' gnubin provides the unprefixed sha256sum/timeout the recipes and scripts call.
 ifeq ($(shell uname -s),Darwin)
@@ -74,6 +77,25 @@ endef
 # or other --skip-tags values (needed for role-specific targets like make claude).
 override VERIFY_AND_RUN := scripts/verify-ansible-args.sh
 
+# The state commands work before bootstrap and on an edited checkout. They never install dependencies.
+# Resolve dependencies after the recipe ran: bootstrap may have just created .venv.
+override STATE_PYTHON = $$(for state_py in .venv/bin/python3 "$(STATE_CALLER_PYTHON)" python3; do \
+    if "$$state_py" -I -c 'import yaml' >/dev/null 2>&1; then printf '%s\n' "$$state_py"; exit 0; fi; done; exit 2)
+override MACHINE_STATE = state_py=$(STATE_PYTHON) || { \
+    printf '%s\n' 'ERROR: machine state needs Python 3 with PyYAML (.venv, caller or system python3)' >&2; exit 2; }; \
+    "$$state_py" -I scripts/machine-state.py
+# The summary needs no PyYAML: the first of the same interpreters that runs will do.
+override STATE_ANY_PYTHON = $$(for state_py in .venv/bin/python3 "$(STATE_CALLER_PYTHON)" python3; do \
+    if "$$state_py" -I -c '' >/dev/null 2>&1; then printf '%s\n' "$$state_py"; exit 0; fi; done; exit 2)
+override STAMP_STATE =stamp_state() { state_py=$(STATE_PYTHON) || { \
+    printf '%s\n' 'WARN: apply stamp skipped: no Python 3 with PyYAML (.venv, caller or system python3)' >&2; return 0; }; \
+    "$$state_py" -I scripts/machine-state.py "$$@"; }; stamp_state
+# Exit 125 is the wrapper's pre-exec refusal: no Ansible attempt took place.
+# Give the stamp the same selectors the wrapper received. Always return the wrapper's exit code.
+override RUN_AND_STAMP = run_and_stamp() { $(VERIFY_AND_RUN) "$$@"; rc=$$?; \
+    if [ $$rc -ne 125 ]; then $(STAMP_STATE) stamp --target $@ --exit-code $$rc --wrapper-args "$$@" || true; fi; \
+    return $$rc; }; run_and_stamp
+
 # Prevent ANSIBLE_COLLECTIONS_PATH injection (CWE-426) — guard against untrusted collections search path. REQUIRED: block environment variable override.
 export ANSIBLE_COLLECTIONS_PATH := $(CURDIR)/collections:/usr/share/ansible/collections
 
@@ -91,6 +113,8 @@ help:
 	@echo
 	@echo "Rollout (one chunk at a time; start with make status):"
 	@echo "  status                 Show which chunks are on (rollout_enable)"
+	@echo "  state [QUICK=1] [JSON=1]  Report per-chunk machine state (QUICK reuses recent smoke checks)"
+	@echo "  state-summary          Show the saved summary and its age"
 	@echo "  plan CHUNK=<name>      Preview one chunk (--check --diff)"
 	@echo "  apply CHUNK=<name>     Apply one chunk"
 	@echo "    NOSUDO=1             plan/apply a sudo chunk without a password, skipping its root-only tasks"
@@ -174,21 +198,21 @@ guard-not-root:
 		{ echo "ERROR: Do not run as root. Run make as your own user; targets that need root ask for your sudo password." >&2; exit 1; }
 
 all: guard-not-root rollout-banner preflight
-	$(VERIFY_AND_RUN) --run-log=all ansible-playbook site.yml --ask-become-pass
+	$(RUN_AND_STAMP) --run-log=all ansible-playbook site.yml --ask-become-pass
 
 minimal: guard-not-root rollout-banner
-	$(VERIFY_AND_RUN) ansible-playbook site.yml --tags common,dotfiles,ssh,git_repos --skip-tags become
+	$(RUN_AND_STAMP) ansible-playbook site.yml --tags common,dotfiles,ssh,git_repos --skip-tags become
 
 offline: guard-not-root rollout-banner
-	$(VERIFY_AND_RUN) ansible-playbook site.yml --ask-become-pass -e packages_install_binaries=false
+	$(RUN_AND_STAMP) ansible-playbook site.yml --ask-become-pass -e packages_install_binaries=false
 
 container: guard-not-root rollout-banner
-	$(VERIFY_AND_RUN) ansible-playbook site.yml --tags common,distrobox --skip-tags become
+	$(RUN_AND_STAMP) ansible-playbook site.yml --tags common,distrobox --skip-tags become
 
 container-rebuild: guard-not-root
 	@printf 'Destroy and rebuild the configured dev container? Anything installed inside it (outside $$HOME) is lost. [y/N] '; \
 		read -r a; [ "$$a" = y ] || [ "$$a" = Y ] || { echo "Aborted."; exit 1; }
-	$(VERIFY_AND_RUN) ansible-playbook site.yml --tags common,distrobox -e container_replace=true --skip-tags become
+	$(RUN_AND_STAMP) ansible-playbook site.yml --tags common,distrobox -e container_replace=true --skip-tags become
 
 backup: guard-not-root
 	scripts/backup.sh
@@ -365,51 +389,51 @@ aide-rebaseline: guard-not-root
 update: guard-not-root rollout-banner preflight
 	$(MAKE) npm
 	$(MAKE) collections
-	$(VERIFY_AND_RUN) ansible-playbook site.yml --ask-become-pass -e git_repos_pull=true
+	$(RUN_AND_STAMP) ansible-playbook site.yml --ask-become-pass -e git_repos_pull=true
 
 # --- Individual roles ---
 
 # Targets without --ask-become-pass skip become-tagged tasks: the always-tagged system
 # audits in the sudo play would otherwise call sudo with no password and fail.
 dotfiles: guard-not-root rollout-banner
-	$(VERIFY_AND_RUN) ansible-playbook site.yml --tags common,dotfiles --skip-tags become
+	$(RUN_AND_STAMP) ansible-playbook site.yml --tags common,dotfiles --skip-tags become
 
 packages: guard-not-root rollout-banner
-	$(VERIFY_AND_RUN) ansible-playbook site.yml --tags common,packages --ask-become-pass
+	$(RUN_AND_STAMP) ansible-playbook site.yml --tags common,packages --ask-become-pass
 
 repos: guard-not-root rollout-banner
-	$(VERIFY_AND_RUN) ansible-playbook site.yml --tags common,git_repos --skip-tags become
+	$(RUN_AND_STAMP) ansible-playbook site.yml --tags common,git_repos --skip-tags become
 
 notes: guard-not-root rollout-banner
-	$(VERIFY_AND_RUN) ansible-playbook site.yml --tags common,notes --skip-tags become
+	$(RUN_AND_STAMP) ansible-playbook site.yml --tags common,notes --skip-tags become
 
 repos-%: guard-not-root rollout-banner
-	$(VERIFY_AND_RUN) ansible-playbook site.yml --tags common,git_repos -e repo_category=$* --skip-tags become
+	$(RUN_AND_STAMP) ansible-playbook site.yml --tags common,git_repos -e repo_category=$* --skip-tags become
 
 ssh: guard-not-root rollout-banner
-	$(VERIFY_AND_RUN) ansible-playbook site.yml --tags common,ssh --skip-tags become
+	$(RUN_AND_STAMP) ansible-playbook site.yml --tags common,ssh --skip-tags become
 
 desktop: guard-not-root rollout-banner
-	$(VERIFY_AND_RUN) ansible-playbook site.yml --tags common,desktop --ask-become-pass
+	$(RUN_AND_STAMP) ansible-playbook site.yml --tags common,desktop --ask-become-pass
 
 system: guard-not-root rollout-banner
-	$(VERIFY_AND_RUN) ansible-playbook site.yml --tags common,system --ask-become-pass
+	$(RUN_AND_STAMP) ansible-playbook site.yml --tags common,system --ask-become-pass
 
 repos-dnf:
 	@echo 'ERROR: Did you mean: make repos_dnf (underscore) -- manages DNF package repositories' >&2 && exit 1
 
 repos_dnf: guard-not-root rollout-banner
-	$(VERIFY_AND_RUN) ansible-playbook site.yml --tags common,repos_dnf --ask-become-pass
+	$(RUN_AND_STAMP) ansible-playbook site.yml --tags common,repos_dnf --ask-become-pass
 
 redhat: guard-not-root rollout-banner
-	$(VERIFY_AND_RUN) ansible-playbook site.yml --tags common,redhat --ask-become-pass
+	$(RUN_AND_STAMP) ansible-playbook site.yml --tags common,redhat --ask-become-pass
 
 # Linux: sudo for the rootless-podman prerequisites and kind modules; macOS has no root steps here, so no prompt.
 containers: guard-not-root rollout-banner
-	$(VERIFY_AND_RUN) ansible-playbook site.yml --tags common,containers $(if $(filter Darwin,$(shell uname -s)),--skip-tags become,--ask-become-pass)
+	$(RUN_AND_STAMP) ansible-playbook site.yml --tags common,containers $(if $(filter Darwin,$(shell uname -s)),--skip-tags become,--ask-become-pass)
 
 claude: guard-not-root rollout-banner
-	$(VERIFY_AND_RUN) ansible-playbook site.yml --tags common,claude --ask-become-pass
+	$(RUN_AND_STAMP) ansible-playbook site.yml --tags common,claude --ask-become-pass
 
 # acli (Jira) login alone, from vault_acli_api_token: the claude role's acli tasks, no sudo. Like make claude, it does
 # nothing while rollout_enable leaves out the agents chunk.
@@ -417,7 +441,7 @@ acli-login: guard-not-root rollout-banner
 	$(VERIFY_AND_RUN) ansible-playbook site.yml --tags common,acli --skip-tags become
 
 codex: guard-not-root rollout-banner
-	$(VERIFY_AND_RUN) ansible-playbook site.yml --tags common,codex --skip-tags become
+	$(RUN_AND_STAMP) ansible-playbook site.yml --tags common,codex --skip-tags become
 
 # --- Audit and testing ---
 
@@ -497,6 +521,13 @@ check: guard-not-root rollout-banner preflight
 rollout-banner:
 	@if [ -x .venv/bin/python3 ]; then .venv/bin/python3 -I scripts/rollout.py banner || exit 2; fi
 
+state:
+	@$(MACHINE_STATE) report $(if $(filter 1,$(QUICK)),--quick) $(if $(filter 1,$(JSON)),--json)
+
+state-summary:
+	@state_py=$(STATE_ANY_PYTHON) || { printf '%s\n' 'ERROR: state-summary needs Python 3' >&2; exit 2; }; \
+	"$$state_py" -I scripts/machine-state.py summary
+
 status: .venv
 	@.venv/bin/python3 -I scripts/rollout.py status
 
@@ -509,7 +540,9 @@ plan: guard-not-root .venv rollout-banner
 apply: guard-not-root .venv
 	@[ "$(origin CHUNK)" = "command line" ] && [ -n "$$CHUNK" ] || { echo "usage: make apply CHUNK=<name>  (names: make status)" >&2; exit 2; }
 	@args=$$(.venv/bin/python3 -I scripts/rollout.py chunk-args $(if $(filter 1,$(NOSUDO)),--no-sudo) "$$CHUNK") || exit 2; \
-	  $(VERIFY_AND_RUN) ansible-playbook site.yml $$args && .venv/bin/python3 -I scripts/rollout.py next-step "$$CHUNK"
+	  $(VERIFY_AND_RUN) ansible-playbook site.yml $$args; rc=$$?; \
+	  if [ $$rc -ne 125 ]; then $(STAMP_STATE) stamp --target apply --exit-code $$rc "$$CHUNK" --wrapper-args $$args || true; fi; \
+	  if [ $$rc -eq 0 ]; then .venv/bin/python3 -I scripts/rollout.py next-step "$$CHUNK"; fi; exit $$rc
 
 verify: .venv
 	@.venv/bin/python3 -I scripts/rollout.py verify "$$CHUNK"
@@ -635,6 +668,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-vault-merge.py' \
 	'.venv/bin/python3 -I scripts/test-repos-dnf.py' \
 	'.venv/bin/python3 -I scripts/test-collection-source-verifier.py' \
+	'.venv/bin/python3 -I scripts/test-machine-state.py' \
 	'.venv/bin/python3 -I scripts/test-rollout.py' \
 	'bash test-var-override.sh'
 
