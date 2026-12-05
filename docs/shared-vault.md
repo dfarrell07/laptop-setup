@@ -109,5 +109,9 @@ time: the commands take a lock (`flock`; Homebrew's on macOS). The repository ma
 - gpg's `scdaemon` can hold the key's smart-card interface; the plugin then fails at once with "Failed to decrypt
   YubiKey stanza" and asks for no PIN or touch. The vault commands and the vault password helper stop it before each
   use of the key (`gpgconf --kill scdaemon`; gpg-agent starts it again when gpg needs it).
+- Any enrolled key opens the vault, but only the YubiKey that holds the signing key can sign the commit (another one
+  fails after the touch with "invalid format"). Each machine records the serial of the key that signed
+  (`~/.config/laptop-setup/signing-yubikeys`, when one key was plugged in); with ykman installed, the next commit names
+  that key and waits for it if a different one is plugged in.
 - Each step that waits on the key prints a `>>> YubiKey:` line with a bell: the plugin asks for the PIN only on the
   first use after the key is plugged in and may wait for a touch in silence.

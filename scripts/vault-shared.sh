@@ -292,6 +292,35 @@ txn_rollback() {
   exit "$rc"
 }
 
+# The signing key is a FIDO key handle that only one YubiKey can use, while any enrolled key opens the vault. Each
+# signed commit records the serial of the YubiKey that signed it (when exactly one was plugged in), so the next one can
+# name the key it needs before ssh asks for a passphrase and PIN that would end in "invalid format".
+SIGNING_KEYS=$CONF/signing-yubikeys
+plugged_serials() { command -v ykman >/dev/null && ykman list --serials 2>/dev/null | grep -E '^[0-9]+$' || true; }
+want_signing_key() {
+  [[ -s $SIGNING_KEYS ]] || return 0
+  local want plugged
+  want=$(grep -E '^[0-9]+$' "$SIGNING_KEYS" | paste -sd' ' - || true)
+  [[ -n $want ]] || return 0
+  while true; do
+    plugged=$(plugged_serials)
+    [[ -n $plugged ]] || return 0  # no ykman, or it sees no key: leave it to ssh
+    ! grep -qxFf <(tr ' ' '\n' <<<"$want") <<<"$plugged" || return 0
+    yk "the signing key is on YubiKey $want (plugged in: $(paste -sd' ' - <<<"$plugged")): plug it in"
+    [[ -t 0 && -t 2 ]] || return 0
+    printf 'Enter checks again; Ctrl-D signs with the plugged-in key anyway (if it now holds the signing key, it is\n' >&2
+    printf 'recorded; to forget the old ones, delete %s); Ctrl-C stops, nothing is pushed.\n' "$SIGNING_KEYS" >&2
+    read -r -p "Plug in YubiKey $want, then press Enter " _ || { printf '\n' >&2; return 0; }
+  done
+}
+record_signing_key() {
+  local plugged
+  plugged=$(plugged_serials)
+  [[ -n $plugged && $(wc -l <<<"$plugged") -eq 1 ]] || return 0
+  mkdir -p "$CONF" && touch "$SIGNING_KEYS" && chmod 600 "$SIGNING_KEYS"
+  grep -qxF "$plugged" "$SIGNING_KEYS" || printf '%s\n' "$plugged" >>"$SIGNING_KEYS"
+}
+
 commit_push() {
   local f
   for f in vault.yml vault-pass.age recipients .gitattributes README.md; do
@@ -307,8 +336,10 @@ commit_push() {
     "{ printf '\\n>>> YubiKey: signing the commit: the signing key file'\\''s passphrase if it asks, then the YubiKey PIN, then touch it when it blinks\\n\\a' >$(printf %q "$tty"); } 2>/dev/null || true" \
     "$signer" >"$sign_wrap"
   chmod 700 "$sign_wrap"
+  want_signing_key
   git -C "$S" -c gpg.ssh.program="$sign_wrap" commit -q -s -S -m "$1" ||
-    die "signed commit in $S failed: the signing key file ~/.ssh/id_ed25519_sk_signing must load (its passphrase, if it has one) and its YubiKey be plugged in (make dotfiles installs the key file)"
+    die "signed commit in $S failed: the signing key file ~/.ssh/id_ed25519_sk_signing must load (its passphrase, if it has one) and the YubiKey that holds it must be plugged in; \"invalid format\" after the touch means the plugged-in key (serial $(plugged_serials | paste -sd' ' -)) is not that one (make dotfiles installs the key file)"
+  record_signing_key
   rm -f "$sign_wrap"
   TXN_PUSHING=$(git -C "$S" rev-parse HEAD)
   git -C "$S" push -q || die "push from $S failed (offline, or another machine pushed first): run the command again"
