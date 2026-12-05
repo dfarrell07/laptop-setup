@@ -53,7 +53,7 @@ warn() { printf "${Y}WARN:  %s${N}\n" "$*" >&2; }
 RELEASE_SH='if command -v gpgconf >/dev/null 2>&1 && gpgconf --kill scdaemon >/dev/null 2>&1; then _n=0; while [ "$_n" -lt 10 ] && pgrep -u "$(id -u)" -x scdaemon >/dev/null 2>&1; do sleep 0.1; _n=$((_n + 1)); done; fi'
 release_card() { eval "$RELEASE_SH" || true; }
 yk() { release_card; printf '\n>>> YubiKey: %s\n' "$*" >&2; [[ ! -t 2 ]] || printf '\a' >&2; return 0; }
-CUE_SH="printf '\\n>>> YubiKey: enter its PIV PIN if asked, then touch it when it blinks (opening the vault password)\\n' >&2; [ ! -t 2 ] || printf '\\a' >&2"
+CUE_SH="printf '\\n>>> YubiKey: enter its PIV PIN if asked, then touch it when it blinks (opening the vault password; if age asks for a YubiKey that is not plugged in, press 2 to skip it)\\n' >&2; [ ! -t 2 ] || printf '\\a' >&2"
 # A helper that prints the password sealed in $1: the cue on stderr, then age (PIN, touch)
 age_helper() { printf '#!/bin/sh\n{ set +x; } 2>/dev/null\n%s\n%s\nexec age -d -i %q %q\n' "$RELEASE_SH" "$CUE_SH" "$IDS" "$1"; }
 is_vault() { head -c 14 "$1" 2>/dev/null | grep -qF "\$ANSIBLE_VAULT"; }
@@ -333,12 +333,32 @@ commit_push() {
   local signer sign_wrap=${TXN_DIR:-$CONF}/sign-cue tty=${VAULT_CUE_TTY:-/dev/tty}
   signer=$(git -C "$S" config gpg.ssh.program 2>/dev/null || echo ssh-keygen)
   printf '#!/bin/sh\n%s\nexec %q "$@"\n' \
-    "{ printf '\\n>>> YubiKey: signing the commit: the signing key file'\\''s passphrase if it asks, then the YubiKey PIN, then touch it when it blinks\\n\\a' >$(printf %q "$tty"); } 2>/dev/null || true" \
+    "{ printf '\\n>>> YubiKey: signing the commit: the signing key file'\\''s passphrase if it asks, then the YubiKey FIDO2 PIN (not the PIV PIN), then touch it when it blinks\\n\\a' >$(printf %q "$tty"); } 2>/dev/null || true" \
     "$signer" >"$sign_wrap"
   chmod 700 "$sign_wrap"
   want_signing_key
-  git -C "$S" -c gpg.ssh.program="$sign_wrap" commit -q -s -S -m "$1" ||
-    die "signed commit in $S failed: the signing key file ~/.ssh/id_ed25519_sk_signing must load (its passphrase, if it has one) and the YubiKey that holds it must be plugged in; \"invalid format\" after the touch means the plugged-in key (serial $(plugged_serials | paste -sd' ' -)) is not that one (make dotfiles installs the key file)"
+  # ssh-keygen's reasons are terse: "invalid format" is a YubiKey without this key handle, and "incorrect passphrase"
+  # is the key file's passphrase or, after the touch prompt, the FIDO2 PIN. The prompts go to the terminal, so only
+  # git's and the hooks' messages land in the file, shown once the commit ends. It sits beside sign-cue, in the
+  # transaction directory that rollback removes, and is created 0600.
+  local commit_err=${TXN_DIR:-$CONF}/sign-err rc=0
+  (umask 077 && : >"$commit_err")
+  git -C "$S" -c gpg.ssh.program="$sign_wrap" commit -q -s -S -m "$1" 2>"$commit_err" || rc=$?
+  cat "$commit_err" >&2
+  if [[ $rc != 0 ]]; then
+    local why plugged
+    plugged=$(plugged_serials | paste -sd' ' - || true)
+    if grep -q 'invalid format' "$commit_err"; then
+      why="YubiKey ${plugged:-plugged in} does not hold the signing key: plug in the one that does"
+    elif grep -q 'incorrect passphrase' "$commit_err"; then
+      why="a wrong passphrase for the key file, or a wrong FIDO2 PIN at \"Enter PIN for ED25519-SK key\" (the PIN make ssh-keys set, not the PIV PIN; three wrong in a row need the key unplugged and back)"
+    else
+      why="the signing key file ~/.ssh/id_ed25519_sk_signing must load (make dotfiles installs it) and the YubiKey that holds it must be plugged in"
+    fi
+    rm -f "$commit_err"
+    die "signed commit in $S failed: $why"
+  fi
+  rm -f "$commit_err"
   record_signing_key
   rm -f "$sign_wrap"
   TXN_PUSHING=$(git -C "$S" rev-parse HEAD)

@@ -113,5 +113,9 @@ time: the commands take a lock (`flock`; Homebrew's on macOS). The repository ma
   fails after the touch with "invalid format"). Each machine records the serial of the key that signed
   (`~/.config/laptop-setup/signing-yubikeys`, when one key was plugged in); with ykman installed, the next commit names
   that key and waits for it if a different one is plugged in.
+- Signing asks for two secrets: the key file's passphrase, then the FIDO2 PIN set by `make ssh-keys` (not the PIV PIN
+  that opens the vault). ssh reports a wrong FIDO2 PIN as "incorrect passphrase", so the vault commands name both.
+- When age asks for a YubiKey that is not plugged in (`Please insert YubiKey with serial ...`), press `2` to skip it
+  and go on to the next enrolled key.
 - Each step that waits on the key prints a `>>> YubiKey:` line with a bell: the plugin asks for the PIN only on the
   first use after the key is plugged in and may wait for a touch in silence.
