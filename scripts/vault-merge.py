@@ -256,6 +256,7 @@ def prepare_merge(before, fragment, force, plan, add_auth_keys=False):
 
 
 def main():
+    helpers.ensure_vault_lock()
     parser = Parser(description=__doc__, add_help=False)
     parser.add_argument('fragment')
     parser.add_argument('vault')

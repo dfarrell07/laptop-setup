@@ -12,8 +12,12 @@
 set -euo pipefail
 # SECURITY: ansible-vault runs vault-pass.sh, which prints the vault password; never trace it.
 { set +x; } 2>/dev/null
+# shellcheck source=scripts/vault-path.sh
+. "$(dirname "$0")/vault-path.sh"
+vault_require_standard_git_environment || exit 1
+vault_run_locked "$(dirname "$0")/.." "$@"
 cd "$(dirname "$0")/.."
-VAULT=group_vars/all/vault.yml
+VAULT=$(vault_path) || exit 1
 PASS_SH=scripts/vault-pass.sh
 DISPATCH=scripts/verify-ansible-args.sh
 die() { printf '\033[0;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
@@ -34,6 +38,7 @@ fi
 # macOS, never $TMPDIR (agents point it at disk).
 secret_tmp=/run/user/$(id -u)
 [[ -d $secret_tmp && -O $secret_tmp ]] || secret_tmp=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null) || secret_tmp=/tmp
+vault_cleanup_temps "$VAULT" import || die "cannot remove abandoned vault-import temp"
 tmp=$(mktemp "${VAULT}.import.XXXXXX") prev=$(mktemp "${secret_tmp%/}/vault-import.XXXXXX")
 prev_sha=$(mktemp "${secret_tmp%/}/vault-import.XXXXXX")
 wrote=false committed=false had_prev=false had_sha=false stub=true
@@ -60,16 +65,28 @@ if [[ -f scripts/vault-pass.sh.sha256 ]]; then cp -p scripts/vault-pass.sh.sha25
 FROM=${FROM%/}
 if [[ -e $FROM ]]; then
   src=$FROM
+  [[ $src == /* ]] || src=$PWD/$src
   if [[ -d $FROM ]]; then
-    # a checkout or a copied folder has vault.yml at the top; a make backup directory holds
-    # <repo path>/group_vars/all/vault.yml
+    FROM=$(cd "$FROM" && pwd -P) || exit 1
+    source_root=$FROM
+    # Accept a plain vault folder, either checkout layout, or either layout inside a backup.
+    vault_paths_safe "$FROM" || exit 1
     found=()
     [[ ! -f $FROM/vault.yml ]] || found+=("$FROM/vault.yml")
     while IFS= read -r f; do found+=("$f"); done < <(
-      find "$FROM" -maxdepth 6 -type f -path '*/group_vars/all/vault.yml' 2>/dev/null)
+      find "$FROM" -maxdepth 6 -type f \( -path '*/group_vars/all/vault.yml' -o -path '*/secrets/vault.yml' \) 2>/dev/null)
     [[ ${#found[@]} -eq 1 ]] || die "expected exactly one vault.yml under $FROM, found ${#found[@]}: give the file itself"
     src=${found[0]}
+    source_path=${src#"$source_root"/}
+  else
+    # For an explicit checkout vault, keep its parent directories inside the checked boundary.
+    case $src in
+      */group_vars/all/vault.yml) source_root=${src%/group_vars/all/vault.yml}; source_path=group_vars/all/vault.yml ;;
+      */secrets/vault.yml) source_root=${src%/secrets/vault.yml}; source_path=secrets/vault.yml ;;
+      *) source_root=$(dirname "$src"); source_path=$(basename "$src") ;;
+    esac
   fi
+  vault_no_symlinks "${source_root:-/}" "$source_path" || exit 1
   cat -- "$src" >"$tmp" || die "cannot read $src"
 elif [[ $FROM == *:* ]]; then
   printf 'Copying %s over SSH...\n' "$FROM"
@@ -96,6 +113,7 @@ ok "a YubiKey opened the imported vault"
 
 # skip-worktree first, so the encrypted vault is never a change git would stage (SECURITY.md)
 git update-index --skip-worktree -- "$VAULT" || die "git update-index failed: is $VAULT tracked in this checkout?"
+chmod 600 "$tmp" || die "cannot protect the imported vault temp (0600)"
 mv -f -- "$tmp" "$VAULT"
 chmod 600 "$VAULT"
 committed=true

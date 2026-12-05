@@ -9,6 +9,9 @@ die()  { printf '\033[0;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 ok()   { printf '\033[0;32mOK:    %s\033[0m\n' "$*"; }
 warn() { printf '\033[0;33mWARN:  %s\033[0m\n' "$*"; }
 
+# shellcheck source=scripts/vault-path.sh
+. "$(dirname "$0")/vault-path.sh"
+VAULT_REL=$(vault_path "$(dirname "$0")/..") || exit 1
 [[ -t 0 ]] || die "stdin is not a terminal: it asks for the YubiKey PIN and a touch"
 for tool in ykman ssh-keygen; do command -v "$tool" >/dev/null || die "$tool not found: run make bootstrap"; done
 SSH_DIR=$HOME/.ssh
@@ -80,7 +83,7 @@ if [[ ${#added[@]} -gt 0 ]]; then
   fi
 fi
 # vault-init fills only the empty stub lines: keys added after that go in with make vault-ssh-auth-keys.
-if grep -qx "vault_ssh_auth_key_pub: ''" "$(dirname "$0")/../group_vars/all/vault.yml" 2>/dev/null; then
+if grep -qx "vault_ssh_auth_key_pub: ''" "$(dirname "$0")/../$VAULT_REL" 2>/dev/null; then
   ok "Next: insert one YubiKey, then make vault-init"
 elif [[ ${#added[@]} -gt 0 ]]; then
   warn "the vault already has SSH keys: add the new ones (${added[*]}) with make vault-ssh-auth-keys (a YubiKey touch)"

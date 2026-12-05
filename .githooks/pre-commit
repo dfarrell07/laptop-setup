@@ -116,6 +116,17 @@ fi
 
 # Block unencrypted vault files
 while IFS= read -r -d '' f; do
+  case $f in
+    group_vars/all/vault.yml|secrets/vault.yml)
+      # Canonical tracked files must always stay stubs, even during an interrupted pull.
+      if (set -o pipefail; git show ":$f" | python3 -I "$_repo_root/scripts/verify-vault-stub.py"); then
+        echo "NOTE: $f is a plaintext stub (no real secrets) — OK" >&2
+      else
+        echo "ERROR: staged $f must be a plaintext stub; unstage it and run make pull to finish any interrupted vault move" >&2
+        failed=1
+      fi
+      continue ;;
+  esac
   if ! _vault_content=$(git show ":$f" 2>/dev/null); then
     echo "WARNING: could not read staged $f — skipping vault check" >&2
     continue

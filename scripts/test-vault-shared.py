@@ -5,17 +5,20 @@ Two fake checkouts ("machines") share a bare git remote. Machine A moves its vau
 (init), machine B joins, an edit on A reaches B through pull, and removing A's key rotates the password so A's key
 no longer opens it. ansible-vault comes from the dev venv; the tests skip when age is not installed.
 """
+import fcntl
 import os
 import pty
 import time
 import select
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -56,6 +59,8 @@ def run(cmd, cwd=None, env=None, input=None, check=True):
 @unittest.skipUnless(AGE and shutil.which('age-keygen'), 'age is not installed')
 @unittest.skipUnless((VENV_BIN / 'ansible-vault').exists(), 'no dev venv (make bootstrap)')
 class SharedVault(unittest.TestCase):
+    VAULT = 'group_vars/all/vault.yml'
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
@@ -77,8 +82,10 @@ class SharedVault(unittest.TestCase):
         """A checkout with the script, a fake dispatch wrapper and a vault encrypted with this machine's password."""
         repo = self.tmp / f'machine-{name}'
         (repo / 'scripts').mkdir(parents=True)
-        (repo / 'group_vars/all').mkdir(parents=True)
+        (repo / self.VAULT).parent.mkdir(parents=True)
         shutil.copy(SCRIPT, repo / 'scripts/vault-shared.sh')
+        shutil.copy(ROOT / 'scripts/vault-path.sh', repo / 'scripts/vault-path.sh')
+        shutil.copy(ROOT / 'scripts/vault-lock.py', repo / 'scripts/vault-lock.py')
         shutil.copy(ROOT / 'scripts/yubikey-lib.sh', repo / 'scripts/yubikey-lib.sh')
         shutil.copy(ROOT / 'scripts/vault-set-signing-key.py', repo / 'scripts/vault-set-signing-key.py')
         shutil.copy(ROOT / 'scripts/vault-set-acli-token.py', repo / 'scripts/vault-set-acli-token.py')
@@ -92,7 +99,7 @@ class SharedVault(unittest.TestCase):
         (repo / 'scripts/vault-pass.sh').write_text(f'#!/bin/sh\necho old-password-{name}\n')
         (repo / 'scripts/vault-pass.sh').chmod(0o700)
         (repo / 'config.yml').write_text("dotfiles_github_user: !unsafe 'tester'  # comment\n")
-        vault = repo / 'group_vars/all/vault.yml'
+        vault = repo / self.VAULT
         vault.write_text('vault_placeholder: ""\n')
         env = self.env(name, repo)
         run(['git', 'init', '-q', str(repo)], env=env)
@@ -112,9 +119,25 @@ class SharedVault(unittest.TestCase):
         editor.chmod(0o755)
         home = self.tmp / f'home-{name}'
         home.mkdir(exist_ok=True)
+        tools = self.tmp / 'software-bin'
+        created = not tools.exists()
+        tools.mkdir(exist_ok=True)
+        for directory in ((str(VENV_BIN) + os.pathsep + os.environ['PATH']).split(os.pathsep) if created else []):
+            if not os.path.isdir(directory):
+                continue
+            for command in os.listdir(directory):
+                source = Path(directory) / command
+                target = tools / command
+                if command not in ('ykman', 'age-plugin-yubikey', 'gpgconf') and not target.exists() and os.path.isfile(source):
+                    if os.access(source, os.X_OK) and command.startswith('python'):
+                        # macOS loses the venv when its python is run through a symlink elsewhere: exec it instead.
+                        target.write_text(f'#!/bin/sh\nexec {shlex.quote(str(source))} "$@"\n')
+                        target.chmod(0o755)
+                    elif os.access(source, os.X_OK):
+                        target.symlink_to(source)
         env = {k: v for k, v in os.environ.items() if not k.startswith(('GIT_', 'ANSIBLE_'))}
         env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / '.config'), NO_COLOR='1',
-                   PATH=f'{VENV_BIN}:{os.environ["PATH"]}', SECRETS_DIR=str(self.tmp / f'secrets-{name}'),
+                   PATH=str(tools), SECRETS_DIR=str(self.tmp / f'secrets-{name}'),
                    SECRETS_REMOTE=str(self.remote), VAULT_AGE_IDENTITIES=str(self.keys[name][0]),
                    ANSIBLE_VAULT_PASSWORD_FILE='scripts/vault-pass.sh', TEST_EDITOR=str(editor),
                    GIT_CONFIG_GLOBAL=str(home / 'gitconfig'), GIT_CONFIG_NOSYSTEM='1',
@@ -128,8 +151,8 @@ class SharedVault(unittest.TestCase):
         return run(['bash', str(repo / 'scripts/vault-shared.sh'), *args], cwd=repo,
                    env=dict(self.env(name, repo), **extra), check=check)
 
-    def view(self, name, repo, path='group_vars/all/vault.yml'):
-        return run([str(VENV_BIN / 'ansible-vault'), 'view', path], cwd=repo, env=self.env(name, repo)).stdout
+    def view(self, name, repo, path=None):
+        return run([str(VENV_BIN / 'ansible-vault'), 'view', path or self.VAULT], cwd=repo, env=self.env(name, repo)).stdout
 
     def init_a(self):
         a = self.machine('a', 'vault_codex_api_key: secret-a\n')
@@ -140,6 +163,75 @@ class SharedVault(unittest.TestCase):
         self.assertIn('the shared vault is active', result.stdout)
         self.init_result = result
         return a
+
+    def test_environment_skips_entries_unstatable_on_python39(self):
+        directory = self.tmp / 'system-bin'
+        directory.mkdir()
+        unreadable = directory / 'weakpass_edit'
+        unreadable.touch()
+        original = Path.is_file
+        original_stat = os.stat
+
+        def python39_is_file(path):
+            if path == unreadable:
+                raise PermissionError('simulated Python 3.9 stat permission failure')
+            return original(path)
+
+        def denied_stat(path, *args, **kwargs):
+            if path == unreadable:
+                raise PermissionError('simulated unsearchable system directory')
+            return original_stat(path, *args, **kwargs)
+
+        with patch.dict(os.environ, PATH=str(directory)), patch.object(Path, 'is_file', python39_is_file), \
+                patch('os.stat', denied_stat):
+            env = self.env('a', self.tmp / 'machine-a')
+        self.assertFalse((Path(env['PATH']) / unreadable.name).exists())
+
+    def fallback_python_env(self, repo):
+        env = self.env('a', repo)
+        python = Path(env['PATH']) / 'python3'
+        python.unlink(missing_ok=True)
+        # Model Homebrew Python without Ansible, but keep stdlib lock handling available.
+        python.write_text('#!/bin/sh\nif [ "$1" = -I ] && [ "$2" = -c ] && '
+                          '[ "$3" = "import ansible" ]; then exit 1; fi\nexec ' +
+                          shlex.quote(sys.executable) + ' "$@"\n')
+        python.chmod(0o700)
+        venv = repo / '.venv/bin'
+        venv.mkdir(parents=True)
+        # Expose only the dev interpreter, never hardware tools from its bin directory.
+        # A wrapper, not a symlink: macOS loses the venv when its python is run through a symlink elsewhere.
+        (venv / 'python3').write_text(f'#!/bin/sh\nexec {shlex.quote(str(VENV_BIN / "python3"))} "$@"\n')
+        (venv / 'python3').chmod(0o700)
+        return env
+
+    def test_base_environment_isolates_hardware_before_initialization(self):
+        hostile = self.tmp / 'host-hardware'
+        hostile.mkdir()
+        marker = hostile / 'unexpected-hardware'
+        for name in ('ykman', 'age-plugin-yubikey', 'gpgconf'):
+            command = hostile / name
+            command.write_text(f'#!/bin/sh\ntouch "{marker}"\nexit 97\n')
+            command.chmod(0o700)
+        with patch.dict(os.environ, PATH=str(hostile) + ':' + os.environ['PATH']):
+            env = self.env('a', self.tmp / 'machine-a')
+            for name in ('ykman', 'age-plugin-yubikey', 'gpgconf'):
+                self.assertIsNone(shutil.which(name, path=env['PATH']), name)
+            self.init_a()
+        self.assertFalse(marker.exists())
+
+    def test_join_refuses_a_different_existing_preservation_copy(self):
+        a = self.init_a()
+        self.shared('a', a, 'add-key', RECIPIENT=self.keys['b'][1])
+        b = self.machine('b', 'vault_codex_api_key: only-on-b\n')
+        before = (b / self.VAULT).read_bytes()
+        kept = b / (self.VAULT + '.pre-shared')
+        kept.write_text('different preserved vault\n')
+        result = self.shared('b', b, 'join', check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('pre-shared', result.stderr)
+        self.assertIn('differs', result.stderr)
+        self.assertEqual((b / self.VAULT).read_bytes(), before)
+        self.assertEqual(kept.read_text(), 'different preserved vault\n')
 
     def test_each_wait_for_the_yubikey_says_so_when_it_starts(self):
         # The plugin may wait for a touch in silence: every step that needs the key prints a ">>> YubiKey:" line on
@@ -195,17 +287,17 @@ class SharedVault(unittest.TestCase):
         a = self.init_a()
         secrets = self.tmp / 'secrets-a'
         self.assertIn('secret-a', self.view('a', a))
-        self.assertEqual((a / 'group_vars/all/vault.yml').read_bytes(), (secrets / 'vault.yml').read_bytes())
+        self.assertEqual((a / self.VAULT).read_bytes(), (secrets / 'vault.yml').read_bytes())
         helper = (a / 'scripts/vault-pass.sh').read_text()
         self.assertIn('yk_wait_ids', helper)
         self.assertIn('age -d -i -', helper)
         self.assertNotIn('old-password', helper)
-        self.assertEqual((a / 'group_vars/all/vault.yml').stat().st_mode & 0o777, 0o600)
+        self.assertEqual((a / self.VAULT).stat().st_mode & 0o777, 0o600)
         pushed = run(['git', f'--git-dir={self.remote}', 'ls-tree', '--name-only', 'main']).stdout.split()
         self.assertEqual(sorted(pushed), ['.gitattributes', 'README.md', 'recipients', 'vault-pass.age', 'vault.yml'])
         # Nothing but ciphertext is pushed: no password file, and the vault is still a vault.
         self.assertTrue((secrets / 'vault.yml').read_text().startswith('$ANSIBLE_VAULT'))
-        self.assertTrue((a / 'group_vars/all/vault.yml.pre-shared').exists())
+        self.assertTrue((a / (self.VAULT + '.pre-shared')).exists())
 
     def test_join_with_a_plaintext_stub_then_edit_reaches_the_other_machine(self):
         a = self.init_a()
@@ -213,7 +305,7 @@ class SharedVault(unittest.TestCase):
         b = self.machine('b', None)  # never ran vault-init: the plaintext stub
         self.shared('b', b, 'join')
         self.assertIn('secret-a', self.view('b', b))
-        self.assertFalse((b / 'group_vars/all/vault.yml.pre-shared').exists())  # the stub is not kept as a vault
+        self.assertFalse((b / (self.VAULT + '.pre-shared')).exists())  # the stub is not kept as a vault
         self.shared('a', a, 'edit')
         self.shared('b', b, 'pull')
         self.assertIn('vault_codex_api_key: edited', self.view('b', b))
@@ -277,6 +369,25 @@ class SharedVault(unittest.TestCase):
         self.assertNotEqual(rejoin.returncode, 0)
         self.assertIn('never approved', rejoin.stderr)
 
+    def assert_checkout_unlocked(self, repo):
+        with (repo / '.git/vault-write.lock').open('r+') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_active_distinguishes_inactive_and_broken_shared_state(self):
+        a = self.machine('a', None)
+        self.assertEqual(self.shared('a', a, 'active', check=False).returncode, 3)
+        helper = a / 'scripts/vault-pass.sh'
+        helper.write_text('# laptop-setup shared vault helper (scripts/vault-shared.sh)\n')
+        broken = self.shared('a', a, 'active', check=False)
+        self.assertEqual(broken.returncode, 1)
+        self.assertIn('restore the secrets repository', broken.stderr)
+        secrets = self.tmp / 'secrets-a'
+        secrets.mkdir()
+        (secrets / 'vault-pass.age').write_text('fixture')
+        self.assertEqual(self.shared('a', a, 'active').returncode, 0)
+        (a / '.git/vault.yml.pull-backup').write_text('fixture')
+        self.assertEqual(self.shared('a', a, 'active', check=False).returncode, 1)
+
     def test_a_failed_remove_key_changes_nothing(self):
         a = self.init_a()
         self.shared('a', a, 'add-key', RECIPIENT=self.keys['b'][1])
@@ -284,6 +395,7 @@ class SharedVault(unittest.TestCase):
         before = {f: (secrets / f).read_bytes() for f in ('recipients', 'vault-pass.age', 'vault.yml')}
         failed = self.shared('a', a, 'remove-key', self.keys['b'][1], check=False, TEST_FAIL_REKEY='1')
         self.assertNotEqual(failed.returncode, 0)
+        self.assert_checkout_unlocked(a)
         self.assertEqual({f: (secrets / f).read_bytes() for f in before}, before)
         self.assertEqual(run(['git', '-C', str(secrets), 'status', '--porcelain'], env=self.env('a', a)).stdout, '')
 
@@ -305,6 +417,7 @@ class SharedVault(unittest.TestCase):
         helper = (a / 'scripts/vault-pass.sh').read_text()
         failed = self.shared('a', a, 'init', check=False, TEST_FAIL_REKEY='1')
         self.assertNotEqual(failed.returncode, 0)
+        self.assert_checkout_unlocked(a)
         self.assertEqual((a / 'scripts/vault-pass.sh').read_text(), helper)
         self.assertFalse((self.tmp / 'secrets-a/vault-pass.age').exists())
         self.assertIn('active', self.shared('a', a, 'init').stdout)
@@ -377,11 +490,11 @@ class SharedVault(unittest.TestCase):
         a = self.init_a()
         self.shared('a', a, 'add-key', RECIPIENT=self.keys['b'][1])
         b = self.machine('b', 'vault_only_on_b: x\n')
-        own = (b / 'group_vars/all/vault.yml').read_bytes()
+        own = (b / self.VAULT).read_bytes()
         self.shared('b', b, 'join')
         self.shared('a', a, 'edit')
         self.shared('b', b, 'join')
-        self.assertEqual((b / 'group_vars/all/vault.yml.pre-shared').read_bytes(), own)
+        self.assertEqual((b / (self.VAULT + '.pre-shared')).read_bytes(), own)
 
     def snapshot(self, name):
         secrets = self.tmp / f'secrets-{name}'
@@ -430,6 +543,7 @@ class SharedVault(unittest.TestCase):
         before = self.snapshot('a')
         failed = self.shared('a', a, 'add-key', check=False, RECIPIENT=self.keys['b'][1], **self.NO_PUSH)
         self.assertNotEqual(failed.returncode, 0)
+        self.assert_checkout_unlocked(a)
         self.assertEqual(self.snapshot('a'), before)
         self.shared('a', a, 'add-key', RECIPIENT=self.keys['b'][1])
         pushed = run(['git', f'--git-dir={self.remote}', 'show', 'main:recipients']).stdout
@@ -492,7 +606,7 @@ class SharedVault(unittest.TestCase):
         lines = ''.join(f'echo {s}\n' for s in serials)
         (bin_dir / 'ykman').write_text(f'#!/bin/sh\n[ "$1 $2" = "list --serials" ] || exit 1\n{lines}')
         (bin_dir / 'ykman').chmod(0o755)
-        return f'{bin_dir}:{VENV_BIN}:{os.environ["PATH"]}'
+        return f'{bin_dir}:{self.env("a", self.tmp / "machine-a")["PATH"]}'
 
     def test_an_absent_yubikey_is_never_named_to_age(self):
         # age asks to insert each YubiKey identity it cannot reach ("press 1 / 2"): the helper passes it only the plain
@@ -595,13 +709,13 @@ class SharedVault(unittest.TestCase):
         # every tool on PATH except ykman
         shim = self.tmp / 'no-ykman'
         shim.mkdir()
-        for d in os.environ['PATH'].split(os.pathsep):
-            if not os.path.isdir(d) or d in ('/usr/bin', '/bin', '/usr/sbin', '/sbin'):
+        for d in self.env('a', a)['PATH'].split(os.pathsep):
+            if not os.path.isdir(d):
                 continue
             for name in os.listdir(d):
-                if name != 'ykman' and not (shim / name).exists() and os.access(os.path.join(d, name), os.X_OK):
+                if name not in ('ykman', 'age-plugin-yubikey') and not (shim / name).exists() and os.access(os.path.join(d, name), os.X_OK):
                     (shim / name).symlink_to(os.path.join(d, name))
-        path = f'{plugin}:{VENV_BIN}:{shim}:/usr/bin:/bin:/usr/sbin:/sbin'
+        path = f'{plugin}:{shim}'
         bash = '/bin/bash' if os.path.exists('/bin/bash') else 'bash'
         primary, secondary = pty.openpty()
         self.addCleanup(os.close, primary)
@@ -635,7 +749,7 @@ class SharedVault(unittest.TestCase):
         primary, secondary = pty.openpty()
         proc = subprocess.Popen([bash, str(a / 'scripts/vault-shared.sh'), 'add-key'], cwd=a, stdin=secondary,
                                 stdout=subprocess.PIPE, stderr=secondary,
-                                env=dict(self.env('a', a), PATH=f'{fake}:{VENV_BIN}:{os.environ["PATH"]}',
+                                env=dict(self.env('a', a), PATH=f'{fake}:{self.env("a", a)["PATH"]}',
                                          RECIPIENT=self.keys['b'][1], YUBIKEY_WAIT='30',
                                          VAULT_CUE_TTY='/dev/null'))
         os.close(secondary)
@@ -940,8 +1054,9 @@ class SharedVault(unittest.TestCase):
         key = self.tmp / 'id_signing'
         key.write_text('-----BEGIN OPENSSH PRIVATE KEY-----\nZmFrZQ==\n-----END OPENSSH PRIVATE KEY-----\n')
         Path(f'{key}.pub').write_text('sk-ssh-ed25519@openssh.com AAAAGnNr signing\n')
-        env = self.env('a', a)
-        env['PATH'] = f"{Path(sys.executable).parent}:{env['PATH']}"  # a python3 that can import ansible
+        env = self.fallback_python_env(a)
+        self.assertIsNone(shutil.which('ykman', path=env['PATH']))
+        self.assertIsNone(shutil.which('age-plugin-yubikey', path=env['PATH']))
         result = run(['bash', str(a / 'scripts/vault-shared.sh'), 'signing-key', str(key)], cwd=a, env=env)
         self.assertNotIn('ZmFrZQ', result.stdout + result.stderr)
         self.assertIn('vault_ssh_signing_key_pub', self.view('a', a))
@@ -950,8 +1065,9 @@ class SharedVault(unittest.TestCase):
 
     def test_acli_token_lands_in_the_shared_vault_and_is_pushed(self):
         a = self.init_a()
-        env = self.env('a', a)
-        env['PATH'] = f"{Path(sys.executable).parent}:{env['PATH']}"  # a python3 that can import ansible
+        env = self.fallback_python_env(a)
+        self.assertIsNone(shutil.which('ykman', path=env['PATH']))
+        self.assertIsNone(shutil.which('age-plugin-yubikey', path=env['PATH']))
         token = 'ATATT3xFfGF0sharedTestToken_value=XY'
         result = run(['bash', str(a / 'scripts/vault-shared.sh'), 'acli-token'], cwd=a, env=env, input=token + '\n')
         self.assertNotIn(token, result.stdout + result.stderr)
@@ -971,6 +1087,70 @@ class SharedVault(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('is not encrypted here', result.stderr)
         self.assertEqual((a / 'scripts/vault-pass.sh').read_text(), before)
+
+
+class SharedVaultSecrets(SharedVault):
+    VAULT = 'secrets/vault.yml'
+
+
+class SharedPythonSelection(unittest.TestCase):
+    """Exercise all four production setters after a caller has changed directory."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / 'checkout with spaces'
+        self.bin = Path(self.tmp.name) / 'bin'
+        self.bin.mkdir()
+        self.venv = self.root / '.venv/bin'
+        self.venv.mkdir(parents=True)
+        self.other = Path(self.tmp.name) / 'other-cwd'
+        self.other.mkdir()
+        python = self.bin / 'python3'
+        python.write_text('#!/bin/sh\nexit 1\n')  # PATH's Python cannot import Ansible
+        python.chmod(0o700)
+        self.marker = self.root / 'python-args'
+        fallback = self.venv / 'python3'
+        fallback.write_text('#!/bin/sh\nif [ "$2" = -c ]; then exit 0; fi\n'
+                            'printf "%s\\n" "$0" "$@" > ' + shlex.quote(str(self.marker)) + '\nexit 3\n')
+        fallback.chmod(0o700)
+        source = SCRIPT.read_text()
+        # Keep the actual setters and their interpreter selector; stub only vault/hardware work.
+        self.functions = source[source.index('# Commit and push a change'):source.index('\nedit_undo()')]
+
+    def setter(self, command):
+        shell = ('set -eu\nCHECKOUT_ROOT=$1\nS=$1\n'
+                 'die() { echo "ERROR: $*" >&2; exit 1; }\n'
+                 'cmd_pull() { cd ' + shlex.quote(str(self.other)) + '; }\n'
+                 'check_approved() { :; }\nsha256sum() { echo unchanged; }\n')
+        return run(['bash', '-c', shell + self.functions + '\n' + command + ' key conf\n',
+                    'test', str(self.root)], cwd=self.root,
+                   env=dict(os.environ, PATH=str(self.bin) + ':' + os.environ['PATH']), check=False)
+
+    def test_all_setters_use_the_checkout_interpreter_after_chdir(self):
+        for command in ('cmd_signing_key', 'cmd_ssh_auth_keys', 'cmd_acli_token', 'cmd_drive_token'):
+            with self.subTest(command=command):
+                result = self.setter(command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.marker.read_text().splitlines()[0], str(self.venv / 'python3'))
+                self.marker.unlink()
+
+    def test_all_setters_explain_missing_or_unusable_ansible_interpreters(self):
+        fallback = self.venv / 'python3'
+        for state in ('missing', 'cannot import ansible'):
+            if state == 'missing':
+                fallback.unlink()
+            else:
+                fallback.write_text('#!/bin/sh\nexit 1\n')
+                fallback.chmod(0o700)
+            for command in ('cmd_signing_key', 'cmd_ssh_auth_keys', 'cmd_acli_token', 'cmd_drive_token'):
+                with self.subTest(command=command, state=state):
+                    result = self.setter(command)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn('no Python interpreter can import ansible', result.stderr)
+                    self.assertIn(str(fallback), result.stderr)
+                    self.assertIn('make bootstrap', result.stderr)
+                    self.assertFalse(self.marker.exists())
 
 
 if __name__ == '__main__':

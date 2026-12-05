@@ -3,6 +3,7 @@
 vault-pass.sh."""
 import base64
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+fixture_vault = runpy.run_path(str(ROOT / 'scripts/vault-test-fixture.py'))['fixture_vault']
 SCRIPT = ROOT / 'scripts/vault-set-ssh-auth-keys.py'
 HELPER = ROOT / 'scripts/vault-set-signing-key.py'
 VAULT_BIN = ROOT / '.venv/bin/ansible-vault'
@@ -28,6 +30,8 @@ MAC_BACKUP = fake_key(3, 'yubikey-333')
 
 @unittest.skipUnless(VAULT_BIN.exists(), 'no dev venv (make bootstrap)')
 class VaultSshAuthKeys(unittest.TestCase):
+    VAULT = 'group_vars/all/vault.yml'
+
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir, True)
@@ -38,7 +42,7 @@ class VaultSshAuthKeys(unittest.TestCase):
         (self.dir / 'scripts/vault-pass.sh').chmod(0o700)
         self.ssh = self.dir / 'ssh'
         self.ssh.mkdir()
-        self.vault = self.dir / 'vault.yml'
+        self.vault = fixture_vault(self.dir, self.VAULT)
         self.vault.write_text("vault_ssh_auth_key: |\n  stands for the ThinkPad's key handle\n  second line\n"
                               f"vault_ssh_auth_key_pub: |\n  {THINKPAD}\n"
                               "vault_codex_api_key: ''\n")
@@ -168,6 +172,10 @@ class VaultSshAuthKeys(unittest.TestCase):
         (self.ssh / 'id_ed25519_sk_backup.pub').symlink_to(self.dir / 'missing.pub')
         self.assertIn('is not a regular file', self.run_script().stderr)
         self.assertEqual(self.vault.read_bytes(), raw)
+
+
+class VaultSshAuthKeysSecrets(VaultSshAuthKeys):
+    VAULT = 'secrets/vault.yml'
 
 
 if __name__ == '__main__':

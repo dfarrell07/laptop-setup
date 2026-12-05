@@ -105,3 +105,20 @@ group_vars/all/vault.yml.shared.tmp
 scripts/vault-pass.sh.pre-shared*
 scripts/vault-pass.sh.new.*
 scripts/vault-pass.sh.??????
+
+# Local vault side files in either migration layout
+secrets/vault.yml.import.*
+secrets/vault.yml.pre-shared
+secrets/vault.yml.shared.tmp
+group_vars/all/vault.yml.pull.*
+secrets/vault.yml.pull.*
+
+# Untracked vault copies and writer temporaries must never enter git add -A.
+/group_vars/all/vault.yml
+/secrets/vault.yml
+/group_vars/all/.vault-set.*
+/secrets/.vault-set.*
+/group_vars/all/vault.yml.shared.*
+/secrets/vault.yml.shared.*
+/group_vars/all/vault.yml.pre-shared.*
+/secrets/vault.yml.pre-shared.*

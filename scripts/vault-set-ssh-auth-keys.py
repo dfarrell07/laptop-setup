@@ -78,6 +78,7 @@ def local_keys(ssh_dir):
 
 
 def main():
+    _helper.ensure_vault_lock()
     if len(sys.argv) != 3:
         die('usage: vault-set-ssh-auth-keys.py SSH_DIR VAULT_FILE')
     keys = local_keys(sys.argv[1])
