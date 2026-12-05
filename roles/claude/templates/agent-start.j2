@@ -182,7 +182,7 @@ pair_setup() {
 }
 
 # The pair's account variables, NUL-separated (claude/work's come from work-env at launch). Task sessions leave out the
-# account's claude.ai connectors (mail, calendar, travel ...), about 5k tokens on every turn, as the manager does.
+# account's claude.ai connectors (mail, calendar, travel ...), roughly 2k tokens on every turn, as the manager does.
 pair_env() {
 	case $1 in
 	claude/personal) printf '%s\0' "CLAUDE_CONFIG_DIR=$CLAUDE_PERSONAL" CLAUDE_CODE_USE_VERTEX=0 ENABLE_CLAUDEAI_MCP_SERVERS=false ;;
