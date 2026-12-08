@@ -243,7 +243,8 @@ more often.
   report watches it.
 - **Subagents.** `CLAUDE_CODE_SUBAGENT_MODEL` (`claude_subagent_model`, `sonnet`) runs subagents that name no model on
   Sonnet; an explicit `model` still wins, and forks keep the session's model. The instructions ask for haiku for
-  lookups, sonnet for routine work, opus only where judgment is the work.
+  lookups, sonnet for routine work. Sonnet sessions name opus only when asked or after a sonnet or delegate
+  pass fell short: 12 of 22 subagent calls ran opus and cost 15% of three days' spend (December 2026).
 
 ## Network outages
 

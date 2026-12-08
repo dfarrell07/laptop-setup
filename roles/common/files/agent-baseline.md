@@ -33,7 +33,8 @@
   The other rules still hold: warn peers before a force-push; releases, repository settings
   and each repository's own limits (such as not running provisioning) stay with the user.
   Upstream contributions keep the rules above; a push to a PR with an approval such as `lgtm`
-  resets it, so name that when asking to push there.
+  resets it, so name that when asking to push there. On public repos with other maintainers,
+  never `/approve` or `/lgtm` the user's own PR (`/verified by CI` is not self-approval).
 - For review panels, second opinions, audits or side work that can run unattended, hand it
   to agents on other models and accounts: `delegate run --group auto --prompt-file F`
   (`--diverse 3` for a panel: one per model family; delegate spreads runs over accounts and
