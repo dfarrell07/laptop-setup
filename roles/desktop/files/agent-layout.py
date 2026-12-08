@@ -1044,6 +1044,8 @@ def open_window(terminal, title, argv):
     if terminal == "terminal":
         # the window's zsh expands a bare leading "=" to a command's path; a SAFE_SESSION target holds no quote
         line = "exec " + " ".join(f"'{a}'" if a.startswith("=") else shlex.quote(a) for a in argv)
+        # a zsh preexec hook titles the window with the command line, over the custom title: set it again after that
+        line = f"printf '\\033]0;%s\\007' {shlex.quote(title)}; {line}"
         script = ["on run argv", 'tell application "Terminal"', "set t to do script (item 1 of argv)",
                   "set custom title of t to (item 2 of argv)",
                   "set title displays custom title of t to true", "activate", "end tell", "end run"]
