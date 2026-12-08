@@ -1,8 +1,8 @@
 ---
 desktop_environment: CHANGE_ME  # sway, i3, gnome (Linux); aerospace (macOS); set in config.yml
 
-# agent-layout (docs/agent-layout.md, sway/i3): one workspace per project, agents in front. desktop_agent_layout overrides
-# desktop_agent_layout_defaults key by key (projects: [{name, paths, workspace}]).
+# agent-layout (docs/agent-layout.md, sway/i3; macOS: status and show): one workspace per project, agents in front.
+# desktop_agent_layout overrides desktop_agent_layout_defaults key by key (projects: [{name, paths, workspace}]).
 desktop_agent_layout_enabled: true
 desktop_agent_layout: {}
 desktop_agent_layout_defaults:
@@ -11,7 +11,9 @@ desktop_agent_layout_defaults:
   follow: true
   open_shells: true
   open_started: true
-  terminal: "{{ desktop_terminal if desktop_terminal in ['alacritty', 'foot'] else 'alacritty' }}"
+  terminal: >-
+    {{ desktop_terminal if desktop_terminal in (['terminal', 'ghostty', 'alacritty'] if is_macos else ['alacritty', 'foot'])
+       else 'alacritty' }}
 
 desktop_alacritty_font_family: DejaVu Sans Mono
 desktop_alacritty_font_size: 9.0

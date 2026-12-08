@@ -4,14 +4,17 @@
 Decisions are tested on synthetic trees; the sway mechanics on a private headless sway with foot windows (skipped where
 sway or foot is missing), never on the running desktop: SWAYSOCK and WAYLAND_DISPLAY point at the private one.
 """
+import contextlib
 import glob
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -293,6 +296,156 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(layout.classify(w)["kind"], "agent")
         layout.procs = {10: layout.procs[10]}
         self.assertEqual(layout.classify(w), {"kind": "shell", "project": "alpha", "pid": 10})
+
+
+# ---------------------------------------------------------------------------------------------- macOS, faked
+
+# One fake for tmux, ps, claude, osascript, open and aerospace: it logs its argv and answers from state.json. A window
+# opened with osascript or open appears in AeroSpace's list.
+FAKE = r'''
+import json, os, sys
+state_path = os.path.join(os.environ["AL_FAKE"], "state.json")
+with open(state_path) as f:
+    state = json.load(f)
+name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
+with open(os.path.join(os.environ["AL_FAKE"], "calls.jsonl"), "a") as f:
+    f.write(json.dumps([name] + args) + "\n")
+if name == "ps":
+    for row in state["procs"]:
+        print(*row)
+elif name == "tmux":
+    server = args[1] if args[0] == "-S" else "default"
+    args = args[2:] if args[0] == "-S" else args
+    if server not in state["servers"]:
+        sys.exit("no server running on " + server)
+    for row in state["servers"][server]["clients" if args[0] == "list-clients" else "panes"]:
+        print("\t".join(map(str, row)))
+elif name == "claude":
+    print(json.dumps([{"pid": p, "status": s} for p, s in state["busy"]]))
+elif name in ("osascript", "open"):
+    state["windows"].append({"window-id": 100 + len(state["windows"]),
+                             "app-name": "Terminal" if name == "osascript" else args[1]})
+    with open(state_path, "w") as f:
+        json.dump(state, f)
+elif name == "aerospace" and args[0] == "list-windows":
+    print(json.dumps(state["windows"]))
+'''
+EVIL = 'x\'; do shell script "touch /tmp/p" --'
+
+
+class MacTests(unittest.TestCase):
+    """status and show on macOS, against fake tmux, ps, osascript, open and aerospace on a private PATH."""
+
+    def setUp(self):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        self.home, self.bin, self.fake = d / "h", d / "bin", d / "fake"
+        for p in (self.bin, self.fake, self.home / ".config/agent-layout", self.home / ".local/state/agent-start"):
+            p.mkdir(parents=True)
+        for name in ("tmux", "ps", "claude", "osascript", "open", "aerospace"):
+            (self.bin / name).write_text(f"#!{sys.executable}\n{FAKE}")
+            (self.bin / name).chmod(0o755)
+        src = f"{self.home}/src/ls"
+        self.state = {
+            "procs": [(100, 1, "zsh"), (101, 100, "zsh"), (102, 101, "/Users/d/.local/share/claude/versions/2.1.3"),
+                      (200, 1, "zsh"), (300, 1, "zsh"), (301, 300, "codex"), (400, 1, "sshd-session"),
+                      (401, 400, "tmux"), (500, 1, "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"),
+                      (501, 500, "tmux"), (600, 1, "bash"), (601, 600, "claude")],
+            "servers": {"default": {"panes": [(100, src + "/sub", "ls-1"), (200, src, "plain"), (300, src, EVIL)],
+                                    "clients": [(401, "ls-1")]},  # only from ssh: not on this screen
+                        str(self.home / ".local/state/agent-start/tmux.sock"): {"panes": [(600, src, "job")],
+                                                                                "clients": []}},
+            "busy": [(102, "busy")], "windows": [{"window-id": 7, "app-name": "Terminal"}]}
+        self.save()
+        self.config({"projects": [{"name": "ls", "paths": ["~/src/ls"], "workspace": 3}], "terminal": "terminal"})
+        env = {"PATH": str(self.bin), "AL_FAKE": str(self.fake)}
+        for patch in (unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.object(al, "MACOS", True),
+                      unittest.mock.patch.object(al, "HOME", self.home),
+                      unittest.mock.patch.object(al, "START_SOCKET", self.home / ".local/state/agent-start/tmux.sock"),
+                      unittest.mock.patch.object(al.time, "sleep", lambda s: None)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        os.environ.pop("TMUX", None)
+        (self.home / ".local/state/agent-start/tmux.sock").touch()
+
+    def save(self):
+        (self.fake / "state.json").write_text(json.dumps(self.state))
+
+    def config(self, data):
+        (self.home / ".config/agent-layout/config.json").write_text(json.dumps(data))
+
+    def run_main(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = al.main(list(argv))
+        return rc, out.getvalue(), err.getvalue()
+
+    def calls(self, name):
+        path = self.fake / "calls.jsonl"
+        lines = path.read_text().splitlines() if path.exists() else []
+        return [c[1:] for c in map(json.loads, lines) if c[0] == name]
+
+    def test_status_lists_agent_sessions_by_project(self):
+        rc, out, err = self.run_main("status")
+        self.assertEqual((rc, err), (0, ""))
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 3, out)  # "plain" runs no agent
+        self.assertRegex(lines[0], r"^ls +job +\(agent-start\)$")
+        self.assertRegex(lines[1], r"^ls +busy +ls-1$")  # the native build's versions path is claude
+        self.assertIn("touch", lines[2])
+
+    def test_a_missing_agent_start_server_is_quiet(self):
+        (self.home / ".local/state/agent-start/tmux.sock").unlink()
+        rc, out, err = self.run_main("status")
+        self.assertEqual((rc, err), (0, ""))
+        self.assertNotIn("job", out)
+        self.assertFalse([c for c in self.calls("tmux") if c[0] == "-S"])
+        (self.home / ".local/state/agent-start/tmux.sock").touch()  # a socket the server left behind
+        del self.state["servers"][str(self.home / ".local/state/agent-start/tmux.sock")]
+        self.save()
+        self.assertEqual(self.run_main("status")[2], "")
+
+    def test_show_opens_terminal_windows_on_the_pinned_workspace(self):
+        rc, out, err = self.run_main("show", "ls")
+        self.assertEqual(rc, 1)  # the odd name is not opened
+        osa = self.calls("osascript")
+        self.assertEqual(len(osa), 2)
+        tmux = str(self.bin / "tmux")
+        self.assertEqual(osa[0][-2:], [f"exec {tmux} attach-session -t =ls-1", "agent: ls-1"])
+        self.assertEqual(osa[1][-2:], [f"exec {self.home}/.local/bin/agent-start attach job", "agent: job"])
+        for call in osa:  # the script itself is fixed: names only ever arrive as arguments
+            self.assertEqual(call[:2], ["-e", "on run argv"])
+            self.assertFalse(any("ls-1" in x or "job" in x for x in call[:-2]))
+        self.assertFalse(any("touch" in x for c in osa for x in c))
+        self.assertEqual([c for c in self.calls("aerospace") if c[0] == "move-node-to-workspace"],
+                         [["move-node-to-workspace", "--window-id", "101", "3"],
+                          ["move-node-to-workspace", "--window-id", "102", "3"]])
+        self.assertIn("ls-1: opened in Terminal, on workspace 3", out)
+        self.assertIn("characters agent-layout does not pass", out)
+
+    def test_show_again_does_not_duplicate_a_local_window(self):
+        self.state["servers"]["default"]["clients"].append((501, "ls-1"))
+        self.save()
+        rc, out, _ = self.run_main("show", "ls")
+        self.assertIn("ls-1: already open in a terminal", out)
+        self.assertEqual([c[-1] for c in self.calls("osascript")], ["agent: job"])
+
+    def test_ghostty_gets_argv_and_no_pin_means_no_move(self):
+        self.config({"projects": [{"name": "ls", "paths": ["~/src/ls"]}], "terminal": "ghostty"})
+        self.run_main("show", "ls")
+        self.assertEqual(self.calls("open")[0], ["-na", "Ghostty", "--args", "--title=agent: ls-1", "-e",
+                                                 str(self.bin / "tmux"), "attach-session", "-t", "=ls-1"])
+        self.assertEqual(self.calls("aerospace"), [])
+
+    def test_unknown_project_and_terminals_per_platform(self):
+        rc, _, err = self.run_main("show", "nope")
+        self.assertEqual(rc, 1)
+        self.assertIn("no tmux session runs an agent of nope", err)
+        for terminal, ok in (("terminal", True), ("ghostty", True), ("alacritty", True), ("foot", False)):
+            self.config({"terminal": terminal})
+            self.assertEqual(self.run_main("check-config")[0], 0 if ok else 2, terminal)
+        with unittest.mock.patch.object(al, "MACOS", False), self.assertRaises(ValueError):
+            ConfigTests().load({"terminal": "terminal"})
 
 
 # ---------------------------------------------------------------------------------------------- headless sway

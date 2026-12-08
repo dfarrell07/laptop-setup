@@ -2,7 +2,8 @@
 """agent-layout: one sway/i3 workspace per project, agents in front (docs/agent-layout.md).
 
 Python 3.9+, standard library only. It reads the window tree and the processes behind each window and sends
-ordinary sway/i3 commands, each addressed by con_id, so it never switches the view on its own.
+ordinary sway/i3 commands, each addressed by con_id, so it never switches the view on its own. On macOS it lists the
+tmux sessions that run an agent and opens a window on a project's sessions on request (status, show).
 """
 import argparse
 import fcntl
@@ -11,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -34,6 +36,13 @@ TERMINALS = {
     "foot": {"shell": lambda t, d: ["foot", "--title", t, "--working-directory", d],
              "run": lambda t, argv: ["foot", "--title", t, *argv]},
 }
+MACOS = sys.platform == "darwin"
+# macOS: desktop_terminal -> the application `show` opens a window of (and AeroSpace's app-name for it)
+MAC_TERMINALS = {"terminal": "Terminal", "ghostty": "Ghostty", "alacritty": "Alacritty"}
+# a session name `show` hands to a terminal: these characters mean themselves whether the terminal passes the command
+# on as argv or as a shell command line (names are quoted as well)
+SAFE_SESSION = re.compile(r"^[A-Za-z0-9._@%+,=-]{1,64}$")
+REMOTE_CLIENTS = {"sshd", "sshd-session", "mosh-server"}  # a tmux client below one of these is not on this screen
 DEFAULTS = {"projects": [], "min_column_width": 700, "follow": True, "open_shells": True, "open_started": True,
             "terminal": "alacritty"}
 # a browser window belongs to a project when its whole title is the project's name (Chrome: Name window), with at
@@ -62,8 +71,9 @@ def load_config(path=None):
     for key in ("follow", "open_shells", "open_started"):
         if not isinstance(config[key], bool):
             raise ValueError(key + " must be true or false")
-    if config["terminal"] not in TERMINALS:
-        raise ValueError("terminal must be one of " + ", ".join(sorted(TERMINALS)))
+    terminals = MAC_TERMINALS if MACOS else TERMINALS
+    if config["terminal"] not in terminals:
+        raise ValueError("terminal must be one of " + ", ".join(sorted(terminals)))
     if not isinstance(config["projects"], list):
         raise ValueError("projects must be a list")
     names, numbers = set(), set()
@@ -937,6 +947,162 @@ def daemon(layout, replace=False):
             log(traceback.format_exc())
 
 
+# ---------------------------------------------------------------------------------------------- macOS: tmux sessions
+
+def ps_procs():
+    """pid -> {ppid, comm, start} from BSD ps (macOS has no /proc); the pid stands in for the start time."""
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "comm="], capture_output=True,
+                             text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    table = {}
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            path = parts[2].strip()
+            # macOS prints the executable's path; Claude's native build runs as .../claude/versions/<version>
+            comm = "claude" if "/claude/versions/" in path else os.path.basename(path)
+            table[int(parts[0])] = {"ppid": int(parts[1]), "comm": comm, "start": int(parts[0])}
+    return table
+
+
+def tmux_lines(socket, *args):
+    """A tmux command's output lines on the default server (socket None) or the one at a socket path; [] when no
+    server runs there. $TMUX is dropped, so a caller inside tmux still reads the default server."""
+    tmux = shutil.which("tmux")
+    if not tmux or (socket and not Path(socket).exists()):
+        return []
+    env = {k: v for k, v in os.environ.items() if k != "TMUX"}
+    try:
+        out = subprocess.run([tmux, *(["-S", str(socket)] if socket else []), *args], capture_output=True, text=True,
+                             timeout=5, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if out.returncode and not any(x in out.stderr for x in ("no server running", "error connecting", "no sessions")):
+        print(f"agent-layout: tmux {'-S ' + str(socket) if socket else ''}: {out.stderr.strip()}", file=sys.stderr)
+    return out.stdout.splitlines() if out.returncode == 0 else []
+
+
+def remote_client(pid, procs):
+    """True when a tmux client runs under sshd or mosh, not in a terminal on this screen."""
+    seen = set()
+    while pid in procs and pid not in seen:
+        if procs[pid]["comm"] in REMOTE_CLIENTS:
+            return True
+        seen.add(pid)
+        pid = procs[pid]["ppid"]
+    return False
+
+
+def agent_sessions(projects):
+    """The tmux sessions that run an agent, on the default server and agent-start's: dicts of name, socket (None for
+    the default server), agent pid, project, and whether a terminal on this screen shows it (a local client)."""
+    procs = ps_procs()
+    found = []
+    for socket in (None, START_SOCKET):
+        shown = set()
+        for line in tmux_lines(socket, "list-clients", "-F", "#{client_pid}\t#{client_session}"):
+            pid, _, name = line.partition("\t")
+            if pid.isdigit() and not remote_client(int(pid), procs):
+                shown.add(name)
+        names = set()
+        # the pane's path is its foreground process's folder: the agent's, while the agent runs in front
+        for line in tmux_lines(socket, "list-panes", "-a", "-F", "#{pane_pid}\t#{pane_current_path}\t#{session_name}"):
+            parts = line.split("\t", 2)
+            if len(parts) != 3 or not parts[0].isdigit() or parts[2] in names:
+                continue
+            agent = topmost_agent(int(parts[0]), procs)
+            if agent:
+                names.add(parts[2])
+                found.append({"name": parts[2], "socket": socket, "pid": agent,
+                              "project": projects.root_of(parts[1])[0], "shown": parts[2] in shown})
+    return found
+
+
+def printable(text):
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
+def mac_status(config):
+    busy = claude_status()
+    for s in sorted(agent_sessions(Projects(config, home=HOME)), key=lambda s: (s["project"] or "~", s["name"])):
+        print("  ".join(x for x in (f"{s['project'] or '-':<16}", f"{busy.get(s['pid'], ''):<5}", printable(s["name"]),
+                                    "(agent-start)" if s["socket"] else "", "(open)" if s["shown"] else "") if x))
+    return 0
+
+
+def open_window(terminal, title, argv):
+    """A window of the macOS terminal running argv; True when it was asked to open. Terminal.app gets one shell
+    command line, quoted word by word and passed to AppleScript as an argument, never spliced into the script; the
+    others get argv as arguments through open(1)."""
+    if terminal == "terminal":
+        line = "exec " + " ".join(shlex.quote(a) for a in argv)
+        script = ["on run argv", 'tell application "Terminal"', "set t to do script (item 1 of argv)",
+                  "set custom title of t to (item 2 of argv)", "activate", "end tell", "end run"]
+        cmd = ["osascript", *(x for s in script for x in ("-e", s)), line, title]
+    elif terminal == "ghostty":
+        cmd = ["open", "-na", "Ghostty", "--args", "--title=" + title, "-e", *argv]
+    else:
+        cmd = ["open", "-na", "Alacritty", "--args", "--title", title, "-e", *argv]
+    try:
+        return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def aerospace_windows(aero, app):
+    """AeroSpace's window ids of one application, or None when AeroSpace does not answer."""
+    try:
+        out = subprocess.run([aero, "list-windows", "--all", "--json"], capture_output=True, text=True, timeout=5)
+        return {w["window-id"] for w in json.loads(out.stdout) if isinstance(w, dict) and w.get("app-name") == app}
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+        return None
+
+
+def show(config, project):
+    """A terminal window attached to each agent session of a project, moved to its pinned AeroSpace workspace."""
+    sessions = [s for s in agent_sessions(Projects(config, home=HOME)) if s["project"] == project]
+    if not sessions:
+        print(f"agent-layout: no tmux session runs an agent of {project}", file=sys.stderr)
+        return 1
+    app = MAC_TERMINALS[config["terminal"]]
+    ws = next((p.get("workspace") for p in config["projects"] if p["name"] == project), None)
+    aero = None
+    if ws:  # the packages role installs the CLI in ~/.local/bin
+        local = HOME / ".local/bin/aerospace"
+        aero = shutil.which("aerospace") or (str(local) if os.access(local, os.X_OK) else None)
+    tmux = shutil.which("tmux") or "tmux"
+    rc = 0
+    for s in sessions:
+        name = printable(s["name"])
+        if s["shown"]:
+            print(f"{name}: already open in a terminal")
+            continue
+        if not SAFE_SESSION.match(s["name"]):
+            print(f"{name}: not opened, the name has characters agent-layout does not pass to a terminal")
+            rc = 1
+            continue
+        argv = ([str(HOME / ".local/bin/agent-start"), "attach", s["name"]] if s["socket"]
+                else [tmux, "attach-session", "-t", "=" + s["name"]])
+        before = aerospace_windows(aero, app) if aero else None
+        if not open_window(config["terminal"], VIEWER + s["name"], argv):
+            print(f"{name}: {app} did not open a window", file=sys.stderr)
+            rc = 1
+            continue
+        where = ""
+        for _ in range(25 if before is not None else 0):  # the window appears a moment after open returns
+            time.sleep(0.2)
+            new = (aerospace_windows(aero, app) or set()) - before
+            if new:
+                moved = subprocess.run([aero, "move-node-to-workspace", "--window-id", str(max(new)), str(ws)],
+                                       capture_output=True, timeout=5).returncode == 0
+                where = f", on workspace {ws}" if moved else ""
+                break
+        print(f"{name}: opened in {app}{where}")
+    return rc
+
+
 # ---------------------------------------------------------------------------------------------- status, CLI
 
 def claude_status():
@@ -969,16 +1135,21 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="agent-layout", description="One workspace per project, agents in front "
                                      "(docs/agent-layout.md in laptop-setup).")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    d = sub.add_parser("daemon", help="follow window events (started by the sway/i3 config)")
-    d.add_argument("--replace", action="store_true", help="stop a running daemon first")
-    t = sub.add_parser("tidy", help="place every agent now, then tab the shells behind")
-    t.add_argument("workspace", nargs="?", help="only this workspace's project (default: all)")
+    if MACOS:
+        sub.add_parser("status", help="tmux sessions that run an agent, by project, busy or idle")
+        s = sub.add_parser("show", help="a terminal window on each agent session of a project")
+        s.add_argument("project")
+    else:
+        d = sub.add_parser("daemon", help="follow window events (started by the sway/i3 config)")
+        d.add_argument("--replace", action="store_true", help="stop a running daemon first")
+        t = sub.add_parser("tidy", help="place every agent now, then tab the shells behind")
+        t.add_argument("workspace", nargs="?", help="only this workspace's project (default: all)")
+        sub.add_parser("status", help="agents by workspace and project, busy or idle")
+        for name, text in (("pause", "stop automatic changes"), ("resume", "start them again"),
+                           ("toggle", "pause or resume")):
+            sub.add_parser(name, help=text)
     c = sub.add_parser("check-config", help="validate a config.json (the apply runs this before installing one)")
     c.add_argument("file", nargs="?", help="default: ~/.config/agent-layout/config.json")
-    sub.add_parser("status", help="agents by workspace and project, busy or idle")
-    for name, text in (("pause", "stop automatic changes"), ("resume", "start them again"),
-                       ("toggle", "pause or resume")):
-        sub.add_parser(name, help=text)
     args = parser.parse_args(argv)
     flag = STATE_DIR / "paused"
     if args.cmd in ("pause", "resume", "toggle"):
@@ -996,6 +1167,8 @@ def main(argv=None):
     except (ValueError, TypeError, OSError) as e:
         print(f"agent-layout: config: {e}", file=sys.stderr)
         return 2
+    if MACOS:
+        return show(config, args.project) if args.cmd == "show" else mac_status(config)
     layout = Layout(IPC(), config)
     if args.cmd == "daemon":
         return daemon(layout, args.replace)

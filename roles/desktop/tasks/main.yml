@@ -23,10 +23,9 @@
 
 # agent-layout (docs/agent-layout.md). The script is the one validator of its config: the template runs
 # `agent-layout check-config` on the rendered file before installing it.
-- name: Agent-layout, project workspaces for agent windows (sway/i3)
+- name: Agent-layout, project workspaces for agent windows (sway/i3; macOS status and show)
   when:
-    - is_linux
-    - desktop_environment in ['sway', 'i3']
+    - (is_linux and desktop_environment in ['sway', 'i3']) or is_macos
     - desktop_agent_layout_enabled | bool
   block:
     - name: Ensure the agent-layout folders exist

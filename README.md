@@ -79,7 +79,7 @@ variables and feature toggles. Secrets live in the Ansible vault (`secrets/vault
 | [docs/multi-machine.md](docs/multi-machine.md) | Agent sessions on several machines working on this repo together |
 | [docs/password-migration.md](docs/password-migration.md) | LastPass to Bitwarden import (`make pw-migrate`) without the export touching disk |
 | [docs/agent-config.md](docs/agent-config.md) | Claude, Codex and Antigravity configuration: findings and proposals |
-| [docs/agent-layout.md](docs/agent-layout.md) | Sway/i3 project workspaces and agent window layout |
+| [docs/agent-layout.md](docs/agent-layout.md) | Sway/i3 project workspaces and agent window layout; macOS agent sessions in tmux |
 | [docs/drive-sync.md](docs/drive-sync.md) | Pushing `~/drive/` to Google Drive for large artifacts |
 | [docs/chrome-bookmarks.md](docs/chrome-bookmarks.md) | Per-profile Chrome bookmarks from YAML (`make chrome-bookmarks`) |
 | [docs/auto-updates.md](docs/auto-updates.md) | What updates itself, how, where it logs, and what stays manual |
