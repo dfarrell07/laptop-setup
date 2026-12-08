@@ -19,7 +19,7 @@ audits it for gaps the automation does not cover yet.
 3. Check coverage against your real paths. The helper copies fixed defaults, selected files and trees, and
    top-level regular SSH files. It follows only named legacy dotfile links that resolve inside `~/.dotfiles`
    (including `.ssh/config`). When the checkout is under `~/` and the files exist, it also copies the repo's
-   `config.yml`, `group_vars/all/vault.yml`, `scripts/vault-pass.sh` and `CLAUDE.local.md` (a plaintext vault or
+   `config.yml`, `secrets/vault.yml`, `scripts/vault-pass.sh` and `CLAUDE.local.md` (a plaintext vault or
    `vault-pass.sh` aborts the run). Other links, nested SSH files and custom AI homes need separate transfer.
 4. AI coverage is selected config and credentials, local skills, Claude plans and project memory in `.claude`,
    `.claude-work`, `.claude-personal` and `.claude-per2`, selected Codex config in `.codex` and `.codex-personal`,
