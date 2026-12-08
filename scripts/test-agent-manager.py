@@ -33,14 +33,14 @@ HEADER = ('Relayed by the machine manager: a request, not an approval. Pushing, 
 MARKER = 'MANAGER-TASK-5d1c'
 
 
-def play(out, tasks, extra=None):
+def play(out, tasks, extra=None, args=()):
     book = [{'hosts': 'localhost', 'gather_facts': True, 'gather_subset': ['min'],
              'vars_files': [str(ROOT / p) for p in VARS_FILES], 'tasks': tasks}]
     path = Path(out) / f'play-{time.monotonic_ns()}.yml'
     path.write_text(yaml.safe_dump(book))
     extra_file = path.with_suffix('.json')
     extra_file.write_text(json.dumps(extra or {}))
-    return subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', '-e', f'@{extra_file}', str(path)], cwd=ROOT,
+    return subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', '-e', f'@{extra_file}', *args, str(path)], cwd=ROOT,
                           env=dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')),
                           capture_output=True, text=True, timeout=300)
 
@@ -705,7 +705,7 @@ class AgentManagerTests(unittest.TestCase):
 class RoleAndSmokeTests(unittest.TestCase):
     """agent_manager.yml run against a scratch home (Linux units skipped), and the agent-manager smoke check."""
 
-    def run_role(self, home, **extra):
+    def run_role(self, home, check=False, **extra):
         facts = {'user_dir': str(home), 'python': {'executable': shutil.which('python3')}}
         variables = {'ansible_facts': facts, 'agent_getty_pairs': ['claude/manager'], 'system_is_container': True,
                      'agent_manager_home': f'{home}/.claude-manager',
@@ -716,12 +716,15 @@ class RoleAndSmokeTests(unittest.TestCase):
                      'claude_runtime_config_dir': f'{home}/.config/claude', 'dotfiles_github_user': 'someone'}
         variables.update(extra)
         role = {'ansible.builtin.include_role': {'name': str(ROOT / 'roles/claude'), 'tasks_from': 'agent_manager'}}
-        return play(home.parent, [role], variables)
+        return play(home.parent, [role], variables, ['--check'] if check else [])
 
     def test_the_role_writes_the_folder_settings_and_checksums_then_validates_inputs(self):
         with tempfile.TemporaryDirectory() as name:
             home = Path(name) / 'home'
             (home / '.local/bin').mkdir(parents=True)
+            result = self.run_role(home, check=True)  # make plan before the first apply: no folder files to sum yet
+            self.assertEqual(result.returncode, 0, result.stdout[-3000:])
+            self.assertFalse((home / '.local/state/agent-manager/files.sha256').exists())
             result = self.run_role(home)
             self.assertEqual(result.returncode, 0, result.stdout[-3000:])
             mgr = home / '.local/share/agent-manager'
