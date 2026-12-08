@@ -64,7 +64,9 @@ def load_config(path=None):
     data = json.loads(path.read_text()) if path.exists() else {}
     if not isinstance(data, dict):
         raise ValueError("config must be a JSON object")
-    config = dict(DEFAULTS, **data)
+    # every Mac has Terminal.app; Alacritty may not be installed there
+    config = dict(DEFAULTS, **({"terminal": "terminal"} if MACOS else {}))
+    config.update(data)
     width = config["min_column_width"]
     if not isinstance(width, int) or isinstance(width, bool) or width < 100:
         raise ValueError("min_column_width must be an integer of at least 100")
@@ -1027,8 +1029,10 @@ def printable(text):
 
 def mac_status(config):
     busy = claude_status()
-    for s in sorted(agent_sessions(Projects(config, home=HOME)), key=lambda s: (s["project"] or "~", s["name"])):
-        print("  ".join(x for x in (f"{s['project'] or '-':<16}", f"{busy.get(s['pid'], ''):<5}", printable(s["name"]),
+    sessions = sorted(agent_sessions(Projects(config, home=HOME)), key=lambda s: (s["project"] or "~", s["name"]))
+    width = max((len(s["project"] or "-") for s in sessions), default=0)
+    for s in sessions:
+        print("  ".join(x for x in (f"{s['project'] or '-':<{width}}", f"{busy.get(s['pid'], ''):<5}", printable(s["name"]),
                                     "(agent-start)" if s["socket"] else "", "(open)" if s["shown"] else "") if x))
     return 0
 
@@ -1041,7 +1045,8 @@ def open_window(terminal, title, argv):
         # the window's zsh expands a bare leading "=" to a command's path; a SAFE_SESSION target holds no quote
         line = "exec " + " ".join(f"'{a}'" if a.startswith("=") else shlex.quote(a) for a in argv)
         script = ["on run argv", 'tell application "Terminal"', "set t to do script (item 1 of argv)",
-                  "set custom title of t to (item 2 of argv)", "activate", "end tell", "end run"]
+                  "set custom title of t to (item 2 of argv)",
+                  "set title displays custom title of t to true", "activate", "end tell", "end run"]
         cmd = ["osascript", *(x for s in script for x in ("-e", s)), line, title]
     elif terminal == "ghostty":
         cmd = ["open", "-na", "Ghostty", "--args", "--title=" + title, "-e", *argv]
