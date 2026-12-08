@@ -11,9 +11,9 @@ desktop_agent_layout_defaults:
   follow: true
   open_shells: true
   open_started: true
+  # macOS: Terminal.app, whatever desktop_terminal says (`open -na` gives Ghostty and Alacritty one app instance each)
   terminal: >-
-    {{ desktop_terminal if desktop_terminal in (['terminal', 'ghostty', 'alacritty'] if is_macos else ['alacritty', 'foot'])
-       else 'alacritty' }}
+    {{ 'terminal' if is_macos else desktop_terminal if desktop_terminal in ['alacritty', 'foot'] else 'alacritty' }}
 
 desktop_alacritty_font_family: DejaVu Sans Mono
 desktop_alacritty_font_size: 9.0

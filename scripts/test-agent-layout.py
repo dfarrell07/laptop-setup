@@ -371,6 +371,9 @@ class MacTests(unittest.TestCase):
     def save(self):
         (self.fake / "state.json").write_text(json.dumps(self.state))
 
+    def test_no_config_means_terminal_app_on_macos(self):
+        self.assertEqual(al.load_config(self.home / "absent.json")["terminal"], "terminal")
+
     def config(self, data):
         (self.home / ".config/agent-layout/config.json").write_text(json.dumps(data))
 
