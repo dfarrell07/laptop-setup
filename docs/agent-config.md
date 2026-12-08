@@ -179,6 +179,10 @@ each saving below is an A/B of otherwise identical sessions, repeated.
   the full release context up front, and only those sessions pay for it. This repository's `CLAUDE.md` costs about
   7,900, of which the first-provision sections (proposal 3) are 2,186.
 - MCP tools and claude.ai connectors load on demand; only their names and server instructions count.
+- December 2026 (2.1.340, `/context` of an interactive session here): 46.8k tokens at start with everything on, 38.8k
+  with artifacts off, 29.3k with artifacts, account-synced skills and plugins, Workflow and two uncalled tools off.
+  Headless runs hide the artifact cost. `disableBundledSkills` raised the total, so bundled skills stay.
+  `claude_artifacts`, `claude_claudeai_skills`, `claude_workflows` and `claude_unused_tools` hold the choices.
 
 ## Context
 

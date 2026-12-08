@@ -271,7 +271,10 @@ class ClaudePrivacyTests(unittest.TestCase):
                                       ('.claude-manager', ('100000', None, None, None, 'true'),
                                        {'claude_claudeai_connectors': True}),
                                       ('.claude', ('200000', '100000', 'sonnet', 'sonnet', 'false'),
-                                       {'claude_api_max_retries': ''})]:
+                                       {'claude_api_max_retries': ''}),
+                                      ('.claude', ('200000', '100000', 'sonnet', 'sonnet', 'false'),
+                                       {'claude_artifacts': True, 'claude_claudeai_skills': True,
+                                        'claude_workflows': True, 'claude_unused_tools': []})]:
             with tempfile.TemporaryDirectory() as tmp:
                 vars_file = Path(tmp) / 'v.json'
                 vars_file.write_text(json.dumps({
@@ -293,6 +296,14 @@ class ClaudePrivacyTests(unittest.TestCase):
                        rendered['env'].get('CLAUDE_CODE_SUBAGENT_MODEL'), rendered.get('model'),
                        rendered['env'].get('ENABLE_CLAUDEAI_MCP_SERVERS'))
                 self.assertEqual(got, expected, (home, extra))
+                # Rarely used features off in the owner's homes only; written either way so true undoes false
+                switches = tuple(rendered.get(key) for key in (
+                    'enableArtifact', 'syncClaudeAiSkills', 'syncClaudeAiPlugins', 'disableWorkflows'))
+                on = extra.get('claude_artifacts', False)
+                theirs = home in ('.claude-per2', '.claude-friend')
+                self.assertEqual(switches, (None,) * 4 if theirs else (on, on, on, not on), home)
+                denied = {'ReportFindings', 'ScheduleWakeup'} & set(rendered['permissions']['deny'])
+                self.assertEqual(len(denied), 0 if theirs or on else 2, (home, extra))
                 # Riding out network outages: every home but the second person's, unless switched off. The watchdog
                 # lifts the 15-retry cap, so its overload and usage-limit waits must stay bounded.
                 retries = {key: value for key, value in rendered['env'].items()

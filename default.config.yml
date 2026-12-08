@@ -724,6 +724,10 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   claude_subagent_model: sonnet                 — model for subagents that name none ('' inherits the session's)
 #   claude_main_model: sonnet                     — the default home's main-session model (Opus by role: --model opus)
 #   claude_claudeai_connectors: false             — claude.ai connectors in Claude Code sessions (opt in per launch/folder)
+#   claude_artifacts: false                       — artifact tools (off: they are reread on every turn)
+#   claude_claudeai_skills: false                 — skills and plugins synced from the claude.ai account
+#   claude_workflows: false                       — the Workflow tool
+#   claude_unused_tools: [ReportFindings, ScheduleWakeup]  — tools denied outright
 #   claude_idle_compact_min_tokens: 100000        — built-in idle compaction after about 54 min; 100k floor; default home only
 #   claude_api_max_retries: 60                    — API retries per request, about 30 min of outage ('' stops setting it)
 #   claude_project_mode_override: true          (roles/claude/defaults) — write claude_default_mode into each checkout's
