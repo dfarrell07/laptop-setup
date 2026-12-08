@@ -133,6 +133,9 @@ claude_agent_manager_compact_window: 100000
 # Built-in idle compaction runs after about 54 min, before the 1 h cache expires; 100000 is its floor. Only the
 # default home needs this: the manager's 100000 window compacts sooner.
 claude_idle_compact_min_tokens: 100000
+# Retries of a failed API request, so a Wi-Fi or hotspot outage does not end the turn (60 is about half an hour;
+# docs/agent-config.md § "Network outages"). '' stops writing it; values already in settings.json stay.
+claude_api_max_retries: 60
 claude_subagent_model: sonnet
 # The default home's model for main sessions, enforced at every apply ('' leaves it to the seed and /model): Sonnet,
 # with Opus by role (claude --model opus) where judgment is the work (docs/agent-config.md § "Context").

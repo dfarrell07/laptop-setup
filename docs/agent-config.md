@@ -245,6 +245,25 @@ more often.
   Sonnet; an explicit `model` still wins, and forks keep the session's model. The instructions ask for haiku for
   lookups, sonnet for routine work, opus only where judgment is the work.
 
+## Network outages
+
+On a phone hotspot, outages of about 8 minutes ended agents' turns with `EAI_AGAIN` (December 2026). Claude Code
+retries a failed request 10 times by default and caps `CLAUDE_CODE_MAX_RETRIES` at 15 unless
+`CLAUDE_CODE_RETRY_WATCHDOG=1`. Every home but the second person's sets the watchdog and
+`claude_api_max_retries` (60). The delay doubles up to about 33 seconds (measured with `claude -p` on 2.1.340
+against a closed port), so 60 retries last about half an hour.
+
+The watchdog also waits out overload (529), rate limits (429) and plan usage limits. Overload and rate limits are
+bounded to 10 minutes (`CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS`), so a fallback model, none of which is configured
+here, would switch in only after that. A usage limit should still fail at once, in subagents too
+(`CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS=1` and `..._MAX_SUBAGENT_MODEL_LIMIT_WAIT_MS=1`, as
+documented; not exercised here). Claude Code documents the watchdog for unattended sessions; interactive and
+delegated ones read the same settings.
+
+Not covered: a response that breaks off after part of it has arrived is not sent again. Sessions started before the
+apply keep their old limits. Setting `claude_api_max_retries: ''` stops writing these keys, but the settings merge
+keeps the ones already there: remove them from `settings.json`.
+
 ## Proposals
 
 1. **Migration checklist § 4**, three lines (findings 1-3, 7):

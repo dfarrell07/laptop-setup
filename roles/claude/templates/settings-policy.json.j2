@@ -28,6 +28,15 @@
 {% if item in [claude_default_config_dir, agent_manager_home] %}
 {% set _ = _agent_env.update({'ENABLE_CLAUDEAI_MCP_SERVERS': (claude_claudeai_connectors | default(true) | bool) | string | lower}) %}
 {% endif %}
+{#- Ride out network outages (docs/agent-config.md § "Network outages"). Claude Code caps retries at 15 unless the
+    watchdog is on, which also waits out overload, rate and usage limits; the three waits keep those bounded. #}
+{% set _retries = claude_api_max_retries | default('', true) | string %}
+{% if _retries | length and item != claude_personal2_config_dir %}
+{% set _ = _agent_env.update({'CLAUDE_CODE_MAX_RETRIES': _retries, 'CLAUDE_CODE_RETRY_WATCHDOG': '1',
+                              'CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS': '600000',
+                              'CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS': '1',
+                              'CLAUDE_CODE_RETRY_WATCHDOG_MAX_SUBAGENT_MODEL_LIMIT_WAIT_MS': '1'}) %}
+{% endif %}
 {% set _env = claude_telemetry_env | combine(_agent_env) %}
 {
   "env": {

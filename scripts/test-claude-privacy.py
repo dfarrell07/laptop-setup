@@ -269,7 +269,9 @@ class ClaudePrivacyTests(unittest.TestCase):
                                       ('.claude', ('200000', '100000', 'sonnet', 'sonnet', 'true'),
                                        {'claude_claudeai_connectors': True}),
                                       ('.claude-manager', ('100000', None, None, None, 'true'),
-                                       {'claude_claudeai_connectors': True})]:
+                                       {'claude_claudeai_connectors': True}),
+                                      ('.claude', ('200000', '100000', 'sonnet', 'sonnet', 'false'),
+                                       {'claude_api_max_retries': ''})]:
             with tempfile.TemporaryDirectory() as tmp:
                 vars_file = Path(tmp) / 'v.json'
                 vars_file.write_text(json.dumps({
@@ -291,6 +293,16 @@ class ClaudePrivacyTests(unittest.TestCase):
                        rendered['env'].get('CLAUDE_CODE_SUBAGENT_MODEL'), rendered.get('model'),
                        rendered['env'].get('ENABLE_CLAUDEAI_MCP_SERVERS'))
                 self.assertEqual(got, expected, (home, extra))
+                # Riding out network outages: every home but the second person's, unless switched off. The watchdog
+                # lifts the 15-retry cap, so its overload and usage-limit waits must stay bounded.
+                retries = {key: value for key, value in rendered['env'].items()
+                           if key.startswith(('CLAUDE_CODE_MAX_RETRIES', 'CLAUDE_CODE_RETRY_WATCHDOG'))}
+                off = home == '.claude-per2' or extra.get('claude_api_max_retries') == ''
+                self.assertEqual(retries, {} if off else {
+                    'CLAUDE_CODE_MAX_RETRIES': '60', 'CLAUDE_CODE_RETRY_WATCHDOG': '1',
+                    'CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS': '600000',
+                    'CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS': '1',
+                    'CLAUDE_CODE_RETRY_WATCHDOG_MAX_SUBAGENT_MODEL_LIMIT_WAIT_MS': '1'}, (home, extra))
 
     def test_a_seeded_key_never_overrides_the_users_choice(self):
         with tempfile.TemporaryDirectory() as tmp:
