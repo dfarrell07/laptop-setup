@@ -335,12 +335,14 @@
 # login). The launchers keep state in <home>/.claude.json (they always set CLAUDE_CONFIG_DIR); a plain `claude`, the
 # desktop app and IDE extensions use ~/.claude.json, seeded too while the default home is ~/.claude. With the key set,
 # Claude in Chrome loads only in sessions started with --chrome, and Claude no longer asks to turn it on by default.
+# The second key skips the one-time intro screen, which would hold an unattended --chrome session until a key press.
 - name: Keep Claude in Chrome opt-in per session in the claude.ai homes
   ansible.builtin.command:
     argv: >-
       {{ [ansible_facts.get('python', {}).get('executable', 'python3'), '-I', '-c',
           lookup('ansible.builtin.file', role_path ~ '/files/claude-json-seed.py'), item]
-         + (['--check'] if ansible_check_mode else []) + ['claudeInChromeDefaultEnabled=false'] }}
+         + (['--check'] if ansible_check_mode else []) + ['claudeInChromeDefaultEnabled=false',
+                                                   'hasCompletedClaudeInChromeOnboarding=true'] }}
   register: _cic_seed
   changed_when: _cic_seed.stdout | trim == 'changed'
   failed_when: false

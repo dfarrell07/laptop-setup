@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 import yaml
@@ -423,7 +424,9 @@ class RoleTests(Base):
                          {'name': 'Agents', 'context': 'work', 'domains': [], 'ask_first': False})
         self.assertEqual(self.policy(), 'work profile: use without asking; confirm sends, payments, terms and '
                                         'signatures with the owner first; open with `chrome-agents`; start with '
-                                        '`agent-start run --pair claude/personal --group work --chrome`\n')
+                                        '`agent-start run --pair claude/personal --group work --chrome`; a signed-out work app may be '
+                                        'signed in by SSO button or account email (never a sign-up), a password, '
+                                        "code or consent is the owner's\n")
         self.assertEqual(self.run_play(profile='personal'),
                          {'name': 'Agents', 'context': 'personal', 'domains': [], 'ask_first': True})
         self.assertEqual(self.policy(), 'personal profile: ask the owner before using it\n')
@@ -480,16 +483,24 @@ class LauncherTests(Base):
         self.bin.mkdir()
         self.log = self.dir / 'calls'
         for name in ['google-chrome', 'open']:
-            (self.bin / name).write_text(f'#!/bin/sh\nprintf "%s\\n" "$0" "$@" > {shlex.quote(str(self.log))}\n')
-            (self.bin / name).chmod(0o755)
+            self.stub(name, f'printf "%s\\n" "$0" "$@" > {shlex.quote(str(self.log))}')
+        # the real systemd-run and systemctl would reach the owner's session
+        self.scopes = self.dir / 'scopes'
+        self.stub('systemd-run', f'echo "$*" >> {shlex.quote(str(self.scopes))}\n'
+                                 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"')
+        self.stub('systemctl', 'printf "LANG=C\\nWAYLAND_DISPLAY=wayland-9\\nXDG_CURRENT_DESKTOP=GNOME\\n"')
 
-    def launch(self, *args, platform='linux'):
+    def stub(self, name, body):
+        (self.bin / name).write_text(f'#!/bin/sh\n{body}\n')
+        (self.bin / name).chmod(0o755)
+
+    def launch(self, *args, platform='linux', env=()):
         code = ('import importlib.machinery, sys\n'
                 'm = importlib.machinery.SourceFileLoader("chrome_agents", sys.argv[1]).load_module()\n'
                 'm.main(sys.argv[3:], sys.argv[2])\n')
         result = subprocess.run([sys.executable, '-I', '-c', code, str(self.launcher), platform, *args],
-                                capture_output=True, text=True,
-                                env={'HOME': str(self.home), 'PATH': f'{self.bin}:/usr/bin:/bin'})
+                                capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60,
+                                env={'HOME': str(self.home), 'PATH': f'{self.bin}:/usr/bin:/bin', **dict(env)})
         self.outputs.append(result.stdout + result.stderr)
         calls = self.log.read_text().splitlines() if self.log.exists() else None
         if self.log.exists():
@@ -515,6 +526,62 @@ class LauncherTests(Base):
                                  '--profile-directory=Profile 7', 'https://example.com/'])
         chrome(self.home / LINUX_DATA, {'Default': {'name': 'Me'}, 'Profile 3': {'name': 'Agents'}})
         self.assertEqual(self.launch()[1][1:], ['--profile-directory=Agents'])  # another name: the fallback
+
+    def test_linux_starts_chrome_in_its_own_scope_and_returns(self):
+        # a Chrome that keeps running must not hold the caller
+        self.stub('google-chrome', f'echo "$WAYLAND_DISPLAY" > {shlex.quote(str(self.log))}\nexec sleep 20')
+        started = time.monotonic()
+        result, calls = self.launch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual(calls, ['wayland-9'])  # no display in the caller: the user manager's
+        self.assertTrue(self.scopes.read_text().startswith('--user --scope --quiet --collect -- '))
+        self.assertEqual(self.launch(env={'DISPLAY': ':7'})[1], [''])  # the caller's display is kept as it is
+
+    def test_chrome_gets_no_agent_environment_but_the_whole_desktop_one(self):
+        self.stub('google-chrome', f'env > {shlex.quote(str(self.log))}')
+        result, lines = self.launch(env={'DISPLAY': ':7', 'TMPDIR': '/agent/tmp', 'CLAUDE_CODE_MESSAGING_TOKEN': 'x',
+                                         'CLAUDECODE': '1', 'AGENT_RESULT_FILE': '/r', 'XDG_SESSION_ID': '3'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        names = {line.partition('=')[0] for line in lines}
+        self.assertFalse(names & {'TMPDIR', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDECODE', 'AGENT_RESULT_FILE',
+                                  'WAYLAND_DISPLAY'})
+        self.assertIn('XDG_CURRENT_DESKTOP=GNOME', lines)  # a caller with a display still lacks the desktop's name
+        self.assertIn('XDG_SESSION_ID=3', lines)
+
+    def test_without_a_working_scope_chrome_still_starts(self):
+        self.stub('systemd-run', 'exit 1')
+        result, calls = self.launch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls[1:], ['--profile-directory=Agents'])
+
+    def test_a_chrome_that_fails_or_has_no_display_is_reported(self):
+        self.stub('google-chrome', 'exit 7')
+        result, _ = self.launch()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Chrome did not start (exit 7)', result.stderr)
+        self.stub('systemctl', 'exit 1')
+        result, calls = self.launch()
+        self.assertEqual(result.returncode, 1)
+        self.assertIsNone(calls)
+        self.assertIn('no graphical session', result.stderr)
+
+    @unittest.skipUnless(sys.platform == 'linux', '/proc')
+    def test_an_open_profile_gets_no_second_window(self):
+        profile = self.home / LINUX_DATA / 'Agents'
+        profile.mkdir(parents=True)
+        # a process called chrome holding a file of the profile
+        holder = self.dir / 'chrome'
+        shutil.copy(shutil.which('sleep'), holder)
+        with open(profile / 'History', 'w') as handle:
+            process = subprocess.Popen([str(holder), '60'], stdout=handle)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        result, calls = self.launch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNone(calls)
+        self.assertIn('already open', result.stdout)
+        self.assertEqual(self.launch('https://example.com/')[1][2:], ['https://example.com/'])
 
     def test_duplicates_and_unreadable_state_refuse(self):
         name = "Agents \"q\" 'x'"
