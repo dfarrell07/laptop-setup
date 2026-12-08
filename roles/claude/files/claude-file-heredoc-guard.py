@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Claude Code PreToolUse hook: send file-writing heredocs to the Write tool.
+"""Claude Code PreToolUse hook: stop Bash commands that would make Claude Code ask a person.
+
+It denies two shapes, each with the rewrite to use, so the agent retries instead of someone being asked.
 
 Claude Code's built-in removal check parses every Bash command, heredoc bodies included, and asks a person when it
 cannot be sure it read the command the way the shell will. Bypass mode and permission rules cannot answer that ask.
@@ -8,6 +10,10 @@ Literal data in a quoted heredoc trips it (make's `$$(`, for one), so writing a 
 parsing, so this hook denies `cat`/`tee` heredocs that write a local file and says to use Write instead. It only ever
 denies: heredocs that feed a program (git commit -F -, python3 -, ssh host sh -s, kubectl apply -f -), `sudo tee`,
 and heredoc bodies, quoted text or comments that merely mention such a command pass untouched.
+
+The second shape is a path with a glob before `..` (`a/*/../b`). The shell expands it before the file is opened, so
+Claude Code cannot check it against the read deny rules and asks, even for a read-only command in bypass mode
+(reproduced on 2.1.340).
 """
 import json
 import os
@@ -30,6 +36,13 @@ NOT_A_FILE = re.compile(r'^/dev/(?:null|stdout|stderr|fd/\d+|tty)$')
 REASON = ('Write this file with the Write tool, not a Bash heredoc: Claude Code\'s removal check misreads some heredoc '
           'bodies (make\'s $$( for one) and then asks a person, even in bypass mode. Run the rest of the command '
           'separately once the file exists.')
+SHELL_WORD = re.compile(r'[^\s;&|<>()`]+')
+PARAMETER = re.compile(r'\$\{[^{}]*\}')  # the * of ${0%/*} and the [0] of ${a[0]} glob no path
+GLOB = re.compile(r'[*?\[]')
+DOTDOT = re.compile(r'/\.\.(?![^/])')  # a whole `..` component: not /..hidden
+GLOB_REASON = ('Rewrite the path without a glob before "..": Claude Code cannot check where it lands against the read '
+               'deny rules and asks a person, even for a read-only command in bypass mode. Name the directory itself, '
+               'or list it first and use the result.')
 
 
 def mask(line, quote):
@@ -147,7 +160,8 @@ def heredocs(line, shown):
     return found
 
 
-def file_heredoc(command):
+def code_lines(command):
+    """(line, its masked form, its heredoc operators) for every line that is not a heredoc body."""
     pending, quote = [], ''  # heredocs whose bodies follow (delimiter, strip tabs); a quote left open by a line
     for line in command.split('\n'):  # bash ends lines at \n only, not at \r or \f
         if pending:
@@ -161,11 +175,25 @@ def file_heredoc(command):
         # "$(cat <<'EOF' ...)" (a commit message): skip that body too, though the heredoc only feeds the substitution
         pending.extend((end_word(m), m.group(1) == '-') for m in found
                        if shown[m.start()] == '_' and '$(' in line[line.rfind('"', 0, m.start()):m.start()])
+        pending.extend((end_word(m), m.group(1) == '-') for m in ops)
+        yield line, shown, ops
+
+
+def glob_before_dotdot(command):
+    for _, shown, _ in code_lines(command):  # masked text, so only unquoted globs count
+        for word in SHELL_WORD.findall(PARAMETER.sub('_', shown)):
+            glob = GLOB.search(word)
+            if glob and DOTDOT.search(word, glob.end()):
+                return True
+    return False
+
+
+def file_heredoc(command):
+    for line, shown, ops in code_lines(command):
         if not ops:
             continue
         plain = line
         for m in ops:
-            pending.append((end_word(m), m.group(1) == '-'))
             gap = ' ' * (m.end() - m.start())
             shown = shown[:m.start()] + gap + shown[m.end():]
             plain = plain[:m.start()] + gap + plain[m.end():]
@@ -192,9 +220,12 @@ def main():
         return 0
     tool_input = event.get('tool_input')
     command = tool_input.get('command') if isinstance(tool_input, dict) else None
-    if isinstance(command, str) and file_heredoc(command):
+    if not isinstance(command, str):
+        return 0
+    reason = REASON if file_heredoc(command) else GLOB_REASON if glob_before_dotdot(command) else None
+    if reason:
         json.dump({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
-                                          'permissionDecisionReason': REASON}}, sys.stdout)
+                                          'permissionDecisionReason': reason}}, sys.stdout)
     return 0
 
 

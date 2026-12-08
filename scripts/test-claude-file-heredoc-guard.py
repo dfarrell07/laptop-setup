@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Claude Code hook that sends file-writing heredocs to the Write tool (roles/claude/files)."""
+"""The Claude Code hook that denies Bash commands Claude Code would ask a person about (roles/claude/files)."""
 import json
 from pathlib import Path
 import subprocess
@@ -22,7 +22,12 @@ EOF
 cd /Users/dfarrell07/src/evpn/mac2-clones/ega-216 && ANSIBLE_HOME=$B/home make -f $B/test.mk t; echo rc=$?; git status --short"""
 
 
-def decide(command, tool='Bash'):
+# The read-only command that raised a prompt on the Mac (2026-12-08), shortened: the `*/..` path was the trigger.
+GLOB_INCIDENT = ("cd ~/src/mac-clones && sed -n '2330p' e2e.log | grep -oE '\"stdout\": \"[^\"]*\"'; "
+                 "grep -nE 'failed_when|lookup' chk/ansible/molecule/*/../../roles/sim/tasks/vpc_rules.yml | head")
+
+
+def decide(command, tool='Bash', says='Write tool'):
     result = subprocess.run([sys.executable, '-I', str(HOOK)], input=json.dumps(
         {'hook_event_name': 'PreToolUse', 'tool_name': tool, 'tool_input': {'command': command}}),
         capture_output=True, text=True, check=True)
@@ -30,7 +35,7 @@ def decide(command, tool='Bash'):
         return 'pass'
     output = json.loads(result.stdout)['hookSpecificOutput']
     assert output['hookEventName'] == 'PreToolUse', output
-    assert 'Write tool' in output['permissionDecisionReason'], output
+    assert says in output['permissionDecisionReason'], output
     return output['permissionDecision']
 
 
@@ -136,6 +141,41 @@ class FileHeredocGuardTests(unittest.TestCase):
             with self.subTest(command=command[:40]):
                 self.assertEqual(decide(command), 'pass')
 
+    def test_glob_before_dotdot_is_denied(self):
+        for command in [GLOB_INCIDENT,
+                        'ls /a/molecule/*/../..',
+                        'cat a/*/../b',
+                        'cat a/?/../b',
+                        'cat a/[ab]/../b',
+                        'cat a/x*/y/../b',
+                        'ls */..; echo ok',
+                        'x=$(ls d/*/..)',
+                        'x=`ls d/*/..`',
+                        'cat ${d}/*/../b',
+                        'cat "$HOME"/a/*/../b',
+                        "python3 - <<'EOF'\nx\nEOF\nls a/*/.."]:
+            with self.subTest(command=command[:40]):
+                self.assertEqual(decide(command, says='glob before'), 'deny')
+
+    def test_other_globs_and_dotdots_pass(self):
+        for command in ['grep x roles/*/tasks/main.yml',
+                        'cat ../*.log',
+                        'cat a/../b/*.yml',
+                        'ls *; cd ..',
+                        'ls a/* ../b',
+                        "grep -E 'a.*/../b' notes",  # quoted: the shell expands nothing
+                        'echo "see */.. here"',
+                        'ls # not a/*/..',
+                        'cat a*/..hidden',
+                        'git log main..feature -- src/*',
+                        "git commit -F - <<'EOF'\nDrop a/*/.. paths\nEOF",
+                        '[ -d x ] && cd x/..',
+                        'cd ${0%/*}/../lib',
+                        'ls ${dirs[0]}/../lib',
+                        'root="$(cd "${0%/*}/../lib" && pwd)"']:
+            with self.subTest(command=command[:40]):
+                self.assertEqual(decide(command), 'pass')
+
     def test_long_arguments_stay_fast(self):
         start = time.monotonic()
         self.assertEqual(decide("python3 - --arg '" + 'x' * 60000 + "' <<EOF\nx\nEOF"), 'pass')
@@ -143,6 +183,9 @@ class FileHeredocGuardTests(unittest.TestCase):
         start = time.monotonic()
         self.assertEqual(decide('echo ' + '"a<<b" ' * 8000), 'pass')
         self.assertLess(time.monotonic() - start, 3)  # was about 40 s: each string was scanned to the end of the line
+        start = time.monotonic()
+        self.assertEqual(decide('ls ' + '*' * 60000), 'pass')
+        self.assertLess(time.monotonic() - start, 3)
 
     def test_other_tools_and_bad_input_pass(self):
         self.assertEqual(decide("cat > f <<'EOF'\nx\nEOF", tool='Write'), 'pass')
