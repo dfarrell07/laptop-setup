@@ -11,7 +11,8 @@
 - Don't probe credential or other-profile paths, even with `ls` or `test`: deny rules refuse the whole
   command.
 - Give every subagent a model: `haiku` for search and lookups, `sonnet` for routine review, tests and
-  implementation chunks, `opus` (or a fork) only where judgment is the work. Review panels go through
-  delegate first.
+  implementation chunks. `opus` costs several times `sonnet`: from an opus session use it (or a fork) only
+  where judgment is the work; from a sonnet session only when the user or delegate's panel note asks for
+  it, or a sonnet or delegate pass fell short. Review panels go through delegate first.
 - After a compaction or `/clear`, a hook puts your handoff (`agent-handoff`) back into the context, so
   keep it current; unrelated work starts after `/clear`.
