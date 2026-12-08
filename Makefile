@@ -686,9 +686,10 @@ test-scripts: .venv
 		$(if $(filter command line,$(origin SHARD)),--shard $(SHARD)) \
 		$(if $(filter command line,$(origin TEST_LIST)),--list) -- $(TEST_SCRIPTS)
 
-# Local pre-commit gate: lint, syntax-check, check-vars-sync and test-scripts side by side.
+# Local pre-commit gate: lint, syntax-check, check-vars-sync and test-scripts side by side, at the lowest CPU priority
+# so a VM or a desktop on the same machine keeps running smoothly (an idle machine runs it just as fast).
 gate: .venv
-	$(MAKE) --no-print-directory -j4 --output-sync=target lint syntax-check test-scripts
+	nice -n 19 $(MAKE) --no-print-directory -j4 --output-sync=target lint syntax-check test-scripts
 
 # --output-sync needs GNU make 4: say so while the Makefile is read, before anything runs (with -j or -k too), not
 # "unrecognized option" after the venv is built. macOS ships make 3.81; the dotfiles chunk puts Homebrew's first on PATH.

@@ -465,6 +465,13 @@ class DriveSyncTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.calls('sync')), 4)
         (self.bin / 'nmcli').unlink()  # no NetworkManager: unmetered
+        if shutil.which('nmcli', path=self.env['PATH']):  # the host's own would report the real network
+            shadow = self.bin.parent / 'without-nmcli'
+            shadow.mkdir()
+            for entry in os.scandir('/usr/bin'):
+                if entry.name != 'nmcli':
+                    os.symlink(entry.path, shadow / entry.name)
+            self.env = dict(self.env, PATH=f'{self.bin}:{shadow}')
         self.assertEqual(self.run_sync('push', '--timer').returncode, 0)
         self.assertEqual(len(self.calls('sync')), 5)
 
