@@ -414,8 +414,8 @@ class MacTests(unittest.TestCase):
         osa = self.calls("osascript")
         self.assertEqual(len(osa), 2)
         tmux = str(self.bin / "tmux")
-        self.assertEqual(osa[0][-2:], [f"exec {tmux} attach-session -t '=ls-1'", "agent: ls-1"])
-        self.assertEqual(osa[1][-2:], [f"exec {self.home}/.local/bin/agent-start attach job", "agent: job"])
+        self.assertEqual(osa[0][-2:], [r"printf '\033]0;%s\007' 'agent: ls-1'; " + f"exec {tmux} attach-session -t '=ls-1'", "agent: ls-1"])
+        self.assertEqual(osa[1][-2:], [r"printf '\033]0;%s\007' 'agent: job'; " + f"exec {self.home}/.local/bin/agent-start attach job", "agent: job"])
         for call in osa:  # the script itself is fixed: names only ever arrive as arguments
             self.assertEqual(call[:2], ["-e", "on run argv"])
             self.assertFalse(any("ls-1" in x or "job" in x for x in call[:-2]))
