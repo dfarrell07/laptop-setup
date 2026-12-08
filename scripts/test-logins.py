@@ -1024,6 +1024,107 @@ lock.rmdir()
         self.assertEqual(status.stat().st_mode & 0o777, 0o600)
         self.assertEqual([p.name for p in status.parent.iterdir()], ['logins-status.json'])
 
+    def test_only_rows_needing_action_print_a_fix_and_hints_wait_for_the_fix(self):
+        self.stub('check', "import sys\nsys.exit(0 if sys.argv[1] == 'good' else 1)\n")
+        self.stub('fix', "pass\n")
+        entries = []
+        for name in ['good', 'bad']:
+            entry = self.entry('command', name=name, argv=['check', name])
+            entry.update(fix='fix ' + name, hint='finish sign-in for ' + name)
+            entries.append(entry)
+        status = self.run_tool(entries)
+        self.assertNotIn('fix: fix good', status.stdout)
+        self.assertIn('fix: fix bad', status.stdout)
+        self.assertNotIn('finish sign-in', status.stdout)
+        result = self.run_tool(entries, terminal=True, relogin=True)
+        self.assertIn('finish sign-in for bad', result.stdout)
+        self.assertNotIn('finish sign-in for good', result.stdout)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'macOS open starts the browser through launchd')
+    def test_relogin_detaches_the_browser_it_starts_and_closes_it(self):
+        # xdg-open's generic mode: a shell that stays the parent of the browser it started
+        self.stub('xdg-open', '''
+import os, subprocess, sys
+from pathlib import Path
+print('BROWSER-NOISE', flush=True)
+print('BROWSER-NOISE', file=sys.stderr, flush=True)
+child = subprocess.Popen([sys.executable, '-c', 'import time; print("BROWSER-NOISE", flush=True); time.sleep(60)'])
+record = Path(os.environ['HOME'], 'browser-' + sys.argv[1])
+record.with_suffix('.new').write_text(f'{os.getpid()} {child.pid}')
+record.with_suffix('.new').rename(record)
+child.wait()
+''')
+        # One tool runs xdg-open (oc, netbird), another $BROWSER (gcloud)
+        self.stub('fix', '''
+import os, subprocess, time
+from pathlib import Path
+subprocess.run(['xdg-open', 'path'], check=True)
+subprocess.run([os.environ['BROWSER'], 'env'], check=True)
+while not all(Path(os.environ['HOME'], 'browser-' + name).exists() for name in ('path', 'env')):
+    time.sleep(.02)
+''')
+        bystander = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+        self.addCleanup(bystander.wait)
+        self.addCleanup(bystander.kill)
+        entry = self.entry('command', name='web', argv=['not-a-real-tool'])
+        entry['fix'] = 'fix'
+        result = self.run_tool([entry], 'web', env={'DISPLAY': ':99'}, terminal=True, relogin=True)
+        pids = [int(pid) for name in ('path', 'env') for pid in (self.home / ('browser-' + name)).read_text().split()]
+        self.addCleanup(lambda: [os.kill(pid, 9) for pid in pids if self.alive(pid)])
+        self.assertNotIn('BROWSER-NOISE', result.stdout)
+        self.assertEqual([pid for pid in pids if self.alive(pid)], [])
+        self.assertIsNone(bystander.poll())
+        self.assertIn('Closing the browser relogin started', result.stdout)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'finds relogin through /proc')
+    def test_relogin_ctrl_c_skips_one_step_and_names_what_is_still_logged_out(self):
+        self.stub('fix', '''
+import os, signal, sys, time
+from pathlib import Path
+with open(os.environ['CALLS'], 'a') as log: log.write('fix ' + sys.argv[1] + '\\n')
+if sys.argv[1] == 'one':
+    pid = os.getpid()
+    while b'bin/relogin' not in Path(f'/proc/{pid}/cmdline').read_bytes():
+        pid = int(Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[1])
+    os.kill(pid, signal.SIGINT)
+    # the terminal sends it to the tool too, which gets to clean up first
+    signal.signal(signal.SIGINT, lambda *_: (Path(os.environ['HOME'], 'cleaned').touch(), sys.exit(130)))
+    os.kill(os.getpid(), signal.SIGINT)
+    time.sleep(5)
+''')
+        entries = []
+        for name in ['one', 'two']:
+            entry = self.entry('command', name=name, argv=['not-a-real-tool'])
+            entry['fix'] = 'fix ' + name
+            entries.append(entry)
+        result = self.run_tool(entries, 'one', 'two', terminal=True, relogin=True)
+        self.assertEqual(self.calls.read_text().splitlines(), ['fix one', 'fix two'])
+        self.assertTrue((self.home / 'cleaned').exists())
+        self.assertNotIn('Traceback', result.stdout)
+        self.assertIn('one: interrupted', result.stdout)
+        self.assertIn('NOT logged in: one, two. Retry: relogin one two', result.stdout)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'the browser stand-in is Linux only')
+    def test_relogin_without_a_display_leaves_the_browser_opener_alone(self):
+        self.stub('xdg-open', 'raise SystemExit(3)')
+        self.stub('fix', '''
+import os, subprocess
+with open(os.environ['CALLS'], 'a') as log:
+    log.write(f"{subprocess.run(['xdg-open', 'url']).returncode} {os.environ.get('BROWSER')}\\n")
+''')
+        entry = self.entry('command', name='web', argv=['not-a-real-tool'])
+        entry['fix'] = 'fix'
+        self.run_tool([entry], 'web', env={'DISPLAY': '', 'WAYLAND_DISPLAY': '', 'BROWSER': ''},
+                      terminal=True, relogin=True)
+        self.assertEqual(self.calls.read_text().splitlines(), ['3 '])
+
+    @staticmethod
+    def alive(pid):
+        try:
+            return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
+        except OSError:
+            return False
+
     def test_relogin_expiring_unknown_and_failed_fix(self):
         self.stub('fix', "import os\nwith open(os.environ['CALLS'], 'a') as f: f.write('fix\\n')\nraise SystemExit(1)\n")
         expiring = self.entry('tailscale', name='expiring')

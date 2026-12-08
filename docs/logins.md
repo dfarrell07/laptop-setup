@@ -8,7 +8,10 @@ exit 1 means attention is needed; exit 2 means a configuration, invocation or st
 
 Run `relogin` at a terminal to repair missing and expiring logins, in catalog order (VPNs first).
 Each command runs interactively, may open its normal SSO browser, and is checked again afterward.
-The final summary and status file reflect the re-checks, including unsuccessful repairs.
+The final summary and status file reflect the re-checks, including unsuccessful repairs; a last
+`NOT logged in:` line names what to retry. Ctrl-C skips the step that is waiting and goes on.
+On Linux a browser that a step starts runs apart from the terminal, and `relogin` closes it when the last
+step is done (one SSO session serves all steps). A browser that was already open is left alone.
 `relogin --all` also refreshes healthy entries marked `refreshable` (currently Konflux and CI).
 `relogin NAME...` checks and forces just those entries, including healthy or unknown ones, in catalog order.
 `make relogin` runs the same installed command. Use the command directly for arguments.
