@@ -42,12 +42,75 @@ class UsbAddTests(unittest.TestCase):
         for bad in ('*:*', '10ab', '10ab:*'):
             self.assertIsNone(usb.parse_device_line('5: block id %s name "Evil" with-interface 03:00:00' % bad))
 
-    def test_wildcard_ids_cover_devices(self):
-        self.assertFalse(usb.covered({'id': '10ab:9309'}, ['allow id 1:2 name "Hub id 10ab:9309 x"']))
-        self.assertTrue(usb.covered({'id': '10ab:9309'}, ['allow id 10AB:9309']))
-        rules = ['allow id 1050:* with-interface one-of { 03:*:* }', 'allow with-connect-type "hardwired"']
-        self.assertTrue(usb.covered({'id': '1050:0407'}, rules))
-        self.assertFalse(usb.covered({'id': '3297:1969'}, rules))
+    def test_rules_match_the_way_usbguard_does(self):
+        board = {'id': '3297:1969', 'name': 'Moonlander Mark I', 'interfaces': '{ 03:00:00 03:01:01 03:01:02 }',
+                 'serial': 'abc', 'connect_type': 'hotplug'}
+        for rule, expected in (
+                ('allow id 3297:1969', True),
+                ('allow 3297:* name "Moonlander Mark I" serial "abc" with-connect-type "hotplug"', True),
+                ('allow id 3297:1969 name "Moonlander"', False),
+                ('allow id 3297:1969 with-interface match-all { 03:*:* }', True),
+                ('allow id 3297:1969 with-interface one-of { 08:*:* }', False),
+                ('allow id 3297:1969 with-interface { 03:*:* }', False),  # equals: as many entries as the device
+                ('allow with-interface all-of { 03:01:01 03:00:* }', True),
+                ('allow with-interface none-of { 08:*:* }', True),
+                ('allow with-connect-type "hardwired" with-interface one-of { 03:*:* }', False),
+                ('allow id 3297:1969 via-port "1-1"', None),
+                ('allow id 1234:5678 via-port "1-1"', False),
+                ('block id 3297:1969 if allowed-matches(id 1050:*)', None),
+                ('allow id 3297:19*', False),  # the rest here USBGuard would not load
+                ('allow id 3297:1969 with-interface match-all { 03:* }', False),
+                ('allow id 3297:1969 name "Moonlander Mark I', False),
+                ('allow id 3297:1969 with-interface match-all 03:*:*', False),
+                ('allow id 3297:1969 with-interface none-of { }', False),
+                ('allow id 1d6b:0002 name "Hub id 3297:1969 x"', False)):
+            self.assertIs(usb.rule_matches(rule, board), expected, rule)
+        composite = dict(board, interfaces='{ 03:00:00 08:06:50 }')
+        self.assertIs(usb.rule_matches('allow id 3297:1969 with-interface match-all { 03:*:* }', composite), False)
+
+    def test_an_unchecked_earlier_rule_is_not_skipped(self):
+        device = {'id': '3297:1969'}
+        port = 'id 3297:1969 via-port "3-1"'
+        self.assertEqual(usb.deciding_rule(device, ['block ' + port, 'allow id 3297:1969']), (0, None))
+        self.assertEqual(usb.deciding_rule(device, ['allow ' + port, 'allow id 3297:1969']), (1, True))
+        self.assertFalse(usb.saved_for_live(device, ['block ' + port, 'allow id 3297:1969']))
+
+    def test_not_installed_says_which_rule_covers_each_device_and_what_to_run(self):
+        devices = [
+            {'number': None, 'target': 'present', 'id': '3297:1969', 'name': 'Moonlander Mark I',
+             'interfaces': '03:00:00'},
+            {'number': None, 'target': 'present', 'id': '1d6b:0002', 'name': 'xHCI', 'interfaces': '09:00:00'},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'config.yml'
+            config.write_text(usb.KEY + ':\n  - "allow id 3297:1969 with-interface match-all { 03:*:* }"\n')
+            before = config.read_text()
+            with mock.patch.object(usb, 'usbguard_active', return_value=False), \
+                    mock.patch.object(usb.shutil, 'which', return_value=None), \
+                    mock.patch.object(usb, 'read_sysfs', return_value=devices), \
+                    mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+                self.assertEqual(usb.main(['--config', str(config), '--yes']), 0)
+            self.assertEqual(config.read_text(), before)
+        output = out.getvalue()
+        self.assertIn('USBGuard is not installed yet', output)
+        self.assertRegex(output, r'3297:1969 +Moonlander Mark I +allowed by config.yml: allow id 3297:1969')
+        self.assertRegex(output, r'1d6b:0002 +xHCI +allowed by default rule: ')
+        self.assertIn('every connected device already has a rule', output)
+        self.assertIn('make apply CHUNK=sys_usbguard', output)
+
+    def test_a_rule_that_does_not_match_does_not_count_as_covering(self):
+        device = {'number': None, 'target': 'present', 'id': '0483:df11', 'name': 'STM32 BOOTLOADER',
+                  'interfaces': 'fe:01:02'}
+        stale = 'allow id 0483:df11 name "DFU in FS Mode" with-interface one-of { FE:01:* }'
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'config.yml'
+            config.write_text(usb.KEY + ":\n  - '%s'\n" % stale)
+            with mock.patch.object(usb, 'usbguard_active', return_value=False), \
+                    mock.patch.object(usb, 'read_sysfs', return_value=[device]), \
+                    mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+                self.assertEqual(usb.main(['--config', str(config), '--yes']), 0)
+            self.assertEqual(len(usb.load_yaml(config.read_text())[usb.KEY]), 2)
+        self.assertIn('no rule (this one does not match it: %s)' % stale, out.getvalue())
 
     def test_sysfs_devices_read_with_interfaces(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -56,7 +119,7 @@ class UsbAddTests(unittest.TestCase):
             dev.mkdir()
             (dev / 'idVendor').write_text('3297\n')
             (dev / 'idProduct').write_text('1969\n')
-            (dev / 'product').write_text('Moonlander Mark I\n')
+            (dev / 'product').write_text('Moonlander Mark I \n')  # USBGuard keeps the trailing space
             device_desc = bytes([18, 1]) + bytes(16)
             config_desc = bytes([9, 2]) + bytes(7)
             # interface 0, interface 1, and an alternate setting of interface 1 (USBGuard lists all three)
@@ -81,7 +144,7 @@ class UsbAddTests(unittest.TestCase):
                 devices = usb.read_sysfs(root)
         self.assertIn('skipping 1234:def0: unreadable or malformed USB descriptors', err.getvalue())
         self.assertEqual([usb.build_rule(d) for d in devices],
-                         ['allow id 3297:1969 name "Moonlander Mark I" with-interface { 03:00:01 03:00:01 03:01:01 }'])
+                         ['allow id 3297:1969 name "Moonlander Mark I " with-interface { 03:00:01 03:00:01 03:01:01 }'])
 
     def test_config_edits_keep_comments_and_order(self):
         entries = [('allow id 1234:5678 name "It\'s"', 'It, added')]
@@ -110,7 +173,7 @@ class UsbAddTests(unittest.TestCase):
 
     def test_main_without_usbguard_saves_uncovered_devices_only(self):
         devices = [
-            {'number': None, 'target': 'present', 'id': '1d6b:0002', 'name': 'xHCI Host Controller', 'interfaces': ''},
+            {'number': None, 'target': 'present', 'id': '1d6b:0002', 'name': 'xHCI Host Controller', 'interfaces': '09:00:00'},
             {'number': None, 'target': 'present', 'id': '10ab:9309', 'name': '', 'interfaces': 'e0:01:01'},
             {'number': None, 'target': 'present', 'id': '2109:0817', 'name': 'USB3.0 Hub', 'interfaces': '09:00:00'},
         ]
