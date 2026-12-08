@@ -147,6 +147,17 @@ claude_main_model: sonnet
 # sessions on those homes; claude.ai chats keep them. One launch: cper --settings
 # '{"env":{"ENABLE_CLAUDEAI_MCP_SERVERS":"true"}}'; one folder: that env in its .claude/settings.local.json.
 claude_claudeai_connectors: false
+# Rarely used features whose text every session rereads on every turn, off in the owner's default, work and manager
+# homes (extra and personal2 homes keep their own; an interactive
+# session in this repository started at 46.8k tokens with them and 29.3k without; 2.1.340, December 2026,
+# docs/agent-config.md § "Startup context"). Each is written either way, so true plus an apply brings it back.
+claude_artifacts: false        # enableArtifact: the artifact tools
+claude_claudeai_skills: false  # syncClaudeAiSkills/Plugins: skills and plugins synced from the claude.ai account
+claude_workflows: false        # the Workflow tool; one launch: --settings '{"disableWorkflows": false}'
+# Tool names denied outright, which removes their definitions: neither was called in 45 days. ScheduleWakeup paces
+# /loop without an interval; ReportFindings renders /code-review results. Taking either out here allows it again; any
+# other name added here must also go into claude_retired_deny when removed.
+claude_unused_tools: [ReportFindings, ScheduleWakeup]
 # remoteControlAtStartup seeded (set only when absent; turning it off in /config sticks) in ~/.claude and
 # ~/.claude-per2, so plain `claude` starts with Remote Control like the launchers. Not in the work home (under Vertex
 # Claude starts normally and Remote Control stays off) nor in claude_extra_config_dirs (another person's login).
