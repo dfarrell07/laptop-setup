@@ -21,7 +21,7 @@ JOBS = yaml.safe_load((ROOT / '.github/workflows/linting.yml').read_text())['job
 MOLECULE_SKIPPABLE = {'.ansible-lint', '.claude', '.githooks', '.github', '.gitignore', '.gitleaks.toml', '.gpg-enforcement',
                       '.markdownlint.yml', '.npmrc', '.yamllint', 'AGENTS.md', 'CLAUDE.md', 'LICENSE', 'Makefile.sha256',
                       'README.md', 'SECURITY.md', 'commitlint.config.js', 'docs', 'package-lock.json', 'package.json',
-                      'chrome-bookmarks', 'local_bookmarks.yml.example', 'references', 'test-var-override.sh'}
+                      'chrome-bookmarks', 'local_bookmarks.yml.example', 'plans', 'references', 'test-var-override.sh'}
 
 
 def step_run(job, name):
@@ -88,6 +88,7 @@ class WorkflowGuardTests(unittest.TestCase):
 
     def test_macos_runs_unless_every_changed_path_is_known_not_to_reach_it(self):
         cases = [(['docs/x.md'], 'false', 'false'),
+                 (['plans/x.md'], 'false', 'false'),
                  (['molecule/fedora/converge.yml', 'scripts/test-chrome.py'], 'true', 'false'),
                  (['roles/redhat/tasks/main.yml', 'README.md'], 'true', 'false'),
                  (['roles/drive_sync/tasks/main.yml'], 'true', 'true'),  # has macOS tasks, though the scenario skips it
