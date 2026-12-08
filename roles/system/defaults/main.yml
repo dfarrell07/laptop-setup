@@ -370,7 +370,7 @@ system_kernel_lockdown: integrity
 # Default: false (opt-in). Set true in config.yml and store the hash in the vault.
 system_grub_password_enabled: false
 # Generate via: grub2-mkpasswd-pbkdf2 (Fedora) or grub-mkpasswd-pbkdf2 (Debian)
-# Store the hash as vault_grub_password_hash in group_vars/all/vault.yml (never in config.yml).
+# Store the hash as vault_grub_password_hash in secrets/vault.yml (never in config.yml).
 
 # Identity fallbacks — site.yml always sets these via set_fact from env,
 # but role defaults guard against standalone invocation or empty env vars.

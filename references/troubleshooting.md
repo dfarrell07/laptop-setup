@@ -251,7 +251,7 @@ the cost of no warning when other software adds a background item.
 - **Clone fails (`Permission denied`, `Repository not found`):** the repo is private. `gh auth login` (HTTPS fallback) or set
   `notes_remote_url`/`notes_remote_url_https` in `config.yml`. Set `notes_enabled: true` in `config.yml` (the default `false` skips the
   role), then `make notes`.
-- **Files in `~/notes` are ciphertext (`U2FsdGVkX1...`):** set `vault_notes_transcrypt_password` in `group_vars/all/vault.yml`,
+- **Files in `~/notes` are ciphertext (`U2FsdGVkX1...`):** set `vault_notes_transcrypt_password` in `secrets/vault.yml`,
   `make packages` if transcrypt is missing, then `make notes`.
 
 ## Agent sessions ask before every step
