@@ -73,6 +73,12 @@ RHEL CSB and Debian skip it). If the machine does not boot, follow [Rescue boot]
 then `make setup-yubikeys` or follow `SECURITY.md` "Setting Up vault-pass.sh"; once the shared vault exists, `make vault-join`
 instead (docs/shared-vault.md). `make preflight` reports stub, valid, too short or empty.
 
+## make pull: could not restore group_vars/all/vault.yml
+
+Expected once on a checkout from before the vault moved to `secrets/vault.yml`: the old pull script runs, stops after the move
+and suggests `cp` and `git update-index` steps that no longer apply. Run `make pull` again instead: it prints
+`recovered the local vault from an interrupted make pull` and leaves your vault at `secrets/vault.yml`.
+
 ## system: USBGuard Blocks YubiKey or Keyboard
 
 Plug the device in and run `make usb-add`, then `make apply CHUNK=sys_usbguard`. While USBGuard runs, `usb-add` allows every blocked device now
