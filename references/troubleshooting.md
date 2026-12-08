@@ -235,9 +235,13 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
   stall. On macOS hovering over RAM shows what is compressed and swapped and the biggest programs. Quit what you
   don't need, or give the podman VM less memory (`containers_macos_machine_memory_mb`, then recreate the machine).
 - **Clicks:** VOL mutes and scrolls the volume, MIC mutes; CPU, LOAD and RAM open htop (Linux, in
-  `desktop_terminal`) or Activity Monitor (macOS); the network fields open nmtui or their System Settings pane; on macOS
+  `desktop_terminal`) or Activity Monitor (macOS); the network fields open `net-menu` on sway (VPN fields too; right-click:
+  the connection editor), nmtui or nm-connection-editor on i3, or their System Settings pane on macOS; on macOS
   the clocks open Calendar and the update field opens Software Update. Right-click on VOL opens pavucontrol or the
   Sound settings.
+- **Switching Wi-Fi or VPN (sway):** click WIFI, ETH, NET or a VPN field for a drop-down of nearby networks, NetBird,
+  Tailscale and any NetworkManager VPN used before. A new network's password is asked by `nm-applet`; a network that
+  needs a username or certificate opens the connection editor.
 - **Temperature always red:** AMD laptops report Tctl, which sits in the 90s under load; raise
   `desktop_i3status_cpu_temp_max` in `config.yml`. The clock format is `desktop_bar_time_format`.
 - **MIC missing:** no input device (a Mac mini has none). On macOS "muted" means input volume 0, which a click restores.
