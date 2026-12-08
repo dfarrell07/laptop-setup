@@ -77,7 +77,8 @@ _logins_catalog:
     lasts: node key 180 days; disable key expiry for this machine in the Tailscale admin console to never expire
     refreshable: false
   - name: gh
-    title: GitHub CLI (answer No to git credentials)
+    title: GitHub CLI
+    hint: Answer No to GitHub CLI storing git credentials.
     kind: gh
     args: {}
     fix: gh auth login --git-protocol https --web
@@ -209,7 +210,8 @@ _logins_catalog:
     refreshable: false
     when: {profile: [work]}
   - name: agy
-    title: Antigravity (gper; finish sign-in in the browser)
+    title: Antigravity (gper)
+    hint: Finish sign-in in the browser, then /quit agy.
     kind: agy
     args: {config_dir: "{{ ansible_facts['user_dir'] }}/.gemini", timeout: 60}
     # gper is a zsh function. Execute its actual launcher without loading an interactive shell.
@@ -219,7 +221,8 @@ _logins_catalog:
     when: {var: _logins_agy_enabled}
   # gper2: a second Antigravity home on Linux, its login kept out of the desktop keyring by a null session bus
   - name: agy-personal2
-    title: Antigravity second personal account (gper2; finish sign-in in the browser)
+    title: Antigravity second personal account (gper2)
+    hint: Finish sign-in in the browser, then /quit agy.
     kind: agy
     args: {config_dir: "{{ ansible_facts['user_dir'] }}/.gemini-per2", timeout: 60, isolated_keyring: true}
     fix: >-

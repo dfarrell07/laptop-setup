@@ -541,6 +541,9 @@ def read_entries(path):
                 raise ValueError
             if any(ord(character) < 32 or ord(character) == 127 for character in entry[field]):
                 raise ValueError
+        hint = entry.get('hint', '')
+        if not isinstance(hint, str) or any(ord(character) < 32 or ord(character) == 127 for character in hint):
+            raise ValueError
         if not isinstance(entry.get('args', {}), dict) or not isinstance(entry.get('refreshable'), bool):
             raise ValueError
         for value in (entry.get('warn_days', 5), entry.get('args', {}).get('timeout', 20)):
@@ -548,6 +551,126 @@ def read_entries(path):
                 raise ValueError
         unique.append(entry)
     return unique
+
+
+def detach_browser(env, directory):
+    """Give env an xdg-open (and $BROWSER) that starts the real one in its own session with its output discarded,
+    and notes the session in directory/sessions. A browser that a login tool starts cold would otherwise inherit the
+    terminal (its log lines look like a crash) and keep it. macOS `open` already starts browsers apart."""
+    opener = shutil.which('xdg-open', path=env.get('PATH'))
+    # Without a display the tools must see their opener fail, or they never print the sign-in link
+    if not sys.platform.startswith('linux') or not opener or not (env.get('DISPLAY') or env.get('WAYLAND_DISPLAY')):
+        return
+    shim = directory / 'xdg-open'
+    shim.write_text(f'''#!{sys.executable} -I
+import os, subprocess, sys
+env = dict(os.environ, PATH={env.get('PATH', os.defpath)!r})
+if env.get('BROWSER') == {str(shim)!r}:
+    del env['BROWSER']
+process = subprocess.Popen([{opener!r}, *sys.argv[1:]], env=env, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+with open({str(directory / 'sessions')!r}, 'a') as log:
+    log.write(f'{{process.pid}}\\n')
+''')
+    shim.chmod(0o700)
+    env['PATH'] = f"{directory}{os.pathsep}{env.get('PATH', os.defpath)}"
+    env.setdefault('BROWSER', str(shim))
+
+
+def session_processes(sessions):
+    """{pid: parent pid} of our live processes in these sessions."""
+    found = {}
+    for entry in Path('/proc').glob('[0-9]*'):
+        try:
+            if entry.stat().st_uid != os.getuid():
+                continue
+            fields = (entry / 'stat').read_text().rsplit(')', 1)[1].split()
+        except OSError:
+            continue
+        if fields[0] != 'Z' and int(fields[3]) in sessions:
+            found[int(entry.name)] = int(fields[1])
+    return found
+
+
+def browser_sessions(directory):
+    try:
+        return {int(line) for line in (directory / 'sessions').read_text().split()}
+    except FileNotFoundError:
+        return set()
+
+
+def forget_ended_sessions(directory):
+    """A session with nothing left in it must not be remembered: its number can be given out again."""
+    sessions = browser_sessions(directory)
+    if sessions:
+        live = {session for session in sessions if session_processes({session})}
+        (directory / 'sessions').write_text(''.join(f'{session}\n' for session in live))
+
+
+def close_browsers(directory):
+    """Close what the detached xdg-open started and left running. A browser that was already open took the URL and
+    its starter exited, so it is never touched. SIGTERM goes from the top down: a wrapper shell does not pass it on,
+    and a browser asked first ends its own children cleanly."""
+    sessions = browser_sessions(directory)
+    if not sessions or not session_processes(sessions):
+        return
+    print('\nClosing the browser relogin started.', flush=True)
+    signalled = set()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        processes = session_processes(sessions)
+        if not processes:
+            return
+        for pid, parent in processes.items():
+            if parent not in processes and pid not in signalled:
+                signalled.add(pid)
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except (ProcessLookupError, PermissionError):
+                    pass
+        time.sleep(.2)
+    print('relogin: the browser did not close; close it yourself')
+
+
+def run_fixes(entries, rows, options, directory):
+    repaired = False
+    for index, entry in enumerate(entries):
+        if repaired:
+            rows[index] = row_for(entry)
+        if rows[index]['state'] == 'n/a':
+            continue
+        if options.names:
+            selected = entry['name'] in options.names
+        else:
+            selected = rows[index]['state'] in ('missing', 'expiring') or (options.all and entry['refreshable'])
+        if not selected:
+            continue
+        print(f"\nRefreshing {entry['name']}: {entry['fix']}", flush=True)
+        if entry.get('hint'):
+            print(entry['hint'], flush=True)
+        env = dict(os.environ)
+        for variable in CLAUDE_CLEAR + CODEX_CLEAR:
+            env.pop(variable, None)
+        if entry['refreshable']:
+            env['LAPTOP_LOGINS_REFRESH'] = '1'
+        detach_browser(env, directory)
+        # Ctrl-C reaches the whole terminal group: let the login tool end itself (and restore the terminal) while
+        # relogin waits. A handler, unlike SIG_IGN, is not inherited by the tool.
+        interrupted = []
+        previous = signal.signal(signal.SIGINT, lambda *_: interrupted.append(True))
+        try:
+            rc = subprocess.run(['zsh', '-c', entry['fix']], env=env, check=False).returncode
+            if interrupted or rc in (-signal.SIGINT, 128 + signal.SIGINT):
+                print(f"\n{entry['name']}: interrupted, going on to the next login")
+            elif rc:
+                print(f"{entry['name']}: fix exited {rc}")
+        except OSError:
+            print(f"{entry['name']}: could not start fix (zsh installed?)")
+        finally:
+            signal.signal(signal.SIGINT, previous)
+        forget_ended_sessions(directory)
+        rows[index] = row_for(entry)
+        repaired = True
 
 
 def row_for(entry):
@@ -587,7 +710,9 @@ def print_rows(rows):
             detail = ('expired' if seconds <= 0 else f'{max(0, seconds) // 3600}h left'
                       if seconds < 2 * 86400 else f'{days}d {hours}h left')
         print(f"{row['name']}: {row['state']} — {row['title']}" + (f' ({detail})' if detail else ''))
-        print(f"  lasts: {row['lasts']}\n  fix: {row['fix']}")
+        print(f"  lasts: {row['lasts']}")
+        if row['state'] not in ('ok', 'n/a'):
+            print(f"  fix: {row['fix']}")
 
 
 def main():
@@ -622,34 +747,11 @@ def main():
         rows = list(workers.map(row_for, entries))
     if relogin:
         print_rows(rows)
-        repaired = False
-        for index, entry in enumerate(entries):
-            if repaired:
-                rows[index] = row_for(entry)
-            if rows[index]['state'] == 'n/a':
-                continue
-            if options.names:
-                selected = entry['name'] in options.names
-            else:
-                selected = rows[index]['state'] in ('missing', 'expiring') or (options.all and entry['refreshable'])
-            if not selected:
-                continue
-            print(f"\nRefreshing {entry['name']}: {entry['fix']}", flush=True)
-            if entry['name'] == 'gh':
-                print('Answer No to GitHub CLI storing git credentials.', flush=True)
-            env = dict(os.environ)
-            for variable in CLAUDE_CLEAR + CODEX_CLEAR:
-                env.pop(variable, None)
-            if entry['refreshable']:
-                env['LAPTOP_LOGINS_REFRESH'] = '1'
+        with tempfile.TemporaryDirectory(prefix='relogin-') as directory:
             try:
-                rc = subprocess.run(['zsh', '-c', entry['fix']], env=env, check=False).returncode
-                if rc:
-                    print(f"{entry['name']}: fix exited {rc}")
-            except OSError:
-                print(f"{entry['name']}: could not start fix (zsh installed?)")
-            rows[index] = row_for(entry)
-            repaired = True
+                run_fixes(entries, rows, options, Path(directory))
+            finally:
+                close_browsers(Path(directory))
         print('\nFinal login status:', flush=True)
     result = report(rows)
     if options.status_file or (relogin and not options.names):
@@ -663,8 +765,14 @@ def main():
     elif not options.status_file or relogin:
         print_rows(rows)
         print(', '.join(f'{count} {state}' for state, count in result['summary'].items()))
+        failing = [row['name'] for row in rows if row['state'] not in ('ok', 'n/a')]
+        if relogin and failing:
+            print(f"NOT logged in: {', '.join(failing)}. Retry: relogin {' '.join(failing)}")
     return 0 if all(row['state'] in ('ok', 'n/a') for row in rows) else 1
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
