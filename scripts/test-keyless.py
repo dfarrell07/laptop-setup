@@ -996,7 +996,9 @@ class LoaderTests(unittest.TestCase):
             tasks += [{'ansible.builtin.copy': {'content': 'encrypted={{ _secrets_vault_encrypted | default(false) }}',
                                                 'dest': str(writes), 'mode': '0600'},
                        'tags': ['always']}]
+            # Real runs load group_vars/all, where some variables cannot be templated until a role sets their inputs
             play.write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': False,
+                'vars_files': [str(ROOT / 'group_vars/all/logins.yml')] if selection else [],
                 'vars': {'common_project_root': str(root), '_secret_fields': fields, 'drive_sync_accounts': ['personal'],
                          'rollout_enable': ['packages', 'agents'] if selection else 'all', 'is_linux': True,
                          'system_is_container': False, 'csb_rhel': False}, 'tasks': tasks}]))

@@ -117,11 +117,13 @@
         _secret_option_names: >-
           {{ lookup('ansible.builtin.pipe', (ansible_playbook_python | quote) ~ ' -I '
              ~ ((common_project_root ~ '/scripts/rollout.py') | quote) ~ ' secret-settings') | from_json }}
+        # Read each wanted name alone: templating all of vars fails on values whose inputs a later role sets
+        _secret_options_set: "{{ _secret_option_names | select('in', vars) | list }}"
         _secret_request:
           enabled: "{{ rollout_enable }}"
           tags: "{{ ansible_run_tags }}"
           skipped: "{{ ansible_skip_tags }}"
-          config: "{{ vars | dict2items | selectattr('key', 'in', _secret_option_names) | items2dict }}"
+          config: "{{ dict(_secret_options_set | zip(query('ansible.builtin.vars', *_secret_options_set))) }}"
           linux: "{{ is_linux }}"
           grub_eligible: "{{ not (system_is_container or csb_rhel) }}"
       ansible.builtin.set_fact:

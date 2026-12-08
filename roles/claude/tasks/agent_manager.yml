@@ -100,6 +100,8 @@
           {% endfor %}
         dest: "{{ _manager_state }}/files.sha256"
         mode: "0600"
+      # a preview before the first apply wrote neither file, and copy rejects empty content
+      when: _manager_sums.results | selectattr('stat.exists') | list | length > 0
 
 - name: Remove agent-manager (no claude/manager pair)
   ansible.builtin.file:
