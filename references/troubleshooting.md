@@ -241,7 +241,9 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
   Sound settings.
 - **Switching Wi-Fi or VPN (sway):** click WIFI, ETH, NET or a VPN field for a drop-down of nearby networks, NetBird,
   Tailscale and any NetworkManager VPN used before. A new network's password is asked by `nm-applet`; a network that
-  needs a username or certificate opens the connection editor.
+  needs a username or certificate opens the connection editor. The list is NetworkManager's last scan ("Scan again"
+  refreshes it). The sway bar has no tray, because it cannot draw a tray icon's menu; for one, add
+  `bar bar-0 tray_output *` to `~/.config/sway/config.local`.
 - **Temperature always red:** AMD laptops report Tctl, which sits in the 90s under load; raise
   `desktop_i3status_cpu_temp_max` in `config.yml`. The clock format is `desktop_bar_time_format`.
 - **MIC missing:** no input device (a Mac mini has none). On macOS "muted" means input volume 0, which a click restores.

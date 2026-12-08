@@ -104,13 +104,25 @@ def networks(rescan):
     return sorted(best.items(), key=lambda item: item[1][:2], reverse=True)
 
 
+def nearby(rescan):
+    """NetworkManager's last scan, so the menu opens at once; wait for a scan only when asked, or when the last one
+    holds nothing to switch to."""
+    found = networks(rescan)
+    if rescan != 'no':
+        return found
+    if all(in_use for _, (in_use, _, _) in found):
+        return networks('auto')
+    run('nmcli', 'device', 'wifi', 'rescan', timeout=5)  # for the next opening
+    return found
+
+
 def entries(rescan):
     """The menu as (label, action) pairs; the labels' first characters keep an SSID from posing as an action."""
     menu = []
     wifi_on = run('nmcli', 'radio', 'wifi').stdout.strip() != 'disabled'
     saved, nm_vpns = profiles()
     others = 0
-    for ssid, (in_use, signal, security) in networks(rescan) if wifi_on else []:
+    for ssid, (in_use, signal, security) in nearby(rescan) if wifi_on else []:
         if in_use:
             menu.append((f'● {printable(ssid)}  connected, {signal}%', None))
             continue
@@ -216,7 +228,7 @@ def act(action):
 
 
 def main():
-    rescan = 'auto'
+    rescan = 'no'
     while True:
         menu = entries(rescan)
         picked = choose([label for label, _ in menu])

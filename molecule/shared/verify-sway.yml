@@ -20,7 +20,7 @@
     cmd: grep -q 'exec_always.*lxqt-policykit-agent' "{{ ansible_user_dir }}/.config/sway/config"
   changed_when: false
 
-- name: Verify sway config starts nm-applet for network tray icon
+- name: Verify sway config starts nm-applet for Wi-Fi password prompts
   ansible.builtin.command:
     cmd: grep -q 'exec_always nm-applet' "{{ ansible_user_dir }}/.config/sway/config"
   changed_when: false
