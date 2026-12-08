@@ -107,6 +107,101 @@ class AgentHandoffTests(unittest.TestCase):
         self.env['CLAUDE_CODE_SESSION_ID'] = '../../etc'
         self.assertEqual(self.run_it('path', cwd=self.home).returncode, 2)
 
+    def register(self, session, name, folder, source='user'):
+        d = self.home / '.claude/sessions'
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f'{abs(hash(session))}.json').write_text(json.dumps(
+            {'sessionId': session, 'name': name, 'nameSource': source, 'cwd': str(folder)}))
+
+    def path_of(self, session, cwd=None):
+        self.env['CLAUDE_CODE_SESSION_ID'] = session
+        return Path(self.run_it('path', cwd=cwd).stdout.strip())
+
+    def start(self, source, session, cwd=None):
+        hook = {'source': source, 'cwd': str(cwd or self.repo), 'session_id': session}
+        return self.run_it('session-start', stdin=json.dumps(hook)).stdout
+
+    def test_named_sessions_in_one_checkout_keep_their_own_handoffs(self):
+        self.register('aaaaaaaa-1', 'Laptop Setup', self.repo)
+        self.register('bbbbbbbb-2', 'Agent Config', self.repo)
+        one, two = self.path_of('aaaaaaaa-1'), self.path_of('bbbbbbbb-2')
+        self.assertNotEqual(one, two)
+        self.assertRegex(one.name, r'^named-Laptop_Setup-[0-9a-f]{10}\.md$')
+        one.write_text('goal: provisioning\n')
+        two.write_text('goal: hooks\n')
+        out = self.start('compact', 'aaaaaaaa-1')
+        self.assertIn("Handoff for session 'Laptop Setup'", out)
+        self.assertIn('goal: provisioning', out)
+        self.assertNotIn('goal: hooks', out)
+
+    def test_a_name_finds_its_handoff_after_clear_restart_and_a_cd(self):
+        self.register('aaaaaaaa-1', 'Reviews', self.home)  # started outside any repository
+        first = self.path_of('aaaaaaaa-1', cwd=self.home)
+        first.write_text('goal: review\n')
+        self.register('cccccccc-3', 'Reviews', self.home)  # /clear or a restart: a new session id
+        self.assertEqual(self.path_of('cccccccc-3', cwd=self.repo), first)
+        self.assertIn('goal: review', self.start('clear', 'cccccccc-3', cwd=self.home))
+        started = self.start('startup', 'cccccccc-3', cwd=self.home)
+        self.assertIn(str(first), started)
+        self.assertNotIn('goal: review', started)  # a pointer only: the person may be starting other work
+
+    def test_a_named_session_is_never_given_the_unnamed_handoff(self):
+        shared = Path(self.run_it('path').stdout.strip())
+        shared.write_text('goal: someone else\n')
+        self.register('aaaaaaaa-1', 'Agent Config', self.repo)
+        out = self.start('compact', 'aaaaaaaa-1')
+        self.assertIn(str(shared), out)
+        self.assertNotIn('goal: someone else', out)
+
+    def test_the_same_name_in_two_folders_is_two_handoffs(self):
+        self.register('aaaaaaaa-1', 'Reviews', self.repo)
+        self.register('bbbbbbbb-2', 'Reviews', self.home)
+        self.assertNotEqual(self.path_of('aaaaaaaa-1'), self.path_of('bbbbbbbb-2', cwd=self.home))
+
+    def test_a_finished_handoff_is_not_pointed_at(self):
+        shared = Path(self.run_it('path').stdout.strip())
+        shared.write_text('goal: over\n')
+        self.run_it('done')
+        self.register('aaaaaaaa-1', 'Reviews', self.repo)
+        self.assertNotIn(str(shared), self.start('compact', 'aaaaaaaa-1'))
+        own = self.path_of('aaaaaaaa-1')
+        own.write_text('goal: also over\n')
+        self.run_it('done')
+        self.assertEqual(self.start('startup', 'aaaaaaaa-1'), '')
+
+    def test_renaming_outside_a_repository_points_at_the_session_file(self):
+        before = self.path_of('aaaaaaaa-1', cwd=self.home)
+        before.write_text('goal: before the name\n')
+        self.register('aaaaaaaa-1', 'Reviews', self.home)
+        self.assertIn(str(before), self.start('compact', 'aaaaaaaa-1', cwd=self.home))
+
+    def test_automatic_names_and_a_broken_registry_keep_the_checkout_file(self):
+        shared = self.path_of('aaaaaaaa-1')
+        self.register('aaaaaaaa-1', 'host-claude-personal', self.repo, source='auto')
+        (self.home / '.claude/sessions/broken.json').write_text('{')
+        (self.home / '.claude/sessions/list.json').write_text('[]')
+        self.assertEqual(self.path_of('aaaaaaaa-1'), shared)
+
+    def test_the_latest_registry_entry_for_a_session_wins(self):
+        d = self.home / '.claude/sessions'
+        d.mkdir(parents=True)
+        entries = {name: d / f'{name}.json' for name in ('a', 'b')}
+        for name, entry in entries.items():
+            entry.write_text(json.dumps(
+                {'sessionId': 'aaaaaaaa-1', 'name': name, 'nameSource': 'user', 'cwd': str(self.repo)}))
+        for newest in ('a', 'b'):  # either order of the directory listing
+            for name, entry in entries.items():
+                os.utime(entry, (2, 2) if name == newest else (1, 1))
+            self.assertTrue(self.path_of('aaaaaaaa-1').name.startswith(f'named-{newest}-'))
+
+    def test_the_registry_follows_the_config_dir(self):
+        self.env['CLAUDE_CONFIG_DIR'] = str(self.home / '.claude-work')
+        d = self.home / '.claude-work/sessions'
+        d.mkdir(parents=True)
+        (d / '1.json').write_text(json.dumps(
+            {'sessionId': 'aaaaaaaa-1', 'name': 'Work', 'nameSource': 'user', 'cwd': str(self.repo)}))
+        self.assertTrue(self.path_of('aaaaaaaa-1').name.startswith('named-Work-'))
+
     def test_no_two_checkouts_share_a_file(self):
         other = self.home / 'src/proj_x'  # same slug as src/proj/x would have had
         (self.home / 'src/proj2').mkdir()
