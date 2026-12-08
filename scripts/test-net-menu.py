@@ -26,7 +26,10 @@ def hexed(name):
 # Records its arguments, then answers as nmcli would for one saved network, one used and one unused VPN profile
 NMCLI = r'''
 case "$*" in
-  *'IN-USE,SIGNAL,SECURITY,SSID-HEX device wifi list'*) cat <<'END'
+  *'IN-USE,SIGNAL,SECURITY,SSID-HEX device wifi list'*)
+    # ALONE: the last scan holds only the connected network
+    [ -z "${ALONE-}" ] || case "$*" in *'--rescan no') printf '*:81:WPA2:686F6D65\n'; exit 0 ;; esac
+    cat <<'END'
 @WIFI@
 END
     [ -z "${LOOKALIKES-}" ] || printf ' :10:WPA2:6101\n :10:WPA2:6102\n'
@@ -217,10 +220,22 @@ class NetMenuTests(unittest.TestCase):
         self.assertIn('Turn Wi-Fi on', lines)
         self.assertFalse([line for line in lines if line.startswith(('●', '○'))])
 
+    def scans(self, calls):
+        return [c.split('|')[-2] for c in calls if '|device|wifi|list|' in c]
+
     def test_scan_again_forces_a_scan(self):
-        calls = self.run_menu('Scan again')[1]
-        scans = [c.split('|')[-2] for c in calls if '|device|wifi|list|' in c]
-        self.assertEqual(scans, ['auto', 'yes'])
+        self.assertEqual(self.scans(self.run_menu('Scan again')[1]), ['no', 'yes'])
+
+    def test_opens_from_the_last_scan_and_asks_for_the_next(self):
+        """Waiting for a scan left a click without any visible effect for about ten seconds."""
+        calls = self.run_menu()[1]
+        self.assertEqual(self.scans(calls), ['no'])
+        self.assertIn('nmcli|device|wifi|rescan|', calls)
+
+    def test_waits_for_a_scan_when_the_last_one_has_nothing_to_switch_to(self):
+        lines, calls = self.run_menu(ALONE='1')
+        self.assertEqual(self.scans(calls), ['no', 'auto'])
+        self.assertIn('○ office  70%, saved', lines)
 
     def test_a_click_on_the_bar_opens_it(self):
         with tempfile.TemporaryDirectory() as name:

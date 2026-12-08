@@ -207,6 +207,13 @@ class RenderedConfigTests(unittest.TestCase):
                 bar = self.read(wm).split('\nbar {\n', 1)[1].split('\n}\n', 1)[0]
                 self.assertIn('strip_workspace_name yes', [line.strip() for line in bar.splitlines()])
 
+    def test_sway_bar_has_no_tray(self):
+        """swaybar cannot draw an item's menu, so a click on nm-applet's Wi-Fi icon did nothing; i3bar's tray works."""
+        for wm, expected in (('sway', True), ('i3', False)):
+            with self.subTest(wm=wm):
+                bar = self.read(wm).split('\nbar {\n', 1)[1].split('\n}\n', 1)[0]
+                self.assertEqual('tray_output none' in [line.strip() for line in bar.splitlines()], expected)
+
     def test_agent_layout_rendering_and_feature_toggle(self):
         import json
         config = json.loads(self.read('agent_layout_config'))

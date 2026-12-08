@@ -3,6 +3,10 @@ bar {
     position top
     # workspaces named N:project show only N, or a few names fill the bar
     strip_workspace_name yes
+{% if bar_without_tray | default(false) %}
+    # swaybar cannot draw a tray item's menu: nm-applet's Wi-Fi icon took clicks and did nothing (click WIFI instead)
+    tray_output none
+{% endif %}
     colors {
         background {{ desktop_bar_bg | regex_replace('[^#0-9a-fA-F]', '') }}
         statusline {{ desktop_bar_fg | regex_replace('[^#0-9a-fA-F]', '') }}

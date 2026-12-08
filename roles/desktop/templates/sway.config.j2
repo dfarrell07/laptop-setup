@@ -202,6 +202,7 @@ input "{{ desktop_sway_trackpoint_id | regex_replace('[^a-zA-Z0-9 ./:_-]', '') }
 {% endif %}
 
 # Status bar
+{% set bar_without_tray = true %}
 {% include '_bar_colors.j2' %}
 
 # Hand edits go in ~/.config/sway/config.local, which laptop-setup never creates or changes (a missing file is
