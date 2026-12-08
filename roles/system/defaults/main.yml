@@ -175,8 +175,11 @@ system_usbguard_whitelist:
 # replacing the whole base list. Examples:
 #   system_usbguard_extra_rules:
 #     - 'allow id 1234:5678 name "My USB Hub"'
-#     - 'allow id 3297:1969 name "Moonlander Mark I" with-interface one-of { 03:*:* }'  # exact name; no globs
-#     - 'allow id 0483:df11 name "DFU in FS Mode" with-interface one-of { FE:01:* }'
+# ZSA Moonlander: the keyboard (HID only; a build with serial or MIDI needs those classes too), then its two
+# possible bootloaders for flashing. No name clause: USBGuard matches names literally and bootloader names vary.
+#     - 'allow id 3297:1969 with-interface match-all { 03:*:* }'
+#     - 'allow id 0483:df11 with-interface match-all { FE:01:* }'          # STM32 DFU bootloader
+#     - 'allow id 3297:2003 with-interface match-all { FE:*:* FF:*:* }'    # ZSA Ignition bootloader
 system_usbguard_extra_rules: []
 system_usbguard_present_device_policy: keep
 system_usbguard_inserted_device_policy: apply-policy

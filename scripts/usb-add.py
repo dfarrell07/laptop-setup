@@ -3,12 +3,12 @@
 
 With USBGuard running, every blocked device is allowed for this session
 (usbguard allow-device) and a matching rule is appended to
-system_usbguard_extra_rules in config.yml (unless that exact rule, or an id-only rule, is
-already saved), so the next `make apply CHUNK=sys_usbguard` writes it to /etc/usbguard/rules.conf. rules.conf itself is Ansible-managed, so it is
-never edited here.
+system_usbguard_extra_rules in config.yml (unless a saved rule already matches the device),
+so the next `make apply CHUNK=sys_usbguard` writes it to /etc/usbguard/rules.conf.
+rules.conf itself is Ansible-managed, so it is never edited here.
 
-While USBGuard is not running, connected devices whose VID:PID no 'allow id' rule covers
-are read from sysfs and only saved to config.yml, so the first provision
+While USBGuard is not running, connected devices are read from sysfs and listed with the rule
+that will allow each; those no rule matches are saved to config.yml, so the first provision
 already allows them.
 
 If the run is interrupted or fails after devices were allowed, their rules are still saved
@@ -37,6 +37,11 @@ KEY = 'system_usbguard_extra_rules'
 # usbguard attribute: name followed by a quoted string, a { set } or a bare word
 ATTR_RE = re.compile(r'([a-z-]+) ("(?:[^"\\]|\\.)*"|\{[^}]*\}|\S+)')
 SAFE_NAME_RE = re.compile(r'^[ -~]*$')
+RULE_TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"|[{}]|[^\s{}"]+')
+OPERATORS = ('all-of', 'one-of', 'none-of', 'equals', 'equals-ordered', 'match-all')
+# The only wildcard forms USBGuard loads: whole trailing fields
+VALUE_RE = {'id': re.compile(r'\*:\*|[0-9a-f]{4}:(\*|[0-9a-f]{4})'),
+            'with-interface': re.compile(r'[0-9a-f]{2}:(\*:\*|[0-9a-f]{2}:(\*|[0-9a-f]{2}))')}
 
 
 class _Loader(yaml.SafeLoader):
@@ -62,7 +67,11 @@ def safe_name(name):
     """Return a usbguard name value safe for rules and config.yml, or ''."""
     if not name or not SAFE_NAME_RE.match(name) or any(c in name for c in '"\\{}%#*'):
         return ''
-    return name.strip()
+    return name if name.strip() else ''  # USBGuard compares the name as is, trailing spaces included
+
+
+def unquote(value):
+    return re.sub(r'\\(.)', r'\1', value[1:-1]) if value.startswith('"') else value
 
 
 def parse_device_line(line):
@@ -81,6 +90,9 @@ def parse_device_line(line):
         'target': target,
         'id': attrs['id'].lower(),
         'name': safe_name(name[1:-1] if name.startswith('"') else name),
+        'product': unquote(name),
+        'serial': unquote(attrs.get('serial', '""')),
+        'connect_type': unquote(attrs.get('with-connect-type', '""')),
         'interfaces': attrs.get('with-interface', ''),
     }
 
@@ -94,21 +106,97 @@ def format_interfaces(interfaces):
     return '{ ' + ' '.join(interfaces) + ' }' if interfaces else ''
 
 
-def _fold_id(rule):
-    """Lower-case only the VID:PID of a rule (names stay case-sensitive)."""
-    return re.sub(r'^(\s*\w+ id )(\S+)', lambda m: m.group(1) + m.group(2).lower(), rule)
+def parse_rule(rule):
+    """(target, [(attribute, operator, values)]), or None for a line this cannot read."""
+    if RULE_TOKEN_RE.sub('', rule).strip():
+        return None  # an unclosed quote
+    tokens = RULE_TOKEN_RE.findall(rule)
+    if not tokens or tokens[0] not in ('allow', 'block', 'reject'):
+        return None
+    target, tokens = tokens[0], tokens[1:]
+    if tokens and re.fullmatch(r'[0-9A-Fa-f*]{1,4}:[0-9A-Fa-f*]{1,4}', tokens[0]):
+        tokens.insert(0, 'id')
+    attributes = []
+    while tokens:
+        name = tokens.pop(0)
+        if name.startswith('#'):
+            break
+        if name == 'if':
+            attributes.append((name, 'equals', []))  # a condition: not evaluated
+            break
+        explicit = bool(tokens) and tokens[0] in OPERATORS
+        operator = tokens.pop(0) if explicit else 'equals'
+        if not tokens or (explicit and tokens[0] != '{'):
+            return None
+        if tokens[0] == '{':
+            if '}' not in tokens:
+                return None
+            close = tokens.index('}')
+            values, tokens = tokens[1:close], tokens[close + 1:]
+        else:
+            values, tokens = tokens[:1], tokens[1:]
+        if not values:
+            return None
+        if name in ('name', 'serial', 'with-connect-type') and not all(v.startswith('"') for v in values):
+            return None
+        attributes.append((name, operator, [unquote(v) for v in values]))
+    return target, attributes
+
+
+def rule_matches(rule, device):
+    """True or False as USBGuard would decide; None when the rule uses something not checked here."""
+    parsed = parse_rule(rule)
+    if parsed is None:
+        return False  # not a rule USBGuard would load either
+    unknown = False
+    for name, operator, values in parsed[1]:
+        if name == 'label':
+            continue
+        if name in VALUE_RE:
+            have = [device['id']] if name == 'id' else device.get('interfaces', '').strip('{} ').lower().split()
+            wanted, same = [v.lower() for v in values], fnmatch.fnmatchcase
+            if not all(VALUE_RE[name].fullmatch(v) for v in wanted):
+                return False
+        elif name in ('name', 'serial', 'with-connect-type'):
+            key = {'name': 'product', 'serial': 'serial', 'with-connect-type': 'connect_type'}[name]
+            have, wanted = [device.get(key, device.get('name', '') if name == 'name' else '')], values
+            same = str.__eq__
+        else:
+            unknown = True  # hash, parent-hash, via-port, if
+            continue
+        if operator == 'equals-ordered':
+            unknown = True
+            continue
+        found = [any(same(h, w) for h in have) for w in wanted]
+        if operator == 'equals':
+            matched = len(have) == len(wanted) and all(found)
+        elif operator == 'match-all':
+            matched = all(any(same(h, w) for w in wanted) for h in have)
+        else:
+            matched = {'all-of': all(found), 'one-of': any(found), 'none-of': not any(found)}[operator]
+        if not matched:
+            return False
+    return None if unknown else True
+
+
+def deciding_rule(device, rules):
+    """The rule that settles the device, first match winning: (index, True), (index, None) when an unchecked rule
+    before it could decide otherwise, or None when nothing matches."""
+    unsure = []
+    for index, rule in enumerate(rules):
+        result = rule_matches(rule, device)
+        if result is None:
+            unsure.append(index)
+        elif result:
+            other = [i for i in unsure if rules[i].split()[0] != rule.split()[0]]
+            return (other[0], None) if other else (index, True)
+    return (unsure[0], None) if unsure else None
 
 
 def saved_for_live(device, rules):
-    """True when a saved rule is this exact rule or an id-only rule that matches the device."""
-    exact = build_rule(device)
-    for rule in rules:
-        if _fold_id(rule) == exact:
-            return True
-        match = re.fullmatch(r'\s*allow id (\S+)\s*', rule)
-        if match and fnmatch.fnmatchcase(device['id'], match.group(1).lower()):
-            return True
-    return False
+    """True when a saved rule already allows this device."""
+    found = deciding_rule(device, rules)
+    return bool(found) and found[1] is True and rules[found[0]].split()[0] == 'allow'
 
 
 def build_rule(device):
@@ -144,7 +232,7 @@ def read_sysfs(root=SYSFS):
             continue
         def attr(p, name):
             try:
-                return (p / name).read_text().strip()
+                return (p / name).read_text().rstrip('\n')
             except (OSError, UnicodeDecodeError):
                 return ''
         try:
@@ -165,17 +253,41 @@ def read_sysfs(root=SYSFS):
             'target': 'present',
             'id': device_id,
             'name': safe_name(attr(path, 'product')),
+            'product': attr(path, 'product'),
+            'serial': attr(path, 'serial'),
+            'connect_type': attr(path / 'port', 'connect_type'),
             'interfaces': format_interfaces(interfaces),
         })
     return devices
 
 
-def rule_ids(rules):
-    return [m.group(1).lower() for r in rules for m in [re.match(r'\s*allow id (\S+)', r)] if m]
-
-
-def covered(device, rules):
-    return any(fnmatch.fnmatchcase(device['id'], pattern) for pattern in rule_ids(rules))
+def report_coverage(devices, whitelist, extra):
+    """Say what the rules do with each connected device; return how many are left without an allow rule."""
+    rules, lines, refused = whitelist + extra, {}, 0
+    for device in devices:
+        found = deciding_rule(device, rules)
+        if not found:
+            same_id = [r for r in rules
+                       if [v.lower() for n, _, vs in (parse_rule(r) or ('', []))[1] if n == 'id' for v in vs]
+                       == [device['id']]]
+            verdict = 'no rule' + (' (this one does not match it: %s)' % same_id[0] if same_id else '')
+        else:
+            index, sure = found
+            source = 'default rule' if index < len(whitelist) else 'config.yml'
+            if sure is None:
+                verdict = 'cannot check %s: %s' % (source, rules[index])
+                refused += 1
+            elif rules[index].split()[0] != 'allow':
+                verdict = 'REFUSED by %s: %s' % (source, rules[index])
+                refused += 1
+            else:
+                verdict = 'allowed by %s: %s' % (source, rules[index])
+        key = (device['id'], device.get('product') or device['name'], verdict)
+        lines[key] = lines.get(key, 0) + 1
+    for (device_id, name, verdict), count in lines.items():
+        name = (safe_name(name) or '(no name)') + (' x%d' % count if count > 1 else '')
+        print('  %s  %-26s %s' % (device_id, name, verdict))
+    return refused
 
 
 def add_rules_to_config(text, entries):
@@ -251,6 +363,11 @@ def confirm(prompt, assume_yes):
         return False
 
 
+def next_step():
+    print('Only connected devices were checked: plug in anything else you use (YubiKeys, dock, drives) and run '
+          'make usb-add again.\nThen, at a terminal: make apply CHUNK=sys_usbguard   (writes /etc/usbguard/rules.conf)')
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('-y', '--yes', action='store_true', help='do not ask for confirmation')
@@ -275,8 +392,11 @@ def main(argv=None):
             or not all(isinstance(rule, str) for rule in whitelist + existing):
         sys.exit('ERROR: system_usbguard_whitelist and %s must be lists of strings in config.yml' % KEY)
     live = usbguard_active()
+    refused = 0
     if not live:
-        print('USBGuard is not running: checking connected devices that no rule allows by VID:PID.')
+        state = 'installed but not running' if shutil.which('usbguard') else 'not installed yet'
+        print('USBGuard is %s, so nothing is blocked now. What its rules do with the connected devices:' % state)
+        refused = report_coverage(read_sysfs(), whitelist, existing)
 
     # Dry-run the real edit so an unsupported layout fails before any device is allowed
     probe = 'allow id 0000:0000'
@@ -294,11 +414,12 @@ def main(argv=None):
             if live:
                 devices = [d for d in blocked_devices() if d['number'] not in allowed_numbers]
             else:
-                devices = [d for d in read_sysfs() if not covered(d, whitelist + existing + [r for r, _ in added])]
+                devices = [d for d in read_sysfs()
+                           if not deciding_rule(d, whitelist + existing + [r for r, _ in added])]
             new = []
             for device in devices:
                 rule = build_rule(device)
-                if saved_for_live(device, existing + [r for r, _ in added]) or rule in [r for r, _, _ in new]:
+                if saved_for_live(device, whitelist + existing + [r for r, _ in added]) or rule in [r for r, _, _ in new]:
                     if live:
                         new.append((None, None, device))  # already saved: allow it for this session only
                 else:
@@ -328,8 +449,15 @@ def main(argv=None):
         if not added:
             if allowed_numbers:
                 print('Allowed %d device(s) for this session; their rules were already saved.' % len(allowed_numbers))
+                print('To write the saved rules: make apply CHUNK=sys_usbguard')
+            elif declined:
+                print('Declined: nothing was allowed or saved.')
+            elif live:
+                print('No connected device is blocked: nothing to add.')
             else:
-                print('Declined: nothing was allowed or saved.' if declined else 'Nothing to add.')
+                print('\nNothing to add: %s' % ('see the rules above that need a look.' if refused
+                                               else 'every connected device already has a rule.'))
+                next_step()
             return 1 if capped else 0
         finalizing = True
         save()
@@ -349,7 +477,8 @@ def main(argv=None):
                     print("  - '%s'" % rule.replace("'", "''"), file=sys.stderr)
         raise
     print('\nSaved %d rule(s) to %s (%s).' % (len(added), args.config.name, KEY))
-    print('Review them, then run: make apply CHUNK=sys_usbguard   (writes /etc/usbguard/rules.conf)')
+    print('Review them, then:')
+    next_step()
     return 1 if capped else 0
 
 
