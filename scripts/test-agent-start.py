@@ -278,6 +278,7 @@ class AgentStartTests(unittest.TestCase):
         argv, _, _ = self.call('claude')
         self.assertEqual(argv[:5], ['--permission-mode', 'auto', '--chrome', '--name', S])
         self.assertEqual(len(argv), 6)
+        self.assertIn('Confirm sends, payments, terms and signatures with the owner first.', argv[5])
 
     def test_model_only_for_claude_and_passed_through(self):
         self.refused(self.start(*self.run_args('codex/personal', extra=['--model', 'sonnet'])),

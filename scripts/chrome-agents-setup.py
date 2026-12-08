@@ -295,7 +295,7 @@ def main(argv):
         steps.append(host_step)
     if not steps:
         print('\nAgents profile ready: signed in, Claude in Chrome there and nowhere else.')
-        print('Gmail check (approve with "Allow this action" only, then revoke the site in the extension):')
+        print('Gmail check:')
         print('  %s --chrome "Open https://mail.google.com/ in a new tab and tell me the page title."'
               % settings['launcher'])
         print('Then: make verify CHUNK=agents')

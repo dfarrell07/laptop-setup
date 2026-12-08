@@ -311,7 +311,10 @@ Either way, sending, paying, accepting terms and signing wait for the owner's co
   5. `make verify CHUNK=agents`: `agents-chrome-profile` should PASS.
 
   `chrome-agents` takes only URLs and passes Chrome only `--profile-directory` (never `--remote-debugging-port` or
-  another flag); if two profiles have the name, it refuses to choose. `agents-chrome-profile` only warns: it reads
+  another flag); if two profiles have the name, it refuses to choose. On Linux it starts Chrome in its own systemd
+  scope and returns, so an agent can call it from its shell and Chrome outlives that session; Chrome gets only the
+  desktop part of the caller's environment, with what it lacks from the user manager; and with no URL and no terminal
+  it opens nothing when the profile is already open. `agents-chrome-profile` only warns: it reads
   `Local State` and each profile's `Preferences` and `Secure Preferences` (account emails, and which profiles have
   Claude in Chrome), never cookies, `Login Data` or tokens, and prints account counts and domains, never an address. It
   warns when the profile is missing or its name is taken twice, when a personal-context profile has an account in
@@ -320,7 +323,14 @@ Either way, sending, paying, accepting terms and signing wait for the owner's co
 - The first `--chrome` session installs Claude Code's native messaging host and opens a Chrome tab about it; restart
   Chrome once so the extension finds it. `make chrome-agents-setup` installs the host before the extension is added,
   so no restart is needed then.
-- Approve with **Allow this action**, never **Always allow**, and revoke the sites you approved after the session.
+- **Unattended use.** In auto mode (`agent-start --chrome`) Claude Code's classifier answers for browsing, clicking and
+  typing, so no approval waits (checked 2026-12-08); in other modes Claude Code asks per site, and sites approved in
+  the extension do not carry over. The seeded `hasCompletedClaudeInChromeOnboarding` skips the one-time intro screen.
+- **Sign-ins.** App sessions live in the agents profile. Where IT's Chrome policy allows single sign-on and the Kerberos
+  ticket is valid, a signed-out work app usually needs only its SSO or Continue-with-Google button (Atlassian also the
+  account email), which agents may do for an app the task needs, never signing up for anything new;
+  `agent-start --chrome` says so in the session's prompt. A password, one-time
+  code, security key or consent screen is yours: do it once in the agents profile (`chrome-agents URL`).
 - `claudeInChromeDefaultEnabled: false` is seeded where absent in the claude.ai homes (`~/.claude/.claude.json`,
   `~/.claude-per2/.claude.json`, and `~/.claude.json`, which a plain `claude`, the desktop app and IDEs use, while the
   default home is `~/.claude`; never the Vertex work home or `claude_extra_config_dirs`), so Claude in Chrome loads
@@ -336,8 +346,7 @@ Either way, sending, paying, accepting terms and signing wait for the owner's co
   session on ANY machine (the personal Mac included, and its agents) can reach the work profile and its work accounts
   while that Chrome runs. A session also loads Claude in Chrome without `--chrome` when its home has
   `claudeInChromeDefaultEnabled: true` (set in `/config`; `claude-in-chrome-default` warns; agent-start passes
-  `--no-chrome` to every session not started with `--chrome`, the launchers do not). An unattended session that meets
-  an approval prompt in the extension waits for the owner. The only hard switch is a managed `deniedMcpServers`
+  `--no-chrome` to every session not started with `--chrome`, the launchers do not). The only hard switch is a managed `deniedMcpServers`
   policy for Claude in Chrome, which needs root and is not deployed by default.
 - `chrome-native-hosts` warns on a native messaging host (it runs outside Chrome's sandbox) added since the last apply,
   other than Claude Code's own (recognized by its manifest: its name, only the Claude extension's origin, and

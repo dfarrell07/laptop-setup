@@ -64,9 +64,11 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
 - **Model:** `--model M` (Claude pairs) starts the session on that model; without it the home's setting applies.
   Sonnet for execution work, Opus where judgment is the work (`docs/agent-config.md` § "Context").
 - **Claude in Chrome:** `--chrome` starts Claude with `--chrome`, so it acts in the agents Chrome profile; open
-  Chrome there first with `chrome-agents`. Only with `--pair claude/personal` (the extension is signed in to the
-  personal Claude account), `--mode auto` (which stops for sends, payments, terms and signatures; never `dontAsk` or
-  a bypass), `--group` equal to the profile's context (`agents_chrome_context`: `--group work` on a work machine;
+  Chrome there first with `chrome-agents`. The prompt gets a paragraph of browser rules (confirm sends, payments, terms
+  and signatures; which sign-ins the session may complete; reopen Chrome with `chrome-agents`). Only with
+  `--pair claude/personal` (the extension is signed in to the personal Claude account), `--mode auto` (which stops for
+  sends, payments, terms and signatures; never `dontAsk` or a bypass), `--group`
+  equal to the profile's context (`agents_chrome_context`: `--group work` on a work machine;
   `--group auto` counts as what `delegate group` resolves it to), and not from agent-manager (`AGENT_START_CALLER`
   set, or a manager session's recorded `via=manager`). Refused where `chrome-agents --policy` says to ask first
   (`agents_chrome_ask_first`, true on personal machines by default). `run` and the session's launch both check this,

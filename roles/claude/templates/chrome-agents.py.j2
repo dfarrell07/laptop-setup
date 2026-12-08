@@ -7,14 +7,27 @@ The profile is the one whose display name in Chrome's Local State (profile.info_
 made in Chrome's UI ("Profile 3") is reused; with none, the directory Agents, which Chrome creates on first use. Two
 profiles with that name: it refuses to choose. It passes Chrome only --profile-directory and URLs: never a remote
 debugging port or any other flag, so arguments starting with - are refused.
+
+Agents call it from their own shells, so on Linux Chrome is detached into its own systemd scope (it neither holds the
+caller nor ends with it) with only the desktop part of the caller's environment (no agent's TMPDIR or tokens live on
+in the browser), what the caller lacks of the desktop session comes from the user manager, and a call with no URL and no
+terminal opens nothing when the profile is already open.
 """
 import json
 import os
 import shutil
+import subprocess
 import sys
 
 PROFILE_NAME = {{ agents_chrome_profile_name | to_json }}
 FALLBACK_DIRECTORY = 'Agents'
+# Chrome's environment: these from the caller (and XDG_*, LC_*), nothing else
+KEEP = ('HOME', 'USER', 'LOGNAME', 'PATH', 'SHELL', 'LANG', 'LANGUAGE', 'TZ', 'DBUS_SESSION_BUS_ADDRESS',
+        'DESKTOP_SESSION', 'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY')
+# taken from the user manager when the caller lacks them; Chrome picks its cookie store by the desktop's name
+SESSION_VARIABLES = ('WAYLAND_DISPLAY', 'DISPLAY', 'XAUTHORITY', 'XDG_CURRENT_DESKTOP', 'XDG_SESSION_TYPE',
+                     'XDG_DATA_DIRS', 'DESKTOP_SESSION', 'DBUS_SESSION_BUS_ADDRESS')
+START_SECONDS = 3  # a Chrome that fails to start has exited by then; one that started is left running
 # agents_chrome_context and agents_chrome_ask_first; anything but a clear false asks first
 CONTEXT = {{ agents_chrome_context | to_json }}
 ASK_FIRST = {{ 'False' if agents_chrome_ask_first | string | lower in ['false', 'no', '0'] else 'True' }}
@@ -24,8 +37,9 @@ def policy():
     if ASK_FIRST:
         return '%s profile: ask the owner before using it' % CONTEXT
     return ('%s profile: use without asking; confirm sends, payments, terms and signatures with the owner first; open '
-            'with `chrome-agents`; start with `agent-start run --pair claude/personal --group %s --chrome`'
-            % (CONTEXT, CONTEXT))
+            'with `chrome-agents`; start with `agent-start run --pair claude/personal --group %s --chrome`; a signed-out '
+            '%s app may be signed in by SSO button or account email (never a sign-up), a password, code or consent '
+            'is the owner\'s' % (CONTEXT, CONTEXT, CONTEXT))
 
 
 def fail(message, code=1):
@@ -62,24 +76,85 @@ def profile_directory(directory, name):
     return matches[0]
 
 
+def profile_open(path, proc='/proc'):
+    """Whether a running Chrome holds files of the profile at path (Linux)."""
+    prefix = os.path.realpath(path) + os.sep
+    try:
+        pids = os.listdir(proc)
+    except OSError:
+        return False
+    for pid in pids:
+        if not pid.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc, pid, 'comm'), encoding='utf-8', errors='replace') as handle:
+                if handle.read().strip() != 'chrome':
+                    continue
+            descriptors = os.path.join(proc, pid, 'fd')
+            if any(os.readlink(os.path.join(descriptors, fd)).startswith(prefix) for fd in os.listdir(descriptors)):
+                return True
+        except OSError:
+            continue  # gone, or another user's
+    return False
+
+
+def chrome_environment():
+    env = {name: value for name, value in os.environ.items() if name in KEEP or name.startswith(('XDG_', 'LC_'))}
+    env.setdefault('XDG_RUNTIME_DIR', '/run/user/%d' % os.getuid())
+    try:
+        shown = subprocess.run(['systemctl', '--user', 'show-environment'], env=env, capture_output=True, text=True,
+                               timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        shown = ''
+    has_display = env.get('WAYLAND_DISPLAY') or env.get('DISPLAY')
+    for line in shown.splitlines():
+        name, _, value = line.partition('=')
+        if name in SESSION_VARIABLES and value and not env.get(name):
+            if not (has_display and name in ('WAYLAND_DISPLAY', 'DISPLAY')):
+                env[name] = value
+    if not (env.get('WAYLAND_DISPLAY') or env.get('DISPLAY')):
+        fail('no graphical session to open Chrome in; log in to the desktop first')
+    return env
+
+
+def start_detached(command):
+    env = chrome_environment()
+    attempts = [command]
+    scope = shutil.which('systemd-run')
+    if scope:
+        attempts.insert(0, [scope, '--user', '--scope', '--quiet', '--collect', '--'] + command)
+    for attempt in attempts:
+        process = subprocess.Popen(attempt, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            if process.wait(timeout=START_SECONDS) == 0:
+                return  # handed over to the Chrome already running
+        except subprocess.TimeoutExpired:
+            return
+    fail('Chrome did not start (exit %d)' % process.returncode)
+
+
 def main(argv, platform=sys.platform):
     if list(argv) == ['--policy']:
         print(policy())
         return
     if any(not arg.strip() or arg.strip().startswith('-') for arg in argv):
         fail('takes only URLs, none empty; it passes Chrome no flags (never remote debugging or automation)', 2)
-    flag = '--profile-directory=' + profile_directory(data_dir(platform), PROFILE_NAME)
+    data = data_dir(platform)
+    directory = profile_directory(data, PROFILE_NAME)
+    flag = '--profile-directory=' + directory
     if platform == 'darwin':
         opener = shutil.which('open')  # PATH only, no fixed fallback: a caller (a test) can keep the real one out
         if not opener:
             fail('open is not on PATH')
-        command = [opener, '-na', 'Google Chrome', '--args', flag] + list(argv)
-    else:
-        chrome = shutil.which('google-chrome')
-        if not chrome:
-            fail('google-chrome is not installed')
-        command = [chrome, flag] + list(argv)
-    os.execv(command[0], command)
+        os.execv(opener, [opener, '-na', 'Google Chrome', '--args', flag] + list(argv))
+    chrome = shutil.which('google-chrome')
+    if not chrome:
+        fail('google-chrome is not installed')
+    if not argv and not sys.stdin.isatty() and profile_open(os.path.join(data, directory)):
+        print('chrome-agents: the agents profile is already open')
+        return
+    start_detached([chrome, flag] + list(argv))
 
 
 if __name__ == '__main__':
