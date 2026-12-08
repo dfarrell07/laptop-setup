@@ -962,7 +962,8 @@ def ps_procs():
         if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
             path = parts[2].strip()
             # macOS prints the executable's path; Claude's native build runs as .../claude/versions/<version>
-            comm = "claude" if "/claude/versions/" in path else os.path.basename(path)
+            # a process that renames itself shows its title there ("sshd-session: user@ttys001")
+            comm = "claude" if "/claude/versions/" in path else os.path.basename(path).split(":")[0]
             table[int(parts[0])] = {"ppid": int(parts[1]), "comm": comm, "start": int(parts[0])}
     return table
 
@@ -1037,7 +1038,8 @@ def open_window(terminal, title, argv):
     command line, quoted word by word and passed to AppleScript as an argument, never spliced into the script; the
     others get argv as arguments through open(1)."""
     if terminal == "terminal":
-        line = "exec " + " ".join(shlex.quote(a) for a in argv)
+        # the window's zsh expands a bare leading "=" to a command's path; a SAFE_SESSION target holds no quote
+        line = "exec " + " ".join(f"'{a}'" if a.startswith("=") else shlex.quote(a) for a in argv)
         script = ["on run argv", 'tell application "Terminal"', "set t to do script (item 1 of argv)",
                   "set custom title of t to (item 2 of argv)", "activate", "end tell", "end run"]
         cmd = ["osascript", *(x for s in script for x in ("-e", s)), line, title]

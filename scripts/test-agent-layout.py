@@ -348,7 +348,7 @@ class MacTests(unittest.TestCase):
         src = f"{self.home}/src/ls"
         self.state = {
             "procs": [(100, 1, "zsh"), (101, 100, "zsh"), (102, 101, "/Users/d/.local/share/claude/versions/2.1.3"),
-                      (200, 1, "zsh"), (300, 1, "zsh"), (301, 300, "codex"), (400, 1, "sshd-session"),
+                      (200, 1, "zsh"), (300, 1, "zsh"), (301, 300, "codex"), (400, 1, "sshd-session: u@ttys001"),
                       (401, 400, "tmux"), (500, 1, "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"),
                       (501, 500, "tmux"), (600, 1, "bash"), (601, 600, "claude")],
             "servers": {"default": {"panes": [(100, src + "/sub", "ls-1"), (200, src, "plain"), (300, src, EVIL)],
@@ -411,7 +411,7 @@ class MacTests(unittest.TestCase):
         osa = self.calls("osascript")
         self.assertEqual(len(osa), 2)
         tmux = str(self.bin / "tmux")
-        self.assertEqual(osa[0][-2:], [f"exec {tmux} attach-session -t =ls-1", "agent: ls-1"])
+        self.assertEqual(osa[0][-2:], [f"exec {tmux} attach-session -t '=ls-1'", "agent: ls-1"])
         self.assertEqual(osa[1][-2:], [f"exec {self.home}/.local/bin/agent-start attach job", "agent: job"])
         for call in osa:  # the script itself is fixed: names only ever arrive as arguments
             self.assertEqual(call[:2], ["-e", "on run argv"])
