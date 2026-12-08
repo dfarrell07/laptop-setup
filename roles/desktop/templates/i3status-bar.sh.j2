@@ -7,7 +7,8 @@
 # containers), AI (interactive agent sessions), with desktop_i3status_vpn one block per configured VPN (up, down or
 # missing) plus active NetworkManager VPNs, and NET (download and upload rate of the default-route network card).
 # It also takes the bar's clicks (i3bar click_events): VOL mutes, scrolls the volume and right-click opens pavucontrol;
-# MIC mutes; CPU, LOAD, temperature and RAM open htop; the network fields open nmtui, or nm-connection-editor.
+# MIC mutes; CPU, LOAD, temperature and RAM open htop; the network and VPN fields open net-menu (Wi-Fi and VPNs)
+# on sway, else nmtui or nm-connection-editor; right-click on a network field opens nm-connection-editor.
 set -u
 show_vpn={{ desktop_i3status_vpn | bool | ternary('1', '0') }}
 # VPNs (NetBird on CSB, Tailscale, desktop_i3status_vpns_extra): names, status commands, the regex that means connected
@@ -176,10 +177,13 @@ clicks() {
       volume:5) timeout 2 wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- ;;
       mic:1) timeout 2 wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle ;;
       cpu_usage:1 | load:1 | cpu_temperature:1 | memory:1) in_term htop ;;
-      wireless:1 | ethernet:1 | net:1)
-        if command -v nmtui >/dev/null; then in_term nmtui; elif command -v nm-connection-editor >/dev/null; then
+      wireless:1 | ethernet:1 | net:1 | vpn*:1)
+        if [[ -n ${WAYLAND_DISPLAY-} && -x $HOME/.local/bin/net-menu ]] && command -v wofi >/dev/null; then
+          launch "$HOME/.local/bin/net-menu"
+        elif command -v nmtui >/dev/null; then in_term nmtui; elif command -v nm-connection-editor >/dev/null; then
           launch nm-connection-editor
         fi ;;
+      wireless:3 | ethernet:3 | net:3) command -v nm-connection-editor >/dev/null && launch nm-connection-editor ;;
       *) continue ;;
     esac </dev/null >/dev/null 2>&1
     pkill -USR1 -P $$ -x i3status

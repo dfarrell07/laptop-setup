@@ -615,6 +615,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-workflow-guards.py' \
 	'.venv/bin/python3 -I scripts/test-pinned-git.py' \
 	'.venv/bin/python3 -I scripts/test-auto-updates.py' \
+	'.venv/bin/python3 -I scripts/test-net-menu.py' \
 	'.venv/bin/python3 -I scripts/test-pw-migrate.py' \
 	'.venv/bin/python3 -I scripts/test-hook-baselines.py' \
 	'.venv/bin/python3 -I scripts/test-commit-message.py' \

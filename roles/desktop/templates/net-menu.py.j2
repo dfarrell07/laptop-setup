@@ -1,0 +1,233 @@
+#!/usr/bin/python3 -I
+# {{ ansible_managed }}
+"""Drop-down network menu for the bar: nearby Wi-Fi networks, the VPNs in use and the connection editor.
+
+Wi-Fi passwords are never asked for or passed here: NetworkManager asks the desktop's agent (nm-applet), which
+shows its own dialog and keeps the secret. A password on a command line would reach ps and the audit log.
+"""
+import fcntl
+import html
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+# the bar's VPNs (desktop_i3status_vpns, validated read-only status commands)
+VPNS = json.loads({{ (desktop_i3status_vpns if desktop_i3status_vpn | bool else []) | to_json | to_json }})
+# What the menu may run, by the status command's program: never a command taken from config.yml
+SWITCH = {'netbird': (['netbird', 'up'], ['netbird', 'down']),
+          'tailscale': (['tailscale', 'up'], ['tailscale', 'down'])}
+TERMINAL = {{ desktop_terminal | regex_replace('[^A-Za-z0-9._-]', '') | to_json }}
+STRONGEST = 10  # unsaved networks listed; the connected and saved ones always are
+HOLD = 'echo "$ $*"; "$@" || { echo; echo "That failed. Press Enter to close."; read -r _; }'
+
+
+def run(*command, timeout=15, stdin=None):
+    try:
+        return subprocess.run(command, input=stdin, capture_output=True, text=True, errors='replace', timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return subprocess.CompletedProcess(command, 1, '', str(error))
+
+
+def start(*command):
+    try:
+        subprocess.Popen(command, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+    except OSError as error:
+        notify(f'Could not start {command[0]}: {error}')
+
+
+def notify(message):
+    run('notify-send', '-a', 'net-menu', '--', 'Network', html.escape(message, quote=False))
+
+
+def fields(line):
+    """Split a line of nmcli's terse output, undoing its backslash escapes."""
+    parts, current, escaped = [], '', False
+    for char in line:
+        if escaped or char not in '\\:':
+            current, escaped = current + char, False
+        elif char == '\\':
+            escaped = True
+        else:
+            parts, current = parts + [current], ''
+    return parts + [current]
+
+
+def printable(text):
+    return ''.join(char if char.isprintable() else '?' for char in text)
+
+
+def profiles():
+    """Saved Wi-Fi networks (SSID to uuid) and the NetworkManager VPNs that are active or were ever used here."""
+    saved, vpns = {}, []
+    active = set(run('nmcli', '-t', '-f', 'UUID', 'connection', 'show', '--active').stdout.split())
+    listed = run('nmcli', '-t', '-f', 'UUID,TYPE,TIMESTAMP,NAME', 'connection', 'show').stdout.splitlines()
+    rows = [(fields(line) + ['', '', ''])[:4] for line in listed]
+    # most recently used first: of two profiles for one network, that one is joined
+    for uuid, kind, used, name in sorted(rows, key=lambda row: int(row[2]) if row[2].isdigit() else 0, reverse=True):
+        if kind == '802-11-wireless':
+            ssid = run('nmcli', '-g', '802-11-wireless.ssid', 'connection', 'show', 'uuid', uuid).stdout
+            saved.setdefault(':'.join(fields(ssid.rstrip('\n'))), uuid)
+        elif kind in ('vpn', 'wireguard') and (uuid in active or used not in ('', '0')):
+            vpns.append((name, uuid, uuid in active))
+    return saved, vpns
+
+
+def networks(rescan):
+    """One entry per named network, strongest first, the connected one before all."""
+    best = {}
+    # names in hex: a nearby network's name may hold newlines, which would forge lines of the listing
+    listed = run('nmcli', '-t', '-f', 'IN-USE,SIGNAL,SECURITY,SSID-HEX', 'device', 'wifi', 'list', '--rescan', rescan,
+                 timeout=30)
+    for line in listed.stdout.splitlines():
+        parts = fields(line)
+        if len(parts) != 4:
+            continue
+        in_use, signal, security, name = parts
+        # as nmcli reads names, so saved profiles and joins match: UTF-8, else Latin-1, nothing past a NUL
+        try:
+            raw = bytes.fromhex(name).split(b'\0')[0]
+        except ValueError:
+            continue
+        try:
+            ssid = raw.decode()
+        except UnicodeDecodeError:
+            ssid = raw.decode('latin-1')
+        if not ssid:
+            continue
+        seen = (in_use == '*', int(signal) if signal.isdigit() else 0, security)
+        if ssid not in best or seen[:2] > best[ssid][:2]:
+            best[ssid] = seen
+    return sorted(best.items(), key=lambda item: item[1][:2], reverse=True)
+
+
+def entries(rescan):
+    """The menu as (label, action) pairs; the labels' first characters keep an SSID from posing as an action."""
+    menu = []
+    wifi_on = run('nmcli', 'radio', 'wifi').stdout.strip() != 'disabled'
+    saved, nm_vpns = profiles()
+    others = 0
+    for ssid, (in_use, signal, security) in networks(rescan) if wifi_on else []:
+        if in_use:
+            menu.append((f'● {printable(ssid)}  connected, {signal}%', None))
+            continue
+        if ssid not in saved:
+            others += 1
+            if others > STRONGEST:
+                continue
+        enterprise = '802.1X' in security
+        kind = ('saved' if ssid in saved else 'work login' if enterprise
+                else 'open' if security in ('', '--') or security.startswith('OWE') else 'password')
+        menu.append((f'○ {printable(ssid)}  {signal}%, {kind}', ('wifi', ssid, saved.get(ssid), enterprise)))
+    for vpn in VPNS:
+        program = vpn['command'][0]
+        if program not in SWITCH or not shutil.which(program):
+            continue
+        up, down = SWITCH[program]
+        # netbird up that survives a missed or doubled SSO callback (roles/dotfiles)
+        helper = os.path.expanduser('~/.local/bin/netbird-login')
+        if program == 'netbird' and os.access(helper, os.X_OK):
+            up = [helper]
+        status = run(*vpn['command'], timeout=3).stdout
+        if run('grep', '-Eq', '--', vpn['connected'], stdin=status).returncode == 0:
+            menu.append((f'VPN {vpn["name"]}: connected (disconnect)', ('vpn-down', vpn['name'], down)))
+        else:
+            # a first Tailscale login beside NetBird must not take over the firewall (references/troubleshooting.md)
+            if program == 'tailscale' and 'NeedsLogin' in status and shutil.which('netbird'):
+                up = up + ['--netfilter-mode=off']
+            menu.append((f'VPN {vpn["name"]}: off (connect)', ('vpn-up', vpn['name'], up)))
+    for name, uuid, up in nm_vpns:
+        label = f'VPN {printable(name)}: ' + ('connected (disconnect)' if up else 'off (connect)')
+        menu.append((label, ('profile', 'down' if up else 'up', uuid, name)))
+    menu.append(('Scan again', ('scan',)))
+    menu.append(('Turn Wi-Fi off', ('radio', 'off')) if wifi_on else ('Turn Wi-Fi on', ('radio', 'on')))
+    menu.append(('Edit saved networks', ('edit',)))
+    # the choice comes back as text: names that look alike must not share a line
+    unique = {}
+    for label, action in menu:
+        shown, count = label, 1
+        while shown in unique:
+            count += 1
+            shown = f'{label} ({count})'
+        unique[shown] = action
+    return list(unique.items())
+
+
+def choose(labels):
+    """The chosen line, or None. One menu at a time: a second click while it is open does nothing."""
+    runtime = os.environ.get('XDG_RUNTIME_DIR') or tempfile.gettempdir()
+    with open(os.path.join(runtime, 'net-menu.lock'), 'w') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return None
+        picked = run('wofi', '--dmenu', '--prompt', 'Network', '--insensitive', '--cache-file', '/dev/null',
+                     '--define', 'allow_markup=false', '--define', 'allow_images=false', '--location', 'top_right',
+                     # a height, not --lines: wofi 1.5 then showed two rows of thirteen
+                     '--width', '460', '--height', str(40 + 26 * min(len(labels), 18)),
+                     stdin='\n'.join(labels) + '\n', timeout=300)
+    return picked.stdout.rstrip('\n') if picked.returncode == 0 else None
+
+
+def connect(arguments, what):
+    notify(f'Joining {what}')
+    result = run('nmcli', '--wait', '180', *arguments, timeout=200)
+    if result.returncode == 0:
+        notify(f'Connected to {what}')
+    else:
+        said = result.stderr.strip().splitlines() or ['no reason given']
+        reason = next((line for line in said if line.startswith('Error:')), said[-1])  # nmcli ends with a hint
+        notify(f'Could not join {what}: {reason}')
+
+
+def act(action):
+    kind = action[0]
+    if kind == 'wifi':
+        _, ssid, uuid, enterprise = action
+        if uuid:
+            connect(['connection', 'up', 'uuid', uuid], printable(ssid))
+        elif enterprise:
+            notify(f'{printable(ssid)} needs a username or certificate: add it in the editor')
+            start('nm-connection-editor')
+        else:
+            connect(['device', 'wifi', 'connect', ssid], printable(ssid))
+    elif kind == 'vpn-up':
+        # in a terminal: a sign-in link or an error stays readable
+        terminal = TERMINAL if shutil.which(TERMINAL) else 'foot'
+        separator = {'gnome-terminal': '--', 'ptyxis': '--', 'xfce4-terminal': '-x'}.get(terminal, '-e')
+        start(terminal, separator, 'sh', '-c', HOLD, 'sh', *action[2])
+    elif kind == 'vpn-down':
+        done = run(*action[2], timeout=30).returncode == 0
+        notify(f'{action[1]} disconnected' if done else f'Could not disconnect {action[1]}')
+    elif kind == 'profile':
+        _, direction, uuid, name = action
+        if direction == 'up':
+            connect(['connection', 'up', 'uuid', uuid], printable(name))
+        elif run('nmcli', 'connection', 'down', 'uuid', uuid, timeout=30).returncode != 0:
+            notify(f'Could not disconnect {printable(name)}')
+    elif kind == 'radio':
+        if run('nmcli', 'radio', 'wifi', action[1]).returncode != 0:
+            notify(f'Could not turn Wi-Fi {action[1]}')
+    elif kind == 'edit':
+        start('nm-connection-editor')
+
+
+def main():
+    rescan = 'auto'
+    while True:
+        menu = entries(rescan)
+        picked = choose([label for label, _ in menu])
+        action = next((action for label, action in menu if label == picked), None)
+        if action != ('scan',):
+            break
+        rescan = 'yes'
+    if action:
+        act(action)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

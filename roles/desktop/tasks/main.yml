@@ -321,6 +321,20 @@
         dest: "{{ ansible_facts['user_dir'] }}/.config/i3status/bar-status"
         mode: "0755"
 
+    - name: Ensure ~/.local/bin for the network menu
+      when: desktop_environment == 'sway'
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.local/bin"
+        state: directory
+        mode: "0755"
+
+    - name: Deploy the bar's network menu (Wi-Fi and VPNs)
+      when: desktop_environment == 'sway'
+      ansible.builtin.template:
+        src: net-menu.py.j2
+        dest: "{{ ansible_facts['user_dir'] }}/.local/bin/net-menu"
+        mode: "0755"
+
 # --- Shell ---
 # ansible.builtin.user calls usermod, which cannot modify SSSD/LDAP-only accounts
 # that have no /etc/passwd entry. Probe first; for SSSD/LDAP accounts, chsh and
