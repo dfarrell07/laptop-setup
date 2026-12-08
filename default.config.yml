@@ -467,7 +467,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   desktop_sway_focus_follows_mouse: ''  (roles/desktop/defaults) — empty omits directive, set yes/no/always to override
 #   desktop_terminal: per-OS             (roles/desktop/defaults) — default: ghostty on macOS, alacritty on Linux; on Linux
 #     one known terminal name (alacritty, foot, kitty, gnome-terminal, ...); no paths
-#   desktop_agent_layout_enabled: true   (roles/desktop/defaults) — sway/i3 project workspaces and agent layout
+#   desktop_agent_layout_enabled: true   (roles/desktop/defaults) — sway/i3 project workspaces and agent layout;
+#                                        macOS: agent-layout status and show
 #   desktop_agent_layout: {}             (roles/desktop/defaults) — projects, pinned workspaces and layout options;
 #     see [docs/agent-layout.md](docs/agent-layout.md)
 #   desktop_gtk_theme: Adwaita-dark    (roles/desktop/defaults) — GTK theme for Sway (written to gtk-3.0/4.0 settings.ini)

@@ -61,6 +61,8 @@ CASES = {
     'i3_agent_layout_off': ('roles/desktop/templates/i3.config.j2', {'desktop_agent_layout_enabled': False}),
     'agent_layout_config': ('roles/desktop/templates/agent-layout-config.json.j2', {
         'desktop_agent_layout': {'projects': [{'name': 'demo', 'paths': ['~/src/demo'], 'workspace': 3}]}}),
+    'agent_layout_config_macos': ('roles/desktop/templates/agent-layout-config.json.j2', {
+        'is_macos': True, 'desktop_terminal': 'terminal'}),
     'sway_pixel': ('roles/desktop/templates/sway.config.j2', {'desktop_wm_titlebars': False}),
     'i3_pixel': ('roles/desktop/templates/i3.config.j2', {'desktop_wm_titlebars': False}),
     'tmux': ('roles/dotfiles/templates/tmux.conf.j2', {}),
@@ -220,6 +222,8 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertEqual(config['projects'], [{'name': 'demo', 'paths': ['~/src/demo'], 'workspace': 3}])
         self.assertEqual(config['min_column_width'], 700)
         self.assertTrue(config['follow'] and config['open_shells'] and config['open_started'])
+        self.assertEqual(config['terminal'], 'alacritty')
+        self.assertEqual(json.loads(self.read('agent_layout_config_macos'))['terminal'], 'terminal')  # Terminal.app
         for wm in ('sway', 'i3'):
             enabled, disabled = self.read(wm), self.read(wm + '_agent_layout_off')
             self.assertIn('/.local/bin/agent-layout daemon --replace', enabled)

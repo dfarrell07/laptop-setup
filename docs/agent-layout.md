@@ -4,7 +4,7 @@
 arranges agent windows on sway or i3 so each project has its own workspace and every window there can be told apart.
 It is a window manager client, not an agent: it reads the window tree and the processes behind each window and sends
 ordinary `swaymsg`/`i3-msg` commands, each addressed to one window (`[con_id=N]`), so it never switches the view on its
-own. macOS is planned (end of this page).
+own. On macOS it lists the tmux sessions that run an agent and opens windows on them on request (end of this page).
 
 ## Why
 
@@ -116,7 +116,7 @@ Log: `~/.local/state/agent-layout/agent-layout.log` (1 MB, one rotation).
 
 ## Configuration
 
-`desktop_agent_layout_enabled` (default true; acts where `desktop_environment` is sway or i3) and
+`desktop_agent_layout_enabled` (default true; acts where `desktop_environment` is sway or i3, and on macOS) and
 `desktop_agent_layout` in config.yml, merged over `desktop_agent_layout_defaults` and rendered to
 `~/.config/agent-layout/config.json`. The script is its only validator: the apply runs `agent-layout check-config` on
 the rendered file before installing it, and every start checks it again.
@@ -130,7 +130,7 @@ desktop_agent_layout:
   follow: true                    # focus follows a moved agent that had focus
   open_shells: true               # a plain terminal per new project workspace
   open_started: true              # a viewer per new agent-start session
-  terminal: alacritty             # alacritty or foot (default: desktop_terminal when one of them)
+  terminal: alacritty             # alacritty or foot; macOS: terminal, ghostty or alacritty (default: desktop_terminal)
 ```
 
 ## Not covered
@@ -144,10 +144,25 @@ desktop_agent_layout:
 
 `scripts/test-agent-layout.py`: the decisions on synthetic trees, `check-config`, and the sway mechanics and the daemon
 on a private headless sway with foot windows whose fake agents are a copy of `sleep` named `claude` (skipped where sway
-or foot is missing, as on the CI runners).
+or foot is missing, as on the CI runners); the macOS commands against fake `tmux`, `ps`, `osascript`, `open` and
+`aerospace` executables.
 
-## macOS (planned)
+## macOS
 
-The Mac's agents mostly run in detached tmux sessions driven from the phone, with few windows. The plan there: a tmux
-session per project (the agent in window 0, a shell in window 1), the same projects map and `status`, and a window only
-on request (`agent-layout show <project>`, moved to AeroSpace workspace N), with no daemon.
+The Mac's agents run in detached tmux sessions, mostly driven from the phone, with no window. There is no daemon and
+agent-layout starts no sessions; it has two commands besides `check-config`:
+
+- `agent-layout status`: the tmux sessions on the default server and on agent-start's socket whose panes run an agent
+  (`claude`, `codex`, `agy`, at any depth under the pane's shell), by project (the rules above, from the pane's
+  folder, which is the agent's while it runs in front), with busy or idle from `claude agents --json`. `(open)` marks a
+  session a terminal on this screen is attached to (a client under sshd or mosh does not count). Other tmux servers,
+  such as agent-getty's `-L` sockets, are not read.
+- `agent-layout show <project>`: one window of the configured terminal (`desktop_terminal`: Terminal.app, Ghostty or
+  Alacritty) per agent session of the project, attached with `tmux attach-session -t =<name>` (agent-start sessions:
+  `agent-start attach <name>`) and titled `agent: <name>`. With AeroSpace installed and a pinned `workspace` for the
+  project, each new window moves to that workspace; otherwise it opens where macOS puts it. A session already open in
+  a local terminal is named, not opened again. Names are passed as arguments, never spliced into AppleScript or a
+  shell line (Terminal.app gets a quoted command line as an argument of a fixed script), and a session whose name has
+  other characters than letters, digits and `._@%+,=-` is listed but not opened.
+
+Detaching (`C-b d`) or closing the window leaves the session running.
