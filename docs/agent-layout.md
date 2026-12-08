@@ -14,7 +14,8 @@ window at all until someone attaches.
 
 ## The arrangement
 
-One workspace per project, named `N:<project>`: `$mod+N` still reaches it and the bar shows the project.
+One workspace per project, named `N:<project>`: `$mod+N` still reaches it. The bar shows only the number
+(`strip_workspace_name`); title bars and `agent-layout status` say which project is where.
 
 ```text
  workspace 3:laptop-setup (wide monitor)        workspace 1:evpn (laptop, three agents)

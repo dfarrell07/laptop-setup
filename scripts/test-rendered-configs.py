@@ -200,6 +200,13 @@ class RenderedConfigTests(unittest.TestCase):
                 self.assertEqual(lines[-1], f'include ~/.config/{wm}/config.local')
                 self.assertEqual(sum(line.startswith('include ') for line in lines), 1)
 
+    def test_bar_labels_workspaces_by_number_only(self):
+        """agent-layout names workspaces N:project; full names filled the bar, so the bar shows only N."""
+        for wm in ('sway', 'i3'):
+            with self.subTest(wm=wm):
+                bar = self.read(wm).split('\nbar {\n', 1)[1].split('\n}\n', 1)[0]
+                self.assertIn('strip_workspace_name yes', [line.strip() for line in bar.splitlines()])
+
     def test_agent_layout_rendering_and_feature_toggle(self):
         import json
         config = json.loads(self.read('agent_layout_config'))

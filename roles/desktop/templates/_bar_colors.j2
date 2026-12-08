@@ -1,6 +1,8 @@
 bar {
     status_command {{ ansible_facts['user_dir'] }}/.config/i3status/bar-status
     position top
+    # workspaces named N:project show only N, or a few names fill the bar
+    strip_workspace_name yes
     colors {
         background {{ desktop_bar_bg | regex_replace('[^#0-9a-fA-F]', '') }}
         statusline {{ desktop_bar_fg | regex_replace('[^#0-9a-fA-F]', '') }}
