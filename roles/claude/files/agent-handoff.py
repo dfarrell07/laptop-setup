@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """agent-handoff: the short state file that lets a fresh context pick up a task (docs/agent-config.md § "Context").
 
-  agent-handoff path          the handoff file: one per checkout (its git top level), or outside a repository one per
-                              session (CLAUDE_CODE_SESSION_ID: kept through compaction; /clear starts a new one)
+  agent-handoff path          the handoff file: one per named session (claude -n or /rename) and the folder it was
+                              started in; unnamed, one per checkout (its git top level), or outside a repository one
+                              per session (CLAUDE_CODE_SESSION_ID: kept through compaction; /clear starts a new one)
   agent-handoff show          print it
   agent-handoff session-start Claude Code SessionStart hook: show saved laptop-setup machine state in every source;
                               after a compaction or /clear, also put this checkout's handoff into the new context
@@ -46,9 +47,39 @@ def top_level(cwd):
     return Path(out.stdout.strip()) if out.returncode == 0 and out.stdout.strip() else None
 
 
-def key(cwd, session=None):
-    """The handoff's file name: the checkout's (a readable slug plus a hash of the full path, so no two checkouts
-    share one), or outside a repository the session's; None when neither is known."""
+def named(session):
+    """(name, folder) of a session the person named, from Claude's session registry, else None. A name outlives
+    /clear, compaction and a restart, so it keeps two sessions in one folder apart and finds a role's handoff again."""
+    if not session or not SESSION_ID.match(session):
+        return None
+    registry = Path(os.environ.get("CLAUDE_CONFIG_DIR") or HOME / ".claude") / "sessions"
+    newest = None  # a resumed session can leave an older entry behind a crash: the latest one holds its name
+    try:
+        for entry in registry.glob("*.json"):
+            try:
+                d = json.loads(entry.read_text())
+                if d["sessionId"] == session and (newest is None or entry.stat().st_mtime > newest[0]):
+                    newest = (entry.stat().st_mtime, d)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+    except OSError:
+        return None
+    d = newest[1] if newest else {}
+    name, folder = d.get("name"), d.get("cwd")
+    if d.get("nameSource") != "user" or not isinstance(name, str) or not isinstance(folder, str) or not name.strip():
+        return None
+    return name.strip(), folder
+
+
+def key(cwd, session=None, owner=None):
+    """The handoff's file name: a named session's (its name and the folder it started in), else the checkout's (a
+    readable slug plus a hash of the full path, so no two checkouts share one), or outside a repository the session's;
+    None when none is known. owner is named(session), looked up once by the caller."""
+    if owner:
+        name, folder = owner
+        base = (top_level(folder) or Path(folder)).resolve()
+        digest = hashlib.sha256(f"{base}\0{name}".encode()).hexdigest()[:10]
+        return "named-" + re.sub(r"[^A-Za-z0-9._-]+", "_", name)[:60] + f"-{digest}.md"
     root = top_level(cwd)
     if root is None:
         return f"session-{session}.md" if session and SESSION_ID.match(session) else None
@@ -61,13 +92,14 @@ def key(cwd, session=None):
     return re.sub(r"[^A-Za-z0-9._-]+", "_", slug)[:80] + f"-{digest}.md"
 
 
-def path_for(cwd, session=None):
-    k = key(cwd, session)
+def path_for(cwd, session=None, owner=None):
+    k = key(cwd, session, owner)
     return DIR / k if k else None
 
 
 def hook_path(hook):
-    return path_for(hook.get("cwd") or os.getcwd(), hook.get("session_id"))
+    session = hook.get("session_id")
+    return path_for(hook.get("cwd") or os.getcwd(), session, named(session))
 
 
 def finished(p):
@@ -84,17 +116,32 @@ def session_start(hook):
     root = checkout_root(hook.get("cwd") or os.getcwd())
     if root is not None:
         machine_state_line(root)
-    if hook.get("source") not in SOURCES:
+    source, session = hook.get("source"), hook.get("session_id")
+    if source not in SOURCES and source != "startup":
         return
-    p = hook_path(hook)
+    owner = named(session)
+    if source == "startup" and not owner:  # nothing to say: start no git process
+        return
+    cwd = hook.get("cwd") or os.getcwd()
+    p = path_for(cwd, session, owner)
+    if source == "startup":
+        if p.is_file() and not finished(p):
+            print(f"An earlier session named {owner[0]!r} left a handoff: {p} (read it before continuing its work).")
+        return
     if not p or not p.is_file():
+        if owner:  # never hand a named session another's state: only say where its unnamed predecessor is
+            shared = path_for(cwd, session)  # the checkout's, or outside a repository this session's before /rename
+            if shared and shared.is_file() and not finished(shared):
+                print(f"No handoff yet for this session ({p}). {shared} was written without its name, possibly by "
+                      f"another session: read it only if it is yours.")
         return
     if finished(p):  # whatever comes next is a new task: only say where the last one is
         print(f"The previous task here is finished; its handoff is {p} if the next task needs it.")
         return
     text = p.read_text(errors="replace")
     cut = len(text) > LIMIT
-    print(f"Handoff for this checkout ({p}), written by the agent before the context was reset; continue from it "
+    scope = f"session {owner[0]!r}" if owner else "this checkout"
+    print(f"Handoff for {scope} ({p}), written by the agent before the context was reset; continue from it "
           f"and keep it current:\n\n{text[:LIMIT]}" + ("\n\n[cut: read the file for the rest]" if cut else ""))
 
 
@@ -369,7 +416,8 @@ def main(argv):
         except Exception:  # a hook must never fail a session
             pass
         return 0
-    p = path_for(os.getcwd(), os.environ.get("CLAUDE_CODE_SESSION_ID"))
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    p = path_for(os.getcwd(), session, named(session))
     if not p:
         print("agent-handoff: outside a repository the handoff is per session, and no session id is set "
               "(CLAUDE_CODE_SESSION_ID): work from a checkout", file=sys.stderr)

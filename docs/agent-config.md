@@ -200,8 +200,12 @@ more often.
   notice when its context is over 100k; one pre-window session used 150M tokens above 200k after the cutoff. Restart
   at an idle point with no background work, using the same launcher and `--continue`.
 - **Handoff.** Detail lost to earlier compaction is what the handoff file is for. `agent-handoff path` names one file
-  per checkout (its git top level, a readable slug plus a hash of the path) or, outside a repository, per session
-  (`CLAUDE_CODE_SESSION_ID`, which compaction keeps and `/clear` replaces) in `~/.local/state/agent-handoff/`; the
+  in `~/.local/state/agent-handoff/` per session the person named (`claude -n` or `/rename`, read from the home's
+  `sessions/*.json`) and the folder it started in, so long-lived roles sharing a checkout keep apart and find theirs
+  again after `/clear` or a restart. Unnamed sessions get one per checkout (its git top level, a readable slug plus a
+  hash of the path) or, outside a repository, per session (`CLAUDE_CODE_SESSION_ID`, which compaction keeps and
+  `/clear` replaces). A named session with no file yet is told where the folder's unnamed one is, never given it; at
+  startup it is told where its own is. The
   baseline asks agents to keep it under a page and current at each commit, PR or decision. A SessionStart hook
   (`agent-handoff session-start`) puts it back into the context after a compaction or `/clear`, so a fresh context
   continues from it, and a PreCompact hook (`agent-handoff pre-compact`) has the compaction summary written as a handoff
