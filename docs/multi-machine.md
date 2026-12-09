@@ -83,6 +83,9 @@ side has sent `DONE` and the owner has merged or taken over every PR, each stops
   chunk's plan and verify.
 - When the owner has applied the chunks, it tells the peers. They report what they moved into the automation;
   after those PRs merge, the owner re-plans and applies the affected chunks.
+- `make apply` and the role targets refuse a checkout that lacks changes already applied to a chunk (another
+  session's branch, or a stale worktree). Fetch and rebase; `ALLOW_OLDER=1` rolls back on purpose. Only commits are
+  compared, not uncommitted edits or `config.yml`.
 
 ## Auditing a provisioned machine for gaps
 
