@@ -1341,6 +1341,14 @@ runpy.run_path(real, run_name='__main__')
         self.assertEqual(self.sessions(), [])
 
     def test_reap_lets_a_run_in_between_its_sessions_and_a_dry_run_takes_no_lock(self):
+        self.reap_lets_a_run_in('Linux' if sys.platform.startswith('linux') else 'Darwin')
+
+    def test_reap_lets_a_run_in_between_its_sessions_on_the_link_lock(self):
+        # the link lock (macOS) polls: reap must stay unlocked long enough between sessions for a poll to take it
+        self.reap_lets_a_run_in('Darwin')
+
+    def reap_lets_a_run_in(self, system):
+        (self.bin / 'uname').write_text(f'#!/bin/sh\necho {system}\n')
         names = [f'e{i}' for i in range(4)]
         for name in names:
             self.started(name=name)
@@ -1357,7 +1365,7 @@ runpy.run_path(real, run_name='__main__')
         out = reaping.communicate(timeout=60)[0]
         self.assertEqual(out.count('reaping '), 4, out)
         # a dry run reads only: it does not wait for a lock someone holds
-        if sys.platform.startswith('linux'):
+        if system == 'Linux':
             lock = open(self.state() / 'lock.flock', 'a')
             fcntl.flock(lock, fcntl.LOCK_EX)
             release = lock.close
