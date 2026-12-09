@@ -950,6 +950,39 @@ class AgentStartTests(unittest.TestCase):
         self.start('stop', 'claude-personal-sub-t2')
         self.assertEqual(self.trusted(state), [])
 
+    def test_a_folder_two_sessions_share_stays_trusted_until_the_last_one_stops(self):
+        state = self.trust_state()
+        data = self.work / 'data'
+        data.mkdir()
+        self.started(dir=data)
+        self.started(dir=data, name='t2')
+        self.start('stop', 'claude-personal-data-t1')
+        self.assertEqual(self.trusted(state), [str(data)])
+        self.start('stop', 'claude-personal-data-t2')
+        self.assertEqual(self.trusted(state), [])
+
+    def test_a_trusted_repos_own_worktree_is_trusted_and_a_folder_posing_as_one_is_not(self):
+        state = self.trust_state()
+        src = self.repo()
+        (src / 'CLAUDE.md').write_text('x\n')
+        git('add', 'CLAUDE.md', cwd=src)
+        git('commit', '-qm', 'two', cwd=src)
+        state.write_text(json.dumps({'projects': {str(src): {'hasTrustDialogAccepted': True}}}))
+        linked = self.work / 'linked'
+        git('worktree', 'add', '-q', '--detach', str(linked), cwd=src)
+        result = self.started(dir=linked, extra=['--no-worktree'])
+        self.assertNotIn('not trusted', result.stderr)
+        self.start('stop', 'claude-personal-linked-t1')
+        posing = self.work / 'posing'
+        posing.mkdir()
+        (posing / '.git').write_text((linked / '.git').read_text())
+        (posing / 'CLAUDE.md').write_text('x\n')
+        refusal = self.start(*self.run_args(dir=posing, name='t2', extra=['--no-worktree']))
+        self.assertNotEqual(refusal.returncode, 0, refusal.stdout)
+        self.assertIn('CLAUDE.md', refusal.stderr)
+        self.assertEqual(self.sessions(), [])
+        self.assertEqual(self.trusted(state), [str(src)])
+
     def test_a_plain_folder_under_a_trusted_one_needs_nothing(self):
         state = self.trust_state()
         data = self.work / 'trusted/data'
@@ -967,6 +1000,16 @@ class AgentStartTests(unittest.TestCase):
             data.mkdir()
             (data / name).write_text('x\n')
             self.refused(self.start(*self.run_args(dir=data)), f'{data / name}')
+        for name in ('AGENTS.override.md', '.agent'):
+            data = self.work / f'also{name}'
+            data.mkdir()
+            (data / name).write_text('x\n')
+            self.refused(self.start(*self.run_args(dir=data)), f'{data / name}')
+        for where, start in (('above/.mcp.json', 'above/data'), ('below/a/b/.claude', 'below')):
+            (self.work / where).parent.mkdir(parents=True)
+            (self.work / where).write_text('x\n')
+            (self.work / start).mkdir(exist_ok=True)
+            self.refused(self.start(*self.run_args(dir=self.work / start)), where)
         open_to_all = self.work / 'shared'
         open_to_all.mkdir()
         open_to_all.chmod(0o777)
