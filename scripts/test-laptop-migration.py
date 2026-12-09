@@ -1221,7 +1221,8 @@ print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBU
             rows = result.stdout.splitlines()
             records = [json.loads(line) for line in rows[:-1]]
             self.assertEqual(records[0]['args'][-1], 'argument with spaces')
-            self.assertEqual(records[0]['args'], ['--remote-control', '--dangerously-skip-permissions', 'argument with spaces'])
+            self.assertEqual(records[0]['args'],
+                             ['--remote-control', '--dangerously-skip-permissions', '--chrome', 'argument with spaces'])
             self.assertEqual(records[1]['args'], ['--remote-control', '--dangerously-skip-permissions', 'second'])
             self.assertEqual(records[2]['args'], ['--remote-control', '--dangerously-skip-permissions', 'third'])
             for record in records[3:5]:
@@ -1275,8 +1276,10 @@ print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBU
                 with self.subTest(cwd=str(cwd)):
                     dev = subprocess.run(['zsh', '-f', str(probe)], cwd=cwd, env=git_env,
                                          capture_output=True, text=True, check=True)
-                    for line in dev.stdout.splitlines():
-                        self.assertEqual(json.loads(line)['args'], ['--remote-control', '--dangerously-skip-permissions', *expected])
+                    for index, line in enumerate(dev.stdout.splitlines()):
+                        chrome = ['--chrome'] if index == 0 else []  # cper alone
+                        self.assertEqual(json.loads(line)['args'],
+                                         ['--remote-control', '--dangerously-skip-permissions', *expected, *chrome])
             # Exercise the extra shell parsing level used by tmux with the same custom paths.
             tmux = binary_dir / 'tmux'
             tmux.write_text('#!/usr/bin/env python3\nimport os,sys,subprocess\n'
@@ -1368,6 +1371,26 @@ print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBU
                 self.assertEqual([f for f in ['cper2()', 'oper2()', 'gper2()'] if f in content], expected)
                 for word in ['per2', 'personal2'] if profile == 'work' else []:
                     self.assertNotIn(word, content)
+
+    def test_cper_starts_with_chrome_where_the_agents_profile_is_used_without_asking(self):
+        for variables, chrome in [({'profile': 'work'}, True), ({'profile': 'personal'}, False),
+                                  ({'profile': 'work', 'agents_chrome_ask_first': True}, False),
+                                  ({'profile': 'work', 'agents_chrome_ask_first': 'maybe'}, False),
+                                  ({'profile': 'work', 'agents_chrome_context': 'personal'}, False),
+                                  ({'profile': 'personal', 'agents_chrome_ask_first': 'no'}, True),
+                                  ({'profile': 'work', 'dotfiles_claude_chrome': False}, False)]:
+            with self.subTest(**variables), tempfile.TemporaryDirectory() as name:
+                directory = Path(name)
+                defaults = yaml.safe_load((ROOT / 'roles/dotfiles/defaults/main.yml').read_text())
+                defaults.update({'ansible_managed': 'test', 'ansible_facts': {'user_dir': name, 'system': 'Linux'},
+                                 'packages_gotoolchain': 'local', 'notes_repo_path': name + '/notes',
+                                 'claude_runtime_config_dir': name + '/.config/claude', **variables})
+                config = directory / 'zshrc'
+                run_play(directory, tasks=[{'name': 'Render zshrc', 'ansible.builtin.template': {
+                    'src': str(ROOT / 'roles/dotfiles/templates/zshrc.j2'), 'dest': str(config), 'mode': '0600'}}],
+                    variables=defaults)
+                (line,) = [row for row in config.read_text().splitlines() if row.startswith('cper()')]
+                self.assertEqual(' --chrome ' in line, chrome, line)
 
     def test_backup_legacy_links_private_state_and_external_link_rejection(self):
         with tempfile.TemporaryDirectory() as name:

@@ -63,6 +63,11 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
   coordinator can instead wait with SendMessage's `notify_when_idle`.
 - **Model:** `--model M` (Claude pairs) starts the session on that model; without it the home's setting applies.
   Sonnet for execution work, Opus where judgment is the work (`docs/agent-config.md` § "Context").
+- **Folder trust:** nobody answers "trust this folder?" for a started session. A trusted repository passes its trust
+  to the new worktree, and a trusted folder covers the plain folders under it. Otherwise a folder of yours with
+  nothing for trust to switch on (no `.claude`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md`, `.codex`, `.gemini`, ...) is
+  trusted until the session is stopped; any other is refused with the reason, unless `run` has a terminal, where the
+  session asks and you attach.
 - **Claude in Chrome:** `--chrome` starts Claude with `--chrome`, so it acts in the agents Chrome profile; open
   Chrome there first with `chrome-agents`. The prompt gets a paragraph of browser rules (confirm sends, payments, terms
   and signatures; which sign-ins the session may complete; reopen Chrome with `chrome-agents`). Only with

@@ -276,13 +276,15 @@ asking is the machine's rule, which `chrome-agents --policy` prints, so the base
   way in. An agent starts a session itself: `chrome-agents` opens Chrome in the profile, then `agent-start run --pair
   claude/personal --group work --chrome ...` starts Claude with `--chrome`, in auto mode, in detached tmux
   ([agent-start.md](agent-start.md)); agent-start refuses `--chrome` with any other pair, mode or group, and from
-  agent-manager. The owner can still start one with `cper --chrome`.
+  agent-manager. `cper` itself starts with `--chrome` there (`dotfiles_claude_chrome`; `cper --no-chrome` leaves it
+  out), so a session that turns out to need the browser already has the tools, in the launcher's permission mode.
 - **Personal machine** (`agents_chrome_ask_first: true`, the default where the context is `personal`): "personal
   profile: ask the owner before using it". The agent asks, the owner runs `cper --chrome` (or `cper2 --chrome`) and
   watches; `agent-start --chrome` refuses there.
 
 Either way, sending, paying, accepting terms and signing wait for the owner's confirmation, and
-`claudeInChromeDefaultEnabled` stays `false` (below), so only a session started with `--chrome` loads it.
+`claudeInChromeDefaultEnabled` stays `false` (below), so only a session started with `--chrome` loads it (which on a
+work machine includes `cper`; delegate runs, agent-getty and the other launchers do not).
 
 - **One agents Chrome profile per machine, matching the machine.** On a work machine (`profile: work`) it is a work
   profile, signed in to your work accounts, so agents can act in the work context (work Slack, Gmail and the like). On

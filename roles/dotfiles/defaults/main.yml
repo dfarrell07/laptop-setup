@@ -107,6 +107,13 @@ dotfiles_user_email_personal: 'CHANGE_ME@personal.invalid'  # override in config
 
 # Familiar direct launchers from the old laptop; lists are shell-quoted per argument.
 dotfiles_claude_launcher_args: [--dangerously-skip-permissions]
+# cper starts with Claude in Chrome (--chrome, about 2.5k tokens of context) where the agents Chrome profile is used
+# without asking (agents_chrome_ask_first: a work machine by default), so a session that turns out to need the browser
+# has it. Such a session drives that browser with the launcher's own permission mode. cper --no-chrome leaves it out.
+dotfiles_claude_chrome: >-
+  {{ agents_chrome_ask_first
+     | default(agents_chrome_context | default('personal' if profile | default('work') == 'personal' else 'work') != 'work')
+     | string | lower in ['false', 'no', '0'] }}
 # Plugin repositories under development: when cper, cper2 or cwork starts inside one of them (any
 # subdirectory or linked worktree), the launcher adds --plugin-dir <its top level> so the working copy
 # replaces the installed plugin. Other directories never load as plugins. Work plugin repositories are not

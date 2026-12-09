@@ -423,10 +423,17 @@ class RoleTests(Base):
         self.assertEqual(self.run_play(profile='work'),
                          {'name': 'Agents', 'context': 'work', 'domains': [], 'ask_first': False})
         self.assertEqual(self.policy(), 'work profile: use without asking; confirm sends, payments, terms and '
-                                        'signatures with the owner first; open with `chrome-agents`; start with '
-                                        '`agent-start run --pair claude/personal --group work --chrome`; a signed-out work app may be '
-                                        'signed in by SSO button or account email (never a sign-up), a password, '
-                                        "code or consent is the owner's\n")
+                                        'signatures with the owner first; only work accounts for work content. Have '
+                                        'claude-in-chrome tools: run `chrome-agents` (opens Chrome), then use them. '
+                                        'None: `chrome-agents`, then per worker `agent-start run --pair claude/personal '
+                                        '--group work --chrome --no-worktree --dir D --name N --prompt-file F` (it '
+                                        'writes in D). A signed-out work app may be signed in by SSO button or account '
+                                        "email (never a sign-up); a password, code or consent is the owner's\n")
+        usage = subprocess.run([sys.executable, '-I', str(self.home / '.local/bin/chrome-agents'), '--help'],
+                               capture_output=True, text=True, env={'HOME': str(self.home), 'PATH': str(self.home)})
+        self.assertEqual((usage.returncode, usage.stderr), (0, ''))
+        self.assertIn('chrome-agents [URL...]', usage.stdout)
+        self.assertIn(self.policy(), usage.stdout)
         self.assertEqual(self.run_play(profile='personal'),
                          {'name': 'Agents', 'context': 'personal', 'domains': [], 'ask_first': True})
         self.assertEqual(self.policy(), 'personal profile: ask the owner before using it\n')
