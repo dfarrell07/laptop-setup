@@ -629,6 +629,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-pw-migrate.py' \
 	'.venv/bin/python3 -I scripts/test-hook-baselines.py' \
 	'.venv/bin/python3 -I scripts/test-commit-message.py' \
+	'.venv/bin/python3 -I scripts/test-codex-trailer-strip.py' \
 	'.venv/bin/python3 -I scripts/test-bootstrap-hooks.py' \
 	'.venv/bin/python3 -I scripts/test-aerospace-terminal.py' \
 	'.venv/bin/python3 -I scripts/test-audit-policy.py' \

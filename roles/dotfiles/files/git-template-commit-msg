@@ -20,6 +20,17 @@ fi
 if [ -x "$_repo_hook" ]; then
   "$_repo_hook" "$@" || exit $?
 fi
+# Codex on a ChatGPT sign-in adds "Co-authored-by: Codex <noreply@openai.com>" while OpenAI's server-side policy says so;
+# no local setting or AGENTS.md rule reliably stops it (docs/agent-config.md). Drop exactly that line, here for every commit
+# on this machine (other co-authors and Signed-off-by stay), and any blank lines it leaves at the end.
+_codex_trailer='^[[:space:]]*Co-authored-by:[[:space:]]*Codex[[:space:]]*<noreply@openai\.com>[[:space:]]*$'
+if grep -qiE "$_codex_trailer" "$1" 2>/dev/null; then
+  _stripped=$(mktemp "$1.XXXXXX") &&
+    grep -viE "$_codex_trailer" "$1" |
+    awk '/^[[:space:]]*$/ { blank++; next } { for (; blank > 0; blank--) print ""; print }' >"$_stripped" &&
+    cat "$_stripped" >"$1"
+  rm -f "$_stripped"
+fi
 # Merge commits (including conflict-resolution commits) are not sign-off checked; git merge --signoff still adds one.
 git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 && exit 0
 # Throwaway repositories that test suites create in temp directories commit without sign-off; requiring it there
