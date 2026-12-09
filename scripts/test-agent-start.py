@@ -724,6 +724,45 @@ class AgentStartTests(unittest.TestCase):
         self.assertIn('boom: not logged in', status)
         self.assertIn('harness exited, rc 3', self.start('reap').stdout)
 
+    def test_a_harness_at_a_login_or_limit_screen_is_ended_so_the_caller_can_use_another_pair(self):
+        src = self.repo()  # the first case also has a worktree to give back
+        for pair, name, screen, where in (('claude/personal', 'claude', 'Select login method:', src),
+                                          ('claude/personal', 'claude', "You've hit your limit - resets 3pm", self.dir),
+                                          ('codex/personal', 'codex', "You've hit your usage limit. Try later.", self.dir),
+                                          ('agy/personal', 'agy', 'Sign in with Google', self.dir)):
+            (self.bin / name).write_text(f'#!/bin/bash\necho "{screen}"\nexec sleep 300\n')
+            result = self.start(*self.run_args(pair, dir=where), AGENT_START_SETTLE='10')
+            self.assertEqual(result.returncode, 3, (pair, screen, result.stdout + result.stderr))
+            self.assertIn('logged out or out of quota', result.stderr)
+            self.assertIn(screen, result.stderr)  # the screen is shown
+            if where == src:
+                self.assertIn('removed worktree', result.stderr)  # what cleanup says is not lost
+            self.assertNotIn('session:', result.stdout)
+            self.assertEqual(self.sessions(), [])
+            self.assertEqual([d.name for d in self.state().iterdir() if d.name.startswith(pair.split('/')[0])], [])
+            self.assertEqual(list((self.state() / 'worktrees').iterdir()), [])
+        self.assertIn('stuck claude-personal-src-t1', (self.state() / 'agent-start.log').read_text())
+
+    def test_a_message_shown_for_a_moment_is_not_a_login_screen(self):
+        (self.bin / 'claude').write_text('#!/bin/bash\necho "Not logged in"\nsleep 1.5\nprintf "\\033[2J\\033[H"\n'
+                                         'echo working\nexec sleep 300\n')
+        result = self.start(*self.run_args(), AGENT_START_SETTLE='10')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.sessions(), [S])
+
+    def test_a_login_phrase_the_prompt_itself_holds_is_not_a_login_screen(self):
+        (self.bin / 'claude').write_text('#!/bin/bash\necho "Not logged in"\nexec sleep 300\n')
+        self.prompt.write_text('Fix the message "Not logged in" shown by the app.\n')
+        self.started()
+        self.assertEqual(self.sessions(), [S])
+
+    def test_exported_variables_pass_whether_or_not_they_are_empty(self):
+        # as printenv saw them; LANGUAGE is not on the allowlist
+        result = self.start(*self.run_args(), EDITOR='', VISUAL='vim', LANGUAGE='en')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        _, env, _ = self.call('claude')
+        self.assertEqual((env.get('EDITOR'), env.get('VISUAL'), 'LANGUAGE' in env), ('', 'vim', False))
+
     # --- tampered state ---
 
     def test_a_changed_or_misplaced_state_dir_is_never_launched(self):
@@ -1067,6 +1106,148 @@ class AgentStartTests(unittest.TestCase):
         listed = subprocess.run(['git', '-C', str(src), 'worktree', 'list'], capture_output=True, text=True, check=True)
         self.assertEqual(len(listed.stdout.splitlines()), 1, listed.stdout)
 
+    def flaky_trust(self):
+        """Put a stand-in in front of the trust helper: $HOME/busy holds how many edits it answers busy, then it runs the
+        real one; $HOME/kill makes an edit kill its whole process group. $HOME/trust-calls counts the edits."""
+        helper = self.home / '.local/libexec/agent-start/agent-trust.py'
+        helper.rename(helper.with_name('agent-trust-real.py'))
+        helper.write_text('''import os, runpy, signal, sys
+home = os.environ['HOME']
+if '--check' not in sys.argv:
+    with open(home + '/trust-calls', 'a') as calls:
+        calls.write('x')
+    if os.path.exists(home + '/kill'):
+        os.killpg(os.getpgrp(), signal.SIGKILL)
+    if os.path.exists(home + '/busy'):
+        left = int(open(home + '/busy').read())
+        if left:
+            open(home + '/busy', 'w').write(str(left - 1))
+            print('busy')
+            sys.exit(0)
+real = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'agent-trust-real.py')
+sys.argv[0] = real
+runpy.run_path(real, run_name='__main__')
+''')
+
+    def trust_calls(self):
+        calls = self.home / 'trust-calls'
+        return len(calls.read_text()) if calls.exists() else 0
+
+    def test_a_busy_trust_file_is_retried_and_a_session_never_starts_at_the_trust_dialog(self):
+        state = self.trust_state()
+        self.flaky_trust()
+        data = self.work / 'data'
+        data.mkdir()
+        (self.home / 'busy').write_text('3')  # a running session rewrote the file a few times
+        result = self.start(*self.run_args(dir=data))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn('not trusted', result.stderr)
+        self.assertEqual(self.trusted(state), [str(data)])
+        self.assertEqual(self.trust_calls(), 4)
+        # revoking is retried the same way
+        (self.home / 'busy').write_text('3')
+        out = self.start('stop', 'claude-personal-data-t1').stdout
+        self.assertNotIn('warning', out)
+        self.assertEqual(self.trusted(state), [])
+        # busy throughout: with nobody at the terminal the run refuses (6 edits: one try and 5 retries), and gives back
+        # its worktree and state directory
+        (self.home / 'busy').write_text('99')
+        before = self.trust_calls()
+        src = self.repo()
+        refused = self.start(*self.run_args(dir=src, name='t2'))
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn('stayed busy', refused.stderr)
+        self.assertEqual(self.trust_calls() - before, 6)
+        self.assertEqual(self.sessions(), [])
+        self.assertEqual(list((self.state() / 'worktrees').iterdir()), [])
+        self.assertFalse((self.state() / 'claude-personal-src-t2').exists())
+        # the same for a worktree of a repository claude already trusts
+        state.write_text(json.dumps({'projects': {str(src): {'hasTrustDialogAccepted': True}}}))
+        refused = self.start(*self.run_args(dir=src, name='t3'))
+        self.assertIn('stayed busy', refused.stderr)
+        self.assertEqual(list((self.state() / 'worktrees').iterdir()), [])
+        # a grant that cannot be taken back is said, not silent
+        (self.home / 'busy').write_text('0')
+        self.started(dir=data, name='t4')
+        (self.home / 'busy').write_text('99')
+        out = self.start('stop', 'claude-personal-data-t4').stdout
+        self.assertIn(f'warning: trust of {data} was not taken back', out)
+
+    def test_a_run_killed_after_its_worktree_leaves_a_session_reap_cleans_up(self):
+        state = self.trust_state()
+        self.flaky_trust()
+        src = self.repo()
+        (self.home / 'kill').write_text('')
+        result = subprocess.run(['/bin/bash', str(self.out / 'agent-start'), *self.run_args(dir=src)], env=self.env(),
+                                capture_output=True, text=True, cwd=self.work, timeout=60, start_new_session=True)
+        self.assertEqual(result.returncode, -9, result.stdout + result.stderr)
+        (self.home / 'kill').unlink()
+        wt = self.worktree('claude-personal-src-t1')
+        sdir = self.state() / 'claude-personal-src-t1'
+        self.assertIn(f'worktree={wt}\n', (sdir / 'meta').read_text())
+        self.assertEqual(self.sessions(), [])
+        out = self.start('reap', '--ended-only').stdout
+        self.assertIn('reaping claude-personal-src-t1 (ended)', out)
+        self.assertIn(f'removed worktree {wt}', out)
+        self.assertFalse(wt.exists() or sdir.exists())
+        listed = subprocess.run(['git', '-C', str(src), 'worktree', 'list'], capture_output=True, text=True, check=True)
+        self.assertEqual(len(listed.stdout.splitlines()), 1, listed.stdout)
+        self.assertEqual(self.trusted(state), [])
+
+    def test_reap_sweeps_worktrees_whose_state_directory_is_gone(self):
+        state = self.trust_state()
+        src = self.repo()
+        base = self.state() / 'worktrees'
+        base.mkdir(parents=True)
+        made = {name: base / f'claude-personal-src-{name}.{suffix}' for name, suffix in
+                (('old', 'abc123'), ('young', 'def456'), ('dirty', 'ghi789'), ('empty', 'jkl012'))}
+        for name in ('old', 'young', 'dirty'):
+            git('worktree', 'add', '-q', '--detach', str(made[name]), 'origin/main', cwd=src)
+        made['empty'].mkdir()
+        (made['dirty'] / 'new').write_text('x\n')
+        state.write_text(json.dumps({'projects': {str(made['old']): {'hasTrustDialogAccepted': True}}}))
+        long_ago = time.time() - 3600
+        for name in ('old', 'dirty', 'empty'):
+            os.utime(made[name], (long_ago, long_ago))
+        dry = self.start('reap', '--ended-only', '--dry-run').stdout
+        self.assertIn(f'would remove worktree {made["old"]} if nothing would be lost (its session is gone)', dry)
+        self.assertIn(f'would remove the empty worktree directory {made["empty"]}', dry)
+        self.assertNotIn(str(made['young']), dry)
+        self.assertTrue(made['old'].exists())
+        out = self.start('reap', '--ended-only').stdout
+        self.assertIn(f'removed worktree {made["old"]}', out)
+        self.assertNotIn(str(made['dirty']), out)  # one with something to lose stays, and is not reported every pass
+        self.assertIn(f'removed the empty worktree directory {made["empty"]}', out)
+        self.assertEqual([n for n, wt in made.items() if wt.exists()], ['young', 'dirty'])
+        self.assertEqual(self.start('reap', '--ended-only').stdout, '')
+        self.assertEqual(self.trusted(state), [])  # the sweep takes the worktree's trust back too
+        log = (self.state() / 'agent-start.log').read_text()
+        self.assertIn(f'reap worktree {made["old"]}', log)
+        self.assertNotIn(str(made['dirty']), log)
+        self.assertEqual(self.start('reap', '--ended-only').stdout, '')
+        # a reason that clears later lets it go
+        (made['dirty'] / 'new').unlink()
+        os.utime(made['dirty'], (long_ago, long_ago))
+        self.assertIn(f'removed worktree {made["dirty"]}', self.start('reap', '--ended-only').stdout)
+
+    def test_a_worktree_holding_ignored_files_is_kept_but_not_one_holding_only_caches(self):
+        src = self.repo()
+        (src / '.gitignore').write_text('.env\n__pycache__/\n')
+        git('add', '.gitignore', cwd=src)
+        git('commit', '-qm', 'ignore', cwd=src)
+        git('push', '-q', 'origin', 'HEAD:main', cwd=src)
+        self.started(dir=src)
+        self.started(dir=src, name='t2')
+        wt1 = self.worktree('claude-personal-src-t1')
+        wt2 = self.worktree('claude-personal-src-t2')
+        (wt1 / '.env').write_text('SECRET=1\n')
+        (wt2 / '__pycache__').mkdir()
+        (wt2 / '__pycache__/x.pyc').write_text('x')
+        out = self.start('stop', 'claude-personal-src-t1').stdout
+        self.assertIn(f'kept worktree {wt1}: it has ignored files (.env )', out)
+        self.assertEqual((wt1 / '.env').read_text(), 'SECRET=1\n')
+        self.assertIn(f'removed worktree {wt2}', self.start('stop', 'claude-personal-src-t2').stdout)
+
     # --- list, status, stop, reap ---
 
     def test_an_empty_list_says_so(self):
@@ -1152,6 +1333,63 @@ class AgentStartTests(unittest.TestCase):
         out = self.start('reap', '--older-than', '1s').stdout
         self.assertIn('reaping claude-personal-my_proj-busy (idle', out)
         self.assertEqual(self.sessions(), [])
+
+    def test_reap_lets_a_run_in_between_its_sessions_and_a_dry_run_takes_no_lock(self):
+        names = [f'e{i}' for i in range(4)]
+        for name in names:
+            self.started(name=name)
+        self.tmux('kill-server')  # all four have ended
+        tmux = (self.bin / 'tmux').read_text()  # each stop is slow
+        (self.bin / 'tmux').write_text(tmux.replace('\n', '\ncase $* in *kill-session*) sleep 1.5 ;; esac\n', 1))
+        reaping = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'reap'], env=self.env(), cwd=self.work,
+                                   stdout=subprocess.PIPE, text=True)
+        time.sleep(0.7)
+        began = time.monotonic()
+        self.started(name='newcomer')
+        # waiting for one session's stop (1.5 s), not for all four (6 s)
+        self.assertLess(time.monotonic() - began, 4.5)
+        out = reaping.communicate(timeout=60)[0]
+        self.assertEqual(out.count('reaping '), 4, out)
+        # a dry run reads only: it does not wait for a lock someone holds
+        if sys.platform.startswith('linux'):
+            lock = open(self.state() / 'lock.flock', 'a')
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            release = lock.close
+        else:
+            (self.state() / 'lock').symlink_to(str(os.getpid()))
+            release = (self.state() / 'lock').unlink
+        try:
+            began = time.monotonic()
+            self.assertEqual(self.start('reap', '--dry-run').returncode, 0)
+            self.assertLess(time.monotonic() - began, 3)
+        finally:
+            release()
+
+    def test_reap_waits_for_a_run_that_is_starting_instead_of_killing_its_session(self):
+        # run makes the state directory under the lock and starts tmux a moment later: a reap that read the running
+        # sessions before taking the lock would call it ended and stop it
+        if sys.platform.startswith('linux'):
+            self.state().mkdir(parents=True, exist_ok=True)
+            lock = open(self.state() / 'lock.flock', 'a')
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            release = lock.close
+        else:
+            self.state().mkdir(parents=True, exist_ok=True)
+            (self.state() / 'lock').symlink_to(str(os.getpid()))
+            release = (self.state() / 'lock').unlink
+        sdir = self.state() / S
+        sdir.mkdir(mode=0o700)
+        (sdir / 'meta').write_text('pair=claude/personal\n')
+        reaping = threading.Thread(target=self.start, args=('reap', '--ended-only'))
+        try:
+            reaping.start()
+            time.sleep(1)
+            self.assertEqual(self.tmux('new-session', '-d', '-s', S, 'sleep 300').returncode, 0)  # the run's tmux start
+        finally:
+            release()
+        reaping.join(timeout=60)
+        self.assertEqual(self.sessions(), [S])
+        self.assertTrue(sdir.exists())
 
     def test_the_link_lock_elsewhere_breaks_only_stale_locks(self):
         # macOS has no flock: a symbolic link names the holder. Several waiters break a dead holder's lock at once, with

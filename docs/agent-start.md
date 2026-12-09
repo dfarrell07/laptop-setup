@@ -68,7 +68,9 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
   nothing for trust to switch on (no `.claude`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md`, `.codex`, `.gemini`, ...;
   `.claude` and `.mcp.json` also not above or below it) is
   trusted until the session is stopped; any other is refused with the reason, unless `run` has a terminal, where the
-  session asks and you attach.
+  session asks and you attach. The helper edits the harness's state file, which a running session of yours rewrites
+  all the time: a busy answer is retried 5 times, 0.3 s apart (also when taking trust back), and a grant still busy
+  with no terminal is a refusal, never a session left at the dialog.
 - **Claude in Chrome:** `--chrome` starts Claude with `--chrome`, so it acts in the agents Chrome profile; open
   Chrome there first with `chrome-agents`. The prompt gets a paragraph of browser rules (confirm sends, payments, terms
   and signatures; which sign-ins the session may complete; reopen Chrome with `chrome-agents`). Only with
@@ -86,10 +88,21 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
   own `--remote-control` flag, which agent-start does not pass.
 
 When the harness exits, the session records its exit code and last screen (`screen.log` in its state directory, which
-can hold whatever the screen showed); `status` shows both, and `run` reports a harness that exits at once. `stop` ends
+can hold whatever the screen showed); `status` shows both, and `run` reports a harness that exits at once. After the
+settle wait `run` also reads the screen: a Claude, Codex or agy session sitting at a login menu or a usage-limit
+screen (the phrases are one list, `STUCK_SCREENS` at the top of the script, and a phrase the prompt file itself holds
+is ignored, and the phrase must still be on screen a second later) is ended, its worktree and trust given back,
+its screen printed and `run` exits 3, so a caller such as delegate can use another pair; the check sees what
+rendered within that wait. `stop` ends
 the session and removes its worktree only when it is the session's own random path, the session's state is unchanged
-since `run`, the worktree has no changes and its `HEAD` is on a branch; otherwise it keeps it and says so. `reap`
-stops sessions that ended (the harness exited) or whose pane is dead, ones that wrote a result and then idled 10
+since `run`, the worktree has no changes (untracked and ignored files count, except regenerable caches such as
+`__pycache__`) and its `HEAD` is on a branch; otherwise it keeps it and says so. `run` records the worktree in the
+session's state as soon as it exists, and `reap` also sweeps worktrees under `worktrees/` older than 5 minutes whose
+state directory is gone (a run killed in between, a state directory removed by hand) with the same remove-or-keep
+rule, and says nothing about one it keeps: a worktree kept for a reason that later clears (the work is committed to a
+branch, the files are gone) is removed by a later sweep. `reap` takes the run lock for each session and each swept
+worktree (not at all under `--dry-run`) and looks at the sessions again once it has it, so it never stops a session that is
+still starting. `reap` stops sessions that ended (the harness exited) or whose pane is dead, ones that wrote a result and then idled 10
 minutes, and ones idle longer than `--older-than` (default 12 h); `--ended-only` stops only the first two kinds, so
 a finished session waiting for the owner's confirmation stays. Neither a result file nor an `exited` file ends a live
 session. With the machine manager on, a daily timer runs `reap --ended-only` ([agent-manager](agent-manager.md));
