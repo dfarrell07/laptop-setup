@@ -106,7 +106,9 @@ new): run `agent-layout tidy` once to adopt a running desktop. Then it listens t
   `~/.local/state/agent-layout/viewers.json`); `agent-layout tidy` or `agent-layout show <session>` does. (A bare
   `agent-start attach` attaches in the terminal you run it in and does not involve agent-layout.) No viewer opens for
   a session a terminal on this screen is already attached to (`tmux list-clients`; a client under sshd or mosh does
-  not count), and one whose terminal did not start is not recorded as seen, so the next poll retries it.
+  not count); the check is a poll, so a session just started may briefly get a second window. A viewer whose terminal
+  did not start is not recorded as seen and is retried on the next polls: the first failure is logged, and after three
+  the daemon gives up on it (`agent-layout show` tries again).
 - Moves, resizes, layout and focus changes are ignored, so manual adjustments stick.
 
 Commands:
@@ -114,12 +116,13 @@ Commands:
 - `agent-layout tidy [WORKSPACE]` (`$mod+Shift+t`): place every agent and named browser now, tab every plain terminal
   of a project workspace behind its first agent, and open what is missing (a shell per project workspace, a viewer
   per agent-start session that is not hidden).
-- `agent-layout show <session>`: open a viewer for one agent-start session, placed like an automatic one (the daemon
-  places it; without a daemon, the command does). Names the running sessions when the name is wrong; does nothing if the
-  session already shows in a terminal.
+- `agent-layout show <session>`: open a viewer for one agent-start session, placed like an automatic one. A running,
+  unpaused daemon places the new window; when the daemon is not running or is paused, the command places it itself.
+  Names the running sessions when the name is wrong; does nothing if the session already shows in a terminal.
 - `agent-layout hide <session>`: close that session's viewer window. This only detaches: the tmux session and its agent
   keep running. The session is recorded as hidden (`~/.local/state/agent-layout/background.json`, and as seen), so
-  neither the daemon nor `tidy` opens a viewer for it until `show`.
+  neither the daemon nor `tidy` opens a viewer for it until `show`. It warns when more local terminals are attached
+  to the session than viewers it closed: detach those yourself (`C-b d`).
 - `agent-layout status`: agents by workspace and project, with busy or idle from `claude agents --json`.
 - `agent-layout pause | resume | toggle` (`$mod+Shift+a` toggles): while paused nothing moves.
 

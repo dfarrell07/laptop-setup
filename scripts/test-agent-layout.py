@@ -277,24 +277,24 @@ class PlacementTests(unittest.TestCase):
     def test_a_failed_viewer_spawn_is_retried_not_recorded_as_seen(self):
         layout = al.Layout.__new__(al.Layout)
         layout.config = dict(al.DEFAULTS, open_started=True)
-        layout.sessions, layout.procs = {"s1": ("/r", 5), "s2": ("/r", 6)}, {}
+        layout.sessions, layout.procs, layout.attempts = {"s1": ("/r", 5), "s2": ("/r", 6)}, {}, {}
         layout.model = lambda: type("M", (), {"windows": {}})()
         opened = []
-        layout.open_viewer = lambda name: opened.append(name) or name != "s1"  # s1's terminal does not start
+        layout.open_viewer = lambda name, quiet=False: opened.append(name) or name != "s1"  # s1's terminal does not start
         with unittest.mock.patch.object(al, "local_client_sessions", return_value=set()):
             seen = layout.new_sessions(set())
             self.assertEqual(seen, {"s2@6"})
-            layout.open_viewer = lambda name: opened.append(name) or True
+            layout.open_viewer = lambda name, quiet=False: opened.append(name) or True
             self.assertEqual(layout.new_sessions(seen), {"s1@5", "s2@6"})
         self.assertEqual(opened, ["s1", "s2", "s1"])
 
     def test_a_session_with_a_client_attached_gets_no_second_viewer(self):
         layout = al.Layout.__new__(al.Layout)
         layout.config = dict(al.DEFAULTS, open_started=True)
-        layout.sessions, layout.procs = {"s1": ("/r", 5), "s2": ("/r", 6)}, {}
+        layout.sessions, layout.procs, layout.attempts = {"s1": ("/r", 5), "s2": ("/r", 6)}, {}, {}
         layout.model = lambda: type("M", (), {"windows": {}})()
         opened = []
-        layout.open_viewer = lambda name: opened.append(name) or True
+        layout.open_viewer = lambda name, quiet=False: opened.append(name) or True
         with unittest.mock.patch.object(al, "local_client_sessions", return_value={"s1"}):
             self.assertEqual(layout.new_sessions(set()), {"s1@5", "s2@6"})
         self.assertEqual(opened, ["s2"])
@@ -303,6 +303,47 @@ class PlacementTests(unittest.TestCase):
         procs = {10: {"ppid": 1, "comm": "alacritty"}, 20: {"ppid": 1, "comm": "sshd"}, 21: {"ppid": 20, "comm": "zsh"}}
         with unittest.mock.patch.object(al, "tmux_lines", return_value=["10\ta", "21\tb", "99\tc"]):
             self.assertEqual(al.local_client_sessions(None, procs), {"a", "c"})
+
+    def test_a_viewer_that_keeps_failing_is_logged_once_and_given_up_after_three_tries(self):
+        layout = al.Layout.__new__(al.Layout)
+        layout.config = dict(al.DEFAULTS, open_started=True)
+        layout.sessions, layout.procs, layout.attempts = {"s1": ("/r", 5)}, {}, {}
+        layout.model = lambda: type("M", (), {"windows": {}})()
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(al, "STATE_DIR", Path(d)), \
+                unittest.mock.patch.object(al, "local_client_sessions", return_value=set()), \
+                unittest.mock.patch.object(al.subprocess, "Popen", side_effect=OSError("no such terminal")) as popen:
+            seen = set()
+            for expected in (set(), set(), {"s1@5"}, {"s1@5"}):  # the third failure marks it seen: no fourth try
+                seen = layout.new_sessions(seen)
+                self.assertEqual(seen, expected)
+            self.assertEqual(popen.call_count, 3)
+            lines = (Path(d) / "agent-layout.log").read_text().splitlines()
+            self.assertEqual([x for x in lines if "cannot start" in x].__len__(), 1, lines)
+            self.assertEqual([x for x in lines if "giving up" in x].__len__(), 1, lines)
+
+    def test_a_corrupt_state_file_is_set_aside_not_silently_overwritten(self):
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(al, "STATE_DIR", Path(d)):
+            (Path(d) / al.BACKGROUND).write_text('["a@1", "b@2"')  # cut off
+            self.assertEqual(al.load_seen(al.BACKGROUND), set())
+            self.assertEqual((Path(d) / (al.BACKGROUND + ".corrupt")).read_text(), '["a@1", "b@2"')
+            self.assertIn("does not parse", (Path(d) / "agent-layout.log").read_text())
+            al.save_seen({"c@3"}, al.BACKGROUND)
+            self.assertEqual(al.load_seen(al.BACKGROUND), {"c@3"})
+            self.assertEqual([p.name for p in Path(d).glob("*.tmp")], [])  # unique temp files, none left behind
+
+    def test_sync_seen_keeps_what_the_cli_wrote_and_prunes_dead_sessions(self):
+        class Stub:
+            sessions = {"s1": ("/r", 5), "s2": ("/r", 6)}
+
+            def new_sessions(self, seen):
+                return seen
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(al, "STATE_DIR", Path(d)):
+            al.save_seen({"s1@5", "gone@1"})
+            daemon = al.Daemon(Stub())
+            daemon.baseline, daemon.seen = False, {"s2@6"}
+            daemon.sync_seen()
+            self.assertEqual(al.load_seen(), {"s1@5", "s2@6"})
+            self.assertEqual(daemon.seen, {"s1@5", "s2@6"})
 
     def test_the_daemon_honours_a_session_hidden_by_the_cli(self):
         class Stub:
@@ -346,10 +387,11 @@ class PlacementTests(unittest.TestCase):
 
 class NoCompositorTests(unittest.TestCase):
     def test_status_without_a_compositor_is_one_line_not_a_traceback(self):
+        """Only the connection is caught: the commands themselves still fail loudly on a bug."""
         with tempfile.TemporaryDirectory() as home:
             env = {k: v for k, v in os.environ.items() if not k.startswith(("SWAYSOCK", "I3SOCK"))}
             env.update(HOME=home, SWAYSOCK=os.path.join(home, "nonexistent"))
-            for cmd in ("status", "tidy"):
+            for cmd in ("status", "tidy", "show x", "hide x"):
                 out = subprocess.run(["python3", "-I", str(SCRIPT), *cmd.split()], env=env, capture_output=True,
                                      text=True, timeout=30)
                 self.assertEqual(out.returncode, 1, (cmd, out.stderr))
@@ -907,6 +949,30 @@ class HeadlessSwayTests(unittest.TestCase):
         self.sessions(s1="alpha", s2="beta")
         self.assertEqual(self.layout.hide_viewer("s1"), 0)
         self.assertEqual(al.load_seen(), {"s1@100", "s2@101"})
+
+    def test_show_places_the_window_itself_when_the_daemon_is_paused(self):
+        self.sessions(s1="alpha")
+        self.msg("workspace number 4")
+        (al.STATE_DIR).mkdir(parents=True, exist_ok=True)
+        (al.STATE_DIR / "paused").touch()
+        with unittest.mock.patch.object(al, "daemon_running", return_value=True):
+            self.assertEqual(self.layout.show_viewer("s1"), 0)
+        self.assertEqual(self.shape().get("4:alpha"), ["agent: s1"], self.shape())
+
+    def test_hide_warns_about_terminals_that_are_not_our_viewers(self):
+        self.sessions(s1="alpha")
+        counts = al.collections.Counter({"s1": 2})
+        with unittest.mock.patch.object(al, "local_client_counts", return_value=counts):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(self.layout.hide_viewer("s1"), 0)
+        self.assertIn("2 more local terminal(s)", out.getvalue())
+        counts["s1"] = 0
+        with unittest.mock.patch.object(al, "local_client_counts", return_value=counts):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.layout.hide_viewer("s1")
+        self.assertNotIn("more local", out.getvalue())
 
     def test_a_session_attached_in_a_terminal_gets_no_viewer_from_tidy(self):
         self.config["open_started"] = True
