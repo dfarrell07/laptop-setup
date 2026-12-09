@@ -65,6 +65,25 @@
       changed_when: _manager_settings.stdout | trim == 'changed'
       check_mode: false
 
+    # The unattended pane would sit on the first-run theme picker, which no restart gets past
+    - name: Create the machine manager's state file
+      ansible.builtin.copy:
+        content: "{}\n"
+        dest: "{{ agent_manager_home }}/.claude.json"
+        force: false
+        mode: "0600"
+
+    - name: Keep the machine manager past the first-run screens
+      ansible.builtin.command:
+        argv: >-
+          {{ [ansible_facts.get('python', {}).get('executable', 'python3'), '-I', '-c',
+              lookup('ansible.builtin.file', role_path ~ '/files/claude-json-seed.py'),
+              agent_manager_home ~ '/.claude.json']
+             + (['--check'] if ansible_check_mode else []) + ['hasCompletedOnboarding=true', 'theme="auto"'] }}
+      register: _manager_seed
+      changed_when: _manager_seed.stdout | trim == 'changed'
+      check_mode: false
+
     - name: Deploy the machine manager's CLAUDE.md and permissions
       ansible.builtin.template:
         src: "{{ item.src }}"

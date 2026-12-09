@@ -40,6 +40,7 @@ _logins_acli_enabled: "{{ acli_site | default('') | length > 0 }}"
 _logins_agy_enabled: "{{ antigravity_enabled | default(true) }}"
 _logins_codex_enabled: "{{ codex_enabled | default(true) }}"
 _logins_personal2_enabled: "{{ claude_personal2_instance_enabled | default(true) }}"
+_logins_manager_enabled: "{{ 'claude/manager' in (agent_getty_pairs | default([])) }}"
 _logins_codex_personal2_enabled: "{{ codex_enabled | default(true) | bool and codex_personal2_enabled | default(false) | bool }}"
 _logins_agy_personal2_enabled: >-
   {{ antigravity_enabled | default(true) | bool and antigravity_personal2_enabled | default(false) | bool }}
@@ -128,6 +129,19 @@ _logins_catalog:
     lasts: until revoked (refreshes itself)
     refreshable: false
     when: {var: _logins_personal2_enabled}
+  - name: claude-manager
+    title: Claude machine manager
+    kind: claude
+    args: {config_dir: "{{ agent_manager_home | default(ansible_facts['user_dir'] ~ '/.claude-manager') }}"}
+    # The manager runs signed out until this, so the fix restarts it too
+    fix: >-
+      CLAUDE_CONFIG_DIR={{ agent_manager_home | default(ansible_facts['user_dir'] ~ '/.claude-manager') | quote }}
+      claude auth login &&
+      {{ 'launchctl kickstart -k gui/$(id -u)/com.' ~ (dotfiles_github_user | default('')) ~ '.claude-getty-claude-manager'
+         if ansible_facts['system'] == 'Darwin' else 'systemctl --user restart agent-getty@claude-manager.service' }}
+    lasts: until revoked (refreshes itself)
+    refreshable: false
+    when: {var: _logins_manager_enabled}
   - name: codex-personal
     title: Codex personal
     kind: codex

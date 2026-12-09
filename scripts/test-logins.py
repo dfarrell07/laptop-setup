@@ -1339,7 +1339,9 @@ class RenderingTests(unittest.TestCase):
                                  dotfiles_ci_registry_enabled=True, dotfiles_konflux_api_url='https://cluster.invalid',
                                  claude_extra_config_dirs=['~/.claude-third', '~/.claude-third', '~/.claude-per2',
                                                            '~/.claude-personal2'],
-                                 drive_sync_accounts=['personal'], drive_sync_config='~/.config/rclone/custom.conf')
+                                 drive_sync_accounts=['personal'], drive_sync_config='~/.config/rclone/custom.conf',
+                                 agent_getty_pairs=['claude/manager'] if profile == 'personal' else ['claude/personal'],
+                                 dotfiles_github_user='someone')
                 tasks.append({'name': 'Render ' + system + profile, 'vars': variables, 'ansible.builtin.template': {
                     'src': str(ROOT / 'roles/dotfiles/templates/logins.json.j2'),
                     'dest': str(home / (system + profile)), 'mode': '0600'}})
@@ -1367,6 +1369,14 @@ class RenderingTests(unittest.TestCase):
                     drive = next(row for row in rows if row['name'] == 'drive-sync-personal')
                     self.assertEqual(drive['args']['config'], directory + '/.config/rclone/custom.conf')
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assertEqual('claude-manager' in names, profile == 'personal')  # only where the pair is enabled
+                if 'claude-manager' in names:
+                    manager = next(row for row in rows if row['name'] == 'claude-manager')
+                    self.assertEqual(manager['args']['config_dir'], directory + '/.claude-manager')
+                    restart = ('launchctl kickstart -k gui/$(id -u)/com.someone.claude-getty-claude-manager'
+                               if system == 'Darwin' else 'systemctl --user restart agent-getty@claude-manager.service')
+                    self.assertEqual(manager['fix'], 'CLAUDE_CONFIG_DIR=' + directory
+                                     + '/.claude-manager claude auth login && ' + restart)
                 claude = next(row for row in rows if row['name'] == 'claude-dir-claude-third')
                 self.assertEqual(claude['args']['config_dir'], directory + '/.claude-third')
                 tailscale = next(row for row in rows if row['name'] == 'tailscale')
