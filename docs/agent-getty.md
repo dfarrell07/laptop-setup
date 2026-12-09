@@ -30,7 +30,9 @@ manager.
 
 - `~/.local/bin/agent-getty` (template `roles/claude/templates/agent-getty.j2`, bash 3.2): `run <pair>` starts the
   pair's tmux session unless it runs (adopts it, never a second one), waits while it lives, and exits 1 when it
-  ends, so the service manager restarts it; `attach <pair>`; `ls`.
+  ends, so the service manager restarts it; `attach <pair>`; `ls`; `needs-signin <claude pair>`. Run from ssh, cron or
+  another shell, `ls` and `attach` default `TMUX_TMPDIR` on Linux to the unit's directory (`$XDG_RUNTIME_DIR/tmux`) when it
+  exists. `ls` shows `running (needs sign-in)` for a Claude pair whose pane sits on Claude's first-run, theme or login screen.
 - Pairs and their accounts mirror the shell launchers: `claude-personal` (`cper`), `claude-personal2` (`cper2`),
   `codex-work` (`owork`), `codex-personal` (`oper`). Claude daemons get `--permission-mode` from `claude_default_mode`
   and the name `<host>-<pair>`; Claude's trust question for `agent_getty_dir` (default `~`) is answered, since that folder is
@@ -57,9 +59,11 @@ manager.
   it only on a manual start). The exception is an account that cannot have Remote Control: Codex signed in with an
   API key (a work service account; Remote Control needs a ChatGPT sign-in, and `codex remote-control` only prints
   "the connection is errored" and exits), found with `codex login status` before the daemon starts, or a daemon that
-  says "Remote control is disabled" and ends within 60 s. The pair is marked unavailable
+  says "Remote control is disabled", or "not logged in" / "Please run /login" (a signed-out Claude home: `make relogin`), and
+  ends within 60 s. The pair is marked unavailable
   (`agent-getty-<pair>.unavailable` beside the daemon log, holding the reason), and the run waits an hour before it
-  exits for the restart, which checks again. `agent-getty ls` shows the reason, smoke-test passes the check with it as
+  exits (0: `Restart=always` and `KeepAlive` restart it anyway, and the unit does not show failed) for the restart, which
+  checks again. `agent-getty ls` shows the reason, smoke-test passes the check with it as
   the detail (`--json` shows it), the other pairs are untouched, and any other failure removes the mark. A connection
   error alone never counts, so a network outage keeps the 30 s restart. On macOS the script's stderr goes to
   `~/Library/Logs/agent-getty-<pair>.log`. The daemon's own output (such as "not logged in") goes to

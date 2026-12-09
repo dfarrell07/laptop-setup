@@ -13,6 +13,7 @@ LAUNCHD_LABEL={{ ('com.' ~ dotfiles_github_user ~ '.claude-getty-claude-manager'
 PY={{ ansible_facts.get('python', {}).get('executable', 'python3') | quote }} # Ansible's own python3
 {% raw %}
 AGENT_START=$HOME/.local/bin/agent-start
+AGENT_GETTY=$HOME/.local/bin/agent-getty
 STATE=$HOME/.local/state/agent-manager
 CLAUDE_BIN=${AGENT_MANAGER_CLAUDE:-claude}
 # Every relayed prompt starts with this, so the started agent reads it as a request it may question, not as the
@@ -47,7 +48,8 @@ reap           stop sessions that ended, or wrote a result and then idled 10 min
 attach         none here: Daniel attaches at the machine with `agent-start attach S` (detach: C-b d)
 session-state  the manager's own session in claude agents --json: idle, busy, unknown (unreadable or another
                status) or missing
-upkeep         the hourly timer's step: restart the manager once a day after 04:00, only while it is idle
+upkeep         the hourly timer's step: restart the manager once a day after 04:00, only while it is idle; exits 1
+               ("stuck: needs sign-in") while its pane sits on Claude's first-run, theme or login screen
 Exit codes: 0 done, 2 bad usage, anything else a refusal or failure, explained on stderr.
 EOF
 }
@@ -145,7 +147,7 @@ restart_manager() {
 }
 
 # Once a day: due at 04:00 local time, then every hourly run retries until the manager is idle. A busy, waiting or
-# missing manager is left alone. The restart clears its context (fresh-start: agent-getty starts a new conversation under
+# missing manager is left alone (but one stuck on a sign-in screen fails the run). The restart clears its context (fresh-start: agent-getty starts a new conversation under
 # the same name instead of continuing) and picks up a Claude update.
 upkeep() {
 	local now due last state
@@ -156,6 +158,13 @@ upkeep() {
 	last=$(cat "$STATE/last-restart" 2>/dev/null) || last=0
 	case $last in '' | *[!0-9]*) last=0 ;; esac
 	state=$(session_state) || exit 1 # every hour, so last-seen stays current
+	# A pane waiting on a first-run, theme or login screen never lists as a session, so the hourly line below would say
+	# "missing" for ever: fail the unit instead (systemctl --user --failed)
+	case $state in idle | busy) ;; *)
+		if "$AGENT_GETTY" needs-signin claude-manager 2>/dev/null; then
+			die "manager stuck: needs sign-in (its pane shows Claude's first-run, theme or login screen: make relogin, or agent-getty attach claude-manager)"
+		fi ;;
+	esac
 	if [ "$last" -ge "$due" ]; then echo "manager restarted already today"; return 0; fi
 	if [ "$state" != idle ]; then echo "manager is $state: not restarted, the next hourly run tries again"; return 0; fi
 	touch "$STATE/fresh-start" || die "cannot write $STATE/fresh-start" # agent-getty: a new conversation, not --continue

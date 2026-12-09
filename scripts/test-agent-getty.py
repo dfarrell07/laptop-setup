@@ -473,7 +473,8 @@ class AgentGettyTests(unittest.TestCase):
         env, log, mark = self.unavailable_env('apikey', login=self.API_KEY)
         begin = time.monotonic()
         result = self.run_once(env)
-        self.assertEqual(result.returncode, 1, result.stderr)
+        # 0: systemd's Restart=always and launchd's KeepAlive restart it anyway, and the unit does not show failed
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertGreaterEqual(time.monotonic() - begin, 2)
         self.assertIn('codex-work: Remote Control is not available: Codex is signed in with an API key', result.stderr)
         self.assertNotIn('sk-', result.stderr + mark.read_text())  # the key's shown part goes nowhere
@@ -519,7 +520,7 @@ class AgentGettyTests(unittest.TestCase):
     def test_a_daemon_saying_remote_control_is_disabled_is_unavailable(self):
         env, log, mark = self.unavailable_env('disabled', 'echo "Remote control is disabled on testhost."; exit 1\n')
         result = self.run_once(env)
-        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.returncode, 0)
         self.assertIn('the daemon says Remote Control is disabled', result.stderr)
         self.assertIn('the daemon says Remote Control is disabled', mark.read_text())
 
@@ -563,6 +564,128 @@ class AgentGettyTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, err)
         self.assertLess(time.monotonic() - begin, 5)
         self.assertNotEqual(subprocess.run(['pgrep', '-f', '^sleep 287$'], capture_output=True).returncode, 0)
+
+    def test_the_unit_and_plist_restart_a_run_that_exits_cleanly(self):
+        # an unavailable pair exits 0 after its hourly wait: both supervisors must restart it (Restart=always, KeepAlive true)
+        self.assertIn('Restart=always\n', (self.out / 'unit').read_text())
+        self.assertIs(plistlib.loads((self.out / 'plist').read_bytes())['KeepAlive'], True)
+
+    def test_a_signed_out_claude_is_unavailable_and_checked_again_later(self):
+        # a daemon that says it is not logged in and ends at once: no 30 s restart loop, the hourly recheck as for a
+        # disabled account, and ls says why
+        env, log = self.script_env('loggedout', 'echo "Not logged in \u00b7 Please run /login"; exit 1\n')
+        env['AGENT_GETTY_RECHECK'] = '2'
+        logs = self.home / 'Library/Logs' if sys.platform == 'darwin' else self.out / 'state-loggedout/agent-getty'
+        mark = logs / 'agent-getty-claude-personal.unavailable'
+        self.addCleanup(lambda: mark.unlink(missing_ok=True))
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        begin = time.monotonic()
+        result = subprocess.run(['/bin/bash', str(self.out / 'agent-getty'), 'run', 'claude-personal'], env=env,
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertGreaterEqual(time.monotonic() - begin, 2)
+        self.assertIn('claude-personal: Remote Control is not available: the daemon says it is not logged in', result.stderr)
+        self.assertIn('not logged in', mark.read_text())
+        self.assertIn('claude-personal unavailable: the daemon says it is not logged in', self.listing(env))
+
+    # what Claude 2.1.340 shows on a home that was never set up (the first-run theme picker)
+    FIRST_RUN = 'echo "Let\'s get started."; echo "Choose the text style that looks best with your terminal"\n'
+
+    def test_ls_and_needs_signin_flag_a_pane_on_the_first_run_or_login_screen(self):
+        env, log = self.script_env('signin', self.FIRST_RUN)
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        self.assertTrue(wait_for(lambda: Path(f'{log}.pid').exists()))
+        self.assertTrue(wait_for(lambda: 'claude-personal running (needs sign-in)' in self.listing(env)),
+                        self.listing(env))
+        check = subprocess.run(['/bin/bash', str(self.out / 'agent-getty'), 'needs-signin', 'claude-personal'], env=env)
+        self.assertEqual(check.returncode, 0)
+        # a pair that is not Claude has no such screen
+        check = subprocess.run(['/bin/bash', str(self.out / 'agent-getty'), 'needs-signin', 'codex-work'], env=env,
+                               capture_output=True)
+        self.assertEqual(check.returncode, 2)
+
+    def test_conversation_text_is_not_a_sign_in_screen_but_a_box_border_is(self):
+        # a pane that is not Connected, with lines that only mention the phrases: not flagged. The same words at the
+        # start of a line, in a box, are Claude's own screen.
+        env, log = self.script_env('talk', 'echo "\u25cf The user is not logged in, so let\'s get started"; '
+                                           'echo " \u25cf Please run /login to continue"; echo "> Not logged in"; '
+                                           'echo "\u25cf Let\'s get started later"\n')
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        self.assertTrue(wait_for(lambda: Path(f'{log}.pid').exists()))
+        time.sleep(1)
+        self.assertEqual(self.listing(env).splitlines()[0], 'claude-personal running')
+        env, log = self.script_env('boxed', 'printf "\\342\\224\\202 Let\\342\\200\\231s get started\\n"\n')
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        self.assertTrue(wait_for(lambda: 'claude-personal running (needs sign-in)' in self.listing(env)), self.listing(env))
+
+    def test_a_connected_pane_that_mentions_login_is_not_flagged(self):
+        prompt = 'printf "\\302\\267\\342\\234\\224\\357\\270\\216\\302\\267 Connected \\302\\267 me\\n"; echo "Not logged in"\n'
+        env, log = self.script_env('mention', prompt)
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        self.assertTrue(wait_for(lambda: Path(f'{log}.pid').exists()))
+        time.sleep(1)
+        self.assertEqual(self.listing(env), 'claude-personal running\ncodex-personal stopped\ncodex-work stopped\n')
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'the default socket directory is Linux only')
+    def test_ls_finds_the_unit_s_tmux_directory_without_the_variable_set(self):
+        # from ssh, cron or another shell TMUX_TMPDIR is unset: the script defaults it like the unit (and zshrc) does
+        env, log = self.script_env('tmpdir')
+        runtime = Path(env['TMUX_TMPDIR'])
+        (runtime / 'tmux').mkdir(mode=0o700)
+        env['TMUX_TMPDIR'] = str(runtime / 'tmux')
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        self.assertTrue(wait_for(lambda: Path(f'{log}.pid').exists()))
+        shell = {k: v for k, v in env.items() if k != 'TMUX_TMPDIR'}
+        shell['XDG_RUNTIME_DIR'] = str(runtime)
+        self.assertIn('claude-personal running', self.listing(shell))
+        # attach too (it needs a terminal: only the lookup is checked, so it fails on that, not on a missing session)
+        attach = subprocess.run(['/bin/bash', str(self.out / 'agent-getty'), 'attach', 'claude-personal'], env=shell,
+                                capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertNotIn("can't find session", attach.stderr)
+        self.assertNotIn('no server running', attach.stderr)
+        # without the directory it stays on tmux's own default, as before
+        shell['XDG_RUNTIME_DIR'] = str(runtime / 'nowhere')
+        self.assertIn('claude-personal stopped', self.listing(shell))
+
+    def test_the_prompt_watch_keeps_the_log_capped(self):
+        # a daemon that never connects keeps answer_prompts in charge for up to 10 minutes: the cap must hold meanwhile
+        env, _ = self.script_env('watchcap', 'i=0; while :; do i=$((i + 1)); printf "line %06d %0100d\\n" "$i" 0; sleep 0.05; done\n')
+        env['AGENT_GETTY_LOG_MAX'] = '6000'
+        logs = self.home / 'Library/Logs' if sys.platform == 'darwin' else self.out / 'state-watchcap/agent-getty'
+        old = logs / 'agent-getty-claude-personal-daemon.log.1'
+        self.addCleanup(lambda: old.unlink(missing_ok=True))
+        claude = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, claude)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        self.assertTrue(wait_for(old.exists, timeout=20))
+
+    def test_an_idle_prompt_watch_does_not_poll_every_second(self):
+        # nothing to answer: one capture-pane every 2 s, not every second
+        env, log = self.script_env('idlewatch', 'true\n')
+        bindir = self.out / 'bin-idlewatch'
+        count = self.out / 'captures'
+        count.write_text('')
+        real = shutil.which('tmux')
+        (bindir / 'tmux').write_text(f'#!/bin/bash\n[[ " $* " == *" capture-pane "* ]] && echo x >> {count}\nexec {real} "$@"\n')
+        (bindir / 'tmux').chmod(0o755)
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        self.assertTrue(wait_for(lambda: Path(f'{log}.pid').exists()))
+        time.sleep(1)
+        before = len(count.read_text().split())
+        time.sleep(10)
+        self.assertLessEqual(len(count.read_text().split()) - before, 6)
 
     def test_unknown_pair_is_refused(self):
         env, _ = self.script_env('none')
