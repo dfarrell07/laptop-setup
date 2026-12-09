@@ -12,6 +12,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -990,11 +991,20 @@ class AgentStartTests(unittest.TestCase):
         data.mkdir()
         self.started(dir=data)
         stopping = threading.Thread(target=self.start, args=('stop', 'claude-personal-data-t1'))
-        with open(self.state() / 'lock.flock', 'a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)  # what a run holds from reading trust to recording the session
+        # what a run holds from reading trust to recording the session: a flock on Linux, elsewhere a link naming a live pid
+        if sys.platform.startswith('linux'):
+            lock = open(self.state() / 'lock.flock', 'a')
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            release = lock.close
+        else:
+            (self.state() / 'lock').symlink_to(str(os.getpid()))
+            release = (self.state() / 'lock').unlink
+        try:
             stopping.start()
             time.sleep(3)
             self.assertEqual(self.trusted(state), [str(data)])
+        finally:
+            release()
         stopping.join(timeout=60)
         self.assertEqual(self.trusted(state), [])
 
@@ -1015,6 +1025,13 @@ class AgentStartTests(unittest.TestCase):
         result = self.started(dir=data)
         self.assertNotIn('not trusted', result.stderr)
         self.assertEqual(self.trusted(state), [str(data.parent)])
+
+    def test_a_folder_others_can_write_between_the_start_and_the_trusted_one_is_refused(self):
+        state = self.trust_state()
+        src = self.repo()
+        (src / 'sub').chmod(0o777)
+        self.refused(self.start(*self.run_args(dir=src / 'sub', extra=['--no-worktree'])), 'others can write')
+        self.assertEqual(self.trusted(state), [])
 
     def test_an_untrusted_folder_trust_would_matter_for_is_refused_not_left_asking(self):
         state = self.trust_state()
