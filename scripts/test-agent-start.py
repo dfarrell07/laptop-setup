@@ -891,19 +891,25 @@ class AgentStartTests(unittest.TestCase):
         self.assertNotIn('removed', self.start('stop', 'claude-personal-src-t3').stdout)
         self.assertTrue(wt2.exists())
 
-    def test_trust_is_seeded_for_a_trusted_repos_worktree_and_taken_back_at_stop(self):
+    def trust_state(self):
+        """The trust helper installed and an empty claude/personal state file; returns that file."""
         helper = self.home / '.local/libexec/agent-start/agent-trust.py'
-        helper.parent.mkdir(parents=True)
+        helper.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / 'roles/common/files/agent-trust.py', helper)
         # a python3 on PATH that cannot run it: the rendered interpreter is used
         (self.bin / 'python3').write_text('#!/bin/sh\nexit 1\n')
         (self.bin / 'python3').chmod(0o755)
         state = self.out / 'homes/claude/.claude.json'
         state.write_text('{"projects": {}}\n')
+        return state
+
+    def trusted(self, state):
+        return sorted(path for path, entry in json.loads(state.read_text())['projects'].items()
+                      if entry.get('hasTrustDialogAccepted'))
+
+    def test_trust_is_seeded_for_a_trusted_repos_worktree_and_taken_back_at_stop(self):
+        state = self.trust_state()
         src = self.repo()
-        result = self.started(dir=src)
-        self.assertIn(f'note: {src} is not trusted', result.stderr)
-        self.assertEqual(json.loads(state.read_text())['projects'], {})
         state.write_text(json.dumps({'projects': {str(src): {'hasTrustDialogAccepted': True}}}))
         result = self.started(dir=src, name='t2')
         self.assertNotIn('not trusted', result.stderr)
@@ -911,6 +917,61 @@ class AgentStartTests(unittest.TestCase):
         self.assertTrue(json.loads(state.read_text())['projects'][wt]['hasTrustDialogAccepted'])
         self.start('stop', 'claude-personal-src-t2')
         self.assertEqual(list(json.loads(state.read_text())['projects']), [str(src)])
+
+    def test_a_folder_with_nothing_to_switch_on_is_trusted_for_the_session_only(self):
+        state = self.trust_state()
+        data = self.work / 'data'
+        data.mkdir()
+        result = self.started(dir=data)
+        self.assertNotIn('not trusted', result.stderr)
+        self.assertEqual(self.trusted(state), [str(data)])
+        self.start('stop', 'claude-personal-data-t1')
+        self.assertEqual(self.trusted(state), [])
+
+    def test_a_repository_without_agent_files_starts_in_a_trusted_worktree_or_in_place(self):
+        state = self.trust_state()
+        src = self.repo()
+        self.started(dir=src)
+        self.assertEqual(self.trusted(state), [str(self.worktree('claude-personal-src-t1'))])
+        self.start('stop', 'claude-personal-src-t1')
+        self.started(dir=src / 'sub', name='t2', extra=['--no-worktree'])
+        self.assertEqual(self.trusted(state), [str(src)])  # claude keys a repository by its root
+        self.start('stop', 'claude-personal-sub-t2')
+        self.assertEqual(self.trusted(state), [])
+
+    def test_a_plain_folder_under_a_trusted_one_needs_nothing(self):
+        state = self.trust_state()
+        data = self.work / 'trusted/data'
+        data.mkdir(parents=True)
+        (data / 'CLAUDE.md').write_text('x\n')
+        state.write_text(json.dumps({'projects': {str(data.parent): {'hasTrustDialogAccepted': True}}}))
+        result = self.started(dir=data)
+        self.assertNotIn('not trusted', result.stderr)
+        self.assertEqual(self.trusted(state), [str(data.parent)])
+
+    def test_an_untrusted_folder_trust_would_matter_for_is_refused_not_left_asking(self):
+        state = self.trust_state()
+        for name in ('CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', '.mcp.json', '.claude', '.codex', '.gemini'):
+            data = self.work / f'has{name}'
+            data.mkdir()
+            (data / name).write_text('x\n')
+            self.refused(self.start(*self.run_args(dir=data)), f'{data / name}')
+        open_to_all = self.work / 'shared'
+        open_to_all.mkdir()
+        open_to_all.chmod(0o777)
+        self.refused(self.start(*self.run_args(dir=open_to_all)), 'others can write')
+        src = self.repo()
+        (src / 'sub/.claude').mkdir()
+        self.refused(self.start(*self.run_args(dir=src / 'sub', extra=['--no-worktree'])), 'sub/.claude')
+        (src / 'CLAUDE.md').write_text('x\n')
+        git('add', 'CLAUDE.md', cwd=src)
+        git('commit', '-qm', 'two', cwd=src)
+        self.refused(self.start(*self.run_args(dir=src, extra=['--here'])), 'CLAUDE.md')
+        self.assertEqual(self.trusted(state), [])
+        self.assertEqual(self.sessions(), [])
+        self.assertEqual(list((self.state() / 'worktrees').iterdir()), [])
+        listed = subprocess.run(['git', '-C', str(src), 'worktree', 'list'], capture_output=True, text=True, check=True)
+        self.assertEqual(len(listed.stdout.splitlines()), 1, listed.stdout)
 
     # --- list, status, stop, reap ---
 
