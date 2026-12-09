@@ -548,8 +548,10 @@ else
   _acli_locked=false
   if [[ -n "$_acli_bin" && -f "$HOME/.config/laptop-setup/acli-token-configured" ]]; then
     if $IS_LINUX; then
-      [[ $(${_timeout_bin:+"$_timeout_bin" 10} busctl --user get-property org.freedesktop.secrets \
-        /org/freedesktop/secrets/collection/login org.freedesktop.Secret.Collection Locked 2>/dev/null) != "b true" ]] \
+      # GetAll, not Get: a new connection's first Get can abort gnome-keyring 50 (docs/logins.md).
+      [[ $(${_timeout_bin:+"$_timeout_bin" 10} busctl --user call org.freedesktop.secrets \
+        /org/freedesktop/secrets/collection/login org.freedesktop.DBus.Properties GetAll s \
+        org.freedesktop.Secret.Collection 2>/dev/null) != *'"Locked" b true'* ]] \
         || _acli_locked=true
     else
       _acli_rc=0
@@ -875,11 +877,13 @@ else
   if $IS_LINUX; then
     # gh's Secret Service library can open an unlock dialog with stdin closed. Read only Locked.
     _gh_keyring="unknown"
-    _gh_lock=$(exec_cmd ${_timeout_bin:+"$_timeout_bin" 10} busctl --user get-property org.freedesktop.secrets \
-      /org/freedesktop/secrets/aliases/default org.freedesktop.Secret.Collection Locked 2>/dev/null) || _gh_lock=""
+    # GetAll, not Get: a new connection's first Get can abort gnome-keyring 50 (docs/logins.md).
+    _gh_lock=$(exec_cmd ${_timeout_bin:+"$_timeout_bin" 10} busctl --user call org.freedesktop.secrets \
+      /org/freedesktop/secrets/aliases/default org.freedesktop.DBus.Properties GetAll s \
+      org.freedesktop.Secret.Collection 2>/dev/null) || _gh_lock=""
     case "$_gh_lock" in
-      "b true") _gh_keyring="locked" ;;
-      "b false") _gh_keyring="unlocked" ;;
+      *'"Locked" b true'*) _gh_keyring="locked" ;;
+      *'"Locked" b false'*) _gh_keyring="unlocked" ;;
       *)
         _gh_lock=$(exec_cmd ${_timeout_bin:+"$_timeout_bin" 10} gdbus call --session --dest org.freedesktop.secrets \
           --object-path /org/freedesktop/secrets/aliases/default --method org.freedesktop.DBus.Properties.Get \

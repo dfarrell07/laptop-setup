@@ -13,6 +13,11 @@ ROOT = Path(__file__).resolve().parents[1]
 GUARD = ROOT / 'roles/dotfiles/files/acli-session-guard'
 
 
+# GetAll replies, as busctl prints them: a Get as a new connection's first message can abort gnome-keyring 50.
+UNLOCKED = "echo 'a{sv} 1 \"Locked\" b false'"
+LOCKED = "echo 'a{sv} 1 \"Locked\" b true'"
+
+
 @unittest.skipUnless(sys.platform == 'linux', 'the wrapper is installed on Linux only')
 class AcliSessionGuard(unittest.TestCase):
     def setUp(self):
@@ -28,7 +33,7 @@ class AcliSessionGuard(unittest.TestCase):
         self.guard.write_text(text.replace(choose, f'\nreal={real}\n'))
         self.runtime = self.home / 'run'
         self.runtime.mkdir()
-        self.busctl('echo "b false"')
+        self.busctl(UNLOCKED)
 
     def script(self, path, body):
         path.write_text(f'#!/bin/sh\n{body}\n')
@@ -66,7 +71,7 @@ class AcliSessionGuard(unittest.TestCase):
         self.assertIn('bus=none', result.stdout)
 
     def test_locked_keyring_fails_with_the_reason(self):
-        self.busctl('echo "b true"')
+        self.busctl(LOCKED)
         for args in (('jira', 'workitem', 'view', 'X-1'), ('jira', 'auth', 'status'), ('jira', 'workitem', 'comment', 'list')):
             result = self.run_acli(*args)
             self.assertEqual(result.returncode, 1, args)
@@ -75,7 +80,7 @@ class AcliSessionGuard(unittest.TestCase):
             self.assertIn('not an expired token', result.stderr)
 
     def test_locked_keyring_at_a_terminal_reaches_the_real_acli(self):
-        self.busctl('echo "b true"')
+        self.busctl(LOCKED)
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
@@ -84,7 +89,7 @@ class AcliSessionGuard(unittest.TestCase):
         self.assertTrue(result.stdout.startswith('real acli:'), result.stdout)
 
     def test_unlocked_or_unknown_keyring_passes_arguments_through(self):
-        for body in ('echo "b false"', 'exit 1', 'echo garbage'):
+        for body in (UNLOCKED, 'exit 1', 'echo garbage'):
             self.busctl(body)
             result = self.run_acli('jira', 'workitem', 'create', '--summary', 'two words')
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -92,14 +97,15 @@ class AcliSessionGuard(unittest.TestCase):
             self.assertEqual(result.stderr, '')
 
     def test_lock_query_reads_only_the_lock_flag(self):
-        self.busctl('echo "$@" >"$HOME/query"; echo "b false"')
+        self.busctl('echo "$@" >"$HOME/query"; ' + UNLOCKED)
         self.run_acli('jira', 'workitem', 'view', 'X-1')
         query = (self.home / 'query').read_text()
-        self.assertTrue(query.startswith('--user get-property '), query)
-        self.assertTrue(query.rstrip().endswith('Locked'), query)
+        self.assertTrue(query.startswith('--user call '), query)
+        self.assertIn(' GetAll ', query)
+        self.assertNotIn('get-property', query)
 
     def test_token_free_commands_and_login_pass_while_locked(self):
-        self.busctl('echo "b true"')
+        self.busctl(LOCKED)
         for args in ((), ('--version',), ('help',), ('jira', '--help'), ('jira', 'auth', 'login', '--web'),
                      ('jira', 'auth', 'logout'), ('jira', 'workitem', 'view', '--help')):
             result = self.run_acli(*args)

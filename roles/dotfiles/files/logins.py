@@ -140,8 +140,10 @@ def require_unlocked_github_keyring(run):
         return
     collection = '/org/freedesktop/secrets/aliases/default'
     interface = 'org.freedesktop.Secret.Collection'
-    queries = [(['busctl', '--user', 'get-property', 'org.freedesktop.secrets', collection, interface, 'Locked'],
-                'b false', 'b true'),
+    # GetAll, not Get: a new connection's first Get can abort gnome-keyring 50 (docs/logins.md). gdbus introspects
+    # first, so its Get is never the first message.
+    queries = [(['busctl', '--user', 'call', 'org.freedesktop.secrets', collection, 'org.freedesktop.DBus.Properties',
+                 'GetAll', 's', interface], '"Locked" b false', '"Locked" b true'),
                (['gdbus', 'call', '--session', '--dest', 'org.freedesktop.secrets', '--object-path', collection,
                  '--method', 'org.freedesktop.DBus.Properties.Get', interface, 'Locked'], '(<false>,)', '(<true>,)')]
     for argv, unlocked, locked in queries:
@@ -152,9 +154,9 @@ def require_unlocked_github_keyring(run):
         except ProbeUnknown:
             continue
         if rc == 0:
-            if output.strip() == locked:
+            if locked in output:
                 raise ProbeUnknown('keyring locked')
-            if output.strip() == unlocked:
+            if unlocked in output:
                 return
     # Never let an inconclusive check fall through to a client's Unlock/Prompt calls.
     raise ProbeUnknown('keyring status unavailable')

@@ -13,6 +13,11 @@ ROOT = Path(__file__).resolve().parents[1]
 GUARD = ROOT / 'roles/dotfiles/files/gh-keyring-guard'
 
 
+# GetAll replies, as busctl prints them: a Get as a new connection's first message can abort gnome-keyring 50.
+UNLOCKED = "echo 'a{sv} 1 \"Locked\" b false'"
+LOCKED = "echo 'a{sv} 1 \"Locked\" b true'"
+
+
 @unittest.skipUnless(sys.platform == 'linux', 'the wrapper is installed on Linux only')
 class GhKeyringGuard(unittest.TestCase):
     def setUp(self):
@@ -26,7 +31,7 @@ class GhKeyringGuard(unittest.TestCase):
         self.assertIn(choose, text)
         self.guard = self.home / 'gh'
         self.guard.write_text(text.replace(choose, f'\nreal={real}\n'))
-        self.busctl('echo "b true"')
+        self.busctl(LOCKED)
 
     def script(self, path, body):
         path.write_text(f'#!/bin/sh\n{body}\n')
@@ -53,7 +58,7 @@ class GhKeyringGuard(unittest.TestCase):
             self.assertIn("do not run 'gh auth login'", result.stderr)
 
     def test_unlocked_or_unknown_keyring_passes_arguments_through(self):
-        for body in ('echo "b false"', 'exit 1', 'echo garbage'):
+        for body in (UNLOCKED, 'exit 1', 'echo garbage'):
             self.busctl(body)
             result = self.run_gh('pr', 'create', '--title', 'two words')
             self.assert_passed(result)
@@ -61,11 +66,22 @@ class GhKeyringGuard(unittest.TestCase):
             self.assertEqual(result.stderr, '')
 
     def test_lock_query_reads_only_the_lock_flag(self):
-        self.busctl('echo "$@" >"$HOME/query"; echo "b false"')
+        self.busctl('echo "$@" >"$HOME/query"; ' + UNLOCKED)
         self.assert_passed(self.run_gh('api', 'user'))
         query = (self.home / 'query').read_text()
-        self.assertTrue(query.startswith('--user get-property '), query)
-        self.assertTrue(query.rstrip().endswith('Locked'), query)
+        self.assertTrue(query.startswith('--user call '), query)
+        self.assertIn(' GetAll ', query)
+        self.assertNotIn('get-property', query)
+
+    def test_no_probe_sends_a_property_get_as_the_first_message(self):
+        # gnome-keyring 50 aborts on a new connection's first Properties.Get (docs/logins.md): probes use GetAll.
+        root = ROOT
+        probes = [GUARD.parent / 'acli-session-guard', GUARD.parent / 'keyring-ctl', GUARD.parent / 'logins.py',
+                  root / 'scripts/smoke-test.sh', root / 'roles/claude/tasks/acli.yml']
+        for path in probes:
+            for number, line in enumerate(path.read_text().splitlines(), 1):
+                if 'get-property' in line and not line.lstrip().startswith('#'):
+                    self.fail(f'{path.name}:{number}: {line.strip()}')
 
     def test_token_free_commands_pass(self):
         for args in ((), ('--version',), ('help', 'pr'), ('auth', 'login', '--web'), ('auth', 'logout'),
@@ -75,9 +91,9 @@ class GhKeyringGuard(unittest.TestCase):
         self.assertEqual(self.run_gh('auth', 'status', '-h', 'github.com').returncode, 1)
 
     def test_login_collection_wins_over_the_default_one(self):
-        self.busctl('case "$*" in *collection/login*) echo "b false";; *) echo "b true";; esac')
+        self.busctl('case "$*" in *collection/login*) ' + UNLOCKED + ';; *) ' + LOCKED + ';; esac')
         self.assert_passed(self.run_gh('api', 'user'))
-        self.busctl('case "$*" in *collection/login*) exit 1;; *) echo "b true";; esac')
+        self.busctl('case "$*" in *collection/login*) exit 1;; *) ' + LOCKED + ';; esac')
         self.assertEqual(self.run_gh('api', 'user').returncode, 1)
 
     def test_environment_token_passes(self):

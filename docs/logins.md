@@ -102,10 +102,18 @@ This applies to plain `logins`, status files and smoke checks; macOS Keychain ch
 
 ## Locked keyring after a crash
 
-Cause (found 2026-12-09): gnome-keyring 50.0 aborts now and then (`SIGABRT` in a GDBus property read whose client had
-already gone; `coredumpctl list gnome-keyring-daemon`). D-Bus starts a replacement at once, but only PAM can hand it the
-login password, so the login keyring stays locked until someone types that password at the console. Meanwhile `gh`,
-`acli` and the checks above fail. No upstream fix exists yet and no update is pending.
+Cause (found 2026-12-09): gnome-keyring 50.0 aborts (`SIGABRT`, `coredumpctl list gnome-keyring-daemon`; journal:
+`gkd_secret_service_get_pkcs11_session: assertion 'client' failed`, then a GLib-GIO `error != NULL` assertion). A new
+D-Bus connection whose first message is `Properties.Get` races the daemon's registration of that client; when the
+property read wins, the getter returns NULL without an error and GLib aborts (upstream gnome-keyring issues 190, 194,
+195, 203 and 206; fixes unmerged, no newer Fedora package). Our own probes were the trigger: every `gh` call, `acli`
+guard, `keyring-ctl`, `make logins` and smoke check ran `busctl get-property ... Locked`, and several agent sessions
+polled `gh` every ~20 s. Reproduced on the ThinkPad: 400 `get-property` calls (8 in parallel) killed the daemon with
+the same signature; 1600 `Properties.GetAll` calls (parallelism 8 and 16) did not, because `GetAll` skips a NULL getter.
+So every probe now uses `Properties.GetAll` and matches `"Locked" b true|false` (never `get-property`; a test keeps
+it so). `gh`'s own Secret Service calls are not ours to change. D-Bus starts a replacement at once, but only PAM can
+hand it the login password, so the login keyring stays locked until someone types that password at the console.
+Meanwhile `gh`, `acli` and the checks above fail.
 
 `gh` now says so and fails fast (agents stop instead of retrying). To get unlocked without the console:
 
