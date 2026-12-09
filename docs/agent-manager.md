@@ -81,10 +81,10 @@ user can set the variables, fake the parent (`exec -a`), copy the script or reco
 ## One-time steps
 
 1. Add `claude/manager` to `agent_getty_pairs` in `config.yml`, then `make apply CHUNK=agents NOSUDO=1`.
-2. Sign the manager home in: `agent-getty attach claude-manager`, pick a theme if asked, run `/login` with the
-   personal claude.ai account (Remote Control needs claude.ai), then detach (C-b d). Restart the pair once
-   (`systemctl --user restart agent-getty@claude-manager`; macOS: `launchctl kickstart -k
-   gui/$(id -u)/com.<user>.claude-getty-claude-manager`).
+2. Sign the manager home in with the personal claude.ai account (Remote Control needs claude.ai): after
+   `make apply CHUNK=dotfiles NOSUDO=1`, `make logins` lists `claude-manager` while it is signed out, and
+   `make relogin` signs it in (browser) and restarts the pair. The apply seeds the home past Claude's first-run
+   screens.
 3. In the Claude app's session list, and to other sessions, the manager is `<host>-manager` (for example
    `macmini-manager`). Restarts continue the same conversation under that name.
 

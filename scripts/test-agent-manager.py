@@ -743,6 +743,15 @@ class RoleAndSmokeTests(unittest.TestCase):
             self.assertIs(settings['isolatePeerMachines'], True)
             self.assertNotIn('Bash(agent-manager start:*)', settings['permissions']['deny'])
             self.assertIn('Read(~/.claude/**)', settings['permissions']['deny'])  # the owner's home
+            # no first-run screens: the unattended pane would sit on the theme picker
+            state = home / '.claude-manager/.claude.json'
+            self.assertEqual(json.loads(state.read_text()), {'hasCompletedOnboarding': True, 'theme': 'auto'})
+            self.assertEqual(state.stat().st_mode & 0o777, 0o600)
+            # a state file from an earlier start keeps its keys and the owner's theme
+            state.write_text('{"theme": "dark", "projects": {}}')
+            self.assertEqual(self.run_role(home).returncode, 0)
+            self.assertEqual(json.loads(state.read_text()),
+                             {'theme': 'dark', 'projects': {}, 'hasCompletedOnboarding': True})
             sums = (home / '.local/state/agent-manager/files.sha256').read_text().splitlines()
             self.assertEqual([line.split('  ', 1)[1] for line in sums],
                              [str(mgr / 'CLAUDE.md'), str(mgr / '.claude/settings.local.json')])
