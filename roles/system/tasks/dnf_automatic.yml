@@ -115,6 +115,55 @@
     - not system_is_container
   notify: Restart dnf-automatic timer
 
+# --- CSB Fedora: keep dnf-automatic and IT's csb-cron playbook off the dnf lock together ---
+# IT's playbook runs `systemctl daemon-reload` every pass. A reload re-rolls a timer's RandomizedDelaySec, so a pass
+# between 06:00 and 07:00 could start dnf-automatic mid-run; IT's dnf task waits 30 s for the lock, fails, and the bar
+# shows CSB FAIL until the next pass (seen 2026-12-09). FixedRandomDelay keeps the offset across reloads, and the wait
+# below holds dnf-automatic while csb-cron runs. The reverse overlap (csb-cron starting inside dnf-automatic's short
+# run) is left alone: IT's unit is not ours to change, and its next pass about four hours later clears it.
+- name: Keep dnf-automatic off IT's csb-cron run
+  when:
+    - is_dnf
+    - csb_detected | default(false) | bool
+    - not system_is_container
+  block:
+    - name: Ensure the dnf-automatic timer and service drop-in directories exist
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ item }}.d"
+        state: directory
+        mode: "0755"
+      loop:
+        - "{{ _dnf_auto_svc | replace('.service', '.timer') }}"
+        - "{{ _dnf_auto_svc }}"
+
+    - name: Fix the dnf-automatic timer's random delay across daemon-reload
+      ansible.builtin.copy:
+        content: |
+          # {{ ansible_managed }}
+          # Without this every daemon-reload (IT's csb-cron runs one each pass) re-rolls the delay and can fire the
+          # timer at once. The offset is stable per machine.
+          [Timer]
+          FixedRandomDelay=true
+        dest: "/etc/systemd/system/{{ _dnf_auto_svc | replace('.service', '.timer') }}.d/fixed-random-delay.conf"
+        mode: "0644"
+      notify: Restart dnf-automatic timer
+
+    - name: Hold dnf-automatic while csb-cron runs
+      ansible.builtin.copy:
+        # yamllint disable rule:line-length
+        content: |
+          # {{ ansible_managed }}
+          # IT's csb-cron playbook installs packages with a 30 s dnf lock wait and fails its pass if dnf-automatic holds
+          # the lock. Wait (at most 15 minutes, then run anyway) while it is starting or running. '-' keeps this advisory.
+          # Named 00- so it runs before aide-update.conf stamps the start: IT's own package writes during the wait
+          # must not count as this run's transaction.
+          [Service]
+          ExecStartPre=-/usr/bin/bash -c 'for i in $$(seq 180); do case "$$(systemctl show -P ActiveState csb-cron.service)" in activating|active|reloading|deactivating) sleep 5;; *) exit 0;; esac; done'
+        # yamllint enable rule:line-length
+        dest: "/etc/systemd/system/{{ _dnf_auto_svc }}.d/00-wait-for-csb-cron.conf"
+        mode: "0644"
+      notify: Restart dnf-automatic timer
+
 # --- Flatpak: daily update of system apps and runtimes (no reboot involved) ---
 - name: Check for Flatpak
   ansible.builtin.stat:
