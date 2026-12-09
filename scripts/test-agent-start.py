@@ -1566,9 +1566,14 @@ runpy.run_path(real, run_name='__main__')
                                 env=self.env(AGENT_START_SETTLE='20', AGENT_START_LOCK_WAIT='3'), cwd=self.work,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertTrue(wait_for(lambda: (self.state() / S / 'launched').exists()))
-        lock = open(self.state() / 'lock.flock', 'a')  # run has let go of it by now
-        self.addCleanup(lock.close)
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        # run has let go of its lock by now: a flock on Linux, elsewhere a link naming a live pid
+        if sys.platform.startswith('linux'):
+            lock = open(self.state() / 'lock.flock', 'a')
+            self.addCleanup(lock.close)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        else:
+            (self.state() / 'lock').symlink_to(str(os.getpid()))
+            self.addCleanup((self.state() / 'lock').unlink, missing_ok=True)
         out, err = proc.communicate(timeout=60)
         self.assertEqual(proc.returncode, 3, err)
         self.assertIn('logged out or out of quota', err)
