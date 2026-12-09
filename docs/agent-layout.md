@@ -57,7 +57,9 @@ that process's working directory (a viewer's: its tmux pane's):
 2. else the main checkout of its git repository (`git rev-parse --git-common-dir`, so agent-start and `--worktree`
    worktrees join their repository), named by its folder;
 3. else a folder directly under `~/src` (`~/src/submariner-io`);
-4. else none: the window is not managed (a session in `~` stays where it is).
+4. else none: the window is not managed (a session in `~` stays where it is). The exception is the viewer of an
+   agent-start session outside every project, which goes to a project named `agent-start` (workspace `N:agent-start`)
+   rather than stay on whichever workspace had focus.
 
 Two repositories with the same folder name share a project; a `projects` entry tells them apart. A folder name that is
 not a valid project name (letters, digits, `.`, `_`, `-`, at most 24) is logged and needs a `projects` entry.
@@ -101,18 +103,51 @@ new): run `agent-layout tidy` once to adopt a running desktop. Then it listens t
 - **A new agent-start session** (polled every 5 s from agent-start's tmux socket; `open_started`, default on): a
   viewer opens, `<terminal> --title "agent: <session>"` running `agent-start attach <session>`. Closing the viewer
   only detaches, and the daemon does not reopen it (the sessions it has seen are in
-  `~/.local/state/agent-layout/viewers.json`); `agent-layout tidy` or `agent-start attach` does.
+  `~/.local/state/agent-layout/viewers.json`); `agent-layout tidy` or `agent-layout show <session>` does. (A bare
+  `agent-start attach` attaches in the terminal you run it in and does not involve agent-layout.) No viewer opens for
+  a session a terminal on this screen is already attached to (`tmux list-clients`; a client under sshd or mosh does
+  not count), and one whose terminal did not start is not recorded as seen, so the next poll retries it.
 - Moves, resizes, layout and focus changes are ignored, so manual adjustments stick.
 
 Commands:
 
 - `agent-layout tidy [WORKSPACE]` (`$mod+Shift+t`): place every agent and named browser now, tab every plain terminal
   of a project workspace behind its first agent, and open what is missing (a shell per project workspace, a viewer
-  per agent-start session).
+  per agent-start session that is not hidden).
+- `agent-layout show <session>`: open a viewer for one agent-start session, placed like an automatic one (the daemon
+  places it; without a daemon, the command does). Names the running sessions when the name is wrong; does nothing if the
+  session already shows in a terminal.
+- `agent-layout hide <session>`: close that session's viewer window. This only detaches: the tmux session and its agent
+  keep running. The session is recorded as hidden (`~/.local/state/agent-layout/background.json`, and as seen), so
+  neither the daemon nor `tidy` opens a viewer for it until `show`.
 - `agent-layout status`: agents by workspace and project, with busy or idle from `claude agents --json`.
 - `agent-layout pause | resume | toggle` (`$mod+Shift+a` toggles): while paused nothing moves.
 
+Without a reachable sway or i3 (no compositor, a stale `SWAYSOCK` in a long-lived shell), the commands print one line
+and exit 1.
+
 Log: `~/.local/state/agent-layout/agent-layout.log` (1 MB, one rotation).
+
+### Window and background
+
+An agent-start session is the only agent that can leave the screen and come back, because it lives in tmux: an
+interactive agent started in a plain terminal is its window, and closing it ends the agent.
+
+| Move | How |
+| --- | --- |
+| background to window (automatic) | a new agent-start session gets a viewer within 5 s |
+| background to window (on demand) | `agent-layout show <session>` (one session), `agent-layout tidy` (every session not hidden) |
+| window to background | `agent-layout hide <session>`; closing the viewer by hand also detaches, but only `hide` stops `tidy` reopening |
+| list the sessions | `agent-layout status` (`(agent-start <session>)` on shown ones), `agent-start list` |
+
+Suggested bindings, for your own sway/i3 config (the generated one has none), for a session you use often:
+
+```text
+bindsym $mod+Ctrl+s exec ~/.local/bin/agent-layout show <session>
+bindsym $mod+Ctrl+h exec ~/.local/bin/agent-layout hide <session>
+```
+
+Or a launcher that lists the sessions (`agent-start list`) and runs `show` or `hide` on the pick.
 
 ## Configuration
 
@@ -157,12 +192,14 @@ agent-layout starts no sessions; it has two commands besides `check-config`:
   folder, which is the agent's while it runs in front), with busy or idle from `claude agents --json`. `(open)` marks a
   session a terminal on this screen is attached to (a client under sshd or mosh does not count). Other tmux servers,
   such as agent-getty's `-L` sockets, are not read.
-- `agent-layout show <project>`: one window of the layout's terminal (Terminal.app unless `terminal` says ghostty or
-  alacritty) per agent session of the project, attached with `tmux attach-session -t =<name>` (agent-start sessions:
-  `agent-start attach <name>`) and titled `agent: <name>`. With AeroSpace installed and a pinned `workspace` for the
-  project, each new window moves to that workspace; otherwise it opens where macOS puts it. A session already open in
-  a local terminal is named, not opened again. Names are passed as arguments, never spliced into AppleScript or a
-  shell line (Terminal.app gets a quoted command line as an argument of a fixed script), and a session whose name has
-  other characters than letters, digits and `._@%+,=-` is listed but not opened.
+- `agent-layout show <project>` (a project here, not a session): one window of the layout's terminal (Terminal.app
+  unless `terminal` says ghostty or alacritty) per agent session of the project, attached with
+  `tmux attach-session -t =<name>` (agent-start sessions: `agent-start attach <name>`) and titled `agent: <name>`.
+  With AeroSpace installed and a pinned `workspace` for the project, each new window moves to that workspace;
+  otherwise it opens where macOS puts it. A session already open in a local terminal is named, not opened again.
+  Names are passed as arguments, never spliced into AppleScript or a shell line (Terminal.app gets a quoted command
+  line as an argument of a fixed script), and a session whose name has other characters than letters, digits and
+  `._@%+,=-` is listed but not opened.
 
-Detaching (`C-b d`) or closing the window leaves the session running.
+Detaching (`C-b d`) or closing the window leaves the session running; `show <project>` opens the windows again. There is
+no `hide` on macOS: closing a window is the way back to the background.

@@ -51,6 +51,8 @@ BROWSER_SUFFIX = re.compile(r" [-—] (Google Chrome|Chromium|Mozilla Firefox)$"
 VIEWER = "agent: "
 SHELL_TITLE = VIEWER + "shell "
 GROUP_MARK = "_al_group_"  # on the tab groups agent-layout formed
+SESSION_PROJECT = "agent-start"  # the project of a viewer whose session runs outside every project
+BACKGROUND = "background.json"   # sessions hidden on purpose (`hide`): tidy leaves them without a window
 HOME = Path.home()
 STATE_DIR = HOME / ".local/state/agent-layout"
 START_SOCKET = HOME / ".local/state/agent-start/tmux.sock"
@@ -502,7 +504,8 @@ class Layout:
         if title.startswith(VIEWER) and title[len(VIEWER):] in self.sessions:
             folder, created = self.sessions[title[len(VIEWER):]]
             project, root = self.projects.root_of(folder)
-            return {"kind": "agent" if project else "other", "project": project, "root": root, "order": created,
+            # a session outside every project still gets a workspace, rather than the one that had focus
+            return {"kind": "agent", "project": project or SESSION_PROJECT, "root": root, "order": created,
                     "session": title[len(VIEWER):]}
         pid = w["pid"] or (x_pid(w["xid"]) if w["app"] in TERMINAL_APPS else None)
         if pid and w["app"] in TERMINAL_APPS:
@@ -702,23 +705,96 @@ class Layout:
         return True
 
     def open_viewer(self, name):
-        spawn(TERMINALS[self.config["terminal"]]["run"](VIEWER + name,
-                                                        [str(HOME / ".local/bin/agent-start"), "attach", name]))
+        """True when the terminal started."""
+        return spawn(TERMINALS[self.config["terminal"]]["run"](
+            VIEWER + name, [str(HOME / ".local/bin/agent-start"), "attach", name])) is not None
+
+    def shown_sessions(self, m):
+        """Sessions already on this screen: a viewer window of ours, or a local terminal attached to them."""
+        return {w.get("session") for w in m.windows.values()} | local_client_sessions(START_SOCKET, self.procs)
+
+    def session_key(self, name):
+        return f"{name}@{self.sessions[name][1]}"
+
+    def live_keys(self):
+        return {f"{n}@{c}" for n, (_, c) in self.sessions.items()}
 
     def new_sessions(self, seen):
         """A viewer for each agent-start session not seen before; returns the seen set, pruned to live sessions.
-        A viewer Daniel closes is not reopened: only `tidy` opens one for every live session."""
+        A viewer Daniel closes is not reopened: only `tidy` or `show` opens one again. A viewer that did not start
+        stays out of the set, so the next poll retries it."""
+        failed = set()
         if self.config["open_started"]:
-            shown = {w.get("session") for w in self.model().windows.values()}
-            for name, (_, created) in self.sessions.items():
-                if f"{name}@{created}" not in seen and name not in shown:
-                    self.open_viewer(name)
-        live = {f"{n}@{c}" for n, (_, c) in self.sessions.items()}
-        return (seen | live) & live
+            shown = self.shown_sessions(self.model())
+            for name in self.sessions:
+                if self.session_key(name) not in seen and name not in shown and not self.open_viewer(name):
+                    failed.add(self.session_key(name))
+        live = self.live_keys()
+        return ((seen | live) & live) - failed
+
+    def set_background(self, name, hidden):
+        """Record a session as hidden on purpose (tidy leaves it) or not; hidden also counts as seen, which keeps
+        the daemon from opening a viewer for it."""
+        key, live = self.session_key(name), self.live_keys()
+        background = load_seen(BACKGROUND)
+        save_seen(((background | {key}) if hidden else (background - {key})) & live, BACKGROUND)
+        if hidden:
+            seen = load_seen()
+            if not (STATE_DIR / "viewers.json").exists():
+                seen |= live  # else a daemon's first run would count every other live session as new
+            save_seen(seen | {key})
+
+    def _known_session(self, name):
+        if not self.refresh_sessions():
+            print("agent-layout: tmux did not answer", file=sys.stderr)
+            return False
+        if name not in self.sessions:
+            print(f"agent-layout: no agent-start session {printable(name)}; running: "
+                  + (", ".join(printable(n) for n in sorted(self.sessions)) or "none"), file=sys.stderr)
+            return False
+        return True
+
+    def show_viewer(self, name):
+        """Open a viewer window for one session (background -> window), placed like an automatic one."""
+        if not self._known_session(name):
+            return 1
+        self.set_background(name, False)
+        if name in self.shown_sessions(self.model()):
+            print(f"{printable(name)}: already open in a terminal")
+            return 0
+        if not self.open_viewer(name):
+            print(f"agent-layout: could not start {self.config['terminal']}", file=sys.stderr)
+            return 1
+        if not daemon_running():  # the daemon places a new window itself; without one, do it here
+            for _ in range(25):
+                time.sleep(0.2)
+                w = next((x for x in self.model().windows.values() if x.get("session") == name), None)
+                if w:
+                    self.place_agent(w["id"], follow=False)
+                    break
+        print(f"{printable(name)}: opened")
+        return 0
+
+    def hide_viewer(self, name):
+        """Close a session's viewer window (window -> background): the session keeps running, and neither the
+        daemon nor `tidy` opens a viewer for it until `show`."""
+        if not self._known_session(name):
+            return 1
+        self.set_background(name, True)
+        m = self.model()
+        viewers = [w["id"] for w in m.windows.values() if w["title"] == VIEWER + name]
+        others = name in local_client_sessions(START_SOCKET, self.procs)
+        for wid in viewers:
+            self.ipc.run(f"[con_id={wid}] kill")
+        print(f"{printable(name)}: in the background" + (f", {len(viewers)} viewer window closed" if viewers else ""))
+        if others and not viewers:
+            print("it is also attached in a terminal agent-layout did not open: detach there (C-b d)")
+        return 0
 
     def tidy(self, ws=None):
         """Place every agent (of one workspace's project, or all), gather named browsers, tab every shell behind
-        its first agent, and open what is missing: a shell per project workspace, a viewer per agent-start session.
+        its first agent, and open what is missing: a shell per project workspace, a viewer per agent-start session
+        that is not hidden (`hide`).
         This is the only thing that rearranges windows that are already placed."""
         self.refresh_sessions()
         m = self.model()
@@ -741,9 +817,10 @@ class Layout:
                     x["kind"] == "shell" and x["workspace"] == name for x in m.windows.values()):
                 self.open_shell(p, agents[0].get("root"))
         if self.config["open_started"] and ws is None:
-            shown = {w.get("session") for w in self.model().windows.values()}
+            shown = self.shown_sessions(self.model())
+            background = load_seen(BACKGROUND)
             for name in self.sessions:
-                if name not in shown:
+                if name not in shown and self.session_key(name) not in background:
                     self.open_viewer(name)
 
 
@@ -753,18 +830,18 @@ def paused():
     return (STATE_DIR / "paused").exists()
 
 
-def load_seen():
+def load_seen(name="viewers.json"):
     try:
-        return set(json.loads((STATE_DIR / "viewers.json").read_text()))
+        return set(json.loads((STATE_DIR / name).read_text()))
     except (OSError, ValueError, TypeError):
         return set()
 
 
-def save_seen(seen):
+def save_seen(seen, name="viewers.json"):
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = STATE_DIR / "viewers.json.tmp"
+    tmp = STATE_DIR / (name + ".tmp")
     tmp.write_text(json.dumps(sorted(seen)))
-    tmp.replace(STATE_DIR / "viewers.json")
+    tmp.replace(STATE_DIR / name)
 
 
 def daemon_running():
@@ -835,7 +912,7 @@ class Daemon:
         if self.baseline:
             self.seen, self.baseline = {f"{n}@{c}" for n, (_, c) in self.layout.sessions.items()}, False
         else:
-            seen = self.layout.new_sessions(self.seen)
+            seen = self.layout.new_sessions(self.seen | load_seen())  # `hide` records its session in the file
             if seen == self.seen:
                 return
             self.seen = seen
@@ -998,17 +1075,24 @@ def remote_client(pid, procs):
     return False
 
 
+def local_client_sessions(socket, procs):
+    """Names of the sessions on a tmux server that a client on this screen is attached to (not one under sshd or
+    mosh, which is not a window here)."""
+    shown = set()
+    for line in tmux_lines(socket, "list-clients", "-F", "#{client_pid}\t#{client_session}"):
+        pid, _, name = line.partition("\t")
+        if pid.isdigit() and not remote_client(int(pid), procs):
+            shown.add(name)
+    return shown
+
+
 def agent_sessions(projects):
     """The tmux sessions that run an agent, on the default server and agent-start's: dicts of name, socket (None for
     the default server), agent pid, project, and whether a terminal on this screen shows it (a local client)."""
     procs = ps_procs()
     found = []
     for socket in (None, START_SOCKET):
-        shown = set()
-        for line in tmux_lines(socket, "list-clients", "-F", "#{client_pid}\t#{client_session}"):
-            pid, _, name = line.partition("\t")
-            if pid.isdigit() and not remote_client(int(pid), procs):
-                shown.add(name)
+        shown = local_client_sessions(socket, procs)
         names = set()
         # the pane's path is its foreground process's folder: the agent's, while the agent runs in front
         for line in tmux_lines(socket, "list-panes", "-a", "-F", "#{pane_pid}\t#{pane_current_path}\t#{session_name}"):
@@ -1154,6 +1238,9 @@ def main(argv=None):
         t = sub.add_parser("tidy", help="place every agent now, then tab the shells behind")
         t.add_argument("workspace", nargs="?", help="only this workspace's project (default: all)")
         sub.add_parser("status", help="agents by workspace and project, busy or idle")
+        for name, text in (("show", "open a viewer window for an agent-start session (background -> window)"),
+                           ("hide", "close a session's viewer window; the session keeps running (window -> background)")):
+            sub.add_parser(name, help=text).add_argument("session")
         for name, text in (("pause", "stop automatic changes"), ("resume", "start them again"),
                            ("toggle", "pause or resume")):
             sub.add_parser(name, help=text)
@@ -1178,14 +1265,23 @@ def main(argv=None):
         return 2
     if MACOS:
         return show(config, args.project) if args.cmd == "show" else mac_status(config)
-    layout = Layout(IPC(), config)
-    if args.cmd == "daemon":
-        return daemon(layout, args.replace)
-    if args.cmd == "status":
-        status(layout)
+    try:
+        layout = Layout(IPC(), config)
+        if args.cmd == "daemon":
+            return daemon(layout, args.replace)
+        if args.cmd == "status":
+            status(layout)
+        elif args.cmd == "show":
+            return layout.show_viewer(args.session)
+        elif args.cmd == "hide":
+            return layout.hide_viewer(args.session)
+        else:
+            layout.tidy(args.workspace)
         return 0
-    layout.tidy(args.workspace)
-    return 0
+    except (RuntimeError, subprocess.TimeoutExpired) as e:  # no compositor to talk to: not a traceback
+        print(f"agent-layout: sway/i3 not reachable ({' '.join(str(e).split())[:100]}; "
+              f"SWAYSOCK={os.environ.get('SWAYSOCK', '')})", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
