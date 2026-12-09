@@ -19,20 +19,22 @@ import time
 
 
 # Seconds of test time per suite, summed over its split pieces: medians of what make test-scripts printed in CI (the
-# Script Tests slices, four commands at once on a 4-CPU runner; two green runs of 2026-12-09, suites of 15 s or more).
-# They balance --shard and order the start; a suite missing here counts DEFAULT_WEIGHT and still runs. Refresh them
-# when a suite is added or grows: missing suites had left one slice at 713 s wall against 388 s for another.
+# Script Tests slices, four commands at once on a 4-CPU runner; three runs of 2026-12-09, suites of 15 s or more; the
+# agent-start suite plus the tests added to it since). They balance --shard and order the start; a suite missing here
+# counts DEFAULT_WEIGHT and still runs. Refresh them when a suite is added or grows: one runner ran the same slice
+# 1.6 times slower than on the other runs (wall 655 s against 415 s), which no weights can predict, but the
+# slices' summed medians now differ by under 1 %.
 WEIGHTS = {
-    'test-laptop-migration.py': 993, 'test-ansible-input-guards.py': 524, 'test-vault-shared.py': 337,
-    'test-rendered-configs.py': 278, 'test-keyless.py': 274, 'test-workstation-audit.py': 267,
-    'test-agent-getty.py': 235, 'test-browser-cli.py': 229, 'test-repos-dnf.py': 181, 'test-agent-start.py': 178,
-    'test-vault-merge.py': 162, 'test-config-parser.py': 158, 'test-agent-config-sync.py': 152,
-    'test-aerospace-terminal.py': 143, 'test-logins.py': 140, 'test-drive-sync.py': 95, 'test-smoke-test.py': 94,
-    'test-auto-updates.py': 94, 'test-chrome.py': 93, 'test-git-repos.py': 85, 'test-agent-manager.py': 81,
-    'test-agent-tmp.py': 74, 'test-vault-ssh-auth-keys.py': 55, 'test-checkout-guard.py': 53,
-    'test-agents-chrome-profile.py': 46, 'test-claude-privacy.py': 41, 'test-vault-signing-key.py': 40,
-    'test-pull.py': 38, 'test-rollout.py': 38, 'test-agent-layout.py': 33, 'test-chrome-bookmarks-curated.py': 33,
-    'test-vault-acli-token.py': 30, 'test-net-menu.py': 21,
+    'test-laptop-migration.py': 721, 'test-ansible-input-guards.py': 412, 'test-vault-shared.py': 354,
+    'test-browser-cli.py': 224, 'test-keyless.py': 210, 'test-workstation-audit.py': 209,
+    'test-rendered-configs.py': 208, 'test-config-parser.py': 183, 'test-agent-getty.py': 177,
+    'test-agent-start.py': 170, 'test-vault-merge.py': 169, 'test-repos-dnf.py': 149,
+    'test-aerospace-terminal.py': 142, 'test-agent-config-sync.py': 106, 'test-logins.py': 100,
+    'test-agent-manager.py': 77, 'test-smoke-test.py': 76, 'test-git-repos.py': 74, 'test-auto-updates.py': 73,
+    'test-drive-sync.py': 69, 'test-chrome.py': 66, 'test-agent-tmp.py': 63, 'test-checkout-guard.py': 53,
+    'test-vault-ssh-auth-keys.py': 50, 'test-agents-chrome-profile.py': 50, 'test-vault-signing-key.py': 42,
+    'test-agent-layout.py': 37, 'test-rollout.py': 37, 'test-claude-privacy.py': 36, 'test-pull.py': 29,
+    'test-chrome-bookmarks-curated.py': 22, 'test-vault-acli-token.py': 21, 'test-net-menu.py': 18,
 }
 DEFAULT_WEIGHT = 10
 
