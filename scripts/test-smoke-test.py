@@ -416,6 +416,27 @@ class SmokeTests(unittest.TestCase):
             (home / '.ssh/id_ed25519_sk_signing.pub').unlink()
             self.assertEqual(run(), 'dotfile-gitconfig PASS')
 
+    def test_acli_version_check_does_not_wait_on_a_locked_keyring(self):
+        """acli blocks on the session bus while the login keyring is locked, even for --version. The tool loop must
+        run it with the bus out of reach, so a locked keyring never hangs every gate and verify on the machine."""
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('for tool in "${_tools[@]}"; do')
+        end = source.index('\ndone\n', start) + len('\ndone\n')
+        with tempfile.TemporaryDirectory() as directory:
+            acli = Path(directory) / 'acli'
+            acli.write_text('#!/bin/sh\ncase "$DBUS_SESSION_BUS_ADDRESS" in\n  unix:path=/nonexistent*) echo 1.0 ;;\n'
+                            '  *) sleep 30 ;;\nesac\n')
+            acli.chmod(0o755)
+            script = ('record() { printf "%s %s\\n" "$1" "$2"; }; exec_cmd() { "$@"; }; CONTAINER=""; _tool_absent=FAIL;\n'
+                      '_tools=("acli:acli --version");\n' + source[start:end])
+            env = dict(os.environ, PATH=f'{directory}:{os.environ["PATH"]}',
+                       DBUS_SESSION_BUS_ADDRESS='unix:path=/run/user/1/bus')
+            try:
+                result = subprocess.run([BASH, '-c', script], env=env, capture_output=True, text=True, timeout=10)
+            except subprocess.TimeoutExpired:
+                self.fail('the acli version check waited on the session bus')
+            self.assertEqual(result.stdout.strip(), 'acli PASS')
+
     def test_acli_auth_is_not_applicable_only_without_a_vault_token(self):
         """The marker acli.yml writes whenever the vault holds a token decides n/a vs WARN; a failed login WARNs."""
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
