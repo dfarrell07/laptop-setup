@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Pre-trust directories in an agent CLI's own state file, so it does not ask "trust this folder?" there.
 
-Usage: agent-trust.py claude|codex|agy STATE_FILE [--check] [--remove] DIR...
+Usage: agent-trust.py claude|codex|agy STATE_FILE [--check] [--remove|--revoke] DIR...
 
   claude  .claude.json: projects[DIR].hasTrustDialogAccepted = true
   codex   config.toml:  [projects."DIR"] trust_level = "trusted" (an existing [projects."DIR"] table is left alone)
   agy     antigravity-cli/settings.json: DIR appended to trustedWorkspaces
 
 Only adds trust and changes nothing else; --remove instead takes back the trust entries for DIR (agent-start, for the
-worktrees it removes): Claude's project entry, agy's workspace, and a Codex table only in the exact form this adds. A missing state file is left missing (the tool creates it
+worktrees it removes): Claude's project entry, agy's workspace, and a Codex table only in the exact form this adds. --revoke is for a folder that outlives the session: the same, but
+Claude's project entry stays with only its trust flag withdrawn. A missing state file is left missing (the tool creates it
 on first run; the next provisioning run adds the entries). The tools rewrite these files while running, so the write
 is skipped, not forced, when the file changes between reading and replacing it. Prints "changed", "unchanged",
 "missing" or "busy".
@@ -38,6 +39,15 @@ def claude_remove(text, dirs):
     data = json.loads(text)
     for path in dirs:
         data.get('projects', {}).pop(path, None)
+    return json.dumps(data, indent=2, ensure_ascii=False) + '\n'
+
+
+def claude_revoke(text, dirs):
+    data = json.loads(text)
+    for path in dirs:
+        entry = data.get('projects', {}).get(path)
+        if entry and entry.get('hasTrustDialogAccepted'):
+            entry['hasTrustDialogAccepted'] = False
     return json.dumps(data, indent=2, ensure_ascii=False) + '\n'
 
 
@@ -94,14 +104,15 @@ def codex(text, dirs):
 
 EDITORS = {'claude': claude, 'codex': codex, 'agy': agy}
 REMOVERS = {'claude': claude_remove, 'codex': codex_remove, 'agy': agy_remove}
+REVOKERS = dict(REMOVERS, claude=claude_revoke)
 
 
 def main(argv):
-    args = [a for a in argv[1:] if a not in ('--check', '--remove')]
+    args = [a for a in argv[1:] if a not in ('--check', '--remove', '--revoke')]
     check = '--check' in argv
-    edit = REMOVERS if '--remove' in argv else EDITORS
+    edit = REMOVERS if '--remove' in argv else REVOKERS if '--revoke' in argv else EDITORS
     if len(args) < 2 or args[0] not in EDITORS:
-        sys.exit('agent-trust: usage: claude|codex|agy STATE_FILE [--check] [--remove] DIR...')
+        sys.exit('agent-trust: usage: claude|codex|agy STATE_FILE [--check] [--remove|--revoke] DIR...')
     kind, path = args[0], os.path.realpath(args[1])
     for d in args[2:]:
         if not d.startswith('/') or re.search(r'[\x00-\x1f\x7f]', d):

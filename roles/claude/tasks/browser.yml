@@ -8,7 +8,7 @@
 #    browsers or other agents' sessions (templates/playwright-cli-wrapper.js.j2). It drives the installed Google Chrome
 #    headless and never downloads a browser, so without Chrome it is not installed. Versions move only by reviewed pin
 #    bumps.
-# 2. Claude in Chrome stays opt-in per session (cper --chrome): the claude.ai homes get
+# 2. Claude in Chrome stays opt-in per session (--chrome; cper adds it where dotfiles_claude_chrome): the claude.ai homes get
 #    claudeInChromeDefaultEnabled: false where the key is absent.
 # 3. A baseline of the browsers' native messaging hosts, for the chrome-native-hosts smoke check.
 
