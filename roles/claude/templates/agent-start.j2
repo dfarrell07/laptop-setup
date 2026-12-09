@@ -39,6 +39,21 @@ RESULT_IDLE=${AGENT_START_RESULT_IDLE:-600} # seconds reap waits after a session
 # the caller's session and messaging variables) is dropped, and the pair's own are added.
 KEEP='HOME USER LOGNAME PATH SHELL LANG LC_ALL LC_CTYPE LC_MESSAGES TZ TMPDIR XDG_RUNTIME_DIR XDG_CONFIG_HOME
 XDG_DATA_HOME XDG_CACHE_HOME DBUS_SESSION_BUS_ADDRESS SSH_AUTH_SOCK DISPLAY WAYLAND_DISPLAY COLORTERM EDITOR VISUAL'
+# What a harness shows when its account cannot work: a login menu or a usage limit. One "harness:phrase" per line, matched
+# literally against its screen after the start (a phrase in the prompt file itself is ignored). Keep these to well-known,
+# unlikely phrases: a match ends the start.
+STUCK_SCREENS="claude:Select login method
+claude:Not logged in
+claude:Please run /login
+claude:Claude usage limit reached
+claude:You've hit your limit
+codex:Sign in with ChatGPT
+codex:Finish signing in
+codex:hit your usage limit
+agy:Sign in with Google
+agy:Please sign in
+agy:RESOURCE_EXHAUSTED
+agy:exhausted your capacity"
 umask 077
 
 usage() {
@@ -86,7 +101,7 @@ attach   its screen (detach: C-b d)
 stop     end it and remove its worktree when nothing would be lost (kept, and said, otherwise)
 reap     stop sessions that ended, wrote a result and then idled 10 minutes, or idled longer than --older-than
          (s, m, h or d); --ended-only: only those that ended or whose pane is dead; --dry-run: print which it would
-         stop and why ("would reap S (...)"), stop nothing
+         stop and why ("would reap S (...)"), stop nothing. Worktrees whose session is gone are removed or kept too
 EOF
 }
 
@@ -105,8 +120,9 @@ fi
 # The caller's allowlisted variables: every tmux client runs with only these, so the server's global environment (what
 # a new window gets) holds nothing else either
 TENV=()
+EXPORTED=" $(compgen -e | tr '\n' ' ') " # one list instead of two printenv forks per variable (slow on macOS)
 for v in $KEEP; do
-	if printenv "$v" >/dev/null; then TENV[${#TENV[@]}]="$v=$(printenv "$v")"; fi
+	case $EXPORTED in *" $v "*) TENV[${#TENV[@]}]="$v=${!v-}" ;; esac
 done
 t() { env -i "${TENV[@]}" tmux -S "$SOCK" -f /dev/null "$@"; }
 
@@ -263,8 +279,8 @@ chrome_refusal() { # pair group mode via
 }
 
 digest() {
-	if command -v sha256sum >/dev/null; then cat "$1/meta" "$1/env" | sha256sum
-	else cat "$1/meta" "$1/env" | shasum -a 256; fi | cut -d ' ' -f 1
+	if command -v sha256sum >/dev/null; then cat "$1/meta" "$1/env" 2>/dev/null | sha256sum
+	else cat "$1/meta" "$1/env" 2>/dev/null | shasum -a 256; fi | cut -d ' ' -f 1
 }
 
 # A session's state directory as run left it: $STATE/<name>, a real directory of this user's with mode 0700, and its
@@ -280,13 +296,51 @@ valid_sdir() {
 
 meta_get() { sed -n "s/^$2=//p" "$1/meta" | head -n 1; }
 
+# The keys launch and cleanup need, read from $1/meta in one pass into M_<key> (the first line of a key wins, as meta_get)
+meta_load() {
+	local k v
+	M_pair='' M_mode='' M_via='' M_group='' M_group_guessed='' M_worktree='' M_repo='' M_trusted='' M_prompt='' M_report_to=''
+	M_chrome='' M_model=''
+	while IFS='=' read -r k v; do
+		case $k in
+		pair) [ -n "$M_pair" ] || M_pair=$v ;; mode) [ -n "$M_mode" ] || M_mode=$v ;; via) [ -n "$M_via" ] || M_via=$v ;;
+		group) [ -n "$M_group" ] || M_group=$v ;; group_guessed) [ -n "$M_group_guessed" ] || M_group_guessed=$v ;;
+		worktree) [ -n "$M_worktree" ] || M_worktree=$v ;; repo) [ -n "$M_repo" ] || M_repo=$v ;;
+		trusted) [ -n "$M_trusted" ] || M_trusted=$v ;; prompt) [ -n "$M_prompt" ] || M_prompt=$v ;;
+		report_to) [ -n "$M_report_to" ] || M_report_to=$v ;; chrome) [ -n "$M_chrome" ] || M_chrome=$v ;;
+		model) [ -n "$M_model" ] || M_model=$v ;;
+		esac
+	done 2>/dev/null < "$1/meta"
+}
+
 trust_py() {
 	if [ -x "$TRUST_PY" ]; then echo "$TRUST_PY"; else command -v python3; fi
 }
 
 trust_note() { echo "note: $1 is not trusted in $HOMEDIR, so the session asks first: agent-start attach $SESSION" >&2; }
 
-trust_run() { "$TRUST_BIN" -I "$TRUST" "$HARNESS" "$TRUSTFILE" "$@" 2>/dev/null; }
+# The helper says busy when a running session rewrote the state file mid-edit (the caller's own session writes it all
+# the time): ask again a few times, 0.3 s apart
+trust_run() {
+	local out n=0
+	while :; do
+		out=$("$TRUST_BIN" -I "$TRUST" "$HARNESS" "$TRUSTFILE" "$@" 2>/dev/null)
+		[ "$out" = busy ] && [ "$n" -lt 5 ] || break
+		sleep 0.3
+		n=$((n + 1))
+	done
+	printf '%s\n' "$out"
+}
+
+# Trust of $1 was not recorded ($2 is what the helper said). Still busy after the retries and nobody at the terminal:
+# refuse, since the session would wait at "trust this folder?" for good. Any other answer is only a note.
+trust_failed() {
+	if [ "$2" = busy ] && [ ! -t 2 ]; then
+		TRUST_WHY="$1 could not be trusted in $HOMEDIR: its state file stayed busy, a running session keeps writing it (try again)"
+		return 1
+	fi
+	trust_note "$1"
+}
 
 # Why trusting folder $1, with the session starting in $2 inside it, would need a person; nothing when trust has
 # nothing to switch on there
@@ -354,7 +408,7 @@ seed_trust() {
 				return 0
 			fi
 			out=$(trust_run "$wt")
-			case $out in changed | unchanged) ;; *) trust_note "$wt" ;; esac
+			case $out in changed | unchanged) ;; *) trust_failed "$wt" "$out" || return 1 ;; esac
 			return 0
 		fi
 		# claude lets a trusted folder cover the plain folders under it, never a repository; a trusted repository covers
@@ -371,7 +425,10 @@ seed_trust() {
 	TRUST_WHY=$(trust_needs_owner "$target" "$start")
 	if [ -z "$TRUST_WHY" ]; then
 		out=$(trust_run "$target")
-		if [ "$out" != changed ] && [ "$out" != unchanged ]; then trust_note "$target"; return 0; fi
+		if [ "$out" != changed ] && [ "$out" != unchanged ]; then
+			trust_failed "$target" "$out" || return 1
+			return 0
+		fi
 		TRUST_WHY=$(trust_needs_owner "$target" "$start")
 		if [ -z "$TRUST_WHY" ]; then
 			if [ "$out" = changed ] && [ -z "$wt" ]; then TRUSTED=$target; fi
@@ -395,7 +452,8 @@ forget_trust() {
 		pair_setup "$1"
 		[ -f "$TRUSTFILE" ] || exit 0
 		[ "$3" = --revoke ] && trust_held "$2" "$TRUSTFILE" "$4" && exit 0
-		"$py" -I "$TRUST" "$HARNESS" "$TRUSTFILE" "$3" "$2" >/dev/null 2>&1
+		TRUST_BIN=$py
+		[ "$(trust_run "$3" "$2")" != busy ] || echo "warning: trust of $2 was not taken back: $TRUSTFILE stayed busy"
 	)
 }
 
@@ -446,9 +504,29 @@ unlock() {
 	LOCKED=''
 }
 
+# The session's meta and its digest from run's variables; written again as items (the worktree, a trust) are created
+write_meta() {
+	{
+		printf 'pair=%s\ngroup=%s\nmode=%s\ndir=%s\nstart=%s\n' "$pair" "$group" "$MODE" "$dir" "$start"
+		printf 'repo=%s\nworktree=%s\nprompt=%s\nreport_to=%s\nstarted=%s\n' "$top" "$wtpath" "$prompt" "$report" "$(date +%s)"
+		[ -z "$VIA" ] || printf 'via=%s\n' "$VIA"
+		printf 'chrome=%s\n' "$chrome"
+		[ -z "$model" ] || printf 'model=%s\n' "$model"
+		[ -z "$GUESSED" ] || printf 'group_guessed=1\n'
+		[ -z "$TRUSTED" ] || printf 'trusted=%s\ntrustfile=%s\n' "$TRUSTED" "$TRUSTFILE"
+	} > "$sdir/meta"
+	digest "$sdir" > "$sdir/meta.sum"
+}
+
+# Take back the worktree run just made and the session's state directory, for a refusal
+abort_wt() {
+	git -C "$top" worktree remove --force "$wtpath" >/dev/null 2>&1
+	rm -rf -- "$sdir"
+}
+
 run() {
 	local pair='' group='' dir='' name='' prompt='' wt=yes here='' report=${CLAUDE_CODE_BRIDGE_SESSION_ID:-} n chrome=''
-	local model=''
+	local model='' top_prefix
 	GUESSED=''
 	MODE=auto VIA=''
 	refuse_nested ''
@@ -534,8 +612,9 @@ run() {
 	n=$(printf '%s' "$LIVE" | grep -c .)
 	[ "$n" -lt "$MAX" ] || die "refused: $n sessions run already, the most this machine allows (agent_start_max_sessions); agent-start reap or stop one"
 
-	if [ -n "$wt" ] && top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) && [ -n "$top" ]; then
-		sub=$(git -C "$dir" rev-parse --show-prefix)
+	if [ -n "$wt" ] && top_prefix=$(git -C "$dir" rev-parse --show-toplevel --show-prefix 2>/dev/null) &&
+		top=${top_prefix%%$'\n'*} && [ -n "$top" ]; then
+		case $top_prefix in *$'\n'*) sub=${top_prefix#*$'\n'} ;; *) sub='' ;; esac # an empty prefix leaves no second line
 		if [ -n "$here" ]; then
 			base=$(git -C "$dir" rev-parse --verify -q HEAD) || die "refused: $dir has no commit for --here"
 		else
@@ -544,27 +623,31 @@ run() {
 		fi
 		# A fresh random path each time: trust given to one session's worktree never carries over to another's
 		wtpath=$(mktemp -d "$STATE/worktrees/$SESSION.XXXXXX") || die "cannot create a worktree directory"
+		mkdir -m 700 "$sdir" || { rmdir "$wtpath"; die "cannot create $sdir"; }
 		git -C "$top" worktree add -q --detach "$wtpath" "$base" >&2 || {
 			rmdir "$wtpath"
+			rm -rf -- "$sdir"
 			die "git worktree add failed in $top"
 		}
 		start=$wtpath/$sub
+		TRUSTED=''
+		write_meta # the worktree is on record at once: a run killed from here on leaves a session reap cleans up
 		if [ -n "$GUESSED" ]; then
 			# delegate in the session judges the worktree, whose remotes can differ from D's (submodules not checked
 			# out, another commit): it must not read as a confirmed personal there
 			local again rc=0
 			[ -d "$start" ] || {
-				git -C "$top" worktree remove --force "$wtpath" >/dev/null 2>&1
+				abort_wt
 				die "refused: ${sub%/} does not exist at $base, so its worktree cannot be judged: pass --group work"
 			}
 			again=$(env -u AGENT_DATA_GROUP delegate group --strict --dir "$start" 2>/dev/null) || rc=$?
 			if [ "$rc" != 4 ] && { [ "$rc" != 0 ] || [ "$again" != work ]; }; then
-				git -C "$top" worktree remove --force "$wtpath" >/dev/null 2>&1
+				abort_wt
 				die "refused: only the machine's profile says $dir is personal, but its new worktree reads differently: pass --group work"
 			fi
 		fi
 		seed_trust "$top" "$wtpath" "$start" 1 || {
-			git -C "$top" worktree remove --force "$wtpath" >/dev/null 2>&1
+			abort_wt
 			die "refused: $TRUST_WHY"
 		}
 	else
@@ -579,16 +662,8 @@ run() {
 	if [ -e "$result" ]; then # an earlier session's result under this name
 		mv "$result" "$RESULTS/$SESSION-$(date +%s).md"
 	fi
-	mkdir -m 700 "$sdir" || die "cannot create $sdir"
-	{
-		printf 'pair=%s\ngroup=%s\nmode=%s\ndir=%s\nstart=%s\n' "$pair" "$group" "$MODE" "$dir" "$start"
-		printf 'repo=%s\nworktree=%s\nprompt=%s\nreport_to=%s\nstarted=%s\n' "$top" "$wtpath" "$prompt" "$report" "$(date +%s)"
-		[ -z "$VIA" ] || printf 'via=%s\n' "$VIA"
-		printf 'chrome=%s\n' "$chrome"
-		[ -z "$model" ] || printf 'model=%s\n' "$model"
-		[ -z "$GUESSED" ] || printf 'group_guessed=1\n'
-		[ -z "$TRUSTED" ] || printf 'trusted=%s\ntrustfile=%s\n' "$TRUSTED" "$TRUSTFILE"
-	} > "$sdir/meta"
+	[ -d "$sdir" ] || mkdir -m 700 "$sdir" || die "cannot create $sdir"
+	write_meta
 	# The session's environment, NUL-separated, read by _exec
 	{
 		printf '%s\0' "${TENV[@]}"
@@ -616,8 +691,8 @@ run() {
 	# Wait until the session has read the prompt file, so the caller may delete it once this returns, and a moment more
 	# for a harness that exits at once
 	n=0
-	while [ ! -e "$sdir/launched" ] && [ ! -e "$sdir/error" ] && [ "$n" -lt 100 ]; do
-		sleep 0.1
+	while [ ! -e "$sdir/launched" ] && [ ! -e "$sdir/error" ] && [ "$n" -lt 200 ]; do
+		sleep 0.05
 		n=$((n + 1))
 	done
 	if [ ! -e "$sdir/launched" ]; then
@@ -638,6 +713,19 @@ run() {
 		log "exited $SESSION rc=$(cat "$sdir/exited")"
 		die "$SESSION: $HARNESS exited at once (rc $(cat "$sdir/exited")); its last screen: agent-start status $SESSION"
 	fi
+	# a harness sitting at a login menu or a usage-limit screen never works: end it, so the caller may use another pair
+	local screen=$sdir/screen.now why
+	t capture-pane -p -t "=$SESSION:" 2>/dev/null | cut -c 1-300 > "$screen"
+	# a message shown for a moment is no login screen: it must still be there a second later (a normal start never waits)
+	if why=$(stuck_screen "$HARNESS" "$screen" "$prompt") && sleep 1 &&
+		t capture-pane -p -t "=$SESSION:" 2>/dev/null | cut -c 1-300 > "$screen" && why=$(stuck_screen "$HARNESS" "$screen" "$prompt"); then
+		grep -v '^[[:space:]]*$' "$screen" | tail -n 15 >&2
+		lock
+		cleanup "$SESSION" >&2
+		log "stuck $SESSION: its screen shows '$why'"
+		die "$SESSION: $pair is logged out or out of quota (its screen shows '$why'): use another pair" 3
+	fi
+	rm -f -- "$screen"
 	echo "session: $SESSION"
 	echo "dir: $start"
 	echo "result: $result"
@@ -670,19 +758,20 @@ launch() {
 	LAUNCH_ERR=$sdir/error
 	unset DELEGATE_DEPTH # a root: it may delegate
 	session=${sdir#"$STATE"/}
-	pair=$(meta_get "$sdir" pair) MODE=$(meta_get "$sdir" mode) VIA=$(meta_get "$sdir" via)
+	meta_load "$sdir"
+	pair=$M_pair MODE=$M_mode VIA=$M_via
 	# the manager's bypass sessions were made in a fresh worktree; a state directory naming none is not one of them
-	[ "$VIA" != manager ] || [ -n "$(meta_get "$sdir" worktree)" ] || VIA=''
-	prompt=$(meta_get "$sdir" prompt) report=$(meta_get "$sdir" report_to) chrome=$(meta_get "$sdir" chrome)
-	model=$(meta_get "$sdir" model)
+	[ "$VIA" != manager ] || [ -n "$M_worktree" ] || VIA=''
+	prompt=$M_prompt report=$M_report_to chrome=$M_chrome
+	model=$M_model
 	case $model in *[!]A-Za-z0-9._@:[-]* | -*) die "refused: model=$model in $sdir/meta" ;; esac
 	pair_setup "$pair"
 	mode_args
 	case $chrome in
 	'') chrome=--no-chrome ;; # even where a home turned Claude in Chrome on for every session
 	1)
-		chrome=$(chrome_refusal "$pair" "$(meta_get "$sdir" group)" "$MODE" "$(meta_get "$sdir" via)")
-		[ -n "$chrome" ] || [ -z "$(meta_get "$sdir" group_guessed)" ] || chrome="--chrome needs a confirmed group"
+		chrome=$(chrome_refusal "$pair" "$M_group" "$MODE" "$M_via")
+		[ -n "$chrome" ] || [ -z "$M_group_guessed" ] || chrome="--chrome needs a confirmed group"
 		[ -z "$chrome" ] || die "refused at launch: $chrome"
 		chrome=--chrome ;;
 	*) die "refused: chrome=$chrome in $sdir/meta" ;;
@@ -725,35 +814,61 @@ $footer"
 	exit "$rc"
 }
 
+# Remove worktree $2 of session $1 ($3 its repository, $4 the pair whose trust it got) when nothing would be lost and
+# take back its trust; otherwise keep it and say so. Only the random path run made for session $1 is ever removed.
+drop_worktree() {
+	local s=$1 wt=$2 top=$3 pair=$4 ignored
+	case $wt in "$STATE/worktrees/$s".??????) ;; *) return 0 ;; esac
+	case ${wt##*.} in *[!A-Za-z0-9]*) return 0 ;; esac
+	[ -d "$wt" ] && [ ! -L "$wt" ] || return 0
+	# worktree remove (no --force) itself refuses changes, untracked files included, but not ignored files (.env, notes,
+	# local outputs): keep those too, except caches that regenerate
+	ignored=$(git -C "$wt" status --porcelain --ignored 2>/dev/null | grep '^!! ' |
+		grep -Ev '^!! (.*/)?(__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache)/$' | head -n 3 | sed 's/^!! //' | tr '\n' ' ')
+	if [ -n "$ignored" ]; then
+		echo "kept worktree $wt: it has ignored files ($ignored), which git would delete with it (git -C $top worktree remove --force $wt when done)"
+	elif [ -n "$(git -C "$wt" for-each-ref --contains HEAD --count=1 2>/dev/null)" ] &&
+		git -C "$top" worktree remove "$wt" 2>/dev/null; then
+		echo "removed worktree $wt"
+		forget_trust "$pair" "$wt" --remove "$s"
+	else
+		echo "kept worktree $wt: it has changes or commits on no branch (git -C $top worktree remove $wt when done)"
+	fi
+}
+
 # End a session, remove its worktree when nothing would be lost, take back the worktree's trust, forget the session.
 # The worktree must be the one run made for this session (its random path under $STATE/worktrees, from an unchanged
 # meta), never another path a changed meta names.
 cleanup() {
-	local s=$1 sdir=$STATE/$1 wt top pair trusted=''
+	local s=$1 sdir=$STATE/$1 wt top pair trusted
 	t kill-session -t "=$s" 2>/dev/null
+	meta_load "$sdir"
+	wt=$M_worktree top=$M_repo pair=$M_pair trusted=$M_trusted
 	if valid_sdir "$sdir"; then
-		wt=$(meta_get "$sdir" worktree) top=$(meta_get "$sdir" repo) pair=$(meta_get "$sdir" pair)
-		trusted=$(meta_get "$sdir" trusted)
 		[ -z "$trusted" ] || forget_trust "$pair" "$trusted" --revoke "$s"
 	else
-		wt=$(meta_get "$sdir" worktree 2>/dev/null)
 		[ -z "$wt" ] || echo "kept worktree $wt: $sdir changed since run made it, so it is not removed"
 		wt=''
 	fi
-	case $wt in "$STATE/worktrees/$s".??????) ;; *) wt='' ;; esac
-	case ${wt##*.} in *[!A-Za-z0-9]*) wt='' ;; esac
-	if [ -n "$wt" ] && [ -d "$wt" ] && [ ! -L "$wt" ]; then
-		# worktree remove (no --force) itself refuses changes, untracked files included
-		if [ -n "$(git -C "$wt" for-each-ref --contains HEAD --count=1 2>/dev/null)" ] &&
-			git -C "$top" worktree remove "$wt" 2>/dev/null; then
-			echo "removed worktree $wt"
-			forget_trust "$pair" "$wt" --remove "$s"
-		else
-			echo "kept worktree $wt: it has changes or commits on no branch (git -C $top worktree remove $wt when done)"
-		fi
-	fi
+	drop_worktree "$s" "$wt" "$top" "$pair"
 	[ ! -f "$RESULTS/$s.md" ] || echo "result: $RESULTS/$s.md"
 	rm -rf -- "$sdir"
+}
+
+# The first STUCK_SCREENS phrase of harness $1 that screen file $2 shows (and prompt file $3 does not hold)
+stuck_screen() {
+	local line p
+	while IFS= read -r line; do
+		[ "${line%%:*}" = "$1" ] || continue
+		p=${line#*:}
+		grep -qF -- "$p" "$2" || continue
+		! grep -qiF -- "$p" "$3" 2>/dev/null || continue
+		printf '%s\n' "$p"
+		return 0
+	done <<EOF
+$STUCK_SCREENS
+EOF
+	return 1
 }
 
 known() {
@@ -792,10 +907,42 @@ seconds() {
 	echo "$n"
 }
 
+# Worktrees run made whose state directory is gone (run killed before it recorded them, or a state directory removed by
+# hand): remove those where nothing would be lost, like a session's own. One under 5 minutes old is left alone, and so,
+# silently, is one that has something to lose (it is retried on every pass, so a reason that clears later lets it go).
+# Each is taken under the lock, so no run is making one just now. $1 set: only say what would happen.
+sweep_worktrees() {
+	local wt s top rest out
+	for wt in "$STATE"/worktrees/*.??????; do
+		[ -d "$wt" ] && [ ! -L "$wt" ] || continue
+		s=${wt##*/}
+		s=${s%.??????}
+		[ ! -e "$STATE/$s" ] || continue
+		[ -z "$(find "$wt" -maxdepth 0 -mmin -5)" ] || continue
+		if [ -n "$1" ]; then
+			if [ -z "$(ls -A "$wt")" ]; then echo "would remove the empty worktree directory $wt"
+			else echo "would remove worktree $wt if nothing would be lost (its session is gone)"; fi
+			continue
+		fi
+		lock
+		# a run may have made its state directory while this waited
+		if [ -d "$wt" ] && [ ! -e "$STATE/$s" ]; then
+			if [ -z "$(ls -A "$wt")" ]; then # a run killed before git filled it
+				rmdir "$wt" && echo "removed the empty worktree directory $wt"
+			elif top=$(linked_main "$wt"); then
+				rest=${s#*-} # the pair is the name's first two parts: claude-personal-<dir>-<name>
+				out=$(drop_worktree "$s" "$wt" "$top" "${s%%-*}/${rest%%-*}")
+				case $out in "removed worktree "*) printf '%s\n' "$out"; log "reap worktree $wt (its session is gone)" ;; esac
+			fi
+		fi
+		unlock
+	done
+}
+
 # Stop what is done: a session that ended (its harness exited) or whose pane is dead, one that wrote its result and then idled 10 minutes
 # (never one still writing or messaging), and one idle longer than the limit. A result file alone proves nothing.
 reap() {
-	local limit=43200 s why act now idle rc ended_only='' dry='' older=''
+	local limit=43200 s why act now idle rc gone ended_only='' dry='' older=''
 	local usage="usage: agent-start reap [--older-than 12h | --ended-only] [--dry-run]"
 	while [ $# -gt 0 ]; do
 		case $1 in
@@ -825,12 +972,19 @@ reap() {
 		fi
 		[ -n "$why" ] || continue
 		if [ -n "$dry" ]; then echo "would reap $s ($why)"; continue; fi
+		# one session at a time under the lock, as run does: a run that is starting has made its state directory but not
+		# yet its tmux session, which the list above cannot show. Look again once the lock is ours.
+		gone=''
+		alive "$s" || gone=1
+		lock
+		load_live
+		if [ ! -f "$STATE/$s/meta" ] || { [ -n "$gone" ] && alive "$s"; }; then unlock; continue; fi
 		echo "reaping $s ($why)"
-		lock # as run does: sessions can share a temporary trust
 		cleanup "$s"
-		unlock
 		log "reap $s ($why)"
+		unlock
 	done
+	sweep_worktrees "$dry"
 }
 
 case ${1:-} in
