@@ -421,6 +421,30 @@ class NoCompositorTests(unittest.TestCase):
                 self.assertTrue(out.stderr.startswith("agent-layout: sway/i3 not reachable"), out.stderr)
 
 
+class VanishedWindowTests(unittest.TestCase):
+    """A window that closes between the read and the command is not an error: sway says "No matching node"."""
+
+    def ipc(self, d, reply):
+        fake = Path(d) / "swaymsg"
+        fake.write_text(f"#!/bin/sh\ncat <<'EOF'\n{json.dumps(reply)}\nEOF\n")
+        fake.chmod(0o755)
+        return al.IPC(str(fake))
+
+    def test_a_missing_node_is_quiet_but_reported_to_the_caller(self):
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(al, "STATE_DIR", Path(d)):
+            ipc = self.ipc(d, [{"success": False, "error": "No matching node."}])
+            self.assertFalse(ipc.run("[con_id=5] focus"))
+            self.assertTrue(ipc.gone)
+            self.assertFalse((Path(d) / "agent-layout.log").exists())
+            ipc = self.ipc(d, [{"success": False, "error": "Invalid command"}])
+            self.assertFalse(ipc.run("nonsense"))
+            self.assertFalse(ipc.gone)
+            self.assertIn("command failed", (Path(d) / "agent-layout.log").read_text())
+            ipc = self.ipc(d, [{"success": True}])
+            self.assertTrue(ipc.run("workspace 1"))
+            self.assertFalse(ipc.gone)
+
+
 # ---------------------------------------------------------------------------------------------- macOS, faked
 
 # One fake for tmux, ps, claude, osascript, open and aerospace: it logs its argv and answers from state.json. A window
@@ -1049,6 +1073,30 @@ class HeadlessSwayTests(unittest.TestCase):
         self.assertTrue(self._until(lambda: self.viewer_ids("s2")))
         time.sleep(0.5)
         self.assertEqual(self.viewer_ids("s1"), [])
+
+    def test_a_window_that_closes_mid_placement_is_dropped_quietly(self):
+        self.msg("workspace number 1")
+        self.window("A1", "alpha")
+        self.layout.tidy()
+        self.msg("workspace number 4")
+        wid = self.window("A2", "alpha")
+        real = self.layout.ipc.run
+        sent = []
+
+        def run(*commands):
+            if any("move container" in c or "mark --add" in c for c in commands) and not sent:
+                self.msg(f"[con_id={wid}] kill")  # the window closes after the model was read
+                self.assertTrue(self._until(lambda: not self.find("A2")))
+            sent.extend(commands)
+            return real(*commands)
+        self.layout.ipc.run = run
+        self.assertFalse(self.layout.place_agent(wid, follow=False))
+        self.layout.ipc.run = real
+        self.assertFalse(any("title_format" in c for c in sent), sent)  # nothing is sent to the missing window after
+        log = al.STATE_DIR / "agent-layout.log"
+        self.assertNotIn("command failed", log.read_text() if log.exists() else "")
+        marks = self.msg("-t", "get_marks")
+        self.assertEqual(marks, [])  # no anchor mark left behind
 
     def test_a_viewer_of_a_session_outside_every_project_gets_a_workspace(self):
         self.sessions(s1=None)
