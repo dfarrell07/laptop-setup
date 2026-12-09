@@ -131,6 +131,30 @@ One matching key is enough. It makes no SSH connection and never signs; unavaila
 GitHub access reports `unknown`. Probes never run a recovery command. Network failures report `unknown`;
 only definite authentication failures report `missing` for OpenShift, gcloud ADC and GitHub CLI.
 
+## Jira (`acli`) for agents
+
+Read with the `jira` skill, or `acli jira workitem view KEY` / `... comment list --key KEY`. The login is the owner's
+Atlassian API token for `acli_site` (`redhat.atlassian.net`) and `acli_email`, auth mode `api_token`, stored by `acli` in the
+OS keyring (Linux Secret Service, macOS login Keychain). The playbook logs `acli` in from `vault_acli_api_token` (`make acli-token`
+stores it, `make acli-login` repeats the login); agents never read or print the token and never run `acli ... auth login`.
+
+`unauthorized: use 'acli jira auth login'` does not mean the token expired. Check in this order:
+
+1. **Linux, no session bus.** `acli` reaches the keyring over `DBUS_SESSION_BUS_ADDRESS`. Shells outside the desktop login
+   (tmux, systemd units, ssh, agent harnesses) lack it, and `acli` then gives that error although the login is fine.
+   `~/.local/bin/acli` (the `acli-session-guard` wrapper from the dotfiles role) sets the address from
+   `$XDG_RUNTIME_DIR/bus` and calls the real `acli`; use it, not `/usr/bin/acli`.
+2. **Linux, keyring locked** (after a gnome-keyring crash, or a fingerprint login). The wrapper then exits 1 with
+   "login keyring is locked" instead of the misleading hint; the owner unlocks it at the console. Nothing an agent runs
+   fixes it.
+3. **macOS, never logged in.** The Keychain is usually unlocked in a Terminal session; `unauthorized` there means no login was
+   ever made (`make acli-login` has not run, or its token is not in this machine's vault). The owner runs `make acli-token`
+   (only if the vault has none) and `make acli-login` at the console; the second needs a key touch. Agents report it and
+   carry on without Jira.
+4. **A real expiry or revocation** only after 1 to 3 are ruled out: id.atlassian.com shows the token's expiry (up to one year).
+
+A read-only check after any fix: `acli jira workitem view KEY --fields summary`. Never test with a comment or an edit.
+
 ## Background status contract
 
 Linux has `logins.service` and `logins.timer` in the systemd user manager: at login/startup and hourly,

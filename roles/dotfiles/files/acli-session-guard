@@ -1,0 +1,41 @@
+#!/bin/sh
+# acli-session-guard, installed as ~/.local/bin/acli on Linux: makes acli find the login keyring, and says so when it cannot.
+# acli keeps its API token in the Secret Service keyring and reaches it over the session bus. A shell that did not start
+# in the desktop login (tmux or systemd units, ssh, agent harnesses, cron) has no DBUS_SESSION_BUS_ADDRESS: acli then
+# answers "unauthorized: use 'acli jira auth login'", although the login is fine, and a needless login is the wrong fix.
+# A locked keyring (after a gnome-keyring crash) gives the same wrong hint. Anything else goes straight to the real acli.
+set -u
+real=/usr/bin/acli
+[ ! -x /usr/local/bin/acli ] || real=/usr/local/bin/acli
+
+# The user's own bus socket is where the desktop login puts it; an address that is already set is kept.
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+  runtime=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+  if [ -S "$runtime/bus" ]; then
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus"
+    export DBUS_SESSION_BUS_ADDRESS
+  fi
+fi
+
+# Commands that read no token, and login itself (the way out), need no keyring check.
+case "${1:-}" in
+  ""|help|version|completion|--help|--version|-h) exec "$real" "$@" ;;
+esac
+case " $* " in *" auth login "*|*" auth logout "*|*" --help "*|*" -h "*) exec "$real" "$@" ;; esac
+
+# Reads only the lock flag, which raises no dialog. It may start the keyring service, as acli itself would.
+lock_flag() {
+  timeout 5 busctl --user get-property org.freedesktop.secrets \
+    "/org/freedesktop/secrets/$1" org.freedesktop.Secret.Collection Locked 2>/dev/null
+}
+locked=$(lock_flag collection/login) || locked=$(lock_flag aliases/default)
+[ "$locked" = "b true" ] || exec "$real" "$@"
+
+echo "acli: the login keyring is locked (often after a gnome-keyring crash), so acli cannot read its token." >&2
+echo "acli: this is not an expired token: do not run 'acli ... auth login' or make acli-token." >&2
+# Someone at a terminal can answer the dialog that the real acli raises.
+if [ -t 0 ] || [ -t 2 ]; then
+  exec "$real" "$@"
+fi
+echo "acli: agents: tell the owner now: the keyring is unlocked by typing his password at the console." >&2
+exit 1
