@@ -1,8 +1,10 @@
 {#- the sway `workspace N output X` rules by number: agent-layout gives its N:project workspaces the same output -#}
 {%- set outputs = {} -%}
 {%- for wo in desktop_sway_workspace_outputs -%}
-{%- if (wo.workspace | string) in (range(1, 11) | map('string') | list) and wo.output | regex_replace('[^a-zA-Z0-9_/-]', '') -%}
-{%- set _ = outputs.update({wo.workspace | string: wo.output | regex_replace('[^a-zA-Z0-9_/-]', '')}) -%}
+{#- a name the pattern would mangle (a space, a dot) is left out: agent-layout would otherwise name another output -#}
+{%- if (wo.workspace | string) in (range(1, 11) | map('string') | list) and wo.output | string | length > 0
+    and (wo.output | string) == (wo.output | string | regex_replace('[^a-zA-Z0-9_/-]', '')) -%}
+{%- set _ = outputs.update({wo.workspace | string: wo.output | string}) -%}
 {%- endif -%}
 {%- endfor %}
 {{ {'outputs': outputs} | combine(desktop_agent_layout_defaults, desktop_agent_layout, recursive=True) | to_nice_json }}
