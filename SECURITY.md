@@ -135,7 +135,9 @@ git verify-commit HEAD
 git log -1 --format=%B HEAD | grep '^Signed-off-by:'
 ```
 
-With `commit.gpgsign=true` configured, `git commit -s` is enough because `-S` comes from config.
+With `commit.gpgsign=true` configured, `git commit -s` is enough because `-S` comes from config. Agent sessions turn
+that off ([docs/agent-config.md](docs/agent-config.md) § "Agents commit unsigned"), so while `.gpg-enforcement` is
+`enabled` the hooks refuse their changes to supply-chain files.
 
 ## Temporary Repository GPG Policy
 

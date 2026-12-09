@@ -1,7 +1,10 @@
 {# Agent temp on disk: Claude's scratch everywhere; TMPDIR (every Bash child: mktemp, pip, npm, codex) on Linux only,
-   since macOS's per-user TMPDIR is already on disk and podman's machine socket lookup (zshenv DOCKER_HOST) needs it. #}
+   since macOS's per-user TMPDIR is already on disk and podman's machine socket lookup (zshenv DOCKER_HOST) needs it.
+   GIT_CONFIG_PARAMETERS: agents commit and tag unsigned, since the signing key needs a PIN or touch (zshrc,
+   agent-start and agent-getty set the same; one variable, so no filter can leave half of it). #}
 {% set _agent_env = {'CLAUDE_CODE_TMPDIR': _claude_agent_tmpdir,
-                     'NODE_COMPILE_CACHE': ansible_facts['user_dir'] ~ '/.cache/node-compile-cache'} %}
+                     'NODE_COMPILE_CACHE': ansible_facts['user_dir'] ~ '/.cache/node-compile-cache',
+                     'GIT_CONFIG_PARAMETERS': "'commit.gpgsign=false' 'tag.gpgsign=false'"} %}
 {% if is_linux | bool %}
 {% set _ = _agent_env.update({'TMPDIR': _claude_agent_tmpdir}) %}
 {% endif %}

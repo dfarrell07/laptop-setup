@@ -63,6 +63,14 @@ Sound as is: one shared baseline for every agent tool, policy re-merged every ru
 work home, MCP servers and hooks left to the user, memory indexes small, transcripts pruned after 30 days and
 excluded from migration.
 
+## Agents commit unsigned
+
+The signing key is on a YubiKey, so a signed commit waits for a PIN or touch no agent can give. Agent sessions carry
+`GIT_CONFIG_PARAMETERS` with `commit.gpgsign` and `tag.gpgsign` false: Claude from its settings `env`, Codex and agy
+from the shell launchers, `agent-start` and `agent-getty`. It outranks every config file, so a repository that requires
+signatures needs an explicit `git commit -S` (the shared vault already does that). The owner's shell and git config are
+unchanged. A running session keeps its old environment until restarted.
+
 ## Agent temp space
 
 Agents filled the RAM-backed `/tmp` (a tmpfs of half the RAM on Fedora): Claude Code's `/tmp/claude-<uid>` held

@@ -590,6 +590,7 @@ class AgentStartTests(unittest.TestCase):
         self.assertEqual(cwd, str(self.dir))
         self.assertEqual(env['AGENT_DATA_GROUP'], 'work')
         self.assertEqual(env['AGENT_START_DEPTH'], '1')
+        self.assertEqual(env['GIT_CONFIG_PARAMETERS'], "'commit.gpgsign=false' 'tag.gpgsign=false'")
         self.assertEqual(env['AGENT_RESULT_FILE'], result_file)
         self.assertEqual(env['AGENT_REPORT_TO'], 'coordinator-9')
         self.assertEqual(env['CLAUDE_CONFIG_DIR'], str(self.out / 'homes/claude'))

@@ -17,6 +17,8 @@ DIR={{ agent_getty_dir | quote }}
 HOST={{ agent_getty_host | quote }}
 CODEX_WORK={{ codex_work_config_dir | quote }}
 CODEX_PERSONAL={{ codex_personal_config_dir | quote }}
+# Codex sessions commit and tag unsigned, as Claude does from its settings (zshrc agent_unsigned)
+UNSIGNED="'commit.gpgsign=false' 'tag.gpgsign=false'"
 CLAUDE_PERSONAL={{ claude_default_config_dir | quote }}
 CLAUDE_PERSONAL2={{ claude_personal2_config_dir | quote }}
 MODE={{ claude_default_mode | quote }}
@@ -143,10 +145,10 @@ command_for() {
 	claude-personal) CMD=(env "${vertex[@]}" "${openai[@]}" CLAUDE_CODE_USE_VERTEX=0 "CLAUDE_CONFIG_DIR=$CLAUDE_PERSONAL") ;;
 	claude-personal2) CMD=(env "${vertex[@]}" "${openai[@]}" CLAUDE_CODE_USE_VERTEX=0 "CLAUDE_CONFIG_DIR=$CLAUDE_PERSONAL2") ;;
 	# CODEX: the profile's codex, for remote-control here and for login status (codex_api_key_login)
-	codex-work) CODEX=(env "${vertex[@]}" "CODEX_HOME=$CODEX_WORK" codex); CMD=("${CODEX[@]}" remote-control --no-daemon); return ;;
+	codex-work) CODEX=(env "${vertex[@]}" "CODEX_HOME=$CODEX_WORK" "GIT_CONFIG_PARAMETERS=$UNSIGNED" codex); CMD=("${CODEX[@]}" remote-control --no-daemon); return ;;
 	codex-personal)
 		mkdir -p "$CODEX_PERSONAL" && chmod 700 "$CODEX_PERSONAL" || die "cannot create $CODEX_PERSONAL"
-		CODEX=(env "${vertex[@]}" "${openai[@]}" "CODEX_HOME=$CODEX_PERSONAL" codex)
+		CODEX=(env "${vertex[@]}" "${openai[@]}" "CODEX_HOME=$CODEX_PERSONAL" "GIT_CONFIG_PARAMETERS=$UNSIGNED" codex)
 		CMD=("${CODEX[@]}" remote-control --no-daemon); return ;;
 	# The manager: its own account home, no claude.ai MCP servers, and no data group of its own (delegate group decides
 	# per folder); the pane runs this script's manager-pane, which seeds trust and starts Claude. TMPDIR stays as the

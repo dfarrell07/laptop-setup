@@ -17,6 +17,8 @@ CHROME_ASK_FIRST={{ 0 if agents_chrome_ask_first | string | lower in ['false', '
 NOBROWSER={{ _claude_no_browser_dir | quote }}
 # Agent temp root on disk (agent_tmp.yml), as the shell launchers' agent_tmpdir uses: Linux /tmp is a small tmpfs
 AGENT_TMP={{ _claude_agent_tmpdir | quote }}
+# Sessions commit and tag unsigned (zshrc agent_unsigned); git commit -S still signs
+UNSIGNED="'commit.gpgsign=false' 'tag.gpgsign=false'"
 CHROME_CONTEXT={{ 'work' if agents_chrome_context == 'work' else 'personal' }} # the --group a --chrome session needs
 TRUST_PY={{ ansible_facts.get('python', {}).get('executable', 'python3') | quote }} # Ansible's own python3
 {% raw %}
@@ -481,7 +483,8 @@ run() {
 	{
 		printf '%s\0' "${TENV[@]}"
 		pair_env "$pair"
-		printf '%s\0' AGENT_START_DEPTH=1 "AGENT_START_SESSION=$SESSION" "AGENT_RESULT_FILE=$result"
+		printf '%s\0' AGENT_START_DEPTH=1 "AGENT_START_SESSION=$SESSION" "AGENT_RESULT_FILE=$result" \
+			"GIT_CONFIG_PARAMETERS=$UNSIGNED"
 		[ -n "$GUESSED" ] || printf '%s\0' "AGENT_DATA_GROUP=$group"
 		[ -z "$report" ] || printf '%s\0' "AGENT_REPORT_TO=$report"
 	} > "$sdir/env"
