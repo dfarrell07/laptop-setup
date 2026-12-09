@@ -471,8 +471,10 @@ if { [[ "$(uname -m)" == x86_64 ]] && grep -q '^ID=fedora' /etc/os-release 2>/de
 fi
 for tool in "${_tools[@]}"; do
   name="${tool%%:*}"; cmd="${tool#*:}"
+  # acli blocks on the session bus while the login keyring is locked, even for --version: keep the bus out of
+  # its reach (in a subshell, so no other tool is affected).
   # shellcheck disable=SC2086  # intentional word-split: cmd is "binary arg1 arg2"
-  if exec_cmd $cmd &>/dev/null; then record "$name" "PASS"
+  if ( [[ "$name" == acli ]] && export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent; exec_cmd $cmd &>/dev/null ); then record "$name" "PASS"
   # Hybrid tier: the dev container does not carry every host tool (helm, sops, ...).
   elif [[ -n "$CONTAINER" ]] && command -v "${cmd%% *}" &>/dev/null; then record "$name" "SKIP" "host-only CLI"
   else record "$name" "$_tool_absent" "not found"; fi
