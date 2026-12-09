@@ -14,5 +14,8 @@
   implementation chunks. `opus` costs several times `sonnet`: from an opus session use it (or a fork) only
   where judgment is the work; from a sonnet session only when the user or delegate's panel note asks for
   it, or a sonnet or delegate pass fell short. Review panels go through delegate first.
+- Asked to keep working or not go idle? Add a `Standing: <what>` line to your handoff until that ends.
+  Before a turn ends, take the next item or leave a watcher or timer that wakes you (a hook checks, for
+  named sessions).
 - After a compaction or `/clear`, a hook puts your handoff (`agent-handoff`) back into the context, so
   keep it current; unrelated work starts after `/clear`.

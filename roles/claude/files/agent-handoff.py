@@ -11,7 +11,9 @@
   agent-handoff done          mark the task finished, after the handoff is saved: <handoff>.done records when
   agent-handoff pre-compact   Claude Code PreCompact hook: instructions for the compaction summary (its stdout)
   agent-handoff stop          Claude Code Stop hook: once a task is marked done in a large context, tell the person
-                              /clear would start the next one fresh (the manager clears tmux sessions itself)
+                              /clear would start the next one fresh (the manager clears tmux sessions itself).
+                              A named session whose handoff has a "Standing: ..." line is sent back to work when it
+                              ends a turn with no background task or timer to wake it, at most once in 10 minutes
 
 Files live outside the repository, in ~/.local/state/agent-handoff/: a worktree per task gives a file per task.
 Agents write them with their normal file tools.
@@ -28,6 +30,8 @@ from pathlib import Path
 
 HOME = Path.home()
 DIR = HOME / ".local/state/agent-handoff"
+STANDING = re.compile(r"^[ \t]*(?:[-*] )?Standing:[ \t]*\S", re.M)
+HOLD_EVERY = 600  # seconds
 LIMIT = 8000  # characters injected; a handoff is a page, not a log
 SOURCES = ("compact", "clear")
 SESSION_START_SOURCES = ("startup", "resume", "clear", "compact")
@@ -368,9 +372,30 @@ def stale_settings_candidate(hook):
     return (text, marker) if started is not None and started < applied_at else None
 
 
+def standing_hold(hook, p):
+    """Why a session with standing work must not end its turn: nothing would wake it again."""
+    if hook.get("background_tasks") != [] or hook.get("session_crons") != []:
+        return None  # something will wake it, or this Claude Code does not say
+    if not p or not p.is_file() or finished(p) or not named(hook.get("session_id")):
+        return None  # unnamed sessions share a checkout's handoff
+    if not STANDING.search(p.read_text(errors="replace")):
+        return None
+    held = p.with_suffix(".held")
+    if held.exists() and time.time() - held.stat().st_mtime < HOLD_EVERY:
+        return None  # asked a moment ago: never trap a session
+    held.touch()
+    return (f"Your handoff ({p}) has standing work, and nothing would wake you after this turn. Take the next useful "
+            "item now. If every item is blocked, first arm what will wake you (a background watcher on what you wait "
+            "for, or CronCreate 30 minutes or more out). If the user ended the request, delete the Standing: line.")
+
+
 def stop(hook):
-    stale = stale_settings_candidate(hook)
     p = hook_path(hook)
+    reason = standing_hold(hook, p)
+    if reason:
+        print(json.dumps({"decision": "block", "reason": reason}))
+        return
+    stale = stale_settings_candidate(hook)
     done, shown = None, None
     if p and finished(p):
         try:

@@ -332,6 +332,58 @@ class AgentHandoffTests(unittest.TestCase):
         os.utime(handoff, (handoff.stat().st_mtime + 5,) * 2)  # handoff written again: a task in progress
         self.assertIn('old task', self.hook('clear', self.repo).stdout)
 
+    def standing_session(self, text='Goal: x\nStanding: keep auditing open PRs\n', name_source='user'):
+        session = '0f1e2d3c-1111-2222-3333-444455556666'
+        registry = self.home / '.claude/sessions'
+        registry.mkdir(parents=True, exist_ok=True)
+        (registry / '1.json').write_text(json.dumps({'sessionId': session, 'name': 'Reviews', 'cwd': str(self.repo),
+                                                     'nameSource': name_source}))
+        self.env['CLAUDE_CODE_SESSION_ID'] = session
+        path = Path(self.run_it('path').stdout.strip())
+        path.write_text(text)
+        return session, path
+
+    def stop_standing(self, session, **fields):
+        hook = {'cwd': str(self.repo), 'session_id': session, 'stop_hook_active': False, 'background_tasks': [],
+                'session_crons': []}
+        hook.update(fields)
+        out = self.run_it('stop', stdin=json.dumps({k: v for k, v in hook.items() if v is not None}))
+        self.assertEqual((out.returncode, out.stderr), (0, ''))
+        return json.loads(out.stdout) if out.stdout.strip() else {}
+
+    def test_stop_holds_standing_work_that_nothing_would_wake(self):
+        session, path = self.standing_session()
+        held = self.stop_standing(session)
+        self.assertEqual(held['decision'], 'block')
+        self.assertIn(str(path), held['reason'])
+        # asked a moment ago: let it end rather than trap it
+        self.assertEqual(self.stop_standing(session, stop_hook_active=True), {})
+        # after another stretch of work it is asked again
+        marker = path.with_suffix('.held')
+        past = marker.stat().st_mtime - 601
+        os.utime(marker, (past, past))
+        self.assertEqual(self.stop_standing(session)['decision'], 'block')
+
+    def test_stop_lets_standing_work_end_when_something_will_wake_it(self):
+        session, _ = self.standing_session()
+        self.assertEqual(self.stop_standing(session, background_tasks=[{'id': 'b1', 'status': 'running'}]), {})
+        self.assertEqual(self.stop_standing(session, session_crons=[{'id': 'c1'}]), {})
+        # a Claude Code that does not report them cannot be judged
+        self.assertEqual(self.stop_standing(session, background_tasks=None), {})
+        self.assertEqual(self.stop_standing(session, session_crons=None), {})
+
+    def test_stop_holds_only_unfinished_standing_work_of_a_named_session(self):
+        session, path = self.standing_session('Goal: x\nNext: nothing is standing: here\n')
+        self.assertEqual(self.stop_standing(session), {})
+        session, path = self.standing_session('Standing:\n')  # emptied line
+        self.assertEqual(self.stop_standing(session), {})
+        session, path = self.standing_session()
+        self.assertEqual(self.run_it('done').returncode, 0)
+        self.assertEqual(self.stop_standing(session), {})
+        # an unnamed session shares its checkout's handoff with others
+        session, path = self.standing_session(name_source='auto')
+        self.assertEqual(self.stop_standing(session), {})
+
     def test_stop_reads_only_the_end_of_a_long_transcript(self):
         Path(self.run_it('path').stdout.strip()).write_text('goal\n')
         t = self.home / 'long.jsonl'
