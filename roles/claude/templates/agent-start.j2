@@ -291,7 +291,7 @@ trust_run() { "$TRUST_BIN" -I "$TRUST" "$HARNESS" "$TRUSTFILE" "$@" 2>/dev/null;
 # Why trusting folder $1, with the session starting in $2 inside it, would need a person; nothing when trust has
 # nothing to switch on there
 trust_needs_owner() {
-	local top=$1 d=${2%/} f home
+	local top=$1 d=${2%/} f
 	[ -O "$top" ] || { echo "it is not yours"; return; }
 	[ -z "$(find "$top" -maxdepth 0 -perm -o=w)" ] || { echo "others can write it"; return; }
 	while :; do
@@ -303,15 +303,14 @@ trust_needs_owner() {
 		d=$(dirname "$d")
 	done
 	# claude also reads these from the folders above (the home folder's own are the user's) and from those below
-	home=$(cd -P "$HOME" && pwd)
 	while :; do
 		d=$(dirname "$d")
-		[ "$d" != "$home" ] && [ "$d" != / ] || break
+		[ ! "$d" -ef "$HOME" ] && [ "$d" != / ] || break
 		for f in .claude .mcp.json; do
 			if [ -e "$d/$f" ]; then echo "$d/$f would apply there too"; return; fi
 		done
 	done
-	f=$(find "$top" -name .git -prune -o \( -name .claude -o -name .mcp.json \) -print 2>/dev/null | head -n 1)
+	f=$(find "$top" -name .git -prune -o \( -name .claude -o -name .mcp.json \) -print -quit 2>/dev/null)
 	[ -z "$f" ] || echo "it has $f, which trust would switch on"
 }
 
@@ -614,6 +613,7 @@ run() {
 	if [ ! -e "$sdir/launched" ]; then
 		local why
 		why=$(cat "$sdir/error" 2>/dev/null) || why='it did not start within 10 s'
+		lock
 		cleanup "$SESSION" >/dev/null 2>&1
 		log "failed $SESSION: $why"
 		die "$SESSION failed: $why"
@@ -816,7 +816,9 @@ reap() {
 		[ -n "$why" ] || continue
 		if [ -n "$dry" ]; then echo "would reap $s ($why)"; continue; fi
 		echo "reaping $s ($why)"
+		lock # as run does: sessions can share a temporary trust
 		cleanup "$s"
+		unlock
 		log "reap $s ($why)"
 	done
 }
@@ -859,6 +861,7 @@ stop)
 	[ $# = 2 ] || die "usage: agent-start stop S" 2
 	refuse_nested ''
 	known "$2"
+	lock # as run does: sessions can share a temporary trust
 	load_live
 	cleanup "$2"
 	log "stop $2" ;;
