@@ -80,6 +80,18 @@ class ShellTests(unittest.TestCase):
         out = subprocess.run(['bash', '-c', f'{line}\nagent_unsigned; printf %s "$GIT_CONFIG_PARAMETERS"'],
                              env={'PATH': os.environ['PATH']}, capture_output=True, text=True, check=True).stdout
         self.assertEqual(out, UNSIGNED)
+        # an inherited value (git -c entries) is kept, and a second call adds nothing
+        inherited = "'core.pager=cat'"
+        out = subprocess.run(['bash', '-c', f'{line}\nagent_unsigned; agent_unsigned; printf %s "$GIT_CONFIG_PARAMETERS"'],
+                             env={'PATH': os.environ['PATH'], 'GIT_CONFIG_PARAMETERS': inherited},
+                             capture_output=True, text=True, check=True).stdout
+        self.assertEqual(out, f'{inherited} {UNSIGNED}')
+        # the pair inherited but followed by a signing entry: the pair is added again, last, so it wins
+        later = f"{UNSIGNED} 'commit.gpgsign=true'"
+        out = subprocess.run(['bash', '-c', f'{line}\nagent_unsigned; printf %s "$GIT_CONFIG_PARAMETERS"'],
+                             env={'PATH': os.environ['PATH'], 'GIT_CONFIG_PARAMETERS': later},
+                             capture_output=True, text=True, check=True).stdout
+        self.assertEqual(out, f'{later} {UNSIGNED}')
         for rc in ['zshrc.j2', 'zshenv.j2', 'bashrc.j2']:
             path = ROOT / 'roles/dotfiles/templates' / rc
             if path.exists():
