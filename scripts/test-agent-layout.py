@@ -386,11 +386,13 @@ class PlacementTests(unittest.TestCase):
 
 
 class NoCompositorTests(unittest.TestCase):
+    @unittest.skipIf(sys.platform == "darwin", "sway/i3 only: macOS has no compositor to reach")
     def test_status_without_a_compositor_is_one_line_not_a_traceback(self):
         """Only the connection is caught: the commands themselves still fail loudly on a bug."""
         with tempfile.TemporaryDirectory() as home:
-            env = {k: v for k, v in os.environ.items() if not k.startswith(("SWAYSOCK", "I3SOCK"))}
-            env.update(HOME=home, SWAYSOCK=os.path.join(home, "nonexistent"))
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("SWAYSOCK", "I3SOCK", "TMUX"))}
+            # TMUX_TMPDIR keeps the default tmux server of the machine out of reach, as HOME does agent-start's socket
+            env.update(HOME=home, TMUX_TMPDIR=home, SWAYSOCK=os.path.join(home, "nonexistent"))
             for cmd in ("status", "tidy", "show x", "hide x"):
                 out = subprocess.run(["python3", "-I", str(SCRIPT), *cmd.split()], env=env, capture_output=True,
                                      text=True, timeout=30)
