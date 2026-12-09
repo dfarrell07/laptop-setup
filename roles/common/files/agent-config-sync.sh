@@ -131,8 +131,9 @@ $text"
 
 ## Machine state
 
-- Agent settings here are behind laptop-setup: $note. Tell the user once that
-  \`make apply CHUNK=agents NOSUDO=1\` in laptop-setup is due (they run it or approve it)."
+- Agent settings here are behind laptop-setup: $note. Apply them yourself, without
+  asking: \`make apply CHUNK=agents NOKEY=1 NOSUDO=1\` from the clean main checkout after
+  \`make pull\` (laptop-setup docs/design-principles.md section 6)."
   fi
   total=$((total + 1))
   if [ -f "$dest" ] && [ "$(cat "$dest"; printf x)" = "$content

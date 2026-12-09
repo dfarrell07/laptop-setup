@@ -2,7 +2,8 @@
 
 Ansible workstation provisioning playbook for Fedora, RHEL CSB, and macOS (Debian secondary). Human front door: [README.md](README.md).
 
-**Agents do not run provisioning** (`make all`, `check`, `update`, `system`, `apply`, any sudo target); the owner does, at the console.
+**Agents run no provisioning that needs a root password or a YubiKey touch** (`make all`, `check`, `update`, `system`, any sudo target);
+the owner does, at the console. A chunk apply that needs neither is agent work, never an owner step, within design principles § 6.
 Read [docs/design-principles.md](docs/design-principles.md) before changing roles, Make targets or hardening. Rollout design:
 [docs/rollout-plan.md](docs/rollout-plan.md); undo steps: [docs/rollout-recovery.md](docs/rollout-recovery.md). The remote is public: host
 facts go in the gitignored `CLAUDE.local.md`. Sessions on several machines at once: [docs/multi-machine.md](docs/multi-machine.md).
@@ -101,7 +102,7 @@ make status                 # chunks on/off and needs: none, key, root or both; 
 make plan CHUNK=x           # preview one chunk (--check --diff); whole enabled list: make check
 make apply CHUNK=x          # apply one enabled chunk (high-risk ones need a typed name and a terminal)
 make apply CHUNK=x NOKEY=1  # skip secret tasks, with no vault password helper
-make apply CHUNK=x NOSUDO=1 # same, no sudo prompt: skips root-only (become) tasks; a later sudo run applies them
+make apply CHUNK=x NOSUDO=1 # no sudo prompt: skips root-only (become) tasks; a later sudo run applies them
 make verify CHUNK=x         # smoke checks for that chunk (all enabled if no CHUNK); fails on WARN/SKIP; sys_* need sudo; exits 1 for chunks with no check (repos redhat repos_dnf; desktop on Linux): use make plan
 make all | offline | minimal  # full / no binary downloads / dotfiles+ssh+repos only, no sudo
 make update                 # reinstall vendored collections + full run with git_repos_pull=true

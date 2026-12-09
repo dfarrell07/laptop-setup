@@ -23,11 +23,12 @@ modes are in `references/troubleshooting.md`; undo steps are in `docs/rollout-re
 If a chunk or role is given, handle only that. Otherwise follow the phases below.
 
 **Who runs what.** First run `make state QUICK=1` (or read `~/.local/state/laptop-setup/state.md`) to see the saved applied state.
-Agents do not run provisioning (`docs/design-principles.md` § 6). Read-only status and check paths need no root; run them yourself:
+Agents run no provisioning that needs a root password or a YubiKey touch (`docs/design-principles.md` § 6). Run these yourself:
 `make state`, `make state-summary`, `make status`, `make verify` for non-sys chunks, `scripts/preflight.sh --json`, and
-`scripts/smoke-test.sh --user-only`. For anything that applies changes or needs sudo (`make plan`, `make apply CHUNK=x`, role targets,
-`make check`), give the owner the exact command to run at the console and read the output they paste back. Never use `--start-at-task`,
-`-e` overrides or `--skip-tags` to get around the chunk wrapper.
+`scripts/smoke-test.sh --user-only`. Also run `make plan` and `make apply CHUNK=x` with `NOKEY=1 NOSUDO=1`, as § 6 describes. For
+anything that needs sudo or the key (`make check`, a chunk's pending root or secret tasks), and for role targets and high-risk chunks,
+give the owner the exact command to run at the console and read the output they paste back. Never use `--start-at-task`, `-e` overrides
+or `--skip-tags` to get around the chunk wrapper.
 
 ## Phase 0: Peers on other machines
 
@@ -67,12 +68,12 @@ Do not run `make all` in one shot: one chunk per invocation gives a clear pass/f
    `requires` (chunks that must also be on); read it from `group_vars/all/rollout.yml`. Disabled chunks are skipped by every make
    target; do not work around that.
 2. Pick chunks with the owner in `make status` order (low risk first).
-3. Per chunk, the owner runs `make plan CHUNK=x` (read the diff together), `make apply CHUNK=x`, then `make verify CHUNK=x`. Say what a sudo
-   chunk will change and get a go-ahead before each; do not chain them.
+3. Per chunk: `make plan CHUNK=x` (read the diff), `make apply CHUNK=x`, then `make verify CHUNK=x`. You run what needs neither sudo nor
+   the key (§ 6); the owner runs the rest. Say what a sudo chunk will change and get a go-ahead before each; do not chain them.
 4. High-risk chunks (`sys_mounts`, `sys_lockdown`, `sys_auditd`, `sys_usbguard`, `sys_signin`, `ssh_authorized_keys`, `sys_remote_access`):
    only at the local console or in tmux, a second session open, after reading `docs/rollout-recovery.md`. Use `make apply CHUNK=x`, which asks
    for typed confirmation; role targets do not. `sys_*` chunks restart sshd or change boot settings: never over SSH.
-   With peers (Phase 0), announce each chunk before the owner applies it, do not rebase between its plan and verify, and send `AWAY`
+   With peers (Phase 0), announce each chunk before it is applied, do not rebase between its plan and verify, and send `AWAY`
    before a reboot, logout or a chunk that restarts the agent (`docs/multi-machine.md` § During provisioning, § Check-ins).
 5. Role targets (`make dotfiles`, `packages`, `ssh`, `repos`, `notes`, `redhat`, `containers`, `desktop`, `claude`, `codex`, `container`)
    suit a whole role once all its chunks are enabled.

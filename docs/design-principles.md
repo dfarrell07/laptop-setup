@@ -82,8 +82,17 @@ what pace. `make all` means "every chunk enabled in `config.yml`", never more.
 
 ## 6. Working agreements for agents
 
-- Do not run provisioning (`make all`, `system`, `check`, any `--ask-become-pass` target): it needs sudo and may
-  restart services or reboot. The owner runs it at the console. Read-only audits and no-sudo checks are fine.
+- Do not run provisioning that needs a root password or a YubiKey touch (`make all`, `system`, `check`, any
+  `--ask-become-pass` target): it may restart services or reboot. The owner runs it at the console. Read-only audits
+  and no-sudo checks are fine.
+- A chunk apply that needs neither is agent work; do not hand it to the owner. Run it from the owner's clean main
+  checkout after `make pull` (some deployed files name the checkout they came from, so a worktree repoints them): `make
+  apply CHUNK=x NOKEY=1 NOSUDO=1`, then `make verify CHUNK=x` where the chunk has a check. Only when that checkout
+  cannot be used (dirty, or another session is mid-edit), use a lasting worktree of current `main` set up as `CLAUDE.md`
+  § "Testing and CI" describes, with copies of `config.yml` and any `group_vars/all/local_repos.yml`, then apply again
+  from the main checkout. `NOSUDO=1` alone still runs secret tasks. Root and secret tasks stay pending for the owner.
+- Chunk applies only: not role targets or `make minimal`, which skip the high-risk confirmation. High-risk chunks
+  stay with the owner. Never set `ALLOW_OLDER=1`. Before a machine's first chunk, run `make backup`.
 - Verify every agent finding before applying it; audit agents are often wrong.
 - Audits are read-only: scratch files in the session scratchpad, no deletes unless asked, `git rm` for tracked files.
 - Prefer small, default-preserving, independently mergeable commits, each with the focused tests plus

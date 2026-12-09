@@ -226,7 +226,7 @@ class AgentConfigSyncTests(unittest.TestCase):
         self.sync()
         for path in rendered:
             self.assertIn('## Machine state', path.read_text(), path)
-            self.assertIn('make apply CHUNK=agents NOSUDO=1', path.read_text())
+            self.assertIn('make apply CHUNK=agents NOKEY=1 NOSUDO=1', path.read_text())
         self.assertTrue(self.status().startswith('stale ' + third))
         self.assertIn('last apply of: codex\n', self.status())
         # ...until an apply records the same content (any commit: squash and rebase merges change ids, not trees)
