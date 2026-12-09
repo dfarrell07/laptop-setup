@@ -327,6 +327,14 @@
     dest: "{{ claude_runtime_config_dir }}/hooks/file-heredoc-guard.py"
     mode: "0644"
 
+# A question dialog freezes an unattended session, peer messages included, until someone answers (docs/agent-config.md
+# § "Questions never block")
+- name: Deploy the ask guard hook
+  ansible.builtin.copy:
+    src: claude-ask-guard.py
+    dest: "{{ claude_runtime_config_dir }}/hooks/ask-guard.py"
+    mode: "0644"
+
 # The handoff file a fresh context picks a task up from (docs/agent-config.md § "Context"); on PATH for every agent CLI,
 # and Claude's SessionStart hook puts it back into the context after a compaction or /clear
 - name: Deploy agent-handoff

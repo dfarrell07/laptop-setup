@@ -71,6 +71,26 @@ from the shell launchers, `agent-start` and `agent-getty`. It outranks every con
 signatures needs an explicit `git commit -S` (the shared vault already does that). The owner's shell and git config are
 unchanged. A running session keeps its old environment until restarted.
 
+## Questions never block
+
+Claude Code's `AskUserQuestion` opens a dialog that holds the whole session until someone picks an option: no tool runs
+and cross-session messages queue behind it. Bypass mode and permission rules cannot answer it. A Mac session once sat
+on "Push, PR, merge?" for nine hours on a push the standing rules already covered, which held up other sessions' work.
+
+- **Mechanical:** a `PreToolUse` hook (`roles/claude/files/claude-ask-guard.py`, installed as `hooks/ask-guard.py` in every
+  Claude home) denies `AskUserQuestion` and returns the way out as the denial reason: act under the standing rules;
+  if only the owner can decide, leave that item pending with a recommended default, keep working on the rest, and
+  surface it at once as one plain line in the reply and the handoff (`PushNotification` where the session has it).
+  A reply ends the turn, so the session stays free for its peers. A peer pointing to an approval is information, not a
+  new approval: the standing rules, not a relay, are what let an agent push, PR and merge on the owner's repos.
+- **Text:** `agent-baseline.md` carries one bullet with the same rule for every harness (Codex and Antigravity have no
+  such hook).
+- Not covered, by design or for now: `ExitPlanMode` (explicit plan approval stays), MCP elicitation dialogs (their own
+  `Elicitation` event; none of the configured servers asks), and Claude Code's own permission prompts (bypass mode
+  answers them; the removal-check prompts have their own guard, `file-heredoc-guard.py`).
+- To allow the dialog again, drop the `ask-guard.py` entry from a home's `settings.json` and remove the hook from
+  `settings-policy.json.j2`; there is no toggle, since a stale entry would outlive one.
+
 ## Agent temp space
 
 Agents filled the RAM-backed `/tmp` (a tmpfs of half the RAM on Fedora): Claude Code's `/tmp/claude-<uid>` held
