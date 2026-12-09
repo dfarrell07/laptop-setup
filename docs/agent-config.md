@@ -69,7 +69,8 @@ The signing key is on a YubiKey, so a signed commit waits for a PIN or touch no 
 `GIT_CONFIG_PARAMETERS` with `commit.gpgsign` and `tag.gpgsign` false: Claude from its settings `env`, Codex and agy
 from the shell launchers, `agent-start` and `agent-getty`. It outranks every config file, so a repository that requires
 signatures needs an explicit `git commit -S` (the shared vault already does that). The owner's shell and git config are
-unchanged. A running session keeps its old environment until restarted.
+unchanged. The shell launchers add to a `GIT_CONFIG_PARAMETERS` they inherit (from `git -c`) rather than replace it. A
+running session keeps its old environment until restarted.
 
 ## No AI attribution in commits
 

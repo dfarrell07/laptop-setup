@@ -231,8 +231,9 @@ agent_tmpdir() { :; }  # macOS: the per-user TMPDIR is on disk already, and zshe
 
 # Agents commit and tag unsigned (signing needs the YubiKey's PIN or touch); this shell keeps signing, and `git commit
 # -S` still signs where a repository requires it. Claude gets the same from its settings; agent-start and agent-getty
-# set it for what they start.
-agent_unsigned() { export GIT_CONFIG_PARAMETERS="'commit.gpgsign=false' 'tag.gpgsign=false'"; }
+# set it for what they start. It adds to an inherited GIT_CONFIG_PARAMETERS (git -c entries) instead of replacing it;
+# it skips the add only when the pair is already last, since a later inherited gpgsign=true would otherwise win.
+agent_unsigned() { case " $GIT_CONFIG_PARAMETERS " in *" 'commit.gpgsign=false' 'tag.gpgsign=false' ") ;; *) export GIT_CONFIG_PARAMETERS="${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'commit.gpgsign=false' 'tag.gpgsign=false'" ;; esac; }
 codex() ( agent_unsigned; command codex "$@" )
 agy() ( agent_unsigned; command agy "$@" )
 
