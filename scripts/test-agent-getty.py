@@ -817,9 +817,14 @@ class AgentGettyTests(unittest.TestCase):
         self.assertTrue(wait_for(reconnecting, timeout=30))
         time.sleep(1.5)  # a look or two has seen it: the clock runs
         os.kill(proc.pid, signal.SIGSTOP)
-        time.sleep(12)
+        time.sleep(16)  # over the 2 * 1 + 1 + 5 s that a gap between looks may be
         os.kill(proc.pid, signal.SIGCONT)
-        _, err = proc.communicate(timeout=30)
+        try:
+            _, err = proc.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            _, err = proc.communicate()
+            self.fail(f'the run did not end after the wake: {err}')
         self.assertIn('no session runs: restarting it', err)
         # the clock ran its 6 s again after the wake, not the 13 s or more of the sleep and the looking before it
         away = int(re.search(r'no Connected line for (\d+)s', err).group(1))
