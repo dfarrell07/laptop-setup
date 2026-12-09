@@ -43,7 +43,7 @@ class LoginTests(unittest.TestCase):
                     'SCENARIO': 'ok'}
         # D-Bus fakes expose only the collection's lock bit, never credentials.
         for tool, unlocked, locked in [('busctl', 'a{sv} 1 "Locked" b false', 'a{sv} 1 "Locked" b true'),
-                                       ('gdbus', '(<false>,)', '(<true>,)')]:
+                                       ('gdbus', "({'Locked': <false>},)", "({'Locked': <true>},)")]:
             self.stub(tool, f'''
 import os, sys, time
 from pathlib import Path
@@ -53,7 +53,7 @@ expected = (['--user', 'call', 'org.freedesktop.secrets', '/org/freedesktop/secr
             if Path(sys.argv[0]).name == 'busctl' else
             ['call', '--session', '--dest', 'org.freedesktop.secrets',
              '--object-path', '/org/freedesktop/secrets/aliases/default',
-             '--method', 'org.freedesktop.DBus.Properties.Get', 'org.freedesktop.Secret.Collection', 'Locked'])
+             '--method', 'org.freedesktop.DBus.Properties.GetAll', 'org.freedesktop.Secret.Collection'])
 assert args == expected
 with open(Path(os.environ['HOME']) / 'keyring-calls', 'a') as log: log.write(Path(sys.argv[0]).name + '\\n')
 state = os.environ.get('KEYRING', 'unlocked')

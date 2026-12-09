@@ -140,12 +140,11 @@ def require_unlocked_github_keyring(run):
         return
     collection = '/org/freedesktop/secrets/aliases/default'
     interface = 'org.freedesktop.Secret.Collection'
-    # GetAll, not Get: a new connection's first Get can abort gnome-keyring 50 (docs/logins.md). gdbus introspects
-    # first, so its Get is never the first message.
+    # GetAll, not Get: a new connection's first Get can abort gnome-keyring 50 (docs/logins.md). Both tools use it.
     queries = [(['busctl', '--user', 'call', 'org.freedesktop.secrets', collection, 'org.freedesktop.DBus.Properties',
                  'GetAll', 's', interface], '"Locked" b false', '"Locked" b true'),
                (['gdbus', 'call', '--session', '--dest', 'org.freedesktop.secrets', '--object-path', collection,
-                 '--method', 'org.freedesktop.DBus.Properties.Get', interface, 'Locked'], '(<false>,)', '(<true>,)')]
+                 '--method', 'org.freedesktop.DBus.Properties.GetAll', interface], "'Locked': <false>", "'Locked': <true>")]
     for argv, unlocked, locked in queries:
         if not shutil.which(argv[0]):
             continue
