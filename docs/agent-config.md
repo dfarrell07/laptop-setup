@@ -85,8 +85,10 @@ to be removed. The rule came from an agent's own project memory, not from this r
 - **Codex:** on ChatGPT sign-in it fetches a policy from OpenAI and, while that says so, injects "end commit messages with
   `Co-authored-by: Codex`" and a PR footer; API-key sign-in (the work home), a failed fetch or a 5 s timeout means off. There
   is no setting for it: not in `config.toml`, the environment, the CLI, or the ChatGPT Free account's settings. Developer-level
-  context can outrank `AGENTS.md`, so on the personal ChatGPT sign-in the baseline text may lose; the owner's options are
-  API-key sign-in for that account, or a commit-msg step that strips the trailer. Antigravity has no attribution setting.
+  context can outrank `AGENTS.md`, so on the personal ChatGPT sign-in the baseline text may lose. The global `commit-msg`
+  hook (`git-template-commit-msg`) therefore drops exactly the line `Co-authored-by: Codex <noreply@openai.com>` from every
+  commit message; other co-authors and `Signed-off-by` stay. It cannot touch a PR body, so a "Generated with Codex" footer there
+  rests on the baseline text alone: check PR text before publishing. Antigravity has no attribution setting.
 - **Limits:** a repository's committed `.claude/settings.json` outranks the user policy and could turn `attribution` back
   on; the baseline text covers that.
 - **Memory:** an agent's per-project memory outranks neither of these; a project memory that still asks for trailers is wrong
