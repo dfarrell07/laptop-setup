@@ -311,6 +311,107 @@ class StateFileTests(unittest.TestCase):
             self.stamp()
         self.assertFalse(self.report(False, {'one': 'PASS'})['chunks'][0]['root_pending'])
 
+    def change(self, path, text, subject=None, authored=1000, committed=2000):
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+        self.cmd('add', '.')
+        with mock.patch.dict(os.environ, GIT_AUTHOR_DATE=f'@{authored} +0000', GIT_COMMITTER_DATE=f'@{committed} +0000'):
+            self.cmd('commit', '-qm', subject or f'{path}: {text.strip()}')
+
+    def lacking(self, *wrapper_args):
+        return state.undone_by_apply(self.root, self.directory, 'apply', ['demo'], wrapper_args)
+
+    def applied_branch(self, path='owned/a', text='two\n', rc=0):
+        """Apply a branch commit, then return to the commit it started from."""
+        self.change('owned/a', 'one\n')
+        self.cmd('branch', 'base')
+        self.cmd('switch', '-qc', 'feature')
+        self.change(path, text)
+        self.stamp(rc)
+        self.cmd('switch', '-q', 'base')
+
+    def test_guard_refuses_a_checkout_without_the_applied_change(self):
+        self.applied_branch()
+        self.assertEqual([(name, files) for name, _, files in self.lacking()], [('demo', ['owned/a'])])
+        self.change('elsewhere', 'x\n')
+        self.assertTrue(self.lacking())
+        self.assertEqual(self.lacking('--check'), [])
+        with mock.patch.object(state, 'ROOT', self.root), mock.patch.object(state, 'state_dir', return_value=self.directory):
+            argv = ['guard', '--target', 'apply', 'demo', '--wrapper-args', '--tags', 'common,demo']
+            with mock.patch('sys.stderr', new_callable=io.StringIO) as err:
+                self.assertEqual(state.main(argv), 3)
+            self.assertIn('owned/a', err.getvalue())
+            self.assertIn('ALLOW_OLDER=1', err.getvalue())
+            with mock.patch.dict(os.environ, ALLOW_OLDER='1'), mock.patch('sys.stderr', new_callable=io.StringIO):
+                self.assertEqual(state.main(argv), 0)
+
+    def test_guard_accepts_the_change_after_a_rebase_merge(self):
+        self.applied_branch()
+        self.change('elsewhere', 'x\n')
+        self.cmd('cherry-pick', 'feature')
+        self.assertEqual(self.lacking(), [])
+        self.change('owned/a', 'three\n')
+        self.assertEqual(self.lacking(), [])
+
+    def test_guard_accepts_the_same_content_from_an_amended_commit(self):
+        self.applied_branch()
+        (self.root / 'unrelated-test').write_text('added in review\n')
+        self.change('owned/a', 'two\n', 'another subject', authored=1500)
+        self.assertEqual(self.lacking(), [])
+
+    def test_guard_accepts_a_later_revision_of_the_applied_commit(self):
+        self.applied_branch()
+        self.change('owned/a', 'two, revised\n', 'owned/a: two', committed=3000)
+        self.assertEqual(self.lacking(), [])
+
+    def test_guard_accepts_an_amended_commit_in_the_same_worktree(self):
+        self.applied_branch()
+        self.cmd('switch', '-q', 'feature')
+        (self.root / 'owned/a').write_text('two, amended\n')
+        with mock.patch.dict(os.environ, GIT_COMMITTER_DATE='@3000 +0000'):
+            self.cmd('commit', '-qa', '--amend', '--no-edit')
+        self.assertEqual(self.lacking(), [])
+
+    def test_guard_refuses_an_older_revision_or_another_commit_with_that_subject(self):
+        self.applied_branch()
+        self.change('owned/a', 'first draft\n', 'owned/a: two', committed=1500)
+        self.assertTrue(self.lacking())
+        self.change('owned/a', 'unrelated\n', 'owned/a: two', authored=1700, committed=3000)
+        self.assertTrue(self.lacking())
+
+    def test_guard_counts_failed_and_partial_runs(self):
+        self.applied_branch(rc=1)
+        self.assertTrue(self.lacking())
+
+    def test_guard_is_satisfied_after_a_deliberate_rollback(self):
+        self.applied_branch()
+        self.stamp(1)
+        self.assertEqual(self.lacking(), [])
+
+    def test_guard_refuses_when_git_cannot_merge(self):
+        self.change('owned/a', 'one\n')
+        self.cmd('branch', 'base')
+        self.cmd('switch', '-q', '--orphan', 'unrelated')
+        self.registry.parent.mkdir(parents=True, exist_ok=True)
+        self.registry.write_text('rollout_catalog:\n  demo: {desc: Demo, risk: low, paths: [owned/**], verify: [one]}\n')
+        self.change('owned/a', 'two\n')
+        self.stamp()
+        self.cmd('switch', '-q', 'base')
+        self.assertEqual([files for _, _, files in self.lacking()], [['owned/a']])
+
+    def test_guard_ignores_changes_outside_the_chunk(self):
+        self.applied_branch('elsewhere', 'x\n')
+        self.assertEqual(self.lacking(), [])
+
+    def test_guard_cannot_judge_an_unknown_commit_and_says_so(self):
+        stamp = self.stamp()
+        stamp['last_attempt']['sha'] = 'f' * 40
+        state.atomic_write(self.directory / 'applied/demo.json', json.dumps(stamp))
+        with mock.patch('sys.stderr', new_callable=io.StringIO) as err:
+            self.assertEqual(self.lacking(), [])
+        self.assertIn('unknown to git', err.getvalue())
+
     def test_nokey_stamp_reports_secret_pending_and_clears_on_full_apply(self):
         self.registry.write_text(self.registry.read_text().replace('risk: low,', 'risk: low, secrets: true,'))
         self.commit()
@@ -883,7 +984,8 @@ class StateFileTests(unittest.TestCase):
         scripts.mkdir()
         shutil.copyfile(ROOT / 'Makefile', self.root / 'Makefile')
         (scripts / 'machine-state.py').write_text(
-            'import json, sys\nfrom pathlib import Path\n'
+            'import json, os, sys\nfrom pathlib import Path\n'
+            'if sys.argv[1] == "guard": sys.exit(int(os.environ.get("FIXTURE_GUARD", "2")))\n'
             'Path("argv.json").write_text(json.dumps(sys.argv[1:]))\nsys.exit(2)\n')
         wrapper = scripts / 'verify-ansible-args.sh'
         wrapper.write_text('#!/bin/sh\nexit "$FIXTURE_RC"\n')
@@ -916,6 +1018,12 @@ class StateFileTests(unittest.TestCase):
                 else:
                     self.assertEqual(state.read_json(output), ['stamp', '--target', 'apply', '--exit-code', str(rc),
                                      'x', '--wrapper-args', '--tags', 'common,x', '--skip-tags', 'become'])
+        (self.root / 'argv.json').unlink(missing_ok=True)
+        run = subprocess.run(['make', '--no-print-directory', '-f', 'Makefile', '-f', 'fixture.mk', 'apply', 'CHUNK=x'],
+                             cwd=self.root, capture_output=True, text=True,
+                             env=dict(os.environ, FIXTURE_RC='0', FIXTURE_GUARD='3'))
+        self.assertIn('Error 125', run.stderr)
+        self.assertFalse((self.root / 'argv.json').exists())
 
     def test_stamping_uses_venv_created_during_same_make_run(self):
         self.make_stamp_fixture()
@@ -964,7 +1072,8 @@ class StateFileTests(unittest.TestCase):
         # is no provisioner in this checkout. GNU make reports the recipe's rc.
         (self.root / 'scripts').mkdir()
         (self.root / 'scripts/machine-state.py').write_text(
-            'import json, sys\nfrom pathlib import Path\n'
+            'import json, os, sys\nfrom pathlib import Path\n'
+            'if sys.argv[1] == "guard": sys.exit(int(os.environ.get("FIXTURE_GUARD", "2")))\n'
             'Path("argv.json").write_text(json.dumps(sys.argv[1:]))\nsys.exit(2)\n')
         wrapper = self.root / 'scripts/verify-ansible-args.sh'
         wrapper.write_text('#!/bin/sh\nexit "$FIXTURE_RC"\n')

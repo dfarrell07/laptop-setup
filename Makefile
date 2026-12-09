@@ -92,9 +92,15 @@ override STATE_ANY_PYTHON = $$(for state_py in .venv/bin/python3 "$(STATE_CALLER
 override STAMP_STATE =stamp_state() { state_py=$(STATE_PYTHON) || { \
     printf '%s\n' 'WARN: apply stamp skipped: no Python 3 with PyYAML (.venv, caller or system python3)' >&2; return 0; }; \
     "$$state_py" -I scripts/machine-state.py "$$@"; }; stamp_state
-# Exit 125 is the wrapper's pre-exec refusal: no Ansible attempt took place.
+# Without a Python to run it the guard stays quiet: the stamp afterwards already warns. It runs before the
+# wrapper's checks, so it must not load bytecode from the checkout: no cache can exist under /dev/null.
+override GUARD_APPLY = guard_apply() { state_py=$(STATE_PYTHON) || return 0; \
+    "$$state_py" -I -B -X pycache_prefix=/dev/null/none scripts/machine-state.py guard "$$@"; }; guard_apply
+# Exit 125 is a pre-exec refusal (the wrapper's, or the guard's): no Ansible attempt took place.
+# The guard refuses with status 3 a checkout that would roll back applied changes; other failures do not block.
 # Give the stamp the same selectors the wrapper received. Always return the wrapper's exit code.
-override RUN_AND_STAMP = run_and_stamp() { $(VERIFY_AND_RUN) "$$@"; rc=$$?; \
+override RUN_AND_STAMP = run_and_stamp() { $(GUARD_APPLY) --target $@ --wrapper-args "$$@"; \
+    [ $$? -ne 3 ] || return 125; $(VERIFY_AND_RUN) "$$@"; rc=$$?; \
     if [ $$rc -ne 125 ]; then $(STAMP_STATE) stamp --target $@ --exit-code $$rc --wrapper-args "$$@" || true; fi; \
     return $$rc; }; run_and_stamp
 
@@ -544,6 +550,7 @@ plan: guard-not-root .venv rollout-banner
 apply: guard-not-root .venv
 	@[ "$(origin CHUNK)" = "command line" ] && [ -n "$$CHUNK" ] || { echo "usage: make apply CHUNK=<name>  (names: make status)" >&2; exit 2; }
 	@args=$$(.venv/bin/python3 -I scripts/rollout.py chunk-args $(if $(filter 1,$(NOSUDO)),--no-sudo) $(if $(filter 1,$(NOKEY)),--no-key) "$$CHUNK") || exit 2; \
+	  $(GUARD_APPLY) --target apply "$$CHUNK" --wrapper-args $$args; [ $$? -ne 3 ] || exit 125; \
 	  $(VERIFY_AND_RUN) ansible-playbook site.yml $$args; rc=$$?; \
 	  if [ $$rc -ne 125 ]; then $(STAMP_STATE) stamp --target apply --exit-code $$rc "$$CHUNK" --wrapper-args $$args || true; fi; \
 	  if [ $$rc -eq 0 ]; then .venv/bin/python3 -I scripts/rollout.py next-step "$$CHUNK"; fi; exit $$rc

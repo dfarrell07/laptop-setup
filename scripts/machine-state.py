@@ -287,9 +287,8 @@ def targets_for(target, names, catalog, enabled, linux, tags, skipped):
     return [name for name in enabled if name in wanted and name not in excluded]
 
 
-def write_stamps(root, directory, target, exit_code, names, wrapper_args=()):
-    from importlib.metadata import PackageNotFoundError, version
-    digest = config_hash(root)
+def selected(root, target, names, wrapper_args):
+    """The catalog, the chunks one make target touches, and its tag selectors."""
     catalog, enabled = selection(root)
     linux = rollout.host_is_linux()
     selectors = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
@@ -310,6 +309,89 @@ def write_stamps(root, directory, target, exit_code, names, wrapper_args=()):
                 target == 'containers' and not linux) or target.startswith('repos-'):
             skipped.add('become')
     chunks = targets_for(target, names, catalog, enabled, linux, tags, skipped)
+    return catalog, chunks, tags, skipped, linux
+
+
+def chunk_paths(entry):
+    return [*entry.get('paths', []), *SHARED_PATHS,
+            ':(exclude)group_vars/all/rollout.yml', ':(exclude)group_vars/all/vault.yml', ':(exclude)secrets/vault.yml']
+
+
+def known_commit(root, sha):
+    return bool(re.fullmatch(r'[0-9a-f]{4,64}', sha)) and not git(
+        root, 'cat-file', '-e', sha + '^{commit}', check=False).returncode
+
+
+def commits(root, revisions):
+    """(commit, (author, author time, subject), commit time) for each commit in a revision range."""
+    output = git(root, 'log', '--format=%H%x00%ae%x00%at%x00%ct%x00%s', revisions).stdout
+    return [(commit, (author, authored, subject), int(committed)) for commit, author, authored, committed, subject
+            in (line.split('\0') for line in output.split('\n') if line)]
+
+
+def missing_changes(root, sha, paths):
+    """Files under paths where commit sha has changes that HEAD does not."""
+    # A commit counts as here if HEAD has an equivalent patch (rebase merge, even if later commits changed
+    # the same lines) or a later revision of it: amend and rebase keep author, author time and subject.
+    revised = {}
+    for _, key, committed in commits(root, sha + '..HEAD'):
+        revised[key] = max(committed, revised.get(key, committed))
+    absent = {line.split()[1] for line in git(root, 'cherry', 'HEAD', sha).stdout.splitlines() if line.startswith('+')}
+    if all(key in revised and revised[key] >= committed
+           for commit, key, committed in commits(root, 'HEAD..' + sha) if commit in absent):
+        return []
+    # Otherwise compare content: merging sha into HEAD must add nothing here.
+    merge = git(root, 'merge-tree', '--write-tree', 'HEAD', sha, check=False)
+    # Without a merge result (unrelated history, git before 2.38) any difference counts.
+    other = merge.stdout.split('\n', 1)[0] if merge.returncode in (0, 1) else sha
+    changes = git(root, 'diff', '--name-only', '--no-renames', '--no-ext-diff', '--no-textconv', '-z',
+                  'HEAD', other, '--', *paths).stdout
+    return [path if path.isprintable() else ascii(path) for path in changes.split('\0') if path]
+
+
+def undone_by_apply(root, directory, target, names, wrapper_args=()):
+    """(chunk, last run, files) for each chunk this checkout would roll back.
+
+    The last run that reached Ansible counts, failed and partial ones too: any of them can have written files.
+    """
+    if '--check' in wrapper_args:
+        return []
+    catalog, chunks, *_ = selected(root, target, names, wrapper_args)
+    found = []
+    for name in chunks:
+        stamp = read_json(directory / 'applied' / (name + '.json')) or {}
+        last = stamp.get('last_attempt') or stamp.get('last_success')
+        if not last:
+            continue
+        if not known_commit(root, last['sha']):
+            print(f"WARN: {name} was last applied at {last['sha'][:8]}, unknown to git here; "
+                  'cannot tell whether this checkout is older', file=sys.stderr)
+            continue
+        files = missing_changes(root, last['sha'], chunk_paths(catalog[name]))
+        if files:
+            found.append((name, last, files))
+    return found
+
+
+def guard(root, directory, target, names, wrapper_args):
+    """Exit status 3 refuses the run; ALLOW_OLDER=1 rolls back on purpose."""
+    found = undone_by_apply(root, directory, target, names, wrapper_args)
+    allowed = os.environ.get('ALLOW_OLDER') == '1'
+    for name, last, files in found:
+        print(f"{'WARN' if allowed else 'ERROR'}: this checkout lacks changes applied to {name} "
+              f"at {last['sha'][:8]} ({last.get('time', 'unknown time')}): "
+              f"{', '.join(files[:3])}{' ...' if len(files) > 3 else ''}", file=sys.stderr)
+    if not found or allowed:
+        return 0
+    print('Applying would roll them back. Bring that commit into this checkout (fetch, rebase). To roll back '
+          'on purpose, or if the changes were merged in a revised form, add ALLOW_OLDER=1.', file=sys.stderr)
+    return 3
+
+
+def write_stamps(root, directory, target, exit_code, names, wrapper_args=()):
+    from importlib.metadata import PackageNotFoundError, version
+    digest = config_hash(root)
+    catalog, chunks, tags, skipped, linux = selected(root, target, names, wrapper_args)
     # These aliases select whole chunks. Other role aliases cover only fragments
     # (e.g. claude omits codex and antigravity; git_repos omits notes).
     whole = set(names) | (set(chunks) if not tags else tags & set(catalog))
@@ -364,12 +446,10 @@ def drift(root, current_head, config_sha, entry, stamp):
     if success.get('dirty_tree'):
         reasons.append('applied from a dirty tree')
     sha = success['sha']
-    if not re.fullmatch(r'[0-9a-f]{4,64}', sha) or git(
-            root, 'cat-file', '-e', sha + '^{commit}', check=False).returncode:
+    if not known_commit(root, sha):
         reasons.append(f'apply commit {sha[:8]} unknown to git')
     else:
-        paths = [*entry.get('paths', []), *SHARED_PATHS,
-                 ':(exclude)group_vars/all/rollout.yml', ':(exclude)group_vars/all/vault.yml', ':(exclude)secrets/vault.yml']
+        paths = chunk_paths(entry)
         changes = git(root, 'diff', '--name-only', '--no-renames', '--no-ext-diff', '--no-textconv',
                       '-z', sha, '--', *paths).stdout
         changes += git(root, 'ls-files', '--others', '--exclude-standard', '-z', '--', *paths).stdout
@@ -674,12 +754,18 @@ def main(argv=None):
     cmd.add_argument('--exit-code', type=int, required=True)
     cmd.add_argument('chunks', nargs='*')
     cmd.add_argument('--wrapper-args', nargs=argparse.REMAINDER, default=[])
+    cmd = commands.add_parser('guard')
+    cmd.add_argument('--target', required=True)
+    cmd.add_argument('chunks', nargs='*')
+    cmd.add_argument('--wrapper-args', nargs=argparse.REMAINDER, default=[])
     args = parser.parse_args(argv)
     try:
         if os.geteuid() == 0:
             raise StateError('run as your own user; machine state belongs to the login user')
         directory = state_dir()
-        if args.command == 'summary':
+        if args.command == 'guard':
+            return guard(ROOT, directory, args.target, args.chunks, args.wrapper_args)
+        elif args.command == 'summary':
             print(saved_summary(ROOT, directory))
         elif args.command == 'stamp':
             write_stamps(ROOT, directory, args.target, args.exit_code, args.chunks, args.wrapper_args)
