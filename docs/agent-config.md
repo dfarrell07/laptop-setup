@@ -183,6 +183,8 @@ each saving below is an A/B of otherwise identical sessions, repeated.
   with artifacts off, 29.3k with artifacts, account-synced skills and plugins, Workflow and two uncalled tools off.
   Headless runs hide the artifact cost. `disableBundledSkills` raised the total, so bundled skills stay.
   `claude_artifacts`, `claude_claudeai_skills`, `claude_workflows` and `claude_unused_tools` hold the choices.
+  Artifacts are removed by denying their tools (`claude_artifact_tools`): `"enableArtifact": false` also takes away
+  the session scratchpad.
 
 ## Context
 

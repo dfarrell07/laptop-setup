@@ -46,7 +46,7 @@
   },
   "sandbox": {"enabled": {{ claude_sandbox_enabled | bool | lower }}, "allowUnsandboxedCommands": false, "failIfUnavailable": true, "enableWeakerNestedSandbox": {{ claude_nested_sandbox | bool | lower }}},
 {% if item in [claude_default_config_dir, claude_work_config_dir, agent_manager_home] %}
-  "enableArtifact": {{ claude_artifacts | bool | lower }},
+  "enableArtifact": true,
   "syncClaudeAiSkills": {{ claude_claudeai_skills | bool | lower }},
   "syncClaudeAiPlugins": {{ claude_claudeai_skills | bool | lower }},
   "disableWorkflows": {{ (not claude_workflows | bool) | lower }},
@@ -81,6 +81,9 @@
 {% set deny_entries = claude_deny_bash | list %}
 {% if item in [claude_default_config_dir, claude_work_config_dir, agent_manager_home] %}
 {% set _ = deny_entries.extend(claude_unused_tools) %}
+{% if not claude_artifacts | bool %}
+{% set _ = deny_entries.extend(claude_artifact_tools) %}
+{% endif %}
 {% endif %}
 {# Starting bypass agents through the machine manager's wrapper is for the manager's own home only
    (docs/agent-manager.md) #}

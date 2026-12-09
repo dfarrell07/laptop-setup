@@ -301,7 +301,11 @@ class ClaudePrivacyTests(unittest.TestCase):
                     'enableArtifact', 'syncClaudeAiSkills', 'syncClaudeAiPlugins', 'disableWorkflows'))
                 on = extra.get('claude_artifacts', False)
                 theirs = home in ('.claude-per2', '.claude-friend')
-                self.assertEqual(switches, (None,) * 4 if theirs else (on, on, on, not on), home)
+                # enableArtifact stays true either way: false would also take the session scratchpad
+                self.assertEqual(switches, (None,) * 4 if theirs else (True, on, on, not on), home)
+                artifacts = set(defaults['claude_artifact_tools'])
+                self.assertEqual(artifacts & set(rendered['permissions']['deny']),
+                                 set() if theirs or on else artifacts, (home, extra))
                 denied = {'ReportFindings', 'ScheduleWakeup'} & set(rendered['permissions']['deny'])
                 self.assertEqual(len(denied), 0 if theirs or on else 2, (home, extra))
                 # Riding out network outages: every home but the second person's, unless switched off. The watchdog
@@ -314,6 +318,44 @@ class ClaudePrivacyTests(unittest.TestCase):
                     'CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS': '600000',
                     'CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS': '1',
                     'CLAUDE_CODE_RETRY_WATCHDOG_MAX_SUBAGENT_MODEL_LIMIT_WAIT_MS': '1'}, (home, extra))
+
+    def test_turning_a_tool_back_on_removes_its_deny_rule(self):
+        """Deny lists are unioned, so each merge task must retire the names its policy may stop denying."""
+        defaults = yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())
+        removable = set(defaults['claude_unused_tools']) | set(defaults['claude_artifact_tools'])
+        main = yaml.safe_load((ROOT / 'roles/claude/tasks/main.yml').read_text())
+        manager = yaml.safe_load((ROOT / 'roles/claude/tasks/agent_manager.yml').read_text())
+
+        def walk(tasks):
+            for task in tasks:
+                yield task
+                yield from walk(task.get('block', []))
+
+        merges = [(next(t for t in main if t.get('name') == 'Merge security policy into instance settings.json'),
+                   ['.claude', '.claude-work', '.claude-manager', '.claude-per2', '.claude-friend']),
+                  (next(t for t in walk(manager) if t.get('name') == "Merge the security policy into the machine manager's settings.json"),
+                   ['.claude-manager'])]
+        env = Environment(undefined=StrictUndefined)
+        env.filters['to_json'] = json.dumps
+        for task, homes in merges:
+            argv = env.compile_expression(task['ansible.builtin.command']['argv'].strip()[2:-2])
+            for home in homes:
+                words = argv(
+                    ansible_facts={}, lookup=lambda *_: '', role_path='', item=home, ansible_check_mode=False,
+                    _claude_settings_seed={}, claude_retired_deny=defaults['claude_retired_deny'],
+                    claude_artifact_tools=defaults['claude_artifact_tools'], claude_default_config_dir='.claude',
+                    claude_work_config_dir='.claude-work', agent_manager_home='.claude-manager')
+                retire = words[words.index('--retire') + 1]
+                with tempfile.TemporaryDirectory() as tmp:
+                    settings = Path(tmp) / 'settings.json'
+                    settings.write_text(json.dumps({'permissions': {'deny': sorted(removable)}}))
+                    subprocess.run(
+                        ['python3', '-I', str(ROOT / 'roles/claude/files/merge-claude-settings.py'), str(settings),
+                         '--retire', retire], input='{"permissions": {"deny": []}}',
+                        capture_output=True, text=True, timeout=60, check=True)
+                    left = set(json.loads(settings.read_text())['permissions']['deny'])
+                theirs = home in ('.claude-per2', '.claude-friend')
+                self.assertEqual(left, removable if theirs else set(), home)
 
     def test_a_seeded_key_never_overrides_the_users_choice(self):
         with tempfile.TemporaryDirectory() as tmp:

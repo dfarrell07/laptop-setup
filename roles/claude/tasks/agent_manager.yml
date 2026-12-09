@@ -52,7 +52,7 @@
           {{ [ansible_facts.get('python', {}).get('executable', 'python3'), '-I', '-c',
               lookup('ansible.builtin.file', role_path ~ '/files/merge-claude-settings.py'),
               item ~ '/settings.json', '--defaults', {'remoteControlAtStartup': true} | to_json,
-              '--retire', (claude_retired_deny + ['ReportFindings', 'ScheduleWakeup']) | to_json]
+              '--retire', (claude_retired_deny + ['ReportFindings', 'ScheduleWakeup'] + claude_artifact_tools) | to_json]
              + (['--check'] if ansible_check_mode else []) }}
         stdin: >-
           {{ lookup('ansible.builtin.template', 'settings-policy.json.j2') | from_json
