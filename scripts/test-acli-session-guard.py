@@ -102,7 +102,6 @@ class AcliSessionGuard(unittest.TestCase):
         query = (self.home / 'query').read_text()
         self.assertTrue(query.startswith('--user call '), query)
         self.assertIn(' GetAll ', query)
-        self.assertNotIn('get-property', query)
 
     def test_token_free_commands_and_login_pass_while_locked(self):
         self.busctl(LOCKED)

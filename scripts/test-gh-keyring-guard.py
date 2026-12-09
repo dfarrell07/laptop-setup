@@ -3,6 +3,7 @@
 
 import os
 import pty
+import re
 import subprocess
 import sys
 import tempfile
@@ -71,17 +72,32 @@ class GhKeyringGuard(unittest.TestCase):
         query = (self.home / 'query').read_text()
         self.assertTrue(query.startswith('--user call '), query)
         self.assertIn(' GetAll ', query)
-        self.assertNotIn('get-property', query)
 
-    def test_no_probe_sends_a_property_get_as_the_first_message(self):
-        # gnome-keyring 50 aborts on a new connection's first Properties.Get (docs/logins.md): probes use GetAll.
-        root = ROOT
-        probes = [GUARD.parent / 'acli-session-guard', GUARD.parent / 'keyring-ctl', GUARD.parent / 'logins.py',
-                  root / 'scripts/smoke-test.sh', root / 'roles/claude/tasks/acli.yml']
-        for path in probes:
-            for number, line in enumerate(path.read_text().splitlines(), 1):
-                if 'get-property' in line and not line.lstrip().startswith('#'):
-                    self.fail(f'{path.name}:{number}: {line.strip()}')
+    def test_no_tracked_file_reads_a_single_dbus_property(self):
+        # gnome-keyring 50 aborts when a new connection's first message is Properties.Get (docs/logins.md), and a
+        # crash locks the login keyring until the owner types the password. Use Properties.GetAll and match the
+        # reply. Comment lines, docs and vendored collections may name the forbidden forms.
+        # Only files that talk to the Secret Service are scanned, over the whole text, so a split line, an argv list
+        # (`'...Properties', 'Get'`) or extra spacing cannot slip past.
+        forbidden = re.compile('get' + r'-property|Properties[\s.\'",\\]+Get(?![A-Za-z])')
+        files = subprocess.run(['git', 'ls-files', '-z'], cwd=ROOT, capture_output=True, text=True, check=True)
+        found = []
+        for name in files.stdout.split('\0'):
+            if not name or name.startswith(('docs/', 'collections-dist/')) or name.endswith('.md'):
+                continue
+            path = ROOT / name
+            if not path.is_file() or path.is_symlink():
+                continue
+            try:
+                text = path.read_text()
+            except (UnicodeDecodeError, OSError):
+                continue
+            if 'freedesktop.secrets' not in text and 'freedesktop/secrets' not in text:
+                continue
+            text = '\n'.join('' if line.lstrip().startswith('#') else line for line in text.splitlines())
+            for match in forbidden.finditer(text):
+                found.append(f'{name}:{text.count(chr(10), 0, match.start()) + 1}: {match.group(0)!r}')
+        self.assertEqual(found, [], 'use busctl call ... Properties GetAll (docs/logins.md, Locked keyring after a crash)')
 
     def test_token_free_commands_pass(self):
         for args in ((), ('--version',), ('help', 'pr'), ('auth', 'login', '--web'), ('auth', 'logout'),

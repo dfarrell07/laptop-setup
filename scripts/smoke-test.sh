@@ -886,9 +886,9 @@ else
       *'"Locked" b false'*) _gh_keyring="unlocked" ;;
       *)
         _gh_lock=$(exec_cmd ${_timeout_bin:+"$_timeout_bin" 10} gdbus call --session --dest org.freedesktop.secrets \
-          --object-path /org/freedesktop/secrets/aliases/default --method org.freedesktop.DBus.Properties.Get \
-          org.freedesktop.Secret.Collection Locked 2>/dev/null) || _gh_lock=""
-        case "$_gh_lock" in "(<true>,)") _gh_keyring="locked" ;; "(<false>,)") _gh_keyring="unlocked" ;; esac ;;
+          --object-path /org/freedesktop/secrets/aliases/default --method org.freedesktop.DBus.Properties.GetAll \
+          org.freedesktop.Secret.Collection 2>/dev/null) || _gh_lock=""
+        case "$_gh_lock" in *"'Locked': <true>"*) _gh_keyring="locked" ;; *"'Locked': <false>"*) _gh_keyring="unlocked" ;; esac ;;
     esac
   fi
   if [[ "$_gh_keyring" == locked ]]; then record "gh-auth" "WARN" "unknown: keyring locked"

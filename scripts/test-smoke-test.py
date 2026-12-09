@@ -2229,9 +2229,9 @@ class LoginTests(unittest.TestCase):
             gh.chmod(0o700)
             for tool, value in [('busctl', 'b'), ('gdbus', 'variant')]:
                 path = tools / tool
-                match = 'GetAll*' if value == 'b' else 'Locked'
+                match = 'GetAll*'
                 answers = ('locked) echo "a{sv} 1 \\"Locked\\" b true" ;; *) echo "a{sv} 1 \\"Locked\\" b false" ;; esac\n'
-                           if value == 'b' else 'locked) echo "(<true>,)" ;; *) echo "(<false>,)" ;; esac\n')
+                           if value == 'b' else 'locked) echo "({\'Locked\': <true>},)" ;; *) echo "({\'Locked\': <false>},)" ;; esac\n')
                 path.write_text('#!/bin/sh\ncase "$*" in *"/org/freedesktop/secrets/aliases/default"*' + match
                                 + ') ;; *) exit 99 ;; esac\n'
                                 'case "$KEYRING" in error) exit 1 ;; malformed) echo unknown ;; ' + answers)
