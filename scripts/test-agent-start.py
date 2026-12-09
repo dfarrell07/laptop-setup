@@ -544,11 +544,12 @@ class AgentStartTests(unittest.TestCase):
         self.assertEqual(len(self.sessions()), 2)
         self.assertFalse((self.state() / 'lock').exists())
         # the lock is released when a holder dies, and the tmux server does not keep it: the next run does not wait
-        killed = subprocess.Popen(['bash', '-c', 'exec 9>>"$1"; flock 9; exec sleep 60', '-',
-                                   str(self.state() / 'lock.flock')])
-        time.sleep(0.5)
-        killed.kill()
-        killed.wait()
+        if shutil.which('flock'):  # util-linux; macOS has none, and its runs take the link lock instead
+            killed = subprocess.Popen(['bash', '-c', 'exec 9>>"$1"; flock 9; exec sleep 60', '-',
+                                       str(self.state() / 'lock.flock')])
+            time.sleep(0.5)
+            killed.kill()
+            killed.wait()
         began = time.monotonic()
         self.assertEqual(self.start('stop', self.sessions()[0]).returncode, 0)
         self.started(name='after')
@@ -1050,6 +1051,11 @@ class AgentStartTests(unittest.TestCase):
             (self.work / where).write_text('x\n')
             (self.work / start).mkdir(exist_ok=True)
             self.refused(self.start(*self.run_args(dir=self.work / start)), where)
+        # a link above the folder whose target is gone still names a file claude would read once it exists
+        (self.work / 'dangling').mkdir()
+        (self.work / 'dangling/.mcp.json').symlink_to(self.work / 'nowhere.json')
+        (self.work / 'dangling/data').mkdir()
+        self.refused(self.start(*self.run_args(dir=self.work / 'dangling/data')), 'dangling/.mcp.json')
         open_to_all = self.work / 'shared'
         open_to_all.mkdir()
         open_to_all.chmod(0o777)
