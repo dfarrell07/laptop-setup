@@ -93,8 +93,15 @@ The workspace names are the state: a live `N:project` is that project's number. 
 3. the lowest number from 1 to 10 with no window at all, skipping numbers pinned to other projects.
 
 All ten taken: the windows stay where they are and the log says so. Renaming keeps the number, so `workspace number N`
-bindings work; a `workspace N output X` rule (`desktop_sway_workspace_outputs`) names a workspace and does not follow a
-rename.
+bindings work.
+
+A `workspace N output X` rule (`desktop_sway_workspace_outputs`) names the bare number and does not follow the rename,
+so a new `N:project` workspace would open on the focused output. The apply therefore also writes the numbered rules into
+the layout config (`outputs`), and on sway agent-layout gives each `N:project` workspace it creates or renames the same
+rule (`workspace "N:project" output X`) before the first window moves in. The workspace then appears on its output,
+hidden if that output shows another workspace, and the view does not change. Skipped when the monitor is not plugged
+in. i3 takes that rule from its config file only, so there a new `N:project` workspace stays on the focused output
+(`move workspace to output` moves it later).
 
 ## When it acts
 
@@ -184,6 +191,7 @@ desktop_agent_layout:
   open_shells: true               # a plain terminal per new project workspace
   open_started: true              # a viewer per new agent-start session
   terminal: alacritty             # alacritty or foot; macOS: terminal (default), ghostty or alacritty
+  outputs: {3: HDMI-A-1}          # workspace number -> output; filled from desktop_sway_workspace_outputs
 ```
 
 ## Not covered
@@ -191,7 +199,7 @@ desktop_agent_layout:
 - **Phone-started sessions** under an agent-getty pair run headless (`--print --sdk-url`): there is no terminal to
   show. For an agent that is both driven from the phone and watched on screen, start it visibly (a launcher in a
   terminal, or `agent-start`), which Remote Control also reaches.
-- Moving workspaces between outputs: sway's `workspace … output` rules do that.
+- Moving workspaces between outputs afterwards: a workspace that exists keeps its output, wherever Daniel put it.
 
 ## Tests
 

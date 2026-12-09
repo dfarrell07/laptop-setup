@@ -85,9 +85,12 @@ class ConfigTests(unittest.TestCase):
                     {"projects": [{"name": "a b"}]}, {"projects": [{"name": "a", "workspace": 11}]},
                     {"projects": [{"name": "a", "workspace": 1}, {"name": "b", "workspace": 1}]},
                     {"projects": [{"name": "a"}, {"name": "a"}]}, {"projects": [{"name": "a", "paths": ["rel"]}]},
-                    {"projects": "x"}, []):
+                    {"projects": "x"}, [], {"outputs": ["DP-1"]}, {"outputs": {"3": "DP 1"}}, {"outputs": {"x": "DP-1"}},
+                    {"outputs": {"11": "DP-1"}}, {"outputs": {"3": 5}}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.load(bad)
+        self.assertEqual(self.load({})["outputs"], {})
+        self.assertEqual(self.load({"outputs": {"3": "HDMI-A-1"}})["outputs"], {"3": "HDMI-A-1"})
 
 
 class CheckConfigTests(unittest.TestCase):
@@ -1097,6 +1100,35 @@ class HeadlessSwayTests(unittest.TestCase):
         self.assertNotIn("command failed", log.read_text() if log.exists() else "")
         marks = self.msg("-t", "get_marks")
         self.assertEqual(marks, [])  # no anchor mark left behind
+
+    def outputs_of(self):
+        """Output of each project workspace (N:name); the bare ones are sway's own, one per output."""
+        return {w["name"]: w["output"] for w in self.msg("-t", "get_workspaces") if ":" in w["name"]}
+
+    def test_a_new_project_workspace_goes_to_the_output_its_number_is_assigned_to(self):
+        self.msg("create_output")
+        self.config.update(projects=[{"name": "alpha", "workspace": 3}], outputs={"3": "HEADLESS-2"})
+        self.msg("workspace number 1")
+        wid = self.window("A1", "alpha")
+        self.assertTrue(self.layout.place_agent(wid, follow=False))
+        self.assertEqual(self.outputs_of(), {"3:alpha": "HEADLESS-2"})
+        self.assertEqual(self.visible(), ["1"])  # the view did not change
+        # the rule outlives the workspace: it is created on the same output again
+        self.msg(f"[con_id={wid}] kill")
+        self.assertTrue(self._until(lambda: "3:alpha" not in self.outputs_of()))
+        self.layout.place_agent(self.window("A2", "alpha"), follow=False)
+        self.assertEqual(self.outputs_of()["3:alpha"], "HEADLESS-2")
+
+    def test_no_assignment_or_an_unplugged_output_leaves_the_workspace_on_the_focused_output(self):
+        self.msg("create_output")
+        self.config.update(projects=[{"name": "alpha", "workspace": 3}, {"name": "beta", "workspace": 4}],
+                           outputs={"4": "HDMI-A-9"})
+        self.msg("workspace number 1")
+        self.layout.place_agent(self.window("A1", "alpha"), follow=False)
+        self.layout.place_agent(self.window("B1", "beta"), follow=False)
+        self.assertEqual(self.outputs_of(), {"3:alpha": "HEADLESS-1", "4:beta": "HEADLESS-1"})
+        log = al.STATE_DIR / "agent-layout.log"
+        self.assertNotIn("command failed", log.read_text() if log.exists() else "")
 
     def test_a_viewer_of_a_session_outside_every_project_gets_a_workspace(self):
         self.sessions(s1=None)

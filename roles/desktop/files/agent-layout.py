@@ -47,7 +47,8 @@ MAC_TERMINALS = {"terminal": "Terminal", "ghostty": "Ghostty", "alacritty": "Ala
 SAFE_SESSION = re.compile(r"^[A-Za-z0-9._@%+,=-]{1,64}$")
 REMOTE_CLIENTS = {"sshd", "sshd-session", "mosh-server"}  # a tmux client below one of these is not on this screen
 DEFAULTS = {"projects": [], "min_column_width": 700, "follow": True, "open_shells": True, "open_started": True,
-            "terminal": "alacritty"}
+            "terminal": "alacritty", "outputs": {}}
+OUTPUT_NAME = re.compile(r"^[A-Za-z0-9_/-]{1,64}$")  # what the sway template lets through into a workspace rule
 # a browser window belongs to a project when its whole title is the project's name (Chrome: Name window), with at
 # most the browser's own suffix after it, so a page that merely starts with the name does not move a window
 BROWSER_SUFFIX = re.compile(r" [-—] (Google Chrome|Chromium|Mozilla Firefox)$")
@@ -85,6 +86,11 @@ def load_config(path=None):
         raise ValueError("terminal must be one of " + ", ".join(sorted(terminals)))
     if not isinstance(config["projects"], list):
         raise ValueError("projects must be a list")
+    outputs = config["outputs"]
+    if not isinstance(outputs, dict) or not all(
+            isinstance(k, str) and k.isdigit() and 1 <= int(k) <= 10 and isinstance(v, str) and OUTPUT_NAME.match(v)
+            for k, v in outputs.items()):
+        raise ValueError("outputs must map workspace numbers (1 to 10) to output names")
     names, numbers = set(), set()
     for p in config["projects"]:
         if not isinstance(p, dict) or not isinstance(p.get("name"), str) or not NAME.match(p["name"]):
@@ -632,7 +638,24 @@ class Layout:
             return None, False
         if rename:
             self.ipc.run(f'rename workspace "{rename}" to "{name}"')
+        if name not in model.workspaces:
+            self._assign_output(name, model.ws_number(name))
         return name, name in model.workspaces
+
+    def _assign_output(self, name, number):
+        """A new `N:project` workspace is created on the focused output, and the WM config's `workspace N output X`
+        rule names only the bare number, so give the full name the same rule before the first window moves in (sway
+        accepts the rule at run time; i3 does not, and its workspaces stay where they are created). The workspace
+        then appears on that output, hidden if the output shows another one, and the view does not change."""
+        output = self.config["outputs"].get(str(number))
+        if not output or os.path.basename(self.ipc.bin) != "swaymsg":
+            return
+        try:
+            known = {o["name"] for o in self.ipc.get("get_outputs") if o.get("active", True)}
+        except (RuntimeError, ValueError, KeyError, TypeError):
+            return
+        if output in known:  # a rule for a monitor that is not plugged in is the WM config's to apply
+            self.ipc.run(f'workspace "{name}" output {output}')
 
     def place_agent(self, wid, follow=None):
         """Move one agent window to its project's workspace and fit it in; True when it moved."""
