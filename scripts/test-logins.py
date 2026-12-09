@@ -42,14 +42,14 @@ class LoginTests(unittest.TestCase):
                     'PYTHONDONTWRITEBYTECODE': '1', 'FAKE_TOKEN': FAKE_TOKEN, 'TOKEN_NAME': TOKEN_NAME,
                     'SCENARIO': 'ok'}
         # D-Bus fakes expose only the collection's lock bit, never credentials.
-        for tool, unlocked, locked in [('busctl', 'b false', 'b true'),
+        for tool, unlocked, locked in [('busctl', 'a{sv} 1 "Locked" b false', 'a{sv} 1 "Locked" b true'),
                                        ('gdbus', '(<false>,)', '(<true>,)')]:
             self.stub(tool, f'''
 import os, sys, time
 from pathlib import Path
 args = sys.argv[1:]
-expected = (['--user', 'get-property', 'org.freedesktop.secrets',
-             '/org/freedesktop/secrets/aliases/default', 'org.freedesktop.Secret.Collection', 'Locked']
+expected = (['--user', 'call', 'org.freedesktop.secrets', '/org/freedesktop/secrets/aliases/default',
+             'org.freedesktop.DBus.Properties', 'GetAll', 's', 'org.freedesktop.Secret.Collection']
             if Path(sys.argv[0]).name == 'busctl' else
             ['call', '--session', '--dest', 'org.freedesktop.secrets',
              '--object-path', '/org/freedesktop/secrets/aliases/default',

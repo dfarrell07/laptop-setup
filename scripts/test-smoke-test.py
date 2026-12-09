@@ -450,7 +450,7 @@ class SmokeTests(unittest.TestCase):
             def stub(name, body):
                 (home / 'bin' / name).write_text('#!/bin/sh\n' + body + '\n')
                 (home / 'bin' / name).chmod(0o755)
-            stub('busctl', 'echo "b false"')  # Linux: the login keyring is unlocked
+            stub('busctl', "echo 'a{sv} 1 \"Locked\" b false'")  # Linux: the login keyring is unlocked
             stub('security', 'exit 0')  # macOS: the login Keychain is unlocked
 
             def run(profile='work', site='redhat.atlassian.net', linux='true'):
@@ -471,7 +471,7 @@ class SmokeTests(unittest.TestCase):
             self.assertEqual(run(), 'acli-auth WARN')  # a token, no digest, logged out: the failure shows
             self.assertEqual(run(linux='false'), 'acli-auth WARN')
             self.assertEqual(run(profile='personal'), 'acli-auth WARN')  # a personal opt-in is checked too
-            stub('busctl', 'echo "b true"')  # an SSH session: the keyring is locked, so status cannot tell
+            stub('busctl', "echo 'a{sv} 1 \"Locked\" b true'")  # an SSH session: the keyring is locked, so status cannot tell
             self.assertEqual(run(), 'acli-auth SKIP')
             stub('security', 'exit 152')  # macOS over SSH: SecKeychainCopySettings fails on a locked Keychain
             self.assertEqual(run(linux='false'), 'acli-auth SKIP')
@@ -479,7 +479,7 @@ class SmokeTests(unittest.TestCase):
             self.assertEqual(run(), 'acli-auth WARN')
             stub('security', 'exit 127')
             self.assertEqual(run(linux='false'), 'acli-auth WARN')
-            stub('busctl', 'echo "b false"')
+            stub('busctl', "echo 'a{sv} 1 \"Locked\" b false'")
             stub('security', 'exit 0')
             acli.write_text('#!/bin/sh\necho "Site: redhat.atlassian.net"\n')
             self.assertEqual(run(), 'acli-auth PASS')
@@ -2229,10 +2229,12 @@ class LoginTests(unittest.TestCase):
             gh.chmod(0o700)
             for tool, value in [('busctl', 'b'), ('gdbus', 'variant')]:
                 path = tools / tool
-                path.write_text('#!/bin/sh\ncase "$*" in *"/org/freedesktop/secrets/aliases/default"*Locked) ;; *) exit 99 ;; esac\n'
-                                'case "$KEYRING" in error) exit 1 ;; malformed) echo unknown ;; '
-                                + ('locked) echo "b true" ;; *) echo "b false" ;; esac\n' if value == 'b' else
-                                   'locked) echo "(<true>,)" ;; *) echo "(<false>,)" ;; esac\n'))
+                match = 'GetAll*' if value == 'b' else 'Locked'
+                answers = ('locked) echo "a{sv} 1 \\"Locked\\" b true" ;; *) echo "a{sv} 1 \\"Locked\\" b false" ;; esac\n'
+                           if value == 'b' else 'locked) echo "(<true>,)" ;; *) echo "(<false>,)" ;; esac\n')
+                path.write_text('#!/bin/sh\ncase "$*" in *"/org/freedesktop/secrets/aliases/default"*' + match
+                                + ') ;; *) exit 99 ;; esac\n'
+                                'case "$KEYRING" in error) exit 1 ;; malformed) echo unknown ;; ' + answers)
                 path.chmod(0o700)
 
             def run(state, linux=True, **extra):

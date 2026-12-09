@@ -21,8 +21,18 @@ done
 # Reads only the lock flag, which raises no dialog. It may start the keyring service, as gh itself would.
 # gh uses the "login" collection, and the default one only where there is no "login".
 lock_flag() {
-  timeout 5 busctl --user get-property org.freedesktop.secrets \
-    "/org/freedesktop/secrets/$1" org.freedesktop.Secret.Collection Locked 2>/dev/null
+  # Properties.GetAll, never Properties.Get: gnome-keyring 50 aborts when a new connection's first message is a Get
+  # (its client record is not registered yet), and the replacement daemon starts locked. GetAll skips the property
+  # then, so a lost race answers nothing instead of crashing. Prints "b true" or "b false"; anything else fails.
+  for _ in 1 2; do
+    out=$(timeout 5 busctl --user call org.freedesktop.secrets "/org/freedesktop/secrets/$1" \
+      org.freedesktop.DBus.Properties GetAll s org.freedesktop.Secret.Collection 2>/dev/null) || return 1
+    case $out in
+      *'"Locked" b true'*) echo "b true"; return 0 ;;
+      *'"Locked" b false'*) echo "b false"; return 0 ;;
+    esac
+  done
+  return 1
 }
 locked=$(lock_flag collection/login) || locked=$(lock_flag aliases/default)
 [ "$locked" = "b true" ] || exec "$real" "$@"

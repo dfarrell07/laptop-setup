@@ -34,7 +34,7 @@ exit 0
 # unanswerable, as for a daemon that has not finished starting.
 BUSCTL = r'''#!/bin/sh
 case "$*" in
-  *get-property*) [ ! -e "$STUB_DIR/silent" ] || exit 1; cat "$STUB_DIR/flag" 2>/dev/null || exit 1 ;;
+  *GetAll*) [ ! -e "$STUB_DIR/silent" ] || exit 1; printf 'a{sv} 1 "Locked" %s\n' "$(cat "$STUB_DIR/flag")" ;;
   *status*) [ -s "$STUB_DIR/owner-pid" ] && echo "PID=$(cat "$STUB_DIR/owner-pid")" || exit 1 ;;
 esac
 '''

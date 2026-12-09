@@ -61,11 +61,12 @@
   when: _acli_path.rc == 0 and (_acli_timeout.stdout | default('') | trim) == ''
 
 # Linux: acli keeps the token in the Secret Service keyring; with no session bus or a locked login collection (an
-# SSH session) any acli auth call can block, so nothing runs then.
+# SSH session) any acli auth call can block, so nothing runs then. GetAll, not Get: a new connection's first Get can abort
+# gnome-keyring 50 (docs/logins.md, Locked keyring after a crash).
 - name: Check the login keyring is available
   ansible.builtin.command:
-    argv: [timeout, "10", busctl, --user, get-property, org.freedesktop.secrets,
-           /org/freedesktop/secrets/collection/login, org.freedesktop.Secret.Collection, Locked]
+    argv: [timeout, "10", busctl, --user, call, org.freedesktop.secrets, /org/freedesktop/secrets/collection/login,
+           org.freedesktop.DBus.Properties, GetAll, s, org.freedesktop.Secret.Collection]
   register: _acli_keyring
   changed_when: false
   failed_when: false
@@ -87,7 +88,7 @@
 - name: Decide whether the keyring allows an acli login
   ansible.builtin.set_fact:
     _acli_keyring_ok: >-
-      {{ ((_acli_keyring.rc | default(1)) == 0 and (_acli_keyring.stdout | default('') | trim) == 'b false')
+      {{ ((_acli_keyring.rc | default(1)) == 0 and ('"Locked" b false' in (_acli_keyring.stdout | default(''))))
          if is_linux else ((_acli_keychain.rc | default(1)) == 0) }}
 
 - name: Warn that the keyring is not available for acli
