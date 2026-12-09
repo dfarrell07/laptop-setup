@@ -339,8 +339,9 @@ work machine includes `cper`; delegate runs, agent-getty and the other launchers
   `~/.claude-per2/.claude.json`, and `~/.claude.json`, which a plain `claude`, the desktop app and IDEs use, while the
   default home is `~/.claude`; never the Vertex work home or `claude_extra_config_dirs`), so Claude in Chrome loads
   only in sessions started with `--chrome` and Claude stops offering to turn it on by default (which would also wait in
-  agent-getty panes). A value set in `/config` is kept; `claude-in-chrome-default` warns when it is `true`. No launcher
-  or agent-getty pair passes `--chrome`; agent-start passes it only when asked (`--chrome`).
+  agent-getty panes). A value set in `/config` is kept; `claude-in-chrome-default` warns when it is `true`. Only `cper` on a
+  machine with `dotfiles_claude_chrome` passes `--chrome` by itself, no other launcher or agent-getty pair does, and
+  agent-start passes it only when asked (`--chrome`).
 - **The per-machine rule is a convention, not a control.** On a work machine agents use the work profile unattended,
   with the owner's confirmation only for sends, payments, terms and signatures; that confirmation, too, rests on the
   agent following the baseline. On a personal machine nothing but the convention stops an agent: any agent running as

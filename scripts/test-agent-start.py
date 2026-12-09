@@ -928,6 +928,17 @@ class AgentStartTests(unittest.TestCase):
         self.start('stop', 'claude-personal-data-t1')
         self.assertEqual(self.trusted(state), [])
 
+    def test_stop_withdraws_only_the_trust_flag_from_a_folder_claude_already_knew(self):
+        state = self.trust_state()
+        data = self.work / 'data'
+        data.mkdir()
+        kept = {'allowedTools': ['Bash(ls)'], 'hasTrustDialogAccepted': False}
+        state.write_text(json.dumps({'projects': {str(data): kept}}))
+        self.started(dir=data)
+        self.assertEqual(self.trusted(state), [str(data)])
+        self.start('stop', 'claude-personal-data-t1')
+        self.assertEqual(json.loads(state.read_text())['projects'], {str(data): kept})
+
     def test_a_repository_without_agent_files_starts_in_a_trusted_worktree_or_in_place(self):
         state = self.trust_state()
         src = self.repo()
