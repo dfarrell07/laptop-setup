@@ -742,6 +742,7 @@ class AgentStartTests(unittest.TestCase):
             self.assertEqual(self.sessions(), [])
             self.assertEqual([d.name for d in self.state().iterdir() if d.name.startswith(pair.split('/')[0])], [])
             self.assertEqual(list((self.state() / 'worktrees').iterdir()), [])
+            self.assertEqual(list((self.state() / 'results').iterdir()), [])  # a sign-in screen is kept nowhere
         self.assertIn('stuck claude-personal-src-t1', (self.state() / 'agent-start.log').read_text())
 
     def test_a_message_shown_for_a_moment_is_not_a_login_screen(self):
@@ -1469,12 +1470,20 @@ runpy.run_path(real, run_name='__main__')
             release = lambda: (self.state() / 'lock').unlink(missing_ok=True)  # noqa: E731
         self.addCleanup(release)
         began = time.monotonic()
-        result = self.start(*self.run_args(), AGENT_START_LOCK_WAIT='2')
-        self.assertGreater(time.monotonic() - began, 1.8)
-        self.assertIn('for 2 s (AGENT_START_LOCK_WAIT)', result.stderr)
+        result = self.start(*self.run_args(), AGENT_START_LOCK_WAIT='01')  # at least 3 s, and 01 is a plain number
+        self.assertGreater(time.monotonic() - began, 2.8)
+        self.assertIn('for 3 s (AGENT_START_LOCK_WAIT)', result.stderr)
         # junk falls back to the default, which waits for a holder that lets go after a while
         threading.Timer(1, release).start()
         result = self.start(*self.run_args(), AGENT_START_LOCK_WAIT='junk')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # the link lock elsewhere counts its waits in arithmetic, where 08 is no octal number
+        (self.bin / 'uname').write_text('#!/bin/sh\necho Darwin\n')
+        self.tmux('kill-server')
+        shutil.rmtree(self.state() / S, ignore_errors=True)
+        (self.state() / 'lock').symlink_to(str(os.getpid()))
+        threading.Timer(1, lambda: (self.state() / 'lock').unlink(missing_ok=True)).start()
+        result = self.start(*self.run_args(name='t2'), AGENT_START_LOCK_WAIT='08')
         self.assertEqual(result.returncode, 0, result.stderr)
         script = (self.out / 'agent-start').read_text()
         self.assertIn('LOCK_WAIT=${AGENT_START_LOCK_WAIT:-300}', script)
@@ -1520,11 +1529,50 @@ runpy.run_path(real, run_name='__main__')
         # the caller's default bridge session is no explicit request, and claude does message back
         result = self.start(*self.run_args('codex/personal', name='t2'))
         self.assertNotIn('--report-to', result.stderr)
+        self.start('stop', 'codex-personal-my_proj-t2')  # (the cap is 4 sessions)
+        # agent-manager always passes --report-to, empty when it has no one to message: nothing is dropped then
+        result = self.start(*self.run_args('codex/personal', name='t5', extra=['--report-to', '']))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('--report-to', result.stderr)
         result = self.start(*self.run_args('claude/personal', name='t3', extra=['--report-to', 'x']))
         self.assertNotIn('warning', result.stderr)
         result = self.start(*self.run_args('codex/personal', name='t4', extra=['--mode', 'read-only']))
         self.assertIn("read-only sandbox cannot write", result.stderr)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_kept_screen_is_capped_and_old_notes_and_screens_are_pruned_by_reap(self):
+        (self.bin / 'claude').write_text('#!/bin/bash\nfor i in $(seq 1 60); do echo "row $i"; done\nexec sleep 300\n')
+        self.started(extra=['--no-worktree'])
+        self.assertTrue(wait_for(lambda: 'row 60' in self.tmux('capture-pane', '-p', '-t', f'={S}:').stdout))
+        self.start('stop', S)
+        kept = (self.state() / f'results/{S}.screen').read_text().splitlines()
+        self.assertLessEqual(len(kept), 30)
+        self.assertIn('row 60', kept)
+        results = self.state() / 'results'
+        old = [results / 'a.screen', results / 'a-1-2.failed', results / 'a-1-2.md']
+        for f in old + [results / 'new.failed']:
+            f.write_text('x\n')
+        for f in old:
+            os.utime(f, (time.time() - 20 * 86400,) * 2)
+        self.start('reap', '--dry-run')
+        self.assertTrue(all(f.exists() for f in old))
+        self.start('reap')
+        self.assertEqual([f.exists() for f in old], [False, False, True])  # results themselves stay
+        self.assertTrue((results / 'new.failed').exists())
+
+    def test_a_stuck_login_still_exits_3_when_the_lock_for_its_cleanup_stays_taken(self):
+        (self.bin / 'claude').write_text('#!/bin/bash\necho "Select login method:"\nexec sleep 300\n')
+        proc = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), *self.run_args(extra=['--no-worktree'])],
+                                env=self.env(AGENT_START_SETTLE='20', AGENT_START_LOCK_WAIT='3'), cwd=self.work,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertTrue(wait_for(lambda: (self.state() / S / 'launched').exists()))
+        lock = open(self.state() / 'lock.flock', 'a')  # run has let go of it by now
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        out, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 3, err)
+        self.assertIn('logged out or out of quota', err)
+        self.assertIn('left for agent-start reap', err)
 
     def test_a_harness_that_cannot_start_is_reported_and_cleaned_up(self):
         (self.out / 'homes/runtime/work-env').write_text('return 1\n')
