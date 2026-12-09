@@ -294,7 +294,7 @@ class AgentHandoffTests(unittest.TestCase):
         self.env['XDG_STATE_HOME'] = str(self.home / '.local/state')
         self.env['LAPTOP_SETUP_TEST_CLAUDE_START_TIME'] = '2025-01-01T00:00:00Z'
         small = self.transcript(300000, '2000-01-01T00:00:00Z', pad=False)
-        self.assertLess(os.path.getsize(small), 200_000)
+        self.assertLess(os.path.getsize(small), 100_000)
         self.assertEqual(self.stop(small), '')
         self.assertFalse(handoff.with_suffix('.shown').exists())  # nothing was read, so nothing was recorded
         self.assertEqual(list((self.home / '.local/state/agent-handoff').glob('stale-settings-*.shown')), [])
@@ -469,7 +469,12 @@ class ProcessStartTests(unittest.TestCase):
 
         self.mod.claude_process = walk
         os.environ.pop('LAPTOP_SETUP_TEST_CLAUDE_START_TIME', None)
+        stale = self.mod.DIR / 'claude-start-old'  # a session's cache is dead a month after its last turn
+        stale.parent.mkdir(parents=True)
+        stale.write_text('[1, 2]')
+        os.utime(stale, (time.time() - 40 * 86400,) * 2)
         first = self.mod.claude_start_time('session-id-1234')
+        self.assertFalse(stale.exists())
         self.assertEqual(self.mod.claude_start_time('session-id-1234'), first)
         self.assertEqual(len(walks), 1)  # the second turn only checked that the process is the one it cached
         self.mod.claude_start_time('session-id-5678')  # another session walks for itself

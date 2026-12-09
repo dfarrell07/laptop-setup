@@ -274,7 +274,7 @@ more often.
 - **Boundaries.** Unrelated work starts fresh, a new session or `/clear`, rather than on top of a finished task. The
   agent decides when a task is finished: it runs `agent-handoff done`, which writes `<handoff>.done`
   (`{"done_at": epoch, "cwd": checkout}`). A Stop hook (`agent-handoff stop`, reading the transcript's last 4 MB, and
-  not a transcript under 200 KB, too short to hold that much context) then tells the person once, when the context is over 100k,
+  not a transcript under 100 KB, too short to hold that much context) then tells the person once, when the context is over 100k,
   that `/clear` would start the next task fresh. A
   finished handoff is never reinjected as the current task: after a `/clear` or a later compaction the hook gives
   only its path, until the agent writes the file again. Nothing clears a session unattended: the only long-lived
