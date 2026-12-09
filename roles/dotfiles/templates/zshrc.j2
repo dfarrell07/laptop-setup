@@ -205,7 +205,7 @@ claude_personal() (
   local -a _claude_dev_args; claude_plugin_dev_args
   claude --remote-control {{ dotfiles_claude_launcher_args | map('quote') | join(' ') }} "${_claude_dev_args[@]}" "$@"
 )
-cper() { claude_personal {{ claude_default_config_dir | quote }} "$@"; }
+cper() { claude_personal {{ claude_default_config_dir | quote }}{{ ' --chrome' if dotfiles_claude_chrome | bool else '' }} "$@"; }
 {% if claude_personal2_instance_enabled | bool %}
 cper2() { claude_personal {{ claude_personal2_config_dir | quote }} "$@"; }
 {% endif %}

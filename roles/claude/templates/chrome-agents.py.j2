@@ -36,10 +36,12 @@ ASK_FIRST = {{ 'False' if agents_chrome_ask_first | string | lower in ['false', 
 def policy():
     if ASK_FIRST:
         return '%s profile: ask the owner before using it' % CONTEXT
-    return ('%s profile: use without asking; confirm sends, payments, terms and signatures with the owner first; open '
-            'with `chrome-agents`; start with `agent-start run --pair claude/personal --group %s --chrome`; a signed-out '
-            '%s app may be signed in by SSO button or account email (never a sign-up), a password, code or consent '
-            'is the owner\'s' % (CONTEXT, CONTEXT, CONTEXT))
+    return ('%(c)s profile: use without asking; confirm sends, payments, terms and signatures with the owner first; '
+            'only %(c)s accounts for %(c)s content. Have claude-in-chrome tools: run `chrome-agents` (opens Chrome), '
+            'then use them. None: `chrome-agents`, then per worker `agent-start run --pair claude/personal --group %(c)s '
+            '--chrome --no-worktree --dir D --name N --prompt-file F` (it writes in D). A signed-out %(c)s app may be '
+            'signed in by SSO button or account email (never a sign-up); a password, code or consent is the owner\'s'
+            % {'c': CONTEXT})
 
 
 def fail(message, code=1):
@@ -135,6 +137,10 @@ def start_detached(command):
 
 
 def main(argv, platform=sys.platform):
+    if list(argv) in (['--help'], ['-h']):
+        print('usage: chrome-agents [URL...] (open Chrome in the agents profile) | --policy (may agents use it, and how)')
+        print(policy())
+        return
     if list(argv) == ['--policy']:
         print(policy())
         return

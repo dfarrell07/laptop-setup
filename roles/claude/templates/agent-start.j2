@@ -65,7 +65,8 @@ run      start the harness in detached tmux in D with the prompt file's text as 
                      refused where chrome-agents --policy says ask first.
                      Without it Claude gets --no-chrome.
          In a git repository D, the session works in a new worktree detached at origin/HEAD (--here: at D's
-         HEAD; --no-worktree: in D itself). It writes its summary to $AGENT_RESULT_FILE; a Claude session also
+         HEAD; --no-worktree: in D itself). An untrusted D with no agent files is trusted until stop; one with
+         them is refused. The session writes its summary to $AGENT_RESULT_FILE; a Claude session also
          messages --report-to (default: the caller's $CLAUDE_CODE_BRIDGE_SESSION_ID) when done.
 list     every session, one line each:
            SESSION  its name S (<pair>-<dir>-<name>), what status, attach and stop take

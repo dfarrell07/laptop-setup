@@ -711,6 +711,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   claude_extra_config_dirs: []                  (roles/claude/defaults) — more Claude config dirs managed like
 #     the others, e.g. [/Users/<you>/.claude-<name>] (Linux: /home/<you>/...) for a second person's login
 #   dotfiles_claude_launcher_args: [--dangerously-skip-permissions]
+#   dotfiles_claude_chrome: cper starts with --chrome (default: where agents_chrome_ask_first is false)
 #   dotfiles_claude_plugin_dev_dirs: [<git_repos_base_dir>/<owner>/claude-skills]  (roles/dotfiles/defaults; absolute paths)
 #   dotfiles_codex_launcher_args: [--ask-for-approval=never, --sandbox=danger-full-access]
 #   dotfiles_gemini_launcher_args: [--mode=accept-edits, --dangerously-skip-permissions]
