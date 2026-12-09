@@ -119,12 +119,12 @@ if [ "$(uname -s)" = Linux ]; then
 fi
 # The caller's allowlisted variables: every tmux client runs with only these, so the server's global environment (what
 # a new window gets) holds nothing else either
-TENV=()
+TENV=() # bash 3.2 under set -u: an empty array is "unbound", so expand it as "${TENV[@]+"${TENV[@]}"}"
 EXPORTED=" $(compgen -e | tr '\n' ' ') " # one list instead of two printenv forks per variable (slow on macOS)
 for v in $KEEP; do
 	case $EXPORTED in *" $v "*) TENV[${#TENV[@]}]="$v=${!v-}" ;; esac
 done
-t() { env -i "${TENV[@]}" tmux -S "$SOCK" -f /dev/null "$@"; }
+t() { env -i "${TENV[@]+"${TENV[@]}"}" tmux -S "$SOCK" -f /dev/null "$@"; }
 
 # The running sessions; a server that cannot be reached is an error, not "no sessions"
 LIVE=''
@@ -464,9 +464,10 @@ forget_trust() {
 # that holder, so a second waiter cannot delete the lock the first one just took. A breaker that dies mid-break leaves
 # lock.break naming a gone pid, which the next waiter removes.
 LOCKED=''
+use_flock() { [ "$(uname -s)" = Linux ] && command -v flock >/dev/null; }
 lock() {
 	trap unlock EXIT
-	if [ "$(uname -s)" = Linux ] && command -v flock >/dev/null; then
+	if use_flock; then
 		exec 9>> "$STATE/lock.flock" || die "cannot open $STATE/lock.flock"
 		flock -w 30 9 || die "another agent-start has held $STATE/lock.flock for 30 s"
 		LOCKED=flock
@@ -503,6 +504,9 @@ unlock() {
 	esac
 	LOCKED=''
 }
+# A caller that takes the lock again at once (reap, between sessions) gives a waiter the turn: flock queues its waiters, but the
+# link lock is a poll every 0.1 s, so a holder that retakes it at once always wins
+lock_yield() { use_flock || sleep 0.25; }
 
 # The session's meta and its digest from run's variables; written again as items (the worktree, a trust) are created
 write_meta() {
@@ -666,7 +670,7 @@ run() {
 	write_meta
 	# The session's environment, NUL-separated, read by _exec
 	{
-		printf '%s\0' "${TENV[@]}"
+		printf '%s\0' "${TENV[@]+"${TENV[@]}"}"
 		pair_env "$pair"
 		printf '%s\0' AGENT_START_DEPTH=1 "AGENT_START_SESSION=$SESSION" "AGENT_RESULT_FILE=$result" \
 			"GIT_CONFIG_PARAMETERS=$UNSIGNED"
@@ -680,7 +684,7 @@ run() {
 	self=$(abspath "$(dirname "$0")")/$(basename "$0")
 	if [ -z "$LIVE" ] && [ "$(uname -s)" = Linux ] && command -v systemd-run >/dev/null &&
 		systemd-run --user --scope --quiet --collect true >/dev/null 2>&1; then
-		systemd-run --user --scope --quiet --collect -- env -i "${TENV[@]}" tmux -S "$SOCK" -f /dev/null \
+		systemd-run --user --scope --quiet --collect -- env -i "${TENV[@]+"${TENV[@]}"}" tmux -S "$SOCK" -f /dev/null \
 			new-session -d -s "$SESSION" -x 200 -y 50 -c "$start" -- /bin/bash "$self" _exec "$sdir" 9>&-
 	else
 		t new-session -d -s "$SESSION" -x 200 -y 50 -c "$start" -- /bin/bash "$self" _exec "$sdir" 9>&-
@@ -978,11 +982,12 @@ reap() {
 		alive "$s" || gone=1
 		lock
 		load_live
-		if [ ! -f "$STATE/$s/meta" ] || { [ -n "$gone" ] && alive "$s"; }; then unlock; continue; fi
+		if [ ! -f "$STATE/$s/meta" ] || { [ -n "$gone" ] && alive "$s"; }; then unlock; lock_yield; continue; fi
 		echo "reaping $s ($why)"
 		cleanup "$s"
 		log "reap $s ($why)"
 		unlock
+		lock_yield
 	done
 	sweep_worktrees "$dry"
 }
@@ -1020,7 +1025,7 @@ status)
 attach)
 	[ $# = 2 ] || die "usage: agent-start attach S" 2
 	known "$2"
-	env -i "${TENV[@]}" "TERM=${TERM:-xterm-256color}" tmux -S "$SOCK" -f /dev/null attach -t "=$2" ;;
+	env -i "${TENV[@]+"${TENV[@]}"}" "TERM=${TERM:-xterm-256color}" tmux -S "$SOCK" -f /dev/null attach -t "=$2" ;;
 stop)
 	[ $# = 2 ] || die "usage: agent-start stop S" 2
 	refuse_nested ''
