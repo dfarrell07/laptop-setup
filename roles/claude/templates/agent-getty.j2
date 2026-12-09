@@ -211,8 +211,8 @@ claude_newer_than_daemon() {
 health_check() {
 	local screen status away
 	# SECONDS keeps counting while the machine sleeps, so a gap far over the step is a suspend, not 15 minutes of
-	# looking: the clock starts over
-	if [ -n "$LAST_CHECK" ] && [ $((SECONDS - LAST_CHECK)) -gt $((HEALTH_STEP * 2 + POLL)) ]; then UNCONNECTED=; fi
+	# looking: the clock starts over. The 5 s of slack keep a busy machine's slow looks (small steps in tests) from doing it.
+	if [ -n "$LAST_CHECK" ] && [ $((SECONDS - LAST_CHECK)) -gt $((HEALTH_STEP * 2 + POLL + 5)) ]; then UNCONNECTED=; fi
 	LAST_CHECK=$SECONDS
 	screen=$(t capture-pane -p -t "=getty-$PAIR:" 2>/dev/null) || return 0
 	status=$(printf '%s\n' "$screen" | daemon_status)
