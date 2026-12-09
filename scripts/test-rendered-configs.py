@@ -61,6 +61,9 @@ CASES = {
     'i3_agent_layout_off': ('roles/desktop/templates/i3.config.j2', {'desktop_agent_layout_enabled': False}),
     'agent_layout_config': ('roles/desktop/templates/agent-layout-config.json.j2', {
         'desktop_agent_layout': {'projects': [{'name': 'demo', 'paths': ['~/src/demo'], 'workspace': 3}]}}),
+    'agent_layout_config_outputs': ('roles/desktop/templates/agent-layout-config.json.j2', {
+        'desktop_sway_workspace_outputs': [{'workspace': 3, 'output': 'HDMI-A-1'}, {'workspace': '5', 'output': 'DP-2'},
+                                           {'workspace': 'web', 'output': 'DP-3'}, {'workspace': 12, 'output': 'DP-4'}]}),
     'agent_layout_config_macos': ('roles/desktop/templates/agent-layout-config.json.j2', {
         'is_macos': True, 'desktop_terminal': 'terminal'}),
     'sway_pixel': ('roles/desktop/templates/sway.config.j2', {'desktop_wm_titlebars': False}),
@@ -223,6 +226,9 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertEqual(config['min_column_width'], 700)
         self.assertTrue(config['follow'] and config['open_shells'] and config['open_started'])
         self.assertEqual(config['terminal'], 'alacritty')
+        self.assertEqual(config['outputs'], {})
+        # numbered workspace rules carry over, so N:project workspaces follow them; named or out-of-range ones do not
+        self.assertEqual(json.loads(self.read('agent_layout_config_outputs'))['outputs'], {'3': 'HDMI-A-1', '5': 'DP-2'})
         self.assertEqual(json.loads(self.read('agent_layout_config_macos'))['terminal'], 'terminal')  # Terminal.app
         for wm in ('sway', 'i3'):
             enabled, disabled = self.read(wm), self.read(wm + '_agent_layout_off')
