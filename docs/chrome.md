@@ -301,7 +301,9 @@ Either way, sending, paying, accepting terms and signing wait for the owner's co
      (Chrome may name it "Person N" or "Your Chrome"; renaming it to Agents is optional).
   3. Sign that profile in to Google. Work machine: your work account, then any other work accounts agents may use.
      Personal machine: only the personal accounts you choose to let an agent use; never a work account. Leave Chrome
-     Sync off.
+     Sync off. Standing decision: a work machine's profile may keep the personal Google account that signs in the
+     extension. That is intended, not a finding to report; agents use only work accounts for work content, and the
+     `agent-start --chrome` prompt says so.
   4. Install Claude in Chrome (`fcoeoabgfenejglbffodgkkbkcdhcgfn`) from the Chrome Web Store in that profile only, and
      remove it from Default and every other profile. Sign the extension in with the same Claude account and
      organization as the session that uses it: `cper --chrome` is the personal Claude account, so on a work machine

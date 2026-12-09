@@ -587,7 +587,7 @@ launch() {
 		text="$text
 
 ---
-Browser: Claude in Chrome acts in the owner's real accounts. Confirm sends, payments, terms and signatures with the owner first. A signed-out app of the owner's that the task needs may be signed in when it takes only its SSO or Continue-with-Google button or the account email. Never sign up or create an account, and give the email to no other site. Stop at a password, code, security key or consent screen and report it. If no browser is connected, run chrome-agents, wait a few seconds and retry."
+Browser: Claude in Chrome acts in the owner's real accounts. Confirm sends, payments, terms and signatures with the owner first. Other accounts may be signed in here on purpose: use only $CHROME_CONTEXT accounts for $CHROME_CONTEXT content, and open no non-$CHROME_CONTEXT account's mail or files. A signed-out app of the owner's that the task needs may be signed in when it takes only its SSO or Continue-with-Google button or the account email. Never sign up or create an account, and give the email to no other site. Stop at a password, code, security key or consent screen and report it. If no browser is connected, run chrome-agents, wait a few seconds and retry."
 	fi
 	# Starts with a fixed line, so the prompt never reads as an option
 	text="Task from agent-start (prompt file: $prompt):
