@@ -120,7 +120,10 @@ time: the commands take a lock (`flock`; Homebrew's on macOS). The repository ma
   `scripts/vault-pass.sh`): age gets only the identity stubs of enrolled YubiKeys that are plugged in, so it never asks
   to insert a key (`Please insert YubiKey with serial ...`, 1 or 2). A plugged-in key counts as enrolled when its stub
   is in `~/.config/laptop-setup/age-identities` or its recipient is in the secrets repository's `recipients`, so a
-  joined machine opens the vault with any enrolled key. Both plugged in: the first one the plugin lists, one PIN and
+  joined machine opens the vault with any enrolled key. The helper holds no secret and is gitignored, so `make pull`
+  rewrites it to the current version (no key, no network); `make smoke-test` FAILs `vault-helper-current` for an old one
+  that still asks to insert every enrolled key. The older HMAC helper (`make setup-yubikeys`) likewise skips a plugged-in
+  key whose slot 2 was never programmed, with no touch cue. Both plugged in: the first one the plugin lists, one PIN and
   touch. None plugged in: one `>>> YubiKey: plug in YubiKey <serials>` line, then it waits for one (`YUBIKEY_WAIT`
   seconds, default 300, on a terminal; Ctrl-C stops). The signing step waits the same way for the signing key, and
   `make vault-add-key` with several keys plugged in enrols the first one not yet a recipient. The next vault command
