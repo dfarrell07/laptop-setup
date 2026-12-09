@@ -6,6 +6,17 @@ It is a window manager client, not an agent: it reads the window tree and the pr
 ordinary `swaymsg`/`i3-msg` commands, each addressed to one window (`[con_id=N]`), so it never switches the view on its
 own. On macOS it lists the tmux sessions that run an agent and opens windows on them on request (end of this page).
 
+## In short
+
+Each project gets its own workspace, numbered and named after the project. Every Claude, Codex or Antigravity window
+for that project goes there by itself, and nothing else of yours moves. The first agent sits in the left column, with
+the project's plain terminal behind it as a tab. Each new agent opens a new column to the right while there is room
+(about 700 pixels per column). When the row is full, a new agent stacks on top of the others in the column that holds
+the fewest agents, never in the column with the terminal tab. A column holds windows and nothing deeper: no
+split inside a split inside a tab. A terminal you open yourself stays wherever Sway puts it. Pressing `$mod+Shift+t`
+(`agent-layout tidy`) is the one way to tidy up, and it also straightens any older, deeper nesting on project
+workspaces.
+
 ## Why
 
 Agents run in look-alike terminal windows, one or more per project, spread over numbered workspaces in the order they
@@ -28,10 +39,13 @@ One workspace per project, named `N:<project>`: `$mod+N` still reaches it. The b
 
 - **Agents in front, all visible.** A new agent takes a new column on the right while the workspace has room for one
   (`min_column_width` logical pixels per column, default 700, about 90 cells at the default font); after that it
-  stacks under the column with the fewest agents. No agent is hidden behind a tab.
-- **The plain terminal behind the first agent.** The first agent (the oldest) and the project's plain terminals form a
-  tab group with the agent in front: the shell is one tab away and never covers an agent. A terminal Daniel opens on
-  a project workspace joins that group, in front while he uses it.
+  stacks under the column with the fewest agents (the rightmost on a tie) that is neither the tab group nor holds a
+  nested container, never into the tab group. No agent
+  is hidden behind a tab. The nesting is at most one container deep: a window, a tab group or a stack per column.
+- **The plain terminal behind the first agent.** The first agent (the oldest) and the shell agent-layout opens for the
+  project form a tab group with the agent in front: the shell is one tab away and never covers an agent. A terminal
+  Daniel opens himself is not moved: it lands where Sway puts it (beside or in the group of the focused window),
+  until he runs `agent-layout tidy`, which tabs plain terminals behind the first agent.
 - **The browser.** A browser window belongs to a project when its whole title is the project's name (Chrome: window
   menu, Name window), optionally followed by the browser's own suffix (such as "- Google Chrome"). It moves to the project's
   workspace: a column of its own when one is spare, otherwise a tab behind the first agent. agent-layout never opens
@@ -91,8 +105,9 @@ new): run `agent-layout tidy` once to adopt a running desktop. Then it listens t
 - **A new window, or a title change of a terminal not yet known as an agent:** classified once its titles have been
   quiet for 0.6 s (at most 2 s after the first event, since a busy agent's title never stops), so `claude` started in
   an open shell is caught. An agent moves to its project's workspace and takes its place there; when it had focus,
-  focus follows it (`follow`, default on), otherwise the view stays. A new terminal on a project workspace goes
-  behind the first agent. A terminal that later runs another project's agent stays put until `agent-layout tidy`.
+  focus follows it (`follow`, default on), otherwise the view stays. A new terminal Daniel opens stays where Sway
+  put it; only the shell agent-layout opens goes behind the first agent. A terminal that later runs another
+  project's agent stays put until `agent-layout tidy`.
 - **A project workspace is created** (`open_shells`, default on): a plain terminal opens in the project's root and
   goes behind the first agent. One Daniel closes is not reopened until `agent-layout tidy`.
 - **A window closes:** a tab group agent-layout formed that is left without its agent goes behind the next-oldest
@@ -113,9 +128,9 @@ new): run `agent-layout tidy` once to adopt a running desktop. Then it listens t
 
 Commands:
 
-- `agent-layout tidy [WORKSPACE]` (`$mod+Shift+t`): place every agent and named browser now, tab every plain terminal
-  of a project workspace behind its first agent, and open what is missing (a shell per project workspace, a viewer
-  per agent-start session that is not hidden).
+- `agent-layout tidy [WORKSPACE]` (`$mod+Shift+t`): lift windows nested deeper than a column up to column level,
+  place every agent and named browser now, tab every plain terminal of a project workspace behind its first agent,
+  and open what is missing (a shell per project workspace, a viewer per agent-start session that is not hidden).
 - `agent-layout show <session>`: open a viewer for one agent-start session, placed like an automatic one. A running,
   unpaused daemon places the new window; when the daemon is not running or is paused, the command places it itself.
   Names the running sessions when the name is wrong; does nothing if the session already shows in a terminal.

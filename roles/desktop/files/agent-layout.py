@@ -54,6 +54,7 @@ BROWSER_SUFFIX = re.compile(r" [-—] (Google Chrome|Chromium|Mozilla Firefox)$"
 VIEWER = "agent: "
 SHELL_TITLE = VIEWER + "shell "
 GROUP_MARK = "_al_group_"  # on the tab groups agent-layout formed
+MAX_DEPTH = 2  # a window sits in a workspace, or in one column container (tab group or stack) of it
 SESSION_PROJECT = "agent-start"  # the project of a viewer whose session runs outside every project
 BACKGROUND = "background.json"   # sessions hidden on purpose (`hide`): tidy leaves them without a window
 HOME = Path.home()
@@ -292,6 +293,14 @@ class Model:
             cid = p
         return None
 
+    def depth(self, cid):
+        """Containers between a window and its workspace plus one: a column that is the window itself is 1."""
+        d = 0
+        while cid is not None and self.nodes[cid].get("type") != "workspace":
+            d += 1
+            cid = self.parent.get(cid)
+        return d
+
     def ws_number(self, name):
         m = WS_NAME.match(name or "")
         return int(m.group(1)) if m else None
@@ -355,13 +364,21 @@ def target_workspace(model, project, config):
     return None, None
 
 
+def is_plain_column(model, cid):
+    """A column agent-layout may stack another agent into: a window, or a split of nothing but windows. Never a tab
+    group, and never a split that holds a container (an old or hand-made nest, which `tidy` flattens)."""
+    n = model.nodes[cid]
+    kids = n.get("nodes") or []
+    return not kids or (n.get("layout") not in ("tabbed", "stacked") and not any(k.get("nodes") for k in kids))
+
+
 def placement(model, wid, ws, config):
-    """How an agent window joins its project workspace:
-    ("ok",)                        already in an agent column there (manual arrangements stick)
-    ("first",)                     no agent there yet: move it in
-    ("column", anchor)             a new column right of the last agent column
-    ("stack", anchor, wrap, move)  below the shortest column: wrap a lone column first, then move to the anchor and,
-                                   for the tab group, one step down out of it."""
+    """How an agent window joins its project workspace. The workspace is a flat row of columns, a column being one
+    window, a tab group (the first agent with its shells) or a plain stack of agents: never deeper than that.
+    ("ok",)                 already in an agent column there (manual arrangements stick)
+    ("first",)              no agent there yet: move it in
+    ("column", anchor)      a new column right of the last agent column (also when every column is a tab group)
+    ("stack", anchor, wrap) below the shortest column that is not a tab group, wrapping a lone window first."""
     w = model.windows[wid]
     cols = agent_columns(model, ws, skip=wid)
     if w["workspace"] == ws:
@@ -371,20 +388,16 @@ def placement(model, wid, ws, config):
             return ("ok",)
     if not cols:
         return ("first",)
-    if len(cols) < max_columns(model, ws, config):
+    plain = [c for c in cols if is_plain_column(model, c)]
+    if len(cols) < max_columns(model, ws, config) or not plain:
         return ("column", model.leaves(cols[-1])[-1])
 
     def agents_in(c):
         return sum(1 for x in model.leaves(c) if x != wid and model.windows.get(x, {}).get("kind") == "agent")
-    col = min(cols, key=lambda c: (agents_in(c), model.nodes[c].get("layout") in ("tabbed", "stacked"),
-                                   -cols.index(c)))
-    node = model.nodes[col]
-    leaves = [x for x in model.leaves(col) if x != wid]
-    if not node.get("nodes"):
-        return ("stack", col, col, None)
-    if node.get("layout") in ("tabbed", "stacked"):
-        return ("stack", leaves[0], col, "down")
-    return ("stack", leaves[-1], None, "down")  # "down" only if it landed in a tab group (see _unstack)
+    col = min(plain, key=lambda c: (agents_in(c), -cols.index(c)))
+    if not model.nodes[col].get("nodes"):
+        return ("stack", col, col)
+    return ("stack", [k["id"] for k in model.nodes[col]["nodes"] if k["id"] != wid][-1], None)
 
 
 def group_plan(model, ws, project, config):
@@ -561,13 +574,21 @@ class Layout:
                 return
             self.ipc.run(f"[con_id={wid}] move {direction}")
 
-    def _unstack(self, wid, direction, tries=3):
-        """Move a window out of a tab group it landed in, into the column around the group."""
-        for _ in range(tries):
+    def flatten(self, ws=None):
+        """Lift windows nested deeper than a column holding windows (workspace > container > window) to that level,
+        on project workspaces only (one, or all). Nothing placed here nests further; `tidy` undoes an old nest."""
+        for _ in range(3):  # a move can re-wrap its neighbours, so look again until nothing is left too deep
             m = self.model()
-            if m.nodes.get(m.parent.get(wid), {}).get("layout") not in ("tabbed", "stacked"):
-                return
-            self.ipc.run(f"[con_id={wid}] move {direction}")
+            deep = [cid for cid, w in sorted(m.windows.items()) if m.depth(cid) > MAX_DEPTH and not w["floating"]
+                    and (not ws or w["workspace"] == ws) and m.ws_project(w["workspace"])]
+            if not deep:
+                return  # only project workspaces: another workspace's layout is none of its business
+            for cid in deep:
+                top = m.column_of(cid)
+                for _ in range(len(m.leaves(top)) + 2):
+                    if self.model().depth(cid) <= MAX_DEPTH:
+                        break
+                    self.ipc.run(f"[con_id={cid}] move right")
 
     def _front(self, m, ws, first):
         """Bring the first agent to the front of its tab group. Only a focus command does that in sway/i3, so focus
@@ -618,12 +639,10 @@ class Layout:
             self._join(wid, how[1])
             self._eject(wid)
         elif how[0] == "stack":
-            _, anchor, wrap, direction = how
+            _, anchor, wrap = how
             if wrap:
                 self.ipc.run(f"[con_id={wrap}] splitv")
             self._join(wid, anchor)
-            if direction:
-                self._unstack(wid, direction)
         self.ipc.run(f'[con_id={wid}] title_format "{w["project"]} · %title"')
         moved = how[0] != "ok"
         if moved and had_focus and (self.config["follow"] if follow is None else follow):
@@ -650,8 +669,11 @@ class Layout:
             m = self.model()
         if not todo:
             return
-        if m.nodes[m.parent[first]].get("layout") not in ("tabbed", "stacked"):
+        group = m.parent[first]
+        if m.nodes[group].get("type") == "workspace":  # a lone column: make it the tab group (one level)
             self.ipc.run(f"[con_id={first}] splith", f"[con_id={first}] layout tabbed")
+        # else it is already in a tab group, or in a stack column, where the shells join as one more window: a tab
+        # group made around it there would nest a third level
         self.ipc.run(f"[con_id={first}] mark --add _al_anchor",
                      *(f"[con_id={x}] move container to mark _al_anchor" for x in todo), "unmark _al_anchor")
         group = self.model().parent.get(first)
@@ -688,13 +710,13 @@ class Layout:
             self.shell_wanted[project] = time.monotonic()
 
     def place_aux(self, wid):
-        """A shell agent-layout opened, or a browser named for a project, goes to the project's workspace; a new
-        terminal on a project workspace is tabbed behind its first agent."""
+        """A shell agent-layout opened, or a browser named for a project, goes to the project's workspace. A terminal
+        Daniel opens himself stays where the window manager put it."""
         m = self.model()
         w = m.windows.get(wid)
         if not w or w["floating"] or w["kind"] not in ("shell", "browser"):
             return False
-        project = w.get("project") or m.ws_project(w["workspace"])
+        project = w.get("project")
         ws = next((n for n in m.workspaces if m.ws_project(n) == project), None) if project else None
         if not ws or not m.agents(project, ws):
             return False
@@ -812,11 +834,12 @@ class Layout:
         return 0
 
     def tidy(self, ws=None):
-        """Place every agent (of one workspace's project, or all), gather named browsers, tab every shell behind
+        """Flatten nesting, place every agent (of one workspace's project, or all), gather named browsers, tab every shell behind
         its first agent, and open what is missing: a shell per project workspace, a viewer per agent-start session
         that is not hidden (`hide`).
         This is the only thing that rearranges windows that are already placed."""
         self.refresh_sessions()
+        self.flatten(ws)
         m = self.model()
         project = m.ws_project(ws) if ws else None
         for w in m.agents():

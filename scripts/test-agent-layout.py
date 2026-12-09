@@ -209,11 +209,30 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(al.placement(m, 9, "1:x", CONFIG), ("column", 5))
         # two columns fill 1600 px at 700 each: the next one stacks under the shortest, the rightmost on a tie
         m = model(Tree(1600).workspace("1:x", (5, 1), (6, 1)).workspace("2", (9, 1)), kinds)
-        self.assertEqual(al.placement(m, 9, "1:x", CONFIG), ("stack", 6, 6, None))
+        self.assertEqual(al.placement(m, 9, "1:x", CONFIG), ("stack", 6, 6))
+        # never into the tab group (that nests three deep): the next plain column takes it
         m = model(Tree(1600).workspace("1:x", ["tabbed", [(5, 1), (8, 1)]], ["splitv", [(6, 1), (7, 1)]])
                   .workspace("2", (9, 1)), {**kinds, 8: ("shell", None)})
-        first_col = m.columns("1:x")[0]
-        self.assertEqual(al.placement(m, 9, "1:x", CONFIG), ("stack", 5, first_col, "down"))
+        self.assertEqual(al.placement(m, 9, "1:x", CONFIG), ("stack", 7, None))
+        # nothing but the tab group: a new column, even past the width limit
+        m = model(Tree(700).workspace("1:x", ["tabbed", [(5, 1), (8, 1)]]).workspace("2", (9, 1)),
+                  {**kinds, 8: ("shell", None)})
+        self.assertEqual(al.placement(m, 9, "1:x", CONFIG), ("column", 8))
+
+    def test_a_column_with_a_nested_tab_group_takes_no_stacked_agent(self):
+        kinds = {5: ("agent", "x", 1), 6: ("agent", "x", 2), 7: ("agent", "x", 3), 8: ("shell", None),
+                 9: ("agent", "x", 9)}
+        # column two is a split that holds a tab group (an old nest): stacking there would hide the new agent
+        m = model(Tree(1600).workspace("1:x", ["splitv", [(5, 1), (6, 1)]], ["splitv", [(7, 1), ["tabbed",
+                  [(8, 1), (10, 1)]]]]).workspace("2", (9, 1)), {**kinds, 10: ("shell", None)})
+        how = al.placement(m, 9, "1:x", CONFIG)
+        self.assertEqual(how[0], "stack")
+        self.assertEqual(m.parent[how[1]], m.columns("1:x")[0])  # the first column, its last direct window
+
+    def test_depth_counts_containers_down_from_the_workspace(self):
+        m = model(Tree().workspace("1:x", (5, 1), ["splitv", [["tabbed", [(6, 1), (7, 1)]], (8, 1)]]),
+                  {5: ("agent", "x"), 6: ("agent", "x"), 7: ("shell", None), 8: ("agent", "x")})
+        self.assertEqual([m.depth(c) for c in (5, 6, 7, 8)], [1, 3, 3, 2])
 
     def test_in_place_sticks_unless_hidden_in_the_tab_group(self):
         kinds = {5: ("agent", "x", 1), 6: ("agent", "x", 2), 8: ("shell", None)}
@@ -718,7 +737,7 @@ class HeadlessSwayTests(unittest.TestCase):
         self.assertEqual(self.visible(), ["1:alpha"])  # it had focus, so focus followed it
         self.assertEqual(self.shape()["1:alpha"], [("splitv", ["A1", "A4"]), ("splitv", ["A2", "A3"])])
 
-    def test_stacking_next_to_the_tab_group_never_hides_an_agent(self):
+    def test_stacking_never_nests_into_the_tab_group_and_never_hides_an_agent(self):
         self.msg("workspace number 1")
         self.window("A1", "alpha")
         self.window("plain")
@@ -727,14 +746,60 @@ class HeadlessSwayTests(unittest.TestCase):
         self.msg("workspace number 4")
         for name in ("A3", "A4"):
             self.layout.place_agent(self.window(name, "alpha"), follow=False)
-        self.assertEqual(self.shape()["1:alpha"], [("splitv", [("tabbed", ["A1", "plain"]), "A4"]),
-                                                   ("splitv", ["A2", "A3"])])
+        # the tab group stays a column of its own; the later agents stack in the plain column, two levels at most
+        self.assertEqual(self.shape()["1:alpha"], [("tabbed", ["A1", "plain"]), ("splitv", ["A2", "A3", "A4"])])
         self.msg(f"[con_id={self.find('A4')}] kill")
         time.sleep(0.5)
         self.layout.place_agent(self.window("A5", "alpha"), follow=False)
-        col = self.shape()["1:alpha"][0]
-        self.assertIn("A5", col[1], self.shape())  # in the column, not a hidden tab
-        self.assertEqual(col[1][0], ("tabbed", ["A1", "plain"]))
+        self.assertEqual(self.shape()["1:alpha"], [("tabbed", ["A1", "plain"]), ("splitv", ["A2", "A3", "A5"])])
+
+    def test_a_terminal_opened_by_hand_stays_where_the_window_manager_put_it(self):
+        self.msg("workspace number 1")
+        self.window("A1", "alpha")
+        self.layout.tidy()
+        self.msg("workspace number 1:alpha")
+        self.layout.place_aux(self.window("mine"))
+        self.assertEqual(self.shape()["1:alpha"], ["A1", "mine"])  # not tabbed behind the agent
+        self.layout.tidy()  # only the explicit tidy gathers plain terminals
+        self.assertEqual(self.shape()["1:alpha"], [("tabbed", ["A1", "mine"])])
+
+    def deep_nest(self, workspace):
+        """workspace > splitv[ A1, tabbed[ A2, splitv[ A3, A4 ] ] ]: windows four levels down on `workspace`."""
+        self.msg(f'workspace "{workspace}"')
+        for name in ("A1", "A2", "A3", "A4"):
+            self.window(name, "alpha")
+        ids = {n: self.find(n) for n in ("A1", "A2", "A3", "A4")}
+        focus = lambda name: self.msg(f"[con_id={ids[name]}] focus")
+        focus("A1")
+        self.msg("splitv")
+        self.layout._join(ids["A2"], ids["A1"])      # splitv[A1, A2]
+        focus("A2")
+        self.msg("splitv")
+        self.layout._join(ids["A3"], ids["A2"])      # splitv[A1, splitv[A2, A3]]
+        focus("A3")
+        self.msg("layout tabbed")                     # splitv[A1, tabbed[A2, A3]]
+        self.msg("splitv")
+        self.layout._join(ids["A4"], ids["A3"])      # splitv[A1, tabbed[A2, splitv[A3, A4]]]
+
+    def test_tidy_flattens_a_deep_nest_on_a_project_workspace(self):
+        self.msg("workspace number 1")
+        self.msg('rename workspace to "1:alpha"')
+        self.deep_nest("1:alpha")
+        m = self.layout.model()
+        self.assertTrue(any(m.depth(c) > al.MAX_DEPTH for c in m.windows), self.shape())  # the nest exists
+        self.layout.flatten()
+        m = self.layout.model()
+        self.assertTrue(all(m.depth(c) <= al.MAX_DEPTH for c in m.windows), self.shape())
+        self.assertEqual(sorted(w["title"] for w in m.windows.values()), ["A1", "A2", "A3", "A4"])
+
+    def test_flatten_leaves_other_workspaces_and_other_applications_alone(self):
+        self.msg("workspace number 1")
+        self.msg('rename workspace to "1:alpha"')
+        self.msg("workspace number 5")
+        self.deep_nest("5")  # a workspace that is no project's
+        before = self.shape()["5"]
+        self.layout.flatten()
+        self.assertEqual(self.shape()["5"], before)
 
     def test_shell_opened_for_a_new_project_workspace_goes_behind(self):
         self.config["open_shells"] = True
