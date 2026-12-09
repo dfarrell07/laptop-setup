@@ -1458,6 +1458,74 @@ runpy.run_path(real, run_name='__main__')
         self.started(name='waited')
         self.assertGreater(time.monotonic() - began, 1.4)
 
+    def test_the_lock_wait_is_configurable_and_long_by_default(self):
+        self.state().mkdir(parents=True)
+        if sys.platform.startswith('linux'):
+            lock = open(self.state() / 'lock.flock', 'a')
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            release = lock.close
+        else:
+            (self.state() / 'lock').symlink_to(str(os.getpid()))
+            release = lambda: (self.state() / 'lock').unlink(missing_ok=True)  # noqa: E731
+        self.addCleanup(release)
+        began = time.monotonic()
+        result = self.start(*self.run_args(), AGENT_START_LOCK_WAIT='2')
+        self.assertGreater(time.monotonic() - began, 1.8)
+        self.assertIn('for 2 s (AGENT_START_LOCK_WAIT)', result.stderr)
+        # junk falls back to the default, which waits for a holder that lets go after a while
+        threading.Timer(1, release).start()
+        result = self.start(*self.run_args(), AGENT_START_LOCK_WAIT='junk')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        script = (self.out / 'agent-start').read_text()
+        self.assertIn('LOCK_WAIT=${AGENT_START_LOCK_WAIT:-300}', script)
+        self.assertNotIn('for 30 s', script)
+
+    def test_a_session_that_ends_without_a_result_leaves_a_failure_note_and_its_screen(self):
+        (self.bin / 'claude').write_text('#!/bin/bash\necho "boom: quota gone"\nsleep 1\nexit 4\n')
+        self.started(extra=['--no-worktree'])
+        failed = self.state() / f'results/{S}.failed'
+        self.assertTrue(wait_for(failed.exists), 'no failure note')
+        note = failed.read_text()
+        self.assertIn('exit code: 4', note)
+        self.assertIn('boom: quota gone', note)
+        out = self.start('stop', S).stdout
+        self.assertIn(f'failed: {failed}', out)
+        self.assertIn('boom: quota gone', (self.state() / f'results/{S}.screen').read_text())
+        self.assertFalse((self.state() / S).exists())
+        # the name is free again: a new session's results are not the old ones
+        self.started(extra=['--no-worktree'])
+        self.assertFalse(failed.exists())
+        self.assertEqual(len(list((self.state() / 'results').glob(f'{S}-*.failed'))), 1)
+
+    def test_a_stopped_session_with_no_result_gets_a_note_and_one_with_a_result_does_not(self):
+        (self.bin / 'claude').write_text('#!/bin/bash\necho "still working"\nexec sleep 300\n')
+        self.started(name='quiet')
+        self.started(name='done')
+        quiet, done = 'claude-personal-my_proj-quiet', 'claude-personal-my_proj-done'
+        self.assertTrue(wait_for(lambda: 'still working' in self.tmux('capture-pane', '-p', '-t', f'={done}:').stdout))
+        (self.state() / f'results/{done}.md').write_text('ok\n')
+        self.start('stop', quiet)
+        self.start('stop', done)
+        note = (self.state() / f'results/{quiet}.failed').read_text()
+        self.assertIn('exit code: none (stopped or reaped)', note)
+        self.assertIn('still working', note)
+        self.assertIn('still working', (self.state() / f'results/{quiet}.screen').read_text())
+        self.assertFalse((self.state() / f'results/{done}.failed').exists())
+        self.assertTrue((self.state() / f'results/{done}.screen').exists())
+
+    def test_a_result_that_cannot_arrive_is_warned_about(self):
+        result = self.start(*self.run_args('codex/personal', extra=['--report-to', 'coordinator-9']))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('--report-to is ignored: codex sessions do not message back', result.stderr)
+        # the caller's default bridge session is no explicit request, and claude does message back
+        result = self.start(*self.run_args('codex/personal', name='t2'))
+        self.assertNotIn('--report-to', result.stderr)
+        result = self.start(*self.run_args('claude/personal', name='t3', extra=['--report-to', 'x']))
+        self.assertNotIn('warning', result.stderr)
+        result = self.start(*self.run_args('codex/personal', name='t4', extra=['--mode', 'read-only']))
+        self.assertIn("read-only sandbox cannot write", result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_a_harness_that_cannot_start_is_reported_and_cleaned_up(self):
         (self.out / 'homes/runtime/work-env').write_text('return 1\n')
         result = self.start(*self.run_args('claude/work'))

@@ -60,7 +60,12 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
 - **Result:** `AGENT_RESULT_FILE` is `~/.local/state/agent-start/results/<session>.md`, which `stop` and `reap` keep.
   A Claude session is also asked to message `--report-to` (default: the caller's `CLAUDE_CODE_BRIDGE_SESSION_ID`, a
   `session_…` id, which SendMessage accepts when it appears in the session's own prompt; not tried end to end). A
-  coordinator can instead wait with SendMessage's `notify_when_idle`.
+  coordinator can instead wait with SendMessage's `notify_when_idle`. A session that ends without writing it (the
+  harness exits, crashes, or is stopped or reaped) leaves `<session>.failed` beside it: its exit code (none when it
+  was stopped or reaped) and last screen. `stop` and `reap` also copy the screen to `<session>.screen` before they
+  delete the session's state, and a later session of the same name moves the old files aside. `--report-to` with a
+  Codex or agy pair warns and is dropped, and so is a result from `--mode read-only` Codex, which cannot write the
+  file: `run` warns, and only the `.failed` note comes back.
 - **Model:** `--model M` (Claude pairs) starts the session on that model; without it the home's setting applies.
   Sonnet for execution work, Opus where judgment is the work (`docs/agent-config.md` § "Context").
 - **Folder trust:** nobody answers "trust this folder?" for a started session. A trusted repository passes its trust
@@ -123,7 +128,8 @@ otherwise nothing runs it on a timer. A tmux server that cannot be reached is an
   each pair's configured home), `~/.config/laptop-setup` or agent-start's state, so also `$HOME` itself; a name in use
   (running, or not yet stopped); more than `agent_start_max_sessions` (default 4) running, counted under a lock so
   parallel runs cannot pass it together (Linux: `flock`; elsewhere a symbolic link naming the holder's pid, broken
-  when that process is gone, or after 2 s when it names none); and an unknown mode.
+  when that process is gone, or after 2 s when it names none); and an unknown mode. A command waits 300 s for that lock
+  (`AGENT_START_LOCK_WAIT`, in seconds), since a run holds it across `git worktree add` and the trust checks.
 - **Stale or edited state:** the pane runs `agent-start _exec <state dir>`, which launches only a directory directly
   under the state directory, the user's own, mode 0700, not a link, not launched before, with `meta` and `env`
   matching the digest `run` wrote. That digest is an unkeyed SHA-256 the same user can recompute: a guardrail against
