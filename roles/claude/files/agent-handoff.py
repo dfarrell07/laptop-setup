@@ -37,6 +37,7 @@ SOURCES = ("compact", "clear")
 SESSION_START_SOURCES = ("startup", "resume", "clear", "compact")
 NUDGE_AT = 100_000  # context tokens above which a finished task is worth a fresh start
 TAIL = 4 << 20  # bytes of the transcript the Stop hook reads: its end holds the last reply
+MIN_TRANSCRIPT = 200_000  # bytes: a shorter transcript cannot hold NUDGE_AT tokens of context, so the hook does not parse it
 SESSION_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 APPLIED_STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
@@ -337,12 +338,27 @@ def is_claude(command):
     return any(os.path.basename(word) == "claude" for word in command.split()[:3])
 
 
-def claude_start_time():
-    """Start time of the nearest Claude CLI ancestor of this hook, or None."""
-    fake = os.environ.get("LAPTOP_SETUP_TEST_CLAUDE_START_TIME")  # test seam
-    if fake:
-        return utc_seconds(fake)
-    lookup = linux_process if sys.platform.startswith("linux") else ps_processes().get
+def ps_start(pid):
+    """Start epoch of one process from `ps -p` (macOS), or None."""
+    try:
+        out = subprocess.run(["ps", "-p", str(pid), "-o", "lstart="], capture_output=True, text=True, timeout=3,
+                             env={**os.environ, "LC_ALL": "C"})
+        return datetime.strptime(out.stdout.strip(), "%a %b %d %H:%M:%S %Y").astimezone().timestamp() \
+            if out.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def process_start(pid):
+    """Start epoch of process pid, or None when it is gone."""
+    if sys.platform.startswith("linux"):
+        info = linux_process(pid)
+        return None if info is None else info[1]
+    return ps_start(pid)
+
+
+def claude_process(lookup):
+    """(pid, start epoch) of the nearest Claude CLI ancestor of this hook, or None."""
     pid = os.getppid()
     for _ in range(MAX_DEPTH):
         info = lookup(pid)
@@ -350,11 +366,40 @@ def claude_start_time():
             return None
         parent, start, command = info
         if is_claude(command):
-            return start
+            return pid, start
         if parent <= 1:
             return None
         pid = parent
     return None
+
+
+def claude_start_time(session=None):
+    """Start time of the nearest Claude CLI ancestor of this hook, or None. With a session id the answer is cached in
+    DIR with the Claude pid: while that process still has that start time, the next turn skips the walk (on macOS a
+    snapshot of every process)."""
+    fake = os.environ.get("LAPTOP_SETUP_TEST_CLAUDE_START_TIME")  # test seam
+    if fake:
+        return utc_seconds(fake)
+    cache = None
+    if isinstance(session, str) and SESSION_ID.fullmatch(session):
+        cache = DIR / f"claude-start-{hashlib.sha256(session.encode()).hexdigest()}"
+        try:
+            pid, start = json.loads(cache.read_text())
+            now = process_start(pid)
+            if now is not None and abs(now - start) < 2:  # lstart has one-second resolution
+                return start
+        except (OSError, ValueError, TypeError):
+            pass
+    found = claude_process(linux_process if sys.platform.startswith("linux") else ps_processes().get)
+    if found is None:
+        return None
+    if cache is not None:
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps(found))
+        except OSError:
+            pass
+    return found[1]
 
 
 def stale_settings_candidate(hook):
@@ -368,7 +413,7 @@ def stale_settings_candidate(hook):
     marker = DIR / f"stale-settings-{marker_key}.shown"
     if marker.exists():
         return None
-    started = claude_start_time()
+    started = claude_start_time(session)
     return (text, marker) if started is not None and started < applied_at else None
 
 
@@ -411,6 +456,8 @@ def stop(hook):
                 pass
     if stale is None and done is None:
         return
+    if os.stat(hook["transcript_path"]).st_size < MIN_TRANSCRIPT:
+        return  # too short to hold NUDGE_AT tokens: nothing to say yet, and a later turn looks again
     context, human = last_turns(hook["transcript_path"])
     messages = []
     if done is not None:

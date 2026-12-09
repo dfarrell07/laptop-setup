@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -228,7 +229,7 @@ class AgentHandoffTests(unittest.TestCase):
         Path(self.run_it('path').stdout.strip()).write_text('goal\n')
         self.assertIn('put back', self.run_it('pre-compact', stdin=json.dumps({'cwd': str(self.repo)})).stdout)
 
-    def transcript(self, context, human_at):
+    def transcript(self, context, human_at, pad=True):
         t = self.home / 't.jsonl'
         lines = [{'type': 'user', 'timestamp': human_at, 'message': {'content': 'do the task'}},
                  {'type': 'user', 'timestamp': '2099-01-01T00:00:00Z',
@@ -239,7 +240,9 @@ class AgentHandoffTests(unittest.TestCase):
                  {'type': 'user', 'isSidechain': True, 'timestamp': '2099-01-01T00:00:00Z',
                   'message': {'content': 'a subagent prompt'}},
                  None, [], 123, {'type': 'assistant', 'message': 'odd'}]
-        t.write_text('\n'.join(json.dumps(x) for x in lines) + '\nnot json\n\xff')
+        # padded to the size the hook parses: a shorter transcript cannot hold a nudging context
+        filler = json.dumps({'type': 'progress', 'data': 'x' * 210_000}) + '\n' if pad else ''
+        t.write_text(filler + '\n'.join(json.dumps(x) for x in lines) + '\nnot json\n\xff')
         return str(t)
 
     def stop(self, transcript):
@@ -282,6 +285,22 @@ class AgentHandoffTests(unittest.TestCase):
         self.env.pop('LAPTOP_SETUP_TEST_CLAUDE_START_TIME', None)
         out = self.stop(self.transcript(300000, '2000-01-01T00:00:00Z'))
         self.assertEqual(out, '')  # missing stamp
+
+    def test_stop_does_not_parse_a_transcript_too_short_to_hold_a_nudging_context(self):
+        handoff = Path(self.run_it('path').stdout.strip())
+        handoff.write_text('goal\n')
+        self.run_it('done')
+        self.applied_stamp({'time': '2025-01-02T03:04:05Z'})
+        self.env['XDG_STATE_HOME'] = str(self.home / '.local/state')
+        self.env['LAPTOP_SETUP_TEST_CLAUDE_START_TIME'] = '2025-01-01T00:00:00Z'
+        small = self.transcript(300000, '2000-01-01T00:00:00Z', pad=False)
+        self.assertLess(os.path.getsize(small), 200_000)
+        self.assertEqual(self.stop(small), '')
+        self.assertFalse(handoff.with_suffix('.shown').exists())  # nothing was read, so nothing was recorded
+        self.assertEqual(list((self.home / '.local/state/agent-handoff').glob('stale-settings-*.shown')), [])
+        out = json.loads(self.stop(self.transcript(300000, '2000-01-01T00:00:00Z')))['systemMessage']  # the same, grown
+        self.assertIn('/clear', out)
+        self.assertIn('agent settings were applied', out)
 
     def test_stop_omits_stale_settings_notice_for_small_context(self):
         out, _ = self.stale_settings_stop(50000, '2025-01-02T03:04:05Z')
@@ -436,6 +455,32 @@ class ProcessStartTests(unittest.TestCase):
         self.assertEqual(parent, os.getpid())
         self.assertLess(abs(start - now), 5)  # lstart has one-second resolution
         self.assertIn('sleep', command)
+
+    def test_the_start_time_is_cached_per_session_while_the_process_lives(self):
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home, True)
+        self.mod.DIR = home / 'state'
+        child, now = self.started_child()
+        walks = []
+
+        def walk(lookup):
+            walks.append(1)
+            return child.pid, self.mod.process_start(child.pid) or now
+
+        self.mod.claude_process = walk
+        os.environ.pop('LAPTOP_SETUP_TEST_CLAUDE_START_TIME', None)
+        first = self.mod.claude_start_time('session-id-1234')
+        self.assertEqual(self.mod.claude_start_time('session-id-1234'), first)
+        self.assertEqual(len(walks), 1)  # the second turn only checked that the process is the one it cached
+        self.mod.claude_start_time('session-id-5678')  # another session walks for itself
+        self.assertEqual(len(walks), 2)
+        self.mod.claude_start_time()  # no session id: no cache
+        self.mod.claude_start_time()
+        self.assertEqual(len(walks), 4)
+        child.kill()
+        child.wait()  # the process is gone (a resumed session): walk again
+        self.mod.claude_start_time('session-id-1234')
+        self.assertEqual(len(walks), 5)
 
     def test_walk_finds_the_nearest_claude_ancestor(self):
         with tempfile.TemporaryDirectory() as d:
