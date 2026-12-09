@@ -239,6 +239,7 @@ jobs:
           shellcheck -S warning .githooks/pre-commit .githooks/commit-msg .githooks/prepare-commit-msg .githooks/pre-push
           shellcheck -S warning roles/dotfiles/files/git-template-* roles/dotfiles/files/vpn-stranded roles/dotfiles/files/gh-keyring-guard
           shellcheck -S warning roles/dotfiles/files/acli-session-guard
+          shellcheck -S warning roles/dotfiles/files/keyring-ctl
 
       - name: Shell Checks — Validate git hooks — prevent malicious exfiltration patterns
         if: ${{ !cancelled() }}

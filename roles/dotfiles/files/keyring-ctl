@@ -1,0 +1,181 @@
+#!/bin/bash
+# keyring-ctl, installed as ~/.local/bin/keyring-ctl: gets the GNOME login keyring unlocked again without a console.
+# gnome-keyring 50.0 now and then aborts. D-Bus then starts a replacement that has no password, so the login keyring stays
+# locked until someone types the login password at the console, and gh and acli fail meanwhile. Only a password unlocks it.
+#
+# `keyring-ctl arm` keeps that password in the kernel user keyring: memory only, never on disk, gone at reboot or when
+# its hours run out. While it is there, the keyring-watch user service restarts a locked replacement the way PAM starts
+# the daemon, so the keyring comes back unlocked. Unarmed, nothing here does anything: the stock behaviour stays.
+# Risk to weigh before arming: any process of this user can read the key (the unlocked keyring is already open to them
+# over Secret Service, but this is the login password itself, which may also be the sudo password).
+set -u
+desc=laptop-setup:login-keyring
+daemon=/usr/bin/gnome-keyring-daemon
+tick=0.5
+# Test hooks, honoured only with KEYRING_CTL_TEST=1 so a stray variable cannot redirect the password.
+if [ "${KEYRING_CTL_TEST:-}" = 1 ]; then
+  desc=${KEYRING_CTL_DESC:-$desc}
+  daemon=${KEYRING_CTL_DAEMON:-$daemon}
+  tick=0.05
+fi
+collection=/org/freedesktop/secrets/collection/login
+
+say() { printf 'keyring-ctl: %s\n' "$*" >&2; }
+
+lock_flag() {
+  timeout 5 busctl --user get-property org.freedesktop.secrets "$collection" org.freedesktop.Secret.Collection Locked 2>/dev/null
+}
+
+find_key() { keyctl search @u user "$desc" 2>/dev/null; }
+
+# The unlocked collection's flag, as "locked", "unlocked" or "unknown".
+state() {
+  case $(lock_flag) in
+    "b true") echo locked ;;
+    "b false") echo unlocked ;;
+    *) echo unknown ;;
+  esac
+}
+
+# Pid of the process that owns the Secret Service name, only if it is this user's gnome-keyring-daemon.
+owner_pid() {
+  local pid
+  pid=$(busctl --user status org.freedesktop.secrets 2>/dev/null | sed -n 's/^PID=//p')
+  [ -n "$pid" ] || return 1
+  [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = gnome-keyring-d ] || return 1
+  [ "$(stat -c %u "/proc/$pid" 2>/dev/null)" = "$(id -u)" ] || return 1
+  echo "$pid"
+}
+
+restart_with_password() {
+  local key pid
+  key=$(find_key) || return 1
+  if pid=$(owner_pid); then
+    kill -TERM "$pid" 2>/dev/null || :
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep "$tick"
+    done
+    kill -0 "$pid" 2>/dev/null && return 1
+  fi
+  # As PAM does it: the password on stdin, so the daemon unlocks the login keyring as it starts.
+  keyctl pipe "$key" 2>/dev/null | "$daemon" --login --daemonize >/dev/null 2>&1 || return 1
+  # Wait for the new daemon to own the name before reading the flag: reading it earlier would start a stock, locked one.
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    owner_pid >/dev/null && break
+    sleep "$tick"
+  done
+}
+
+cmd_recover() {
+  local quiet=0 result
+  [ "${1:-}" != --quiet ] || quiet=1
+  find_key >/dev/null || { [ "$quiet" = 1 ] || say "not armed: nothing to recover with"; return 0; }
+  result=$(state)
+  [ "$result" = locked ] || { [ "$quiet" = 1 ] || say "nothing to do: the login keyring is $result"; return 0; }
+  # A restart makes D-Bus announce the new owner, which wakes the watcher again; that run finds the keyring unlocked.
+  # A password that fails is disarmed below, so a wrong one cannot loop.
+  for _ in 1 2 3; do
+    restart_with_password || :
+    result=$(state)
+    [ "$result" = unlocked ] && { say "the login keyring is unlocked again"; return 0; }
+    [ "$result" = locked ] || break
+  done
+  if [ "$result" != locked ]; then
+    say "could not tell whether the keyring unlocked (no answer from the Secret Service); left armed"
+    return 1
+  fi
+  say "the stored password did not unlock the login keyring (changed password?): disarmed"
+  cmd_disarm >/dev/null
+  command -v notify-send >/dev/null 2>&1 &&
+    notify-send -u critical "Login keyring is locked" "The stored password failed; run keyring-ctl arm again." || :
+  return 1
+}
+
+cmd_arm() {
+  local hours=168 pw again stdin_ok=0
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --stdin) stdin_ok=1; shift ;;
+      --hours) [ $# -ge 2 ] || { say "--hours takes a whole number above 0"; return 2; }; hours=$2; shift 2 ;;
+      *) say "usage: keyring-ctl arm [--hours N] [--stdin]"; return 2 ;;
+    esac
+  done
+  case $hours in ''|*[!0-9]*|0) say "--hours takes a whole number above 0"; return 2 ;; esac
+  [ "$hours" -le 720 ] || { say "--hours is at most 720 (30 days)"; return 2; }
+  if [ -t 0 ]; then
+    printf 'Login password (not shown): ' >&2
+    trap 'stty echo 2>/dev/null' EXIT INT TERM
+    stty -echo 2>/dev/null
+    IFS= read -r pw
+    stty echo 2>/dev/null
+    printf '\nAgain: ' >&2
+    stty -echo 2>/dev/null
+    IFS= read -r again
+    stty echo 2>/dev/null
+    printf '\n' >&2
+    [ "$pw" = "$again" ] || { trap - EXIT INT TERM; say "the two entries differ; nothing stored"; return 2; }
+    trap - EXIT INT TERM
+  elif [ "$stdin_ok" = 1 ]; then
+    IFS= read -r pw
+  else
+    say "no terminal: use ssh -t, or pass --stdin to read the password from a pipe"
+    return 2
+  fi
+  [ -n "$pw" ] || { say "no password given"; return 2; }
+  cmd_disarm >/dev/null
+  # Linking the user keyring into a temporary session keyring makes this process its possessor, which setperm needs.
+  # Permissions: possessor all, owner view, read and search (the watcher is a separate process of the same user).
+  # shellcheck disable=SC2016  # the inner script expands its own variables
+  printf '%s' "$pw" | KEYRING_CTL_DESC=$desc KEYRING_CTL_SECONDS=$((hours * 3600)) keyctl session - sh -c '
+    keyctl link @u @s >/dev/null &&
+    k=$(keyctl padd user "$KEYRING_CTL_DESC" @u) &&
+    keyctl setperm "$k" 0x3f0b0000 &&
+    keyctl timeout "$k" "$KEYRING_CTL_SECONDS" &&
+    keyctl unlink @u @s >/dev/null' >/dev/null 2>&1 || { say "could not store the password in the kernel keyring"; return 1; }
+  pw=
+  say "armed for $hours hours (kernel memory only; gone at reboot or keyring-ctl disarm)"
+  if [ "$(state)" = locked ]; then
+    cmd_recover
+  fi
+}
+
+cmd_disarm() {
+  local key
+  while key=$(find_key); do
+    keyctl unlink "$key" @u >/dev/null 2>&1 || break
+  done
+  say "disarmed"
+}
+
+cmd_status() {
+  local armed=no
+  find_key >/dev/null && armed=yes
+  echo "armed: $armed"
+  echo "login keyring: $(state)"
+}
+
+# One line per D-Bus ownership change of the Secret Service name; waits for the new daemon, then recovers if needed.
+cmd_watch() {
+  cmd_recover --quiet || :
+  dbus-monitor --session "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.secrets'" 2>/dev/null |
+    while IFS= read -r line; do
+      case $line in
+        *NameOwnerChanged*)
+          sleep 3
+          cmd_recover --quiet || :
+          ;;
+      esac
+    done
+  # dbus-monitor ended (no session bus yet, or the bus restarted): fail so systemd starts the watcher again.
+  return 1
+}
+
+case ${1:-} in
+  arm) shift; cmd_arm "$@" ;;
+  disarm) cmd_disarm ;;
+  status) cmd_status ;;
+  recover) cmd_recover ;;
+  watch) cmd_watch || exit 1 ;;
+  *) say "usage: keyring-ctl arm [--hours N] | disarm | status | recover | watch"; exit 2 ;;
+esac

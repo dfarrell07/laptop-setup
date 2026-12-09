@@ -39,4 +39,5 @@ if [ -t 0 ] || [ -t 2 ]; then
 fi
 echo "gh: agents: tell the owner now, and push from another machine until the keyring is unlocked." >&2
 echo "gh: to unlock, run 'gh auth status' in a terminal at the console and answer the dialog." >&2
+echo "gh: away from the console: ssh in and run 'keyring-ctl arm' (types the login password once; see docs/logins.md)." >&2
 exit 1
