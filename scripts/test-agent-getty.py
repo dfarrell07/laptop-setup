@@ -224,7 +224,8 @@ class AgentGettyTests(unittest.TestCase):
         log = self.out / f'log-{fake}'
         for name in ('claude', 'codex'):
             body = (f'#!/bin/bash\necho "start {name} $* | CLAUDE_CONFIG_DIR=${{CLAUDE_CONFIG_DIR-unset}} '
-                    f'ANTHROPIC_API_KEY=${{ANTHROPIC_API_KEY-unset}} CODEX_HOME=${{CODEX_HOME-unset}}" >> {log}\n')
+                    f'ANTHROPIC_API_KEY=${{ANTHROPIC_API_KEY-unset}} CODEX_HOME=${{CODEX_HOME-unset}}" >> {log}\n'
+                    f'echo "{name} GIT_CONFIG_PARAMETERS=${{GIT_CONFIG_PARAMETERS-unset}}" >> {log}.git\n')
             if name == 'claude':
                 # like Claude: the screen clears once the question is answered
                 body += claude_prompt or (f'echo "Trust {self.home}? [y/N]"; read -r a; echo "answer $a" >> {log}; '
@@ -438,6 +439,10 @@ class AgentGettyTests(unittest.TestCase):
         self.assertTrue(line.startswith('start codex remote-control --no-daemon |'), line)
         self.assertTrue(line.endswith(f'CODEX_HOME={self.out}/codex personal'), line)
         self.assertEqual((self.out / 'codex personal').stat().st_mode & 0o777, 0o700)
+        git_log = Path(f'{log}.git')
+        self.assertTrue(wait_for(lambda: git_log.exists() and git_log.read_text()))
+        self.assertEqual(git_log.read_text().splitlines()[0],
+                         "codex GIT_CONFIG_PARAMETERS='commit.gpgsign=false' 'tag.gpgsign=false'")
 
     # what codex remote-control 0.173 prints when it cannot connect, an API-key sign-in and a network outage alike
     ERRORED = 'echo "Error: Remote control is enabled on testhost but the connection is errored."; exit 1\n'

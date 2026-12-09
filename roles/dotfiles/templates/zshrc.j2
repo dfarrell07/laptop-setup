@@ -229,10 +229,18 @@ agent_tmpdir() { mkdir -p -m 700 "$HOME/tmp/t" && export TMPDIR="$HOME/tmp/t"; }
 agent_tmpdir() { :; }  # macOS: the per-user TMPDIR is on disk already, and zshenv finds podman's socket through it
 {% endif %}
 
+# Agents commit and tag unsigned (signing needs the YubiKey's PIN or touch); this shell keeps signing, and `git commit
+# -S` still signs where a repository requires it. Claude gets the same from its settings; agent-start and agent-getty
+# set it for what they start.
+agent_unsigned() { export GIT_CONFIG_PARAMETERS="'commit.gpgsign=false' 'tag.gpgsign=false'"; }
+codex() ( agent_unsigned; command codex "$@" )
+agy() ( agent_unsigned; command agy "$@" )
+
 # --- Codex ---
 {% if profile == 'work' %}
 owork() (
   export CODEX_HOME={{ codex_work_config_dir | quote }}
+  agent_unsigned
   agent_tmpdir || return 1
   command codex {{ dotfiles_codex_launcher_args | map('quote') | join(' ') }} "$@"
 )
@@ -241,6 +249,7 @@ oper() (
   unset OPENAI_API_KEY CODEX_API_KEY OPENAI_BASE_URL OPENAI_ORG_ID OPENAI_PROJECT_ID
   export CODEX_HOME={{ codex_personal_config_dir | quote }}
   mkdir -p "$CODEX_HOME" && chmod 700 "$CODEX_HOME" || return 1
+  agent_unsigned
   agent_tmpdir || return 1
   command codex {{ dotfiles_codex_launcher_args | map('quote') | join(' ') }} "$@"
 )
@@ -250,12 +259,13 @@ oper2() (
   unset OPENAI_API_KEY CODEX_API_KEY OPENAI_BASE_URL OPENAI_ORG_ID OPENAI_PROJECT_ID
   export CODEX_HOME={{ codex_personal2_config_dir | quote }}
   mkdir -p "$CODEX_HOME" && chmod 700 "$CODEX_HOME" || return 1
+  agent_unsigned
   agent_tmpdir || return 1
   command codex {{ dotfiles_codex_launcher_args | map('quote') | join(' ') }} "$@"
 )
 {% endif %}
 # Antigravity CLI is a separate vendor tool from npm's Gemini CLI.
-gper() ( agent_tmpdir || return 1; command agy {{ dotfiles_gemini_launcher_args | map('quote') | join(' ') }} "$@" )
+gper() ( agent_unsigned; agent_tmpdir || return 1; command agy {{ dotfiles_gemini_launcher_args | map('quote') | join(' ') }} "$@" )
 {% if _system == 'Linux' and antigravity_personal2_enabled | bool %}
 # Second Antigravity account in its own home. The null session bus keeps its login out of the desktop keyring gper's
 # account uses; tools it runs (gh, git credential helpers) cannot reach the keyring either. Linux only: on macOS agy
@@ -264,6 +274,7 @@ gper2() (
   local dir="$HOME/.gemini-per2"
   mkdir -p "$dir" && chmod 700 "$dir" || return 1
   export DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null
+  agent_unsigned
   agent_tmpdir || return 1
   command agy --gemini_dir="$dir" {{ dotfiles_gemini_launcher_args | map('quote') | join(' ') }} "$@"
 )
