@@ -285,15 +285,65 @@ trust_py() {
 
 trust_note() { echo "note: $1 is not trusted in $HOMEDIR, so the session asks first: agent-start attach $SESSION" >&2; }
 
-# Pre-trust a new worktree when its repository is trusted already (roles/common/files/agent-trust.py, the role's
-# copy); otherwise the harness asks, and the session waits for an answer.
+trust_run() { "$TRUST_BIN" -I "$TRUST" "$HARNESS" "$TRUSTFILE" "$@" 2>/dev/null; }
+
+# Why trusting folder $1, with the session starting in $2 inside it, would need a person; nothing when trust has
+# nothing to switch on there
+trust_needs_owner() {
+	local top=$1 d=${2%/} f
+	[ -O "$top" ] || { echo "it is not yours"; return; }
+	[ -z "$(find "$top" -maxdepth 0 -perm -o=w)" ] || { echo "others can write it"; return; }
+	while :; do
+		for f in .claude .mcp.json CLAUDE.md CLAUDE.local.md AGENTS.md GEMINI.md .codex .gemini .agents; do
+			if [ -e "$d/$f" ] || [ -L "$d/$f" ]; then echo "it has $d/$f, which trust would switch on"; return; fi
+		done
+		[ "$d" != "$top" ] && [ "$d" != / ] || return 0
+		d=$(dirname "$d")
+	done
+}
+
+# A session nobody watches must not stop at "trust this folder?" (roles/common/files/agent-trust.py, the role's copy).
+# $1 the project (D's repository, else D), $2 the new worktree if any, $3 where the session starts, $4 set when $1 is a
+# repository. A trusted project passes its trust to the worktree. Otherwise a folder with nothing for trust to switch
+# on is trusted until the session is stopped (TRUSTED), and any other is refused (TRUST_WHY) unless a person is at
+# the terminal to answer.
 seed_trust() {
-	local src=$1 wt=$2 py out
-	py=$(trust_py) && [ -f "$TRUST" ] && [ -f "$TRUSTFILE" ] || { trust_note "${wt:-$src}"; return 0; }
-	out=$("$py" -I "$TRUST" "$HARNESS" "$TRUSTFILE" --check "$src" 2>/dev/null)
-	if [ "$out" != unchanged ]; then trust_note "$src"; return 0; fi
-	[ -z "$wt" ] || out=$("$py" -I "$TRUST" "$HARNESS" "$TRUSTFILE" "$wt" 2>/dev/null)
-	case $out in changed | unchanged) ;; *) trust_note "$wt" ;; esac
+	local project=$1 wt=$2 start=$3 repo=$4 d out target
+	TRUSTED='' TRUST_WHY=''
+	TRUST_BIN=$(trust_py) && [ -f "$TRUST" ] && [ -f "$TRUSTFILE" ] || { trust_note "${wt:-$project}"; return 0; }
+	d=$project
+	while :; do
+		if [ "$(trust_run --check "$d")" = unchanged ]; then
+			[ -n "$wt" ] || return 0
+			out=$(trust_run "$wt")
+			case $out in changed | unchanged) ;; *) trust_note "$wt" ;; esac
+			return 0
+		fi
+		# claude lets a trusted folder cover the plain folders under it, never a repository
+		[ -z "$repo" ] && [ "$HARNESS" = claude ] && [ "$d" != / ] || break
+		d=$(dirname "$d")
+	done
+	target=${wt:-$project}
+	TRUST_WHY=$(trust_needs_owner "$target" "$start")
+	if [ -z "$TRUST_WHY" ]; then
+		out=$(trust_run "$target")
+		if [ "$out" != changed ] && [ "$out" != unchanged ]; then trust_note "$target"
+		elif [ -z "$wt" ]; then TRUSTED=$target; fi
+		return 0
+	fi
+	if [ -t 2 ]; then trust_note "$target"; return 0; fi
+	TRUST_WHY="$project is not trusted in $HOMEDIR and $TRUST_WHY: open it there once and answer, or pass another --dir (a session can write elsewhere by absolute path)"
+	return 1
+}
+
+# Take back the trust run gave folder $2 for a session of pair $1
+forget_trust() {
+	local py
+	(pair_setup "$1" 2>/dev/null) && py=$(trust_py) && [ -f "$TRUST" ] || return 0
+	(
+		pair_setup "$1"
+		[ ! -f "$TRUSTFILE" ] || "$py" -I "$TRUST" "$HARNESS" "$TRUSTFILE" --remove "$2" >/dev/null 2>&1
+	)
 }
 
 # One run at a time from counting sessions to creating one, so parallel runs cannot pass the cap together. Linux: flock
@@ -460,11 +510,17 @@ run() {
 				die "refused: only the machine's profile says $dir is personal, but its new worktree reads differently: pass --group work"
 			fi
 		fi
-		seed_trust "$top" "$wtpath"
+		seed_trust "$top" "$wtpath" "$start" 1 || {
+			git -C "$top" worktree remove --force "$wtpath" >/dev/null 2>&1
+			die "refused: $TRUST_WHY"
+		}
 	else
 		[ -z "$VIA" ] || die "refused: agent-manager sessions need a git repository with origin/HEAD (got $dir)"
 		top=''
-		seed_trust "$dir" ''
+		local real project repo=''
+		real=$(cd -P "$dir" && pwd) || die "refused: cannot enter $dir"
+		project=$(git -C "$real" rev-parse --show-toplevel 2>/dev/null) && repo=1 || project=$real
+		seed_trust "$project" '' "$real" "$repo" || die "refused: $TRUST_WHY"
 	fi
 
 	if [ -e "$result" ]; then # an earlier session's result under this name
@@ -478,6 +534,7 @@ run() {
 		printf 'chrome=%s\n' "$chrome"
 		[ -z "$model" ] || printf 'model=%s\n' "$model"
 		[ -z "$GUESSED" ] || printf 'group_guessed=1\n'
+		[ -z "$TRUSTED" ] || printf 'trusted=%s\n' "$TRUSTED"
 	} > "$sdir/meta"
 	# The session's environment, NUL-separated, read by _exec
 	{
@@ -618,10 +675,12 @@ $footer"
 # The worktree must be the one run made for this session (its random path under $STATE/worktrees, from an unchanged
 # meta), never another path a changed meta names.
 cleanup() {
-	local s=$1 sdir=$STATE/$1 wt top pair
+	local s=$1 sdir=$STATE/$1 wt top pair trusted=''
 	t kill-session -t "=$s" 2>/dev/null
 	if valid_sdir "$sdir"; then
 		wt=$(meta_get "$sdir" worktree) top=$(meta_get "$sdir" repo) pair=$(meta_get "$sdir" pair)
+		trusted=$(meta_get "$sdir" trusted)
+		[ -z "$trusted" ] || forget_trust "$pair" "$trusted"
 	else
 		wt=$(meta_get "$sdir" worktree 2>/dev/null)
 		[ -z "$wt" ] || echo "kept worktree $wt: $sdir changed since run made it, so it is not removed"
@@ -634,13 +693,7 @@ cleanup() {
 		if [ -n "$(git -C "$wt" for-each-ref --contains HEAD --count=1 2>/dev/null)" ] &&
 			git -C "$top" worktree remove "$wt" 2>/dev/null; then
 			echo "removed worktree $wt"
-			local py
-			if (pair_setup "$pair" 2>/dev/null) && py=$(trust_py) && [ -f "$TRUST" ]; then
-				(
-					pair_setup "$pair"
-					[ ! -f "$TRUSTFILE" ] || "$py" -I "$TRUST" "$HARNESS" "$TRUSTFILE" --remove "$wt" >/dev/null 2>&1
-				)
-			fi
+			forget_trust "$pair" "$wt"
 		else
 			echo "kept worktree $wt: it has changes or commits on no branch (git -C $top worktree remove $wt when done)"
 		fi
