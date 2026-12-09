@@ -167,7 +167,7 @@ class AgentManagerTests(unittest.TestCase):
     def env(self, **extra):
         env = {'HOME': str(self.home), 'PATH': f'{self.bin}:{self.home}/.local/bin:{TMUX_DIR}:/usr/local/bin:/usr/bin:/bin',
                'LANG': 'C.UTF-8', 'USER': 'someone', 'TERM': 'xterm', 'AGENT_START_SETTLE': '3',
-               'TMUX_TMPDIR': str(self.tmux_dir), 'TMPDIR': str(self.work), 'AGENT_GETTY_POLL': '1',
+               'TMUX_TMPDIR': str(self.tmux_dir), 'TMPDIR': str(self.work), 'AGENT_GETTY_POLL': '1', 'AGENT_GETTY_NET_WAIT': '0',
                'CLAUDE_CODE_BRIDGE_SESSION_ID': 'session_manager1', 'AGENT_DATA_GROUP': 'personal',
                'CLAUDE_CONFIG_DIR': str(self.mgr_home)}
         env.update(extra)
@@ -713,6 +713,44 @@ class AgentManagerTests(unittest.TestCase):
         self.agents_json({'cwd': str(self.mgr_dir), 'status': 'busy', 'kind': 'interactive'})
         self.mutated('agent-manager', 'if [ "$state" != idle ]; then', 'if false; then')
         self.assertIn('manager restarted', self.manager('upkeep').stdout)
+
+    def test_upkeep_restarts_idle_daemon_pairs_that_are_older_than_the_installed_claude(self):
+        # agent-getty's own `stale` decides (idle and out of date); upkeep restarts the pairs it names, never the manager
+        stub = self.home / '.local/bin/agent-getty'
+        executable(stub, '#!/bin/sh\ncase $1 in\nls) printf "%s\\n" "claude-personal running" "claude-personal2 running" '
+                         '"claude-personal3 running (not connected)" "claude-personal4 running (needs sign-in)" "claude-manager running" "codex-work stopped" "claude-x unavailable: no";;\n'
+                         'stale) echo "$2" >> "$HOME/stale.log"; [ "$2" = claude-personal ] || [ "$2" = claude-personal2 ] && '
+                         '[ "$2" != "$NOT_STALE" ];;\nesac\n')
+        self.agents_json({'cwd': str(self.mgr_dir), 'status': 'busy', 'kind': 'interactive'})
+        result = self.manager('upkeep', env={'NOT_STALE': 'claude-personal2'})
+        self.assertIn('claude-personal restarted: no session runs and Claude was updated', result.stdout)
+        # only a plain "running" is asked: a pair that is not connected, or waits for a sign-in, is not for the upkeep
+        self.assertEqual((self.home / 'stale.log').read_text().split(), ['claude-personal', 'claude-personal2'])
+        self.assertEqual(self.restarts(), ['--user restart agent-getty@claude-personal.service'])
+        # macOS: the pair's LaunchAgent, named like the manager's
+        executable(self.bin / 'uname', '#!/bin/sh\necho Darwin\n')
+        self.manager('upkeep', env={'NOT_STALE': 'claude-personal2'})
+        self.assertRegex(self.restarts('launchctl')[0], r'^kickstart -k gui/\d+/com\.someone\.claude-getty-claude-personal$')
+        # a restart that fails is said, and the run goes on
+        executable(self.bin / 'systemctl', '#!/bin/sh\nexit 1\n')
+        executable(self.bin / 'uname', '#!/bin/sh\necho Linux\n')
+        result = self.manager('upkeep', env={'NOT_STALE': 'claude-personal2'})
+        self.assertIn('could not restart claude-personal', result.stderr)
+        self.assertIn('manager is busy', result.stdout)
+
+    def test_a_manager_pair_is_not_health_checked(self):
+        # the manager is judged by its own upkeep: the same wedged screen that restarts a Claude daemon pair leaves it alone
+        executable(self.bin / 'claude', STUB.format(name='claude', extra=(
+            'if [ "$1 $2" = "agents --json" ]; then echo "[]"; exit 0; fi\n'
+            'echo "\u00b7|\u00b7 Reconnecting \u00b7 retrying in 1.7s"')))
+        proc = self.getty(AGENT_GETTY_HEALTH_AFTER='0', AGENT_GETTY_HEALTH_STEP='1', AGENT_GETTY_HEALTH_LIMIT='1')
+        self.started('claude', 1)
+        time.sleep(6)
+        self.assertIsNone(proc.poll())
+        proc.terminate()
+        _, err = proc.communicate(timeout=20)
+        self.assertNotIn('no Connected line', err)
+        self.assertNotIn('restarting it', err)
 
     def test_unreadable_agents_output_restarts_nothing(self):
         executable(self.bin / 'claude', '#!/bin/sh\necho not json\n')

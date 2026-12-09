@@ -7,9 +7,13 @@
 #                               and the service manager restarts it either way
 #   agent-getty attach <pair>   attach to the pair's daemon (detach: C-b d)
 #   agent-getty ls              each enabled pair and whether it runs (or is unavailable: no Remote Control for its account,
-#                               or needs sign-in: its pane shows Claude's first-run, theme or login screen)
+#                               or needs sign-in: its pane shows Claude's first-run, theme or login screen, or not connected:
+#                               a Claude daemon with a session running has shown no Connected line for 15 minutes)
 #   agent-getty needs-signin <claude pair>
 #                               exit 0 when that pair's pane shows such a screen (agent-manager upkeep asks)
+#   agent-getty stale <claude pair>
+#                               exit 0 when that daemon runs no session and the claude on PATH is another file than the one it
+#                               started with (at most once per 6 hours; agent-manager upkeep then restarts it, to pick up the update)
 #   agent-getty manager-pane    the claude-manager pane's own command (seeds trust, then runs Claude); not for people
 # Pairs: claude-personal, claude-personal2, codex-work, codex-personal, and claude-manager, an interactive Claude session
 # with Remote Control that starts agents for the owner (docs/agent-manager.md). Each has its own tmux server
@@ -58,6 +62,21 @@ QUICK=${AGENT_GETTY_QUICK:-60}
 RECHECK=${AGENT_GETTY_RECHECK:-3600}
 case $QUICK$RECHECK${AGENT_GETTY_RECHECK_STEP:-300} in *[!0-9]*) echo "agent-getty: AGENT_GETTY_QUICK and AGENT_GETTY_RECHECK must be numbers of seconds" >&2; exit 2 ;; esac
 BACKOFF_PID=
+# A Claude daemon (not the manager) that shows no Connected line for HEALTH_LIMIT seconds in a row, checked every HEALTH_STEP
+# seconds once HEALTH_AFTER seconds old, is stuck (Reconnecting for hours, a login prompt, a changed screen): it is restarted
+# when no session it started runs, at most once per HEALTH_HOLD seconds (a Claude whose screen the status program no
+# longer reads would otherwise restart every 15 minutes), and else only marked in ls ("running (not connected)").
+# NET_WAIT: the longest wait for DNS before a start.
+HEALTH_AFTER=${AGENT_GETTY_HEALTH_AFTER:-600}
+HEALTH_STEP=${AGENT_GETTY_HEALTH_STEP:-300}
+HEALTH_LIMIT=${AGENT_GETTY_HEALTH_LIMIT:-900}
+HEALTH_HOLD=${AGENT_GETTY_HEALTH_HOLD:-21600}
+NET_WAIT=${AGENT_GETTY_NET_WAIT:-120}
+STALE_HOLD=${AGENT_GETTY_STALE_HOLD:-21600}
+case $HEALTH_AFTER$HEALTH_STEP$HEALTH_LIMIT$HEALTH_HOLD$NET_WAIT$STALE_HOLD$POLL in *[!0-9]*) echo "agent-getty: AGENT_GETTY_HEALTH_*, _NET_WAIT, _STALE_HOLD and _POLL must be numbers of seconds" >&2; exit 2 ;; esac
+[ "$HEALTH_STEP" -ge 1 ] || HEALTH_STEP=1
+UNCONNECTED=
+LAST_CHECK=
 
 die() { echo "agent-getty: $1" >&2; exit "${2:-1}"; }
 t() { env -u TMUX "$TMUX_BIN" -L "agent-getty-$PAIR" -f /dev/null "$@"; }
@@ -116,6 +135,110 @@ unavailable() {
 		left=$((left - step))
 	done
 	exit 0
+}
+
+# The pair's not-connected mark (a running daemon with a session, 15 minutes without a Connected line), refreshed at each
+# check, so fresh while younger than about 2 * HEALTH_STEP; and the time of the pair's last health restart
+notconnected_file() { printf '%s' "$LOGDIR/agent-getty-$PAIR.notconnected"; }
+notconnected() { [ -n "$(find "$(notconnected_file)" -mmin -$(((HEALTH_STEP * 2 + 59) / 60 + 1)) 2>/dev/null)" ]; }
+health_restart_file() { printf '%s' "$LOGDIR/agent-getty-$PAIR.health-restart"; }
+
+# The pane's own process id; fails when there is no pane
+pane_pid() {
+	local pid
+	pid=$(t display-message -p -t "=getty-$PAIR:" '#{pane_pid}' 2>/dev/null) || return 1
+	case $pid in '' | *[!0-9]*) return 1 ;; esac
+	printf '%s\n' "$pid"
+}
+
+# Whether a session the daemon started runs: any process below the pane's own, or in its process group (a session is the
+# daemon's child, `claude --print --sdk-url ...`, in its group; the pipe to the log is the tmux server's). An answer that
+# cannot be read counts as yes, so nothing is restarted on a guess. ps -A -o pid= -o ppid= -o pgid= is the same on GNU and BSD.
+sessions_running() {
+	local pid
+	pid=$(pane_pid) || return 0
+	ps -A -o pid= -o ppid= -o pgid= 2>/dev/null | awk -v root="$pid" '
+		{ ppid[$1] = $2; pgid[$1] = $3 }
+		END {
+			if (!(root in pgid)) exit 0
+			below[root] = 1
+			do {
+				grew = 0
+				for (p in ppid) if (!(p in below) && (ppid[p] in below)) { below[p] = 1; grew = 1 }
+			} while (grew)
+			for (p in pgid) if (p != root && (p in below || pgid[p] == root)) exit 0
+			exit 1
+		}'
+}
+
+# A path with its links resolved (readlink -f is not on macOS): the file a claude link names
+resolve_path() {
+	local p=$1 dir link n=0
+	while [ -L "$p" ] && [ "$n" -lt 40 ]; do
+		link=$(readlink "$p") || return 1
+		case $link in /*) p=$link ;; *) p=$(dirname "$p")/$link ;; esac
+		n=$((n + 1))
+	done
+	dir=$(cd "$(dirname "$p")" 2>/dev/null && pwd -P) || return 1
+	printf '%s/%s\n' "$dir" "$(basename "$p")"
+}
+
+# The file the pair's daemon was started with (the claude on PATH, links resolved), noted at its start; an update points
+# the link at a new version's file. A touched link, or a launcher that re-links to the same file, changes nothing.
+claude_file() { printf '%s' "$LOGDIR/agent-getty-$PAIR.claude"; }
+stale_file() { printf '%s' "$LOGDIR/agent-getty-$PAIR.stale"; }
+note_claude() {
+	local bin
+	bin=$(command -v claude) && bin=$(resolve_path "$bin") && printf '%s\n' "$bin" > "$(claude_file)"
+	return 0
+}
+
+# Whether the claude on PATH is another file than the daemon's, and no restart for it was named in the last STALE_HOLD
+# seconds (a link that flips between two files must not restart the pair every hour). A daemon with no note (started
+# by an older script) is not stale. Naming a restart is recorded.
+claude_newer_than_daemon() {
+	local noted now
+	noted=$(cat "$(claude_file)" 2>/dev/null) && [ -n "$noted" ] || return 1
+	now=$(command -v claude) && now=$(resolve_path "$now") || return 1
+	[ "$now" != "$noted" ] || return 1
+	[ -z "$(find "$(stale_file)" -mmin -$(((STALE_HOLD + 59) / 60)) 2>/dev/null)" ] || return 1
+	touch "$(stale_file)"
+}
+
+# One look at a Claude daemon's screen (the run loop's, every HEALTH_STEP seconds): connected clears the clock, anything
+# else starts it, and after HEALTH_LIMIT seconds of it the daemon is restarted, if no session it started runs and the last
+# such restart is HEALTH_HOLD old, else marked for ls. A pane on a sign-in screen is left (that is for a person: ls says so).
+health_check() {
+	local screen status away
+	# SECONDS keeps counting while the machine sleeps, so a gap far over the step is a suspend, not 15 minutes of
+	# looking: the clock starts over
+	if [ -n "$LAST_CHECK" ] && [ $((SECONDS - LAST_CHECK)) -gt $((HEALTH_STEP * 2 + POLL)) ]; then UNCONNECTED=; fi
+	LAST_CHECK=$SECONDS
+	screen=$(t capture-pane -p -t "=getty-$PAIR:" 2>/dev/null) || return 0
+	status=$(printf '%s\n' "$screen" | daemon_status)
+	if [ "$status" = connected ]; then
+		[ -z "$UNCONNECTED" ] || echo "agent-getty: $PAIR: Remote Control is connected again" >&2
+		UNCONNECTED=
+		rm -f "$(notconnected_file)"
+		return 0
+	fi
+	[ -n "$UNCONNECTED" ] || UNCONNECTED=$SECONDS
+	away=$((SECONDS - UNCONNECTED))
+	[ "$away" -ge "$HEALTH_LIMIT" ] || return 0
+	printf '%s\n' "$screen" | needs_signin && return 0
+	mkdir -p "$LOGDIR"
+	if sessions_running; then
+		[ -f "$(notconnected_file)" ] || echo "agent-getty: $PAIR: no Connected line for ${away}s (status: $status), but a session it started runs: not restarted" >&2
+		printf '%s for %ss\n' "$status" "$away" > "$(notconnected_file)"
+	elif [ -n "$(find "$(health_restart_file)" -mmin -$(((HEALTH_HOLD + 59) / 60)) 2>/dev/null)" ]; then
+		[ -f "$(notconnected_file)" ] || echo "agent-getty: $PAIR: no Connected line for ${away}s (status: $status); restarted less than ${HEALTH_HOLD}s ago, not again" >&2
+		printf '%s for %ss\n' "$status" "$away" > "$(notconnected_file)"
+	else
+		echo "agent-getty: $PAIR: no Connected line for ${away}s (status: $status) and no session runs: restarting it" >&2
+		touch "$(health_restart_file)"
+		rm -f "$(notconnected_file)"
+		end_pair
+	fi
 }
 
 # The file's inode number (ls -di: the same on GNU and BSD), empty when it is missing
@@ -315,14 +438,69 @@ manager_pane() {
 	case $(uname -s) in Darwin) exec caffeinate -s claude "$@" "$prompt" ;; *) exec claude "$@" "$prompt" ;; esac
 }
 
+# The pane's process group and the pair's tmux server go
+end_pair() {
+	local pid
+	pid=$(pane_pid) && kill -TERM -- "-$pid" 2>/dev/null
+	t kill-server 2>/dev/null
+}
+
 # Stopping the service stops the daemon too: tmux built with systemd support moves each pane into its own scope, outside
 # the unit's cgroup, and launchd's bootout misses the tmux server (setsid). The pane's process group and the server go.
 stop() {
-	local pid
 	[ -n "$BACKOFF_PID" ] && kill "$BACKOFF_PID" 2>/dev/null
-	pid=$(t display-message -p -t "=getty-$PAIR:" '#{pane_pid}' 2>/dev/null) && kill -TERM -- "-$pid" 2>/dev/null
-	t kill-server 2>/dev/null
+	rm -f "$(notconnected_file)"
+	end_pair
 	exit 0
+}
+
+# Whether DNS answers for the harness's API host, run in the background (net_wait): getent replaces the subshell, so
+# killing it ends the lookup. Without a tool to ask (getent on Linux, dscacheutil on macOS) it says yes.
+net_lookup() {
+	local host=api.anthropic.com
+	case $PAIR in codex-*) host=chatgpt.com ;; esac
+	if command -v getent >/dev/null 2>&1; then
+		exec getent hosts "$host" >/dev/null 2>&1
+	elif command -v dscacheutil >/dev/null 2>&1; then
+		[ -n "$(dscacheutil -q host -a name "$host" 2>/dev/null)" ]
+	fi
+}
+
+# At boot the network (and, with linger, the login keyring) can come after the unit: wait up to NET_WAIT seconds for DNS
+# before a start, then start anyway. The lookup runs in the background and is waited for in short steps, so a resolver
+# that hangs does not outlast NET_WAIT, and a stop ends the wait at once (stop kills BACKOFF_PID).
+wait_network() {
+	local begin=$SECONDS left timedout
+	[ "$NET_WAIT" -gt 0 ] || return 0
+	while :; do
+		timedout=
+		net_lookup &
+		BACKOFF_PID=$!
+		while kill -0 "$BACKOFF_PID" 2>/dev/null; do
+			if [ $((SECONDS - begin)) -ge "$NET_WAIT" ]; then
+				kill "$BACKOFF_PID" 2>/dev/null
+				timedout=1
+				break
+			fi
+			sleep 0.2 &
+			wait $!
+		done
+		if wait "$BACKOFF_PID" 2>/dev/null && [ -z "$timedout" ]; then
+			BACKOFF_PID=
+			return 0
+		fi
+		BACKOFF_PID=
+		left=$((NET_WAIT - (SECONDS - begin)))
+		if [ -n "$timedout" ] || [ "$left" -le 0 ]; then
+			echo "agent-getty: $PAIR: DNS still does not answer after ${NET_WAIT}s; starting anyway" >&2
+			return 0
+		fi
+		[ "$left" -gt 5 ] && left=5
+		sleep "$left" &
+		BACKOFF_PID=$!
+		wait "$BACKOFF_PID"
+		BACKOFF_PID=
+	done
 }
 
 run() {
@@ -330,13 +508,15 @@ run() {
 	RUNDIR=$DIR
 	command_for "$PAIR"
 	trap stop TERM INT HUP # before starting: a stop during start-up must not leave the daemon behind
-	local started=$SECONDS off=-1 ino=
+	local started=$SECONDS off=-1 ino='' checked=0
 	if ! alive; then
 		case $PAIR in codex-*)
 			codex_api_key_login && unavailable "Codex is signed in with an API key; Remote Control needs a ChatGPT sign-in (codex login)" ;;
 		esac
+		wait_network
 		t kill-server 2>/dev/null # a server whose session died: start clean
 		mkdir -p "$LOGDIR"
+		rm -f "$(notconnected_file)"
 		cap_log
 		off=0
 		[ -f "$(log_file)" ] && off=$(($(wc -c < "$(log_file)")))
@@ -346,15 +526,24 @@ run() {
 		t new-session -d -s "getty-$PAIR" -x 200 -y 50 -c "$RUNDIR" -- sh -c 'read -r _; exec "$@"' sh "${CMD[@]}" ||
 			die "could not start getty-$PAIR"
 		pipe_log
+		case $PAIR in claude-manager) ;; claude-*) note_claude ;; esac
 		t send-keys -t "=getty-$PAIR:" Enter
 		case $PAIR in claude-manager) manager_ready ;; claude-*) answer_prompts ;; esac
 	fi
 	while alive; do
 		cap_log
 		[ $((SECONDS - started)) -ge "$QUICK" ] && rm -f "$(mark_file)"
+		# a Claude daemon (not the manager) that is not Connected for long: restarted or marked (health_check)
+		case $PAIR in claude-manager) ;; claude-*)
+			if [ $((SECONDS - started)) -ge "$HEALTH_AFTER" ] && [ $((SECONDS - checked)) -ge "$HEALTH_STEP" ]; then
+				checked=$SECONDS
+				health_check
+			fi ;;
+		esac
 		sleep "$POLL" &
 		wait $! # so a stop signal is handled at once, not after the sleep
 	done
+	rm -f "$(notconnected_file)"
 	# A daemon this run started that said Remote Control is disabled, or that it is not logged in, and ended at once (not the
 # manager: its log replays a conversation, where those words are only text; its sign-in is needs_signin's). Its output reaches the log
 	# through a pipe, so the last lines may come a moment after the pane is gone.
@@ -384,12 +573,19 @@ needs-signin)
 	[ $# = 2 ] || die "usage: agent-getty needs-signin <claude pair>" 2
 	PAIR=$2
 	case $PAIR in claude-*) pane_needs_signin ;; *) die "needs-signin is for the Claude pairs" 2 ;; esac ;;
+stale)
+	[ $# = 2 ] || die "usage: agent-getty stale <claude pair>" 2
+	PAIR=$2
+	case $PAIR in claude-manager) die "stale is for the Claude daemon pairs, not the manager" 2 ;; claude-*) ;; *) die "stale is for the Claude daemon pairs" 2 ;; esac
+	alive && ! sessions_running && claude_newer_than_daemon ;;
 ls)
 	for PAIR in $ENABLED; do
 		if alive; then
-			if pane_needs_signin; then echo "$PAIR running (needs sign-in)"; else echo "$PAIR running"; fi
+			if pane_needs_signin; then echo "$PAIR running (needs sign-in)"
+			elif notconnected; then echo "$PAIR running (not connected)"
+			else echo "$PAIR running"; fi
 		elif marked; then echo "$PAIR unavailable: $(head -n 1 "$(mark_file)")"
 		else echo "$PAIR stopped"; fi
 	done ;;
-*) die "usage: agent-getty run|attach|needs-signin <pair> | ls" 2 ;;
+*) die "usage: agent-getty run|attach|needs-signin|stale <pair> | ls" 2 ;;
 esac

@@ -48,7 +48,8 @@ reap           stop sessions that ended, or wrote a result and then idled 10 min
 attach         none here: Daniel attaches at the machine with `agent-start attach S` (detach: C-b d)
 session-state  the manager's own session in claude agents --json: idle, busy, unknown (unreadable or another
                status) or missing
-upkeep         the hourly timer's step: restart the manager once a day after 04:00, only while it is idle; exits 1
+upkeep         the hourly timer's step: restart the manager once a day after 04:00, only while it is idle, and a Claude
+               daemon pair that runs no session and is older than the installed Claude; exits 1
                ("stuck: needs sign-in") while its pane sits on Claude's first-run, theme or login screen
 Exit codes: 0 done, 2 bad usage, anything else a refusal or failure, explained on stderr.
 EOF
@@ -139,14 +140,27 @@ print("busy" if "busy" in found else "unknown" if "unknown" in found else "idle"
 	echo "$state"
 }
 
-restart_manager() {
+restart_pair() {
 	case $(uname -s) in
-	Darwin) launchctl kickstart -k "gui/$(id -u)/$LAUNCHD_LABEL" ;;
-	*) systemctl --user restart agent-getty@claude-manager.service ;;
+	Darwin) launchctl kickstart -k "gui/$(id -u)/${LAUNCHD_LABEL%claude-manager}$1" ;;
+	*) systemctl --user restart "agent-getty@$1.service" ;;
 	esac
 }
+restart_manager() { restart_pair claude-manager; }
 
-# Once a day: due at 04:00 local time, then every hourly run retries until the manager is idle. A busy, waiting or
+# A Claude daemon pair (not the manager) that runs no session and is older than the installed Claude (agent-getty stale)
+# is restarted, so an idle pair picks up the update too; one with a session running is left for a later hour. A failed
+# restart is only said, it never fails the run.
+restart_stale_pairs() {
+	local pair
+	for pair in $("$AGENT_GETTY" ls 2>/dev/null | awk '$1 ~ /^claude-/ && $1 != "claude-manager" && NF == 2 && $2 == "running" { print $1 }'); do
+		"$AGENT_GETTY" stale "$pair" 2>/dev/null || continue
+		if restart_pair "$pair"; then echo "$pair restarted: no session runs and Claude was updated"
+		else echo "agent-manager: could not restart $pair" >&2; fi
+	done
+}
+
+# Every run first restarts out-of-date idle daemon pairs (restart_stale_pairs). Then, once a day: due at 04:00 local time, then every hourly run retries until the manager is idle. A busy, waiting or
 # missing manager is left alone (but one stuck on a sign-in screen fails the run). The restart clears its context (fresh-start: agent-getty starts a new conversation under
 # the same name instead of continuing) and picks up a Claude update.
 upkeep() {
@@ -155,6 +169,7 @@ upkeep() {
 	due=$(( now - ( $(date +%H | sed 's/^0//') * 3600 + $(date +%M | sed 's/^0//') * 60 + $(date +%S | sed 's/^0//') ) + 4 * 3600 ))
 	[ "$due" -le "$now" ] || due=$((due - 86400))
 	mkdir -p "$STATE" || die "cannot create $STATE"
+	restart_stale_pairs
 	last=$(cat "$STATE/last-restart" 2>/dev/null) || last=0
 	case $last in '' | *[!0-9]*) last=0 ;; esac
 	state=$(session_state) || exit 1 # every hour, so last-seen stays current
