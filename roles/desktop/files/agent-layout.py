@@ -53,6 +53,7 @@ DEFAULTS = {"projects": [], "min_column_width": 700, "follow": True, "open_shell
 BROWSER_SUFFIX = re.compile(r" [-—] (Google Chrome|Chromium|Mozilla Firefox)$")
 VIEWER = "agent: "
 SHELL_TITLE = VIEWER + "shell "
+MISSING = "No matching node"  # sway/i3's reply to a command on a window that has closed
 GROUP_MARK = "_al_group_"  # on the tab groups agent-layout formed
 MAX_DEPTH = 2  # a window sits in a workspace, or in one column container (tab group or stack) of it
 SESSION_PROJECT = "agent-start"  # the project of a viewer whose session runs outside every project
@@ -432,6 +433,7 @@ def group_plan(model, ws, project, config):
 class IPC:
     def __init__(self, binary=None):
         self.bin = binary or ("swaymsg" if os.environ.get("SWAYSOCK") else "i3-msg")
+        self.gone = False  # the last run() failed only because a window it named had closed
         if not shutil.which(self.bin):
             raise RuntimeError(self.bin + " not found on PATH")
 
@@ -449,7 +451,9 @@ class IPC:
         except ValueError:
             replies = [{"success": False, "error": out.stderr.strip()}]
         bad = [r for r in replies if not r.get("success")]
-        if bad:
+        # a window that closed between the read and the command: not an error, the caller decides what is left to do
+        self.gone = bool(bad) and all(MISSING in str(r.get("error")) for r in bad)
+        if bad and not self.gone:
             log(f"command failed: {text}: {bad}")
         return not bad
 
@@ -561,9 +565,18 @@ class Layout:
 
     # -- primitives
     def _join(self, wid, anchor):
-        """Put a window next to another one (inside the anchor's container), by a temporary mark."""
-        self.ipc.run(f"[con_id={anchor}] mark --add _al_anchor", f"[con_id={wid}] move container to mark _al_anchor",
-                     "unmark _al_anchor")
+        """Put a window next to another one (inside the anchor's container), by a temporary mark; False when a step
+        failed (ipc.gone says whether a window had closed)."""
+        return self._anchored(f"[con_id={anchor}] mark --add _al_anchor", f"[con_id={wid}] move container to mark _al_anchor")
+
+    def _anchored(self, *steps):
+        """Run steps around the temporary mark. A failed step skips the rest, which would leave the mark behind."""
+        ok = self.ipc.run(*steps, "unmark _al_anchor")
+        if not ok:
+            gone = self.ipc.gone
+            self.ipc.run("unmark _al_anchor")
+            self.ipc.gone = gone
+        return ok
 
     def _eject(self, wid, direction="right", tries=4):
         """Move a window out of nested containers until it is a column of its workspace."""
@@ -633,16 +646,20 @@ class Layout:
         m = self.model()
         how = placement(m, wid, ws, self.config)
         had_focus = m.focused == wid
+        ok = True
         if how[0] == "first":
-            self.ipc.run(f'[con_id={wid}] move container to workspace "{ws}"')
+            ok = self.ipc.run(f'[con_id={wid}] move container to workspace "{ws}"')
         elif how[0] == "column":
-            self._join(wid, how[1])
-            self._eject(wid)
+            ok = self._join(wid, how[1])
+            if ok:
+                self._eject(wid)
         elif how[0] == "stack":
             _, anchor, wrap = how
             if wrap:
                 self.ipc.run(f"[con_id={wrap}] splitv")
-            self._join(wid, anchor)
+            ok = self._join(wid, anchor)
+        if not ok and self.ipc.gone:
+            return False  # the window closed meanwhile: nothing left to place
         self.ipc.run(f'[con_id={wid}] title_format "{w["project"]} · %title"')
         moved = how[0] != "ok"
         if moved and had_focus and (self.config["follow"] if follow is None else follow):
@@ -674,8 +691,8 @@ class Layout:
             self.ipc.run(f"[con_id={first}] splith", f"[con_id={first}] layout tabbed")
         # else it is already in a tab group, or in a stack column, where the shells join as one more window: a tab
         # group made around it there would nest a third level
-        self.ipc.run(f"[con_id={first}] mark --add _al_anchor",
-                     *(f"[con_id={x}] move container to mark _al_anchor" for x in todo), "unmark _al_anchor")
+        self._anchored(f"[con_id={first}] mark --add _al_anchor",
+                       *(f"[con_id={x}] move container to mark _al_anchor" for x in todo))
         group = self.model().parent.get(first)
         if group is not None:  # a mark, so the daemon knows the groups a one-shot `tidy` formed, across reloads
             self.ipc.run(f"[con_id={group}] mark --add {GROUP_MARK}{group}")
