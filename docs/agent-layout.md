@@ -79,7 +79,13 @@ Two repositories with the same folder name share a project; a `projects` entry t
 not a valid project name (letters, digits, `.`, `_`, `-`, at most 24) is logged and needs a `projects` entry.
 
 Interactive agents on Linux run straight in a terminal (`alacritty` → `zsh` → `claude`), not in tmux; only
-agent-start sessions and the agent-getty daemons live in tmux servers.
+agent-start sessions and the agent-getty daemons live in tmux servers. The exception is the launchers that wrap the
+agent in tmux on the default server (`cw`, `cwt`: `tmux new-session -As work-...`): the agent is a child of the tmux
+server, not of the terminal. A terminal with a tmux client below it is therefore matched to its session through the
+default server (`tmux list-clients` and `list-panes -a`, two calls of at most 2 s, made only when such a terminal is
+classified), and counts as running that session's agent, in the folder the agent runs in. Clients of agent-start's server
+are not in that list: their windows are the viewers, found by title. Not covered: `laptop-claude` (mosh to another
+machine, so the agent is not in this machine's process table), and agent-getty's own servers (`-L agent-getty-...`).
 
 ## Workspace numbers
 

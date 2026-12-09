@@ -27,6 +27,7 @@ NAME = re.compile(r"^[A-Za-z0-9._-]{1,24}$")
 SAFE_WS = re.compile(r'^[^"\\;\x00-\x1f]{1,64}$')  # a workspace name safe inside "..." in a command
 WS_NAME = re.compile(r"^(\d{1,2})(?::([A-Za-z0-9._-]{1,24}))?$")
 AGENTS = {"claude", "codex", "agy"}
+TMUX_CLIENTS = {"tmux", "tmux: client"}  # a client's process name: Linux retitles it, macOS shows the binary
 # terminals with one process per window: the process tree tells which window runs which agent (footclient, kitty's
 # single instance and ghostty share one process across windows, so their windows cannot be told apart)
 TERMINAL_APPS = {"Alacritty", "foot"}
@@ -157,6 +158,19 @@ def topmost_agent(pid, procs):
         seen.update(level)
         level = [c for p in level for c in children.get(p, []) if c not in seen]
     return None
+
+
+def tmux_clients(pid, procs):
+    """The tmux clients (`tmux attach`, `tmux new-session -A`) below a window's process."""
+    children = {}
+    for p, info in procs.items():
+        children.setdefault(info["ppid"], []).append(p)
+    found, level, seen = [], [pid], set()
+    while level:
+        found += [p for p in level if procs.get(p, {}).get("comm") in TMUX_CLIENTS]
+        seen.update(level)
+        level = [c for p in level for c in children.get(p, []) if c not in seen]
+    return found
 
 
 class Projects:
@@ -518,6 +532,8 @@ class Layout:
 
     MAX_TRIES = 3  # starts of a session's viewer before the daemon stops retrying it
 
+    tmux_cache = None  # the default tmux server's clients and panes, read once per model and only if a window needs them
+
     def __init__(self, ipc, config, proc_root="/proc"):
         self.ipc, self.config, self.proc_root = ipc, config, proc_root
         self.projects = Projects(config)
@@ -540,7 +556,7 @@ class Layout:
                     "session": title[len(VIEWER):]}
         pid = w["pid"] or (x_pid(w["xid"]) if w["app"] in TERMINAL_APPS else None)
         if pid and w["app"] in TERMINAL_APPS:
-            agent = topmost_agent(pid, self.procs)
+            agent = topmost_agent(pid, self.procs) or self.tmux_agent(pid)
             if agent:
                 project, root = self.projects.root_of(proc_cwd(agent, self.proc_root))
                 return {"kind": "agent" if project else "other", "project": project, "root": root, "pid": pid,
@@ -560,11 +576,35 @@ class Layout:
         """The window tree alone, every window of kind other: for steps that only follow containers around."""
         return Model(self.ipc.get("get_tree"), lambda w: {})
 
+    def tmux_agent(self, pid):
+        """The agent behind a terminal that runs a tmux client of the default server, such as `cw` and `cwt`
+        (`tmux new-session -As work-...`): the agent is the server's child, not the terminal's. Clients of
+        agent-start's server are not in the default server's list, so they stay the viewers' business (by title)."""
+        clients = tmux_clients(pid, self.procs)
+        if not clients:
+            return None
+        if self.tmux_cache is None:  # at most two quick tmux calls per model, and only when a window has a client
+            by_client = {}
+            for line in tmux_lines(None, "list-clients", "-F", "#{client_pid}\t#{client_session}", timeout=2):
+                client, _, session = line.partition("\t")
+                if client.isdigit():
+                    by_client[int(client)] = session
+            panes = {}
+            for line in tmux_lines(None, "list-panes", "-a", "-F", "#{pane_pid}\t#{session_name}", timeout=2):
+                pane, _, session = line.partition("\t")
+                if pane.isdigit():
+                    panes.setdefault(session, []).append(int(pane))
+            self.tmux_cache = (by_client, panes)
+        by_client, panes = self.tmux_cache
+        found = [a for c in clients for p in panes.get(by_client.get(c), []) if (a := topmost_agent(p, self.procs))]
+        return min(found, key=lambda a: self.procs[a]["start"]) if found else None
+
     def model(self, reuse_procs=False, tree=None):
         """The tree with every window classified. A /proc scan is most of the cost, and what runs in a process does
         not change within one operation, so a step that follows another may reuse the last scan (reuse_procs).
         tree: a get_tree reply the caller already has."""
         tree = tree or self.ipc.get("get_tree")
+        self.tmux_cache = None
         if not (reuse_procs and self.procs and time.monotonic() - self.procs_at < self.PROCS_MAX_AGE):
             self.procs, self.procs_at = read_procs(self.proc_root), time.monotonic()
         names = {p["name"] for p in self.config["projects"]}
@@ -1192,7 +1232,7 @@ def ps_procs():
     return table
 
 
-def tmux_lines(socket, *args):
+def tmux_lines(socket, *args, timeout=5):
     """A tmux command's output lines on the default server (socket None) or the one at a socket path; [] when no
     server runs there. $TMUX is dropped, so a caller inside tmux still reads the default server."""
     tmux = shutil.which("tmux")
@@ -1201,7 +1241,7 @@ def tmux_lines(socket, *args):
     env = {k: v for k, v in os.environ.items() if k != "TMUX"}
     try:
         out = subprocess.run([tmux, *(["-S", str(socket)] if socket else []), *args], capture_output=True, text=True,
-                             timeout=5, env=env)
+                             timeout=timeout, env=env)
     except (OSError, subprocess.SubprocessError):
         return []
     if out.returncode and not any(x in out.stderr for x in ("no server running", "error connecting", "no sessions")):

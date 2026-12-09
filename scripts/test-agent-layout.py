@@ -421,6 +421,42 @@ class PlacementTests(unittest.TestCase):
             daemon.event({"change": "title", "container": {"id": 1, "app_id": "foot", "name": "t"}})
             self.assertLessEqual(daemon.due[1] - clock[0], daemon.SETTLE)
 
+    def test_a_terminal_running_a_tmux_client_of_the_default_server_shows_that_servers_agent(self):
+        layout = al.Layout.__new__(al.Layout)
+        layout.sessions, layout.title_hints, layout.project_names, layout.shell_pids = {}, {}, set(), {}
+        layout.proc_root = "/nonexistent"
+        layout.projects = type("P", (), {"root_of": staticmethod(lambda cwd: ("alpha", "/r"))})()
+
+        def proc(ppid, comm, start=1):
+            return {"ppid": ppid, "comm": comm, "start": start}
+        # terminal 10 > zsh 11 > client 12 of work-a; terminal 20 > client 22 of agent-start's server;
+        # terminal 30 > zsh; the default server's pane 50 > sh 51 > claude 52, and pane 60 (no agent) of work-b
+        layout.procs = {10: proc(1, "alacritty"), 11: proc(10, "zsh"), 12: proc(11, "tmux: client"),
+                        20: proc(1, "alacritty"), 22: proc(20, "tmux: client"), 30: proc(1, "alacritty"),
+                        31: proc(30, "zsh"), 50: proc(900, "bash"), 51: proc(50, "sh"), 52: proc(51, "claude", 7),
+                        60: proc(900, "zsh"), 40: proc(1, "alacritty"), 42: proc(40, "tmux: client")}
+        calls = []
+
+        def tmux_lines(socket, *args, timeout=5):
+            calls.append(args[0])
+            assert socket is None
+            if args[0] == "list-clients":
+                return ["12\twork-a", "42\twork-b"]  # not 22: that one is a client of agent-start's server
+            return ["50\twork-a", "60\twork-b"]
+        with unittest.mock.patch.object(al, "tmux_lines", tmux_lines):
+            got = layout.classify({"id": 1, "pid": 10, "xid": None, "title": "work-a", "app": "Alacritty"})
+            self.assertEqual((got["kind"], got["project"], got["agent_pid"]), ("agent", "alpha", 52))
+            self.assertEqual(layout.classify({"id": 2, "pid": 20, "xid": None, "title": "x", "app": "Alacritty"})["kind"],
+                             "shell")
+            self.assertEqual(layout.classify({"id": 4, "pid": 40, "xid": None, "title": "x", "app": "Alacritty"})["kind"],
+                             "shell")  # attached to a session that runs no agent
+            self.assertEqual(calls, ["list-clients", "list-panes"])  # read once for all of them
+            calls.clear()
+            layout.tmux_cache = None
+            self.assertEqual(layout.classify({"id": 3, "pid": 30, "xid": None, "title": "x", "app": "Alacritty"})["kind"],
+                             "shell")
+            self.assertEqual(calls, [])  # a terminal with no tmux client never asks tmux
+
     def test_floating_windows_inside_floating_containers(self):
         tree = Tree().workspace("1:x", (5, 1)).build()
         ws = tree["nodes"][0]["nodes"][0]
@@ -1196,6 +1232,30 @@ class HeadlessSwayTests(unittest.TestCase):
             self.assertEqual(len(scans), 1)
             # the shell went in with the next agent, A2, in A2's column (one level, as the flat-column rules have it)
             self.assertIn("('splitv', ['A2', 'plain'", str(self.shape()))
+
+    @unittest.skipUnless(shutil.which("tmux"), "needs tmux")
+    def test_a_cw_style_terminal_with_the_agent_in_the_default_tmux_server_is_placed(self):
+        tmux_dir = self.dir / "t"
+        tmux_dir.mkdir()
+        self.env["TMUX_TMPDIR"] = str(tmux_dir)  # a private default server, for the foot windows and for us
+        patcher = unittest.mock.patch.dict(os.environ, {"TMUX_TMPDIR": str(tmux_dir)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(lambda: subprocess.run(["tmux", "kill-server"], env=self.env, capture_output=True))
+        self.msg("workspace number 1")
+        self.window("A1", "alpha")
+        self.layout.tidy()
+        self.msg("workspace number 4")
+        self.procs = getattr(self, "procs", [])
+        self.procs.append(subprocess.Popen(
+            ["foot", "-T", "cw", "tmux", "-f", "/dev/null", "new-session", "-As", "work-alpha", "-c",
+             str(self.home / "src/alpha"), f"{self.home}/bin/claude 3600"],
+            env=self.env, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        self.assertTrue(self._until(lambda: self.find("cw")), "no window")
+        self.assertTrue(self._until(lambda: any(w["kind"] == "agent" and w["title"] == "cw"
+                                                for w in self.layout.model().windows.values())), "not seen as an agent")
+        self.layout.tidy()
+        self.assertIn("cw", str(self.shape()["1:alpha"]))
 
     def test_a_viewer_of_a_session_outside_every_project_gets_a_workspace(self):
         self.sessions(s1=None)
