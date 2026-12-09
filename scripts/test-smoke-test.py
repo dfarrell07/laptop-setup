@@ -119,6 +119,24 @@ class SmokeTests(unittest.TestCase):
                 self.assertTrue(result.stdout.startswith('vault-pass-stub ' + expect), result.stdout)
                 self.assertFalse(marker.exists(), 'vault-pass.sh must not be executed')
 
+    def test_old_shared_vault_helper_fails_naming_make_pull(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('    # An older helper hands age every enrolled YubiKey')
+        end = source.index('    # shellcheck source=scripts/vault-path.sh', start)
+        marker = '# laptop-setup shared vault helper (scripts/vault-shared.sh)\n'
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / 'vault-pass.sh'
+            for body, expect in [("exec age -d -i '/ids' '/s/vault-pass.age'\n", 'FAIL'),
+                                 ("_ids=$(yk_wait_ids '/ids' '/r') || exit 1\n", 'PASS')]:
+                script.write_text('#!/bin/sh\n' + marker + body)
+                result = subprocess.run(['bash', '-eu', '-c',
+                    'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }; _vp=' + str(script) + ';\n' + source[start:end]],
+                    capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(result.stdout.startswith('vault-helper-current ' + expect), result.stdout)
+                if expect == 'FAIL':
+                    self.assertIn('make pull', result.stdout)
+
     def test_aide_monitor_match_needs_an_exact_entry(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
         line = next(l for l in source.splitlines() if 'grep -qE "^${_path//./' in l)

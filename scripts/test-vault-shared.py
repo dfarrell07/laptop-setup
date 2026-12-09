@@ -644,6 +644,31 @@ class SharedVault(unittest.TestCase):
         self.assertRegex(current, r"(?m)^_ids=\$\(yk_wait_ids '[^']*' '[^']*'\) \|\| exit 1$")
         self.assertRegex(current, r"(?m)^printf '%s\\n' \"\$_ids\" \| age -d -i - '.*/vault-pass\.age'$")
 
+    def test_refresh_helper_replaces_an_old_helper_without_the_key_the_network_or_the_config(self):
+        # make pull runs this: an old helper (a plain age -d of the whole identities file, which asks to insert each
+        # enrolled YubiKey that is not plugged in) must not survive a pull, and a machine with no shared vault is left alone
+        a = self.init_a()
+        current = (a / 'scripts/vault-pass.sh').read_text()
+        ids = self.keys['a'][0]
+        old_style = current.split('# shellcheck shell=sh')[0] + f"exec age -d -i '{ids}' '{self.tmp}/secrets-a/vault-pass.age'\n"
+        (a / 'scripts/vault-pass.sh').write_text(old_style)
+        no_net = dict(GIT_ASKPASS='/bin/false', GIT_TERMINAL_PROMPT='0')
+        # no age-plugin-yubikey or ykman on the path (the software-bin has neither) and no config.yml: nothing it needs
+        (a / 'config.yml').unlink()
+        env = self.env('a', a)
+        env.update(no_net, SECRETS_DIR=str(self.tmp / 'secrets-a'))
+        run(['/bin/bash', str(a / 'scripts/vault-shared.sh'), 'refresh-helper'], cwd=a, env=env)
+        self.assertEqual((a / 'scripts/vault-pass.sh').read_text(), current)
+        self.assertEqual((a / 'scripts/vault-pass.sh').stat().st_mode & 0o777, 0o700)
+        again = run(['/bin/bash', str(a / 'scripts/vault-shared.sh'), 'refresh-helper'], cwd=a, env=env)
+        self.assertNotIn('updated', again.stdout)
+        # a helper that is not the shared one (the HMAC helper) is never touched, and the command succeeds without a config
+        hmac = '#!/bin/bash\n# scripts/vault-pass.sh - YubiKey HMAC-SHA1\necho pw\n'
+        (a / 'scripts/vault-pass.sh').write_text(hmac)
+        env.pop('SECRETS_DIR')
+        run(['/bin/bash', str(a / 'scripts/vault-shared.sh'), 'refresh-helper'], cwd=a, env=env)
+        self.assertEqual((a / 'scripts/vault-pass.sh').read_text(), hmac)
+
     def test_add_key_enrols_the_plugged_in_key_that_is_not_yet_a_recipient(self):
         # Two YubiKeys plugged in, one already enrolled: add-key picks the other by itself and labels it by serial
         a = self.init_a()

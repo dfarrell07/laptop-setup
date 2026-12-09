@@ -150,7 +150,7 @@ help:
 	@echo "  vault-init             Encrypt the vault stub with the SSH keys (after ssh-keys)"
 	@echo "  vault-import FROM=...  Reuse another machine's encrypted vault (file, backup dir or host:path) instead of setup-yubikeys"
 	@echo "  vault-edit             Edit the vault (vault-view: read only); shared once vault-join or vault-share-init ran"
-	@echo "  pull                   git pull --ff-only that keeps a local encrypted vault (skip-worktree) across stub changes"
+	@echo "  pull                   git pull --ff-only that keeps a local encrypted vault (skip-worktree) across stub changes; refreshes the vault helper"
 	@echo "  vault-share-init       Move this machine's vault into the shared laptop-secrets repo (first machine, once)"
 	@echo "  vault-join             Use the shared vault on this machine (vault-pull: fetch changes; vault-status)"
 	@echo "  vault-signing-key      Copy ~/.ssh/id_ed25519_sk_signing (KEY=...) into the vault, nothing to paste"
@@ -772,7 +772,7 @@ vault-edit:
 
 # Fast-forward this checkout, keeping a local vault marked skip-worktree (plain git pull refuses when the stub changes)
 pull:
-	@scripts/pull.sh
+	@scripts/pull.sh && scripts/vault-shared.sh refresh-helper
 
 vault-view:
 	@python3 -I scripts/vault-lock.py -- sh -c 'vault=$$(bash scripts/vault-path.sh) || exit $$?; \

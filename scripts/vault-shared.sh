@@ -16,7 +16,8 @@
 #                        adds a recipient enrolled elsewhere instead
 #   remove-key RECIPIENT drop a recipient and re-encrypt a NEW password (the old one stays in git history)
 #   pull                 fetch the shared vault into the local working copy
-#   edit | view          edit (then commit and push) or view the shared vault
+#   refresh-helper       bring scripts/vault-pass.sh up to this version (no network, no key; make pull does it)
+#   edit | view         edit (then commit and push) or view the shared vault
 #   acli-token           set vault_acli_api_token (asked for, never echoed), then commit and push
 #   drive-token ACCOUNT CONF  set vault_drive_tokens.ACCOUNT from rclone's CONF (never echoed), then commit and push
 #   status               what is set up here (no secrets)
@@ -712,6 +713,17 @@ cmd_pull() {
   install_local
 }
 
+# A shared-vault helper an older version wrote names every enrolled YubiKey to age, which then asks "insert YubiKey with
+# serial ..." for each one that is not plugged in. The helper holds no secret, so any run (make pull) rewrites it:
+# nothing here needs the network, the key or the identities file. Not the shared vault here: nothing to do.
+cmd_refresh_helper() {
+  active || return 0
+  if [[ $(helper_text) != "$(cat "$PASS_SH")" ]]; then
+    write_helper
+    ok "scripts/vault-pass.sh updated to this version"
+  fi
+}
+
 cmd_edit() {
   cmd_pull
   check_approved  # an edit is sealed under the shared password: only to keys this machine approved
@@ -829,7 +841,7 @@ cmd_status() {
   if active && cmp -s "$S/vault.yml" "$VAULT"; then echo "working copy:   in step"; else echo "working copy:   not in step (make vault-pull)"; fi
 }
 
-case ${1:-} in active|status|'') ;; *)
+case ${1:-} in active|status|refresh-helper|'') ;; *)
   need_dir
   # One run at a time: concurrent runs would share the clone's index, the records and the signer file.
   mkdir -p "$CONF" && chmod 700 "$CONF"
@@ -846,6 +858,7 @@ case ${1:-} in
   add-key) shift; cmd_add_key "$@" ;;
   remove-key) shift; cmd_remove_key "$@" ;;
   pull) cmd_pull ;;
+  refresh-helper) cmd_refresh_helper ;;
   edit) cmd_edit ;;
   signing-key) shift; cmd_signing_key "${1:?usage: vault-shared.sh signing-key KEY}" ;;
   ssh-auth-keys) shift; cmd_ssh_auth_keys "${1:?usage: vault-shared.sh ssh-auth-keys SSH_DIR}" ;;
@@ -857,5 +870,5 @@ case ${1:-} in
     if ! shared_helper; then exit 3; fi
     [[ -n $S && -f $S/vault-pass.age ]] || die "shared vault helper is installed but its sealed password is missing; restore the secrets repository, then run make vault-pull"
     exit 0 ;;
-  *) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

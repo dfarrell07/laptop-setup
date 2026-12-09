@@ -988,6 +988,13 @@ if [[ -z "${MOLECULE_PROJECT_DIRECTORY:-}" ]]; then
   # Shared vault (docs/shared-vault.md): once the helper is the shared one, the working copy must match the shared
   # repository's vault and the tools must be here. Never opens anything (no PIN or touch).
   if [[ -f "$_vp" ]] && grep -qxF '# laptop-setup shared vault helper (scripts/vault-shared.sh)' "$_vp"; then
+    # An older helper hands age every enrolled YubiKey, so age asks "insert YubiKey with serial ..." (press 1 / 2) for each
+    # one that is not plugged in. The current one hands it only the plugged-in enrolled keys (yubikey-lib.sh).
+    if ! grep -q '^_ids=\$(yk_wait_ids ' "$_vp"; then
+      record "vault-helper-current" "FAIL" "vault-pass.sh is an old shared-vault helper that asks to insert every enrolled YubiKey; run: make pull (rewrites it, no key needed)"
+    else
+      record "vault-helper-current" "PASS"
+    fi
     # shellcheck source=scripts/vault-path.sh
     . "$SCRIPT_DIR/vault-path.sh"
     _vs_vault=$(vault_path "$SCRIPT_DIR/..") || exit 1

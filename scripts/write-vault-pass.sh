@@ -24,19 +24,27 @@ unset BASH_ENV
 set -euo pipefail
 _CHALRESP_HEX=$(printf '%s' 'ansible-vault-laptop-setup' | od -An -tx1 | tr -d ' \n')
 _to=timeout; command -v timeout >/dev/null 2>&1 || _to=gtimeout
-# Every programmed key gives the same password, so each plugged-in one is tried by serial, lowest first (one that is
-# not programmed fails at once). With none plugged in: one message, then a check every second, up to YUBIKEY_WAIT
-# seconds (default 300) when stderr is a terminal.
+# Every programmed key gives the same password, so each plugged-in one whose slot 2 is programmed is tried by serial,
+# lowest first; any other key (an old one with nothing on it) is passed over without a word or a touch cue. With none
+# plugged in: one message, then a check every second, up to YUBIKEY_WAIT seconds (default 300) when stderr is a terminal.
 _left=${YUBIKEY_WAIT:-300}; [[ $_left =~ ^[0-9]+$ ]] || _left=300; [[ -t 2 ]] || _left=0; _said=''
 command -v ykman >/dev/null 2>&1 || { echo "ERROR: vault password unavailable: ykman is not installed (make bootstrap)" >&2; exit 1; }
 while :; do
   _serials=$(ykman list --serials 2>/dev/null | grep -E '^[0-9]+$' | sort -n || true)
+  _tried=''
   for _s in $_serials; do
+    # "Slot 2: empty" is a key make setup-yubikeys never programmed: skip it. An unreadable answer is tried anyway.
+    ! ykman --device "$_s" otp info 2>/dev/null | grep -qE '^Slot 2: *empty' || continue
+    _tried="$_tried $_s"
     printf '\n>>> YubiKey %s: touch it when it blinks (vault password)\n' "$_s" >&2
     "$_to" 20 ykman --device "$_s" otp calculate 2 "$_CHALRESP_HEX" && exit 0
   done
+  if [[ -n $_tried ]]; then
+    echo "ERROR: vault password unavailable: YubiKey ${_tried# } gave none (no touch within 20 s, or its slot 2 is not the one make setup-yubikeys programmed; ykman message above)" >&2
+    exit 1
+  fi
   if [[ -n $_serials ]]; then
-    echo "ERROR: vault password unavailable: YubiKey ${_serials//$'\n'/, } gave none (slot 2 not programmed by make setup-yubikeys, or no touch within 20 s; ykman message above)" >&2
+    echo "ERROR: vault password unavailable: none of the plugged-in YubiKeys (${_serials//$'\n'/, }) has slot 2 programmed by make setup-yubikeys; plug in one that has" >&2
     exit 1
   fi
   if [[ -z $_said ]]; then

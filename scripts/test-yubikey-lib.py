@@ -76,6 +76,30 @@ class YubikeyLib(unittest.TestCase):
         self.plugged([('1', REC_S, STRANGER)])
         self.assertEqual(self.lib('yk_plugged_ids "$@"', ids, recs).stdout, '')
 
+    def test_one_known_and_one_unknown_key_in_every_combination(self):
+        # The owner's setup: the work key and an old key with nothing the config knows. Known = enrolled in the
+        # recipients (its stub is in the identities file); unknown = neither. A second known key (36202556) may be
+        # plugged in too, or not (it usually is at home in a drawer: its stub is still in the identities file).
+        ids, recs = self.files(f'{STUB_A}\n{STUB_B}\n', f'# YubiKey 36202556, added x\n{REC_A}\n# YubiKey 36202585, added y\n{REC_B}\n')
+        known, other_known, unknown = ('36202585', REC_B, STUB_B), ('36202556', REC_A, STUB_A), ('10479606', REC_S, STRANGER)
+        cases = [('one known and one unknown', [unknown, known], [STUB_B]),
+                 ('only an unknown', [unknown], []),
+                 ('only the known', [known], [STUB_B]),
+                 ('both known', [known, other_known], [STUB_B, STUB_A]),  # in the plugin's order
+                 ('both known and an unknown', [unknown, known, other_known], [STUB_B, STUB_A]),
+                 ('none', [], [])]
+        for label, keys, want in cases:
+            self.plugged(keys)
+            for shell in SHELLS:
+                out = self.lib('yk_wait_ids "$@"', ids, recs, shell=shell, YUBIKEY_WAIT='0')
+                self.assertEqual(out.stdout.split(), want, f'{label} ({shell}): {out.stderr}')
+                self.assertEqual(out.returncode, 0 if want else 1, f'{label} ({shell})')
+                # whatever the combination, nothing asks the user to insert, press or choose a key
+                for word in ('insert', 'press', 'skip'):
+                    self.assertNotIn(word, out.stderr.lower(), f'{label} ({shell}): {out.stderr}')
+            if want:  # the plugin was asked for identities only, never the unknown key's by serial
+                self.assertNotIn(STRANGER, self.lib('yk_wait_ids "$@"', ids, recs).stdout)
+
     def test_a_key_removed_from_the_recipients_no_longer_counts(self):
         # remove-key leaves the key's stub in the identities file: with recipients given, only they decide
         ids, recs = self.files(f'{STUB_A}\n{STUB_B}\n', f'# YubiKey 36202556, added x\n{REC_A}\n')
@@ -180,6 +204,8 @@ class LegacyHelper(unittest.TestCase):
     def ykman(self, serials, programmed):
         body = ('if [ "$1 $2" = "list --serials" ]; then printf "' + ''.join(f'{s}\\n' for s in serials) +
                 '"; exit 0; fi\n'
+                'if [ "$3 $4" = "otp info" ]; then case "$2" in ' + ''.join(f'{s}) echo "Slot 1: programmed"; echo "Slot 2: programmed"; exit 0;; ' for s in programmed) +
+                '*) echo "Slot 1: empty"; echo "Slot 2: empty"; exit 0;; esac; fi\n'
                 f'echo "$*" >> {self.calls}\n'
                 '[ "$1" = --device ] || { echo "Multiple YubiKeys" >&2; exit 2; }\n'
                 'case "$2" in ' + ''.join(f'{s}) echo password-from-{s}; exit 0;; ' for s in programmed) +
@@ -198,8 +224,28 @@ class LegacyHelper(unittest.TestCase):
         self.ykman(['36202585', '36202556'], programmed=['36202585'])
         out = self.run_helper()
         self.assertEqual((out.returncode, out.stdout), (0, 'password-from-36202585\n'), out.stderr)
-        # lowest serial first, each by --device, never the bare form that fails with several keys
-        self.assertEqual([line.split()[1] for line in self.calls.read_text().splitlines()], ['36202556', '36202585'])
+        # only the programmed key is asked, by --device (never the bare form that fails with several keys), and the
+        # other one is passed over without a touch cue
+        self.assertEqual([line.split()[1] for line in self.calls.read_text().splitlines()], ['36202585'])
+        self.assertNotIn('36202556', out.stderr)
+
+    def test_an_old_key_with_nothing_on_it_is_ignored_silently(self):
+        # The live case: the work key (36202585, programmed) and an old one (10479606, empty) plugged in together; the old
+        # one has the lower serial, so a helper that tries keys in order would cue and ask it first.
+        self.ykman(['10479606', '36202585'], programmed=['36202585'])
+        out = self.run_helper()
+        self.assertEqual((out.returncode, out.stdout), (0, 'password-from-36202585\n'), out.stderr)
+        self.assertEqual([line.split()[1] for line in self.calls.read_text().splitlines()], ['36202585'])
+        self.assertNotIn('10479606', out.stderr)
+        self.assertNotIn('insert', out.stderr.lower())
+
+    def test_only_an_unprogrammed_key_plugged_in_says_so_and_never_asks_for_a_touch(self):
+        self.ykman(['10479606'], programmed=[])
+        out = self.run_helper()
+        self.assertEqual((out.returncode, out.stdout), (1, ''))
+        self.assertIn('none of the plugged-in YubiKeys (10479606) has slot 2 programmed', out.stderr)
+        self.assertNotIn('touch it when it blinks', out.stderr)
+        self.assertFalse(self.calls.exists())
 
     def test_both_programmed_uses_the_lowest_serial_only(self):
         self.ykman(['36202585', '36202556'], programmed=['36202585', '36202556'])
