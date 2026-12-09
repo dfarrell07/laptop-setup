@@ -115,6 +115,10 @@ new): run `agent-layout tidy` once to adopt a running desktop. Then it listens t
   focus follows it (`follow`, default on), otherwise the view stays. A new terminal Daniel opens stays where Sway
   put it; only the shell agent-layout opens goes behind the first agent. A terminal that later runs another
   project's agent stays put until `agent-layout tidy`.
+  Each look costs a window-tree read and a scan of `/proc`, done once for all the windows that are ready together. A
+  terminal with no agent whose title keeps changing (a progress display) is looked at every 20 s instead, once eight
+  looks came less than 30 s apart, until its title is quiet for 30 s; `claude` started in such a terminal is found
+  at the next look. A shell that changes its title at each prompt is never slowed this way.
 - **A project workspace is created** (`open_shells`, default on): a plain terminal opens in the project's root and
   goes behind the first agent. One Daniel closes is not reopened until `agent-layout tidy`.
 - **A window closes:** a tab group agent-layout formed that is left without its agent goes behind the next-oldest

@@ -524,7 +524,7 @@ class Layout:
         self.sessions = {}      # agent-start session -> (folder, created epoch)
         self.shell_pids = {}    # pid of a shell agent-layout opened -> project
         self.shell_wanted = {}  # project -> when its shell was opened, until the window shows up
-        self.procs = {}
+        self.procs, self.procs_at = {}, 0.0
         self.project_names = set()
         self.title_hints = {}   # con id -> project, from a shell's first title "agent: shell <project>"
         self.attempts = {}      # session key -> failed viewer starts so far
@@ -554,9 +554,19 @@ class Layout:
                 return {"kind": "browser", "project": name}
         return {}
 
-    def model(self):
-        tree = self.ipc.get("get_tree")
-        self.procs = read_procs(self.proc_root)
+    PROCS_MAX_AGE = 2.0  # seconds a /proc read may be reused by the steps of one operation
+
+    def tree_model(self):
+        """The window tree alone, every window of kind other: for steps that only follow containers around."""
+        return Model(self.ipc.get("get_tree"), lambda w: {})
+
+    def model(self, reuse_procs=False, tree=None):
+        """The tree with every window classified. A /proc scan is most of the cost, and what runs in a process does
+        not change within one operation, so a step that follows another may reuse the last scan (reuse_procs).
+        tree: a get_tree reply the caller already has."""
+        tree = tree or self.ipc.get("get_tree")
+        if not (reuse_procs and self.procs and time.monotonic() - self.procs_at < self.PROCS_MAX_AGE):
+            self.procs, self.procs_at = read_procs(self.proc_root), time.monotonic()
         names = {p["name"] for p in self.config["projects"]}
 
         def collect(n):
@@ -587,7 +597,7 @@ class Layout:
     def _eject(self, wid, direction="right", tries=4):
         """Move a window out of nested containers until it is a column of its workspace."""
         for _ in range(tries):
-            m = self.model()
+            m = self.tree_model()
             p = m.parent.get(wid)
             if p is None or m.nodes[p].get("type") == "workspace":
                 return
@@ -597,7 +607,7 @@ class Layout:
         """Lift windows nested deeper than a column holding windows (workspace > container > window) to that level,
         on project workspaces only (one, or all). Nothing placed here nests further; `tidy` undoes an old nest."""
         for _ in range(3):  # a move can re-wrap its neighbours, so look again until nothing is left too deep
-            m = self.model()
+            m = self.tree_model()
             deep = [cid for cid, w in sorted(m.windows.items()) if m.depth(cid) > MAX_DEPTH and not w["floating"]
                     and (not ws or w["workspace"] == ws) and m.ws_project(w["workspace"])]
             if not deep:
@@ -605,7 +615,7 @@ class Layout:
             for cid in deep:
                 top = m.column_of(cid)
                 for _ in range(len(m.leaves(top)) + 2):
-                    if self.model().depth(cid) <= MAX_DEPTH:
+                    if self.tree_model().depth(cid) <= MAX_DEPTH:
                         break
                     self.ipc.run(f"[con_id={cid}] move right")
 
@@ -657,16 +667,17 @@ class Layout:
         if output in known:  # a rule for a monitor that is not plugged in is the WM config's to apply
             self.ipc.run(f'workspace "{name}" output {output}')
 
-    def place_agent(self, wid, follow=None):
-        """Move one agent window to its project's workspace and fit it in; True when it moved."""
-        m = self.model()
+    def place_agent(self, wid, follow=None, reuse_procs=False):
+        """Move one agent window to its project's workspace and fit it in; True when it moved. reuse_procs: the
+        caller scanned /proc a moment ago (see model())."""
+        m = self.model(reuse_procs)
         w = m.windows.get(wid)
         if not w or w["kind"] != "agent" or w["floating"]:
             return False
         ws, existed = self.ensure_workspace(m, w["project"])
         if not ws:
             return False
-        m = self.model()
+        m = self.model(reuse_procs=True)
         how = placement(m, wid, ws, self.config)
         had_focus = m.focused == wid
         ok = True
@@ -694,7 +705,7 @@ class Layout:
     def arrange(self, ws, project, only=None):
         """Tab shells (and the project's browser, when no column is spare) behind the first agent: every one on the
         workspace for a tidy, otherwise only the windows in `only`, so what Daniel arranged stays."""
-        m = self.model()
+        m = self.model(reuse_procs=True)
         if ws not in m.workspaces:
             return
         first, todo, column = group_plan(m, ws, project, self.config)
@@ -706,7 +717,7 @@ class Layout:
         if column:
             self._join(column, m.leaves(agent_columns(m, ws)[-1])[-1])
             self._eject(column)
-            m = self.model()
+            m = self.model(reuse_procs=True)
         if not todo:
             return
         group = m.parent[first]
@@ -716,7 +727,7 @@ class Layout:
         # group made around it there would nest a third level
         self._anchored(f"[con_id={first}] mark --add _al_anchor",
                        *(f"[con_id={x}] move container to mark _al_anchor" for x in todo))
-        group = self.model().parent.get(first)
+        group = self.tree_model().parent.get(first)
         if group is not None:  # a mark, so the daemon knows the groups a one-shot `tidy` formed, across reloads
             self.ipc.run(f"[con_id={group}] mark --add {GROUP_MARK}{group}")
         if m.focused not in todo:  # a window just tabbed behind that Daniel is typing in stays in front
@@ -725,7 +736,10 @@ class Layout:
     def regroup(self):
         """After a close: shells left in a tab group agent-layout formed, whose agent is gone, go behind the next
         agent there. Tab groups Daniel made himself are not touched."""
-        m = self.model()
+        tree = self.ipc.get("get_tree")  # a close with no such group around needs no /proc scan
+        if not any(k.startswith(GROUP_MARK) for c in Model(tree, lambda w: {}).nodes.values() for k in c.get("marks") or []):
+            return
+        m = self.model(tree=tree)
         for ws in list(m.workspaces):
             project = m.ws_project(ws)
             agents = m.agents(project, ws) if project else []
@@ -749,10 +763,10 @@ class Layout:
             self.shell_pids[pid] = project
             self.shell_wanted[project] = time.monotonic()
 
-    def place_aux(self, wid):
+    def place_aux(self, wid, reuse_procs=False):
         """A shell agent-layout opened, or a browser named for a project, goes to the project's workspace. A terminal
         Daniel opens himself stays where the window manager put it."""
-        m = self.model()
+        m = self.model(reuse_procs)
         w = m.windows.get(wid)
         if not w or w["floating"] or w["kind"] not in ("shell", "browser"):
             return False
@@ -884,12 +898,12 @@ class Layout:
         project = m.ws_project(ws) if ws else None
         for w in m.agents():
             if ws is None or w["workspace"] == ws or w["project"] == project:
-                self.place_agent(w["id"], follow=False)
-        m = self.model()
+                self.place_agent(w["id"], follow=False, reuse_procs=True)
+        m = self.model(reuse_procs=True)
         for w in list(m.windows.values()):
             if w["kind"] == "browser" and (ws is None or w["project"] == project):
-                self.place_aux(w["id"])
-        m = self.model()
+                self.place_aux(w["id"], reuse_procs=True)
+        m = self.model(reuse_procs=True)
         for name in list(m.workspaces):
             p = m.ws_project(name)
             if not p or (ws and name != ws and p != project):
@@ -995,6 +1009,11 @@ class Daemon:
 
     SETTLE = 0.6    # seconds a window's titles must be quiet before it is classified
     MAX_WAIT = 2.0  # ... or this long after its first event
+    # A terminal whose title changes all the time (a progress display) and that runs no agent is looked at every
+    # SETTLE..MAX_WAIT seconds, each time a tree read and a /proc scan. After CHATTY looks no further apart than
+    # CHATTY_GAP it is looked at only every MUTE seconds, until its titles stop for CHATTY_GAP. A shell that
+    # changes its title at each prompt never gets there: its looks are minutes apart.
+    CHATTY, CHATTY_GAP, MUTE = 8, 30.0, 20.0
 
     def __init__(self, layout):
         self.layout = layout
@@ -1004,6 +1023,7 @@ class Daemon:
         self.fresh = set()    # con ids whose pending events include "new": only those place a shell
         self.seen = load_seen()
         self.baseline = False
+        self.quiet = {}       # con id -> (looks in a row that found no agent, when the last was)
 
     def start(self):
         """Windows that exist now are left where they are; plain terminals stay watched, so `claude` started in one
@@ -1038,6 +1058,7 @@ class Daemon:
             self.due.pop(cid, None)
             self.first.pop(cid, None)
             self.fresh.discard(cid)
+            self.quiet.pop(cid, None)
             self.layout.title_hints.pop(cid, None)
             if not paused():
                 self.layout.regroup()
@@ -1053,12 +1074,19 @@ class Daemon:
                 # MAX_WAIT after the first event, since a busy agent's title never stops changing
                 now = time.monotonic()
                 first = self.first.setdefault(cid, now)
-                self.due[cid] = min(now + self.SETTLE, first + self.MAX_WAIT)
+                due = min(now + self.SETTLE, first + self.MAX_WAIT)
+                looks, last = self.quiet.get(cid, (0, 0.0))
+                if looks and now - last >= self.CHATTY_GAP:
+                    del self.quiet[cid]
+                elif looks >= self.CHATTY:
+                    due = max(due, last + self.MUTE)
+                self.due[cid] = due
 
     def settle(self, now):
         ready = [c for c, t in self.due.items() if t <= now]
         if ready and not paused():
             self.layout.refresh_sessions()  # a viewer that `agent-layout tidy` just opened
+        m = None  # one tree and one /proc scan for the pass; what a placement needs next it reads afresh
         for cid in ready:
             del self.due[cid]
             self.first.pop(cid, None)
@@ -1066,18 +1094,25 @@ class Daemon:
             self.fresh.discard(cid)
             if paused():
                 continue
-            w = self.layout.model().windows.get(cid)
+            if m is None:
+                m = self.layout.model()
+            w = m.windows.get(cid)
             if not w or w["floating"]:
                 continue
             if w["kind"] == "agent":
                 self.done.add(cid)
-                self.layout.place_agent(cid)
+                self.layout.place_agent(cid, reuse_procs=True)
             elif w["kind"] == "shell" and fresh:
-                self.layout.place_aux(cid)  # once: a shell Daniel moves later stays where he put it
-            elif w["kind"] == "browser" and self.layout.place_aux(cid):
+                self.layout.place_aux(cid, reuse_procs=True)  # once: a shell Daniel moves later stays where he put it
+            elif w["kind"] == "browser" and self.layout.place_aux(cid, reuse_procs=True):
                 self.done.add(cid)
             elif w["kind"] == "other" and w.get("session") is None and w["app"] in TERMINAL_APPS:
                 self.done.add(cid)  # an agent with no project (in ~): never look again
+            if cid in self.done:
+                self.quiet.pop(cid, None)
+            else:
+                looks, last = self.quiet.get(cid, (0, 0.0))
+                self.quiet[cid] = (looks + 1 if now - last < self.CHATTY_GAP else 1, now)
 
     def poll(self):
         reap()

@@ -383,6 +383,44 @@ class PlacementTests(unittest.TestCase):
             daemon.sync_seen()
             self.assertEqual(stub.got, {"s1@5"})
 
+    def test_one_model_per_settle_pass_and_a_chatty_terminal_is_muted(self):
+        class Stub:
+            models = placed = 0
+            sessions, title_hints = {}, {}
+
+            def refresh_sessions(self):
+                return True
+
+            def model(self, reuse_procs=False):
+                self.models += 1
+                shell = {"kind": "shell", "floating": False, "app": "foot", "title": "t"}
+                return type("M", (), {"windows": {c: shell for c in range(1, 7)}})()
+        stub = Stub()
+        daemon = al.Daemon(stub)
+        clock = [100.0]
+        with unittest.mock.patch.object(al, "paused", return_value=False), \
+                unittest.mock.patch.object(al.time, "monotonic", lambda: clock[0]):
+            for cid in range(1, 7):
+                daemon.event({"change": "title", "container": {"id": cid, "app_id": "foot", "name": "t"}})
+            clock[0] += 3
+            daemon.settle(clock[0])
+            self.assertEqual((stub.models, daemon.due), (1, {}))  # six windows, one tree and one /proc scan
+            # a title that changes every second: the first CHATTY looks come at the settle pace, then 20 s apart
+            looks = []
+            for _ in range(60):
+                daemon.event({"change": "title", "container": {"id": 1, "app_id": "foot", "name": "t"}})
+                clock[0] += 1
+                if daemon.due[1] <= clock[0]:
+                    daemon.settle(clock[0])
+                    looks.append(clock[0])
+            self.assertTrue(8 < len(looks) <= 12, looks)  # not 30 or so
+            gaps = [b - a for a, b in zip(looks, looks[1:])]
+            self.assertTrue(all(g <= 2 for g in gaps[:6]) and all(g >= 20 for g in gaps[6:]), gaps)
+            # its titles stop for CHATTY_GAP: the next one is looked at promptly again, and a shell never muted
+            clock[0] += 40
+            daemon.event({"change": "title", "container": {"id": 1, "app_id": "foot", "name": "t"}})
+            self.assertLessEqual(daemon.due[1] - clock[0], daemon.SETTLE)
+
     def test_floating_windows_inside_floating_containers(self):
         tree = Tree().workspace("1:x", (5, 1)).build()
         ws = tree["nodes"][0]["nodes"][0]
@@ -1129,6 +1167,37 @@ class HeadlessSwayTests(unittest.TestCase):
         self.assertEqual(self.outputs_of(), {"3:alpha": "HEADLESS-1", "4:beta": "HEADLESS-1"})
         log = al.STATE_DIR / "agent-layout.log"
         self.assertNotIn("command failed", log.read_text() if log.exists() else "")
+
+    def test_placing_and_closing_scan_proc_at_most_once(self):
+        scans = []
+        real = al.read_procs
+        with unittest.mock.patch.object(al, "read_procs", lambda *a: scans.append(1) or real(*a)):
+            self.msg("workspace number 1")
+            self.window("A1", "alpha")
+            self.window("plain")
+            self.layout.regroup()  # a close, with no tab group of ours anywhere: the tree alone says nothing to do
+            self.assertEqual(len(scans), 0)
+            self.layout.tidy()
+            scans.clear()
+            self.msg("workspace number 4")
+            ids = [self.window(f"A{i}", "alpha") for i in (2, 3, 4)]
+            scans.clear()
+            self.layout.place_agent(ids[0], follow=False)  # a second column
+            self.assertEqual(len(scans), 1)
+            scans.clear()
+            self.layout.place_agent(ids[1], follow=False)  # a third, which stacks and walks out of the tab group
+            self.layout.place_agent(ids[2], follow=False)
+            self.assertEqual(len(scans), 2)
+            scans.clear()
+            self.layout.tidy()
+            self.assertEqual(len(scans), 1)
+            self.msg(f"[con_id={self.find('A1')}] kill")
+            self.assertTrue(self._until(lambda: not self.find("A1")))
+            scans.clear()
+            self.layout.regroup()  # the agent of the group we formed is gone: this one looks
+            self.assertEqual(len(scans), 1)
+            # the shell went in with the next agent, A2, in A2's column (one level, as the flat-column rules have it)
+            self.assertIn("('splitv', ['A2', 'plain'", str(self.shape()))
 
     def test_a_viewer_of_a_session_outside_every_project_gets_a_workspace(self):
         self.sessions(s1=None)
