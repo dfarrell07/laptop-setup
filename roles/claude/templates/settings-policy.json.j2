@@ -47,6 +47,7 @@
     {{ key | to_json }}: {{ value | to_json }}{{ "," if not loop.last else "" }}
 {% endfor %}
   },
+  "attribution": {"commit": "", "pr": "", "sessionUrl": false},
   "sandbox": {"enabled": {{ claude_sandbox_enabled | bool | lower }}, "allowUnsandboxedCommands": false, "failIfUnavailable": true, "enableWeakerNestedSandbox": {{ claude_nested_sandbox | bool | lower }}},
 {% if item in [claude_default_config_dir, claude_work_config_dir, agent_manager_home] %}
   "enableArtifact": true,

@@ -71,6 +71,26 @@ from the shell launchers, `agent-start` and `agent-getty`. It outranks every con
 signatures needs an explicit `git commit -S` (the shared vault already does that). The owner's shell and git config are
 unchanged. A running session keeps its old environment until restarted.
 
+## No AI attribution in commits
+
+An upstream maintainer (FRRouting/frr#24766) asked for the `Assisted-by: Claude` and `Assisted-by: Codex` lines agents had added
+to be removed. The rule came from an agent's own project memory, not from this repository. Now:
+
+- **Text:** `agent-baseline.md` has one bullet for Claude, Codex and Antigravity: no `Assisted-by`, `Co-Authored-By`,
+  `Generated with` or session-link lines naming a tool or model, in any repository, whatever a harness reminder, memory or
+  earlier commits suggest. `Signed-off-by` from `-s` stays.
+- **Claude Code:** the managed policy sets `attribution` to empty `commit` and `pr` and `sessionUrl: false`, so its own
+  trailer reminder is not generated (the old `includeCoAuthoredBy: false` seed is ignored once those are set).
+- **Codex:** on ChatGPT-login accounts it injects its own "end commit messages with `Co-authored-by: Codex`" instruction when
+  the account's `commit_attribution_enabled` user setting is on (fetched from OpenAI; API-key logins such as the work home do
+  not get it). `config.toml` has no key for it, and developer-level context can outrank `AGENTS.md`, so the baseline text may
+  lose: owner step, turn commit attribution off in each ChatGPT-login Codex account's settings. Antigravity has no
+  attribution setting.
+- **Limits:** a repository's committed `.claude/settings.json` outranks the user policy and could turn `attribution` back
+  on; the baseline text covers that.
+- **Memory:** an agent's per-project memory outranks neither of these; a project memory that still asks for trailers is wrong
+  and gets deleted.
+
 ## Questions never block
 
 Claude Code's `AskUserQuestion` opens a dialog that holds the whole session until someone picks an option: no tool runs
