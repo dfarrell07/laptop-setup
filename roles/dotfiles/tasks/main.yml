@@ -426,6 +426,36 @@
     - _dotfiles_system_gh.stat.exists
     - _dotfiles_local_gh.stdout != 'other'
 
+# Same for acli: it needs the session bus to reach the keyring, and says "unauthorized" without it. macOS keeps its own
+# acli in ~/.local/bin (packages role), so only a packaged /usr/bin/acli gets the wrapper.
+- name: Check for the packaged acli
+  ansible.builtin.stat:
+    path: /usr/bin/acli
+  register: _dotfiles_system_acli
+  when: ansible_facts['system'] == 'Linux'
+
+- name: Check what ~/.local/bin/acli is
+  ansible.builtin.shell: |
+    f="$HOME/.local/bin/acli"
+    if [ ! -e "$f" ] && [ ! -L "$f" ]; then echo free
+    elif [ ! -L "$f" ] && grep -qs '^# acli-session-guard' "$f"; then echo ours
+    else echo other
+    fi
+  register: _dotfiles_local_acli
+  changed_when: false
+  check_mode: false
+  when: ansible_facts['system'] == 'Linux'
+
+- name: Deploy acli wrapper that finds the session bus and reports a locked login keyring
+  ansible.builtin.copy:
+    src: acli-session-guard
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/acli"
+    mode: "0755"
+  when:
+    - ansible_facts['system'] == 'Linux'
+    - _dotfiles_system_acli.stat.exists
+    - _dotfiles_local_acli.stdout != 'other'
+
 - name: Deploy gh CLI config
   ansible.builtin.copy:
     content: |

@@ -63,6 +63,8 @@
   panels, reviews, audits and self-contained side tasks through delegate, not built-in
   subagents, which spend your own pool.
 - To start another agent session with a task: `agent-start --help`.
+- Jira: `acli` (use `~/.local/bin/acli`); `unauthorized` is rarely an expired token and never a reason to run
+  `acli ... auth login` or make a token: docs/logins.md § "Jira (`acli`) for agents".
 - Preserve existing local work. Keep credentials, private infrastructure details,
   conversation history and personal attribution out of public commits and PR prose.
 - No AI attribution in commits or PR text, in any repository: no `Assisted-by`, `Co-Authored-By` or
