@@ -101,8 +101,11 @@ class ClaudePrivacyTests(unittest.TestCase):
                 self.assertEqual(rendered['permissions']['defaultMode'], defaults['claude_default_mode'])
                 self.assertEqual(rendered['crossSessionInbound'], 'accept')
                 self.assertNotIn('remoteControlAtStartup', rendered)  # seeded through --defaults, never enforced
-                self.assertEqual(rendered['hooks']['PreToolUse'], [{'matcher': 'Bash', 'hooks': [{
-                    'type': 'command', 'command': f'/usr/bin/python3 -I {tmp}/.config/claude/hooks/file-heredoc-guard.py'}]}])
+                self.assertEqual(rendered['hooks']['PreToolUse'], [
+                    {'matcher': 'Bash', 'hooks': [{
+                        'type': 'command', 'command': f'/usr/bin/python3 -I {tmp}/.config/claude/hooks/file-heredoc-guard.py'}]},
+                    {'matcher': 'AskUserQuestion', 'hooks': [{
+                        'type': 'command', 'command': f'/usr/bin/python3 -I {tmp}/.config/claude/hooks/ask-guard.py'}]}])
                 # the settings merge knows its own hooks by the command's last word: keep it stable
                 starts = [h for g in rendered['hooks']['SessionStart'] for h in g['hooks']]
                 self.assertTrue(starts[0]['command'].endswith(' agent-handoff'), starts[0]['command'])

@@ -38,6 +38,10 @@
 - On the user's own PRs, do these without asking (pushing keeps its own rules): keep title and
   description accurate after each push; where the repo takes `/verified`, post `/verified by CI`
   once CI is green on the current head and CI-run tests cover the change.
+- Act on standing authority instead of asking; no question dialogs: they freeze the session, peer
+  messages included (Claude denies them). When only the owner can decide, leave that item pending
+  with a recommended default, keep working on the rest, and surface it at once as one plain line
+  in your reply and handoff (PushNotification where you have it).
 - For review panels, second opinions, audits or side work that can run unattended, hand it
   to agents on other models and accounts: `delegate run --group auto --prompt-file F`
   (`--diverse 3` for a panel: one per model family; delegate spreads runs over accounts and

@@ -56,7 +56,9 @@
 {% endif %}
   "enableAllProjectMcpServers": {{ claude_enable_all_project_mcp_servers | to_json }},
   "crossSessionInbound": {{ claude_cross_session_inbound | to_json }},
-  "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": {{ ('/usr/bin/python3 -I ' ~ (claude_runtime_config_dir ~ '/hooks/file-heredoc-guard.py') | quote) | to_json }}}]}]
+  "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": {{ ('/usr/bin/python3 -I ' ~ (claude_runtime_config_dir ~ '/hooks/file-heredoc-guard.py') | quote) | to_json }}}]}
+    , {"matcher": "AskUserQuestion", "hooks": [{"type": "command", "command": {{ ('/usr/bin/python3 -I ' ~ (claude_runtime_config_dir ~ '/hooks/ask-guard.py') | quote) | to_json }}}]}
+    ]
 {#- Compaction writes its summary as a handoff (PreCompact's output is its instructions), and after a compaction or
     /clear agent-handoff puts the checkout's handoff file back into the context; once a task is marked done in a
     large context, the Stop hook tells the person /clear would start the next one fresh. The owner's own
