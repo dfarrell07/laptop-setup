@@ -3,14 +3,25 @@
 # agent-getty: keep one harness/profile pair's remote-control daemon running in detached tmux, so new agent sessions
 # can be started on this machine from the phone or web. Docs: docs/agent-getty.md in laptop-setup.
 #   agent-getty run <pair>      what the service manager runs: start the pair's tmux session unless it is running,
-#                               then wait while it lives; exit 1 when it ends, so the service manager restarts it
+#                               then wait while it lives; exit 1 when it ends (0 after an unavailable pair's hourly wait),
+#                               and the service manager restarts it either way
 #   agent-getty attach <pair>   attach to the pair's daemon (detach: C-b d)
-#   agent-getty ls              each enabled pair and whether it runs (or is unavailable: no Remote Control for its account)
+#   agent-getty ls              each enabled pair and whether it runs (or is unavailable: no Remote Control for its account,
+#                               or needs sign-in: its pane shows Claude's first-run, theme or login screen)
+#   agent-getty needs-signin <claude pair>
+#                               exit 0 when that pair's pane shows such a screen (agent-manager upkeep asks)
 #   agent-getty manager-pane    the claude-manager pane's own command (seeds trust, then runs Claude); not for people
 # Pairs: claude-personal, claude-personal2, codex-work, codex-personal, and claude-manager, an interactive Claude session
 # with Remote Control that starts agents for the owner (docs/agent-manager.md). Each has its own tmux server
 # (tmux -L agent-getty-<pair>), so a stop or a crash takes down that pair only. bash 3.2 compatible (macOS).
 set -u
+
+# The shells' tmux socket directory (zshrc.j2), which the unit also sets: ls and attach from ssh, cron or another shell
+# look where the daemon's tmux server is. Only a directory that exists is used; macOS keeps tmux's own default.
+if [ -z "${TMUX_TMPDIR:-}" ] && [ "$(uname -s)" = Linux ] && [ -d "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/tmux" ]; then
+	TMUX_TMPDIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/tmux
+	export TMUX_TMPDIR
+fi
 
 ENABLED={{ _getty_enabled | join(' ') | quote }}
 DIR={{ agent_getty_dir | quote }}
@@ -38,7 +49,8 @@ LOG_MAX=${AGENT_GETTY_LOG_MAX:-5242880}
 case $LOG_MAX in *[!0-9]*) echo "agent-getty: AGENT_GETTY_LOG_MAX must be a number of bytes" >&2; exit 2 ;; esac
 # A pair whose account cannot have Remote Control: Codex signed in with an API key (a work service account; Remote
 # Control needs a ChatGPT sign-in, and codex remote-control prints only "connection is errored" and exits), or a daemon
-# that says "Remote control is disabled" (a workspace or managed policy) and ends within QUICK seconds. The pair is
+# that says "Remote control is disabled" (a workspace or managed policy) or "not logged in" (a signed-out Claude home:
+# make relogin) and ends within QUICK seconds. The pair is
 # marked unavailable, the run waits RECHECK seconds before it exits for the service manager's restart, instead of a
 # restart every 30 s, and ls and smoke-test report it as unavailable, not as failed. Connection errors never count:
 # a network outage keeps the 30 s restart. Any other end of the pair removes the mark.
@@ -84,7 +96,8 @@ cap_log() {
 mark_file() { printf '%s' "$LOGDIR/agent-getty-$PAIR.unavailable"; }
 marked() { [ -n "$(find "$(mark_file)" -mmin -$(((RECHECK * 2 + 59) / 60 + 1)) 2>/dev/null)" ]; }
 
-# Mark the pair unavailable for REASON, wait RECHECK seconds (a stop still ends it at once), then exit for the restart.
+# Mark the pair unavailable for REASON, wait RECHECK seconds (a stop still ends it at once), then exit for the restart:
+# systemd's Restart=always and launchd's KeepAlive restart a run that exits 0 as well, so the unit does not show failed.
 # sleep counts only time awake while the mark's age is wall-clock time, so the mark is touched every 5 minutes of the
 # wait: after a night suspended it is fresh again within 5 minutes of waking.
 unavailable() {
@@ -102,7 +115,7 @@ unavailable() {
 		touch "$(mark_file)"
 		left=$((left - step))
 	done
-	exit 1
+	exit 0
 }
 
 # The file's inode number (ls -di: the same on GNU and BSD), empty when it is missing
@@ -170,13 +183,15 @@ command_for() {
 # exactly those two questions are answered yes. Claude ignores an answer that comes too soon after the question and
 # asks again (redrawn in place), so a question is answered whenever it is on screen, a moment after it appeared and at
 # least 3 s after the last answer, at most 3 times each in all. Done once the daemon's status line shows Connected
-# ("✔ Connected · <account>"); at boot the network may come late, so this keeps watching for up to 10 minutes. Any
+# ("✔ Connected · <account>"); at boot the network may come late, so this keeps watching for up to 10 minutes (every
+# 2 s while no question is on screen). Any
 # other prompt is left for the owner (agent-getty attach).
 answer_prompts() {
-	local n=0 seen=0 last=-100 asked='' screen q count trust_answers=0 remote_answers=0
+	local n=0 seen=0 last=-100 asked='' screen q count step trust_answers=0 remote_answers=0
 	local trust="Trust $DIR? [y/N]" remote='Enable Remote Control? (y/n)'
 	while [ "$n" -lt 600 ]; do
 		alive || return
+		cap_log # the run loop's own check does not start until this returns
 		screen=$(t capture-pane -p -t "=getty-$PAIR:" 2>/dev/null)
 		q=''
 		if [ "$(printf '%s\n' "$screen" | daemon_status)" = connected ]; then
@@ -193,9 +208,12 @@ answer_prompts() {
 				last=$SECONDS
 				if [ "$q" = "$trust" ]; then trust_answers=$((trust_answers + 1)); else remote_answers=$((remote_answers + 1)); fi
 			fi
+			step=1 # a question is on screen: look again soon, for the answer and for a redraw
+		else
+			step=2
 		fi
-		sleep 1
-		n=$((n + 1))
+		sleep "$step"
+		n=$((n + step))
 	done
 }
 
@@ -209,11 +227,35 @@ rc_badge() {
 		END { print ok ? "ok" : c ? "connecting" : f ? "failed" : "none" }'
 }
 
+# Claude's first-run, theme-picker and login screens, from a pane's screen on stdin: a home that is not signed in (or
+# whose onboarding seed Claude no longer honours) waits there for a person, so nothing else in the pane ever happens.
+# Known phrases only (Claude 2.1.340): "Let's get started" (the apostrophe may be a curly one), "Choose the text style",
+# "Select login method", "Paste code here", "Please run /login", "Not logged in". Case as Claude prints them, and only at
+# the start of a line (after spaces or a box border), so a conversation line ("● ... not logged in ...") never matches.
+needs_signin() {
+	grep -qE "^([[:space:]]|│|┃|║)*(Let.{1,3}s get started|Choose the text style|Select login method|Paste code here|Please run /login|Not logged in)"
+}
+
+# Whether the pair's own pane (PAIR) sits on such a screen: a Claude pair that is alive and not in its working state
+# (the manager's /rc badge, a daemon's Connected line), so a later mention of these words in a conversation does not count
+pane_needs_signin() {
+	local screen
+	alive || return 1
+	screen=$(t capture-pane -p -t "=getty-$PAIR:" 2>/dev/null)
+	case $PAIR in
+	claude-manager) [ "$(printf '%s\n' "$screen" | rc_badge)" = ok ] && return 1 ;;
+	claude-*) [ "$(printf '%s\n' "$screen" | daemon_status)" = connected ] && return 1 ;;
+	*) return 1 ;;
+	esac
+	printf '%s\n' "$screen" | needs_signin
+}
+
 # The manager's readiness: its pane lives, its header shows Remote Control on, and `claude agents --json` lists its
 # session (agent-manager session-state). Nothing is answered: trust is seeded and Remote Control is a flag. Logged
-# only, for up to 10 minutes; "connecting" is normal for the first moments.
+# only, for up to 10 minutes; "connecting" is normal for the first moments. A pane stuck on a first-run, theme or login
+# screen is logged loudly (needs_signin); ls and agent-manager upkeep go on reporting it.
 manager_ready() {
-	local n=0 state='' badge=''
+	local n=0 state='' badge='' warned=''
 	while [ "$n" -lt 120 ]; do
 		alive || return
 		badge=$(t capture-pane -p -t "=getty-$PAIR:" 2>/dev/null | rc_badge)
@@ -222,9 +264,14 @@ manager_ready() {
 			echo "agent-getty: claude-manager is up (Remote Control on, $state in claude agents --json)" >&2
 			return ;;
 		esac
+		if [ -z "$warned" ] && pane_needs_signin; then
+			warned=1
+			echo "agent-getty: claude-manager is stuck on Claude's first-run, theme or login screen: it needs sign-in (make relogin, or agent-getty attach claude-manager)" >&2
+		fi
 		sleep 5
 		n=$((n + 1))
 	done
+	[ -n "$warned" ] && pane_needs_signin && echo "agent-getty: claude-manager still needs sign-in after 10 minutes (agent-manager upkeep reports it hourly)" >&2
 	echo "agent-getty: claude-manager runs, but after 10 minutes its Remote Control badge is ${badge:-none} and claude agents --json says ${state:-nothing} (agent-getty attach claude-manager)" >&2
 }
 
@@ -236,7 +283,7 @@ manager_ready() {
 manager_launch() { case $(uname -s) in Darwin) caffeinate -s "$@" ;; *) "$@" ;; esac; }
 
 manager_pane() {
-	local py name started
+	local py name started prompt
 	mkdir -p "$MANAGER_HOME" "$MANAGER_DIR" && chmod 700 "$MANAGER_HOME" || die "cannot create $MANAGER_HOME"
 	# A home not signed in yet has no state file; an empty one lets the trust entry go in before the first start
 	[ -e "$MANAGER_HOME/.claude.json" ] || (umask 077 && echo '{}' > "$MANAGER_HOME/.claude.json")
@@ -249,8 +296,10 @@ manager_pane() {
 	fi
 	cd "$MANAGER_DIR" || die "cannot enter $MANAGER_DIR"
 	name="$HOST-manager"
-	set -- -n "$name" --remote-control --permission-mode dontAsk --model sonnet --autocompact 100000 --no-chrome \
-		'Run `agent-manager list` and report the result in one line.'
+	set -- -n "$name" --remote-control --permission-mode dontAsk --model sonnet --autocompact 100000 --no-chrome
+	# The startup prompt is for a new conversation only: a continued one would re-read its whole context (up to 100k
+	# tokens, cache cold after a reboot) to answer it, at every start of a crash loop
+	prompt='Run `agent-manager list` and report the result in one line.'
 	# Claude keeps a folder's conversations under its path with every other character a dash. The first start has none
 	# to continue (--continue would exit), and one that cannot be continued (claude exits within 30 s) gives way to a
 	# new conversation under the same name. agent-manager upkeep's daily restart asks for a new one (fresh-start), to
@@ -263,7 +312,7 @@ manager_pane() {
 		[ $((SECONDS - started)) -lt 30 ] || exit 1
 		echo "agent-getty: the manager's last conversation could not be continued; starting a new one" >&2
 	fi
-	case $(uname -s) in Darwin) exec caffeinate -s claude "$@" ;; *) exec claude "$@" ;; esac
+	case $(uname -s) in Darwin) exec caffeinate -s claude "$@" "$prompt" ;; *) exec claude "$@" "$prompt" ;; esac
 }
 
 # Stopping the service stops the daemon too: tmux built with systemd support moves each pane into its own scope, outside
@@ -306,13 +355,17 @@ run() {
 		sleep "$POLL" &
 		wait $! # so a stop signal is handled at once, not after the sleep
 	done
-	# A daemon this run started that said Remote Control is disabled and ended at once. Its output reaches the log
+	# A daemon this run started that said Remote Control is disabled, or that it is not logged in, and ended at once (not the
+# manager: its log replays a conversation, where those words are only text; its sign-in is needs_signin's). Its output reaches the log
 	# through a pipe, so the last lines may come a moment after the pane is gone.
 	if [ "$off" -ge 0 ] && [ $((SECONDS - started)) -lt "$QUICK" ]; then
-		local n=0
+		local n=0 out
 		while [ "$n" -lt 10 ]; do
-			if this_starts_output "$off" "$ino" | grep -qi 'remote control is disabled'; then
+			out=$(this_starts_output "$off" "$ino")
+			if printf '%s\n' "$out" | grep -qi 'remote control is disabled'; then
 				unavailable "the daemon says Remote Control is disabled for this account (see $(log_file))"
+			elif [ "$PAIR" != claude-manager ] && printf '%s\n' "$out" | grep -qiE 'not logged in|please run /login'; then
+				unavailable "the daemon says it is not logged in: make relogin (see $(log_file))"
 			fi
 			sleep 0.2
 			n=$((n + 1))
@@ -327,11 +380,16 @@ case ${1:-} in
 manager-pane) [ $# = 1 ] || die "usage: agent-getty manager-pane" 2; manager_pane ;;
 run) [ $# = 2 ] || die "usage: agent-getty run <pair>" 2; run "$2" ;;
 attach) [ $# = 2 ] || die "usage: agent-getty attach <pair>" 2; PAIR=$2; command_for "$PAIR"; t attach -t "=getty-$PAIR" ;;
+needs-signin)
+	[ $# = 2 ] || die "usage: agent-getty needs-signin <claude pair>" 2
+	PAIR=$2
+	case $PAIR in claude-*) pane_needs_signin ;; *) die "needs-signin is for the Claude pairs" 2 ;; esac ;;
 ls)
 	for PAIR in $ENABLED; do
-		if alive; then echo "$PAIR running"
+		if alive; then
+			if pane_needs_signin; then echo "$PAIR running (needs sign-in)"; else echo "$PAIR running"; fi
 		elif marked; then echo "$PAIR unavailable: $(head -n 1 "$(mark_file)")"
 		else echo "$PAIR stopped"; fi
 	done ;;
-*) die "usage: agent-getty run|attach <pair> | ls" 2 ;;
+*) die "usage: agent-getty run|attach|needs-signin <pair> | ls" 2 ;;
 esac

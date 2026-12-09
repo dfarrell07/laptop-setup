@@ -16,8 +16,11 @@ injected instruction can do small.
 
   ```text
   claude [--continue] -n <host>-manager --remote-control --permission-mode dontAsk --model sonnet \
-    --autocompact 100000 --no-chrome "Run `agent-manager list` and report the result in one line."
+    --autocompact 100000 --no-chrome ["Run `agent-manager list` and report the result in one line."]
   ```
+
+  The startup prompt (in brackets) goes to a new conversation only, never to a `--continue`d one, which would re-read
+  its whole context to answer it.
 
   A restart continues the manager's last conversation (`--continue`), so the app and peer lists keep one entry under
   one name. `-n` sets that name exactly: a name given to `--remote-control` gets a new random suffix at every start.
@@ -57,7 +60,11 @@ injected instruction can do small.
   - `session-state` and `upkeep` are for the getty and the timer.
 - **Upkeep:** `agent-manager-upkeep.timer` runs hourly (macOS: `com.<user>.claude-manager-upkeep`, at minute 0). Each
   run records when `claude agents --json` last listed the manager (`~/.local/state/agent-manager/last-seen`). From
-  04:00 it restarts the manager once a day, only when it shows `idle`, and otherwise tries again the next hour. The
+  04:00 it restarts the manager once a day, only when it shows `idle`, and otherwise tries again the next hour. When the
+  manager is not listed and its pane sits on Claude's first-run, theme or login screen (the home is signed out, or the
+  seeded onboarding keys are not applied yet: `make apply CHUNK=agents`), it fails with "manager stuck: needs sign-in"
+  instead, so the unit shows in `systemctl --user --failed`; `agent-getty ls` says `running (needs sign-in)` and the
+  getty logs it at start. The
   restart clears its context and picks up a Claude update. `agent-start-reap.timer` runs `agent-start reap
   --ended-only` at 05:00 (macOS: `com.<user>.claude-agent-reap`): only sessions whose harness ended or whose pane is
   dead, never a finished one that may be waiting for the owner to confirm a push.

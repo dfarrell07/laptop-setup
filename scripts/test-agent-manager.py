@@ -281,6 +281,8 @@ class AgentManagerTests(unittest.TestCase):
         self.getty()
         (argv,) = self.started('claude', 1)
         self.assertEqual(argv[:4], ['--continue', '-n', 'testhost-manager', '--remote-control'])
+        # the startup prompt is for a new conversation: a continued one would re-read its whole context to answer it
+        self.assertFalse(any('agent-manager list' in a for a in argv), argv)
 
     def test_the_daily_restart_starts_a_new_conversation_once(self):
         self.transcript()
@@ -301,6 +303,70 @@ class AgentManagerTests(unittest.TestCase):
         self.assertEqual(first[0], '--continue')
         self.assertEqual(second[:3], ['-n', 'testhost-manager', '--remote-control'])
         self.assertNotIn('--continue', second)
+        self.assertEqual(second[-1], 'Run `agent-manager list` and report the result in one line.')  # a new conversation
+        self.assertFalse(any('agent-manager list' in a for a in first), first)
+
+    FIRST_RUN = ('if [ "$1 $2" = "agents --json" ]; then echo "[]"; exit 0; fi\n'
+                 'echo "Let\'s get started."; echo "Choose the text style that looks best with your terminal"\n')
+
+    def test_a_manager_stuck_on_the_first_run_screen_is_logged_listed_and_fails_upkeep(self):
+        # the seed no longer skips onboarding, or the home is signed out: Claude waits on a screen for a person, the
+        # pane lives, and nothing said so for a day
+        executable(self.bin / 'claude', STUB.format(name='claude', extra=self.FIRST_RUN))
+        proc = self.getty()
+        self.started('claude', 1)
+        listing = lambda: self.run_script('agent-getty', 'ls', AGENT_GETTY_POLL='1').stdout  # noqa: E731
+        self.assertTrue(wait_for(lambda: 'claude-manager running (needs sign-in)' in listing()), listing())
+        stuck = self.run_script('agent-manager', 'upkeep', cwd=self.mgr_dir)
+        self.assertEqual(stuck.returncode, 1, stuck.stdout + stuck.stderr)
+        self.assertIn('manager stuck: needs sign-in', stuck.stderr)
+        self.assertNotIn('not restarted', stuck.stdout)
+        self.assertEqual(self.restarts(), [])
+        self.assertTrue(wait_for(lambda: self.run_script('agent-getty', 'needs-signin', 'claude-manager').returncode == 0))
+        time.sleep(6)  # manager_ready looks every 5 s
+        proc.terminate()
+        _, err = proc.communicate(timeout=20)
+        self.assertIn('claude-manager is stuck on Claude', err)
+        self.assertIn('needs sign-in', err)
+
+    def test_conversation_text_does_not_make_a_manager_stuck(self):
+        # the badge is not ok (reconnecting) and the conversation mentions the phrases: a healthy manager
+        executable(self.bin / 'claude', STUB.format(name='claude', extra=(
+            'if [ "$1 $2" = "agents --json" ]; then echo "[]"; exit 0; fi\n'
+            'echo "  Claude Code \u00b7 /rc reconnecting\u2026"\n'
+            'echo "\u25cf The account was not logged in; let\'s get started with the login method"\n'
+            'echo "> Please run /login"')))
+        self.getty()
+        self.started('claude', 1)
+
+        def drawn():
+            pane = subprocess.run([TMUX, '-L', 'agent-getty-claude-manager', 'capture-pane', '-p', '-t',
+                                   '=getty-claude-manager:'], env=self.env(), capture_output=True, text=True)
+            return 'Please run /login' in pane.stdout
+        self.assertTrue(wait_for(drawn), 'the pane never showed the conversation')
+        self.assertEqual(self.run_script('agent-getty', 'needs-signin', 'claude-manager').returncode, 1)
+        self.assertIn('claude-manager running\n', self.run_script('agent-getty', 'ls').stdout + '\n')
+        result = self.run_script('agent-manager', 'upkeep', cwd=self.mgr_dir)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_manager_whose_log_says_not_logged_in_is_not_backed_off(self):
+        # its log replays a conversation: only the daemon pairs treat that text as a signed-out account
+        executable(self.bin / 'claude', STUB.format(name='claude', extra='echo "the user was not logged in"; exit 1'))
+        proc = self.getty(AGENT_GETTY_RECHECK='2')
+        _, err = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 1, err)
+        self.assertIn('getty-claude-manager ended', err)
+        self.assertNotIn('not available', err)
+
+    def test_a_manager_that_is_simply_missing_still_just_waits(self):
+        # not stuck on a screen (pane shows some other prompt): the old hourly line, exit 0
+        executable(self.bin / 'claude', STUB.format(name='claude', extra=(
+            'if [ "$1 $2" = "agents --json" ]; then echo "[]"; exit 0; fi\necho "Quick safety check: trust this folder? [y/N]"')))
+        self.getty()
+        self.started('claude', 1)
+        result = self.run_script('agent-manager', 'upkeep', cwd=self.mgr_dir)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('manager is missing: not restarted', result.stdout)
 
     def test_an_existing_state_file_keeps_its_keys_and_gets_trust(self):
         self.mgr_home.mkdir(parents=True)
