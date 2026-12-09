@@ -37,7 +37,7 @@ SOURCES = ("compact", "clear")
 SESSION_START_SOURCES = ("startup", "resume", "clear", "compact")
 NUDGE_AT = 100_000  # context tokens above which a finished task is worth a fresh start
 TAIL = 4 << 20  # bytes of the transcript the Stop hook reads: its end holds the last reply
-MIN_TRANSCRIPT = 200_000  # bytes: a shorter transcript cannot hold NUDGE_AT tokens of context, so the hook does not parse it
+MIN_TRANSCRIPT = 100_000  # bytes: a shorter transcript is too short to hold NUDGE_AT tokens of context, so the hook does not parse it
 SESSION_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 APPLIED_STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
@@ -397,6 +397,9 @@ def claude_start_time(session=None):
         try:
             cache.parent.mkdir(parents=True, exist_ok=True)
             cache.write_text(json.dumps(found))
+            for old in DIR.glob("claude-start-*"):  # a session's cache is dead a month after its last turn
+                if old.stat().st_mtime < time.time() - 30 * 86400:
+                    old.unlink()
         except OSError:
             pass
     return found[1]
