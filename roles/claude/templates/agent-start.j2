@@ -309,7 +309,7 @@ trust_needs_owner() {
 		d=$(dirname "$d")
 		[ ! "$d" -ef "$HOME" ] && [ "$d" != / ] || break
 		for f in .claude .mcp.json; do
-			if [ -e "$d/$f" ]; then echo "$d/$f would apply there too"; return; fi
+			if [ -e "$d/$f" ] || [ -L "$d/$f" ]; then echo "$d/$f would apply there too"; return; fi
 		done
 	done
 	f=$(find "$top" -xdev \( -name .git -o -name node_modules \) -prune -o \( -name .claude -o -name .mcp.json \) \
