@@ -573,15 +573,16 @@
     label: "{{ item.item.item | default('') }}"
   when: item.rc | default(0) != 0 or item.failed | default(false)
 
-# Before the queue's unit guard below: agent-getty writes, or removes, its own unit and agy's daemon first
-- name: Agent-getty, remote-control daemons at boot (docs/agent-getty.md)
-  ansible.builtin.include_tasks: agent_getty.yml
-
 - name: Agent-start, agent sessions started with a task (docs/agent-start.md)
   ansible.builtin.include_tasks: agent_start.yml
 
+# Before agent-getty, which starts the pair: its home must be set up and past the first-run screens by then
 - name: Machine manager, the claude/manager pair's folder, wrapper and timers (docs/agent-manager.md)
   ansible.builtin.include_tasks: agent_manager.yml
+
+# Before the queue's unit guard below: agent-getty writes, or removes, its own unit and agy's daemon first
+- name: Agent-getty, remote-control daemons at boot (docs/agent-getty.md)
+  ansible.builtin.include_tasks: agent_getty.yml
 
 - name: Deploy task queue poller script
   ansible.builtin.copy:

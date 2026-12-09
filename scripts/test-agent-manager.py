@@ -769,6 +769,10 @@ class RoleAndSmokeTests(unittest.TestCase):
             self.assertFalse((home / '.local/bin/agent-manager').exists())
             self.assertTrue((home / '.claude-manager/settings.json').exists())
 
+    def test_the_manager_home_is_prepared_before_its_pair_starts(self):
+        main = (ROOT / 'roles/claude/tasks/main.yml').read_text()
+        self.assertLess(main.index('include_tasks: agent_manager.yml'), main.index('include_tasks: agent_getty.yml'))
+
     def test_the_owners_instances_deny_the_manager_home(self):
         with tempfile.TemporaryDirectory() as name:
             out = Path(name)
