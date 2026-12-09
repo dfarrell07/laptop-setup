@@ -295,6 +295,8 @@ trust_needs_owner() {
 	[ -O "$top" ] || { echo "it is not yours"; return; }
 	[ -z "$(find "$top" -maxdepth 0 -perm -o=w)" ] || { echo "others can write it"; return; }
 	while :; do
+		[ -O "$d" ] || { echo "$d is not yours"; return; }
+		[ -z "$(find "$d" -maxdepth 0 -perm -o=w)" ] || { echo "others can write $d"; return; }
 		for f in .claude .mcp.json CLAUDE.md CLAUDE.local.md AGENTS.md AGENTS.override.md GEMINI.md .codex .gemini \
 			.agents .agent; do
 			if [ -e "$d/$f" ] || [ -L "$d/$f" ]; then echo "it has $d/$f, which trust would switch on"; return; fi
@@ -310,7 +312,8 @@ trust_needs_owner() {
 			if [ -e "$d/$f" ]; then echo "$d/$f would apply there too"; return; fi
 		done
 	done
-	f=$(find "$top" -name .git -prune -o \( -name .claude -o -name .mcp.json \) -print -quit 2>/dev/null)
+	f=$(find "$top" -xdev \( -name .git -o -name node_modules \) -prune -o \( -name .claude -o -name .mcp.json \) \
+		-print -quit 2>/dev/null)
 	[ -z "$f" ] || echo "it has $f, which trust would switch on"
 }
 
@@ -368,9 +371,16 @@ seed_trust() {
 	TRUST_WHY=$(trust_needs_owner "$target" "$start")
 	if [ -z "$TRUST_WHY" ]; then
 		out=$(trust_run "$target")
-		if [ "$out" != changed ] && [ "$out" != unchanged ]; then trust_note "$target"
-		elif [ -z "$wt" ]; then TRUSTED=$target; fi
-		return 0
+		if [ "$out" != changed ] && [ "$out" != unchanged ]; then trust_note "$target"; return 0; fi
+		TRUST_WHY=$(trust_needs_owner "$target" "$start")
+		if [ -z "$TRUST_WHY" ]; then
+			if [ "$out" = changed ] && [ -z "$wt" ]; then TRUSTED=$target; fi
+			return 0
+		fi
+		# something appeared between the check and the grant: take back what this run granted
+		if [ "$out" = changed ]; then
+			if [ -n "$wt" ]; then trust_run --remove "$target" >/dev/null || true; else trust_run --revoke "$target" >/dev/null || true; fi
+		fi
 	fi
 	if [ -t 2 ]; then trust_note "$target"; return 0; fi
 	TRUST_WHY="$project is not trusted in $HOMEDIR and $TRUST_WHY: open it there once and answer, or pass another --dir (a session can write elsewhere by absolute path)"
