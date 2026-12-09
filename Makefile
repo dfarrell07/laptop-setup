@@ -596,7 +596,7 @@ syntax-check: .venv
 	$(VERIFY_AND_RUN) .venv/bin/ansible-playbook site.yml --syntax-check
 
 shellcheck:
-	shellcheck -S warning roles/dotfiles/files/gh-keyring-guard roles/dotfiles/files/acli-session-guard scripts/*.sh roles/claude/files/*.sh roles/common/files/*.sh roles/packages/files/*.sh roles/repos_dnf/files/*.sh .githooks/pre-commit .githooks/commit-msg .githooks/prepare-commit-msg .githooks/pre-push roles/dotfiles/files/git-template-* roles/dotfiles/files/vpn-stranded
+	shellcheck -S warning roles/dotfiles/files/gh-keyring-guard roles/dotfiles/files/acli-session-guard roles/dotfiles/files/keyring-ctl scripts/*.sh roles/claude/files/*.sh roles/common/files/*.sh roles/packages/files/*.sh roles/repos_dnf/files/*.sh .githooks/pre-commit .githooks/commit-msg .githooks/prepare-commit-msg .githooks/pre-push roles/dotfiles/files/git-template-* roles/dotfiles/files/vpn-stranded
 
 markdownlint:
 	@if [ -d node_modules ]; then npm run lint:markdown; \
@@ -616,6 +616,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-logins.py' \
 	'.venv/bin/python3 -I scripts/test-gh-keyring-guard.py' \
 	'.venv/bin/python3 -I scripts/test-acli-session-guard.py' \
+	'.venv/bin/python3 -I scripts/test-keyring-ctl.py' \
 	'bash scripts/test-hooks-security.sh' \
 	'.venv/bin/python3 -I scripts/test-config-parser.py' \
 	'.venv/bin/python3 -I scripts/test-checkout-guard.py' \

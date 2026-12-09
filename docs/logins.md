@@ -99,6 +99,38 @@ The GNOME login keyring is unlocked by PAM at password login; a fingerprint or a
 leave it locked. Jira status must report authenticated for the exact configured site; account details
 and raw status output are never printed or written to the status file.
 This applies to plain `logins`, status files and smoke checks; macOS Keychain checks are unchanged.
+
+## Locked keyring after a crash
+
+Cause (found 2026-12-09): gnome-keyring 50.0 aborts now and then (`SIGABRT` in a GDBus property read whose client had
+already gone; `coredumpctl list gnome-keyring-daemon`). D-Bus starts a replacement at once, but only PAM can hand it the
+login password, so the login keyring stays locked until someone types that password at the console. Meanwhile `gh`,
+`acli` and the checks above fail. No upstream fix exists yet and no update is pending.
+
+`gh` now says so and fails fast (agents stop instead of retrying). To get unlocked without the console:
+
+```bash
+ssh -t <host>
+keyring-ctl arm          # asks twice for the login password; --hours N (at most 720) sets how long it is kept (default 168)
+```
+
+Without a terminal (`ssh host keyring-ctl arm` lacks `-t`, so a typed password would echo) it refuses unless given
+`--stdin`. `arm` cannot check the password while the keyring is unlocked: a typo is found at the next crash, when the
+stored password fails three times and is dropped (with a notification), and the keyring stays locked as before.
+
+`arm` keeps the password in the kernel user keyring (memory only: gone at reboot, at the deadline, and on
+`keyring-ctl disarm`) and unlocks a locked keyring at once. While armed, the `keyring-watch` user service restarts any
+later locked replacement the way PAM does (`gnome-keyring-daemon --login`, password on stdin; the service uses
+`KillMode=process` so the unlocked daemon survives a watcher restart). A password that fails disarms itself, so a changed
+password does not loop. `keyring-ctl status` shows both states. The watcher also unlocks a login keyring you locked on
+purpose while armed.
+
+Risk, so arming is the owner's choice and never automatic: any process running as you can read the key, including
+coding agents and anything they run, and the login password may also be the sudo password. The unlocked keyring is
+already open to those processes through Secret Service, which is why the key is left readable by them. The Claude
+policy denies `Bash(keyctl *)` as a speed bump only: it does not stop `bash -c`, a script, or another harness.
+`keyring-ctl disarm` as soon as you are back at the console. Unarmed, `keyring-watch` does nothing and nothing here
+weakens the stock keyring.
 GitHub status uses token-free JSON so TLS, certificate and rate-limit errors report `unknown`,
 while definite authentication failures report `missing`, even though `gh` exits zero for JSON account errors.
 

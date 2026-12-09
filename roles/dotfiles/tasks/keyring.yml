@@ -1,0 +1,68 @@
+---
+# keyring-ctl: gets the login keyring unlocked again after a gnome-keyring crash, only while the owner has armed it
+# (docs/logins.md, "Locked keyring after a crash"). Unarmed, the watcher does nothing and the stock behaviour stays.
+- name: Check for the keyring daemon and the tools keyring-ctl uses
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: [/usr/bin/gnome-keyring-daemon, /usr/bin/keyctl, /usr/bin/dbus-monitor, /usr/bin/busctl]
+  register: _keyring_ctl_tools
+
+- name: Set keyring-ctl applicability
+  ansible.builtin.set_fact:
+    _keyring_ctl_usable: "{{ _keyring_ctl_tools.results | map(attribute='stat.exists') | select | list | length == 4 }}"
+
+- name: Install keyring-ctl
+  ansible.builtin.copy:
+    src: keyring-ctl
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/keyring-ctl"
+    mode: "0755"
+  register: _keyring_ctl_script
+  when: _keyring_ctl_usable | bool
+
+- name: Ensure the user unit directory exists for the keyring watcher
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user"
+    state: directory
+    mode: "0755"
+  when: _keyring_ctl_usable | bool
+
+- name: Deploy the keyring watcher unit
+  ansible.builtin.template:
+    src: keyring-watch.service.j2
+    dest: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/keyring-watch.service"
+    mode: "0644"
+  register: _keyring_watch_unit
+  when: _keyring_ctl_usable | bool
+
+- name: Check for a running systemd user manager for the keyring watcher
+  ansible.builtin.stat:
+    path: "/run/user/{{ ansible_facts['user_uid'] | default('none') }}/systemd/private"
+  register: _keyring_watch_manager
+  when: _keyring_ctl_usable | bool
+
+- name: Enable the keyring watcher
+  ansible.builtin.systemd_service:
+    name: keyring-watch.service
+    scope: user
+    enabled: true
+    state: "{{ 'restarted' if (_keyring_watch_unit is changed or _keyring_ctl_script is changed) else 'started' }}"
+    daemon_reload: "{{ _keyring_watch_unit is changed }}"
+  when:
+    - _keyring_ctl_usable | bool
+    - _keyring_watch_manager.stat.exists
+    - not (ansible_check_mode and _keyring_watch_unit is changed)
+
+- name: Ensure the wants directory exists for the keyring watcher without a user manager
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/default.target.wants"
+    state: directory
+    mode: "0755"
+  when: _keyring_ctl_usable | bool and not _keyring_watch_manager.stat.exists
+
+- name: Enable the keyring watcher at the next login without a user manager
+  ansible.builtin.file:
+    src: ../keyring-watch.service
+    dest: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/default.target.wants/keyring-watch.service"
+    state: link
+    force: true
+  when: _keyring_ctl_usable | bool and not _keyring_watch_manager.stat.exists and not ansible_check_mode

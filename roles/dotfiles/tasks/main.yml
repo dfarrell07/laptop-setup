@@ -894,3 +894,7 @@
 
 - name: Shared login list and tools
   ansible.builtin.import_tasks: logins.yml
+
+- name: Keyring recovery tool and watcher
+  ansible.builtin.import_tasks: keyring.yml
+  when: is_linux and not system_is_container
