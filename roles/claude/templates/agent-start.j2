@@ -885,7 +885,7 @@ failed_note() {
 		echo "ended: $(when "$(date +%s)")"
 		echo "last screen:"
 		grep -v '^[[:space:]]*$' "$STATE/$s/screen.log" 2>/dev/null | tail -n 30
-	} > "$note" 2>/dev/null || true
+	} > "$note.tmp.$$" 2>/dev/null && mv -f "$note.tmp.$$" "$note" 2>/dev/null || rm -f "$note.tmp.$$" # a waiter never reads half a note
 }
 
 # Failure notes and screens (and their moved-aside older copies) from more than two weeks ago go
