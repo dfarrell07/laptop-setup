@@ -123,8 +123,9 @@ new): run `agent-layout tidy` once to adopt a running desktop. Then it listens t
   project's agent stays put until `agent-layout tidy`.
   Each look costs a window-tree read and a scan of `/proc`, done once for all the windows that are ready together. A
   terminal with no agent whose title keeps changing (a progress display) is looked at every 20 s instead, once eight
-  looks came less than 30 s apart, until its title is quiet for 30 s; `claude` started in such a terminal is found
-  at the next look. A shell that changes its title at each prompt is never slowed this way.
+  looks came less than 4 s apart, until its title is quiet for 30 s. While it is muted, its events check just that
+  window's processes (at most every 3 s) and `claude` started there is placed at once. A shell that changes its
+  title for each command is not slowed: its looks are further apart than that.
 - **A project workspace is created** (`open_shells`, default on): a plain terminal opens in the project's root and
   goes behind the first agent. One Daniel closes is not reopened until `agent-layout tidy`.
 - **A window closes:** a tab group agent-layout formed that is left without its agent goes behind the next-oldest

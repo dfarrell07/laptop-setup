@@ -87,11 +87,18 @@ def load_config(path=None):
         raise ValueError("terminal must be one of " + ", ".join(sorted(terminals)))
     if not isinstance(config["projects"], list):
         raise ValueError("projects must be a list")
+    # a bad output entry costs that workspace its output, not the whole daemon
     outputs = config["outputs"]
-    if not isinstance(outputs, dict) or not all(
-            isinstance(k, str) and k.isdigit() and 1 <= int(k) <= 10 and isinstance(v, str) and OUTPUT_NAME.match(v)
-            for k, v in outputs.items()):
-        raise ValueError("outputs must map workspace numbers (1 to 10) to output names")
+    if not isinstance(outputs, dict):
+        log("config: outputs must map workspace numbers (1 to 10) to output names: ignored")
+        outputs = {}
+    good = {}
+    for k, v in outputs.items():
+        if isinstance(k, str) and k.isdigit() and 1 <= int(k) <= 10 and isinstance(v, str) and OUTPUT_NAME.match(v):
+            good[k] = v
+        else:
+            log(f"config: outputs entry {k!r}: {v!r} is not a workspace number (1 to 10) and an output name: skipped")
+    config["outputs"] = good
     names, numbers = set(), set()
     for p in config["projects"]:
         if not isinstance(p, dict) or not isinstance(p.get("name"), str) or not NAME.match(p["name"]):
@@ -247,6 +254,18 @@ def started_sessions():
 
 
 # ---------------------------------------------------------------------------------------------- the tree model
+
+def terminal_pids(tree):
+    """The process ids of the terminal windows in a get_tree reply."""
+    found = []
+    for key in ("nodes", "floating_nodes"):
+        for n in tree.get(key) or []:
+            found += terminal_pids(n)
+    app = tree.get("app_id") or (tree.get("window_properties") or {}).get("class") or ""
+    if tree.get("pid") and app in TERMINAL_APPS and not tree.get("nodes"):
+        found.append(tree["pid"])
+    return found
+
 
 class Model:
     """The window tree, indexed: windows with kind/project, workspaces with their columns."""
@@ -576,6 +595,15 @@ class Layout:
         """The window tree alone, every window of kind other: for steps that only follow containers around."""
         return Model(self.ipc.get("get_tree"), lambda w: {})
 
+    def scan_procs(self):
+        self.procs, self.procs_at = read_procs(self.proc_root), time.monotonic()
+        self.tmux_cache = None
+
+    def has_agent(self, pid):
+        """Whether an agent runs below a window's process, from a fresh /proc scan alone (no tree read)."""
+        self.scan_procs()
+        return bool(topmost_agent(pid, self.procs) or self.tmux_agent(pid))
+
     def tmux_agent(self, pid):
         """The agent behind a terminal that runs a tmux client of the default server, such as `cw` and `cwt`
         (`tmux new-session -As work-...`): the agent is the server's child, not the terminal's. Clients of
@@ -604,9 +632,10 @@ class Layout:
         not change within one operation, so a step that follows another may reuse the last scan (reuse_procs).
         tree: a get_tree reply the caller already has."""
         tree = tree or self.ipc.get("get_tree")
-        self.tmux_cache = None
-        if not (reuse_procs and self.procs and time.monotonic() - self.procs_at < self.PROCS_MAX_AGE):
-            self.procs, self.procs_at = read_procs(self.proc_root), time.monotonic()
+        # a terminal that opened after the scan would be taken for a shell: rescan for it
+        if not (reuse_procs and self.procs and time.monotonic() - self.procs_at < self.PROCS_MAX_AGE
+                and all(p in self.procs for p in terminal_pids(tree))):
+            self.scan_procs()
         names = {p["name"] for p in self.config["projects"]}
 
         def collect(n):
@@ -1050,10 +1079,11 @@ class Daemon:
     SETTLE = 0.6    # seconds a window's titles must be quiet before it is classified
     MAX_WAIT = 2.0  # ... or this long after its first event
     # A terminal whose title changes all the time (a progress display) and that runs no agent is looked at every
-    # SETTLE..MAX_WAIT seconds, each time a tree read and a /proc scan. After CHATTY looks no further apart than
-    # CHATTY_GAP it is looked at only every MUTE seconds, until its titles stop for CHATTY_GAP. A shell that
-    # changes its title at each prompt never gets there: its looks are minutes apart.
-    CHATTY, CHATTY_GAP, MUTE = 8, 30.0, 20.0
+    # SETTLE..MAX_WAIT seconds, each time a tree read and a /proc scan. After CHATTY looks, each less than
+    # CHATTY_GAP after the one before (a progress display, not a shell's title per command), it is looked at only
+    # every MUTE seconds, until its titles stop for QUIET. An event of a muted window checks just that window's
+    # processes, at most every PROBE seconds, and ends the muting when an agent has started there.
+    CHATTY, CHATTY_GAP, QUIET, MUTE, PROBE = 8, 4.0, 30.0, 20.0, 3.0
 
     def __init__(self, layout):
         self.layout = layout
@@ -1064,6 +1094,7 @@ class Daemon:
         self.seen = load_seen()
         self.baseline = False
         self.quiet = {}       # con id -> (looks in a row that found no agent, when the last was)
+        self.probed = {}      # con id -> when a muted window's processes were last checked
 
     def start(self):
         """Windows that exist now are left where they are; plain terminals stay watched, so `claude` started in one
@@ -1099,6 +1130,7 @@ class Daemon:
             self.first.pop(cid, None)
             self.fresh.discard(cid)
             self.quiet.pop(cid, None)
+            self.probed.pop(cid, None)
             self.layout.title_hints.pop(cid, None)
             if not paused():
                 self.layout.regroup()
@@ -1116,11 +1148,20 @@ class Daemon:
                 first = self.first.setdefault(cid, now)
                 due = min(now + self.SETTLE, first + self.MAX_WAIT)
                 looks, last = self.quiet.get(cid, (0, 0.0))
-                if looks and now - last >= self.CHATTY_GAP:
+                if looks and now - last >= self.QUIET:
                     del self.quiet[cid]
-                elif looks >= self.CHATTY:
+                elif looks >= self.CHATTY and not self.agent_started(cid, con.get("pid"), now):
                     due = max(due, last + self.MUTE)
+                elif looks >= self.CHATTY:
+                    del self.quiet[cid]  # an agent started in a muted window: look at it now
                 self.due[cid] = due
+
+    def agent_started(self, cid, pid, now):
+        """Whether an agent runs in a muted window, checked at most every PROBE seconds."""
+        if not pid or now - self.probed.get(cid, -self.PROBE) < self.PROBE:
+            return False
+        self.probed[cid] = now
+        return self.layout.has_agent(pid)
 
     def settle(self, now):
         ready = [c for c, t in self.due.items() if t <= now]
@@ -1150,9 +1191,11 @@ class Daemon:
                 self.done.add(cid)  # an agent with no project (in ~): never look again
             if cid in self.done:
                 self.quiet.pop(cid, None)
+                self.probed.pop(cid, None)
             else:
                 looks, last = self.quiet.get(cid, (0, 0.0))
-                self.quiet[cid] = (looks + 1 if now - last < self.CHATTY_GAP else 1, now)
+                muted = looks >= self.CHATTY and now - last < self.QUIET  # stays muted while its titles go on
+                self.quiet[cid] = (looks + 1 if muted or now - last < self.CHATTY_GAP else 1, now)
 
     def poll(self):
         reap()

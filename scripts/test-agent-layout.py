@@ -85,12 +85,19 @@ class ConfigTests(unittest.TestCase):
                     {"projects": [{"name": "a b"}]}, {"projects": [{"name": "a", "workspace": 11}]},
                     {"projects": [{"name": "a", "workspace": 1}, {"name": "b", "workspace": 1}]},
                     {"projects": [{"name": "a"}, {"name": "a"}]}, {"projects": [{"name": "a", "paths": ["rel"]}]},
-                    {"projects": "x"}, [], {"outputs": ["DP-1"]}, {"outputs": {"3": "DP 1"}}, {"outputs": {"x": "DP-1"}},
-                    {"outputs": {"11": "DP-1"}}, {"outputs": {"3": 5}}):
+                    {"projects": "x"}, []):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.load(bad)
         self.assertEqual(self.load({})["outputs"], {})
         self.assertEqual(self.load({"outputs": {"3": "HDMI-A-1"}})["outputs"], {"3": "HDMI-A-1"})
+
+    def test_a_bad_outputs_entry_is_logged_and_skipped(self):
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(al, "STATE_DIR", Path(d)):
+            for bad in (["DP-1"], {"x": "DP-1"}, {"11": "DP-1"}, {"3": 5}, {"3": "DP 1", "4": "eDP-1.2"}):
+                with self.subTest(bad=bad):
+                    self.assertEqual(self.load({"outputs": bad})["outputs"], {})
+            self.assertEqual(self.load({"outputs": {"3": "DP 1", "4": "DP-2"}})["outputs"], {"4": "DP-2"})
+            self.assertIn("skipped", (Path(d) / "agent-layout.log").read_text())
 
 
 class CheckConfigTests(unittest.TestCase):
@@ -383,43 +390,128 @@ class PlacementTests(unittest.TestCase):
             daemon.sync_seen()
             self.assertEqual(stub.got, {"s1@5"})
 
-    def test_one_model_per_settle_pass_and_a_chatty_terminal_is_muted(self):
-        class Stub:
-            models = placed = 0
-            sessions, title_hints = {}, {}
+    class ClockedDaemon:
+        """A Daemon on a fake clock over a stub layout; agents_at is when `claude` starts in terminal 1."""
 
-            def refresh_sessions(self):
+        def __init__(self, test, agents_at=None):
+            outer = self
+            self.clock = [100.0]
+
+            class Stub:
+                models = probes = 0
+                sessions, title_hints = {}, {}
+
+                def refresh_sessions(self):
+                    return True
+
+                def model(self, reuse_procs=False):
+                    self.models += 1
+                    kind = "agent" if agents_at is not None and outer.clock[0] >= agents_at else "shell"
+                    w = {"kind": kind, "floating": False, "app": "foot", "title": "t"}
+                    return type("M", (), {"windows": {c: w for c in range(1, 7)}})()
+
+                def has_agent(self, pid):
+                    self.probes += 1
+                    return agents_at is not None and outer.clock[0] >= agents_at
+
+                def place_agent(self, cid, reuse_procs=False):
+                    outer.placed.append((cid, outer.clock[0]))
+            self.placed, self.stub = [], Stub()
+            self.daemon = al.Daemon(self.stub)
+            for patch in (unittest.mock.patch.object(al, "paused", return_value=False),
+                          unittest.mock.patch.object(al.time, "monotonic", lambda: self.clock[0])):
+                patch.start()
+                test.addCleanup(patch.stop)
+
+        def title(self, cid=1):
+            self.daemon.event({"change": "title", "container": {"id": cid, "app_id": "foot", "name": "t", "pid": 99}})
+
+        def step(self, seconds):
+            """Advance the clock; True when the window was looked at."""
+            self.clock[0] += seconds
+            if self.daemon.due.get(1, float("inf")) <= self.clock[0]:
+                self.daemon.settle(self.clock[0])
                 return True
+            return False
 
-            def model(self, reuse_procs=False):
-                self.models += 1
-                shell = {"kind": "shell", "floating": False, "app": "foot", "title": "t"}
-                return type("M", (), {"windows": {c: shell for c in range(1, 7)}})()
-        stub = Stub()
-        daemon = al.Daemon(stub)
-        clock = [100.0]
-        with unittest.mock.patch.object(al, "paused", return_value=False), \
-                unittest.mock.patch.object(al.time, "monotonic", lambda: clock[0]):
-            for cid in range(1, 7):
-                daemon.event({"change": "title", "container": {"id": cid, "app_id": "foot", "name": "t"}})
-            clock[0] += 3
-            daemon.settle(clock[0])
-            self.assertEqual((stub.models, daemon.due), (1, {}))  # six windows, one tree and one /proc scan
-            # a title that changes every second: the first CHATTY looks come at the settle pace, then 20 s apart
-            looks = []
-            for _ in range(60):
-                daemon.event({"change": "title", "container": {"id": 1, "app_id": "foot", "name": "t"}})
-                clock[0] += 1
-                if daemon.due[1] <= clock[0]:
-                    daemon.settle(clock[0])
-                    looks.append(clock[0])
-            self.assertTrue(8 < len(looks) <= 12, looks)  # not 30 or so
-            gaps = [b - a for a, b in zip(looks, looks[1:])]
-            self.assertTrue(all(g <= 2 for g in gaps[:6]) and all(g >= 20 for g in gaps[6:]), gaps)
-            # its titles stop for CHATTY_GAP: the next one is looked at promptly again, and a shell never muted
-            clock[0] += 40
-            daemon.event({"change": "title", "container": {"id": 1, "app_id": "foot", "name": "t"}})
-            self.assertLessEqual(daemon.due[1] - clock[0], daemon.SETTLE)
+    def test_one_model_per_settle_pass_and_a_chatty_terminal_is_muted(self):
+        c = self.ClockedDaemon(self)
+        for cid in range(1, 7):
+            c.title(cid)
+        c.clock[0] += 3
+        c.daemon.settle(c.clock[0])
+        self.assertEqual((c.stub.models, c.daemon.due), (1, {}))  # six windows, one tree and one /proc scan
+        # a title that changes every second: the first CHATTY looks come at the settle pace, then 20 s apart
+        looks = []
+        for _ in range(60):
+            c.title()
+            if c.step(1):
+                looks.append(c.clock[0])
+        self.assertTrue(8 < len(looks) <= 12, looks)  # not 30 or so
+        gaps = [b - a for a, b in zip(looks, looks[1:])]
+        self.assertTrue(all(g <= 2 for g in gaps[:6]) and all(g >= 20 for g in gaps[6:]), gaps)
+        # its titles stop for QUIET: the next one is looked at promptly again
+        c.clock[0] += 40
+        c.title()
+        self.assertLessEqual(c.daemon.due[1] - c.clock[0], c.daemon.SETTLE)
+
+    def test_a_shell_that_sets_its_title_per_command_is_never_muted(self):
+        c = self.ClockedDaemon(self)
+        for _ in range(40):  # a command every 5 s, so a title and a look every 5 s
+            c.title()
+            self.assertAlmostEqual(c.daemon.due[1] - c.clock[0], c.daemon.SETTLE)
+            c.step(5)
+        self.assertEqual(c.stub.probes, 0)
+
+    def test_an_agent_started_in_a_muted_terminal_is_placed_promptly(self):
+        c = self.ClockedDaemon(self, agents_at=140.0)
+        for _ in range(30):  # the title storm of a progress display mutes it
+            c.title()
+            c.step(1)
+        self.assertGreaterEqual(c.daemon.quiet[1][0], c.daemon.CHATTY)
+        probes = c.stub.probes
+        while c.clock[0] < 139.5:
+            c.title()
+            c.step(0.5)
+        self.assertEqual((c.placed, c.stub.probes - probes <= 3), ([], True))  # a check every PROBE s, not per title
+        while c.clock[0] < 150 and not c.placed:  # claude starts at 140 and the storm goes on
+            c.title()
+            c.step(0.5)
+        self.assertTrue(c.placed and c.placed[0][1] - 140.0 <= c.daemon.PROBE + c.daemon.SETTLE + 0.5, c.placed)
+
+    def test_a_reused_proc_snapshot_misses_neither_a_new_terminal_nor_the_tmux_cache(self):
+        with tempfile.TemporaryDirectory() as d:
+            def spawn(pid, ppid, comm):
+                (Path(d) / str(pid)).mkdir(exist_ok=True)
+                (Path(d) / str(pid) / "stat").write_text(f"{pid} ({comm}) S {ppid} " + "0 " * 16 + "5 0\n")
+            spawn(10, 1, "foot")
+            spawn(11, 10, "zsh")
+            scans = []
+            real = al.read_procs
+            tree = {"id": 1, "type": "root", "nodes": [{"id": 2, "type": "con", "app_id": "foot", "pid": 10}]}
+
+            class Stub:
+                def get(self, kind):
+                    return tree
+            layout = al.Layout.__new__(al.Layout)
+            layout.ipc, layout.config, layout.proc_root = Stub(), {"projects": []}, d
+            layout.sessions, layout.title_hints, layout.shell_pids = {}, {}, {}
+            layout.projects = al.Projects({"projects": []})
+            layout.procs, layout.procs_at, layout.tmux_cache = {}, 0.0, None
+            with unittest.mock.patch.object(al, "read_procs", lambda *a: scans.append(1) or real(*a)):
+                layout.model()
+                layout.tmux_cache = ({}, {})
+                layout.model(reuse_procs=True)  # the snapshot is reused, and so is what was read from tmux
+                self.assertEqual((len(scans), layout.tmux_cache), (1, ({}, {})))
+                # a terminal that opened since the scan is not a shell with no processes: rescan for it
+                spawn(20, 1, "foot")
+                spawn(22, 20, "claude")
+                tree["nodes"].append({"id": 3, "type": "con", "app_id": "foot", "pid": 20})
+                layout.model(reuse_procs=True)
+                self.assertEqual((len(scans), layout.tmux_cache), (2, None))
+                self.assertTrue(layout.has_agent(20))
+                self.assertFalse(layout.has_agent(10))
+                self.assertEqual(len(scans), 4)
 
     def test_a_terminal_running_a_tmux_client_of_the_default_server_shows_that_servers_agent(self):
         layout = al.Layout.__new__(al.Layout)

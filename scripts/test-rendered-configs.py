@@ -63,7 +63,8 @@ CASES = {
         'desktop_agent_layout': {'projects': [{'name': 'demo', 'paths': ['~/src/demo'], 'workspace': 3}]}}),
     'agent_layout_config_outputs': ('roles/desktop/templates/agent-layout-config.json.j2', {
         'desktop_sway_workspace_outputs': [{'workspace': 3, 'output': 'HDMI-A-1'}, {'workspace': '5', 'output': 'DP-2'},
-                                           {'workspace': 'web', 'output': 'DP-3'}, {'workspace': 12, 'output': 'DP-4'}]}),
+                                           {'workspace': 'web', 'output': 'DP-3'}, {'workspace': 12, 'output': 'DP-4'},
+                                           {'workspace': 6, 'output': 'Dell U2720Q'}, {'workspace': 7, 'output': 'eDP-1.2'}]}),
     'agent_layout_config_macos': ('roles/desktop/templates/agent-layout-config.json.j2', {
         'is_macos': True, 'desktop_terminal': 'terminal'}),
     'sway_pixel': ('roles/desktop/templates/sway.config.j2', {'desktop_wm_titlebars': False}),
