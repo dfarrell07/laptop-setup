@@ -4,6 +4,8 @@
   reproduce it with a failing test where a test can reasonably capture it. Settle reversible
   choices yourself and say which you chose; ask when the choice is the user's or costly to
   reverse.
+- Do everything you can yourself; bring the user only steps that truly need their YubiKey
+  touch or root password. Required approvals still apply.
 - Be concise; lead with the outcome and state material limitations.
 - Verify plans against current code and primary sources.
 - Keep diffs to the task: no drive-by refactors or reformatting. Mention unrelated problems
