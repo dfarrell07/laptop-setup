@@ -81,11 +81,11 @@ to be removed. The rule came from an agent's own project memory, not from this r
   earlier commits suggest. `Signed-off-by` from `-s` stays.
 - **Claude Code:** the managed policy sets `attribution` to empty `commit` and `pr` and `sessionUrl: false`, so its own
   trailer reminder is not generated (the old `includeCoAuthoredBy: false` seed is ignored once those are set).
-- **Codex:** on ChatGPT-login accounts it injects its own "end commit messages with `Co-authored-by: Codex`" instruction when
-  the account's `commit_attribution_enabled` user setting is on (fetched from OpenAI; API-key logins such as the work home do
-  not get it). `config.toml` has no key for it, and developer-level context can outrank `AGENTS.md`, so the baseline text may
-  lose: owner step, turn commit attribution off in each ChatGPT-login Codex account's settings. Antigravity has no
-  attribution setting.
+- **Codex:** on ChatGPT sign-in it fetches a policy from OpenAI and, while that says so, injects "end commit messages with
+  `Co-authored-by: Codex`" and a PR footer; API-key sign-in (the work home), a failed fetch or a 5 s timeout means off. There
+  is no setting for it: not in `config.toml`, the environment, the CLI, or the ChatGPT Free account's settings. Developer-level
+  context can outrank `AGENTS.md`, so on the personal ChatGPT sign-in the baseline text may lose; the owner's options are
+  API-key sign-in for that account, or a commit-msg step that strips the trailer. Antigravity has no attribution setting.
 - **Limits:** a repository's committed `.claude/settings.json` outranks the user policy and could turn `attribution` back
   on; the baseline text covers that.
 - **Memory:** an agent's per-project memory outranks neither of these; a project memory that still asks for trailers is wrong
