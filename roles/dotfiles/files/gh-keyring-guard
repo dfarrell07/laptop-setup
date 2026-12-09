@@ -1,0 +1,42 @@
+#!/bin/sh
+# gh-keyring-guard, installed as ~/.local/bin/gh: says so when a locked login keyring is why gh cannot work.
+# gh keeps its token in the keyring. When gnome-keyring crashes, D-Bus starts a locked replacement, and gh then hangs
+# on an unlock dialog nobody may see, or calls a good token invalid, which invites a needless `gh auth login`.
+# Anything else, including a check that fails, goes straight to the real gh.
+set -u
+real=/usr/bin/gh
+[ ! -x /usr/local/bin/gh ] || real=/usr/local/bin/gh
+
+# A token from the environment, and commands that read none (login is a way out), do not need the keyring.
+[ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}${GH_ENTERPRISE_TOKEN:-}${GITHUB_ENTERPRISE_TOKEN:-}" ] || exec "$real" "$@"
+case "${1:-}" in
+  ""|help|version|completion|config|alias|--help|--version) exec "$real" "$@" ;;
+  auth) case "${2:-}" in login|logout) exec "$real" "$@" ;; esac ;;
+  extension) case "${2:-}" in list) exec "$real" "$@" ;; esac ;;
+esac
+for arg in "$@"; do
+  [ "$arg" != --help ] || exec "$real" "$@"
+done
+
+# Reads only the lock flag, which raises no dialog. It may start the keyring service, as gh itself would.
+# gh uses the "login" collection, and the default one only where there is no "login".
+lock_flag() {
+  timeout 5 busctl --user get-property org.freedesktop.secrets \
+    "/org/freedesktop/secrets/$1" org.freedesktop.Secret.Collection Locked 2>/dev/null
+}
+locked=$(lock_flag collection/login) || locked=$(lock_flag aliases/default)
+[ "$locked" = "b true" ] || exec "$real" "$@"
+
+# A token in gh's own file (gh auth login --insecure-storage) works with the keyring locked.
+hosts="${GH_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/gh}/hosts.yml"
+! grep -Eqs '^[[:space:]]+oauth_token:' "$hosts" || exec "$real" "$@"
+
+echo "gh: the login keyring is locked (often after a gnome-keyring crash), so gh cannot read its token." >&2
+echo "gh: logging in again does not unlock it: do not run 'gh auth login'." >&2
+# Someone at a terminal can answer the dialog that the real gh raises.
+if [ -t 0 ] || [ -t 2 ]; then
+  exec "$real" "$@"
+fi
+echo "gh: agents: tell the owner now, and push from another machine until the keyring is unlocked." >&2
+echo "gh: to unlock, run 'gh auth status' in a terminal at the console and answer the dialog." >&2
+exit 1

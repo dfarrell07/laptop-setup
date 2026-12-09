@@ -46,6 +46,7 @@
     msg: >-
       gh not found or not authenticated: run 'make packages', then
       'gh auth login', before 'make repos'. Cloning will fail for private repos.
+      If gh says the login keyring is locked, unlock it instead of logging in.
   when: git_repos_gh_auth.rc != 0
 
 - name: Determine active categories for profile

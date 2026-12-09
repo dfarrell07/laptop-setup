@@ -596,7 +596,7 @@ syntax-check: .venv
 	$(VERIFY_AND_RUN) .venv/bin/ansible-playbook site.yml --syntax-check
 
 shellcheck:
-	shellcheck -S warning scripts/*.sh roles/claude/files/*.sh roles/common/files/*.sh roles/packages/files/*.sh roles/repos_dnf/files/*.sh .githooks/pre-commit .githooks/commit-msg .githooks/prepare-commit-msg .githooks/pre-push roles/dotfiles/files/git-template-* roles/dotfiles/files/vpn-stranded
+	shellcheck -S warning roles/dotfiles/files/gh-keyring-guard scripts/*.sh roles/claude/files/*.sh roles/common/files/*.sh roles/packages/files/*.sh roles/repos_dnf/files/*.sh .githooks/pre-commit .githooks/commit-msg .githooks/prepare-commit-msg .githooks/pre-push roles/dotfiles/files/git-template-* roles/dotfiles/files/vpn-stranded
 
 markdownlint:
 	@if [ -d node_modules ]; then npm run lint:markdown; \
@@ -614,6 +614,7 @@ test: shellcheck test-scripts test-poller test-fedora test-rocky test-debian tes
 # Run the hook tests and scripts/test-*.py suites.
 TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-logins.py' \
+	'.venv/bin/python3 -I scripts/test-gh-keyring-guard.py' \
 	'bash scripts/test-hooks-security.sh' \
 	'.venv/bin/python3 -I scripts/test-config-parser.py' \
 	'.venv/bin/python3 -I scripts/test-checkout-guard.py' \

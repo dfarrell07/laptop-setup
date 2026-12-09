@@ -304,6 +304,14 @@ from the keyring, so a few hundred parallel `gh` calls are enough at the default
 (`dbus-broker-nofile` smoke check); with linger the broker outlives a logout, so it applies from the next reboot. Agents that should outlive the session belong in tmux
 or in agent-getty (`agent_getty_pairs`), not in a terminal tab.
 
+## gh says the login keyring is locked
+
+`gh` keeps its token in the GNOME login keyring. If `gnome-keyring-daemon` crashes (`coredumpctl list`), D-Bus starts
+a replacement that is locked until someone types the login password; unlocking the swaylock screen does not do it.
+`~/.local/bin/gh` (dotfiles role) then fails at once for callers with no terminal, instead of hanging on the unlock
+dialog or calling the token invalid. Do not log in again. At the console, run `gh auth status` in a terminal and answer
+the dialog. Away from it, push from another machine. Jira's `acli` hangs for the same reason.
+
 ## Makefile refuses to run as root
 
 `ERROR: Do not run as root. Run make as your own user; targets that need root ask for your sudo password.` (`guard-not-root`): run
