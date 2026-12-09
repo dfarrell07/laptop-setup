@@ -162,6 +162,13 @@ class AgentConfigSyncTests(unittest.TestCase):
                                  'content': '{{ _agent_sync_fp.stdout }}', 'dest': str(out)}}]}])
         self.assertEqual(out.read_text().strip(), self.fingerprint(watch))
 
+    def test_baseline_forbids_ai_attribution_and_claude_policy_hides_it(self):
+        # an upstream maintainer asked for Assisted-by lines to go: every harness gets the text, Claude also the setting
+        baseline = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
+        self.assertIn('No AI attribution in commits or PR text', baseline)
+        policy = (ROOT / 'roles/claude/templates/settings-policy.json.j2').read_text()
+        self.assertIn('"attribution": {"commit": "", "pr": "", "sessionUrl": false}', policy)
+
     def test_parts_render_identically_in_ansible_and_the_sync(self):
         # Ansible's file lookup strips all trailing whitespace; the sync strips trailing newlines only
         for part in PARTS:

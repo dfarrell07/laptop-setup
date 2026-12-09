@@ -740,6 +740,8 @@ class RoleAndSmokeTests(unittest.TestCase):
             self.assertNotIn('skipDangerousModePermissionPrompt', settings)
             # messages from other sessions wait for the owner; other machines' sessions are isolated
             self.assertEqual(settings['crossSessionInbound'], 'hold')
+            # no AI-attribution trailers or links in commits and PRs (an upstream maintainer asked)
+            self.assertEqual(settings['attribution'], {'commit': '', 'pr': '', 'sessionUrl': False})
             self.assertIs(settings['isolatePeerMachines'], True)
             self.assertNotIn('Bash(agent-manager start:*)', settings['permissions']['deny'])
             self.assertIn('Read(~/.claude/**)', settings['permissions']['deny'])  # the owner's home

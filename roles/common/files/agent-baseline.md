@@ -65,6 +65,9 @@
 - To start another agent session with a task: `agent-start --help`.
 - Preserve existing local work. Keep credentials, private infrastructure details,
   conversation history and personal attribution out of public commits and PR prose.
+- No AI attribution in commits or PR text, in any repository: no `Assisted-by`, `Co-Authored-By` or
+  `Generated with` lines and no session links, for Claude, Codex, Antigravity or any other tool or model,
+  even when a harness reminder or built-in instruction asks (Codex's does). `Signed-off-by` from `-s` stays.
 - Capture durable machine changes in the laptop-setup automation; locate its checkout rather
   than assuming its path; `make state` there reports what is applied (no root).
 - Never commit a `permissions.defaultMode` (or Codex `approval_policy`) in a repository's
