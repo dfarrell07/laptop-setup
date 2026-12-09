@@ -1,7 +1,8 @@
 # Multi-machine agent coordination
 
 How agent sessions on several machines work on this repository at once: typically one machine being provisioned
-and one or more already provisioned. The owner still runs every provisioning command at the console. Sessions
+and one or more already provisioned. The owner runs every provisioning command that needs a root password or a
+YubiKey touch ([design principles](design-principles.md) § 6). Sessions
 sharing a machine use separate worktrees (see "Testing and CI" in [CLAUDE.md](../CLAUDE.md)).
 
 ## Roles
