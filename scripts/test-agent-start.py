@@ -3,6 +3,7 @@
 the session's environment, prompt delivery, naming, worktrees and trust, the cap and its lock, tampered state,
 list/status/stop/reap, the Linux and macOS start paths), its smoke check, and the machine facts the common role writes.
 Real Ansible engine, tmux and git; no host changes."""
+import fcntl
 import hashlib
 import json
 import os
@@ -982,6 +983,28 @@ class AgentStartTests(unittest.TestCase):
         self.assertIn('CLAUDE.md', refusal.stderr)
         self.assertEqual(self.sessions(), [])
         self.assertEqual(self.trusted(state), [str(src)])
+
+    def test_stop_waits_for_a_run_in_progress_before_withdrawing_trust(self):
+        state = self.trust_state()
+        data = self.work / 'data'
+        data.mkdir()
+        self.started(dir=data)
+        stopping = threading.Thread(target=self.start, args=('stop', 'claude-personal-data-t1'))
+        with open(self.state() / 'lock.flock', 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)  # what a run holds from reading trust to recording the session
+            stopping.start()
+            time.sleep(3)
+            self.assertEqual(self.trusted(state), [str(data)])
+        stopping.join(timeout=60)
+        self.assertEqual(self.trusted(state), [])
+
+    def test_a_home_reached_through_a_link_does_not_count_its_own_config_as_the_projects(self):
+        self.trust_state()
+        (self.home / '.claude').mkdir(exist_ok=True)  # the user's own, as on any machine with Claude
+        link = self.work / 'homelink'
+        link.symlink_to(self.home)
+        result = self.start(*self.run_args(dir=self.repo()), HOME=str(link))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_a_plain_folder_under_a_trusted_one_needs_nothing(self):
         state = self.trust_state()
