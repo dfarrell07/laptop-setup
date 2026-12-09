@@ -28,7 +28,11 @@ The dnf update set is `system_dnf_automatic_upgrade_type` (`default`: all update
 - RHEL CSB: IT applies OS updates (RHSM/Satellite), so dnf-automatic, the Flatpak timer and LVFS firmware are not set up.
   CSB Fedora gets them: IT's playbooks there update only their own package.
 - On CSB Fedora, IT's compliance run also uses dnf. If it starts while dnf-automatic holds the dnf lock it can fail once; the
-  bar then shows CSB FAIL until IT's next run (about four hours later).
+  bar then shows CSB FAIL until IT's next run (about four hours later). Two drop-ins make that rare: the timer keeps one
+  random delay across daemon-reloads (IT's run reloads every pass, and a reload used to re-roll the delay and start
+  dnf-automatic in the middle of IT's run), and dnf-automatic waits up to 15 minutes while `csb-cron.service` runs. The
+  reverse (IT's run starting inside dnf-automatic's run) is not guarded. To clear a stale CSB FAIL at once:
+  `sudo systemctl restart csb-cron.timer && sudo systemctl start csb-cron.service`.
 - With AIDE on, a dnf-automatic run that installed packages queues `aide-rebaseline.service`, which accepts the package
   changes into the baseline in the background (`journalctl -u aide-rebaseline`); an interrupted run retries before
   the next AIDE check or dnf run.

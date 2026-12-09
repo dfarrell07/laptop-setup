@@ -473,6 +473,32 @@ class AutoUpdateTests(unittest.TestCase):
                 self.assertEqual((d / 'rebaseline-pending').exists(), expect)
                 self.assertEqual((d / 'started').exists(), expect)
 
+    def test_dnf_automatic_waits_for_csb_cron_and_keeps_its_delay_across_reloads(self):
+        tasks = yaml.safe_load((ROOT / 'roles/system/tasks/dnf_automatic.yml').read_text())
+        block = next(t for t in tasks if t.get('name') == "Keep dnf-automatic off IT's csb-cron run")
+        self.assertIn('csb_detected | default(false) | bool', block['when'])
+        self.assertIn('not system_is_container', block['when'])
+        by_name = {t['name']: t for t in block['block']}
+        timer = by_name["Fix the dnf-automatic timer's random delay across daemon-reload"]['ansible.builtin.copy']
+        self.assertIn('[Timer]\nFixedRandomDelay=true', timer['content'])
+        self.assertRegex(timer['dest'], r"replace\('.service', '.timer'\) }}\.d/fixed-random-delay\.conf$")
+        hold = by_name['Hold dnf-automatic while csb-cron runs']['ansible.builtin.copy']
+        self.assertTrue(hold['dest'].endswith('_dnf_auto_svc }}.d/00-wait-for-csb-cron.conf'))
+        pre = next(l for l in hold['content'].splitlines() if l.startswith('ExecStartPre=-'))[len('ExecStartPre=-'):]
+        self.assertTrue(pre.startswith('/usr/bin/bash -c '))
+        self.assertNotRegex(pre.replace('$$', ''), r'\$')  # systemd would expand a single $
+        for state, waits in [('inactive', False), ('failed', False), ('activating', True), ('active', True),
+                             ('reloading', True), ('deactivating', True)]:
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as name:
+                d = Path(name)
+                stub(d, 'systemctl', f'echo {state}')
+                # one nap, then csb-cron is "done"
+                stub(d, 'sleep', f"touch {d}/slept; printf '#!/bin/sh\\necho inactive\\n' > {d}/systemctl")
+                cmd = pre.replace('$$', '$').replace('/usr/bin/bash', 'bash')
+                subprocess.run(cmd, shell=True, check=False, env=dict(os.environ, PATH=f'{d}:{os.environ["PATH"]}'),
+                               timeout=30)
+                self.assertEqual((d / 'slept').exists(), waits)
+
     def test_aide_rebaseline_service_installs_only_a_clean_update(self):
         unit = (ROOT / 'roles/system/files/aide-rebaseline.service').read_text().splitlines()
         self.assertIn('ConditionPathExists=|/var/lib/aide/rebaseline-pending', unit)
