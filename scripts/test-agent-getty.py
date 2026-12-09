@@ -7,6 +7,7 @@ from pathlib import Path
 import plistlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -240,6 +241,7 @@ class AgentGettyTests(unittest.TestCase):
         tmux_dir = Path(tempfile.mkdtemp(dir='/tmp'))
         self.addCleanup(shutil.rmtree, tmux_dir, True)
         env = dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}', TMUX_TMPDIR=str(tmux_dir), AGENT_GETTY_POLL='1',
+                   AGENT_GETTY_NET_WAIT='0',  # a runner without DNS must not wait 120 s per start (the DNS tests set it)
                    HOME=str(self.home), XDG_STATE_HOME=str(self.out / f'state-{fake}'),
                    CLAUDE_CONFIG_DIR='/leaked', ANTHROPIC_API_KEY='leaked')
         env.pop('TMUX', None)
@@ -686,6 +688,308 @@ class AgentGettyTests(unittest.TestCase):
         before = len(count.read_text().split())
         time.sleep(10)
         self.assertLessEqual(len(count.read_text().split()) - before, 6)
+
+    # --- finding: a wedged daemon pair, the network wait, a stale binary ---
+
+    CONNECTED = 'echo "✔ Connected · me"; '
+    # Connected, then (a dropped link, redrawn in place) Reconnecting for good
+    WEDGED = CONNECTED + 'sleep 5; printf "\\033[2J\\033[H"; echo "·|· Reconnecting · retrying in 1.7s"\n'
+
+    def health_env(self, fake, prompt, **extra):
+        env, log = self.script_env(fake, prompt)
+        env.update(AGENT_GETTY_HEALTH_AFTER='0', AGENT_GETTY_HEALTH_STEP='1', AGENT_GETTY_HEALTH_LIMIT='3',
+                   AGENT_GETTY_HEALTH_HOLD='21600', **extra)
+        logs = self.home / 'Library/Logs' if sys.platform == 'darwin' else self.out / f'state-{fake}/agent-getty'
+        return env, log, logs
+
+    def test_a_daemon_that_stays_not_connected_without_a_session_is_restarted(self):
+        env, log, logs = self.health_env('wedged', self.WEDGED)
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        _, err = proc.communicate(timeout=60)  # the run ends, so the service manager restarts the pair
+        self.assertEqual(proc.returncode, 1, err)
+        self.assertIn('claude-personal: no Connected line for', err)
+        self.assertIn('no session runs: restarting it', err)
+        self.assertIn('getty-claude-personal ended', err)
+        self.assertEqual(sum(1 for x in log.read_text().splitlines() if x.startswith('start')), 1)
+        self.assertTrue((logs / 'agent-getty-claude-personal.health-restart').exists())
+        daemon = int(Path(f'{log}.pid').read_text())
+        # the signal is sent before the run ends, but the daemon needs a moment to go
+        self.assertTrue(wait_for(lambda: subprocess.run(['kill', '-0', str(daemon)], capture_output=True).returncode != 0,
+                                 timeout=10))
+
+    def counting_tmux(self, fake):
+        """A tmux in front of the real one that appends a line to a file for each capture-pane."""
+        bindir = self.out / f'bin-{fake}'
+        count = self.out / f'captures-{fake}'
+        count.write_text('')
+        (bindir / 'tmux').write_text(f'#!/bin/bash\n[[ " $* " == *" capture-pane "* ]] && echo x >> {count}\n'
+                                     f'exec {shutil.which("tmux")} "$@"\n')
+        (bindir / 'tmux').chmod(0o755)
+        return lambda: len(count.read_text().split())
+
+    def test_a_daemon_that_stays_connected_is_left_alone(self):
+        env, log, logs = self.health_env('connected', self.CONNECTED + '\n')
+        captures = self.counting_tmux('connected')
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        self.assertTrue(wait_for(lambda: Path(f'{log}.pid').exists()))
+        time.sleep(2)  # the prompt watch has seen Connected and ended: only the health check captures from here
+        before = captures()
+        time.sleep(6)
+        self.assertGreaterEqual(captures() - before, 3, 'the health check never looked at the pane')
+        self.assertIsNone(proc.poll())
+        self.assertEqual(self.listing(env).splitlines()[0], 'claude-personal running')
+        proc.terminate()
+        _, err = proc.communicate(timeout=10)
+        self.assertNotIn('restarting it', err)
+        self.assertNotIn('no Connected line', err)
+
+    def test_a_daemon_that_is_not_connected_but_runs_a_session_is_only_marked(self):
+        # a session is the daemon's child: restarting would end it
+        env, log, logs = self.health_env('session', 'sleep 300 &\n' + self.WEDGED)
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        self.assertTrue(wait_for(lambda: 'claude-personal running (not connected)' in self.listing(env), timeout=40),
+                        self.listing(env))
+        self.assertIsNone(proc.poll())
+        self.assertFalse((logs / 'agent-getty-claude-personal.health-restart').exists())
+        proc.terminate()
+        _, err = proc.communicate(timeout=10)
+        self.assertIn('a session it started runs: not restarted', err)
+        self.assertFalse((logs / 'agent-getty-claude-personal.notconnected').exists())
+
+    def test_a_recent_health_restart_is_not_repeated(self):
+        # a Claude whose screen the status reader no longer understands would restart every 15 minutes
+        env, log, logs = self.health_env('hold', self.WEDGED)
+        logs.mkdir(parents=True, exist_ok=True)
+        (logs / 'agent-getty-claude-personal.health-restart').write_text('')
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        self.assertTrue(wait_for(lambda: 'claude-personal running (not connected)' in self.listing(env), timeout=40),
+                        self.listing(env))
+        self.assertIsNone(proc.poll())
+
+    def test_a_not_connected_daemon_on_a_sign_in_screen_is_left_to_its_owner(self):
+        env, log, logs = self.health_env('signinwedge', self.FIRST_RUN)
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        self.assertTrue(wait_for(lambda: Path(f'{log}.pid').exists()))
+        time.sleep(8)
+        self.assertIsNone(proc.poll())
+        self.assertIn('claude-personal running (needs sign-in)', self.listing(env))
+
+    def test_a_codex_pair_has_no_health_check(self):
+        # a screen that would restart a Claude pair, a limit of 1 s and no waiting: a Codex pair is not read at all
+        env, log = self.script_env('codexwedge', codex_body='echo "\u00b7|\u00b7 Reconnecting \u00b7 retrying in 1.7s"\n')
+        env.update(AGENT_GETTY_HEALTH_AFTER='0', AGENT_GETTY_HEALTH_STEP='1', AGENT_GETTY_HEALTH_LIMIT='1')
+        captures = self.counting_tmux('codexwedge')
+        proc = self.getty(env, 'run', 'codex-work')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'codex-work')
+        self.assertTrue(wait_for(lambda: Path(f'{log}.pid').exists()))
+        time.sleep(6)
+        self.assertIsNone(proc.poll())
+        self.assertEqual(captures(), 0)
+        self.assertIn('codex-work running', self.listing(env))
+        proc.terminate()
+        _, err = proc.communicate(timeout=10)
+        self.assertNotIn('no Connected line', err)
+
+    def test_a_suspend_does_not_count_as_time_not_connected(self):
+        # SECONDS keeps counting while the machine sleeps (here: the run is stopped for longer than the limit): the
+        # first look after it starts the clock again instead of finding 15 minutes gone
+        env, log, logs = self.health_env('suspend', self.WEDGED.replace('sleep 5', 'sleep 4'))
+        env['AGENT_GETTY_HEALTH_LIMIT'] = '6'
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+
+        def reconnecting():
+            pane = subprocess.run(['tmux', '-L', 'agent-getty-claude-personal', 'capture-pane', '-p', '-t',
+                                   '=getty-claude-personal:'], env=env, capture_output=True, text=True)
+            return 'Reconnecting' in pane.stdout
+        self.assertTrue(wait_for(reconnecting, timeout=30))
+        time.sleep(1.5)  # a look or two has seen it: the clock runs
+        os.kill(proc.pid, signal.SIGSTOP)
+        time.sleep(12)
+        os.kill(proc.pid, signal.SIGCONT)
+        _, err = proc.communicate(timeout=30)
+        self.assertIn('no session runs: restarting it', err)
+        # the clock ran its 6 s again after the wake, not the 13 s or more of the sleep and the looking before it
+        away = int(re.search(r'no Connected line for (\d+)s', err).group(1))
+        self.assertLessEqual(away, 10, err)
+
+    def fake_getent(self, env, fake, ready, hang=False):
+        bindir = self.out / f'bin-{fake}'
+        calls = self.out / f'getent-{fake}'
+        calls.write_text('')
+        # hang: a resolver that does not answer for 30 s (exec: the process the script started is the one that sleeps)
+        (bindir / 'getent').write_text(f'#!/bin/sh\necho "$*" >> {calls}\n' + ('exec sleep 30\n' if hang else f'[ -e {ready} ]\n'))
+        (bindir / 'getent').chmod(0o755)
+        return calls
+
+    def test_the_pair_waits_for_dns_before_it_starts(self):
+        env, log = self.script_env('dns', 'true\n')
+        env['AGENT_GETTY_NET_WAIT'] = '120'
+        ready = self.out / 'dns-ready'
+        ready.unlink(missing_ok=True)
+        calls = self.fake_getent(env, 'dns', ready)
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        self.assertTrue(wait_for(lambda: calls.read_text() != ''))
+        time.sleep(3)
+        self.assertFalse(log.exists(), 'started before DNS answered')
+        ready.write_text('')
+        self.assertTrue(wait_for(lambda: Path(f'{log}.pid').exists(), timeout=20))
+        self.assertIn('hosts api.anthropic.com', calls.read_text())
+        # the daemon is not a reason to ask again: an adopting run never waits
+        before = calls.read_text()
+        second = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, second)
+        time.sleep(2)
+        self.assertEqual(calls.read_text(), before)
+
+    def test_the_wait_for_dns_is_bounded(self):
+        env, log = self.script_env('dnsdown', 'true\n')
+        env['AGENT_GETTY_NET_WAIT'] = '3'
+        self.fake_getent(env, 'dnsdown', self.out / 'never-ready')
+        proc = self.getty(env, 'run', 'codex-work')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'codex-work')
+        begin = time.monotonic()
+        self.assertTrue(wait_for(lambda: Path(f'{log}.pid').exists(), timeout=20))
+        self.assertLess(time.monotonic() - begin, 15)
+        proc.terminate()
+        _, err = proc.communicate(timeout=10)
+        self.assertIn('DNS still does not answer after 3s; starting anyway', err)
+        self.assertIn('hosts chatgpt.com', (self.out / 'getent-dnsdown').read_text())
+
+    def test_a_resolver_that_hangs_does_not_outlast_the_bound(self):
+        env, log = self.script_env('dnshang', 'true\n')
+        env['AGENT_GETTY_NET_WAIT'] = '3'
+        self.fake_getent(env, 'dnshang', None, hang=True)
+        begin = time.monotonic()
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        self.assertTrue(wait_for(lambda: Path(f'{log}.pid').exists(), timeout=20))
+        self.assertLess(time.monotonic() - begin, 15)  # not the stub's 30 s
+        proc.terminate()
+        _, err = proc.communicate(timeout=10)
+        self.assertIn('DNS still does not answer after 3s; starting anyway', err)
+        self.assertNotIn('Terminated', err)
+
+    def test_a_stop_while_the_resolver_hangs_ends_the_wait_at_once(self):
+        env, log = self.script_env('dnshangstop', 'true\n')
+        env['AGENT_GETTY_NET_WAIT'] = '287'
+        calls = self.fake_getent(env, 'dnshangstop', None, hang=True)
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.assertTrue(wait_for(lambda: calls.read_text() != ''))
+        begin = time.monotonic()
+        proc.terminate()
+        proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 0)
+        self.assertLess(time.monotonic() - begin, 5)
+        self.assertFalse(log.exists())
+
+    def test_a_stop_during_the_dns_wait_ends_it_at_once(self):
+        env, log = self.script_env('dnsstop', 'true\n')
+        env['AGENT_GETTY_NET_WAIT'] = '287'
+        self.fake_getent(env, 'dnsstop', self.out / 'never-ready')
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        time.sleep(1.5)
+        begin = time.monotonic()
+        proc.terminate()
+        proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 0)
+        self.assertLess(time.monotonic() - begin, 5)
+
+    def stale_env(self, fake, prompt='true\n'):
+        env, log = self.script_env(fake, prompt)
+        bindir = self.out / f'bin-{fake}'
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        self.assertTrue(wait_for(lambda: Path(f'{log}.pid').exists()))
+        logs = self.home / 'Library/Logs' if sys.platform == 'darwin' else self.out / f'state-{fake}/agent-getty'
+        note = logs / 'agent-getty-claude-personal.claude'
+        self.assertTrue(wait_for(note.exists), 'the start did not note the claude it used')
+        return env, bindir, logs
+
+    def stale(self, env, pair='claude-personal', **extra):
+        return subprocess.run(['/bin/bash', str(self.out / 'agent-getty'), 'stale', pair], env=dict(env, **extra),
+                              capture_output=True, text=True).returncode
+
+    def relink(self, bindir, target):
+        link = bindir / 'claude'
+        link.unlink()
+        link.symlink_to(target)
+
+    def test_stale_means_idle_and_a_claude_that_is_another_file_than_the_daemons(self):
+        env, bindir, logs = self.stale_env('stale')
+        self.assertEqual(self.stale(env), 1)  # the same claude as at the start
+        # an update points the link at a new version's file, however old that file is
+        new = bindir / 'claude-2'
+        new.write_text('#!/bin/sh\n')
+        new.chmod(0o755)
+        old = time.time() - 86400
+        os.utime(new, (old, old))
+        self.relink(bindir, new)
+        self.assertEqual(self.stale(env), 0)
+        # named once: the next look finds the hold, so a link that keeps flipping restarts nothing every hour
+        self.assertEqual(self.stale(env), 1)
+        (logs / 'agent-getty-claude-personal.stale').unlink()
+        self.assertEqual(self.stale(env), 0)
+        # no daemon: nothing to restart; the manager and other harnesses are not for this
+        (logs / 'agent-getty-claude-personal.stale').unlink()
+        self.stop_server(env, 'claude-personal')
+        self.assertEqual(self.stale(env), 1)
+        self.assertEqual(self.stale(env, 'claude-manager'), 2)
+        self.assertEqual(self.stale(env, 'codex-work'), 2)
+
+    def test_a_relinked_or_touched_claude_with_the_same_target_is_not_stale(self):
+        # an updater or launcher that rewrites the link (or touches it) every run must not restart the pair
+        env, bindir, logs = self.stale_env('stalesame')
+        real = bindir / 'claude-real'
+        real.write_text((bindir / 'claude').read_text())
+        real.chmod(0o755)
+        # a link chain through a relative link: the resolved file is what is compared
+        (bindir / 'hop').symlink_to('claude-real')
+        (logs / 'agent-getty-claude-personal.claude').write_text(f'{os.path.realpath(real)}\n')
+        self.relink(bindir, bindir / 'hop')
+        self.assertEqual(self.stale(env), 1)
+        self.relink(bindir, 'claude-real')
+        self.assertEqual(self.stale(env), 1)
+        os.utime(bindir / 'claude', None, follow_symlinks=False)
+        self.assertEqual(self.stale(env), 1)
+
+    def test_a_daemon_with_no_note_of_its_claude_is_not_stale(self):
+        # started by an older script: nothing says which file it runs
+        env, bindir, logs = self.stale_env('stalenote')
+        (logs / 'agent-getty-claude-personal.claude').unlink()
+        self.relink(bindir, bindir / 'claude-missing')
+        self.assertEqual(self.stale(env), 1)
+
+    def test_a_daemon_with_a_session_is_never_stale(self):
+        env, bindir, logs = self.stale_env('stalebusy', 'sleep 300 &\n')
+        new = bindir / 'claude-2'
+        new.write_text('#!/bin/sh\n')
+        self.relink(bindir, new)
+        self.assertEqual(self.stale(env), 1)
+
+    def test_the_unit_stops_the_pairs_tmux_server_after_any_stop(self):
+        # a timed-out or SIGKILLed stop leaves the server and daemon (a scope outside the cgroup) for the next start to adopt
+        unit = (self.out / 'unit').read_text()
+        self.assertIn('ExecStopPost=-/usr/bin/tmux -L agent-getty-%i kill-server\n', unit)
 
     def test_unknown_pair_is_refused(self):
         env, _ = self.script_env('none')

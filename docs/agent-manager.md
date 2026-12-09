@@ -65,7 +65,10 @@ injected instruction can do small.
   seeded onboarding keys are not applied yet: `make apply CHUNK=agents`), it fails with "manager stuck: needs sign-in"
   instead, so the unit shows in `systemctl --user --failed`; `agent-getty ls` says `running (needs sign-in)` and the
   getty logs it at start. The
-  restart clears its context and picks up a Claude update. `agent-start-reap.timer` runs `agent-start reap
+  restart clears its context and picks up a Claude update. Each run also restarts a Claude daemon pair (not the manager)
+  that `agent-getty stale` names (only pairs listed plain `running`): no session it started runs and the `claude` on
+  `PATH`, links resolved, is another file than the one the daemon started with, so an idle pair picks up an update too; a
+  pair with a session is left for a later hour. `agent-start-reap.timer` runs `agent-start reap
   --ended-only` at 05:00 (macOS: `com.<user>.claude-agent-reap`): only sessions whose harness ended or whose pane is
   dead, never a finished one that may be waiting for the owner to confirm a push.
 - **Check:** `make verify CHUNK=agents` runs `agent-manager`: the unit runs, the pane lives and shows the `/rc` badge

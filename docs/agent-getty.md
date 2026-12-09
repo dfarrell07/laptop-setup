@@ -32,7 +32,11 @@ manager.
   pair's tmux session unless it runs (adopts it, never a second one), waits while it lives, and exits 1 when it
   ends, so the service manager restarts it; `attach <pair>`; `ls`; `needs-signin <claude pair>`. Run from ssh, cron or
   another shell, `ls` and `attach` default `TMUX_TMPDIR` on Linux to the unit's directory (`$XDG_RUNTIME_DIR/tmux`) when it
-  exists. `ls` shows `running (needs sign-in)` for a Claude pair whose pane sits on Claude's first-run, theme or login screen.
+  exists. `ls` shows `running (needs sign-in)` for a Claude pair whose pane sits on Claude's first-run, theme or login screen,
+  and `running (not connected)` for a Claude daemon that shows no Connected line for 15 minutes while a session it started runs.
+  `stale <claude pair>` exits 0 for a daemon with no session whose `claude` file (the link on `PATH` resolved, noted at its
+  start) is no longer the one on `PATH`, at most once per 6 hours (`AGENT_GETTY_STALE_HOLD`); a re-linked or touched link to
+  the same file is not a change, and a daemon without a note is never named.
 - Pairs and their accounts mirror the shell launchers: `claude-personal` (`cper`), `claude-personal2` (`cper2`),
   `codex-work` (`owork`), `codex-personal` (`oper`). Claude daemons get `--permission-mode` from `claude_default_mode`
   and the name `<host>-<pair>`; Claude's trust question for `agent_getty_dir` (default `~`) is answered, since that folder is
@@ -70,6 +74,22 @@ manager.
   `agent-getty-<pair>-daemon.log` in `~/Library/Logs` (macOS) or `~/.local/state/agent-getty` (Linux). It holds
   every status redraw, so past 5 MB (`AGENT_GETTY_LOG_MAX`) it moves to `<log>.1`, replacing the one before, at start
   and at each 15 s check.
+- **Health of a Claude daemon.** `answer_prompts` ends at the first Connected line (or after 10 minutes), and from then on
+  the run loop reads the daemon's screen every 5 minutes (one `capture-pane`; `AGENT_GETTY_HEALTH_AFTER`, `_STEP`, `_LIMIT`,
+  `_HOLD` seconds: 600, 300, 900, 21600). A daemon stuck on "Reconnecting", a login prompt or a screen the status reader
+  no longer understands is not Connected for 15 minutes in a row: when no session it started runs (no process below the
+  pane's, or in its process group; unreadable counts as running) the pair is restarted, with a log line, at most once per
+  6 hours (a Claude whose screen is no longer read would otherwise restart every 15 minutes); with a session running it is
+  only marked, and `ls` says `running (not connected)`. Time the machine spends suspended does not count (a gap far over
+  the step starts the clock again). A pane on a sign-in screen is left to the owner. Codex and agy daemons
+  have no screen the same program can read, so they are not checked; the manager's own check is `agent-manager upkeep`.
+- **Start order.** Before a start (not an adoption) `run` waits up to 120 s (`AGENT_GETTY_NET_WAIT`) for DNS to answer for the
+  harness's API host (`getent hosts`, or `dscacheutil` on macOS; no tool, no wait), then starts anyway: at boot, with linger,
+  the unit can come up before the network. The lookup runs in the background, so a resolver that hangs does not outlast
+  the 120 s, and a stop ends the wait at once.
+- **Stop.** The unit's `ExecStopPost=-/usr/bin/tmux -L agent-getty-%i kill-server` removes the pair's tmux server after any
+  stop, also a timed-out or killed one: it lives in a scope outside the unit's cgroup, and the next start would adopt it with
+  the old build. launchd has no such hook; the script's own stop trap does it there.
 - Replaces `claude_orchestrator_*` and `claude-orchestrator.service` (default off): the role removes the old unit.
 - `claude/manager` is a pair of its own kind: an interactive Claude session with Remote Control, in its own account
   home and folder, that starts agents for the owner. It answers no prompts. See [agent-manager](agent-manager.md).

@@ -19,6 +19,9 @@ Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
 # The shells' tmux socket directory (zshrc.j2), so agent-getty attach and ls from a shell find the daemon
 Environment=TMUX_TMPDIR=%t/tmux
 ExecStartPre=/usr/bin/mkdir -p -m 0700 %t/tmux
+# After any stop, a timed-out or SIGKILLed one too: the pair's tmux server and daemon live in a scope outside this cgroup, and
+# the next start would adopt them with the old build. No server is no error (the - prefix).
+ExecStopPost=-/usr/bin/tmux -L agent-getty-%i kill-server
 # Agent temp files on disk, not in the RAM-backed /tmp (roles/claude/tasks/agent_tmp.yml ages them); npm's compile
 # cache is a cache
 Environment=TMPDIR={{ _claude_agent_tmpdir }}
