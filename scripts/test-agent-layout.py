@@ -329,6 +329,13 @@ class PlacementTests(unittest.TestCase):
             self.assertLessEqual(daemon.due[1], time.monotonic())
             self.assertGreaterEqual(daemon.due[2], now + daemon.SETTLE - 0.05)
 
+    def test_a_title_event_right_after_a_viewer_appears_keeps_it_immediate(self):
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(al, "STATE_DIR", Path(d)):
+            daemon = al.Daemon(object())
+            daemon.event({"change": "new", "container": {"id": 1, "app_id": "foot", "name": "agent: s1"}})
+            daemon.event({"change": "title", "container": {"id": 1, "app_id": "foot", "name": "agent: s1"}})
+            self.assertLessEqual(daemon.due[1], time.monotonic())
+
     def test_the_pid_of_a_shell_that_has_exited_is_forgotten(self):
         layout = al.Layout.__new__(al.Layout)
         layout.proc_root, layout.shell_pids = "/nowhere", {10: "alpha", 11: "beta"}
@@ -846,7 +853,7 @@ class HeadlessSwayTests(unittest.TestCase):
         # as the sway template: windows agent-layout opens never take the keyboard
         config.write_text("output HEADLESS-1 resolution 1600x900\ndefault_border normal 2\n"
                           'no_focus [title="^agent: "]\n')
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("SWAYSOCK", "I3SOCK", "WAYLAND", "DISPLAY"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("SWAYSOCK", "I3SOCK", "WAYLAND", "DISPLAY", "TMUX"))}
         env.update(XDG_RUNTIME_DIR=str(self.run_dir), WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1",
                    WLR_RENDERER="pixman", HOME=str(self.home))
         self.sway = subprocess.Popen(["sway", "-c", str(config)], env=env, stdout=subprocess.DEVNULL,
@@ -1390,6 +1397,7 @@ class HeadlessSwayTests(unittest.TestCase):
         self.env["TMUX_TMPDIR"] = str(tmux_dir)  # a private default server, for the foot windows and for us
         patcher = unittest.mock.patch.dict(os.environ, {"TMUX_TMPDIR": str(tmux_dir)})
         patcher.start()
+        os.environ.pop("TMUX", None)  # an outer tmux's socket would win over TMUX_TMPDIR; patcher.stop restores it
         self.addCleanup(patcher.stop)
         self.addCleanup(lambda: subprocess.run(["tmux", "kill-server"], env=self.env, capture_output=True))
         self.msg("workspace number 1")
