@@ -208,7 +208,8 @@
 
     # With auditd running, journald's own audit socket reads the same netlink stream and copies every audit record into the
     # journal (a flood that evicts real logs and doubles what Splunk ingests from audit.log). auditd keeps /var/log/audit; the
-    # socket only feeds the journal. Not journald Audit=no: that leaves the socket enabled for the next journald restart.
+    # socket only feeds the journal. Not journald Audit=no: that setting switches kernel auditing itself on or off at journald start,
+    # which would fight auditd (journald.conf(5): disable this socket to stop collecting audit records).
     - name: Stop journald from copying audit records into the journal
       ansible.builtin.systemd:
         name: systemd-journald-audit.socket
