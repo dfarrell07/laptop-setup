@@ -898,3 +898,7 @@
 - name: Keyring recovery tool and watcher
   ansible.builtin.import_tasks: keyring.yml
   when: is_linux and not system_is_container
+
+- name: Unattended applies of main's low-risk chunks (opt-in)
+  ansible.builtin.include_tasks: auto_apply.yml
+  when: not system_is_container | default(false)
