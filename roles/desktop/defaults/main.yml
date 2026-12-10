@@ -329,6 +329,7 @@ desktop_macos_dock_autohide: true  # tiling-WM layout: the Dock stays out of the
 desktop_macos_terminal_shell_exit_action: 0
 desktop_macos_screenshot_dir: "{{ ansible_facts['user_dir'] }}/Pictures"  # Linux grim writes here too
 
+desktop_aerospace_backups_kept: 2  # copies of replaced aerospace.toml files kept beside it (backup: true); older ones are removed
 desktop_macos_tiling_wm: "{{ desktop_environment == 'aerospace' }}"
 # The sway/i3 bar on macOS: SketchyBar (packages_macos_source_builds) takes the menu bar's place at the top with the
 # AeroSpace workspaces and binding mode on the left and the i3status fields on the right (the desktop_bar_* colors and
