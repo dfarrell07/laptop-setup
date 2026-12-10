@@ -307,6 +307,42 @@ class PlacementTests(unittest.TestCase):
                 daemon.poll()
             self.assertEqual(daemon.seen, {"s1@5"})
 
+    def test_a_window_mapped_in_the_gap_of_a_reload_is_still_new(self):
+        """start() reads the tree after subscribing, so it may already hold a window whose "new" event is still to
+        come: that window was not there before the daemon, and is placed rather than baselined away."""
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(al, "STATE_DIR", Path(d)):
+            daemon = al.Daemon(object())
+            daemon.done = {5, 6}  # 5 existed before the daemon; 6 was in the first read
+            term = {"app_id": "foot", "name": "zsh", "pid": 1}
+            daemon.event({"change": "new", "container": dict(term, id=6)})
+            daemon.event({"change": "title", "container": dict(term, id=5)})
+            self.assertEqual(daemon.done, {5})
+            self.assertIn(6, daemon.due)
+            self.assertNotIn(5, daemon.due)
+
+    def test_a_viewer_agent_layout_opened_is_looked_at_at_once_a_terminal_after_the_quiet_time(self):
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(al, "STATE_DIR", Path(d)):
+            daemon = al.Daemon(object())
+            now = time.monotonic()
+            daemon.event({"change": "new", "container": {"id": 1, "app_id": "foot", "name": "agent: s1"}})
+            daemon.event({"change": "new", "container": {"id": 2, "app_id": "foot", "name": "zsh"}})
+            self.assertLessEqual(daemon.due[1], time.monotonic())
+            self.assertGreaterEqual(daemon.due[2], now + daemon.SETTLE - 0.05)
+
+    def test_the_pid_of_a_shell_that_has_exited_is_forgotten(self):
+        layout = al.Layout.__new__(al.Layout)
+        layout.proc_root, layout.shell_pids = "/nowhere", {10: "alpha", 11: "beta"}
+        with unittest.mock.patch.object(al, "read_procs", return_value={11: {"ppid": 1, "comm": "foot", "start": 1}}):
+            layout.scan_procs()
+        self.assertEqual(layout.shell_pids, {11: "beta"})
+
+    def test_the_poll_reads_neither_tree_nor_proc_when_no_session_is_new(self):
+        layout = al.Layout.__new__(al.Layout)
+        layout.config = dict(al.DEFAULTS, open_started=True)
+        layout.sessions, layout.attempts = {"s1": ("/r", 5)}, {}
+        layout.model = lambda: self.fail("a window-tree read and a /proc scan for nothing")
+        self.assertEqual(layout.new_sessions({"s1@5"}), {"s1@5"})
+
     def test_a_failed_viewer_spawn_is_retried_not_recorded_as_seen(self):
         layout = al.Layout.__new__(al.Layout)
         layout.config = dict(al.DEFAULTS, open_started=True)
@@ -649,6 +685,8 @@ elif name in ("osascript", "open"):
         json.dump(state, f)
 elif name == "aerospace" and args[0] == "list-windows":
     print(json.dumps(state["windows"]))
+elif name == "aerospace" and args[0] == "move-node-to-workspace" and state.get("move_fails"):
+    sys.exit("no such window")
 '''
 EVIL = 'x\'; do shell script "touch /tmp/p" --'
 
@@ -745,6 +783,20 @@ class MacTests(unittest.TestCase):
                           ["move-node-to-workspace", "--window-id", "102", "3"]])
         self.assertIn("ls-1: opened in Terminal, on workspace 3", out)
         self.assertIn("characters agent-layout does not pass", out)
+
+    def test_show_says_when_aerospace_could_not_place_the_window(self):
+        self.state["move_fails"] = True
+        self.save()
+        out = self.run_main("show", "ls")[1]
+        self.assertIn("ls-1: opened in Terminal (AeroSpace did not move it to workspace 3)", out)
+        self.assertNotIn(", on workspace", out)
+        del self.state["move_fails"]
+        self.save()
+        (self.bin / "aerospace").write_text("#!/bin/sh\nexit 1\n")  # AeroSpace not answering at all
+        out = self.run_main("show", "ls")[1]
+        self.assertIn("ls-1: opened in Terminal (not moved to workspace 3: AeroSpace did not answer)", out)
+        (self.bin / "aerospace").unlink()
+        self.assertIn("(not moved to workspace 3: AeroSpace not found)", self.run_main("show", "ls")[1])
 
     def test_show_again_does_not_duplicate_a_local_window(self):
         self.state["servers"]["default"]["clients"].append((501, "ls-1"))
@@ -1354,6 +1406,71 @@ class HeadlessSwayTests(unittest.TestCase):
                                                 for w in self.layout.model().windows.values())), "not seen as an agent")
         self.layout.tidy()
         self.assertIn("cw", str(self.shape()["1:alpha"]))
+
+    def focused_window(self):
+        return self.layout.model().focused
+
+    def test_show_hide_and_tidy_use_the_second_monitor_and_leave_the_focus_alone(self):
+        """Background <-> window for agent-start sessions with a project pinned to the second output."""
+        self.msg("create_output")
+        self.config.update(projects=[{"name": "alpha", "workspace": 3}], outputs={"3": "HEADLESS-2"}, open_started=True)
+        self.sessions(s1="alpha", s2="alpha")
+        self.msg("workspace number 1")
+        mine = self.window("mine")
+        self.assertEqual(self.focused_window(), mine)
+
+        def settled(*titles):
+            return self._until(lambda: sorted(self.shape().get("3:alpha", [])) == sorted(titles)), self.shape()
+        self.assertEqual(self.layout.show_viewer("s1"), 0)
+        self.assertTrue(*settled("agent: s1"))
+        self.assertEqual(self.outputs_of(), {"3:alpha": "HEADLESS-2"})
+        self.assertEqual((self.focused_window(), self.visible()), (mine, ["1"]))  # where the user was
+        self.assertEqual(self.layout.hide_viewer("s1"), 0)
+        self.assertTrue(self._until(lambda: "3:alpha" not in self.shape()), self.shape())
+        self.assertEqual(self.focused_window(), mine)
+        self.layout.tidy()  # s2 gets a viewer; s1, hidden on purpose, does not
+        self.assertTrue(self._until(lambda: self.viewer_ids("s2")))
+        self.layout.tidy()  # a second pass places it
+        self.assertTrue(*settled("agent: s2"))
+        self.assertEqual(self.outputs_of(), {"3:alpha": "HEADLESS-2"})
+        self.assertEqual(self.viewer_ids("s1"), [])
+        self.assertEqual(self.layout.show_viewer("s1"), 0)
+        self.assertTrue(*settled("agent: s1", "agent: s2"))
+        self.assertEqual((self.focused_window(), self.visible()), (mine, ["1"]))
+
+    @unittest.skipUnless(shutil.which("tmux"), "needs tmux")
+    def test_a_cw_session_moves_between_background_and_a_window_on_the_second_monitor(self):
+        tmux_dir = self.dir / "t"
+        tmux_dir.mkdir()
+        self.env["TMUX_TMPDIR"] = str(tmux_dir)  # a private default server, for the foot windows and for us
+        self.addCleanup(lambda: subprocess.run(["tmux", "kill-server"], env=self.env, capture_output=True))
+        self.msg("create_output")
+        self.config.update(projects=[{"name": "alpha", "workspace": 3}], outputs={"3": "HEADLESS-2"})
+        self.start_daemon()
+        self.msg("workspace number 1")
+        mine = self.window("mine")
+        tmux = ["tmux", "-f", "/dev/null"]
+        # the background: the agent runs in a detached tmux session, as after `cw` and C-b d
+        subprocess.run(tmux + ["new-session", "-d", "-s", "work-alpha", "-c", str(self.home / "src/alpha"),
+                               f"{self.home}/bin/claude 3600"], env=self.env, check=True)
+        time.sleep(1.5)
+        self.assertNotIn("3:alpha", self.shape())  # no window: nothing placed
+        for title in ("cw1", "cw2"):  # window <- background, twice: `tmux attach` in a new terminal
+            self.procs = getattr(self, "procs", [])
+            self.procs.append(subprocess.Popen(
+                ["foot", "-T", title, *tmux, "attach", "-t", "work-alpha"], env=self.env, start_new_session=True,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            self.assertTrue(self._until(lambda: title in str(self.shape().get("3:alpha"))), self.shape())
+            self.assertEqual(self.outputs_of(), {"3:alpha": "HEADLESS-2"})
+            self.assertEqual(self.focused_window(), self.find(title))  # the terminal the user typed in keeps focus
+            # window -> background: detach; the terminal ends, the session and its agent do not
+            subprocess.run(tmux + ["detach-client", "-s", "work-alpha"], env=self.env, check=True)
+            self.assertTrue(self._until(lambda: not self.find(title)), self.shape())
+            self.assertEqual(subprocess.run(tmux + ["has-session", "-t", "work-alpha"], env=self.env).returncode, 0)
+            # the workspace the view followed to stays, empty, while it is shown; its output rule outlives it either way
+            self.assertTrue(self._until(lambda: not self.shape().get("3:alpha")), self.shape())
+        self.assertTrue(self.find("mine"))
+        self.assertEqual(mine, self.find("mine"))
 
     def test_a_viewer_of_a_session_outside_every_project_gets_a_workspace(self):
         self.sessions(s1=None)

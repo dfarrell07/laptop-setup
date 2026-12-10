@@ -599,6 +599,8 @@ class Layout:
     def scan_procs(self):
         self.procs, self.procs_at = read_procs(self.proc_root), time.monotonic()
         self.tmux_cache = None
+        # a shell that has exited is forgotten, so its pid reused by another terminal is not taken for ours
+        self.shell_pids = {p: n for p, n in self.shell_pids.items() if p in self.procs}
 
     def has_agent(self, pid):
         """Whether an agent runs below a window's process, from a fresh /proc scan alone (no tree read)."""
@@ -878,11 +880,12 @@ class Layout:
         A viewer Daniel closes is not reopened: only `tidy` or `show` opens one again. A viewer that did not start
         stays out of the set, so the next poll retries it: MAX_TRIES times in all, the first failure logged."""
         failed = set()
-        if self.config["open_started"]:
+        pending = [n for n in self.sessions if self.session_key(n) not in seen]
+        if self.config["open_started"] and pending:  # the poll every 5 s reads the tree and /proc only for news
             shown = self.shown_sessions(self.model())
-            for name in self.sessions:
+            for name in pending:
                 key = self.session_key(name)
-                if key in seen or name in shown:
+                if name in shown:
                     continue
                 tries = self.attempts.get(key, 0)
                 if self.open_viewer(name, quiet=tries > 0):
@@ -1125,6 +1128,10 @@ class Daemon:
         cid, change = con.get("id"), event.get("change")
         if cid is None:
             return
+        if change == "new":
+            # only a window mapped after we subscribed brings this event, so one that start() already saw (mapped in
+            # the gap of a reload) is new to us: look at it, instead of leaving it where it landed
+            self.done.discard(cid)
         if change == "close":
             self.done.discard(cid)
             self.due.pop(cid, None)
@@ -1155,6 +1162,8 @@ class Daemon:
                     due = max(due, last + self.MUTE)
                 elif looks >= self.CHATTY:
                     del self.quiet[cid]  # an agent started in a muted window: look at it now
+                if change == "new" and title.startswith(VIEWER):
+                    due = now  # ours, titled at birth: place it before it has been on the wrong workspace for long
                 self.due[cid] = due
 
     def agent_started(self, cid, pid, now):
@@ -1418,13 +1427,19 @@ def show(config, project):
             rc = 1
             continue
         where = ""
+        if ws and not aero:
+            where = f" (not moved to workspace {ws}: AeroSpace not found)"
+        elif aero and before is None:
+            where = f" (not moved to workspace {ws}: AeroSpace did not answer)"
+        elif aero:
+            where = f" (not moved to workspace {ws}: AeroSpace saw no new window)"
         for _ in range(25 if before is not None else 0):  # the window appears a moment after open returns
             time.sleep(0.2)
             new = (aerospace_windows(aero, app) or set()) - before
             if new:
                 moved = subprocess.run([aero, "move-node-to-workspace", "--window-id", str(max(new)), str(ws)],
                                        capture_output=True, timeout=5).returncode == 0
-                where = f", on workspace {ws}" if moved else ""
+                where = f", on workspace {ws}" if moved else f" (AeroSpace did not move it to workspace {ws})"
                 break
         print(f"{name}: opened in {app}{where}")
     return rc
