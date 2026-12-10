@@ -802,6 +802,49 @@ class SmokeTests(unittest.TestCase):
             self.assertEqual(run(ONLY=',other,'), '')
             self.assertEqual(run(ONLY=',agent-tmp,').split()[1], 'PASS')
 
+    def test_auto_apply_check_reports_setup_and_the_last_run(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('# The opt-in unattended apply (roles/dotfiles/files/laptop-auto-apply.sh)')
+        end = source.index('unset _auto_apply\n', start)
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            tools = only_tools(home / 'bin', 'find', 'head')
+            (tools / 'systemctl').write_text('#!/bin/sh\nexit "$TIMER_RC"\n')
+            (tools / 'systemctl').chmod(0o755)
+            base = home / '.config/laptop-setup/auto-apply'
+
+            def run(enabled='yes', linux=True, uid0=False, **env):
+                prelude = (f'record() {{ printf "%s %s %s\\n" "$1" "$2" "${{3:-}}"; }}; IS_LINUX={str(linux).lower()}; '
+                           f'CONTAINER=; SYSTEM_ONLY=false; _auto_apply={enabled}; ' + ('FAKE_EUID=0; ' if uid0 else ''))
+                result = subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c', prelude + '\n' + source[start:end].replace(
+                                            '"$EUID"', '"${FAKE_EUID:-$EUID}"')],
+                                        env=dict(os.environ, HOME=directory, PATH=str(tools), SUDO_USER='u',
+                                                 **dict({'TIMER_RC': '0'}, **env)), capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.strip()
+
+            self.assertEqual(run(enabled='no'), 'auto-apply PASS auto_apply_enabled is off')
+            self.assertIn('auto-apply WARN the unattended apply is not set up', run())
+            base.mkdir(parents=True)
+            (base / 'auto-apply.conf').write_text('checkout=/x\n')
+            (home / '.local/bin').mkdir(parents=True)
+            (home / '.local/bin/laptop-auto-apply').write_text('#!/bin/sh\n')
+            (home / '.local/bin/laptop-auto-apply').chmod(0o755)
+            self.assertIn('not set up', run(TIMER_RC='1'))
+            self.assertIn('not set up', run(linux=False))
+            self.assertEqual(run(), 'auto-apply PASS has not run yet')
+            (base / 'status').write_text('ok 2026-12-10T00:00:00Z abc applied: dotfiles\n')
+            self.assertEqual(run(), 'auto-apply PASS')
+            (base / 'status').write_text('failed 2026-12-10T00:00:00Z abc apply failed: dotfiles\n')
+            self.assertIn('auto-apply FAIL failed 2026-12-10', run())
+            (base / 'status').write_text('error 2026-12-10T00:00:00Z abc make pull failed\n')
+            self.assertIn('auto-apply FAIL error', run())
+            self.assertEqual(run(LAPTOP_AUTO_APPLY_RUNNING='1'), 'auto-apply PASS checked from within its own run')
+            self.assertEqual(run(uid0=True).split()[1], 'SKIP')
+            old = time.time() - 3 * 86400
+            os.utime(base / 'status', (old, old))
+            self.assertIn('auto-apply WARN no run in two days: error', run())
+
     def test_macos_remote_access_needs_the_key_policy_and_mosh_firewall_rule(self):
         """Remote Login never counts as fine without the key-only policy; it waits for authorized_keys."""
         source = (ROOT / 'scripts/smoke-test.sh').read_text()

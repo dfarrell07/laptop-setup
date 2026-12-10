@@ -4,20 +4,24 @@
 # Opt-in (auto_apply_enabled): keeps the main laptop-setup checkout on origin/main and applies the low-risk chunks
 # that main changed, so no-sudo applies do not wait on someone remembering them. A user timer (launchd agent on
 # macOS) runs it every few hours, never with a terminal:
-#   1. take a lock; skip, with the reason logged, when the checkout is not the main worktree on main tracking
-#      origin/main over HTTPS, has tracked changes or files the Ansible wrapper would refuse, or another
-#      make pull, Ansible or vault run is active
-#   2. make pull (fast-forward only); HEAD must then equal origin/main: local commits are never applied
+#   1. take a lock; skip, with the reason logged, when the checkout is not the main worktree on main tracking the
+#      expected origin URL, has tracked changes or files the Ansible wrapper would refuse, or another make pull,
+#      Ansible or vault run is active
+#   2. git fetch origin main; HEAD must be an ancestor of origin/main before any code from the checkout runs, and
+#      equal to it after make pull (fast-forward only): local commits are never applied
 #   3. make state JSON=1; each DIRTY or PENDING chunk on the allowlist gets
-#      make apply CHUNK=x NOKEY=1 NOSUDO=1 (no vault key, no sudo), then make verify CHUNK=x
-# A chunk is tried at most once per commit and config.yml, so a check an apply cannot fix does not repeat it.
+#      make apply CHUNK=x NOKEY=1 NOSUDO=1 (no vault key, no sudo), then make verify CHUNK=x, each after
+#      checking again that the checkout has not moved and nothing else started
+# A chunk is tried at most once per commit and config.yml; a failed try is reported until main or config.yml
+# changes, and retried after a day (a timed-out try is not recorded, so the next run retries it).
 # Unlike laptop-agent-config-sync this runs code fetched from main (docs/auto-updates.md weighs that).
 #
 # Files, in ~/.config/laptop-setup/auto-apply (Claude sessions cannot write there):
-#   auto-apply.conf  checkout=<main worktree>, chunks=<allowlist> (written by the dotfiles role)
-#   status           one line: ok|failed|skipped|error <UTC time> <HEAD> <detail>
-#   attempted        "<chunk> <HEAD> <config.yml blob>" per chunk last applied
-#   lock
+#   auto-apply.conf  checkout=<main worktree>, origin=<expected origin URL>, chunks=<allowlist> (from the dotfiles role)
+#   status           one line: ok|failed|skipped|error <UTC time> <HEAD> <detail> (the last finished run; a run that
+#                    finds the lock held changes nothing)
+#   attempted        "<chunk> <HEAD> <config.yml blob> <ok|failed|verify-failed> <epoch>" per chunk last tried
+#   lock             a directory holding the owner's token
 # Each apply's output: ${XDG_STATE_HOME:-~/.local/state}/laptop-setup/auto-apply/<chunk>.log (last run only).
 set -u
 umask 077
@@ -31,7 +35,9 @@ attempted="$base/attempted"
 # Chunks that may ever run unattended: low risk, no terminal confirmation, nothing that needs a key touch to work
 # (repos and ssh_client clone or pin over SSH). auto_apply_chunks picks from these.
 permitted=" dotfiles agents desktop packages distrobox "
-apply_timeout="${LAPTOP_AUTO_APPLY_TIMEOUT:-3600}"
+apply_timeout="${LAPTOP_AUTO_APPLY_TIMEOUT:-3600}"     # each make apply
+step_timeout="${LAPTOP_AUTO_APPLY_STEP_TIMEOUT:-900}"  # git fetch, make pull, make state, each make verify
+retry_after="${LAPTOP_AUTO_APPLY_RETRY_AFTER:-86400}"  # seconds before a failed chunk is tried again at one commit
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 log() { printf '%s laptop-auto-apply: %s\n' "$(now)" "$*"; }
@@ -47,25 +53,49 @@ finish() { # state detail: log, record and exit (0 for ok and skipped)
   write_status "$1" "$2"
   case "$1" in ok|skipped) exit 0 ;; *) exit 1 ;; esac
 }
+# Runs a command with a time limit: GNU timeout (Linux, Homebrew coreutils) kills its process group; perl's alarm,
+# the macOS fallback, ends the command itself
+limited() { # seconds command...
+  local seconds=$1
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$seconds" "$@"
+  elif [ -x /usr/bin/perl ]; then
+    /usr/bin/perl -e 'alarm shift; exec @ARGV or exit 127' "$seconds" "$@"
+  else
+    "$@"
+  fi
+}
+timed_out() { case "$1" in 124|137|142) return 0 ;; *) return 1 ;; esac; }
 
-# Nothing here may wait for a person: no terminal, no pagers, no credential or sudo prompts.
+# Nothing here may wait for a person: no terminal, no pagers, no credential or sudo prompts, no stalled transfer.
 exec < /dev/null
 export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false SSH_ASKPASS=/bin/false SUDO_ASKPASS=/bin/false GIT_PAGER=cat PAGER=cat
+export GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
+# Marks the run: the dotfiles role then leaves this job's own launchd registration alone (a bootout would end the
+# run), and the auto-apply smoke check does not judge the run in progress by the last one
+export LAPTOP_AUTO_APPLY_RUNNING=1
 unset NOKEY NOSUDO CHUNK
 
 [ -d "$base" ] || { log "no $base: turn on auto_apply_enabled and run make apply CHUNK=dotfiles NOSUDO=1"; exit 1; }
 conf="$base/auto-apply.conf"
 [ -f "$conf" ] || finish error "no $conf; run make apply CHUNK=dotfiles NOSUDO=1"
-checkout='' chunks=''
+checkout='' chunks='' origin_want=''
 while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in
     ''|'#'*) ;;
     checkout=*) checkout=${line#checkout=} ;;
+    origin=*) origin_want=${line#origin=} ;;
     chunks=*) chunks=${line#chunks=} ;;
     *) finish error "unknown line in auto-apply.conf: $line" ;;
   esac
 done < "$conf"
 case "$checkout" in /*) ;; *) finish error "auto-apply.conf checkout must be an absolute path" ;; esac
+# An SSH remote would wait for a security key touch on fetch
+case "$origin_want" in
+  https://*|file:///*) ;;
+  *) finish error "auto-apply.conf origin must be an https:// or file:/// URL" ;;
+esac
 [ -n "$chunks" ] || finish error "auto-apply.conf lists no chunks"
 for chunk in $chunks; do
   case "$permitted" in
@@ -74,18 +104,32 @@ for chunk in $chunks; do
   esac
 done
 
+# The lock directory holds this run's token: only the holder removes it, and a holder that died (no sign of life for
+# six hours, longer than any one step) is replaced
 lock="$base/lock"
-if ! mkdir "$lock" 2>/dev/null; then
-  # A lock older than the longest run (every apply timing out) is from a run that died
-  if [ -n "$(find "$lock" -maxdepth 0 -mmin +360 2>/dev/null)" ]; then
-    rmdir "$lock" && mkdir "$lock" || finish skipped "cannot take $lock"
+token="$$ $(now)"
+take_lock() { mkdir "$lock" 2>/dev/null && printf '%s\n' "$token" > "$lock/owner"; }
+alive() { touch "$lock/owner" 2>/dev/null || true; }
+release_lock() {
+  [ "$(cat "$lock/owner" 2>/dev/null)" = "$token" ] || return 0
+  rm -f "$lock/owner"
+  rmdir "$lock" 2>/dev/null || true
+}
+if ! take_lock; then
+  stamp="$lock/owner"
+  [ -f "$stamp" ] || stamp=$lock
+  if [ -n "$(find "$stamp" -maxdepth 0 -mmin +360 2>/dev/null)" ]; then
+    log "replacing the lock of a run that stopped: $(cat "$lock/owner" 2>/dev/null || echo unknown)"
+    rm -f "$lock/owner"
+    rmdir "$lock" 2>/dev/null
+    take_lock || { log "skipped: another run took $lock"; exit 0; }
   else
     log "skipped: another run holds $lock"
     exit 0
   fi
 fi
-trap 'rmdir "$lock" 2>/dev/null || true' EXIT
-trap 'exit 1' INT TERM HUP
+trap 'release_lock' EXIT
+trap 'finish error "stopped by a signal"' INT TERM HUP
 
 cd "$checkout" 2>/dev/null || finish error "cannot enter $checkout"
 git_dir=$(git rev-parse --path-format=absolute --git-dir 2>/dev/null) || finish error "$checkout is not a git checkout"
@@ -99,39 +143,59 @@ branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null)
 [ "$branch" = main ] || finish skipped "checkout is on ${branch:-a detached HEAD}, not main"
 upstream=$(git rev-parse --abbrev-ref '@{u}' 2>/dev/null)
 [ "$upstream" = origin/main ] || finish skipped "main tracks ${upstream:-nothing}, not origin/main"
-# An SSH remote would wait for a security key touch on fetch
+url_key() { local url=${1%/}; printf '%s' "${url%.git}"; }
 url=$(git remote get-url origin 2>/dev/null)
-case "$url" in
-  https://*|file://*) ;;
-  *) finish skipped "origin is not an HTTPS URL (a fetch over SSH can wait on a key touch)" ;;
-esac
+[ "$(url_key "$url")" = "$(url_key "$origin_want")" ] || finish skipped "origin is ${url:-unset}, not $origin_want"
 
-# The checks the Ansible wrapper makes (scripts/verify-ansible-args.sh): without a terminal it refuses tracked changes,
-# untracked files and ignored files outside its allowlist, so skip here with the reason instead of failing there.
-checkout_clean() {
-  local tracked untracked refused rc
+# git only: what a fetch and the ancestry check need
+git_clean() {
+  local tracked untracked
   tracked=$(git status --porcelain --untracked-files=no 2>/dev/null | cut -c4- | head -n 5)
   [ -z "$tracked" ] || { echo "tracked changes: $(printf '%s' "$tracked" | tr '\n' ' ')"; return 1; }
   untracked=$(git ls-files --others --exclude-standard 2>/dev/null | head -n 5)
   [ -z "$untracked" ] || { echo "untracked files: $(printf '%s' "$untracked" | tr '\n' ' ')"; return 1; }
+}
+# The checks the Ansible wrapper makes (scripts/verify-ansible-args.sh): without a terminal it refuses tracked changes,
+# untracked files and ignored files outside its allowlist, so skip here with the reason instead of failing there.
+# Runs the checkout's parse-config.py: only once HEAD is known to be on origin/main.
+checkout_clean() {
+  local refused rc
+  git_clean || return 1
   refused=$(.venv/bin/python3 -I -S scripts/parse-config.py --vars-files --mode provision --remove-bytecode \
     --inventory "$checkout/inventory" 2>&1) && rc=0 || rc=$?
   [ "$rc" -eq 0 ] || { echo "files the Ansible wrapper refuses: $(printf '%s' "$refused" | head -n 5 | tr '\n' ' ')"; return 1; }
 }
-if ! reason=$(checkout_clean); then finish skipped "$reason"; fi
-
 # Another provisioning, pull or vault run in any checkout of this user (syntax checks and task listings aside)
-busy=$(ps -U "$(id -u)" -o command= 2>/dev/null \
-  | grep -E '(ansible-playbook|ansible-vault|verify-ansible-args\.sh|scripts/pull\.sh|vault-shared\.sh)' \
-  | grep -Ev -- '--syntax-check|--list-tasks|--list-hosts|--list-tags|grep -E' | head -n 1)
-[ -z "$busy" ] || finish skipped "another run is active: ${busy:0:120}"
+not_busy() {
+  local busy
+  busy=$(ps -U "$(id -u)" -o command= 2>/dev/null \
+    | grep -E '(ansible-playbook|ansible-vault|verify-ansible-args\.sh|scripts/pull\.sh|vault-shared\.sh)' \
+    | grep -Ev -- '--syntax-check|--list-tasks|--list-hosts|--list-tags|grep -E' | head -n 1)
+  [ -z "$busy" ] || { echo "another run is active: ${busy:0:120}"; return 1; }
+}
 
-log "pulling $checkout (main at $head_sha)"
-if ! pull_out=$(make --no-print-directory pull 2>&1); then
-  printf '%s\n' "$pull_out"
+if ! reason=$(git_clean); then finish skipped "$reason"; fi
+log "fetching origin main (main at $head_sha)"
+fetch_out=$(limited "$step_timeout" git fetch -q --no-tags origin main 2>&1)
+rc=$?
+if [ "$rc" -ne 0 ]; then
+  timed_out "$rc" && finish error "git fetch origin main timed out after ${step_timeout}s"
+  finish error "git fetch origin main failed: $(printf '%s' "$fetch_out" | tail -n 1)"
+fi
+# Before anything from the checkout runs (parse-config.py, make pull): it must be code that was on origin/main
+git merge-base --is-ancestor HEAD refs/remotes/origin/main 2>/dev/null \
+  || finish skipped "main has local commits not on origin/main"
+if ! reason=$(checkout_clean); then finish skipped "$reason"; fi
+if ! reason=$(not_busy); then finish skipped "$reason"; fi
+
+log "pulling $checkout"
+pull_out=$(limited "$step_timeout" make --no-print-directory pull 2>&1)
+rc=$?
+[ -z "$pull_out" ] || printf '%s\n' "$pull_out"
+if [ "$rc" -ne 0 ]; then
+  timed_out "$rc" && finish error "make pull timed out after ${step_timeout}s"
   finish error "make pull failed: $(printf '%s' "$pull_out" | tail -n 1)"
 fi
-[ -z "$pull_out" ] || printf '%s\n' "$pull_out"
 head=$(git rev-parse HEAD) || finish error "cannot read HEAD"
 head_sha=${head%"${head#????????}"}
 # Only reviewed, CI-checked main: never local commits that are not on origin/main
@@ -140,9 +204,22 @@ head_sha=${head%"${head#????????}"}
 if ! reason=$(checkout_clean); then finish skipped "after the pull: $reason"; fi
 config_blob=$(git hash-object --no-filters config.yml 2>/dev/null || echo none)
 
+# Before each apply and verify: still main at the same commit, clean, and nothing else started meanwhile
+unchanged() {
+  local now_branch
+  now_branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null)
+  [ "$now_branch" = main ] || { echo "the checkout moved to ${now_branch:-a detached HEAD}"; return 1; }
+  [ "$(git rev-parse HEAD 2>/dev/null)" = "$head" ] || { echo "HEAD moved from $head_sha"; return 1; }
+  checkout_clean && not_busy
+}
+
 mkdir -p "$out_dir" || finish error "cannot create $out_dir"
 state_json="$out_dir/state.json"
-if ! make --no-print-directory state JSON=1 > "$state_json" 2> "$out_dir/state.err"; then
+alive
+limited "$step_timeout" make --no-print-directory state JSON=1 > "$state_json" 2> "$out_dir/state.err"
+rc=$?
+if [ "$rc" -ne 0 ]; then
+  timed_out "$rc" && finish error "make state timed out after ${step_timeout}s"
   finish error "make state failed: $(tail -n 1 "$out_dir/state.err")"
 fi
 # "<chunk> <state> <number of checks>" for every chunk
@@ -152,40 +229,69 @@ for row in json.load(open(sys.argv[1], encoding="utf-8"))["chunks"]:
     print(row["name"], row["state"], len(row.get("checks") or {}))
 ' "$state_json") || finish error "cannot read make state JSON"
 
-applied='' failed='' verify_failed='' retried='' due=0
+# The last try of a chunk at this commit and config.yml: "<result> <epoch>", or nothing
+last_try() { [ -f "$attempted" ] && awk -v c="$1" -v h="$head" -v b="$config_blob" '$1 == c && $2 == h && $3 == b { print $4, $5; exit }' "$attempted"; }
+record() { # chunk result
+  { [ -f "$attempted" ] && awk -v c="$1" '$1 != c' "$attempted"; printf '%s %s %s %s %s\n' "$1" "$head" "$config_blob" "$2" "$(date +%s)"; } \
+    > "$attempted.tmp" && mv -f "$attempted.tmp" "$attempted"
+}
+
+applied='' failed='' verify_failed='' failed_before='' retried='' stopped='' due=0
 for chunk in $chunks; do
   row=$(printf '%s\n' "$rows" | grep -E "^$chunk " | head -n 1)
+  # shellcheck disable=SC2086  # split "<chunk> <state> <checks>" into fields
   set -- $row
   state=${2:-missing} checks=${3:-0}
   case "$state" in DIRTY|PENDING) ;; *) continue ;; esac
   due=$((due + 1))
-  key="$chunk $head $config_blob"
-  if [ -f "$attempted" ] && grep -qxF -e "$key" "$attempted"; then
-    log "$chunk is $state but was applied at this commit and config.yml already; skipping it until either changes"
-    retried="$retried $chunk"
-    continue
-  fi
+  # shellcheck disable=SC2046  # "<result> <epoch>" into fields
+  set -- $(last_try "$chunk")
+  case "${1:-}" in
+    ok)
+      log "$chunk is $state but was applied at this commit and config.yml already; skipping it until either changes"
+      retried="$retried $chunk"
+      continue ;;
+    failed|verify-failed)
+      if [ $(( $(date +%s) - ${2:-0} )) -lt "$retry_after" ]; then
+        log "$chunk: its last try at this commit and config.yml failed ($1); see $out_dir/$chunk.log"
+        failed_before="$failed_before $chunk"
+        continue
+      fi ;;
+  esac
+  if ! reason=$(unchanged); then stopped="before applying $chunk: $reason"; break; fi
+  alive
   log "$chunk is $state: make apply CHUNK=$chunk NOKEY=1 NOSUDO=1 (output: $out_dir/$chunk.log)"
-  runner=''
-  command -v timeout >/dev/null 2>&1 && runner="timeout $apply_timeout"
-  $runner make --no-print-directory apply CHUNK="$chunk" NOKEY=1 NOSUDO=1 QUIET=1 > "$out_dir/$chunk.log" 2>&1
+  limited "$apply_timeout" make --no-print-directory apply CHUNK="$chunk" NOKEY=1 NOSUDO=1 QUIET=1 > "$out_dir/$chunk.log" 2>&1
   rc=$?
-  { [ -f "$attempted" ] && grep -v -E "^$chunk " "$attempted"; printf '%s\n' "$key"; } > "$attempted.tmp" \
-    && mv -f "$attempted.tmp" "$attempted"
-  if [ "$rc" -ne 0 ]; then
+  if timed_out "$rc"; then
+    # Not recorded: the next run tries again
+    log "$chunk: apply timed out after ${apply_timeout}s"
+    failed="$failed $chunk(timed-out)"
+    continue
+  elif [ "$rc" -ne 0 ]; then
     log "$chunk: apply failed (exit $rc): $(tail -n 1 "$out_dir/$chunk.log")"
+    record "$chunk" failed
     failed="$failed $chunk"
     continue
   fi
+  record "$chunk" ok
   applied="$applied $chunk"
   if [ "$checks" -eq 0 ]; then
     log "$chunk: applied; it has no smoke check here"
     continue
   fi
-  if make --no-print-directory verify CHUNK="$chunk" >> "$out_dir/$chunk.log" 2>&1; then
+  if ! reason=$(unchanged); then stopped="before verifying $chunk: $reason"; break; fi
+  alive
+  limited "$step_timeout" make --no-print-directory verify CHUNK="$chunk" >> "$out_dir/$chunk.log" 2>&1
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
     log "$chunk: applied and verified"
+  elif timed_out "$rc"; then
+    log "$chunk: applied, but make verify CHUNK=$chunk timed out after ${step_timeout}s"
+    verify_failed="$verify_failed $chunk(timed-out)"
   else
     log "$chunk: applied, but make verify CHUNK=$chunk failed (see $out_dir/$chunk.log)"
+    record "$chunk" verify-failed
     verify_failed="$verify_failed $chunk"
   fi
 done
@@ -193,7 +299,10 @@ done
 detail="applied:${applied:- none}"
 [ -z "$failed" ] || detail="$detail; apply failed:$failed"
 [ -z "$verify_failed" ] || detail="$detail; verify failed:$verify_failed"
+[ -z "$failed_before" ] || detail="$detail; failed earlier at this commit:$failed_before"
 [ -z "$retried" ] || detail="$detail; still due after an apply at this commit:$retried"
 [ "$due" -gt 0 ] || detail="nothing due on the allowlist ($chunks)"
-if [ -n "$failed$verify_failed" ]; then finish failed "$detail"; fi
+[ -z "$stopped" ] || detail="$detail; stopped $stopped"
+if [ -n "$failed$verify_failed$failed_before" ]; then finish failed "$detail"; fi
+if [ -n "$stopped" ]; then finish skipped "$detail"; fi
 finish ok "$detail"

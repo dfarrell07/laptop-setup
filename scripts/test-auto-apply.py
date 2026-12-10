@@ -4,11 +4,14 @@ applies only allowlisted DIRTY or PENDING chunks without sudo or the vault key, 
 import json
 import os
 from pathlib import Path
+import pty
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 import yaml
@@ -21,10 +24,14 @@ DEFAULTS = ROOT / 'roles/dotfiles/defaults/main.yml'
 GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1', GIT_AUTHOR_NAME='t',
                GIT_AUTHOR_EMAIL='t@example.invalid', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@example.invalid')
 
-# make stand-in: records each call; pull fast-forwards for real, state prints FAKE_STATE, apply and verify exit with
-# FAKE_APPLY_RC_<chunk> / FAKE_VERIFY_RC
+# make stand-in. Records each call in FAKE_LOG and the environment it saw in FAKE_ENV_LOG; pull fast-forwards for real,
+# state prints FAKE_STATE, apply and verify exit with FAKE_APPLY_RC_<chunk> / FAKE_VERIFY_RC. FAKE_SLEEP_<target> makes
+# a step hang; FAKE_ON_APPLY runs a shell command during each apply (the checkout changing under the run).
 FAKE_MAKE = r'''#!/bin/bash
 printf '%s\n' "$*" >> "$FAKE_LOG"
+printf '%s NOKEY=%s NOSUDO=%s CHUNK=%s RUNNING=%s\n' "$*" "${NOKEY-unset}" "${NOSUDO-unset}" "${CHUNK-unset}" \
+  "${LAPTOP_AUTO_APPLY_RUNNING-unset}" >> "$FAKE_ENV_LOG"
+[ -t 0 ] && echo "$*" >> "$FAKE_TTY_LOG"
 target='' chunk=''
 for arg in "$@"; do
   case "$arg" in
@@ -33,18 +40,23 @@ for arg in "$@"; do
     *) target=$arg ;;
   esac
 done
+sleep_var="FAKE_SLEEP_$target"
+if [ -n "${!sleep_var:-}" ]; then : > "$FAKE_LOG.started"; exec sleep "${!sleep_var}"; fi
 case "$target" in
-  pull) [ -z "${FAKE_PULL_RC:-}" ] || { echo "pull broke"; exit "$FAKE_PULL_RC"; }; git pull -q --ff-only ;;
-  state) cat "$FAKE_STATE" ;;
-  apply) [ -t 0 ] && echo "stdin is a terminal"; rc_var="FAKE_APPLY_RC_$chunk"; exit "${!rc_var:-0}" ;;
+  pull)
+    [ -z "${FAKE_PULL_RC:-}" ] || { echo "pull broke"; exit "$FAKE_PULL_RC"; }
+    git pull -q --ff-only || exit 1
+    [ -z "${FAKE_ON_PULL:-}" ] || eval "$FAKE_ON_PULL" ;;
+  state) [ -z "${FAKE_STATE_RC:-}" ] || { echo "state broke" >&2; exit "$FAKE_STATE_RC"; }; cat "$FAKE_STATE" ;;
+  apply) [ -z "${FAKE_ON_APPLY:-}" ] || eval "$FAKE_ON_APPLY"; rc_var="FAKE_APPLY_RC_$chunk"; exit "${!rc_var:-0}" ;;
   verify) exit "${FAKE_VERIFY_RC:-0}" ;;
   *) exit 2 ;;
 esac
 '''
 FAKE_PS = '#!/bin/sh\ncat "$FAKE_PS_OUT" 2>/dev/null\n'
-# parse-config.py --vars-files stand-in: refuses while FAKE_REFUSE names a file
-FAKE_PARSE_CONFIG = ('import os, sys\nrefuse = os.environ.get("FAKE_REFUSE")\n'
-                     'if refuse:\n    print(refuse)\n    sys.exit(3)\n')
+# parse-config.py --vars-files stand-in (tracked in the checkout): logs each run; refuses while FAKE_REFUSE names a file
+FAKE_PARSE_CONFIG = ('import os, sys\nopen(os.environ["FAKE_PARSE_LOG"], "a").write("run\\n")\n'
+                     'refuse = os.environ.get("FAKE_REFUSE")\nif refuse:\n    print(refuse)\n    sys.exit(3)\n')
 
 
 def git(*args, cwd=None):
@@ -69,14 +81,14 @@ class AutoApplyTests(unittest.TestCase):
         (self.src / 'scripts').mkdir(parents=True)
         (self.src / 'scripts/parse-config.py').write_text(FAKE_PARSE_CONFIG)
         (self.src / '.gitignore').write_text('.venv/\nconfig.yml\n')
-        (self.src / 'config.yml').write_text('profile: work\n')
         git('init', '-q', '-b', 'main', cwd=self.src)
         git('add', '-A', cwd=self.src)
         git('commit', '-q', '-m', 'first', cwd=self.src)
         self.origin = self.dir / 'origin.git'
         git('clone', '-q', '--bare', str(self.src), str(self.origin))
+        self.origin_url = f'file://{self.origin}'
         self.checkout = self.dir / 'checkout'
-        git('clone', '-q', f'file://{self.origin}', str(self.checkout), cwd=self.dir)
+        git('clone', '-q', self.origin_url, str(self.checkout), cwd=self.dir)
         (self.checkout / '.venv/bin').mkdir(parents=True)
         (self.checkout / '.venv/bin/python3').symlink_to(sys.executable)
         (self.checkout / 'config.yml').write_text('profile: work\n')
@@ -86,6 +98,9 @@ class AutoApplyTests(unittest.TestCase):
             (self.bin / name).write_text(body)
             (self.bin / name).chmod(0o755)
         self.log = self.dir / 'make.log'
+        self.env_log = self.dir / 'env.log'
+        self.tty_log = self.dir / 'tty.log'
+        self.parse_log = self.dir / 'parse.log'
         self.state = self.dir / 'state.json'
         self.ps_out = self.dir / 'ps.txt'
         self.write_state([chunk('dotfiles', 'DIRTY'), chunk('agents', 'APPLIED'), chunk('desktop', 'PENDING', 0),
@@ -96,23 +111,36 @@ class AutoApplyTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def configure(self, chunks='dotfiles agents desktop', checkout=None):
+    def configure(self, chunks='dotfiles agents desktop', checkout=None, origin=None):
         (self.base / 'auto-apply.conf').write_text(
-            f'# managed\ncheckout={checkout or self.checkout}\nchunks={chunks}\n')
+            f'# managed\ncheckout={checkout or self.checkout}\norigin={origin or self.origin_url}\nchunks={chunks}\n')
 
     def write_state(self, rows):
         self.state.write_text(json.dumps(dict(schema=1, chunks=rows)))
 
-    def run_job(self, **env):
-        full = dict(GIT_ENV, HOME=str(self.home), PATH=f'{self.bin}:{os.environ["PATH"]}',
+    def job_env(self, env):
+        return dict(GIT_ENV, HOME=str(self.home), PATH=f'{self.bin}:{os.environ["PATH"]}',
                     LAPTOP_AUTO_APPLY_DIR=str(self.base), XDG_STATE_HOME=str(self.dir / 'state'),
-                    FAKE_LOG=str(self.log), FAKE_STATE=str(self.state), FAKE_PS_OUT=str(self.ps_out),
+                    FAKE_LOG=str(self.log), FAKE_ENV_LOG=str(self.env_log), FAKE_TTY_LOG=str(self.tty_log),
+                    FAKE_PARSE_LOG=str(self.parse_log), FAKE_STATE=str(self.state), FAKE_PS_OUT=str(self.ps_out),
                     NOKEY='0', NOSUDO='0', CHUNK='sys_mounts', **env)
-        # /bin/bash as the deployed shebang runs it: bash 3.2 on macOS
-        return subprocess.run(['/bin/bash', str(SCRIPT)], env=full, capture_output=True, text=True, timeout=60)
+
+    def run_job(self, **env):
+        # Under a terminal, as a person would start it: the job itself must leave it behind. /bin/bash as the deployed
+        # shebang runs it: bash 3.2 on macOS.
+        primary, secondary = pty.openpty()
+        try:
+            return subprocess.run(['/bin/bash', str(SCRIPT)], env=self.job_env(env), stdin=secondary,
+                                  capture_output=True, text=True, timeout=60)
+        finally:
+            os.close(primary)
+            os.close(secondary)
 
     def calls(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def applies(self, since=0):
+        return [c.split()[2].removeprefix('CHUNK=') for c in self.calls()[since:] if c.split()[1] == 'apply']
 
     def status(self):
         return (self.base / 'status').read_text()
@@ -123,45 +151,60 @@ class AutoApplyTests(unittest.TestCase):
         self.assertIn(reason, self.status())
         self.assertIn(reason, result.stdout)
 
+    def push_upstream(self, name='new'):
+        upstream = self.dir / 'upstream'
+        if not upstream.exists():
+            git('clone', '-q', str(self.origin), str(upstream), cwd=self.dir)
+        (upstream / name).write_text('x\n')
+        git('add', name, cwd=upstream)
+        git('commit', '-q', '-m', name, cwd=upstream)
+        git('push', '-q', 'origin', 'main', cwd=upstream)
+        return git('rev-parse', 'HEAD', cwd=upstream)
+
     def test_applies_only_due_allowlisted_chunks_without_sudo_or_key(self):
         result = self.run_job()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = self.calls()
         self.assertEqual(calls[:2], ['--no-print-directory pull', '--no-print-directory state JSON=1'])
-        applies = [c for c in calls if ' apply ' in f' {c} ']
-        self.assertEqual(applies, ['--no-print-directory apply CHUNK=dotfiles NOKEY=1 NOSUDO=1 QUIET=1',
-                                   '--no-print-directory apply CHUNK=desktop NOKEY=1 NOSUDO=1 QUIET=1'])
+        self.assertEqual([c for c in calls if ' apply ' in f' {c} '],
+                         ['--no-print-directory apply CHUNK=dotfiles NOKEY=1 NOSUDO=1 QUIET=1',
+                          '--no-print-directory apply CHUNK=desktop NOKEY=1 NOSUDO=1 QUIET=1'])
         # desktop has no check on this host: only dotfiles is verified
         self.assertEqual([c for c in calls if 'verify' in c], ['--no-print-directory verify CHUNK=dotfiles'])
         head = git('rev-parse', 'HEAD', cwd=self.checkout)
         self.assertRegex(self.status(), rf'^ok \S+ {head[:8]} applied: dotfiles desktop\n$')
         self.assertTrue((self.out / 'dotfiles.log').exists())
-        self.assertNotIn('stdin is a terminal', (self.out / 'dotfiles.log').read_text())
+
+    def test_never_with_a_terminal_or_inherited_settings(self):
+        self.run_job()
+        self.assertFalse(self.tty_log.exists(), self.tty_log.read_text() if self.tty_log.exists() else '')
+        for line in self.env_log.read_text().splitlines():
+            self.assertTrue(line.endswith('NOKEY=unset NOSUDO=unset CHUNK=unset RUNNING=1'), line)
 
     def test_pulls_main_before_reading_state(self):
-        upstream = self.dir / 'upstream'
-        git('clone', '-q', str(self.origin), str(upstream), cwd=self.dir)
-        (upstream / 'new').write_text('x\n')
-        git('add', 'new', cwd=upstream)
-        git('commit', '-q', '-m', 'second', cwd=upstream)
-        git('push', '-q', 'origin', 'main', cwd=upstream)
+        upstream = self.push_upstream()
         result = self.run_job()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(git('rev-parse', 'HEAD', cwd=self.checkout), git('rev-parse', 'HEAD', cwd=upstream))
-        self.assertIn(git('rev-parse', '--short=8', 'HEAD', cwd=upstream), self.status())
+        self.assertEqual(git('rev-parse', 'HEAD', cwd=self.checkout), upstream)
+        self.assertIn(upstream[:8], self.status())
 
     def test_a_chunk_is_applied_once_per_commit_and_config(self):
         self.run_job()
         first = len(self.calls())
         result = self.run_job()
         self.assertEqual(result.returncode, 0)
-        self.assertFalse([c for c in self.calls()[first:] if 'apply' in c])
+        self.assertEqual(self.applies(first), [])
         self.assertIn('still due after an apply at this commit: dotfiles desktop', self.status())
         # A config.yml change is a new input: applied again
         (self.checkout / 'config.yml').write_text('profile: personal\n')
         second = len(self.calls())
         self.run_job()
-        self.assertEqual(len([c for c in self.calls()[second:] if ' apply ' in f' {c} ']), 2)
+        self.assertEqual(self.applies(second), ['dotfiles', 'desktop'])
+        # So is a new commit on main
+        self.push_upstream()
+        third = len(self.calls())
+        self.run_job()
+        self.assertEqual(self.applies(third), ['dotfiles', 'desktop'])
 
     def test_apply_failure_is_recorded_and_not_verified(self):
         result = self.run_job(FAKE_APPLY_RC_dotfiles='2')
@@ -169,16 +212,73 @@ class AutoApplyTests(unittest.TestCase):
         self.assertFalse([c for c in self.calls() if 'verify' in c])
         self.assertRegex(self.status(), r'^failed .* applied: desktop; apply failed: dotfiles\n$')
 
-    def test_verify_failure_is_recorded(self):
-        result = self.run_job(FAKE_VERIFY_RC='1')
+    def test_a_failure_stays_reported_until_main_moves_or_a_day_passes(self):
+        self.run_job(FAKE_APPLY_RC_dotfiles='2')
+        first = len(self.calls())
+        result = self.run_job()
         self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.applies(first), [])
+        self.assertRegex(self.status(), r'^failed .*failed earlier at this commit: dotfiles')
+        # After the retry interval the chunk is tried again
+        second = len(self.calls())
+        result = self.run_job(LAPTOP_AUTO_APPLY_RETRY_AFTER='0')
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.applies(second), ['dotfiles'])
+        self.assertRegex(self.status(), r'^ok .*applied: dotfiles; still due after an apply at this commit: desktop')
+
+    def test_a_verify_failure_stays_reported(self):
+        self.run_job(FAKE_VERIFY_RC='1')
         self.assertIn('verify failed: dotfiles', self.status())
+        result = self.run_job()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('failed earlier at this commit: dotfiles', self.status())
+
+    def test_a_timed_out_apply_is_tried_again_at_the_next_run(self):
+        result = self.run_job(FAKE_SLEEP_apply='30', LAPTOP_AUTO_APPLY_TIMEOUT='1')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertRegex(self.status(), r'^failed .*apply failed: dotfiles\(timed-out\) desktop\(timed-out\)')
+        first = len(self.calls())
+        self.assertEqual(self.run_job().returncode, 0)
+        self.assertEqual(self.applies(first), ['dotfiles', 'desktop'])
+
+    def test_a_hung_pull_and_a_failing_state_are_errors(self):
+        result = self.run_job(FAKE_SLEEP_pull='30', LAPTOP_AUTO_APPLY_STEP_TIMEOUT='1')
+        self.assertEqual(result.returncode, 1)
+        self.assertRegex(self.status(), r'^error .*make pull timed out')
+        result = self.run_job(FAKE_STATE_RC='2')
+        self.assertEqual(result.returncode, 1)
+        self.assertRegex(self.status(), r'^error .*make state failed: state broke')
+        self.assertEqual(self.applies(), [])
+
+    def test_stops_when_the_checkout_changes_under_the_run(self):
+        # dotfiles' apply leaves a tracked change: nothing else is verified or applied
+        result = self.run_job(FAKE_ON_APPLY=f'echo changed >> {self.checkout}/.gitignore')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.applies(), ['dotfiles'])
+        self.assertFalse([c for c in self.calls() if 'verify' in c])
+        self.assertRegex(self.status(), r'^skipped .*applied: dotfiles; stopped before verifying dotfiles: tracked changes')
+
+    def test_stops_when_another_run_starts_under_it(self):
+        result = self.run_job(FAKE_ON_APPLY=f'echo "ansible-playbook site.yml" > {self.ps_out}')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.applies(), ['dotfiles'])
+        self.assertIn('stopped before verifying dotfiles: another run is active: ansible-playbook', self.status())
+
+    def test_stops_when_head_moves_under_it(self):
+        result = self.run_job(FAKE_ON_APPLY='git commit -q --allow-empty -m moved')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('stopped before verifying dotfiles: HEAD moved', self.status())
+
+    def test_rechecks_the_checkout_after_the_pull(self):
+        result = self.run_job(FAKE_ON_PULL=f'echo x > {self.checkout}/stray.yml')
+        self.assert_skipped(result, 'after the pull: untracked files: stray.yml')
+        self.assertEqual(self.calls(), ['--no-print-directory pull'])
 
     def test_nothing_due(self):
         self.write_state([chunk('dotfiles', 'APPLIED'), chunk('agents', 'UNKNOWN'), chunk('desktop', 'OFF')])
         result = self.run_job()
         self.assertEqual(result.returncode, 0)
-        self.assertFalse([c for c in self.calls() if 'apply' in c])
+        self.assertEqual(self.applies(), [])
         self.assertIn('nothing due on the allowlist', self.status())
 
     def test_refuses_chunks_outside_the_permitted_set(self):
@@ -219,21 +319,63 @@ class AutoApplyTests(unittest.TestCase):
         self.assertEqual(self.run_job().returncode, 0)
         self.assertTrue(self.calls())
 
-    def test_skips_a_held_lock(self):
+    def test_skips_a_held_lock_and_leaves_it(self):
         (self.base / 'lock').mkdir()
+        (self.base / 'lock/owner').write_text('123 other\n')
         result = self.run_job()
         self.assertEqual(result.returncode, 0)
         self.assertIn('another run holds', result.stdout)
         self.assertEqual(self.calls(), [])
-        self.assertTrue((self.base / 'lock').is_dir())
+        self.assertEqual((self.base / 'lock/owner').read_text(), '123 other\n')
+        self.assertFalse((self.base / 'status').exists())
 
-    def test_releases_its_lock(self):
-        self.run_job()
+    def test_replaces_a_stale_lock_and_releases_its_own(self):
+        (self.base / 'lock').mkdir()
+        (self.base / 'lock/owner').write_text('123 dead\n')
+        old = time.time() - 7 * 3600
+        os.utime(self.base / 'lock/owner', (old, old))
+        result = self.run_job()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('replacing the lock of a run that stopped: 123 dead', result.stdout)
+        self.assertTrue(self.calls())
         self.assertFalse((self.base / 'lock').exists())
 
-    def test_skips_an_ssh_remote(self):
-        git('remote', 'set-url', 'origin', 'git@github.com:example/laptop-setup.git', cwd=self.checkout)
-        self.assert_skipped(self.run_job(), 'origin is not an HTTPS URL')
+    def test_a_lock_taken_over_by_another_run_is_not_removed(self):
+        # The run's own apply finds its lock replaced (it was declared stale): the new holder keeps it
+        result = self.run_job(FAKE_ON_APPLY=f'echo "999 newer" > {self.base}/lock/owner')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.base / 'lock/owner').read_text(), '999 newer\n')
+
+    def test_a_signal_is_recorded(self):
+        proc = subprocess.Popen(['/bin/bash', str(SCRIPT)], env=self.job_env({'FAKE_SLEEP_apply': '2'}),
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        started = Path(f'{self.log}.started')
+        deadline = time.monotonic() + 30
+        while not started.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        proc.send_signal(signal.SIGTERM)
+        proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 1)
+        self.assertRegex(self.status(), r'^error .*stopped by a signal')
+        self.assertFalse((self.base / 'lock').exists())
+
+    def test_skips_an_origin_other_than_the_expected_url(self):
+        for url in ['git@github.com:example/laptop-setup.git', 'https://github.com/someone-else/laptop-setup']:
+            with self.subTest(url=url):
+                git('remote', 'set-url', 'origin', url, cwd=self.checkout)
+                self.assert_skipped(self.run_job(), f'origin is {url}, not {self.origin_url}')
+                self.assertEqual(self.calls(), [])
+
+    def test_origin_matches_without_a_git_suffix_or_slash(self):
+        git('remote', 'set-url', 'origin', f'{self.origin_url}/', cwd=self.checkout)
+        self.configure(origin=self.origin_url.removesuffix('.git'))
+        self.assertEqual(self.run_job().returncode, 0)
+        self.assertRegex(self.status(), '^ok ')
+
+    def test_refuses_an_ssh_origin_setting(self):
+        self.configure(origin='git@github.com:example/laptop-setup.git')
+        self.assertEqual(self.run_job().returncode, 1)
+        self.assertRegex(self.status(), r'^error .*origin must be an https://')
         self.assertEqual(self.calls(), [])
 
     def test_skips_a_linked_worktree(self):
@@ -243,12 +385,23 @@ class AutoApplyTests(unittest.TestCase):
         self.assert_skipped(self.run_job(), 'is a linked worktree')
         self.assertEqual(self.calls(), [])
 
-    def test_never_applies_local_commits(self):
+    def test_runs_no_checkout_code_on_local_commits(self):
         (self.checkout / 'local').write_text('x\n')
         git('add', 'local', cwd=self.checkout)
         git('commit', '-q', '-m', 'local', cwd=self.checkout)
+        self.push_upstream()  # diverged, not only ahead
         self.assert_skipped(self.run_job(), 'main has local commits not on origin/main')
-        self.assertEqual(self.calls(), ['--no-print-directory pull'])
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(self.parse_log.exists())
+
+    def test_fetches_origin_before_judging_local_commits(self):
+        # main already holds origin's new commit, but refs/remotes/origin/main has not seen it yet
+        upstream = self.push_upstream()
+        git('pull', '-q', '--ff-only', str(self.origin), 'main', cwd=self.checkout)
+        self.assertNotEqual(git('rev-parse', 'refs/remotes/origin/main', cwd=self.checkout), upstream)
+        result = self.run_job()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(self.status(), rf'^ok \S+ {upstream[:8]} ')
 
     def test_pull_failure_is_an_error(self):
         result = self.run_job(FAKE_PULL_RC='1')
@@ -260,12 +413,12 @@ class AutoApplyTests(unittest.TestCase):
         (self.base / 'auto-apply.conf').unlink()
         result = self.run_job()
         self.assertEqual(result.returncode, 1)
-        self.assertIn('no ', self.status())
+        self.assertIn(f'no {self.base}/auto-apply.conf', self.status())
         self.assertEqual(self.calls(), [])
 
 
 class AutoApplyRoleTests(unittest.TestCase):
-    """roles/dotfiles/tasks/auto_apply.yml with neither systemd nor launchd (is_linux and is_macos false)."""
+    """roles/dotfiles/tasks/auto_apply.yml with neither systemd nor a real launchctl (a stub logs its calls)."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -281,31 +434,45 @@ class AutoApplyRoleTests(unittest.TestCase):
         # The apply runs from a linked worktree; the job must still follow the main checkout
         self.linked = self.dir / 'linked'
         git('worktree', 'add', '-q', '-b', 'feature', str(self.linked), cwd=self.main)
+        self.launchctl_log = self.dir / 'launchctl.log'
+        self.launchctl = self.dir / 'launchctl'
+        self.launchctl.write_text(f'#!/bin/sh\necho "$*" >> {self.launchctl_log}\n'
+                                  'case "$1" in print) exit 1 ;; esac\nexit 0\n')
+        self.launchctl.chmod(0o755)
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def play(self, **settings):
+    def play(self, env=None, **settings):
         play = [{'hosts': 'localhost', 'gather_facts': False,
                  'vars': dict({'ansible_facts': {'user_dir': str(self.home), 'user_uid': 'none'}, 'is_linux': False,
                                'is_macos': False, 'ansible_managed': 'Ansible managed',
+                               'dotfiles_github_user': 'fixture-owner', 'dotfiles_homebrew_prefix': '/opt/homebrew',
+                               '_launchd_agent_launchctl': str(self.launchctl),
+                               '_launchd_agent_domain': 'gui/test',
                                'auto_apply_enabled': False, 'auto_apply_chunks': ['dotfiles', 'agents', 'desktop'],
                                'auto_apply_checkout': ''}, **settings),
                  'tasks': [{'ansible.builtin.include_role': {'name': 'dotfiles', 'tasks_from': 'auto_apply'}}]}]
         path = self.linked / 'play.yml'
         path.write_text(yaml.safe_dump(play))
         ansible = ROOT / '.venv/bin/ansible-playbook'
-        env = dict(GIT_ENV, ANSIBLE_NOCOLOR='1', ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh'), ANSIBLE_COLLECTIONS_PATH=str(ROOT / 'collections'),
-                   ANSIBLE_ROLES_PATH=str(ROOT / 'roles'), ANSIBLE_PYTHON_INTERPRETER=sys.executable)
+        full = {k: v for k, v in GIT_ENV.items() if k != 'LAPTOP_AUTO_APPLY_RUNNING'}
+        full.update(ANSIBLE_NOCOLOR='1', ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh'),
+                    ANSIBLE_COLLECTIONS_PATH=str(ROOT / 'collections'), ANSIBLE_ROLES_PATH=str(ROOT / 'roles'),
+                    ANSIBLE_PYTHON_INTERPRETER=sys.executable, **(env or {}))
         return subprocess.run([str(ansible if ansible.exists() else shutil.which('ansible-playbook')),
-                               '-i', 'localhost,', '-c', 'local', str(path)], cwd=self.linked, env=env,
+                               '-i', 'localhost,', '-c', 'local', str(path)], cwd=self.linked, env=full,
                               capture_output=True, text=True, timeout=max(180, TEST_TIMEOUT))
+
+    def launchctl_calls(self):
+        return self.launchctl_log.read_text().splitlines() if self.launchctl_log.exists() else []
 
     def test_enable_then_disable(self):
         result = self.play(auto_apply_enabled=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         conf = (self.home / '.config/laptop-setup/auto-apply/auto-apply.conf').read_text()
         self.assertIn(f'\ncheckout={self.main}\n', conf)
+        self.assertIn('\norigin=https://github.com/fixture-owner/laptop-setup\n', conf)
         self.assertIn('\nchunks=dotfiles agents desktop\n', conf)
         script = self.home / '.local/bin/laptop-auto-apply'
         self.assertEqual(script.read_bytes(), SCRIPT.read_bytes())
@@ -316,14 +483,38 @@ class AutoApplyRoleTests(unittest.TestCase):
         self.assertFalse(script.exists())
         self.assertFalse((self.home / '.config/laptop-setup/auto-apply/auto-apply.conf').exists())
 
-    def test_refuses_unsafe_chunks_and_checkouts(self):
+    def test_macos_job_is_not_reloaded_from_its_own_run(self):
+        result = self.play(env={'LAPTOP_AUTO_APPLY_RUNNING': '1'}, auto_apply_enabled=True, is_macos=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((self.home / 'Library/LaunchAgents/com.laptop-setup.auto-apply.plist').exists())
+        self.assertEqual(self.launchctl_calls(), [])
+        self.assertIn('changed during its own run', result.stdout)
+        result = self.play(env={'LAPTOP_AUTO_APPLY_RUNNING': '1'}, is_macos=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.launchctl_calls(), [])
+        self.assertFalse((self.home / 'Library/LaunchAgents/com.laptop-setup.auto-apply.plist').exists())
+        # From an apply outside the job it is loaded, and unloaded when turned off
+        self.play(auto_apply_enabled=True, is_macos=True)
+        self.assertIn('bootstrap gui/test', ' '.join(self.launchctl_calls()))
+        self.play(is_macos=True)
+        self.assertIn('bootout gui/none/com.laptop-setup.auto-apply', self.launchctl_calls()[-1])
+
+    def test_refuses_unsafe_settings(self):
         for settings in ({'auto_apply_chunks': ['dotfiles', 'sys_mounts']}, {'auto_apply_chunks': ['repos']},
                          {'auto_apply_chunks': []}, {'auto_apply_chunks': 'dotfiles'},
-                         {'auto_apply_checkout': 'relative/path'}, {'auto_apply_enabled': 'yes please'}):
+                         {'auto_apply_checkout': 'relative/path'}, {'auto_apply_enabled': 'yes please'},
+                         {'auto_apply_chunks': ['distrobox'], 'is_macos': True}):
             with self.subTest(settings=settings):
                 result = self.play(**dict({'auto_apply_enabled': True}, **settings))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('auto_apply_chunks a non-empty list', result.stdout)
+                self.assertFalse((self.home / '.local/bin/laptop-auto-apply').exists())
+        for settings in ({'dotfiles_github_user': 'CHANGE_ME'},
+                         {'agent_config_sync_url': 'git@github.com:fixture-owner/laptop-setup.git'}):
+            with self.subTest(settings=settings):
+                result = self.play(**dict({'auto_apply_enabled': True}, **settings))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('the job applies only a checkout whose origin is that URL', result.stdout)
                 self.assertFalse((self.home / '.local/bin/laptop-auto-apply').exists())
 
 
@@ -338,17 +529,10 @@ class AutoApplySettingsTests(unittest.TestCase):
         for name in script:
             self.assertEqual(catalog[name]['risk'], 'low', name)
             self.assertFalse(name.startswith(('sys_', 'ssh_')), name)
+        self.assertIn('auto-apply', catalog['dotfiles']['verify'])
         defaults = yaml.safe_load(DEFAULTS.read_text())
         self.assertIs(defaults['auto_apply_enabled'], False)
         self.assertLessEqual(set(defaults['auto_apply_chunks']), script)
-
-    def test_scheduled_without_a_run_at_load(self):
-        plist = (ROOT / 'roles/dotfiles/templates/laptop-auto-apply.plist.j2').read_text()
-        self.assertRegex(plist, r'<key>RunAtLoad</key>\s*<false/>')
-        self.assertRegex(plist, r'<key>StartInterval</key>\s*<integer>14400</integer>')
-        timer = (ROOT / 'roles/dotfiles/templates/laptop-auto-apply.timer.j2').read_text()
-        self.assertIn('OnCalendar=*-*-* 00/4:30:00', timer)
-        self.assertIn('RandomizedDelaySec=', timer)
 
 
 if __name__ == '__main__':
