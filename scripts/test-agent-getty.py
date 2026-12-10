@@ -700,6 +700,10 @@ class AgentGettyTests(unittest.TestCase):
         env.update(AGENT_GETTY_HEALTH_AFTER='0', AGENT_GETTY_HEALTH_STEP='1', AGENT_GETTY_HEALTH_LIMIT='3',
                    AGENT_GETTY_HEALTH_HOLD='21600', **extra)
         logs = self.home / 'Library/Logs' if sys.platform == 'darwin' else self.out / f'state-{fake}/agent-getty'
+        # macOS shares one logs dir across the tests: a health-restart stamp or a not-connected mark left by an earlier
+        # test would hold off this one's restart
+        for note in ('health-restart', 'notconnected'):
+            (logs / f'agent-getty-claude-personal.{note}').unlink(missing_ok=True)
         return env, log, logs
 
     def test_a_daemon_that_stays_not_connected_without_a_session_is_restarted(self):
