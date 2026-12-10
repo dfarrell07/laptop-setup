@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Log the delegate budget every {{ _claude_delegate_budget_hours | int }} hours
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec={{ _claude_delegate_budget_hours | int }}h
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

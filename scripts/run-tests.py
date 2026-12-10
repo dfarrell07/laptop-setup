@@ -34,7 +34,8 @@ WEIGHTS = {
     'test-drive-sync.py': 69, 'test-chrome.py': 66, 'test-agent-tmp.py': 63, 'test-checkout-guard.py': 53,
     'test-vault-ssh-auth-keys.py': 50, 'test-agents-chrome-profile.py': 50, 'test-vault-signing-key.py': 42,
     'test-agent-layout.py': 37, 'test-rollout.py': 37, 'test-claude-privacy.py': 36, 'test-pull.py': 29,
-    'test-chrome-bookmarks-curated.py': 22, 'test-vault-acli-token.py': 21, 'test-net-menu.py': 18,
+    'test-delegate-budget-log.py': 25, 'test-chrome-bookmarks-curated.py': 22, 'test-vault-acli-token.py': 21,
+    'test-net-menu.py': 18,
 }
 DEFAULT_WEIGHT = 10
 

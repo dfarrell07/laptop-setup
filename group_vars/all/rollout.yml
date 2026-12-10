@@ -95,6 +95,7 @@ rollout_catalog:
     verify:
       - claude-privacy-tmpfiles
       - agent-tmp
+      - delegate-budget-log
       - claude-default-mode
       - claude-project-modes
       - claude-cross-session-inbound

@@ -171,6 +171,34 @@ temp to `~/tmp/t` on disk, for agents only:
   file system, when `/tmp` is over 80% used, of space or inodes (Linux), or when the tmpfiles rule, the timer or the
   LaunchAgent is missing.
 
+## Delegate budget log
+
+The agents chunk (`roles/claude/tasks/delegate_budget.yml`) keeps a running record of how much agent quota is left, to
+see the pace over days: `~/.local/bin/delegate-budget-log`, every 3 hours (`_claude_delegate_budget_hours`) from
+`delegate-budget-log.timer` (Linux, 5 minutes after boot and 3 hours after each run, counted in awake time) or the LaunchAgent
+`com.laptop-setup.delegate-budget-log` (macOS, `StartInterval`; a run missed in sleep starts at wake), appends one line to
+`~/.local/state/delegate/budget.log` (directory 0700, file 0600):
+
+```text
+2026-12-10T05:38:15Z claude:personal=ok,p1.05,77% agy:personal=blocked,0% claude:work=metered
+```
+
+- Per target: verdict, the pace (`p1.05`, when delegate gives one) and the lowest pool left in percent. Run now:
+  `systemctl --user start delegate-budget-log`.
+- One `delegate budget --json` call per run, never `--fresh` and no other probe of any account (like any budget call, it may kick an
+  unstarted agy weekly pool with one short run, 15-minute cooldown). It is cheap but not
+  free: delegate's cache lasts 300 s, so each run makes one real read per account that is not shared (a haiku probe for
+  Claude, the codex app-server, agy's usage call), 8 a day each at 3 hours. Only the fields above are read from the
+  reply, so nothing else it holds (a token, were one ever there) reaches the log.
+- A failed call logs `error: <short reason>` and exits 1 (the timer shows failed); `delegate not found` appears on a
+  machine without the wrapper. delegate exits 1 when a target's verdict is an error but still prints everything: that
+  run is logged in full with `rc=1` at the end, and still exits 1. A hung call is killed with its probes after 3
+  minutes (the unit's own limit is 5). Runs take turns on `budget.log.lock` beside the log.
+- Rotation is in the script: past 200 KB the oldest lines go until at most 100 KB remain, so the log never grows past
+  200 KB.
+- `make smoke-test` reports `delegate-budget-log`: WARN when the runner is missing or the timer or LaunchAgent is not
+  active. Tests: `scripts/test-delegate-budget-log.py` (a fake `delegate` on `PATH`).
+
 ## `--plugin-dir .`: what it added
 
 Scan of 366 Git checkouts and the session directories in use (November 2026), repeated independently by a

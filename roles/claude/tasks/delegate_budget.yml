@@ -1,0 +1,78 @@
+---
+# roles/claude/tasks/delegate_budget.yml
+# Periodic delegate budget log (defaults: _claude_delegate_budget_hours; docs/agent-config.md § "Delegate budget log").
+# delegate-budget-log runs `delegate budget --json` once (one real read per non-shared account, as delegate's 300 s
+# cache has expired) and appends one compact line to
+# ~/.local/state/delegate/budget.log, trimmed to stay under about 200 KB.
+
+# Untagged on purpose (like the role's other input guards): the number goes into a systemd unit and a plist.
+- name: Assert the delegate budget log interval is whole hours
+  ansible.builtin.assert:
+    that:
+      - _claude_delegate_budget_hours | string is match('^([1-9]|1[0-9]|2[0-4])\Z')
+    fail_msg: >-
+      _claude_delegate_budget_hours ({{ _claude_delegate_budget_hours }}) must be a whole number of hours, 1 to 24.
+
+- name: Deploy delegate-budget-log
+  ansible.builtin.copy:
+    src: delegate-budget-log.py
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-budget-log"
+    mode: "0755"
+
+- name: Log the delegate budget (Linux)
+  when: is_linux and not system_is_container
+  block:
+    - name: Ensure the systemd user unit directory exists for the budget log (Linux)
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user"
+        state: directory
+        mode: "0755"
+
+    - name: Deploy the delegate budget log units (Linux)
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/{{ item }}"
+        mode: "0644"
+      loop: [delegate-budget-log.service, delegate-budget-log.timer]
+      register: _claude_delegate_budget_units
+
+    - name: Enable the delegate budget log timer (Linux)
+      ansible.builtin.systemd:
+        name: delegate-budget-log.timer
+        scope: user
+        enabled: true
+        state: started
+        daemon_reload: "{{ _claude_delegate_budget_units is changed }}"
+      register: _claude_delegate_budget_timer
+      ignore_errors: true  # no user manager (an SSH run without linger): the next run with one enables it
+
+    - name: Warn if the delegate budget log timer could not be enabled (Linux)
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: could not enable delegate-budget-log.timer for the user manager
+          ({{ _claude_delegate_budget_timer.msg | default('no user manager') }}): the budget is then not logged. Run:
+          systemctl --user daemon-reload && systemctl --user enable --now delegate-budget-log.timer
+      when: _claude_delegate_budget_timer.failed | default(false)
+
+- name: Log the delegate budget (macOS)
+  when: is_macos
+  block:
+    - name: Ensure the LaunchAgents directory exists for the budget log (macOS)
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents"
+        state: directory
+        mode: "0755"
+
+    - name: Deploy the delegate budget log LaunchAgent (macOS)
+      ansible.builtin.template:
+        src: delegate-budget-log.plist.j2
+        dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-budget-log.plist"
+        mode: "0644"
+      register: _claude_delegate_budget_plist
+
+    - name: Load the delegate budget log LaunchAgent (macOS)
+      ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
+      vars:
+        _launchd_agent_label: com.laptop-setup.delegate-budget-log
+        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-budget-log.plist"
+        _launchd_agent_changed: "{{ _claude_delegate_budget_plist is changed }}"

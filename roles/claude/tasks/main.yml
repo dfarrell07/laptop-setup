@@ -535,6 +535,10 @@
     dest: "{{ ansible_facts['user_dir'] }}/.local/bin/delegate"
     mode: "0755"
 
+# After the delegate command above, so the first run of the timer finds it
+- name: Delegate budget log every few hours
+  ansible.builtin.include_tasks: delegate_budget.yml
+
 - name: Deploy the token-stats command (runs delegate tokens)
   ansible.builtin.template:
     src: token-stats.j2
