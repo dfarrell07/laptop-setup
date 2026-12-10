@@ -39,7 +39,8 @@
   never `/approve` or `/lgtm` the user's own PR.
 - On the user's own PRs, do these without asking (pushing keeps its own rules): keep title and
   description accurate after each push; where the repo takes `/verified`, post `/verified by CI`
-  once CI is green on the current head and CI-run tests cover the change.
+  once CI is green on the current head and CI-run tests cover the change; `/retest` when CI failed on
+  infra, not the change.
 - Act on standing authority instead of asking; no question dialogs: they freeze the session, peer
   messages included (Claude denies them). When only the owner can decide, leave that item pending
   with a recommended default, keep working on the rest, and surface it at once as one plain line
