@@ -113,7 +113,8 @@ in. i3 takes that rule from its config file only, so there a new `N:project` wor
 
 The daemon (`agent-layout daemon`, started by the WM config; a newer one replaces the old, so `swaymsg reload` restarts
 it) leaves the windows that exist when it starts alone (a plain terminal in which `claude` starts later still counts as
-new): run `agent-layout tidy` once to adopt a running desktop. Then it listens to window events:
+new, and so does a window that maps while the daemon is starting): run `agent-layout tidy` once to adopt a running
+desktop. Then it listens to window events:
 
 - **A new window, or a title change of a terminal not yet known as an agent:** classified once its titles have been
   quiet for 0.6 s (at most 2 s after the first event, since a busy agent's title never stops), so `claude` started in
@@ -133,11 +134,13 @@ new): run `agent-layout tidy` once to adopt a running desktop. Then it listens t
 - Windows agent-layout opens (titled `agent: ...`) never take the keyboard (`no_focus` in the WM config). Bringing the
   agent to the front of its tab group needs a focus command, which returns focus at once; it is skipped where it
   would change what another output shows.
-- **A new agent-start session** (polled every 5 s from agent-start's tmux socket; `open_started`, default on): a
+- **A new agent-start session** (polled every 5 s from agent-start's tmux socket, which costs one `tmux` call, and a
+  window-tree read and `/proc` scan only when a session is new; `open_started`, default on): a
   viewer opens, `<terminal> --title "agent: <session>"` running `agent-start attach <session>`. Closing the viewer
   only detaches, and the daemon does not reopen it (the sessions it has seen are in
-  `~/.local/state/agent-layout/viewers.json`); `agent-layout tidy` or `agent-layout show <session>` does. (A bare
-  `agent-start attach` attaches in the terminal you run it in and does not involve agent-layout.) No viewer opens for
+  `~/.local/state/agent-layout/viewers.json`); `agent-layout tidy` or `agent-layout show <session>` does. A viewer is
+  placed as soon as it maps, without the quiet time of a terminal, so it spends little time on the workspace that had
+  focus. (A bare `agent-start attach` attaches in the terminal you run it in and does not involve agent-layout.) No viewer opens for
   a session a terminal on this screen is already attached to (`tmux list-clients`; a client under sshd or mosh does
   not count); the check is a poll, so a session just started may briefly get a second window. A viewer whose terminal
   did not start is not recorded as seen and is retried on the next polls: the first failure is logged, and after three
@@ -166,8 +169,12 @@ Log: `~/.local/state/agent-layout/agent-layout.log` (1 MB, one rotation).
 
 ### Window and background
 
-An agent-start session is the only agent that can leave the screen and come back, because it lives in tmux: an
-interactive agent started in a plain terminal is its window, and closing it ends the agent.
+An agent-start session can leave the screen and come back, because it lives in tmux: an interactive agent started in
+a plain terminal is its window, and closing it ends the agent. The `cw` and `cwt` sessions (work profile) live in the
+default tmux server and do the same by hand: `C-b d` closes the terminal's view and leaves the agent running, and
+`cw` (or `tmux attach -t work-<name>`) in a terminal brings it back. The daemon places that terminal on the
+project's workspace, on its configured output, like any other agent window (`ca` lists the sessions); `show` and
+`hide` do not manage them. They do not exist in the personal profile, nor on a Mac that has no work profile.
 
 | Move | How |
 | --- | --- |
@@ -237,6 +244,10 @@ agent-layout starts no sessions; it has two commands besides `check-config`:
   Names are passed as arguments, never spliced into AppleScript or a shell line (Terminal.app gets a quoted command
   line as an argument of a fixed script), and a session whose name has other characters than letters, digits and
   `._@%+,=-` is listed but not opened.
+
+`show` says so when AeroSpace could not place the window it opened (not found, not answering, no new window seen, or
+the move failed); the window stays where macOS put it. `show <project>` also opens the windows of `cw`/`cwt` sessions
+(default tmux server) where the work profile defines them.
 
 Detaching (`C-b d`) or closing the window leaves the session running; `show <project>` opens the windows again. There is
 no `hide` on macOS: closing a window is the way back to the background.
