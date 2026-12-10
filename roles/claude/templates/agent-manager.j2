@@ -188,12 +188,15 @@ upkeep() {
 			die "manager stuck: needs sign-in (its pane shows Claude's first-run, theme or login screen: make relogin, or agent-getty attach claude-manager)"
 		fi
 		[ "$state" != error ] || exit 1
-		missed=$(cat "$STATE/missed" 2>/dev/null) || missed=0
-		case $missed in '' | *[!0-9]*) missed=0 ;; esac
-		missed=$((missed + 1))
-		echo "$missed" > "$STATE/missed"
-		[ "$missed" -lt "$MISSED_LIMIT" ] ||
-			die "manager stuck: not seen as a session for $missed hourly runs in a row (state $state; agent-getty attach claude-manager shows its pane)" ;;
+		# only a manager listed nowhere counts; one waiting on a question (unknown) is alive, and leaves the count alone
+		if [ "$state" = missing ]; then
+			missed=$(cat "$STATE/missed" 2>/dev/null) || missed=0
+			case $missed in '' | *[!0-9]*) missed=0 ;; esac
+			missed=$((missed + 1))
+			echo "$missed" > "$STATE/missed"
+			[ "$missed" -lt "$MISSED_LIMIT" ] ||
+				die "manager stuck: not seen as a session for $missed hourly runs in a row (agent-getty attach claude-manager shows its pane)"
+		fi ;;
 	esac
 	if [ "$last" -ge "$due" ]; then echo "manager restarted already today"; return 0; fi
 	if [ "$state" != idle ]; then echo "manager is $state: not restarted, the next hourly run tries again"; return 0; fi

@@ -1014,7 +1014,7 @@ class AgentGettyTests(unittest.TestCase):
         self.assertFalse(log.exists())
 
     def test_the_log_filter_drops_a_repeated_status_frame_and_keeps_what_changes(self):
-        frame = lambda n: ('\033[7A\033[J\u2714 Connected \u00b7 acct\r\nCapacity: %s/32\r\nspace to show QR code\r\n' % n)  # noqa: E731
+        frame = lambda n: ('\033[3A\033[J\u2714 Connected \u00b7 acct\r\nCapacity: %s/32\r\nspace to show QR code\r\n' % n)  # noqa: E731
         text = ('Starting\r\n' + frame(1) * 500 + frame(2) * 300 + frame(1) + 'Remote control is disabled\r\n')
         out = self.out / 'filtered.log'
         out.write_text('before\n')
@@ -1029,6 +1029,32 @@ class AgentGettyTests(unittest.TestCase):
         self.assertLess(got.index('Capacity: 1/32'), got.index('Capacity: 2/32'))
         self.assertTrue(got.rstrip().endswith('Remote control is disabled'))
 
+    def filtered(self, text, name):
+        out = self.out / name
+        out.unlink(missing_ok=True)
+        subprocess.run(['/bin/bash', str(self.out / 'agent-getty'), 'log-filter', str(out)], input=text, text=True,
+                       check=True, env=dict(os.environ, HOME=str(self.home)))
+        return out.read_text()
+
+    def test_the_log_filter_keeps_every_repeat_of_a_line_between_unchanged_frames(self):
+        frame = '\033[3A\033[J\u2714 Connected\r\nCapacity: 1/32\r\nspace to show QR code\r\n'
+        got = self.filtered(frame + frame + 'Reconnected after 3s\r\n' + frame + 'Reconnected after 3s\r\n' + frame,
+                            'filtered-repeat.log')
+        self.assertEqual(got.count('Reconnected after 3s'), 2, got)
+
+    def test_the_log_filter_writes_a_frame_that_lost_its_last_line(self):
+        full = '\033[3A\033[J\u2714 Connected\r\nCapacity: 1/32\r\nSession foo running\r\n'
+        short = '\033[2A\033[J\u2714 Connected\r\nCapacity: 1/32\r\n'
+        got = self.filtered(full + full + short + 'end\r\n', 'filtered-short.log')
+        self.assertEqual(got.count('Capacity: 1/32'), 2, got)
+        self.assertTrue(got.rstrip().endswith('end'), got)
+
+    def test_the_log_filter_compares_lines_as_text_not_numbers(self):
+        frame = lambda x: '\033[2A\033[J%s\r\nlabel\r\n' % x  # noqa: E731
+        got = self.filtered(frame('1') + frame('1.0') + frame('+1') + frame(' 1') + 'end\r\n', 'filtered-numbers.log')
+        for shown in ('[J1\n', '[J1.0\n', '[J+1\n', '[J 1\n'):
+            self.assertIn(shown, got)
+
     def test_the_log_filter_passes_everything_that_is_not_a_repeated_frame(self):
         text = b'a\r\nb\r\na\r\nb\r\n\033[2Jx\r\n\033[2Jx\r\nlast, no newline'
         out = self.out / 'filtered-plain.log'
@@ -1041,7 +1067,7 @@ class AgentGettyTests(unittest.TestCase):
         # a Remote Control daemon redraws its status block in place every second or so: the log keeps one copy
         done = self.out / 'redraw-done'
         done.unlink(missing_ok=True)
-        draw = ('for i in $(seq 1 400); do printf "\\033[7A\\033[J\\342\\234\\224 Connected \\302\\267 acct\\r\\n'
+        draw = ('for i in $(seq 1 400); do printf "\\033[3A\\033[J\\342\\234\\224 Connected \\302\\267 acct\\r\\n'
                 'Capacity: 1/32\\r\\nspace to show QR code\\r\\n"; done; echo x > %s\n' % done)
         env, log = self.script_env('redraw', draw)
         proc = self.getty(env, 'run', 'claude-personal')

@@ -101,25 +101,33 @@ pipe_log() { t pipe-pane -t "=getty-$PAIR:" "/bin/bash $(printf %q "$SELF") log-
 
 # What the pane's pipe runs: stdin appended to the file $1, except that a redrawn frame equal to the one before is left
 # out. A Remote Control daemon redraws its status block in place about every second (ESC[<n>A ESC[J, then the block's
-# lines), 2 MB an hour of the same text, which every scan of the log (this_starts_output) had to read. A frame is the
-# lines from one such line to the next; its lines are held while they equal the previous frame's, and written, with the
-# held ones, at the first that differs, so a changed state, a "Reconnected after" line or an error comes through whole and
-# in order. Output with no such line passes as it is. Each write is flushed: the log is read while it is written.
+# lines; n is the size of the frame being replaced), 2 MB an hour of the same text, which every scan of the log
+# (this_starts_output) had to read. A frame is the lines from one such line to the next, and its first n lines (n of the
+# redraw that ends it) are the block; its lines are held while they equal the previous frame's, and written, with the held
+# ones, at the first that differs, so a changed state, a "Reconnected after" line or an error comes through whole and in
+# order, as often as it repeats. A frame that lost its last line is written. Lines compare as text, not as numbers. Output
+# with no such line passes as it is. Each write is flushed: the log is read while it is written. mawk reads a pipe in
+# blocks unless told otherwise (-W interactive), which would hold a crash's last lines back.
 log_filter() {
 	command -v awk >/dev/null 2>&1 || exec cat >> "$1"
-	LC_ALL=C awk '
+	local -a awk=(awk)
+	case "$(awk -W version 2>&1 < /dev/null)" in *mawk*) awk=(awk -W interactive) ;; esac
+	LC_ALL=C "${awk[@]}" '
 	BEGIN { pre = "^\033\\[[0-9]+A\033\\[J"; fr = 0; pn = 0; max = 100 }
-	function endframe(   k) {
-		if (fr && !(same && n <= pn)) {
-			for (k = 0; k < n && k < max; k++) prev[k] = cur[k]
-			pn = n < max ? n : max
-		}
+	function endframe(nn,   k, sz) {
+		if (!fr) return
+		sz = nn < n ? nn : n
+		if (sz > max) sz = max
+		if (same && n == pn) return
+		if (same) { for (k = 0; k < n && k < max; k++) print cur[k]; fflush() }
+		for (k = 0; k < sz; k++) prev[k] = cur[k]
+		pn = sz
 	}
-	$0 ~ pre { endframe(); fr = 1; n = 0; same = 1 }
+	$0 ~ pre { m = $0; sub(/^\033\[/, "", m); endframe(m + 0); fr = 1; n = 0; same = 1 }
 	!fr { print; fflush(); next }
 	{
-		if (n < max) cur[n] = $0
-		if (same && n < pn && $0 == prev[n]) { n++; next }
+		if (n < max) cur[n] = $0 ""
+		if (same && n < pn && ($0 "") == (prev[n] "")) { n++; next }
 		if (same) { for (k = 0; k < n; k++) print cur[k]; same = 0 }
 		print; fflush(); n++
 	}' >> "$1"
