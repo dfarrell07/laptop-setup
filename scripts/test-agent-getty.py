@@ -242,6 +242,7 @@ class AgentGettyTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmux_dir, True)
         env = dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}', TMUX_TMPDIR=str(tmux_dir), AGENT_GETTY_POLL='1',
                    AGENT_GETTY_NET_WAIT='0',  # a runner without DNS must not wait 120 s per start (the DNS tests set it)
+                   AGENT_GETTY_KEYRING_WAIT='0',  # nor a locked keyring (the keyring tests set it)
                    HOME=str(self.home), XDG_STATE_HOME=str(self.out / f'state-{fake}'),
                    CLAUDE_CONFIG_DIR='/leaked', ANTHROPIC_API_KEY='leaked')
         env.pop('TMUX', None)
@@ -742,8 +743,7 @@ class AgentGettyTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: Path(f'{log}.pid').exists()))
         time.sleep(2)  # the prompt watch has seen Connected and ended: only the health check captures from here
         before = captures()
-        time.sleep(6)
-        self.assertGreaterEqual(captures() - before, 3, 'the health check never looked at the pane')
+        self.assertTrue(wait_for(lambda: captures() - before >= 3, timeout=20), 'the health check never looked at the pane')
         self.assertIsNone(proc.poll())
         self.assertEqual(self.listing(env).splitlines()[0], 'claude-personal running')
         proc.terminate()
@@ -922,6 +922,139 @@ class AgentGettyTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self.assertLess(time.monotonic() - begin, 5)
 
+    def fake_busctl(self, env, fake, locked):
+        """A Secret Service that answers locked while the file `locked` exists, and unlocked otherwise (None: no answer)."""
+        bindir = self.out / f'bin-{fake}'
+        calls = self.out / f'busctl-{fake}'
+        calls.write_text('')
+        flag = self.out / f'keyring-locked-{fake}'
+        flag.unlink(missing_ok=True)
+        if locked:
+            flag.write_text('')
+        body = '#!/bin/sh\necho "$*" >> %s\n' % calls
+        if locked is None:
+            body += 'exit 1\n'
+        else:
+            body += ('if [ -e %s ]; then echo \'a{sv} 1 "Locked" b true\'; else echo \'a{sv} 1 "Locked" b false\'; fi\n' % flag)
+        (bindir / 'busctl').write_text(body)
+        (bindir / 'busctl').chmod(0o755)
+        return calls, flag
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'the keyring gate is Linux only')
+    def test_the_pair_waits_for_a_locked_keyring_and_starts_once_it_is_unlocked(self):
+        env, log = self.script_env('kr', 'true\n')
+        env['AGENT_GETTY_KEYRING_WAIT'] = '120'
+        calls, flag = self.fake_busctl(env, 'kr', True)
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        self.assertTrue(wait_for(lambda: calls.read_text() != ''))
+        time.sleep(3)
+        self.assertFalse(log.exists(), 'started while the keyring was locked')
+        flag.unlink()
+        self.assertTrue(wait_for(lambda: Path(f'{log}.pid').exists(), timeout=20))
+        self.assertIn('org.freedesktop.secrets /org/freedesktop/secrets/collection/login', calls.read_text())
+        # the daemon is not a reason to look again: an adopting run never probes
+        before = calls.read_text()
+        flag.write_text('')
+        second = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, second)
+        time.sleep(2)
+        self.assertEqual(calls.read_text(), before)
+        proc.terminate()
+        _, err = proc.communicate(timeout=10)
+        self.assertIn('the login keyring is locked; waiting up to 120s', err)
+        self.assertIn('keyring is unlocked after', err)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'the keyring gate is Linux only')
+    def test_the_wait_for_the_keyring_is_bounded_and_names_the_owner_step(self):
+        env, log = self.script_env('krdown', 'true\n')
+        env['AGENT_GETTY_KEYRING_WAIT'] = '3'
+        self.fake_busctl(env, 'krdown', True)
+        proc = self.getty(env, 'run', 'codex-work')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'codex-work')
+        begin = time.monotonic()
+        self.assertTrue(wait_for(lambda: Path(f'{log}.pid').exists(), timeout=20))
+        self.assertLess(time.monotonic() - begin, 15)
+        proc.terminate()
+        _, err = proc.communicate(timeout=10)
+        self.assertIn('still locked after 3s; starting anyway', err)
+        self.assertIn('keyring-ctl arm', err)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'the keyring gate is Linux only')
+    def test_a_keyring_that_does_not_answer_is_not_waited_for(self):
+        # no Secret Service, or no answer: a guess is not a reason to hold a pair back
+        env, log = self.script_env('krnone', 'true\n')
+        env['AGENT_GETTY_KEYRING_WAIT'] = '120'
+        calls, _ = self.fake_busctl(env, 'krnone', None)
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        self.assertTrue(wait_for(lambda: Path(f'{log}.pid').exists(), timeout=10))
+        self.assertNotEqual(calls.read_text(), '')
+        proc.terminate()
+        _, err = proc.communicate(timeout=10)
+        self.assertNotIn('keyring', err)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'the keyring gate is Linux only')
+    def test_a_stop_during_the_keyring_wait_ends_it_at_once(self):
+        env, log = self.script_env('krstop', 'true\n')
+        env['AGENT_GETTY_KEYRING_WAIT'] = '287'
+        calls, _ = self.fake_busctl(env, 'krstop', True)
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.assertTrue(wait_for(lambda: calls.read_text() != ''))
+        time.sleep(1)
+        begin = time.monotonic()
+        proc.terminate()
+        proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 0)
+        self.assertLess(time.monotonic() - begin, 5)
+        self.assertFalse(log.exists())
+
+    def test_the_log_filter_drops_a_repeated_status_frame_and_keeps_what_changes(self):
+        frame = lambda n: ('\033[7A\033[J\u2714 Connected \u00b7 acct\r\nCapacity: %s/32\r\nspace to show QR code\r\n' % n)  # noqa: E731
+        text = ('Starting\r\n' + frame(1) * 500 + frame(2) * 300 + frame(1) + 'Remote control is disabled\r\n')
+        out = self.out / 'filtered.log'
+        out.write_text('before\n')
+        subprocess.run(['/bin/bash', str(self.out / 'agent-getty'), 'log-filter', str(out)], input=text, text=True,
+                       check=True, env=dict(os.environ, HOME=str(self.home)))
+        got = out.read_text()
+        self.assertTrue(got.startswith('before\nStarting'))  # appended
+        self.assertLess(len(got), len(text) // 50)
+        # every distinct state, in order, and the lines after them
+        self.assertEqual(got.count('Capacity: 1/32'), 2)
+        self.assertEqual(got.count('Capacity: 2/32'), 1)
+        self.assertLess(got.index('Capacity: 1/32'), got.index('Capacity: 2/32'))
+        self.assertTrue(got.rstrip().endswith('Remote control is disabled'))
+
+    def test_the_log_filter_passes_everything_that_is_not_a_repeated_frame(self):
+        text = b'a\r\nb\r\na\r\nb\r\n\033[2Jx\r\n\033[2Jx\r\nlast, no newline'
+        out = self.out / 'filtered-plain.log'
+        out.unlink(missing_ok=True)
+        subprocess.run(['/bin/bash', str(self.out / 'agent-getty'), 'log-filter', str(out)], input=text,
+                       check=True, env=dict(os.environ, HOME=str(self.home)))
+        self.assertEqual(out.read_bytes(), text + b'\n')
+
+    def test_a_daemons_repeated_redraws_do_not_fill_its_log(self):
+        # a Remote Control daemon redraws its status block in place every second or so: the log keeps one copy
+        done = self.out / 'redraw-done'
+        done.unlink(missing_ok=True)
+        draw = ('for i in $(seq 1 400); do printf "\\033[7A\\033[J\\342\\234\\224 Connected \\302\\267 acct\\r\\n'
+                'Capacity: 1/32\\r\\nspace to show QR code\\r\\n"; done; echo x > %s\n' % done)
+        env, log = self.script_env('redraw', draw)
+        proc = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        logs = self.home / 'Library/Logs' if sys.platform == 'darwin' else self.out / 'state-redraw/agent-getty'
+        daemon_log = logs / 'agent-getty-claude-personal-daemon.log'
+        self.assertTrue(wait_for(done.exists, timeout=20))
+        time.sleep(1)
+        text = daemon_log.read_text(errors='replace')
+        self.assertEqual(text.count('Capacity: 1/32'), 1, text[:500])
+        self.assertLess(daemon_log.stat().st_size, 2000)
+
     def stale_env(self, fake, prompt='true\n'):
         env, log = self.script_env(fake, prompt)
         bindir = self.out / f'bin-{fake}'
@@ -1009,5 +1142,64 @@ class AgentGettyTests(unittest.TestCase):
             self.assertIn('unknown pair', err)
 
 
+def flatten(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from flatten(item)
+        else:
+            yield item
+
+
+# Seconds a test takes alone, for the long ones: the shards are filled longest first, each with the least loaded so far
+WEIGHTS = {'test_agy_daemon_tasks_run_agy_only_when_used_and_with_no_display_or_browser': 68,
+           'test_a_suspend_does_not_count_as_time_not_connected': 31,
+           'test_alternating_questions_get_three_answers_each_at_most': 19,
+           'test_a_first_start_also_enables_remote_control': 17,
+           'test_a_log_moved_aside_during_the_start_still_shows_disabled': 16,
+           'test_an_idle_prompt_watch_does_not_poll_every_second': 12,
+           'test_a_daemon_that_stays_not_connected_without_a_session_is_restarted': 12,
+           'test_unknown_pairs_and_personal2_on_work_fail_closed': 11}
+
+
+def main():
+    """Most of the time is fixed waits, not work, and the tests share nothing (each has its own tmux socket directory,
+    state and bin dir; each shard renders its own copy of the scripts), so a run with no arguments is spread over
+    AGENT_GETTY_TEST_JOBS processes (default 4; 1 runs it all here). With arguments (-k, -v, a test name) it runs as
+    unittest does."""
+    jobs = int(os.environ.get('AGENT_GETTY_TEST_JOBS', '4'))
+    shard = os.environ.get('AGENT_GETTY_TEST_SHARD')
+    if shard:
+        index, count = (int(x) for x in shard.split('/'))
+        tests = flatten(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]))
+        tests = sorted(tests, key=lambda t: (-WEIGHTS.get(t._testMethodName, 5), t.id()))
+        load, mine = [0] * count, []
+        for t in tests:
+            lightest = load.index(min(load))
+            load[lightest] += WEIGHTS.get(t._testMethodName, 5)
+            if lightest == index:
+                mine.append(t)
+        suite = unittest.TestSuite(mine)
+        sys.exit(not unittest.TextTestRunner(verbosity=1).run(suite).wasSuccessful())
+    # make test-scripts names the class (its setUpClass keeps the suite in one command): that is the whole suite too
+    if jobs <= 1 or [a for a in sys.argv[1:] if a != 'AgentGettyTests']:
+        unittest.main()
+    procs = []
+    for i in range(jobs):
+        log = tempfile.TemporaryFile()
+        procs.append((subprocess.Popen([sys.executable, '-I', os.path.abspath(__file__)], stdout=log, stderr=log,
+                                       env=dict(os.environ, AGENT_GETTY_TEST_SHARD=f'{i}/{jobs}')), log))
+    failed = 0
+    for i, (proc, log) in enumerate(procs):
+        proc.wait()
+        log.seek(0)
+        text = log.read().decode(errors='replace')
+        ran = re.findall(r'^Ran .*$|^(?:OK|FAILED).*$', text, re.M)
+        print(f'--- shard {i + 1}/{jobs}: {" ".join(ran) or "no output"}')
+        if proc.returncode:
+            failed = 1
+            print(text)
+    sys.exit(failed)
+
+
 if __name__ == '__main__':
-    unittest.main()
+    main()

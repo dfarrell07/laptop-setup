@@ -87,6 +87,15 @@ manager.
   harness's API host (`getent hosts`, or `dscacheutil` on macOS; no tool, no wait), then starts anyway: at boot, with linger,
   the unit can come up before the network. The lookup runs in the background, so a resolver that hangs does not outlast
   the 120 s, and a stop ends the wait at once.
+- **Keyring.** Linux only: after the DNS wait, a start that finds the login keyring locked (the Secret Service's `Locked`
+  flag, read as `keyring-ctl` and `gh-keyring-guard` do, which raises no dialog) waits up to 120 s
+  (`AGENT_GETTY_KEYRING_WAIT`, 0 to skip) for it to unlock, then starts anyway, as a harness that keeps its login there
+  would otherwise fail or look signed out on a boot where linger starts the unit before anyone logs in. The log says that it
+  waits, and, when it gives up, that the owner step is `keyring-ctl arm` (docs/logins.md). No Secret Service, no `busctl`,
+  no answer or macOS (no safe probe of the login keychain) means no wait.
+- **Daemon log.** The pane is piped through `agent-getty log-filter`, which leaves out a status frame the daemon redraws
+  unchanged (a Remote Control daemon redraws about every second, 2 MB an hour of one text); a changed frame, an error and
+  every other line are kept, so the scans of the log (`remote control is disabled`, `not logged in`) lose nothing.
 - **Stop.** The unit's `ExecStopPost=-/usr/bin/tmux -L agent-getty-%i kill-server` removes the pair's tmux server after any
   stop, also a timed-out or killed one: it lives in a scope outside the unit's cgroup, and the next start would adopt it with
   the old build. launchd has no such hook; the script's own stop trap does it there.
