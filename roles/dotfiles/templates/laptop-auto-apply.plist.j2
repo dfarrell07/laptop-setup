@@ -23,10 +23,13 @@
   <integer>14400</integer>
   <key>EnvironmentVariables</key>
   <dict>
-    <!-- GNU make and coreutils (timeout) first, as the dotfiles shell has them -->
+    <!-- GNU make and coreutils (timeout) first, Homebrew and the system as the login shell has them, and the user-writable tool directories last -->
     <key>PATH</key>
-    <string>{{ dotfiles_homebrew_prefix | e }}/opt/make/libexec/gnubin:{{ dotfiles_homebrew_prefix | e }}/opt/coreutils/libexec/gnubin:{{ ansible_facts['user_dir'] | e }}/.local/bin:{{ ansible_facts['user_dir'] | e }}/.npm-global/bin:{{ ansible_facts['user_dir'] | e }}/go/bin:{{ dotfiles_homebrew_prefix | e }}/bin:{{ dotfiles_homebrew_prefix | e }}/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <string>{{ dotfiles_homebrew_prefix | e }}/opt/make/libexec/gnubin:{{ dotfiles_homebrew_prefix | e }}/opt/coreutils/libexec/gnubin:{{ dotfiles_homebrew_prefix | e }}/bin:{{ dotfiles_homebrew_prefix | e }}/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:{{ ansible_facts['user_dir'] | e }}/.local/bin:{{ ansible_facts['user_dir'] | e }}/.npm-global/bin:{{ ansible_facts['user_dir'] | e }}/go/bin</string>
   </dict>
+  <!-- 077: the log and everything the run writes stay private -->
+  <key>Umask</key>
+  <integer>63</integer>
   <key>StandardInPath</key>
   <string>/dev/null</string>
   <key>ProcessType</key>

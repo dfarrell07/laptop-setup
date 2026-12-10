@@ -4,7 +4,7 @@ Description=Pull laptop-setup main and apply its low-risk chunks without sudo or
 
 [Service]
 Type=oneshot
-Environment="PATH=%h/.local/bin:%h/.npm-global/bin:%h/go/bin:%h/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="PATH=/usr/local/bin:/usr/bin:/bin:%h/.local/bin:%h/.npm-global/bin:%h/go/bin:%h/bin:%h/.cargo/bin"
 ExecStart=%h/.local/bin/laptop-auto-apply
 StandardInput=null
 UMask=0077

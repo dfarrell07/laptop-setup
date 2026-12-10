@@ -10,16 +10,31 @@
       - auto_apply_chunks | reject('in', ['dotfiles', 'agents', 'desktop', 'packages', 'distrobox']) | list | length == 0
       - auto_apply_checkout is string
       - auto_apply_checkout == '' or auto_apply_checkout is match('^/[A-Za-z0-9_./-]+\Z')
+      - not (is_macos and 'distrobox' in auto_apply_chunks)
     fail_msg: >-
       auto_apply_enabled must be true or false, auto_apply_chunks a non-empty list of dotfiles, agents, desktop,
-      packages or distrobox (no sys_*, ssh_* or repos chunk runs unattended), and auto_apply_checkout '' or an
-      absolute path.
+      packages or distrobox (distrobox not on macOS; no sys_*, ssh_* or repos chunk runs unattended), and
+      auto_apply_checkout '' or an absolute path.
 
 - name: Unattended applies of main's low-risk chunks
   when: auto_apply_enabled | bool
   vars:
     _auto_apply_dir: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/auto-apply"
+    # The checkout's origin must be this URL, the one the agent instruction sync follows (an SSH remote is refused)
+    _auto_apply_origin: >-
+      {{ agent_config_sync_url | default('https://github.com/' ~ (dotfiles_github_user | default('CHANGE_ME')) ~ '/laptop-setup') }}
+    # Set by laptop-auto-apply for its own applies: reloading the job's LaunchAgent then would end the run
+    _auto_apply_in_job: "{{ lookup('ansible.builtin.env', 'LAPTOP_AUTO_APPLY_RUNNING') == '1' }}"
   block:
+    - name: Validate the unattended apply origin
+      ansible.builtin.assert:
+        that:
+          - _auto_apply_origin is match('^(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|file:///[A-Za-z0-9_./-]+)\Z')
+          - _auto_apply_origin is not search('/CHANGE_ME/')
+        fail_msg: >-
+          auto_apply_enabled needs dotfiles_github_user (or agent_config_sync_url, https://github.com/<owner>/<repo>
+          or a file:/// path): the job applies only a checkout whose origin is that URL.
+
     # The main worktree, also when this apply runs from a linked one: the job must never follow a feature branch
     - name: Find the main laptop-setup checkout
       ansible.builtin.command:
@@ -49,6 +64,7 @@
         content: |
           # {{ ansible_managed }}
           checkout={{ _auto_apply_checkout }}
+          origin={{ _auto_apply_origin }}
           chunks={{ auto_apply_chunks | join(' ') }}
 
     - name: Deploy the unattended apply script
@@ -106,7 +122,14 @@
         _launchd_agent_label: com.laptop-setup.auto-apply
         _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.auto-apply.plist"
         _launchd_agent_changed: "{{ _auto_apply_plist is changed }}"
-      when: is_macos
+      when: is_macos and not (_auto_apply_in_job | bool)
+
+    - name: Report the unattended apply LaunchAgent reloads later
+      ansible.builtin.debug:
+        msg: >-
+          com.laptop-setup.auto-apply changed during its own run; it loads at the next login or
+          make apply CHUNK=dotfiles NOSUDO=1
+      when: is_macos and _auto_apply_in_job | bool and _auto_apply_plist is changed
 
 - name: Remove the unattended apply when turned off
   when: not (auto_apply_enabled | bool)
@@ -127,11 +150,17 @@
 
     - name: Unload the unattended apply LaunchAgent  # noqa: command-instead-of-module
       ansible.builtin.command:
-        argv: [/bin/launchctl, bootout, "gui/{{ ansible_facts['user_uid'] }}/com.laptop-setup.auto-apply"]
+        argv:
+          - "{{ _launchd_agent_launchctl | default('/bin/launchctl') }}"
+          - bootout
+          - "gui/{{ ansible_facts['user_uid'] }}/com.laptop-setup.auto-apply"
       register: _auto_apply_bootout
       changed_when: _auto_apply_bootout.rc == 0
       failed_when: false
-      when: is_macos and _auto_apply_installed.stat.exists
+      # Not from its own run, which the bootout would end: with the plist and script gone it stops at the next login
+      when:
+        - is_macos and _auto_apply_installed.stat.exists
+        - lookup('ansible.builtin.env', 'LAPTOP_AUTO_APPLY_RUNNING') != '1'
 
     # The status and attempt record stay in ~/.config/laptop-setup/auto-apply for a later look
     - name: Remove the unattended apply files

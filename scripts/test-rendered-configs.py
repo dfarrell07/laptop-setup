@@ -126,6 +126,9 @@ CASES = {
     'ssh_agent_plist': ('roles/dotfiles/templates/ssh-agent.plist.j2', {'dotfiles_homebrew_prefix': '/opt/homebrew'}),
     'ssh_auth_sock_plist': ('roles/dotfiles/templates/ssh-auth-sock.plist.j2', {}),
     'ssh_agent_unit': ('roles/dotfiles/templates/ssh-agent.service.j2', {}),
+    'auto_apply_plist': ('roles/dotfiles/templates/laptop-auto-apply.plist.j2', {'dotfiles_homebrew_prefix': '/opt/homebrew'}),
+    'auto_apply_service': ('roles/dotfiles/templates/laptop-auto-apply.service.j2', {}),
+    'auto_apply_timer': ('roles/dotfiles/templates/laptop-auto-apply.timer.j2', {}),
 }
 SSHD_ALGORITHM_VARS = {'KexAlgorithms': 'ssh_kex_algorithms', 'Ciphers': 'ssh_ciphers', 'MACs': 'ssh_macs',
                        'HostKeyAlgorithms': 'ssh_host_key_algorithms', 'PubkeyAcceptedAlgorithms': 'ssh_pubkey_accepted_algorithms'}
@@ -1463,6 +1466,33 @@ class RenderedConfigTests(unittest.TestCase):
             for name in ('ssh_agent_plist', 'ssh_auth_sock_plist'):
                 result = subprocess.run(['plutil', '-lint', str(self.out / name)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_auto_apply_jobs_run_private_and_find_system_tools_first(self):
+        import plistlib
+        job = plistlib.loads(self.read('auto_apply_plist').encode())
+        self.assertEqual(job['Label'], 'com.laptop-setup.auto-apply')
+        self.assertIs(job['RunAtLoad'], False)  # not while the apply that loads it is still running
+        self.assertEqual(job['StartInterval'], 4 * 3600)
+        self.assertEqual(job['Umask'], 0o77)
+        self.assertEqual(job['StandardInPath'], '/dev/null')
+        self.assertTrue(job['ProgramArguments'][-1].endswith('/.local/bin/laptop-auto-apply'))
+        service = self.read('auto_apply_service')
+        unit_path = re.search(r'^Environment="PATH=([^"]+)"$', service, re.M)[1].split(':')
+        self.assertIn('StandardInput=null', service.splitlines())
+        self.assertIn('UMask=0077', service.splitlines())
+        # A tool dropped into a user-writable directory never shadows make, git or the system's own
+        for path in (job['EnvironmentVariables']['PATH'].split(':'), unit_path):
+            with self.subTest(path=path):
+                user = [i for i, d in enumerate(path) if d.startswith(('%h', str(Path.home())))]
+                self.assertTrue(user)
+                self.assertGreater(min(user), max(path.index(d) for d in ('/usr/bin', '/bin', '/usr/sbin', '/sbin') if d in path))
+        self.assertEqual(job['EnvironmentVariables']['PATH'].split(':')[0], '/opt/homebrew/opt/make/libexec/gnubin')
+        timer = self.read('auto_apply_timer').splitlines()
+        self.assertIn('OnCalendar=*-*-* 00/4:30:00', timer)
+        self.assertIn('Persistent=true', timer)
+        if shutil.which('plutil'):
+            result = subprocess.run(['plutil', '-lint', str(self.out / 'auto_apply_plist')], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_podman_machine_ensure_starts_a_stopped_machine_and_trims_a_running_one(self):
         with tempfile.TemporaryDirectory() as directory:

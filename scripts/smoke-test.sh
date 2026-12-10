@@ -339,6 +339,7 @@ _agy_role=$(_cfg_yes_no antigravity_enabled yes)
 _codex_role=$(_cfg_yes_no codex_enabled yes)
 unset _p2_default
 _agent_sync=$(_cfg_yes_no agent_config_sync_enabled yes)
+_auto_apply=$(_cfg_yes_no auto_apply_enabled no)
 _browser_cli=$(_cfg_yes_no agents_browser_cli_enabled yes)
 _browser_cli_dl=$(_cfg_yes_no packages_install_binaries yes)
 _bc_home1=${_claude_home:-$HOME/.claude} _bc_home2=${_claude_home2:-$HOME/.claude-per2} _bc_home2_off=$_claude_home2_off
@@ -2277,6 +2278,34 @@ if [[ "$_agent_sync" == yes && -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   unset _as_dir
 fi
 unset _agent_sync
+
+# The opt-in unattended apply (roles/dotfiles/files/laptop-auto-apply.sh): set up, and its last run neither failed nor
+# erred. User scope only, like agent-config-sync. Inside the job's own verify the run in progress is not judged.
+if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
+  _aa_dir="$HOME/.config/laptop-setup/auto-apply"
+  if [[ "$_auto_apply" != yes ]]; then
+    record "auto-apply" "PASS" "auto_apply_enabled is off"
+  elif [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
+    record "auto-apply" "SKIP" "user scope is unreachable under sudo; re-run: make smoke-test-user"
+  elif [[ "${LAPTOP_AUTO_APPLY_RUNNING:-}" == 1 ]]; then
+    record "auto-apply" "PASS" "checked from within its own run"
+  elif [[ ! -f "$_aa_dir/auto-apply.conf" || ! -x "$HOME/.local/bin/laptop-auto-apply" ]] \
+       || { $IS_LINUX && ! systemctl --user is-enabled laptop-auto-apply.timer &>/dev/null; } \
+       || { ! $IS_LINUX && [[ ! -f "$HOME/Library/LaunchAgents/com.laptop-setup.auto-apply.plist" ]]; }; then
+    record "auto-apply" "WARN" "the unattended apply is not set up — run: make apply CHUNK=dotfiles NOSUDO=1"
+  elif [[ ! -f "$_aa_dir/status" ]]; then
+    record "auto-apply" "PASS" "has not run yet"
+  elif [[ -n "$(find "$_aa_dir/status" -mmin +2880 2>/dev/null)" ]]; then
+    record "auto-apply" "WARN" "no run in two days: $(head -c 300 "$_aa_dir/status")"
+  else
+    case $(head -c 300 "$_aa_dir/status") in
+      failed\ *|error\ *) record "auto-apply" "FAIL" "$(head -c 300 "$_aa_dir/status") — logs: ~/.local/state/laptop-setup/auto-apply" ;;
+      *) record "auto-apply" "PASS" ;;
+    esac
+  fi
+  unset _aa_dir
+fi
+unset _auto_apply
 
 # Browser control by agents (roles/claude/tasks/browser.yml, docs/chrome.md). User scope only, like agent-config-sync:
 # not in containers or under sudo.

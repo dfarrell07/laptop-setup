@@ -31,7 +31,7 @@ WEIGHTS = {
     'test-agent-start.py': 230, 'test-vault-merge.py': 169, 'test-repos-dnf.py': 149,
     'test-aerospace-terminal.py': 142, 'test-agent-config-sync.py': 106, 'test-logins.py': 100,
     'test-agent-manager.py': 77, 'test-smoke-test.py': 76, 'test-git-repos.py': 74, 'test-auto-updates.py': 73,
-    'test-drive-sync.py': 69, 'test-chrome.py': 66, 'test-agent-tmp.py': 63, 'test-checkout-guard.py': 53,
+    'test-drive-sync.py': 69, 'test-chrome.py': 66, 'test-agent-tmp.py': 63, 'test-checkout-guard.py': 53, 'test-auto-apply.py': 55,
     'test-vault-ssh-auth-keys.py': 50, 'test-agents-chrome-profile.py': 50, 'test-vault-signing-key.py': 42,
     'test-agent-layout.py': 37, 'test-rollout.py': 37, 'test-claude-privacy.py': 36, 'test-pull.py': 29,
     'test-delegate-budget-log.py': 25, 'test-chrome-bookmarks-curated.py': 22, 'test-vault-acli-token.py': 21,

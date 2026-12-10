@@ -49,25 +49,33 @@ The dnf update set is `system_dnf_automatic_upgrade_type` (`default`: all update
   `make apply CHUNK=dotfiles NOSUDO=1`, a user timer (macOS: launchd agent `com.laptop-setup.auto-apply`, log
   `~/.local/state/log/laptop-auto-apply.log`) runs `~/.local/bin/laptop-auto-apply` every 4 hours (systemd adds up to
   30 minutes of random delay; launchd counts from login). It does what an agent did by hand after each merge, in the
-  main checkout and never with a terminal: `make pull`, `make state JSON=1`, then for each chunk in
-  `auto_apply_chunks` (default `dotfiles`, `agents`, `desktop`; `packages` and `distrobox` may be added, nothing
-  else) that is DIRTY or PENDING, `make apply CHUNK=x NOKEY=1 NOSUDO=1` and `make verify CHUNK=x`. It skips the run,
-  saying why, when the checkout is not on `main` tracking `origin/main` over HTTPS, has tracked changes or files the
-  Ansible wrapper would refuse, has local commits not on `origin/main` after the pull, or when another pull, Ansible or
-  vault run is active. A chunk is applied at most once per commit and `config.yml`, so a check an apply cannot fix does
-  not repeat it. Root and secret tasks stay pending (`make state` says so) for the owner's console run. Last result:
-  `~/.config/laptop-setup/auto-apply/status` (`ok`, `failed`, `skipped` or `error`, with the time and HEAD); each
-  chunk's last apply and verify output: `~/.local/state/laptop-setup/auto-apply/<chunk>.log`. Every 4 hours, because
-  a full `make state` plus applies costs minutes of CPU, merges land a few times a day, and agent instruction text
-  already arrives hourly through the sync above.
+  main checkout and never with a terminal: `git fetch origin main`, `make pull`, `make state JSON=1`, then for each
+  chunk in `auto_apply_chunks` (default `dotfiles`, `agents`, `desktop`; `packages` and, on Linux, `distrobox` may
+  be added, nothing else) that is DIRTY or PENDING, `make apply CHUNK=x NOKEY=1 NOSUDO=1` and `make verify CHUNK=x`.
+  It skips the run, saying why, when the checkout is a linked worktree, has no `.venv` yet, is not on `main` tracking
+  `origin/main`, has an origin other than the URL the agent instruction sync follows (`agent_config_sync_url`, default
+  `https://github.com/<dotfiles_github_user>/laptop-setup`; an SSH remote is refused), has tracked changes or files the
+  Ansible wrapper would refuse, has local commits not on `origin/main` (checked after the fetch, before any code from
+  the checkout runs), or when another pull, Ansible or vault run is active; it checks the branch, commit, cleanliness
+  and other runs again before each apply and verify. Each fetch, pull, `make state` and verify has a 15-minute limit
+  and each apply an hour. A chunk is applied at most once per commit and `config.yml`: a failed try keeps the status
+  `failed` until either changes and is tried again after a day; a timed-out one is tried again at the next run. Root and
+  secret tasks stay pending (`make state` says so) for the owner's console run. Last finished run:
+  `~/.config/laptop-setup/auto-apply/status` (`ok`, `failed`, `skipped` or `error`, with the time and HEAD; a run that
+  finds another one holding the lock leaves it alone) and `make verify CHUNK=dotfiles` (`auto-apply`); each chunk's
+  last apply and verify output: `~/.local/state/laptop-setup/auto-apply/<chunk>.log`. Every 4 hours, because a full
+  `make state` plus applies costs minutes of CPU, merges land a few times a day, and agent instruction text already
+  arrives hourly through the sync above. When the job applies a change to its own LaunchAgent, the new one loads at the
+  next login or manual dotfiles apply.
 - The tradeoff: the instruction sync never runs fetched code; this job does, as your user, unattended. What bounds it:
-  it only fast-forwards to `origin/main`, which branch protection holds to green CI and review (so a compromised
-  GitHub account or a bad merge reaches the machine within hours instead of at your next apply); it never uses sudo
-  or the vault key (`NOSUDO=1` skips become tasks, `NOKEY=1` gives Ansible no vault password, stdin is `/dev/null`);
-  it applies only allowlisted low-risk chunks, never `sys_*`, `ssh_*`, `repos` or a high-risk one; and it is off unless
-  you turn it on. A user-level process can already change everything those chunks manage, so the job adds no
-  privilege, only timing. Leave it off on a machine where an apply you did not watch is unacceptable.
-  `auto_apply_enabled: false` and `make apply CHUNK=dotfiles NOSUDO=1` remove it.
+  it only fast-forwards to `origin/main`, which branch protection holds to the required CI checks (an owner merge can
+  bypass them, and nothing requires a second reviewer), so a compromised GitHub account or a bad merge reaches the
+  machine within hours instead of at your next apply; it never uses sudo or the vault key (`NOSUDO=1` skips become
+  tasks, `NOKEY=1` gives Ansible no vault password, stdin is `/dev/null`); it applies only allowlisted low-risk chunks,
+  never `sys_*`, `ssh_*`, `repos` or a high-risk one; and it is off unless you turn it on. A user-level process can
+  already change everything those chunks manage, so the job adds no privilege, only timing. Leave it off on a machine
+  where an apply you did not watch is unacceptable. `auto_apply_enabled: false` and `make apply CHUNK=dotfiles
+  NOSUDO=1` remove it.
 - Codex lives in `~/.npm-global` (codex role), so its own update prompt and this timer update the copy the launchers run.
 - npm: only `packages_user_updates_npm` (default `@openai/codex`) is updated, so a package installed from git or an
   internal registry is never replaced by a same-named public one; a newer prerelease is left alone.
