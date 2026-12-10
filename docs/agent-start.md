@@ -75,8 +75,8 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
   `.claude` and `.mcp.json` also not above or below it) is
   trusted until the session is stopped; any other is refused with the reason, unless `run` has a terminal, where the
   session asks and you attach. The helper edits the harness's state file, which a running session of yours rewrites
-  all the time: a busy answer is retried 5 times, 0.3 s apart (also when taking trust back), and a grant still busy
-  with no terminal is a refusal, never a session left at the dialog. The search below the folder uses only options
+  all the time: a busy answer is retried 5 times, 0.3 s apart (`AGENT_START_TRUST_RETRY`, in seconds, which the tests shorten; also when taking trust back), and a
+  grant still busy with no terminal is a refusal, never a session left at the dialog. The search below the folder uses only options
   BSD `find` has (no `-quit`), and a search that fails without finding anything is a refusal too (its folders could not
   all be read), not a clean folder.
 - **Claude in Chrome:** `--chrome` starts Claude with `--chrome`, so it acts in the agents Chrome profile; open
@@ -153,4 +153,6 @@ and gives it the task, or a session there gets a cross-session message asking it
 `scripts/test-agent-start.py` runs the rendered script against stub harnesses on its own tmux socket: every refusal,
 the environment of the session and of the tmux server, the prompt's path through argv and the log, names, worktrees
 and trust, the cap under parallel runs, tampered state, list, status, stop and reap, and the Linux and macOS start
-paths. `make smoke-test` reports `agent-start` (WARN while it is missing or broken).
+paths. Its tests are grouped in classes (one Ansible render each) that `scripts/run-tests.py` runs side by side; run with no
+arguments the script does the same, one process per class (`AGENT_START_TEST_SERIAL=1`: one process, `JOBS`: how many
+at once). `make smoke-test` reports `agent-start` (WARN while it is missing or broken).

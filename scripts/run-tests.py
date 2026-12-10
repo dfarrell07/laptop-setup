@@ -28,7 +28,7 @@ WEIGHTS = {
     'test-laptop-migration.py': 721, 'test-ansible-input-guards.py': 412, 'test-vault-shared.py': 354,
     'test-browser-cli.py': 224, 'test-keyless.py': 210, 'test-workstation-audit.py': 209,
     'test-rendered-configs.py': 208, 'test-config-parser.py': 183, 'test-agent-getty.py': 177,
-    'test-agent-start.py': 170, 'test-vault-merge.py': 169, 'test-repos-dnf.py': 149,
+    'test-agent-start.py': 230, 'test-vault-merge.py': 169, 'test-repos-dnf.py': 149,
     'test-aerospace-terminal.py': 142, 'test-agent-config-sync.py': 106, 'test-logins.py': 100,
     'test-agent-manager.py': 77, 'test-smoke-test.py': 76, 'test-git-repos.py': 74, 'test-auto-updates.py': 73,
     'test-drive-sync.py': 69, 'test-chrome.py': 66, 'test-agent-tmp.py': 63, 'test-checkout-guard.py': 53,
