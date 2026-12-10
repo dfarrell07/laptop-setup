@@ -109,6 +109,21 @@ class ProjectModeTests(unittest.TestCase):
         self.assertEqual(self.run_helper('--check', '--depth', '3')[0], 0)
         self.assertEqual(self.run_helper('--check', '--depth', '5')[0], 1)
 
+    def test_macos_consent_folders_of_home_skipped(self):
+        # On macOS, opening ~/Desktop or ~/Documents from a launchd job waits on a consent dialog: never walk them.
+        self.root = self.home
+        self.repo('Desktop/r', mode='acceptEdits')
+        self.repo('Documents/r', mode='acceptEdits')
+        self.repo('Pictures/P.photoslibrary/r', mode='acceptEdits')
+        self.repo('src/Documents/r', mode='acceptEdits')
+        rc, out = self.run_helper('--check')
+        self.assertEqual(rc, 1, out)
+        # The walk reports a checkout by its path under HOME (git may add a symlink-resolved twin, ignored here).
+        found = {rel for rel in ('src/Documents/r', 'Desktop/r', 'Documents/r', 'Pictures/P.photoslibrary/r')
+                 if f'{self.home}/{rel}:' in ' '.join(out['problems'])}
+        self.assertEqual(found, {'src/Documents/r'} if sys.platform == 'darwin' else
+                         {'src/Documents/r', 'Desktop/r', 'Documents/r'}, out)
+
     def test_excluded_checkouts_and_their_units_keep_their_mode(self):
         kept = self.repo('owner/kept', mode='acceptEdits')
         fixed = self.repo('owner/fixed', mode='acceptEdits')

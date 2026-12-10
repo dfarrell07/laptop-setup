@@ -29,6 +29,10 @@ import sys
 from pathlib import Path
 
 SKIP_DIRS = {"node_modules", "vendor", "venv", "__pycache__", "Library", "Applications", "snap", "go", "Downloads"}
+# macOS asks for consent before a process outside the user's terminal (a launchd job: the auto-apply timer, make
+# state under it) opens these folders of the home directory, and the open blocks until someone answers the dialog.
+# Photos libraries (*.photoslibrary, skipped anywhere) are guarded the same way.
+MACOS_CONSENT_DIRS = {"Desktop", "Documents"}
 
 
 def read_json(path):
@@ -69,6 +73,7 @@ def find_checkouts(roots, depth):
     """Git checkouts under roots, at most depth levels down, hidden and dependency directories pruned, plus each
     one's worktrees (agent worktrees under .claude/worktrees included)."""
     found = set()
+    home = Path.home()
     for root in roots:
         root = Path(root).expanduser()
         if not root.is_dir():
@@ -83,7 +88,8 @@ def find_checkouts(roots, depth):
             if len(here.parts) - base >= depth:
                 dirs[:] = []
                 continue
-            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in SKIP_DIRS]
+            skip = SKIP_DIRS | (MACOS_CONSENT_DIRS if sys.platform == "darwin" and here == home else set())
+            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in skip and not d.endswith(".photoslibrary")]
     for repo in sorted(found):
         found.update(w for w in worktrees(repo) if w.is_dir())
     return sorted(found)
