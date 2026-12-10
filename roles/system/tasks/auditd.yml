@@ -205,3 +205,18 @@
       failed_when:
         - _auditd_enable is failed
         - not (ansible_check_mode and 'Could not find the requested service' in (_auditd_enable.msg | default('')))
+
+    # With auditd running, journald's own audit socket reads the same netlink stream and copies every audit record into the
+    # journal (a flood that evicts real logs and doubles what Splunk ingests from audit.log). auditd keeps /var/log/audit; the
+    # socket only feeds the journal. Not journald Audit=no: that leaves the socket enabled for the next journald restart.
+    - name: Stop journald from copying audit records into the journal
+      ansible.builtin.systemd:
+        name: systemd-journald-audit.socket
+        enabled: false
+        state: stopped
+      register: _journald_audit_socket
+      failed_when:
+        - _journald_audit_socket is failed
+        - "'Could not find the requested service' not in (_journald_audit_socket.msg | default(''))"
+        - "'not found' not in (_journald_audit_socket.msg | default(''))"
+      notify: Restart systemd-journald  # the open audit fd stays until journald restarts
