@@ -67,6 +67,18 @@ pwd -P > "$d/cwd"
 exec sleep 300
 '''
 
+# A find as BSD's (macOS): the GNU-only primaries fail, so a script using one is caught on Linux too. $HOME/find-broken
+# makes the tree search (the one with -prune) fail without output, as an unreadable folder would.
+FIND_STUB = '''#!/bin/bash
+for a in "$@"; do
+	case $a in -quit | -printf | -regextype | -executable | -readable | -ignore_readdir_race | -xtype)
+		echo "find: unknown primary or operator: $a" >&2; exit 1 ;;
+	esac
+	if [ "$a" = -prune ] && [ -e "$HOME/find-broken" ]; then echo "find: cannot search" >&2; exit 1; fi
+done
+exec {find} "$@"
+'''
+
 
 @unittest.skipUnless(TMUX, 'tmux not installed')
 class AgentStartTests(unittest.TestCase):
@@ -128,6 +140,7 @@ class AgentStartTests(unittest.TestCase):
             '#!/bin/bash\necho "$*" >> "$HOME/systemd-run.log"\n'
             'while [ "$1" != -- ] && [ "$1" != true ]; do shift; done\n[ "$1" = true ] && exit 0\nshift\nexec "$@"\n')
         (self.bin / 'uname').write_text('#!/bin/sh\necho Linux\n')
+        (self.bin / 'find').write_text(FIND_STUB.format(find=shutil.which('find')))
         for f in self.bin.iterdir():
             f.chmod(0o755)
         self.addCleanup(subprocess.run, [TMUX, '-S', str(self.sock()), 'kill-server'], capture_output=True)
@@ -1100,6 +1113,11 @@ class AgentStartTests(unittest.TestCase):
         open_to_all.mkdir()
         open_to_all.chmod(0o777)
         self.refused(self.start(*self.run_args(dir=open_to_all)), 'others can write')
+        # a search of the tree that fails has not shown it clean: refused, not trusted (find stub, as BSD's)
+        (self.work / 'unsearchable').mkdir()
+        (self.home / 'find-broken').write_text('')
+        self.refused(self.start(*self.run_args(dir=self.work / 'unsearchable')), 'could not all be searched')
+        (self.home / 'find-broken').unlink()
         src = self.repo()
         (src / 'sub/.claude').mkdir()
         self.refused(self.start(*self.run_args(dir=src / 'sub', extra=['--no-worktree'])), 'sub/.claude')
