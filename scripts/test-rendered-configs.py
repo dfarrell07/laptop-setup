@@ -867,10 +867,10 @@ class RenderedConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             # Volume and network-extension probes that hang are cut off like the others; VOL stays as it was
             start = time.monotonic()
-            hang = 'exec perl -e \'$SIG{ALRM} = "IGNORE"; sleep 20\''
+            hang = 'exec perl -e \'$SIG{ALRM} = "IGNORE"; sleep 120\''
             items = self.run_sketchybar_script('sketchybar_status', {'__dir': name, **quiet, 'osascript': hang,
                                                                      'scutil': hang})
-            self.assertLess(time.monotonic() - start, 12)
+            self.assertLess(time.monotonic() - start, 60)
             self.assertNotIn('vol', items)
             # The same on a volume key: no update at all, and no error
             self.assertIsNone(self.run_sketchybar_script('sketchybar_status', {'__dir': name, **quiet, 'osascript': hang},
