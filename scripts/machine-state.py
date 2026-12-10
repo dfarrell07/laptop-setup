@@ -128,7 +128,11 @@ def repo_info(root):
     status = git(root, 'status', '--porcelain', '--untracked-files=normal', '--', '.',
                  ':(exclude)group_vars/all/vault.yml', ':(exclude)secrets/vault.yml', ':(exclude)scripts/vault-pass.sh',
                  ':(exclude)vault-pass.sh')
-    return {'path': str(root), 'head': head(root), 'dirty_tree': bool(status.stdout)}
+    entries = status.stdout.splitlines()
+    # The checkout guard accepts Fedora's empty toolbox lock, so it is not a local change here either.
+    if entries == ['?? toolbox/'] and sibling('parse-config')._toolbox_lock_only(Path(root), 'toolbox'):
+        entries = []
+    return {'path': str(root), 'head': head(root), 'dirty_tree': bool(entries)}
 
 
 def config_hash(root):

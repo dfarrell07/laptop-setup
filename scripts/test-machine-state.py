@@ -373,6 +373,22 @@ class StateFileTests(unittest.TestCase):
             self.stamp()
         self.assertFalse(self.report(False, {'one': 'PASS'})['chunks'][0]['root_pending'])
 
+    def test_empty_toolbox_lock_is_not_dirty(self):
+        """The checkout guard allows Fedora's toolbox/migrate.lock, so it must not mark an apply dirty."""
+        lock = self.root / 'toolbox/migrate.lock'
+        lock.parent.mkdir()
+        lock.touch()
+        self.assertFalse(self.stamp()['last_success']['dirty_tree'])
+        self.assertFalse(self.report()['repo']['dirty_tree'])
+        (self.root / 'untracked').touch()
+        self.assertTrue(self.report()['repo']['dirty_tree'])
+        (self.root / 'untracked').unlink()
+        lock.write_text('x')
+        self.assertTrue(self.report()['repo']['dirty_tree'])
+        lock.write_text('')
+        (lock.parent / 'other').touch()
+        self.assertTrue(self.report()['repo']['dirty_tree'])
+
     def change(self, path, text, subject=None, authored=1000, committed=2000):
         target = self.root / path
         target.parent.mkdir(parents=True, exist_ok=True)
