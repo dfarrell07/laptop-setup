@@ -8,7 +8,9 @@
 #      expected origin URL, has tracked changes or files the Ansible wrapper would refuse, or another make pull,
 #      Ansible or vault run is active
 #   2. git fetch origin main; HEAD must be an ancestor of origin/main before any code from the checkout runs, and
-#      equal to it after make pull (fast-forward only): local commits are never applied
+#      equal to it after make pull (fast-forward only): local commits are never applied. What the commit does not
+#      cover: the checkout's .venv, config.yml and .git/config (the job's own git calls run with hooks and fsmonitor
+#      off, make pull's do not)
 #   3. make state JSON=1; each DIRTY or PENDING chunk on the allowlist gets
 #      make apply CHUNK=x NOKEY=1 NOSUDO=1 (no vault key, no sudo), then make verify CHUNK=x, each after
 #      checking again that the checkout has not moved and nothing else started
@@ -23,7 +25,8 @@
 #                    finds the lock held changes nothing)
 #   attempted        "<chunk> <HEAD> <config.yml blob> <ok|failed|verify-failed> <epoch>" per chunk last tried
 #   last-ok          touched by each ok run (the auto-apply smoke check warns when it is two days old)
-#   lock             a directory holding the owner's token
+#   lock             a directory holding the owner's token ("<pid> <time>"); held only while that pid runs this script,
+#                    else the next run takes it over
 # Each apply's output: ${XDG_STATE_HOME:-~/.local/state}/laptop-setup/auto-apply/<chunk>.log (last run only).
 set -u
 umask 077
@@ -39,6 +42,9 @@ attempted="$base/attempted"
 permitted=" dotfiles agents desktop packages distrobox "
 apply_timeout="${LAPTOP_AUTO_APPLY_TIMEOUT:-3600}"     # each make apply
 step_timeout="${LAPTOP_AUTO_APPLY_STEP_TIMEOUT:-900}"  # git fetch, make pull, make state, each make verify
+# The whole run: no apply starts unless it and its verify fit (the systemd unit's TimeoutStartSec covers this)
+run_budget="${LAPTOP_AUTO_APPLY_BUDGET:-14400}"
+started=$SECONDS
 retry_after="${LAPTOP_AUTO_APPLY_RETRY_AFTER:-86400}"  # seconds before a failed chunk is tried again at one commit
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -55,28 +61,57 @@ finish() { # state detail: log, record and exit (0 for ok and skipped)
   write_status "$1" "$2"
   case "$1" in ok|skipped) exit 0 ;; *) exit 1 ;; esac
 }
-# Runs a command with a time limit: GNU timeout (Linux, Homebrew coreutils) or, the macOS fallback, perl; either
-# ends the command's whole process group
+# Runs a command with a time limit: GNU timeout (Linux, Homebrew coreutils) or, the macOS fallback, perl. Either
+# leads a process group of its own holding the command, ends all of it at the deadline (exit 124), and outlives a
+# kill of the job's group, so the deadline still holds. It execs: run it in the background or a subshell.
 limited() { # seconds command...
   local seconds=$1
   shift
   if command -v timeout >/dev/null 2>&1; then
-    timeout "$seconds" "$@"
+    exec timeout -k 30 "$seconds" "$@"
   elif [ -x /usr/bin/perl ]; then
-    # The command in its own process group, all of which is ended at the deadline (exit 124, as GNU timeout)
-    /usr/bin/perl -e '
+    exec /usr/bin/perl -e '
+      use POSIX ":sys_wait_h";
       my $seconds = shift;
+      setpgrp(0, 0);
       my $pid = fork() // exit 125;
-      if (!$pid) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV or exit 127; }
-      setpgrp($pid, $pid);
-      $SIG{ALRM} = sub { kill "TERM", -$pid; sleep 2; kill "KILL", -$pid; exit 124 };
-      $SIG{TERM} = sub { kill "TERM", -$pid; exit 143 };
+      if (!$pid) { exec { $ARGV[0] } @ARGV or exit 127; }
+      my $end = sub {  # TERM the group (perl aside), then KILL it, perl too, if the command outlasts the grace
+        my $code = shift;
+        $SIG{TERM} = "IGNORE";
+        kill "TERM", -$$;
+        for (1 .. 30) { last if waitpid($pid, WNOHANG) == $pid; sleep 1; }
+        kill "KILL", -$$ if kill 0, $pid;
+        exit $code;
+      };
+      $SIG{ALRM} = sub { $end->(124) };
+      $SIG{TERM} = sub { $end->(143) };
       alarm $seconds;
       waitpid($pid, 0);
       exit($? & 127 ? 128 + ($? & 127) : $? >> 8);' "$seconds" "$@"
   else
-    "$@"
+    exec "$@"
   fi
+}
+# limited in the background: bash runs a trap only once its foreground child exits, so a stop signal waiting on a
+# long apply would leave it running. The trap ends the child's group (stop_child) at once instead.
+child=''
+run_limited() { # seconds command...
+  local rc
+  limited "$@" &
+  child=$!
+  wait "$child"
+  rc=$?
+  child=''
+  return "$rc"
+}
+stop_child() {
+  [ -n "$child" ] || return 0
+  kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null
+  local i=0
+  while [ "$i" -lt 30 ] && kill -0 "$child" 2>/dev/null; do sleep 1; i=$((i + 1)); done
+  kill -KILL -- "-$child" 2>/dev/null || kill -KILL "$child" 2>/dev/null
+  child=''
 }
 timed_out() { case "$1" in 124|137|142) return 0 ;; *) return 1 ;; esac; }
 
@@ -88,6 +123,8 @@ export GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
 # run), and the auto-apply smoke check does not judge the run in progress by the last one
 export LAPTOP_AUTO_APPLY_RUNNING=1
 unset NOKEY NOSUDO CHUNK
+# The checkout's .git/config is local, not reviewed code: no fsmonitor or hook program from it runs in the job's git
+git() { command git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
 
 [ -d "$base" ] || { log "no $base: turn on auto_apply_enabled and run make apply CHUNK=dotfiles NOSUDO=1"; exit 1; }
 conf="$base/auto-apply.conf"
@@ -116,32 +153,49 @@ for chunk in $chunks; do
   esac
 done
 
-# The lock directory holds this run's token: only the holder removes it, and a holder that died (no sign of life for
-# six hours, longer than any one step) is replaced
+# The lock directory holds this run's token: only the holder removes it. A holder counts only while its pid is alive
+# and runs this script (scripts/verify-ansible-args.sh judges it the same way); a dead one, or a pid since reused by
+# another program, is taken over.
 lock="$base/lock"
 token="$$ $(now)"
 take_lock() { mkdir "$lock" 2>/dev/null && printf '%s\n' "$token" > "$lock/owner"; }
-alive() { touch "$lock/owner" 2>/dev/null || true; }
+lock_live() { # owner line
+  local pid=${1%% *}
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  case "$(ps -p "$pid" -o command= 2>/dev/null)" in *laptop-auto-apply*) return 0 ;; *) return 1 ;; esac
+}
 release_lock() {
   [ "$(cat "$lock/owner" 2>/dev/null)" = "$token" ] || return 0
   rm -f "$lock/owner"
   rmdir "$lock" 2>/dev/null || true
 }
 if ! take_lock; then
-  stamp="$lock/owner"
-  [ -f "$stamp" ] || stamp=$lock
-  if [ -n "$(find "$stamp" -maxdepth 0 -mmin +360 2>/dev/null)" ]; then
-    log "replacing the lock of a run that stopped: $(cat "$lock/owner" 2>/dev/null || echo unknown)"
-    rm -f "$lock/owner"
-    rmdir "$lock" 2>/dev/null
-    take_lock || { log "skipped: another run took $lock"; exit 0; }
-  else
-    log "skipped: another run holds $lock"
+  holder=$(cat "$lock/owner" 2>/dev/null)
+  # A run between its mkdir and writing the owner
+  if [ -z "$holder" ] && [ -z "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+    log "skipped: another run is taking $lock"
     exit 0
   fi
+  if lock_live "$holder"; then
+    log "skipped: another run holds $lock ($holder)"
+    exit 0
+  fi
+  # Take it over: of runs racing here one rename wins; one that moved a lock other than the stale one puts it back
+  stale="$lock.stale.$$"
+  mv "$lock" "$stale" 2>/dev/null || { log "skipped: another run took $lock"; exit 0; }
+  if [ "$(cat "$stale/owner" 2>/dev/null)" != "$holder" ]; then
+    [ -e "$lock" ] || mv "$stale" "$lock" 2>/dev/null
+    log "skipped: another run took $lock"
+    exit 0
+  fi
+  log "taking over the lock of a run that is gone: ${holder:-no owner}"
+  rm -f "$stale/owner"
+  rmdir "$stale" 2>/dev/null
+  take_lock || { log "skipped: another run took $lock"; exit 0; }
 fi
 trap 'release_lock' EXIT
-trap 'finish error "stopped by a signal"' INT TERM HUP
+trap 'stop_child; finish error "stopped by a signal"' INT TERM HUP
 
 cd "$checkout" 2>/dev/null || finish error "cannot enter $checkout"
 checkout_real=$(pwd -P)
@@ -208,12 +262,14 @@ not_busy() {
 }
 
 if ! reason=$(git_clean); then finish skipped "$reason"; fi
+mkdir -p "$out_dir" || finish error "cannot create $out_dir"
 log "fetching origin main (main at $head_sha)"
-fetch_out=$(limited "$step_timeout" git fetch -q --no-tags origin main 2>&1)
+run_limited "$step_timeout" git -c core.fsmonitor=false -c core.hooksPath=/dev/null fetch -q --no-tags origin main \
+  > "$out_dir/fetch.log" 2>&1
 rc=$?
 if [ "$rc" -ne 0 ]; then
   timed_out "$rc" && finish error "git fetch origin main timed out after ${step_timeout}s"
-  finish error "git fetch origin main failed: $(printf '%s' "$fetch_out" | tail -n 1)"
+  finish error "git fetch origin main failed: $(tail -n 1 "$out_dir/fetch.log")"
 fi
 # Before anything from the checkout runs (parse-config.py, make pull): it must be code that was on origin/main
 git merge-base --is-ancestor HEAD refs/remotes/origin/main 2>/dev/null \
@@ -222,12 +278,12 @@ if ! reason=$(checkout_clean); then finish skipped "$reason"; fi
 if ! reason=$(not_busy); then finish skipped "$reason"; fi
 
 log "pulling $checkout"
-pull_out=$(limited "$step_timeout" make --no-print-directory pull 2>&1)
+run_limited "$step_timeout" make --no-print-directory pull > "$out_dir/pull.log" 2>&1
 rc=$?
-[ -z "$pull_out" ] || printf '%s\n' "$pull_out"
+cat "$out_dir/pull.log"
 if [ "$rc" -ne 0 ]; then
   timed_out "$rc" && finish error "make pull timed out after ${step_timeout}s"
-  finish error "make pull failed: $(printf '%s' "$pull_out" | tail -n 1)"
+  finish error "make pull failed: $(tail -n 1 "$out_dir/pull.log")"
 fi
 head=$(git rev-parse HEAD) || finish error "cannot read HEAD"
 head_sha=${head%"${head#????????}"}
@@ -246,10 +302,8 @@ unchanged() {
   checkout_clean && not_busy
 }
 
-mkdir -p "$out_dir" || finish error "cannot create $out_dir"
 state_json="$out_dir/state.json"
-alive
-limited "$step_timeout" make --no-print-directory state JSON=1 > "$state_json" 2> "$out_dir/state.err"
+run_limited "$step_timeout" make --no-print-directory state JSON=1 > "$state_json" 2> "$out_dir/state.err"
 rc=$?
 if [ "$rc" -ne 0 ]; then
   timed_out "$rc" && finish error "make state timed out after ${step_timeout}s"
@@ -292,10 +346,13 @@ for chunk in $chunks; do
         continue
       fi ;;
   esac
+  if [ $((SECONDS - started + apply_timeout + step_timeout)) -gt "$run_budget" ]; then
+    stopped="before applying $chunk: the run's time budget (${run_budget}s) would not cover it"
+    break
+  fi
   if ! reason=$(unchanged); then stopped="before applying $chunk: $reason"; break; fi
-  alive
   log "$chunk is $state: make apply CHUNK=$chunk NOKEY=1 NOSUDO=1 (output: $out_dir/$chunk.log)"
-  limited "$apply_timeout" make --no-print-directory apply CHUNK="$chunk" NOKEY=1 NOSUDO=1 QUIET=1 > "$out_dir/$chunk.log" 2>&1
+  run_limited "$apply_timeout" make --no-print-directory apply CHUNK="$chunk" NOKEY=1 NOSUDO=1 QUIET=1 > "$out_dir/$chunk.log" 2>&1
   rc=$?
   if timed_out "$rc"; then
     # Not recorded: the next run tries again
@@ -317,8 +374,7 @@ for chunk in $chunks; do
   fi
   # Stopped before its verify, the chunk is not recorded: the next run applies and verifies it again
   if ! reason=$(unchanged); then stopped="before verifying $chunk: $reason"; break; fi
-  alive
-  limited "$step_timeout" make --no-print-directory verify CHUNK="$chunk" >> "$out_dir/$chunk.log" 2>&1
+  run_limited "$step_timeout" make --no-print-directory verify CHUNK="$chunk" >> "$out_dir/$chunk.log" 2>&1
   rc=$?
   if [ "$rc" -eq 0 ]; then
     record "$chunk" ok

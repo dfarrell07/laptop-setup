@@ -61,12 +61,17 @@ The dnf update set is `system_dnf_automatic_upgrade_type` (`default`: all update
   and each apply an hour. A chunk is applied at most once per commit and `config.yml` and counts as done once its
   verify passes: a failed apply or verify (a timed-out verify too) keeps the status `failed` until either changes and
   is tried again after a day, a timed-out apply is tried again at the next run, and a chunk still due after a verified
-  apply is reported as `failed`. While the job holds its lock, the Ansible wrapper refuses other playbook runs in the
-  account (dry runs and syntax checks aside) with a message saying so. Root and
+  apply is reported as `failed`. No apply starts that the run's 4-hour budget would not cover (the systemd unit allows
+  4 h 15 min). A stop signal ends the running step with the job. While the job holds its lock
+  (`~/.config/laptop-setup/auto-apply/lock`), the Ansible wrapper refuses other playbook runs in the account (dry runs
+  and syntax checks aside) with a message saying so. The lock counts only while the pid in it runs the job: a dead
+  holder's lock, or one whose pid now runs another program, is taken over by the next run and ignored by the wrapper.
+  If the wrapper still refuses with no job running, `rm -r ~/.config/laptop-setup/auto-apply/lock`. Root and
   secret tasks stay pending (`make state` says so) for the owner's console run. Last finished run:
   `~/.config/laptop-setup/auto-apply/status` (`ok`, `failed`, `skipped` or `error`, with the time and HEAD; a run that
-  finds another one holding the lock leaves it alone) and `make verify CHUNK=dotfiles` (`auto-apply`, which also warns
-  when no run ended `ok` in two days, as when every run skips); each chunk's
+  finds another one holding the lock leaves it alone) and `make smoke-test-user` (`auto-apply`, which also warns
+  when no run ended `ok` in two days, as when every run skips; not in `make verify CHUNK=dotfiles`, since a dotfiles
+  apply cannot clear the job's failures); each chunk's
   last apply and verify output: `~/.local/state/laptop-setup/auto-apply/<chunk>.log`. Every 4 hours, because a full
   `make state` plus applies costs minutes of CPU, merges land a few times a day, and agent instruction text already
   arrives hourly through the sync above. When the job applies a change to its own LaunchAgent, the new one loads at the
@@ -74,7 +79,9 @@ The dnf update set is `system_dnf_automatic_upgrade_type` (`default`: all update
 - The tradeoff: the instruction sync never runs fetched code; this job does, as your user, unattended. What bounds it:
   it only fast-forwards to `origin/main`, which branch protection holds to the required CI checks (an owner merge can
   bypass them, and nothing requires a second reviewer), so a compromised GitHub account or a bad merge reaches the
-  machine within hours instead of at your next apply; it never uses sudo or the vault key (`NOSUDO=1` skips become
+  machine within hours instead of at your next apply (what runs is that commit's code plus the checkout's `.venv`,
+  `config.yml` and `.git/config`, which no commit covers; the job's own git calls run with hooks and fsmonitor off,
+  `make pull`'s do not); it never uses sudo or the vault key (`NOSUDO=1` skips become
   tasks, `NOKEY=1` gives Ansible no vault password, stdin is `/dev/null`); it applies only allowlisted low-risk chunks,
   never `sys_*`, `ssh_*`, `repos` or a high-risk one; and it is off unless you turn it on. A user-level process can
   already change everything those chunks manage, so the job adds no privilege, only timing. Leave it off on a machine

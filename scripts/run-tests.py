@@ -15,6 +15,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -133,6 +134,10 @@ def main():
                                                              'scripts', 'vault-pass-ci.sh')
     # No __pycache__ beside role plugins: the make wrapper refuses untracked files there (parse-config.py --vars-files).
     os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
+    # The suites run verify-ansible-args.sh with the real HOME: a live unattended apply's lock there would make it
+    # refuse every playbook run. An empty directory stands in for the job's.
+    auto_apply_dir = tempfile.TemporaryDirectory(prefix='run-tests-auto-apply.')
+    os.environ['LAPTOP_AUTO_APPLY_DIR'] = auto_apply_dir.name
     start = time.monotonic()
     failed = []
     total = 0.0
@@ -149,6 +154,7 @@ def main():
     wall = time.monotonic() - start
     print(f'\n{len(args.commands) - len(failed)}/{len(args.commands)} passed in {wall:.0f}s wall '
           f'({total:.0f}s of test time, {args.jobs} jobs)')
+    auto_apply_dir.cleanup()
     sys.exit(1 if failed else 0)
 
 

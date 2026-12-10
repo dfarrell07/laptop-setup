@@ -41,7 +41,7 @@ for arg in "$@"; do
   esac
 done
 sleep_var="FAKE_SLEEP_$target"
-if [ -n "${!sleep_var:-}" ]; then : > "$FAKE_LOG.started"; exec sleep "${!sleep_var}"; fi
+if [ -n "${!sleep_var:-}" ]; then echo $$ > "$FAKE_LOG.started"; exec sleep "${!sleep_var}"; fi
 case "$target" in
   pull)
     [ -z "${FAKE_PULL_RC:-}" ] || { echo "pull broke"; exit "$FAKE_PULL_RC"; }
@@ -53,10 +53,37 @@ case "$target" in
   *) exit 2 ;;
 esac
 '''
-FAKE_PS = '#!/bin/sh\ncat "$FAKE_PS_OUT" 2>/dev/null\n'
+# ps stand-in: the process list FAKE_PS_OUT for the busy check; the lock's identity check (-p) asks the real ps
+FAKE_PS = '#!/bin/sh\ncase " $* " in *" -p "*) exec /bin/ps "$@" ;; esac\ncat "$FAKE_PS_OUT" 2>/dev/null\n'
 # parse-config.py --vars-files stand-in (tracked in the checkout): logs each run; refuses while FAKE_REFUSE names a file
 FAKE_PARSE_CONFIG = ('import os, sys\nopen(os.environ["FAKE_PARSE_LOG"], "a").write("run\\n")\n'
                      'refuse = os.environ.get("FAKE_REFUSE")\nif refuse:\n    print(refuse)\n    sys.exit(3)\n')
+
+
+def holder(directory):
+    """A live process whose command line names laptop-auto-apply, as a running job's does."""
+    script = Path(directory) / 'laptop-auto-apply-holder'
+    script.write_text('#!/bin/sh\nsleep 60\n')
+    script.chmod(0o755)
+    return subprocess.Popen([str(script)], start_new_session=True)
+
+
+def stop(proc):
+    os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait()
+
+
+def path_without(name, directory):
+    """A PATH of symlinks to every program on PATH except name (the job without GNU timeout: the perl fallback)."""
+    directory.mkdir()
+    for entry in os.environ['PATH'].split(os.pathsep):
+        if not os.path.isdir(entry):
+            continue
+        for program in os.listdir(entry):
+            target = directory / program
+            if program != name and not target.exists() and not target.is_symlink():
+                target.symlink_to(Path(entry) / program)
+    return str(directory)
 
 
 def git(*args, cwd=None):
@@ -374,25 +401,40 @@ class AutoApplyTests(unittest.TestCase):
         self.assertRegex(self.status(), '^ok ')
 
     def test_skips_a_held_lock_and_leaves_it(self):
+        proc = holder(self.dir)
+        self.addCleanup(stop, proc)
+        time.sleep(0.3)
+        owner = f'{proc.pid} 2026-12-10T00:00:00Z\n'
         (self.base / 'lock').mkdir()
-        (self.base / 'lock/owner').write_text('123 other\n')
+        (self.base / 'lock/owner').write_text(owner)
         result = self.run_job()
         self.assertEqual(result.returncode, 0)
         self.assertIn('another run holds', result.stdout)
         self.assertEqual(self.calls(), [])
-        self.assertEqual((self.base / 'lock/owner').read_text(), '123 other\n')
+        self.assertEqual((self.base / 'lock/owner').read_text(), owner)
         self.assertFalse((self.base / 'status').exists())
 
-    def test_replaces_a_stale_lock_and_releases_its_own(self):
+    def test_takes_over_the_lock_of_a_dead_run_or_a_reused_pid(self):
+        dead = subprocess.Popen(['true'])
+        dead.wait()
+        # A pid now running something else (this test) is not a holder either, however recent the lock
+        for owner in (f'{dead.pid} dead', f'{os.getpid()} reused', 'garbage'):
+            with self.subTest(owner=owner):
+                (self.base / 'attempted').unlink(missing_ok=True)
+                (self.base / 'lock').mkdir()
+                (self.base / 'lock/owner').write_text(owner + '\n')
+                since = len(self.calls())
+                result = self.run_job()
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f'taking over the lock of a run that is gone: {owner}', result.stdout)
+                self.assertTrue(self.calls()[since:])
+                self.assertFalse((self.base / 'lock').exists())
+                self.assertEqual(list(self.base.glob('lock.stale.*')), [])
+        # An owner file not written yet: a run between its mkdir and the write
         (self.base / 'lock').mkdir()
-        (self.base / 'lock/owner').write_text('123 dead\n')
-        old = time.time() - 7 * 3600
-        os.utime(self.base / 'lock/owner', (old, old))
         result = self.run_job()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('replacing the lock of a run that stopped: 123 dead', result.stdout)
-        self.assertTrue(self.calls())
-        self.assertFalse((self.base / 'lock').exists())
+        self.assertIn('another run is taking', result.stdout)
+        self.assertTrue((self.base / 'lock').exists())
 
     def test_a_lock_taken_over_by_another_run_is_not_removed(self):
         # The run's own apply finds its lock replaced (it was declared stale): the new holder keeps it
@@ -400,18 +442,46 @@ class AutoApplyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.base / 'lock/owner').read_text(), '999 newer\n')
 
-    def test_a_signal_is_recorded(self):
-        proc = subprocess.Popen(['/bin/bash', str(SCRIPT)], env=self.job_env({'FAKE_SLEEP_apply': '2'}),
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        started = Path(f'{self.log}.started')
-        deadline = time.monotonic() + 30
-        while not started.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        proc.send_signal(signal.SIGTERM)
-        proc.communicate(timeout=30)
-        self.assertEqual(proc.returncode, 1)
-        self.assertRegex(self.status(), r'^error .*stopped by a signal')
-        self.assertFalse((self.base / 'lock').exists())
+    def test_a_signal_ends_the_apply_and_is_recorded(self):
+        no_timeout = path_without('timeout', self.dir / 'no-timeout')
+        for label, path in (('timeout', None), ('perl', f'{self.bin}:{no_timeout}')):
+            with self.subTest(limit=label):
+                started = Path(f'{self.log}.started')
+                started.unlink(missing_ok=True)
+                env = self.job_env({'FAKE_SLEEP_apply': '120'})
+                if path:
+                    env['PATH'] = path
+                proc = subprocess.Popen(['/bin/bash', str(SCRIPT)], env=env, stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                deadline = time.monotonic() + 30
+                while not (started.exists() and started.read_text().strip()) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                apply_pid = int(started.read_text())
+                sent = time.monotonic()
+                proc.send_signal(signal.SIGTERM)
+                output = proc.communicate(timeout=60)[0]
+                # At once, not when the hour-long apply would end; and the apply is gone with the job
+                self.assertLess(time.monotonic() - sent, 20, output)
+                self.assertEqual(proc.returncode, 1, output)
+                self.assertRegex(self.status(), r'^error .*stopped by a signal')
+                self.assertFalse((self.base / 'lock').exists())
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    try:
+                        os.kill(apply_pid, 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.1)
+                else:
+                    os.kill(apply_pid, signal.SIGKILL)
+                    self.fail(f'the apply outlived the stopped job ({label})')
+
+    def test_no_apply_starts_that_the_run_budget_would_not_cover(self):
+        result = self.run_job(LAPTOP_AUTO_APPLY_BUDGET='100', LAPTOP_AUTO_APPLY_TIMEOUT='60',
+                              LAPTOP_AUTO_APPLY_STEP_TIMEOUT='60')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.applies(), [])
+        self.assertIn("stopped before applying dotfiles: the run's time budget (100s) would not cover it", self.status())
 
     def test_skips_an_origin_other_than_the_expected_url(self):
         for url in ['git@github.com:example/laptop-setup.git', 'https://github.com/someone-else/laptop-setup']:
@@ -529,24 +599,37 @@ class WrapperLockTests(unittest.TestCase):
                               timeout=max(120, TEST_TIMEOUT))
 
     def test_refuses_while_a_live_job_holds_the_lock(self):
-        self.owner.write_text(f'{os.getpid()} 2026-12-10T00:00:00Z\n')
+        proc = holder(self.dir)
+        self.addCleanup(stop, proc)
+        time.sleep(0.3)
+        self.owner.write_text(f'{proc.pid} 2026-12-10T00:00:00Z\n')
         result = self.wrapper('site.yml')
         self.assertEqual(result.returncode, 125)  # the wrapper's refusal status: no Ansible attempt
-        self.assertIn(f'the unattended apply (laptop-auto-apply, pid {os.getpid()}) is running', result.stderr)
-        for args, env in ((('site.yml', '--check'), {}), (('site.yml', '--syntax-check'), {}),
-                          (('site.yml',), {'LAPTOP_AUTO_APPLY_RUNNING': '1'})):
+        self.assertIn(f'the unattended apply (laptop-auto-apply, pid {proc.pid}) is running', result.stderr)
+        self.assertIn(f'remove the lock: rm -r {self.dir}/lock', result.stderr)
+        self.assertIn('unattended apply', self.wrapper('site.yml', '-e', 'x=C').stderr)
+        for args, env in ((('site.yml', '--check'), {}), (('site.yml', '-CD'), {}), (('site.yml', '-vC'), {}),
+                          (('site.yml', '--syntax-check'), {}), (('site.yml',), {'LAPTOP_AUTO_APPLY_RUNNING': '1'})):
             with self.subTest(args=args, env=env):
                 self.assertNotIn('unattended apply', self.wrapper(*args, **env).stderr)
 
-    def test_a_dead_or_stale_holder_does_not_block(self):
+    def test_a_dead_holder_or_a_reused_pid_does_not_block(self):
         dead = subprocess.Popen(['true'])
         dead.wait()
-        self.owner.write_text(f'{dead.pid} 2026-12-10T00:00:00Z\n')
-        self.assertNotIn('unattended apply', self.wrapper('site.yml').stderr)
-        self.owner.write_text(f'{os.getpid()} 2026-12-10T00:00:00Z\n')
-        old = time.time() - 7 * 3600
-        os.utime(self.owner, (old, old))
-        self.assertNotIn('unattended apply', self.wrapper('site.yml').stderr)
+        # A live pid that is not the job (this test, as after pid reuse) does not count either
+        for pid in (dead.pid, os.getpid()):
+            with self.subTest(pid=pid):
+                self.owner.write_text(f'{pid} 2026-12-10T00:00:00Z\n')
+                self.assertNotIn('unattended apply', self.wrapper('site.yml').stderr)
+
+    def test_the_test_runner_hides_the_real_lock(self):
+        # make test-scripts runs suites that call the wrapper with the real HOME: they must not see a live job's lock
+        check = ('test -d "$LAPTOP_AUTO_APPLY_DIR" && test -z "$(ls -A "$LAPTOP_AUTO_APPLY_DIR")" '
+                 '&& test "$LAPTOP_AUTO_APPLY_DIR" != "$HOME/.config/laptop-setup/auto-apply"')
+        env = dict(os.environ, LAPTOP_AUTO_APPLY_DIR=str(Path.home() / '.config/laptop-setup/auto-apply'))
+        result = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/run-tests.py'), '--jobs', '1', '--', check],
+                                env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 class AutoApplyRoleTests(unittest.TestCase):
@@ -615,6 +698,23 @@ class AutoApplyRoleTests(unittest.TestCase):
         self.assertFalse(script.exists())
         self.assertFalse((self.home / '.config/laptop-setup/auto-apply/auto-apply.conf').exists())
 
+    def test_linux_without_a_user_manager_links_the_timer(self):
+        # user_uid 'none': no /run/user/none/systemd/private, as in a container or before the first login
+        units = self.home / '.config/systemd/user'
+        link = units / 'timers.target.wants/laptop-auto-apply.timer'
+        result = self.play(auto_apply_enabled=True, is_linux=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.readlink(link), '../laptop-auto-apply.timer')
+        self.assertTrue(link.resolve().is_file())
+        self.assertIn('ExecStart=', (units / 'laptop-auto-apply.service').read_text())
+        result = self.play(is_linux=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(link.is_symlink())
+        self.assertFalse((units / 'laptop-auto-apply.timer').exists())
+        self.assertFalse((units / 'laptop-auto-apply.service').exists())
+        self.assertEqual(self.launchctl_calls(), [])
+
     def test_macos_job_is_not_reloaded_from_its_own_run(self):
         result = self.play(env={'LAPTOP_AUTO_APPLY_RUNNING': '1'}, auto_apply_enabled=True, is_macos=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -661,7 +761,8 @@ class AutoApplySettingsTests(unittest.TestCase):
         for name in script:
             self.assertEqual(catalog[name]['risk'], 'low', name)
             self.assertFalse(name.startswith(('sys_', 'ssh_')), name)
-        self.assertIn('auto-apply', catalog['dotfiles']['verify'])
+        # Its failures are the job's, which a dotfiles apply cannot clear: make smoke-test-user reports them
+        self.assertNotIn('auto-apply', catalog['dotfiles']['verify'] + catalog['dotfiles'].get('verify_macos', []))
         defaults = yaml.safe_load(DEFAULTS.read_text())
         self.assertIs(defaults['auto_apply_enabled'], False)
         self.assertLessEqual(set(defaults['auto_apply_chunks']), script)

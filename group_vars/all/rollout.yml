@@ -63,7 +63,6 @@ rollout_catalog:
       - git-fsync
       - ssh-config-hash-known-hosts
       - ssh-config-github-strict
-      - auto-apply
     verify_macos: [macos-zshenv-path, macos-launchd-ssh-auth-sock, macos-launchd-path, macos-git-difftool]
   desktop:
     secrets: false

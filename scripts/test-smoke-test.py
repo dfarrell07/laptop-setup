@@ -839,7 +839,7 @@ class SmokeTests(unittest.TestCase):
             self.assertEqual(run(), 'auto-apply PASS has not run yet')
             # Runs that only skip leave no ok stamp: the job is doing nothing
             (base / 'status').write_text('skipped 2026-12-10T00:00:00Z abc checkout is on feature, not main\n')
-            self.assertIn('auto-apply WARN no ok run in two days: skipped', run())
+            self.assertIn('auto-apply WARN no ok run yet: skipped', run())
             (base / 'last-ok').write_text('')
             self.assertEqual(run(), 'auto-apply PASS')
             stale = time.time() - 3 * 86400

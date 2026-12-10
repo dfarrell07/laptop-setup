@@ -2302,7 +2302,9 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
       failed\ *|error\ *) record "auto-apply" "FAIL" "$(head -c 300 "$_aa_dir/status") — logs: ~/.local/state/laptop-setup/auto-apply" ;;
       *)
         # A run that only ever skips (feature branch, local changes or commits) applies nothing
-        if [[ ! -f "$_aa_dir/last-ok" || -n "$(find "$_aa_dir/last-ok" -mmin +2880 2>/dev/null)" ]]; then
+        if [[ ! -f "$_aa_dir/last-ok" ]]; then
+          record "auto-apply" "WARN" "no ok run yet: $(head -c 300 "$_aa_dir/status")"
+        elif [[ -n "$(find "$_aa_dir/last-ok" -mmin +2880 2>/dev/null)" ]]; then
           record "auto-apply" "WARN" "no ok run in two days: $(head -c 300 "$_aa_dir/status")"
         else
           record "auto-apply" "PASS"
