@@ -309,7 +309,7 @@ class SmokeBlockTests(Base):
         self.chrome_bin = self.dir / 'chrome'
         self.chrome_bin.write_text('')
 
-    def run_block(self, linux=True, context='work', domains='example.com', name='Agents'):
+    def run_block(self, linux=True, context='work', domains='example.com', name='Agents', job=False):
         prelude = ('record() { printf "%s|%s|%s\\n" "$1" "$2" "${3:-}"; }\n'
                    f'CONTAINER="" SYSTEM_ONLY=false IS_LINUX={"true" if linux else "false"} '
                    f'SCRIPT_DIR={shlex.quote(str(ROOT / "scripts"))}\n'
@@ -318,6 +318,8 @@ class SmokeBlockTests(Base):
                    f'_bc_chrome={shlex.quote(str(self.chrome_bin))} _bc_agents_name={shlex.quote(name)} '
                    f'_bc_agents_context={shlex.quote(context)} _bc_agents_domains={shlex.quote(domains)}\n')
         env = {'HOME': str(self.home), 'LC_ALL': 'C', 'PATH': f'{self.stubs}:{self.tools}'}
+        if job:
+            env['LAPTOP_AUTO_APPLY_RUNNING'] = '1'
         result = subprocess.run([BASH, '-c', prelude + self.block], env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.outputs.append(result.stdout + result.stderr)
@@ -336,6 +338,31 @@ class SmokeBlockTests(Base):
         self.assertEqual(status, 'PASS', detail)
         chrome(self.home / LINUX_DATA, profiles)
         self.assertEqual(self.run_block()[0], 'PASS')
+
+    @unittest.skipIf(os.geteuid() == 0, 'root reads a mode 000 file')
+    def test_unreadable_chrome_data_in_the_macos_auto_apply_job_is_not_a_failure(self):
+        # A launchd job cannot read another app's data on macOS: only there, and only a permission error, passes with
+        # a note; a corrupt Local State still warns
+        local_state = self.home / MACOS_DATA / 'Local State'
+        local_state.parent.mkdir(parents=True)
+        local_state.write_text('{}')
+        local_state.chmod(0)
+        self.addCleanup(local_state.chmod, 0o600)
+        status, detail = self.run_block(linux=False, job=True)
+        self.assertEqual(status, 'PASS', detail)
+        self.assertIn('not checked from the auto-apply job', detail)
+        self.assertEqual(self.run_block(linux=False), ['WARN', "cannot read Chrome's Local State: permission denied"])
+        local_state.chmod(0o600)
+        local_state.write_text('{')
+        self.assertEqual(self.run_block(linux=False, job=True),
+                         ['WARN', "cannot read Chrome's Local State; quit Chrome and re-run"])
+        (self.home / LINUX_DATA).mkdir(parents=True)
+        (self.home / LINUX_DATA / 'Local State').write_text('{}')
+        (self.home / LINUX_DATA / 'Local State').chmod(0)
+        self.addCleanup((self.home / LINUX_DATA / 'Local State').chmod, 0o600)
+        self.assertEqual(self.run_block(job=True), ['WARN', "cannot read Chrome's Local State: permission denied"])
+        chrome(self.home / MACOS_DATA, {'Profile 1': {'name': 'Agents', 'emails': [PERSONAL], 'cic': True}})
+        self.assertEqual(self.run_block(linux=False, job=True)[0], 'WARN')  # a readable profile's warning stays
 
     def test_every_warning_reaches_the_record(self):
         chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'emails': [PERSONAL, WORK]},
