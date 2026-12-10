@@ -315,6 +315,26 @@ EOF
 fi
 unset _invoking_user _passwd_home
 
+# The opt-in unattended apply (roles/dotfiles/files/laptop-auto-apply.sh) holds its lock while it pulls and applies:
+# a playbook run started meanwhile would race it on the same files. Not a security check (the directory may be
+# overridden like the job's, which can only turn this off); dry runs, syntax checks and the job's own runs pass.
+if [[ "$(_sp basename "${args[0]:-x}")" == ansible-playbook && "${LAPTOP_AUTO_APPLY_RUNNING:-}" != 1 ]]; then
+    _aa_owner="${LAPTOP_AUTO_APPLY_DIR:-$HOME/.config/laptop-setup/auto-apply}/lock/owner"
+    _aa_dry=false
+    for _a in "${args[@]}"; do
+        [[ "$_a" =~ ^(--check|-C|--syntax-check|--list-tasks|--list-tags|--list-hosts)$ ]] && _aa_dry=true
+    done
+    _aa_pid=""
+    [[ ! -f "$_aa_owner" ]] || IFS=' ' read -r _aa_pid _ < "$_aa_owner" || true
+    if ! "$_aa_dry" && [[ "$_aa_pid" =~ ^[0-9]+$ ]] && kill -0 "$_aa_pid" 2>/dev/null \
+            && [[ -z "$(_sp find "$_aa_owner" -mmin +360 2>/dev/null)" ]]; then
+        echo "ERROR: the unattended apply (laptop-auto-apply, pid $_aa_pid) is running in this account; wait for it" \
+            "to finish (its status: ${_aa_owner%/lock/owner}/status), then run this again." >&2
+        exit 1
+    fi
+    unset _aa_owner _aa_dry _aa_pid _a
+fi
+
 unset LANG LC_ALL LC_CTYPE LC_MESSAGES LC_COLLATE LC_NUMERIC LC_TIME LC_MONETARY LANGUAGE NLSPATH
 export LC_ALL=C.UTF-8  # pin locale to C.UTF-8: ASCII-compatible ordering and English output for grep/gpg pattern matching, while satisfying Ansible's UTF-8 encoding requirement; bare 'C' locale yields ANSI_X3.4-1968 encoding which Ansible rejects at startup
 

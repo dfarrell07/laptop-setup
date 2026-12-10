@@ -2291,7 +2291,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     record "auto-apply" "PASS" "checked from within its own run"
   elif [[ ! -f "$_aa_dir/auto-apply.conf" || ! -x "$HOME/.local/bin/laptop-auto-apply" ]] \
        || { $IS_LINUX && ! systemctl --user is-enabled laptop-auto-apply.timer &>/dev/null; } \
-       || { ! $IS_LINUX && [[ ! -f "$HOME/Library/LaunchAgents/com.laptop-setup.auto-apply.plist" ]]; }; then
+       || { ! $IS_LINUX && ! launchctl print "gui/$(id -u)/com.laptop-setup.auto-apply" &>/dev/null; }; then
     record "auto-apply" "WARN" "the unattended apply is not set up — run: make apply CHUNK=dotfiles NOSUDO=1"
   elif [[ ! -f "$_aa_dir/status" ]]; then
     record "auto-apply" "PASS" "has not run yet"
@@ -2300,7 +2300,13 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   else
     case $(head -c 300 "$_aa_dir/status") in
       failed\ *|error\ *) record "auto-apply" "FAIL" "$(head -c 300 "$_aa_dir/status") — logs: ~/.local/state/laptop-setup/auto-apply" ;;
-      *) record "auto-apply" "PASS" ;;
+      *)
+        # A run that only ever skips (feature branch, local changes or commits) applies nothing
+        if [[ ! -f "$_aa_dir/last-ok" || -n "$(find "$_aa_dir/last-ok" -mmin +2880 2>/dev/null)" ]]; then
+          record "auto-apply" "WARN" "no ok run in two days: $(head -c 300 "$_aa_dir/status")"
+        else
+          record "auto-apply" "PASS"
+        fi ;;
     esac
   fi
   unset _aa_dir
