@@ -461,6 +461,24 @@ class AutoApplyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.base / 'lock/owner').read_text(), '999 newer\n')
 
+    def test_perl_limiter_stops_at_once_when_its_child_was_already_reaped(self):
+        # Linux can reap an exited command in the limiter's blocking waitpid before perl runs its TERM handler; the
+        # handler must not then wait out the grace for a child that is gone. A module forces that order.
+        mod = self.dir / 'perl5'
+        mod.mkdir()
+        (mod / 'ReapFirst.pm').write_text(
+            'package ReapFirst;\nBEGIN { *CORE::GLOBAL::waitpid = sub { my $r = CORE::waitpid($_[0], $_[1]);\n'
+            '  kill "TERM", $$ if $_[1] == 0; $r } }\n1;\n')
+        text = SCRIPT.read_text()
+        func = text[text.index('limited() {'):text.index('\n}\n', text.index('limited() {')) + 3]
+        env = dict(os.environ, PATH=path_without('timeout', self.dir / 'no-timeout'), PERL5LIB=str(mod),
+                   PERL5OPT='-MReapFirst')
+        started = time.monotonic()
+        run = subprocess.run(['/bin/bash', '-c', func + "limited 60 /bin/sh -c 'sleep 0.2'"], env=env,
+                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 143, run.stderr)
+        self.assertLess(time.monotonic() - started, 5, run.stderr)
+
     def test_a_signal_ends_the_apply_and_is_recorded(self):
         no_timeout = path_without('timeout', self.dir / 'no-timeout')
         for label, path in (('timeout', None), ('perl', f'{self.bin}:{no_timeout}')):
