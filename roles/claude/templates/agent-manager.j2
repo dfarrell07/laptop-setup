@@ -50,7 +50,8 @@ session-state  the manager's own session in claude agents --json: idle, busy, un
                status) or missing
 upkeep         the hourly timer's step: restart the manager once a day after 04:00, only while it is idle, and a Claude
                daemon pair that runs no session and is older than the installed Claude; exits 1
-               ("stuck: needs sign-in") while its pane sits on Claude's first-run, theme or login screen
+               ("stuck: needs sign-in") while its pane sits on Claude's first-run, theme or login screen, and
+               ("stuck: not seen") once the manager has not shown as a session for 3 hourly runs in a row
 Exit codes: 0 done, 2 bad usage, anything else a refusal or failure, explained on stderr.
 EOF
 }
@@ -160,25 +161,39 @@ restart_stale_pairs() {
 	done
 }
 
-# Every run first restarts out-of-date idle daemon pairs (restart_stale_pairs). Then, once a day: due at 04:00 local time, then every hourly run retries until the manager is idle. A busy, waiting or
-# missing manager is left alone (but one stuck on a sign-in screen fails the run). The restart clears its context (fresh-start: agent-getty starts a new conversation under
-# the same name instead of continuing) and picks up a Claude update.
+# Every run first restarts out-of-date idle daemon pairs (restart_stale_pairs). Then, once a day: due at 04:00 local time,
+# then every hourly run retries until the manager is idle. A busy or waiting manager is left alone. One that is not seen
+# is too, but a pane on Claude's first-run, theme or login screen fails the run at once (sign-in, even when claude agents
+# --json itself fails on a signed-out home), and any other manager not seen for MISSED_LIMIT runs in a row fails it too
+# (a wedged pane, a changed prompt): systemctl --user --failed shows it, where "missing" in the journal did not. The restart
+# clears its context (fresh-start: agent-getty starts a new conversation under the same name instead of continuing) and
+# picks up a Claude update.
+MISSED_LIMIT=3
 upkeep() {
-	local now due last state
-	now=$(date +%s)
-	due=$(( now - ( $(date +%H | sed 's/^0//') * 3600 + $(date +%M | sed 's/^0//') * 60 + $(date +%S | sed 's/^0//') ) + 4 * 3600 ))
+	local now due last state missed h m s
+	# one date, not six; 10# because bash reads a leading zero (08) as octal
+	IFS=' ' read -r now h m s <<< "$(date '+%s %H %M %S')"
+	due=$(( now - (10#$h * 3600 + 10#$m * 60 + 10#$s) + 4 * 3600 ))
 	[ "$due" -le "$now" ] || due=$((due - 86400))
 	mkdir -p "$STATE" || die "cannot create $STATE"
 	restart_stale_pairs
 	last=$(cat "$STATE/last-restart" 2>/dev/null) || last=0
 	case $last in '' | *[!0-9]*) last=0 ;; esac
-	state=$(session_state) || exit 1 # every hour, so last-seen stays current
-	# A pane waiting on a first-run, theme or login screen never lists as a session, so the hourly line below would say
-	# "missing" for ever: fail the unit instead (systemctl --user --failed)
-	case $state in idle | busy) ;; *)
+	state=$(session_state) || state=error # every hour, so last-seen stays current; its own message is on stderr
+	case $state in
+	idle | busy) rm -f "$STATE/missed" ;;
+	*)
+		# A pane waiting on a first-run, theme or login screen never lists as a session: say what to do
 		if "$AGENT_GETTY" needs-signin claude-manager 2>/dev/null; then
 			die "manager stuck: needs sign-in (its pane shows Claude's first-run, theme or login screen: make relogin, or agent-getty attach claude-manager)"
-		fi ;;
+		fi
+		[ "$state" != error ] || exit 1
+		missed=$(cat "$STATE/missed" 2>/dev/null) || missed=0
+		case $missed in '' | *[!0-9]*) missed=0 ;; esac
+		missed=$((missed + 1))
+		echo "$missed" > "$STATE/missed"
+		[ "$missed" -lt "$MISSED_LIMIT" ] ||
+			die "manager stuck: not seen as a session for $missed hourly runs in a row (state $state; agent-getty attach claude-manager shows its pane)" ;;
 	esac
 	if [ "$last" -ge "$due" ]; then echo "manager restarted already today"; return 0; fi
 	if [ "$state" != idle ]; then echo "manager is $state: not restarted, the next hourly run tries again"; return 0; fi

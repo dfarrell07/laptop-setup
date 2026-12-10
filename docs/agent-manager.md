@@ -64,7 +64,10 @@ injected instruction can do small.
   manager is not listed and its pane sits on Claude's first-run, theme or login screen (the home is signed out, or the
   seeded onboarding keys are not applied yet: `make apply CHUNK=agents`), it fails with "manager stuck: needs sign-in"
   instead, so the unit shows in `systemctl --user --failed`; `agent-getty ls` says `running (needs sign-in)` and the
-  getty logs it at start. The
+  getty logs it at start. This is also checked when `claude agents --json` itself fails (a signed-out home may). A manager
+  that is not listed for any other reason (a wedged pane, a prompt Claude changed) fails the run with "manager stuck: not
+  seen as a session" on the third hourly run in a row (a count in `~/.local/state/agent-manager/missed`, so a suspended
+  laptop's missed hours do not add up); any run that sees it idle or busy clears the count. The
   restart clears its context and picks up a Claude update. Each run also restarts a Claude daemon pair (not the manager)
   that `agent-getty stale` names (only pairs listed plain `running`): no session it started runs and the `claude` on
   `PATH`, links resolved, is another file than the one the daemon started with, so an idle pair picks up an update too; a

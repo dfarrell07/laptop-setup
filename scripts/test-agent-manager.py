@@ -679,6 +679,7 @@ class AgentManagerTests(unittest.TestCase):
             self.manager('upkeep')
         executable(self.bin / 'claude', '#!/bin/sh\necho \'{"sessions": []}\'\n')
         self.assertEqual(self.manager('session-state').stdout, 'unknown\n')
+        (self.home / '.local/state/agent-manager/missed').unlink(missing_ok=True)  # the earlier runs' misses
         self.agents_json(other)  # not running at all
         self.assertIn('manager is missing', self.manager('upkeep').stdout)
         self.assertEqual(self.restarts(), [])
@@ -713,6 +714,37 @@ class AgentManagerTests(unittest.TestCase):
         self.agents_json({'cwd': str(self.mgr_dir), 'status': 'busy', 'kind': 'interactive'})
         self.mutated('agent-manager', 'if [ "$state" != idle ]; then', 'if false; then')
         self.assertIn('manager restarted', self.manager('upkeep').stdout)
+
+    def test_a_manager_not_seen_for_three_hourly_runs_fails_the_unit(self):
+        # a wedged pane (not a sign-in screen) listed nowhere: the journal's "missing" line alone hid it for a day
+        other = {'cwd': str(self.work), 'status': 'idle', 'kind': 'interactive'}
+        self.agents_json(other)
+        missed = self.home / '.local/state/agent-manager/missed'
+        for run in (1, 2):
+            result = self.manager('upkeep')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(missed.read_text().strip(), str(run))
+        result = self.manager('upkeep')
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('manager stuck: not seen as a session for 3 hourly runs in a row', result.stderr)
+        self.assertEqual(self.restarts(), [])
+        # seen again: the count starts over
+        self.agents_json(other, {'cwd': str(self.mgr_dir), 'status': 'busy', 'kind': 'interactive'})
+        self.assertEqual(self.manager('upkeep').returncode, 0)
+        self.assertFalse(missed.exists())
+
+    def test_a_signed_out_manager_whose_agents_listing_fails_is_told_to_sign_in(self):
+        executable(self.bin / 'claude', '#!/bin/sh\necho "Not logged in" >&2\nexit 1\n')
+        executable(self.home / '.local/bin/agent-getty', '#!/bin/sh\n[ "$1" = needs-signin ]\n')
+        result = self.manager('upkeep')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('manager stuck: needs sign-in', result.stderr)
+        # not on a sign-in screen: the listing's own failure
+        executable(self.home / '.local/bin/agent-getty', '#!/bin/sh\nexit 1\n')
+        result = self.manager('upkeep')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('claude agents --json failed', result.stderr)
+        self.assertNotIn('needs sign-in', result.stderr)
 
     def test_upkeep_restarts_idle_daemon_pairs_that_are_older_than_the_installed_claude(self):
         # agent-getty's own `stale` decides (idle and out of date); upkeep restarts the pairs it names, never the manager
