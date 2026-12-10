@@ -78,9 +78,12 @@ limited() { # seconds command...
       if (!$pid) { exec { $ARGV[0] } @ARGV or exit 127; }
       my $end = sub {  # TERM the group (perl aside), then KILL it, perl too, if the command outlasts the grace
         my $code = shift;
+        alarm 0;
         $SIG{TERM} = "IGNORE";
         kill "TERM", -$$;
-        for (1 .. 30) { last if waitpid($pid, WNOHANG) == $pid; sleep 1; }
+        # -1: the main waitpid reaped it before this handler ran (perl runs handlers between ops; on Linux a wait4
+        # woken by the signal reaps an exited child instead of returning EINTR)
+        for (1 .. 30) { last if waitpid($pid, WNOHANG) != 0; sleep 1; }
         kill "KILL", -$$ if kill 0, $pid;
         exit $code;
       };
