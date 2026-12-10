@@ -309,7 +309,8 @@ class SmokeBlockTests(Base):
         self.chrome_bin = self.dir / 'chrome'
         self.chrome_bin.write_text('')
 
-    def run_block(self, linux=True, context='work', domains='example.com', name='Agents', job=False):
+    def run_block(self, linux=True, context='work', domains='example.com', name='Agents', job=False,
+                  check='agents-chrome-profile'):
         prelude = ('record() { printf "%s|%s|%s\\n" "$1" "$2" "${3:-}"; }\n'
                    f'CONTAINER="" SYSTEM_ONLY=false IS_LINUX={"true" if linux else "false"} '
                    f'SCRIPT_DIR={shlex.quote(str(ROOT / "scripts"))}\n'
@@ -324,7 +325,7 @@ class SmokeBlockTests(Base):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.outputs.append(result.stdout + result.stderr)
         lines = {line.split('|')[0]: line.split('|', 2)[1:] for line in result.stdout.splitlines()}
-        return lines['agents-chrome-profile']
+        return lines[check]
 
     def test_chrome_not_installed_is_not_applicable(self):
         self.chrome_bin.unlink()
@@ -363,6 +364,33 @@ class SmokeBlockTests(Base):
         self.assertEqual(self.run_block(job=True), ['WARN', "cannot read Chrome's Local State: permission denied"])
         chrome(self.home / MACOS_DATA, {'Profile 1': {'name': 'Agents', 'emails': [PERSONAL], 'cic': True}})
         self.assertEqual(self.run_block(linux=False, job=True)[0], 'WARN')  # a readable profile's warning stays
+
+    @unittest.skipIf(os.geteuid() == 0, 'root lists a mode 000 folder')
+    def test_unlistable_browser_folder_is_not_a_clean_playwright_check(self):
+        # The helper picks its folders by the platform it runs on, so use this host's
+        mac = sys.platform == 'darwin'
+        chrome_root = self.home / (MACOS_DATA if mac else LINUX_DATA)
+        chromium = self.home / ('Library/Application Support/Chromium' if mac else '.config/chromium')
+        chrome_root.mkdir(parents=True)
+        chrome_root.chmod(0)
+        self.addCleanup(chrome_root.chmod, 0o700)
+        check = 'playwright-extension'
+        status, detail = self.run_block(linux=False, job=True, check=check)
+        self.assertEqual(status, 'PASS', detail)
+        self.assertIn('not checked from the auto-apply job', detail)
+        self.assertEqual(self.run_block(linux=False, check=check), ['WARN', f'cannot list {chrome_root} to look for the Playwright extension'])
+        self.assertEqual(self.run_block(job=True, check=check)[0], 'WARN')
+        (chromium / 'Default/Extensions/mmlmfjhmonkocbjadbfplnigmagldckm').mkdir(parents=True)
+        status, detail = self.run_block(linux=False, job=True, check=check)
+        self.assertEqual(status, 'WARN')
+        self.assertIn(f'is in: {chromium}/Default', detail)
+        chrome_root.chmod(0o700)
+        (chromium / 'Default/Extensions/mmlmfjhmonkocbjadbfplnigmagldckm').rmdir()
+        self.assertEqual(self.run_block(check=check), ['PASS', ''])
+        (self.tools / 'python3').unlink()
+        (self.tools / 'python3').write_text('#!/bin/sh\nexit 1\n')
+        (self.tools / 'python3').chmod(0o755)
+        self.assertEqual(self.run_block(check=check), ['WARN', 'the extension check did not run (browser-guard.py extension)'])
 
     def test_every_warning_reaches_the_record(self):
         chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'emails': [PERSONAL, WORK]},
