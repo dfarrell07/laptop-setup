@@ -716,9 +716,11 @@ cmd_pull() {
 # A shared-vault helper an older version wrote names every enrolled YubiKey to age, which then asks "insert YubiKey with
 # serial ..." for each one that is not plugged in. The helper holds no secret, so any run (make pull) rewrites it:
 # nothing here needs the network, the key or the identities file. Not the shared vault here: nothing to do.
+# --check only reports: exit 1 when the helper differs from this version's (smoke-test.sh), nothing is written.
 cmd_refresh_helper() {
   active || return 0
   if [[ $(helper_text) != "$(cat "$PASS_SH")" ]]; then
+    [[ ${1:-} != --check ]] || return 1
     write_helper
     ok "scripts/vault-pass.sh updated to this version"
   fi
@@ -858,7 +860,7 @@ case ${1:-} in
   add-key) shift; cmd_add_key "$@" ;;
   remove-key) shift; cmd_remove_key "$@" ;;
   pull) cmd_pull ;;
-  refresh-helper) cmd_refresh_helper ;;
+  refresh-helper) shift; cmd_refresh_helper "$@" ;;
   edit) cmd_edit ;;
   signing-key) shift; cmd_signing_key "${1:?usage: vault-shared.sh signing-key KEY}" ;;
   ssh-auth-keys) shift; cmd_ssh_auth_keys "${1:?usage: vault-shared.sh ssh-auth-keys SSH_DIR}" ;;

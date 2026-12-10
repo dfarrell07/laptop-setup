@@ -97,8 +97,10 @@ class YubikeyLib(unittest.TestCase):
                 # whatever the combination, nothing asks the user to insert, press or choose a key
                 for word in ('insert', 'press', 'skip'):
                     self.assertNotIn(word, out.stderr.lower(), f'{label} ({shell}): {out.stderr}')
-            if want:  # the plugin was asked for identities only, never the unknown key's by serial
-                self.assertNotIn(STRANGER, self.lib('yk_wait_ids "$@"', ids, recs).stdout)
+            # the tools were only asked to list (identities, serials): no call addressed a key by serial or device
+            calls = self.calls.read_text() if self.calls.exists() else ''
+            for line in calls.splitlines():
+                self.assertNotRegex(line, r'--(serial|device)\b|\b10479606\b', f'{label}: {line}')
 
     def test_a_key_removed_from_the_recipients_no_longer_counts(self):
         # remove-key leaves the key's stub in the identities file: with recipients given, only they decide
