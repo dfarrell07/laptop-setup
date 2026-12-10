@@ -88,6 +88,24 @@ class AcliSessionGuard(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(result.stdout.startswith('real acli:'), result.stdout)
 
+    def test_locked_keyring_under_an_agent_pty_fails_instead_of_hanging(self):
+        self.busctl(LOCKED)
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        for var in ('CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID'):
+            result = self.run_acli('jira', 'auth', 'status', stdin=slave, env={var: '1'})
+            self.assertEqual(result.returncode, 1, var)
+            self.assertIn('login keyring is locked', result.stderr)
+
+    def test_login_and_help_words_inside_a_flag_value_do_not_skip_the_check(self):
+        self.busctl(LOCKED)
+        for args in (('jira', 'workitem', 'comment', 'create', '--body', 'run auth login then -h'),
+                     ('jira', 'workitem', 'create', '--summary', 'auth login')):
+            result = self.run_acli(*args)
+            self.assertEqual(result.returncode, 1, args)
+            self.assertIn('login keyring is locked', result.stderr)
+
     def test_unlocked_or_unknown_keyring_passes_arguments_through(self):
         for body in (UNLOCKED, 'exit 1', 'echo garbage'):
             self.busctl(body)

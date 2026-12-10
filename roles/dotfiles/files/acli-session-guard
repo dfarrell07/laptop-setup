@@ -21,7 +21,12 @@ fi
 case "${1:-}" in
   ""|help|version|completion|--help|--version|-h) exec "$real" "$@" ;;
 esac
-case " $* " in *" auth login "*|*" auth logout "*|*" --help "*|*" -h "*) exec "$real" "$@" ;; esac
+# Positional, so a flag value such as --body "auth login" or "-h" does not count: "auth login" / "auth logout" as the
+# first words (acli [product] auth login), and --help / -h only as an argument of its own.
+case "${1:-}:${2:-}:${3:-}" in auth:login:*|auth:logout:*|*:auth:login|*:auth:logout) exec "$real" "$@" ;; esac
+for _a in "$@"; do
+  case $_a in --help|-h) exec "$real" "$@" ;; esac
+done
 
 # Reads only the lock flag, which raises no dialog. It may start the keyring service, as acli itself would.
 lock_flag() {
@@ -43,8 +48,9 @@ locked=$(lock_flag collection/login) || locked=$(lock_flag aliases/default)
 
 echo "acli: the login keyring is locked (often after a gnome-keyring crash), so acli cannot read its token." >&2
 echo "acli: this is not an expired token: do not run 'acli ... auth login' or make acli-token." >&2
-# Someone at a terminal can answer the dialog that the real acli raises.
-if [ -t 0 ] || [ -t 2 ]; then
+# Someone at a terminal can answer the dialog that the real acli raises. An agent harness may run under a pty too, with
+# nobody to answer: it gets the message and the failure.
+if [ -t 0 ] && [ -z "${CLAUDECODE:-}${CLAUDE_CODE_SESSION_ID:-}${CODEX_THREAD_ID:-}" ]; then
   exec "$real" "$@"
 fi
 echo "acli: agents: tell the owner now: the keyring is unlocked by typing his password at the console." >&2

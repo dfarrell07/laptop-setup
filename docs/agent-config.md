@@ -88,7 +88,10 @@ to be removed. The rule came from an agent's own project memory, not from this r
   context can outrank `AGENTS.md`, so on the personal ChatGPT sign-in the baseline text may lose. The global `commit-msg`
   hook (`git-template-commit-msg`) therefore drops exactly the line `Co-authored-by: Codex <noreply@openai.com>` from every
   commit message; other co-authors and `Signed-off-by` stay. It cannot touch a PR body, so a "Generated with Codex" footer there
-  rests on the baseline text alone: check PR text before publishing. Antigravity has no attribution setting.
+  rests on the baseline text alone: check PR text before publishing. The hook also never runs where git skips it:
+  a repository with its own `core.hooksPath` (husky, pre-commit), `--no-verify`, `cherry-pick` and plain `rebase`; the
+  strip also matches that exact line anywhere in a message, not only in the trailer block. Antigravity has no attribution
+  setting.
 - **Limits:** a repository's committed `.claude/settings.json` outranks the user policy and could turn `attribution` back
   on; the baseline text covers that.
 - **Memory:** an agent's per-project memory outranks neither of these; a project memory that still asks for trailers is wrong
