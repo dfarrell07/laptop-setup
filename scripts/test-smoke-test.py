@@ -2057,6 +2057,20 @@ class ChunkVerifyTests(unittest.TestCase):
             (dropin / '50-fqin.conf').write_text('unqualified-search-registries = []\n')
             self.assertEqual(run('true', 'yes'), 'fqin-enforcement PASS')
 
+    def test_sshd_port_checks_read_slow_producers_whole(self):
+        """semanage and ss still writing when the port line matches must not turn into a FAIL (SIGPIPE under pipefail)."""
+        snippet = self.slice('if [[ -n "$_ssh_port" ]] && command -v semanage', '\n    fi\n    if [[ "$zone" == "drop" ]]')
+        with tempfile.TemporaryDirectory() as directory:
+            bindir = Path(directory) / 'bin'
+            bindir.mkdir()
+            self.stub(bindir, 'semanage', 'echo "ssh_port_t tcp 722"; sleep 0.3; echo "other_t tcp 1"\n')
+            self.stub(bindir, 'ss', 'echo "LISTEN 0 128 0.0.0.0:722"; sleep 0.3; echo "LISTEN 0 128 0.0.0.0:80"\n')
+            out = self.run_snippet('_ssh_port=722\n' + snippet, f'{bindir}:{os.environ["PATH"]}')
+            self.assertEqual(out.splitlines(), ['selinux-ssh-port PASS ', 'sshd-port-bound PASS'])
+            self.stub(bindir, 'ss', 'echo "LISTEN 0 128 0.0.0.0:80"\n')
+            self.assertIn('sshd-port-bound FAIL', self.run_snippet('_ssh_port=722\n' + snippet,
+                                                                  f'{bindir}:{os.environ["PATH"]}'))
+
     def test_kernel_lockdown_needs_the_boot_argument_not_only_secure_boot(self):
         snippet = self.slice('  # Kernel lockdown (system_kernel_lockdown', '  # Secure Boot (informational')
         with tempfile.TemporaryDirectory() as directory:
