@@ -174,7 +174,8 @@ class VaultSigningKey(unittest.TestCase):
             Path(f'{self.key}.pub').write_text(pub_text)
             result = self.run_script()
             self.assertNotEqual(result.returncode, 0)
-            self.assertNotIn('42', result.stderr)
+            # the random temp dir in the message can itself contain 42
+            self.assertNotIn('42', result.stderr.replace(str(self.dir), '<dir>'))
         self.assertEqual(self.vault.read_bytes(), before)
 
 
