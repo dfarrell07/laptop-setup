@@ -1162,7 +1162,7 @@ class Daemon:
                     due = max(due, last + self.MUTE)
                 elif looks >= self.CHATTY:
                     del self.quiet[cid]  # an agent started in a muted window: look at it now
-                if change == "new" and title.startswith(VIEWER):
+                if change == "new" and title.startswith(VIEWER) and not title.startswith(SHELL_TITLE):
                     due = now  # ours, titled at birth: place it before it has been on the wrong workspace for long
                 self.due[cid] = due
 

@@ -174,7 +174,7 @@ a plain terminal is its window, and closing it ends the agent. The `cw` and `cwt
 default tmux server and do the same by hand: `C-b d` closes the terminal's view and leaves the agent running, and
 `cw` (or `tmux attach -t work-<name>`) in a terminal brings it back. The daemon places that terminal on the
 project's workspace, on its configured output, like any other agent window (`ca` lists the sessions); `show` and
-`hide` do not manage them. They do not exist in the personal profile, nor on a Mac that has no work profile.
+`hide` do not manage them on sway/i3 (`show` opens them on a Mac). They do not exist in the personal profile.
 
 | Move | How |
 | --- | --- |
