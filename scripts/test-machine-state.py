@@ -8,10 +8,12 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -68,17 +70,78 @@ class ClassificationTests(unittest.TestCase):
         rows = [dict(name=str(i), status='WARN', detail=d) for i, d in enumerate(details)]
         rows += [dict(name=s.lower(), status=s, detail='needs root') for s in ('PASS', 'FAIL', 'SKIP')]
         proc = subprocess.CompletedProcess([], 1, json.dumps({'results': rows}))
-        with mock.patch.object(state.subprocess, 'run', return_value=proc) as run:
+        with mock.patch.object(state, 'run_group', return_value=proc) as run:
             names = [r['name'] for r in rows]
             statuses = state.smoke_checks(state.smoke_results(ROOT, names))
         self.assertEqual([c['status'] for c in statuses.values()], ['ROOT-UNKNOWN'] * 5 + ['WARN'] * 2 + ['PASS', 'ROOT-UNKNOWN', 'UNKNOWN'])
         self.assertEqual(run.call_args.args[0], [str(ROOT / 'scripts/smoke-test.sh'), '--json',
                                                  '--only', ','.join(names)])
-        self.assertEqual(run.call_args.kwargs['stdin'], subprocess.DEVNULL)
         for code, output in [(2, '{}'), (0, 'unparseable')]:
-            with self.subTest(code=code), mock.patch.object(state.subprocess, 'run',
+            with self.subTest(code=code), mock.patch.object(state, 'run_group',
                     return_value=subprocess.CompletedProcess([], code, output)), self.assertRaises((ValueError, state.StateError)):
                 state.smoke_results(ROOT, ['x'])
+
+    def test_run_group_returns_the_output(self):
+        handlers = [signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP)]
+        proc = state.run_group(['sh', '-c', 'cat; echo out; echo err >&2; exit 1'], 10)  # stdin is empty, not ours
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (1, 'out\n', 'err\n'))
+        self.assertEqual([signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP)], handlers)
+
+    def test_smoke_timeout_stops_the_whole_run(self):
+        # A timed-out smoke run must not leave its children running, nor wait on them for the pipe to close
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'scripts').mkdir()
+            script = root / 'scripts/smoke-test.sh'
+            script.write_text('#!/bin/sh\nsleep 60 &\necho $! > "$1.pid"\nwait\n'.replace('$1', directory + '/child'))
+            script.chmod(0o755)
+            started = time.monotonic()
+            with mock.patch.object(state, 'SMOKE_TIMEOUT', 1), self.assertRaises(subprocess.TimeoutExpired):
+                state.smoke_results(root, ['x'])
+            self.assertLess(time.monotonic() - started, 15)
+            pid = int((root / 'child.pid').read_text())
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.1)
+            else:
+                os.kill(pid, 9)
+                self.fail('the smoke run left its child running')
+
+    def test_group_term_reaches_the_smoke_run(self):
+        # The auto-apply job stops its work with a TERM to the process group; the smoke run's own group must stop too
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / 'smoke.sh'
+            script.write_text(f'#!/bin/sh\nsleep 60 &\necho $! > {directory}/child.pid\nwait\n')
+            script.chmod(0o755)
+            caller = ('import importlib.util, sys\n'
+                      'spec = importlib.util.spec_from_file_location("s", sys.argv[1])\n'
+                      's = importlib.util.module_from_spec(spec); spec.loader.exec_module(s)\n'
+                      's.run_group([sys.argv[2]], 60)\n')
+            proc = subprocess.Popen([sys.executable, '-I', '-c', caller, str(ROOT / 'scripts/machine-state.py'),
+                                     str(script)], start_new_session=True)
+            self.addCleanup(lambda: proc.poll() is None and os.killpg(proc.pid, signal.SIGKILL))
+            pid_file = Path(directory) / 'child.pid'
+            deadline = time.monotonic() + 10
+            while not pid_file.exists() or not pid_file.read_text().strip():
+                self.assertLess(time.monotonic(), deadline, 'the smoke run did not start')
+                time.sleep(0.05)
+            os.killpg(proc.pid, signal.SIGTERM)
+            self.assertEqual(proc.wait(timeout=10), 128 + signal.SIGTERM)
+            pid = int(pid_file.read_text())
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.1)
+            else:
+                os.kill(pid, signal.SIGKILL)
+                self.fail('a TERM to the caller left the smoke run going')
 
     def test_login_checks_remain_evidence_in_one_normal_smoke_run(self):
         catalog = {'dotfiles': {'verify': ['git-token-guard']},
@@ -88,10 +151,9 @@ class ClassificationTests(unittest.TestCase):
         proc = subprocess.CompletedProcess([], 0, json.dumps(payload))
         with tempfile.TemporaryDirectory() as directory, \
                 mock.patch.object(state.rollout, 'host_is_linux', return_value=True), \
-                mock.patch.object(state.subprocess, 'run', return_value=proc) as run:
+                mock.patch.object(state, 'run_group', return_value=proc) as run:
             rows = state.chunk_rows(ROOT, Path(directory), catalog, list(catalog), 'abc', None, state.utc_now(), False)
-        run.assert_called_once_with([str(ROOT / 'scripts/smoke-test.sh'), '--json', '--only', ','.join(names)],
-                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+        run.assert_called_once_with([str(ROOT / 'scripts/smoke-test.sh'), '--json', '--only', ','.join(names)], 120)
         self.assertEqual([row['state'] for row in rows], ['APPLIED', 'APPLIED'])
         self.assertTrue(all(check['status'] == 'PASS' for row in rows for check in row['checks'].values()))
 
