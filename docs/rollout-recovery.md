@@ -117,11 +117,11 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
 - **Breaks if wrong:** a bad `~/.zshrc`/`~/.bashrc`/`~/.config/git/config` affects every new shell and commit; a bad `~/.ssh/config` affects
   every SSH connection.
 - **Verify:** `make verify CHUNK=dotfiles` (`dotfile-gitconfig`, `git-hooks-path`, `ssh-config-hash-known-hosts`,
-  `ssh-config-github-strict`, `auto-apply`: PASS while `auto_apply_enabled` is off, else the job is set up (on macOS
-  loaded), its last run did not fail, and a run ended ok within two days (WARN otherwise); on macOS also `macos-zshenv-path`, `macos-launchd-ssh-auth-sock` and `macos-git-difftool`).
+  `ssh-config-github-strict`; on macOS also `macos-zshenv-path`, `macos-launchd-ssh-auth-sock` and `macos-git-difftool`).
   `make plan` shows only the creation of the quarantine directories; the moves of unmanaged `environment.d` files (with a
   SECURITY WARNING) and git template hooks (task output only) happen only in the real run.
-- **Unattended applies** (opt-in `auto_apply_enabled`, [auto-updates.md](auto-updates.md)): set it to false and run
+- **Unattended applies** (opt-in `auto_apply_enabled`, [auto-updates.md](auto-updates.md); its `auto-apply` check is in
+  `make smoke-test-user`, not this chunk's verify: WARN `no ok run yet` or `no ok run in two days` when runs only skip): set it to false and run
   `make apply CHUNK=dotfiles NOSUDO=1`; by hand, `systemctl --user disable --now laptop-auto-apply.timer` (macOS:
   `launchctl bootout gui/$(id -u)/com.laptop-setup.auto-apply`), delete `~/.local/bin/laptop-auto-apply` with its
   unit files (macOS: `~/Library/LaunchAgents/com.laptop-setup.auto-apply.plist`), then `systemctl --user daemon-reload`

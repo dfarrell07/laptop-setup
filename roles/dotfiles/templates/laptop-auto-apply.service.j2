@@ -10,6 +10,7 @@ StandardInput=null
 UMask=0077
 Nice=15
 IOSchedulingClass=idle
-# Each apply has its own one-hour limit; this bounds a run of several
-TimeoutStartSec=4h
+# The job keeps a run within its 4-hour budget (no apply starts that, with its verify, would not fit); the margin
+# covers the kill grace of a step at the deadline
+TimeoutStartSec=4h 15min
 SyslogIdentifier=laptop-auto-apply

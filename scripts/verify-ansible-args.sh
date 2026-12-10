@@ -322,14 +322,17 @@ if [[ "$(_sp basename "${args[0]:-x}")" == ansible-playbook && "${LAPTOP_AUTO_AP
     _aa_owner="${LAPTOP_AUTO_APPLY_DIR:-$HOME/.config/laptop-setup/auto-apply}/lock/owner"
     _aa_dry=false
     for _a in "${args[@]}"; do
-        [[ "$_a" =~ ^(--check|-C|--syntax-check|--list-tasks|--list-tags|--list-hosts)$ ]] && _aa_dry=true
+        # -C alone or among other argument-free short flags (-CD, -vC)
+        [[ "$_a" =~ ^(--check|--syntax-check|--list-tasks|--list-tags|--list-hosts|-[vDKkb]*C[vDKkbC]*)$ ]] && _aa_dry=true
     done
     _aa_pid=""
     [[ ! -f "$_aa_owner" ]] || IFS=' ' read -r _aa_pid _ < "$_aa_owner" || true
+    # Held only while that pid is alive and runs the job (as the job judges it): a dead holder or a reused pid is not
     if ! "$_aa_dry" && [[ "$_aa_pid" =~ ^[0-9]+$ ]] && kill -0 "$_aa_pid" 2>/dev/null \
-            && [[ -z "$(_sp find "$_aa_owner" -mmin +360 2>/dev/null)" ]]; then
+            && [[ "$(_sp ps -p "$_aa_pid" -o command= 2>/dev/null)" == *laptop-auto-apply* ]]; then
         echo "ERROR: the unattended apply (laptop-auto-apply, pid $_aa_pid) is running in this account; wait for it" \
-            "to finish (its status: ${_aa_owner%/lock/owner}/status), then run this again." >&2
+            "to finish (its status: ${_aa_owner%/lock/owner}/status), then run this again. If no such run is active," \
+            "remove the lock: rm -r ${_aa_owner%/owner}" >&2
         exit 1
     fi
     unset _aa_owner _aa_dry _aa_pid _a

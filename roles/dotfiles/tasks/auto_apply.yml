@@ -51,7 +51,8 @@
         mode: "{{ '0700' if item.startswith('.config/laptop-setup') else '0755' }}"
       loop: >-
         {{ ['.config/laptop-setup', '.config/laptop-setup/auto-apply', '.local/bin']
-           + (['Library/LaunchAgents', '.local/state/log'] if is_macos else ['.config/systemd/user']) }}
+           + (['Library/LaunchAgents', '.local/state/log'] if is_macos
+              else ['.config/systemd/user', '.config/systemd/user/timers.target.wants']) }}
 
     - name: Write the unattended apply settings
       vars:
