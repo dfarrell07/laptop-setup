@@ -35,6 +35,8 @@ LOG=$STATE/agent-start.log
 MAX_PROMPT=100000 # bytes: the prompt becomes one argument, and Linux caps one argument at 128 KiB
 SETTLE=${AGENT_START_SETTLE:-20} # tenths of a second run waits for a harness that exits at once
 RESULT_IDLE=${AGENT_START_RESULT_IDLE:-600} # seconds reap waits after a session wrote its result
+TRUST_RETRY=${AGENT_START_TRUST_RETRY:-0.3} # seconds between the 5 asks of a busy trust file
+case $TRUST_RETRY in '' | *[!0-9.]* | *.*.*) TRUST_RETRY=0.3 ;; esac
 # Seconds a command waits for the run lock: a run holds it across git worktree add and the trust checks, which take long
 # on a big checkout
 LOCK_WAIT=${AGENT_START_LOCK_WAIT:-300}
@@ -326,13 +328,13 @@ trust_py() {
 trust_note() { echo "note: $1 is not trusted in $HOMEDIR, so the session asks first: agent-start attach $SESSION" >&2; }
 
 # The helper says busy when a running session rewrote the state file mid-edit (the caller's own session writes it all
-# the time): ask again a few times, 0.3 s apart
+# the time): ask again a few times, 0.3 s apart (TRUST_RETRY)
 trust_run() {
 	local out n=0
 	while :; do
 		out=$("$TRUST_BIN" -I "$TRUST" "$HARNESS" "$TRUSTFILE" "$@" 2>/dev/null)
 		[ "$out" = busy ] && [ "$n" -lt 5 ] || break
-		sleep 0.3
+		sleep "$TRUST_RETRY"
 		n=$((n + 1))
 	done
 	printf '%s\n' "$out"
