@@ -372,9 +372,12 @@ trust_needs_owner() {
 			if [ -e "$d/$f" ] || [ -L "$d/$f" ]; then echo "$d/$f would apply there too"; return; fi
 		done
 	done
+	# no -quit (BSD find lacks it); a find that fails with nothing found has not looked, which is no "nothing there"
+	local rc=0
 	f=$(find "$top" -xdev \( -name .git -o -name node_modules \) -prune -o \( -name .claude -o -name .mcp.json \) \
-		-print -quit 2>/dev/null)
-	[ -z "$f" ] || echo "it has $f, which trust would switch on"
+		-print 2>/dev/null | sed -n 1p; exit "${PIPESTATUS[0]}") || rc=$?
+	if [ -n "$f" ]; then echo "it has $f, which trust would switch on"
+	elif [ "$rc" != 0 ]; then echo "its folders could not all be searched for .claude or .mcp.json (find exit $rc)"; fi
 }
 
 # The main checkout of linked worktree $1, only when that repository itself lists $1 (a .git file can claim anything)
