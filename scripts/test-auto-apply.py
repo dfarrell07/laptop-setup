@@ -691,6 +691,13 @@ class AutoApplyRoleTests(unittest.TestCase):
         self.launchctl.write_text(f'#!/bin/sh\necho "$*" >> {self.launchctl_log}\n'
                                   'case "$1" in print) exit 1 ;; esac\nexit 0\n')
         self.launchctl.chmod(0o755)
+        # A temporary HOME does not keep `systemctl --user` off the real user manager: stub it, and
+        # point the session at a runtime directory with no manager in case the stub is ever bypassed
+        self.systemctl_log = self.dir / 'systemctl.log'
+        self.stubs = self.dir / 'stubs'
+        self.stubs.mkdir()
+        (self.stubs / 'systemctl').write_text(f'#!/bin/sh\necho "$*" >> {self.systemctl_log}\n')
+        (self.stubs / 'systemctl').chmod(0o755)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -708,7 +715,8 @@ class AutoApplyRoleTests(unittest.TestCase):
         path = self.linked / 'play.yml'
         path.write_text(yaml.safe_dump(play))
         ansible = ROOT / '.venv/bin/ansible-playbook'
-        full = {k: v for k, v in GIT_ENV.items() if k != 'LAPTOP_AUTO_APPLY_RUNNING'}
+        full = {k: v for k, v in GIT_ENV.items() if k not in ('LAPTOP_AUTO_APPLY_RUNNING', 'DBUS_SESSION_BUS_ADDRESS')}
+        full.update(PATH=f'{self.stubs}{os.pathsep}{full["PATH"]}', XDG_RUNTIME_DIR=str(self.dir / 'run'))
         full.update(ANSIBLE_NOCOLOR='1', ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh'),
                     ANSIBLE_COLLECTIONS_PATH=str(ROOT / 'collections'), ANSIBLE_ROLES_PATH=str(ROOT / 'roles'),
                     ANSIBLE_PYTHON_INTERPRETER=sys.executable, **(env or {}))
@@ -751,6 +759,9 @@ class AutoApplyRoleTests(unittest.TestCase):
         self.assertFalse((units / 'laptop-auto-apply.timer').exists())
         self.assertFalse((units / 'laptop-auto-apply.service').exists())
         self.assertEqual(self.launchctl_calls(), [])
+        # Without a user manager, neither turning it on nor off may call one
+        self.assertFalse(self.systemctl_log.exists(),
+                         self.systemctl_log.exists() and self.systemctl_log.read_text())
 
     def test_macos_job_is_not_reloaded_from_its_own_run(self):
         result = self.play(env={'LAPTOP_AUTO_APPLY_RUNNING': '1'}, auto_apply_enabled=True, is_macos=True)
