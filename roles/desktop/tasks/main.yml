@@ -523,6 +523,22 @@
       failed_when: false  # not running or not installed yet: it reads the new file when it starts
       when: _desktop_aerospace_config is changed
 
+    # backup: true leaves one copy per change, for ever; the newest few are enough to recover a hand edit
+    - name: List the AeroSpace config backups (macOS)
+      ansible.builtin.find:
+        paths: "{{ ansible_facts['user_dir'] }}/.config/aerospace"
+        patterns: ['aerospace.toml.*~']
+      register: _desktop_aerospace_backups
+      check_mode: false  # read-only probe
+
+    - name: Keep only the newest AeroSpace config backups (macOS)
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ (_desktop_aerospace_backups.files | sort(attribute='mtime', reverse=true))[desktop_aerospace_backups_kept | int :] }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+
     # start-at-login in the config starts AeroSpace from the next login on; this starts it now, in the background
     # and without sudo, so the first run tiles without a logout
     - name: Check whether AeroSpace is running (macOS)

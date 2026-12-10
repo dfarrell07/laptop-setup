@@ -93,6 +93,36 @@ class AeroSpaceTests(unittest.TestCase):
                     run(2)
                     self.assertEqual(config.read_text(), before)
 
+    def test_only_the_newest_config_backups_are_kept(self):
+        production = yaml.safe_load((ROOT / 'roles/desktop/tasks/main.yml').read_text())
+        block = next(task['block'] for task in production if task['name'] == 'Deploy AeroSpace configuration (macOS)')
+        names = [task['name'] for task in block]
+        tasks = [copy.deepcopy(block[names.index(n)]) for n in ('List the AeroSpace config backups (macOS)',
+                                                                 'Keep only the newest AeroSpace config backups (macOS)')]
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            config = home / '.config/aerospace'
+            config.mkdir(parents=True)
+            (config / 'aerospace.toml').write_text('live\n')
+            for age, stamp in enumerate(['2026-01-01@10:00:00', '2026-02-01@10:00:00', '2026-03-01@10:00:00',
+                                         '2026-04-01@10:00:00']):
+                old = config / f'aerospace.toml.{stamp}~'
+                old.write_text(stamp)
+                os.utime(old, (1_000_000 + age, 1_000_000 + age))
+            (config / 'other.toml.1~').write_text('not ours')
+            play = home / 'test.yml'
+            play.write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': False,
+                'vars_files': [str(ROOT / 'roles/desktop/defaults/main.yml')],
+                'vars': {'ansible_facts': {'user_dir': str(home)}}, 'tasks': tasks}]))
+            for _ in range(2):  # the second run has nothing left to remove
+                result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(play)], cwd=ROOT,
+                    env=dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')),
+                    capture_output=True, text=True, timeout=max(60, TEST_TIMEOUT))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(sorted(p.name for p in config.iterdir()),
+                                 ['aerospace.toml', 'aerospace.toml.2026-03-01@10:00:00~',
+                                  'aerospace.toml.2026-04-01@10:00:00~', 'other.toml.1~'])
+
     def test_aerospace_starts_when_it_is_the_wm_and_not_running(self):
         production = yaml.safe_load((ROOT / 'roles/desktop/tasks/main.yml').read_text())
         block = next(task['block'] for task in production if task['name'] == 'Deploy AeroSpace configuration (macOS)')
