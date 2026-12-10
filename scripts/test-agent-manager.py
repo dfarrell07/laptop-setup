@@ -733,6 +733,14 @@ class AgentManagerTests(unittest.TestCase):
         self.assertEqual(self.manager('upkeep').returncode, 0)
         self.assertFalse(missed.exists())
 
+    def test_a_manager_waiting_on_a_question_is_not_counted_as_missing(self):
+        missed = self.home / '.local/state/agent-manager/missed'
+        self.agents_json({'cwd': str(self.mgr_dir), 'status': 'waiting', 'kind': 'interactive'})
+        for _ in range(4):
+            result = self.manager('upkeep')
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(missed.exists())
+
     def test_a_signed_out_manager_whose_agents_listing_fails_is_told_to_sign_in(self):
         executable(self.bin / 'claude', '#!/bin/sh\necho "Not logged in" >&2\nexit 1\n')
         executable(self.home / '.local/bin/agent-getty', '#!/bin/sh\n[ "$1" = needs-signin ]\n')
