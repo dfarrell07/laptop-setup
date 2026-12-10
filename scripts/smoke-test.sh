@@ -2395,6 +2395,13 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
         else _bc_data="$HOME/Library/Application Support/Google/Chrome"; fi
         _bc_out=$("${_bc_py[@]}" agents-profile "$_bc_data" "${_bc_agents_name:-Agents}" "${_bc_agents_context:-work}" \
           "${_bc_agents_domains:-}" 2>/dev/null | head -n 1 || true)
+        # macOS keeps other apps' data from a launchd job, so the auto-apply job's verify cannot read Chrome's
+        # (browser-guard.py agents-profile says permission denied): say so instead of failing every run; make verify
+        # CHUNK=agents in a terminal still checks it. A corrupt Local State still warns.
+        if ! $IS_LINUX && [[ "${LAPTOP_AUTO_APPLY_RUNNING:-}" == 1 && $_bc_out == "WARN|cannot read Chrome's Local State: permission denied" ]]
+        then
+          _bc_out="PASS|not checked from the auto-apply job (macOS keeps Chrome's data from background jobs): run make verify CHUNK=agents in a terminal"
+        fi
         case $_bc_out in
           PASS\|*) record "agents-chrome-profile" "PASS" "${_bc_out#PASS|}" ;;
           WARN\|*) record "agents-chrome-profile" "WARN" "${_bc_out#WARN|}" ;;

@@ -223,8 +223,15 @@ def agents_profile(data_dir, name, context, domains):
         return 'WARN', 'agents_chrome_context is %r; set work or personal in config.yml' % context
     if not os.path.isdir(data_dir):
         return 'WARN', 'no Chrome profile named %r yet: %s' % (name, run)
-    state = read_object(os.path.join(data_dir, 'Local State'))
+    local_state = os.path.join(data_dir, 'Local State')
+    state = read_object(local_state)
     if state is None:
+        try:
+            open(local_state, 'rb').close()
+        except PermissionError:  # macOS keeps another app's data from a background (launchd) job
+            return 'WARN', "cannot read Chrome's Local State: permission denied"
+        except OSError:
+            pass
         return 'WARN', "cannot read Chrome's Local State; quit Chrome and re-run"
     profile = state.get('profile')
     cache = profile.get('info_cache') if isinstance(profile, dict) else None
