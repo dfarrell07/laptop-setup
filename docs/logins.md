@@ -124,14 +124,17 @@ keyring-ctl arm          # asks twice for the login password; --hours N (at most
 
 Without a terminal (`ssh host keyring-ctl arm` lacks `-t`, so a typed password would echo) it refuses unless given
 `--stdin`. `arm` cannot check the password while the keyring is unlocked: a typo is found at the next crash, when the
-stored password fails three times and is dropped (with a notification), and the keyring stays locked as before.
+stored password is rejected by freshly started daemons and is dropped (with a notification), and the keyring stays locked
+as before. A restart that did not go cleanly (the old daemon would not stop, a stock daemon took the name first) is not
+taken for a wrong password: the key stays armed. Recoveries are serialised by a lock in `$XDG_RUNTIME_DIR`.
 
 `arm` keeps the password in the kernel user keyring (memory only: gone at reboot, at the deadline, and on
 `keyring-ctl disarm`) and unlocks a locked keyring at once. While armed, the `keyring-watch` user service restarts any
 later locked replacement the way PAM does (`gnome-keyring-daemon --login`, password on stdin; the service uses
 `KillMode=process` so the unlocked daemon survives a watcher restart). A password that fails disarms itself, so a changed
-password does not loop. `keyring-ctl status` shows both states. The watcher also unlocks a login keyring you locked on
-purpose while armed.
+password does not loop. `keyring-ctl status` shows both states. A login keyring you locked on purpose while armed is
+unlocked again by stopping the running daemon (SIGTERM) and starting a new one with the password, at the next watcher start
+or change of the Secret Service owner; that restart drops sessions other clients held on the old daemon.
 
 Risk, so arming is the owner's choice and never automatic: any process running as you can read the key, including
 coding agents and anything they run, and the login password may also be the sudo password. The unlocked keyring is

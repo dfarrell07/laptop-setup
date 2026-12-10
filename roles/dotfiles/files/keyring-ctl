@@ -12,11 +12,13 @@ set -u
 desc=laptop-setup:login-keyring
 daemon=/usr/bin/gnome-keyring-daemon
 tick=0.5
+lockwait=120
 # Test hooks, honoured only with KEYRING_CTL_TEST=1 so a stray variable cannot redirect the password.
 if [ "${KEYRING_CTL_TEST:-}" = 1 ]; then
   desc=${KEYRING_CTL_DESC:-$desc}
   daemon=${KEYRING_CTL_DAEMON:-$daemon}
   tick=0.05
+  lockwait=1
 fi
 collection=/org/freedesktop/secrets/collection/login
 
@@ -48,19 +50,26 @@ state() {
   esac
 }
 
+# Pid that owns the Secret Service name, whatever process it is (empty when nobody does).
+name_pid() { busctl --user status org.freedesktop.secrets 2>/dev/null | sed -n 's/^PID=//p'; }
+
 # Pid of the process that owns the Secret Service name, only if it is this user's gnome-keyring-daemon.
 owner_pid() {
   local pid
-  pid=$(busctl --user status org.freedesktop.secrets 2>/dev/null | sed -n 's/^PID=//p')
+  pid=$(name_pid)
   [ -n "$pid" ] || return 1
   [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = gnome-keyring-d ] || return 1
   [ "$(stat -c %u "/proc/$pid" 2>/dev/null)" = "$(id -u)" ] || return 1
   echo "$pid"
 }
 
+# Returns 0 only when the daemon that now owns the name is a new one this call started with the password (--login). Any
+# other end (the old daemon will not die, the key ran out, D-Bus activated a stock locked daemon in the gap) is not a
+# verdict on the password, so the caller must not take it for a wrong one.
 restart_with_password() {
-  local key pid
+  local key pid old new
   key=$(find_key) || return 1
+  old=$(name_pid)
   if pid=$(owner_pid); then
     kill -TERM "$pid" 2>/dev/null || :
     for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -69,17 +78,32 @@ restart_with_password() {
     done
     kill -0 "$pid" 2>/dev/null && return 1
   fi
-  # As PAM does it: the password on stdin, so the daemon unlocks the login keyring as it starts.
-  keyctl pipe "$key" 2>/dev/null | "$daemon" --login --daemonize >/dev/null 2>&1 || return 1
+  # As PAM does it: the password on stdin, so the daemon unlocks the login keyring as it starts. Fd 8 (the lock) is
+  # closed for it: the daemon outlives this run.
+  keyctl pipe "$key" 2>/dev/null | "$daemon" --login --daemonize >/dev/null 2>&1 8>&- || return 1
   # Wait for the new daemon to own the name before reading the flag: reading it earlier would start a stock, locked one.
+  new=
   for _ in 1 2 3 4 5 6 7 8 9 10; do
-    owner_pid >/dev/null && break
+    new=$(name_pid)
+    [ -z "$new" ] || [ "$new" = "$old" ] || break
+    new=
     sleep "$tick"
   done
+  [ -n "$new" ] || return 1
+  tr '\0' ' ' <"/proc/$new/cmdline" 2>/dev/null | grep -q -e '--login'
 }
 
+# One recovery at a time: arm and the watcher both call this, and each would kill the daemon the other just started.
 cmd_recover() {
-  local quiet=0 result
+  local lock=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/keyring-ctl.lock
+  (
+    flock -w "$lockwait" 8 || { say "another recovery is running; skipped"; exit 1; }
+    recover_locked "$@"
+  ) 8>"$lock"
+}
+
+recover_locked() {
+  local quiet=0 result rejected=0
   [ "${1:-}" != --quiet ] || quiet=1
   find_key >/dev/null || { [ "$quiet" = 1 ] || say "not armed: nothing to recover with"; return 0; }
   result=$(state)
@@ -87,13 +111,18 @@ cmd_recover() {
   # A restart makes D-Bus announce the new owner, which wakes the watcher again; that run finds the keyring unlocked.
   # A password that fails is disarmed below, so a wrong one cannot loop.
   for _ in 1 2 3; do
-    restart_with_password || :
+    if restart_with_password; then started=1; else started=0; fi
     result=$(state)
     [ "$result" = unlocked ] && { say "the login keyring is unlocked again"; return 0; }
     [ "$result" = locked ] || break
+    [ "$started" = 0 ] || rejected=$((rejected + 1))
   done
   if [ "$result" != locked ]; then
     say "could not tell whether the keyring unlocked (no answer from the Secret Service); left armed"
+    return 1
+  fi
+  if [ "$rejected" -lt 2 ]; then
+    say "could not restart the keyring daemon cleanly, so the password was not tested; left armed"
     return 1
   fi
   say "the stored password did not unlock the login keyring (changed password?): disarmed"

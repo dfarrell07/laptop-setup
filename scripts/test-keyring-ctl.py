@@ -44,7 +44,10 @@ echo "daemon $*" >> "$STUB_DIR/calls"
 cat > "$STUB_DIR/daemon-stdin"
 [ ! -e "$STUB_DIR/unlocks" ] || echo "b false" > "$STUB_DIR/flag"
 [ ! -e "$STUB_DIR/slow" ] || touch "$STUB_DIR/silent"
-echo $$ > "$STUB_DIR/owner-pid"
+# the name owner is a process that lives on, with --login in its command line (the trailing : stops sh from exec'ing)
+if [ -e "$STUB_DIR/stock" ]; then sh -c 'sleep 8; :' stub >/dev/null 2>&1 &  # D-Bus activated it, no password
+else sh -c 'sleep 8; :' stub --login >/dev/null 2>&1 & fi
+echo $! > "$STUB_DIR/owner-pid"
 '''
 
 NOTIFY = '#!/bin/sh\necho "notify $*" >> "$STUB_DIR/calls"\n'
@@ -73,6 +76,7 @@ class KeyringCtl(unittest.TestCase):
         env = {
             'PATH': f'{self.dir}:/usr/bin:/bin',
             'STUB_DIR': str(self.dir),
+            'XDG_RUNTIME_DIR': str(self.dir),
             'KEYRING_CTL_TEST': '1',
             'KEYRING_CTL_DAEMON': str(self.dir / 'daemon'),
         }
@@ -149,6 +153,41 @@ class KeyringCtl(unittest.TestCase):
         self.assertIn('left armed', result.stderr)
         self.assertTrue((self.dir / 'armed').exists())
         self.assertNotIn('notify', self.calls())
+
+    def test_an_old_daemon_that_will_not_die_is_not_a_wrong_password(self):
+        fake = self.dir / 'gnome-keyring-d'
+        fake.write_text("#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 1; done\n")
+        fake.chmod(0o755)
+        started = subprocess.run(['sh', '-c', f'{fake} >/dev/null 2>&1 & echo $!'], capture_output=True, text=True)
+        victim = int(started.stdout)
+        self.addCleanup(lambda: subprocess.run(['kill', '-9', str(victim)], capture_output=True))
+        (self.dir / 'owner-pid').write_text(str(victim))
+        self.arm_state(unlocks=False)
+        result = self.run_ctl('recover')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('left armed', result.stderr)
+        self.assertTrue((self.dir / 'armed').exists())
+        self.assertNotIn('daemon --login', self.calls())
+        self.assertNotIn('notify', self.calls())
+
+    def test_a_stock_daemon_started_in_the_gap_is_not_a_wrong_password(self):
+        self.arm_state(unlocks=False)
+        (self.dir / 'stock').touch()
+        result = self.run_ctl('recover')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('left armed', result.stderr)
+        self.assertTrue((self.dir / 'armed').exists())
+        self.assertNotIn('notify', self.calls())
+
+    def test_two_recoveries_never_run_at_once(self):
+        import fcntl
+        self.arm_state()
+        with open(self.dir / 'keyring-ctl.lock', 'w') as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            result = self.run_ctl('recover')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('another recovery is running', result.stderr)
+        self.assertNotIn('daemon --login', self.calls())
 
     def test_a_password_that_fails_disarms_and_notifies_without_the_secret(self):
         self.arm_state(unlocks=False)
