@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Tests for scripts/pr-land.py with a fake `gh` that plays back a script of pull request views."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+LAND = ROOT / 'scripts/pr-land.py'
+
+FAKE_GH = '''#!/usr/bin/env python3
+import json, os, sys
+state = os.environ['FAKE_GH_STATE']
+data = json.load(open(state))
+data['calls'].append(sys.argv[1:])
+args = sys.argv[1:]
+rc = 0
+if args[:2] == ['pr', 'view']:
+    views = data['views']
+    print(json.dumps(views.pop(0) if len(views) > 1 else views[0]))
+elif args[:2] == ['pr', 'merge']:
+    rc = data.get('merge_rc', 0)
+    if rc:
+        print('not mergeable', file=sys.stderr)
+json.dump(data, open(state, 'w'))
+sys.exit(rc)
+'''
+
+
+def run_check(name, status='COMPLETED', conclusion='SUCCESS', run='100'):
+    return {'name': name, 'status': status, 'conclusion': conclusion,
+            'detailsUrl': f'https://github.com/o/r/actions/runs/{run}/job/1'}
+
+
+def pr(state='OPEN', mergeable='MERGEABLE', head='h1', rollup=(), sha=None):
+    return {'state': state, 'mergeable': mergeable, 'headRefOid': head, 'statusCheckRollup': list(rollup),
+            'mergeCommit': {'oid': sha} if sha else None}
+
+
+class PrLandTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        (base / 'bin').mkdir()
+        gh = base / 'bin/gh'
+        gh.write_text(FAKE_GH)
+        gh.chmod(0o755)
+        self.state = base / 'state.json'
+        self.env = dict(os.environ, PATH=f'{base / "bin"}:{os.environ["PATH"]}', FAKE_GH_STATE=str(self.state))
+
+    def land(self, views, *extra, **state):
+        self.state.write_text(json.dumps(dict(views=views, calls=[], **state)))
+        done = subprocess.run([sys.executable, '-I', str(LAND), '7', '--poll', '0', '--repo', 'o/r', *extra],
+                              env=self.env, capture_output=True, text=True, timeout=60)
+        calls = json.loads(self.state.read_text())['calls']
+        return done, [' '.join(call) for call in calls]
+
+    def merged(self, calls):
+        return any(call.startswith('pr merge') for call in calls)
+
+    def test_green_pr_is_merged_and_the_sha_is_printed(self):
+        done, calls = self.land([pr(rollup=[run_check('a'), run_check('All Checks Pass')]),
+                                 pr(state='MERGED', sha='abc123')])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.splitlines()[-1], 'MERGED o/r#7 abc123')
+        self.assertIn('pr merge 7 --rebase --repo o/r', calls)
+
+    def test_it_waits_for_pending_checks(self):
+        done, calls = self.land([pr(rollup=[run_check('a', status='IN_PROGRESS', conclusion='')]),
+                                 pr(rollup=[run_check('a')]), pr(state='MERGED', sha='s1')])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(self.merged(calls))
+
+    def test_a_flaky_failure_is_rerun_then_merged(self):
+        bad = pr(rollup=[run_check('Repository Guards', conclusion='FAILURE', run='555'),
+                         run_check('All Checks Pass', conclusion='FAILURE', run='555')])
+        done, calls = self.land([bad, pr(rollup=[run_check('Repository Guards')]), pr(state='MERGED', sha='s2')])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('run rerun 555 --failed --repo o/r', calls)
+        self.assertTrue(self.merged(calls))
+
+    def test_a_deterministic_failure_is_not_rerun_nor_merged(self):
+        done, calls = self.land([pr(rollup=[run_check('Node Lint', conclusion='FAILURE')])])
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('Node Lint', done.stdout)
+        self.assertFalse(any(call.startswith('run rerun') for call in calls))
+        self.assertFalse(self.merged(calls))
+
+    def test_reruns_run_out(self):
+        bad = pr(rollup=[run_check('Molecule (macOS)', conclusion='TIMED_OUT', run='9')])
+        done, calls = self.land([bad], '--reruns', '2')
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(sum(call.startswith('run rerun') for call in calls), 2)
+        self.assertFalse(self.merged(calls))
+
+    def test_a_conflict_stops_it(self):
+        done, calls = self.land([pr(mergeable='CONFLICTING', rollup=[run_check('a')])])
+        self.assertEqual(done.returncode, 2)
+        self.assertFalse(self.merged(calls))
+
+    def test_a_closed_pr_is_reported(self):
+        done, _ = self.land([pr(state='CLOSED')])
+        self.assertEqual(done.returncode, 4)
+
+    def test_an_already_merged_pr_just_prints_the_sha(self):
+        done, calls = self.land([pr(state='MERGED', sha='old9')])
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(done.stdout.strip(), 'MERGED o/r#7 old9')
+        self.assertFalse(self.merged(calls))
+
+    def test_no_merge_only_waits(self):
+        done, calls = self.land([pr(rollup=[run_check('a')])], '--no-merge')
+        self.assertEqual(done.returncode, 0)
+        self.assertFalse(self.merged(calls))
+
+    def test_timeout_names_the_pending_checks(self):
+        done, _ = self.land([pr(rollup=[run_check('Molecule (macOS)', status='IN_PROGRESS', conclusion='')])],
+                            '--timeout', '0')
+        self.assertEqual(done.returncode, 3)
+        self.assertIn('Molecule (macOS)', done.stdout)
+
+    def test_a_refused_merge_is_reported(self):
+        done, _ = self.land([pr(rollup=[run_check('a')])], merge_rc=1)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('merge refused', done.stdout)
+
+    def test_commit_statuses_count_too(self):
+        status = {'context': 'ci/legacy', 'state': 'FAILURE', 'targetUrl': ''}
+        done, calls = self.land([pr(rollup=[status])])
+        self.assertEqual(done.returncode, 1)
+        self.assertFalse(self.merged(calls))
+
+
+if __name__ == '__main__':
+    unittest.main()

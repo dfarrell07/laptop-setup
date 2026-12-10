@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""pr-land: wait for a pull request's checks, rerun the known flaky ones, merge with a rebase, print the merge sha.
+
+    scripts/pr-land.py 407                     # the repo of the current directory
+    scripts/pr-land.py 113 --repo OWNER/NAME   # another repo
+    scripts/pr-land.py 407 --no-merge          # only wait: exit 0 when every check passed
+
+Exit codes: 0 merged (or only waited, with --no-merge), 1 a check failed that a rerun does not fix (or reruns ran out),
+2 the PR conflicts with its base, 3 timed out, 4 the PR was closed unmerged.
+The last line on success is `MERGED <repo>#<number> <sha>`: the sha to hand to whoever applies the change elsewhere.
+Only `gh` is needed. Failed checks whose name matches --rerun-re (default: the network-bound jobs that flake) are rerun
+with `gh run rerun --failed`, at most --reruns times per head commit; the aggregate "All Checks Pass" job is ignored
+when deciding, since it only repeats the others."""
+import argparse
+import json
+import re
+import subprocess
+import sys
+import time
+
+BAD = {'FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'ERROR'}
+AGGREGATE = re.compile(r'^All Checks Pass$')
+DEFAULT_RERUN_RE = r'Repository Guards|Molecule|Galaxy|Check Markdown Links'
+
+
+def gh(args, repo=None, check=True):
+    cmd = ['gh', *args] + (['--repo', repo] if repo else [])
+    done = subprocess.run(cmd, capture_output=True, text=True)
+    if check and done.returncode:
+        raise RuntimeError(f'{" ".join(cmd)}: {(done.stderr or done.stdout).strip()}')
+    return done
+
+
+def view(number, repo):
+    fields = 'state,mergeable,headRefOid,statusCheckRollup,mergeCommit'
+    # the API drops now and then: three tries before giving up
+    for attempt in range(3):
+        done = gh(['pr', 'view', str(number), '--json', fields], repo, check=False)
+        if done.returncode == 0:
+            return json.loads(done.stdout)
+        time.sleep(2 * attempt + 1)
+    raise RuntimeError(f'gh pr view {number}: {(done.stderr or done.stdout).strip()}')
+
+
+def checks(data):
+    """(name, pending, bad, run id or None) for each check of a PR: check runs and commit statuses alike."""
+    out = []
+    for item in data.get('statusCheckRollup') or []:
+        name = item.get('name') or item.get('context') or '?'
+        if 'status' in item:  # a check run
+            pending = item['status'] != 'COMPLETED'
+            bad = item.get('conclusion') in BAD
+        else:  # a commit status
+            pending = item.get('state') in ('PENDING', 'EXPECTED')
+            bad = item.get('state') in BAD
+        match = re.search(r'/actions/runs/(\d+)', item.get('detailsUrl') or item.get('targetUrl') or '')
+        out.append((name, pending, bad, match.group(1) if match else None))
+    return out
+
+
+def land(args, say=print, sleep=time.sleep, clock=time.monotonic):
+    repo, number = args.repo, args.number
+    deadline = clock() + args.timeout
+    reruns = {}
+    while True:
+        data = view(number, repo)
+        if data['state'] == 'MERGED':
+            return finish(data, repo, number, say)
+        if data['state'] == 'CLOSED':
+            say(f'#{number} was closed without a merge')
+            return 4
+        if data.get('mergeable') == 'CONFLICTING':
+            say(f'#{number} conflicts with its base: rebase it first')
+            return 2
+        rolled = checks(data)
+        pending = [name for name, wait, _, _ in rolled if wait]
+        if pending:
+            if clock() >= deadline:
+                say(f'timed out waiting for: {", ".join(pending)}')
+                return 3
+            sleep(args.poll)
+            continue
+        bad = [(name, run) for name, _, failed, run in rolled if failed and not AGGREGATE.search(name)]
+        if bad:
+            head = data['headRefOid']
+            flaky = all(re.search(args.rerun_re, name) and run for name, run in bad)
+            if not flaky or reruns.get(head, 0) >= args.reruns:
+                say(f'failed: {", ".join(name for name, _ in bad)}' + ('' if flaky else ' (not a flaky job: fix it)'))
+                return 1
+            reruns[head] = reruns.get(head, 0) + 1
+            for run in sorted({run for _, run in bad}):
+                say(f'rerunning the failed jobs of run {run} (try {reruns[head]} of {args.reruns})')
+                gh(['run', 'rerun', run, '--failed'], repo)
+            sleep(args.poll)  # the rerun resets the checks a moment later
+            continue
+        if args.no_merge:
+            say(f'#{number}: all checks passed')
+            return 0
+        done = gh(['pr', 'merge', str(number), '--rebase'], repo, check=False)
+        if done.returncode:
+            say(f'merge refused: {(done.stderr or done.stdout).strip()}')
+            return 1
+        for _ in range(10):  # the merge commit shows up a moment later
+            data = view(number, repo)
+            if data['state'] == 'MERGED' and (data.get('mergeCommit') or {}).get('oid'):
+                return finish(data, repo, number, say)
+            sleep(min(args.poll, 3))
+        say(f'#{number}: merged, the sha is not reported yet')
+        return 0
+
+
+def finish(data, repo, number, say):
+    sha = (data.get('mergeCommit') or {}).get('oid') or 'unknown'
+    say(f'MERGED {repo or "this repo"}#{number} {sha}')
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('number', type=int)
+    parser.add_argument('--repo', help='OWNER/NAME (default: the repo of the current directory)')
+    parser.add_argument('--no-merge', action='store_true', help='only wait for green checks')
+    parser.add_argument('--timeout', type=float, default=3600, help='seconds to wait for checks (default 3600)')
+    parser.add_argument('--poll', type=float, default=20, help='seconds between looks (default 20)')
+    parser.add_argument('--reruns', type=int, default=2, help='reruns of flaky failed jobs per head commit (default 2)')
+    parser.add_argument('--rerun-re', default=DEFAULT_RERUN_RE, help='names of jobs worth a rerun when they fail')
+    args = parser.parse_args(argv)
+    try:
+        return land(args)
+    except RuntimeError as error:
+        print(f'pr-land: {error}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
