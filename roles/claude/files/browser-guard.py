@@ -3,7 +3,7 @@
 
 Usage: browser-guard.py record BASELINE   record every native messaging host (manifest, target, target SHA-256)
        browser-guard.py hosts BASELINE    print one line per host that is new since the baseline or changed
-       browser-guard.py extension         print each browser profile that has the Playwright extension
+       browser-guard.py extension         print each profile with the Playwright extension; ?FOLDER: unlistable
        browser-guard.py cic HOME...       print each Claude home whose .claude.json has claudeInChromeDefaultEnabled true
        browser-guard.py agents-profile DATA_DIR NAME CONTEXT DOMAINS
                                           print STATUS|DETAIL for the agents' Chrome profile (agents-chrome-profile)
@@ -136,9 +136,14 @@ def hosts(baseline):
 
 
 def extension():
+    """Each profile holding the Playwright extension; a browser folder that cannot be listed as ?folder (macOS keeps
+    other apps' data from a background job), so that no finding is not taken for a clean check."""
     for root in roots():
         try:
             profiles = sorted(os.listdir(root))
+        except PermissionError:
+            print('?' + root)
+            continue
         except OSError:
             continue
         for profile in profiles:

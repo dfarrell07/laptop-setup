@@ -2383,9 +2383,25 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
       if [[ -z "$_bc_out" ]]; then record "chrome-native-hosts" "PASS"
       else record "chrome-native-hosts" "WARN" "${_bc_out%;} — a native host runs outside Chrome's sandbox; review it, then make apply CHUNK=agents NOSUDO=1 records it"; fi
 
-      _bc_out=$("${_bc_py[@]}" extension 2>/dev/null | head -n 5 | tr '\n' ' ')
-      if [[ -z "$_bc_out" ]]; then record "playwright-extension" "PASS"
-      else record "playwright-extension" "WARN" "the Playwright extension (hands an agent the whole profile) is in: ${_bc_out% } — remove it (docs/chrome.md)"; fi
+      # the helper prints profiles holding the extension, ?folder for a browser folder it could not list, and here
+      # =status for its exit status: no output is a clean check only when it ran
+      _bc_out="" _bc_unread="" _bc_rc=""
+      while IFS= read -r _bc_line; do
+        case $_bc_line in
+          \?*) _bc_unread+="${_bc_line#\?}; " ;;
+          =*) _bc_rc=${_bc_line#=} ;;
+          ?*) _bc_out+="$_bc_line; " ;;
+        esac
+      done < <({ "${_bc_py[@]}" extension 2>/dev/null | head -n 20; echo "=${PIPESTATUS[0]}"; })
+      if [[ -n "$_bc_out" ]]; then
+        record "playwright-extension" "WARN" "the Playwright extension (hands an agent the whole profile) is in: ${_bc_out%; } — remove it (docs/chrome.md)"
+      elif [[ "$_bc_rc" != 0 ]]; then
+        record "playwright-extension" "WARN" "the extension check did not run (browser-guard.py extension)"
+      elif [[ -z "$_bc_unread" ]]; then record "playwright-extension" "PASS"
+      elif ! $IS_LINUX && [[ "${LAPTOP_AUTO_APPLY_RUNNING:-}" == 1 ]]; then
+        # as for agents-chrome-profile below: a launchd job cannot list other apps' data on macOS
+        record "playwright-extension" "PASS" "not checked from the auto-apply job (macOS keeps browser data from background jobs): run make verify CHUNK=agents in a terminal"
+      else record "playwright-extension" "WARN" "cannot list ${_bc_unread%; } to look for the Playwright extension"; fi
 
       # Google Chrome's own data directory only; the helper prints STATUS|DETAIL with counts and domains, no address
       if [[ ! -e "$_bc_chrome" ]]; then
@@ -2425,7 +2441,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     unset _bc _bc_status _bc_detail _bc_to _bc_bin _bc_session _bc_dir _bc_out _bc_py _bc_homes _bc_marker _bc_fail _bc_dbg _bc_data
   fi
 fi
-unset _browser_cli _browser_cli_dl _bc_home1 _bc_home2 _bc_home2_off _bc_chrome _bc_agents_name _bc_agents_context \
+unset _browser_cli _browser_cli_dl _bc_line _bc_unread _bc_rc _bc_home1 _bc_home2 _bc_home2_off _bc_chrome _bc_agents_name _bc_agents_context \
   _bc_agents_domains
 
 # delegate (agent-baseline.md names it for every agent CLI) runs only the claude-skills marketplace clone's copy.
