@@ -2605,7 +2605,9 @@ if ! $USER_ONLY && [[ -z "$CONTAINER" ]] && $IS_LINUX; then
       _lk_mnt=$(findmnt -n -o TARGET -S "$_lk_dev" 2>/dev/null | head -n 1 || true)
       [[ -n "$_lk_mnt" ]] || continue  # not mounted: a removable key device
       _lk_src=$(findmnt -n -o SOURCE -S "$_lk_dev" 2>/dev/null | head -n 1 || true)
-      lsblk -s -n -o TYPE "$_lk_src" 2>/dev/null | grep -qx crypt && continue  # keyfile on an encrypted volume
+      # Read all of lsblk first: grep -q exiting early would SIGPIPE it and pipefail would then fail the match.
+      _lk_types=$(lsblk -s -n -o TYPE "$_lk_src" 2>/dev/null || true)
+      grep -qx crypt <<<"$_lk_types" && continue  # keyfile on an encrypted volume
       if [[ -f "${_lk_mnt%/}/${_lk#/}" ]]; then
         _luks_state=FAIL _luks_msg="rd.luks.key keyfile ${_lk} exists on the unencrypted ${_lk_mnt} (${_lk_dev}) — anyone who can read that partition can unlock the disk"
       elif [[ "$_luks_state" != FAIL ]]; then
@@ -2617,7 +2619,7 @@ if ! $USER_ONLY && [[ -z "$CONTAINER" ]] && $IS_LINUX; then
     else
       record "luks-no-keyfile" "$_luks_state" "$_luks_msg"
     fi
-    unset _luks_state _luks_msg _lk _lk_dev _lk_mnt _lk_src
+    unset _luks_state _luks_msg _lk _lk_dev _lk_mnt _lk_src _lk_types
   fi
 
   _ssh_port=""  # empty so ${_ssh_port:-$_cfg_ssh_port} at the listeners check substitutes 722 on non-root runs
