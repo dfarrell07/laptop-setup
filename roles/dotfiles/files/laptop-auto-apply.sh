@@ -224,7 +224,12 @@ git_clean() {
   [ -z "$hidden" ] || { echo "files git does not check for changes: $(printf '%s' "$hidden" | tr '\n' ' ')"; return 1; }
   tracked=$(git status --porcelain --untracked-files=no 2>/dev/null | cut -c4- | head -n 5)
   [ -z "$tracked" ] || { echo "tracked changes: $(printf '%s' "$tracked" | tr '\n' ' ')"; return 1; }
-  untracked=$(git ls-files --others --exclude-standard 2>/dev/null | head -n 5)
+  untracked=$(git ls-files --others --exclude-standard 2>/dev/null)
+  # The empty lock Fedora's toolbox leaves in the working directory: the wrapper allows it too (parse-config.py)
+  if [ ! -L toolbox ] && [ ! -L toolbox/migrate.lock ] && [ -f toolbox/migrate.lock ] && [ ! -s toolbox/migrate.lock ]; then
+    untracked=$(printf '%s' "$untracked" | grep -vx 'toolbox/migrate.lock')
+  fi
+  untracked=$(printf '%s' "$untracked" | head -n 5)
   [ -z "$untracked" ] || { echo "untracked files: $(printf '%s' "$untracked" | tr '\n' ' ')"; return 1; }
 }
 # The checks the Ansible wrapper makes (scripts/verify-ansible-args.sh): without a terminal it refuses tracked changes,

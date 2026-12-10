@@ -367,6 +367,25 @@ class AutoApplyTests(unittest.TestCase):
         self.assert_skipped(self.run_job(), 'untracked files: stray.yml')
         self.assertEqual(self.calls(), [])
 
+    def test_runs_with_only_the_toolbox_lock_untracked(self):
+        # Fedora's toolbox leaves this empty file in the working directory; the Ansible wrapper allows it too
+        (self.checkout / 'toolbox').mkdir()
+        lock = self.checkout / 'toolbox/migrate.lock'
+        lock.touch()
+        self.assertEqual(self.run_job().returncode, 0)
+        self.assertRegex(self.status(), '^ok ')
+        lock.write_text('x\n')
+        self.assert_skipped(self.run_job(), 'untracked files: toolbox/migrate.lock')
+        lock.write_text('')
+        (self.checkout / 'toolbox/stray').touch()
+        self.assert_skipped(self.run_job(), 'untracked files: toolbox/stray')
+        (self.checkout / 'toolbox/stray').unlink()
+        lock.unlink()
+        empty = self.checkout.parent / 'empty'
+        empty.touch()
+        lock.symlink_to(empty)
+        self.assert_skipped(self.run_job(), 'untracked files: toolbox/migrate.lock')
+
     def test_skips_files_the_wrapper_refuses(self):
         self.assert_skipped(self.run_job(FAKE_REFUSE='group_vars/all/extra.yml: ignored'),
                             'files the Ansible wrapper refuses: group_vars/all/extra.yml')
