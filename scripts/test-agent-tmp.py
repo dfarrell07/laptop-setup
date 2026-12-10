@@ -127,8 +127,8 @@ class CleanupScriptTests(unittest.TestCase):
         self.addCleanup(process.kill)
         return process
 
-    def clean(self, cutoff, root=None, expect=0, prefix=(), path=None, args=None):
-        env = dict(os.environ, AGENT_TMP_CLEAN_CUTOFF=str(int(cutoff)), HOME=str(self.home))
+    def clean(self, cutoff, root=None, expect=0, prefix=(), path=None, args=None, extra_env=None):
+        env = dict(os.environ, AGENT_TMP_CLEAN_CUTOFF=str(int(cutoff)), HOME=str(self.home), **(extra_env or {}))
         if path:
             env['PATH'] = path
         result = subprocess.run([*prefix, 'bash', str(CLEAN), *(args or [str(root or self.root), '7'])],
@@ -245,19 +245,16 @@ class CleanupScriptTests(unittest.TestCase):
 
     def test_a_session_resumed_during_the_scan_keeps_its_directory(self):
         late = self.make_unit(f'claude-{UID}/-home-u-src/resumed')
-        bin_dir = self.base / 'bin'
-        bin_dir.mkdir()
         sleeper = self.live(self.base)
         sessions = self.home / '.claude/sessions'
         sessions.mkdir(parents=True)
-        # a fake find: while the session's age is checked, Claude resumes it (its process works elsewhere)
+        # a find wrapper: while the session's age is checked, Claude resumes it (its process works elsewhere). An
+        # exported bash function, since the script pins PATH on darwin and a fake find on PATH would never run.
         record = json.dumps({'pid': sleeper.pid, 'sessionId': 'resumed'})
-        (bin_dir / 'find').write_text(
-            f'#!/bin/bash\nif [ "$1" = {late} ]; then printf %s {shlex.quote(record)} > {sessions}/1.json; fi\n'
-            f'exec {shutil.which("find")} "$@"\n')
-        (bin_dir / 'find').chmod(0o755)
+        wrapper = (f'() {{ if [ "$1" = {shlex.quote(str(late))} ]; then printf %s {shlex.quote(record)} '
+                   f'> {shlex.quote(str(sessions))}/1.json; fi; command find "$@"; }}')
         cutoff = self.set_cutoff()
-        self.clean(cutoff, path=f'{bin_dir}:{os.environ["PATH"]}')
+        self.clean(cutoff, extra_env={'BASH_FUNC_find%%': wrapper})
         self.assertTrue((late / 'a.txt').exists())
 
     def test_escaped_lsof_cwds_keep_every_unit_they_could_name(self):
