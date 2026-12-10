@@ -66,14 +66,15 @@ BACKOFF_PID=
 # seconds once HEALTH_AFTER seconds old, is stuck (Reconnecting for hours, a login prompt, a changed screen): it is restarted
 # when no session it started runs, at most once per HEALTH_HOLD seconds (a Claude whose screen the status program no
 # longer reads would otherwise restart every 15 minutes), and else only marked in ls ("running (not connected)").
-# NET_WAIT: the longest wait for DNS before a start.
+# NET_WAIT: the longest wait for DNS before a start; KEYRING_WAIT: the longest wait for a locked login keyring (Linux).
 HEALTH_AFTER=${AGENT_GETTY_HEALTH_AFTER:-600}
 HEALTH_STEP=${AGENT_GETTY_HEALTH_STEP:-300}
 HEALTH_LIMIT=${AGENT_GETTY_HEALTH_LIMIT:-900}
 HEALTH_HOLD=${AGENT_GETTY_HEALTH_HOLD:-21600}
 NET_WAIT=${AGENT_GETTY_NET_WAIT:-120}
+KEYRING_WAIT=${AGENT_GETTY_KEYRING_WAIT:-120}
 STALE_HOLD=${AGENT_GETTY_STALE_HOLD:-21600}
-case $HEALTH_AFTER$HEALTH_STEP$HEALTH_LIMIT$HEALTH_HOLD$NET_WAIT$STALE_HOLD$POLL in *[!0-9]*) echo "agent-getty: AGENT_GETTY_HEALTH_*, _NET_WAIT, _STALE_HOLD and _POLL must be numbers of seconds" >&2; exit 2 ;; esac
+case $HEALTH_AFTER$HEALTH_STEP$HEALTH_LIMIT$HEALTH_HOLD$NET_WAIT$KEYRING_WAIT$STALE_HOLD$POLL in *[!0-9]*) echo "agent-getty: AGENT_GETTY_HEALTH_*, _NET_WAIT, _KEYRING_WAIT, _STALE_HOLD and _POLL must be numbers of seconds" >&2; exit 2 ;; esac
 [ "$HEALTH_STEP" -ge 1 ] || HEALTH_STEP=1
 UNCONNECTED=
 LAST_CHECK=
@@ -94,11 +95,38 @@ daemon_status() {
 
 # The pane's output, appended to its log
 log_file() { printf '%s' "$LOGDIR/agent-getty-$PAIR-daemon.log"; }
-# No -o: with a command, pipe-pane replaces any open pipe in one step (-o would close an open one and open nothing)
-pipe_log() { t pipe-pane -t "=getty-$PAIR:" "cat >> $(printf %q "$(log_file)")"; }
+# The pane's output goes through log-filter. No -o: with a command, pipe-pane replaces any open pipe in one step (-o would
+# close an open one and open nothing)
+pipe_log() { t pipe-pane -t "=getty-$PAIR:" "/bin/bash $(printf %q "$SELF") log-filter $(printf %q "$(log_file)")"; }
+
+# What the pane's pipe runs: stdin appended to the file $1, except that a redrawn frame equal to the one before is left
+# out. A Remote Control daemon redraws its status block in place about every second (ESC[<n>A ESC[J, then the block's
+# lines), 2 MB an hour of the same text, which every scan of the log (this_starts_output) had to read. A frame is the
+# lines from one such line to the next; its lines are held while they equal the previous frame's, and written, with the
+# held ones, at the first that differs, so a changed state, a "Reconnected after" line or an error comes through whole and
+# in order. Output with no such line passes as it is. Each write is flushed: the log is read while it is written.
+log_filter() {
+	command -v awk >/dev/null 2>&1 || exec cat >> "$1"
+	LC_ALL=C awk '
+	BEGIN { pre = "^\033\\[[0-9]+A\033\\[J"; fr = 0; pn = 0; max = 100 }
+	function endframe(   k) {
+		if (fr && !(same && n <= pn)) {
+			for (k = 0; k < n && k < max; k++) prev[k] = cur[k]
+			pn = n < max ? n : max
+		}
+	}
+	$0 ~ pre { endframe(); fr = 1; n = 0; same = 1 }
+	!fr { print; fflush(); next }
+	{
+		if (n < max) cur[n] = $0
+		if (same && n < pn && $0 == prev[n]) { n++; next }
+		if (same) { for (k = 0; k < n; k++) print cur[k]; same = 0 }
+		print; fflush(); n++
+	}' >> "$1"
+}
 
 # Keep the daemon log under LOG_MAX: a full log moves to <log>.1, then the pane's pipe is replaced by one on a new file.
-# The old cat keeps appending to <log>.1 until then, so nothing is written over and the two files follow on, except
+# The old filter keeps appending to <log>.1 until then, so nothing is written over and the two files follow on, except
 # for output tmux had queued at the moment of the switch, which it drops (rarely more than a line or two).
 cap_log() {
 	local f size
@@ -503,6 +531,49 @@ wait_network() {
 	done
 }
 
+# Whether the login keyring is locked, as the Secret Service says (the probe of keyring-ctl and gh-keyring-guard: the
+# collection's Locked flag, read with GetAll, which raises no dialog). Yes only when it answers locked; no Secret Service,
+# no busctl, no answer or macOS (its login keychain has no such probe here) all say no, so nothing waits on a guess.
+keyring_locked() {
+	local out c
+	local -a to=()
+	[ "$(uname -s)" = Linux ] && command -v busctl >/dev/null 2>&1 || return 1
+	command -v timeout >/dev/null && to=(timeout 5)
+	for c in collection/login aliases/default; do
+		out=$("${to[@]+"${to[@]}"}" busctl --user call org.freedesktop.secrets "/org/freedesktop/secrets/$c" \
+			org.freedesktop.DBus.Properties GetAll s org.freedesktop.Secret.Collection 2>/dev/null) || continue
+		case $out in
+		*'"Locked" b true'*) return 0 ;;
+		*'"Locked" b false'*) return 1 ;;
+		esac
+	done
+	return 1
+}
+
+# A harness that keeps its login in the keyring fails to start, or looks signed out, while it is locked (Linux with linger
+# starts the unit before anyone logs in). Wait up to KEYRING_WAIT seconds for it to unlock, then start anyway: the pair
+# restarts every 30 s on a failed start, so a wait is only a way to skip the failures. The owner step is named in the
+# log. A stop ends the wait at once (stop kills BACKOFF_PID).
+wait_keyring() {
+	local begin=$SECONDS left
+	[ "$KEYRING_WAIT" -gt 0 ] || return 0
+	keyring_locked || return 0
+	echo "agent-getty: $PAIR: the login keyring is locked; waiting up to ${KEYRING_WAIT}s for it (owner step: keyring-ctl arm, or unlock it at the console)" >&2
+	while keyring_locked; do
+		left=$((KEYRING_WAIT - (SECONDS - begin)))
+		if [ "$left" -le 0 ]; then
+			echo "agent-getty: $PAIR: the login keyring is still locked after ${KEYRING_WAIT}s; starting anyway, so a login kept in it may fail or look signed out (owner step: keyring-ctl arm, docs/logins.md)" >&2
+			return 0
+		fi
+		[ "$left" -gt 5 ] && left=5
+		sleep "$left" &
+		BACKOFF_PID=$!
+		wait "$BACKOFF_PID"
+		BACKOFF_PID=
+	done
+	echo "agent-getty: $PAIR: the login keyring is unlocked after $((SECONDS - begin))s" >&2
+}
+
 run() {
 	PAIR=$1
 	RUNDIR=$DIR
@@ -514,6 +585,7 @@ run() {
 			codex_api_key_login && unavailable "Codex is signed in with an API key; Remote Control needs a ChatGPT sign-in (codex login)" ;;
 		esac
 		wait_network
+		wait_keyring
 		t kill-server 2>/dev/null # a server whose session died: start clean
 		mkdir -p "$LOGDIR"
 		rm -f "$(notconnected_file)"
@@ -566,6 +638,7 @@ run() {
 
 SELF=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
 case ${1:-} in
+log-filter) [ $# = 2 ] || die "usage: agent-getty log-filter <file>" 2; log_filter "$2" ;;
 manager-pane) [ $# = 1 ] || die "usage: agent-getty manager-pane" 2; manager_pane ;;
 run) [ $# = 2 ] || die "usage: agent-getty run <pair>" 2; run "$2" ;;
 attach) [ $# = 2 ] || die "usage: agent-getty attach <pair>" 2; PAIR=$2; command_for "$PAIR"; t attach -t "=getty-$PAIR" ;;
