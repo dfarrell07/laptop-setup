@@ -110,19 +110,25 @@ class ProjectModeTests(unittest.TestCase):
         self.assertEqual(self.run_helper('--check', '--depth', '5')[0], 1)
 
     def test_macos_consent_folders_of_home_skipped(self):
-        # On macOS, opening ~/Desktop or ~/Documents from a launchd job waits on a consent dialog: never walk them.
+        # On macOS, opening ~/Desktop, ~/Documents or the media libraries from a launchd job waits on a consent dialog:
+        # never walk them.
         self.root = self.home
         self.repo('Desktop/r', mode='acceptEdits')
         self.repo('Documents/r', mode='acceptEdits')
-        self.repo('Pictures/P.photoslibrary/r', mode='acceptEdits')
+        self.repo('Music/Music/r', mode='acceptEdits')
+        self.repo('Movies/TV/r', mode='acceptEdits')
+        self.repo('Pictures/r', mode='acceptEdits')
+        self.repo('src/Pictures/P.photoslibrary/r', mode='acceptEdits')
         self.repo('src/Documents/r', mode='acceptEdits')
         rc, out = self.run_helper('--check')
         self.assertEqual(rc, 1, out)
         # The walk reports a checkout by its path under HOME (git may add a symlink-resolved twin, ignored here).
-        found = {rel for rel in ('src/Documents/r', 'Desktop/r', 'Documents/r', 'Pictures/P.photoslibrary/r')
-                 if f'{self.home}/{rel}:' in ' '.join(out['problems'])}
+        rels = ('src/Documents/r', 'Desktop/r', 'Documents/r', 'Music/Music/r', 'Movies/TV/r',
+                'Pictures/r', 'src/Pictures/P.photoslibrary/r')
+        found = {rel for rel in rels if f'{self.home}/{rel}:' in ' '.join(out['problems'])}
         self.assertEqual(found, {'src/Documents/r'} if sys.platform == 'darwin' else
-                         {'src/Documents/r', 'Desktop/r', 'Documents/r'}, out)
+                         {'src/Documents/r', 'Desktop/r', 'Documents/r', 'Music/Music/r', 'Movies/TV/r',
+                          'Pictures/r'}, out)
 
     def test_excluded_checkouts_and_their_units_keep_their_mode(self):
         kept = self.repo('owner/kept', mode='acceptEdits')
