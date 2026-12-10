@@ -56,13 +56,17 @@ The dnf update set is `system_dnf_automatic_upgrade_type` (`default`: all update
   `origin/main`, has an origin other than the URL the agent instruction sync follows (`agent_config_sync_url`, default
   `https://github.com/<dotfiles_github_user>/laptop-setup`; an SSH remote is refused), has tracked changes or files the
   Ansible wrapper would refuse, has local commits not on `origin/main` (checked after the fetch, before any code from
-  the checkout runs), or when another pull, Ansible or vault run is active; it checks the branch, commit, cleanliness
+  the checkout runs), or when another pull, Ansible or vault run is active in that checkout; it checks the branch, commit, cleanliness
   and other runs again before each apply and verify. Each fetch, pull, `make state` and verify has a 15-minute limit
-  and each apply an hour. A chunk is applied at most once per commit and `config.yml`: a failed try keeps the status
-  `failed` until either changes and is tried again after a day; a timed-out one is tried again at the next run. Root and
+  and each apply an hour. A chunk is applied at most once per commit and `config.yml` and counts as done once its
+  verify passes: a failed apply or verify (a timed-out verify too) keeps the status `failed` until either changes and
+  is tried again after a day, a timed-out apply is tried again at the next run, and a chunk still due after a verified
+  apply is reported as `failed`. While the job holds its lock, the Ansible wrapper refuses other playbook runs in the
+  account (dry runs and syntax checks aside) with a message saying so. Root and
   secret tasks stay pending (`make state` says so) for the owner's console run. Last finished run:
   `~/.config/laptop-setup/auto-apply/status` (`ok`, `failed`, `skipped` or `error`, with the time and HEAD; a run that
-  finds another one holding the lock leaves it alone) and `make verify CHUNK=dotfiles` (`auto-apply`); each chunk's
+  finds another one holding the lock leaves it alone) and `make verify CHUNK=dotfiles` (`auto-apply`, which also warns
+  when no run ended `ok` in two days, as when every run skips); each chunk's
   last apply and verify output: `~/.local/state/laptop-setup/auto-apply/<chunk>.log`. Every 4 hours, because a full
   `make state` plus applies costs minutes of CPU, merges land a few times a day, and agent instruction text already
   arrives hourly through the sync above. When the job applies a change to its own LaunchAgent, the new one loads at the

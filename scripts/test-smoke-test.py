@@ -808,9 +808,10 @@ class SmokeTests(unittest.TestCase):
         end = source.index('unset _auto_apply\n', start)
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
-            tools = only_tools(home / 'bin', 'find', 'head')
-            (tools / 'systemctl').write_text('#!/bin/sh\nexit "$TIMER_RC"\n')
-            (tools / 'systemctl').chmod(0o755)
+            tools = only_tools(home / 'bin', 'find', 'head', 'id')
+            for name, rc in (('systemctl', 'TIMER_RC'), ('launchctl', 'LAUNCH_RC')):
+                (tools / name).write_text(f'#!/bin/sh\nexit "${rc}"\n')
+                (tools / name).chmod(0o755)
             base = home / '.config/laptop-setup/auto-apply'
 
             def run(enabled='yes', linux=True, uid0=False, **env):
@@ -819,7 +820,8 @@ class SmokeTests(unittest.TestCase):
                 result = subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c', prelude + '\n' + source[start:end].replace(
                                             '"$EUID"', '"${FAKE_EUID:-$EUID}"')],
                                         env=dict(os.environ, HOME=directory, PATH=str(tools), SUDO_USER='u',
-                                                 **dict({'TIMER_RC': '0'}, **env)), capture_output=True, text=True)
+                                                 **dict({'TIMER_RC': '0', 'LAUNCH_RC': '0'}, **env)),
+                                        capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 return result.stdout.strip()
 
@@ -831,8 +833,19 @@ class SmokeTests(unittest.TestCase):
             (home / '.local/bin/laptop-auto-apply').write_text('#!/bin/sh\n')
             (home / '.local/bin/laptop-auto-apply').chmod(0o755)
             self.assertIn('not set up', run(TIMER_RC='1'))
-            self.assertIn('not set up', run(linux=False))
+            # macOS: the agent must be loaded, not just installed
+            self.assertIn('not set up', run(linux=False, LAUNCH_RC='113'))
+            self.assertEqual(run(linux=False), 'auto-apply PASS has not run yet')
             self.assertEqual(run(), 'auto-apply PASS has not run yet')
+            # Runs that only skip leave no ok stamp: the job is doing nothing
+            (base / 'status').write_text('skipped 2026-12-10T00:00:00Z abc checkout is on feature, not main\n')
+            self.assertIn('auto-apply WARN no ok run in two days: skipped', run())
+            (base / 'last-ok').write_text('')
+            self.assertEqual(run(), 'auto-apply PASS')
+            stale = time.time() - 3 * 86400
+            os.utime(base / 'last-ok', (stale, stale))
+            self.assertIn('auto-apply WARN no ok run in two days: skipped', run())
+            (base / 'last-ok').write_text('')
             (base / 'status').write_text('ok 2026-12-10T00:00:00Z abc applied: dotfiles\n')
             self.assertEqual(run(), 'auto-apply PASS')
             (base / 'status').write_text('failed 2026-12-10T00:00:00Z abc apply failed: dotfiles\n')

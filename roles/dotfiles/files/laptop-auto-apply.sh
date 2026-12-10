@@ -12,8 +12,9 @@
 #   3. make state JSON=1; each DIRTY or PENDING chunk on the allowlist gets
 #      make apply CHUNK=x NOKEY=1 NOSUDO=1 (no vault key, no sudo), then make verify CHUNK=x, each after
 #      checking again that the checkout has not moved and nothing else started
-# A chunk is tried at most once per commit and config.yml; a failed try is reported until main or config.yml
-# changes, and retried after a day (a timed-out try is not recorded, so the next run retries it).
+# A chunk is tried at most once per commit and config.yml; a failed try (failed or timed-out verify too) is reported
+# until main or config.yml changes, and retried after a day (a timed-out apply is not recorded, so the next run
+# retries it); a chunk still due after a verified apply is reported as failed.
 # Unlike laptop-agent-config-sync this runs code fetched from main (docs/auto-updates.md weighs that).
 #
 # Files, in ~/.config/laptop-setup/auto-apply (Claude sessions cannot write there):
@@ -21,6 +22,7 @@
 #   status           one line: ok|failed|skipped|error <UTC time> <HEAD> <detail> (the last finished run; a run that
 #                    finds the lock held changes nothing)
 #   attempted        "<chunk> <HEAD> <config.yml blob> <ok|failed|verify-failed> <epoch>" per chunk last tried
+#   last-ok          touched by each ok run (the auto-apply smoke check warns when it is two days old)
 #   lock             a directory holding the owner's token
 # Each apply's output: ${XDG_STATE_HOME:-~/.local/state}/laptop-setup/auto-apply/<chunk>.log (last run only).
 set -u
@@ -53,15 +55,25 @@ finish() { # state detail: log, record and exit (0 for ok and skipped)
   write_status "$1" "$2"
   case "$1" in ok|skipped) exit 0 ;; *) exit 1 ;; esac
 }
-# Runs a command with a time limit: GNU timeout (Linux, Homebrew coreutils) kills its process group; perl's alarm,
-# the macOS fallback, ends the command itself
+# Runs a command with a time limit: GNU timeout (Linux, Homebrew coreutils) or, the macOS fallback, perl; either
+# ends the command's whole process group
 limited() { # seconds command...
   local seconds=$1
   shift
   if command -v timeout >/dev/null 2>&1; then
     timeout "$seconds" "$@"
   elif [ -x /usr/bin/perl ]; then
-    /usr/bin/perl -e 'alarm shift; exec @ARGV or exit 127' "$seconds" "$@"
+    # The command in its own process group, all of which is ended at the deadline (exit 124, as GNU timeout)
+    /usr/bin/perl -e '
+      my $seconds = shift;
+      my $pid = fork() // exit 125;
+      if (!$pid) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV or exit 127; }
+      setpgrp($pid, $pid);
+      $SIG{ALRM} = sub { kill "TERM", -$pid; sleep 2; kill "KILL", -$pid; exit 124 };
+      $SIG{TERM} = sub { kill "TERM", -$pid; exit 143 };
+      alarm $seconds;
+      waitpid($pid, 0);
+      exit($? & 127 ? 128 + ($? & 127) : $? >> 8);' "$seconds" "$@"
   else
     "$@"
   fi
@@ -132,6 +144,7 @@ trap 'release_lock' EXIT
 trap 'finish error "stopped by a signal"' INT TERM HUP
 
 cd "$checkout" 2>/dev/null || finish error "cannot enter $checkout"
+checkout_real=$(pwd -P)
 git_dir=$(git rev-parse --path-format=absolute --git-dir 2>/dev/null) || finish error "$checkout is not a git checkout"
 common_dir=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || finish error "cannot read $checkout"
 [ "$git_dir" = "$common_dir" ] || finish skipped "$checkout is a linked worktree, not the main checkout"
@@ -149,7 +162,11 @@ url=$(git remote get-url origin 2>/dev/null)
 
 # git only: what a fetch and the ancestry check need
 git_clean() {
-  local tracked untracked
+  local hidden tracked untracked
+  # git status does not show changes to files marked skip-worktree (S) or assume-unchanged (lower case): only the
+  # encrypted vault may be (make vault-init marks it)
+  hidden=$(git ls-files -v 2>/dev/null | grep -E '^([a-z]|S) ' | cut -c3- | grep -vx 'secrets/vault.yml' | head -n 5)
+  [ -z "$hidden" ] || { echo "files git does not check for changes: $(printf '%s' "$hidden" | tr '\n' ' ')"; return 1; }
   tracked=$(git status --porcelain --untracked-files=no 2>/dev/null | cut -c4- | head -n 5)
   [ -z "$tracked" ] || { echo "tracked changes: $(printf '%s' "$tracked" | tr '\n' ' ')"; return 1; }
   untracked=$(git ls-files --others --exclude-standard 2>/dev/null | head -n 5)
@@ -165,13 +182,29 @@ checkout_clean() {
     --inventory "$checkout/inventory" 2>&1) && rc=0 || rc=$?
   [ "$rc" -eq 0 ] || { echo "files the Ansible wrapper refuses: $(printf '%s' "$refused" | head -n 5 | tr '\n' ' ')"; return 1; }
 }
-# Another provisioning, pull or vault run in any checkout of this user (syntax checks and task listings aside)
+# A process's working directory, or nothing
+cwd_of() {
+  if [ -d "/proc/$1" ]; then
+    readlink "/proc/$1/cwd" 2>/dev/null
+  else
+    lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1
+  fi
+}
+# Another provisioning, pull or vault run in this checkout (syntax checks and task listings aside): one that names a
+# path in it or runs from it. Ansible tests in other checkouts and temporary directories do not count.
 not_busy() {
-  local busy
-  busy=$(ps -U "$(id -u)" -o command= 2>/dev/null \
+  local pid command dir
+  while read -r pid command; do
+    case "$command" in *"$checkout_real/"*|*"$checkout/"*) ;; *)
+      dir=$(cwd_of "$pid")
+      case "$dir/" in "$checkout_real/"*|"$checkout/"*) ;; *) continue ;; esac ;;
+    esac
+    echo "another run is active: ${command:0:120}"
+    return 1
+  done < <(ps -U "$(id -u)" -o pid=,command= 2>/dev/null \
     | grep -E '(ansible-playbook|ansible-vault|verify-ansible-args\.sh|scripts/pull\.sh|vault-shared\.sh)' \
-    | grep -Ev -- '--syntax-check|--list-tasks|--list-hosts|--list-tags|grep -E' | head -n 1)
-  [ -z "$busy" ] || { echo "another run is active: ${busy:0:120}"; return 1; }
+    | grep -Ev -- '--syntax-check|--list-tasks|--list-hosts|--list-tags|grep -E')
+  return 0
 }
 
 if ! reason=$(git_clean); then finish skipped "$reason"; fi
@@ -248,7 +281,8 @@ for chunk in $chunks; do
   set -- $(last_try "$chunk")
   case "${1:-}" in
     ok)
-      log "$chunk is $state but was applied at this commit and config.yml already; skipping it until either changes"
+      # Applied and verified at this commit and config.yml, yet due again: the apply does not take
+      log "$chunk is $state after an apply at this commit and config.yml; not applying it again until either changes"
       retried="$retried $chunk"
       continue ;;
     failed|verify-failed)
@@ -274,20 +308,24 @@ for chunk in $chunks; do
     failed="$failed $chunk"
     continue
   fi
-  record "$chunk" ok
   applied="$applied $chunk"
+  # A chunk counts as done (ok) only once verified; with no smoke check here, once applied
   if [ "$checks" -eq 0 ]; then
+    record "$chunk" ok
     log "$chunk: applied; it has no smoke check here"
     continue
   fi
+  # Stopped before its verify, the chunk is not recorded: the next run applies and verifies it again
   if ! reason=$(unchanged); then stopped="before verifying $chunk: $reason"; break; fi
   alive
   limited "$step_timeout" make --no-print-directory verify CHUNK="$chunk" >> "$out_dir/$chunk.log" 2>&1
   rc=$?
   if [ "$rc" -eq 0 ]; then
+    record "$chunk" ok
     log "$chunk: applied and verified"
   elif timed_out "$rc"; then
     log "$chunk: applied, but make verify CHUNK=$chunk timed out after ${step_timeout}s"
+    record "$chunk" verify-failed
     verify_failed="$verify_failed $chunk(timed-out)"
   else
     log "$chunk: applied, but make verify CHUNK=$chunk failed (see $out_dir/$chunk.log)"
@@ -300,9 +338,11 @@ detail="applied:${applied:- none}"
 [ -z "$failed" ] || detail="$detail; apply failed:$failed"
 [ -z "$verify_failed" ] || detail="$detail; verify failed:$verify_failed"
 [ -z "$failed_before" ] || detail="$detail; failed earlier at this commit:$failed_before"
-[ -z "$retried" ] || detail="$detail; still due after an apply at this commit:$retried"
+[ -z "$retried" ] || detail="$detail; still due after a verified apply at this commit:$retried"
 [ "$due" -gt 0 ] || detail="nothing due on the allowlist ($chunks)"
 [ -z "$stopped" ] || detail="$detail; stopped $stopped"
-if [ -n "$failed$verify_failed$failed_before" ]; then finish failed "$detail"; fi
+if [ -n "$failed$verify_failed$failed_before$retried" ]; then finish failed "$detail"; fi
 if [ -n "$stopped" ]; then finish skipped "$detail"; fi
+# The smoke check warns when this is old: a job that only ever skips (feature branch, local changes) does nothing
+touch "$base/last-ok" 2>/dev/null || true
 finish ok "$detail"

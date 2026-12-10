@@ -81,6 +81,8 @@ class AutoApplyTests(unittest.TestCase):
         (self.src / 'scripts').mkdir(parents=True)
         (self.src / 'scripts/parse-config.py').write_text(FAKE_PARSE_CONFIG)
         (self.src / '.gitignore').write_text('.venv/\nconfig.yml\n')
+        (self.src / 'secrets').mkdir()
+        (self.src / 'secrets/vault.yml').write_text('stub: true\n')
         git('init', '-q', '-b', 'main', cwd=self.src)
         git('add', '-A', cwd=self.src)
         git('commit', '-q', '-m', 'first', cwd=self.src)
@@ -174,6 +176,7 @@ class AutoApplyTests(unittest.TestCase):
         head = git('rev-parse', 'HEAD', cwd=self.checkout)
         self.assertRegex(self.status(), rf'^ok \S+ {head[:8]} applied: dotfiles desktop\n$')
         self.assertTrue((self.out / 'dotfiles.log').exists())
+        self.assertTrue((self.base / 'last-ok').exists())
 
     def test_never_with_a_terminal_or_inherited_settings(self):
         self.run_job()
@@ -191,10 +194,12 @@ class AutoApplyTests(unittest.TestCase):
     def test_a_chunk_is_applied_once_per_commit_and_config(self):
         self.run_job()
         first = len(self.calls())
+        (self.base / 'last-ok').unlink()
         result = self.run_job()
-        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 1)
         self.assertEqual(self.applies(first), [])
-        self.assertIn('still due after an apply at this commit: dotfiles desktop', self.status())
+        self.assertRegex(self.status(), '^failed .*still due after a verified apply at this commit: dotfiles desktop')
+        self.assertFalse((self.base / 'last-ok').exists())
         # A config.yml change is a new input: applied again
         (self.checkout / 'config.yml').write_text('profile: personal\n')
         second = len(self.calls())
@@ -222,15 +227,25 @@ class AutoApplyTests(unittest.TestCase):
         # After the retry interval the chunk is tried again
         second = len(self.calls())
         result = self.run_job(LAPTOP_AUTO_APPLY_RETRY_AFTER='0')
-        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(result.returncode, 1, result.stdout)
         self.assertEqual(self.applies(second), ['dotfiles'])
-        self.assertRegex(self.status(), r'^ok .*applied: dotfiles; still due after an apply at this commit: desktop')
+        self.assertRegex(self.status(),
+                         r'^failed .*applied: dotfiles; still due after a verified apply at this commit: desktop')
 
     def test_a_verify_failure_stays_reported(self):
         self.run_job(FAKE_VERIFY_RC='1')
         self.assertIn('verify failed: dotfiles', self.status())
         result = self.run_job()
         self.assertEqual(result.returncode, 1)
+        self.assertIn('failed earlier at this commit: dotfiles', self.status())
+
+    def test_a_timed_out_verify_stays_reported(self):
+        result = self.run_job(FAKE_SLEEP_verify='30', LAPTOP_AUTO_APPLY_STEP_TIMEOUT='2')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertRegex(self.status(), r'^failed .*verify failed: dotfiles\(timed-out\)')
+        first = len(self.calls())
+        self.assertEqual(self.run_job().returncode, 1)
+        self.assertEqual(self.applies(first), [])
         self.assertIn('failed earlier at this commit: dotfiles', self.status())
 
     def test_a_timed_out_apply_is_tried_again_at_the_next_run(self):
@@ -257,9 +272,15 @@ class AutoApplyTests(unittest.TestCase):
         self.assertEqual(self.applies(), ['dotfiles'])
         self.assertFalse([c for c in self.calls() if 'verify' in c])
         self.assertRegex(self.status(), r'^skipped .*applied: dotfiles; stopped before verifying dotfiles: tracked changes')
+        # Never verified, so not done: once the checkout is clean again it is applied and verified
+        git('checkout', '.gitignore', cwd=self.checkout)
+        first = len(self.calls())
+        self.assertEqual(self.run_job().returncode, 0)
+        self.assertEqual(self.applies(first), ['dotfiles', 'desktop'])
+        self.assertIn('--no-print-directory verify CHUNK=dotfiles', self.calls()[first:])
 
     def test_stops_when_another_run_starts_under_it(self):
-        result = self.run_job(FAKE_ON_APPLY=f'echo "ansible-playbook site.yml" > {self.ps_out}')
+        result = self.run_job(FAKE_ON_APPLY=f'echo "1 ansible-playbook {self.checkout}/site.yml" > {self.ps_out}')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.applies(), ['dotfiles'])
         self.assertIn('stopped before verifying dotfiles: another run is active: ansible-playbook', self.status())
@@ -294,11 +315,25 @@ class AutoApplyTests(unittest.TestCase):
         git('checkout', '-q', '-b', 'feature', cwd=self.checkout)
         self.assert_skipped(self.run_job(), 'checkout is on feature, not main')
         self.assertEqual(self.calls(), [])
+        self.assertFalse((self.base / 'last-ok').exists())
 
     def test_skips_tracked_changes(self):
         (self.checkout / '.gitignore').write_text('changed\n')
         self.assert_skipped(self.run_job(), 'tracked changes: .gitignore')
         self.assertEqual(self.calls(), [])
+
+    def test_skips_files_git_is_told_not_to_check(self):
+        git('update-index', '--skip-worktree', 'secrets/vault.yml', cwd=self.checkout)
+        (self.checkout / 'secrets/vault.yml').write_text('$ANSIBLE_VAULT;1.1;AES256\n')
+        self.assertEqual(self.run_job().returncode, 0)
+        self.assertRegex(self.status(), '^ok ')
+        for flag in ('--skip-worktree', '--assume-unchanged'):
+            with self.subTest(flag=flag):
+                git('update-index', flag, '.gitignore', cwd=self.checkout)
+                (self.checkout / '.gitignore').write_text('hidden\n')
+                self.assert_skipped(self.run_job(), 'files git does not check for changes: .gitignore')
+                git('update-index', flag.replace('--', '--no-'), '.gitignore', cwd=self.checkout)
+                git('checkout', '.gitignore', cwd=self.checkout)
 
     def test_skips_untracked_files(self):
         (self.checkout / 'stray.yml').write_text('x: 1\n')
@@ -310,14 +345,33 @@ class AutoApplyTests(unittest.TestCase):
                             'files the Ansible wrapper refuses: group_vars/all/extra.yml')
         self.assertEqual(self.calls(), [])
 
-    def test_skips_while_another_run_is_active(self):
-        self.ps_out.write_text('/bin/zsh\npython3 .venv/bin/ansible-playbook site.yml --tags common,dotfiles\n')
+    def process_in(self, directory):
+        proc = subprocess.Popen(['sleep', '60'], cwd=directory)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        return proc.pid
+
+    def test_skips_while_another_run_is_active_in_the_checkout(self):
+        # A playbook started from the checkout (its working directory there)
+        inside = self.process_in(self.checkout)
+        self.ps_out.write_text(f'1 /bin/zsh\n{inside} python3 .venv/bin/ansible-playbook site.yml --tags dotfiles\n')
         self.assert_skipped(self.run_job(), 'another run is active: python3 .venv/bin/ansible-playbook')
         self.assertEqual(self.calls(), [])
-        # A syntax check (make gate in another worktree) does not block
-        self.ps_out.write_text('python3 .venv/bin/ansible-playbook site.yml --syntax-check\n')
+        # One naming a path in it
+        self.ps_out.write_text(f'1 bash {self.checkout}/scripts/pull.sh\n')
+        self.assert_skipped(self.run_job(), f'another run is active: bash {self.checkout}/scripts/pull.sh')
+        self.assertEqual(self.calls(), [])
+
+    def test_runs_elsewhere_do_not_block(self):
+        # Ansible tests in another checkout or a temporary directory, and a syntax check here
+        elsewhere = self.process_in(self.dir)
+        sibling = self.dir / 'checkout-other'
+        sibling.mkdir()
+        self.ps_out.write_text(f'{elsewhere} python3 .venv/bin/ansible-playbook play.yml\n'
+                               f'1 ansible-playbook {sibling}/site.yml\n'
+                               f'1 ansible-playbook {self.checkout}/site.yml --syntax-check\n')
         self.assertEqual(self.run_job().returncode, 0)
-        self.assertTrue(self.calls())
+        self.assertRegex(self.status(), '^ok ')
 
     def test_skips_a_held_lock_and_leaves_it(self):
         (self.base / 'lock').mkdir()
@@ -415,6 +469,84 @@ class AutoApplyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn(f'no {self.base}/auto-apply.conf', self.status())
         self.assertEqual(self.calls(), [])
+
+
+class LimitedTests(unittest.TestCase):
+    @unittest.skipUnless(Path('/usr/bin/perl').exists(), 'no /usr/bin/perl')
+    def test_perl_fallback_ends_the_whole_process_group(self):
+        source = SCRIPT.read_text()
+        limited = source[source.index('limited() {'):source.index('timed_out() {')]
+        with tempfile.TemporaryDirectory() as directory:
+            d = Path(directory)
+            tools = d / 'bin'
+            tools.mkdir()
+            for name in ('sh', 'sleep'):
+                (tools / name).symlink_to(shutil.which(name))
+            pid_file = d / 'pid'
+            started = time.monotonic()
+            # No timeout on PATH: the perl fallback runs; sh starts a child that would outlive a kill of sh alone
+            command = f'limited 1 sh -c "sleep 30 & echo \\$! > {pid_file}; wait"'
+            result = subprocess.run(['/bin/bash', '-c', limited + command],
+                                    env={'PATH': str(tools)}, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 124, result.stderr)
+            self.assertLess(time.monotonic() - started, 20)
+            child = int(pid_file.read_text())
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(child, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.1)
+            else:
+                os.kill(child, signal.SIGKILL)
+                self.fail('the command\'s child outlived the time limit')
+            ok = subprocess.run(['/bin/bash', '-c', limited + 'limited 5 sh -c "exit 3"'], env={'PATH': str(tools)})
+            self.assertEqual(ok.returncode, 3)
+
+
+class WrapperLockTests(unittest.TestCase):
+    """scripts/verify-ansible-args.sh refuses a playbook run while the job holds its lock."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.stub = self.dir / 'ansible-playbook'
+        self.stub.write_text('#!/bin/sh\nexit 0\n')
+        self.stub.chmod(0o755)
+        (self.dir / 'lock').mkdir()
+        self.owner = self.dir / 'lock/owner'
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def wrapper(self, *args, **env):
+        full = {k: v for k, v in os.environ.items() if k != 'LAPTOP_AUTO_APPLY_RUNNING'}
+        full.update(LAPTOP_AUTO_APPLY_DIR=str(self.dir), **env)
+        wrapper = str(ROOT / 'scripts/verify-ansible-args.sh')
+        return subprocess.run([shutil.which('bash'), wrapper, str(self.stub), *args],
+                              env=full, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=max(120, TEST_TIMEOUT))
+
+    def test_refuses_while_a_live_job_holds_the_lock(self):
+        self.owner.write_text(f'{os.getpid()} 2026-12-10T00:00:00Z\n')
+        result = self.wrapper('site.yml')
+        self.assertEqual(result.returncode, 125)  # the wrapper's refusal status: no Ansible attempt
+        self.assertIn(f'the unattended apply (laptop-auto-apply, pid {os.getpid()}) is running', result.stderr)
+        for args, env in ((('site.yml', '--check'), {}), (('site.yml', '--syntax-check'), {}),
+                          (('site.yml',), {'LAPTOP_AUTO_APPLY_RUNNING': '1'})):
+            with self.subTest(args=args, env=env):
+                self.assertNotIn('unattended apply', self.wrapper(*args, **env).stderr)
+
+    def test_a_dead_or_stale_holder_does_not_block(self):
+        dead = subprocess.Popen(['true'])
+        dead.wait()
+        self.owner.write_text(f'{dead.pid} 2026-12-10T00:00:00Z\n')
+        self.assertNotIn('unattended apply', self.wrapper('site.yml').stderr)
+        self.owner.write_text(f'{os.getpid()} 2026-12-10T00:00:00Z\n')
+        old = time.time() - 7 * 3600
+        os.utime(self.owner, (old, old))
+        self.assertNotIn('unattended apply', self.wrapper('site.yml').stderr)
 
 
 class AutoApplyRoleTests(unittest.TestCase):
