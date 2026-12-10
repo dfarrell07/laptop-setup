@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import signal
 import socket
 import stat
 import subprocess
@@ -31,6 +32,7 @@ import tempfile
 # keep read-only commands from leaving untracked __pycache__ files in a worktree.
 sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parent
+SMOKE_TIMEOUT = 120
 ROOT = SCRIPTS.parent
 
 
@@ -467,11 +469,38 @@ def drift(root, current_head, config_sha, entry, stamp):
     return reasons
 
 
+def run_group(command, timeout):
+    """subprocess.run in its own process group, so that a timeout can stop smoke-test.sh's children too. A new
+    group no longer gets the signals sent to ours (Ctrl-C, the auto-apply job's group TERM), so on those, as on a
+    timeout, kill the group before exiting."""
+    def stop(signum, frame):
+        raise SystemExit(128 + signum)
+
+    previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGHUP)
+                if signal.getsignal(sig) is not signal.SIG_IGN}  # nohup stays nohup
+    try:
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, start_new_session=True) as proc:
+            try:
+                stdout, stderr = proc.communicate(timeout=timeout)
+            except BaseException:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):  # macOS: EPERM for a group of exited processes
+                    pass
+                proc.wait()  # not communicate(): a child in a session of its own may hold the pipes open
+                raise
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
+
+
 def smoke_results(root, names):
     if not names:
         return {'results': []}
     command = [str(root / 'scripts/smoke-test.sh'), '--json', '--only', ','.join(names)]
-    proc = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+    proc = run_group(command, SMOKE_TIMEOUT)
     # --only returns 1 for any non-PASS, including a selected check that didn't run.
     if proc.returncode not in (0, 1):
         raise StateError(f'smoke-test.sh exited {proc.returncode}')
