@@ -1813,11 +1813,19 @@ def parallel_units():
     return sorted(units, key=lambda unit: not unit.startswith(SLOWEST))
 
 
+def usable_cpus():
+    """CPUs this process may run on (a pinned or containerised run has fewer than the machine), else all of them."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:  # macOS has no sched_getaffinity
+        return os.cpu_count() or 1
+
+
 def run_parallel():
     """No arguments: run the units side by side, one process each (JOBS, default the CPU count), as run-tests.py does
     in CI. The suites keep their own temporary directories, tmux sockets and homes, so they do not meet."""
     units = parallel_units()
-    jobs = max(1, min(len(units), int(os.environ.get('JOBS') or os.cpu_count() or 1)))
+    jobs = max(1, min(len(units), int(os.environ.get('JOBS') or usable_cpus())))
 
     def one(unit):
         began = time.monotonic()

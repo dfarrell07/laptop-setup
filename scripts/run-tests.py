@@ -98,7 +98,7 @@ def run(command):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--jobs', type=int, default=int(os.environ.get('JOBS') or os.cpu_count() or 1))
+    parser.add_argument('--jobs', type=int, default=int(os.environ.get('JOBS') or len(getattr(os, 'sched_getaffinity', lambda _: ())(0)) or os.cpu_count() or 1))
     parser.add_argument('--split', action='append', default=[],
                         help='a test file whose test methods run as separate processes (repeatable)')
     parser.add_argument('--shard', metavar='K/N', help='run only slice K of N (1 <= K <= N)')
