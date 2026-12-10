@@ -546,6 +546,8 @@ open until you are done. To undo:
   could stop the machine (unverified).
 - **Verify:** `make verify CHUNK=sys_auditd` (`auditd-service`, `auditd-rules`).
 - **Undo:** delete `/etc/audit/rules.d/claude-code.rules` and `/etc/audit/claude-code-policy.json`, then `sudo augenrules --load`.
+  The chunk also disables `systemd-journald-audit.socket` (journald copied every audit record into the journal): to undo, run
+  `sudo systemctl enable --now systemd-journald-audit.socket` and `sudo systemctl restart systemd-journald`.
   On non-CSB hosts (`-e 2`, immutable) that reload fails with EPERM and the removed rules stay active until the next reboot; boot then
   loads the rules without them. On CSB-detected hosts (`-e 1`) the reload applies immediately.
   Restore `/etc/audit/auditd.conf` from the snapshot (overwritten with no backup; skipped on CSB-detected hosts). Empty watch-parent
