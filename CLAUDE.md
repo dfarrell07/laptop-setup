@@ -212,6 +212,9 @@ runs `git_repos` for one `repo_category`. `make help` lists everything; scenario
   worktree's own `.venv`; it refuses in the main checkout, whose `vault-pass.sh` is the real one. Never symlink `.venv` or
   `collections`: pip would install into the main checkout's venv, and verification rejects a symlinked `collections`. Run
   `make gate` in the background: a foreground command is killed after 10 minutes.
+- Landing a PR: `scripts/pr-land.py N [--repo OWNER/NAME]` waits for the checks, reruns failed jobs that flake (Repository
+  Guards, Molecule, Galaxy hash fetches; a failed lint or test is never rerun), merges with `--rebase` and prints
+  `MERGED <repo>#N <sha>`, the sha to hand to whoever applies it on another machine. `--no-merge` only waits.
 - Molecule scenarios (Podman, no libvirt): fedora, rocky, debian, container, container-offline, container-offline-distrobox,
   distrobox-role, packages-binaries, ssti-guard; macos needs a macOS runner; vm needs `make bootstrap-test`. CI runs lint plus these on
   every PR and skips molecule for doc-only PRs; the macOS scenario also skips when only other scenarios, the redhat role or the
