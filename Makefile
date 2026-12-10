@@ -2,7 +2,7 @@
        dotfiles packages repos notes \
        ssh desktop system repos_dnf redhat containers claude codex container \
        container-rebuild csb-audit ssh-keys github-ssh-keys vault-init vault-import vault-edit vault-view pull vault-share-init vault-join vault-add-key \
-       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token vault-merge acli-token acli-login update hooks pw-migrate gate \
+       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token vault-merge acli-token acli-login update hooks pw-migrate gate worktree-prep \
        smoke-test-container smoke-test-user logins relogin \
        ci syntax-check shellcheck markdownlint commitlint check-vars-sync \
        test-scripts test-poller test-gitleaks test-% \
@@ -151,6 +151,7 @@ help:
 	@echo "  vault-import FROM=...  Reuse another machine's encrypted vault (file, backup dir or host:path) instead of setup-yubikeys"
 	@echo "  vault-edit             Edit the vault (vault-view: read only); shared once vault-join or vault-share-init ran"
 	@echo "  pull                   git pull --ff-only that keeps a local encrypted vault (skip-worktree) across stub changes; refreshes the vault helper"
+	@echo "  worktree-prep          In a second git worktree: dummy vault-pass.sh, npm and collections, ready for make gate (refuses in the main checkout)"
 	@echo "  vault-share-init       Move this machine's vault into the shared laptop-secrets repo (first machine, once)"
 	@echo "  vault-join             Use the shared vault on this machine (vault-pull: fetch changes; vault-status)"
 	@echo "  vault-signing-key      Copy ~/.ssh/id_ed25519_sk_signing (KEY=...) into the vault, nothing to paste"
@@ -671,6 +672,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-drive-sync.py' \
 	'.venv/bin/python3 -I scripts/test-chrome.py' \
 	'.venv/bin/python3 -I scripts/test-pull.py' \
+	'.venv/bin/python3 -I scripts/test-worktree-prep.py' \
 	'.venv/bin/python3 -I scripts/test-vault-path.py' \
 	'.venv/bin/python3 -I scripts/test-vault-lock.py' \
 	'.venv/bin/python3 -I scripts/test-laptop-migration.py' \
@@ -775,6 +777,10 @@ vault-edit:
 # Fast-forward this checkout, keeping a local vault marked skip-worktree (plain git pull refuses when the stub changes)
 pull:
 	@scripts/pull.sh && scripts/vault-shared.sh refresh-helper
+
+# Ready a second worktree for make gate (dummy vault-pass.sh, npm, collections); refuses in the main checkout.
+worktree-prep:
+	@scripts/worktree-prep.sh
 
 vault-view:
 	@python3 -I scripts/vault-lock.py -- sh -c 'vault=$$(bash scripts/vault-path.sh) || exit $$?; \
