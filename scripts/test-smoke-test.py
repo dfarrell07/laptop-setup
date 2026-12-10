@@ -126,16 +126,37 @@ class SmokeTests(unittest.TestCase):
         marker = '# laptop-setup shared vault helper (scripts/vault-shared.sh)\n'
         with tempfile.TemporaryDirectory() as directory:
             script = Path(directory) / 'vault-pass.sh'
-            for body, expect in [("exec age -d -i '/ids' '/s/vault-pass.age'\n", 'FAIL'),
-                                 ("_ids=$(yk_wait_ids '/ids' '/r') || exit 1\n", 'PASS')]:
-                script.write_text('#!/bin/sh\n' + marker + body)
+            # the verdict is vault-shared.sh's full-text comparison (refresh-helper --check), not a grep for one line
+            shared = Path(directory) / 'vault-shared.sh'
+            for status, expect in [(1, 'FAIL'), (0, 'PASS')]:
+                shared.write_text('#!/bin/sh\n[ "$*" = "refresh-helper --check" ] || exit 2\nexit %d\n' % status)
+                shared.chmod(0o755)
+                script.write_text('#!/bin/sh\n' + marker)
                 result = subprocess.run(['bash', '-eu', '-c',
-                    'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }; _vp=' + str(script) + ';\n' + source[start:end]],
+                    'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }; SCRIPT_DIR=' + directory + '; _vp=' + str(script) + ';\n' + source[start:end]],
                     capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue(result.stdout.startswith('vault-helper-current ' + expect), result.stdout)
                 if expect == 'FAIL':
-                    self.assertIn('make pull', result.stdout)
+                    # the first make pull after this change still runs the old recipe: the message names the script
+                    self.assertIn('scripts/vault-shared.sh refresh-helper', result.stdout)
+
+    def test_yubikey_check_passes_with_two_keys_plugged_in(self):
+        # `ykman info` refuses to pick between two keys and exits non-zero: the check lists serials instead
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('if [[ -n $(exec_cmd ykman list --serials')
+        end = source.index('\n\n', start)
+        with tempfile.TemporaryDirectory() as directory:
+            ykman = Path(directory) / 'ykman'
+            for body, expect in [('[ "$1" = list ] && printf "10479606\\n36202585\\n" || exit 1', 'PASS'),
+                                 ('exit 0', 'WARN')]:
+                ykman.write_text('#!/bin/sh\n' + body + '\n')
+                ykman.chmod(0o755)
+                result = subprocess.run(['bash', '-eu', '-o', 'pipefail', '-c',
+                    'record() { printf "%s %s\\n" "$1" "$2"; }; exec_cmd() { "$@"; };\n' + source[start:end]],
+                    env=dict(os.environ, PATH=directory + ':' + os.environ['PATH']), capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), 'yubikey ' + expect)
 
     def test_preflight_hmac_test_cues_only_a_key_with_slot_2_programmed(self):
         source = (ROOT / 'scripts/preflight.sh').read_text()

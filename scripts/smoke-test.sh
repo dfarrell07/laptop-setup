@@ -949,7 +949,7 @@ if $IS_LINUX && command -v podman &>/dev/null; then
 fi
 
 # YubiKey
-if exec_cmd ykman info &>/dev/null; then record "yubikey" "PASS"
+if [[ -n $(exec_cmd ykman list --serials 2>/dev/null | grep '^[0-9]' || true) ]]; then record "yubikey" "PASS"
 else record "yubikey" "WARN" "not detected (plugged in?)"; fi
 
 # libvirt/kvm group membership (virtualization packages add user to groups but require logout to activate)
@@ -990,8 +990,9 @@ if [[ -z "${MOLECULE_PROJECT_DIRECTORY:-}" ]]; then
   if [[ -f "$_vp" ]] && grep -qxF '# laptop-setup shared vault helper (scripts/vault-shared.sh)' "$_vp"; then
     # An older helper hands age every enrolled YubiKey, so age asks "insert YubiKey with serial ..." (press 1 / 2) for each
     # one that is not plugged in. The current one hands it only the plugged-in enrolled keys (yubikey-lib.sh).
-    if ! grep -q '^_ids=\$(yk_wait_ids ' "$_vp"; then
-      record "vault-helper-current" "FAIL" "vault-pass.sh is an old shared-vault helper that asks to insert every enrolled YubiKey; run: make pull (rewrites it, no key needed)"
+    if ! "$SCRIPT_DIR/vault-shared.sh" refresh-helper --check >/dev/null 2>&1; then
+      # make pull itself runs the old recipe on the first pull after a Makefile change, so name the script
+      record "vault-helper-current" "FAIL" "vault-pass.sh is an old shared-vault helper that asks to insert every enrolled YubiKey; run: scripts/vault-shared.sh refresh-helper (make pull does it too; no key needed)"
     else
       record "vault-helper-current" "PASS"
     fi

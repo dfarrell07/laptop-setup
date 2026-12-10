@@ -660,8 +660,20 @@ class SharedVault(unittest.TestCase):
         run(['/bin/bash', str(a / 'scripts/vault-shared.sh'), 'refresh-helper'], cwd=a, env=env)
         self.assertEqual((a / 'scripts/vault-pass.sh').read_text(), current)
         self.assertEqual((a / 'scripts/vault-pass.sh').stat().st_mode & 0o777, 0o700)
+        # the Makefile's integrity check reads this: a stale sum would break every make target after the pull
+        run(['sha256sum', '-c', 'vault-pass.sh.sha256'], cwd=a / 'scripts')
         again = run(['/bin/bash', str(a / 'scripts/vault-shared.sh'), 'refresh-helper'], cwd=a, env=env)
         self.assertNotIn('updated', again.stdout)
+        # --check only reports: 1 for a helper that differs from this version's (even one with the new yk_wait_ids line),
+        # 0 for the current one, and nothing is written either way
+        stale = current.replace("yk_wait_ids", "yk_wait_ids_old", 1)
+        (a / 'scripts/vault-pass.sh').write_text(stale)
+        chk = subprocess.run(['/bin/bash', str(a / 'scripts/vault-shared.sh'), 'refresh-helper', '--check'], cwd=a, env=env,
+                             capture_output=True, text=True)
+        self.assertEqual(chk.returncode, 1, chk.stderr)
+        self.assertEqual((a / 'scripts/vault-pass.sh').read_text(), stale)
+        (a / 'scripts/vault-pass.sh').write_text(current)
+        run(['/bin/bash', str(a / 'scripts/vault-shared.sh'), 'refresh-helper', '--check'], cwd=a, env=env)
         # a helper that is not the shared one (the HMAC helper) is never touched, and the command succeeds without a config
         hmac = '#!/bin/bash\n# scripts/vault-pass.sh - YubiKey HMAC-SHA1\necho pw\n'
         (a / 'scripts/vault-pass.sh').write_text(hmac)
