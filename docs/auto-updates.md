@@ -66,7 +66,9 @@ The dnf update set is `system_dnf_automatic_upgrade_type` (`default`: all update
   (`~/.config/laptop-setup/auto-apply/lock`), the Ansible wrapper refuses other playbook runs in the account (dry runs
   and syntax checks aside) with a message saying so. The lock counts only while the pid in it runs the job: a dead
   holder's lock, or one whose pid now runs another program, is taken over by the next run and ignored by the wrapper.
-  If the wrapper still refuses with no job running, `rm -r ~/.config/laptop-setup/auto-apply/lock`. Root and
+  If the wrapper still refuses with no job running, `rm -r ~/.config/laptop-setup/auto-apply/lock`. A job killed
+  outright (SIGKILL, no TERM first) can leave its apply running in its own process group for up to an hour; end it with
+  `pkill -f 'make.*apply CHUNK='` before a console run. Root and
   secret tasks stay pending (`make state` says so) for the owner's console run. Last finished run:
   `~/.config/laptop-setup/auto-apply/status` (`ok`, `failed`, `skipped` or `error`, with the time and HEAD; a run that
   finds another one holding the lock leaves it alone) and `make smoke-test-user` (`auto-apply`, which also warns

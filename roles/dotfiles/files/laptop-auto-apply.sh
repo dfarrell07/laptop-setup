@@ -123,8 +123,9 @@ export GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
 # run), and the auto-apply smoke check does not judge the run in progress by the last one
 export LAPTOP_AUTO_APPLY_RUNNING=1
 unset NOKEY NOSUDO CHUNK
-# The checkout's .git/config is local, not reviewed code: no fsmonitor or hook program from it runs in the job's git
-git() { command git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
+# The checkout's .git/config is local, not reviewed code: no fsmonitor, hook or credential helper program from it runs
+# in the job's git (the origin is public https, so no credential is ever needed and none may raise a GUI prompt)
+git() { command git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c credential.helper= "$@"; }
 
 [ -d "$base" ] || { log "no $base: turn on auto_apply_enabled and run make apply CHUNK=dotfiles NOSUDO=1"; exit 1; }
 conf="$base/auto-apply.conf"
@@ -264,8 +265,9 @@ not_busy() {
 if ! reason=$(git_clean); then finish skipped "$reason"; fi
 mkdir -p "$out_dir" || finish error "cannot create $out_dir"
 log "fetching origin main (main at $head_sha)"
-run_limited "$step_timeout" git -c core.fsmonitor=false -c core.hooksPath=/dev/null fetch -q --no-tags origin main \
-  > "$out_dir/fetch.log" 2>&1
+# an explicit refspec, so a custom remote.origin.fetch cannot leave origin/main stale
+run_limited "$step_timeout" git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c credential.helper= \
+  fetch -q --no-tags origin +refs/heads/main:refs/remotes/origin/main > "$out_dir/fetch.log" 2>&1
 rc=$?
 if [ "$rc" -ne 0 ]; then
   timed_out "$rc" && finish error "git fetch origin main timed out after ${step_timeout}s"
