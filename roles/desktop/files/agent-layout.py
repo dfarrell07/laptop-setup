@@ -336,7 +336,8 @@ class Model:
     def depth(self, cid):
         """Containers between a window and its workspace plus one: a column that is the window itself is 1."""
         d = 0
-        while cid is not None and self.nodes[cid].get("type") != "workspace":
+        # a window that closed since the tree was read is no longer in nodes: depth 0, not a KeyError
+        while cid is not None and cid in self.nodes and self.nodes[cid].get("type") != "workspace":
             d += 1
             cid = self.parent.get(cid)
         return d

@@ -229,6 +229,10 @@ class PlacementTests(unittest.TestCase):
                   {**kinds, 8: ("shell", None)})
         self.assertEqual(al.placement(m, 9, "1:x", CONFIG), ("column", 8))
 
+    def test_depth_of_a_window_that_closed_is_zero_not_a_crash(self):
+        m = model(Tree().workspace("1:x", (5, 1)), {5: ("agent", "x")})
+        self.assertEqual(m.depth(999), 0)
+
     def test_a_column_with_a_nested_tab_group_takes_no_stacked_agent(self):
         kinds = {5: ("agent", "x", 1), 6: ("agent", "x", 2), 7: ("agent", "x", 3), 8: ("shell", None),
                  9: ("agent", "x", 9)}
