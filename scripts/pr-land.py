@@ -62,7 +62,7 @@ def land(args, say=print, sleep=time.sleep, clock=time.monotonic):
     repo, number = args.repo, args.number
     deadline = clock() + args.timeout
     reruns = {}
-    awaiting_reset, stale = False, 0
+    awaiting_reset, stale, policy_waits = False, 0, 0
     while True:
         data = view(number, repo)
         if data['state'] == 'MERGED':
@@ -117,6 +117,11 @@ def land(args, say=print, sleep=time.sleep, clock=time.monotonic):
         done = gh(['pr', 'merge', str(number), '--rebase', '--match-head-commit', data['headRefOid']], repo, check=False)
         if done.returncode:
             say(f'merge refused: {(done.stderr or done.stdout).strip()}')
+            # a required check that has not reported yet (right after a push) is refused by policy: wait, a few times
+            if 'base branch policy' in (done.stderr or done.stdout) and policy_waits < 10 and clock() < deadline:
+                policy_waits += 1
+                sleep(args.poll)
+                continue
             return 1
         for _ in range(10):  # the merge commit shows up a moment later
             data = view(number, repo)

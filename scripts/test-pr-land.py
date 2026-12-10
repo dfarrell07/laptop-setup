@@ -23,7 +23,11 @@ if args[:2] == ['pr', 'view']:
     print(json.dumps(views.pop(0) if len(views) > 1 else views[0]))
 elif args[:2] == ['pr', 'merge']:
     rc = data.get('merge_rc', 0)
-    if rc:
+    if data.get('policy_refusals', 0) > 0:
+        data['policy_refusals'] -= 1
+        rc = 1
+        print('is not mergeable: the base branch policy prohibits the merge.', file=sys.stderr)
+    elif rc:
         print('not mergeable', file=sys.stderr)
 json.dump(data, open(state, 'w'))
 sys.exit(rc)
@@ -128,6 +132,18 @@ class PrLandTests(unittest.TestCase):
         done, _ = self.land([pr(rollup=[run_check('a')])], merge_rc=1)
         self.assertEqual(done.returncode, 1)
         self.assertIn('merge refused', done.stdout)
+
+    def test_a_policy_refusal_waits_for_a_late_required_check(self):
+        done, calls = self.land([pr(rollup=[run_check('a')]), pr(rollup=[run_check('a')]),
+                                 pr(state='MERGED', sha='s4')], policy_refusals=1)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(sum(call.startswith('pr merge') for call in calls), 2)
+        self.assertEqual(done.stdout.splitlines()[-1], 'MERGED o/r#7 s4')
+
+    def test_a_policy_refusal_that_never_clears_gives_up(self):
+        done, calls = self.land([pr(rollup=[run_check('a')])], policy_refusals=99)
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(sum(call.startswith('pr merge') for call in calls), 11)
 
     def test_an_empty_rollup_is_not_green(self):
         done, calls = self.land([pr(rollup=[]), pr(rollup=[run_check('a')]), pr(state='MERGED', sha='s3')])
