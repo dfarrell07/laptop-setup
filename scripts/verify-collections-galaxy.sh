@@ -43,18 +43,19 @@ while read -r _ file; do
   fi
 
   # Fetch Galaxy API hash with exponential backoff retry for transient failures
+  # Galaxy answers in 7-11 s when slow, so each try gets 30 s (10 s timed out CI twice, 2026-12-09).
   # Fail fatally on API errors: any network failure, timeout, or malformed JSON is fatal
   api_hash=""
   api_error=""
-  for attempt in 1 2 3; do
+  for attempt in 1 2 3 4; do
     # Capture both stdout and stderr to detect all error conditions
-    api_hash=$(curl -sf --max-time 10 --connect-timeout 5 "${GALAXY_API}/${ns}/${name}/versions/${ver}/" 2>&1 | python3 -I -c "import sys,json; print(json.load(sys.stdin)['artifact']['sha256'])" 2>&1) && {
+    api_hash=$(curl -sf --max-time 30 --connect-timeout 10 "${GALAXY_API}/${ns}/${name}/versions/${ver}/" 2>&1 | python3 -I -c "import sys,json; print(json.load(sys.stdin)['artifact']['sha256'])" 2>&1) && {
       api_error=""
       break
     } || {
       api_error="$?"
       api_hash=""
-      if [ "$attempt" -lt 3 ]; then
+      if [ "$attempt" -lt 4 ]; then
         sleep $((2 ** (attempt - 1)))
       fi
     }
@@ -62,7 +63,7 @@ while read -r _ file; do
 
   # If API fetch still failed after retries, treat as fatal error (possible compromise)
   if [ -n "$api_error" ] && [ -z "$api_hash" ]; then
-    echo "ERROR: ${file} — failed to fetch/parse Galaxy API hash after 3 retries" >&2
+    echo "ERROR: ${file} — failed to fetch/parse Galaxy API hash after 4 attempts" >&2
     echo "       Possible API compromise or persistent network error. Do not proceed." >&2
     FAIL=1
     continue
