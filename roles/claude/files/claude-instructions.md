@@ -10,10 +10,9 @@
     scratchpad file. Avoid zsh-only syntax such as `${${x#a}%b}`.
 - Don't probe credential or other-profile paths, even with `ls` or `test`: deny rules refuse the whole
   command.
-- Give every subagent a model: `haiku` for search and lookups, `sonnet` for routine review, tests and
-  implementation chunks. `opus` costs several times `sonnet`: from an opus session use it (or a fork) only
-  where judgment is the work; from a sonnet session only when the user or delegate's panel note asks for
-  it, or a sonnet or delegate pass fell short. Review panels go through delegate first.
+- Give every subagent a model: `haiku` for search and lookups, `sonnet` for tests and
+  implementation chunks. `opus` for any review (panels from any session; the owner accepts the cost) and for
+  judgment work in an opus session.
 - Asked to keep working or not go idle? Add a `Standing: <what>` line to your handoff until that ends.
   Before a turn ends, take the next item or leave a watcher or timer that wakes you (a hook checks, for
   named sessions).
