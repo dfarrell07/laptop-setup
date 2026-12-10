@@ -680,6 +680,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-laptop-migration.py' \
 	'.venv/bin/python3 -I scripts/test-claude-privacy.py' \
 	'.venv/bin/python3 -I scripts/test-agent-tmp.py' \
+	'.venv/bin/python3 -I scripts/test-delegate-budget-log.py' \
 	'.venv/bin/python3 -I scripts/test-ansible-input-guards.py' \
 	'.venv/bin/python3 -I scripts/test-usb-add.py' \
 	'.venv/bin/python3 -I scripts/test-vault-import.py' \

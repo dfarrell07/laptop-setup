@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- {{ ansible_managed }} -->
+<!-- Delegate budget log every {{ _claude_delegate_budget_hours | int }} hours, the macOS counterpart of
+     delegate-budget-log.timer (docs/agent-config.md § "Delegate budget log"). A run missed while the Mac slept starts
+     when it wakes. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.laptop-setup.delegate-budget-log</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/env</string>
+    <string>python3</string>
+    <string>-I</string>
+    <string>{{ ansible_facts['user_dir'] | e }}/.local/bin/delegate-budget-log</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>{{ ansible_facts['user_dir'] | e }}/.local/bin:{{ ansible_facts['user_dir'] | e }}/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>StartInterval</key>
+  <integer>{{ (_claude_delegate_budget_hours | int) * 3600 }}</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>Nice</key>
+  <integer>15</integer>
+  <key>LowPriorityIO</key>
+  <true/>
+</dict>
+</plist>

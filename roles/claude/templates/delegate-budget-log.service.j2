@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+# Appends one line of `delegate budget` (one call: one real read per non-shared account) to ~/.local/state/delegate/budget.log
+# (docs/agent-config.md § "Delegate budget log"). Run now: systemctl --user start delegate-budget-log
+[Unit]
+Description=Log the delegate budget
+
+[Service]
+Type=oneshot
+TimeoutStartSec=5min
+Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env python3 -I %h/.local/bin/delegate-budget-log
+Nice=19
+IOSchedulingClass=idle

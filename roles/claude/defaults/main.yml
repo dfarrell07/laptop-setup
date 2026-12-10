@@ -69,6 +69,12 @@ _claude_agent_tmp_days: 7
 # unchanged, live sessions never. Short, since /tmp is memory and a 1M-inode tmpfs.
 _claude_agent_tmp_shared_days: 2
 
+# delegate-budget-log appends one line of `delegate budget` (one call; delegate's 300 s cache is long past, so one real
+# read per non-shared account: cheap, 8 a day each at 3 hours) to ~/.local/state/delegate/budget.log every this many
+# hours (docs/agent-config.md § "Delegate budget log"). Whole hours,
+# 1 to 24. Not a config.yml setting (underscore).
+_claude_delegate_budget_hours: 3
+
 # Failing stand-ins for the commands vendor CLIs open a browser with (open on macOS, xdg-open and friends on Linux).
 # Unattended agy runs put this directory first on PATH: macOS's `open` ignores DISPLAY and BROWSER, so a signed-out agy
 # would otherwise open a sign-in tab. Not a config.yml setting (underscore).

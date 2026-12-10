@@ -2049,6 +2049,28 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   unset _at _at_msg _at_kb _at_free_kb _at_use
 fi
 
+# Delegate budget log (agents chunk: roles/claude/tasks/delegate_budget.yml; docs/agent-config.md § "Delegate budget log"):
+# the runner is installed and its timer (Linux) or LaunchAgent (macOS) is loaded.
+if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
+  _db_msg=()
+  if [[ "$EUID" -eq 0 ]]; then
+    record "delegate-budget-log" "SKIP" "the user's timers and LaunchAgents are not root's; re-run: make smoke-test-user"
+  else
+    [[ -x "$HOME/.local/bin/delegate-budget-log" ]] ||
+      _db_msg+=("$HOME/.local/bin/delegate-budget-log is missing (make apply CHUNK=agents)")
+    if $IS_LINUX; then
+      systemctl --user is-active --quiet delegate-budget-log.timer 2>/dev/null ||
+        _db_msg+=("delegate-budget-log.timer is not active (make apply CHUNK=agents)")
+    elif ! launchctl print "gui/$(id -u)/com.laptop-setup.delegate-budget-log" &>/dev/null &&
+         ! launchctl print "user/$(id -u)/com.laptop-setup.delegate-budget-log" &>/dev/null; then
+      _db_msg+=("LaunchAgent com.laptop-setup.delegate-budget-log not loaded (make apply CHUNK=agents NOSUDO=1)")
+    fi
+    if (( ${#_db_msg[@]} == 0 )); then record "delegate-budget-log" "PASS"
+    else record "delegate-budget-log" "WARN" "$(printf '%s; ' "${_db_msg[@]}" | sed 's/; $//')"; fi
+  fi
+  unset _db_msg
+fi
+
 # Claude project CLAUDE.md presence
 for _cd in "${_claude_dirs[@]}"; do
   [[ -d "$_cd" ]] || continue
