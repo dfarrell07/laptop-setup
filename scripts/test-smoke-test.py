@@ -137,6 +137,37 @@ class SmokeTests(unittest.TestCase):
                 if expect == 'FAIL':
                     self.assertIn('make pull', result.stdout)
 
+    def test_preflight_hmac_test_cues_only_a_key_with_slot_2_programmed(self):
+        source = (ROOT / 'scripts/preflight.sh').read_text()
+        start = source.index('      if ! command -v timeout &>/dev/null; then\n        record "yubikey_chalresp"')
+        end = source.index('    else\n      record "yubikey_chalresp" "skip" "skipped in --json mode (interactive)"', start)
+        shared = '#!/bin/sh\n# laptop-setup shared vault helper (scripts/vault-shared.sh)\n'
+        cases = [  # (helper, programmed serials, status, serial asked)
+            ('#!/bin/sh\necho pw\n', ['36202585'], 'pass', '36202585'),  # the old key has the lower serial
+            ('#!/bin/sh\necho pw\n', [], 'warn', None),
+            (shared, ['36202585'], 'skip', None)]
+        for helper, programmed, status, asked in cases:
+            with self.subTest(programmed=programmed, status=status), tempfile.TemporaryDirectory() as directory:
+                d = Path(directory)
+                (d / 'vault-pass.sh').write_text(helper)
+                fake = d / 'bin/ykman'
+                fake.parent.mkdir()
+                fake.write_text('#!/bin/sh\n'
+                    'if [ "$1" = list ]; then echo 10479606; echo 36202585; exit 0; fi\n'
+                    'if [ "$3 $4" = "otp info" ]; then case "$2" in ' + ''.join(f'{x}) echo "Slot 2: programmed"; exit 0;; ' for x in programmed)
+                    + '*) echo "Slot 2: empty"; exit 0;; esac; fi\n'
+                    f'echo "$2" >> {d}/asked\nexit 0\n')
+                fake.chmod(0o755)
+                result = subprocess.run(['bash', '-eu', '-c',
+                    'record() { printf "%s %s\\n" "$1" "$2"; }; JSON=false; SCRIPT_DIR=' + str(d) + ';\n'
+                    'if true; then if true; then\n' + source[start:end] + '\nfi; fi'],
+                    capture_output=True, text=True, env=dict(os.environ, PATH=f'{d}/bin:' + os.environ['PATH']))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(result.stdout.startswith('yubikey_chalresp ' + status), result.stdout)
+                self.assertNotIn('10479606', result.stderr)  # the unrelated key is never named or cued
+                self.assertEqual((d / 'asked').read_text().split() if (d / 'asked').exists() else [],
+                                 [asked] if asked else [])
+
     def test_aide_monitor_match_needs_an_exact_entry(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
         line = next(l for l in source.splitlines() if 'grep -qE "^${_path//./' in l)
