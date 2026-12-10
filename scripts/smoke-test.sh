@@ -1322,7 +1322,8 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]]; then
     if [[ ! -s "$HOME/.ssh/authorized_keys" ]]; then _rl_wait=true
     elif ! launchctl print system/com.laptop-setup.sshd &>/dev/null; then _missing+=" sshd"; fi
     _mosh=$(realpath "$( (brew --prefix) 2>/dev/null || echo /opt/homebrew)/bin/mosh-server" 2>/dev/null) &&
-      ! "$_alf" --listapps 2>/dev/null | grep -qF "$_mosh " && _missing+=" mosh-server-firewall"
+      _alf_apps=$("$_alf" --listapps 2>/dev/null || true) &&  # read it whole: grep -q exiting early would SIGPIPE it
+      ! grep -qF "$_mosh " <<<"$_alf_apps" && _missing+=" mosh-server-firewall"
   fi
   $_macos_screen_sharing && ! launchctl print system/com.apple.screensharing &>/dev/null && _missing+=" Screen-Sharing"
   # WARN in Molecule when that is all: GitHub's macOS runners have Remote Login on without our policy
@@ -1808,7 +1809,8 @@ if [[ -f "$HOME/.ssh/config" ]]; then
   if grep -qE '^[[:space:]]*StrictHostKeyChecking accept-new' "$HOME/.ssh/config"; then record "ssh-config-strict-host-key" "PASS"
   else record "ssh-config-strict-host-key" "FAIL" "StrictHostKeyChecking accept-new missing from ~/.ssh/config"; fi
   # Effective value: per-host blocks placed after Host * are silently ignored (first value wins)
-  if ssh -F "$HOME/.ssh/config" -G github.com 2>/dev/null | grep -qx 'stricthostkeychecking true'; then record "ssh-config-github-strict" "PASS"
+  _ssh_g=$(ssh -F "$HOME/.ssh/config" -G github.com 2>/dev/null || true)  # read whole: grep -q must not SIGPIPE ssh
+  if grep -qx 'stricthostkeychecking true' <<<"$_ssh_g"; then record "ssh-config-github-strict" "PASS"
   else record "ssh-config-github-strict" "FAIL" "github.com does not resolve to StrictHostKeyChecking yes (ssh -G) — run: make dotfiles"; fi
   if grep -qE '^[[:space:]]*ControlMaster auto([[:space:]]|$)' "$HOME/.ssh/config"; then record "ssh-config-control-master" "PASS"
   else record "ssh-config-control-master" "FAIL" "ControlMaster auto missing from ~/.ssh/config — connection multiplexing not configured"; fi
@@ -2682,12 +2684,14 @@ if ! $USER_ONLY && [[ -z "$CONTAINER" ]] && $IS_LINUX; then
       elif $_csb_non_fedora; then record "sshd-port" "WARN" "sshd drop-in not deployed on RHEL CSB — IT manages sshd port (likely 22)"
       else record "sshd-port" "FAIL" "Port='${_ssh_port:-missing}' expected ssh_port ${_cfg_ssh_port} from config.yml (and not 22); run: make apply CHUNK=sys_remote_access (console/tmux, not over SSH)"; fi
       if [[ -n "$_ssh_port" ]] && command -v semanage &>/dev/null; then
-        if semanage port -l 2>/dev/null | grep -qE "ssh_port_t.*\b${_ssh_port}\b"; then record "selinux-ssh-port" "PASS"
+        # Read all of semanage first: grep -q exiting early would SIGPIPE it and pipefail would then fail the match.
+        _se_ports=$(semanage port -l 2>/dev/null || true)
+        if grep -qE "ssh_port_t.*\b${_ssh_port}\b" <<<"$_se_ports"; then record "selinux-ssh-port" "PASS"
         else record "selinux-ssh-port" "FAIL" "port ${_ssh_port} not labeled ssh_port_t — sshd cannot bind"; fi
       fi
       if [[ -n "$_ssh_port" ]]; then
         if ! command -v ss &>/dev/null; then record "sshd-port-bound" "WARN" "ss not installed — cannot verify sshd binding"
-        elif ss -tlnp 2>/dev/null | grep -qE ":${_ssh_port}([^0-9]|$)"; then record "sshd-port-bound" "PASS"
+        elif _ss_out=$(ss -tlnp 2>/dev/null || true); grep -qE ":${_ssh_port}([^0-9]|$)" <<<"$_ss_out"; then record "sshd-port-bound" "PASS"
         else record "sshd-port-bound" "FAIL" "sshd not bound on port ${_ssh_port}"; fi
       fi
     fi
