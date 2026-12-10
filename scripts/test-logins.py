@@ -217,7 +217,7 @@ sys.exit(int(os.environ.get('ACLI_RC', '0')))
                    self.entry('gcloud-adc')]
         for scenario, state, code in [('ok', 'ok', 0), ('missing', 'missing', 1), ('timeout', 'unknown', 1)]:
             with self.subTest(scenario=scenario):
-                for row in entries: row['args']['timeout'] = .1 if scenario == 'timeout' else 5
+                for row in entries: row['args']['timeout'] = 1 if scenario == 'timeout' else 5
                 result = self.run_tool(entries, '--json', env={'SCENARIO': scenario, 'ANTHROPIC_API_KEY': 'fake',
                                                             'OPENAI_API_KEY': 'fake', 'CLAUDE_CODE_USE_VERTEX': '1',
                                                             'CLAUDE_CODE_OAUTH_TOKEN': 'fake'})
@@ -272,7 +272,7 @@ sys.exit(int(os.environ.get('ACLI_RC', '0')))
                     self.entry('acli', name='jira', site='jira-test.atlassian.net', timeout=timeout)]
         # Generous limits: the keyring probe itself must not time out on a busy host (that would give "keyring status
         # unavailable", not what is asserted). Only the 'timeout' state below needs a short limit (its fake sleeps 2 s).
-        entries, quick = make(10), make(.15)
+        entries, quick = make(10), make(1)
         for options in [(), ('--json',), ('--status-file',)]:
             with self.subTest(options=options):
                 result = self.run_tool(entries, *options, env={'KEYRING': 'locked'})
@@ -344,7 +344,7 @@ sys.exit(int(os.environ.get('ACLI_RC', '0')))
                     self.assertEqual(result.returncode, 1)
 
     def test_acli_status_has_a_timeout(self):
-        entry = self.entry('acli', name='jira', site='jira-test.atlassian.net', timeout=.15)
+        entry = self.entry('acli', name='jira', site='jira-test.atlassian.net', timeout=1)
         result = self.run_tool([entry], '--json', env={'SCENARIO': 'timeout'})
         row = json.loads(result.stdout)['logins'][0]
         self.assertEqual((row['state'], row['detail']), ('unknown', 'probe timed out'))
@@ -509,10 +509,10 @@ sys.exit(int(os.environ.get('ACLI_RC', '0')))
             self.assertEqual(row['state'], state)
             self.assertAlmostEqual(row['left_seconds'], days * 86400, delta=5)
         for scenario, state in [('ok', 'ok'), ('missing', 'missing'), ('malformed', 'unknown'), ('timeout', 'unknown')]:
-            entry['args']['timeout'] = .1 if scenario == 'timeout' else 5
+            entry['args']['timeout'] = 1 if scenario == 'timeout' else 5
             row = json.loads(self.run_tool([entry], '--json', env={'SCENARIO': scenario}).stdout)['logins'][0]
             self.assertEqual(row['state'], state)
-        entry['args']['timeout'] = 5  # the last loop pass left the 0.1 s limit of the timeout scenario
+        entry['args']['timeout'] = 5  # the last loop pass left the short limit of the timeout scenario
         self.assertIn('never expires', self.run_tool([entry]).stdout)
 
     def test_oc_expiry_hash_server_and_all_registry_checks(self):
@@ -541,7 +541,7 @@ sys.exit(int(os.environ.get('ACLI_RC', '0')))
         for scenario in ['missing', 'server']:
             row = json.loads(self.run_tool([entry], '--json', env={'SCENARIO': scenario}).stdout)['logins'][0]
             self.assertEqual(row['state'], 'missing')
-        entry['args']['timeout'] = .1
+        entry['args']['timeout'] = 1
         self.assertEqual(json.loads(self.run_tool([entry], '--json', env={'SCENARIO': 'timeout'}).stdout)['logins'][0]['state'], 'unknown')
         (self.bin / 'oc').rename(self.bin / 'oc-disabled')
         self.assertIn('oc not installed: make packages', self.run_tool([entry]).stdout)
@@ -552,7 +552,7 @@ sys.exit(int(os.environ.get('ACLI_RC', '0')))
     def test_netbird_agy_and_rclone(self):
         for kind in ['netbird', 'agy']:
             for scenario, state in [('ok', 'ok'), ('missing', 'missing'), ('timeout', 'unknown')]:
-                entry = self.entry(kind, timeout=.1 if scenario == 'timeout' else 5)
+                entry = self.entry(kind, timeout=1 if scenario == 'timeout' else 5)
                 row = json.loads(self.run_tool([entry], '--json', env={'SCENARIO': scenario, 'DISPLAY': ':1',
                                                                      'WAYLAND_DISPLAY': 'wayland-0'}).stdout)['logins'][0]
                 self.assertEqual(row['state'], state)
@@ -718,7 +718,7 @@ print('service-account-user')
                                      ('ssh-error', 'unknown', True), ('timeout', 'unknown', True)]:
             with self.subTest(scenario=scenario):
                 self.calls.unlink(missing_ok=True)
-                entry['args']['timeout'] = .5 if scenario == 'timeout' else 5
+                entry['args']['timeout'] = 2 if scenario == 'timeout' else 5
                 result = self.run_tool([entry], '--json', env={'SCENARIO': scenario, 'SSH_AUTH_SOCK': '/agent.sock'})
                 row = json.loads(result.stdout)['logins'][0]
                 self.assertEqual(row['state'], state, row)
@@ -816,7 +816,7 @@ if os.fork() == 0:
     os._exit(0)
 time.sleep(30)
 ''')
-        timeout = .5  # Allow the fixture to reach setsid() on busy test hosts.
+        timeout = 2  # Allow the fixture to reach setsid() on busy test hosts.
         for streaming in [False, True]:
             with self.subTest(streaming=streaming):
                 if streaming:
@@ -869,7 +869,7 @@ time.sleep(30)
                                   ('pool\tlimit\t25%\tnot-a-time', 'unknown'),
                                   ('Usage: 25%', 'unknown')]:
             with self.subTest(result=result):
-                row = json.loads(self.run_tool([self.entry('agy', timeout=.6)], '--json',
+                row = json.loads(self.run_tool([self.entry('agy', timeout=5 if expected in ('ok', 'missing') else 1)], '--json',
                                                env={'AGY_RESULT': result}).stdout)['logins'][0]
                 self.assertEqual(row['state'], expected)
 
