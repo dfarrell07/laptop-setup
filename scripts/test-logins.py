@@ -267,8 +267,12 @@ sys.exit(int(os.environ.get('ACLI_RC', '0')))
 
     @unittest.skipUnless(sys.platform == 'linux', 'Linux Secret Service guard')
     def test_keyring_probes_never_run_with_a_locked_or_unavailable_keyring(self):
-        entries = [self.entry('gh', timeout=.15), self.entry('github-ssh', timeout=.15),
-                   self.entry('acli', name='jira', site='jira-test.atlassian.net', timeout=.15)]
+        def make(timeout):
+            return [self.entry('gh', timeout=timeout), self.entry('github-ssh', timeout=timeout),
+                    self.entry('acli', name='jira', site='jira-test.atlassian.net', timeout=timeout)]
+        # Generous limits: the keyring probe itself must not time out on a busy host (that would give "keyring status
+        # unavailable", not what is asserted). Only the 'timeout' state below needs a short limit (its fake sleeps 2 s).
+        entries, quick = make(10), make(.15)
         for options in [(), ('--json',), ('--status-file',)]:
             with self.subTest(options=options):
                 result = self.run_tool(entries, *options, env={'KEYRING': 'locked'})
@@ -287,7 +291,8 @@ sys.exit(int(os.environ.get('ACLI_RC', '0')))
                 self.assertFalse(self.calls.exists(), 'keyring clients could prompt even with closed stdin')
         for state in ['error', 'malformed', 'timeout']:
             with self.subTest(state=state):
-                rows = json.loads(self.run_tool(entries, '--json', env={'KEYRING': state}).stdout)['logins']
+                rows = json.loads(self.run_tool(quick if state == 'timeout' else entries, '--json',
+                                                env={'KEYRING': state}).stdout)['logins']
                 self.assertTrue(all(row['state'] == 'unknown' for row in rows))
                 self.assertFalse(self.calls.exists())
         (self.bin / 'busctl').rename(self.bin / 'busctl-disabled')
@@ -507,6 +512,7 @@ sys.exit(int(os.environ.get('ACLI_RC', '0')))
             entry['args']['timeout'] = .1 if scenario == 'timeout' else 5
             row = json.loads(self.run_tool([entry], '--json', env={'SCENARIO': scenario}).stdout)['logins'][0]
             self.assertEqual(row['state'], state)
+        entry['args']['timeout'] = 5  # the last loop pass left the 0.1 s limit of the timeout scenario
         self.assertIn('never expires', self.run_tool([entry]).stdout)
 
     def test_oc_expiry_hash_server_and_all_registry_checks(self):
