@@ -185,7 +185,8 @@ yk_found=false
 yk_detect_possible=true
 if command -v lsusb &>/dev/null && lsusb 2>/dev/null | grep -iE "yubico|1050:" >/dev/null; then
   yk_found=true; yk_detect_method="lsusb"
-elif command -v ykman &>/dev/null && ykman info &>/dev/null; then
+# ykman info exits non-zero when two keys are plugged in (it will not pick one): list the serials instead
+elif command -v ykman &>/dev/null && [[ -n $(ykman list --serials 2>/dev/null | grep '^[0-9]' || true) ]]; then
   yk_found=true; yk_detect_method="ykman"
 else
   if ! command -v lsusb &>/dev/null && ! command -v ykman &>/dev/null; then
