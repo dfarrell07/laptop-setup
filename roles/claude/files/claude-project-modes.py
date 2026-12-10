@@ -31,8 +31,9 @@ from pathlib import Path
 SKIP_DIRS = {"node_modules", "vendor", "venv", "__pycache__", "Library", "Applications", "snap", "go", "Downloads"}
 # macOS asks for consent before a process outside the user's terminal (a launchd job: the auto-apply timer, make
 # state under it) opens these folders of the home directory, and the open blocks until someone answers the dialog.
-# Photos libraries (*.photoslibrary, skipped anywhere) are guarded the same way.
-MACOS_CONSENT_DIRS = {"Desktop", "Documents"}
+# The media folders hold the Music and TV libraries (~/Music/Music, ~/Movies/TV), guarded the same way, as are Photos
+# libraries (*.photoslibrary, skipped anywhere).
+MACOS_CONSENT_DIRS = {"Desktop", "Documents", "Movies", "Music", "Pictures"}
 
 
 def read_json(path):
