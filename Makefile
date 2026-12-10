@@ -3,7 +3,7 @@
        ssh desktop system repos_dnf redhat containers claude codex container \
        container-rebuild csb-audit ssh-keys github-ssh-keys vault-init vault-import vault-edit vault-view pull vault-share-init vault-join vault-add-key \
        vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token vault-merge acli-token acli-login update hooks pw-migrate gate worktree-prep \
-       smoke-test-container smoke-test-user logins relogin \
+       smoke-test-container smoke-test-user logins relogin owner-todo \
        ci syntax-check shellcheck markdownlint commitlint check-vars-sync \
        test-scripts test-poller test-gitleaks test-% \
        repos-% \
@@ -169,6 +169,7 @@ help:
 	@echo "  aide-rebaseline        Accept current files as the AIDE baseline (e.g. after dnf upgrade)"
 	@echo "  smoke-test             Check the host (smoke-test-user: no sudo; smoke-test-container)"
 	@echo "  logins                 List login health (relogin: interactive repairs) (docs/logins.md)"
+	@echo "  owner-todo             List only what needs the owner (touch, root, SSO) with exact commands (JSON=1)"
 	@echo "  csb-audit              Check-mode run of the common tasks with the CSB report"
 	@echo "  migration-inventory    Write a private JSON report for a laptop move"
 	@echo "  chrome-bookmarks       Render local_bookmarks.yml as one bookmarks file per Chrome profile"
@@ -755,6 +756,11 @@ logins: guard-not-root
 
 relogin: guard-not-root
 	"$$HOME/.local/bin/relogin"
+
+# Only what an agent cannot do: pending chunks that need root or a key touch, logins that need a browser or SSO.
+owner-todo: guard-not-root
+	@owner_py=$(STATE_ANY_PYTHON) || { printf '%s\n' 'ERROR: owner-todo needs Python 3' >&2; exit 2; }; \
+	"$$owner_py" -I scripts/owner-todo.py $(if $(filter 1,$(JSON)),--json)
 
 # --- Vault ---
 
