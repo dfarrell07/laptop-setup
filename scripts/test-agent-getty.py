@@ -1068,7 +1068,7 @@ class AgentGettyTests(unittest.TestCase):
         done = self.out / 'redraw-done'
         done.unlink(missing_ok=True)
         draw = ('for i in $(seq 1 400); do printf "\\033[3A\\033[J\\342\\234\\224 Connected \\302\\267 acct\\r\\n'
-                'Capacity: 1/32\\r\\nspace to show QR code\\r\\n"; done; echo x > %s\n' % done)
+                'Capacity: 1/32\\r\\nspace to show QR code\\r\\n"; done; echo end-of-redraws; echo x > %s\n' % done)
         env, log = self.script_env('redraw', draw)
         proc = self.getty(env, 'run', 'claude-personal')
         self.addCleanup(self.reap, proc)
@@ -1076,9 +1076,12 @@ class AgentGettyTests(unittest.TestCase):
         logs = self.home / 'Library/Logs' if sys.platform == 'darwin' else self.out / 'state-redraw/agent-getty'
         daemon_log = logs / 'agent-getty-claude-personal-daemon.log'
         self.assertTrue(wait_for(done.exists, timeout=20))
-        time.sleep(1)
+        # the filter reads a pipe: under load it can lag the writer, so wait for the last line, not a fixed second
+        self.assertTrue(wait_for(lambda: daemon_log.exists() and 'end-of-redraws' in daemon_log.read_text(errors='replace'),
+                                 timeout=30), 'the log never got the last line')
         text = daemon_log.read_text(errors='replace')
-        self.assertEqual(text.count('Capacity: 1/32'), 1, text[:500])
+        # 400 redraws leave the first frame and the last one, which the filter writes once a different line follows
+        self.assertEqual(text.count('Capacity: 1/32'), 2, text[:500])
         self.assertLess(daemon_log.stat().st_size, 2000)
 
     def stale_env(self, fake, prompt='true\n'):
