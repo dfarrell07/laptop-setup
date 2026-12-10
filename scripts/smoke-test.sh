@@ -2013,7 +2013,8 @@ unset _ctf
 
 # Agent temp root on disk, aged by agent-tmp-clean (agents chunk: roles/claude/tasks/agent_tmp.yml; docs/agent-config.md
 # § "Agent temp space"). Disk is not cleared at boot: warn before it or the RAM-backed /tmp fills up.
-if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
+# Skipped when --only leaves it out: the du walks every agent worktree and took 12 minutes under load.
+if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY && [[ -z "${ONLY:-}" || "${ONLY:-}" == *",agent-tmp,"* ]]; then
   _at="$HOME/tmp/t" _at_msg=() _at_kb=0
   if [[ "$EUID" -eq 0 ]]; then
     record "agent-tmp" "SKIP" "the user's timers and LaunchAgents are not root's; re-run: make smoke-test-user"
