@@ -2106,6 +2106,10 @@ class ChunkVerifyTests(unittest.TestCase):
             self.assertEqual(run(key, mounted='UUID=bd7a', types='crypt part disk'), 'luks-no-keyfile PASS')
             self.assertIn('no keyfile device suffix', run('rd.luks.key=/etc/luks.key'))
             self.assertEqual(run('rd.luks.key=/k:/dev/sdz1'), 'luks-no-keyfile PASS')
+            # lsblk still writing when the match is found must not turn an encrypted volume into a FAIL (SIGPIPE
+            # under pipefail): this was a load-dependent flake.
+            self.stub(bindir, 'lsblk', 'echo crypt\nsleep 0.3\necho part\necho disk\n')
+            self.assertEqual(run(key, mounted='UUID=bd7a'), 'luks-no-keyfile PASS')
 
 
 class BrowserCheckTests(unittest.TestCase):
