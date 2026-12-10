@@ -67,7 +67,7 @@ class PrLandTests(unittest.TestCase):
                                  pr(state='MERGED', sha='abc123')])
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(done.stdout.splitlines()[-1], 'MERGED o/r#7 abc123')
-        self.assertIn('pr merge 7 --rebase --repo o/r', calls)
+        self.assertIn('pr merge 7 --rebase --match-head-commit h1 --repo o/r', calls)
 
     def test_it_waits_for_pending_checks(self):
         done, calls = self.land([pr(rollup=[run_check('a', status='IN_PROGRESS', conclusion='')]),
@@ -92,7 +92,8 @@ class PrLandTests(unittest.TestCase):
 
     def test_reruns_run_out(self):
         bad = pr(rollup=[run_check('Molecule (macOS)', conclusion='TIMED_OUT', run='9')])
-        done, calls = self.land([bad], '--reruns', '2')
+        running = pr(rollup=[run_check('Molecule (macOS)', status='IN_PROGRESS', conclusion='', run='9')])
+        done, calls = self.land([bad, running, bad, running, bad], '--reruns', '2')
         self.assertEqual(done.returncode, 1)
         self.assertEqual(sum(call.startswith('run rerun') for call in calls), 2)
         self.assertFalse(self.merged(calls))
@@ -127,6 +128,32 @@ class PrLandTests(unittest.TestCase):
         done, _ = self.land([pr(rollup=[run_check('a')])], merge_rc=1)
         self.assertEqual(done.returncode, 1)
         self.assertIn('merge refused', done.stdout)
+
+    def test_an_empty_rollup_is_not_green(self):
+        done, calls = self.land([pr(rollup=[]), pr(rollup=[run_check('a')]), pr(state='MERGED', sha='s3')])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn('pr merge', ' '.join(calls[:1]))
+        self.assertEqual(calls.count('pr view 7 --json state,mergeable,headRefOid,statusCheckRollup,mergeCommit --repo o/r'), 3)
+
+    def test_unknown_mergeability_waits(self):
+        done, calls = self.land([pr(mergeable='UNKNOWN', rollup=[run_check('a')]), pr(rollup=[run_check('a')]),
+                                 pr(state='MERGED', sha='s4')])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(calls[0].split()[1], 'view')
+        self.assertEqual(calls[1].split()[1], 'view')
+
+    def test_a_stale_failure_after_a_rerun_does_not_use_up_the_reruns(self):
+        bad = pr(rollup=[run_check('Repository Guards', conclusion='FAILURE', run='5')])
+        done, calls = self.land([bad, bad, bad, pr(rollup=[run_check('Repository Guards')]),
+                                 pr(state='MERGED', sha='s5')])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(sum(call.startswith('run rerun') for call in calls), 1)
+
+    def test_a_hard_failure_does_not_wait_for_pending_checks(self):
+        done, calls = self.land([pr(rollup=[run_check('Node Lint', conclusion='FAILURE'),
+                                            run_check('Molecule (macOS)', status='IN_PROGRESS', conclusion='')])])
+        self.assertEqual(done.returncode, 1)
+        self.assertFalse(self.merged(calls))
 
     def test_commit_statuses_count_too(self):
         status = {'context': 'ci/legacy', 'state': 'FAILURE', 'targetUrl': ''}

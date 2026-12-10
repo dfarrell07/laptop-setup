@@ -62,6 +62,7 @@ def land(args, say=print, sleep=time.sleep, clock=time.monotonic):
     repo, number = args.repo, args.number
     deadline = clock() + args.timeout
     reruns = {}
+    awaiting_reset, stale = False, 0
     while True:
         data = view(number, repo)
         if data['state'] == 'MERGED':
@@ -74,29 +75,46 @@ def land(args, say=print, sleep=time.sleep, clock=time.monotonic):
             return 2
         rolled = checks(data)
         pending = [name for name, wait, _, _ in rolled if wait]
+        if not rolled:
+            pending = ['(no checks reported yet)']  # right after a push the rollup is empty for a while
+        elif data.get('mergeable') == 'UNKNOWN':
+            pending = ['(mergeability still computed)']
+        if pending:
+            awaiting_reset = False  # a rerun shows up as pending: the stale failure is gone
+        bad = [(name, run) for name, _, failed, run in rolled if failed and not AGGREGATE.search(name)]
+        flaky = all(re.search(args.rerun_re, name) and run for name, run in bad)
+        if bad and not flaky:  # a hard failure does not wait for the rest
+            say(f'failed: {", ".join(name for name, _ in bad)} (not a flaky job: fix it)')
+            return 1
         if pending:
             if clock() >= deadline:
                 say(f'timed out waiting for: {", ".join(pending)}')
                 return 3
             sleep(args.poll)
             continue
-        bad = [(name, run) for name, _, failed, run in rolled if failed and not AGGREGATE.search(name)]
         if bad:
             head = data['headRefOid']
-            flaky = all(re.search(args.rerun_re, name) and run for name, run in bad)
-            if not flaky or reruns.get(head, 0) >= args.reruns:
-                say(f'failed: {", ".join(name for name, _ in bad)}' + ('' if flaky else ' (not a flaky job: fix it)'))
+            if awaiting_reset and stale < 5:  # right after a rerun the old failure can still be shown
+                stale += 1
+                sleep(args.poll)
+                continue
+            if reruns.get(head, 0) >= args.reruns:
+                say(f'failed after {args.reruns} reruns: {", ".join(name for name, _ in bad)}')
                 return 1
             reruns[head] = reruns.get(head, 0) + 1
+            awaiting_reset, stale = True, 0
             for run in sorted({run for _, run in bad}):
                 say(f'rerunning the failed jobs of run {run} (try {reruns[head]} of {args.reruns})')
-                gh(['run', 'rerun', run, '--failed'], repo)
-            sleep(args.poll)  # the rerun resets the checks a moment later
+                done = gh(['run', 'rerun', run, '--failed'], repo, check=False)
+                if done.returncode:  # e.g. the run is already running again: keep watching
+                    say(f'rerun not accepted: {(done.stderr or done.stdout).strip()}')
+            sleep(args.poll)
             continue
         if args.no_merge:
             say(f'#{number}: all checks passed')
             return 0
-        done = gh(['pr', 'merge', str(number), '--rebase'], repo, check=False)
+        # --match-head-commit: a push after the last look is not merged untested
+        done = gh(['pr', 'merge', str(number), '--rebase', '--match-head-commit', data['headRefOid']], repo, check=False)
         if done.returncode:
             say(f'merge refused: {(done.stderr or done.stdout).strip()}')
             return 1
@@ -105,7 +123,7 @@ def land(args, say=print, sleep=time.sleep, clock=time.monotonic):
             if data['state'] == 'MERGED' and (data.get('mergeCommit') or {}).get('oid'):
                 return finish(data, repo, number, say)
             sleep(min(args.poll, 3))
-        say(f'#{number}: merged, the sha is not reported yet')
+        say(f'MERGED {repo or "this repo"}#{number} unknown')
         return 0
 
 
@@ -127,7 +145,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         return land(args)
-    except RuntimeError as error:
+    except (RuntimeError, OSError, ValueError) as error:
         print(f'pr-land: {error}', file=sys.stderr)
         return 1
 
