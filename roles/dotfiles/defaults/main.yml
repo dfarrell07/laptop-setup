@@ -137,3 +137,12 @@ codex_personal2_config_dir: "{{ ansible_facts['user_dir'] }}/.codex-personal2"  
 # Health records repository: where its `make backup` writes without TO= (HEALTH_BACKUP_DIR in zshrc), e.g.
 # ~/drive/owner/health so the Drive sync pushes the ciphertext off the machine; created 0700. Empty: not set.
 dotfiles_health_backup_dir: ""
+
+# Opt-in unattended applies (docs/auto-updates.md, roles/dotfiles/tasks/auto_apply.yml): every 4 hours a user timer
+# (launchd agent on macOS) fast-forwards the main checkout to origin/main with make pull and applies, with NOKEY=1
+# NOSUDO=1, each chunk here that make state reports DIRTY or PENDING, then verifies it. It runs code merged to main
+# without a person at the machine, so it stays off unless set. Chunks: any of dotfiles, agents, desktop, packages and
+# distrobox (never sys_*, ssh_* or repos). auto_apply_checkout: '' is the main worktree of the checkout that applies.
+auto_apply_enabled: false
+auto_apply_chunks: [dotfiles, agents, desktop]
+auto_apply_checkout: ''

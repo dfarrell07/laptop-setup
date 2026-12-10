@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Every 4 hours: pull laptop-setup main and apply its low-risk chunks (opt-in)
+
+[Timer]
+# Half past, away from the hourly agent instruction sync; the random delay spreads runs further
+OnCalendar=*-*-* 00/4:30:00
+RandomizedDelaySec=30min
+# A run missed while suspended or off starts at resume or boot
+Persistent=true
+
+[Install]
+WantedBy=timers.target

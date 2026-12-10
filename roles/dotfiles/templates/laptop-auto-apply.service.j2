@@ -1,0 +1,15 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Pull laptop-setup main and apply its low-risk chunks without sudo or the vault key (opt-in)
+
+[Service]
+Type=oneshot
+Environment="PATH=%h/.local/bin:%h/.npm-global/bin:%h/go/bin:%h/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+ExecStart=%h/.local/bin/laptop-auto-apply
+StandardInput=null
+UMask=0077
+Nice=15
+IOSchedulingClass=idle
+# Each apply has its own one-hour limit; this bounds a run of several
+TimeoutStartSec=4h
+SyslogIdentifier=laptop-auto-apply

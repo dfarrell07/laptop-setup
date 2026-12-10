@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- {{ ansible_managed }} -->
+<!-- Every 4 hours: pull laptop-setup main and apply its low-risk chunks (opt-in), the macOS counterpart of
+     laptop-auto-apply.timer. Not at load: the apply that installs it is still running then. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.laptop-setup.auto-apply</string>
+  <!-- The wrapper keeps the log's last 2000 lines, then runs the script appending to it -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>/usr/bin/tail -n 2000 "$1" &gt; "$1.tmp" 2&gt;/dev/null &amp;&amp; /bin/mv -f "$1.tmp" "$1"; /bin/rm -f "$1.tmp"; exec "$2" &gt;&gt; "$1" 2&gt;&amp;1</string>
+    <string>laptop-auto-apply</string>
+    <string>{{ ansible_facts['user_dir'] | e }}/.local/state/log/laptop-auto-apply.log</string>
+    <string>{{ ansible_facts['user_dir'] | e }}/.local/bin/laptop-auto-apply</string>
+  </array>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>StartInterval</key>
+  <integer>14400</integer>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- GNU make and coreutils (timeout) first, as the dotfiles shell has them -->
+    <key>PATH</key>
+    <string>{{ dotfiles_homebrew_prefix | e }}/opt/make/libexec/gnubin:{{ dotfiles_homebrew_prefix | e }}/opt/coreutils/libexec/gnubin:{{ ansible_facts['user_dir'] | e }}/.local/bin:{{ ansible_facts['user_dir'] | e }}/.npm-global/bin:{{ ansible_facts['user_dir'] | e }}/go/bin:{{ dotfiles_homebrew_prefix | e }}/bin:{{ dotfiles_homebrew_prefix | e }}/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StandardInPath</key>
+  <string>/dev/null</string>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>Nice</key>
+  <integer>15</integer>
+  <key>LowPriorityIO</key>
+  <true/>
+</dict>
+</plist>

@@ -746,6 +746,12 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   Shared AI working agreements: roles/common/files/agent-baseline.md (managed CLAUDE.md, AGENTS.md, GEMINI.md)
 #   agent_config_sync_enabled: true              — hourly sync of those files from laptop-setup main (docs/auto-updates.md)
 #   agent_config_sync_url / agent_config_sync_branch — default https://github.com/<dotfiles_github_user>/laptop-setup, main
+#   auto_apply_enabled: false                    (roles/dotfiles/defaults) — every 4 hours make pull in the main checkout,
+#     then make apply NOKEY=1 NOSUDO=1 and make verify for each auto_apply_chunks chunk make state reports DIRTY or
+#     PENDING; runs code merged to main unattended, so opt-in (docs/auto-updates.md); skips a checkout off main or
+#     with local changes. Takes effect with make apply CHUNK=dotfiles NOSUDO=1
+#   auto_apply_chunks: [dotfiles, agents, desktop]  — any of dotfiles, agents, desktop, packages, distrobox
+#   auto_apply_checkout: ''                      — '' = the main worktree of the checkout that applies
 #   agents_browser_cli_enabled: true             (roles/claude/defaults) — playwright-cli, every agent's browser tool: the
 #     pinned npm @playwright/cli (not auto-updated) behind a policy wrapper, headless installed Chrome, public pages and
 #     test accounts only; off removes it. Claude in Chrome stays opt-in per session either way (docs/chrome.md)
