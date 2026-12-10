@@ -768,7 +768,7 @@ class SmokeTests(unittest.TestCase):
 
             def run(linux=True, uid0=False, container='', system_only='false', **env):
                 values = dict(DU_KB='1024', DF_FREE_KB=str(500 * 1048576), DF_USE='35', DF_INODE='40', TIMER_RC='0',
-                              LAUNCH_RC='0')
+                              LAUNCH_RC='0', ONLY='')
                 values.update(env)
                 prelude = (f'record() {{ printf "%s %s %s\\n" "$1" "$2" "${{3:-}}"; }}; IS_LINUX={str(linux).lower()}; '
                            f'CONTAINER={container}; SYSTEM_ONLY={system_only}; ' + ('FAKE_EUID=0; ' if uid0 else ''))
@@ -798,6 +798,9 @@ class SmokeTests(unittest.TestCase):
             self.assertEqual(run(uid0=True).split()[1], 'SKIP')
             self.assertEqual(run(container='dev'), '')
             self.assertEqual(run(system_only='true'), '')
+            # --only leaves the size walk out unless it names agent-tmp
+            self.assertEqual(run(ONLY=',other,'), '')
+            self.assertEqual(run(ONLY=',agent-tmp,').split()[1], 'PASS')
 
     def test_macos_remote_access_needs_the_key_policy_and_mosh_firewall_rule(self):
         """Remote Login never counts as fine without the key-only policy; it waits for authorized_keys."""
