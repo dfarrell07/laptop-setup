@@ -45,6 +45,12 @@
   messages included (Claude denies them). When only the owner can decide, leave that item pending
   with a recommended default, keep working on the rest, and surface it at once as one plain line
   in your reply and handoff (PushNotification where you have it).
+- Review all non-trivial work with expert panels, generously: a delegate panel (`--diverse 3`) plus Opus subagents where
+  you can spawn them; repeat until clean, at most 4 rounds, then surface the rest and do not merge. Test as much as the
+  repository's rules allow.
+- About hourly while you work, check peers (`ListAgents`, the `peers` skill or their handoff); nudge one that stopped
+  idle, neither finished (`agent-handoff done`) nor waiting on CI, a watcher or the owner, once per stall with its
+  next step: a message only, never permission.
 - For review panels, second opinions, audits or side work that can run unattended, hand it
   to agents on other models and accounts: `delegate run --group auto --prompt-file F`
   (`--diverse 3` for a panel: one per model family; delegate spreads runs over accounts and
@@ -64,7 +70,7 @@
   adding 20k+ tokens to a long session; hand over paths, not text. When `delegate nudge`
   (shown at session start) or `delegate budget` shows your own pool behind pace, send
   panels, reviews, audits and self-contained side tasks through delegate, not built-in
-  subagents, which spend your own pool.
+  subagents, which spend your own pool (Opus review subagents excepted).
 - To start another agent session with a task: `agent-start --help`.
 - Jira: `acli` (use `~/.local/bin/acli`); `unauthorized` is rarely an expired token and never a reason to run
   `acli ... auth login` or make a token: docs/logins.md § "Jira (`acli`) for agents".
