@@ -16,6 +16,14 @@
       packages or distrobox (distrobox not on macOS; no sys_*, ssh_* or repos chunk runs unattended), and
       auto_apply_checkout '' or an absolute path.
 
+# Both turning it on and off call `systemctl --user` only with a manager to call: without one the units are
+# linked and removed as files
+- name: Check for a running systemd user manager for the unattended apply
+  ansible.builtin.stat:
+    path: "/run/user/{{ ansible_facts['user_uid'] | default('none') }}/systemd/private"
+  register: _auto_apply_user_manager
+  when: is_linux
+
 - name: Unattended applies of main's low-risk chunks
   when: auto_apply_enabled | bool
   vars:
@@ -83,12 +91,6 @@
       register: _auto_apply_units
       when: is_linux
 
-    - name: Check for a running systemd user manager for the unattended apply
-      ansible.builtin.stat:
-        path: "/run/user/{{ ansible_facts['user_uid'] | default('none') }}/systemd/private"
-      register: _auto_apply_user_manager
-      when: is_linux
-
     - name: Enable the unattended apply timer
       ansible.builtin.systemd_service:
         name: laptop-auto-apply.timer
@@ -147,7 +149,7 @@
         enabled: false
         state: stopped
       failed_when: false
-      when: is_linux and _auto_apply_installed.stat.exists
+      when: is_linux and _auto_apply_installed.stat.exists and _auto_apply_user_manager.stat.exists
 
     - name: Unload the unattended apply LaunchAgent  # noqa: command-instead-of-module
       ansible.builtin.command:
@@ -181,4 +183,4 @@
         scope: user
         daemon_reload: true
       failed_when: false
-      when: is_linux and _auto_apply_installed.stat.exists
+      when: is_linux and _auto_apply_installed.stat.exists and _auto_apply_user_manager.stat.exists
