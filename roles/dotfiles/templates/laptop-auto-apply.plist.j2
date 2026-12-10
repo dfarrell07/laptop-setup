@@ -19,6 +19,9 @@
   </array>
   <key>RunAtLoad</key>
   <false/>
+  <!-- longer than the job's 30 s stop grace, so its trap records the status and frees the lock before launchd kills it -->
+  <key>ExitTimeOut</key>
+  <integer>75</integer>
   <key>StartInterval</key>
   <integer>14400</integer>
   <key>EnvironmentVariables</key>
