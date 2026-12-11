@@ -309,8 +309,8 @@ class ClaudePrivacyTests(unittest.TestCase):
                 artifacts = set(defaults['claude_artifact_tools'])
                 self.assertEqual(artifacts & set(rendered['permissions']['deny']),
                                  set() if theirs or on else artifacts, (home, extra))
-                denied = {'ReportFindings', 'ScheduleWakeup'} & set(rendered['permissions']['deny'])
-                self.assertEqual(len(denied), 0 if theirs or on else 2, (home, extra))
+                denied = {'ReportFindings', 'ScheduleWakeup', 'AskUserQuestion'} & set(rendered['permissions']['deny'])
+                self.assertEqual(len(denied), 0 if theirs or on else 3, (home, extra))
                 # Riding out network outages: every home but the second person's, unless switched off. The watchdog
                 # lifts the 15-retry cap, so its overload and usage-limit waits must stay bounded.
                 retries = {key: value for key, value in rendered['env'].items()

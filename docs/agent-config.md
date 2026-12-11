@@ -115,8 +115,11 @@ on "Push, PR, merge?" for nine hours on a push the standing rules already covere
 - Not covered, by design or for now: `ExitPlanMode` (explicit plan approval stays), MCP elicitation dialogs (their own
   `Elicitation` event; none of the configured servers asks), and Claude Code's own permission prompts (bypass mode
   answers them; the removal-check prompts have their own guard, `file-heredoc-guard.py`).
-- To allow the dialog again, drop the `ask-guard.py` entry from a home's `settings.json` and remove the hook from
-  `settings-policy.json.j2`; there is no toggle, since a stale entry would outlive one.
+- The default, work and manager homes also deny the tool (`claude_unused_tools`), so its definition is not reread on
+  every turn; the hook still covers the other homes.
+- To allow the dialog again, take it out of `claude_unused_tools` and apply, drop the `ask-guard.py` entry from a
+  home's `settings.json` and remove the hook from `settings-policy.json.j2`; the hook has no toggle, since a stale
+  entry would outlive one.
 
 ## Agent temp space
 
@@ -340,8 +343,8 @@ more often.
   report watches it.
 - **Subagents.** `CLAUDE_CODE_SUBAGENT_MODEL` (`claude_subagent_model`, `sonnet`) runs subagents that name no model on
   Sonnet; an explicit `model` still wins, and forks keep the session's model. The instructions ask for haiku for
-  lookups, sonnet for routine work. Sonnet sessions name opus only when asked or after a sonnet or delegate
-  pass fell short: 12 of 22 subagent calls ran opus and cost 15% of three days' spend (December 2026).
+  lookups, sonnet for tests and implementation chunks, and opus for any review and for judgment work in an opus
+  session.
 
 ## Network outages
 
