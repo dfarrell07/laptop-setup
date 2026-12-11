@@ -147,7 +147,8 @@ def session_start(hook):
     cut = len(text) > LIMIT
     scope = f"session {owner[0]!r}" if owner else "this checkout"
     print(f"Handoff for {scope} ({p}), written by the agent before the context was reset; continue from it "
-          f"and keep it current:\n\n{text[:LIMIT]}" + ("\n\n[cut: read the file for the rest]" if cut else ""))
+          f"and keep it current:\n\n{text[:LIMIT]}" + (f"\n\n[cut at {LIMIT} of {len(text)} characters: read the file for the rest, "
+                                    "then trim it to a page]" if cut else ""))
 
 
 def checkout_root(cwd):
@@ -412,12 +413,12 @@ def stale_settings_candidate(hook):
     if stamp is None or not isinstance(session, str) or not SESSION_ID.fullmatch(session):
         return None
     text, applied_at = stamp
-    marker_key = hashlib.sha256(f"{session}\0{text}".encode()).hexdigest()
-    marker = DIR / f"stale-settings-{marker_key}.shown"
-    if marker.exists():
-        return None
     started = claude_start_time(session)
-    return (text, marker) if started is not None and started < applied_at else None
+    if started is None or started >= applied_at:
+        return None
+    # Once per process, however many applies follow; a restart under the same id (--continue) can be told again.
+    marker = DIR / f"stale-settings-{hashlib.sha256(f'{session}\0{started}'.encode()).hexdigest()}.shown"
+    return None if marker.exists() else (text, marker)
 
 
 def standing_hold(hook, p):

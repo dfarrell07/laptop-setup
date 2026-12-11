@@ -269,6 +269,19 @@ class AgentHandoffTests(unittest.TestCase):
         self.assertIn('--continue', out)
         self.assertEqual(self.stop(self.transcript(300000, '2000-01-01T00:00:00Z')), '')
 
+    def test_stop_does_not_repeat_the_notice_for_a_later_apply(self):
+        out, _ = self.stale_settings_stop(300000, '2025-01-02T03:04:05Z')
+        self.assertIn('agent settings were applied', out)
+        out, _ = self.stale_settings_stop(300000, '2025-01-02T07:04:05Z')  # the next timed apply, same session
+        self.assertEqual(out, '')
+
+    def test_stop_notifies_again_after_a_restart_that_a_later_apply_made_stale(self):
+        out, _ = self.stale_settings_stop(300000, '2025-01-02T03:04:05Z')
+        self.assertIn('agent settings were applied', out)
+        self.env['LAPTOP_SETUP_TEST_CLAUDE_START_TIME'] = '2025-01-02T05:00:00Z'  # restarted with --continue
+        self.applied_stamp({'time': '2025-01-02T07:04:05Z'})
+        self.assertIn('agent settings were applied', self.stop(self.transcript(300000, '2000-01-01T00:00:00Z')))
+
     def test_stop_omits_stale_settings_notice_when_stamp_is_not_newer_or_usable(self):
         cases = [
             ('2024-12-31T23:59:59Z',),
@@ -418,7 +431,8 @@ class AgentHandoffTests(unittest.TestCase):
         Path(self.run_it('path').stdout.strip()).write_text('x' * 20000)
         out = self.hook('compact', self.repo)
         self.assertLess(len(out.stdout), 9000)
-        self.assertIn('[cut:', out.stdout)
+        self.assertIn('[cut at 8000 of 20000 characters', out.stdout)
+        self.assertIn('trim it to a page', out.stdout)
         bad = self.run_it('session-start', stdin='not json')
         self.assertEqual((bad.returncode, bad.stdout), (0, ''))
 
