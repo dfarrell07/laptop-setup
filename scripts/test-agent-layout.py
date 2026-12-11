@@ -220,6 +220,15 @@ class PlacementTests(unittest.TestCase):
         # two columns fill 1600 px at 700 each: the next one stacks under the shortest, the rightmost on a tie
         m = model(Tree(1600).workspace("1:x", (5, 1), (6, 1)).workspace("2", (9, 1)), kinds)
         self.assertEqual(al.placement(m, 9, "1:x", CONFIG), ("stack", 6, 6))
+        # a first agent on its own keeps its column while another can take the stack, wherever it sits in the row
+        m = model(Tree(1600).workspace("1:x", (6, 1), (5, 1)).workspace("2", (9, 1)), kinds)
+        self.assertEqual(al.placement(m, 9, "1:x", CONFIG), ("stack", 6, 6))
+        # alone inside a split counts too: Sway keeps the wrapper when the agent stacked under it closes
+        m = model(Tree(1600).workspace("1:x", (6, 1), ["splitv", [(5, 1)]]).workspace("2", (9, 1)), kinds)
+        self.assertEqual(al.placement(m, 9, "1:x", CONFIG), ("stack", 6, 6))
+        # ... and takes it when there is no other: one column fits and it is the first agent's
+        m = model(Tree(700).workspace("1:x", (5, 1)).workspace("2", (9, 1)), kinds)
+        self.assertEqual(al.placement(m, 9, "1:x", CONFIG), ("stack", 5, 5))
         # never into the tab group (that nests three deep): the next plain column takes it
         m = model(Tree(1600).workspace("1:x", ["tabbed", [(5, 1), (8, 1)]], ["splitv", [(6, 1), (7, 1)]])
                   .workspace("2", (9, 1)), {**kinds, 8: ("shell", None)})
@@ -993,7 +1002,7 @@ class HeadlessSwayTests(unittest.TestCase):
         wid = self.window("A4", "alpha")
         self.layout.place_agent(wid)
         self.assertEqual(self.visible(), ["1:alpha"])  # it had focus, so focus followed it
-        self.assertEqual(self.shape()["1:alpha"], [("splitv", ["A1", "A4"]), ("splitv", ["A2", "A3"])])
+        self.assertEqual(self.shape()["1:alpha"], ["A1", ("splitv", ["A2", "A3", "A4"])])
 
     def test_stacking_never_nests_into_the_tab_group_and_never_hides_an_agent(self):
         self.msg("workspace number 1")
