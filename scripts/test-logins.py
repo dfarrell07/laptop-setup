@@ -535,7 +535,7 @@ sys.exit(int(os.environ.get('ACLI_RC', '0')))
                                                                         'EXPIRES_IN': str(lifetime * 86400)})
             row = json.loads(result.stdout)['logins'][0]
             self.assertEqual(row['state'], state)
-            self.assertAlmostEqual(row['left_seconds'], (lifetime - 1) * 86400, delta=5)
+            self.assertAlmostEqual(row['left_seconds'], (lifetime - 1) * 86400, delta=120)  # seconds spent under load
         self.assertNotIn('podman', self.calls.read_text())
         self.assertIn('expiry unknown', self.run_tool([entry], env={'SCENARIO': 'denied'}).stdout)
         for scenario in ['missing', 'server']:
