@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Claude Code PreToolUse hook: stop Bash commands that would make Claude Code ask a person.
 
-It denies two shapes, each with the rewrite to use, so the agent retries instead of someone being asked.
+It denies three shapes, each with the rewrite to use, so the agent retries instead of someone being asked.
 
 Claude Code's built-in removal check parses every Bash command, heredoc bodies included, and asks a person when it
 cannot be sure it read the command the way the shell will. Bypass mode and permission rules cannot answer that ask.
@@ -14,6 +14,13 @@ and heredoc bodies, quoted text or comments that merely mention such a command p
 The second shape is a path with a glob before `..` (`a/*/../b`). The shell expands it before the file is opened, so
 Claude Code cannot check it against the read deny rules and asks, even for a read-only command in bypass mode
 (reproduced on 2.1.340).
+
+The third is make's `$$(` or `$${` anywhere in the command, whatever runs it. The removal check misreads either one in a
+heredoc that feeds a program (`python3 - <<'EOF'`), a here-string, `python3 -c '...'` or a `printf` format, and asks
+(reproduced on 2.1.333 to 2.1.345; with a heredoc, only when quoted text follows it). A background subagent waited 87
+minutes on one. To a shell, `$$` is the process ID, so `$$(` and `$${` are almost never meant there: the rewrite is a
+scratchpad file written with the Write tool and run, or the Grep tool to search for them. A plain `$(`, `${` or `$$VAR`
+passes.
 """
 import json
 import os
@@ -36,6 +43,12 @@ NOT_A_FILE = re.compile(r'^/dev/(?:null|stdout|stderr|fd/\d+|tty)$')
 REASON = ('Write this file with the Write tool, not a Bash heredoc: Claude Code\'s removal check misreads some heredoc '
           'bodies (make\'s $$( for one) and then asks a person, even in bypass mode. Run the rest of the command '
           'separately once the file exists.')
+MAKE_DOLLAR = re.compile(r'\$\$[({]')
+MAKE_REASON = ('Keep make\'s $$( and $${ out of Bash commands: Claude Code\'s removal check misreads them in heredoc '
+               'bodies and quoted text and asks a person, even in bypass mode. Write the program or text to a '
+               'scratchpad file with the Write tool and run that file (python3 -I FILE, bash FILE); for a commit '
+               'or PR message, pass the file (git commit -F FILE, gh ... --body-file FILE); to change a Makefile, '
+               'use the Edit tool; to search for them, use the Grep tool.')
 SHELL_WORD = re.compile(r'[^\s;&|<>()`]+')
 PARAMETER = re.compile(r'\$\{[^{}]*\}')  # the * of ${0%/*} and the [0] of ${a[0]} glob no path
 GLOB = re.compile(r'[*?\[]')
@@ -222,7 +235,12 @@ def main():
     command = tool_input.get('command') if isinstance(tool_input, dict) else None
     if not isinstance(command, str):
         return 0
-    reason = REASON if file_heredoc(command) else GLOB_REASON if glob_before_dotdot(command) else None
+    if file_heredoc(command):
+        reason = REASON
+    elif MAKE_DOLLAR.search(command):
+        reason = MAKE_REASON
+    else:
+        reason = GLOB_REASON if glob_before_dotdot(command) else None
     if reason:
         json.dump({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
                                           'permissionDecisionReason': reason}}, sys.stdout)

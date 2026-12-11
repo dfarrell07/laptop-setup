@@ -27,6 +27,25 @@ GLOB_INCIDENT = ("cd ~/src/mac-clones && sed -n '2330p' e2e.log | grep -oE '\"st
                  "grep -nE 'failed_when|lookup' chk/ansible/molecule/*/../../roles/sim/tasks/vpc_rules.yml | head")
 
 
+# A background subagent's command that waited 87 minutes on a removal-check prompt in bypass mode (2026-12-11),
+# shortened: make's $$( in the body of a heredoc that feeds python3, with quoted text after the heredoc.
+MAKE_INCIDENT = r"""cd ~/src/clones/fix && python3 -I - <<'EOF'
+def sub(path, old, new):
+    s=open(path).read(); assert s.count(old)==1,(path,old); open(path,'w').write(s.replace(old,new))
+sub("rules.mk",'ANSIBLE_HOME="$$(mktemp -d)" python3 test/run.py','python3 test/run.py')
+EOF
+awk 'length>120' test/run.py | grep -c ANSIBLE_HOME; python3 test/run.py 2>&1 | tail -8"""
+
+# The same subagent's previous command, which ran without a prompt: no $$( or $${ in it.
+MAKE_INCIDENT_BEFORE = r"""cd ~/src/clones/fix && python3 -I - <<'EOF'
+import re
+def sub(path, old, new):
+    s=open(path).read(); assert s.count(old)==1,(path,old); open(path,'w').write(s.replace(old,new))
+sub("test/run.py",'''    "a": [" neighbor 10.44.44.1"]}''','''    "a": [" neighbor 10.44.44.1", " x"]}''')
+EOF
+grep -n "DX mode" plan.md | head -3; awk 'length>120' test/run.py | head -3"""
+
+
 def decide(command, tool='Bash', says='Write tool'):
     result = subprocess.run([sys.executable, '-I', str(HOOK)], input=json.dumps(
         {'hook_event_name': 'PreToolUse', 'tool_name': tool, 'tool_input': {'command': command}}),
@@ -138,6 +157,36 @@ class FileHeredocGuardTests(unittest.TestCase):
                         "git commit -F - <<'EOF'\nline\r\nEOF\r\ncat > f <<X\nEOF",
                         "python3 - <<'EOF'\nx = 1\x0cEOF\ncat > f <<X\ny\nX\nEOF",
                         "git commit -F - <<E\"OF\"\ncat > f <<X\nEOF"]:
+            with self.subTest(command=command[:40]):
+                self.assertEqual(decide(command), 'pass')
+
+    def test_make_dollar_is_denied_whatever_runs_it(self):
+        # Each of these raised the removal-check prompt on 2.1.345 in bypass mode, except the last three, kept as
+        # cheap shapes of the same text
+        for command in [MAKE_INCIDENT,
+                        "python3 -I - <<'EOF'\ns = 'X=$${HOME}'\nEOF\nawk 'length>1' /dev/null",
+                        "python3 -I - <<< 's=\"$$(x)\"; print(s)' | awk 'length>1'",
+                        "python3 -I -c 'print(\"$$(x)\")' | awk 'length>1'",
+                        "printf '%s $$(b)' x | wc -c",
+                        "echo 'a $$(b)' | awk 'length>1'",
+                        "echo 'a $${HOME}' | awk 'length>1'",
+                        "bash -s <<'EOF'\nd=$$(date)\nEOF",
+                        "ssh host sh -s <<'EOF'\necho $${X}\nEOF",
+                        'git commit -F - <<"EOF"\nEscape it as $$(VAR)\nEOF']:
+            with self.subTest(command=command[:40]):
+                self.assertEqual(decide(command, says="Keep make's $$("), 'deny')
+
+    def test_file_heredoc_with_make_dollar_names_the_write_tool(self):
+        self.assertEqual(decide(INCIDENT, says='not a Bash heredoc'), 'deny')  # the file-heredoc reason wins
+
+    def test_other_dollars_pass(self):
+        for command in [MAKE_INCIDENT_BEFORE,
+                        "python3 -I - <<'EOF'\ns = 'X=\"$(date)\"'\nEOF\nawk 'length>1' /dev/null",
+                        "python3 -I - <<'EOF'\ns = 'X=`date`'\nEOF\nawk 'length>1' /dev/null",
+                        "echo 'a $$HOME' | awk 'length>1'",
+                        'echo "pid $$ at $(date) in ${HOME}"',
+                        "grep -n '\\$\\$(' Makefile",
+                        'echo $((1 + 2))']:
             with self.subTest(command=command[:40]):
                 self.assertEqual(decide(command), 'pass')
 
