@@ -1,4 +1,10 @@
 ---
+- name: Check for a running systemd user manager for the agent instruction sync
+  ansible.builtin.stat:
+    path: "/run/user/{{ ansible_facts['user_uid'] | default('none') }}/systemd/private"
+  register: _agent_sync_user_manager
+  when: not (is_macos | default(false))
+
 # roles/common/tasks/agent_config_sync.yml — keeps the managed agent instruction files on laptop-setup's main between
 # applies (roles/common/files/agent-config-sync.sh). Each agents role includes it as its last task with:
 #   _agent_sync_role: claude | codex | antigravity
@@ -149,12 +155,6 @@
       register: _agent_sync_units
       when: not (is_macos | default(false))
 
-    - name: Check for a running systemd user manager
-      ansible.builtin.stat:
-        path: "/run/user/{{ ansible_facts['user_uid'] | default('none') }}/systemd/private"
-      register: _agent_sync_user_manager
-      when: not (is_macos | default(false))
-
     - name: Enable the hourly agent instruction sync timer
       ansible.builtin.systemd:
         name: laptop-agent-config-sync.timer
@@ -238,7 +238,10 @@
         enabled: false
         state: stopped
       failed_when: false
-      when: not (is_macos | default(false))
+      # Without a user manager there is nothing running to stop; removing the files below disables it
+      when:
+        - not (is_macos | default(false))
+        - _agent_sync_user_manager.stat.exists | default(false)
 
     - name: Unload the agent instruction sync launchd agent (macOS)  # noqa: command-instead-of-module
       ansible.builtin.command:
@@ -265,4 +268,6 @@
         scope: user
         daemon_reload: true
       failed_when: false
-      when: not (is_macos | default(false))
+      when:
+        - not (is_macos | default(false))
+        - _agent_sync_user_manager.stat.exists | default(false)

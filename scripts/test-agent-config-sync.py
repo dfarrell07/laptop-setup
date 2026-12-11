@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -243,6 +244,34 @@ class AgentConfigSyncTests(unittest.TestCase):
         self.set_applied('dirty')
         self.sync()
         self.assertTrue(self.status().startswith('stale '))
+
+    def turn_sync_off(self, user_uid):
+        """Apply with the sync turned off, over its installed units; return what systemctl was asked to do."""
+        stubs, log = self.dir / 'stubs', self.dir / 'systemctl.log'
+        stubs.mkdir()
+        # A temporary HOME does not keep `systemctl --user` off the real user manager: stub it, and point the
+        # session's bus and runtime directory at nothing in case the stub is ever not the one found
+        (stubs / 'systemctl').write_text(f'#!/bin/sh\necho "$*" >> {log}\n')
+        (stubs / 'systemctl').chmod(0o755)
+        units = self.home / '.config/systemd/user'
+        units.mkdir(parents=True)
+        (units / 'laptop-agent-config-sync.timer').write_text('[Timer]\n')
+        plays = self.plays(codex=False, antigravity=False, run_sync=True)
+        plays[0]['vars']['agent_config_sync_enabled'] = False
+        plays[0]['vars']['ansible_facts'] = dict(plays[0]['vars']['ansible_facts'], user_uid=user_uid)
+        nowhere = {'PATH': f'{stubs}:{os.environ["PATH"]}', 'XDG_RUNTIME_DIR': str(self.dir / 'no-runtime'),
+                   'DBUS_SESSION_BUS_ADDRESS': 'unix:path=' + str(self.dir / 'no-bus')}
+        with mock.patch.dict(os.environ, nowhere):
+            run_play(self.dir, plays)
+        self.assertFalse((units / 'laptop-agent-config-sync.timer').exists())
+        return log.read_text() if log.exists() else ''
+
+    def test_turning_the_sync_off_without_a_user_manager_leaves_systemd_alone(self):
+        self.assertEqual(self.turn_sync_off('none'), '')
+
+    @unittest.skipUnless(Path(f'/run/user/{os.getuid()}/systemd/private').exists(), 'needs a systemd user manager')
+    def test_turning_the_sync_off_stops_its_timer(self):
+        self.assertIn('laptop-agent-config-sync.timer', self.turn_sync_off(str(os.getuid())))
 
     def test_agents_turned_off_are_no_longer_synced(self):
         self.apply()
