@@ -419,7 +419,8 @@ def placement(model, wid, ws, config):
     ("ok",)                 already in an agent column there (manual arrangements stick)
     ("first",)              no agent there yet: move it in
     ("column", anchor)      a new column right of the last agent column (also when every column is a tab group)
-    ("stack", anchor, wrap) below the shortest column that is not a tab group, wrapping a lone window first."""
+    ("stack", anchor, wrap) below the shortest column that is not a tab group, wrapping a lone window first; a
+                            first agent on its own is passed over while another such column exists."""
     w = model.windows[wid]
     cols = agent_columns(model, ws, skip=wid)
     if w["workspace"] == ws:
@@ -430,6 +431,9 @@ def placement(model, wid, ws, config):
     if not cols:
         return ("first",)
     plain = [c for c in cols if is_plain_column(model, c)]
+    # the first agent on its own keeps its column, so that its shell can still tab behind it
+    first = next((a["id"] for a in model.agents(w["project"], ws) if a["id"] != wid), None)
+    plain = [c for c in plain if [x for x in model.leaves(c) if x != wid] != [first]] or plain
     if len(cols) < max_columns(model, ws, config) or not plain:
         return ("column", model.leaves(cols[-1])[-1])
 

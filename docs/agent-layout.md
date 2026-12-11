@@ -12,7 +12,8 @@ Each project gets its own workspace, numbered and named after the project. Every
 for that project goes there by itself, and nothing else of yours moves. The first agent sits in the left column, with
 the project's plain terminal behind it as a tab. Each new agent opens a new column to the right while there is room
 (about 700 pixels per column). When the row is full, a new agent stacks on top of the others in the column that holds
-the fewest agents, never in the column with the terminal tab. A column holds windows and nothing deeper: no
+the fewest agents, never in the column with the terminal tab, and under the first agent only when no other column can
+take it. A column holds windows and nothing deeper: no
 split inside a split inside a tab. A terminal you open yourself stays wherever Sway puts it. Pressing `$mod+Shift+t`
 (`agent-layout tidy`) is the one way to tidy up, and it also straightens any older, deeper nesting on project
 workspaces.
@@ -40,7 +41,8 @@ One workspace per project, named `N:<project>`: `$mod+N` still reaches it. The b
 - **Agents in front, all visible.** A new agent takes a new column on the right while the workspace has room for one
   (`min_column_width` logical pixels per column, default 700, about 90 cells at the default font); after that it
   stacks under the column with the fewest agents (the rightmost on a tie) that is neither the tab group nor holds a
-  nested container, never into the tab group. No agent
+  nested container, never into the tab group. A first agent
+  on its own (no shell behind it yet) is passed over while another column can take the stack. No agent
   is hidden behind a tab. The nesting is at most one container deep: a window, a tab group or a stack per column.
 - **The plain terminal behind the first agent.** The first agent (the oldest) and the shell agent-layout opens for the
   project form a tab group with the agent in front: the shell is one tab away and never covers an agent. A terminal
