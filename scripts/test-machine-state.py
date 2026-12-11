@@ -389,6 +389,23 @@ class StateFileTests(unittest.TestCase):
         (lock.parent / 'other').touch()
         self.assertTrue(self.report()['repo']['dirty_tree'])
 
+    def test_untracked_agent_state_is_not_dirty(self):
+        """The checkout guard allows untracked files in .claude/, so they must not mark an apply dirty either."""
+        (self.root / '.claude/skills').mkdir(parents=True)
+        note = self.root / '.claude/skills/note.md'
+        note.write_text('x')
+        self.assertFalse(self.stamp()['last_success']['dirty_tree'])
+        self.assertFalse(self.report()['repo']['dirty_tree'])
+        (self.root / '.claudex').touch()
+        self.assertTrue(self.report()['repo']['dirty_tree'])
+        (self.root / '.claudex').unlink()
+        self.cmd('add', '.claude')
+        self.assertTrue(self.report()['repo']['dirty_tree'])
+        # beside tracked files git lists each untracked one, and quotes a name with a space
+        self.cmd('commit', '-qm', 'track agent files')
+        (self.root / '.claude/a b.md').write_text('x')
+        self.assertFalse(self.report()['repo']['dirty_tree'])
+
     def change(self, path, text, subject=None, authored=1000, committed=2000):
         target = self.root / path
         target.parent.mkdir(parents=True, exist_ok=True)
