@@ -13,8 +13,9 @@
 - Give every subagent a model: `haiku` for search and lookups, `sonnet` for tests and
   implementation chunks. `opus` for any review (panels from any session; the owner accepts the cost) and for
   judgment work in an opus session.
-- Asked to keep working or not go idle? Add a `Standing: <what>` line to your handoff until that ends.
-  Before a turn ends, take the next item or leave a watcher or timer that wakes you (a hook checks, for
-  named sessions).
+- While authorized work on your task remains, including work waiting on CI or a peer, keep a `Standing: <what>`
+  line in your handoff; delete it when the task is done, the user stops it, or all that is left needs the user.
+  Before a turn ends, take the next item or leave a watcher or timer that wakes you (a hook checks, for named
+  sessions).
 - After a compaction or `/clear`, a hook puts your handoff (`agent-handoff`) back into the context, so
   keep it current; unrelated work starts after `/clear`.

@@ -1,5 +1,15 @@
 #!/bin/bash
 # Reject past-tense/gerund first words in commit description (allows noun-phrase subjects per repo convention)
+# core.hooksPath=.githooks replaces the global hook here, so repeat its strip of Codex's attribution trailer
+# (roles/dotfiles/files/git-template-commit-msg), before the subject is read.
+_codex_trailer='^[[:space:]]*Co-authored-by:[[:space:]]*Codex[[:space:]]*<noreply@openai\.com>[[:space:]]*$'
+if grep -qiE "$_codex_trailer" "$1" 2>/dev/null; then
+  _stripped=$(mktemp "$1.XXXXXX") &&
+    grep -viE "$_codex_trailer" "$1" |
+    awk '/^[[:space:]]*$/ { blank++; next } { for (; blank > 0; blank--) print ""; print }' >"$_stripped" &&
+    cat "$_stripped" >"$1"
+  rm -f "$_stripped"
+fi
 msg=$(head -1 "$1")
 
 # SECURITY: Require Signed-off-by trailer (text in commit message via 'git commit -s')

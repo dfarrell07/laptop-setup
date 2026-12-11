@@ -89,7 +89,8 @@ to be removed. The rule came from an agent's own project memory, not from this r
   hook (`git-template-commit-msg`) therefore drops exactly the line `Co-authored-by: Codex <noreply@openai.com>` from every
   commit message; other co-authors and `Signed-off-by` stay. It cannot touch a PR body, so a "Generated with Codex" footer there
   rests on the baseline text alone: check PR text before publishing. The hook also never runs where git skips it:
-  a repository with its own `core.hooksPath` (husky, pre-commit), `--no-verify`, `cherry-pick` and plain `rebase`; the
+  a repository with its own `core.hooksPath` (husky, pre-commit; laptop-setup's own `.githooks/commit-msg` repeats the
+  strip), `--no-verify`, `cherry-pick` and plain `rebase`; the
   strip also matches that exact line anywhere in a message, not only in the trailer block. Antigravity has no attribution
   setting.
 - **Limits:** a repository's committed `.claude/settings.json` outranks the user policy and could turn `attribution` back
@@ -330,7 +331,9 @@ more often.
   panel (`--diverse 3`) takes one member per family and a family's repeats take its next model, and while the
   session's own Claude pool has spare a panel also suggests a built-in reviewer on the other Claude model. Machine
   rules hold underneath: personal2 only where `machine.json` says personal, work content only on work-allowed
-  accounts (`delegate where` lists both groups).
+  accounts (`delegate where` lists both groups). The shared `claude:personal2` also takes work content, but only
+  quota its own use would leave unspent: while its week is under a line that rises over the weekdays to 75% (the
+  delegate skill's `references/accounts.md` has the rules).
 - **Not capped: Bash output.** Tool results are half of context growth, but as many small ones (median about 140
   tokens; results over 2k tokens are 9% of growth), so a `BASH_MAX_OUTPUT_LENGTH` cap would trim little; the weekly
   report watches it.

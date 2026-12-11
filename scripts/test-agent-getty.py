@@ -176,15 +176,62 @@ class AgentGettyTests(unittest.TestCase):
     def test_a_planted_drop_in_stops_the_run(self):
         linux = next(t for t in yaml.safe_load(TASKS.read_text()) if t.get('name') == 'Agent-getty units (Linux)')
         tasks = [t for t in linux['block'] if 'drop-ins' in t.get('name', '')]
-        self.assertEqual(len(tasks), 2)
+        self.assertEqual(len(tasks), 5)
         home = self.out / 'dropin-home'
         units = home / '.config/systemd/user'
         units.mkdir(parents=True)
-        self.assertEqual(play(self.out, tasks, {'ansible_facts': {'user_dir': str(home)}}).returncode, 0)
-        (units / 'agent-getty@claude-personal.service.d').mkdir()
-        result = play(self.out, tasks, {'ansible_facts': {'user_dir': str(home)}})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('agent-getty@claude-personal.service.d', result.stdout)
+
+        def run(listed=True):
+            return play(self.out, tasks, {'ansible_facts': {'user_dir': str(home)},
+                                          'agent_getty_pairs': ['agy/personal'] if listed else []})
+
+        def refused(path, listed=True):
+            result = run(listed)
+            self.assertNotEqual(result.returncode, 0, path)
+            self.assertIn(path.name, result.stdout)
+
+        self.assertEqual(run().returncode, 0)
+        planted = units / 'agent-getty@claude-personal.service.d'
+        planted.mkdir()
+        refused(planted)
+        planted.rmdir()
+        # the role's own file in agy's directory passes; anything beside it, or a link in its place, does not
+        own = units / 'antigravity-cli-daemon.service.d/unsigned.conf'
+        own.parent.mkdir()
+        own.write_text('[Service]\n')
+        result = run()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        other = own.with_name('other.conf')
+        other.write_text('[Service]\n')
+        refused(other)
+        other.unlink()
+        own.unlink()
+        own.symlink_to('/dev/null')
+        refused(own)
+        own.unlink()
+        # agy/personal not listed: only the role's exact text passes, and then the directory goes
+        own.write_text('[Service]\nExecStartPre=/bin/false\n')
+        refused(own, listed=False)
+        self.assertTrue(own.exists())
+        own.write_text(DEFAULTS['_claude_agy_unsigned_dropin'])
+        result = run(listed=False)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertFalse(own.parent.exists())
+        own.parent.symlink_to(self.out)
+        refused(own.parent)
+        self.assertTrue(self.out.is_dir())
+
+    def test_agy_daemon_gets_the_same_unsigned_setting_as_claude(self):
+        linux = next(t for t in yaml.safe_load(TASKS.read_text()) if t.get('name') == 'Agent-getty units (Linux)')
+        block = next(t for t in linux['block'] if t.get('name') == "Keep the Antigravity daemon's commits unsigned")
+        self.assertIn("'agy/personal' in agent_getty_pairs", block['when'])
+        copy = next(t['ansible.builtin.copy'] for t in block['block'] if 'ansible.builtin.copy' in t)
+        self.assertEqual(copy['content'], '{{ _claude_agy_unsigned_dropin }}')
+        content = DEFAULTS['_claude_agy_unsigned_dropin']
+        value = "'commit.gpgsign=false' 'tag.gpgsign=false'"
+        self.assertIn(f'[Service]\nEnvironment="GIT_CONFIG_PARAMETERS={value}"\n', content)
+        policy = (ROOT / 'roles/claude/templates/settings-policy.json.j2').read_text()
+        self.assertIn(f"'GIT_CONFIG_PARAMETERS': \"{value}\"", policy)
 
     # --- rendered unit and plist ---
 

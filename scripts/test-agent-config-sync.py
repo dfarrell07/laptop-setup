@@ -169,6 +169,12 @@ class AgentConfigSyncTests(unittest.TestCase):
         policy = (ROOT / 'roles/claude/templates/settings-policy.json.j2').read_text()
         self.assertIn('"attribution": {"commit": "", "pr": "", "sessionUrl": false}', policy)
 
+    def test_baseline_carries_the_owner_rules_for_every_harness(self):
+        baseline = ' '.join((ROOT / 'roles/common/files/agent-baseline.md').read_text().split())
+        for rule in ('prefer Opus on the user\'s own personal Claude account over work Codex',
+                     '`/retest` when CI failed on infra', 'Agents commit and tag unsigned', 'Do not sit idle'):
+            self.assertIn(rule, baseline)
+
     def test_parts_render_identically_in_ansible_and_the_sync(self):
         # Ansible's file lookup strips all trailing whitespace; the sync strips trailing newlines only
         for part in PARTS:

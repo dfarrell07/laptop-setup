@@ -15,6 +15,8 @@ SIGNOFF = 'Signed-off-by: T <t@example.test>'
 
 
 class CodexTrailerStrip(unittest.TestCase):
+    HOOK = HOOK
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -23,7 +25,7 @@ class CodexTrailerStrip(unittest.TestCase):
         # sign-off rule applies as it does in a real clone.
         hooks = self.dir / 'hooks'
         hooks.mkdir()
-        shutil.copy2(HOOK, hooks / 'commit-msg')
+        shutil.copy2(self.HOOK, hooks / 'commit-msg')
         (hooks / 'commit-msg').chmod(0o755)  # deployed with mode 0755 by the dotfiles role
         (self.dir / 'gitconfig').write_text(f'[core]\n\thooksPath = {hooks}\n')
         self.env = dict(os.environ, GIT_CONFIG_GLOBAL=str(self.dir / 'gitconfig'), GIT_CONFIG_SYSTEM='/dev/null',
@@ -116,6 +118,19 @@ class CodexTrailerStrip(unittest.TestCase):
     def test_unrelated_messages_are_untouched(self):
         self.commit(f'Docs: note\n\nBody line.\n\n{SIGNOFF}\n')
         self.assertEqual(self.body(), f'Docs: note\n\nBody line.\n\n{SIGNOFF}\n\n')
+
+
+class RepoHookTrailerStrip(CodexTrailerStrip):
+    """This repository sets core.hooksPath=.githooks, which replaces the global hook: its own hook strips it too."""
+
+    HOOK = ROOT / '.githooks/commit-msg'
+
+    def setUp(self):
+        super().setUp()
+        policy = self.repo / 'scripts/gpg-policy.sh'  # the hook asks the repository whether signing is enforced
+        policy.parent.mkdir()
+        policy.write_text('#!/bin/sh\necho disabled\n')
+        policy.chmod(0o755)
 
 
 if __name__ == '__main__':

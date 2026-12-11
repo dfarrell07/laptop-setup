@@ -49,7 +49,9 @@ manager.
   `antigravity-cli-daemon.service`; macOS: `agy remote-control start` registers it to start at boot, its launchd file
   not yet seen); the role only registers it (`agy remote-control start --name
   <host>-agy-personal`) when it is not active, and stops that one when the pair leaves the list. On a fresh machine agy
-  is installed after this step, so the second run registers it.
+  is installed after this step, so the second run registers it. On Linux the role adds one drop-in, `unsigned.conf`, so
+  that daemon's sessions commit and tag unsigned like every other agent's (a daemon already running needs `systemctl
+  --user try-restart antigravity-cli-daemon`); on macOS it does not yet, so a session started there can ask for a touch.
 - Stopping a pair stops its daemon: `run` kills the pane's process group and the pair's tmux server on SIGTERM (set
   before it starts anything), since tmux built with systemd support moves panes out of the unit's cgroup and launchd's
   bootout misses the tmux server.
