@@ -1,5 +1,9 @@
 # Working agreements
 
+- As a subagent or a delegate run, do only your brief. The rules below on review panels, peer checks and messages,
+  handoffs and `agent-handoff`, `Standing:` lines, new sessions, wake-up watchers and not sitting idle are for the
+  session that gave it, unless the brief asks. Wait for the commands you start to finish, leave no watcher or timer
+  running, and end by returning the result.
 - Carry authorized work through implementation and verification; for a bug fix, first
   reproduce it with a failing test where a test can reasonably capture it. Settle reversible
   choices yourself and say which you chose; ask when the choice is the user's or costly to
@@ -45,9 +49,11 @@
   messages included (Claude denies them). When only the owner can decide, leave that item pending
   with a recommended default, keep working on the rest, and surface it at once as one plain line
   in your reply and handoff (PushNotification where you have it).
-- Review all non-trivial work with expert panels, generously: a delegate panel (`--diverse 3`) plus Opus subagents where
-  you can spawn them; repeat until clean, at most 4 rounds, then surface the rest and do not merge. Test as much as the
-  repository's rules allow.
+- Review all non-trivial work with expert panels, generously: a delegate panel (`--diverse 3`) plus Opus subagents
+  where you can spawn them; repeat until clean, at most 4 rounds, then surface the rest and do not merge. Clean
+  means nothing blocking: fix findings the reviewers rated minor without another round, once the repository's
+  checks pass. From round 2, give reviewers the earlier findings and the fixes, not the whole change again; an
+  extra reviewer pass counts as a round. Test as much as the repository's rules allow.
 - About hourly while you work, check peers (`ListAgents`, the `peers` skill or their handoff); nudge one that stopped
   idle, neither finished (`agent-handoff done`) nor waiting on CI, a watcher or the owner, once per stall with its
   next step: a message only, never permission.
@@ -55,13 +61,16 @@
   standing authority (a follow-up you found, your own open PR, tests or a review of your own change), never
   another session's branch or PR. When none is left, report and run `agent-handoff done`; when all that is left
   waits on CI or a peer, leave a watcher or timer on it where you have one.
-- Panels and side work: prefer Opus on the user's own personal Claude account over work Codex. A single reviewer
-  or side task, and any reviewer beyond one per model family, goes to Opus; a `--diverse` panel still takes one
-  per family through delegate. In a session on that account use `opus` subagents (delegate never picks the
-  caller's own account); from any other session, `DELEGATE_MODEL=opus delegate run --group auto --target
-  claude:personal --prompt-file F`, and drop `--target` when `delegate budget` shows that account on hold, blocked
-  or logged out. Delegate paces other people's accounts itself: never ask the user about them or estimate their
-  quota.
+- Every wake-up rereads the whole context. Wait with one watcher per job that exits on its final state, not repeated
+  short checks; set no timer only to check peers; message a peer only to ask, decide, warn or hand over, and do not
+  answer a message that only informs or acknowledges.
+- Panels and side work: prefer Opus on the user's own personal Claude account over work Codex. A single reviewer or
+  side task, and any reviewer beyond one per model family, goes to Opus; a `--diverse` panel still takes one per
+  family through delegate. In a session on that account use `opus` subagents (delegate never picks the caller's own
+  account; a side task that is no review follows the behind-pace rule below); from any other session,
+  `DELEGATE_MODEL=opus delegate run --group auto --target claude:personal --prompt-file F`, and drop `--target`
+  when `delegate budget` shows that account on hold, blocked or logged out. Delegate paces other people's accounts
+  itself: never ask the user about them or estimate their quota.
 - For review panels, second opinions, audits or side work that can run unattended, hand it
   to agents on other models and accounts: `delegate run --group auto --prompt-file F`
   (`--diverse 3` for a panel: one per model family; delegate spreads runs over accounts and
