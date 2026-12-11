@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Check content of rendered configs and shipped units/hooks (real Ansible engine, no host changes)."""
+import contextlib
 import getpass
+import grp
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import shutil
@@ -1359,6 +1362,56 @@ class RenderedConfigTests(unittest.TestCase):
         if shutil.which('plutil'):
             result = subprocess.run(['plutil', '-lint', str(self.out / 'sshd_launchd')], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(shutil.which('zsh'), 'zsh required')
+    def test_zshrc_relaxes_the_umask_under_src_only(self):
+        """Container builds copy source files into images, where an image's user cannot read 0600 files."""
+        block = self.read('zshrc').split('# --- umask ---\n')[1].split('# User-owned additions')[0]
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name).resolve()
+            private = pwd.getpwuid(os.getuid()).pw_name
+            names = {g.gr_gid: g.gr_name for g in grp.getgrall()}
+            for gid in (os.getgid(), *os.getgroups()):
+                with contextlib.suppress(KeyError):  # a directory-service gid may have no name
+                    names[gid] = grp.getgrgid(gid).gr_name
+            shared = next((g for g in os.getgroups() if names.get(g, private) != private), None)
+            os.chown(home, -1, os.getgid())
+            for folder in ('src/org/repo', 'srcother'):
+                (home / folder).mkdir(parents=True)
+            env = {'HOME': str(home), 'PATH': '/usr/bin:/bin'}
+            walk = 'for d in ~ ~/src ~/src/org/repo ~/srcother ~/src ~; do cd $d; umask; done'
+            result = subprocess.run(['zsh', '-f', '-c', block + walk], env=env, cwd=home, capture_output=True,
+                                    text=True, check=True)
+            self.assertEqual(result.stdout.split(), ['077', '022', '022', '077', '022', '077'], result.stderr)
+            # a shell opened inside a checkout, as a terminal for a project is
+            result = subprocess.run(['zsh', '-f', '-c', block + 'umask'], env=env, cwd=home / 'src/org/repo',
+                                    capture_output=True, text=True, check=True)
+            self.assertEqual(result.stdout.split(), ['022'], result.stderr)
+            # reached by its real path, with ~/src a symlink
+            (home / 'src').rename(home / 'data')
+            (home / 'src').symlink_to(home / 'data')
+            result = subprocess.run(['zsh', '-f', '-c', block + 'cd ~/data/org; umask'], env=env, cwd=home,
+                                    capture_output=True, text=True, check=True)
+            self.assertEqual(result.stdout.split(), ['022'], result.stderr)
+            # a home others can enter (the macOS default) keeps everything owner-only
+            home.chmod(0o755)
+            for options in ('', 'setopt ksharrays globsubst; '):
+                result = subprocess.run(['zsh', '-f', '-c', options + block + walk], env=env, cwd=home,
+                                        capture_output=True, text=True, check=True)
+                self.assertEqual(result.stdout.split(), ['077'] * 6, (options, result.stderr))
+            # group access is fine for the user's own private group only (macOS homes can be open to staff)
+            if names.get(os.getgid()) == private:
+                os.chown(home, -1, os.getgid())
+                home.chmod(0o710)
+                result = subprocess.run(['zsh', '-f', '-c', block + walk], env=env, cwd=home, capture_output=True,
+                                        text=True, check=True)
+                self.assertEqual(result.stdout.split(), ['077', '022', '022', '077', '022', '077'], result.stderr)
+            if shared is not None:
+                os.chown(home, -1, shared)
+                home.chmod(0o710)
+                result = subprocess.run(['zsh', '-f', '-c', block + walk], env=env, cwd=home, capture_output=True,
+                                        text=True, check=True)
+                self.assertEqual(result.stdout.split(), ['077'] * 6, result.stderr)
 
     @unittest.skipUnless(shutil.which('zsh'), 'zsh required')
     def test_zshenv_sets_the_managed_path_on_the_bare_ssh_path(self):
