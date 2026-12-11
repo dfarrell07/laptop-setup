@@ -70,6 +70,11 @@ class OwnerTodoTests(unittest.TestCase):
         self.assertEqual(got, {'agents': 'root password and YubiKey touch', 'repos': 'YubiKey touch',
                                'chrome': 'root password'})
 
+    def test_a_secret_step_of_a_root_chunk_asks_for_both(self):
+        # Applied with sudo and NOKEY=1: only the secret step is left, but make apply asks for the password again.
+        result = build([chunk('sys_optional', 'UNKNOWN', secret=True)])
+        self.assertEqual(result['items'][0]['needs'], 'root password and YubiKey touch')
+
     def test_high_risk_and_reboot_chunks_carry_a_note(self):
         notes = {i['name']: i['note'] for i in build([chunk('sys_lockdown', 'PENDING'), chunk('sys_mounts', 'PENDING')])['items']}
         self.assertIn('type the chunk name', notes['sys_mounts'])

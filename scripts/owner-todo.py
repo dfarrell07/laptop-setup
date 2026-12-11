@@ -62,7 +62,9 @@ def chunk_items(state, catalog, enabled, rollout):
         pending = chunk['state'] in PENDING or chunk.get('root_pending') or chunk.get('secret_pending')
         if not pending:
             continue
-        root = bool(chunk.get('root_pending')) or (chunk['state'] in PENDING and rollout.needs_sudo(entry))
+        # make apply asks for the password on any root chunk, also when only its secret step is left
+        asks_sudo = chunk['state'] in PENDING or chunk.get('secret_pending')
+        root = bool(chunk.get('root_pending')) or bool(asks_sudo and rollout.needs_sudo(entry))
         key = bool(chunk.get('secret_pending')) or (chunk['state'] in PENDING and entry.get('secrets', False))
         if not (root or key):
             continue  # an agent applies it: make apply CHUNK=x NOKEY=1 NOSUDO=1
