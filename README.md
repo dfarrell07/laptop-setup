@@ -58,8 +58,8 @@ Disabled chunks are skipped by every make run, and a bare `ansible-playbook` run
 them. A chunk's prerequisites must be enabled too (the check names what is missing). The chunk list, in
 recommended order, is `group_vars/all/rollout.yml`; the design is in [docs/rollout-plan.md](docs/rollout-plan.md).
 
-[CLAUDE.md](CLAUDE.md) has the full command reference and the first-time setup notes (reboot, `gh auth login`,
-Tailscale); `make help` lists the main targets.
+[docs/first-provision.md](docs/first-provision.md) has the full first-time steps (Secure Boot, USB rules, reboot, `gh auth login`,
+Tailscale); [CLAUDE.md](CLAUDE.md) has the command reference, and `make help` lists the main targets.
 
 ## Configuration
 
@@ -71,7 +71,8 @@ variables and feature toggles. Secrets live in the Ansible vault (`secrets/vault
 
 | Read | For |
 | --- | --- |
-| [CLAUDE.md](CLAUDE.md) | Commands, first-time setup, key variables, repository conventions |
+| [docs/first-provision.md](docs/first-provision.md) | First time on a new machine, step by step |
+| [CLAUDE.md](CLAUDE.md) | Commands, key variables, repository conventions |
 | [docs/rollout-recovery.md](docs/rollout-recovery.md) | What each chunk changes and how to undo it |
 | [docs/rollout-plan.md](docs/rollout-plan.md), [docs/design-principles.md](docs/design-principles.md) | How chunk selection works and why |
 | [references/troubleshooting.md](references/troubleshooting.md) | Common failures by symptom (chunk errors, SSH, DNS, PAM, containers) |

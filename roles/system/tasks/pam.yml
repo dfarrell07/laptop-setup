@@ -12,7 +12,7 @@
 # disabled faillock, permissive pwquality, and the prior authselect profile — until that
 # session exits. No playbook task can close the gap; it is a kernel-level PAM design constraint.
 #
-# Procedural mitigation (see CLAUDE.md "Quick Reference"):
+# Procedural mitigation (see docs/first-provision.md step 4):
 #   - Provision from the local console or inside tmux, not over a pre-existing SSH session.
 #   - After provisioning, run `make smoke-test`; it warns if active non-console (pts) sessions
 #     are detected so the operator knows to close them and log in fresh under the new PAM stack.

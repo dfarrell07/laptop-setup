@@ -131,3 +131,14 @@ The dnf update set is `system_dnf_automatic_upgrade_type` (`default`: all update
 | Homebrew (macOS) | The LaunchAgent refreshes metadata only | `brew upgrade` |
 | Cloned git repos | Not software; pulling could disturb work in progress | `make update` |
 | IT's agents (Fleet `orbit`, Falcon, Splunk forwarder, CSB playbooks) | IT-managed | IT's own update channels |
+
+## Codex install and pin
+
+Codex has one install, the user's npm global prefix `~/.npm-global` (set in `~/.npmrc` by dotfiles, on `PATH`), so the `npm install -g
+@openai/codex` that Codex suggests updates the binary the launchers run. The codex role installs the committed pin only when Codex is
+missing or older, after matching the registry integrity to the committed lock, with lifecycle scripts disabled;
+`packages_install_binaries: false` skips the download and `codex_enabled: false` skips the role. `config.toml` is
+seed-only except `approval_policy` and `sandbox_mode`. To bump the pin, edit `roles/codex/files/package.json`,
+run `npm install --package-lock-only --ignore-scripts --prefix roles/codex/files`,
+review every archive URL and integrity value, and run the migration tests (optional download test: `CODEX_INSTALL_TEST=1
+.venv/bin/python3 scripts/test-laptop-migration.py`).

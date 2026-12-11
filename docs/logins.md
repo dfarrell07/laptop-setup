@@ -19,8 +19,8 @@ step is done (one SSO session serves all steps). A browser that was already open
 A normal run leaves `unknown` entries for inspection; an unavailable tool or network is not proof of a
 logout. Fixes use noninteractive `zsh -c`, without loading `.zshrc` or sourcing any launcher functions.
 They inherit the terminal; Claude and Codex backend/API-key environment overrides are cleared.
-Answer **No** when `gh auth login --git-protocol https --web` asks to store git credentials (CLAUDE.md).
-GitHub SSH, Jira and vault-backed registry recovery use this checkout's existing Make targets.
+Answer **No** when `gh auth login --git-protocol https --web` asks to store git credentials
+([first-provision.md](first-provision.md) step 6). GitHub SSH, Jira and vault-backed registry recovery use this checkout's existing Make targets.
 Those owner-run targets retain their usual prerequisites, including a YubiKey touch for the vault.
 
 The shared catalog is `group_vars/all/logins.yml`. Its `logins_list` expands the catalog's entries for

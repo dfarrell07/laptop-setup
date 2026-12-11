@@ -5,7 +5,7 @@
 # Usage:  scripts/setup-yubikeys.sh
 #
 # Requires: ykman (yubikey-manager — installed by 'make bootstrap')
-# Run after: make bootstrap, before make all (CLAUDE.md first-time steps)
+# Run after: make bootstrap, before make all (docs/first-provision.md)
 # Run before: make ssh-keys, then make vault-init (encrypts secrets/vault.yml)
 #
 # Design:
