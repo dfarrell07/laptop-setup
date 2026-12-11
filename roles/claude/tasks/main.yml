@@ -355,7 +355,7 @@
           lookup('ansible.builtin.file', role_path ~ '/files/merge-claude-settings.py'),
           item ~ '/settings.json', '--remove-legacy', item ~ '/settings.local.json', '--defaults',
           _claude_settings_seed | to_json, '--retire', (claude_retired_deny
-              + (['ReportFindings', 'ScheduleWakeup'] + claude_artifact_tools
+              + (['ReportFindings', 'ScheduleWakeup', 'AskUserQuestion'] + claude_artifact_tools
               if item in [claude_default_config_dir, claude_work_config_dir, agent_manager_home] else [])) | to_json]
          + (['--check'] if ansible_check_mode else []) }}
     stdin: "{{ lookup('ansible.builtin.template', 'settings-policy.json.j2') }}"

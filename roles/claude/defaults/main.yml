@@ -166,10 +166,11 @@ claude_claudeai_connectors: false
 claude_artifacts: false        # the artifact tools, removed by denying claude_artifact_tools
 claude_claudeai_skills: false  # syncClaudeAiSkills/Plugins: skills and plugins synced from the claude.ai account
 claude_workflows: false        # the Workflow tool; one launch: --settings '{"disableWorkflows": false}'
-# Tool names denied outright, which removes their definitions: neither was called in 45 days. ScheduleWakeup paces
-# /loop without an interval; ReportFindings renders /code-review results. Taking either out here allows it again; any
-# other name added here must also go into claude_retired_deny when removed.
-claude_unused_tools: [ReportFindings, ScheduleWakeup]
+# Tool names denied outright, which removes their definitions. ReportFindings and ScheduleWakeup were not called in
+# 45 days (ScheduleWakeup paces /loop without an interval; ReportFindings renders /code-review results), and the
+# ask-guard hook denied AskUserQuestion on every call anyway. Taking one out here allows it again (AskUserQuestion
+# stays refused by ask-guard); any other name added here must also go into claude_retired_deny when removed.
+claude_unused_tools: [ReportFindings, ScheduleWakeup, AskUserQuestion]
 # Artifacts go by deny rules because "enableArtifact": false also removes the session scratchpad (2.1.340: start 47.0k
 # with artifacts, 33.9k with these denied and the scratchpad kept).
 claude_artifact_tools: [Artifact, ArtifactComments, ArtifactData, ArtifactCheck, mcp__claude-artifacts]
