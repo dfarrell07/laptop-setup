@@ -51,7 +51,7 @@ Smoke check `personal2-homes` checks both directions.
 6. **This repository's `CLAUDE.md` is mostly loaded for nothing.** About 6.3 KB of its 17.5 KB is
    first-provision material that agents never act on: "First time on a new machine" (4.3 KB), "USBGuard first
    provision", "Internal SSH git hosts" and the Codex pin-bump procedure. Make, `preflight.sh`, `vault-init.sh`
-   and `setup-yubikeys.sh` send humans to that section by name or step number.
+   and `setup-yubikeys.sh` send humans to that section by name or step number. Done: see proposal 3.
 7. **Codex seeding is skipped by a full restore.** `config.toml` is seeded with `force: false`, so restoring the
    backed-up file first keeps old project trust and marketplace paths; only `approval_policy` and
    `sandbox_mode` are reapplied.
@@ -259,8 +259,9 @@ each saving below is an A/B of otherwise identical sessions, repeated.
   `--settings '{"enabledPlugins":{"<plugin>": true}}'` turns one back on for a single session.
 - A repository's `CLAUDE.md` is the largest variable cost. `@path` imports inline whole files: 19 imported workflow
   files add 24,600 to every session started in the release repository. They stay, by choice: sessions there get
-  the full release context up front, and only those sessions pay for it. This repository's `CLAUDE.md` costs about
-  7,900, of which the first-provision sections (proposal 3) are 2,186.
+  the full release context up front, and only those sessions pay for it. This repository's `CLAUDE.md` cost about
+  7,900 then, of which the first-provision sections were 2,186. Proposal 3 has since moved the walkthrough out; the
+  token cost has not been re-measured.
 - MCP tools and claude.ai connectors load on demand; only their names and server instructions count.
 - December 2026 (2.1.340, `/context` of an interactive session here): 46.8k tokens at start with everything on, 38.8k
   with artifacts off, 29.3k with artifacts, account-synced skills and plugins, Workflow and two uncalled tools off.
@@ -372,4 +373,8 @@ keeps the ones already there: remove them from `settings.json`.
 2. **`CLAUDE.md.j2`**: the `rm` rule (finding 4). Done: the template now carries it.
 3. **Move first-provision material out of `CLAUDE.md`** into `docs/first-provision.md`, linked from the README
    quick start; repoint the Make and script messages and `.claude/skills/setup/SKILL.md`. Keep the SSTI,
-   `--start-at-task` and xtrace sections, which apply to edits (finding 6). Regenerate `Makefile.sha256`.
+   `--start-at-task` and xtrace sections, which apply to edits (finding 6). Regenerate `Makefile.sha256`. Done
+   (December 2026): the walkthrough is in [first-provision.md](first-provision.md), the launcher paragraph in
+   [migration-checklist.md](migration-checklist.md) § 4 and the Codex pin procedure in
+   [auto-updates.md](auto-updates.md). `CLAUDE.md` went from 22,386 to 17,446 bytes; "USBGuard first provision" and
+   "Internal SSH git hosts" stay in it.

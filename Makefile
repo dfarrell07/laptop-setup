@@ -291,9 +291,9 @@ bootstrap: guard-not-root bootstrap-hooks
 	@echo "Bootstrap complete. Git hooks active."
 	@echo ""
 	@if [ -f config.yml ]; then \
-		echo "Next: make setup-yubikeys (CLAUDE.md step 3; skip only for a run without secrets), then make preflight (config.yml exists; keep it). Full first-run steps: CLAUDE.md 'First time on a new machine'."; \
+		echo "Next: make setup-yubikeys (docs/first-provision.md step 3; skip only for a run without secrets), then make preflight (config.yml exists; keep it). Full first-run steps: docs/first-provision.md."; \
 	else \
-		echo "Next: cp default.config.yml config.yml, replace every CHANGE_ME (and set system_timezone), make setup-yubikeys, then make preflight. Full first-run steps: CLAUDE.md 'First time on a new machine'."; \
+		echo "Next: cp default.config.yml config.yml, replace every CHANGE_ME (and set system_timezone), make setup-yubikeys, then make preflight. Full first-run steps: docs/first-provision.md."; \
 	fi
 
 # Fedora 41+ runs modular libvirt daemons (virtqemud.service Conflicts=libvirtd.service), so their

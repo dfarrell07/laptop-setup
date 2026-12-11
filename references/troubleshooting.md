@@ -1,8 +1,8 @@
 # Troubleshooting
 
 Symptom first, grouped by area; chunk errors come first. Per-chunk undo steps and the rescue-boot recipe are in
-[docs/rollout-recovery.md](../docs/rollout-recovery.md). First-run steps are in `CLAUDE.md`. Set overrides in `config.yml`, then re-run the
-named make target.
+[docs/rollout-recovery.md](../docs/rollout-recovery.md). First-run steps are in
+[docs/first-provision.md](../docs/first-provision.md). Set overrides in `config.yml`, then re-run the named make target.
 
 ## Chunk selection
 

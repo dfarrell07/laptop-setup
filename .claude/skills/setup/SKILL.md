@@ -15,8 +15,9 @@ allowed-tools: Bash, Read, Edit, Glob
 
 # Workstation Setup
 
-Guide the owner through provisioning this machine one chunk at a time. Conventions, variables and warnings are in `CLAUDE.md`; failure
-modes are in `references/troubleshooting.md`; undo steps are in `docs/rollout-recovery.md`. Do not restate them; read them when needed.
+Guide the owner through provisioning this machine one chunk at a time. Conventions, variables and warnings are in `CLAUDE.md`; first-run
+steps are in `docs/first-provision.md`; failure modes are in `references/troubleshooting.md`; undo steps are in
+`docs/rollout-recovery.md`. Do not restate them; read them when needed.
 
 **Arguments:** $ARGUMENTS
 

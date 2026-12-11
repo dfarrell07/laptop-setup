@@ -98,6 +98,10 @@ audits it for gaps the automation does not cover yet.
 
 All manual sign-ins, recovery commands and expiry: [logins.md](logins.md); check them with `make logins` (no sudo).
 
+Direct launchers `cwork`, `cper`, `cper2`, `owork`, `oper`, `gper` and `gper2` (opt-in:
+`antigravity_personal2_enabled`) keep the old workflow (`gper*` need the separate Antigravity CLI);
+`~/.config/zsh/local.zsh` is preserved.
+
 Homes below are defaults; substitute configured paths and transfer custom homes separately.
 
 | Launcher | Home/backend | Recovery |

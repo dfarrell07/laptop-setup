@@ -8,7 +8,7 @@ sharing a machine use separate worktrees (see "Testing and CI" in [CLAUDE.md](..
 ## Roles
 
 - **Provisioning machine**: the one being set up. Its session walks the owner through the chunk workflow in
-  [CLAUDE.md](../CLAUDE.md) and fixes what provisioning exposes. Until the owner has run `gh auth login` and
+  [first-provision.md](first-provision.md) and fixes what provisioning exposes. Until the owner has run `gh auth login` and
   registered its SSH keys on GitHub, it reads GitHub anonymously (`git ls-remote https://github.com/<owner>/<repo>`)
   and keeps its fixes as local commits; one a peer needs sooner goes to that peer as a `git format-patch`
   for local testing, not for pushing.

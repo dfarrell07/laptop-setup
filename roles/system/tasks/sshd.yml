@@ -397,7 +397,7 @@
       running over bare SSH port {{ _ssh_connection_port }} (no tmux/screen detected).
       The sshd restart will kill this connection and abort provisioning mid-run.
       Fix: Run inside tmux (tmux new-session -s provision 'make all') or at local console.
-      See CLAUDE.md Quick Reference step 4.
+      See docs/first-provision.md step 4.
   when:
     - ssh_port | int != 22
     - _ssh_connection_port | default('') == '22'
