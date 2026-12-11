@@ -514,6 +514,23 @@ alias -g .......='../../../../../..'
 
 # --- umask ---
 umask 077
+# Not under ~/src: container builds copy source files into images, where the image's user cannot read 0600 files.
+# Only while no one else can enter the home directory (macOS lets them by default): programs started there write
+# files elsewhere under the same umask. local.zsh can opt out: add-zsh-hook -d chpwd _laptop_src_umask
+_laptop_src_umask() {
+  emulate -L zsh
+  local src=$HOME/src
+  local -a mode group
+  umask 077
+  [[ $PWD/ == $src/* || ${PWD:A}/ == ${src:A}/* ]] || return 0
+  zstat -A mode +mode $HOME && zstat -s -A group +gid $HOME || return 0
+  # no access for others; group access only for the user's own private group
+  if (( (mode[1] & 8#007) == 0 )) && [[ $group[1] == $USERNAME ]] || (( (mode[1] & 8#077) == 0 )); then umask 022; fi
+}
+zmodload -F zsh/stat b:zstat
+autoload -Uz add-zsh-hook
+add-zsh-hook chpwd _laptop_src_umask
+_laptop_src_umask
 
 # User-owned additions (hardware aliases, local tool paths, etc.).
 [[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/zsh/local.zsh" ]] && source "${XDG_CONFIG_HOME:-$HOME/.config}/zsh/local.zsh"

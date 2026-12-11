@@ -141,8 +141,10 @@ skipped on CSB hosts. Diagnose with `resolvectl status` and `resolvectl query ex
   `make` runs `sh`, not zsh, so `.zshrc` exports are not seen. Set `containers_environment_d_enabled: true` (default false), run
   `make containers`, log out and in. It writes `~/.config/environment.d/containers.conf` (`DOCKER_HOST`,
   `KIND_EXPERIMENTAL_PROVIDER=podman`). Check `ls "$XDG_RUNTIME_DIR/podman/podman.sock"`.
-- **Image build fails with `Permission denied` after `USER <non-root>`:** the shell `umask 077` makes checkouts `0600`/`0700`, and
-  `COPY` keeps those modes. The project should `chmod -R a+rX` the copied tree; until then clone that repo with `umask 022`.
+- **Image build fails with `Permission denied` after `USER <non-root>`:** `COPY` keeps source modes, and files written under the
+  shell's `umask 077` are `0600`/`0700`. The shell now uses `022` under `~/src` (where no one else can enter the home
+  directory); files already written keep their modes, so make a fresh clone (a recursive `chmod` would also open untracked
+  files such as `.env`). A project should still set modes on the tree it copies. Elsewhere, clone with `umask 022`.
 - **Test containers get `Permission denied` on a bind mount (ory/dockertest, FRR):** SELinux denies unlabeled binds; the project needs
   `:z` on the mount. Do not turn labelling off globally.
 - **kind multi-hop routing fails (frr-k8s e2e BGP sessions stuck in Connect):** containers inherit `net.ipv4.ip_forward` from the host;
