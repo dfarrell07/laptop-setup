@@ -153,7 +153,8 @@ class ClassificationTests(unittest.TestCase):
                 mock.patch.object(state.rollout, 'host_is_linux', return_value=True), \
                 mock.patch.object(state, 'run_group', return_value=proc) as run:
             rows = state.chunk_rows(ROOT, Path(directory), catalog, list(catalog), 'abc', None, state.utc_now(), False)
-        run.assert_called_once_with([str(ROOT / 'scripts/smoke-test.sh'), '--json', '--only', ','.join(names)], 120)
+        run.assert_called_once_with([str(ROOT / 'scripts/smoke-test.sh'), '--json', '--only', ','.join(names)],
+                                    state.SMOKE_TIMEOUT)
         self.assertEqual([row['state'] for row in rows], ['APPLIED', 'APPLIED'])
         self.assertTrue(all(check['status'] == 'PASS' for row in rows for check in row['checks'].values()))
 

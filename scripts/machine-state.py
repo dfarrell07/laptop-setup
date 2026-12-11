@@ -32,7 +32,7 @@ import tempfile
 # keep read-only commands from leaving untracked __pycache__ files in a worktree.
 sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parent
-SMOKE_TIMEOUT = 120
+SMOKE_TIMEOUT = 600  # a full run took 103s on a loaded host; past the limit nothing is recorded (auto-apply allows 900s)
 ROOT = SCRIPTS.parent
 
 
