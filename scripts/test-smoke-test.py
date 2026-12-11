@@ -2369,7 +2369,7 @@ class LoginTests(unittest.TestCase):
         block = source[source.index('# GitHub CLI authenticated'):source.index('# registry.redhat.io authenticated')]
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
-            tools = only_tools(home / 'bin')
+            tools = only_tools(home / 'bin', 'grep')
             calls = home / 'calls'
             gh = tools / 'gh'
             gh.write_text('#!/bin/sh\nprintf gh >> "$CALLS"\nexit "${GH_RC:-0}"\n')
@@ -2379,9 +2379,10 @@ class LoginTests(unittest.TestCase):
                 match = 'GetAll*'
                 answers = ('locked) echo "a{sv} 1 \\"Locked\\" b true" ;; *) echo "a{sv} 1 \\"Locked\\" b false" ;; esac\n'
                            if value == 'b' else 'locked) echo "({\'Locked\': <true>},)" ;; *) echo "({\'Locked\': <false>},)" ;; esac\n')
-                path.write_text('#!/bin/sh\ncase "$*" in *"/org/freedesktop/secrets/aliases/default"*' + match
-                                + ') ;; *) exit 99 ;; esac\n'
-                                'case "$KEYRING" in error) exit 1 ;; malformed) echo unknown ;; ' + answers)
+                path.write_text('#!/bin/sh\ncase "$*" in *"/org/freedesktop/secrets/collection/login"*' + match
+                                + ') state=${LOGIN:-$KEYRING} ;; *"/org/freedesktop/secrets/aliases/default"*' + match
+                                + ') state=$KEYRING ;; *) exit 99 ;; esac\n'
+                                'case "$state" in error) exit 1 ;; malformed) echo unknown ;; ' + answers)
                 path.chmod(0o700)
 
             def run(state, linux=True, **extra):
@@ -2389,8 +2390,8 @@ class LoginTests(unittest.TestCase):
                 result = subprocess.run([BASH, '-eu', '-c',
                     'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\n'
                     'exec_cmd() { "$@" </dev/null; }\n' + block],
-                    env=dict(HOME=directory, PATH=str(tools), CALLS=str(calls),
-                             IS_LINUX='true' if linux else 'false', KEYRING=state, _timeout_bin='', **extra),
+                    env={'HOME': directory, 'PATH': str(tools), 'CALLS': str(calls),
+                         'IS_LINUX': 'true' if linux else 'false', 'KEYRING': state, '_timeout_bin': '', **extra},
                     capture_output=True, text=True, timeout=5, check=True)
                 self.assertEqual(result.stderr, '')
                 return result.stdout.strip()
@@ -2407,6 +2408,35 @@ class LoginTests(unittest.TestCase):
                 self.assertEqual(calls.read_text(), 'gh')
             self.assertEqual(run('locked', linux=False), 'gh-auth PASS')
             self.assertEqual(calls.read_text(), 'gh')
+            # gh uses the login collection, and the default one only where there is no login (gh-keyring-guard)
+            self.assertEqual(run('unlocked', LOGIN='locked'), 'gh-auth WARN unknown: keyring locked')
+            self.assertEqual(calls.read_text(), '')
+            self.assertEqual(run('unlocked', LOGIN='error'), 'gh-auth PASS')
+            # a token from the environment or gh's own file needs no keyring
+            for variable in ['GH_TOKEN', 'GITHUB_TOKEN']:
+                self.assertEqual(run('locked', **{variable: 'x'}), 'gh-auth PASS')
+                # toolbox does not pass the variable to gh inside the container; distrobox does
+                self.assertEqual(run('locked', CONTAINER='dev', **{variable: 'x'}), 'gh-auth WARN unknown: keyring locked')
+                distrobox = tools / 'distrobox'
+                distrobox.write_text('#!/bin/sh\n')
+                distrobox.chmod(0o700)
+                self.assertEqual(run('locked', CONTAINER='dev', **{variable: 'x'}), 'gh-auth PASS')
+                distrobox.unlink()
+            hosts = home / '.config/gh/hosts.yml'
+            hosts.parent.mkdir(parents=True)
+            hosts.write_text('github.com:\n    user: x\n')
+            self.assertEqual(run('locked'), 'gh-auth WARN unknown: keyring locked')
+            hosts.write_text('github.com:\n    oauth_token: x\n')
+            self.assertEqual(run('locked'), 'gh-auth PASS')
+            hosts.unlink()
+            # a failure is not proof of a logout, and a hung gh is stopped
+            self.assertIn('offline, or not authenticated', run('unlocked', GH_RC='1'))
+            self.assertEqual(run('unlocked', GH_RC='124'), 'gh-auth WARN unknown: gh auth status timed out')
+            limit = tools / 'limit'
+            limit.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$HOME/limits"\nshift\nexec "$@"\n')
+            limit.chmod(0o700)
+            self.assertEqual(run('unlocked', _timeout_bin=str(limit)), 'gh-auth PASS')
+            self.assertIn('30 gh auth status', (home / 'limits').read_text().splitlines())
             (tools / 'gdbus').rename(tools / 'gdbus-disabled')
             self.assertEqual(run('locked'), 'gh-auth WARN unknown: keyring status unavailable')
             self.assertEqual(calls.read_text(), '')

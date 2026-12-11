@@ -875,28 +875,45 @@ if ! command -v gh &>/dev/null; then
   record "gh-auth" "SKIP" "gh not installed"
 else
   _gh_keyring="unlocked"
-  if $IS_LINUX; then
+  # A token from the environment or in gh's own file needs no keyring (gh-keyring-guard says the same).
+  _gh_token="${GH_TOKEN:-}${GITHUB_TOKEN:-}"
+  # toolbox does not pass these variables to gh inside the container (distrobox does).
+  [[ -z "${CONTAINER:-}" ]] || command -v distrobox &>/dev/null || _gh_token=""
+  if $IS_LINUX && [[ -z "$_gh_token" ]] &&
+    ! grep -Eqs '^[[:space:]]+oauth_token:' "${GH_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/gh}/hosts.yml"; then
     # gh's Secret Service library can open an unlock dialog with stdin closed. Read only Locked.
     _gh_keyring="unknown"
+    # gh uses the "login" collection, and the default one only where there is no "login".
     # GetAll, not Get: a new connection's first Get can abort gnome-keyring 50 (docs/logins.md).
-    _gh_lock=$(exec_cmd ${_timeout_bin:+"$_timeout_bin" 10} busctl --user call org.freedesktop.secrets \
-      /org/freedesktop/secrets/aliases/default org.freedesktop.DBus.Properties GetAll s \
-      org.freedesktop.Secret.Collection 2>/dev/null) || _gh_lock=""
-    case "$_gh_lock" in
-      *'"Locked" b true'*) _gh_keyring="locked" ;;
-      *'"Locked" b false'*) _gh_keyring="unlocked" ;;
-      *)
-        _gh_lock=$(exec_cmd ${_timeout_bin:+"$_timeout_bin" 10} gdbus call --session --dest org.freedesktop.secrets \
-          --object-path /org/freedesktop/secrets/aliases/default --method org.freedesktop.DBus.Properties.GetAll \
-          org.freedesktop.Secret.Collection 2>/dev/null) || _gh_lock=""
-        case "$_gh_lock" in *"'Locked': <true>"*) _gh_keyring="locked" ;; *"'Locked': <false>"*) _gh_keyring="unlocked" ;; esac ;;
-    esac
+    for _gh_collection in collection/login aliases/default; do
+      _gh_lock=$(exec_cmd ${_timeout_bin:+"$_timeout_bin" 10} busctl --user call org.freedesktop.secrets \
+        "/org/freedesktop/secrets/$_gh_collection" org.freedesktop.DBus.Properties GetAll s \
+        org.freedesktop.Secret.Collection 2>/dev/null) || _gh_lock=""
+      case "$_gh_lock" in
+        *'"Locked" b true'*) _gh_keyring="locked" ;;
+        *'"Locked" b false'*) _gh_keyring="unlocked" ;;
+        *)
+          _gh_lock=$(exec_cmd ${_timeout_bin:+"$_timeout_bin" 10} gdbus call --session --dest org.freedesktop.secrets \
+            --object-path "/org/freedesktop/secrets/$_gh_collection" --method org.freedesktop.DBus.Properties.GetAll \
+            org.freedesktop.Secret.Collection 2>/dev/null) || _gh_lock=""
+          case "$_gh_lock" in *"'Locked': <true>"*) _gh_keyring="locked" ;; *"'Locked': <false>"*) _gh_keyring="unlocked" ;; esac ;;
+      esac
+      [[ "$_gh_keyring" == unknown ]] || break
+    done
   fi
   if [[ "$_gh_keyring" == locked ]]; then record "gh-auth" "WARN" "unknown: keyring locked"
   elif [[ "$_gh_keyring" == unknown ]]; then record "gh-auth" "WARN" "unknown: keyring status unavailable"
-  elif exec_cmd gh auth status &>/dev/null; then record "gh-auth" "PASS"
-  else record "gh-auth" "WARN" "not authenticated (run: gh auth login; answer No to git credentials)"; fi
-  unset _gh_keyring _gh_lock
+  else
+    # It asks api.github.com: bounded, and a failure alone is no reason to log in again.
+    _gh_rc=0
+    exec_cmd ${_timeout_bin:+"$_timeout_bin" 30} gh auth status &>/dev/null || _gh_rc=$?
+    case "$_gh_rc" in
+      0) record "gh-auth" "PASS" ;;
+      124) record "gh-auth" "WARN" "unknown: gh auth status timed out" ;;
+      *) record "gh-auth" "WARN" "gh auth status failed: offline, or not authenticated (then: gh auth login; answer No to git credentials)" ;;
+    esac
+  fi
+  unset _gh_keyring _gh_collection _gh_lock _gh_rc _gh_token
 fi
 
 # registry.redhat.io authenticated (work-profile only)
