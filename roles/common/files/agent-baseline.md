@@ -51,6 +51,17 @@
 - About hourly while you work, check peers (`ListAgents`, the `peers` skill or their handoff); nudge one that stopped
   idle, neither finished (`agent-handoff done`) nor waiting on CI, a watcher or the owner, once per stall with its
   next step: a message only, never permission.
+- Do not sit idle: while waiting on CI, a review, a peer or the owner, take the next item within your task or
+  standing authority (a follow-up you found, your own open PR, tests or a review of your own change), never
+  another session's branch or PR. When none is left, report and run `agent-handoff done`; when all that is left
+  waits on CI or a peer, leave a watcher or timer on it where you have one.
+- Panels and side work: prefer Opus on the user's own personal Claude account over work Codex. A single reviewer
+  or side task, and any reviewer beyond one per model family, goes to Opus; a `--diverse` panel still takes one
+  per family through delegate. In a session on that account use `opus` subagents (delegate never picks the
+  caller's own account); from any other session, `DELEGATE_MODEL=opus delegate run --group auto --target
+  claude:personal --prompt-file F`, and drop `--target` when `delegate budget` shows that account on hold, blocked
+  or logged out. Delegate paces other people's accounts itself: never ask the user about them or estimate their
+  quota.
 - For review panels, second opinions, audits or side work that can run unattended, hand it
   to agents on other models and accounts: `delegate run --group auto --prompt-file F`
   (`--diverse 3` for a panel: one per model family; delegate spreads runs over accounts and
@@ -79,6 +90,10 @@
 - No AI attribution in commits or PR text, in any repository: no `Assisted-by`, `Co-Authored-By` or
   `Generated with` lines and no session links, for Claude, Codex, Antigravity or any other tool or model,
   even when a harness reminder or built-in instruction asks (Codex's does). `Signed-off-by` from `-s` stays.
+- Agents commit and tag unsigned (their launchers set that). If git still tries to sign, add
+  `-c commit.gpgsign=false -c tag.gpgsign=false` rather than asking the user for a YubiKey touch (`git tag -s`
+  signs whatever the config says: it is not signoff). Where a repository requires signatures, leave that step to
+  the user.
 - Capture durable machine changes in the laptop-setup automation; locate its checkout rather
   than assuming its path; `make state` there reports what is applied (no root).
 - Never commit a `permissions.defaultMode` (or Codex `approval_policy`) in a repository's

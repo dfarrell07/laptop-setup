@@ -77,7 +77,8 @@
         - "{{ ansible_facts['user_dir'] }}/.config/systemd/user/default.target.wants/claude-orchestrator.service"
         - "{{ ansible_facts['user_dir'] }}/.config/systemd/user/claude-orchestrator.service"
 
-    # A drop-in would change what these units run; the role writes none, so one found here was put there by someone else
+    # A drop-in would change what these units run. The role writes one, agy's unsigned.conf (below): anything else
+    # found here was put there by someone else
     - name: Find drop-ins for agent-getty and agy units
       ansible.builtin.find:
         paths: "{{ ansible_facts['user_dir'] }}/.config/systemd/user"
@@ -85,12 +86,92 @@
         file_type: any
       register: _getty_dropins
 
-    - name: Fail on drop-ins for agent-getty and agy units
+    - name: Find files in agy's drop-ins directory
+      ansible.builtin.find:
+        paths: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/antigravity-cli-daemon.service.d"
+        file_type: any
+        hidden: true
+      register: _getty_agy_dropins
+      when: >-
+        _getty_dropins.files | selectattr('path', 'search', '/antigravity-cli-daemon\.service\.d$')
+        | selectattr('isdir') | list | length > 0
+
+    - name: Read the role's file among agy's drop-ins
+      ansible.builtin.slurp:
+        src: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/antigravity-cli-daemon.service.d/unsigned.conf"
+      register: _getty_agy_own
+      when: >-
+        _getty_agy_dropins.files | default([]) | selectattr('path', 'search', '/unsigned\.conf$')
+        | selectattr('isreg') | list | length > 0
+
+    - name: Fail on foreign drop-ins for agent-getty and agy units
+      vars:
+        _agy_dir: '/antigravity-cli-daemon\.service\.d$'
+        _agy_file: '/unsigned\.conf$'
+        # agy's directory and the role's file in it pass only as a real directory and a regular file, not as links
+        _getty_foreign: >-
+          {{ (_getty_dropins.files | rejectattr('path', 'search', _agy_dir) | map(attribute='path') | list)
+             + (_getty_dropins.files | selectattr('path', 'search', _agy_dir) | rejectattr('isdir')
+                | map(attribute='path') | list)
+             + (_getty_agy_dropins.files | default([]) | rejectattr('path', 'search', _agy_file)
+                | map(attribute='path') | list)
+             + (_getty_agy_dropins.files | default([]) | selectattr('path', 'search', _agy_file) | rejectattr('isreg')
+                | map(attribute='path') | list)
+             + _getty_agy_changed }}
+        # with agy/personal listed the copy below overwrites the file; otherwise only the role's own text may stay
+        _getty_agy_changed: >-
+          {{ [_getty_agy_own.source | default('unsigned.conf')]
+             if 'agy/personal' not in agent_getty_pairs and _getty_agy_own.content is defined
+             and (_getty_agy_own.content | b64decode) != _claude_agy_unsigned_dropin else [] }}
       ansible.builtin.fail:
         msg: >-
-          SECURITY: {{ _getty_dropins.files | map(attribute='path') | join(', ') }} would change what agent-getty or agy's
-          daemon runs, and this playbook writes no drop-ins for them. Inspect and remove, then re-run.
-      when: _getty_dropins.files | length > 0
+          SECURITY: {{ _getty_foreign | join(', ') }} would change what agent-getty or agy's daemon runs, and this
+          playbook did not write it. Inspect and remove, then re-run.
+      when: _getty_foreign | length > 0
+
+    - name: Remove agy's drop-ins directory (agy/personal removed)
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/antigravity-cli-daemon.service.d"
+        state: absent
+      when: "'agy/personal' not in agent_getty_pairs"
+      register: _getty_agy_unlisted
+
+    - name: Forget agy's removed unit settings  # noqa: no-handler
+      ansible.builtin.systemd:
+        scope: user
+        daemon_reload: true
+      when: _getty_agy_unlisted is changed
+
+    # agy runs its own daemon, so unlike the other agent launchers nothing of ours sets its environment
+    - name: Keep the Antigravity daemon's commits unsigned
+      when: "'agy/personal' in agent_getty_pairs"
+      block:
+        - name: Create agy's unit settings directory
+          ansible.builtin.file:
+            path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/antigravity-cli-daemon.service.d"
+            state: directory
+            mode: "0755"
+
+        - name: Set unsigned commits and tags for agy's daemon
+          ansible.builtin.copy:
+            content: "{{ _claude_agy_unsigned_dropin }}"
+            dest: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/antigravity-cli-daemon.service.d/unsigned.conf"
+            mode: "0644"
+          register: _getty_agy_unsigned
+
+        - name: Load agy's changed unit settings  # noqa: no-handler
+          ansible.builtin.systemd:
+            scope: user
+            daemon_reload: true
+          when: _getty_agy_unsigned is changed
+
+        # as for the pairs: never restarted from here, since that ends the sessions it started
+        - name: Warn that a running Antigravity daemon keeps signing  # noqa: no-handler
+          ansible.builtin.debug:
+            msg: >-
+              WARNING: agy's daemon now commits unsigned; one that is already running keeps signing until restarted,
+              which ends its sessions: systemctl --user try-restart antigravity-cli-daemon.
+          when: _getty_agy_unsigned is changed
 
     - name: Deploy agent-getty systemd user unit
       ansible.builtin.template:
