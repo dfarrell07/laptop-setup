@@ -3,7 +3,8 @@
 
 Everything an agent can do itself (a no-sudo apply, a pull, a gate) stays off the list. The chunk list comes from
 `machine-state.py report --quick --json` and `rollout.py` (real chunk names, whether a chunk needs root or the key); logins
-come from `logins --json`. Chunks whose state cannot be told (UNKNOWN) are counted, never listed: that is not a task.
+come from `logins --json`. Chunks whose state cannot be told (UNKNOWN) are counted, not listed, unless an apply recorded
+a root or key step still pending.
 
   make owner-todo [JSON=1]
   scripts/owner-todo.py [--json] [--state FILE] [--logins FILE]   (the files stand in for the live probes, for tests)
@@ -55,7 +56,7 @@ def chunk_items(state, catalog, enabled, rollout):
         entry = catalog.get(name)
         if entry is None or name not in enabled:
             continue
-        if chunk['state'] == 'UNKNOWN':
+        if chunk['state'] == 'UNKNOWN' and not (chunk.get('root_pending') or chunk.get('secret_pending')):
             unknown.append(name)
             continue
         pending = chunk['state'] in PENDING or chunk.get('root_pending') or chunk.get('secret_pending')

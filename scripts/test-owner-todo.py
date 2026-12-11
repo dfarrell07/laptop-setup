@@ -56,6 +56,13 @@ class OwnerTodoTests(unittest.TestCase):
         self.assertIn('Nothing needs you', todo.render(result))
         self.assertIn('1 chunks have no recorded state', todo.render(result))
 
+    def test_an_unknown_chunk_with_a_recorded_pending_step_is_listed(self):
+        # A chunk with no no-root check stays UNKNOWN after a NOSUDO=1 or NOKEY=1 apply; the stamp still says what is left.
+        result = build([chunk('desktop', 'UNKNOWN', root=True), chunk('repos', 'UNKNOWN', secret=True)])
+        self.assertEqual({i['name']: i['needs'] for i in result['items']},
+                         {'desktop': 'root password', 'repos': 'YubiKey touch'})
+        self.assertEqual(result['unknown_chunks'], [])
+
     def test_secret_and_root_flags_say_what_is_needed(self):
         got = {i['name']: i['needs'] for i in build([chunk('agents', 'DIRTY', root=True, secret=True),
                                                     chunk('repos', 'APPLIED', secret=True),
