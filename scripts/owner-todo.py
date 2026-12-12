@@ -5,9 +5,10 @@ Everything an agent can do itself (a no-sudo apply, a pull, a gate) stays off th
 `machine-state.py report --owner --json` (fresh no-root smoke checks for the chunks that need root or the key, plus the
 capability stamps) and `rollout.py` (real chunk names, whether a chunk needs root or the key); logins come from
 `logins --json`. Design: docs/owner-todo.md. A chunk is listed when a check fails or when no apply that ran its root or secret
-part is current; a chunk whose `owner_checks_full` lists this platform and whose checks all pass is done. Chunks nothing can tell are named apart.
+part is current; a chunk whose `owner_checks_full` lists this platform and whose checks all pass is done.
+Chunks nothing can tell are named apart.
 
-  make owner-todo [JSON=1]
+  make owner-todo [JSON=1] [FAST=1]
   scripts/owner-todo.py [--json] [--fast] [--state FILE] [--logins FILE]   (the files stand in for the live probes, for tests)
 """
 import argparse
@@ -135,6 +136,8 @@ def login_items(logins):
 def checks_ran(state):
     """False when chunks have checks but none returned a verdict: the smoke run failed or timed out, so the list rests on
     the apply stamps alone."""
+    if state.get('smoke_failed'):
+        return False
     statuses = [c['status'] for chunk in state.get('chunks', []) for c in (chunk.get('checks') or {}).values()]
     return not statuses or any(s != 'UNKNOWN' for s in statuses)
 

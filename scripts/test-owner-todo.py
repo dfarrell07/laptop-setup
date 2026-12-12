@@ -150,6 +150,10 @@ class OwnerTodoTests(unittest.TestCase):
         other = chunk('containers', 'DIRTY', checks={'podman-machine-registry-login': 'FAIL', 'x': 'FAIL'}, stamp=DONE)
         self.assertEqual(build([other], rows)['items'][0]['evidence'], 'failing: x')
 
+    def test_a_failed_smoke_run_is_called_out_even_when_no_check_reads_unknown(self):
+        state = {'chunks': [chunk('sys_mounts', 'UNKNOWN', checks={'a': 'N/A'})], 'smoke_failed': True}
+        self.assertIn('did not run', todo.render(todo.build(state, {'logins': []}, CATALOG, list(CATALOG), rollout)))
+
     def test_high_risk_and_reboot_chunks_carry_a_note(self):
         notes = {i['name']: i['note'] for i in build([chunk('sys_lockdown', 'PENDING', checks={'k': 'FAIL'}), chunk('sys_mounts', 'PENDING', checks={'m': 'FAIL'})])['items']}
         self.assertIn('type the chunk name', notes['sys_mounts'])
