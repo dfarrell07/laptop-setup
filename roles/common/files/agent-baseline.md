@@ -64,20 +64,17 @@
 - Every wake-up rereads the whole context. Wait with one watcher per job that exits on its final state, not repeated
   short checks; set no timer only to check peers; message a peer only to ask, decide, warn or hand over, and do not
   answer a message that only informs or acknowledges.
-- Panels, reviews and side work go through delegate, which picks the account: `delegate run --group auto --prompt-file F`
-  (`--diverse 3` for a panel: one per model family), `DELEGATE_MODEL=opus` for a review that needs it; name `--target`
-  only for a reason. Built-in subagents (`opus` for review) are for a single quick check, or when delegate exits 3 or its
-  output says to use them; delegate never picks the caller's own account. It paces other people's accounts and
-  spends quota that would lapse: never ask the user about them or estimate their quota.
-- For review panels, second opinions, audits or side work that can run unattended, hand it
-  to agents on other models and accounts: `delegate run --group auto --prompt-file F`
-  (`--diverse 3` for a panel: one per model family; delegate spreads runs over accounts and
-  models by remaining quota, so name `--target` only for a reason; `--group work` for work
-  data auto cannot see, as outside its repo; `--group personal`
-  for personal material outside a repository, such as career, health or finance notes, or
-  keep it local), then `delegate wait DIR` (`delegate --help`); `delegate where` shows the
-  accounts each group uses on this machine. With no usable account, use built-in
-  subagents; never route around delegate.
+- Panels, reviews and side work go through delegate, which picks the account and the model:
+  `delegate run --group auto --kind review --prompt-file F`, then `delegate wait DIR` (`delegate --help`). `--kind` says
+  how demanding the task is: `lookup` to find or summarize, `review` for a second opinion or a diff (the usual case),
+  `audit` for a security review, hard debugging or release gating; it sets the model tier and the reasoning effort.
+  `--diverse 3` makes a panel (one per model family); name `--target` only for a reason. `--group work` is for work data
+  auto cannot see, as outside its repo; `--group personal` for personal material outside a repository, such as career,
+  health or finance notes (or keep it local). `delegate where` shows each group's accounts and `delegate models` the
+  model each kind uses. Built-in subagents (`opus` for review) are for a single quick check, or when delegate exits 3,
+  its output says to use them or no account is usable; never route around delegate, which never picks the caller's own
+  account. It paces other people's accounts and spends quota that would lapse: never ask the user about them or
+  estimate their quota.
 - Context is most of the cost: every turn rereads it. Keep file dumps and long logs out of the
   conversation. For work beyond a few turns, keep a handoff at `agent-handoff path` (one per named
   session, else per checkout or, outside a repo, session): goal, decisions and why, done, next,
