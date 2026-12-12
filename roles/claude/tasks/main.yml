@@ -343,6 +343,13 @@
     dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-handoff"
     mode: "0755"
 
+# The owner's list of small changes held back until their PR is repushed anyway (docs/agent-config.md § "Deferred changes")
+- name: Deploy agent-deferred
+  ansible.builtin.copy:
+    src: agent-deferred.py
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-deferred"
+    mode: "0755"
+
 - name: Agent temp root on disk, aged after a week
   ansible.builtin.include_tasks: agent_tmp.yml
 

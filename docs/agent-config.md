@@ -98,6 +98,19 @@ to be removed. The rule came from an agent's own project memory, not from this r
 - **Memory:** an agent's per-project memory outranks neither of these; a project memory that still asks for trailers is wrong
   and gets deleted.
 
+## Deferred changes
+
+A small fix on one of the owner's PRs is often held because pushing now would reset an approval (`lgtm`, a review): it
+is folded in the next time that PR has to be repushed anyway. The list of such fixes outlives any session: one plain
+file per machine, `~/.local/state/agent-deferred.txt`, outside every repository, one line per item:
+`DATE | OWNER/REPO#N | CHANGE | WHERE` (WHERE: branch, sha, worktree and machine, wherever the commit lives).
+`agent-deferred` (deployed by the claude role to `~/.local/bin`, on PATH for every agent CLI) is the one writer:
+`add`, `done` and `list`, with a lock so parallel sessions cannot lose a line; reading it is a plain `cat`. The baseline
+tells agents to run `list` before any push or rebase of a PR, to fold the lines in when the push goes ahead anyway,
+and to `add` a line, not ask the owner, when a fix has to wait. The file is not synced between machines (the commit
+it points to lives on one, and nothing private-safe syncs files here): the baseline has an agent ask the other
+machine's session when a PR's work came from there. Tested in `scripts/test-agent-deferred.py`.
+
 ## Questions never block
 
 Claude Code's `AskUserQuestion` opens a dialog that holds the whole session until someone picks an option: no tool runs

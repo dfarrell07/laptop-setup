@@ -45,6 +45,11 @@
   description accurate after each push; where the repo takes `/verified`, post `/verified by CI`
   once CI is green on the current head and CI-run tests cover the change; `/retest` when CI failed on
   infra, not the change.
+- Deferred changes: a small fix that would reset an approval if pushed now (the user's PR with an `lgtm` or
+  review) is not asked about: commit it locally and run `agent-deferred add OWNER/REPO#N "what" "where the commit
+  lives"`. Before any push or rebase of a PR, run `agent-deferred list`: if the PR has lines and the push goes
+  ahead anyway, fold them in, then `agent-deferred done OWNER/REPO#N`. The file is per machine; when a PR's work
+  came from the other machine, ask that machine's session for its lines.
 - Act on standing authority instead of asking; no question dialogs: they freeze the session, peer
   messages included (Claude denies them). When only the owner can decide, leave that item pending
   with a recommended default, keep working on the rest, and surface it at once as one plain line
