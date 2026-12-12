@@ -92,7 +92,8 @@ injected instruction can do small.
   --ended-only` at 05:00 (macOS: `com.<user>.claude-agent-reap`): only sessions whose harness ended or whose pane is
   dead, never a finished one that may be waiting for the owner to confirm a push.
 - **Check:** `make verify CHUNK=agents` runs `agent-manager`: the unit runs, the pane lives and shows the `/rc` badge
-  (`connecting` allowed for 3 minutes after a start), `claude agents --json` listed it within the last day, and the
+  (`connecting` allowed for 3 minutes after a start; once the start-up header has scrolled off the screen the badge cannot be
+  read and is not warned about), `claude agents --json` listed it within the last day, and the
   folder's `CLAUDE.md` and `settings.local.json` match the checksums the role recorded
   (`~/.local/state/agent-manager/files.sha256`). It only warns.
 

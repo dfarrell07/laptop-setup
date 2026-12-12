@@ -1230,8 +1230,10 @@ class RoleAndSmokeTests(unittest.TestCase):
                                      ('Claude Code \u00b7 /rc connecting\u2026', now - 600, False),
                                      ('Claude Code \u00b7 /rc reconnecting\u2026', now - 30, False),
                                      ('Claude Code \u00b7 /rc failed', now - 600, False),
-                                     ('/remote-control is active \u00b7 Continue here', now - 600, False),
-                                     ('Claude Code', now - 600, False)):
+                                     ('Claude Code v2.1.346\n  ~/mgr', now - 600, False),  # header on screen, no /rc
+                                     ('Claude Code v2.1.346\n  ~/mgr \u00b7 /rc', now - 600, True),
+                                     ('/remote-control is active \u00b7 Continue here', now - 600, True),  # header scrolled off
+                                     ('Worked for 41s', now - 600, True)):
                 (home / 'screen').write_text(f'  {screen}\n')
                 (home / 'born').write_text(f'{born}\n')
                 out = self.smoke(home, 'claude/manager', stubs)
