@@ -230,6 +230,16 @@ _podman_machine_name=$(awk -F: '/^containers_macos_machine_name:/{sub(/#.*/, "",
 _aerospace_want=$(_cfg_value packages_aerospace_version)
 [[ -n "$_aerospace_want" ]] || _aerospace_want=$(awk -F'"' '/^packages_aerospace_version:/ {print $2; exit}' \
   "$SCRIPT_DIR/../roles/packages/defaults/main.yml" 2>/dev/null || true)
+# a custom desktop_macos_always_on_pmset (a mapping) is not read: macos-always-on then says unknown
+_macos_pmset_custom=false
+grep -q '^desktop_macos_always_on_pmset:' "$_cfg" 2>/dev/null && _macos_pmset_custom=true
+# tailscaled-daemon: the packages role brews tailscale when it is in packages_brew (the default list has it) or
+# packages_extra_brew
+_ts_wanted=true
+if grep -q '^packages_brew:' "$_cfg" 2>/dev/null; then
+  case $'\n'"$(_cfg_list packages_brew)"$'\n'"$(_cfg_list packages_extra_brew)"$'\n' in
+    *$'\n'tailscale$'\n'*) ;; *) _ts_wanted=false ;; esac
+fi
 grep -qiE '^desktop_macos_always_on:[[:space:]]*["'"'"']?(true|yes|on|1)["'"'"']?([[:space:]]|$)' "$_cfg" 2>/dev/null && _macos_always_on=true
 # desktop_macos_stay_unlocked: auto (the model name decides, as in the desktop role), yes or no
 _macos_stay_unlocked=$(_cfg_yes_no desktop_macos_stay_unlocked auto)
@@ -1234,11 +1244,17 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   if ! $_macos_always_on; then record "macos-always-on" "PASS" "desktop_macos_always_on is off"
   else
     _ac=$(pmset -g custom 2>/dev/null | awk '/^AC Power:/{ac=1; next} /^[^ \t]/{ac=0} ac')
-    if [[ "$_ac" =~ (^|$'\n')[[:space:]]*sleep[[:space:]]+0([^0-9]|$) ]] && ! [[ "$_ac" =~ autorestart[[:space:]]+0 ]]; then
-      record "macos-always-on" "PASS"
-    else record "macos-always-on" "FAIL" "AC power still sleeps or does not restart after a power loss — run: make apply CHUNK=desktop (needs sudo)"; fi
-    unset _ac
+    # desktop_macos_always_on_pmset's defaults; as in the role, a key this Mac does not report is skipped
+    _ac_bad=$(awk 'BEGIN { want["sleep"] = 0; want["disksleep"] = 0; want["autorestart"] = 1; want["womp"] = 1 }
+      ($1 in want) && $2 != want[$1] { printf "%s %s, ", $1, $2 }' <<<"$_ac")
+    if $_macos_pmset_custom; then
+      record "macos-always-on" "SKIP" "unknown: desktop_macos_always_on_pmset is set in config.yml, which this check does not read"
+    elif [[ -z "$_ac" ]]; then record "macos-always-on" "SKIP" "unknown: pmset -g custom shows no AC Power settings"
+    elif [[ -z "$_ac_bad" ]]; then record "macos-always-on" "PASS"
+    else record "macos-always-on" "FAIL" "AC power ${_ac_bad%, } (wants sleep 0, disksleep 0, autorestart 1, womp 1) — run: make apply CHUNK=desktop (needs sudo)"; fi
+    unset _ac _ac_bad
   fi
+  unset _macos_pmset_custom
   # Screen as the Linux idle settings: screen saver at the lock timeout, locking at once; display off later.
   # A desktop Mac (desktop_macos_stay_unlocked) never starts the screen saver or sleeps on AC power, and does not lock.
   _unlocked=false
@@ -1303,9 +1319,14 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   fi
   _ulb_dir=/usr/local/bin  # where tailscaled install-system-daemon puts its copy
   _ts_prefix=$( (brew --prefix) 2>/dev/null || echo /opt/homebrew)
-  if ! command -v tailscale &>/dev/null; then record "tailscaled-daemon" "PASS" "tailscale not installed"
   # Intel: the Homebrew link is /usr/local/bin/tailscaled itself, and the role leaves the daemon alone
-  elif [[ "$_ts_prefix" == /usr/local ]]; then record "tailscaled-daemon" "PASS" "n/a: Homebrew in /usr/local"
+  _ts_have=false  # also off PATH, as in a bare launchd environment
+  if command -v tailscale &>/dev/null || [[ -x "$_ts_prefix/bin/tailscale" ]]; then _ts_have=true; fi
+  if [[ "$_ts_prefix" == /usr/local ]]; then record "tailscaled-daemon" "PASS" "n/a: Homebrew in /usr/local"
+  elif ! $_ts_have && ! $_ts_wanted; then
+    record "tailscaled-daemon" "PASS" "n/a: tailscale not in packages_brew"
+  elif ! $_ts_have; then
+    record "tailscaled-daemon" "FAIL" "tailscale not installed; the apply brews it, then installs its system daemon — run: make apply CHUNK=packages (needs sudo)"
   elif launchctl print system/homebrew.mxcl.tailscale &>/dev/null; then record "tailscaled-daemon" "PASS"
   elif ! launchctl print system/com.tailscale.tailscaled &>/dev/null; then
     record "tailscaled-daemon" "FAIL" "tailscaled system daemon not installed — run: make apply CHUNK=packages (needs sudo)"
@@ -1315,7 +1336,7 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   elif ! cmp -s "$_ulb_dir/tailscaled" "$_ts_brew"; then
     record "tailscaled-daemon" "FAIL" "the tailscaled system daemon is not Homebrew's current tailscaled — run: make apply CHUNK=packages (needs sudo)"
   else record "tailscaled-daemon" "PASS"; fi
-  unset _ts_brew _ts_prefix
+  unset _ts_brew _ts_prefix _ts_have _ts_wanted
   # tailscaled install-system-daemon can leave a missing /usr/local/bin root-only (0700); the packages role adds go+rx
   _ulb=$(stat -c '%a' "$_ulb_dir" 2>/dev/null || stat -f '%Lp' "$_ulb_dir" 2>/dev/null || true)
   if [[ -d "$_ulb_dir" && ! "$_ulb" =~ ^[0-7]+$ ]]; then record "usr-local-bin" "SKIP" "unknown: no mode for $_ulb_dir"

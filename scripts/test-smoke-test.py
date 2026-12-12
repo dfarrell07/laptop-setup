@@ -1998,14 +1998,49 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             self.assertEqual(run('claude/personal', 'claude-personal', tail=1 << 20),
                              'agent-getty PASS')
 
+    def test_macos_always_on_compares_every_pmset_key_the_role_sets(self):
+        """FAIL names each AC key that still differs from the role's (disksleep and womp too); unknown, not PASS, when unread."""
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('  if ! $_macos_always_on; then record "macos-always-on"')
+        end = source.index('    unset _ac _ac_bad\n  fi\n', start) + len('    unset _ac _ac_bad\n  fi\n')
+        custom = source[source.index('_macos_pmset_custom=false\n'):source.index('# tailscaled-daemon: the packages role')]
+        with tempfile.TemporaryDirectory() as directory:
+            d = Path(directory)
+            bindir = only_tools(d / 'bin', 'awk', 'grep')
+            (bindir / 'pmset').write_text('#!/bin/sh\nprintf "%b" "$PMSET"\n')
+            (bindir / 'pmset').chmod(0o755)
+            cfg = d / 'config.yml'
+            cfg.write_text('desktop_macos_always_on: true\n')
+            good = 'Battery Power:\n sleep 1\nAC Power:\n womp 1\n sleep 0\n autorestart 1\n disksleep 0\n displaysleep 10\n'
+
+            def run(pmset, on='true'):
+                script = ('record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\n'
+                          f'_cfg={cfg} _macos_always_on={on}\n' + custom + source[start:end])
+                return subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c', script], capture_output=True, text=True,
+                                      env=dict(os.environ, PATH=str(bindir), PMSET=pmset)).stdout.rstrip('\n')
+            self.assertEqual(run(good), 'macos-always-on PASS ')
+            self.assertEqual(run(good.replace('womp 1', 'womp 0').replace('disksleep 0', 'disksleep 10')),
+                             'macos-always-on FAIL AC power womp 0, disksleep 10 (wants sleep 0, disksleep 0, autorestart 1,'
+                             ' womp 1) — run: make apply CHUNK=desktop (needs sudo)')
+            self.assertEqual(run(good.replace(' womp 1\n', '')), 'macos-always-on PASS ')  # not reported: the role skips it
+            self.assertEqual(run('Battery Power:\n sleep 1\n'),
+                             'macos-always-on SKIP unknown: pmset -g custom shows no AC Power settings')
+            self.assertEqual(run(good, on='false'), 'macos-always-on PASS desktop_macos_always_on is off')
+            cfg.write_text('desktop_macos_always_on: true\ndesktop_macos_always_on_pmset:\n  sleep: 5\n')
+            self.assertTrue(run(good).startswith('macos-always-on SKIP unknown: desktop_macos_always_on_pmset is set'))
+
     def test_macos_tailscaled_daemon_and_usr_local_bin_match_the_packages_role(self):
         """PASS only when the root tasks would change nothing: the daemon is Homebrew's tailscaled, the dir is go+rx."""
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
         start = source.index('  _ts_prefix=$( (brew --prefix)')
         end = source.index('  unset _ulb _ulb_dir', start)
+        readers = source[source.index('_cfg_read() { # mode key'):source.index('\nprofile="work"\n')]
+        wanted = source[source.index('_ts_wanted=true\n'):source.index("grep -qiE '^desktop_macos_always_on:")]
         with tempfile.TemporaryDirectory() as directory:
             d = Path(directory)
-            bindir = only_tools(d / 'bin', 'cmp', 'stat')
+            bindir = only_tools(d / 'bin', 'awk', 'cmp', 'grep', 'stat')
+            cfg = d / 'config.yml'
+            cfg.write_text('profile: personal\n')
             ulb, prefix = d / 'usr-local-bin', d / 'prefix'
             (prefix / 'bin').mkdir(parents=True)
             ulb.mkdir()
@@ -2016,11 +2051,25 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
                 (bindir / name).chmod(0o755)
 
             def run(**env):
-                script = ('record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\n'
-                          f'_ulb_dir={ulb}\n' + source[start:end])
+                script = ('record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\n' + readers + '\n'
+                          f'_cfg={cfg}\n_ulb_dir={ulb}\n' + wanted + source[start:end])
                 return subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c', script], capture_output=True, text=True,
                                       env=dict(os.environ, PATH=str(bindir), PREFIX=str(prefix), STATE=str(d)) | env,
                                       ).stdout.rstrip('\n').split('\n')
+            (bindir / 'tailscale').rename(d / 'tailscale')  # not installed yet: the apply brews it, then needs root
+            self.assertTrue(run()[0].startswith('tailscaled-daemon FAIL tailscale not installed; the apply brews it'))
+            cfg.write_text('packages_brew: [git]\npackages_extra_brew:\n  - tailscale\n')
+            self.assertTrue(run()[0].startswith('tailscaled-daemon FAIL tailscale not installed'))
+            cfg.write_text('packages_brew: [git, jq]\n')  # a list without it: the role installs no daemon
+            self.assertEqual(run()[0], 'tailscaled-daemon PASS n/a: tailscale not in packages_brew')
+            cfg.write_text('packages_extra_brew: [jq]\n')  # extras alone keep the default list, which has it
+            self.assertTrue(run()[0].startswith('tailscaled-daemon FAIL tailscale not installed'))
+            self.assertEqual(run(PREFIX='/usr/local')[0], 'tailscaled-daemon PASS n/a: Homebrew in /usr/local')
+            (prefix / 'bin/tailscale').write_text('')  # installed, though not on PATH (a bare launchd environment)
+            (prefix / 'bin/tailscale').chmod(0o755)
+            self.assertTrue(run()[0].startswith('tailscaled-daemon FAIL tailscaled system daemon not installed'))
+            (prefix / 'bin/tailscale').unlink()
+            (d / 'tailscale').rename(bindir / 'tailscale')
             self.assertTrue(run()[0].startswith('tailscaled-daemon FAIL tailscaled system daemon not installed'))
             intel = dict(PREFIX='/usr/local')  # the Homebrew link is the daemon's own path: the role skips it
             self.assertEqual(run(**intel)[0], 'tailscaled-daemon PASS n/a: Homebrew in /usr/local')
