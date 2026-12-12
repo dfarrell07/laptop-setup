@@ -256,7 +256,7 @@ rollout_catalog:
             common/tasks/csb-report.yml]
     risk: medium
     linux_only: true
-    verify: [llmnr-disabled, chronyd-service, dnf-automatic]
+    verify: [llmnr-disabled, resolved-stale-cache, chronyd-service, dnf-automatic]
   sys_optional:
     secrets: true
     desc: Session timeout, AIDE, setuid scan, GRUB password, module-load lock

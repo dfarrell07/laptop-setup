@@ -2570,6 +2570,67 @@ class YesNoOptionTests(unittest.TestCase):
 
 
 
+class ResolvedStaleRetention(unittest.TestCase):
+    """The resolved drop-in keeps expired DNS answers (StaleRetentionSec=), so a NetBird or tunnel hiccup, which fails
+    every public lookup because NetBird's DNS is the only route for them, still resolves names asked for in the last
+    hour. The value is validated in pre-flight, since it is written into a root-owned file."""
+
+    VALUES = [('d_zero', 0, True), ('d_week_cap', 86400, True), ('d_hour', '3600', True),
+              ('d_over', 86401, False), ('d_negative', -1, False), ('d_word', 'forever', False),
+              ('d_inject', '10\nDNS=9.9.9.9', False), ('d_float', '1.5', False), ('d_bool', True, False)]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        out = cls.out = Path(cls.tmp.name)
+        render = dict(find_task(yaml.safe_load((ROOT / 'roles/system/tasks/dns_over_tls.yml').read_text()),
+                                'Disable LLMNR and mDNS via resolved drop-in'))
+        for key in ('notify', 'when'):
+            render.pop(key, None)
+        render['ansible.builtin.copy'] = dict(render['ansible.builtin.copy'], dest=f'{out}/dropin-{{{{ item.id }}}}')
+        check = find_task(yaml.safe_load((ROOT / 'common/tasks/pre_flight_checks.yml').read_text()),
+                          'Assert system_resolved_stale_retention_sec is a whole number of seconds')
+        assert check, 'no pre-flight assert for system_resolved_stale_retention_sec'
+        cases = [{'id': name, 'value': value} for name, value, _ in cls.VALUES]
+        check = {k: v for k, v in check.items() if k not in ('when', 'name')}
+        tasks = [dict(render, name='render', loop='{{ cases }}', ignore_errors=True,
+                      vars={'system_resolved_stale_retention_sec': '{{ item.value }}'}),
+                 dict(check, name='assert', loop='{{ cases }}', ignore_errors=True, register='_checked',
+                      vars=dict(check['vars'], system_resolved_stale_retention_sec='{{ item.value }}')),
+                 {'name': 'record', 'ansible.builtin.copy': {
+                     'dest': f'{out}/asserts.json', 'mode': '0600',
+                     'content': "{{ _checked.results | map(attribute='failed') | list | to_json }}"}}]
+        play = [{'hosts': 'localhost', 'gather_facts': True, 'gather_subset': ['min'],
+                 'vars_files': [str(ROOT / p) for p in VARS_FILES] + [str(ROOT / 'roles/system/defaults/main.yml')],
+                 'vars': dict(BASE, cases=cases), 'tasks': tasks}]
+        (out / 'play.yml').write_text(yaml.safe_dump(play))
+        result = subprocess.run(
+            [str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(out / 'play.yml')], cwd=ROOT,
+            env=dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')),
+            capture_output=True, text=True, timeout=max(180, TEST_TIMEOUT))
+        if result.returncode:
+            raise AssertionError(result.stdout[-3000:] + result.stderr)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_default_is_one_hour_and_values_are_written_as_a_line(self):
+        defaults = yaml.safe_load((ROOT / 'roles/system/defaults/main.yml').read_text())
+        self.assertEqual(defaults['system_resolved_stale_retention_sec'], 3600)
+        for name, value, ok in self.VALUES:
+            if not ok:
+                continue
+            with self.subTest(case=name):
+                lines = (self.out / f'dropin-{name}').read_text().splitlines()
+                self.assertIn(f'StaleRetentionSec={int(value)}', lines)
+                self.assertEqual(len([line for line in lines if line.startswith('StaleRetentionSec')]), 1)
+
+    def test_pre_flight_takes_zero_to_a_day_and_refuses_the_rest(self):
+        failed = json.loads((self.out / 'asserts.json').read_text())
+        self.assertEqual(failed, [not ok for _, _, ok in self.VALUES])
+
+
 class WindowManagerConfigsManaged(unittest.TestCase):
     """The i3, Sway and AeroSpace configs follow their settings on every run (hand edits kept as backups): a config
     seeded once (force: false) keeps the values of its first run, so a later desktop_wm_idle_lock_timeout never applies."""

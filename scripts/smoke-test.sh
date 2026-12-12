@@ -4188,6 +4188,18 @@ elif $IS_LINUX && ! $USER_ONLY && [[ -z "$CONTAINER" ]]; then
   else record "llmnr-disabled" "FAIL" "/etc/systemd/resolved.conf.d/98-llmnr.conf not deployed — run: make apply CHUNK=sys_time_dns"; fi
 fi
 
+# StaleRetentionSec= in the same drop-in: expired answers still serve when no upstream answers (NetBird's match-all DNS route
+# makes every public lookup depend on its tunnel). Any whole number passes: 0 is the owner turning it off.
+if [[ -f /etc/systemd/resolved.conf.d/98-llmnr.conf ]]; then
+  if grep -qE '^StaleRetentionSec=[0-9]+$' /etc/systemd/resolved.conf.d/98-llmnr.conf; then
+    record "resolved-stale-cache" "PASS"
+  else
+    record "resolved-stale-cache" "FAIL" "98-llmnr.conf has no StaleRetentionSec= line — run: make apply CHUNK=sys_time_dns"
+  fi
+elif $IS_LINUX && ! $USER_ONLY && [[ -z "$CONTAINER" ]] && $CSB_HOST && ! grep -qiE '^ID=fedora' /etc/os-release 2>/dev/null; then
+  record "resolved-stale-cache" "WARN" "skipped on RHEL CSB — IT manages resolved config"
+fi
+
 # --only: a selected check that never ran (not applicable here, or needs root/--system-only) is SKIP, which fails the run
 if [[ -n "$ONLY" ]]; then
   IFS=, read -r -a _only_names <<< "$ONLY_LIST"

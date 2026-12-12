@@ -488,10 +488,10 @@ open until you are done. To undo:
   daily (`system_dnf_automatic_upgrade_type`), never reboots; a bad update lands without a prompt (`sudo dnf history undo last`).
   On a CSB host (`csb_detected`) chrony NTS and the DoT drop-in are not applied (an existing `99-dot.conf` is removed); dnf-automatic is
   skipped only on RHEL CSB (IT applies updates there) and runs on hybrid CSB Fedora, where IT's playbooks apply no OS updates. On hybrid
-  CSB the chunk still enables systemd-resolved and writes `98-llmnr.conf`, which `llmnr-disabled` checks. `make verify` passes
+  CSB the chunk still enables systemd-resolved and writes `98-llmnr.conf`, which `llmnr-disabled` and `resolved-stale-cache` check. `make verify` passes
   `dnf-automatic` by design on RHEL CSB and FAILs `chronyd-service` unless IT already runs chronyd. IT-owned time and DNS config is never
   replaced.
-- **Verify:** `make verify CHUNK=sys_time_dns` (`llmnr-disabled`, `chronyd-service`, `dnf-automatic`).
+- **Verify:** `make verify CHUNK=sys_time_dns` (`llmnr-disabled`, `resolved-stale-cache`, `chronyd-service`, `dnf-automatic`).
 - **Undo:** on a CSB host (`csb_detected`) delete `/etc/systemd/resolved.conf.d/98-llmnr.conf` and run
   `sudo systemctl restart systemd-resolved`. On hybrid CSB Fedora also: `sudo systemctl disable --now dnf5-automatic.timer
   flatpak-update.timer`, delete `/etc/dnf/automatic.conf`, `/etc/systemd/system/dnf5-automatic.service.d/aide-update.conf`,

@@ -293,6 +293,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   system_dns_fallback: "9.9.9.9#dns.quad9.net ..."  (roles/system/defaults) — fallback DoT (IP#hostname)
 #   system_resolved_llmnr: 'no'            (roles/system/defaults) — LLMNR= in 98-llmnr.conf; 'no' disables (default);
 #                                        'yes' or 'resolve' to enable (rarely needed — avahi-daemon handles .local on most hosts)
+#   system_resolved_stale_retention_sec: 3600  (roles/system/defaults) — StaleRetentionSec= in 98-llmnr.conf: seconds an expired
+#                                        DNS answer is still served when no upstream answers (0 to 86400; 0 turns it off)
 #   system_resolved_multicast_dns: 'no'    (roles/system/defaults) — MulticastDNS= in 98-llmnr.conf; 'no' disables (default);
 #                                        set 'yes' or 'resolve' when system_disable_avahi: true and .local resolution via
 #                                        resolved is desired (lightweight avahi-daemon replacement without the daemon)

@@ -39,6 +39,7 @@
                 else 'no' if system_resolved_llmnr is sameas false else system_resolved_llmnr) | lower }}
       MulticastDNS={{ ('yes' if system_resolved_multicast_dns is sameas true
                        else 'no' if system_resolved_multicast_dns is sameas false else system_resolved_multicast_dns) | lower }}
+      StaleRetentionSec={{ system_resolved_stale_retention_sec | int }}
     dest: /etc/systemd/resolved.conf.d/98-llmnr.conf
     mode: "0644"
   notify: Restart systemd-resolved
