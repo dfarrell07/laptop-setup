@@ -760,10 +760,43 @@ class RenderedConfigTests(unittest.TestCase):
             for cache in Path(name, '.cache/sketchybar').iterdir():
                 cache.unlink()
             third = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': '0'})
-            for item in ('bat', 'ctr', 'net', 'wifi', 'mic', 'upd'):
+            for item in ('bat', 'ctr', 'net', 'wifi', 'mic', 'todo'):
                 self.assertEqual(third[item], {'drawing': 'off'}, item)
+            self.assertEqual(third['upd'], {'icon.drawing': 'off', 'drawing': 'off'})  # no OWNER: no separator
             self.assertEqual(third['vol']['label'], 'VOL 40%')
             self.assertEqual(third['cpu']['icon.drawing'], 'off')  # CPU is first: no separator
+
+    def test_sketchybar_owner_field_reads_the_owner_todo_count_file(self):
+        """OWNER N in yellow from ~/.cache/laptop-setup/owner-count, dimmed after 6 h, hidden at 0, absent or garbled;
+        CPU and UPD get their separators only when a field left of them shows."""
+        quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'pmset', 'osascript', 'ps', 'podman', 'scutil',
+                                       'route', 'ipconfig', 'networksetup', 'netstat', 'defaults', 'df',
+                                       'system_profiler', 'ioreg')}
+        defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
+        yellow, idle = ('0xff' + defaults[k].lstrip('#').lower() for k in (
+            'desktop_alacritty_color_normal_yellow', 'desktop_bar_inactive_ws_text'))
+        with tempfile.TemporaryDirectory() as name:
+            count = Path(name) / '.cache/laptop-setup/owner-count'
+            count.parent.mkdir(parents=True)
+
+            def run(text):
+                if text is None:
+                    count.unlink(missing_ok=True)
+                else:
+                    count.write_text(text)
+                items = self.run_sketchybar_script('sketchybar_status', {'__dir': name, **quiet})
+                return items['todo'], items['upd']['icon.drawing'], items['cpu']['icon.drawing']
+            now = int(time.time())
+            todo, upd_sep, cpu_sep = run(f'4 {now - 60}\n')
+            self.assertEqual((todo['label'], todo['label.color'], todo['drawing']), ('OWNER 4', yellow, 'on'))
+            self.assertEqual((upd_sep, cpu_sep), ('on', 'on'))
+            todo, _, _ = run(f'2 {now - 7 * 3600}\n')  # no refresh for 7 h: still shown, dimmed
+            self.assertEqual((todo['label'], todo['label.color']), ('OWNER 2', idle))
+            for text in ('1 junk\n', f'1 0{now}\n'):  # an unreadable time counts as old
+                self.assertEqual(run(text)[0]['label.color'], idle)
+            for text in (f'0 {now}\n', f'08 {now}\n', f'007 {now}\n', f'1234567 {now}\n', None, 'x y\n', ''):
+                with self.subTest(text=text):
+                    self.assertEqual(run(text), ({'drawing': 'off'}, 'off', 'off'))
 
     def test_sketchybar_status_shows_accented_volumes(self):
         """/Volumes/Données shows though config.yml has it in NFC and df prints the volume's NFD name; a control
@@ -995,7 +1028,7 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             right = re.findall(r'--add item (\S+) right', log.read_text())
             # added right to left, so reversed they read left to right as on Linux
-            self.assertEqual(right[::-1], ['status', 'upd', 'cpu', 'load', 'ram', 'disk.0', 'disk.1', 'disk.2',
+            self.assertEqual(right[::-1], ['status', 'todo', 'upd', 'cpu', 'load', 'ram', 'disk.0', 'disk.1', 'disk.2',
                                            'bat', 'vol', 'mic', 'ctr', 'ai', 'vpn.0', 'vpn.1', 'vpn.nc', 'net', 'eth',
                                            'wifi', 'time', 'tz.0', 'tz.1'])
             self.assertEqual(re.findall(r'--add item (ws\.\S+) left', log.read_text()),
