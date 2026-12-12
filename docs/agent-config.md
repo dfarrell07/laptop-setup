@@ -110,7 +110,7 @@ file per machine, `~/.local/state/agent-deferred.txt`, outside every repository,
 `add`, `done` and `list`, with a lock so parallel sessions cannot lose a line; reading it is a plain `cat`. The baseline
 tells agents to run `list` before any push or rebase of a PR, to fold the lines in when the push goes ahead anyway,
 and to `add` a line, not ask the owner, when a fix has to wait. The file is not synced between machines (the commit
-it points to lives on one, and nothing private-safe syncs files here): the baseline has an agent ask the other
+it points to lives on one, and drive sync is off on work machines, `docs/drive-sync.md`): the baseline has an agent ask the other
 machine's session when a PR's work came from there. Tested in `scripts/test-agent-deferred.py`.
 
 ## Questions never block

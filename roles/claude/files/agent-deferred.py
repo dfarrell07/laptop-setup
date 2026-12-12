@@ -4,7 +4,7 @@
   agent-deferred list                       print the list (nothing printed when it is empty)
   agent-deferred add REPO#PR CHANGE WHERE   add one line: the PR (OWNER/REPO#N), what the change is, and where the commit
                                             lives (branch, sha, worktree or machine); the date is added for you
-  agent-deferred done REPO#PR [TEXT]        remove the lines for that PR (only those containing TEXT when given)
+  agent-deferred done REPO#PR [TEXT]        remove the lines for that PR (only those whose CHANGE contains TEXT when given)
 
 One plain file per machine, outside every repository so it outlives any session: ~/.local/state/agent-deferred.txt,
 one line per item: `DATE | OWNER/REPO#N | CHANGE | WHERE`. Reading it is a plain `cat`. docs/agent-config.md § "Deferred changes".
@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 FILE = Path.home() / ".local/state/agent-deferred.txt"
-PR = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+$")
+PR = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+")
 
 
 def one_line(text):
@@ -35,6 +35,11 @@ def lines():
     return FILE.read_text().splitlines() if FILE.exists() else []
 
 
+def matches(line, pr, text):
+    fields = line.split(" | ")
+    return len(fields) == 4 and fields[1] == pr and text in fields[2]
+
+
 def write(items):
     tmp = FILE.with_name(FILE.name + ".new")
     tmp.write_text("".join(f"{line}\n" for line in items))
@@ -46,17 +51,19 @@ def main(argv):
     if cmd == "list" and len(argv) <= 2:
         sys.stdout.write("".join(f"{line}\n" for line in lines()))
         return 0
-    if cmd == "add" and len(argv) == 5 and PR.match(argv[2]):
-        row = " | ".join([datetime.now(timezone.utc).strftime("%Y-%m-%d"), argv[2], one_line(argv[3]), one_line(argv[4])])
+    if cmd == "add" and len(argv) == 5 and PR.fullmatch(argv[2]):
+        row = " | ".join([datetime.now(timezone.utc).strftime("%Y-%m-%d"), argv[2].lower(), one_line(argv[3]), one_line(argv[4])])
         with locked():
             write(lines() + [row])
         return 0
-    if cmd == "done" and len(argv) in (3, 4) and PR.match(argv[2]):
-        needle = f" | {argv[2]} | "
+    if cmd == "done" and len(argv) in (3, 4) and PR.fullmatch(argv[2]):
         text = one_line(argv[3]) if len(argv) == 4 else ""
+        if len(argv) == 4 and not text:
+            sys.stderr.write("done: TEXT is empty; give part of the change, or omit it to remove every line for the PR\n")
+            return 2
         with locked():
             before = lines()
-            kept = [line for line in before if not (needle in line and text in line)]
+            kept = [line for line in before if not matches(line, argv[2].lower(), text)]
             write(kept)
         print(f"removed {len(before) - len(kept)}")
         return 0 if len(before) != len(kept) else 1
