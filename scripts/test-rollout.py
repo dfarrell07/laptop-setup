@@ -548,7 +548,8 @@ class LinuxOnlyTests(unittest.TestCase):
         self.assertEqual(rollout.checks_for(CATALOG['desktop'], linux=True), [])
         self.assertEqual(rollout.checks_for(CATALOG['chrome'], linux=True), ['chrome-profiles', 'chrome-policy'])
         self.assertIn('macos-firewall', rollout.checks_for(CATALOG['desktop'], linux=False))
-        self.assertEqual(rollout.checks_for(CATALOG['containers'], linux=False)[-2:], ['podman-machine', 'docker-shim'])
+        self.assertEqual(rollout.checks_for(CATALOG['containers'], linux=False)[-3:],
+                         ['podman-machine', 'docker-shim', 'podman-machine-registry-login'])
 
     def test_nothing_is_not_here_on_linux(self):
         self.assertEqual(rollout.not_here(CATALOG, list(CATALOG), linux=True), [])

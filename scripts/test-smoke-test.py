@@ -862,7 +862,7 @@ class SmokeTests(unittest.TestCase):
         """Remote Login never counts as fine without the key-only policy; it waits for authorized_keys."""
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
         start = source.index('  _missing="" _rl_wait=false')
-        end = source.index('  unset _missing _rl_wait _rl_on _mosh _alf _sshd_policy', start)
+        end = source.index('  unset _missing _rl_wait _rl_on _mosh _alf _alf_apps _sshd_policy', start)
         with tempfile.TemporaryDirectory() as directory:
             d = Path(directory).resolve()
             only_tools(d / 'bin', 'sed', 'cat', 'awk', 'sort', 'realpath', 'grep')
@@ -878,12 +878,19 @@ class SmokeTests(unittest.TestCase):
             (state / 'sshd_config.d').mkdir(parents=True)
             policy = state / 'sshd_config.d/000-laptop-setup.conf'
             (state / 'sshd_config').write_text('Include /etc/ssh/sshd_config.d/*\n')  # not this directory
+            hostkey, plist, templates = state / 'ssh_host_ecdsa_key.pub', state / 'sshd.plist', d / 'templates'
+            for kind in ('rsa', 'ecdsa', 'ed25519'):
+                (state / f'ssh_host_{kind}_key.pub').write_text(f'ssh-{kind} AAAA root@host\n')
+            templates.mkdir()  # empty until the template content checks below
+            helper_start = source.index('_tpl_static_lines_in() {')
+            helper = source[helper_start:source.index('\n}\n', helper_start) + 3]
 
             def run(remote_login, screen_sharing=False, molecule=''):
                 result = subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c',
-                    'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; };'
+                    'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; };' + helper +
                     f' _macos_remote_login={remote_login} _macos_screen_sharing={screen_sharing};'
-                    f' _alf={d}/bin/alf _sshd_policy={policy} _sshd_config={state}/sshd_config;\n' + source[start:end]],
+                    f' _alf={d}/bin/alf _sshd_policy={policy} _sshd_config={state}/sshd_config;'
+                    f' _sshd_hostkeys={state}/ssh_host _sshd_plist={plist} _tpl_dir={templates};\n' + source[start:end]],
                     env=dict(os.environ, PATH=f'{d}/bin', HOME=str(d / 'home'),
                              STATE=str(state), PREFIX=str(d / 'prefix'), MOLECULE_PROJECT_DIRECTORY=molecule),
                     capture_output=True, text=True)
@@ -929,6 +936,30 @@ class SmokeTests(unittest.TestCase):
             (state / 'sshd_config.d/000-early.conf').unlink()
             self.assertEqual(run('true'), 'macos-remote-access PASS')
             self.assertIn('Screen-Sharing', run('true', 'true'))
+            # what the sshd block writes as root (owner-todo reads these): host keys, then each file holding every
+            # line of its template that has no Jinja
+            hostkey.unlink()  # any one type missing: ssh-keygen -A would make it
+            self.assertIn('missing: sshd-host-keys', run('true'))
+            hostkey.write_text('ecdsa-sha2-nistp256 AAAA root@host\n')
+            (templates / 'sshd-macos.conf.j2').write_text(
+                '{# note #}\n{% set a = x | default({\n  1: 2}) %}\nPasswordAuthentication no\n'
+                'MaxSessions {{ n }}\n{% if t %}\nUnusedConnectionTimeout {{ t }}\n{% endif %}\n'
+                'Banner {{ b |\n  default(c) }}\nCompression no\n')
+            (templates / 'sshd-launchd.plist.j2').write_text('<!-- {{ ansible_managed }} -->\n  <key>Label</key>\n')
+            policy.write_text('PasswordAuthentication no\nMaxSessions 4\n')
+            self.assertIn('000-laptop-setup.conf(outdated)', run('true'))
+            policy.write_text('PasswordAuthentication no\nMaxSessions 4\nCompression no   \n')
+            self.assertEqual(run('true'), 'macos-remote-access FAIL missing: sshd.plist — run: make apply CHUNK=desktop (needs sudo)')
+            plist.write_text('<!-- managed -->\n  <key>Program</key>\n')
+            self.assertIn('sshd.plist(outdated)', run('true'))
+            plist.write_text('<!-- managed -->\n  <key>Label</key>\n')
+            self.assertEqual(run('true'), 'macos-remote-access PASS')
+            # earlier Homebrew mosh versions left in the firewall: the role removes them
+            (state / 'apps').write_text(f'1 : {mosh} \n2 : /opt/homebrew/Cellar/mosh/1.4.0_1/bin/mosh-server \n')
+            self.assertIn('stale-mosh-server-firewall-entries', run('true'))
+            mosh.unlink()  # the role removes them even with mosh itself gone
+            (state / 'apps').write_text('2 : /opt/homebrew/Cellar/mosh/1.4.0_1/bin/mosh-server \n')
+            self.assertIn('stale-mosh-server-firewall-entries', run('true'))
 
     def test_macos_screen_desktop_macs_stay_on_and_unlocked(self):
         """A desktop model (or desktop_macos_stay_unlocked: yes) expects no screen saver, display or system sleep."""
@@ -1031,7 +1062,7 @@ class SmokeTests(unittest.TestCase):
     def test_docker_shim_needs_a_runnable_target(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
         start = source.index('  if ! $_podman_machine; then record "docker-shim"')
-        end = source.index('\nfi\n', start)
+        end = source.index('  # Root in the machine logged in to each vault registry', start)
         with tempfile.TemporaryDirectory() as directory:
             d = Path(directory)
             only_tools(d / 'bin', 'grep', 'sed')  # no host docker: /usr/bin/docker would take the PASS branch
@@ -1966,6 +1997,149 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             # a long screen after the status line: a reader that stops at the match must not fail the pipe (pipefail)
             self.assertEqual(run('claude/personal', 'claude-personal', tail=1 << 20),
                              'agent-getty PASS')
+
+    def test_macos_tailscaled_daemon_and_usr_local_bin_match_the_packages_role(self):
+        """PASS only when the root tasks would change nothing: the daemon is Homebrew's tailscaled, the dir is go+rx."""
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('  _ts_prefix=$( (brew --prefix)')
+        end = source.index('  unset _ulb _ulb_dir', start)
+        with tempfile.TemporaryDirectory() as directory:
+            d = Path(directory)
+            bindir = only_tools(d / 'bin', 'cmp', 'stat')
+            ulb, prefix = d / 'usr-local-bin', d / 'prefix'
+            (prefix / 'bin').mkdir(parents=True)
+            ulb.mkdir()
+            ulb.chmod(0o755)  # not the umask's
+            for name, body in [('tailscale', 'true'), ('brew', 'echo "$PREFIX"'),
+                               ('launchctl', '[ -e "$STATE/${2#system/}" ]')]:
+                (bindir / name).write_text('#!/bin/sh\n' + body + '\n')
+                (bindir / name).chmod(0o755)
+
+            def run(**env):
+                script = ('record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\n'
+                          f'_ulb_dir={ulb}\n' + source[start:end])
+                return subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c', script], capture_output=True, text=True,
+                                      env=dict(os.environ, PATH=str(bindir), PREFIX=str(prefix), STATE=str(d)) | env,
+                                      ).stdout.rstrip('\n').split('\n')
+            self.assertTrue(run()[0].startswith('tailscaled-daemon FAIL tailscaled system daemon not installed'))
+            intel = dict(PREFIX='/usr/local')  # the Homebrew link is the daemon's own path: the role skips it
+            self.assertEqual(run(**intel)[0], 'tailscaled-daemon PASS n/a: Homebrew in /usr/local')
+            (d / 'homebrew.mxcl.tailscale').write_text('')  # brew services runs it: the role leaves it alone
+            self.assertEqual(run()[0], 'tailscaled-daemon PASS ')
+            (d / 'homebrew.mxcl.tailscale').unlink()
+            (d / 'com.tailscale.tailscaled').write_text('')
+            (prefix / 'bin/tailscaled').write_text('v2')
+            (prefix / 'bin/tailscaled').chmod(0o755)
+            (ulb / 'tailscaled').write_text('v1')  # a brew upgrade since the daemon was installed
+            self.assertTrue(run()[0].startswith('tailscaled-daemon FAIL the tailscaled system daemon is not Homebrew'))
+            (ulb / 'tailscaled').write_text('v2')
+            self.assertEqual(run(), ['tailscaled-daemon PASS ', 'usr-local-bin PASS '])
+            ulb.chmod(0o751)  # others may search but not list: the role's go+rx is still to do
+            self.assertTrue(run()[1].startswith(f'usr-local-bin FAIL {ulb} is mode 751'))
+            ulb.chmod(0o755)
+
+    def test_macos_aerospace_app_says_when_its_update_needs_root(self):
+        """The pinned AeroSpace.app passes; an update is agent work unless the old copy or /Applications is root's."""
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('  if [[ "$(printf \'%s\' "$_install_binaries_cfg"')
+        end = source.index('  unset _apps_dir', start)
+        with tempfile.TemporaryDirectory() as directory:
+            d = Path(directory)
+            bindir = only_tools(d / 'bin', 'stat', 'tr', 'id', 'cat')
+            (bindir / 'plutil').write_text('#!/bin/sh\n[ -f "$4" ] && cat "$4"\n')  # the plist holds just the version
+            (bindir / 'plutil').chmod(0o755)
+            apps = d / 'Applications'
+            (apps / 'AeroSpace.app/Contents').mkdir(parents=True)
+            info = apps / 'AeroSpace.app/Contents/Info.plist'
+            cli = d / 'home/.local/bin/aerospace'
+            cli.parent.mkdir(parents=True)
+
+            def set_cli(version):
+                cli.write_text(f'#!/bin/sh\necho "aerospace CLI client version: {version} abc"\n')
+                cli.chmod(0o755)
+
+            (bindir / 'timeout').write_text(f'#!{BASH}\nshift\nexec "$@"\n')
+            (bindir / 'timeout').chmod(0o755)
+
+            def run(want='0.21.3-Beta', binaries='', timeout='timeout'):
+                script = ('record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\n'
+                          f'_apps_dir={apps} _aerospace_want={want} _install_binaries_cfg={binaries}'
+                          f' _timeout_bin={timeout}\n'
+                          + source[start:end])
+                return subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c', script], capture_output=True, text=True,
+                                      env=dict(os.environ, PATH=str(bindir), HOME=str(d / 'home'))).stdout.strip()
+            info.write_text('0.21.3-Beta')
+            set_cli('0.21.3-Beta')
+            self.assertEqual(run(), 'macos-aerospace-app PASS')
+            self.assertEqual(run(binaries='False'), 'macos-aerospace-app PASS packages_install_binaries is off')
+            self.assertTrue(run(want="''").startswith('macos-aerospace-app SKIP unknown'))
+            self.assertEqual(run(timeout="''"), 'macos-aerospace-app SKIP unknown: no timeout command to bound '
+                                                'aerospace --version')
+            set_cli('0.20.0')  # the role reinstalls both when the CLI alone is off the pin
+            self.assertEqual(run(), 'macos-aerospace-app FAIL ~/.local/bin/aerospace is not 0.21.3-Beta — run: '
+                                    'make apply CHUNK=packages NOSUDO=1')
+            cli.unlink()
+            self.assertIn('~/.local/bin/aerospace is not', run())
+            set_cli('0.21.3-Beta')
+            info.write_text('0.20.0')
+            self.assertEqual(run(), 'macos-aerospace-app FAIL AeroSpace.app is 0.20.0, not 0.21.3-Beta — run: '
+                                    'make apply CHUNK=packages NOSUDO=1')
+            apps.chmod(0o555)  # /Applications not writable: the role copies it in with sudo
+            try:
+                self.assertIn('replacing the app needs root — run: make apply CHUNK=packages (needs sudo)', run())
+                info.write_text('0.21.3-Beta')
+                set_cli('0.20.0')  # only the user's CLI is off: no root needed
+                self.assertTrue(run().endswith('— run: make apply CHUNK=packages NOSUDO=1'))
+            finally:
+                apps.chmod(0o755)
+
+    def test_podman_machine_registry_login_is_unknown_without_the_machine(self):
+        """Root's registry logins in the machine: FAIL when missing, unknown when the machine cannot be asked."""
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('  if ! $_podman_machine; then record "podman-machine-registry-login"')
+        end = source.index('    unset _pmr_out _pmr_unknown _pmr_reg _pmr_rc', start)
+        end = source.index('  fi\n', end) + len('  fi\n')
+        with tempfile.TemporaryDirectory() as directory:
+            bindir = Path(directory)
+            # a stub podman: the machine state from STATE; logged in to the registries in LOGGED, no answer for DOWN
+            (bindir / 'podman').write_text(
+                '#!/bin/sh\n[ "$2" = inspect ] && { echo "$STATE"; exit 0; }\n'
+                'reg=${4##* }\ncase " $DOWN " in *" $reg "*) exit 255 ;; esac\n'
+                'case " $LOGGED " in *" $reg "*) echo me; exit 0 ;; esac\n'
+                '[ -n "$BROKEN" ] && { echo "Error: cannot read auth.json" >&2; exit 125; }\n'
+                'echo "Error: not logged into $reg" >&2; exit 125\n')
+            (bindir / 'podman').chmod(0o755)
+            (bindir / 'timeout').write_text('#!/bin/sh\nshift\nexec "$@"\n')
+            (bindir / 'timeout').chmod(0o755)
+
+            def run(registries='registry.redhat.io', state='running', logged='', down='', machine='true',
+                    timeout='timeout', broken=''):
+                script = ('record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\n'
+                          f'_timeout_bin={timeout}\n'
+                          f'_podman_machine={machine} _podman_machine_name=m _pm_registries="{registries}"\n'
+                          + source[start:end])
+                return subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c', script], capture_output=True, text=True,
+                                      env=dict(os.environ, PATH=f'{bindir}:/usr/bin:/bin', STATE=state,
+                                               LOGGED=logged, DOWN=down, BROKEN=broken)).stdout.strip()
+            self.assertEqual(run(machine='false'),
+                             'podman-machine-registry-login PASS containers_macos_machine_enabled is off')
+            self.assertTrue(run(registries='').startswith('podman-machine-registry-login PASS no registries'))
+            self.assertEqual(run(state='stopped'),
+                             'podman-machine-registry-login SKIP unknown: the podman machine is not running')
+            self.assertEqual(run(logged='registry.redhat.io'), 'podman-machine-registry-login PASS')
+            self.assertEqual(run(), 'podman-machine-registry-login FAIL root in the podman machine is not logged in to '
+                                    'registry.redhat.io — run: make apply CHUNK=containers (needs the YubiKey; '
+                                    'a registry with no vault token: relogin)')
+            self.assertEqual(run(down='registry.redhat.io'), 'podman-machine-registry-login SKIP unknown: podman '
+                                                             'machine ssh could not tell for registry.redhat.io(rc=255)')
+            self.assertEqual(run(broken='1'), 'podman-machine-registry-login SKIP unknown: podman '
+                                              'machine ssh could not tell for registry.redhat.io(rc=125)')
+            self.assertEqual(run(timeout="''"), 'podman-machine-registry-login SKIP unknown: no timeout command to '
+                                                'bound podman machine ssh')
+            two = 'registry.redhat.io\nquay.io'
+            self.assertIn('not logged in to quay.io —', run(registries=two, logged='registry.redhat.io'))
+            self.assertEqual(run(registries='bad;x\nquay.io', logged='quay.io'),  # an odd name is never sent
+                             'podman-machine-registry-login PASS')
 
     def test_macos_auto_updates_check_names_each_switch_not_as_wanted(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
