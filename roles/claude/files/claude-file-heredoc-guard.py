@@ -61,7 +61,7 @@ OSASCRIPT_REASON = ('Do not script another application with osascript: macOS ask
                     'and that grant is never given to agents. Use `aerospace list-windows` for windows, `launchctl print` '
                     'for launch agents, or a CGWindowList query; osascript for `display notification` alone is fine.')
 # an rm in command position inside a script string (not `git rm`, `echo rm`), a run-time word within 300 characters
-RM_RUNTIME = re.compile(r'(?:^|[;&|(\'"\n])[ \t]*(?:sudo[ \t]+(?:-\S+[ \t]+)*)?rm\s[^;&|\n]{0,300}?\$')
+RM_RUNTIME = re.compile(r'(?:^|[;&|(\'"\n])[ \t]*(?:sudo[ \t]+(?:-\S+[ \t]+)*)?rm\s(?:[^;&|\n\\]|\\[\s\S]){0,300}?\$')
 SHELL_C = {'sh', 'bash', 'zsh', 'dash'}
 SUDO_ARG = {'-u', '-g', '-h', '-p', '-C', '-D', '-R', '-T', '-U', '-r', '-t'}  # sudo options that take a value
 RM_REASON = ('Give rm a literal absolute path as its own command, never a $VARIABLE, $(...) result or an sh -c string: '
