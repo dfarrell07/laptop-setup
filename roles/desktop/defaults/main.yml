@@ -265,6 +265,12 @@ desktop_bar_urgent_ws_text: "#1e1e2e"
 desktop_bar_binding_mode_bg: "#cba6f7"
 desktop_bar_binding_mode_text: "#1e1e2e"
 
+# macOS with AeroSpace: a solid desktop of this colour on every screen, as sway's `output * bg <colour> solid_color`,
+# so what shows at rounded window corners and between tiles matches the bar. '' leaves the desktop picture alone.
+# The file is written as <path stem>-<rrggbb>.png (a new colour is a new path: macOS caches pictures by path).
+desktop_macos_wallpaper_color: "{{ desktop_bar_bg }}"
+desktop_macos_wallpaper_path: "{{ ansible_facts['user_dir'] | default(lookup('env', 'HOME')) }}/.local/share/laptop-setup/wallpaper.png"
+
 desktop_gnome_hardening_dconf:
   # CIS: disable lock-screen notifications (avoids info leak on locked display)
   - key: /org/gnome/desktop/notifications/show-in-lock-screen
