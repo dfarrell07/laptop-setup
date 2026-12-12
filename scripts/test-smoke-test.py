@@ -2071,6 +2071,9 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             (prefix / 'bin/tailscale').unlink()
             (d / 'tailscale').rename(bindir / 'tailscale')
             self.assertTrue(run()[0].startswith('tailscaled-daemon FAIL tailscaled system daemon not installed'))
+            cfg.write_text('packages_brew: [git, jq]\n')  # installed by hand, not in the lists: no apply clears a FAIL
+            self.assertEqual(run()[0], 'tailscaled-daemon PASS n/a: tailscale not in packages_brew')
+            cfg.write_text('profile: personal\n')
             intel = dict(PREFIX='/usr/local')  # the Homebrew link is the daemon's own path: the role skips it
             self.assertEqual(run(**intel)[0], 'tailscaled-daemon PASS n/a: Homebrew in /usr/local')
             (d / 'homebrew.mxcl.tailscale').write_text('')  # brew services runs it: the role leaves it alone
