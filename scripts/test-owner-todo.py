@@ -407,6 +407,20 @@ class ActionTests(unittest.TestCase):
                                   '--logins', str(logins), '--actions', str(registry)], capture_output=True, text=True, timeout=120)
             self.assertEqual((out.returncode, out.stdout.strip()), (0, '2'), out.stderr)
 
+    def test_count_says_on_stderr_how_many_things_could_not_be_checked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / 'state.json'
+            state.write_text(json.dumps({'chunks': []}))
+            logins = Path(directory) / 'logins.json'
+            logins.write_text('{"logins": [{"name": "konflux", "state": "unknown", "detail": "credential helper"}]}')
+            registry = write_registry(directory, 'owner_actions: {}\n')
+            out = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/owner-todo.py'), '--count', '--state', str(state),
+                                  '--logins', str(logins), '--actions', str(registry)], capture_output=True, text=True, timeout=120)
+            self.assertEqual((out.returncode, out.stdout.strip()), (0, '0'), out.stderr)
+            self.assertIn('1 could not be checked', out.stderr)
+            self.assertIn('konflux (credential helper)', todo.render(todo.build(
+                {'chunks': []}, json.loads(logins.read_text()), CATALOG, list(CATALOG), rollout)))
+
 
 class EpilogueTests(unittest.TestCase):
     def test_brief_says_how_many_are_left_and_what_is_next_or_that_nothing_is(self):
