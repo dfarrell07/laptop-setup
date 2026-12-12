@@ -37,7 +37,8 @@ plugins={{ ansible_facts['user_dir'] }}/.config/sketchybar/plugins
   --subscribe workspaces aerospace_workspace_change aerospace_mode_change front_app_switched space_windows_change \
   display_change system_woke
 
-# Status fields, added right to left so they read in the Linux bar's order: [updates] CPU LOAD RAM disks [BAT]
+# Status fields, added right to left so they read in the Linux bar's order, after [OWNER] (macOS only: steps left in
+# make owner-todo): [updates] CPU LOAD RAM disks [BAT]
 # VOL [MIC] [CTR] AI VPNs NET [ETH] [WIFI] time team-clocks. A field in brackets shows only when it has something to
 # say. The │ before each field is the i3bar separator; the first field shown has none (status.sh moves it).
 _status=(
@@ -55,16 +56,16 @@ _status=(
 {% for d in _desktop_macos_bar_disks | reverse %}
   disk.{{ loop.revindex0 }}
 {% endfor %}
-  ram load cpu upd
+  ram load cpu upd todo
 )
 for item in "${_status[@]}"; do
   "$sketchybar" --add item "$item" right --set "$item" icon.drawing=on icon="│" icon.color={{ sb(desktop_bar_separator) }} \
     icon.font="{{ _font }}:Book:{{ desktop_macos_bar_font_size | float }}" icon.padding_left=0 icon.padding_right=0 \
     label.padding_left=8 label.padding_right=4  # the │ draws into the label's left padding: this centers it
 done
-"$sketchybar" --set upd icon.drawing=off
+"$sketchybar" --set todo icon.drawing=off
 # Optional fields start hidden; status.sh shows them
-"$sketchybar" --set upd drawing=off --set bat drawing=off --set mic drawing=off \
+"$sketchybar" --set todo drawing=off --set upd drawing=off --set bat drawing=off --set mic drawing=off \
   --set ctr drawing=off --set eth drawing=off --set wifi drawing=off{% if desktop_i3status_vpn | bool %} --set vpn.nc drawing=off{% endif %}{% for d in _desktop_macos_bar_disks %} --set disk.{{ loop.index0 }} drawing=off{% endfor %}
 
 
