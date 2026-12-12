@@ -2278,7 +2278,7 @@ class BrowserCheckTests(unittest.TestCase):
                   + ('exit 0' if open_ok else 'case "$*" in *open*) echo "chrome crashed" >&2; exit 1;; esac'),
                   self.home / '.local/bin')
 
-    def run_block(self, linux=True, molecule='', home1=None):
+    def run_block(self, linux=True, molecule='', home1=None, extra_env=None):
         prelude = ('record() { printf "%s|%s|%s\\n" "$1" "$2" "${3:-}"; }\n'
                    f'CONTAINER="" SYSTEM_ONLY=false IS_LINUX={"true" if linux else "false"} '
                    f'SCRIPT_DIR={shlex.quote(str(ROOT / "scripts"))}\n'
@@ -2289,6 +2289,7 @@ class BrowserCheckTests(unittest.TestCase):
                'PATH': f'{self.stubs}:{self.home}/.local/bin:{self.tools}'}
         if molecule:
             env['MOLECULE_PROJECT_DIRECTORY'] = molecule
+        env.update(extra_env or {})
         result = subprocess.run([BASH, '-c', prelude + self.block], env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         return {line.split('|')[0]: line.split('|', 2)[1:] for line in result.stdout.splitlines()}
@@ -2318,6 +2319,17 @@ class BrowserCheckTests(unittest.TestCase):
         self.assertEqual(status, 'FAIL')
         self.assertIn('chrome crashed', detail)
         self.assertEqual(self.run_block(molecule='/m')['browser-cli'][0], 'WARN')
+
+    def test_browser_cli_launches_no_chrome_from_the_macos_auto_apply_job(self):
+        # Chrome started from the launchd job raises an App Management notice blaming gtimeout every run
+        self.wrapper()
+        status, detail = self.run_block(linux=False, extra_env={'LAPTOP_AUTO_APPLY_RUNNING': '1'})['browser-cli']
+        self.assertEqual(status, 'PASS')
+        self.assertIn('not run from the auto-apply job', detail)
+        self.assertFalse(self.log.exists())  # the wrapper was never called
+        self.wrapper(open_ok=False)  # the job on Linux, and macOS in a terminal, still open it
+        self.assertEqual(self.run_block(extra_env={'LAPTOP_AUTO_APPLY_RUNNING': '1'})['browser-cli'][0], 'FAIL')
+        self.assertEqual(self.run_block(linux=False)['browser-cli'][0], 'FAIL')
 
     def test_claude_in_chrome_homes_include_the_home_root_state(self):
         key = 'claudeInChromeDefaultEnabled'
