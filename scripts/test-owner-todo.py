@@ -483,6 +483,52 @@ class EpilogueTests(unittest.TestCase):
             with mock.patch.object(todo.Path, 'home', return_value=Path(directory)):
                 self.assertIn('PermissionError', todo.live_logins(5)['failed'])
 
+    def test_a_login_tool_answer_without_a_logins_list_is_a_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tool = Path(directory) / '.local/bin/logins'
+            tool.parent.mkdir(parents=True)
+            for body in ('#!/bin/sh\necho "{}"\n', '#!/bin/sh\necho \'{"error": "x"}\'\n', '#!/bin/sh\necho \'{"logins": 3}\'\n'):
+                tool.write_text(body)
+                tool.chmod(0o755)
+                with self.subTest(body=body), mock.patch.object(todo.Path, 'home', return_value=Path(directory)):
+                    self.assertEqual(todo.live_logins(5)['failed'], 'unexpected answer')
+
+    def test_an_unchecked_after_dependency_blocks_and_next_names_the_step_that_blocks(self):
+        chunk_item = {'kind': 'chunk', 'name': 'sys_usbguard', 'needs': 'root', 'command': 'c', 'why': '', 'note': '', 'after': ['gate']}
+        gate = {'name': 'gate', 'evidence': 'probe timed out', 'command': 'make gate-it', 'before': None, 'after': []}
+        other = {'name': 'other', 'evidence': 'probe timed out', 'command': 'make other-it', 'before': None, 'after': []}
+        ordered = todo.order_items([chunk_item], CATALOG, [other, gate])
+        self.assertEqual(ordered[0]['blocked_by'], ["gate (can't tell)"])
+        text = todo.render({'items': ordered, 'unknown_chunks': [], 'unknown_actions': [other, gate], 'checks_ran': True})
+        self.assertTrue(text.startswith('Next: make gate-it'), text)
+
+    def test_unknown_login_rows_count_as_cannot_tell(self):
+        result = todo.build({'chunks': []}, {'logins': [{'name': 'konflux', 'state': 'unknown'}]}, CATALOG, list(CATALOG), rollout)
+        self.assertEqual(result['unknown_logins'], ['konflux'])
+        self.assertEqual(todo.unknown_total(result), 1)
+        self.assertIn("Can't tell: konflux", todo.render(result))
+        self.assertNotIn('Nothing needs you', todo.render(result))
+
+    def test_a_fast_read_with_no_valid_saved_checks_says_so(self):
+        state = {'chunks': [chunk('sys_mounts', 'PENDING')], 'checks_cached': False}
+        result = todo.build(state, {'logins': []}, CATALOG, list(CATALOG), rollout, live=False)
+        self.assertFalse(result['checks_ran'])
+        self.assertEqual(todo.unknown_total(result), 1 + len(result['unknown_chunks']))
+        self.assertIn('no recent live check result', todo.render(result))
+
+    def test_a_newline_in_a_command_is_refused_and_cleaned_from_logins(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'a.yml'
+            path.write_text('owner_actions:\n  x:\n    needs: root\n    command: "make x\\nrm y"\n    why: y\n    ask: true\n')
+            with self.assertRaises(todo.RegistryError):
+                todo.load_actions((path,))
+        self.assertEqual(todo.clean('a\nb\tc'), 'a b c')
+
+    def test_a_relative_xdg_directory_is_ignored(self):
+        with mock.patch.dict(todo.os.environ, {'XDG_STATE_HOME': 'rel', 'XDG_CACHE_HOME': ''}):
+            self.assertEqual(todo.state_dir(), Path.home() / '.local/state/laptop-setup')
+            self.assertEqual(todo.count_path(), Path.home() / '.cache/laptop-setup/owner-count')
+
     def test_registry_text_cannot_carry_control_characters_and_odd_values_are_refused(self):
         with tempfile.TemporaryDirectory() as directory:
             def load(text):

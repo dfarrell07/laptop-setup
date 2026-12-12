@@ -646,28 +646,50 @@ def owner_marks(directory, names):
     return marks
 
 
+def iso_epoch(text):
+    return datetime.fromisoformat(text.replace('Z', '+00:00')).timestamp()
+
+
 def merged_quick_smoke(directory, now, root, repo_head, digest, catalog, enabled):
-    """The cached smoke run for the quick view, with the owner checks' newer results laid over it: `make owner-todo` saves
-    those in owner-smoke.json, so a quick read right after it (or after an apply that changed no stamp since) agrees with it.
-    The owner results count only while the commit, config and every owner chunk's stamp are unchanged."""
-    base = cached_smoke(directory, now, root, repo_head, digest)
+    """The cached smoke results for the quick view, trusted chunk by chunk. A result counts only while its chunk's apply stamp is
+    older than the run that produced it (an apply since could have fixed or broken it: the chunk then reads as unchecked), and
+    `make owner-todo`'s newer results (owner-smoke.json) are laid over the saved smoke run for the chunks whose stamp is
+    unchanged since. Returns a cache dict like cached_smoke's, or None when no result survives."""
     linux = rollout.host_is_linux()
-    names = owner_chunks(catalog, enabled, linux)
+    na = rollout.not_here(catalog, catalog, linux)
+    owners = {}
+    for name in enabled:
+        if name not in na:
+            for check in rollout.checks_for(catalog[name], linux):
+                owners.setdefault(check, []).append(name)
+    marks = owner_marks(directory, list(dict.fromkeys(n for chunks in owners.values() for n in chunks)))
+
+    def kept(rows, ok):
+        return [row for row in rows if row['name'] in owners and all(ok(n) for n in owners[row['name']])]
+
+    base = cached_smoke(directory, now, root, repo_head, digest)
+    results, selected, when = [], [], None
+    if base:
+        taken = iso_epoch(base['time'])
+        results = kept(base['smoke']['results'], lambda n: marks[n] / 1e9 <= taken + 1)  # a run's time is whole seconds: a stamp within that second came first
+        selected, when = list(base['selected']), base['time']
     try:
-        saved = read_json(directory / 'owner-smoke.json') or {}
+        saved = read_json(directory / 'owner-smoke.json')
         limit = float(os.environ.get('MACHINE_STATE_SMOKE_MAX_AGE', '30')) * 60
-        fresh = (saved.get('sha') == repo_head and saved.get('config_sha256') == digest
-                 and saved.get('marks') == owner_marks(directory, names) and isinstance(saved['smoke']['results'], list)
-                 and isinstance(saved['selected'], list) and 0 <= age_seconds(saved['time'], now) < limit)
-    except (KeyError, TypeError, ValueError):
-        fresh = False
-    if not fresh:
-        return base
-    if not base:
-        return dict(saved, path=str(root))
-    seen = {row['name'] for row in saved['smoke']['results']}
-    results = [row for row in base['smoke']['results'] if row['name'] not in seen] + saved['smoke']['results']
-    return dict(base, selected=list(dict.fromkeys(base['selected'] + saved['selected'])), smoke=dict(base['smoke'], results=results))
+        if (isinstance(saved, dict) and saved.get('sha') == repo_head and saved.get('config_sha256') == digest
+                and isinstance(saved['smoke']['results'], list) and isinstance(saved['selected'], list)
+                and isinstance(saved['marks'], dict) and 0 <= age_seconds(saved['time'], now) < limit
+                and (when is None or iso_epoch(saved['time']) > iso_epoch(when))):
+            fresh = kept(saved['smoke']['results'], lambda n: saved['marks'].get(n) == marks.get(n))
+            seen = {row['name'] for row in fresh}
+            results = [row for row in results if row['name'] not in seen] + fresh
+            selected = list(dict.fromkeys(selected + saved['selected']))
+            when = saved['time']
+    except (KeyError, TypeError, ValueError, AttributeError):
+        pass  # a missing or torn owner cache is a miss
+    if not results:
+        return None
+    return dict(time=when, sha=repo_head, config_sha256=digest, path=str(root), selected=selected, smoke={'results': results})
 
 
 def owner_smoke(root, directory, catalog, enabled, repo_head, digest, now):
@@ -684,10 +706,12 @@ def owner_smoke(root, directory, catalog, enabled, repo_head, digest, now):
         saved = read_json(cache_path) or {}
     except ValueError:  # a torn or corrupt cache is a miss
         saved = {}
+    if not isinstance(saved, dict):
+        saved = {}
     try:
         fresh = (saved.get('sha') == repo_head and saved.get('config_sha256') == digest and saved.get('marks') == marks
                  and saved.get('selected') == selected and 0 <= age_seconds(saved['time'], now) < OWNER_SMOKE_MAX_AGE)
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, AttributeError):
         fresh = False
     if fresh:
         payload = saved['smoke']
@@ -783,7 +807,7 @@ def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick,
     if smoke:
         cache = smoke
     elif quick:
-        cache = cached_smoke(directory, now, root, repo_head, digest)
+        cache = cached_smoke(directory, now, root, repo_head, digest) if smoke is None else None  # False: merged, none valid
     else:
         payload = smoke_results(root, selected)
         cache = dict(time=utc_now(), sha=repo_head, config_sha256=digest, path=str(root),
@@ -909,13 +933,15 @@ def report(root, directory, quick, owner=False, save=True):
     now = utc_now()
     smoke = owner_smoke(root, directory, catalog, enabled, repo['head'], digest, now) if owner else None
     if quick and not owner:
-        smoke = merged_quick_smoke(directory, now, root, repo['head'], digest, catalog, enabled)
+        smoke = merged_quick_smoke(directory, now, root, repo['head'], digest, catalog, enabled) or False
     rows = chunk_rows(root, directory, catalog, enabled, repo['head'], digest, now, quick or owner, smoke)
     counts = Counter(row['state'] for row in rows)
     host = host_probes.host_notes()
     result = dict(schema=1, generated_at=utc_now(), repo=repo, hostname=socket.gethostname(), os=platform.system(),
                   host=host, mode='owner' if owner else 'quick' if quick else 'full', summary=summary_text(rows, counts),
                   counts={s: counts[s] for s in STATES}, chunks=rows)
+    if quick and not owner:
+        result['checks_cached'] = bool(smoke)  # False: no saved check result is still valid, the checks are unread
     if owner:
         result['smoke_failed'] = bool(smoke['smoke'].get('failed'))
     if save and not owner:  # the owner view covers only some chunks: it must not replace the saved whole-machine state

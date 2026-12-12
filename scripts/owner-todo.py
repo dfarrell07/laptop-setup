@@ -68,7 +68,9 @@ def live_logins(seconds=180):
         data = json.loads(out.stdout)
     except ValueError:
         return {'logins': [], 'failed': 'no JSON answer'}
-    return data if isinstance(data, dict) else {'logins': [], 'failed': 'unexpected answer'}
+    if not isinstance(data, dict) or not isinstance(data.get('logins'), list):
+        return {'logins': [], 'failed': 'unexpected answer'}
+    return data
 
 
 BAD = ('FAIL', 'WARN')
@@ -152,14 +154,21 @@ def login_items(logins):
     return items
 
 
+def xdg(variable, fallback):
+    """An absolute XDG directory from the environment, else the default: the same rule machine-state.py applies."""
+    value = os.environ.get(variable)
+    return Path(value) if value and Path(value).is_absolute() else Path.home() / fallback
+
+
 def state_dir():
-    return Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'laptop-setup'  # as machine-state.py reads it
+    return xdg('XDG_STATE_HOME', '.local/state') / 'laptop-setup'
 
 
 ACTIONS = ROOT / 'scripts/owner-actions.yml'
 LOCAL_ACTIONS = state_dir() / 'owner-actions.yml'
 ACK_FILE = state_dir() / 'owner-ack.json'
-CONTROL = re.compile(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]')
+CONTROL = re.compile(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]')  # text fields: a newline or tab is allowed (folded YAML)
+LINE_BREAK = re.compile(r'[\t\n\r]')
 ID_RE = re.compile(r'^[a-z][a-z0-9-]{0,40}$')
 PROBE_SECONDS = 5
 DEFAULT_ACK_DAYS = 90
@@ -196,8 +205,8 @@ def load_actions(paths=(ACTIONS, LOCAL_ACTIONS)):
             for key in ('needs', 'command', 'why'):
                 if not isinstance(entry.get(key), str) or not entry[key].strip():
                     raise RegistryError(f'{where}: {key} must be a text')
-                if CONTROL.search(entry[key]):
-                    raise RegistryError(f'{where}: {key} has a control character (the owner copies these commands)')
+                if CONTROL.search(entry[key]) or (key == 'command' and LINE_BREAK.search(entry[key].strip())):
+                    raise RegistryError(f'{where}: {key} has a control character (a command is one line: the owner copies it)')
             for key in ('before', 'until'):
                 if not isinstance(entry.get(key, ''), str):
                     raise RegistryError(f'{where}: {key} must be one name')
@@ -352,7 +361,8 @@ def order_items(items, catalog, unknown=()):
     for item in ordered:
         blockers = [n for n in item.get('after', []) if n in listed]
         blockers += [i['name'] for i in ordered if i['kind'] == 'action' and i.get('before') == item['name']]
-        blockers += [f"{u['name']} (can't tell)" for u in unknown if u.get('before') == item['name']]  # unchecked is not done
+        blockers += [f"{u['name']} (can't tell)" for u in unknown
+                     if u.get('before') == item['name'] or u['name'] in item.get('after', [])]  # unchecked is not done
         item['blocked_by'] = [n for n in dict.fromkeys(blockers) if n != item['name']]
     return ordered
 
@@ -385,18 +395,20 @@ def build(state, logins, catalog, enabled, rollout, live=True, actions=None, ack
     items, unknown = chunk_items(state, catalog, enabled, rollout, covered)
     ordered = order_items(items + steps + logged, catalog, unknown_actions)
     return {'items': ordered, 'unknown_chunks': unknown, 'unknown_actions': unknown_actions,
-            'logins_failed': logins.get('failed', ''), 'checks_ran': checks_ran(state) or not live}
+            'logins_failed': logins.get('failed', ''), 'live': live,
+            'unknown_logins': [r['name'] for r in logins.get('logins', []) if r.get('state') == 'unknown' and 'name' in r],
+            'checks_ran': checks_ran(state) if live else bool(state.get('checks_cached', True))}
 
 
 def clean(text):
     """Printable text only: the owner copies these lines into a root shell, so no escape or control character may hide in them."""
-    return CONTROL.sub('?', str(text))
+    return CONTROL.sub('?', LINE_BREAK.sub(' ', str(text)))
 
 
 def unknown_total(result):
     """How many things could not be checked: chunks, registry steps, the logins tool, and the whole live smoke run."""
     return (len(result.get('unknown_chunks', [])) + len(result.get('unknown_actions', [])) + bool(result.get('logins_failed'))
-            + (not result.get('checks_ran', True)))
+            + len(result.get('unknown_logins', [])) + (not result.get('checks_ran', True)))
 
 
 def render(result):
@@ -412,7 +424,9 @@ def render(result):
         if first:
             lines.append(f"Next: {clean(first['command'])}")
         elif waiting_on_unknown and unknown_steps:
-            lines.append(f"Next: {clean(unknown_steps[0]['command'])}  ({unknown_steps[0]['name']} could not be checked, and the steps below wait on it)")
+            blocker = next((u for u in unknown_steps if any(f"{u['name']} (can't tell)" in i.get('blocked_by', []) for i in items)),
+                           unknown_steps[0])
+            lines.append(f"Next: {clean(blocker['command'])}  ({blocker['name']} could not be checked, and the steps below wait on it)")
         else:
             lines.append('Next: nothing can start: these steps wait on each other (' + ', '.join(i['name'] for i in items) + ')')
     for item in items:
@@ -422,7 +436,12 @@ def render(result):
         if detail:
             lines.append(clean(f'    {detail}'))
     if not result.get('checks_ran', True):
-        lines.append('WARNING: the live checks did not run (smoke failed or timed out); this list rests on the apply stamps alone.')
+        lines.append('WARNING: the live checks did not run (smoke failed or timed out); this list rests on the apply stamps alone.'
+                     if result.get('live', True) else
+                     'WARNING: no recent live check result (older than 30 min, or an apply since); this list rests on the apply stamps'
+                     ' alone. make owner-todo runs the checks.')
+    if result.get('unknown_logins'):
+        lines.append(f"Can't tell: {', '.join(clean(n) for n in result['unknown_logins'])} (login status unknown); make logins checks them.")
     if result.get('logins_failed'):
         lines.append(f"Can't tell: logins ({clean(result['logins_failed'])}); make logins checks them.")
     if result['unknown_chunks']:
@@ -434,7 +453,7 @@ def render(result):
 
 
 def count_path():
-    return Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'laptop-setup/owner-count'
+    return xdg('XDG_CACHE_HOME', '.cache') / 'laptop-setup/owner-count'
 
 
 def write_count(result, path=None):
@@ -557,6 +576,8 @@ def main(argv=None):
     result = compute()
     if args.count:
         print(len(result['items']))
+        if unknown_total(result):
+            print(f'{unknown_total(result)} could not be checked: make owner-todo shows what', file=sys.stderr)
     else:
         print(json.dumps(result, indent=2) if args.json else render(result))
     return 0

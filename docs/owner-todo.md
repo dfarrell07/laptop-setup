@@ -65,7 +65,7 @@ no prompt: exit 0 = done, 1 = todo, anything else = unknown, 5 s timeout.
 - Logins keep their own catalog (`logins --json`); `unknown` stays a check, not a task.
 - Probe commands run as an argument list, never through a shell, from the tracked registry or the per-machine one
   (`~/.local/state/laptop-setup/owner-actions.yml`, same format); a `python` probe is limited to `scripts/*.py` of the checkout.
-  Command and reason text may not contain control characters, and what is printed is cleaned of them too.
+  Command and reason text may not contain control characters (a command is one line), and what is printed is cleaned of them too.
 - Decisions with no machine probe (for example the LUKS slot question) are `ask` steps the owner clears with
   `make owner-ack ID=x`, which records the answer under `~/.local/state/laptop-setup/` with an expiry (default 90 days),
   so an old answer comes back as a question.
@@ -113,6 +113,8 @@ stamps and cached results; `--json` has the same fields.
   refreshes it, an agent's included; the auto-apply does not run it, so a bar item shows the last count until the owner or an
   agent runs it again. The fast forms (`--fast`, `--count`, `--brief`, `--watch`) never replace the saved `state.json`, and
   they use the newest live results of the last `make owner-todo` while no apply has changed a stamp since.
+  A saved check result counts per chunk: once a chunk is applied after the run that produced it, that chunk's checks read as not
+  checked. When no valid result is left, the fast forms say so and count it in U; `COUNT=1` also prints the U figure on stderr.
 - `make owner-todo WATCH=1` (`--watch`) shows the list again whenever a stamp, a smoke run or an answer changes, checking every 5 s, for a
   second terminal.
 
