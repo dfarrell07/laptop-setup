@@ -102,6 +102,10 @@ stamps and cached results; `--json` has the same fields.
 - `owner-todo --count` prints the number of `todo` steps for status bars (sketchybar on macOS, the sway bar on Linux). It and
   the apply epilogue read the cached smoke results and the stamps (the `--fast` path); neither starts a smoke run, but `--count`
   still runs the step probes and the logins tool (a few seconds).
+- Every run that reads the live state (`make owner-todo` in any form, `--brief`, `--watch`, so the apply epilogue too) leaves
+  `~/.cache/laptop-setup/owner-count` holding `N <epoch>`: the number of steps left and when it was counted. A status bar
+  reads that file and never runs a probe itself; treat a file older than a few hours as stale. Runs with no terminal (the
+  auto-apply, agents, CI) do not refresh it.
 - `make owner-todo WATCH=1` (`--watch`) shows the list again whenever a stamp, a smoke run or an answer changes, checking every 5 s, for a
   second terminal.
 
