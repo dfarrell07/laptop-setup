@@ -72,8 +72,9 @@ def load_catalog(registry=REGISTRY, parser=None):
         for flag in ('linux_only', 'nosudo', 'sudo_macos'):
             if not isinstance(entry.get(flag, flag != 'linux_only'), bool):
                 raise RolloutError(f'chunk {name}: {flag} must be true or false')
-        if type(entry.get('owner_checks_full', False)) is not bool:
-            raise RolloutError(f'chunk {name}: owner_checks_full must be true or false')
+        full = entry.get('owner_checks_full', [])
+        if not isinstance(full, list) or not set(full) <= {'linux', 'macos'}:
+            raise RolloutError(f'chunk {name}: owner_checks_full must be a list of linux and macos')
         for need in entry.get('requires', []):
             if need not in seen:
                 raise RolloutError(f'chunk {name}: requires {need}, which must be listed earlier')
@@ -132,6 +133,12 @@ def needs_sudo(entry, linux=None):
 
 def host_is_linux():
     return platform.system() == 'Linux'
+
+
+def checks_are_full(entry, linux=None):
+    """True when the chunk's no-root checks cover every root and key task on this platform (catalog owner_checks_full)."""
+    linux = host_is_linux() if linux is None else linux
+    return ('linux' if linux else 'macos') in entry.get('owner_checks_full', [])
 
 
 def not_here(catalog, chunks, linux=None):

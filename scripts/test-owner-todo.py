@@ -81,7 +81,7 @@ class OwnerTodoTests(unittest.TestCase):
         self.assertEqual(build([chunk('sys_time_dns', 'DIRTY', checks={'a': 'PASS'}, stamp=DONE)])['items'], [])
 
     def test_full_passing_checks_clear_a_chunk_only_when_the_catalog_says_they_cover_it(self):
-        catalog = dict(CATALOG, sys_time_dns=dict(CATALOG['sys_time_dns'], owner_checks_full=True))
+        catalog = dict(CATALOG, sys_time_dns=dict(CATALOG['sys_time_dns'], owner_checks_full=['linux', 'macos']))
         row = chunk('sys_time_dns', 'APPLIED', root=True, checks={'a': 'PASS', 'b': 'N/A'})
         self.assertEqual(todo.build({'chunks': [row]}, {'logins': []}, catalog, list(catalog), rollout)['items'], [])
         self.assertEqual(self.names(build([row])), ['sys_time_dns'])
@@ -136,6 +136,19 @@ class OwnerTodoTests(unittest.TestCase):
         self.assertFalse(build([row])['checks_ran'])
         self.assertIn('did not run', todo.render(build([row])))
         self.assertTrue(build([chunk('sys_mounts', 'UNKNOWN', checks={'a': 'PASS'})])['checks_ran'])
+
+    def test_full_checks_count_only_on_the_platforms_the_catalog_names(self):
+        entry = dict(CATALOG['sys_time_dns'], owner_checks_full=['macos'])
+        self.assertTrue(rollout.checks_are_full(entry, linux=False))
+        self.assertFalse(rollout.checks_are_full(entry, linux=True))
+        self.assertFalse(rollout.checks_are_full(CATALOG['sys_time_dns'], linux=False))
+
+    def test_a_login_and_the_check_that_reports_it_are_listed_once(self):
+        rows = [{'name': 'registry-redhat-machine', 'title': 'Registry', 'state': 'missing', 'fix': 'podman login'}]
+        row = chunk('containers', 'DIRTY', checks={'podman-machine-registry-login': 'FAIL'}, stamp=DONE)
+        self.assertEqual([i['name'] for i in build([row], rows)['items']], ['registry-redhat-machine'])
+        other = chunk('containers', 'DIRTY', checks={'podman-machine-registry-login': 'FAIL', 'x': 'FAIL'}, stamp=DONE)
+        self.assertEqual(build([other], rows)['items'][0]['evidence'], 'failing: x')
 
     def test_high_risk_and_reboot_chunks_carry_a_note(self):
         notes = {i['name']: i['note'] for i in build([chunk('sys_lockdown', 'PENDING', checks={'k': 'FAIL'}), chunk('sys_mounts', 'PENDING', checks={'m': 'FAIL'})])['items']}
