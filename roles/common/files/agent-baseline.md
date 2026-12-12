@@ -54,6 +54,10 @@
   messages included (Claude denies them). When only the owner can decide, leave that item pending
   with a recommended default, keep working on the rest, and surface it at once as one plain line
   in your reply and handoff (PushNotification where you have it).
+- A prompt an agent causes is a bug (docs/prompt-free-agents.md): never click through or work around it; report its exact
+  text and the process behind it to the Agent Config session. Avoid the usual causes: `sfltool`, `osascript` scripting
+  other apps, `sudo -n` probes (use `NOSUDO=1 NOKEY=1`), `rm` on a `$` target, launch agents rewritten on every run, and
+  reading deployed copies in credential folders (read the repository source).
 - Review all non-trivial work with expert panels, generously: a delegate panel (`--diverse 3`), plus one built-in
   reviewer on the model delegate names; repeat until clean, at most 4 rounds, then surface the rest and do not merge. Clean
   means nothing blocking: fix findings the reviewers rated minor without another round, once the repository's
