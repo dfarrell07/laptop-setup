@@ -17,6 +17,11 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
   named `<pair>-<dir>-<name>` (other characters become `_`). On Linux the server runs in its own systemd scope, so it
   outlives the unit of whoever started it. Every tmux client runs with the allowlisted environment only, so a new
   window (C-b c) gets nothing else either.
+- **Umask:** the harness runs under 022 where no one else can enter `$HOME` (agents write worktrees that peers must
+  read), else 077; agent-start's own logs and state stay 077. On macOS the home is 755, so Mac agents stay at 077
+  (intended; the rule and what to change are in [agent-config.md](agent-config.md) § "Agent temp space"). The
+  harness sets it itself at launch, so new sessions get it even in a tmux server that is already running; sessions
+  started before the apply stay at 077 until they end.
 - **Account:** the pair's home, as the launchers set it: `claude/personal` (`cper`), `claude/work` (`cwork`'s
   `work-env`, Vertex), `codex/work` and `codex/personal` (`owork`, `oper`), `agy/personal` (`gper`). The pair and
   `--group` are separate: a personal account on work data (`--pair claude/personal --group work`) is the usual case

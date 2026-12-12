@@ -5,10 +5,12 @@ list/status/stop/reap, the Linux and macOS start paths), its smoke check, and th
 Real Ansible engine, tmux and git; no host changes."""
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
+import grp
 import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import shlex
 import shutil
@@ -742,7 +744,20 @@ class AgentStartStartedSession(AgentStartBase):
 
     def test_the_harness_runs_under_022_only_where_no_one_else_can_enter_the_home(self):
         # agents write shared worktrees under ~/src that peers and container builds must read; the script keeps 077
-        for mode, name, expected in ((0o700, 'a1', '0022'), (0o711, 'a2', '0077'), (0o755, 'a3', '0077')):
+        # 0710 with the owner's own private group is the real laptop's mode; a shared group may enter a 0750 home
+        skipped = []
+        user = pwd.getpwuid(os.getuid()).pw_name
+        for mode, group, name, expected in ((0o700, None, 'a1', '0022'), (0o710, 'private', 'a4', '0022'),
+                                            (0o750, 'shared', 'a5', '0077'), (0o711, None, 'a2', '0077'),
+                                            (0o755, None, 'a3', '0077')):
+            gid = os.getgid()
+            if group:  # a gid this user can chgrp to without root
+                gids = [g for g in {os.getgid(), *os.getgroups()} if (grp.getgrgid(g).gr_name == user) == (group == 'private')]
+                if not gids:  # e.g. a CI runner's primary group is not named after the user
+                    skipped.append(f'no {group} group to chgrp the home to without root')
+                    continue
+                gid = gids[0]
+            os.chown(self.home, -1, gid)
             self.home.chmod(mode)
             self.addCleanup(self.home.chmod, 0o755)
             self.started(name=name)
@@ -751,6 +766,8 @@ class AgentStartStartedSession(AgentStartBase):
             self.assertEqual((call / 'umask').read_text().strip(), expected, f'home mode {mode:o}')
             self.start('stop', f'claude-personal-my_proj-{name}')
             shutil.rmtree(call)
+        if skipped:
+            self.skipTest('; '.join(skipped))
 
     def test_the_tmux_server_holds_only_allowlisted_variables(self):
         # a new window (C-b c) gets the server's global environment, whichever way the server started

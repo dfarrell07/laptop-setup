@@ -51,7 +51,7 @@ umask 077 # the logs can hold session URLs
 # 755, so 077 stays there
 agent_umask() {
 	local perms owner group _
-	read -r perms _ owner group _ < <(ls -ld "$HOME") || return 0
+	read -r perms _ owner group _ < <(ls -ldL "$HOME") || return 0
 	case ${perms:7:3} in ---) ;; *) return 0 ;; esac
 	case ${perms:4:3} in ---) ;; *) [ "$group" = "$owner" ] || return 0 ;; esac
 	umask 022
