@@ -21,12 +21,14 @@ if [ -x "$_repo_hook" ]; then
   "$_repo_hook" "$@" || exit $?
 fi
 # Codex on a ChatGPT sign-in adds "Co-authored-by: Codex <noreply@openai.com>" while OpenAI's server-side policy says so;
-# no local setting or AGENTS.md rule reliably stops it (docs/agent-config.md). Drop exactly that line, here for every commit
-# on this machine (other co-authors and Signed-off-by stay), and any blank lines it leaves at the end.
-_codex_trailer='^[[:space:]]*Co-authored-by:[[:space:]]*Codex[[:space:]]*<noreply@openai\.com>[[:space:]]*$'
-if grep -qiE "$_codex_trailer" "$1" 2>/dev/null; then
+# no local setting or AGENTS.md rule reliably stops it (docs/agent-config.md), and the owner wants no AI attribution in any
+# repository. Drop lines that only attribute a tool, here for every commit on this machine: a Co-authored-by whose address
+# is noreply@anthropic.com, noreply@openai.com or Copilot's GitHub noreply, Assisted-by, Claude-Session, a claude.ai session
+# link, and "Generated with/by <tool>" (human co-authors and Signed-off-by stay), then any blank lines left at the end.
+_ai_trailer='^[[:space:]]*(Co-authored-by:[[:space:]]*[^<]*<(noreply@(anthropic|openai)\.com|[^>]*Copilot@users\.noreply\.github\.com)>|Assisted-by:.*|Claude-Session:.*|https://claude\.ai/code/session_[[:alnum:]_-]+|[^[:alnum:]]*Generated (with|by) .*(Claude|Codex|Copilot|Gemini|Antigravity|ChatGPT|Cursor).*)[[:space:]]*$'
+if grep -qiE "$_ai_trailer" "$1" 2>/dev/null; then
   _stripped=$(mktemp "$1.XXXXXX") &&
-    grep -viE "$_codex_trailer" "$1" |
+    grep -viE "$_ai_trailer" "$1" |
     awk '/^[[:space:]]*$/ { blank++; next } { for (; blank > 0; blank--) print ""; print }' >"$_stripped" &&
     cat "$_stripped" >"$1"
   rm -f "$_stripped"
