@@ -174,6 +174,17 @@ temp to `~/tmp/t` on disk, for agents only:
 - `make smoke-test` reports `agent-tmp`: WARN when the root holds over 20 GB or over 10% of the free space on its
   file system, when `/tmp` is over 80% used, of space or inodes (Linux), or when the tmpfiles rule, the timer or the
   LaunchAgent is missing.
+- Agent file modes: `agent-start` and `agent-getty` keep umask 077 for their own logs and state, but the harness they
+  start (a started session, a getty daemon and the sessions it starts) runs under 022 where no one else can enter
+  `$HOME` (no access for others, and for the group only when it is the user's own private group; a symlinked `$HOME`
+  is judged by its target), else under 077. Worktrees under `~/src` are then readable by peers and container builds,
+  as for the shells (`zshrc`). On macOS the home is 755, so Mac agents stay at 077: intended, because there another
+  local user could enter the home. To get 022 there, tighten the home (`chmod 710 ~` passes the rule, but check what needs
+  the open home first) or change `agent_umask` in `agent-start.j2` and `agent-getty.j2`. A getty daemon or tmux server already
+  running keeps its old umask (a pane takes the server's umask, not the client's; agent-start's own server is
+  unaffected, since its harness sets the umask at launch), so after `make apply
+  CHUNK=agents` restart the `agent-getty@` units at an idle point, one at a time; agent-start sessions already
+  running keep 077 until they end.
 
 ## Delegate budget log
 

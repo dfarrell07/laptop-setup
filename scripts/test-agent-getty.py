@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """agent-getty (docs/agent-getty.md): pair validation, the rendered unit and plist, and the rendered script run against
 fake harnesses on a private tmux socket (real Ansible engine, no host changes)."""
+import grp
 import json
 import os
+import pwd
 from pathlib import Path
 import plistlib
 import re
@@ -511,9 +513,28 @@ class AgentGettyTests(unittest.TestCase):
         self.assertEqual(git_log.read_text().splitlines()[0],
                          "codex GIT_CONFIG_PARAMETERS='commit.gpgsign=false' 'tag.gpgsign=false'")
 
+    @staticmethod
+    def home_group(kind):
+        """A gid the test user can chgrp to without root: its own private group (named like the user), or another one."""
+        user = pwd.getpwuid(os.getuid()).pw_name
+        for gid in {os.getgid(), *os.getgroups()}:
+            if (grp.getgrgid(gid).gr_name == user) == (kind == 'private'):
+                return gid
+        return None
+
     def test_the_daemon_runs_under_022_only_where_no_one_else_can_enter_the_home(self):
         # shared worktrees under ~/src must be readable by peers; the script itself (its logs) keeps 077
-        for mode, expected in ((0o700, '0022'), (0o711, '0077'), (0o755, '0077')):
+        # 0710 with the owner's own private group is the real laptop's mode; a shared group may enter a 0750 home
+        skipped = []
+        for mode, group, expected in ((0o700, None, '0022'), (0o710, 'private', '0022'), (0o750, 'shared', '0077'),
+                                      (0o711, None, '0077'), (0o755, None, '0077')):
+            gid = os.getgid()
+            if group:
+                gid = self.home_group(group)
+                if gid is None:  # e.g. a CI runner's primary group is not named after the user
+                    skipped.append(f'no {group} group to chgrp the home to without root')
+                    continue
+            os.chown(self.home, -1, gid)
             self.home.chmod(mode)
             self.addCleanup(self.home.chmod, 0o755)
             env, log = self.script_env(f'umask{mode:o}')
@@ -525,6 +546,8 @@ class AgentGettyTests(unittest.TestCase):
             self.assertEqual(umask_log.read_text().split(), [expected], f'home mode {mode:o}')
             self.reap(proc)
             self.stop_server(env, 'codex-personal')
+        if skipped:
+            self.skipTest('; '.join(skipped))
 
     # what codex remote-control 0.173 prints when it cannot connect, an API-key sign-in and a network outage alike
     ERRORED = 'echo "Error: Remote control is enabled on testhost but the connection is errored."; exit 1\n'
