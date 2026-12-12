@@ -650,6 +650,21 @@
     - _desktop_terminal_exit.stdout is defined
     - (_desktop_terminal_exit.stdout | from_json).missing | length > 0
 
+# --- macOS: solid-colour desktop (files/macos_wallpaper.py, NSWorkspace; no AppleEvents, so no prompt) ---
+- name: Give every screen a solid-colour desktop (macOS, AeroSpace)
+  ansible.builtin.command:
+    argv: >-
+      {{ [ansible_facts.get('python', {}).get('executable', 'python3'), '-I', '-c',
+          lookup('ansible.builtin.file', role_path ~ '/files/macos_wallpaper.py'),
+          desktop_macos_wallpaper_color, desktop_macos_wallpaper_path] + (['--check'] if ansible_check_mode else []) }}
+  register: _desktop_wallpaper
+  changed_when: _desktop_wallpaper.rc == 0 and (_desktop_wallpaper.stdout | from_json).changed | length > 0
+  check_mode: false  # with --check it reports and writes nothing
+  when:
+    - is_macos
+    - desktop_environment == 'aerospace'
+    - desktop_macos_wallpaper_color | length > 0
+
 # --- macOS: defaults ---
 - name: Set macOS defaults
   community.general.osx_defaults:

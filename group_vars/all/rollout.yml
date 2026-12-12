@@ -68,7 +68,8 @@ rollout_catalog:
     secrets: false
     desc: GNOME, sway, i3 or AeroSpace configuration
     paths: [roles/desktop/tasks/main.yml, roles/desktop/tasks/macos_*.yml, roles/desktop/defaults/main.yml,
-            roles/desktop/files/agent-layout.py, roles/desktop/files/terminal_profiles.py, roles/desktop/templates/**,
+            roles/desktop/files/agent-layout.py, roles/desktop/files/terminal_profiles.py, roles/desktop/files/macos_wallpaper.py,
+            roles/desktop/templates/**,
             roles/common/tasks/launchd-agent.yml, common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
             common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,

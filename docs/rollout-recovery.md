@@ -178,6 +178,8 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
   (both managed: a run replaces hand edits and keeps the old file beside it as `<file>.<pid>.<date>@<time>~`).
   Terminal.app's "When the shell exits" (`desktop_macos_terminal_shell_exit_action`) is back in Terminal > Settings >
   Profiles > Shell; set the variable to `''` first or the next run sets it again.
+  The solid desktop (`desktop_macos_wallpaper_color`): set the variable to `''`, pick a picture in System Settings >
+  Wallpaper, then delete `~/.local/share/laptop-setup/wallpaper-*.png`.
   With `desktop_environment: aerospace` the chunk also starts AeroSpace when it is not running (`aerospace-running`); quit
   it from its menu bar icon.
 - **Desktop Mac on and unlocked** (`desktop_macos_stay_unlocked`): set it to `false` and `make apply CHUNK=desktop` to bring
