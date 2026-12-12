@@ -110,6 +110,13 @@
     that: verify_i3status.stat.exists
     fail_msg: "i3status config not deployed"
 
+- name: Verify mako config makes the Wi-Fi connection notice expire
+  ansible.builtin.command:
+    cmd: >-
+      grep -Pzq '\[desktop-entry=org\.freedesktop\.network-manager-applet\]\ndefault-timeout=[0-9]'
+      "{{ ansible_user_dir }}/.config/mako/config"
+  changed_when: false
+
 - name: Verify swaylock config deployed
   ansible.builtin.stat:
     path: "{{ ansible_user_dir }}/.config/swaylock/config"
