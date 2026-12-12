@@ -72,6 +72,8 @@ def load_catalog(registry=REGISTRY, parser=None):
         for flag in ('linux_only', 'nosudo', 'sudo_macos'):
             if not isinstance(entry.get(flag, flag != 'linux_only'), bool):
                 raise RolloutError(f'chunk {name}: {flag} must be true or false')
+        if type(entry.get('owner_checks_full', False)) is not bool:
+            raise RolloutError(f'chunk {name}: owner_checks_full must be true or false')
         for need in entry.get('requires', []):
             if need not in seen:
                 raise RolloutError(f'chunk {name}: requires {need}, which must be listed earlier')
