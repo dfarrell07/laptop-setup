@@ -266,6 +266,20 @@ panes = {p.strip() for p in (run(["tmux", "-S", os.path.join(home, ".local/state
 parent = {fields[0]: fields[1] for fields in procs}
 
 
+VALUE_FLAGS = {"-c", "--config", "-m", "--model", "-p", "--profile", "-C", "--cd", "-s", "--sandbox", "-a",
+               "--ask-for-approval", "-i", "--image", "--add-dir"}
+
+
+def subcommand(args):
+    """The first word that is neither a flag nor the value of one: `codex -c k=v remote-control` is remote-control, while the
+    words of a prompt (`codex fix the login flow`) are never looked at past the first."""
+    words = args.split()
+    i = 0
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in VALUE_FLAGS else 1
+    return words[i] if i < len(words) else ""
+
+
 def under_pane(pid):
     for _ in range(40):
         if pid in panes:
@@ -286,12 +300,12 @@ for pid, ppid, tty, elapsed, command in procs:
     found = other_process.match(command)
     if not found:
         continue
-    words = set(found.group(2).split()[:4])  # a subcommand may follow a flag or two
+    sub = subcommand(found.group(2))
     if tty in ("?", "??", "-"):
-        if not words & (servers - {"exec"}):
+        if sub not in servers - {"exec"}:
             headless += 1  # a delegate run or another unattended one: not a session someone works in
         continue
-    if words & servers or under_pane(pid):
+    if sub in servers or under_pane(pid):
         continue
     candidates.append((pid, found.group(1), command, seconds(elapsed), ppid))
 # the npm install of codex is a node script that runs the native program on the same terminal: list the one that works
