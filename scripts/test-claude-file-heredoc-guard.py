@@ -236,6 +236,26 @@ class FileHeredocGuardTests(unittest.TestCase):
         self.assertEqual(decide('ls ' + '*' * 60000), 'pass')
         self.assertLess(time.monotonic() - start, 3)
 
+    def test_os_prompt_commands_are_denied(self):
+        cases = [('sfltool', 'sfltool dumpbtm'), ('sfltool', 'cd x && sfltool dumpbtm | head'),
+                 ('sfltool', 'sudo sfltool resetbtm'),
+                 ('osascript', "osascript -e 'tell application \"System Events\" to get name of every process'"),
+                 ('osascript', "osascript -e 'tell app \"Finder\" to activate'"),
+                 ('osascript', "osascript -l JavaScript -e 'Application(\"Safari\").windows()'"),
+                 ('literal absolute', 'rm -rf "$D"'), ('literal absolute', 'rm -f $(ls)'),
+                 ('literal absolute', 'cd x; rm -rf $W/out'), ('literal absolute', 'bash -c "rm -rf $W"'),
+                 ('literal absolute', "sh -c 'cd x; rm -rf $W'")]
+        for says, command in cases:
+            with self.subTest(command=command[:40]):
+                self.assertEqual(decide(command, says=says), 'deny')
+
+    def test_other_uses_of_those_commands_pass(self):
+        for command in ['echo sfltool', 'man sfltool', "osascript -e 'display notification \"done\"'",
+                        'rm -rf /home/u/tmp/t/a', 'rm -f result.txt', 'bash -c "echo $HOME"', 'bash -c "rm -rf /a/b"',
+                        'echo rm $x', 'ls $HOME', "grep 'tell application' notes.md"]:
+            with self.subTest(command=command[:40]):
+                self.assertEqual(decide(command), 'pass')
+
     def test_other_tools_and_bad_input_pass(self):
         self.assertEqual(decide("cat > f <<'EOF'\nx\nEOF", tool='Write'), 'pass')
         for raw in ['not json', '[]', '{"tool_name": "Bash", "tool_input": "cat > f <<EOF"}']:

@@ -100,6 +100,9 @@ to be removed. The rule came from an agent's own project memory, not from this r
 - **Memory:** an agent's per-project memory outranks neither of these; a project memory that still asks for trailers is wrong
   and gets deleted.
 
+Prompts of every kind, including the OS-level ones on macOS, are classed and fixed at their roots in
+[prompt-free-agents.md](prompt-free-agents.md).
+
 ## Deferred changes
 
 A small fix on one of the owner's PRs is often held because pushing now would reset an approval (`lgtm`, a review): it

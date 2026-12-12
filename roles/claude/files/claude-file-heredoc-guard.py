@@ -21,6 +21,11 @@ heredoc that feeds a program (`python3 - <<'EOF'`), a here-string, `python3 -c '
 minutes on one. To a shell, `$$` is the process ID, so `$$(` and `$${` are almost never meant there: the rewrite is a
 scratchpad file written with the Write tool and run, or the Grep tool to search for them. A plain `$(`, `${` or `$$VAR`
 passes.
+
+The fourth shape is a command whose own side effect is an operating-system prompt nobody is there to answer (docs/
+prompt-free-agents.md): `sfltool` (macOS asks for an administrator password), `osascript` that scripts another application
+(macOS asks whether Terminal may control this Mac; granting it is never right), and `rm` or `sh -c '... rm ...'` with a
+run-time (`$`) target, which Claude Code's removal check cannot verify. Each denial names the command to use instead.
 """
 import json
 import os
@@ -49,6 +54,18 @@ MAKE_REASON = ('Keep make\'s $$( and $${ out of Bash commands: Claude Code\'s re
                'scratchpad file with the Write tool and run that file (python3 -I FILE, bash FILE); for a commit '
                'or PR message, pass the file (git commit -F FILE, gh ... --body-file FILE); to change a Makefile, '
                'use the Edit tool; to search for them, use the Grep tool.')
+SFLTOOL_REASON = ('Do not run sfltool: macOS asks for an administrator password in a dialog nobody can answer. Read the '
+                  'Background Items state with `plutil -p` on the launch agent plist or `launchctl print gui/$(id -u)`.')
+OSASCRIPT = re.compile(r'system events|tell\s+app|application\s*\(|application\s+"', re.I)
+OSASCRIPT_REASON = ('Do not script another application with osascript: macOS asks whether Terminal may control this Mac, '
+                    'and that grant is never given to agents. Use `aerospace list-windows` for windows, `launchctl print` '
+                    'for launch agents, or a CGWindowList query; osascript for `display notification` alone is fine.')
+RM_RUNTIME = re.compile(r'(?:^|[\s;&|(\'"])rm\s[^;&|]*\$')
+SHELL_C = {'sh', 'bash', 'zsh', 'dash'}
+RM_REASON = ('Give rm a literal absolute path as its own command, never a $VARIABLE, $(...) result or an sh -c string: '
+             'Claude Code\'s removal check cannot verify a run-time target and asks a person, even in bypass mode. '
+             'Resolve the path first, print it, then run rm with it typed out; scratch under ~/tmp/t is cleaned '
+             'automatically after 7 days, so leaving it is also fine.')
 SHELL_WORD = re.compile(r'[^\s;&|<>()`]+')
 PARAMETER = re.compile(r'\$\{[^{}]*\}')  # the * of ${0%/*} and the [0] of ${a[0]} glob no path
 GLOB = re.compile(r'[*?\[]')
@@ -224,6 +241,30 @@ def file_heredoc(command):
     return False
 
 
+def mac_prompt(command):
+    """The reason for a command that raises an OS-level prompt or an unverifiable removal, else None."""
+    for line, shown, ops in code_lines(command):
+        cuts = list(SEGMENT.finditer(shown))
+        starts = [0] + [c.end() for c in cuts]
+        ends = [c.start() for c in cuts] + [len(shown)]
+        for a, b in zip(starts, ends):
+            w = words(shown[a:b])
+            while w[:1] == ['sudo']:
+                w = [os.path.basename(x) for x in w[1:2]] + w[2:]
+            if not w:
+                continue
+            text = line[a:b]
+            if w[0] == 'sfltool':
+                return SFLTOOL_REASON
+            if w[0] == 'osascript' and OSASCRIPT.search(text):
+                return OSASCRIPT_REASON
+            if w[0] == 'rm' and '$' in ''.join(re.findall(r'\S+', text)[1:]):
+                return RM_REASON
+            if w[0] in SHELL_C and '-c' in w and RM_RUNTIME.search(text):
+                return RM_REASON
+    return None
+
+
 def main():
     try:
         event = json.load(sys.stdin)
@@ -240,7 +281,7 @@ def main():
     elif MAKE_DOLLAR.search(command):
         reason = MAKE_REASON
     else:
-        reason = GLOB_REASON if glob_before_dotdot(command) else None
+        reason = GLOB_REASON if glob_before_dotdot(command) else mac_prompt(command)
     if reason:
         json.dump({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
                                           'permissionDecisionReason': reason}}, sys.stdout)
