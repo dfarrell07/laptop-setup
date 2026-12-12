@@ -1022,6 +1022,9 @@ class AgentStartWorktreesAndTrust(AgentStartBase):
         # a local branch named origin/main must not win over the remote ref, and origin/master stands in as well
         remote = self.head(src, 'refs/remotes/origin/main')
         git('branch', 'origin/main', 'HEAD', cwd=src)  # the local commit
+        self.started(dir=src, name='t6')
+        self.assertEqual(self.head(self.worktree('claude-personal-src-t6')), remote)  # the remote ref, not the branch
+        self.start('stop', 'claude-personal-src-t6')
         git('update-ref', 'refs/remotes/origin/master', remote, cwd=src)
         git('update-ref', '-d', 'refs/remotes/origin/main', cwd=src)
         self.started(dir=src, name='t5')

@@ -645,7 +645,7 @@ run() {
 
 	mkdir -p "$STATE" "$RESULTS" "$STATE/worktrees" || die "cannot create $STATE"
 	[ ! -L "$STATE" ] || die "refused: $STATE is a symbolic link"
-	local sdir=$STATE/$SESSION wtpath='' start=$dir top='' sub='' base='' result=$RESULTS/$SESSION.md
+	local sdir=$STATE/$SESSION wtpath='' start=$dir top='' sub='' base='' basec='' ref='' result=$RESULTS/$SESSION.md
 	lock
 	load_live
 	alive "$SESSION" && die "refused: session $SESSION is running (agent-start stop $SESSION, or another --name)"
@@ -661,9 +661,9 @@ run() {
 			basec=$(git -C "$dir" rev-parse --verify -q HEAD) || die "refused: $dir has no commit for --here"
 		else
 			# A clone that never ran `git remote set-head` has no origin/HEAD: the usual default branches stand in
-			if base=$(git -C "$top" symbolic-ref -q --short refs/remotes/origin/HEAD) &&
-				basec=$(git -C "$top" rev-parse --verify -q "refs/remotes/$base^{commit}"); then
-				:
+			if ref=$(git -C "$top" symbolic-ref -q refs/remotes/origin/HEAD) &&
+				basec=$(git -C "$top" rev-parse --verify -q "$ref^{commit}"); then
+				base=${ref#refs/remotes/} # the full ref: --short would print an ambiguous name next to a local branch
 			else
 				for base in origin/main origin/master; do
 					basec=$(git -C "$top" rev-parse --verify -q "refs/remotes/$base^{commit}") && break
