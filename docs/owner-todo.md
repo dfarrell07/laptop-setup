@@ -3,7 +3,7 @@
 `make owner-todo` lists only what an agent cannot do: a root password, a YubiKey touch, a browser or SSO login, a reboot, a
 decision. The user story: run it, run the first command it shows, run it again, and get an accurate, shorter list each time.
 
-## How it works today (before this design)
+## How it worked before this design (steps 1 and 2 replace it)
 
 - It reads `machine-state.py report --quick --json`: the per-chunk stamps in `~/.local/state/laptop-setup/applied/*.json` plus a
   cached smoke-check run, and `logins --json`.
@@ -30,11 +30,16 @@ as "the list".
 2. **Capability stamps.** The apply stamp gains `last_root_success` and `last_key_success`: the last successful apply that did
    not skip the `become` and `secret` tags. A NOSUDO or NOKEY run never overwrites them. It also gains `last_root_failure` and
    `last_key_failure`: an owner apply (one that did not skip that part) that failed, kept until the next full success, so a
-   later agent apply cannot hide it. A chunk's root part is pending, with a reason, when:
+   later agent apply cannot hide it. A run of part of the chunk (`make claude`) never clears it. A failed `make all` marks every
+   chunk it covered, which is conservative: rerun the chunks, or let their passing checks and a full apply settle them. A stamp
+   rewritten by an older checkout drops these fields; until every checkout is current, such a rewrite can hide a failure.
+   A chunk's root part is pending, with a reason, when:
    - `never`: no full apply is recorded, the commit is unknown, or a full apply failed after the last success;
    - `config`: `config.yml` changed since the last full apply;
    - `owned`: a file in the chunk's `paths` changed since;
-   - `shared`: only a file every chunk shares changed (`site.yml`, `common/`, `group_vars/all/*.yml`). Such a chunk is not
+   - `shared`: only a file every chunk shares changed (`site.yml`, `ansible.cfg`, `common/`, `group_vars/all/*.yml`,
+     `collections-dist/`, unless the chunk's own `paths` claim the file, as `agents` claims `site.yml`: then it is
+     `owned`). Such a chunk is not
      listed while its own live checks pass, so one shared edit does not put every root chunk back on the list.
    The same for the key. Stamps written before the change are read as: `last_success` with `nosudo` false counts as a root
    success; a missing flag counts as skipped, so the part is listed, never hidden. A full apply from a dirty tree counts as done
@@ -44,11 +49,10 @@ as "the list".
 
 Decision: any FAIL/WARN, or a pending capability, makes a `todo`. Passing checks clear a step only when the catalog marks the
 chunk `owner_checks_full: [linux, macos]` (the platforms where its checks cover every root and key task; there the chunk
-needs no stamp at all);
-otherwise they cannot hide a task nobody checks.
-`ROOT-UNKNOWN` checks (need root to read) count as no evidence for the check, not as a pass.
+needs no stamp at all); otherwise they cannot hide a task nobody checks.
+A `ROOT-UNKNOWN` check (needs root to read) is not a pass: one of them keeps the whole chunk from counting as passing.
 
-### Non-chunk steps
+### Non-chunk steps (rollout step 3, not built yet)
 
 A small registry (`scripts/owner-actions.yml`) lists steps that are not chunk applies, each with a probe that needs no root and
 no prompt: exit 0 = done, 1 = todo, anything else = unknown, 5 s timeout.
@@ -82,7 +86,7 @@ smoke run with the checks of the chunks that have an owner part (about a minute)
 dropped when any of those chunks' stamps change, so a run after an apply is always fresh. `--fast` skips live checks and uses
 stamps and cached results; `--json` has the same fields.
 
-### After every command
+### After every command (rollout step 4, not built yet)
 
 - `make apply` ends by printing the remaining list (compact) when it ran on a terminal and wrote a stamp; agents, CI and the
   auto-apply stay quiet (`LAPTOP_SETUP_QUIET=1`).

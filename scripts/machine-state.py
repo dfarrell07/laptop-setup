@@ -450,7 +450,8 @@ def write_stamps(root, directory, target, exit_code, names, wrapper_args=()):
                 # until the next full success.
                 failed = field.replace('success', 'failure')
                 if not skipped_part:
-                    stamp[failed] = attempt if exit_code else None
+                    # only a full success clears it: a run of part of the chunk says nothing about the rest
+                    stamp[failed] = attempt if exit_code else (None if full else old.get(failed))
                 elif old.get(failed):
                     stamp[failed] = old[failed]
             atomic_write(path, json.dumps(stamp, indent=2) + '\n')
@@ -469,9 +470,11 @@ def capability_success(stamp, field):
     return success if success and success.get(skipped) is False else None
 
 
-def is_shared(path):
-    return (path in ('site.yml', 'ansible.cfg') or path.startswith(('common/', 'collections-dist/'))
-            or Path(path).match('group_vars/all/*.yml'))
+def changed_since(root, sha, specs):
+    """True when a tracked file under the pathspecs differs from the commit, or an untracked one exists."""
+    out = git(root, 'diff', '--name-only', '--no-renames', '--no-ext-diff', '--no-textconv', '-z', sha, '--', *specs).stdout
+    out += git(root, 'ls-files', '--others', '--exclude-standard', '-z', '--', *specs).stdout
+    return any(out.split('\0'))
 
 
 def pending_part(root, config_sha, entry, stamp, field, wanted):
@@ -493,14 +496,10 @@ def pending_part(root, config_sha, entry, stamp, field, wanted):
         return 'never'  # the owner's later apply failed part-way: what it changed is unknown
     if config_sha != done['config_sha256']:
         return 'config'
-    paths = chunk_paths(entry)
-    changes = git(root, 'diff', '--name-only', '--no-renames', '--no-ext-diff', '--no-textconv', '-z', done['sha'],
-                  '--', *paths).stdout
-    changes += git(root, 'ls-files', '--others', '--exclude-standard', '-z', '--', *paths).stdout
-    changed = [c for c in changes.split('\0') if c]
-    if not changed:
-        return None
-    return 'owned' if any(not is_shared(c) for c in changed) else 'shared'
+    excluded = chunk_paths({})[len(SHARED_PATHS):]
+    if changed_since(root, done['sha'], [*entry.get('paths', []), *excluded]):
+        return 'owned'  # a file the catalog gives this chunk, even one such as site.yml that other chunks share
+    return 'shared' if changed_since(root, done['sha'], [*SHARED_PATHS, *excluded]) else None
 
 
 def drift(root, current_head, config_sha, entry, stamp):
@@ -655,7 +654,7 @@ def owner_smoke(root, directory, catalog, enabled, repo_head, digest, now):
         try:
             payload = smoke_results(root, selected)
         except (StateError, ValueError, OSError, subprocess.SubprocessError):
-            payload = {'results': []}
+            payload = {'results': [], 'failed': True}
         else:
             private_dir(directory)
             atomic_write(cache_path, json.dumps(dict(time=utc_now(), sha=repo_head, config_sha256=digest, marks=marks,
@@ -874,6 +873,8 @@ def report(root, directory, quick, owner=False):
     result = dict(schema=1, generated_at=utc_now(), repo=repo, hostname=socket.gethostname(), os=platform.system(),
                   host=host, mode='owner' if owner else 'quick' if quick else 'full', summary=summary_text(rows, counts),
                   counts={s: counts[s] for s in STATES}, chunks=rows)
+    if owner:
+        result['smoke_failed'] = bool(smoke['smoke'].get('failed'))
     if not owner:  # the owner view covers only some chunks: it must not replace the saved whole-machine state
         with locked_directory(directory):
             atomic_write(directory / 'state.md', markdown(result))

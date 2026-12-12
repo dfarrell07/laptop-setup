@@ -423,7 +423,6 @@ class StateFileTests(unittest.TestCase):
         self.stamp()
         (self.root / 'common').mkdir()
         (self.root / 'common/x.yml').write_text('x\n')
-        self.registry.write_text(self.registry.read_text().replace('paths: [owned/**]', 'paths: [owned/**, common/**]'))
         self.commit()
         self.stamp()
         (self.root / 'common/x.yml').write_text('y\n')
@@ -433,6 +432,36 @@ class StateFileTests(unittest.TestCase):
         (self.root / 'owned/file.yml').write_text('x\n')
         self.commit()
         self.assertEqual(self.row()['root_why'], 'owned')
+
+    def test_a_run_of_part_of_the_chunk_does_not_clear_an_owner_failure(self):
+        self.stamp()
+        self.stamp(rc=1)
+        self.assertEqual(self.row()['root_why'], 'never')
+        with mock.patch.object(state, 'selected', return_value=({'demo': {}}, ['demo'], {'claude'}, set(), True)):
+            state.write_stamps(self.root, self.directory, 'claude', 0, [])  # covers demo, but not as a whole chunk
+        self.assertEqual(self.row()['root_why'], 'never')
+        self.stamp()
+        self.assertIsNone(self.row()['root_why'])
+
+    def test_a_file_the_chunk_claims_is_owned_even_when_other_chunks_share_it(self):
+        self.stamp()
+        (self.root / 'site.yml').write_text('x\n')
+        self.commit()
+        self.assertEqual(self.row()['root_why'], 'shared')
+        self.registry.write_text(self.registry.read_text().replace('paths: [owned/**]', 'paths: [owned/**, site.yml]'))
+        self.commit()
+        self.stamp()
+        (self.root / 'site.yml').write_text('y\n')
+        self.commit()
+        self.assertEqual(self.row()['root_why'], 'owned')
+
+    def test_a_failed_owner_smoke_run_is_flagged(self):
+        with mock.patch.object(state, 'smoke_results', side_effect=state.StateError('smoke-test.sh exited 2')), \
+                mock.patch.object(host, 'host_notes', return_value=[]):
+            self.assertTrue(state.report(self.root, self.directory, True, owner=True)['smoke_failed'])
+        with mock.patch.object(state, 'smoke_results', return_value={'results': []}), \
+                mock.patch.object(host, 'host_notes', return_value=[]):
+            self.assertFalse(state.report(self.root, self.directory, True, owner=True)['smoke_failed'])
 
     def test_a_change_to_the_chunk_after_the_full_apply_makes_the_root_part_pending_again(self):
         self.stamp()
