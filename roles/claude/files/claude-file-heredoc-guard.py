@@ -61,7 +61,7 @@ OSASCRIPT_REASON = ('Do not script another application with osascript: macOS ask
                     'and that grant is never given to agents. Use `aerospace list-windows` for windows, `launchctl print` '
                     'for launch agents, or a CGWindowList query; osascript for `display notification` alone is fine.')
 # an rm in command position inside a script string (not `git rm`, `echo rm`), a run-time word within 300 characters
-RM_RUNTIME = re.compile(r'(?:^|[;&|(\'"\n])[ \t]*(?:sudo[ \t]+(?:-\S+[ \t]+)*)?rm\s[^;&|]{0,300}?\$')
+RM_RUNTIME = re.compile(r'(?:^|[;&|(\'"\n])[ \t]*(?:sudo[ \t]+(?:-\S+[ \t]+)*)?rm\s[^;&|\n]{0,300}?\$')
 SHELL_C = {'sh', 'bash', 'zsh', 'dash'}
 SUDO_ARG = {'-u', '-g', '-h', '-p', '-C', '-D', '-R', '-T', '-U', '-r', '-t'}  # sudo options that take a value
 RM_REASON = ('Give rm a literal absolute path as its own command, never a $VARIABLE, $(...) result or an sh -c string: '
@@ -289,6 +289,7 @@ def rm_arguments(text):
 
 def mac_prompt(command):
     """The reason for a command that raises an OS-level prompt or an unverifiable removal, else None."""
+    script_rm = []  # whether a multi-line command has a run-time rm anywhere, found once
     scripted = []  # whether the whole command mentions application scripting, found once, for a heredoc body
     for line, shown, ops in code_lines(command):
         cuts = list(SEGMENT.finditer(shown))
@@ -308,8 +309,15 @@ def mac_prompt(command):
                     return OSASCRIPT_REASON
             if w[0] == 'rm' and any('$' in x for x in rm_arguments(text)):
                 return RM_REASON
-            if runs_shell_string(w) and RM_RUNTIME.search(command if '\n' in command else text):  # a script may span lines
-                return RM_REASON
+            if runs_shell_string(w):
+                if '\n' not in command:
+                    found = RM_RUNTIME.search(text)
+                else:  # a script may span lines: the whole command, searched once
+                    if not script_rm:
+                        script_rm.append(bool(RM_RUNTIME.search(command)))
+                    found = script_rm[0]
+                if found:
+                    return RM_REASON
     return None
 
 
