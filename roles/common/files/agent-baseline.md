@@ -49,8 +49,8 @@
   messages included (Claude denies them). When only the owner can decide, leave that item pending
   with a recommended default, keep working on the rest, and surface it at once as one plain line
   in your reply and handoff (PushNotification where you have it).
-- Review all non-trivial work with expert panels, generously: a delegate panel (`--diverse 3`), plus a built-in
-  Opus reviewer when delegate says to; repeat until clean, at most 4 rounds, then surface the rest and do not merge. Clean
+- Review all non-trivial work with expert panels, generously: a delegate panel (`--diverse 3`), plus one built-in
+  reviewer on the model delegate names; repeat until clean, at most 4 rounds, then surface the rest and do not merge. Clean
   means nothing blocking: fix findings the reviewers rated minor without another round, once the repository's
   checks pass. From round 2, give reviewers the earlier findings and the fixes, not the whole change again; an
   extra reviewer pass counts as a round. Test as much as the repository's rules allow.
@@ -68,7 +68,7 @@
   (`--diverse 3` for a panel: one per model family), `DELEGATE_MODEL=opus` for a review that needs it; name `--target`
   only for a reason. Built-in subagents (`opus` for review) are for a single quick check, or when delegate exits 3 or its
   output says to use them; delegate never picks the caller's own account. It paces other people's accounts and
-  quota that would lapse itself: never ask the user about them or estimate their quota.
+  spends quota that would lapse: never ask the user about them or estimate their quota.
 - For review panels, second opinions, audits or side work that can run unattended, hand it
   to agents on other models and accounts: `delegate run --group auto --prompt-file F`
   (`--diverse 3` for a panel: one per model family; delegate spreads runs over accounts and
