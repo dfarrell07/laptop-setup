@@ -476,6 +476,32 @@ class StateFileTests(unittest.TestCase):
         self.stamp()  # an apply since the owner run: its result no longer counts
         self.assertIsNone(self.quick_check())
 
+    def test_a_newer_saved_smoke_run_beats_an_older_owner_run(self):
+        self.stamp()
+        self.owner_run('FAIL')
+        cache = state.read_json(self.directory / 'owner-smoke.json')
+        cache['time'] = '2026-01-01T00:00:00Z'
+        state.atomic_write(self.directory / 'owner-smoke.json', json.dumps(cache))
+        with mock.patch.dict(os.environ, MACHINE_STATE_SMOKE_MAX_AGE='99999999'):
+            self.assertEqual(self.quick_check(), 'FAIL')  # only the owner run exists
+            self.report(False, {'one': 'PASS'})  # make state afterwards: newer, so it wins over the older owner run
+            self.assertEqual(self.quick_check(), 'PASS')
+
+    def test_an_apply_after_a_saved_smoke_run_makes_that_chunk_unchecked_in_the_quick_view(self):
+        self.report(False, {'one': 'PASS'})
+        self.assertEqual(self.quick_check(), 'PASS')
+        self.stamp()  # stamped after the smoke run: the run no longer says anything about the chunk
+        later = time.time() + 100
+        os.utime(self.directory / 'applied/demo.json', (later, later))
+        self.assertIsNone(self.quick_check())
+
+    def test_an_owner_cache_that_is_not_an_object_is_a_miss(self):
+        self.stamp()
+        self.owner_run('PASS')
+        (self.directory / 'owner-smoke.json').write_text('[]')
+        self.assertIsNone(self.quick_check())
+        self.assertEqual(self.owner_run('PASS')['chunks'][0]['name'], 'demo')
+
     def test_a_corrupt_owner_cache_or_stamp_is_a_miss_not_a_crash(self):
         self.stamp()
         self.owner_run('PASS')
