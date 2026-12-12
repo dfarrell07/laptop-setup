@@ -87,7 +87,7 @@ to be removed. The rule came from an agent's own project memory, not from this r
   is no setting for it: not in `config.toml`, the environment, the CLI, or the ChatGPT Free account's settings. Developer-level
   context can outrank `AGENTS.md`, so on the personal ChatGPT sign-in the baseline text may lose. The global `commit-msg`
   hook (`git-template-commit-msg`) therefore drops pure tool-attribution lines from every commit message, for every tool: a
-  `Co-authored-by` whose address is `noreply@anthropic.com`, `noreply@openai.com` or Copilot's GitHub noreply, `Assisted-by`,
+  `Co-authored-by` whose address is `noreply@anthropic.com`, `noreply@openai.com` or Copilot's GitHub noreply, `Assisted-by` naming a tool,
   `Claude-Session`, a `claude.ai/code/session_` link and `Generated with/by <tool>`; human co-authors and `Signed-off-by` stay.
   It cannot touch a PR body, so a "Generated with Codex" footer there
   rests on the baseline text alone: check PR text before publishing. The hook also never runs where git skips it:
