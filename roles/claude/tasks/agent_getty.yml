@@ -140,6 +140,7 @@
       ansible.builtin.systemd:
         scope: user
         daemon_reload: true
+      failed_when: false  # no user manager (ssh without a session): nothing runs the old settings, a start reads the files
       when: _getty_agy_unlisted is changed
 
     # agy runs its own daemon, so unlike the other agent launchers nothing of ours sets its environment
@@ -163,6 +164,7 @@
           ansible.builtin.systemd:
             scope: user
             daemon_reload: true
+          failed_when: false  # no user manager (ssh without a session): nothing runs the old settings, a start reads the files
           when: _getty_agy_unsigned is changed
 
         # as for the pairs: never restarted from here, since that ends the sessions it started
@@ -221,6 +223,7 @@
       ansible.builtin.systemd:
         scope: user
         daemon_reload: true
+      failed_when: false  # no user manager (ssh without a session): nothing runs the old settings, a start reads the files
       when: _getty_unit_gone is changed
 
 # Failing browser stand-ins for unattended agy runs: this daemon block and agent-start's agy sessions, in containers too

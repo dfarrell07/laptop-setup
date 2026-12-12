@@ -233,6 +233,22 @@ class AgentGettyTests(unittest.TestCase):
         policy = (ROOT / 'roles/claude/templates/settings-policy.json.j2').read_text()
         self.assertIn(f"'GIT_CONFIG_PARAMETERS': \"{value}\"", policy)
 
+    def test_user_manager_reloads_do_not_fail_a_run_without_a_user_manager(self):
+        """An apply over ssh without a session has no user manager: a daemon-reload then fails with no bus, and nothing
+        is running that would need it. Every user-scope systemd task here is allowed to fail or ignores errors."""
+        def walk(tasks):
+            for task in tasks:
+                yield task
+                for key in ('block', 'rescue', 'always'):
+                    yield from walk(task.get(key, []))
+        found = 0
+        for task in walk(yaml.safe_load(TASKS.read_text())):
+            module = task.get('ansible.builtin.systemd')
+            if isinstance(module, dict) and module.get('scope') == 'user':
+                found += 1
+                self.assertTrue(task.get('failed_when') is False or task.get('ignore_errors'), task['name'])
+        self.assertGreaterEqual(found, 4)
+
     # --- rendered unit and plist ---
 
     def test_unit_restarts_forever_and_runs_the_instance(self):
