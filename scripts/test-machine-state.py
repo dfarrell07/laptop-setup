@@ -490,9 +490,8 @@ class StateFileTests(unittest.TestCase):
     def test_an_apply_after_a_saved_smoke_run_makes_that_chunk_unchecked_in_the_quick_view(self):
         self.report(False, {'one': 'PASS'})
         self.assertEqual(self.quick_check(), 'PASS')
-        self.stamp()  # stamped after the smoke run: the run no longer says anything about the chunk
-        later = time.time() + 100
-        os.utime(self.directory / 'applied/demo.json', (later, later))
+        self.stamp()  # stamped right after the smoke run, even in the same second: the run says nothing about the chunk now
+        self.assertFalse(self.report()['checks_cached'])  # nothing valid is left to read
         self.assertIsNone(self.quick_check())
 
     def test_an_owner_cache_that_is_not_an_object_is_a_miss(self):

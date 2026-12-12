@@ -396,7 +396,8 @@ def build(state, logins, catalog, enabled, rollout, live=True, actions=None, ack
     ordered = order_items(items + steps + logged, catalog, unknown_actions)
     return {'items': ordered, 'unknown_chunks': unknown, 'unknown_actions': unknown_actions,
             'logins_failed': logins.get('failed', ''), 'live': live,
-            'unknown_logins': [r['name'] for r in logins.get('logins', []) if r.get('state') == 'unknown' and 'name' in r],
+            'unknown_logins': [r['name'] + (f" ({r['detail']})" if r.get('detail') else '') for r in logins.get('logins', [])
+                               if r.get('state') == 'unknown' and 'name' in r],
             'checks_ran': checks_ran(state) if live else bool(state.get('checks_cached', True))}
 
 
