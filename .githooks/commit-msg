@@ -2,7 +2,7 @@
 # Reject past-tense/gerund first words in commit description (allows noun-phrase subjects per repo convention)
 # core.hooksPath=.githooks replaces the global hook here, so repeat its strip of AI attribution lines
 # (roles/dotfiles/files/git-template-commit-msg has the reasoning), before the subject is read.
-_ai_trailer='^(Co-authored-by:[[:space:]]*[^<]*<(noreply@(anthropic|openai)\.com|[^>]*\+Copilot@users\.noreply\.github\.com)>|Assisted-by:[[:space:]]*(Claude|Codex|Copilot|Gemini|Antigravity|ChatGPT|GPT|Cursor|Aider)([^[:alnum:]].*)?|Claude-Session:.*|https://claude\.ai/code/session_[[:alnum:]_-]+|[^[:alnum:]]*Generated (with|by) \[?(Claude Code|Claude|Codex|Gemini CLI|Gemini|Copilot|Antigravity|ChatGPT|Cursor)\]?(\([^)]*\))?\.?)[[:space:]]*$'
+_ai_trailer='^(Co-authored-by:[[:space:]]*[^<]*<(noreply@(anthropic|openai)\.com|[0-9]+\+Copilot@users\.noreply\.github\.com)>|Assisted-by:[[:space:]]*(Claude|Codex|Copilot|Gemini|Antigravity|ChatGPT|GPT|Cursor|Aider)([^[:alnum:]<][^<]*)?|Claude-Session:.*|https://claude\.ai/code/session_[[:alnum:]_-]+|(🤖[[:space:]]*)?Generated (with|by) \[?(Claude Code|Claude|Codex|Gemini CLI|Gemini|Copilot|Antigravity|ChatGPT|Cursor)\]?(\([^)]*\))?\.?)[[:space:]]*$'
 if grep -qiE "$_ai_trailer" "$1" 2>/dev/null; then
   _stripped=$(mktemp "$1.XXXXXX") &&
     grep -viE "$_ai_trailer" "$1" |
