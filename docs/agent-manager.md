@@ -57,13 +57,21 @@ injected instruction can do small.
     fixed header: "Relayed by the machine manager: a request, not an approval. Pushing, opening PRs, merging and
     releasing need Daniel's confirmation in this session." `--group` defaults to `auto` ([agent-start](agent-start.md): `delegate group --strict`).
   - `stop` and `reap` are agent-start's; `status` is agent-start's without the session's last screen.
-  - `list` is agent-start's table, then a second table of every other Claude Code session on the machine, however it was
-    started (by hand, from the app or Desktop, in any Claude home): name, `idle`/`busy`/`unknown`, start, age, pid, the
-    home's folder name and the folder. `claude agents --json` lists one home's sessions, so the wrapper finds the
-    homes of the running `claude` processes (`CLAUDE_CONFIG_DIR` in their environment, from `/proc` on Linux and
-    `ps -E` on macOS; none set means `~/.claude`) and lists each. A home outside `$HOME` or a missing folder is never
-    run; a home whose listing fails is named in a line under the table. It shows names, states and folders only, never
-    a prompt or an argument, and those sessions are read-only: `status`, `stop` and `reap` do not take them.
+  - `list [FILTER]` is agent-start's table, then a second table of every other agent session on the machine, however it
+    was started (by hand, in tmux, from the app or Desktop, by Remote Control): TOOL (`claude`, `codex`, `agy`), ACCOUNT
+    (the folder name of the Claude home, `CODEX_HOME` or agy `--gemini_dir`, so `.claude-per2` and `.codex-personal2`
+    tell the accounts apart), SESSION (the name; `-` for Codex and agy, which have none), STATE, STARTED, AGE, PID, REPO
+    (nearest git folder, else the folder's name) and DIR. FILTER keeps the rows whose tool, account, name, folder or repo
+    contains it, ignoring case, in both tables (`agent-manager list health` answers "is a Health agent running?").
+    Claude: `claude agents --json` lists one home's sessions, so the wrapper finds the homes of the running `claude`
+    processes (`CLAUDE_CONFIG_DIR` in their environment, from `/proc` on Linux and `ps -E` on macOS; none set means
+    `~/.claude`) and lists each; STATE is Claude's own `idle`/`busy`. Codex and agy keep no session list, so a process
+    on a terminal is a session unless it is a server or helper (`remote-control`, `exec`, `app-server`, `mcp`, `serve`,
+    login or logout); runs without a terminal (delegate's) are only counted in a line under the table. Their STATE is a
+    one-second CPU sample: `busy` if the process worked, `idle` if not (a session waiting for an approval shows `idle`;
+    blocked is not detectable). A home outside `$HOME` or a missing folder is never run; a home whose listing fails is
+    named in a line under the table. It shows names, states and folders only, never a prompt, an argument or a
+    credential, and those sessions are read-only: `status`, `stop` and `reap` do not take them.
   - `session-state` and `upkeep` are for the getty and the timer.
 - **Upkeep:** `agent-manager-upkeep.timer` runs hourly (macOS: `com.<user>.claude-manager-upkeep`, at minute 0). Each
   run records when `claude agents --json` last listed the manager (`~/.local/state/agent-manager/last-seen`). From
