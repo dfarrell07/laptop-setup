@@ -425,13 +425,14 @@ esac
         self.assertEqual(settings['permissions']['allow'], [
             'Bash(agent-manager --help)', 'Bash(agent-manager help)', 'Bash(delegate --help)',
             'Bash(agent-manager start:*)', 'Bash(agent-manager list:*)', 'Bash(agent-manager status:*)',
-            'Bash(agent-manager stop:*)', 'Bash(agent-manager reap:*)', 'Bash(delegate budget:*)', 'Bash(delegate where:*)', 'Bash(delegate models:*)',
+            'Bash(agent-manager stop:*)', 'Bash(agent-manager reap:*)', 'Bash(agent-manager repos:*)',
+            'Bash(agent-manager session-state:*)', 'Bash(delegate budget:*)', 'Bash(delegate where:*)', 'Bash(delegate models:*)',
             'Bash(token-stats:*)', 'Bash(tk:*)', 'Bash(delegate tokens:*)', 'SendMessage',
             f'Edit(/{self.mgr_dir}/prompts/*)'])
         # Claude Code matches Write and every other file tool by Edit rules: a Write(...) rule never matches
         self.assertFalse([r for p in settings['permissions'].values() for r in p if r.startswith('Write(')])
         deny = settings['permissions']['deny']
-        for rule in ('Bash(delegate run:*)', 'Bash(agent-manager upkeep:*)', 'Bash(agent-manager session-state:*)', 'Bash(git:*)', 'mcp__*', 'WebFetch', 'WebSearch',
+        for rule in ('Bash(delegate run:*)', 'Bash(agent-manager upkeep:*)', 'Bash(git:*)', 'mcp__*', 'WebFetch', 'WebSearch',
                      f'Edit(/{self.mgr_dir}/CLAUDE.md)', f'Edit(/{self.mgr_dir}/.claude/**)',
                      'Read(~/.claude*/**)', 'Edit(~/.claude*/**)', 'Read(~/.codex*/**)',
                      'Read(~/.ssh/**)', 'Read(~/.local/state/agent-start/**)'):
@@ -606,6 +607,16 @@ esac
         result = faked('--here')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.call('claude')[0][:2], ['--permission-mode', 'bypassPermissions'])
+
+    def test_repos_lists_the_git_repositories_under_the_roots_and_nothing_else(self):
+        a = self.repo('a')
+        b = self.repo('b', under=self.roots / 'src/group')  # a folder of repos, one level further down
+        (self.roots / 'src/group').mkdir(exist_ok=True)
+        (self.roots / 'src/plain').mkdir()  # not a repository
+        result = self.manager('repos')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(result.stdout.split()), sorted([str(a), str(b)]))
+        self.assertEqual(self.manager('repos', 'x').returncode, 2)
 
     def test_status_shows_no_screen_text_and_list_stop_reap_pass_through(self):
         src = self.repo()
@@ -1107,11 +1118,11 @@ class RoleAndSmokeTests(unittest.TestCase):
             self.assertNotIn('enabledPlugins', settings)
             self.assertNotIn('extraKnownMarketplaces', settings)
             self.assertNotIn('skipDangerousModePermissionPrompt', settings)
-            # messages from other sessions wait for the owner; other machines' sessions are isolated
+            # messages from other sessions wait for the owner; isolatePeerMachines must stay false, or dontAsk denies SendMessage
             self.assertEqual(settings['crossSessionInbound'], 'hold')
             # no AI-attribution trailers or links in commits and PRs (an upstream maintainer asked)
             self.assertEqual(settings['attribution'], {'commit': '', 'pr': '', 'sessionUrl': False})
-            self.assertIs(settings['isolatePeerMachines'], True)
+            self.assertIs(settings['isolatePeerMachines'], False)
             self.assertNotIn('Bash(agent-manager start:*)', settings['permissions']['deny'])
             self.assertIn('Read(~/.claude/**)', settings['permissions']['deny'])  # the owner's home
             # no first-run screens: the unattended pane would sit on the theme picker

@@ -25,7 +25,7 @@ usage() {
 	cat <<'EOF'
 usage: agent-manager start --pair P --dir D --name N --prompt-file F [--group work|personal|auto]
        agent-manager list [FILTER] | status S | stop S | reap [--older-than 12h | --ended-only] [--dry-run]
-       agent-manager session-state | upkeep
+       agent-manager repos | session-state | upkeep
 
 start          start an agent: agent-start run in a new worktree of D (a git repository under the configured roots),
                in the owner's usual mode, with the prompt file's text under a fixed "relayed, not an approval"
@@ -43,6 +43,8 @@ list [FILTER]  every session agent-start started, one line each, then every othe
                IDLE: time since its screen last changed (near 0m while it works; long: waiting or stuck; -: not
                running);
                PAIR: harness/account; DIR: the folder it works in (its worktree).
+repos          the git repositories under the configured roots (one level down, or two for a folder of repos), one
+               absolute path per line: the choices for start --dir. Read-only; the manager has no ls.
 status S       one session: state, start time and age, its settings (pair; group: the data class; mode; dir: the
                folder asked for; start: where it works; repo and worktree; prompt; report_to; via; chrome) and its
                result file path. Never the session's screen.
@@ -53,7 +55,7 @@ reap           stop sessions that ended, or wrote a result and then idled 10 min
 attach         none here: Daniel attaches at the machine with `agent-start attach S` (detach: C-b d)
 session-state  the manager's own session in claude agents --json: idle, busy, unknown (unreadable or another
                status) or missing
-upkeep         the hourly timer's step: restart the manager once a day after 04:00, only while it is idle, and a Claude
+upkeep         the hourly timer's step (the manager may not run it: it can restart the manager itself): restart the manager once a day after 04:00, only while it is idle, and a Claude
                daemon pair that runs no session and is older than the installed Claude; exits 1
                ("stuck: needs sign-in") while its pane sits on Claude's first-run, theme or login screen, and
                ("stuck: not seen") once the manager has not shown as a session for 3 hourly runs in a row
@@ -456,6 +458,20 @@ upkeep() {
 	echo "manager restarted"
 }
 
+# Git repositories (a .git folder or file) directly under a root, or one folder further down
+list_repos() {
+	local root rp d
+	eval "set -- $ROOTS"
+	for root in "$@"; do
+		rp=$(abspath "$root") || continue
+		for d in "$rp"/*/ "$rp"/*/*/; do
+			d=${d%/}
+			[ -e "$d/.git" ] && printf '%s\n' "$d"
+		done
+	done
+	return 0
+}
+
 case ${1:-} in
 start) shift; start "$@" ;;
 list) [ $# -le 2 ] || die "usage: agent-manager list [FILTER]" 2; list_all "${2:-}" ;;
@@ -466,6 +482,7 @@ status)
 	printf '%s\n' "$out" | sed -n '/^last screen:/q;p' ;;
 stop) [ $# = 2 ] || die "usage: agent-manager stop S" 2; exec "$AGENT_START" stop "$2" ;;
 reap) shift; exec "$AGENT_START" reap "$@" ;;
+repos) [ $# = 1 ] || die "usage: agent-manager repos" 2; list_repos ;;
 session-state) [ $# = 1 ] || die "usage: agent-manager session-state" 2; session_state ;;
 upkeep) [ $# = 1 ] || die "usage: agent-manager upkeep" 2; upkeep ;;
 -h | --help | help) usage ;;
