@@ -289,7 +289,8 @@ class AgentGettyTests(unittest.TestCase):
         for name in ('claude', 'codex'):
             body = (f'#!/bin/bash\necho "start {name} $* | CLAUDE_CONFIG_DIR=${{CLAUDE_CONFIG_DIR-unset}} '
                     f'ANTHROPIC_API_KEY=${{ANTHROPIC_API_KEY-unset}} CODEX_HOME=${{CODEX_HOME-unset}}" >> {log}\n'
-                    f'echo "{name} GIT_CONFIG_PARAMETERS=${{GIT_CONFIG_PARAMETERS-unset}}" >> {log}.git\n')
+                    f'echo "{name} GIT_CONFIG_PARAMETERS=${{GIT_CONFIG_PARAMETERS-unset}}" >> {log}.git\n'
+                    f'umask >> {log}.umask\n')
             if name == 'claude':
                 # like Claude: the screen clears once the question is answered
                 body += claude_prompt or (f'echo "Trust {self.home}? [y/N]"; read -r a; echo "answer $a" >> {log}; '
@@ -509,6 +510,21 @@ class AgentGettyTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: git_log.exists() and git_log.read_text()))
         self.assertEqual(git_log.read_text().splitlines()[0],
                          "codex GIT_CONFIG_PARAMETERS='commit.gpgsign=false' 'tag.gpgsign=false'")
+
+    def test_the_daemon_runs_under_022_only_where_no_one_else_can_enter_the_home(self):
+        # shared worktrees under ~/src must be readable by peers; the script itself (its logs) keeps 077
+        for mode, expected in ((0o700, '0022'), (0o711, '0077'), (0o755, '0077')):
+            self.home.chmod(mode)
+            self.addCleanup(self.home.chmod, 0o755)
+            env, log = self.script_env(f'umask{mode:o}')
+            proc = self.getty(env, 'run', 'codex-personal')
+            self.addCleanup(self.reap, proc)
+            self.addCleanup(self.stop_server, env, 'codex-personal')
+            umask_log = Path(f'{log}.umask')
+            self.assertTrue(wait_for(lambda: umask_log.exists() and umask_log.read_text()), mode)
+            self.assertEqual(umask_log.read_text().split(), [expected], f'home mode {mode:o}')
+            self.reap(proc)
+            self.stop_server(env, 'codex-personal')
 
     # what codex remote-control 0.173 prints when it cannot connect, an API-key sign-in and a network outage alike
     ERRORED = 'echo "Error: Remote control is enabled on testhost but the connection is errored."; exit 1\n'

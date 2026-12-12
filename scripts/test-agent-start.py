@@ -65,6 +65,7 @@ mkdir -p "$d"
 printf '%s\\0' "$@" > "$d/argv"
 env > "$d/env"
 pwd -P > "$d/cwd"
+umask > "$d/umask"
 exec sleep 300
 '''
 
@@ -738,6 +739,18 @@ class AgentStartStartedSession(AgentStartBase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('cannot create the agent temp root', result.stderr)
         self.assertFalse((self.home / 'calls').exists())  # no harness started
+
+    def test_the_harness_runs_under_022_only_where_no_one_else_can_enter_the_home(self):
+        # agents write shared worktrees under ~/src that peers and container builds must read; the script keeps 077
+        for mode, name, expected in ((0o700, 'a1', '0022'), (0o711, 'a2', '0077'), (0o755, 'a3', '0077')):
+            self.home.chmod(mode)
+            self.addCleanup(self.home.chmod, 0o755)
+            self.started(name=name)
+            wait_for(lambda: any((c / 'umask').exists() for c in (self.home / 'calls').glob('claude-*')))
+            (call,) = [c for c in (self.home / 'calls').glob('claude-*') if (c / 'umask').exists()]
+            self.assertEqual((call / 'umask').read_text().strip(), expected, f'home mode {mode:o}')
+            self.start('stop', f'claude-personal-my_proj-{name}')
+            shutil.rmtree(call)
 
     def test_the_tmux_server_holds_only_allowlisted_variables(self):
         # a new window (C-b c) gets the server's global environment, whichever way the server started
