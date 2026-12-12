@@ -8,7 +8,7 @@ Design rules: [docs/design-principles.md](../docs/design-principles.md). Rollout
 
 ---
 
-Line numbers are as of writing and drift; find the code by name. Agents implement code and tests only: they never run provisioning or the device, disk or history-rewriting commands below.
+Line numbers are as of writing and drift; find the code by name. Agents implement code and tests only: they never run provisioning that needs root or a YubiKey touch, nor the device, disk or history-rewriting commands below.
 
 ## 1. Threat Model and Invariants
 
