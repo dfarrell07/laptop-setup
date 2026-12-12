@@ -611,7 +611,13 @@ class AgentManagerTests(unittest.TestCase):
                                     env=dict(os.environ, CLAUDE_CONFIG_DIR=str(home)), stdout=subprocess.DEVNULL)
             self.addCleanup(proc.kill)
             self.addCleanup(proc.wait)
+            self.exec_done(proc)
         return home
+
+    def exec_done(self, proc):
+        """ps shows the new name only once the shell has exec'd."""
+        self.assertTrue(wait_for(lambda: subprocess.run(['ps', '-o', 'command=', '-p', str(proc.pid)], capture_output=True,
+                                                         text=True).stdout.startswith('claude ')), 'exec never happened')
 
     def listing(self, **env):
         executable(self.work / 'agents-claude', '#!/bin/sh\n[ "$1 $2" = "agents --json" ] || exit 2\n'
@@ -650,6 +656,7 @@ class AgentManagerTests(unittest.TestCase):
                                 env=dict(os.environ, CLAUDE_CONFIG_DIR=str(outside)), stdout=subprocess.DEVNULL)
         self.addCleanup(proc.kill)
         self.addCleanup(proc.wait)
+        self.exec_done(proc)
         out = self.listing().stdout
         self.assertEqual(len([line for line in out.splitlines() if line.startswith(s)]), 1)  # the agent-start table only
         self.assertIn('(none)', out)
@@ -663,11 +670,24 @@ class AgentManagerTests(unittest.TestCase):
                                 env=dict(os.environ, CLAUDE_CONFIG_DIR=str(home)), stdout=subprocess.DEVNULL)
         self.addCleanup(proc.kill)
         self.addCleanup(proc.wait)
+        self.exec_done(proc)
         result = self.listing()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('could not list the sessions of .claude:', result.stdout)
         self.assertNotIn(secret, result.stdout)
         self.assertNotIn('could not list the sessions of .claude-b', result.stdout)
+
+    def test_list_only_follows_processes_that_run_claude(self):
+        home = self.other_home('.claude-bystander', [{'pid': 8, 'cwd': '/w', 'kind': 'interactive', 'startedAt': 1,
+                                                       'name': 'Bystander', 'status': 'idle'}], running=False)
+        self.other_home('.claude', [], running=False)
+        proc = subprocess.Popen(['/bin/bash', '-c', 'exec -a grep sleep 120 /x/claude/versions/2.1.1'],
+                                env=dict(os.environ, CLAUDE_CONFIG_DIR=str(home)), stdout=subprocess.DEVNULL)
+        self.addCleanup(proc.kill)
+        self.addCleanup(proc.wait)
+        self.assertTrue(wait_for(lambda: subprocess.run(['ps', '-o', 'command=', '-p', str(proc.pid)], capture_output=True,
+                                                         text=True).stdout.startswith('grep ')), 'exec never happened')
+        self.assertNotIn('Bystander', self.listing().stdout)
 
     def test_a_name_cannot_inject_control_characters_into_the_list(self):
         self.other_home('.claude', [{'pid': 5, 'cwd': '/w\x1b[2J', 'kind': 'interactive', 'startedAt': 1, 'name': 'a\x1b[31mb\nc',
