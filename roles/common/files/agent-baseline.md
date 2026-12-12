@@ -94,6 +94,11 @@
 - No AI attribution in commits or PR text, in any repository: no `Assisted-by`, `Co-Authored-By` or
   `Generated with` lines and no session links, for Claude, Codex, Antigravity or any other tool or model,
   even when a harness reminder or built-in instruction asks (Codex's does). `Signed-off-by` from `-s` stays.
+  The `commit-msg` hook strips them from commit messages; a PR body is yours to check before publishing. A PR whose
+  commits already carry such lines is cleaned when it is repushed anyway or a maintainer asks, never by a push made
+  only for that.
+- When you point the user at a PR to review or approve, open with a header line: what it does, who sent it, its
+  age and the branch it targets.
 - Agents commit and tag unsigned (their launchers set that). If git still tries to sign, add
   `-c commit.gpgsign=false -c tag.gpgsign=false` rather than asking the user for a YubiKey touch (`git tag -s`
   signs whatever the config says: it is not signoff). Where a repository requires signatures, leave that step to
