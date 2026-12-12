@@ -1323,7 +1323,7 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   _ts_have=false  # also off PATH, as in a bare launchd environment
   if command -v tailscale &>/dev/null || [[ -x "$_ts_prefix/bin/tailscale" ]]; then _ts_have=true; fi
   if [[ "$_ts_prefix" == /usr/local ]]; then record "tailscaled-daemon" "PASS" "n/a: Homebrew in /usr/local"
-  elif ! $_ts_have && ! $_ts_wanted; then
+  elif ! $_ts_wanted; then  # installed or not, the role leaves the daemon alone (a hand install is not its)
     record "tailscaled-daemon" "PASS" "n/a: tailscale not in packages_brew"
   elif ! $_ts_have; then
     record "tailscaled-daemon" "FAIL" "tailscale not installed; the apply brews it, then installs its system daemon — run: make apply CHUNK=packages (needs sudo)"
