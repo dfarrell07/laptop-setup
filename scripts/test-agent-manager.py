@@ -610,9 +610,14 @@ esac
 
     def test_repos_lists_the_git_repositories_under_the_roots_and_nothing_else(self):
         a = self.repo('a')
+        (self.roots / 'src/group').mkdir()
         b = self.repo('b', under=self.roots / 'src/group')  # a folder of repos, one level further down
-        (self.roots / 'src/group').mkdir(exist_ok=True)
         (self.roots / 'src/plain').mkdir()  # not a repository
+        (self.roots / 'src/link').symlink_to(a)  # start would refuse a link that leaves the roots
+        (self.roots / 'src/group/inner-link').symlink_to(a)
+        (self.roots / 'src/linkdir').symlink_to(self.outside)  # a link to a folder of repos outside the roots
+        self.repo('hidden', under=self.outside)
+        (self.outside / 'hidden').rename(self.outside / 'out-repo')
         result = self.manager('repos')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sorted(result.stdout.split()), sorted([str(a), str(b)]))

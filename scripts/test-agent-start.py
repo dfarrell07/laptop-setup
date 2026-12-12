@@ -1019,7 +1019,17 @@ class AgentStartWorktreesAndTrust(AgentStartBase):
         git('remote', 'set-head', 'origin', '-d', cwd=src)
         self.started(dir=src, name='t3')  # no origin/HEAD: origin/main stands in
         self.assertEqual(self.head(self.worktree('claude-personal-src-t3')), self.head(src, 'origin/main'))
+        # a local branch named origin/main must not win over the remote ref, and origin/master stands in as well
+        remote = self.head(src, 'refs/remotes/origin/main')
+        git('branch', 'origin/main', 'HEAD', cwd=src)  # the local commit
+        git('update-ref', 'refs/remotes/origin/master', remote, cwd=src)
         git('update-ref', '-d', 'refs/remotes/origin/main', cwd=src)
+        self.started(dir=src, name='t5')
+        self.assertEqual(self.head(self.worktree('claude-personal-src-t5')), remote)
+        self.assertNotEqual(remote, self.head(src, 'refs/heads/origin/main'))
+        git('update-ref', '-d', 'refs/remotes/origin/master', cwd=src)
+        for name in ('t3', 't5'):  # room under the session limit
+            self.start('stop', f'claude-personal-src-{name}')
         result = self.start(*self.run_args(dir=src, name='t4'))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('has no origin/HEAD, origin/main or origin/master', result.stderr)

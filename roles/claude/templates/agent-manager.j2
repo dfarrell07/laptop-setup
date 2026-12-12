@@ -55,7 +55,8 @@ reap           stop sessions that ended, or wrote a result and then idled 10 min
 attach         none here: Daniel attaches at the machine with `agent-start attach S` (detach: C-b d)
 session-state  the manager's own session in claude agents --json: idle, busy, unknown (unreadable or another
                status) or missing
-upkeep         the hourly timer's step (the manager may not run it: it can restart the manager itself): restart the manager once a day after 04:00, only while it is idle, and a Claude
+upkeep         the hourly timer's step (the manager may not run it: it can restart the manager itself):
+               restart the manager once a day after 04:00, only while it is idle, and a Claude
                daemon pair that runs no session and is older than the installed Claude; exits 1
                ("stuck: needs sign-in") while its pane sits on Claude's first-run, theme or login screen, and
                ("stuck: not seen") once the manager has not shown as a session for 3 hourly runs in a row
@@ -458,15 +459,23 @@ upkeep() {
 	echo "manager restarted"
 }
 
-# Git repositories (a .git folder or file) directly under a root, or one folder further down
+# Git repositories (a .git folder or file) directly under a root, or one folder further down; a link is skipped at
+# both levels (start refuses one that leaves the roots) and so is a name with a control character
 list_repos() {
-	local root rp d
+	local root rp d e
 	eval "set -- $ROOTS"
 	for root in "$@"; do
 		rp=$(abspath "$root") || continue
-		for d in "$rp"/*/ "$rp"/*/*/; do
+		for d in "$rp"/*/; do
 			d=${d%/}
+			case $d in *[[:cntrl:]]*) continue ;; esac
+			[ -L "$d" ] && continue
 			[ -e "$d/.git" ] && printf '%s\n' "$d"
+			for e in "$d"/*/; do
+				e=${e%/}
+				case $e in *[[:cntrl:]]*) continue ;; esac
+				[ -L "$e" ] || [ ! -e "$e/.git" ] || printf '%s\n' "$e"
+			done
 		done
 	done
 	return 0
