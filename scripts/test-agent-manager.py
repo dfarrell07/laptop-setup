@@ -46,6 +46,14 @@ def play(out, tasks, extra=None, args=()):
                           capture_output=True, text=True, timeout=300)
 
 
+def _try(func, *args):
+    try:
+        func(*args)
+        return True
+    except OSError:
+        return False
+
+
 def wait_for(check, timeout=15):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -152,6 +160,16 @@ class AgentManagerTests(unittest.TestCase):
         for name in ('claude', 'codex', 'agy'):
             executable(self.bin / name, STUB.format(name=name, extra=''))
         executable(self.bin / 'uname', '#!/bin/sh\necho Linux\n')
+        # the list scans every process: show it only this test's own, not the codex or agy sessions of whoever runs the tests
+        executable(self.bin / 'ps', f'''#!/bin/sh
+PS=/bin/ps; [ -x /usr/bin/ps ] && PS=/usr/bin/ps
+case "$*" in
+-axww*) "$PS" "$@" | awk -v root={os.getpid()} '{{ pid[NR] = $1; par[$1] = $2; line[NR] = $0 }}
+  END {{ for (i = 1; i <= NR; i++) {{ p = pid[i]; for (n = 0; p != "" && p != 0 && n < 50; n++) {{
+    if (p == root) {{ print line[i]; break }}; p = par[p] }} }} }}' ;;
+*) exec "$PS" "$@" ;;
+esac
+''')
         # an explicit --group personal asks delegate: by default it confirms
         executable(self.bin / 'delegate', '#!/bin/sh\necho personal\n')
         # systemd-run as agent-start uses it, running the command in place
@@ -691,22 +709,31 @@ class AgentManagerTests(unittest.TestCase):
                                                          text=True).stdout.startswith('grep '), timeout=90), 'exec never happened')
         self.assertNotIn('Bystander', self.listing().stdout)
 
-    def tty_session(self, program, *args, folder=None, **env):
+    def tty_session(self, program, *args, folder=None, wrapper=False, **env):
         """A process whose program name is `program`, on a terminal of its own, as a person's codex or agy would be."""
         pid, master = pty.fork()
         if pid == 0:  # the child: its own session, with the pty as its controlling terminal
             try:
                 if folder:
                     os.chdir(folder)
+                if wrapper:  # the program is a script that runs the real one as its child, as npm's codex does
+                    script = self.work / 'wrapper.sh'
+                    script.write_text('bash -c "exec -a codex sleep 120" & wait\n')
+                    os.execvpe('/bin/bash', ['bash', '-c', 'exec -a "$0" bash "$1"', ' '.join((program, *args)), str(script)],
+                               dict(os.environ, **env))
                 os.execvpe('/bin/bash', ['bash', '-c', 'exec -a "$0" sleep 120', ' '.join((program, *args))], dict(os.environ, **env))
             finally:
                 os._exit(127)
         self.addCleanup(os.close, master)
         self.addCleanup(os.waitpid, pid, 0)
-        self.addCleanup(os.kill, pid, 9)
+        self.addCleanup(lambda: _try(os.killpg, pid, 9) or _try(os.kill, pid, 9))
         self.assertTrue(wait_for(lambda: subprocess.run(['ps', '-o', 'command=', '-p', str(pid)], capture_output=True,
                                                          text=True).stdout.startswith(program + ' '), timeout=90),
                         'exec never happened')
+        if wrapper:
+            self.assertTrue(wait_for(lambda: any(line.split(None, 1)[:2] == [str(pid), 'codex 120'] for line in subprocess.run(
+                ['ps', '-axo', 'ppid=,command='], capture_output=True, text=True).stdout.splitlines()), timeout=90),
+                'the wrapped program never started')
         return pid
 
     def test_list_shows_codex_and_agy_sessions_with_account_repo_and_state(self):
@@ -723,10 +750,31 @@ class AgentManagerTests(unittest.TestCase):
         self.assertIn('STATE is a one-second CPU sample', out)
         self.assertNotIn('SECRET-PROMPT-TEXT', out)
 
+    def test_list_shows_the_codex_that_works_when_a_wrapper_starts_it(self):
+        self.other_home('.claude', [], running=False)
+        wrapper = self.tty_session('node /a/@openai/codex/bin/codex.js', wrapper=True)
+        out = self.listing().stdout
+        rows = [line for line in out.splitlines() if line.startswith('codex ')]
+        self.assertEqual(len(rows), 1, out)
+        self.assertNotIn(f' {wrapper} ', rows[0])  # the child, which does the work, not the node wrapper
+
+    def test_list_does_not_repeat_sessions_that_agent_start_runs_in_its_tmux(self):
+        self.other_home('.claude', [], running=False)
+        mine = self.tty_session('codex', '--model', 'x')
+        self.tty_session('agy', '--gemini_dir=' + str(self.home / '.gemini-per2'))
+        executable(self.bin / 'tmux', f'#!/bin/sh\ncase "$*" in *list-panes*) echo {mine} ;; *) exec {TMUX_DIR}/tmux "$@" ;; esac\n')
+        out = self.listing().stdout
+        self.assertNotRegex(out, r'(?m)^codex ')  # that pane's codex is in agent-start's own table
+        self.assertRegex(out, r'(?m)^agy +\.gemini-per2 ')
+
     def test_list_leaves_out_servers_and_unattended_runs_of_codex_and_agy(self):
         self.other_home('.claude', [], running=False)
         self.tty_session('codex', 'remote-control', '--no-daemon')  # a server on a terminal
+        self.tty_session('codex', '-c', 'k=v', 'mcp-server')  # after a flag
         self.tty_session('agy', 'remote-control', 'serve')
+        self.tty_session('codexbar')  # other programs whose names only start alike
+        self.tty_session('codex-linux-sandbox', 'x')
+        self.tty_session('/home/u/agy-notes/venv/bin/python', 'x.py')
         headless = subprocess.Popen(['/bin/bash', '-c', 'exec -a "codex exec" sleep 120'], stdout=subprocess.DEVNULL)
         self.addCleanup(headless.kill)
         self.addCleanup(headless.wait)
