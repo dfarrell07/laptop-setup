@@ -435,6 +435,17 @@ class EpilogueTests(unittest.TestCase):
         with mock.patch.object(todo.subprocess, 'run', slow), self.assertRaises(SystemExit):
             todo.live_state(True, 30)
 
+    def test_the_count_file_is_n_and_an_epoch_written_atomically_and_never_fails_the_caller(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'cache/owner-count'
+            todo.write_count({'items': [1, 2, 3]}, path)
+            number, stamp = path.read_text().split()
+            self.assertEqual(number, '3')
+            self.assertLess(abs(int(stamp) - int(todo.time.time())), 5)
+            self.assertEqual([p.name for p in path.parent.iterdir()], ['owner-count'])
+            Path(directory, 'file').write_text('')
+            todo.write_count({'items': []}, Path(directory) / 'file' / 'x' / 'owner-count')  # parent is a file: swallowed
+
     def test_watch_also_redraws_after_a_smoke_run(self):
         paths = [str(p) for p in todo.signature_paths('/x/ack.json')]
         self.assertTrue(any(p.endswith('laptop-setup/smoke.json') for p in paths), paths)

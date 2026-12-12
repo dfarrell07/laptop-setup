@@ -22,6 +22,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import yaml
@@ -395,6 +396,22 @@ def render(result):
     return '\n'.join(lines)
 
 
+def count_path():
+    return Path.home() / '.cache/laptop-setup/owner-count'
+
+
+def write_count(result, path=None):
+    """Leave 'N <epoch>' for a status bar to read, so it never has to run a probe itself. Best effort: never fails the caller."""
+    path = Path(path) if path else count_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f'.{path.name}.{os.getpid()}')
+        tmp.write_text(f"{len(result['items'])} {int(time.time())}\n")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
 def brief(result):
     items = result['items']
     if not items:
@@ -484,7 +501,10 @@ def main(argv=None):
     def compute():
         state = json.loads(Path(args.state).read_text()) if args.state else live_state(fast, 30 if fast else 900)
         logins = json.loads(Path(args.logins).read_text()) if args.logins else live_logins(seconds)
-        return build(state, logins, catalog, enabled, rollout, live=not fast, actions=actions, acks=load_acks(ack_path))
+        result = build(state, logins, catalog, enabled, rollout, live=not fast, actions=actions, acks=load_acks(ack_path))
+        if not args.state:  # a canned state (tests, replays) is not this machine's count
+            write_count(result)
+        return result
 
     if args.watch:
         return watch(lambda: render(compute()), signature_paths(ack_path), interval=args.interval, rounds=args.rounds)
