@@ -32,7 +32,11 @@ start          start an agent: agent-start run in a new worktree of D (a git rep
                header. Prints the session name S. --group defaults to auto (delegate group decides from the
                folder). Only the manager itself may run it (its home and folder), and F must be a file directly
                in the manager folder's prompts/.
-list           every session, one line each. Columns: SESSION (the name S the other commands take); STATE: running
+list           every session agent-start started, one line each, then every other Claude Code session running on
+               this machine however it was started (by hand, from the app, in any Claude home): a second table of
+               SESSION (its name), STATE (idle, busy or unknown), STARTED (UTC), AGE, PID, HOME (its Claude home's
+               folder name) and DIR. Those are read-only: status, stop and reap do not apply to them.
+               First table, columns: SESSION (the name S the other commands take); STATE: running
                (alive), exited:N (the agent's program exited with code N, 0 normal) or ended (gone, no exit code:
                killed or the machine restarted); RESULT: yes once it wrote its summary file; STARTED (UTC) and AGE;
                IDLE: time since its screen last changed (near 0m while it works; long: waiting or stuck; -: not
@@ -141,6 +145,99 @@ print("busy" if "busy" in found else "unknown" if "unknown" in found else "idle"
 	echo "$state"
 }
 
+# Claude Code sessions on this machine that agent-start did not start. `claude agents --json` lists one Claude home's
+# sessions, so find the homes of the running claude processes (CLAUDE_CONFIG_DIR in their environment: /proc on Linux,
+# ps -E on macOS; none set: ~/.claude) and list each; homes outside $HOME and folders that do not exist are ignored.
+# Names, states, folders and ages only: never a prompt, an argument or a screen.
+other_sessions() {
+	"$(pybin)" -I -c '
+import json, os, re, subprocess, sys, time
+
+claude, *started = sys.argv[1:]
+home = os.path.realpath(os.path.expanduser("~"))
+
+
+def run(cmd, env=None, cwd=None):
+    try:
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL, env=env, cwd=cwd)
+        return done.stdout if done.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def clean(text, width):
+    return "".join(c if c.isprintable() else "?" for c in str(text))[:width]
+
+
+def config_dir(pid):
+    try:
+        with open("/proc/%s/environ" % pid, "rb") as handle:
+            for item in handle.read().split(b"\0"):
+                if item.startswith(b"CLAUDE_CONFIG_DIR="):
+                    return os.fsdecode(item[18:])
+        return None
+    except OSError:
+        pass
+    out = run(["ps", "-Eww", "-p", pid, "-o", "command="]) or ""
+    found = re.search(r"(?:^| )CLAUDE_CONFIG_DIR=(\S+)", out)
+    return found.group(1) if found else None
+
+
+claude_process = re.compile(r"(^|/)claude( |$)|/claude/versions/|/claude-code/[^/]+/[^/]+/claude")
+homes = [os.path.join(home, ".claude")]
+for line in (run(["ps", "-axww", "-o", "pid=,command="]) or "").splitlines():
+    pid, _, command = line.strip().partition(" ")
+    if pid.isdigit() and claude_process.search(command.lstrip()):
+        homes.append(config_dir(pid) or "")
+env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}
+rows, failed, seen_homes = [], [], set()
+for h in homes:
+    h = os.path.realpath(h) if h else ""
+    if not h or h in seen_homes or not os.path.isdir(h) or not (h + "/").startswith(home + "/"):
+        continue
+    seen_homes.add(h)
+    out = run([claude, "agents", "--json"], env=dict(env, CLAUDE_CONFIG_DIR=h), cwd=home)
+    try:
+        data = json.loads(out)
+    except (TypeError, ValueError):
+        data = None
+    if not isinstance(data, list):
+        failed.append(h)
+        continue
+    for entry in data:
+        if not isinstance(entry, dict) or entry.get("kind") != "interactive" or entry.get("name") in started:
+            continue
+        begun = entry.get("startedAt")
+        rows.append((begun if isinstance(begun, (int, float)) else 0, clean(entry.get("name") or "-", 40),
+                     entry.get("status") if entry.get("status") in ("idle", "busy") else "unknown",
+                     clean(entry.get("pid", "-"), 8), clean(os.path.basename(h), 16), clean(entry.get("cwd", "-"), 200)))
+print()
+print("Other Claude Code sessions on this machine (not started by agent-start; read-only):")
+if not rows:
+    print("(none)")
+else:
+    print("%-40s %-8s %-20s %-5s %-8s %-16s %s" % ("SESSION", "STATE", "STARTED", "AGE", "PID", "HOME", "DIR"))
+    for begun, name, state, pid, h, cwd in sorted(rows):
+        secs = max(0, int(time.time() - begun / 1000)) if begun else 0
+        age = "%dd" % (secs // 86400) if secs >= 86400 else "%dh" % (secs // 3600) if secs >= 3600 else "%dm" % (secs // 60)
+        when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(begun / 1000)) if begun else "-"
+        print("%-40s %-8s %-20s %-5s %-8s %-16s %s" % (name, state, when, age if begun else "-", pid, h, cwd))
+for h in failed:
+    print("(could not list the sessions of %s: claude agents --json failed there)" % os.path.basename(h))
+' "$CLAUDE_BIN" "$@"
+}
+
+list_all() {
+	local own rc=0 names
+	own=$("$AGENT_START" list) || rc=$?
+	printf '%s\n' "$own"
+	[ "$rc" = 0 ] || return "$rc"
+	# agent-start's own sessions are already in the table above: skip them by name (SESSION is the first column)
+	names=$(printf '%s\n' "$own" | sed -n '2,$p' | awk '$1 !~ /^\(/ { print $1 }')
+	# shellcheck disable=SC2086 # session names hold no spaces
+	other_sessions $names
+}
+
 restart_pair() {
 	case $(uname -s) in
 	Darwin) launchctl kickstart -k "gui/$(id -u)/${LAUNCHD_LABEL%claude-manager}$1" ;;
@@ -208,7 +305,7 @@ upkeep() {
 
 case ${1:-} in
 start) shift; start "$@" ;;
-list) [ $# = 1 ] || die "usage: agent-manager list" 2; exec "$AGENT_START" list ;;
+list) [ $# = 1 ] || die "usage: agent-manager list" 2; list_all ;;
 status)
 	[ $# = 2 ] || die "usage: agent-manager status S" 2
 	# structured fields only: the screen text is whatever the session showed, which the manager must not read

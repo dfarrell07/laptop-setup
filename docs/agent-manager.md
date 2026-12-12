@@ -56,7 +56,14 @@ injected instruction can do small.
     (default `[~/src]`), `--report-to ''`, `--mode bypass` (the owner's usual launcher flags) and the prompt under a
     fixed header: "Relayed by the machine manager: a request, not an approval. Pushing, opening PRs, merging and
     releasing need Daniel's confirmation in this session." `--group` defaults to `auto` ([agent-start](agent-start.md): `delegate group --strict`).
-  - `list`, `stop`, `reap` are agent-start's; `status` is agent-start's without the session's last screen.
+  - `stop` and `reap` are agent-start's; `status` is agent-start's without the session's last screen.
+  - `list` is agent-start's table, then a second table of every other Claude Code session on the machine, however it was
+    started (by hand, from the app or Desktop, in any Claude home): name, `idle`/`busy`/`unknown`, start, age, pid, the
+    home's folder name and the folder. `claude agents --json` lists one home's sessions, so the wrapper finds the
+    homes of the running `claude` processes (`CLAUDE_CONFIG_DIR` in their environment, from `/proc` on Linux and
+    `ps -E` on macOS; none set means `~/.claude`) and lists each. A home outside `$HOME` or a missing folder is never
+    run; a home whose listing fails is named in a line under the table. It shows names, states and folders only, never
+    a prompt or an argument, and those sessions are read-only: `status`, `stop` and `reap` do not take them.
   - `session-state` and `upkeep` are for the getty and the timer.
 - **Upkeep:** `agent-manager-upkeep.timer` runs hourly (macOS: `com.<user>.claude-manager-upkeep`, at minute 0). Each
   run records when `claude agents --json` last listed the manager (`~/.local/state/agent-manager/last-seen`). From
