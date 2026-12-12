@@ -49,8 +49,8 @@
   messages included (Claude denies them). When only the owner can decide, leave that item pending
   with a recommended default, keep working on the rest, and surface it at once as one plain line
   in your reply and handoff (PushNotification where you have it).
-- Review all non-trivial work with expert panels, generously: a delegate panel (`--diverse 3`) plus Opus subagents
-  where you can spawn them; repeat until clean, at most 4 rounds, then surface the rest and do not merge. Clean
+- Review all non-trivial work with expert panels, generously: a delegate panel (`--diverse 3`), plus a built-in
+  Opus reviewer when delegate says to; repeat until clean, at most 4 rounds, then surface the rest and do not merge. Clean
   means nothing blocking: fix findings the reviewers rated minor without another round, once the repository's
   checks pass. From round 2, give reviewers the earlier findings and the fixes, not the whole change again; an
   extra reviewer pass counts as a round. Test as much as the repository's rules allow.
@@ -64,13 +64,11 @@
 - Every wake-up rereads the whole context. Wait with one watcher per job that exits on its final state, not repeated
   short checks; set no timer only to check peers; message a peer only to ask, decide, warn or hand over, and do not
   answer a message that only informs or acknowledges.
-- Panels and side work: prefer Opus on the user's own personal Claude account over work Codex. A single reviewer or
-  side task, and any reviewer beyond one per model family, goes to Opus; a `--diverse` panel still takes one per
-  family through delegate. In a session on that account use `opus` subagents (delegate never picks the caller's own
-  account; a side task that is no review follows the behind-pace rule below); from any other session,
-  `DELEGATE_MODEL=opus delegate run --group auto --target claude:personal --prompt-file F`, and drop `--target`
-  when `delegate budget` shows that account on hold, blocked or logged out. Delegate paces other people's accounts
-  itself: never ask the user about them or estimate their quota.
+- Panels, reviews and side work go through delegate, which picks the account: `delegate run --group auto --prompt-file F`
+  (`--diverse 3` for a panel: one per model family), `DELEGATE_MODEL=opus` for a review that needs it; name `--target`
+  only for a reason. Built-in subagents (`opus` for review) are for a single quick check, or when delegate exits 3 or its
+  output says to use them; delegate never picks the caller's own account. It paces other people's accounts and
+  quota that would lapse itself: never ask the user about them or estimate their quota.
 - For review panels, second opinions, audits or side work that can run unattended, hand it
   to agents on other models and accounts: `delegate run --group auto --prompt-file F`
   (`--diverse 3` for a panel: one per model family; delegate spreads runs over accounts and
@@ -90,7 +88,7 @@
   adding 20k+ tokens to a long session; hand over paths, not text. When `delegate nudge`
   (shown at session start) or `delegate budget` shows your own pool behind pace, send
   panels, reviews, audits and self-contained side tasks through delegate, not built-in
-  subagents, which spend your own pool (Opus review subagents excepted).
+  subagents, which spend your own pool.
 - To start another agent session with a task: `agent-start --help`.
 - Jira: `acli` (use `~/.local/bin/acli`); `unauthorized` is rarely an expired token and never a reason to run
   `acli ... auth login` or make a token: docs/logins.md § "Jira (`acli`) for agents".

@@ -338,6 +338,9 @@ more often.
   accounts (`delegate where` lists both groups). The shared `claude:personal2` also takes work content, but only
   quota its own use would leave unspent: while its week is under a line that rises over the weekdays to 75% (the
   delegate skill's `references/accounts.md` has the rules).
+  Reviews and side work go through delegate by default (the baseline's Panels line); built-in `opus` is for a single
+  quick check or when delegate has no usable target, so a spare week is used instead of lapsing (decided 2026-12-12:
+  Mac sessions had sent every review to built-in Opus, and the shared account's week sat unused).
 - **Not capped: Bash output.** Tool results are half of context growth, but as many small ones (median about 140
   tokens; results over 2k tokens are 9% of growth), so a `BASH_MAX_OUTPUT_LENGTH` cap would trim little; the weekly
   report watches it.
