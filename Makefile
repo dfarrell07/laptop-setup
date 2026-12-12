@@ -98,10 +98,14 @@ override GUARD_APPLY = guard_apply() { state_py=$(STATE_PYTHON) || return 0; \
     "$$state_py" -I -B -X pycache_prefix=/dev/null/none scripts/machine-state.py guard "$$@"; }; guard_apply
 # Exit 125 is a pre-exec refusal (the wrapper's, or the guard's): no Ansible attempt took place.
 # The guard refuses with status 3 a checkout that would roll back applied changes; other failures do not block.
+# After an apply, say what is still the owner's to do. A terminal only: agents, CI and the auto-apply set LAPTOP_SETUP_QUIET=1
+# or have no terminal. Cached results and stamps only, and it never changes the apply's exit code.
+override OWNER_LEFT = owner_left() { [ -t 1 ] && [ -z "$$LAPTOP_SETUP_QUIET" ] || return 0; state_py=$(STATE_PYTHON) || return 0; \
+    "$$state_py" -I scripts/owner-todo.py --brief 2>/dev/null || true; }; owner_left
 # Give the stamp the same selectors the wrapper received. Always return the wrapper's exit code.
 override RUN_AND_STAMP = run_and_stamp() { $(GUARD_APPLY) --target $@ --wrapper-args "$$@"; \
     [ $$? -ne 3 ] || return 125; $(VERIFY_AND_RUN) "$$@"; rc=$$?; \
-    if [ $$rc -ne 125 ]; then $(STAMP_STATE) stamp --target $@ --exit-code $$rc --wrapper-args "$$@" || true; fi; \
+    if [ $$rc -ne 125 ]; then $(STAMP_STATE) stamp --target $@ --exit-code $$rc --wrapper-args "$$@" || true; $(OWNER_LEFT); fi; \
     return $$rc; }; run_and_stamp
 
 # Prevent ANSIBLE_COLLECTIONS_PATH injection (CWE-426) — guard against untrusted collections search path. REQUIRED: block environment variable override.
@@ -169,7 +173,7 @@ help:
 	@echo "  aide-rebaseline        Accept current files as the AIDE baseline (e.g. after dnf upgrade)"
 	@echo "  smoke-test             Check the host (smoke-test-user: no sudo; smoke-test-container)"
 	@echo "  logins                 List login health (relogin: interactive repairs) (docs/logins.md)"
-	@echo "  owner-todo             List only what needs the owner (touch, root, SSO), checked live, with exact commands (JSON=1, FAST=1, COUNT=1)"
+	@echo "  owner-todo             List only what needs the owner (touch, root, SSO), checked live, with exact commands (JSON=1, FAST=1, COUNT=1, WATCH=1)"
 	@echo "  owner-ack ID=x         Record your answer to an owner-todo question (it comes back after its expiry)"
 	@echo "  csb-audit              Check-mode run of the common tasks with the CSB report"
 	@echo "  migration-inventory    Write a private JSON report for a laptop move"
@@ -556,7 +560,8 @@ apply: guard-not-root .venv
 	  $(GUARD_APPLY) --target apply "$$CHUNK" --wrapper-args $$args; [ $$? -ne 3 ] || exit 125; \
 	  $(VERIFY_AND_RUN) ansible-playbook site.yml $$args; rc=$$?; \
 	  if [ $$rc -ne 125 ]; then $(STAMP_STATE) stamp --target apply --exit-code $$rc "$$CHUNK" --wrapper-args $$args || true; fi; \
-	  if [ $$rc -eq 0 ]; then .venv/bin/python3 -I scripts/rollout.py next-step "$$CHUNK"; fi; exit $$rc
+	  if [ $$rc -eq 0 ]; then .venv/bin/python3 -I scripts/rollout.py next-step "$$CHUNK"; fi; \
+	  if [ $$rc -ne 125 ]; then $(OWNER_LEFT); fi; exit $$rc
 
 verify: .venv
 	@.venv/bin/python3 -I scripts/rollout.py verify "$$CHUNK"
@@ -766,7 +771,7 @@ relogin: guard-not-root
 # Only what an agent cannot do: pending chunks that need root or a key touch, logins that need a browser or SSO.
 owner-todo: guard-not-root
 	@owner_py=$(STATE_PYTHON) || { printf '%s\n' 'ERROR: owner-todo needs Python 3 with PyYAML (.venv, caller or system python3)' >&2; exit 2; }; \
-	"$$owner_py" -I scripts/owner-todo.py $(if $(filter 1,$(JSON)),--json) $(if $(filter 1,$(FAST)),--fast) $(if $(filter 1,$(COUNT)),--count)
+	"$$owner_py" -I scripts/owner-todo.py $(if $(filter 1,$(JSON)),--json) $(if $(filter 1,$(FAST)),--fast) $(if $(filter 1,$(COUNT)),--count) $(if $(filter 1,$(WATCH)),--watch)
 
 owner-ack: guard-not-root
 	@[ -n "$$ID" ] || { printf '%s\n' 'ERROR: usage: make owner-ack ID=<step>  (the id is the name make owner-todo shows)' >&2; exit 2; }

@@ -93,14 +93,16 @@ smoke run with the checks of the chunks that have an owner part (about a minute)
 dropped when any of those chunks' stamps change, so a run after an apply is always fresh. `--fast` skips live checks and uses
 stamps and cached results; `--json` has the same fields.
 
-### After every command (rollout step 4, not built yet)
+### After every command (rollout step 4)
 
-- `make apply` ends by printing the remaining list (compact) when it ran on a terminal and wrote a stamp; agents, CI and the
-  auto-apply stay quiet (`LAPTOP_SETUP_QUIET=1`).
+- `make apply` and the role targets end with `owner-todo --brief` (one line: how many steps are left and the next command) when
+  they ran on a terminal and wrote a stamp; agents, CI and the auto-apply stay quiet (`LAPTOP_SETUP_QUIET=1`, or no terminal).
+  It reads cached results and stamps, prints nothing when it cannot read the state, and never changes the apply's exit code.
 - `owner-todo --count` prints the number of `todo` steps for status bars (sketchybar on macOS, the sway bar on Linux). It and
   the apply epilogue read the cached smoke results and the stamps (the `--fast` path); neither starts a smoke run, but `--count`
   still runs the step probes and the logins tool (a few seconds).
-- `owner-todo --watch` re-renders when a stamp changes, for a second terminal.
+- `make owner-todo WATCH=1` (`--watch`) shows the list again whenever a stamp or an answer changes, checking every 5 s, for a
+  second terminal.
 
 ### One tool on both machines
 
