@@ -659,8 +659,15 @@ run() {
 		if [ -n "$here" ]; then
 			base=$(git -C "$dir" rev-parse --verify -q HEAD) || die "refused: $dir has no commit for --here"
 		else
-			base=$(git -C "$top" symbolic-ref -q --short refs/remotes/origin/HEAD) ||
-				die "refused: $top has no origin/HEAD (git remote set-head origin --auto), or pass --here or --no-worktree"
+			# A clone that never ran `git remote set-head` has no origin/HEAD: the usual default branches stand in
+			base=$(git -C "$top" symbolic-ref -q --short refs/remotes/origin/HEAD) || {
+				for base in origin/main origin/master; do
+					git -C "$top" rev-parse --verify -q "refs/remotes/$base^{commit}" >/dev/null && break
+					base=''
+				done
+				[ -n "$base" ] ||
+					die "refused: $top has no origin/HEAD, origin/main or origin/master (git remote set-head origin --auto), or pass --here or --no-worktree"
+			}
 		fi
 		# A fresh random path each time: trust given to one session's worktree never carries over to another's
 		wtpath=$(mktemp -d "$STATE/worktrees/$SESSION.XXXXXX") || die "cannot create a worktree directory"

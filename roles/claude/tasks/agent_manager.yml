@@ -44,8 +44,9 @@
         - "{{ _manager_state }}"
 
     # The instance policy (deny lists, hooks, temp dir) in its user settings, with dontAsk as its default mode,
-    # messages from other sessions held for the owner, other machines' sessions isolated, and Remote Control on at
-    # start; no plugins and no user CLAUDE.md, unlike the owner's instances
+    # messages from other sessions held for the owner, and Remote Control on at start. isolatePeerMachines stays false:
+    # with true, the manager's SendMessage to any session it started is refused (Claude Code treats those sessions as
+    # another machine and asks, which dontAsk turns into a denial); no plugins and no user CLAUDE.md, unlike the owner's instances
     - name: Merge the security policy into the machine manager's settings.json
       ansible.builtin.command:
         argv: >-
@@ -57,7 +58,7 @@
              + (['--check'] if ansible_check_mode else []) }}
         stdin: >-
           {{ lookup('ansible.builtin.template', 'settings-policy.json.j2') | from_json
-             | combine({'isolatePeerMachines': true}) | to_json }}
+             | combine({'isolatePeerMachines': false}) | to_json }}
       vars:
         claude_default_mode: dontAsk
         claude_cross_session_inbound: hold

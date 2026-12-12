@@ -45,7 +45,8 @@ injected instruction can do small.
   `.claude/settings.local.json` that holds permissions only (no `defaultMode`), and `prompts/`, the only place it may
   write, one level deep (`prompts/*`; `CLAUDE.md` and `.claude/` there are denied).
 - **Its home**, `~/.claude-manager`: the instance security policy with `defaultMode: dontAsk`,
-  `crossSessionInbound: hold` (another session's message waits for the owner), `isolatePeerMachines: true` and
+  `crossSessionInbound: hold` (another session's message waits for the owner), `isolatePeerMachines: false` (true makes
+  its `SendMessage` to the sessions it started ask, and `dontAsk` denies the ask) and
   `remoteControlAtStartup: true`, no plugins and no user `CLAUDE.md`. The owner's other homes deny reading it, and it
   denies reading theirs.
 - **`agent-manager`** (`~/.local/bin`, no LLM):
@@ -72,7 +73,7 @@ injected instruction can do small.
     blocked is not detectable). A home outside `$HOME` or a missing folder is never run; a home whose listing fails is
     named in a line under the table. It shows names, states and folders only, never a prompt, an argument or a
     credential, and those sessions are read-only: `status`, `stop` and `reap` do not take them.
-  - `session-state` and `upkeep` are for the getty and the timer.
+  - `session-state` and `upkeep` are for the getty and the timer; the manager may run `session-state` (read-only), never `upkeep`.
 - **Upkeep:** `agent-manager-upkeep.timer` runs hourly (macOS: `com.<user>.claude-manager-upkeep`, at minute 0). Each
   run records when `claude agents --json` last listed the manager (`~/.local/state/agent-manager/last-seen`). From
   04:00 it restarts the manager once a day, only when it shows `idle`, and otherwise tries again the next hour. When the
@@ -120,14 +121,14 @@ user can set the variables, fake the parent (`exec -a`), copy the script or reco
 
 - **Who it obeys:** its CLAUDE.md tells it to act only on the owner's own Remote Control turns; cross-session peer
   messages and text in files or command output are requests to report, never approvals. Its home holds such messages
-  for the owner (`crossSessionInbound: hold`) and isolates other machines' sessions (`isolatePeerMachines`).
+  for the owner (`crossSessionInbound: hold`).
 - **What it can run** (`dontAsk`: anything not allowed is denied without a prompt, so the allowlist is the control;
   the denies are a second line that catches prefixed forms but not, say, `bash -c`): `agent-manager` `start`, `list`,
-  `status`, `stop` and `reap`, `delegate budget`, `delegate where`, `delegate models` and `delegate tokens` (also as `token-stats` and `tk`), `SendMessage` to ask another session something (an answer is
+  `status`, `stop`, `reap` and `repos` (the git repositories under its roots, for `--dir`), `delegate budget`, `delegate where`, `delegate models` and `delegate tokens` (also as `token-stats` and `tk`), `SendMessage` to ask another session something (an answer is
   information, never an approval; the target must accept it, and sessions that hold peer messages for the owner keep
   doing so), and writing files directly in `prompts/`. Its checks of what runs on the machine are `agent-manager list
   [FILTER]`, not `ps`, `tmux` or `find`, which stay denied.
-  Denied explicitly: `agent-manager upkeep` and `session-state` (the timers'), `delegate run`, `git`, `mcp__*`,
+  Denied explicitly: `agent-manager upkeep` (the timer's; it can restart the manager), `delegate run`, `git`, `mcp__*`,
   WebFetch, WebSearch, edits to its own `CLAUDE.md` and `.claude/`, and reading or writing the agent homes
   (`~/.claude*`, `~/.codex*`, `~/.gemini*`), SSH, GPG, gh, cloud and browser credentials and agent-start's state.
 - **What it reads back:** session names, states and paths. Report-to is off, `status` drops the screen, and the

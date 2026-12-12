@@ -45,7 +45,7 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
   is accepted only from [agent-manager](agent-manager.md), the machine manager's wrapper; every other caller is refused,
   and `bypassPermissions`, `danger-full-access` and `--dangerously-skip-permissions` are unknown modes.
 - **Directory:** in a git repository, a new worktree at a random path under `~/.local/state/agent-start/worktrees/`,
-  detached at `origin/HEAD` (fetch first if it may be stale), or at the current `HEAD` with `--here`; `--no-worktree`
+  detached at `origin/HEAD` (else `origin/main` or `origin/master`; fetch first if it may be stale), or at the current `HEAD` with `--here`; `--no-worktree`
   works in `--dir` itself. A worktree of a repository the harness already trusts is trusted too, with the role's copy
   of `agent-trust.py` run by Ansible's python3, and `stop` takes that trust back; any other folder makes the harness
   ask first, which `run` says, and `agent-start attach` answers.

@@ -1017,8 +1017,12 @@ class AgentStartWorktreesAndTrust(AgentStartBase):
         self.started(dir=src, name='t2', extra=['--no-worktree'])
         self.assertEqual(list((self.state() / 'worktrees').glob('claude-personal-src-t2.*')), [])
         git('remote', 'set-head', 'origin', '-d', cwd=src)
-        result = self.start(*self.run_args(dir=src, name='t3'))
-        self.assertIn('has no origin/HEAD', result.stderr)
+        self.started(dir=src, name='t3')  # no origin/HEAD: origin/main stands in
+        self.assertEqual(self.head(self.worktree('claude-personal-src-t3')), self.head(src, 'origin/main'))
+        git('update-ref', '-d', 'refs/remotes/origin/main', cwd=src)
+        result = self.start(*self.run_args(dir=src, name='t4'))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('has no origin/HEAD, origin/main or origin/master', result.stderr)
 
     def test_stop_keeps_a_worktree_with_work_in_it(self):
         src = self.repo()
