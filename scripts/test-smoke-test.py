@@ -1341,7 +1341,7 @@ class SmokeTests(unittest.TestCase):
         start = source.index('_hk=${SMOKE_SSH_AUTH_KEY:-')
         end = source.index('unset _hk', start)
         pub_ok, pub_bad = 'sk-ssh-ed25519@openssh.com AAAA k\n', 'ssh-rsa AAAA k\n'
-        for private, pub, mode, expect in [(None, None, 0o600, 'WARN'), ('x', pub_bad, 0o600, 'WARN'), ('x', None, 0o600, 'WARN'),
+        for private, pub, mode, expect in [(None, None, 0o600, 'WARN'), ('x', pub_bad, 0o600, 'WARN'), ('x', None, 0o600, 'PASS'),
                                             ('x', pub_ok, 0o644, 'WARN'), ('x', pub_ok, 0o600, 'PASS')]:
             with self.subTest(private=private, pub=pub, mode=oct(mode)), tempfile.TemporaryDirectory() as directory:
                 key = Path(directory) / 'id_ed25519_sk'
@@ -1357,6 +1357,8 @@ class SmokeTests(unittest.TestCase):
                 self.assertTrue(result.stdout.startswith('ssh-auth-key-file ' + expect), result.stdout)
                 if expect == 'WARN':
                     self.assertRegex(result.stdout, r'make apply CHUNK=ssh_client|chmod 600')
+                    self.assertNotIn('\\~', result.stdout)
+                    self.assertIn('~/id_ed25519_sk', result.stdout)
 
     def test_github_ssh_auth_tells_unregistered_key_from_pin_needed(self):
         """A verify-required FIDO2 key always exits 255 under BatchMode: -v output says whether GitHub knows the key."""
