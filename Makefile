@@ -169,7 +169,7 @@ help:
 	@echo "  aide-rebaseline        Accept current files as the AIDE baseline (e.g. after dnf upgrade)"
 	@echo "  smoke-test             Check the host (smoke-test-user: no sudo; smoke-test-container)"
 	@echo "  logins                 List login health (relogin: interactive repairs) (docs/logins.md)"
-	@echo "  owner-todo             List only what needs the owner (touch, root, SSO) with exact commands (JSON=1)"
+	@echo "  owner-todo             List only what needs the owner (touch, root, SSO), checked live, with exact commands (JSON=1, FAST=1)"
 	@echo "  csb-audit              Check-mode run of the common tasks with the CSB report"
 	@echo "  migration-inventory    Write a private JSON report for a laptop move"
 	@echo "  chrome-bookmarks       Render local_bookmarks.yml as one bookmarks file per Chrome profile"
@@ -764,7 +764,7 @@ relogin: guard-not-root
 # Only what an agent cannot do: pending chunks that need root or a key touch, logins that need a browser or SSO.
 owner-todo: guard-not-root
 	@owner_py=$(STATE_ANY_PYTHON) || { printf '%s\n' 'ERROR: owner-todo needs Python 3' >&2; exit 2; }; \
-	"$$owner_py" -I scripts/owner-todo.py $(if $(filter 1,$(JSON)),--json)
+	"$$owner_py" -I scripts/owner-todo.py $(if $(filter 1,$(JSON)),--json) $(if $(filter 1,$(FAST)),--fast)
 
 # --- Vault ---
 

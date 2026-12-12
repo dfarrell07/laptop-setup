@@ -388,6 +388,52 @@ class StateFileTests(unittest.TestCase):
         self.assertFalse(row['root_pending'])
         self.assertFalse(row['secret_pending'])
 
+    def row(self):
+        return self.report(False, {'one': 'PASS'})['chunks'][0]
+
+    def test_a_failed_apply_with_root_after_a_good_one_puts_the_root_part_back(self):
+        self.stamp()
+        self.assertIsNone(self.row()['root_why'])
+        self.stamp(rc=1)
+        self.assertEqual(self.row()['root_why'], 'never')
+        with mock.patch.dict(os.environ, NOSUDO='1'):
+            self.stamp(rc=1)  # a failed agent apply says nothing about the root tasks
+        self.assertEqual(self.row()['root_why'], 'never')
+        self.stamp()
+        self.assertIsNone(self.row()['root_why'])
+
+    def test_a_chunk_whose_every_apply_failed_is_pending_not_hidden(self):
+        self.stamp(rc=1)
+        self.assertEqual(self.row()['root_why'], 'never')
+
+    def test_a_stamp_rewritten_by_an_older_checkout_keeps_the_root_part_done_only_if_it_recorded_it(self):
+        self.stamp()
+        path = self.directory / 'applied/demo.json'
+        old = state.read_json(path)
+        legacy = dict(old, last_success=dict(old['last_success'], nosudo=True, nokey=True))
+        for field in ('last_root_success', 'last_key_success'):
+            legacy.pop(field)
+        path.write_text(json.dumps(legacy))
+        self.assertEqual(self.row()['root_why'], 'never')
+        legacy['last_success'].pop('nosudo')  # no flag: counts as skipped, so listed rather than hidden
+        path.write_text(json.dumps(legacy))
+        self.assertEqual(self.row()['root_why'], 'never')
+
+    def test_the_reason_tells_a_chunk_change_from_a_change_to_a_shared_file_and_a_config_change(self):
+        self.stamp()
+        (self.root / 'common').mkdir()
+        (self.root / 'common/x.yml').write_text('x\n')
+        self.registry.write_text(self.registry.read_text().replace('paths: [owned/**]', 'paths: [owned/**, common/**]'))
+        self.commit()
+        self.stamp()
+        (self.root / 'common/x.yml').write_text('y\n')
+        self.commit()
+        self.assertEqual(self.row()['root_why'], 'shared')
+        (self.root / 'owned').mkdir()
+        (self.root / 'owned/file.yml').write_text('x\n')
+        self.commit()
+        self.assertEqual(self.row()['root_why'], 'owned')
+
     def test_a_change_to_the_chunk_after_the_full_apply_makes_the_root_part_pending_again(self):
         self.stamp()
         with mock.patch.dict(os.environ, NOSUDO='1'):
@@ -414,6 +460,28 @@ class StateFileTests(unittest.TestCase):
         legacy['last_success']['nosudo'] = True
         self.assertIsNone(state.capability_success(legacy, 'last_root_success'))
         self.assertIsNone(state.capability_success(None, 'last_root_success'))
+
+    def test_owner_report_runs_fresh_checks_once_a_minute_and_leaves_the_saved_state_alone(self):
+        self.stamp()
+        saved = {'results': [dict(name='one', status='FAIL', detail='bad')]}
+        with mock.patch.object(state, 'smoke_results', return_value=saved) as smoke, \
+                mock.patch.object(host, 'host_notes', return_value=[]):
+            first = state.report(self.root, self.directory, True, owner=True)
+            state.report(self.root, self.directory, True, owner=True)
+            self.assertEqual(smoke.call_count, 1)
+            self.assertEqual(first['mode'], 'owner')
+            self.assertEqual(first['chunks'][0]['checks']['one']['status'], 'FAIL')
+            self.assertEqual(first['chunks'][0]['state'], 'DIRTY')
+            self.assertFalse((self.directory / 'state.json').exists())
+            self.stamp()  # an apply changes the stamp: the next look is fresh
+            state.report(self.root, self.directory, True, owner=True)
+            self.assertEqual(smoke.call_count, 2)
+
+    def test_owner_report_reads_a_failed_check_run_as_unknown(self):
+        with mock.patch.object(state, 'smoke_results', side_effect=state.StateError('smoke-test.sh exited 2')), \
+                mock.patch.object(host, 'host_notes', return_value=[]):
+            row = state.report(self.root, self.directory, True, owner=True)['chunks'][0]
+        self.assertEqual(row['checks']['one']['status'], 'UNKNOWN')
 
     def test_empty_toolbox_lock_is_not_dirty(self):
         """The checkout guard allows Fedora's toolbox/migrate.lock, so it must not mark an apply dirty."""
@@ -579,7 +647,8 @@ class StateFileTests(unittest.TestCase):
         state.write_stamps(self.root, self.directory, 'all', 0, [])
         for name in ['demo', 'other']:
             stamp = state.read_json(self.directory / f'applied/{name}.json')
-            self.assertEqual(set(stamp), {'schema', 'chunk', 'last_attempt', 'last_success', 'last_root_success', 'last_key_success'})
+            self.assertEqual(set(stamp), {'schema', 'chunk', 'last_attempt', 'last_success', 'last_root_success', 'last_key_success',
+                                    'last_root_failure', 'last_key_failure'})
             self.assertEqual((stamp['schema'], stamp['chunk']), (1, name))
             attempt = stamp['last_attempt']
             self.assertEqual(set(attempt), {'time', 'sha', 'host', 'os', 'dirty_tree', 'config_sha256',

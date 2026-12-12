@@ -446,34 +446,61 @@ def write_stamps(root, directory, target, exit_code, names, wrapper_args=()):
             for field, skipped_part in (('last_root_success', attempt['nosudo']), ('last_key_success', attempt['nokey'])):
                 kept = old.get(field) or capability_success(old, field)
                 stamp[field] = success if full and not skipped_part else kept
+                # A later NOSUDO apply replaces last_attempt, so keep the owner's failed apply in a field of its own
+                # until the next full success.
+                failed = field.replace('success', 'failure')
+                if not skipped_part:
+                    stamp[failed] = attempt if exit_code else None
+                elif old.get(failed):
+                    stamp[failed] = old[failed]
             atomic_write(path, json.dumps(stamp, indent=2) + '\n')
 
 
 def capability_success(stamp, field):
     """The last apply that ran the root (last_root_success) or secret (last_key_success) tasks. Stamps from before the
-    fields existed only have last_success, which counts when it skipped neither."""
+    fields existed, or rewritten by an older checkout, only have last_success, which counts when it recorded that it skipped
+    neither (a missing flag counts as skipped: the part is then listed, never hidden)."""
     if not stamp:
         return None
     if field in stamp:
         return stamp[field]
     success = stamp.get('last_success')
     skipped = 'nosudo' if field == 'last_root_success' else 'nokey'
-    return success if success and not success.get(skipped, False) else None
+    return success if success and success.get(skipped) is False else None
+
+
+def is_shared(path):
+    return (path in ('site.yml', 'ansible.cfg') or path.startswith(('common/', 'collections-dist/'))
+            or Path(path).match('group_vars/all/*.yml'))
 
 
 def pending_part(root, config_sha, entry, stamp, field, wanted):
-    """Whether the root (or key) part of a chunk still needs the owner: the chunk has one, some apply succeeded here,
-    and none that ran that part is current (the chunk's files or the config changed since it)."""
-    if not wanted or not stamp or not stamp.get('last_success'):
-        return False
+    """Why the root (or key) part of a chunk still needs the owner, or None when it does not: 'never' (no apply that ran it
+    succeeded: none recorded or a later one failed), 'config' (config.yml changed since), 'owned' (a file of
+    the chunk changed since) or 'shared' (only a file all chunks share changed: site.yml, common/, group_vars/all/*.yml). Chunks
+    nobody has applied here at all are not pending but unknown (the caller counts them apart)."""
+    if not wanted or not stamp:
+        return None
     done = capability_success(stamp, field)
-    if done is None:
-        return True
-    if config_sha != done['config_sha256'] or not known_commit(root, done['sha']):
-        return True
+    if done is None or not known_commit(root, done['sha']):
+        return 'never'
+    attempt = stamp.get('last_attempt') or {}
+    skipped = 'nosudo' if field == 'last_root_success' else 'nokey'
+    failures = [stamp.get(field.replace('success', 'failure'))]
+    if attempt.get('exit_code') and attempt.get(skipped) is False:
+        failures.append(attempt)
+    if any(f and f.get('time', '') >= done.get('time', '') for f in failures):
+        return 'never'  # the owner's later apply failed part-way: what it changed is unknown
+    if config_sha != done['config_sha256']:
+        return 'config'
     paths = chunk_paths(entry)
-    return bool(git(root, 'diff', '--name-only', '--no-renames', '--no-ext-diff', '--no-textconv', '-z', done['sha'],
-                    '--', *paths).stdout)
+    changes = git(root, 'diff', '--name-only', '--no-renames', '--no-ext-diff', '--no-textconv', '-z', done['sha'],
+                  '--', *paths).stdout
+    changes += git(root, 'ls-files', '--others', '--exclude-standard', '-z', '--', *paths).stdout
+    changed = [c for c in changes.split('\0') if c]
+    if not changed:
+        return None
+    return 'owned' if any(not is_shared(c) for c in changed) else 'shared'
 
 
 def drift(root, current_head, config_sha, entry, stamp):
@@ -591,6 +618,52 @@ def cached_smoke(directory, now, root, repo_head, digest):
     return None
 
 
+OWNER_SMOKE_MAX_AGE = 60  # seconds the owner check results are reused, if no stamp changed meanwhile
+
+
+def owner_chunks(catalog, enabled, linux):
+    """Enabled chunks whose apply asks the owner for root or the key here: the ones owner-todo has to judge."""
+    na = rollout.not_here(catalog, catalog, linux)
+    return [n for n in enabled if n not in na and rollout.checks_for(catalog[n], linux)
+            and (rollout.needs_sudo(catalog[n], linux) or catalog[n].get('secrets', False))]
+
+
+def owner_smoke(root, directory, catalog, enabled, repo_head, digest, now):
+    """Fresh no-root smoke results for the owner chunks in one smoke run (its start-up costs about as much as all the checks
+    together, so one run beats several side by side). Returns a cache dict like cached_smoke's. The result is reused for a
+    minute when the commit, config and every owner chunk's stamp are unchanged, so a rerun right after an apply always looks
+    again. A run that fails or times out leaves the checks out (they read UNKNOWN)."""
+    linux = rollout.host_is_linux()
+    names = owner_chunks(catalog, enabled, linux)
+    selected = list(dict.fromkeys(c for n in names for c in rollout.checks_for(catalog[n], linux)))
+    marks = {}
+    for name in names:
+        try:
+            marks[name] = (directory / 'applied' / (name + '.json')).stat().st_mtime_ns
+        except FileNotFoundError:
+            marks[name] = 0
+    cache_path = directory / 'owner-smoke.json'
+    saved = read_json(cache_path) or {}
+    try:
+        fresh = (saved.get('sha') == repo_head and saved.get('config_sha256') == digest and saved.get('marks') == marks
+                 and saved.get('selected') == selected and 0 <= age_seconds(saved['time'], now) < OWNER_SMOKE_MAX_AGE)
+    except (KeyError, TypeError, ValueError):
+        fresh = False
+    if fresh:
+        payload = saved['smoke']
+    else:
+        try:
+            payload = smoke_results(root, selected)
+        except (StateError, ValueError, OSError, subprocess.SubprocessError):
+            payload = {'results': []}
+        else:
+            private_dir(directory)
+            atomic_write(cache_path, json.dumps(dict(time=utc_now(), sha=repo_head, config_sha256=digest, marks=marks,
+                                                     selected=selected, smoke=payload)) + '\n')
+    return dict(time=saved['time'] if fresh else utc_now(), sha=repo_head, config_sha256=digest, path=str(root),
+                selected=selected, smoke=payload)
+
+
 def agents_fingerprint_drift():
     # agent_config_sync.yml records #applied in targets.d/<role>. The hourly sync
     # compares it to its main mirror and writes status for the agent-config-sync
@@ -662,19 +735,21 @@ def classify(name, stamp, checks, changes, quick, needs_sudo=True):
     return 'UNKNOWN', last_applied, plan
 
 
-def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick):
+def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick, smoke=None):
     linux = rollout.host_is_linux()
     na = rollout.not_here(catalog, catalog, linux)
     active = {n: rollout.checks_for(catalog[n], linux) for n in enabled if n not in na}
     selected = dict.fromkeys(check for names in active.values() for check in names)
-    if quick:
+    if smoke:
+        cache = smoke
+    elif quick:
         cache = cached_smoke(directory, now, root, repo_head, digest)
     else:
         payload = smoke_results(root, selected)
         cache = dict(time=utc_now(), sha=repo_head, config_sha256=digest, path=str(root),
                      selected=list(selected), smoke=payload)
     results = smoke_checks(cache['smoke']) if cache else {}
-    if not quick:
+    if not quick and not smoke:
         private_dir(directory)
         atomic_write(directory / 'smoke.json', json.dumps(cache) + '\n')
     rows = []
@@ -683,6 +758,7 @@ def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick)
         checks = {}
         pending = False
         secret_pending = False
+        root_why = key_why = None
         checked_at = now
         if name in na:
             state, evidence, command = 'N/A', 'Linux-only chunk', ''
@@ -709,16 +785,19 @@ def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick)
             if notes:
                 evidence = '. '.join([evidence, *notes])
             success = stamp and stamp['last_success']
-            pending = state != 'N/A' and pending_part(root, digest, entry, stamp, 'last_root_success',
-                                                      rollout.needs_sudo(entry, linux))
+            root_why = None if state == 'N/A' else pending_part(root, digest, entry, stamp, 'last_root_success',
+                                                                rollout.needs_sudo(entry, linux))
+            pending = root_why is not None
             if pending:
                 evidence += '. root tasks pending (applied with NOSUDO=1)'
-            secret_pending = state != 'N/A' and pending_part(root, digest, entry, stamp, 'last_key_success',
-                                                             entry.get('secrets', False))
+            key_why = None if state == 'N/A' else pending_part(root, digest, entry, stamp, 'last_key_success',
+                                                               entry.get('secrets', False))
+            secret_pending = key_why is not None
             if secret_pending:
                 evidence += '. secret tasks pending (applied with NOKEY=1)'
         rows.append(dict(name=name, state=state, evidence=evidence, next=command, checked_at=checked_at,
-                         stamp=stamp, checks=checks, inferred=(state == 'APPLIED' and not (stamp and stamp.get('last_success'))), root_pending=pending, secret_pending=secret_pending))
+                         stamp=stamp, checks=checks, inferred=(state == 'APPLIED' and not (stamp and stamp.get('last_success'))), root_pending=pending, secret_pending=secret_pending,
+                         root_why=root_why, key_why=key_why))
     return rows
 
 
@@ -783,20 +862,22 @@ def markdown(report):
     return '\n'.join(lines)
 
 
-def report(root, directory, quick):
+def report(root, directory, quick, owner=False):
     digest = config_hash(root)
     catalog, enabled = selection(root)
     repo = repo_info(root)
     now = utc_now()
-    rows = chunk_rows(root, directory, catalog, enabled, repo['head'], digest, now, quick)
+    smoke = owner_smoke(root, directory, catalog, enabled, repo['head'], digest, now) if owner else None
+    rows = chunk_rows(root, directory, catalog, enabled, repo['head'], digest, now, quick or owner, smoke)
     counts = Counter(row['state'] for row in rows)
     host = host_probes.host_notes()
     result = dict(schema=1, generated_at=utc_now(), repo=repo, hostname=socket.gethostname(), os=platform.system(),
-                  host=host, mode='quick' if quick else 'full', summary=summary_text(rows, counts),
+                  host=host, mode='owner' if owner else 'quick' if quick else 'full', summary=summary_text(rows, counts),
                   counts={s: counts[s] for s in STATES}, chunks=rows)
-    with locked_directory(directory):
-        atomic_write(directory / 'state.md', markdown(result))
-        atomic_write(directory / 'state.json', json.dumps(result, indent=2) + '\n')
+    if not owner:  # the owner view covers only some chunks: it must not replace the saved whole-machine state
+        with locked_directory(directory):
+            atomic_write(directory / 'state.md', markdown(result))
+            atomic_write(directory / 'state.json', json.dumps(result, indent=2) + '\n')
     return result
 
 
@@ -820,6 +901,7 @@ def main(argv=None):
     cmd = commands.add_parser('report')
     cmd.add_argument('--json', action='store_true')
     cmd.add_argument('--quick', action='store_true')
+    cmd.add_argument('--owner', action='store_true', help='fresh checks for the chunks that need root or the key (owner-todo)')
     commands.add_parser('summary')
     cmd = commands.add_parser('stamp')
     cmd.add_argument('--target', required=True)
@@ -842,7 +924,7 @@ def main(argv=None):
         elif args.command == 'stamp':
             write_stamps(ROOT, directory, args.target, args.exit_code, args.chunks, args.wrapper_args)
         else:
-            result = report(ROOT, directory, args.quick)
+            result = report(ROOT, directory, args.quick, args.owner)
             if args.json:
                 print(json.dumps(result, indent=2))
             else:
