@@ -52,7 +52,7 @@ chunk `owner_checks_full: [linux, macos]` (the platforms where its checks cover 
 needs no stamp at all); otherwise they cannot hide a task nobody checks.
 A `ROOT-UNKNOWN` check (needs root to read) is not a pass: one of them keeps the whole chunk from counting as passing.
 
-### Non-chunk steps (rollout step 3, not built yet)
+### Non-chunk steps (rollout step 3)
 
 A small registry (`scripts/owner-actions.yml`) lists steps that are not chunk applies, each with a probe that needs no root and
 no prompt: exit 0 = done, 1 = todo, anything else = unknown, 5 s timeout.
@@ -63,7 +63,9 @@ no prompt: exit 0 = done, 1 = todo, anything else = unknown, 5 s timeout.
 - `reboot`: the smoke check `reboot-pending`.
 - `quit-chrome`: `chrome-profiles` warns while Chrome holds the profile; the step is `make apply CHUNK=chrome` after quitting.
 - Logins keep their own catalog (`logins --json`); `unknown` stays a check, not a task.
-- Probe commands live in the tracked registry and run as an argument list, never through a shell.
+- Probe commands run as an argument list, never through a shell, from the tracked registry or the per-machine one
+  (`~/.local/state/laptop-setup/owner-actions.yml`, same format); a `python` probe is limited to `scripts/*.py` of the checkout.
+  Command and reason text may not contain control characters, and what is printed is cleaned of them too.
 - Decisions with no machine probe (for example the LUKS slot question) are `ask` steps the owner clears with
   `make owner-ack ID=x`, which records the answer under `~/.local/state/laptop-setup/` with an expiry (default 90 days),
   so an old answer comes back as a question.
@@ -79,10 +81,11 @@ COUNT=1` prints just the number of steps left.
 
 ### Order and output
 
-- Steps are sorted by `after` and the catalog order (`sys_remote_access` last, `usb-add` before `sys_usbguard`); a step whose
-  prerequisite is not done is shown as "after: x" and never as the next command.
-- The first line is `Next: <command>`: the first step whose `after` steps are done; when it is unknown, `Next:` says what to
-  look at instead. Then the rest, grouped by what they need so one sudo session can run them together.
+- Steps are sorted by the catalog order (`sys_remote_access` last, a step just before the chunk it names in `before`); a step
+  whose prerequisite is not done is shown as "after: x" and never as the next command. A prerequisite that could not be
+  checked still blocks: the dependent shows "after: usb-add (can't tell)" and `Next:` is the prerequisite's own command.
+- The first line is `Next: <command>`: the first step that waits on nothing. When the list is empty but something could not
+  be checked (a chunk, a step, the logins tool, or the whole smoke run) it says so; "Nothing needs you" means everything was checked.
 - Each line says why: the failing check names, or "changed since the apply with root on DATE (SHA)".
 - A last section "can't tell" holds `unknown` steps with the command that would settle them. Nothing is hidden.
 
@@ -103,9 +106,13 @@ stamps and cached results; `--json` has the same fields.
   the apply epilogue read the cached smoke results and the stamps (the `--fast` path); neither starts a smoke run, but `--count`
   still runs the step probes and the logins tool (a few seconds).
 - Every run that reads the live state (`make owner-todo` in any form, `--brief`, `--watch`, so the apply epilogue too) leaves
-  `~/.cache/laptop-setup/owner-count` holding `N <epoch>`: the number of steps left and when it was counted. A status bar
-  reads that file and never runs a probe itself; treat a file older than a few hours as stale. Runs with no terminal (the
-  auto-apply, agents, CI) do not refresh it.
+  `~/.cache/laptop-setup/owner-count` holding `N <epoch> U`: the number of steps left, when it was counted, and how many
+  things could not be checked (U).
+  The first two fields are the ones to rely on; more may be added after them. A status bar
+  reads that file and never runs a probe itself; treat a file older than a few hours as stale. Any run of `owner-todo`
+  refreshes it, an agent's included; the auto-apply does not run it, so a bar item shows the last count until the owner or an
+  agent runs it again. The fast forms (`--fast`, `--count`, `--brief`, `--watch`) never replace the saved `state.json`, and
+  they use the newest live results of the last `make owner-todo` while no apply has changed a stamp since.
 - `make owner-todo WATCH=1` (`--watch`) shows the list again whenever a stamp, a smoke run or an answer changes, checking every 5 s, for a
   second terminal.
 

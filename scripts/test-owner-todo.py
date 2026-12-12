@@ -68,7 +68,7 @@ class OwnerTodoTests(unittest.TestCase):
         result = build([chunk('sys_usbguard', 'APPLIED', stamp=DONE), chunk('sys_mounts', 'UNKNOWN')])
         self.assertEqual(result['items'], [])
         self.assertEqual(result['unknown_chunks'], ['sys_mounts'])
-        self.assertIn('Nothing needs you', todo.render(result))
+        self.assertIn('Nothing is confirmed left for you', todo.render(result))  # an unchecked chunk is not 'nothing'
         self.assertIn("Can't tell", todo.render(result))
         self.assertIn('sys_mounts', todo.render(result))
 
@@ -439,12 +439,79 @@ class EpilogueTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'cache/owner-count'
             todo.write_count({'items': [1, 2, 3]}, path)
-            number, stamp = path.read_text().split()
-            self.assertEqual(number, '3')
+            number, stamp, unknown = path.read_text().split()
+            self.assertEqual((number, unknown), ('3', '0'))
             self.assertLess(abs(int(stamp) - int(todo.time.time())), 5)
             self.assertEqual([p.name for p in path.parent.iterdir()], ['owner-count'])
             Path(directory, 'file').write_text('')
             todo.write_count({'items': []}, Path(directory) / 'file' / 'x' / 'owner-count')  # parent is a file: swallowed
+
+    def test_nothing_is_left_only_when_nothing_could_be_missed(self):
+        clean = {'items': [], 'unknown_chunks': [], 'unknown_actions': [], 'checks_ran': True}
+        self.assertIn('Nothing needs you', todo.render(clean))
+        for extra in ({'unknown_chunks': ['sys_mounts']}, {'unknown_actions': [{'name': 'usb-add', 'evidence': '', 'command': 'make usb-add'}]},
+                      {'logins_failed': 'timed out after 20 s'}, {'checks_ran': False}):
+            with self.subTest(extra=extra):
+                result = dict(clean, **extra)
+                self.assertNotIn('Nothing needs you', todo.render(result))
+                self.assertIn('could not be checked', todo.brief(result))
+                self.assertEqual(todo.unknown_total(result), 1)
+        self.assertIn("Can't tell: logins (timed out after 20 s)", todo.render(dict(clean, logins_failed='timed out after 20 s')))
+        one = {'items': [{'name': 'a', 'command': 'x', 'blocked_by': []}], 'unknown_chunks': ['b'], 'unknown_actions': [], 'checks_ran': True}
+        self.assertIn('1 step, and 1 could not be checked', todo.brief(one))
+
+    def test_a_step_that_could_not_be_checked_still_blocks_what_must_follow_it(self):
+        catalog = {'sys_usbguard': {}, 'other': {}}
+        chunk = {'kind': 'chunk', 'name': 'sys_usbguard', 'needs': 'root', 'command': 'make apply CHUNK=sys_usbguard', 'why': '', 'note': ''}
+        unknown = [{'name': 'usb-add', 'evidence': 'probe timed out', 'command': 'make usb-add', 'before': 'sys_usbguard', 'after': []}]
+        ordered = todo.order_items([chunk], catalog, unknown)
+        self.assertEqual(ordered[0]['blocked_by'], ["usb-add (can't tell)"])
+        text = todo.render({'items': ordered, 'unknown_chunks': [], 'unknown_actions': unknown, 'checks_ran': True})
+        self.assertTrue(text.startswith('Next: make usb-add'), text)
+
+    def test_logins_that_fail_are_reported_not_taken_for_no_logins(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tool = Path(directory) / '.local/bin/logins'
+            tool.parent.mkdir(parents=True)
+            for body, why in [('#!/bin/sh\necho not json\n', 'no JSON answer'), ('#!/bin/sh\nprintf "\\377\\376"\n', 'no JSON answer'),
+                              ('#!/bin/sh\necho "[1]"\n', 'unexpected answer')]:
+                tool.write_text(body)
+                tool.chmod(0o755)
+                with self.subTest(body=body), mock.patch.object(todo.Path, 'home', return_value=Path(directory)):
+                    self.assertEqual(todo.live_logins(5)['failed'], why)
+            tool.chmod(0o644)
+            with mock.patch.object(todo.Path, 'home', return_value=Path(directory)):
+                self.assertIn('PermissionError', todo.live_logins(5)['failed'])
+
+    def test_registry_text_cannot_carry_control_characters_and_odd_values_are_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def load(text):
+                path = Path(directory) / 'a.yml'
+                path.write_text(text)
+                return todo.load_actions((path,))
+            good = "owner_actions:\n  x:\n    needs: root\n    command: %s\n    why: y\n    ask: true\n%s"
+            self.assertIn('x', load(good % ('make x', '')))
+            with self.assertRaises(todo.RegistryError):
+                load(good % ('"make x\\e[2J"', ''))
+            with self.assertRaises(todo.RegistryError):
+                load(good % ('make x', '    expires_days: true\n'))
+            self.assertEqual(load('# nothing yet\n'), {})
+            self.assertEqual(load(''), {})
+        self.assertEqual(todo.clean('a\x1b[2Jb'), 'a?[2Jb')
+
+    def test_an_answer_dated_in_the_future_is_no_answer(self):
+        now = datetime.datetime(2026, 12, 12, tzinfo=datetime.timezone.utc)
+        entry = {'q': {'ask': True, 'needs': 'n', 'command': 'c', 'why': 'w'}}
+        items, unknown = todo.action_items({}, entry, lambda n: False, {'q': {'time': '2027-12-12T00:00:00Z'}}, True, now=now)
+        self.assertEqual([i['name'] for i in items], ['q'])
+        self.assertIn('no answer recorded', items[0]['evidence'])
+
+    def test_state_and_cache_paths_follow_xdg(self):
+        with mock.patch.dict(todo.os.environ, {'XDG_STATE_HOME': '/s', 'XDG_CACHE_HOME': '/c'}):
+            self.assertEqual(todo.state_dir(), Path('/s/laptop-setup'))
+            self.assertEqual(todo.count_path(), Path('/c/laptop-setup/owner-count'))
+            paths = [str(p) for p in todo.signature_paths('/x/ack.json')]
+            self.assertIn('/s/laptop-setup/owner-smoke.json', paths)
 
     def test_watch_also_redraws_after_a_smoke_run(self):
         paths = [str(p) for p in todo.signature_paths('/x/ack.json')]

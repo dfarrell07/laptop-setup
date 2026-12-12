@@ -44,7 +44,7 @@ def live_state(fast=False, seconds=900):
     mode = '--quick' if fast else '--owner'  # --quick reads the cached smoke run: instant, possibly stale
     try:
         out = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/machine-state.py'), 'report', mode, '--json']
-                             + (['--no-save'] if fast else []), capture_output=True, text=True, timeout=seconds)
+                             + (['--no-save'] if fast else []), capture_output=True, text=True, errors='replace', timeout=seconds)
     except subprocess.TimeoutExpired:
         raise SystemExit(f'owner-todo: machine-state took over {seconds} s')
     if out.returncode or not out.stdout.strip():
@@ -53,17 +53,22 @@ def live_state(fast=False, seconds=900):
 
 
 def live_logins(seconds=180):
+    """`logins --json`, or {'logins': [], 'failed': why} when it could not answer: no answer is not the same as no logins due."""
     tool = Path.home() / '.local/bin/logins'
     if not tool.exists():
         return {'logins': []}
     try:
-        out = subprocess.run([str(tool), '--json'], capture_output=True, text=True, timeout=seconds)
+        out = subprocess.run([str(tool), '--json'], capture_output=True, text=True, errors='replace', timeout=seconds,
+                             stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
-        return {'logins': []}
+        return {'logins': [], 'failed': f'timed out after {seconds} s'}
+    except (OSError, subprocess.SubprocessError) as error:
+        return {'logins': [], 'failed': type(error).__name__}
     try:
-        return json.loads(out.stdout)
+        data = json.loads(out.stdout)
     except ValueError:
-        return {'logins': []}
+        return {'logins': [], 'failed': 'no JSON answer'}
+    return data if isinstance(data, dict) else {'logins': [], 'failed': 'unexpected answer'}
 
 
 BAD = ('FAIL', 'WARN')
@@ -147,9 +152,14 @@ def login_items(logins):
     return items
 
 
+def state_dir():
+    return Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'laptop-setup'  # as machine-state.py reads it
+
+
 ACTIONS = ROOT / 'scripts/owner-actions.yml'
-LOCAL_ACTIONS = Path.home() / '.local/state/laptop-setup/owner-actions.yml'
-ACK_FILE = Path.home() / '.local/state/laptop-setup/owner-ack.json'
+LOCAL_ACTIONS = state_dir() / 'owner-actions.yml'
+ACK_FILE = state_dir() / 'owner-ack.json'
+CONTROL = re.compile(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]')
 ID_RE = re.compile(r'^[a-z][a-z0-9-]{0,40}$')
 PROBE_SECONDS = 5
 DEFAULT_ACK_DAYS = 90
@@ -167,9 +177,11 @@ def load_actions(paths=(ACTIONS, LOCAL_ACTIONS)):
         if not Path(path).exists():
             continue
         try:
-            data = yaml.safe_load(Path(path).read_text()) or {}
-        except (OSError, yaml.YAMLError) as error:
+            data = yaml.safe_load(Path(path).read_text())
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as error:
             raise RegistryError(f'{path}: {error}')
+        if data is None:  # empty or all comments: no steps here
+            continue
         entries = data.get('owner_actions') if isinstance(data, dict) else None
         if not isinstance(entries, dict):
             raise RegistryError(f'{path}: owner_actions must be a mapping')
@@ -184,6 +196,8 @@ def load_actions(paths=(ACTIONS, LOCAL_ACTIONS)):
             for key in ('needs', 'command', 'why'):
                 if not isinstance(entry.get(key), str) or not entry[key].strip():
                     raise RegistryError(f'{where}: {key} must be a text')
+                if CONTROL.search(entry[key]):
+                    raise RegistryError(f'{where}: {key} has a control character (the owner copies these commands)')
             for key in ('before', 'until'):
                 if not isinstance(entry.get(key, ''), str):
                     raise RegistryError(f'{where}: {key} must be one name')
@@ -210,7 +224,7 @@ def load_actions(paths=(ACTIONS, LOCAL_ACTIONS)):
                     script = (ROOT / probe['argv'][0]).resolve()
                     if script.parent != (ROOT / 'scripts').resolve() or script.suffix != '.py':
                         raise RegistryError(f'{where}: a python probe runs a scripts/*.py file of this checkout')
-            if not isinstance(entry.get('expires_days', DEFAULT_ACK_DAYS), int) or entry.get('expires_days', 1) < 1:
+            if type(entry.get('expires_days', DEFAULT_ACK_DAYS)) is not int or entry.get('expires_days', 1) < 1:
                 raise RegistryError(f'{where}: expires_days must be a whole number of days')
             actions[name] = entry
     return actions
@@ -281,8 +295,9 @@ def run_probe(probe, state):
     if probe.get('python'):
         argv = [sys.executable, '-I', str(ROOT / argv[0]), *argv[1:]]
     try:
-        out = subprocess.run(argv, capture_output=True, text=True, timeout=PROBE_SECONDS, cwd=ROOT, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError) as error:
+        out = subprocess.run(argv, capture_output=True, text=True, errors='replace', timeout=PROBE_SECONDS, cwd=ROOT,
+                             stdin=subprocess.DEVNULL)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         return 'unknown', f'probe did not run: {type(error).__name__}'
     note = (out.stdout.strip().splitlines() or [''])[-1][:160]
     return {0: 'done', 1: 'todo'}.get(out.returncode, 'unknown'), note
@@ -304,15 +319,16 @@ def action_items(state, actions, chunk_done, acks, linux, now=None, probe=run_pr
                 age = (now - datetime.datetime.strptime(given, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=datetime.timezone.utc)).days
             except (TypeError, ValueError):
                 age = None
-            if age is not None and age < entry.get('expires_days', DEFAULT_ACK_DAYS):
+            if age is not None and 0 <= age < entry.get('expires_days', DEFAULT_ACK_DAYS):  # an answer from the future is no answer
                 continue
-            verdict, evidence = 'todo', 'no answer recorded' if age is None else f'answered {given[:10]}, now older than the expiry'
+            verdict, evidence = 'todo', 'no answer recorded' if age is None or age < 0 else f'answered {given[:10]}, now older than the expiry'
         else:
             verdict, evidence = probe(entry['probe'], state)
         if verdict == 'done':
             continue
         if verdict == 'unknown':
-            unknown.append({'name': name, 'evidence': evidence, 'command': entry['command']})
+            unknown.append({'name': name, 'evidence': evidence, 'command': entry['command'], 'before': entry.get('before', ''),
+                            'after': entry.get('after', [])})
             continue
         items.append({'kind': 'action', 'name': name, 'needs': entry['needs'], 'command': entry['command'], 'why': entry['why'],
                       'evidence': evidence, 'note': '', 'before': entry.get('before', ''), 'after': entry.get('after', []),
@@ -320,7 +336,7 @@ def action_items(state, actions, chunk_done, acks, linux, now=None, probe=run_pr
     return items, unknown
 
 
-def order_items(items, catalog):
+def order_items(items, catalog, unknown=()):
     """Order by the catalog, actions just before the chunk they name, logins last; mark what waits on another listed step.
     Returns the items with `blocked_by`; the first without it is what to run next."""
     names = list(catalog)
@@ -336,6 +352,7 @@ def order_items(items, catalog):
     for item in ordered:
         blockers = [n for n in item.get('after', []) if n in listed]
         blockers += [i['name'] for i in ordered if i['kind'] == 'action' and i.get('before') == item['name']]
+        blockers += [f"{u['name']} (can't tell)" for u in unknown if u.get('before') == item['name']]  # unchecked is not done
         item['blocked_by'] = [n for n in dict.fromkeys(blockers) if n != item['name']]
     return ordered
 
@@ -366,47 +383,67 @@ def build(state, logins, catalog, enabled, rollout, live=True, actions=None, ack
     steps, unknown_actions = action_items(state, actions or {}, chunk_done, acks or {}, rollout.host_is_linux(), probe=probe)
     covered |= {c for step in steps for c in step['covers']}
     items, unknown = chunk_items(state, catalog, enabled, rollout, covered)
-    ordered = order_items(items + steps + logged, catalog)
+    ordered = order_items(items + steps + logged, catalog, unknown_actions)
     return {'items': ordered, 'unknown_chunks': unknown, 'unknown_actions': unknown_actions,
-            'checks_ran': checks_ran(state) or not live}
+            'logins_failed': logins.get('failed', ''), 'checks_ran': checks_ran(state) or not live}
+
+
+def clean(text):
+    """Printable text only: the owner copies these lines into a root shell, so no escape or control character may hide in them."""
+    return CONTROL.sub('?', str(text))
+
+
+def unknown_total(result):
+    """How many things could not be checked: chunks, registry steps, the logins tool, and the whole live smoke run."""
+    return (len(result.get('unknown_chunks', [])) + len(result.get('unknown_actions', [])) + bool(result.get('logins_failed'))
+            + (not result.get('checks_ran', True)))
 
 
 def render(result):
     lines = []
     items = result['items']
+    unknown_steps = result.get('unknown_actions', [])
     if not items:
-        lines.append('Nothing needs you: no pending root, YubiKey, login or other step.')
+        lines.append('Nothing needs you: no pending root, YubiKey, login or other step.' if not unknown_total(result) else
+                     'Nothing is confirmed left for you, but some things could not be checked (below).')
     else:
         first = next((i for i in items if not i.get('blocked_by')), None)
-        lines.append(f"Next: {first['command']}" if first else
-                     'Next: nothing can start: these steps wait on each other (' + ', '.join(i['name'] for i in items) + ')')
+        waiting_on_unknown = any("(can't tell)" in b for i in items for b in i.get('blocked_by', []))
+        if first:
+            lines.append(f"Next: {clean(first['command'])}")
+        elif waiting_on_unknown and unknown_steps:
+            lines.append(f"Next: {clean(unknown_steps[0]['command'])}  ({unknown_steps[0]['name']} could not be checked, and the steps below wait on it)")
+        else:
+            lines.append('Next: nothing can start: these steps wait on each other (' + ', '.join(i['name'] for i in items) + ')')
     for item in items:
         wait = f" [after: {', '.join(item['blocked_by'])}]" if item.get('blocked_by') else ''
-        lines.append(f"- {item['name']} ({item['needs']}): {item['command']}{wait}")
+        lines.append(clean(f"- {item['name']} ({item['needs']}): {item['command']}{wait}"))
         detail = ' | '.join(x for x in (item.get('evidence', ''), item['why'], item['note']) if x)
         if detail:
-            lines.append(f'    {detail}')
+            lines.append(clean(f'    {detail}'))
     if not result.get('checks_ran', True):
         lines.append('WARNING: the live checks did not run (smoke failed or timed out); this list rests on the apply stamps alone.')
+    if result.get('logins_failed'):
+        lines.append(f"Can't tell: logins ({clean(result['logins_failed'])}); make logins checks them.")
     if result['unknown_chunks']:
         lines.append(f"Can't tell (no apply recorded and no check that needs no root): {', '.join(result['unknown_chunks'])}."
                      ' make plan CHUNK=x shows changed=0 when one is applied.')
-    for step in result.get('unknown_actions', []):
-        lines.append(f"Can't tell: {step['name']} ({step['evidence'] or 'its probe gave no answer'}); to do it: {step['command']}")
+    for step in unknown_steps:
+        lines.append(clean(f"Can't tell: {step['name']} ({step['evidence'] or 'its probe gave no answer'}); to do it: {step['command']}"))
     return '\n'.join(lines)
 
 
 def count_path():
-    return Path.home() / '.cache/laptop-setup/owner-count'
+    return Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'laptop-setup/owner-count'
 
 
 def write_count(result, path=None):
-    """Leave 'N <epoch>' for a status bar to read, so it never has to run a probe itself. Best effort: never fails the caller."""
+    """Leave 'N <epoch> U' (steps left, when counted, how many things could not be checked) for a status bar to read, so it never has to run a probe itself. Best effort: never fails the caller."""
     path = Path(path) if path else count_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f'.{path.name}.{os.getpid()}')
-        tmp.write_text(f"{len(result['items'])} {int(time.time())}\n")
+        tmp.write_text(f"{len(result['items'])} {int(time.time())} {unknown_total(result)}\n")
         os.replace(tmp, path)
     except OSError:
         pass
@@ -414,16 +451,19 @@ def write_count(result, path=None):
 
 def brief(result):
     items = result['items']
+    unknown = unknown_total(result)
+    tail = f", and {unknown} could not be checked" if unknown else ''
     if not items:
-        return 'Nothing left for you: make owner-todo checks it again.'
+        return ('Nothing left for you: make owner-todo checks it again.' if not unknown else
+                f'Nothing confirmed left for you{tail}: make owner-todo shows what.')
     first = next((i for i in items if not i.get('blocked_by')), None)
-    return (f"Left for you: {len(items)} step{'' if len(items) == 1 else 's'}. Next: {first['command'] if first else 'see make owner-todo'}"
-            '   (make owner-todo lists them)')
+    nxt = clean(first['command']) if first else 'see make owner-todo'
+    return f"Left for you: {len(items)} step{'' if len(items) == 1 else 's'}{tail}. Next: {nxt}   (make owner-todo lists them)"
 
 
 def signature_paths(ack_path):
-    state = Path.home() / '.local/state/laptop-setup'
-    return [state / 'applied', state / 'smoke.json', Path(ack_path)]
+    state = state_dir()
+    return [state / 'applied', state / 'smoke.json', state / 'owner-smoke.json', ROOT / 'config.yml', Path(ack_path)]
 
 
 def signature(paths):

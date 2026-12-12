@@ -112,6 +112,15 @@ def read_json(path):
         return None
 
 
+def read_stamp(path):
+    """An apply stamp, or None when it is missing or unreadable: a torn file reads as 'no apply recorded', not a crash."""
+    try:
+        data = read_json(path)
+    except (ValueError, OSError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def git(root, *args, check=True):
     # A missing object in a partial clone is unknown here. Never fetch it or
     # invoke the transport's credential helper while reporting local state.
@@ -370,7 +379,7 @@ def undone_by_apply(root, directory, target, names, wrapper_args=()):
     catalog, chunks, *_ = selected(root, target, names, wrapper_args)
     found = []
     for name in chunks:
-        stamp = read_json(directory / 'applied' / (name + '.json')) or {}
+        stamp = read_stamp(directory / 'applied' / (name + '.json')) or {}
         last = stamp.get('last_attempt') or stamp.get('last_success')
         if not last:
             continue
@@ -431,7 +440,7 @@ def write_stamps(root, directory, target, exit_code, names, wrapper_args=()):
         attempt['time'] = utc_now()
         for name in chunks:
             path = directory / 'applied' / (name + '.json')
-            old = read_json(path) or {}
+            old = read_stamp(path) or {}  # a torn stamp must not stop the apply that would replace it
             success = attempt
             if exit_code or name not in whole:
                 success = old.get('last_success')
@@ -627,6 +636,40 @@ def owner_chunks(catalog, enabled, linux):
             and (rollout.needs_sudo(catalog[n], linux) or catalog[n].get('secrets', False))]
 
 
+def owner_marks(directory, names):
+    marks = {}
+    for name in names:
+        try:
+            marks[name] = (directory / 'applied' / (name + '.json')).stat().st_mtime_ns
+        except FileNotFoundError:
+            marks[name] = 0
+    return marks
+
+
+def merged_quick_smoke(directory, now, root, repo_head, digest, catalog, enabled):
+    """The cached smoke run for the quick view, with the owner checks' newer results laid over it: `make owner-todo` saves
+    those in owner-smoke.json, so a quick read right after it (or after an apply that changed no stamp since) agrees with it.
+    The owner results count only while the commit, config and every owner chunk's stamp are unchanged."""
+    base = cached_smoke(directory, now, root, repo_head, digest)
+    linux = rollout.host_is_linux()
+    names = owner_chunks(catalog, enabled, linux)
+    try:
+        saved = read_json(directory / 'owner-smoke.json') or {}
+        limit = float(os.environ.get('MACHINE_STATE_SMOKE_MAX_AGE', '30')) * 60
+        fresh = (saved.get('sha') == repo_head and saved.get('config_sha256') == digest
+                 and saved.get('marks') == owner_marks(directory, names) and isinstance(saved['smoke']['results'], list)
+                 and isinstance(saved['selected'], list) and 0 <= age_seconds(saved['time'], now) < limit)
+    except (KeyError, TypeError, ValueError):
+        fresh = False
+    if not fresh:
+        return base
+    if not base:
+        return dict(saved, path=str(root))
+    seen = {row['name'] for row in saved['smoke']['results']}
+    results = [row for row in base['smoke']['results'] if row['name'] not in seen] + saved['smoke']['results']
+    return dict(base, selected=list(dict.fromkeys(base['selected'] + saved['selected'])), smoke=dict(base['smoke'], results=results))
+
+
 def owner_smoke(root, directory, catalog, enabled, repo_head, digest, now):
     """Fresh no-root smoke results for the owner chunks in one smoke run (its start-up costs about as much as all the checks
     together, so one run beats several side by side). Returns a cache dict like cached_smoke's. The result is reused for a
@@ -635,14 +678,12 @@ def owner_smoke(root, directory, catalog, enabled, repo_head, digest, now):
     linux = rollout.host_is_linux()
     names = owner_chunks(catalog, enabled, linux)
     selected = list(dict.fromkeys(c for n in names for c in rollout.checks_for(catalog[n], linux)))
-    marks = {}
-    for name in names:
-        try:
-            marks[name] = (directory / 'applied' / (name + '.json')).stat().st_mtime_ns
-        except FileNotFoundError:
-            marks[name] = 0
+    marks = owner_marks(directory, names)
     cache_path = directory / 'owner-smoke.json'
-    saved = read_json(cache_path) or {}
+    try:
+        saved = read_json(cache_path) or {}
+    except ValueError:  # a torn or corrupt cache is a miss
+        saved = {}
     try:
         fresh = (saved.get('sha') == repo_head and saved.get('config_sha256') == digest and saved.get('marks') == marks
                  and saved.get('selected') == selected and 0 <= age_seconds(saved['time'], now) < OWNER_SMOKE_MAX_AGE)
@@ -753,7 +794,7 @@ def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick,
         atomic_write(directory / 'smoke.json', json.dumps(cache) + '\n')
     rows = []
     for name, entry in catalog.items():
-        stamp = read_json(directory / 'applied' / (name + '.json'))
+        stamp = read_stamp(directory / 'applied' / (name + '.json'))
         checks = {}
         pending = False
         secret_pending = False
@@ -867,6 +908,8 @@ def report(root, directory, quick, owner=False, save=True):
     repo = repo_info(root)
     now = utc_now()
     smoke = owner_smoke(root, directory, catalog, enabled, repo['head'], digest, now) if owner else None
+    if quick and not owner:
+        smoke = merged_quick_smoke(directory, now, root, repo['head'], digest, catalog, enabled)
     rows = chunk_rows(root, directory, catalog, enabled, repo['head'], digest, now, quick or owner, smoke)
     counts = Counter(row['state'] for row in rows)
     host = host_probes.host_notes()

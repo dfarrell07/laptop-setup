@@ -458,6 +458,36 @@ class StateFileTests(unittest.TestCase):
         self.commit()
         self.assertEqual(self.row()['root_why'], 'owned')
 
+    def owner_run(self, status):
+        with mock.patch.object(state, 'smoke_results', return_value={'results': [dict(name='one', status=status, detail='d')]}), \
+                mock.patch.object(host, 'host_notes', return_value=[]):
+            return state.report(self.root, self.directory, True, owner=True)
+
+    def quick_check(self):
+        with mock.patch.object(state, 'smoke_results') as smoke, mock.patch.object(host, 'host_notes', return_value=[]):
+            report = state.report(self.root, self.directory, True, save=False)
+            smoke.assert_not_called()
+        return report['chunks'][0]['checks'].get('one', {}).get('status')
+
+    def test_the_quick_view_uses_the_owner_run_while_no_stamp_has_changed_and_not_after(self):
+        self.stamp()
+        self.owner_run('FAIL')
+        self.assertEqual(self.quick_check(), 'FAIL')  # without owner-smoke.json this read as no result at all
+        self.stamp()  # an apply since the owner run: its result no longer counts
+        self.assertIsNone(self.quick_check())
+
+    def test_a_corrupt_owner_cache_or_stamp_is_a_miss_not_a_crash(self):
+        self.stamp()
+        self.owner_run('PASS')
+        (self.directory / 'owner-smoke.json').write_text('{torn')
+        self.assertIsNone(self.quick_check())
+        self.assertEqual(self.owner_run('PASS')['chunks'][0]['name'], 'demo')
+        (self.directory / 'applied/demo.json').write_text('{torn')
+        self.assertEqual(self.owner_run('PASS')['chunks'][0]['name'], 'demo')
+        self.assertIsNone(state.read_stamp(self.directory / 'applied/demo.json'))
+        self.stamp()  # the next apply replaces it
+        self.assertIsNotNone(state.read_stamp(self.directory / 'applied/demo.json'))
+
     def test_a_failed_owner_smoke_run_is_flagged(self):
         with mock.patch.object(state, 'smoke_results', side_effect=state.StateError('smoke-test.sh exited 2')), \
                 mock.patch.object(host, 'host_notes', return_value=[]):
