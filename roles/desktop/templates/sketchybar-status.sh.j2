@@ -159,17 +159,21 @@ if [[ -n $slow ]]; then
       awk '/^ *\{/ {n = 1; os = 0} /MobileSoftwareUpdate = 1;/ {os = 1} /^ *\}/ && n {print (os ? "restart" : "install"); n = 0}'
   }
   upd=$(cached upd 60 upd_probe)
-  # Steps only the owner can do (root password, YubiKey touch, a browser sign-in): make owner-todo writes their number
-  # to owner-count ("N <epoch>") on every run, the apply epilogue too. The bar only reads that file, so it runs no
-  # probe of its own from launchd. Yellow while set; dimmed after 6 h without a refresh (the auto-apply job and agents
-  # do not write it); hidden at 0 or with no file.
-  todo_n='' todo_at=''
-  { read -r todo_n todo_at <"$HOME/.cache/laptop-setup/owner-count"; } 2>/dev/null || true
+  # Steps only the owner can do (root password, YubiKey touch, a browser sign-in): every make owner-todo run writes
+  # owner-count ("N <epoch> U", U: checks that could not tell), the apply epilogue too. The bar only reads that file,
+  # so it runs no probe of its own from launchd. OWNER N in yellow; OWNER ? when nothing is listed but a check could
+  # not tell; dimmed after 6 h without a refresh (the auto-apply job does not write it); hidden when N and U are 0 or
+  # with no file.
+  todo_n='' todo_at='' todo_u=''
+  { read -r todo_n todo_at todo_u _ <"$HOME/.cache/laptop-setup/owner-count"; } 2>/dev/null || true
   left=  # a field left of CPU is shown: CPU gets its separator
-  if [[ $todo_n =~ ^[1-9][0-9]{0,5}$ ]]; then
+  todo=
+  if [[ $todo_n =~ ^[1-9][0-9]{0,5}$ ]]; then todo="OWNER $todo_n"
+  elif [[ $todo_n == 0 && $todo_u =~ ^[1-9][0-9]{0,5}$ ]]; then todo="OWNER ?"; fi
+  if [[ -n $todo ]]; then
     [[ $todo_at =~ ^[1-9][0-9]{0,11}$ ]] || todo_at=0
-    if ((now / 1000 - todo_at > 21600)); then set_field todo "OWNER $todo_n" "$idle"
-    else set_field todo "OWNER $todo_n" "$yellow"; fi
+    if ((now / 1000 - todo_at > 21600)); then set_field todo "$todo" "$idle"
+    else set_field todo "$todo" "$yellow"; fi
     left=1
   else hide todo; fi
   sep=off; [[ -z $left ]] || sep=on

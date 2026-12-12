@@ -767,7 +767,8 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(third['cpu']['icon.drawing'], 'off')  # CPU is first: no separator
 
     def test_sketchybar_owner_field_reads_the_owner_todo_count_file(self):
-        """OWNER N in yellow from ~/.cache/laptop-setup/owner-count, dimmed after 6 h, hidden at 0, absent or garbled;
+        """OWNER N in yellow from ~/.cache/laptop-setup/owner-count ("N <epoch> U"), OWNER ? at 0 with U unchecked,
+        dimmed after 6 h, hidden at 0, absent or garbled;
         CPU and UPD get their separators only when a field left of them shows."""
         quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'pmset', 'osascript', 'ps', 'podman', 'scutil',
                                        'route', 'ipconfig', 'networksetup', 'netstat', 'defaults', 'df',
@@ -787,14 +788,17 @@ class RenderedConfigTests(unittest.TestCase):
                 items = self.run_sketchybar_script('sketchybar_status', {'__dir': name, **quiet})
                 return items['todo'], items['upd']['icon.drawing'], items['cpu']['icon.drawing']
             now = int(time.time())
-            todo, upd_sep, cpu_sep = run(f'4 {now - 60}\n')
+            todo, upd_sep, cpu_sep = run(f'4 {now - 60} 1\n')
             self.assertEqual((todo['label'], todo['label.color'], todo['drawing']), ('OWNER 4', yellow, 'on'))
             self.assertEqual((upd_sep, cpu_sep), ('on', 'on'))
-            todo, _, _ = run(f'2 {now - 7 * 3600}\n')  # no refresh for 7 h: still shown, dimmed
+            todo, _, _ = run(f'2 {now - 7 * 3600} 0\n')  # no refresh for 7 h: still shown, dimmed
             self.assertEqual((todo['label'], todo['label.color']), ('OWNER 2', idle))
+            self.assertEqual(run(f'3 {now}\n')[0]['label.color'], yellow)  # the older two-field form
+            todo, upd_sep, _ = run(f'0 {now} 2\n')  # nothing listed, but two checks could not tell
+            self.assertEqual((todo['label'], todo['label.color'], upd_sep), ('OWNER ?', yellow, 'on'))
             for text in ('1 junk\n', f'1 0{now}\n'):  # an unreadable time counts as old
                 self.assertEqual(run(text)[0]['label.color'], idle)
-            for text in (f'0 {now}\n', f'08 {now}\n', f'007 {now}\n', f'1234567 {now}\n', None, 'x y\n', ''):
+            for text in (f'0 {now}\n', f'0 {now} 0\n', f'0 {now} x\n', f'08 {now}\n', f'007 {now}\n', f'1234567 {now}\n', None, 'x y\n', ''):
                 with self.subTest(text=text):
                     self.assertEqual(run(text), ({'drawing': 'off'}, 'off', 'off'))
 
