@@ -242,9 +242,13 @@ class FileHeredocGuardTests(unittest.TestCase):
             self.assertLess(time.monotonic() - start, 3, command[:30])
 
     def test_a_later_line_with_a_dollar_does_not_make_a_literal_rm_run_time(self):
-        # a quoted or heredoc line that merely starts with `rm ... $` still denies: the safe side, the hint says how to rewrite
         self.assertEqual(decide("bash -c 'make x'\nrm -f /home/u/a\nls $HOME"), 'pass')
+        # known limit: a quoted or heredoc line that merely starts with `rm ... $` still denies (safe side; the hint names the rewrite)
         self.assertEqual(decide("bash -c 'x'\nrm -f $D", says='literal absolute'), 'deny')
+
+    def test_a_line_continuation_inside_a_script_string_still_joins_the_rm_to_its_variable(self):
+        for command in ["bash -c 'rm -f \\\n $x'", "bash -c 'rm -f \\\n\"$(ls)\"'", "podman run img sh -c 'ls\nrm -rf \\\n$D'"]:
+            self.assertEqual(decide(command, says='literal absolute'), 'deny', command)
 
     def test_os_prompt_commands_are_denied(self):
         cases = [('sfltool', 'sfltool dumpbtm'), ('sfltool', 'cd x && sfltool dumpbtm | head'),
