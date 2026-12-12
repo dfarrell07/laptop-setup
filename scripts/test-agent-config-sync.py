@@ -172,7 +172,7 @@ class AgentConfigSyncTests(unittest.TestCase):
 
     def test_baseline_carries_the_owner_rules_for_every_harness(self):
         baseline = ' '.join((ROOT / 'roles/common/files/agent-baseline.md').read_text().split())
-        for rule in ('prefer Opus on the user\'s own personal Claude account over work Codex',
+        for rule in ('Panels, reviews and side work go through delegate',
                      '`/retest` when CI failed on infra', 'Agents commit and tag unsigned', 'Do not sit idle'):
             self.assertIn(rule, baseline)
 

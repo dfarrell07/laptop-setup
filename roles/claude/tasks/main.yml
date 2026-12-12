@@ -539,11 +539,25 @@
 - name: Delegate budget log every few hours
   ansible.builtin.include_tasks: delegate_budget.yml
 
-- name: Deploy the token-stats command (runs delegate tokens)
+- name: Deploy the token-stats command (it runs delegate tokens)
   ansible.builtin.template:
     src: token-stats.j2
     dest: "{{ ansible_facts['user_dir'] }}/.local/bin/token-stats"
     mode: "0755"
+
+# The short alias: never replaces a `tk` the owner put there (only one this role wrote, which carries the managed header)
+- name: Look for an existing tk command
+  ansible.builtin.slurp:
+    src: "{{ ansible_facts['user_dir'] }}/.local/bin/tk"
+  register: _tk_existing
+  failed_when: false
+
+- name: Deploy tk, the short alias for token-stats
+  ansible.builtin.template:
+    src: token-stats.j2
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/tk"
+    mode: "0755"
+  when: _tk_existing.content is not defined or (ansible_managed in (_tk_existing.content | b64decode))
 
 # The wrapper runs the default home's marketplace clone, and a session runs its own home's installed copy; autoUpdate
 # refreshes both only when a session starts in that home. An apply brings delegate's fixes to every home at once: per

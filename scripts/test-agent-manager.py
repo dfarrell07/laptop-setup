@@ -398,6 +398,16 @@ esac
 
     # --- the folder the role writes ---
 
+    def test_tk_is_deployed_from_the_token_stats_template_without_replacing_the_owners_own(self):
+        tasks = (ROOT / 'roles/claude/tasks/main.yml').read_text()
+        tpl = (ROOT / 'roles/claude/templates/token-stats.j2').read_text()
+        self.assertIn('/.local/bin/tk"', tasks)
+        self.assertIn('src: token-stats.j2', tasks)
+        self.assertIn('tokens "$@"', tpl)  # tk and token-stats only ever run delegate tokens
+        # the alias is written only over a missing file or one that carries the managed header
+        guard = tasks[tasks.index('Deploy tk, the short alias'):]
+        self.assertIn('_tk_existing.content is not defined or (ansible_managed in', guard.split('\n\n')[0])
+
     def test_claude_md_is_short_and_covers_the_rules(self):
         text = (self.out / 'CLAUDE.md').read_text()
         self.assertLess(len(text) / 4, 1000)  # about 4 characters a token: well under 1k tokens
@@ -416,7 +426,7 @@ esac
             'Bash(agent-manager --help)', 'Bash(agent-manager help)', 'Bash(delegate --help)',
             'Bash(agent-manager start:*)', 'Bash(agent-manager list:*)', 'Bash(agent-manager status:*)',
             'Bash(agent-manager stop:*)', 'Bash(agent-manager reap:*)', 'Bash(delegate budget:*)', 'Bash(delegate where:*)',
-            'Bash(token-stats:*)', 'Bash(delegate tokens:*)', 'SendMessage',
+            'Bash(token-stats:*)', 'Bash(tk:*)', 'Bash(delegate tokens:*)', 'SendMessage',
             f'Edit(/{self.mgr_dir}/prompts/*)'])
         # Claude Code matches Write and every other file tool by Edit rules: a Write(...) rule never matches
         self.assertFalse([r for p in settings['permissions'].values() for r in p if r.startswith('Write(')])
