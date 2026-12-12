@@ -5,7 +5,7 @@ Everything an agent can do itself (a no-sudo apply, a pull, a gate) stays off th
 `machine-state.py report --owner --json` (fresh no-root smoke checks for the chunks that need root or the key, plus the
 capability stamps) and `rollout.py` (real chunk names, whether a chunk needs root or the key); logins come from
 `logins --json`. Design: docs/owner-todo.md. A chunk is listed when a check fails or when no apply that ran its root or secret
-part is current; a chunk marked `owner_checks_full` whose checks all pass is done. Chunks nothing can tell are named apart.
+part is current; a chunk whose `owner_checks_full` lists this platform and whose checks all pass is done. Chunks nothing can tell are named apart.
 
   make owner-todo [JSON=1]
   scripts/owner-todo.py [--json] [--fast] [--state FILE] [--logins FILE]   (the files stand in for the live probes, for tests)
@@ -83,7 +83,7 @@ def evidence_for(chunk, bad, root, key):
     return '; '.join(parts)
 
 
-def chunk_items(state, catalog, enabled, rollout):
+def chunk_items(state, catalog, enabled, rollout, covered=()):
     items, unknown = [], []
     for chunk in state.get('chunks', []):
         name = chunk['name']
@@ -94,10 +94,10 @@ def chunk_items(state, catalog, enabled, rollout):
         key_capable = bool(entry.get('secrets', False))
         if not (root_capable or key_capable):
             continue  # an agent applies it: make apply CHUNK=x NOKEY=1 NOSUDO=1
-        checks = chunk.get('checks') or {}
+        checks = {n: c for n, c in (chunk.get('checks') or {}).items() if n not in covered}  # a listed login covers its check
         bad = [n for n, c in checks.items() if c['status'] in BAD]
         passing = not bad and checks_pass(checks)
-        if entry.get('owner_checks_full') and passing:
+        if rollout.checks_are_full(entry) and passing:
             continue  # the checks cover every root and key task, and they pass: done, whatever the stamp says
         root_why, key_why = chunk.get('root_why'), chunk.get('key_why')
         if passing and root_why in (None, 'shared') and key_why in (None, 'shared'):
@@ -139,9 +139,15 @@ def checks_ran(state):
     return not statuses or any(s != 'UNKNOWN' for s in statuses)
 
 
+# A login and the smoke check that reports the same thing are listed once, as the login.
+LOGIN_CHECKS = {'registry-redhat-machine': 'podman-machine-registry-login'}
+
+
 def build(state, logins, catalog, enabled, rollout, live=True):
-    items, unknown = chunk_items(state, catalog, enabled, rollout)
-    return {'items': items + login_items(logins), 'unknown_chunks': unknown, 'checks_ran': checks_ran(state) or not live}
+    logged = login_items(logins)
+    items, unknown = chunk_items(state, catalog, enabled, rollout,
+                                 {LOGIN_CHECKS[i['name']] for i in logged if i['name'] in LOGIN_CHECKS})
+    return {'items': items + logged, 'unknown_chunks': unknown, 'checks_ran': checks_ran(state) or not live}
 
 
 def render(result):

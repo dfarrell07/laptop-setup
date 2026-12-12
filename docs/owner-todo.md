@@ -43,7 +43,8 @@ as "the list".
    passing partial checks say: they cannot cover tasks nobody checks.
 
 Decision: any FAIL/WARN, or a pending capability, makes a `todo`. Passing checks clear a step only when the catalog marks the
-chunk `owner_checks_full: true` (its checks cover every root and key task; the chunk then needs no stamp at all);
+chunk `owner_checks_full: [linux, macos]` (the platforms where its checks cover every root and key task; there the chunk
+needs no stamp at all);
 otherwise they cannot hide a task nobody checks.
 `ROOT-UNKNOWN` checks (need root to read) count as no evidence for the check, not as a pass.
 
