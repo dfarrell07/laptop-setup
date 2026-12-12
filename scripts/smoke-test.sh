@@ -2010,6 +2010,18 @@ unset _kh_github
 fi
 unset _kh
 
+# ssh-auth-key-file: the ssh_client secret task writes the vault's hardware-key handle and its public key. Only the public
+# key is read (the private file is checked for its mode, never opened); a missing file means that task has not run here.
+_hk=${SMOKE_SSH_AUTH_KEY:-$HOME/.ssh/id_ed25519_sk}
+if [[ ! -f "$_hk" ]]; then
+  record "ssh-auth-key-file" "WARN" "no ${_hk/#$HOME/\~}: touch your YubiKey and run make apply CHUNK=ssh_client (make ssh-keys makes a new key)"
+elif ! grep -qE '^sk-ssh-ed25519@openssh.com ' "$_hk.pub" 2>/dev/null; then
+  record "ssh-auth-key-file" "WARN" "${_hk/#$HOME/\~}.pub is missing or not an sk-ssh-ed25519 key: run make apply CHUNK=ssh_client"
+elif [[ "$(stat -c '%a' "$_hk" 2>/dev/null || stat -f '%Lp' "$_hk" 2>/dev/null)" != "600" ]]; then
+  record "ssh-auth-key-file" "WARN" "${_hk/#$HOME/\~} is not mode 600: chmod 600 it, or run make apply CHUNK=ssh_client"
+else record "ssh-auth-key-file" "PASS"; fi
+unset _hk
+
 homedir_perms=$(stat -c '%a' "$HOME" 2>/dev/null || stat -f '%Lp' "$HOME" 2>/dev/null || echo "?")
 # CIS intent: home dir should be no MORE permissive than 750 (group has no write, others=0)
 # Modes like 710 are acceptable (more restrictive than 750 — group has execute only)

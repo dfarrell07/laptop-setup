@@ -48,12 +48,12 @@ def live_state(fast=False):
     return json.loads(out.stdout)
 
 
-def live_logins():
+def live_logins(seconds=180):
     tool = Path.home() / '.local/bin/logins'
     if not tool.exists():
         return {'logins': []}
     try:
-        out = subprocess.run([str(tool), '--json'], capture_output=True, text=True, timeout=180)
+        out = subprocess.run([str(tool), '--json'], capture_output=True, text=True, timeout=seconds)
     except subprocess.TimeoutExpired:
         return {'logins': []}
     try:
@@ -392,12 +392,67 @@ def render(result):
     return '\n'.join(lines)
 
 
+def brief(result):
+    items = result['items']
+    if not items:
+        return 'Nothing left for you: make owner-todo checks it again.'
+    first = next((i for i in items if not i.get('blocked_by')), None)
+    return (f"Left for you: {len(items)} step{'' if len(items) == 1 else 's'}. Next: {first['command'] if first else 'see make owner-todo'}"
+            '   (make owner-todo lists them)')
+
+
+def signature_paths(ack_path):
+    return [Path.home() / '.local/state/laptop-setup/applied', Path(ack_path)]
+
+
+def signature(paths):
+    """What changes when an apply or an answer changes the list: every file's name, size and mtime under the paths."""
+    seen = []
+    for path in paths:
+        for file in ([path] if path.is_file() else sorted(path.glob('*')) if path.is_dir() else []):
+            try:
+                info = file.stat()
+            except OSError:
+                continue
+            seen.append((str(file), info.st_size, info.st_mtime_ns))
+    return seen
+
+
+def watch(render_once, paths, interval=5.0, rounds=None, clear=None, sleep=None):
+    """Print the list now and again whenever a stamp or answer changes. `rounds` bounds the loop for tests."""
+    import time
+    sleep = sleep or time.sleep
+    clear = clear if clear is not None else (lambda: print('\033[2J\033[H', end='') if sys.stdout.isatty() else print('---'))
+    last, count = None, 0
+    try:
+        while rounds is None or count < rounds:
+            now = signature(paths)
+            if now != last:
+                last = now
+                try:
+                    text = render_once()
+                except (Exception, SystemExit) as error:
+                    text = f'owner-todo: could not read the state: {error}'
+                clear()
+                print(text, flush=True)
+            count += 1
+            if rounds is None or count < rounds:
+                sleep(interval)
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--fast', action='store_true', help='use the cached checks and the stamps; no live check run')
     parser.add_argument('--count', action='store_true', help='print how many steps are left (cached smoke results and stamps, plus the step probes and the logins tool; a few seconds)')
     parser.add_argument('--ack', metavar='ID', help='record your answer to a step that asks a question')
+    parser.add_argument('--brief', action='store_true', help='one or two lines for the end of an apply; prints nothing when it cannot tell')
+    parser.add_argument('--watch', action='store_true', help='show the list again whenever an apply or an answer changes it (Ctrl-C ends)')
+    parser.add_argument('--interval', type=float, default=5.0, help=argparse.SUPPRESS)
+    parser.add_argument('--rounds', type=int, default=None, help=argparse.SUPPRESS)
     parser.add_argument('--state')
     parser.add_argument('--logins')
     parser.add_argument('--actions', help='read the steps from this file instead of the registries (tests)')
@@ -419,10 +474,23 @@ def main(argv=None):
     except RegistryError as error:
         print(f'owner-todo: {error}', file=sys.stderr)
         return 2
-    fast = args.fast or args.count
-    state = json.loads(Path(args.state).read_text()) if args.state else live_state(fast)
-    logins = json.loads(Path(args.logins).read_text()) if args.logins else live_logins()
-    result = build(state, logins, catalog, enabled, rollout, live=not fast, actions=actions, acks=load_acks(ack_path))
+    fast = args.fast or args.count or args.brief or args.watch
+    seconds = 20 if args.brief or args.watch else 180
+
+    def compute():
+        state = json.loads(Path(args.state).read_text()) if args.state else live_state(fast)
+        logins = json.loads(Path(args.logins).read_text()) if args.logins else live_logins(seconds)
+        return build(state, logins, catalog, enabled, rollout, live=not fast, actions=actions, acks=load_acks(ack_path))
+
+    if args.watch:
+        return watch(lambda: render(compute()), signature_paths(ack_path), interval=args.interval, rounds=args.rounds)
+    if args.brief:
+        try:
+            print(brief(compute()))
+        except (Exception, SystemExit):
+            pass  # an epilogue never fails the apply it follows
+        return 0
+    result = compute()
     if args.count:
         print(len(result['items']))
     else:

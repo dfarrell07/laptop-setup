@@ -1336,6 +1336,28 @@ class SmokeTests(unittest.TestCase):
                                     env=dict(os.environ, GIT_CONFIG_NOSYSTEM='1', PATH=str(tools)), capture_output=True, text=True)
             self.assertEqual(result.stdout.strip(), 'macos-git-difftool FAIL')  # no vim
 
+    def test_ssh_auth_key_file_reads_only_the_public_key_and_the_mode(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('_hk=${SMOKE_SSH_AUTH_KEY:-')
+        end = source.index('unset _hk', start)
+        pub_ok, pub_bad = 'sk-ssh-ed25519@openssh.com AAAA k\n', 'ssh-rsa AAAA k\n'
+        for private, pub, mode, expect in [(None, None, 0o600, 'WARN'), ('x', pub_bad, 0o600, 'WARN'), ('x', None, 0o600, 'WARN'),
+                                            ('x', pub_ok, 0o644, 'WARN'), ('x', pub_ok, 0o600, 'PASS')]:
+            with self.subTest(private=private, pub=pub, mode=oct(mode)), tempfile.TemporaryDirectory() as directory:
+                key = Path(directory) / 'id_ed25519_sk'
+                if private is not None:
+                    key.write_text(private)
+                    key.chmod(mode)
+                if pub is not None:
+                    Path(str(key) + '.pub').write_text(pub)
+                result = subprocess.run(['bash', '-u', '-c',
+                    'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; };\n' + source[start:end]],
+                    env=dict(os.environ, HOME=directory, SMOKE_SSH_AUTH_KEY=str(key)), capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(result.stdout.startswith('ssh-auth-key-file ' + expect), result.stdout)
+                if expect == 'WARN':
+                    self.assertRegex(result.stdout, r'make apply CHUNK=ssh_client|chmod 600')
+
     def test_github_ssh_auth_tells_unregistered_key_from_pin_needed(self):
         """A verify-required FIDO2 key always exits 255 under BatchMode: -v output says whether GitHub knows the key."""
         source = (ROOT / 'scripts/smoke-test.sh').read_text()

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """owner-todo lists only a YubiKey touch, the root password or a login, with exact commands and real chunk names."""
+import contextlib
 import datetime
 import importlib.util
+import io
 import json
 import subprocess
 import sys
@@ -404,6 +406,63 @@ class ActionTests(unittest.TestCase):
             out = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/owner-todo.py'), '--count', '--state', str(state),
                                   '--logins', str(logins), '--actions', str(registry)], capture_output=True, text=True, timeout=120)
             self.assertEqual((out.returncode, out.stdout.strip()), (0, '2'), out.stderr)
+
+
+class EpilogueTests(unittest.TestCase):
+    def test_brief_says_how_many_are_left_and_what_is_next_or_that_nothing_is(self):
+        none = {'items': [], 'unknown_chunks': [], 'unknown_actions': []}
+        self.assertIn('Nothing left for you', todo.brief(none))
+        one = {'items': [{'name': 'a', 'command': 'make apply CHUNK=a', 'blocked_by': []}]}
+        self.assertEqual(todo.brief(one), 'Left for you: 1 step. Next: make apply CHUNK=a   (make owner-todo lists them)')
+        waiting = {'items': [{'name': 'a', 'command': 'x', 'blocked_by': ['b']}, {'name': 'b', 'command': 'y', 'blocked_by': ['a']}]}
+        self.assertIn('2 steps. Next: see make owner-todo', todo.brief(waiting))
+
+    def test_brief_prints_nothing_when_it_cannot_read_the_state_and_exits_0(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bad = Path(directory) / 'state.json'
+            bad.write_text('{not json')
+            logins = Path(directory) / 'logins.json'
+            logins.write_text('{"logins": []}')
+            out = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/owner-todo.py'), '--brief', '--state', str(bad),
+                                  '--logins', str(logins), '--actions', str(Path(directory) / 'none.yml')],
+                                 capture_output=True, text=True, timeout=120)
+            self.assertEqual((out.returncode, out.stdout), (0, ''))
+
+    def test_signature_changes_with_a_stamp_or_an_answer_and_not_otherwise(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stamps, ack = Path(directory) / 'applied', Path(directory) / 'ack.json'
+            stamps.mkdir()
+            paths = [stamps, ack]
+            empty = todo.signature(paths)
+            self.assertEqual(todo.signature(paths), empty)
+            (stamps / 'a.json').write_text('{}')
+            with_stamp = todo.signature(paths)
+            self.assertNotEqual(with_stamp, empty)
+            ack.write_text('{}')
+            self.assertNotEqual(todo.signature(paths), with_stamp)
+
+    def test_watch_renders_once_then_again_only_after_a_change_and_survives_a_failing_render(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stamps = Path(directory) / 'applied'
+            stamps.mkdir()
+            shown, calls = [], []
+            def render_once():
+                calls.append(1)
+                if len(calls) == 3:
+                    raise SystemExit('state broke')
+                return f'render {len(calls)}'
+            def sleep(_):
+                if len(calls) == 1:
+                    (stamps / 'a.json').write_text('1')
+                if len(calls) == 2:
+                    (stamps / 'b.json').write_text('2')
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                todo.watch(render_once, [stamps], interval=0, rounds=5, clear=lambda: None, sleep=sleep)
+            lines = out.getvalue().splitlines()
+            self.assertEqual(len(calls), 3)  # unchanged rounds did not render again
+            self.assertEqual(lines[:2], ['render 1', 'render 2'])
+            self.assertIn('could not read the state: state broke', lines[2])
 
 
 if __name__ == '__main__':

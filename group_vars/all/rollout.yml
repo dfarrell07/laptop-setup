@@ -47,7 +47,7 @@ rollout_catalog:
             common/tasks/csb-report.yml]
     risk: low
     sudo: false
-    verify: [known-hosts-github]
+    verify: [known-hosts-github, ssh-auth-key-file]
   dotfiles:
     secrets: false
     desc: Shell, git (incl. commit signing), ssh client config, tmux and tool config
