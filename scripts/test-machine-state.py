@@ -374,6 +374,47 @@ class StateFileTests(unittest.TestCase):
             self.stamp()
         self.assertFalse(self.report(False, {'one': 'PASS'})['chunks'][0]['root_pending'])
 
+    def test_a_nosudo_apply_after_a_full_one_keeps_the_root_part_done(self):
+        """The auto-apply and agents apply with NOSUDO=1 and NOKEY=1; that must not mark the owner's full apply as pending."""
+        self.registry.write_text(self.registry.read_text().replace('risk: low,', 'risk: low, secrets: true,'))
+        self.commit()
+        self.stamp()
+        with mock.patch.dict(os.environ, NOSUDO='1', NOKEY='1'):
+            stamp = self.stamp()
+        self.assertTrue(stamp['last_success']['nosudo'])
+        self.assertFalse(stamp['last_root_success']['nosudo'])
+        self.assertFalse(stamp['last_key_success']['nokey'])
+        row = self.report(False, {'one': 'PASS'})['chunks'][0]
+        self.assertFalse(row['root_pending'])
+        self.assertFalse(row['secret_pending'])
+
+    def test_a_change_to_the_chunk_after_the_full_apply_makes_the_root_part_pending_again(self):
+        self.stamp()
+        with mock.patch.dict(os.environ, NOSUDO='1'):
+            self.stamp()
+        (self.root / 'owned').mkdir()
+        (self.root / 'owned/file.yml').write_text('x\n')
+        self.commit()
+        with mock.patch.dict(os.environ, NOSUDO='1'):
+            self.stamp()
+        self.assertTrue(self.report(False, {'one': 'PASS'})['chunks'][0]['root_pending'])
+        self.stamp()
+        self.assertFalse(self.report(False, {'one': 'PASS'})['chunks'][0]['root_pending'])
+
+    def test_a_failed_full_apply_does_not_count_and_old_stamps_are_read_by_their_flags(self):
+        with mock.patch.dict(os.environ, NOSUDO='1'):
+            self.stamp()
+        self.assertIsNone(self.stamp(rc=1)['last_root_success'])
+        stamp = self.stamp()
+        self.assertFalse(stamp['last_root_success']['nosudo'])
+        legacy = dict(stamp, last_success=dict(stamp['last_success'], nosudo=False))
+        for field in ('last_root_success', 'last_key_success'):
+            legacy.pop(field)
+        self.assertIs(state.capability_success(legacy, 'last_root_success'), legacy['last_success'])
+        legacy['last_success']['nosudo'] = True
+        self.assertIsNone(state.capability_success(legacy, 'last_root_success'))
+        self.assertIsNone(state.capability_success(None, 'last_root_success'))
+
     def test_empty_toolbox_lock_is_not_dirty(self):
         """The checkout guard allows Fedora's toolbox/migrate.lock, so it must not mark an apply dirty."""
         lock = self.root / 'toolbox/migrate.lock'
@@ -538,7 +579,7 @@ class StateFileTests(unittest.TestCase):
         state.write_stamps(self.root, self.directory, 'all', 0, [])
         for name in ['demo', 'other']:
             stamp = state.read_json(self.directory / f'applied/{name}.json')
-            self.assertEqual(set(stamp), {'schema', 'chunk', 'last_attempt', 'last_success'})
+            self.assertEqual(set(stamp), {'schema', 'chunk', 'last_attempt', 'last_success', 'last_root_success', 'last_key_success'})
             self.assertEqual((stamp['schema'], stamp['chunk']), (1, name))
             attempt = stamp['last_attempt']
             self.assertEqual(set(attempt), {'time', 'sha', 'host', 'os', 'dirty_tree', 'config_sha256',

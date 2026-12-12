@@ -2,7 +2,9 @@
 """Report machine state, read a saved summary, or record the outcome of a make target.
 
 Published stamp interface under ${XDG_STATE_HOME:-~/.local/state}/laptop-setup/applied/<chunk>.json:
-{"schema":1, "chunk":str, "last_success":STAMP|null, "last_attempt":STAMP}.
+{"schema":1, "chunk":str, "last_success":STAMP|null, "last_attempt":STAMP,
+ "last_root_success":STAMP|null, "last_key_success":STAMP|null}. The last two are the last whole-chunk success that did not
+skip the become (root) or secret (key) tasks; NOSUDO and NOKEY applies leave them alone. owner-todo reads them.
 STAMP = {"time":UTC YYYY-MM-DDTHH:MM:SSZ, "sha":str, "dirty_tree":bool, "host":str,
          "os":str, "config_sha256":str|null, "ansible_core":str|null, "target":str,
          "exit_code":int, "nosudo":bool, "nokey":bool, "covered":[str]}.
@@ -429,9 +431,9 @@ def write_stamps(root, directory, target, exit_code, names, wrapper_args=()):
         attempt['time'] = utc_now()
         for name in chunks:
             path = directory / 'applied' / (name + '.json')
+            old = read_json(path) or {}
             success = attempt
             if exit_code or name not in whole:
-                old = read_json(path) or {}
                 success = old.get('last_success')
                 if success and 'schema' not in old:
                     # Before schema 1 the only provable covered chunk was the file's own.
@@ -439,7 +441,39 @@ def write_stamps(root, directory, target, exit_code, names, wrapper_args=()):
                     success['covered'] = [name]
                     success['time'] = success['time'].replace('+00:00', 'Z')
             stamp = dict(schema=1, chunk=name, last_attempt=attempt, last_success=success)
+            # A NOSUDO or NOKEY apply must not erase the last apply that ran the root or secret tasks.
+            full = success is attempt
+            for field, skipped_part in (('last_root_success', attempt['nosudo']), ('last_key_success', attempt['nokey'])):
+                kept = old.get(field) or capability_success(old, field)
+                stamp[field] = success if full and not skipped_part else kept
             atomic_write(path, json.dumps(stamp, indent=2) + '\n')
+
+
+def capability_success(stamp, field):
+    """The last apply that ran the root (last_root_success) or secret (last_key_success) tasks. Stamps from before the
+    fields existed only have last_success, which counts when it skipped neither."""
+    if not stamp:
+        return None
+    if field in stamp:
+        return stamp[field]
+    success = stamp.get('last_success')
+    skipped = 'nosudo' if field == 'last_root_success' else 'nokey'
+    return success if success and not success.get(skipped, False) else None
+
+
+def pending_part(root, config_sha, entry, stamp, field, wanted):
+    """Whether the root (or key) part of a chunk still needs the owner: the chunk has one, some apply succeeded here,
+    and none that ran that part is current (the chunk's files or the config changed since it)."""
+    if not wanted or not stamp or not stamp.get('last_success'):
+        return False
+    done = capability_success(stamp, field)
+    if done is None:
+        return True
+    if config_sha != done['config_sha256'] or not known_commit(root, done['sha']):
+        return True
+    paths = chunk_paths(entry)
+    return bool(git(root, 'diff', '--name-only', '--no-renames', '--no-ext-diff', '--no-textconv', '-z', done['sha'],
+                    '--', *paths).stdout)
 
 
 def drift(root, current_head, config_sha, entry, stamp):
@@ -675,10 +709,12 @@ def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick)
             if notes:
                 evidence = '. '.join([evidence, *notes])
             success = stamp and stamp['last_success']
-            pending = bool(state != 'N/A' and success and success['nosudo'] and rollout.needs_sudo(entry, linux))
+            pending = state != 'N/A' and pending_part(root, digest, entry, stamp, 'last_root_success',
+                                                      rollout.needs_sudo(entry, linux))
             if pending:
                 evidence += '. root tasks pending (applied with NOSUDO=1)'
-            secret_pending = bool(state != 'N/A' and success and success.get('nokey', False) and entry.get('secrets', False))
+            secret_pending = state != 'N/A' and pending_part(root, digest, entry, stamp, 'last_key_success',
+                                                             entry.get('secrets', False))
             if secret_pending:
                 evidence += '. secret tasks pending (applied with NOKEY=1)'
         rows.append(dict(name=name, state=state, evidence=evidence, next=command, checked_at=checked_at,
