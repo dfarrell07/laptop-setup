@@ -39,10 +39,13 @@ def load_rollout():
     return module
 
 
-def live_state(fast=False):
+def live_state(fast=False, seconds=900):
     mode = '--quick' if fast else '--owner'  # --quick reads the cached smoke run: instant, possibly stale
-    out = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/machine-state.py'), 'report', mode, '--json'],
-                         capture_output=True, text=True, timeout=900)
+    try:
+        out = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/machine-state.py'), 'report', mode, '--json']
+                             + (['--no-save'] if fast else []), capture_output=True, text=True, timeout=seconds)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f'owner-todo: machine-state took over {seconds} s')
     if out.returncode or not out.stdout.strip():
         raise SystemExit(f'owner-todo: machine-state failed: {out.stderr.strip()[:200]}')
     return json.loads(out.stdout)
@@ -402,7 +405,8 @@ def brief(result):
 
 
 def signature_paths(ack_path):
-    return [Path.home() / '.local/state/laptop-setup/applied', Path(ack_path)]
+    state = Path.home() / '.local/state/laptop-setup'
+    return [state / 'applied', state / 'smoke.json', Path(ack_path)]
 
 
 def signature(paths):
@@ -478,7 +482,7 @@ def main(argv=None):
     seconds = 20 if args.brief or args.watch else 180
 
     def compute():
-        state = json.loads(Path(args.state).read_text()) if args.state else live_state(fast)
+        state = json.loads(Path(args.state).read_text()) if args.state else live_state(fast, 30 if fast else 900)
         logins = json.loads(Path(args.logins).read_text()) if args.logins else live_logins(seconds)
         return build(state, logins, catalog, enabled, rollout, live=not fast, actions=actions, acks=load_acks(ack_path))
 

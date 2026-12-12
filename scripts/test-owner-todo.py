@@ -417,6 +417,28 @@ class EpilogueTests(unittest.TestCase):
         waiting = {'items': [{'name': 'a', 'command': 'x', 'blocked_by': ['b']}, {'name': 'b', 'command': 'y', 'blocked_by': ['a']}]}
         self.assertIn('2 steps. Next: see make owner-todo', todo.brief(waiting))
 
+    def test_quick_reads_never_replace_the_saved_state_and_are_time_boxed(self):
+        calls = []
+
+        def fake(cmd, **kwargs):
+            calls.append((cmd, kwargs))
+            return subprocess.CompletedProcess(cmd, 0, stdout='{}', stderr='')
+        with mock.patch.object(todo.subprocess, 'run', fake):
+            todo.live_state(True, 30)
+            todo.live_state(False)
+        self.assertIn('--no-save', calls[0][0])
+        self.assertEqual(calls[0][1]['timeout'], 30)
+        self.assertNotIn('--no-save', calls[1][0])
+
+        def slow(cmd, **kwargs):
+            raise subprocess.TimeoutExpired(cmd, 30)
+        with mock.patch.object(todo.subprocess, 'run', slow), self.assertRaises(SystemExit):
+            todo.live_state(True, 30)
+
+    def test_watch_also_redraws_after_a_smoke_run(self):
+        paths = [str(p) for p in todo.signature_paths('/x/ack.json')]
+        self.assertTrue(any(p.endswith('laptop-setup/smoke.json') for p in paths), paths)
+
     def test_brief_prints_nothing_when_it_cannot_read_the_state_and_exits_0(self):
         with tempfile.TemporaryDirectory() as directory:
             bad = Path(directory) / 'state.json'

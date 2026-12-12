@@ -2010,17 +2010,20 @@ unset _kh_github
 fi
 unset _kh
 
-# ssh-auth-key-file: the ssh_client secret task writes the vault's hardware-key handle and its public key. Only the public
-# key is read (the private file is checked for its mode, never opened); a missing file means that task has not run here.
+# ssh-auth-key-file: the ssh_client secret task writes the vault's auth key handle (and its public half when the vault has one).
+# The private file is only stat'ed, never opened. Basename fixed like the signing key's; a vault without the key keeps this WARN
+# (sshd takes only ed25519/sk keys, so the owner needs the key in the vault before any chunk).
 _hk=${SMOKE_SSH_AUTH_KEY:-$HOME/.ssh/id_ed25519_sk}
+# shellcheck disable=SC2088  # a literal ~ for display
+case $_hk in "$HOME"/*) _hkd="~/${_hk#"$HOME"/}";; *) _hkd=$_hk;; esac
 if [[ ! -f "$_hk" ]]; then
-  record "ssh-auth-key-file" "WARN" "no ${_hk/#$HOME/\~}: touch your YubiKey and run make apply CHUNK=ssh_client (make ssh-keys makes a new key)"
-elif ! grep -qE '^sk-ssh-ed25519@openssh.com ' "$_hk.pub" 2>/dev/null; then
-  record "ssh-auth-key-file" "WARN" "${_hk/#$HOME/\~}.pub is missing or not an sk-ssh-ed25519 key: run make apply CHUNK=ssh_client"
+  record "ssh-auth-key-file" "WARN" "no $_hkd: touch your YubiKey and run make apply CHUNK=ssh_client (make ssh-keys makes a new key)"
+elif [[ -f "$_hk.pub" ]] && ! grep -qE '^(sk-)?(ssh-ed25519|ecdsa-sha2-nistp256)(@openssh\.com)? ' "$_hk.pub" 2>/dev/null; then
+  record "ssh-auth-key-file" "WARN" "$_hkd.pub is not an ed25519/sk public key: run make apply CHUNK=ssh_client"
 elif [[ "$(stat -c '%a' "$_hk" 2>/dev/null || stat -f '%Lp' "$_hk" 2>/dev/null)" != "600" ]]; then
-  record "ssh-auth-key-file" "WARN" "${_hk/#$HOME/\~} is not mode 600: chmod 600 it, or run make apply CHUNK=ssh_client"
+  record "ssh-auth-key-file" "WARN" "$_hkd is not mode 600: chmod 600 it, or run make apply CHUNK=ssh_client"
 else record "ssh-auth-key-file" "PASS"; fi
-unset _hk
+unset _hk _hkd
 
 homedir_perms=$(stat -c '%a' "$HOME" 2>/dev/null || stat -f '%Lp' "$HOME" 2>/dev/null || echo "?")
 # CIS intent: home dir should be no MORE permissive than 750 (group has no write, others=0)

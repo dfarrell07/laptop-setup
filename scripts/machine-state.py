@@ -861,7 +861,7 @@ def markdown(report):
     return '\n'.join(lines)
 
 
-def report(root, directory, quick, owner=False):
+def report(root, directory, quick, owner=False, save=True):
     digest = config_hash(root)
     catalog, enabled = selection(root)
     repo = repo_info(root)
@@ -875,7 +875,7 @@ def report(root, directory, quick, owner=False):
                   counts={s: counts[s] for s in STATES}, chunks=rows)
     if owner:
         result['smoke_failed'] = bool(smoke['smoke'].get('failed'))
-    if not owner:  # the owner view covers only some chunks: it must not replace the saved whole-machine state
+    if save and not owner:  # the owner view covers only some chunks: it must not replace the saved whole-machine state
         with locked_directory(directory):
             atomic_write(directory / 'state.md', markdown(result))
             atomic_write(directory / 'state.json', json.dumps(result, indent=2) + '\n')
@@ -903,6 +903,7 @@ def main(argv=None):
     cmd.add_argument('--json', action='store_true')
     cmd.add_argument('--quick', action='store_true')
     cmd.add_argument('--owner', action='store_true', help='fresh checks for the chunks that need root or the key (owner-todo)')
+    cmd.add_argument('--no-save', action='store_true', help='do not replace the saved state (a quick read for a prompt or a bar)')
     commands.add_parser('summary')
     cmd = commands.add_parser('stamp')
     cmd.add_argument('--target', required=True)
@@ -925,7 +926,7 @@ def main(argv=None):
         elif args.command == 'stamp':
             write_stamps(ROOT, directory, args.target, args.exit_code, args.chunks, args.wrapper_args)
         else:
-            result = report(ROOT, directory, args.quick, args.owner)
+            result = report(ROOT, directory, args.quick, args.owner, not args.no_save)
             if args.json:
                 print(json.dumps(result, indent=2))
             else:
