@@ -45,7 +45,7 @@ class AgentDeferredTests(unittest.TestCase):
         self.assertEqual(len(rows[0].split(' | ')), 4)
 
     def test_a_malformed_pr_is_refused(self):
-        for bad in ('87', 'repo#87', 'a/b', 'a/b#x', 'a/b#1 | c'):
+        for bad in ('87', 'repo#87', 'a/b', 'a/b#x', 'a/b#1 | c', 'a/b#1\n', 'https://github.com/a/b/pull/1'):
             out = self.run_it('add', bad, 'change', 'where')
             self.assertEqual(out.returncode, 2, bad)
         self.assertFalse(self.file.exists())
@@ -67,6 +67,18 @@ class AgentDeferredTests(unittest.TestCase):
         self.run_it('add', 'a/b#12', 'x', 'y')
         self.assertEqual(self.run_it('done', 'a/b#1').returncode, 1)
         self.assertEqual(len(self.file.read_text().splitlines()), 1)
+
+    def test_done_text_matches_the_change_only_and_never_empty(self):
+        self.run_it('add', PR, 'comment-only fix', 'branch evpn-x on the Mac')
+        self.run_it('add', PR, 'rename flag', 'branch evpn-y')
+        for text in ('Mac', '2026', ' '):
+            self.assertNotEqual(self.run_it('done', PR, text).returncode, 0, text)
+        self.assertEqual(len(self.file.read_text().splitlines()), 2)
+        self.assertEqual(self.run_it('done', PR, 'comment-only').stdout, 'removed 1\n')
+
+    def test_the_pr_is_case_insensitive(self):
+        self.run_it('add', 'Dfarrell07/Evpn#1', 'x', 'y')
+        self.assertEqual(self.run_it('done', 'dfarrell07/EVPN#1').stdout, 'removed 1\n')
 
     def test_parallel_adds_all_land(self):
         with ThreadPoolExecutor(8) as pool:
