@@ -188,6 +188,19 @@
       changed_when: false
       when: desktop_terminal == 'ghostty'
 
+    - name: Read the installed Ghostty version
+      ansible.builtin.command: /usr/bin/plutil -extract CFBundleShortVersionString raw /Applications/Ghostty.app/Contents/Info.plist
+      register: verify_ghostty_version
+      changed_when: false
+      when: desktop_terminal == 'ghostty'
+
+    - name: Assert Ghostty is at least packages_ghostty_min_version
+      ansible.builtin.assert:
+        that: verify_ghostty_version.stdout | trim is version(verify_package_defaults.packages_ghostty_min_version, '>=')
+        fail_msg: "Ghostty {{ verify_ghostty_version.stdout | trim }} is below {{ verify_package_defaults.packages_ghostty_min_version }}"
+        quiet: true
+      when: desktop_terminal == 'ghostty'
+
     - name: Read macOS user defaults set by the desktop role
       ansible.builtin.command:
         argv: [defaults, read, "{{ item.domain }}", "{{ item.key }}"]

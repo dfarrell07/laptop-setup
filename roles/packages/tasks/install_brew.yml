@@ -96,6 +96,74 @@
           Homebrew cask installation failed: {{ ansible_failed_result.msg | default('unknown error') }}.
           Check network connectivity and cask names, then re-run provisioning.
 
+- name: Ghostty on macOS at least {{ packages_ghostty_min_version }}
+  when:
+    - is_macos
+    - desktop_terminal | default('ghostty') == 'ghostty'
+  block:
+    - name: Read the installed Ghostty version
+      ansible.builtin.command: /usr/bin/plutil -extract CFBundleShortVersionString raw /Applications/Ghostty.app/Contents/Info.plist
+      register: _packages_ghostty_version
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Look for a running Ghostty
+      # the cask upgrade quits the app: every Ghostty window, the one running this play and agents' viewers included
+      ansible.builtin.command: /usr/bin/pgrep -xq ghostty
+      register: _packages_ghostty_running
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Set whether Ghostty is below its minimum version
+      ansible.builtin.set_fact:
+        _packages_ghostty_old: >-
+          {{ _packages_ghostty_version.rc != 0
+             or _packages_ghostty_version.stdout | trim is version(packages_ghostty_min_version, '<') }}
+
+    - name: Upgrade Ghostty below its minimum version (not running)
+      community.general.homebrew_cask:
+        name: ghostty
+        state: upgraded
+        greedy: true  # the cask auto-updates (Sparkle), which brew skips without greedy
+      when: _packages_ghostty_old | bool and _packages_ghostty_running.rc != 0
+      register: _packages_ghostty_upgrade
+      retries: 2
+      delay: 15
+      until: _packages_ghostty_upgrade is succeeded
+
+    - name: Warn that a running Ghostty is below its minimum version
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: Ghostty ({{ _packages_ghostty_version.stdout | trim if _packages_ghostty_version.rc == 0
+                               else 'no version readable at /Applications/Ghostty.app' }}) is below the minimum
+          {{ packages_ghostty_min_version }} (the release with the last published security fix) and is running, so it
+          was not upgraded: an upgrade quits every Ghostty window. Use Ghostty's own Check for Updates, or quit it and
+          run `brew upgrade --cask --greedy ghostty`.
+      when: _packages_ghostty_old | bool and _packages_ghostty_running.rc == 0
+
+    - name: Read the Ghostty version again after the upgrade
+      ansible.builtin.command: /usr/bin/plutil -extract CFBundleShortVersionString raw /Applications/Ghostty.app/Contents/Info.plist
+      register: _packages_ghostty_version_after
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: _packages_ghostty_upgrade is not skipped and not ansible_check_mode
+
+    - name: Assert the upgraded Ghostty is at least {{ packages_ghostty_min_version }}
+      ansible.builtin.assert:
+        that:
+          - _packages_ghostty_version_after.rc == 0
+          - _packages_ghostty_version_after.stdout | trim is version(packages_ghostty_min_version, '>=')
+        fail_msg: >-
+          {{ ('Ghostty is ' ~ (_packages_ghostty_version_after.stdout | trim))
+             if _packages_ghostty_version_after.rc == 0 else 'Ghostty was not found at /Applications/Ghostty.app' }}
+          after the upgrade; the minimum is {{ packages_ghostty_min_version }} (packages_ghostty_min_version, the
+          release with the last published security fix). Run `brew upgrade --cask --greedy ghostty`, then re-run.
+        quiet: true
+      when: _packages_ghostty_upgrade is not skipped and not ansible_check_mode
+
 - name: AeroSpace window manager present at {{ packages_aerospace_version }}
   # Downloads the upstream GitHub Release zip and verifies against packages_aerospace_sha256,
   # an independent integrity anchor in our own repo. This eliminates the supply chain risk

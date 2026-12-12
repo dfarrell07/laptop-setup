@@ -11,9 +11,12 @@ desktop_agent_layout_defaults:
   follow: true
   open_shells: true
   open_started: true
-  # macOS: Terminal.app, whatever desktop_terminal says (`open -na` gives Ghostty and Alacritty one app instance each)
+  # macOS: desktop_terminal (Ghostty) when it is Ghostty or Terminal.app. Ghostty sizes to the exact pixel, so a tiled
+  # window fills its AeroSpace tile (Terminal.app snaps to whole cells and shows desktop at the edges), and it opens
+  # through open(1), not AppleScript; the cost is one app instance per window (`open -na`).
   terminal: >-
-    {{ 'terminal' if is_macos else desktop_terminal if desktop_terminal in ['alacritty', 'foot'] else 'alacritty' }}
+    {{ (desktop_terminal if desktop_terminal in ['ghostty', 'terminal'] else 'terminal') if is_macos
+       else desktop_terminal if desktop_terminal in ['alacritty', 'foot'] else 'alacritty' }}
 
 desktop_alacritty_font_family: DejaVu Sans Mono
 desktop_alacritty_font_size: 9.0

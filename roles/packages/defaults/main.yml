@@ -441,6 +441,10 @@ packages_brew_autoupdate_interval: 86400  # seconds per metadata refresh; 0 disa
 # Alacritty's cask is disabled by Homebrew Gatekeeper policy; do not bypass it.
 # font-dejavu: the Linux terminal font (desktop_alacritty_font_family), so Ghostty matches Alacritty.
 packages_brew_cask: "{{ ['font-dejavu'] + (['ghostty'] if desktop_terminal | default('ghostty') == 'ghostty' else []) }}"
+# The terminal sees everything typed, secrets included: no Ghostty older than the release with the last published
+# security fix (1.4.0, 2026-10-27: OSC 8 and link command execution, paste-protection bypasses). Ghostty updates
+# itself (Sparkle); an older install is upgraded through its cask. Raise it with each new advisory's fixed release.
+packages_ghostty_min_version: "1.4.0"
 
 packages_brew_cask_work:
   - google-chrome
