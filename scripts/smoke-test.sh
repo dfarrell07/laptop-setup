@@ -2359,12 +2359,18 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
       ! "${_mgr_tmux[@]}" tmux -L agent-getty-claude-manager -f /dev/null has-session -t =getty-claude-manager 2>/dev/null; then
       _mgr_bad+=("the manager's pane is not running (agent-getty attach claude-manager)")
     else
-      _mgr_badge=$("${_mgr_tmux[@]}" tmux -L agent-getty-claude-manager -f /dev/null capture-pane -p -t =getty-claude-manager: \
-        2>/dev/null | { grep -oE '/rc( [[:alpha:]]+)?' || true; } | awk '
+      # The badge is in the start-up header, which scrolls off the screen once the conversation grows: no header on the
+      # screen means the badge cannot be read, which is not a failure ("none" is for a header that shows no /rc).
+      _mgr_screen=$("${_mgr_tmux[@]}" tmux -L agent-getty-claude-manager -f /dev/null capture-pane -p -t =getty-claude-manager: \
+        2>/dev/null || true)
+      _mgr_badge=$({ grep -oE '/rc( [[:alpha:]]+)?' <<< "$_mgr_screen" || true; } | awk '
           $2 == "failed" { f = 1; next }
           $2 == "connecting" || $2 == "reconnecting" { c[$2] = 1; next }
           { ok = 1 }
           END { print ok ? "ok" : c["reconnecting"] ? "reconnecting" : c["connecting"] ? "connecting" : f ? "failed" : "none" }')
+      if [[ "$_mgr_badge" == none ]] && ! grep -qE 'Claude Code v[0-9]' <<< "$_mgr_screen"; then
+        _mgr_badge=ok  # header scrolled off: nothing on screen says it is down
+      fi
       _mgr_born=$("${_mgr_tmux[@]}" tmux -L agent-getty-claude-manager -f /dev/null display-message -p \
         -t =getty-claude-manager: '#{session_created}' 2>/dev/null || true)
       [[ "$_mgr_born" =~ ^[0-9]+$ ]] || _mgr_born=0
@@ -2387,7 +2393,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     if (( ${#_mgr_bad[@]} )); then record "agent-manager" "WARN" "$(IFS=';'; echo "${_mgr_bad[*]}")"
     else record "agent-manager" "PASS"; fi
   fi
-  unset _mgr_bad _mgr_tmux _mgr_sums _mgr_badge _mgr_born _mgr_seen
+  unset _mgr_bad _mgr_tmux _mgr_sums _mgr_badge _mgr_screen _mgr_born _mgr_seen
 fi
 unset _getty_bad _getty_n _gp _getty_tmux _getty_pairs _getty_st _getty_off _getty_logs
 # agent-start (docs/agent-start.md; the baseline names it): deployed and runs. User scope on this host only, and only
