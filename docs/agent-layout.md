@@ -210,7 +210,7 @@ desktop_agent_layout:
   follow: true                    # focus follows a moved agent that had focus
   open_shells: true               # a plain terminal per new project workspace
   open_started: true              # a viewer per new agent-start session
-  terminal: alacritty             # alacritty or foot; macOS: terminal (default), ghostty or alacritty
+  terminal: alacritty             # alacritty or foot; macOS: ghostty (default), terminal or alacritty
   outputs: {3: HDMI-A-1}          # workspace number -> output; filled from desktop_sway_workspace_outputs
 ```
 
@@ -238,8 +238,8 @@ agent-layout starts no sessions; it has two commands besides `check-config`:
   folder, which is the agent's while it runs in front), with busy or idle from `claude agents --json`. `(open)` marks a
   session a terminal on this screen is attached to (a client under sshd or mosh does not count). Other tmux servers,
   such as agent-getty's `-L` sockets, are not read.
-- `agent-layout show <project>` (a project here, not a session): one window of the layout's terminal (Terminal.app
-  unless `terminal` says ghostty or alacritty) per agent session of the project, attached with
+- `agent-layout show <project>` (a project here, not a session): one window of the layout's terminal (Ghostty when
+  `desktop_terminal` is ghostty, Terminal.app otherwise; `terminal` can also say alacritty) per agent session of the project, attached with
   `tmux attach-session -t =<name>` (agent-start sessions: `agent-start attach <name>`) and titled `agent: <name>`.
   With AeroSpace installed and a pinned `workspace` for the project, each new window moves to that workspace;
   otherwise it opens where macOS puts it. A session already open in a local terminal is named, not opened again.

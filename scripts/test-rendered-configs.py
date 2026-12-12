@@ -70,6 +70,10 @@ CASES = {
                                            {'workspace': 6, 'output': 'Dell U2720Q'}, {'workspace': 7, 'output': 'eDP-1.2'}]}),
     'agent_layout_config_macos': ('roles/desktop/templates/agent-layout-config.json.j2', {
         'is_macos': True, 'desktop_terminal': 'terminal'}),
+    'agent_layout_config_macos_ghostty': ('roles/desktop/templates/agent-layout-config.json.j2', {
+        'is_macos': True, 'desktop_terminal': 'ghostty'}),
+    'agent_layout_config_macos_alacritty': ('roles/desktop/templates/agent-layout-config.json.j2', {
+        'is_macos': True, 'desktop_terminal': 'alacritty'}),
     'sway_pixel': ('roles/desktop/templates/sway.config.j2', {'desktop_wm_titlebars': False}),
     'i3_pixel': ('roles/desktop/templates/i3.config.j2', {'desktop_wm_titlebars': False}),
     'tmux': ('roles/dotfiles/templates/tmux.conf.j2', {}),
@@ -237,6 +241,9 @@ class RenderedConfigTests(unittest.TestCase):
         # numbered workspace rules carry over, so N:project workspaces follow them; named or out-of-range ones do not
         self.assertEqual(json.loads(self.read('agent_layout_config_outputs'))['outputs'], {'3': 'HDMI-A-1', '5': 'DP-2'})
         self.assertEqual(json.loads(self.read('agent_layout_config_macos'))['terminal'], 'terminal')  # Terminal.app
+        # Ghostty fills its tile to the pixel; Alacritty's cask is disabled on macOS, so Terminal.app stands in
+        self.assertEqual(json.loads(self.read('agent_layout_config_macos_ghostty'))['terminal'], 'ghostty')
+        self.assertEqual(json.loads(self.read('agent_layout_config_macos_alacritty'))['terminal'], 'terminal')
         for wm in ('sway', 'i3'):
             enabled, disabled = self.read(wm), self.read(wm + '_agent_layout_off')
             self.assertIn('/.local/bin/agent-layout daemon --replace', enabled)
