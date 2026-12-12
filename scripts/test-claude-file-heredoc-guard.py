@@ -244,7 +244,13 @@ class FileHeredocGuardTests(unittest.TestCase):
                  ('osascript', "osascript -l JavaScript -e 'Application(\"Safari\").windows()'"),
                  ('literal absolute', 'rm -rf "$D"'), ('literal absolute', 'rm -f $(ls)'),
                  ('literal absolute', 'cd x; rm -rf $W/out'), ('literal absolute', 'bash -c "rm -rf $W"'),
-                 ('literal absolute', "sh -c 'cd x; rm -rf $W'")]
+                 ('literal absolute', "sh -c 'cd x; rm -rf $W'"),
+                 ('literal absolute', 'bash -lc "rm -rf $W"'), ('literal absolute', "sh -ec 'rm -rf $W'"),
+                 ('literal absolute', 'sudo -n rm -rf $W'), ('literal absolute', 'sudo -u root rm $W'),
+                 ('literal absolute', 'sudo bash -c "rm -rf $W"'), ('literal absolute', 'env X=1 rm -f "$W"'),
+                 ('sfltool', 'sudo -n sfltool dumpbtm'),
+                 ('osascript', "osascript <<EOF\ntell application \"Finder\" to activate\nEOF"),
+                 ('osascript', "osascript -l JavaScript <<'EOF'\nApplication('Safari').windows()\nEOF")]
         for says, command in cases:
             with self.subTest(command=command[:40]):
                 self.assertEqual(decide(command, says=says), 'deny')
@@ -252,7 +258,12 @@ class FileHeredocGuardTests(unittest.TestCase):
     def test_other_uses_of_those_commands_pass(self):
         for command in ['echo sfltool', 'man sfltool', "osascript -e 'display notification \"done\"'",
                         'rm -rf /home/u/tmp/t/a', 'rm -f result.txt', 'bash -c "echo $HOME"', 'bash -c "rm -rf /a/b"',
-                        'echo rm $x', 'ls $HOME', "grep 'tell application' notes.md"]:
+                        'echo rm $x', 'ls $HOME', "grep 'tell application' notes.md",
+                        'rm -f /home/u/a  # then $HOME', 'rm /a # $x', 'env X=$Y rm /a', 'sudo -n rm -f /a',
+                        'bash -o pipefail -c "echo $HOME"', 'bash script.sh $X', 'sh -c "rm -rf /a; echo $x"',
+                        "osascript -l JavaScript -e 'var a = Application.currentApplication(); "
+                        "a.includeStandardAdditions = true; a.displayNotification(\"x\")'",
+                        "osascript <<EOF\ndisplay notification \"done\"\nEOF"]:
             with self.subTest(command=command[:40]):
                 self.assertEqual(decide(command), 'pass')
 
