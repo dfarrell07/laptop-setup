@@ -256,12 +256,29 @@ for line in (run(["ps", "-axww", "-o", "pid=,ppid=,tty=,etime=,command="]) or ""
         procs.append(fields)
 
 # the program is the start of the command: claude (by name or path), a versions/ binary, the Desktop app copy, or node running claude
-claude_process = re.compile(r"(\S*/)?claude( |$)|/.*/claude/versions/[^/ ]+( |$)|/.*/claude-code/[^/]+/[^/]+/claude|(\S*/)?node \S*/claude( |$)")
-other_process = re.compile(r"(?:(?:\S*/)?node )?(?:\S*/)?(codex|agy)(?:\.js)?(?: +(\S+))?")
+claude_process = re.compile(r"(\S*/)?claude( |$)|/\S*/claude/versions/[^/ ]+( |$)"
+                            r"|/(?:[^/ ]+(?: [^/ -][^/ ]*)?/)*claude-code/[^/ ]+/(?:[^/ ]+/)*claude( |$)|(\S*/)?node \S*/claude( |$)")
+other_process = re.compile(r"(?:(?:\S*/)?node )?(?:\S*/)?(codex|agy)(?:\.js)?(?= |$)(.*)")
 servers = {"remote-control", "exec", "app-server", "mcp", "mcp-server", "serve", "login", "logout"}
+# sessions of agent-start run in its own tmux server: they are in its table already
+panes = {p.strip() for p in (run(["tmux", "-S", os.path.join(home, ".local/state/agent-start/tmux.sock"), "list-panes", "-a",
+                                  "-F", "#{pane_pid}"]) or "").splitlines()}
+parent = {fields[0]: fields[1] for fields in procs}
+
+
+def under_pane(pid):
+    for _ in range(40):
+        if pid in panes:
+            return True
+        pid = parent.get(pid, "")
+        if not pid.isdigit() or pid == "0":
+            return False
+    return False
+
+
 homes = [os.path.join(home, ".claude")]
 candidates, headless = [], 0
-for pid, _ppid, tty, elapsed, command in procs:
+for pid, ppid, tty, elapsed, command in procs:
     command = command.lstrip()
     if claude_process.match(command):
         homes.append(env_value(pid, "CLAUDE_CONFIG_DIR") or "")
@@ -269,14 +286,17 @@ for pid, _ppid, tty, elapsed, command in procs:
     found = other_process.match(command)
     if not found:
         continue
-    sub = found.group(2) or ""
+    words = set(found.group(2).split()[:4])  # a subcommand may follow a flag or two
     if tty in ("?", "??", "-"):
-        if sub not in servers - {"exec"}:
+        if not words & (servers - {"exec"}):
             headless += 1  # a delegate run or another unattended one: not a session someone works in
         continue
-    if sub in servers:
+    if words & servers or under_pane(pid):
         continue
-    candidates.append((pid, found.group(1), command, seconds(elapsed)))
+    candidates.append((pid, found.group(1), command, seconds(elapsed), ppid))
+# the npm install of codex is a node script that runs the native program on the same terminal: list the one that works
+wrapper = {c[4] for c in candidates}
+candidates = [c for c in candidates if c[0] not in wrapper]
 
 env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}
 rows, failed, seen_homes, seen_pids = [], [], set(), set()
@@ -295,7 +315,7 @@ for h in homes:
         continue
     for entry in data:
         if not isinstance(entry, dict) or entry.get("kind") != "interactive" or entry.get("name") in started \
-                or entry.get("pid") in seen_pids:
+                or not isinstance(entry.get("pid"), int) or entry.get("pid") in seen_pids:
             continue
         seen_pids.add(entry.get("pid"))
         begun = entry.get("startedAt")
@@ -310,7 +330,7 @@ first = cpu_seconds([c[0] for c in candidates]) if candidates else {}
 if candidates:
     time.sleep(1)
 second = cpu_seconds([c[0] for c in candidates]) if candidates else {}
-for pid, tool, command, age in candidates:
+for pid, tool, command, age, _ppid in candidates:
     if tool == "codex":
         account = os.path.basename((env_value(pid, "CODEX_HOME") or "").rstrip("/")) or ".codex"
     else:
