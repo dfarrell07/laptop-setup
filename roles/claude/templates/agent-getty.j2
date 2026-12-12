@@ -46,6 +46,16 @@ POLL=${AGENT_GETTY_POLL:-15}
 # The daemon's own output (e.g. "not logged in"), kept after its pane is gone
 case $(uname -s) in Darwin) LOGDIR=$HOME/Library/Logs ;; *) LOGDIR=${XDG_STATE_HOME:-$HOME/.local/state}/agent-getty ;; esac
 umask 077 # the logs can hold session URLs
+# The daemon and its sessions (not this script) run under 022 where no one else can enter the home directory, as the shells
+# under ~/src do (zshrc.j2): sessions write shared worktrees that peers and container builds must read. macOS homes are
+# 755, so 077 stays there
+agent_umask() {
+	local perms owner group _
+	read -r perms _ owner group _ < <(ls -ld "$HOME") || return 0
+	case ${perms:7:3} in ---) ;; *) return 0 ;; esac
+	case ${perms:4:3} in ---) ;; *) [ "$group" = "$owner" ] || return 0 ;; esac
+	umask 022
+}
 TMUX_BIN=${AGENT_GETTY_TMUX:-tmux}
 # pipe-pane copies every redraw of the daemon's status line (48 MB in 26 h for one pair), so past LOG_MAX bytes the
 # log moves to <log>.1 (replacing the one before), checked at start and at each poll
@@ -587,7 +597,7 @@ run() {
 	RUNDIR=$DIR
 	command_for "$PAIR"
 	trap stop TERM INT HUP # before starting: a stop during start-up must not leave the daemon behind
-	local started=$SECONDS off=-1 ino='' checked=0
+	local started=$SECONDS off=-1 ino='' checked=0 oldmask
 	if ! alive; then
 		case $PAIR in codex-*)
 			codex_api_key_login && unavailable "Codex is signed in with an API key; Remote Control needs a ChatGPT sign-in (codex login)" ;;
@@ -603,8 +613,12 @@ run() {
 		touch "$(log_file)" && ino=$(inode "$(log_file)")
 		# The pane waits for one Enter, sent once its output is piped to the log, so even a daemon that prints one
 		# error and exits at once leaves it in the log
+		# the tmux server, and so the daemon and the sessions it starts, run under agent_umask; this script keeps 077
+		oldmask=$(umask)
+		agent_umask
 		t new-session -d -s "getty-$PAIR" -x 200 -y 50 -c "$RUNDIR" -- sh -c 'read -r _; exec "$@"' sh "${CMD[@]}" ||
-			die "could not start getty-$PAIR"
+			{ umask "$oldmask"; die "could not start getty-$PAIR"; }
+		umask "$oldmask"
 		pipe_log
 		case $PAIR in claude-manager) ;; claude-*) note_claude ;; esac
 		t send-keys -t "=getty-$PAIR:" Enter

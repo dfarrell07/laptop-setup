@@ -64,6 +64,16 @@ agy:RESOURCE_EXHAUSTED
 agy:exhausted your capacity"
 umask 077
 
+# The harness (not this script) runs under 022 where no one else can enter the home directory, as the shells under ~/src
+# do (zshrc.j2): agents write shared worktrees that peers and container builds must read. macOS homes are 755, so 077 stays
+agent_umask() {
+	local perms owner group _
+	read -r perms _ owner group _ < <(ls -ld "$HOME") || return 0
+	case ${perms:7:3} in ---) ;; *) return 0 ;; esac
+	case ${perms:4:3} in ---) ;; *) [ "$group" = "$owner" ] || return 0 ;; esac
+	umask 022
+}
+
 usage() {
 	cat <<'EOF'
 usage: agent-start run --pair HARNESS/ACCOUNT --group work|personal|auto --dir D --name N --prompt-file F
@@ -806,7 +816,7 @@ exec_session() {
 # In the session's clean environment: check the request again from the verified state, read the prompt file, run the
 # harness with it as the first message, and record how the harness ended and its last screen
 launch() {
-	local sdir=$1 pair prompt text footer report session rc chrome model
+	local sdir=$1 pair prompt text footer report session rc chrome model oldmask
 	valid_sdir "$sdir" || die "refused: $sdir is not a state directory agent-start made"
 	[ ! -e "$sdir/launched" ] || die "refused: $sdir was launched already"
 	LAUNCH_ERR=$sdir/error
@@ -855,6 +865,8 @@ $text
 $footer"
 	: > "$sdir/launched"
 	LAUNCH_ERR=''
+	oldmask=$(umask)
+	agent_umask
 	# shellcheck disable=SC2086 # MODEARGS: fixed words
 	case $HARNESS in
 	claude) claude $MODEARGS ${model:+--model "$model"} $chrome --name "$session" "$text" ;;
@@ -863,6 +875,7 @@ $footer"
 	agy) PATH="$NOBROWSER:$PATH" BROWSER="$NOBROWSER/xdg-open" DISPLAY='' WAYLAND_DISPLAY='' agy $MODEARGS -i "$text" ;;
 	esac
 	rc=$?
+	umask "$oldmask"
 	t capture-pane -p -t "=$session:" 2>/dev/null | tail -n 50 | cut -c 1-300 > "$sdir/screen.log"
 	echo "$rc" > "$sdir/exited"
 	[ -e "$AGENT_RESULT_FILE" ] || failed_note "$session" "$rc" # nothing arrives for whoever waits on the result
