@@ -342,6 +342,20 @@ def write_config(path, new_text, expected):
         raise
 
 
+def uncovered(devices, rules):
+    """(devices no rule allows, devices a rule cannot be checked against) for the connected devices."""
+    missing = unsure = 0
+    for device in devices:
+        found = deciding_rule(device, rules)
+        if not found:
+            missing += 1
+        elif found[1] is None:
+            unsure += 1
+        elif rules[found[0]].split()[0] != 'allow':
+            unsure += 1  # a block or reject rule decides it: make usb-add saves nothing for it, so it is not this step's to do
+    return missing, unsure
+
+
 def usbguard_active():
     if not shutil.which('usbguard'):
         return False
@@ -368,12 +382,45 @@ def next_step():
           'make usb-add again.\nThen, at a terminal: make apply CHUNK=sys_usbguard   (writes /etc/usbguard/rules.conf)')
 
 
+def sysfs_devices(root=SYSFS):
+    return sum(1 for path in root.glob('*') if ':' not in path.name and (path / 'idVendor').exists())
+
+
+def check(config_path):
+    """Exit status for --check: 0 every connected device has an allow rule, 1 one lacks it, 2 unknown (USBGuard is running:
+    the blocked list needs root, and it also keeps devices that were present at its first start; a config that cannot be
+    read; a device with an unreadable descriptor; a block rule that decides one)."""
+    try:
+        config = load_yaml(config_path.read_text())
+        whitelist = config.get('system_usbguard_whitelist')
+        if whitelist is None:
+            whitelist = load_yaml(DEFAULTS.read_text()).get('system_usbguard_whitelist', [])
+        extra = config.get(KEY) or []
+        if not isinstance(whitelist, list) or not isinstance(extra, list) or not all(isinstance(r, str) for r in whitelist + extra):
+            return 2
+        rules = whitelist + extra
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, AttributeError):
+        return 2
+    if usbguard_active():
+        print('USBGuard is running: what it blocks needs root to list')
+        return 2
+    devices = read_sysfs()
+    missing, unsure = uncovered(devices, rules)
+    unsure += max(sysfs_devices() - len(devices), 0)
+    print('%d connected device(s) without an allow rule, %d that cannot be checked' % (missing, unsure))
+    return 1 if missing else 2 if unsure else 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('-y', '--yes', action='store_true', help='do not ask for confirmation')
     parser.add_argument('--config', type=Path, default=CONFIG)
+    parser.add_argument('--check', action='store_true',
+                        help='change nothing: exit 0 when every connected device has an allow rule, 1 when one lacks it, 2 when unknown')
     args = parser.parse_args(argv)
 
+    if args.check:
+        sys.exit(check(args.config))
     if not args.config.exists():
         sys.exit('ERROR: %s not found; copy default.config.yml first' % args.config)
     if not os.access(args.config.resolve().parent, os.W_OK) or not os.access(args.config, os.R_OK | os.W_OK):

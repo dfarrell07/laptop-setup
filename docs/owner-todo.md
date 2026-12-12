@@ -65,10 +65,17 @@ no prompt: exit 0 = done, 1 = todo, anything else = unknown, 5 s timeout.
 - Logins keep their own catalog (`logins --json`); `unknown` stays a check, not a task.
 - Probe commands live in the tracked registry and run as an argument list, never through a shell.
 - Decisions with no machine probe (for example the LUKS slot question) are `ask` steps the owner clears with
-  `make owner-ack ID=x`, which records the answer under `~/.local/state/laptop-setup/` with an expiry (default 90 days) and
-  the config hash, so an old answer comes back as a question.
+  `make owner-ack ID=x`, which records the answer under `~/.local/state/laptop-setup/` with an expiry (default 90 days),
+  so an old answer comes back as a question.
 - A login that a smoke check also reports (`podman-machine-registry-login` and the `registry-redhat-machine` login) is listed
   once, as the login.
+
+### Where the steps are written
+
+`scripts/owner-actions.yml` (tracked; the header documents every field) holds the steps that apply to every machine. A step
+about one machine only, such as a question to IT, goes in `~/.local/state/laptop-setup/owner-actions.yml` (same format, ids
+must not repeat), because the repository is public. A bad entry stops owner-todo with the file and id named. `make owner-todo
+COUNT=1` prints just the number of steps left.
 
 ### Order and output
 
@@ -91,13 +98,14 @@ stamps and cached results; `--json` has the same fields.
 - `make apply` ends by printing the remaining list (compact) when it ran on a terminal and wrote a stamp; agents, CI and the
   auto-apply stay quiet (`LAPTOP_SETUP_QUIET=1`).
 - `owner-todo --count` prints the number of `todo` steps for status bars (sketchybar on macOS, the sway bar on Linux). It and
-  the apply epilogue read the cache and stamps only (the `--fast` path); neither starts a smoke run.
+  the apply epilogue read the cached smoke results and the stamps (the `--fast` path); neither starts a smoke run, but `--count`
+  still runs the step probes and the logins tool (a few seconds).
 - `owner-todo --watch` re-renders when a stamp changes, for a second terminal.
 
 ### One tool on both machines
 
 The same script runs on macOS and Linux. Probes come from the catalog (`verify`, `verify_macos`) and the registry (a step
-may be `linux_only` or `macos_only`). macOS-specific probes (pmset, SoftwareUpdate, firewall, sshd daemon, screensharing, mosh
+may set `platform: linux` or `macos`). macOS-specific probes (pmset, SoftwareUpdate, firewall, sshd daemon, screensharing, mosh
 firewall entries, tailscaled, podman machine registry login, acli token) are smoke checks added to the `verify_macos` lists, so
 the same rules apply: no root, no touch, no prompt.
 

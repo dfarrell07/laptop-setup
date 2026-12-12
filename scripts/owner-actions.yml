@@ -1,0 +1,37 @@
+---
+# Owner steps that are not a chunk apply or a login (make owner-todo; design in docs/owner-todo.md).
+#
+# Each entry: a probe that needs no root and no prompt, or `ask: true` for a decision the owner clears with
+# `make owner-ack ID=<id>` (the answer expires after `expires_days`, default 90).
+#   probe.argv     command run as an argument list, never through a shell, 5 s timeout, from the checkout;
+#                  `python: true` runs a scripts/*.py file with the interpreter. Exit 0 = done, 1 = todo, anything else = unknown.
+#   probe.host     a host row of the machine-state report (state OK = done, ACTION = todo, else unknown)
+#   probe.check    a smoke check of any chunk in the report (PASS or N/A = done, FAIL or WARN = todo, else unknown); with
+#                  `match: text`, only a warning whose detail holds the text is todo (another warning is the chunk's to list)
+#   before / after chunk names or ids: the step is listed before the chunk, or only after the named steps are done
+#   until          a chunk: once its root part is applied here, the step is done whatever the probe says
+#   covers         smoke checks this step reports, so the chunk does not list them a second time
+#   platform       linux or macos; leave out for both
+# Steps that depend on one machine (a question to IT, a firewall exception) go in ~/.local/state/laptop-setup/owner-actions.yml.
+owner_actions:
+  usb-add:
+    needs: connect your USB devices first
+    command: make usb-add
+    why: USBGuard blocks every device that no rule allows once it starts; allow the ones you use (drives, dock, keyboards) first
+    platform: linux
+    before: sys_usbguard
+    until: sys_usbguard
+    probe: {argv: [scripts/usb-add.py, --check], python: true}
+  quit-chrome:
+    needs: quit Chrome
+    command: quit Chrome (all windows), then make apply CHUNK=chrome
+    why: the Chrome policy and bookmark files are written only while Chrome does not hold the profiles
+    before: chrome
+    covers: [chrome-profiles]
+    probe: {check: chrome-profiles, match: 'quit Chrome, then'}
+  reboot:
+    needs: reboot
+    command: reboot when you are ready
+    why: kernel arguments or a newer kernel only take effect after a reboot
+    before: sys_remote_access
+    probe: {host: reboot-pending}

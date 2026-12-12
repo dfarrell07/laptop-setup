@@ -8,16 +8,23 @@ capability stamps) and `rollout.py` (real chunk names, whether a chunk needs roo
 part is current; a chunk whose `owner_checks_full` lists this platform and whose checks all pass is done.
 Chunks nothing can tell are named apart.
 
-  make owner-todo [JSON=1] [FAST=1]
-  scripts/owner-todo.py [--json] [--fast] [--state FILE] [--logins FILE]   (the files stand in for the live probes, for tests)
+  make owner-todo [JSON=1] [FAST=1] [COUNT=1]
+  make owner-ack ID=x     (--ack x: record your answer to a step that asks one)
+  scripts/owner-todo.py [--json] [--fast] [--count] [--ack ID] [--state FILE] [--logins FILE] [--actions FILE]
+  (the files stand in for the live probes and the registries, for tests)
 """
 import argparse
+import datetime
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+
+import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 PENDING = ('PENDING', 'DIRTY')
@@ -45,7 +52,10 @@ def live_logins():
     tool = Path.home() / '.local/bin/logins'
     if not tool.exists():
         return {'logins': []}
-    out = subprocess.run([str(tool), '--json'], capture_output=True, text=True, timeout=180)
+    try:
+        out = subprocess.run([str(tool), '--json'], capture_output=True, text=True, timeout=180)
+    except subprocess.TimeoutExpired:
+        return {'logins': []}
     try:
         return json.loads(out.stdout)
     except ValueError:
@@ -133,6 +143,198 @@ def login_items(logins):
     return items
 
 
+ACTIONS = ROOT / 'scripts/owner-actions.yml'
+LOCAL_ACTIONS = Path.home() / '.local/state/laptop-setup/owner-actions.yml'
+ACK_FILE = Path.home() / '.local/state/laptop-setup/owner-ack.json'
+ID_RE = re.compile(r'^[a-z][a-z0-9-]{0,40}$')
+PROBE_SECONDS = 5
+DEFAULT_ACK_DAYS = 90
+ACTION_KEYS = {'needs', 'command', 'why', 'platform', 'before', 'after', 'until', 'covers', 'probe', 'ask', 'expires_days'}
+
+
+class RegistryError(Exception):
+    pass
+
+
+def load_actions(paths=(ACTIONS, LOCAL_ACTIONS)):
+    """The owner steps that are not chunks: the tracked registry plus the optional per-machine one."""
+    actions = {}
+    for path in paths:
+        if not Path(path).exists():
+            continue
+        try:
+            data = yaml.safe_load(Path(path).read_text()) or {}
+        except (OSError, yaml.YAMLError) as error:
+            raise RegistryError(f'{path}: {error}')
+        entries = data.get('owner_actions') if isinstance(data, dict) else None
+        if not isinstance(entries, dict):
+            raise RegistryError(f'{path}: owner_actions must be a mapping')
+        for name, entry in entries.items():
+            where = f'{path}: {name}'
+            if not isinstance(name, str) or not ID_RE.match(name) or not isinstance(entry, dict):
+                raise RegistryError(f'{where}: bad id or entry')
+            if name in actions:
+                raise RegistryError(f'{where}: defined twice')
+            if set(entry) - ACTION_KEYS:
+                raise RegistryError(f"{where}: unknown keys {sorted(set(entry) - ACTION_KEYS)}")
+            for key in ('needs', 'command', 'why'):
+                if not isinstance(entry.get(key), str) or not entry[key].strip():
+                    raise RegistryError(f'{where}: {key} must be a text')
+            for key in ('before', 'until'):
+                if not isinstance(entry.get(key, ''), str):
+                    raise RegistryError(f'{where}: {key} must be one name')
+            for key in ('after', 'covers'):
+                if not isinstance(entry.get(key, []), list) or not all(isinstance(x, str) for x in entry.get(key, [])):
+                    raise RegistryError(f'{where}: {key} must be a list of names')
+            if entry.get('platform', 'linux') not in ('linux', 'macos'):
+                raise RegistryError(f'{where}: platform must be linux or macos')
+            if bool(entry.get('ask')) == bool(entry.get('probe')):
+                raise RegistryError(f'{where}: give exactly one of probe and ask')
+            probe = entry.get('probe')
+            if probe is not None:
+                kinds = [k for k in ('argv', 'host', 'check') if k in probe] if isinstance(probe, dict) else []
+                extra = set(probe) - {'argv', 'host', 'check', 'python', 'match'} if isinstance(probe, dict) else {1}
+                if len(kinds) != 1 or extra or ('python' in probe and (kinds != ['argv'] or not isinstance(probe['python'], bool))) \
+                        or ('match' in probe and (kinds != ['check'] or not isinstance(probe['match'], str))):
+                    raise RegistryError(f'{where}: probe needs exactly one of argv, host or check (python only with argv, match only with check)')
+                if kinds == ['argv'] and (not isinstance(probe['argv'], list) or not probe['argv']
+                                          or not all(isinstance(x, str) for x in probe['argv'])):
+                    raise RegistryError(f'{where}: probe.argv must be a list of text')
+                if kinds != ['argv'] and not isinstance(probe[kinds[0]], str):
+                    raise RegistryError(f'{where}: probe.{kinds[0]} must be a name')
+                if probe.get('python'):
+                    script = (ROOT / probe['argv'][0]).resolve()
+                    if script.parent != (ROOT / 'scripts').resolve() or script.suffix != '.py':
+                        raise RegistryError(f'{where}: a python probe runs a scripts/*.py file of this checkout')
+            if not isinstance(entry.get('expires_days', DEFAULT_ACK_DAYS), int) or entry.get('expires_days', 1) < 1:
+                raise RegistryError(f'{where}: expires_days must be a whole number of days')
+            actions[name] = entry
+    return actions
+
+
+def check_names(actions, catalog):
+    """Every before, until and after must name a chunk or a step, so a typo cannot silently never block anything."""
+    known = set(catalog) | set(actions)
+    for name, entry in actions.items():
+        for ref in [entry.get('before'), entry.get('until'), *entry.get('after', [])]:
+            if ref and ref not in known:
+                raise RegistryError(f'{name}: {ref} is neither a chunk nor a step')
+
+
+def load_acks(path=None, strict=False):
+    path = Path(path or ACK_FILE)
+    try:
+        data = json.loads(path.read_text())
+        if not isinstance(data, dict):
+            raise ValueError('not a mapping')
+        return data
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        if strict:
+            raise RegistryError(f'{path} is unreadable ({error}); fix or delete it, then answer again')
+        return {}
+
+
+def record_ack(name, actions, path=None, now=None):
+    entry = actions.get(name)
+    if entry is None or not entry.get('ask'):
+        raise RegistryError(f'{name} is not a step that takes an answer; steps with one: '
+                            + (', '.join(sorted(n for n, e in actions.items() if e.get('ask'))) or 'none'))
+    path = Path(path or ACK_FILE)
+    acks = load_acks(path, strict=True)
+    acks[name] = {'time': (now or datetime.datetime.now(datetime.timezone.utc)).strftime('%Y-%m-%dT%H:%M:%SZ')}
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    handle, temp = tempfile.mkstemp(dir=path.parent, prefix='.owner-ack-')
+    try:
+        with os.fdopen(handle, 'w') as stream:
+            stream.write(json.dumps(acks, indent=2) + '\n')
+        os.replace(temp, path)
+    except BaseException:
+        Path(temp).unlink(missing_ok=True)
+        raise
+
+
+def run_probe(probe, state):
+    """('done' | 'todo' | 'unknown', evidence) for one registry probe."""
+    if 'host' in probe:
+        row = next((h for h in state.get('host', []) if h.get('name') == probe['host']), None)
+        if row is None:
+            return 'unknown', f"no host row {probe['host']}"
+        return {'OK': 'done', 'ACTION': 'todo'}.get(row.get('state'), 'unknown'), row.get('evidence', '')
+    if 'check' in probe:
+        statuses = [c for chunk in state.get('chunks', []) for n, c in (chunk.get('checks') or {}).items() if n == probe['check']]
+        if not statuses:
+            return 'unknown', f"no result for check {probe['check']}"
+        bad = [c for c in statuses if c['status'] in BAD]
+        if bad and probe.get('match') and not any(probe['match'] in (c.get('detail') or '') for c in bad):
+            return 'done', ''  # it warns for another reason: the chunk lists that
+        if bad:
+            return 'todo', f"{probe['check']}: {bad[0].get('detail') or bad[0]['status']}"
+        done = all(c['status'] in ('PASS', 'N/A') for c in statuses)
+        return ('done' if done else 'unknown'), ''
+    argv = list(probe['argv'])
+    if probe.get('python'):
+        argv = [sys.executable, '-I', str(ROOT / argv[0]), *argv[1:]]
+    try:
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=PROBE_SECONDS, cwd=ROOT, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as error:
+        return 'unknown', f'probe did not run: {type(error).__name__}'
+    note = (out.stdout.strip().splitlines() or [''])[-1][:160]
+    return {0: 'done', 1: 'todo'}.get(out.returncode, 'unknown'), note
+
+
+def action_items(state, actions, chunk_done, acks, linux, now=None, probe=run_probe):
+    """(items, unknown) for the registry steps on this platform; chunk_done(name) says a chunk's root part is applied here."""
+    items, unknown = [], []
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    for name, entry in actions.items():
+        if entry.get('platform') and entry['platform'] != ('linux' if linux else 'macos'):
+            continue
+        if entry.get('until') and chunk_done(entry['until']):
+            continue
+        if entry.get('ask'):
+            given = (acks.get(name) or {}).get('time')
+            try:
+                age = (now - datetime.datetime.strptime(given, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=datetime.timezone.utc)).days
+            except (TypeError, ValueError):
+                age = None
+            if age is not None and age < entry.get('expires_days', DEFAULT_ACK_DAYS):
+                continue
+            verdict, evidence = 'todo', 'no answer recorded' if age is None else f'answered {given[:10]}, now older than the expiry'
+        else:
+            verdict, evidence = probe(entry['probe'], state)
+        if verdict == 'done':
+            continue
+        if verdict == 'unknown':
+            unknown.append({'name': name, 'evidence': evidence, 'command': entry['command']})
+            continue
+        items.append({'kind': 'action', 'name': name, 'needs': entry['needs'], 'command': entry['command'], 'why': entry['why'],
+                      'evidence': evidence, 'note': '', 'before': entry.get('before', ''), 'after': entry.get('after', []),
+                      'covers': entry.get('covers', [])})
+    return items, unknown
+
+
+def order_items(items, catalog):
+    """Order by the catalog, actions just before the chunk they name, logins last; mark what waits on another listed step.
+    Returns the items with `blocked_by`; the first without it is what to run next."""
+    names = list(catalog)
+    def rank(item):
+        if item['kind'] == 'chunk':
+            return (names.index(item['name']) if item['name'] in names else len(names), 1)
+        if item['kind'] == 'action':
+            before = item.get('before')
+            return (names.index(before) if before in names else len(names), 0)
+        return (len(names) + 1, 0)
+    ordered = sorted(items, key=rank)
+    listed = {i['name'] for i in ordered}
+    for item in ordered:
+        blockers = [n for n in item.get('after', []) if n in listed]
+        blockers += [i['name'] for i in ordered if i['kind'] == 'action' and i.get('before') == item['name']]
+        item['blocked_by'] = [n for n in dict.fromkeys(blockers) if n != item['name']]
+    return ordered
+
+
 def checks_ran(state):
     """False when chunks have checks but none returned a verdict: the smoke run failed or timed out, so the list rests on
     the apply stamps alone."""
@@ -146,19 +348,36 @@ def checks_ran(state):
 LOGIN_CHECKS = {'registry-redhat-machine': 'podman-machine-registry-login'}
 
 
-def build(state, logins, catalog, enabled, rollout, live=True):
+def build(state, logins, catalog, enabled, rollout, live=True, actions=None, acks=None, probe=run_probe):
     logged = login_items(logins)
-    items, unknown = chunk_items(state, catalog, enabled, rollout,
-                                 {LOGIN_CHECKS[i['name']] for i in logged if i['name'] in LOGIN_CHECKS})
-    return {'items': items + logged, 'unknown_chunks': unknown, 'checks_ran': checks_ran(state) or not live}
+    covered = {LOGIN_CHECKS[i['name']] for i in logged if i['name'] in LOGIN_CHECKS}
+    rows = {c['name']: c for c in state.get('chunks', [])}
+    def chunk_done(name):
+        row = rows.get(name) or {}
+        stamp = row.get('stamp') or {}
+        success = stamp['last_root_success'] if 'last_root_success' in stamp else (
+            stamp.get('last_success') if (stamp.get('last_success') or {}).get('nosudo') is False else None)
+        return bool(success) and row.get('root_why') != 'never'  # changed files since then do not undo that it was applied
+    steps, unknown_actions = action_items(state, actions or {}, chunk_done, acks or {}, rollout.host_is_linux(), probe=probe)
+    covered |= {c for step in steps for c in step['covers']}
+    items, unknown = chunk_items(state, catalog, enabled, rollout, covered)
+    ordered = order_items(items + steps + logged, catalog)
+    return {'items': ordered, 'unknown_chunks': unknown, 'unknown_actions': unknown_actions,
+            'checks_ran': checks_ran(state) or not live}
 
 
 def render(result):
     lines = []
-    if not result['items']:
-        lines.append('Nothing needs you: no pending root, YubiKey or login step.')
-    for item in result['items']:
-        lines.append(f"- {item['name']} ({item['needs']}): {item['command']}")
+    items = result['items']
+    if not items:
+        lines.append('Nothing needs you: no pending root, YubiKey, login or other step.')
+    else:
+        first = next((i for i in items if not i.get('blocked_by')), None)
+        lines.append(f"Next: {first['command']}" if first else
+                     'Next: nothing can start: these steps wait on each other (' + ', '.join(i['name'] for i in items) + ')')
+    for item in items:
+        wait = f" [after: {', '.join(item['blocked_by'])}]" if item.get('blocked_by') else ''
+        lines.append(f"- {item['name']} ({item['needs']}): {item['command']}{wait}")
         detail = ' | '.join(x for x in (item.get('evidence', ''), item['why'], item['note']) if x)
         if detail:
             lines.append(f'    {detail}')
@@ -167,6 +386,8 @@ def render(result):
     if result['unknown_chunks']:
         lines.append(f"Can't tell (no apply recorded and no check that needs no root): {', '.join(result['unknown_chunks'])}."
                      ' make plan CHUNK=x shows changed=0 when one is applied.')
+    for step in result.get('unknown_actions', []):
+        lines.append(f"Can't tell: {step['name']} ({step['evidence'] or 'its probe gave no answer'}); to do it: {step['command']}")
     return '\n'.join(lines)
 
 
@@ -174,15 +395,37 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--fast', action='store_true', help='use the cached checks and the stamps; no live check run')
+    parser.add_argument('--count', action='store_true', help='print how many steps are left (cached smoke results and stamps, plus the step probes and the logins tool; a few seconds)')
+    parser.add_argument('--ack', metavar='ID', help='record your answer to a step that asks a question')
     parser.add_argument('--state')
     parser.add_argument('--logins')
+    parser.add_argument('--actions', help='read the steps from this file instead of the registries (tests)')
     args = parser.parse_args(argv)
+    try:
+        actions = load_actions((args.actions,) if args.actions else (ACTIONS, LOCAL_ACTIONS))
+        ack_path = Path(args.actions).with_suffix('.ack.json') if args.actions else ACK_FILE
+        if args.ack:
+            record_ack(args.ack, actions, path=ack_path)
+            print(f'recorded: {args.ack}')
+            return 0
+    except RegistryError as error:
+        print(f'owner-todo: {error}', file=sys.stderr)
+        return 2
     rollout = load_rollout()
     catalog, enabled = rollout.resolve()
-    state = json.loads(Path(args.state).read_text()) if args.state else live_state(args.fast)
+    try:
+        check_names(actions, catalog)
+    except RegistryError as error:
+        print(f'owner-todo: {error}', file=sys.stderr)
+        return 2
+    fast = args.fast or args.count
+    state = json.loads(Path(args.state).read_text()) if args.state else live_state(fast)
     logins = json.loads(Path(args.logins).read_text()) if args.logins else live_logins()
-    result = build(state, logins, catalog, enabled, rollout, live=not args.fast)
-    print(json.dumps(result, indent=2) if args.json else render(result))
+    result = build(state, logins, catalog, enabled, rollout, live=not fast, actions=actions, acks=load_acks(ack_path))
+    if args.count:
+        print(len(result['items']))
+    else:
+        print(json.dumps(result, indent=2) if args.json else render(result))
     return 0
 
 
