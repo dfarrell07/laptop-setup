@@ -772,6 +772,7 @@ esac
         self.tty_session('codex', 'remote-control', '--no-daemon')  # a server on a terminal
         self.tty_session('codex', '-c', 'k=v', 'mcp-server')  # after a flag
         self.tty_session('agy', 'remote-control', 'serve')
+        self.tty_session('codex', '-m', 'x', 'login')  # a flag with a value, then a server word
         self.tty_session('codexbar')  # other programs whose names only start alike
         self.tty_session('codex-linux-sandbox', 'x')
         self.tty_session('/home/u/agy-notes/venv/bin/python', 'x.py')
@@ -783,6 +784,9 @@ esac
         out = self.listing().stdout
         self.assertNotRegex(out, r'(?m)^(codex|agy) ')
         self.assertIn('(none)', out)
+        # a prompt that happens to hold a server word is a session
+        self.tty_session('codex', 'fix', 'the', 'login', 'and', 'serve', 'flow')
+        self.assertRegex(self.listing().stdout, r'(?m)^codex ')
         self.assertRegex(out, r'\d+ unattended codex or agy runs')
 
     def test_list_filter_answers_whether_an_agent_works_in_a_repo(self):
