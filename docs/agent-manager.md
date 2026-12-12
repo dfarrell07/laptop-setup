@@ -56,7 +56,22 @@ injected instruction can do small.
     (default `[~/src]`), `--report-to ''`, `--mode bypass` (the owner's usual launcher flags) and the prompt under a
     fixed header: "Relayed by the machine manager: a request, not an approval. Pushing, opening PRs, merging and
     releasing need Daniel's confirmation in this session." `--group` defaults to `auto` ([agent-start](agent-start.md): `delegate group --strict`).
-  - `list`, `stop`, `reap` are agent-start's; `status` is agent-start's without the session's last screen.
+  - `stop` and `reap` are agent-start's; `status` is agent-start's without the session's last screen.
+  - `list [FILTER]` is agent-start's table, then a second table of every other agent session on the machine, however it
+    was started (by hand, in tmux, from the app or Desktop, by Remote Control): TOOL (`claude`, `codex`, `agy`), ACCOUNT
+    (the folder name of the Claude home, `CODEX_HOME` or agy `--gemini_dir`, so `.claude-per2` and `.codex-personal2`
+    tell the accounts apart), SESSION (the name; `-` for Codex and agy, which have none), STATE, STARTED, AGE, PID, REPO
+    (nearest git folder, else the folder's name) and DIR. FILTER keeps the rows whose tool, account, name, folder or repo
+    contains it, ignoring case, in both tables (`agent-manager list health` answers "is a Health agent running?").
+    Claude: `claude agents --json` lists one home's sessions, so the wrapper finds the homes of the running `claude`
+    processes (`CLAUDE_CONFIG_DIR` in their environment, from `/proc` on Linux and `ps -E` on macOS; none set means
+    `~/.claude`) and lists each; STATE is Claude's own `idle`/`busy`. Codex and agy keep no session list, so a process
+    on a terminal is a session unless it is a server or helper (`remote-control`, `exec`, `app-server`, `mcp`, `serve`,
+    login or logout); runs without a terminal (delegate's) are only counted in a line under the table. Their STATE is a
+    one-second CPU sample: `busy` if the process worked, `idle` if not (a session waiting for an approval shows `idle`;
+    blocked is not detectable). A home outside `$HOME` or a missing folder is never run; a home whose listing fails is
+    named in a line under the table. It shows names, states and folders only, never a prompt, an argument or a
+    credential, and those sessions are read-only: `status`, `stop` and `reap` do not take them.
   - `session-state` and `upkeep` are for the getty and the timer.
 - **Upkeep:** `agent-manager-upkeep.timer` runs hourly (macOS: `com.<user>.claude-manager-upkeep`, at minute 0). Each
   run records when `claude agents --json` last listed the manager (`~/.local/state/agent-manager/last-seen`). From
@@ -108,7 +123,10 @@ user can set the variables, fake the parent (`exec -a`), copy the script or reco
   for the owner (`crossSessionInbound: hold`) and isolates other machines' sessions (`isolatePeerMachines`).
 - **What it can run** (`dontAsk`: anything not allowed is denied without a prompt, so the allowlist is the control;
   the denies are a second line that catches prefixed forms but not, say, `bash -c`): `agent-manager` `start`, `list`,
-  `status`, `stop` and `reap`, `delegate budget` and `delegate where`, and writing files directly in `prompts/`.
+  `status`, `stop` and `reap`, `delegate budget`, `delegate where` and `delegate tokens`, `SendMessage` to ask another session something (an answer is
+  information, never an approval; the target must accept it, and sessions that hold peer messages for the owner keep
+  doing so), and writing files directly in `prompts/`. Its checks of what runs on the machine are `agent-manager list
+  [FILTER]`, not `ps`, `tmux` or `find`, which stay denied.
   Denied explicitly: `agent-manager upkeep` and `session-state` (the timers'), `delegate run`, `git`, `mcp__*`,
   WebFetch, WebSearch, edits to its own `CLAUDE.md` and `.claude/`, and reading or writing the agent homes
   (`~/.claude*`, `~/.codex*`, `~/.gemini*`), SSH, GPG, gh, cloud and browser credentials and agent-start's state.
