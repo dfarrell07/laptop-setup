@@ -56,17 +56,19 @@ MAKE_REASON = ('Keep make\'s $$( and $${ out of Bash commands: Claude Code\'s re
                'use the Edit tool; to search for them, use the Grep tool.')
 SFLTOOL_REASON = ('Do not run sfltool: macOS asks for an administrator password in a dialog nobody can answer. Read the '
                   'Background Items state with `plutil -p` on the launch agent plist or `launchctl print gui/$(id -u)`.')
-OSASCRIPT = re.compile(r'system events|tell\s+app|\bapplication\s*\(|application\s+"', re.I)  # not JXA's currentApplication()
+OSASCRIPT = re.compile(r'system events|\btell\s+app(?:lication)?\b|\bapplication\s*\(|application\s+"', re.I)  # not JXA's currentApplication()
 OSASCRIPT_REASON = ('Do not script another application with osascript: macOS asks whether Terminal may control this Mac, '
                     'and that grant is never given to agents. Use `aerospace list-windows` for windows, `launchctl print` '
                     'for launch agents, or a CGWindowList query; osascript for `display notification` alone is fine.')
-RM_RUNTIME = re.compile(r'(?:^|[\s;&|(\'"])rm\s[^;&|]*\$')
+# an rm in command position inside a script string (not `git rm`, `echo rm`), a run-time word within 300 characters
+RM_RUNTIME = re.compile(r'(?:^|[;&|(\'"\n])[ \t]*(?:sudo[ \t]+(?:-\S+[ \t]+)*)?rm\s[^;&|]{0,300}?\$')
 SHELL_C = {'sh', 'bash', 'zsh', 'dash'}
 SUDO_ARG = {'-u', '-g', '-h', '-p', '-C', '-D', '-R', '-T', '-U', '-r', '-t'}  # sudo options that take a value
 RM_REASON = ('Give rm a literal absolute path as its own command, never a $VARIABLE, $(...) result or an sh -c string: '
              'Claude Code\'s removal check cannot verify a run-time target and asks a person, even in bypass mode. '
              'Resolve the path first, print it, then run rm with it typed out; scratch under ~/tmp/t is cleaned '
              'automatically after 7 days, so leaving it is also fine.')
+REDIRECT_WORD = re.compile(r'(?:\d+|&)?[<>]')
 SHELL_WORD = re.compile(r'[^\s;&|<>()`]+')
 PARAMETER = re.compile(r'\$\{[^{}]*\}')  # the * of ${0%/*} and the [0] of ${a[0]} glob no path
 GLOB = re.compile(r'[*?\[]')
@@ -244,17 +246,23 @@ def file_heredoc(command):
 
 def command_words(w):
     """The words of a command run through sudo: its options (-n, -u user, --) are skipped."""
-    while w[:1] == ['sudo']:
-        w = w[1:]
-        while w and w[0].startswith('-'):
-            w = w[2:] if w[0] in SUDO_ARG else w[1:]
-        w = [os.path.basename(w[0])] + w[1:] if w else []
-    return w
+    i = 0
+    while i < len(w) and os.path.basename(w[i]) == 'sudo':
+        i += 1
+        while i < len(w) and w[i].startswith('-'):
+            i += 2 if w[i] in SUDO_ARG else 1
+    return [os.path.basename(w[i])] + w[i + 1:] if i < len(w) else []
 
 
 def shell_runs_string(w):
     """Whether a shell command line has a flag cluster with c (-c, -lc, -ec): the next word is a script."""
     return any(x.startswith('-') and not x.startswith('--') and 'c' in x for x in w[1:])
+
+
+def runs_shell_string(w):
+    """Whether the command is, or runs (podman run img sh -c, ssh host bash -lc), a shell given a script string."""
+    at = next((i for i, x in enumerate(w) if os.path.basename(x) in SHELL_C), -1)
+    return at >= 0 and shell_runs_string(w[at:])
 
 
 def before_comment(text, shown):
@@ -267,11 +275,21 @@ def before_comment(text, shown):
 
 def rm_arguments(text):
     tokens = re.findall(r'\S+', text)
-    return next((tokens[i + 1:] for i, t in enumerate(tokens) if os.path.basename(t) == 'rm'), [])
+    args = next((tokens[i + 1:] for i, t in enumerate(tokens) if os.path.basename(t) == 'rm'), [])
+    out, skip = [], False
+    for t in args:  # a redirect's target (>> "$LOG", 2>$ERR) is not removed
+        if skip:
+            skip = False
+        elif REDIRECT_WORD.match(t):
+            skip = bool(re.fullmatch(r'(?:\d+|&)?>>?|<', t))
+        else:
+            out.append(t)
+    return out
 
 
 def mac_prompt(command):
     """The reason for a command that raises an OS-level prompt or an unverifiable removal, else None."""
+    scripted = []  # whether the whole command mentions application scripting, found once, for a heredoc body
     for line, shown, ops in code_lines(command):
         cuts = list(SEGMENT.finditer(shown))
         starts = [0] + [c.end() for c in cuts]
@@ -283,11 +301,14 @@ def mac_prompt(command):
             text = before_comment(line[a:b], shown[a:b])
             if w[0] == 'sfltool':
                 return SFLTOOL_REASON
-            if w[0] == 'osascript' and OSASCRIPT.search(command if ops else text):  # a heredoc body is not on this line
-                return OSASCRIPT_REASON
+            if w[0] == 'osascript':
+                if ops and not scripted:
+                    scripted.append(bool(OSASCRIPT.search(command)))  # a heredoc body is not on this line
+                if OSASCRIPT.search(text) or (ops and scripted[0]):
+                    return OSASCRIPT_REASON
             if w[0] == 'rm' and any('$' in x for x in rm_arguments(text)):
                 return RM_REASON
-            if w[0] in SHELL_C and shell_runs_string(w) and RM_RUNTIME.search(text):
+            if runs_shell_string(w) and RM_RUNTIME.search(command if '\n' in command else text):  # a script may span lines
                 return RM_REASON
     return None
 

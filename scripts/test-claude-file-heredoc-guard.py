@@ -235,6 +235,11 @@ class FileHeredocGuardTests(unittest.TestCase):
         start = time.monotonic()
         self.assertEqual(decide('ls ' + '*' * 60000), 'pass')
         self.assertLess(time.monotonic() - start, 3)
+        for command in ['sudo ' * 100000 + 'ls', "bash -c '" + 'rm ' * 50000 + "'",
+                        "osascript <<EOF\nx\nEOF\n" * 3000]:  # each was quadratic: 20 to 80 s
+            start = time.monotonic()
+            decide(command, says='')
+            self.assertLess(time.monotonic() - start, 3, command[:30])
 
     def test_os_prompt_commands_are_denied(self):
         cases = [('sfltool', 'sfltool dumpbtm'), ('sfltool', 'cd x && sfltool dumpbtm | head'),
@@ -248,6 +253,8 @@ class FileHeredocGuardTests(unittest.TestCase):
                  ('literal absolute', 'bash -lc "rm -rf $W"'), ('literal absolute', "sh -ec 'rm -rf $W'"),
                  ('literal absolute', 'sudo -n rm -rf $W'), ('literal absolute', 'sudo -u root rm $W'),
                  ('literal absolute', 'sudo bash -c "rm -rf $W"'), ('literal absolute', 'env X=1 rm -f "$W"'),
+                 ('literal absolute', "bash -c '\nrm -rf $D\n'"), ('literal absolute', 'sudo bash -c "\n  set -e\n  rm -f $F\n"'),
+                 ('literal absolute', "podman run --rm img sh -c 'rm -rf $D/*'"), ('literal absolute', "podman exec c sh -c 'rm $x'"),
                  ('sfltool', 'sudo -n sfltool dumpbtm'),
                  ('osascript', "osascript <<EOF\ntell application \"Finder\" to activate\nEOF"),
                  ('osascript', "osascript -l JavaScript <<'EOF'\nApplication('Safari').windows()\nEOF")]
@@ -259,6 +266,8 @@ class FileHeredocGuardTests(unittest.TestCase):
         for command in ['echo sfltool', 'man sfltool', "osascript -e 'display notification \"done\"'",
                         'rm -rf /home/u/tmp/t/a', 'rm -f result.txt', 'bash -c "echo $HOME"', 'bash -c "rm -rf /a/b"',
                         'echo rm $x', 'ls $HOME', "grep 'tell application' notes.md",
+                        "bash -c 'git rm $x'", "bash -c 'echo rm $x'", 'rm -v /a/b >> "$LOG"', 'rm -f /a/b 2>"$ERR"',
+                        "osascript -e 'display notification \"tell apple\"'",
                         'rm -f /home/u/a  # then $HOME', 'rm /a # $x', 'env X=$Y rm /a', 'sudo -n rm -f /a',
                         'bash -o pipefail -c "echo $HOME"', 'bash script.sh $X', 'sh -c "rm -rf /a; echo $x"',
                         "osascript -l JavaScript -e 'var a = Application.currentApplication(); "

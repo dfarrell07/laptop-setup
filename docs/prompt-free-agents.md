@@ -5,8 +5,8 @@
 A permission prompt that an agent causes is a bug: it freezes an unattended session (one sat nine hours on a question the
 standing rules already answered) or trains the owner to click through. This page is the design for both machines
 (Fedora ThinkPad, macOS): where a prompt may appear, how each class of prompt is removed at its source, and what stays
-locked. Inventories behind it, 2026-11-28 to 2026-12-12: the ThinkPad's from 846 Claude transcripts, 490 delegate runs and
-git history; the Mac's from `tccd` and `authd` logs and its sessions.
+locked. The inventories behind it: on Linux the agent transcripts, delegate runs and git history; on the Mac the `tccd` and
+`authd` logs and its sessions.
 
 ## Where a prompt may fire
 
@@ -40,14 +40,14 @@ root, in this order of preference:
 | --- | --- | --- | --- |
 | `AskUserQuestion` dialog (both) | tool opens a dialog bypass cannot answer | hook denies with the standing-rules answer; tool removed from three homes | merged (3976d1e9, b8c78173) |
 | Removal-check ask on heredoc `$$(`, glob before `..` (both) | Claude Code's parser cannot read the command | file-heredoc-guard denies, says use Write | merged (ee5d81ba, 9aa4994c) |
-| Removal-check ask on `rm` with a run-time target or inside `sh -c` (both) | same parser | the same guard denies it and names the literal-path way; scratch under `~/tmp/t` is cleaned automatically after 7 days, so leaving it is fine | this change |
+| Removal-check ask on `rm` with a run-time target, directly or in an `sh -c` string (both) | same parser | the same guard denies it and names the literal-path way; scratch under `~/tmp/t` is cleaned automatically after 7 days, so leaving it is fine | this change |
 | Commit signing needing PIN and touch (both) | FIDO signing key | agents commit and tag unsigned | merged (91439a5d) |
 | YubiKey "insert serial" prompts | wrong key chosen | key chosen by plugged-in serial | merged (022bbba8) |
 | Locked login keyring after a crash (ThinkPad) | gnome-keyring abort; gh and acli hung | fail at once with the reason; `keyring-ctl` re-unlocks only if the owner arms it, at a cost to him (docs/logins.md) | merged; arming stays his choice (below) |
 | Read denied on non-secret files inside credential folders (`~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.ssh/config`) (ThinkPad) | the deny covers the whole folder, and the files are deployed copies of repository sources | read the source (`roles/common/files/agent-baseline.md`, the dotfiles templates) and check the copy with `make verify CHUNK=x`; the folder denies stay | this change (text) |
 | `sudo -n` probes, `make plan` without `NOSUDO=1` (ThinkPad) | agent tests for root | baseline names `NOSUDO=1 NOKEY=1`; the denial stays | this change (text) |
 | macOS "Background Items: sh" (Mac) | one notice per new launch agent, named after its program: a first install of a dozen labels gives a dozen notices, and a rerun that leaves unchanged plists alone is silent | expected once per new label; write a plist only when its content changes and keep program paths stable (`/bin/sh`, `/opt/homebrew/bin`, never a versioned Cellar path or a script as the program), since a changed program re-alerts; fewer labels means fewer notices | rule here; no fix needed in the repositories that already follow it |
-| macOS "gtimeout would like to modify apps" (Mac) | auto-apply's browser-cli smoke check starts Chrome under `timeout` | no browser under a timeout wrapper in unattended jobs | Mac Setup's PR |
+| macOS "gtimeout would like to modify apps" (Mac) | auto-apply's browser-cli smoke check starts Chrome under `timeout` | no browser under a timeout wrapper in unattended jobs | a separate PR on the Mac |
 | macOS `sfltool` admin dialog (Mac) | an agent diagnostic: `sfltool dumpbtm` | hook denies it; use `launchctl print` and `plutil -p` | this change |
 | macOS "Terminal would like to control this Mac" (Mac) | an agent diagnostic: `osascript` telling System Events | hook denies `osascript` that names System Events or `tell application`; use `aerospace list-windows` or `launchctl print` | this change |
 | Auto-mode classifier denials in browser sessions | oversight on real accounts | none: a deliberate boundary | kept |
@@ -73,6 +73,8 @@ arguments outside it.
 
 ## Agents: what to do
 
-See `agent-baseline.md` (one short bullet each): no `sfltool`, no `osascript` against System Events, launch agents are written only when their content changes, with stable program paths, read deployed rule files at their repository source, apply with `NOSUDO=1 NOKEY=1`. A prompt that appears anyway
-is a bug in shared config: report the class to the session that owns this design (Agent Config) with the exact text and
-the process that caused it; do not click through and do not work around it.
+See `agent-baseline.md` (one bullet): no `sfltool`, no `osascript` against other apps, no `rm` on a `$` target, launch agents
+are written only when their content changes (the stable program paths are the rule in the table above), read deployed rule
+files at their repository source, apply with `NOSUDO=1 NOKEY=1`. A prompt that appears anyway is a bug in shared config:
+report the class to the session that owns agent config with the exact text and the process that caused it; do not click
+through and do not work around it.
