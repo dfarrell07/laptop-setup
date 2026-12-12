@@ -666,6 +666,17 @@
             _pf_llmnr: "{{ system_resolved_llmnr | default('no') }}"
             _pf_mdns: "{{ system_resolved_multicast_dns | default('no') }}"
 
+        - name: Assert system_resolved_stale_retention_sec is a whole number of seconds
+          ansible.builtin.assert:
+            that:
+              - _pf_stale | string is match('^[0-9]{1,5}$')
+              - _pf_stale | int <= 86400
+            fail_msg: >-
+              SECURITY: system_resolved_stale_retention_sec must be 0 to 86400 (seconds); it is written into
+              /etc/systemd/resolved.conf.d/98-llmnr.conf. Current value: {{ _pf_stale }}.
+          vars:
+            _pf_stale: "{{ system_resolved_stale_retention_sec | default(3600) }}"
+
     - name: Work identity and desktop_environment assertions
       block:
         - name: Assert work identity vars are not CHANGE_ME placeholders

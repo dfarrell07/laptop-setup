@@ -114,6 +114,17 @@ On CSB hosts do not use `--force` (it wipes IT-managed PAM customizations); ask 
 `system_dot_mode: opportunistic` writes `/etc/systemd/resolved.conf.d/99-dot.conf` (Cloudflare, catch-all `system_dns_domains: "~."`);
 skipped on CSB hosts. Diagnose with `resolvectl status` and `resolvectl query example.com`.
 
+- **`EAI_AGAIN` or "could not resolve host" for every name while the Wi-Fi works** (worked out from the configuration; no failure
+  was captured, since the journal of the first outages had rotated): on a NetBird machine the management server pushes a match-all
+  (`.`) nameserver group, so `resolvectl status` shows `~.` on `wt0` and resolved sends every public lookup only to NetBird's DNS,
+  never to the Wi-Fi's DNS (systemd-resolved(8), query routing). A NetBird reconnect, a change of hotspot address or a down tunnel
+  fails all lookups until it recovers. Not ours to change: IT owns the match-all group.
+  `StaleRetentionSec=` in `98-llmnr.conf` (`system_resolved_stale_retention_sec`, default 3600; systemd 254 or later, older ones
+  ignore the key) lets resolved answer from an expired cache entry once its upstream attempt has failed, for about that long past
+  the entry's TTL; names never looked up still fail, and agents retry for about half an hour (docs/agent-config.md § Network
+  outages). The cache is then not flushed when servers change, so answers from a previous network can outlive a switch:
+  `resolvectl flush-caches`. To confirm a recurrence: `resolvectl query example.org` (the `link:` is `wt0`),
+  `netbird status -d` (Nameservers), `ip route get <nameserver address>`.
 - **Slow or failing on a restricted network:** set `system_dot_mode: "no"` (unencrypted DNS), optionally `system_dns_primary` to the local
   resolver; revert afterwards.
 - **Internal names fail on a VPN:** NetworkManager VPNs that push routing domains win over `~.`. If not, set `system_dns_domains: ""`

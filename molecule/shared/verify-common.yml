@@ -1049,6 +1049,19 @@
     - ansible_system == 'Linux'
     - verify_llmnr_conf.stat.exists
 
+- name: Check 98-llmnr.conf keeps stale DNS answers
+  ansible.builtin.command:
+    argv:
+      - grep
+      - -qxF
+      - "StaleRetentionSec={{ system_resolved_stale_retention_sec | default(3600) | int }}"
+      - /etc/systemd/resolved.conf.d/98-llmnr.conf
+  changed_when: false
+  when:
+    - not (system_is_container | default(false))
+    - ansible_system == 'Linux'
+    - verify_llmnr_conf.stat.exists
+
 - name: Stat /etc/systemd/resolved.conf.d/99-dot.conf
   ansible.builtin.stat:
     path: /etc/systemd/resolved.conf.d/99-dot.conf

@@ -431,6 +431,10 @@ system_dns_domains: "~."
 # and .local resolution via resolved is desired instead. Independent of system_disable_avahi.
 system_resolved_llmnr: 'no'
 system_resolved_multicast_dns: 'no'
+# Seconds resolved keeps an expired answer and returns it only when no upstream answers (StaleRetentionSec= in the same
+# drop-in). Public lookups on a NetBird machine go only through its DNS (a match-all route), so a tunnel hiccup otherwise
+# fails every name with EAI_AGAIN even though the Wi-Fi works; a name looked up recently can still answer from its expired entry. 0 = off.
+system_resolved_stale_retention_sec: 3600
 
 # Crypto policy target for update-crypto-policies (Fedora/RHEL non-CSB only).
 # Override in config.yml, e.g. system_crypto_policy_target: DEFAULT:NO-SHA1:NO-RSASSA-PSS
