@@ -78,3 +78,8 @@ are written only when their content changes (the stable program paths are the ru
 files at their repository source, apply with `NOSUDO=1 NOKEY=1`. A prompt that appears anyway is a bug in shared config:
 report the class to the session that owns agent config with the exact text and the process that caused it; do not click
 through and do not work around it.
+
+The guard is a pattern check, not a shell parser. It misses odd spellings (`\rm`, backticks, `command rm`, `env -i rm`, an
+osascript script on stdin or in a file) and denies a few harmless lines that merely look like `rm ... $` inside a script
+string or heredoc; both are the safe side: the prompt appears, or the hint names the rewrite. Widen it when a real prompt
+shows a new spelling.
