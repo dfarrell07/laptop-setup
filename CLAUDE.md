@@ -63,7 +63,8 @@ rest. When editing: the committed `secrets/vault.yml` stays the plaintext stub (
 
 ```bash
 make state [QUICK=1] [JSON=1]  # no-root per-chunk applied/pending/dirty/unknown; saved to ~/.local/state/laptop-setup/state.json
-make owner-todo [JSON=1] [FAST=1]  # only what the owner must do (root, touch, SSO), checked live (about 1 min; FAST: cached); docs/owner-todo.md
+make owner-todo [JSON=1] [FAST=1] [COUNT=1]  # only what the owner must do (root, touch, SSO), checked live (about 1 min; FAST: cached); docs/owner-todo.md
+make owner-ack ID=x         # record your answer to an owner-todo question (expires after 90 days)
 make status                 # chunks on/off and needs: none, key, root or both; group_vars/all/rollout.yml
 make plan CHUNK=x           # preview one chunk (--check --diff); whole enabled list: make check
 make apply CHUNK=x          # apply one enabled chunk (high-risk ones need a typed name and a terminal)

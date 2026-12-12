@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """owner-todo lists only a YubiKey touch, the root password or a login, with exact commands and real chunk names."""
+import datetime
 import importlib.util
 import json
 import subprocess
@@ -175,9 +176,217 @@ class OwnerTodoTests(unittest.TestCase):
             state.write_text(json.dumps({'chunks': [chunk('sys_time_dns', 'DIRTY', root=True)]}))
             logins.write_text(json.dumps({'logins': []}))
             out = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/owner-todo.py'), '--json', '--state', str(state),
-                                  '--logins', str(logins)], capture_output=True, text=True, timeout=120)
+                                  '--logins', str(logins), '--actions', str(Path(directory) / 'none.yml')], capture_output=True, text=True, timeout=120)
             self.assertEqual(out.returncode, 0, out.stderr)
             self.assertEqual(json.loads(out.stdout)['items'][0]['command'], 'make apply CHUNK=sys_time_dns')
+
+
+def act(**kw):
+    base = {'needs': 'x', 'command': 'do it', 'why': 'because'}
+    base.update(kw)
+    return base
+
+
+def write_registry(directory, text, name='actions.yml'):
+    path = Path(directory) / name
+    path.write_text(text)
+    return path
+
+
+class ActionTests(unittest.TestCase):
+    def build(self, actions, chunks=(), host=(), acks=None, verdicts=None):
+        verdicts = verdicts or {}
+        probe = lambda p, state: verdicts.get(p.get('host') or p.get('check') or p['argv'][0], ('todo', ''))
+        state = {'chunks': list(chunks), 'host': list(host)}
+        return todo.build(state, {'logins': []}, CATALOG, list(CATALOG), rollout, actions=actions, acks=acks or {}, probe=probe)
+
+    def test_the_tracked_registry_loads_and_names_real_chunks(self):
+        actions = todo.load_actions((todo.ACTIONS,))
+        self.assertIn('usb-add', actions)
+        for name, entry in actions.items():
+            for key in ('before', 'until'):
+                if entry.get(key):
+                    self.assertIn(entry[key], CATALOG, f'{name}.{key}')
+            for ref in entry.get('after', []):
+                self.assertTrue(ref in CATALOG or ref in actions, f'{name}.after {ref}')
+
+    def test_a_step_goes_just_before_its_chunk_and_blocks_it(self):
+        actions = {'usb-add': act(before='sys_usbguard', probe={'argv': ['usb-add']}, command='make usb-add')}
+        result = self.build(actions, [chunk('sys_usbguard', 'PENDING', root=True), chunk('sys_mounts', 'PENDING', root=True)])
+        names = [i['name'] for i in result['items']]
+        self.assertLess(names.index('usb-add'), names.index('sys_usbguard'))
+        self.assertEqual(next(i for i in result['items'] if i['name'] == 'sys_usbguard')['blocked_by'], ['usb-add'])
+        self.assertEqual(todo.render(result).splitlines()[0].startswith('Next: '), True)
+        self.assertNotIn('after', todo.render(result).splitlines()[1])
+        self.assertIn('[after: usb-add]', todo.render(result))
+
+    def test_next_is_the_first_step_that_is_not_waiting(self):
+        actions = {'usb-add': act(before='sys_usbguard', probe={'argv': ['u']}, command='make usb-add')}
+        result = self.build(actions, [chunk('sys_usbguard', 'PENDING', root=True)])
+        self.assertEqual(todo.render(result).splitlines()[0], 'Next: make usb-add')
+        done = self.build(actions, [chunk('sys_usbguard', 'PENDING', root=True)], verdicts={'u': ('done', '')})
+        self.assertEqual(todo.render(done).splitlines()[0], 'Next: make apply CHUNK=sys_usbguard')
+
+    def test_a_done_probe_drops_the_step_and_an_unknown_one_is_called_out(self):
+        actions = {'a': act(probe={'argv': ['a']}), 'b': act(probe={'argv': ['b']}, command='run b')}
+        result = self.build(actions, verdicts={'a': ('done', ''), 'b': ('unknown', 'no answer')})
+        self.assertEqual(result['items'], [])
+        self.assertIn("Can't tell: b (no answer); to do it: run b", todo.render(result))
+
+    def test_until_hides_a_step_once_its_chunk_is_applied(self):
+        actions = {'usb-add': act(until='sys_usbguard', probe={'argv': ['u']})}
+        applied = chunk('sys_usbguard', 'APPLIED', stamp=DONE)
+        self.assertEqual(self.build(actions, [applied])['items'], [])
+        self.assertIn('usb-add', [i['name'] for i in self.build(actions, [chunk('sys_usbguard', 'PENDING', root=True)])['items']])
+
+    def test_a_platform_step_is_skipped_on_the_other_platform(self):
+        other = 'macos' if rollout.host_is_linux() else 'linux'
+        self.assertEqual(self.build({'x': act(platform=other, probe={'argv': ['x']})})['items'], [])
+
+    def test_covers_drops_the_smoke_check_from_the_chunk(self):
+        actions = {'quit-chrome': act(before='chrome', covers=['chrome-profiles'], probe={'check': 'chrome-profiles'})}
+        chrome = chunk('chrome', 'DIRTY', root=True, checks={'chrome-profiles': 'WARN'})
+        names = [i['name'] for i in self.build(actions, [chrome])['items']]
+        self.assertEqual(names.count('quit-chrome'), 1)
+        listed = next(i for i in self.build(actions, [chrome])['items'] if i['name'] == 'chrome')
+        self.assertNotIn('chrome-profiles', listed['evidence'])
+        without = self.build({}, [chrome])['items'][0]
+        self.assertIn('chrome-profiles', without['evidence'])
+
+    def test_probe_kinds_read_the_host_row_and_the_check(self):
+        state = {'host': [{'name': 'reboot-pending', 'state': 'ACTION', 'evidence': 'kernel 1 < 2'}],
+                 'chunks': [chunk('chrome', checks={'chrome-profiles': 'WARN'}), chunk('agents', checks={'k': 'PASS'})]}
+        self.assertEqual(todo.run_probe({'host': 'reboot-pending'}, state), ('todo', 'kernel 1 < 2'))
+        self.assertEqual(todo.run_probe({'host': 'missing'}, state)[0], 'unknown')
+        self.assertEqual(todo.run_probe({'check': 'chrome-profiles'}, state)[0], 'todo')
+        self.assertEqual(todo.run_probe({'check': 'k'}, state)[0], 'done')
+        self.assertEqual(todo.run_probe({'check': 'nothing'}, state)[0], 'unknown')
+
+    def test_an_argv_probe_maps_exit_codes_and_survives_a_missing_program_and_a_timeout(self):
+        run = lambda code: todo.run_probe({'argv': [sys.executable, '-c', f'raise SystemExit({code})']}, {})[0]
+        self.assertEqual((run(0), run(1), run(2), run(7)), ('done', 'todo', 'unknown', 'unknown'))
+        self.assertEqual(todo.run_probe({'argv': ['/nonexistent/program']}, {})[0], 'unknown')
+        original = todo.PROBE_SECONDS
+        todo.PROBE_SECONDS = 0.2
+        try:
+            self.assertEqual(todo.run_probe({'argv': [sys.executable, '-c', 'import time; time.sleep(5)']}, {})[0], 'unknown')
+        finally:
+            todo.PROBE_SECONDS = original
+
+    def test_an_answer_clears_a_question_until_it_expires(self):
+        actions = {'luks-slot0': act(ask=True, expires_days=10)}
+        now = datetime.datetime(2026, 12, 12, tzinfo=datetime.timezone.utc)
+        with tempfile.TemporaryDirectory() as directory:
+            ack = Path(directory) / 'ack.json'
+            self.assertEqual(todo.action_items({}, actions, lambda n: False, todo.load_acks(ack), True, now=now)[0][0]['evidence'],
+                             'no answer recorded')
+            todo.record_ack('luks-slot0', actions, path=ack, now=now - datetime.timedelta(days=3))
+            acks = todo.load_acks(ack)
+            self.assertEqual(todo.action_items({}, actions, lambda n: False, acks, True, now=now), ([], []))
+            later = now + datetime.timedelta(days=30)
+            items = todo.action_items({}, actions, lambda n: False, acks, True, now=later)[0]
+            self.assertIn('older than the expiry', items[0]['evidence'])
+            self.assertEqual(ack.stat().st_mode & 0o077, 0)
+
+    def test_ack_refuses_a_step_that_takes_no_answer_and_a_corrupt_file_is_empty(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ack = Path(directory) / 'ack.json'
+            with self.assertRaises(todo.RegistryError):
+                todo.record_ack('nope', {'x': act(probe={'argv': ['x']})}, path=ack)
+            with self.assertRaises(todo.RegistryError):
+                todo.record_ack('x', {'x': act(probe={'argv': ['x']})}, path=ack)
+            ack.write_text('{not json')
+            self.assertEqual(todo.load_acks(ack), {})
+            ack.write_text('[1]')
+            self.assertEqual(todo.load_acks(ack), {})
+
+    def test_the_registry_rejects_bad_entries_and_a_repeated_id(self):
+        bad = [
+            'owner_actions: [1]',
+            'owner_actions: {Bad_Id: {needs: a, command: b, why: c, ask: true}}',
+            'owner_actions: {x: {needs: a, command: b, why: c}}',
+            'owner_actions: {x: {needs: a, command: b, why: c, ask: true, probe: {host: h}}}',
+            'owner_actions: {x: {needs: a, command: b, why: c, ask: true, shell: sh}}',
+            'owner_actions: {x: {needs: a, command: b, why: c, probe: {argv: sh -c x}}}',
+            'owner_actions: {x: {needs: a, command: b, why: c, probe: {host: h, check: c}}}',
+            'owner_actions: {x: {needs: a, command: b, why: c, ask: true, expires_days: 0}}',
+            'owner_actions: {x: {needs: a, command: b, why: c, ask: true, platform: bsd}}',
+            'owner_actions: {x: {needs: "", command: b, why: c, ask: true}}',
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            for index, text in enumerate(bad):
+                with self.assertRaises(todo.RegistryError, msg=text):
+                    todo.load_actions((write_registry(directory, text, f'bad{index}.yml'),))
+            ok = 'owner_actions: {x: {needs: a, command: b, why: c, ask: true}}'
+            one, two = write_registry(directory, ok, 'one.yml'), write_registry(directory, ok, 'two.yml')
+            with self.assertRaises(todo.RegistryError):
+                todo.load_actions((one, two))
+            self.assertEqual(list(todo.load_actions((one, Path(directory) / 'absent.yml'))), ['x'])
+
+    def test_until_still_holds_after_unrelated_changes_but_not_for_a_chunk_never_applied_with_root(self):
+        actions = {'usb-add': act(until='sys_usbguard', probe={'argv': ['u']})}
+        for why in ('shared', 'config', 'owned'):
+            row = chunk('sys_usbguard', 'DIRTY', root=why, stamp={'last_root_success': DONE['last_success']})
+            self.assertNotIn('usb-add', [i['name'] for i in self.build(actions, [row])['items']], why)
+        never = chunk('sys_usbguard', 'DIRTY', root='never', stamp={'last_root_success': DONE['last_success']})
+        self.assertIn('usb-add', [i['name'] for i in self.build(actions, [never])['items']])
+        nosudo = chunk('sys_usbguard', 'DIRTY', root='never', stamp={'last_success': dict(DONE['last_success'], nosudo=True)})
+        self.assertIn('usb-add', [i['name'] for i in self.build(actions, [nosudo])['items']])
+
+    def test_a_match_probe_ignores_a_warning_for_another_reason(self):
+        probe = {'check': 'chrome-profiles', 'match': 'quit Chrome, then'}
+        def verdict(detail):
+            state = {'chunks': [dict(chunk('chrome'), checks={'chrome-profiles': {'status': 'WARN', 'detail': detail}})]}
+            return todo.run_probe(probe, state)[0]
+        self.assertEqual(verdict('search engines differ: quit Chrome, then make apply CHUNK=chrome'), 'todo')
+        self.assertEqual(verdict('Chrome is not set up yet: make apply CHUNK=chrome'), 'done')
+        self.assertEqual(verdict('cannot read Local State: start and quit Chrome once, then make apply'), 'done')
+
+    def test_the_registry_checks_python_probes_and_step_names(self):
+        base = 'owner_actions: {x: {needs: a, command: b, why: c, probe: %s}}'
+        with tempfile.TemporaryDirectory() as directory:
+            for index, probe in enumerate(('{argv: [/bin/true], python: true}', '{argv: [../x.py], python: true}',
+                                           '{argv: [scripts/notes.md], python: true}', '{argv: [a], python: yes please}',
+                                           '{host: h, python: true}', '{argv: [a], match: m}', '{check: c, extra: 1}')):
+                with self.assertRaises(todo.RegistryError, msg=probe):
+                    todo.load_actions((write_registry(directory, base % probe, f'p{index}.yml'),))
+            good = todo.load_actions((write_registry(directory, base % '{argv: [scripts/usb-add.py, --check], python: true}', 'g.yml'),))
+            self.assertIn('x', good)
+        with self.assertRaises(todo.RegistryError):
+            todo.check_names({'x': act(before='sys_usbgard', ask=True)}, CATALOG)
+        with self.assertRaises(todo.RegistryError):
+            todo.check_names({'x': act(after=['nope'], ask=True)}, CATALOG)
+        todo.check_names({'x': act(after=['y'], before='sys_usbguard', ask=True), 'y': act(ask=True)}, CATALOG)
+
+    def test_steps_waiting_on_each_other_are_reported_not_hidden(self):
+        actions = {'a': act(after=['b'], ask=True, command='run a'), 'b': act(after=['a'], ask=True, command='run b')}
+        out = todo.render(self.build(actions))
+        self.assertIn('Next: nothing can start: these steps wait on each other (a, b)', out)
+
+    def test_answers_go_to_the_same_file_they_are_read_from_and_a_corrupt_file_is_never_overwritten(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = write_registry(directory, 'owner_actions: {q: {needs: a, command: b, why: c, ask: true}}\n')
+            run = lambda *extra: subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/owner-todo.py'), '--actions', str(registry),
+                                                 *extra], capture_output=True, text=True, timeout=120)
+            self.assertEqual(run('--ack', 'q').returncode, 0)
+            ack = registry.with_suffix('.ack.json')
+            self.assertIn('q', json.loads(ack.read_text()))
+            self.assertEqual(run('--ack', 'nope').returncode, 2)
+            ack.write_text('{broken')
+            self.assertEqual(run('--ack', 'q').returncode, 2)
+            self.assertEqual(ack.read_text(), '{broken')
+            self.assertEqual([p.name for p in Path(directory).glob('.owner-ack-*')], [])
+
+    def test_count_prints_the_number_of_steps_left_and_ack_writes_nothing_else(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / 'state.json'
+            state.write_text(json.dumps({'chunks': [chunk('sys_time_dns', 'DIRTY', root=True)]}))
+            logins = Path(directory) / 'logins.json'
+            logins.write_text('{"logins": []}')
+            registry = write_registry(directory, 'owner_actions: {q: {needs: a, command: b, why: c, ask: true}}\n')
+            out = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/owner-todo.py'), '--count', '--state', str(state),
+                                  '--logins', str(logins), '--actions', str(registry)], capture_output=True, text=True, timeout=120)
+            self.assertEqual((out.returncode, out.stdout.strip()), (0, '2'), out.stderr)
 
 
 if __name__ == '__main__':

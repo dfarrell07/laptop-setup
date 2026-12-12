@@ -75,6 +75,48 @@ class UsbAddTests(unittest.TestCase):
         self.assertEqual(usb.deciding_rule(device, ['allow ' + port, 'allow id 3297:1969']), (1, True))
         self.assertFalse(usb.saved_for_live(device, ['block ' + port, 'allow id 3297:1969']))
 
+    def test_check_exits_0_when_every_device_is_allowed_1_when_one_is_not_and_2_while_usbguard_runs(self):
+        devices = [
+            {'number': None, 'target': 'present', 'id': '3297:1969', 'name': 'Moonlander Mark I', 'interfaces': '03:00:00'},
+            {'number': None, 'target': 'present', 'id': '1d6b:0002', 'name': 'xHCI', 'interfaces': '09:00:00'},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'config.yml'
+            config.write_text('system_usbguard_whitelist: []\n' + usb.KEY + ':\n  - "allow id 3297:1969"\n')
+            with mock.patch.object(usb, 'usbguard_active', return_value=False), mock.patch.object(usb, 'sysfs_devices', return_value=2), \
+                    mock.patch.object(usb, 'read_sysfs', return_value=devices), mock.patch('sys.stdout', new_callable=io.StringIO):
+                with self.assertRaises(SystemExit) as raised:
+                    usb.main(['--config', str(config), '--check'])
+                self.assertEqual(raised.exception.code, 1)
+                config.write_text(config.read_text() + '  - "allow id 1d6b:0002"\n')
+                with self.assertRaises(SystemExit) as raised:
+                    usb.main(['--config', str(config), '--check'])
+                self.assertEqual(raised.exception.code, 0)
+            edited = config.read_text()
+            with mock.patch.object(usb, 'usbguard_active', return_value=True), mock.patch('sys.stdout', new_callable=io.StringIO):
+                with self.assertRaises(SystemExit) as raised:
+                    usb.main(['--config', str(config), '--check'])
+                self.assertEqual(raised.exception.code, 2)
+            self.assertEqual(config.read_text(), edited)  # --check wrote nothing
+            with self.assertRaises(SystemExit) as raised:
+                usb.main(['--config', str(Path(directory) / 'missing.yml'), '--check'])
+            self.assertEqual(raised.exception.code, 2)
+            config.write_text('system_usbguard_whitelist: "allow id 1d6b:0002"\n')
+            with self.assertRaises(SystemExit) as raised:
+                usb.main(['--config', str(config), '--check'])
+            self.assertEqual(raised.exception.code, 2)
+            config.write_text('system_usbguard_whitelist: []\n' + usb.KEY + ':\n  - "allow id 3297:1969"\n  - "block id 1d6b:0002"\n')
+            with mock.patch.object(usb, 'usbguard_active', return_value=False), mock.patch.object(usb, 'sysfs_devices', return_value=2), \
+                    mock.patch.object(usb, 'read_sysfs', return_value=devices), mock.patch('sys.stdout', new_callable=io.StringIO):
+                with self.assertRaises(SystemExit) as raised:
+                    usb.main(['--config', str(config), '--check'])
+                self.assertEqual(raised.exception.code, 2)  # a block rule decides one: not this step's to fix
+                with mock.patch.object(usb, 'sysfs_devices', return_value=3), self.assertRaises(SystemExit) as raised:
+                    config.write_text('system_usbguard_whitelist: []\n' + usb.KEY + ':\n  - "allow id 3297:1969"\n  - "allow id 1d6b:0002"\n')
+                    usb.main(['--config', str(config), '--check'])
+                self.assertEqual(raised.exception.code, 2)  # a device whose descriptor could not be read
+
+
     def test_not_installed_says_which_rule_covers_each_device_and_what_to_run(self):
         devices = [
             {'number': None, 'target': 'present', 'id': '3297:1969', 'name': 'Moonlander Mark I',
