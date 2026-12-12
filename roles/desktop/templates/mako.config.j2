@@ -1,0 +1,9 @@
+# {{ ansible_managed }}
+# mako configuration (Sway notification daemon). Everything not set here keeps mako's defaults.
+
+# NetworkManager Applet's "Connection Established" notice asks for no timeout, and mako's default
+# is never to expire one: it stayed on screen until clicked. Matched by desktop entry (the app name
+# is a translated string); other apps keep their own timeouts.
+[desktop-entry=org.freedesktop.network-manager-applet]
+default-timeout={{ desktop_notification_timeout_ms | int }}
+ignore-timeout=1

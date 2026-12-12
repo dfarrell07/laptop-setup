@@ -407,6 +407,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   desktop_sway_polkit_agent, desktop_i3_polkit_agent (roles/desktop/defaults) — polkit agent the WM starts; only a
 #                                        system binary under /usr/bin, /usr/libexec or /usr/lib is accepted (it receives your password)
 #   desktop_sway_xwayland: ''           (roles/desktop/defaults) — '' = on (default); "disable" = pure-Wayland (breaks XWayland apps)
+#   desktop_notification_timeout_ms: 5000 (roles/desktop/defaults) — Sway: milliseconds before the Wi-Fi "Connection
+#                                        Established" notice (NetworkManager Applet) hides itself; other apps keep their timeouts
 #   desktop_wm_idle_lock_timeout: 3600  (roles/desktop/defaults) — idle seconds before lock; avoid 0 (Sway: at once; i3: 1 min)
 #   desktop_wm_idle_display_timeout: 3900  (roles/desktop/defaults) — seconds idle before display off
 #   desktop_wm_lock_color: "000000"  (roles/desktop/defaults) — screen lock background hex color (no #) — swaylock (Sway) and i3lock (i3)

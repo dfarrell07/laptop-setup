@@ -60,6 +60,8 @@ CASES = {
     'sway': ('roles/desktop/templates/sway.config.j2', {}),
     'sway_agent_layout_off': ('roles/desktop/templates/sway.config.j2', {'desktop_agent_layout_enabled': False}),
     'swaylock': ('roles/desktop/templates/swaylock.config.j2', {}),
+    'mako': ('roles/desktop/templates/mako.config.j2', {}),
+    'mako_timeout': ('roles/desktop/templates/mako.config.j2', {'desktop_notification_timeout_ms': 8000}),
     'i3': ('roles/desktop/templates/i3.config.j2', {}),
     'i3_agent_layout_off': ('roles/desktop/templates/i3.config.j2', {'desktop_agent_layout_enabled': False}),
     'agent_layout_config': ('roles/desktop/templates/agent-layout-config.json.j2', {
@@ -1050,6 +1052,15 @@ class RenderedConfigTests(unittest.TestCase):
                 self.assertEqual(title.strip(), '1 /')
             finally:
                 subprocess.run(server + ['kill-server'], capture_output=True, env=env, timeout=30)
+
+    def test_mako_wifi_notice_expires(self):
+        # NetworkManager Applet's "Connection Established" asks for no timeout; mako never expires such a notice by default
+        section = '[desktop-entry=org.freedesktop.network-manager-applet]\n'
+        for name, ms in (('mako', 5000), ('mako_timeout', 8000)):
+            conf = self.read(name)
+            self.assertIn(section + f'default-timeout={ms}\nignore-timeout=1\n', conf)
+            self.assertEqual(conf.count('['), 1, 'only the Wi-Fi notice is scoped: other apps keep their timeouts')
+        self.assertIn('mako.config.j2', (ROOT / 'roles/desktop/tasks/main.yml').read_text())
 
     def test_sway_lock_and_idle_policy(self):
         sway = self.read('sway')
