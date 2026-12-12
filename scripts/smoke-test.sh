@@ -180,6 +180,13 @@ _cfg_yes_no() { # KEY DEFAULT
 profile="work"
 grep -qE '^profile:[[:space:]]*["'"'"']?personal["'"'"']?([[:space:]]|$)' "$_cfg" 2>/dev/null && profile="personal"
 [[ -z "$PROFILE_OVERRIDE" ]] || profile="$PROFILE_OVERRIDE"
+# Root's registry logins in the podman machine (podman-machine-registry-login): the registries config.yml lists, else
+# the role default (registry.redhat.io on the work profile, none on personal); none when registry logins are off
+_pm_registries=""
+if [[ "$(_cfg_yes_no containers_registry_login_enabled yes)" != no ]]; then
+  if grep -q '^containers_macos_machine_registries:' "$_cfg" 2>/dev/null; then _pm_registries=$(_cfg_list containers_macos_machine_registries)
+  elif [[ "$profile" == work ]]; then _pm_registries=registry.redhat.io; fi
+fi
 _codex_enabled=true
 grep -qiE '^(codex_enabled|packages_install_binaries):[[:space:]]*["'"'"']?(false|no|off|0)["'"'"']?([[:space:]]|$)|^codex_install_method:[[:space:]]*["'"'"']?skip["'"'"']?([[:space:]]|$)' "$_cfg" 2>/dev/null && _codex_enabled=false
 _init_on_free=true
@@ -219,6 +226,10 @@ _macos_python=$(awk -F: '/^dotfiles_macos_python:/{sub(/#.*/, "", $2); gsub(/[[:
 [[ "$_macos_python" =~ ^python@[0-9.]+$ ]] || _macos_python=python@3.14
 _podman_machine_name=$(awk -F: '/^containers_macos_machine_name:/{sub(/#.*/, "", $2); gsub(/[[:space:]"'"'"']/, "", $2); print $2}' "$_cfg" 2>/dev/null || true)
 [[ "$_podman_machine_name" =~ ^[A-Za-z0-9._-]+$ ]] || _podman_machine_name=podman-machine-default
+# The AeroSpace.app version the packages role installs (macos-aerospace-app): config.yml, else the role default
+_aerospace_want=$(_cfg_value packages_aerospace_version)
+[[ -n "$_aerospace_want" ]] || _aerospace_want=$(awk -F'"' '/^packages_aerospace_version:/ {print $2; exit}' \
+  "$SCRIPT_DIR/../roles/packages/defaults/main.yml" 2>/dev/null || true)
 grep -qiE '^desktop_macos_always_on:[[:space:]]*["'"'"']?(true|yes|on|1)["'"'"']?([[:space:]]|$)' "$_cfg" 2>/dev/null && _macos_always_on=true
 # desktop_macos_stay_unlocked: auto (the model name decides, as in the desktop role), yes or no
 _macos_stay_unlocked=$(_cfg_yes_no desktop_macos_stay_unlocked auto)
@@ -1290,21 +1301,80 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     fi
     unset _au _au_bad _au_key _au_have _au_msg
   fi
+  _ulb_dir=/usr/local/bin  # where tailscaled install-system-daemon puts its copy
+  _ts_prefix=$( (brew --prefix) 2>/dev/null || echo /opt/homebrew)
   if ! command -v tailscale &>/dev/null; then record "tailscaled-daemon" "PASS" "tailscale not installed"
-  elif launchctl print system/com.tailscale.tailscaled &>/dev/null || launchctl print system/homebrew.mxcl.tailscale &>/dev/null; then
-    record "tailscaled-daemon" "PASS"
-  else record "tailscaled-daemon" "FAIL" "tailscaled system daemon not installed — run: make apply CHUNK=packages (needs sudo)"; fi
-  # tailscaled install-system-daemon can leave a missing /usr/local/bin root-only (0700)
-  if [[ -d /usr/local/bin && ! -r /usr/local/bin ]]; then
-    record "usr-local-bin" "FAIL" "/usr/local/bin is not readable by you (root-only) — run: make apply CHUNK=packages (needs sudo)"
+  # Intel: the Homebrew link is /usr/local/bin/tailscaled itself, and the role leaves the daemon alone
+  elif [[ "$_ts_prefix" == /usr/local ]]; then record "tailscaled-daemon" "PASS" "n/a: Homebrew in /usr/local"
+  elif launchctl print system/homebrew.mxcl.tailscale &>/dev/null; then record "tailscaled-daemon" "PASS"
+  elif ! launchctl print system/com.tailscale.tailscaled &>/dev/null; then
+    record "tailscaled-daemon" "FAIL" "tailscaled system daemon not installed — run: make apply CHUNK=packages (needs sudo)"
+  # the packages role reinstalls the daemon when its copy differs from Homebrew's (after a brew upgrade)
+  elif _ts_brew="$_ts_prefix/bin/tailscaled" && [[ ! -x "$_ts_brew" ]]; then
+    record "tailscaled-daemon" "SKIP" "unknown: no Homebrew tailscaled to compare the system daemon with ($_ts_brew)"
+  elif ! cmp -s "$_ulb_dir/tailscaled" "$_ts_brew"; then
+    record "tailscaled-daemon" "FAIL" "the tailscaled system daemon is not Homebrew's current tailscaled — run: make apply CHUNK=packages (needs sudo)"
+  else record "tailscaled-daemon" "PASS"; fi
+  unset _ts_brew _ts_prefix
+  # tailscaled install-system-daemon can leave a missing /usr/local/bin root-only (0700); the packages role adds go+rx
+  _ulb=$(stat -c '%a' "$_ulb_dir" 2>/dev/null || stat -f '%Lp' "$_ulb_dir" 2>/dev/null || true)
+  if [[ -d "$_ulb_dir" && ! "$_ulb" =~ ^[0-7]+$ ]]; then record "usr-local-bin" "SKIP" "unknown: no mode for $_ulb_dir"
+  elif [[ -d "$_ulb_dir" ]] && (( (8#$_ulb & 8#055) != 8#055 )); then
+    record "usr-local-bin" "FAIL" "$_ulb_dir is mode $_ulb, not readable and searchable by everyone — run: make apply CHUNK=packages (needs sudo)"
   else record "usr-local-bin" "PASS"; fi
+  unset _ulb _ulb_dir
+  # AeroSpace.app at the pinned version: the packages role replaces it without sudo when /Applications is writable
+  # and the old copy is the user's, else with sudo (a root-owned copy, or /Applications not writable)
+  _apps_dir=/Applications
+  if [[ "$(printf '%s' "$_install_binaries_cfg" | tr '[:upper:]' '[:lower:]')" =~ ^(false|no|off|0)$ ]]; then
+    record "macos-aerospace-app" "PASS" "packages_install_binaries is off"
+  elif [[ -z "$_aerospace_want" ]]; then record "macos-aerospace-app" "SKIP" "unknown: no packages_aerospace_version found"
+  else
+    _as_have=$(plutil -extract CFBundleShortVersionString raw "$_apps_dir/AeroSpace.app/Contents/Info.plist" 2>/dev/null || true)
+    _as_uid=$(stat -c '%u' "$_apps_dir/AeroSpace.app" 2>/dev/null || stat -f '%u' "$_apps_dir/AeroSpace.app" 2>/dev/null || true)
+    # the role reinstalls both when either the app or ~/.local/bin/aerospace is not at the pin
+    _as_msg=""
+    [[ "$_as_have" == "$_aerospace_want" ]] || _as_msg="AeroSpace.app is ${_as_have:-missing}, not $_aerospace_want"
+    if [[ -n "$_timeout_bin" ]]; then  # the CLI talks to the app's server: bound it
+      _as_cli=$("$_timeout_bin" 5 "$HOME/.local/bin/aerospace" --version 2>&1 </dev/null || true)
+      [[ "$_as_cli" == *"$_aerospace_want"* ]] ||
+        _as_msg+="${_as_msg:+; }~/.local/bin/aerospace is not $_aerospace_want"
+    fi
+    if [[ -z "$_as_msg" && -z "$_timeout_bin" ]]; then
+      record "macos-aerospace-app" "SKIP" "unknown: no timeout command to bound aerospace --version"
+    elif [[ -z "$_as_msg" ]]; then record "macos-aerospace-app" "PASS"
+    elif [[ "$_as_have" != "$_aerospace_want" ]] &&
+      [[ ! -w "$_apps_dir" || ( -n "$_as_uid" && "$_as_uid" != "$(id -u)" ) ]]; then
+      record "macos-aerospace-app" "FAIL" "$_as_msg, and replacing the app needs root — run: make apply CHUNK=packages (needs sudo)"
+    else record "macos-aerospace-app" "FAIL" "$_as_msg — run: make apply CHUNK=packages NOSUDO=1"; fi
+    unset _as_have _as_uid _as_cli _as_msg
+  fi
+  unset _apps_dir
 fi
+
+# Whether FILE holds every line of the Ansible TEMPLATE that has no Jinja: a check, without rendering it, that a
+# root-owned file the play writes from TEMPLATE is the current one. Jinja tags and comments ({{ }}, {% %}, {# #}),
+# also over several lines, are skipped, as are lines that are blank once trailing whitespace goes.
+_tpl_static_lines_in() { # TEMPLATE FILE
+  # Skips Jinja lines and multi-line {% %} {# #} {{ }} blocks; a block closes at the first }} or %}, so a nested
+  # dict literal spanning lines would end it early (no template here has one)
+  awk 'FNR == NR {
+         l = $0; sub(/[ \t\r]+$/, "", l)
+         if (open) { if (l ~ /[%#}]}/) open = 0; next }
+         if (l ~ /\{[{%#]/ && l !~ /[%#}]}/) { open = 1; next }
+         if (l == "" || l ~ /\{[{%#]/) next
+         want[l] = 1; next
+       }
+       { l = $0; sub(/[ \t\r]+$/, "", l); delete want[l] }
+       END { for (l in want) exit 1 }' "$1" "$2" 2>/dev/null
+}
 
 # macOS remote access: sshd only with the key-only, tailnet-only policy, mosh-server allowed through the
 # app firewall, and Screen Sharing when turned on
 if ! $IS_LINUX && [[ -z "$CONTAINER" ]]; then
   _alf=/usr/libexec/ApplicationFirewall/socketfilterfw _sshd_policy=/etc/ssh/sshd_config.d/000-laptop-setup.conf
-  _sshd_config=/etc/ssh/sshd_config
+  _sshd_config=/etc/ssh/sshd_config _sshd_hostkeys=/etc/ssh/ssh_host
+  _sshd_plist=/Library/LaunchDaemons/com.laptop-setup.sshd.plist _tpl_dir="$SCRIPT_DIR/../roles/desktop/templates"
   _missing="" _rl_wait=false
   # sshd from our job (ssh_port) or from Remote Login (port 22): without the policy it takes passwords
   _rl_on=false
@@ -1338,10 +1408,26 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]]; then
   fi
   if $_macos_remote_login; then
     if [[ ! -s "$HOME/.ssh/authorized_keys" ]]; then _rl_wait=true
-    elif ! launchctl print system/com.laptop-setup.sshd &>/dev/null; then _missing+=" sshd"; fi
+    elif ! launchctl print system/com.laptop-setup.sshd &>/dev/null; then _missing+=" sshd"
+    else
+      # what the desktop role's sshd block writes as root: host keys (ssh-keygen -A), and the policy and launchd job
+      # with every line of their templates that holds no Jinja (the rest depends on variables; sshd -T needs root)
+      for _hk in rsa ecdsa ed25519; do  # the role's ssh-keygen -A makes every missing type
+        [[ -s "${_sshd_hostkeys}_${_hk}_key.pub" ]] || { _missing+=" sshd-host-keys"; break; }
+      done
+      for _tpl in sshd-macos.conf.j2:"$_sshd_policy" sshd-launchd.plist.j2:"$_sshd_plist"; do
+        _tpl_src="$_tpl_dir/${_tpl%%:*}" _tpl_dst=${_tpl#*:}
+        [[ -f "$_tpl_src" ]] || continue  # Molecule copies this script alone
+        if [[ ! -f "$_tpl_dst" ]]; then _missing+=" ${_tpl_dst##*/}"; continue; fi
+        _tpl_static_lines_in "$_tpl_src" "$_tpl_dst" || _missing+=" ${_tpl_dst##*/}(outdated)"
+      done
+    fi
+    _alf_apps=$("$_alf" --listapps 2>/dev/null || true)  # read it whole: grep -q exiting early would SIGPIPE it
     _mosh=$(realpath "$( (brew --prefix) 2>/dev/null || echo /opt/homebrew)/bin/mosh-server" 2>/dev/null) &&
-      _alf_apps=$("$_alf" --listapps 2>/dev/null || true) &&  # read it whole: grep -q exiting early would SIGPIPE it
       ! grep -qF "$_mosh " <<<"$_alf_apps" && _missing+=" mosh-server-firewall"
+    # the role removes entries for earlier Homebrew mosh versions (any Cellar mosh-server but the current one)
+    awk -v cur="${_mosh:-}" '$2 == ":" && $3 ~ /\/Cellar\/mosh\/[^\/]+\/bin\/mosh-server$/ && $3 != cur {f=1} END {exit !f}' \
+      <<<"$_alf_apps" && _missing+=" stale-mosh-server-firewall-entries"
   fi
   $_macos_screen_sharing && ! launchctl print system/com.apple.screensharing &>/dev/null && _missing+=" Screen-Sharing"
   # WARN in Molecule when that is all: GitHub's macOS runners have Remote Login on without our policy
@@ -1352,7 +1438,8 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]]; then
     record "macos-remote-access" "WARN" "sshd stays off until your SSH key is authorized — run: make apply CHUNK=ssh_authorized_keys, then make apply CHUNK=desktop"
   elif ! $_macos_remote_login && ! $_macos_screen_sharing; then record "macos-remote-access" "PASS" "remote access not managed (desktop_macos_always_on is off)"
   else record "macos-remote-access" "PASS"; fi
-  unset _missing _rl_wait _rl_on _mosh _alf _sshd_policy _sshd_config _pw_yes _incl _first _f
+  unset _missing _rl_wait _rl_on _mosh _alf _alf_apps _sshd_policy _sshd_config _pw_yes _incl _first _f _tpl _tpl_src _tpl_dst
+  unset _sshd_hostkeys _hk _sshd_plist _tpl_dir
 fi
 
 # macOS developer tools the ovnk projects need: unversioned python, autotools (OVS/OVN boot.sh), pkg-config,
@@ -1477,6 +1564,35 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   elif [[ -x "$HOME/.local/bin/docker" || -x "$(command -v docker 2>/dev/null)" ]]; then record "docker-shim" "PASS"
   # WARN in Molecule: CI turns the machine off (molecule vars), so the play rightly installs no shim
   else record "docker-shim" "$([[ -n "${MOLECULE_PROJECT_DIRECTORY:-}" ]] && echo WARN || echo FAIL)" "no docker command — run: make apply CHUNK=containers"; fi
+  # Root in the machine logged in to each vault registry (a secret task: a NOKEY run leaves it). Any login counts: the
+  # wanted username is in the vault. No agent socket, as in the role, so nothing can ask for a key touch.
+  if ! $_podman_machine; then record "podman-machine-registry-login" "PASS" "containers_macos_machine_enabled is off"
+  elif [[ -z "$_pm_registries" ]]; then record "podman-machine-registry-login" "PASS" "no registries (containers_macos_machine_registries)"
+  elif [[ -z "$_timeout_bin" ]]; then  # a wedged VM must not hang make owner-todo
+    record "podman-machine-registry-login" "SKIP" "unknown: no timeout command to bound podman machine ssh"
+  elif ! command -v podman &>/dev/null || [[ "$("$_timeout_bin" 10 podman machine inspect --format '{{.State}}' \
+    "$_podman_machine_name" 2>/dev/null)" != running ]]; then
+    record "podman-machine-registry-login" "SKIP" "unknown: the podman machine is not running"
+  else
+    _pmr_out=() _pmr_unknown=""
+    while IFS= read -r _pmr_reg; do
+      [[ "$_pmr_reg" =~ ^[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._/-]+)?$ ]] || continue
+      _pmr_rc=0
+      _pmr_said=$(SSH_AUTH_SOCK="" "$_timeout_bin" 10 podman machine ssh "$_podman_machine_name" \
+        "sudo podman login --authfile /root/.config/containers/auth.json --get-login $_pmr_reg" </dev/null 2>&1) ||
+        _pmr_rc=$?
+      # podman exits 125 for any of its errors: only "not logged into" says so; anything else cannot tell
+      if [[ $_pmr_rc -eq 0 ]]; then :
+      elif [[ $_pmr_rc -eq 125 && "$_pmr_said" == *"not logged into"* ]]; then _pmr_out+=("$_pmr_reg")
+      else _pmr_unknown+=" $_pmr_reg(rc=$_pmr_rc)"; fi
+    done <<<"$_pm_registries"
+    if (( ${#_pmr_out[@]} > 0 )); then
+      record "podman-machine-registry-login" "FAIL" "root in the podman machine is not logged in to ${_pmr_out[*]} — run: make apply CHUNK=containers (needs the YubiKey; a registry with no vault token: relogin)"
+    elif [[ -n "$_pmr_unknown" ]]; then
+      record "podman-machine-registry-login" "SKIP" "unknown: podman machine ssh could not tell for$_pmr_unknown"
+    else record "podman-machine-registry-login" "PASS"; fi
+    unset _pmr_out _pmr_unknown _pmr_reg _pmr_rc _pmr_said
+  fi
 fi
 
 # ssh-agent has a FIDO2 sk-ssh-ed25519 key loaded (use -L for full pubkey: -l shows ED25519-SK not sk-ssh-ed25519)
@@ -4199,7 +4315,7 @@ if [[ -n "$ONLY" ]]; then
       continue
     fi
     # macOS-only checks have nothing to verify on Linux
-    if $IS_LINUX && [[ " podman-machine docker-shim macos-dev-tools macos-zshenv-path macos-launchd-ssh-auth-sock macos-launchd-path aerospace-running aerospace-config macos-sketchybar macos-borders macos-git-difftool macos-remote-access macos-firewall macos-always-on macos-auto-updates macos-screen macos-screen-lock tailscaled-daemon usr-local-bin " == *" $_only_name "* ]]; then
+    if $IS_LINUX && [[ " podman-machine docker-shim macos-dev-tools macos-zshenv-path macos-launchd-ssh-auth-sock macos-launchd-path aerospace-running aerospace-config macos-sketchybar macos-borders macos-git-difftool macos-remote-access macos-firewall macos-always-on macos-auto-updates macos-screen macos-screen-lock tailscaled-daemon usr-local-bin macos-aerospace-app podman-machine-registry-login " == *" $_only_name "* ]]; then
       $JSON || printf 'N/A   %s (macOS-only check; nothing to verify on Linux)\n' "$_only_name"
       continue
     fi
