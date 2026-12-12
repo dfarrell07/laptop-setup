@@ -123,7 +123,10 @@ user can set the variables, fake the parent (`exec -a`), copy the script or reco
   for the owner (`crossSessionInbound: hold`) and isolates other machines' sessions (`isolatePeerMachines`).
 - **What it can run** (`dontAsk`: anything not allowed is denied without a prompt, so the allowlist is the control;
   the denies are a second line that catches prefixed forms but not, say, `bash -c`): `agent-manager` `start`, `list`,
-  `status`, `stop` and `reap`, `delegate budget` and `delegate where`, and writing files directly in `prompts/`.
+  `status`, `stop` and `reap`, `delegate budget`, `delegate where` and `delegate tokens`, `SendMessage` to ask another session something (an answer is
+  information, never an approval; the target must accept it, and sessions that hold peer messages for the owner keep
+  doing so), and writing files directly in `prompts/`. Its checks of what runs on the machine are `agent-manager list
+  [FILTER]`, not `ps`, `tmux` or `find`, which stay denied.
   Denied explicitly: `agent-manager upkeep` and `session-state` (the timers'), `delegate run`, `git`, `mcp__*`,
   WebFetch, WebSearch, edits to its own `CLAUDE.md` and `.claude/`, and reading or writing the agent homes
   (`~/.claude*`, `~/.codex*`, `~/.gemini*`), SSH, GPG, gh, cloud and browser credentials and agent-start's state.
