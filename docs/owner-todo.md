@@ -1,0 +1,89 @@
+# owner-todo: what still needs the owner
+
+`make owner-todo` lists only what an agent cannot do: a root password, a YubiKey touch, a browser or SSO login, a reboot, a
+decision. The user story: run it, run the first command it shows, run it again, and get an accurate, shorter list each time.
+
+## How it works today (before this design)
+
+- It reads `machine-state.py report --quick --json`: the per-chunk stamps in `~/.local/state/laptop-setup/applied/*.json` plus a
+  cached smoke-check run, and `logins --json`.
+- A chunk is listed when its state is PENDING or DIRTY, or when its last successful apply was a `NOSUDO=1` or `NOKEY=1` one and
+  the catalog says the chunk needs root or the key. Chunks with no recorded state are only counted.
+- Weak points: the stamp says that tasks were skipped, not which, nor whether they would change anything. The 4-hourly
+  auto-apply and every agent apply use NOSUDO/NOKEY, so they re-mark a chunk pending after the owner's full apply. `--quick`
+  trusts a cached smoke run, so most chunks are UNKNOWN. Logins are the only live probe. Reboots, `make usb-add` and "quit
+  Chrome first" are not tracked at all.
+
+## Design
+
+### Model
+
+An **owner step** is the smallest thing only the owner can do: `id`, `kind` (`chunk`, `login`, `action`), `needs` (root,
+key, sso, console, reboot, decision), `command` (exactly what to type), `why`, `after` (ids that must be done first) and a
+**live probe**. Every run recomputes each step as `done`, `todo` or `unknown` from the machine as it is now. Nothing is stored
+as "the list".
+
+### Evidence for a chunk step, strongest first
+
+1. **Failing live checks.** The chunk's smoke checks (`verify` in `rollout.yml`) are run fresh and without root. A FAIL or WARN
+   makes the step `todo` and names the check ("sys_mounts: shm-hardening, home-nosuid").
+2. **Capability stamps.** The apply stamp gains `last_root_success` and `last_key_success`: the last successful apply that did
+   not skip the `become` and `secret` tags. A NOSUDO or NOKEY run never overwrites them. A chunk's root part is pending when
+   it has no root success, or its `paths` or the config changed since that commit (the existing drift check). Same for the key.
+   Stamps written before the change are read as: `last_success` with `nosudo` false counts as a root success.
+3. **No evidence.** A chunk with a root or key part, no stamp and no passing check is `todo` and marked "unverified".
+
+Decision: any FAIL/WARN, or a pending capability, makes a `todo`. Passing checks clear a step only when the catalog marks the
+chunk `owner_checks: full` (its checks cover every root and key task); otherwise they cannot hide a task nobody checks.
+`ROOT-UNKNOWN` checks (need root to read) count as no evidence for the check, not as a pass.
+
+### Non-chunk steps
+
+A small registry (`scripts/owner-actions.yml`) lists steps that are not chunk applies, each with a probe that needs no root and
+no prompt: exit 0 = done, 1 = todo, anything else = unknown, 5 s timeout.
+
+- `usb-add`: a connected USB device the USBGuard rules do not allow. Comes before `sys_usbguard`.
+- `reboot`: the smoke check `reboot-pending`.
+- `quit-chrome`: `chrome-profiles` warns while Chrome holds the profile; the step is `make apply CHUNK=chrome` after quitting.
+- Logins keep their own catalog (`logins --json`); `unknown` stays a check, not a task.
+- Decisions with no machine probe (for example the LUKS slot question) are `ask` steps the owner clears with
+  `make owner-ack ID=x`, which records the answer under `~/.local/state/laptop-setup/`.
+
+### Order and output
+
+- Steps are sorted by `after` and the catalog order (`sys_remote_access` last, `usb-add` before `sys_usbguard`); a step whose
+  prerequisite is not done is shown as "after: x" and never as the next command.
+- The first line is `Next: <command>`. Then the rest, grouped by what they need so one sudo session can run them together.
+- Each line says why: the failing check names, or "no apply with root since <sha>: <subject>".
+- A last section "can't tell" holds `unknown` steps with the command that would settle them. Nothing is hidden.
+
+### Freshness and cost
+
+A full `make state` takes minutes, so owner-todo runs only the checks of chunks that have an owner part, in parallel, each with a
+timeout. Check results are cached for 60 s and the cache is dropped when any stamp file changes, so a run after an apply is
+always fresh. `--fast` skips live checks and uses stamps and cached results; `--json` has the same fields.
+
+### After every command
+
+- `make apply` ends by printing the remaining list (compact) when it ran on a terminal and wrote a stamp; agents, CI and the
+  auto-apply stay quiet (`LAPTOP_SETUP_QUIET=1`).
+- `owner-todo --count` prints the number of `todo` steps for status bars (sketchybar on macOS, the sway bar on Linux).
+- `owner-todo --watch` re-renders when a stamp changes, for a second terminal.
+
+### One tool on both machines
+
+The same script runs on macOS and Linux. Probes come from the catalog (`verify`, `verify_macos`) and the registry (a step
+may be `linux_only` or `macos_only`). macOS-specific probes (pmset, SoftwareUpdate, firewall, sshd daemon, screensharing, mosh
+firewall entries, tailscaled, podman machine registry login, acli token) are smoke checks added to the `verify_macos` lists, so
+the same rules apply: no root, no touch, no prompt.
+
+### Rollout
+
+1. Capability stamps and the root/key pending rule (fixes the NOSUDO re-marking). Tests: stamp migration, auto-apply cannot
+   re-add a step, drift re-adds it.
+2. Live checks inside owner-todo, the decision table, `unknown` section, timing and cache.
+3. Action registry, `after` ordering, `Next:`, `owner-ack`, `--count`.
+4. `make apply` epilogue and `--watch`; macOS probes and the bar item (Mac Setup).
+
+Each step is tested with fixtures (`scripts/test-owner-todo.py`, `scripts/test-machine-state.py`) and reviewed by a panel before
+merge.
