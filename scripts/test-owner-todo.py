@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -39,6 +40,11 @@ DONE = {'last_success': {'nosudo': False, 'nokey': False, 'time': '2026-12-01T09
 
 
 class OwnerTodoTests(unittest.TestCase):
+    def setUp(self):  # the wording and the checks differ by platform: these tests describe Linux
+        patcher = mock.patch.object(rollout, 'host_is_linux', return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def names(self, result):
         return [item['name'] for item in result['items']]
 
@@ -194,6 +200,11 @@ def write_registry(directory, text, name='actions.yml'):
 
 
 class ActionTests(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(rollout, 'host_is_linux', return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def build(self, actions, chunks=(), host=(), acks=None, verdicts=None):
         verdicts = verdicts or {}
         probe = lambda p, state: verdicts.get(p.get('host') or p.get('check') or p['argv'][0], ('todo', ''))
@@ -287,6 +298,12 @@ class ActionTests(unittest.TestCase):
             items = todo.action_items({}, actions, lambda n: False, acks, True, now=later)[0]
             self.assertIn('older than the expiry', items[0]['evidence'])
             self.assertEqual(ack.stat().st_mode & 0o077, 0)
+
+    def test_a_hand_edited_answer_that_is_not_a_record_counts_as_no_answer(self):
+        actions = {'q': act(ask=True)}
+        for bad in ('2026-12-01', None, 5, ['x'], {'time': 7}):
+            items = todo.action_items({}, actions, lambda n: False, {'q': bad}, True)[0]
+            self.assertEqual(items[0]['evidence'], 'no answer recorded', bad)
 
     def test_ack_refuses_a_step_that_takes_no_answer_and_a_corrupt_file_is_empty(self):
         with tempfile.TemporaryDirectory() as directory:

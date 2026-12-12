@@ -294,7 +294,8 @@ def action_items(state, actions, chunk_done, acks, linux, now=None, probe=run_pr
         if entry.get('until') and chunk_done(entry['until']):
             continue
         if entry.get('ask'):
-            given = (acks.get(name) or {}).get('time')
+            answer = acks.get(name)
+            given = answer.get('time') if isinstance(answer, dict) else None
             try:
                 age = (now - datetime.datetime.strptime(given, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=datetime.timezone.utc)).days
             except (TypeError, ValueError):

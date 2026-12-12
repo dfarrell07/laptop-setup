@@ -307,6 +307,9 @@ class StateFileTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name) / 'checkout'
         self.directory = Path(self.tmp.name) / 'state/laptop-setup'
+        linux = mock.patch.object(state.rollout, 'host_is_linux', return_value=True)  # checks read as on Linux whatever runs the test
+        linux.start()
+        self.addCleanup(linux.stop)
         registry = self.root / 'group_vars/all'
         registry.mkdir(parents=True)
         self.registry = registry / 'rollout.yml'

@@ -764,12 +764,12 @@ relogin: guard-not-root
 
 # Only what an agent cannot do: pending chunks that need root or a key touch, logins that need a browser or SSO.
 owner-todo: guard-not-root
-	@owner_py=$(STATE_ANY_PYTHON) || { printf '%s\n' 'ERROR: owner-todo needs Python 3' >&2; exit 2; }; \
+	@owner_py=$(STATE_PYTHON) || { printf '%s\n' 'ERROR: owner-todo needs Python 3 with PyYAML (.venv, caller or system python3)' >&2; exit 2; }; \
 	"$$owner_py" -I scripts/owner-todo.py $(if $(filter 1,$(JSON)),--json) $(if $(filter 1,$(FAST)),--fast) $(if $(filter 1,$(COUNT)),--count)
 
 owner-ack: guard-not-root
 	@[ -n "$$ID" ] || { printf '%s\n' 'ERROR: usage: make owner-ack ID=<step>  (the id is the name make owner-todo shows)' >&2; exit 2; }
-	@owner_py=$(STATE_ANY_PYTHON) || { printf '%s\n' 'ERROR: owner-ack needs Python 3' >&2; exit 2; }; \
+	@owner_py=$(STATE_PYTHON) || { printf '%s\n' 'ERROR: owner-ack needs Python 3 with PyYAML (.venv, caller or system python3)' >&2; exit 2; }; \
 	"$$owner_py" -I scripts/owner-todo.py --ack "$$ID"
 
 # --- Vault ---
