@@ -159,7 +159,7 @@ print("busy" if "busy" in found else "unknown" if "unknown" in found else "idle"
 # Names, states, folders and ages only: never a prompt, an argument, a token or a screen.
 other_sessions() {
 	"$(pybin)" -I -c '
-import json, os, re, subprocess, sys, time
+import json, os, re, shutil, subprocess, sys, time
 
 claude, flt, *started = sys.argv[1:]
 flt = flt.lower()
@@ -210,7 +210,9 @@ def cwd_of(pid):
         return os.readlink("/proc/%s/cwd" % pid)
     except OSError:
         pass
-    for line in (run(["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"]) or "").splitlines():
+    # macOS keeps lsof in /usr/sbin, which a minimal PATH (a service, a test) lacks
+    lsof = shutil.which("lsof") or "/usr/sbin/lsof"
+    for line in (run([lsof, "-a", "-p", pid, "-d", "cwd", "-Fn"]) or "").splitlines():
         if line.startswith("n"):
             return line[1:]
     return "-"
@@ -461,6 +463,7 @@ upkeep() {
 
 # Git repositories (a .git folder or file) directly under a root, or one folder further down; a link is skipped at
 # both levels (start refuses one that leaves the roots) and so is a name with a control character
+# shellcheck disable=SC2120 # set -- loads the roots into the function's own arguments
 list_repos() {
 	local root rp d e
 	eval "set -- $ROOTS"
