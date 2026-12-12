@@ -86,12 +86,14 @@ to be removed. The rule came from an agent's own project memory, not from this r
   `Co-authored-by: Codex`" and a PR footer; API-key sign-in (the work home), a failed fetch or a 5 s timeout means off. There
   is no setting for it: not in `config.toml`, the environment, the CLI, or the ChatGPT Free account's settings. Developer-level
   context can outrank `AGENTS.md`, so on the personal ChatGPT sign-in the baseline text may lose. The global `commit-msg`
-  hook (`git-template-commit-msg`) therefore drops exactly the line `Co-authored-by: Codex <noreply@openai.com>` from every
-  commit message; other co-authors and `Signed-off-by` stay. It cannot touch a PR body, so a "Generated with Codex" footer there
+  hook (`git-template-commit-msg`) therefore drops pure tool-attribution lines from every commit message, for every tool: a
+  `Co-authored-by` whose address is `noreply@anthropic.com`, `noreply@openai.com` or Copilot's GitHub noreply, `Assisted-by`,
+  `Claude-Session`, a `claude.ai/code/session_` link and `Generated with/by <tool>`; human co-authors and `Signed-off-by` stay.
+  It cannot touch a PR body, so a "Generated with Codex" footer there
   rests on the baseline text alone: check PR text before publishing. The hook also never runs where git skips it:
   a repository with its own `core.hooksPath` (husky, pre-commit; laptop-setup's own `.githooks/commit-msg` repeats the
   strip), `--no-verify`, `cherry-pick` and plain `rebase`; the
-  strip also matches that exact line anywhere in a message, not only in the trailer block. Antigravity has no attribution
+  strip also matches those lines anywhere in a message, not only in the trailer block. Antigravity has no attribution
   setting.
 - **Limits:** a repository's committed `.claude/settings.json` outranks the user policy and could turn `attribution` back
   on; the baseline text covers that.
