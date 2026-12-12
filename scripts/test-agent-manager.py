@@ -416,7 +416,7 @@ esac
             'Bash(agent-manager --help)', 'Bash(agent-manager help)', 'Bash(delegate --help)',
             'Bash(agent-manager start:*)', 'Bash(agent-manager list:*)', 'Bash(agent-manager status:*)',
             'Bash(agent-manager stop:*)', 'Bash(agent-manager reap:*)', 'Bash(delegate budget:*)', 'Bash(delegate where:*)',
-            'Bash(token-stats:*)', 'Bash(delegate tokens:*)',
+            'Bash(token-stats:*)', 'Bash(delegate tokens:*)', 'SendMessage',
             f'Edit(/{self.mgr_dir}/prompts/*)'])
         # Claude Code matches Write and every other file tool by Edit rules: a Write(...) rule never matches
         self.assertFalse([r for p in settings['permissions'].values() for r in p if r.startswith('Write(')])
