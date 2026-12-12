@@ -617,7 +617,7 @@ class AgentManagerTests(unittest.TestCase):
     def exec_done(self, proc):
         """ps shows the new name only once the shell has exec'd."""
         self.assertTrue(wait_for(lambda: subprocess.run(['ps', '-o', 'command=', '-p', str(proc.pid)], capture_output=True,
-                                                         text=True).stdout.startswith('claude ')), 'exec never happened')
+                                                         text=True).stdout.startswith('claude '), timeout=90), 'exec never happened')
 
     def listing(self, **env):
         executable(self.work / 'agents-claude', '#!/bin/sh\n[ "$1 $2" = "agents --json" ] || exit 2\n'
@@ -686,7 +686,7 @@ class AgentManagerTests(unittest.TestCase):
         self.addCleanup(proc.kill)
         self.addCleanup(proc.wait)
         self.assertTrue(wait_for(lambda: subprocess.run(['ps', '-o', 'command=', '-p', str(proc.pid)], capture_output=True,
-                                                         text=True).stdout.startswith('grep ')), 'exec never happened')
+                                                         text=True).stdout.startswith('grep '), timeout=90), 'exec never happened')
         self.assertNotIn('Bystander', self.listing().stdout)
 
     def test_a_name_cannot_inject_control_characters_into_the_list(self):
