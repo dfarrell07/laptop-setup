@@ -644,15 +644,15 @@ class RoleTests(unittest.TestCase):
             # config.yml still lists the accounts: the run fails, but only after the push job and command are gone
             result = self.run_role(home, profile='work')
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn('personal Drive sync is not allowed on work machines (owner decision 2026-12-02)',
-                          result.stdout)
+            out = ' '.join(result.stdout.split())  # Ansible folds long messages, at times inside a sentence checked here
+            self.assertIn('personal Drive sync is not allowed on work machines (owner decision 2026-12-02)', out)
             for gone in ('.config/systemd/user/drive-sync-push.timer', '.config/systemd/user/drive-sync-push.service',
                          '.local/bin/drive-sync'):
                 self.assertFalse((home / gone).exists(), gone)
             self.assertEqual((home / 'drive/owner/model.bin').read_text(), 'x')  # data is never deleted
             self.assertIn('"refresh_token":"t"', conf.read_text())  # reported, not edited
-            self.assertIn('2 drive-* remote(s)', result.stdout)
-            self.assertIn(f'{home}/drive exists on this work machine', result.stdout)
+            self.assertIn('2 drive-* remote(s)', out)
+            self.assertIn(f'{home}/drive exists on this work machine', out)
             self.assertNotIn('"t"', result.stdout)
             result = self.run_role(home, profile='work', drive_sync_accounts=[])  # accounts removed: passes
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
