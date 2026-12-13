@@ -1,0 +1,119 @@
+---
+# roles/claude/tasks/todo_here.yml
+# todo-here: the per-machine list of what only the owner can do, which agents on any account add to (docs/todo-here.md).
+# macOS: the spool and the shared copy live under /Users/Shared and need no root. Linux: /var/lib and /usr/local/bin,
+# become tasks (tag become), not in a container. The provisioning user's own copy goes to ~/.local/bin everywhere.
+
+- name: Assert the todo-here paths are plain absolute paths
+  ansible.builtin.assert:
+    that:
+      - todo_here_dir is match('^/[A-Za-z0-9._/-]+\Z')
+      - todo_here_shared_bin is match('^/[A-Za-z0-9._/-]+\Z')
+      - "'/../' not in (todo_here_dir ~ '/') and '/./' not in (todo_here_dir ~ '/')"
+      - "'/../' not in (todo_here_shared_bin ~ '/') and '/./' not in (todo_here_shared_bin ~ '/')"
+      - todo_here_dir | length > 6
+      - todo_here_shared_bin | dirname | length > 6
+    fail_msg: >-
+      todo_here_dir ({{ todo_here_dir }}) and todo_here_shared_bin ({{ todo_here_shared_bin }}) must be absolute paths of
+      letters, digits, '.', '_', '-' and '/' (no '..'), below a top-level directory.
+
+# The tool is baked with the spool path and the provisioning user's uid (the BAKED_ lines); one rendering serves every copy.
+- name: Render todo-here with the spool path
+  ansible.builtin.set_fact:
+    _todo_here_content: >-
+      {{ (lookup('ansible.builtin.file', role_path ~ '/files/todo-here.py')
+         | regex_replace('^BAKED_DIR = ""', 'BAKED_DIR = ' ~ (todo_here_dir | to_json), multiline=True)
+         | regex_replace('^BAKED_OWNER_UID = ""', 'BAKED_OWNER_UID = "' ~ (ansible_facts['user_uid'] | int) ~ '"',
+                         multiline=True)) ~ '\n' }}
+
+- name: Deploy todo-here for the provisioning user
+  ansible.builtin.copy:
+    content: "{{ _todo_here_content }}"
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/todo-here"
+    mode: "0755"
+
+# --- macOS: no root ---
+- name: Check the todo-here paths (macOS)
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  loop: "{{ [todo_here_dir, todo_here_shared_bin | dirname] }}"
+  register: _todo_here_stat
+  when: is_macos
+
+# A path someone else created first would let that account read the items and rename them; stop rather than adopt it.
+- name: Refuse a todo-here path that is a symlink or owned by another account (macOS)
+  ansible.builtin.assert:
+    that:
+      - not item.stat.exists or (item.stat.isdir and not item.stat.islnk and item.stat.uid in [0, ansible_facts['user_uid'] | int])
+    fail_msg: >-
+      {{ item.item }} exists but is a symlink, not a directory, or owned by uid {{ item.stat.uid | default('?') }}, not you or root.
+      Inspect it and remove it by hand (another account may have created it first); todo-here will not adopt it.
+  loop: "{{ _todo_here_stat.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: is_macos
+
+- name: Create the todo-here spool, sticky and open to every account (macOS)
+  ansible.builtin.file:
+    path: "{{ todo_here_dir }}"
+    state: directory
+    mode: "1777"
+    follow: false
+  when: is_macos
+
+- name: Create the shared todo-here tool directory (macOS)
+  ansible.builtin.file:
+    path: "{{ todo_here_shared_bin | dirname }}"
+    state: directory
+    mode: "0755"
+    follow: false
+  when: is_macos
+
+- name: Deploy the todo-here copy other accounts can run (macOS)
+  ansible.builtin.copy:
+    content: "{{ _todo_here_content }}"
+    dest: "{{ todo_here_shared_bin }}"
+    mode: "0755"
+  when: is_macos
+
+# --- Linux: become ---
+- name: Deploy the todo-here spool and shared copy (Linux)
+  when: is_linux and not system_is_container
+  become: true
+  tags: [become]
+  block:
+    - name: Check the todo-here spool (Linux)
+      ansible.builtin.stat:
+        path: "{{ todo_here_dir }}"
+        follow: false
+      register: _todo_here_stat_linux
+
+    - name: Refuse a todo-here spool that is a symlink or owned by another account (Linux)
+      ansible.builtin.assert:
+        that:
+          - >-
+            not _todo_here_stat_linux.stat.exists or (_todo_here_stat_linux.stat.isdir
+            and not _todo_here_stat_linux.stat.islnk
+            and _todo_here_stat_linux.stat.uid in [0, ansible_facts['user_uid'] | int])
+        fail_msg: >-
+          {{ todo_here_dir }} exists but is a symlink, not a directory, or owned by uid
+          {{ _todo_here_stat_linux.stat.uid | default('?') }}, not you or root. Inspect it and remove it by hand (another account
+          may have created it first); todo-here will not adopt it.
+
+    # Owned by the provisioning user: only the owner and a file's creator can delete or rename in a sticky directory
+    - name: Create the todo-here spool, sticky and open to every account (Linux)
+      ansible.builtin.file:
+        path: "{{ todo_here_dir }}"
+        state: directory
+        owner: "{{ ansible_facts['user_id'] }}"
+        mode: "1777"
+        follow: false
+
+    - name: Deploy the todo-here copy other accounts can run (Linux)
+      ansible.builtin.copy:
+        content: "{{ _todo_here_content }}"
+        dest: "{{ todo_here_shared_bin }}"
+        owner: root
+        group: root
+        mode: "0755"

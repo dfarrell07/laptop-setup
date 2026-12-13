@@ -30,6 +30,14 @@ personal2_remove_with_data: false
 # /home/<you>/.claude-<name>). Set it in config.yml as literal paths: the SSTI guard rejects Jinja there.
 claude_extra_config_dirs: []
 
+# todo-here (tasks/todo_here.yml, docs/todo-here.md): the per-machine list of what only the owner can do, which any account's
+# agents add to. The spool is one sticky 1777 directory owned by the provisioning user (macOS /Users/Shared/todo-here, no root
+# needed; Linux /var/lib/todo-here, a become task); the tool is baked with this path at deploy time. A copy other accounts can
+# run goes beside it: macOS /Users/Shared/todo-here-bin/todo-here (directory owned by the provisioning user), Linux
+# /usr/local/bin/todo-here.
+todo_here_dir: "{{ '/Users/Shared/todo-here' if is_macos else '/var/lib/todo-here' }}"
+todo_here_shared_bin: "{{ '/Users/Shared/todo-here-bin/todo-here' if is_macos else '/usr/local/bin/todo-here' }}"
+
 # playwright-cli, the default browser tool for Claude, Codex and agy (tasks/browser.yml, docs/chrome.md): the pinned
 # npm @playwright/cli in a private prefix behind a policy wrapper, driving the installed Chrome headless, for public
 # pages, localhost and test accounts. Off removes the wrapper and the install (not the agents' scratch directories).

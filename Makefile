@@ -660,6 +660,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-agent-config-sync.py' \
 	'.venv/bin/python3 -I scripts/test-agent-handoff.py' \
 	'.venv/bin/python3 -I scripts/test-agent-deferred.py' \
+	'.venv/bin/python3 -I scripts/test-todo-here.py' \
 	'.venv/bin/python3 -I scripts/test-agent-layout.py' \
 	'.venv/bin/python3 -I scripts/test-claude-file-heredoc-guard.py' \
 	'.venv/bin/python3 -I scripts/test-claude-ask-guard.py' \

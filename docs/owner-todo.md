@@ -3,6 +3,10 @@
 `make owner-todo` lists only what an agent cannot do: a root password, a YubiKey touch, a browser or SSO login, a reboot, a
 decision. The user story: run it, run the first command it shows, run it again, and get an accurate, shorter list each time.
 
+Agents on any account on the machine can also add their own items (a health agent's "restore the YubiKey backup slot")
+with `todo-here add`; `make owner-todo` (to be renamed `make todo-here`) shows them beside the chunk steps. Commands, safety
+model and limits: [todo-here.md](todo-here.md).
+
 ## How it worked before this design (steps 1 and 2 replace it)
 
 - It reads `machine-state.py report --quick --json`: the per-chunk stamps in `~/.local/state/laptop-setup/applied/*.json` plus a
