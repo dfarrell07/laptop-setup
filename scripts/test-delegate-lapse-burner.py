@@ -911,7 +911,7 @@ class PromptTests(unittest.TestCase):
                 self.assertTrue(text.startswith(HEADER + '\n'))
                 self.assertIn('Target:', text)
                 self.assertIn('Budget: about 25 minutes', text)  # delegate kills a lapse run at 1800 s (delegate.sh:93)
-                self.assertIn('Write findings to the output as you go', text)  # a killed run keeps only what was written
+                self.assertIn('a killed run returns nothing: finish by 25', text)  # D/delegate.sh:7, 160, 352: no output survives
                 self.assertIn('10 to 25', text)
                 self.assertIn('file:line', text)
                 self.assertIn('how you verified it', text)
