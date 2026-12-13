@@ -104,7 +104,9 @@ COUNT=1` prints just the number of steps left.
 
 A step tied to a chunk that is disabled, OFF or N/A on this machine is left out, but only through `until` (the step is done once
 that chunk is applied) or `for` (the step exists only for that chunk, such as `quit-chrome` for `chrome`). `before` only orders:
-it never hides a step, so `reboot` is still listed on a host without `sys_remote_access`.
+it never hides a step, so `reboot` is still listed on a host without `sys_remote_access`. A `for` step with `keep_na: true` stays
+listed while the chunk reads N/A and is left out only when the chunk is disabled or OFF: `drive-sync-setup` needs this, because
+`drive_sync` reads N/A exactly while no account is configured.
 
 ### Order and output
 

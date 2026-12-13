@@ -317,6 +317,15 @@ class ActionTests(unittest.TestCase):
             todo.check_names({'x': act(ask=True, **{'for': 'chromee'})}, CATALOG)
         todo.check_names({'x': act(ask=True, **{'for': 'chrome'})}, CATALOG)
 
+    def test_keep_na_is_true_and_goes_with_for(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for n, text in enumerate(('keep_na: yes-please, for: chrome', 'keep_na: false, for: chrome', 'keep_na: true')):
+                bad = write_registry(directory, 'owner_actions: {x: {needs: a, command: b, why: c, ask: true, ' + text + '}}', f'bad{n}.yml')
+                with self.assertRaises(todo.RegistryError, msg=text):
+                    todo.load_actions((bad,))
+            good = write_registry(directory, 'owner_actions: {x: {needs: a, command: b, why: c, ask: true, keep_na: true, for: chrome}}', 'good.yml')
+            self.assertTrue(todo.load_actions((good,))['x']['keep_na'])
+
     def drive_step(self, config, status, chunks=(), enabled=None, code=0):
         """The tracked drive-sync-setup step, probed by the real script against a config.yml text and a stub `drive-sync status`."""
         entry = todo.load_actions((todo.ACTIONS,))['drive-sync-setup']
@@ -360,9 +369,14 @@ class ActionTests(unittest.TestCase):
     def test_the_drive_sync_step_is_hidden_when_the_chunk_is_off_here(self):
         config = 'profile: personal\n'
         self.assertEqual(self.drive_step(config, '', enabled=[n for n in CATALOG if n != 'drive_sync'])[0], [])
-        for state in ('OFF', 'N/A'):
-            self.assertEqual(self.drive_step(config, '', chunks=[chunk('drive_sync', state)])[0], [], state)
+        self.assertEqual(self.drive_step(config, '', chunks=[chunk('drive_sync', 'OFF')])[0], [])
 
+    def test_the_drive_sync_step_is_listed_while_the_chunk_reads_not_applicable_for_want_of_accounts(self):
+        # machine-state marks drive_sync N/A when no account is configured: exactly the state this step exists for
+        for config in ('profile: personal\n', 'profile: personal\ndrive_sync_accounts: []\n'):
+            items, _ = self.drive_step(config, 'nothing to say', chunks=[chunk('drive_sync', 'N/A')])
+            self.assertEqual([i['name'] for i in items], ['drive-sync-setup'], config)
+        self.assertEqual(self.drive_step('profile: work\n', '', chunks=[chunk('drive_sync', 'N/A')])[0], [])
     def test_the_drive_sync_probe_cannot_tell_when_the_config_or_the_command_is_unusable(self):
         items, result = self.drive_step('profile: [\n', '')
         self.assertEqual((items, [u['name'] for u in result['unknown_actions']]), ([], ['drive-sync-setup']))
