@@ -436,6 +436,17 @@ class StateFileTests(unittest.TestCase):
         self.commit()
         self.assertEqual(self.row()['root_why'], 'owned')
 
+    def test_a_config_change_does_not_hide_a_change_to_the_chunks_own_file(self):
+        (self.root / 'config.yml').write_text('a: 1\n')  # gitignored in the real checkout: only its hash counts
+        self.stamp()
+        self.assertIsNone(self.row()['root_why'])
+        (self.root / 'config.yml').write_text('a: 2\n')
+        self.assertEqual(self.row()['root_why'], 'config')
+        (self.root / 'owned').mkdir()
+        (self.root / 'owned/file.yml').write_text('x\n')
+        self.commit()
+        self.assertEqual(self.row()['root_why'], 'owned')  # owner-todo clears 'config' for a passing chunk, never 'owned'
+
     def test_a_path_most_chunks_list_is_shared_not_owned_by_each_of_them(self):
         others = ''.join(f'  c{i}: {{desc: C, risk: low, paths: [common/x.yml, pre.yml], verify: [one]}}\n' for i in range(3))
         self.registry.write_text('rollout_catalog:\n  demo: {desc: Demo, risk: low, paths: [owned/**, common/x.yml, pre.yml],'
