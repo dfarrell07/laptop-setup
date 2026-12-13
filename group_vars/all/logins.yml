@@ -103,6 +103,17 @@ _logins_catalog:
       acli-token, then make acli-login
     refreshable: false
     when: {var: _logins_acli_enabled}
+  # The review agents' read-only GitHub token (docs/agent-config.md): shown only once a token has been applied (the swarm
+  # folder exists), checked by the wrapper itself, which never prints the token.
+  - name: swarm-gh-token
+    title: GitHub (review agents, swarm-gh)
+    kind: command
+    args:
+      config_dir: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/swarm"
+      argv: ["{{ ansible_facts['user_dir'] }}/.local/bin/swarm-gh", "--check"]
+    fix: "make -C {{ playbook_dir | quote }} gh-review-token, then make apply CHUNK=agents NOSUDO=1"
+    lasts: "90 days (the fine-grained token's expiry, shown on github.com/settings/personal-access-tokens)"
+    refreshable: false
   - name: claude
     title: Claude personal
     kind: claude

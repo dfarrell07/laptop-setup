@@ -1,0 +1,22 @@
+---
+# swarm-gh, the review agents' read-only GitHub access (docs/agent-config.md § "Review agents' GitHub token"), chunk agents.
+# The wrapper is always deployed; the token file is written only when the vault holds a token (the secret-tagged include,
+# skipped by NOKEY=1). An empty vault value is "pending", never a failure, and leaves any existing token file alone.
+- name: Ensure ~/.local/bin exists for swarm-gh
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/.local/bin"
+    state: directory
+    mode: "0755"
+
+- name: Deploy swarm-gh, the read-only gh wrapper
+  ansible.builtin.copy:
+    src: swarm-gh.py
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/swarm-gh"
+    mode: "0755"
+
+- name: Deploy the review agents' GitHub token from the vault
+  ansible.builtin.include_tasks:
+    file: swarm_gh_token.yml
+    apply:
+      tags: [secret]
+  tags: [secret]

@@ -481,6 +481,36 @@ more often.
   lookups, sonnet for tests and implementation chunks, and opus for any review and for judgment work in an opus
   session.
 
+## Review agents' GitHub token
+
+Agents that review public pull requests on GitHub need read access without the owner's own `gh` login. The vault holds a
+separate fine-grained token, `vault_gh_review_token`, and `~/.local/bin/swarm-gh` is the only thing that uses it.
+
+- **Create the token** on GitHub: Settings, Developer settings, Fine-grained personal access tokens. Resource owner: the
+  account that reads; repositories: public repositories (read-only); repository permissions: none (public read needs
+  none); expiration: 90 days. Then run `make gh-review-token`: it asks for the token without echoing it, refuses a
+  classic `ghp_` token and anything that is not `github_pat_` plus letters, digits and underscores, merges it into the
+  vault with one key touch and prints only "stored". The example shape is `github_pat_EXAMPLE`; never paste a real token
+  into a file, a chat or a command line.
+- **Apply:** `make apply CHUNK=agents NOSUDO=1` on each machine (one vault key touch; `NOKEY=1` skips it). It writes
+  `~/.config/laptop-setup/swarm/gh-review-token` (folder 0700, file 0600, the token and one newline). With no token in the
+  vault the apply reports "pending: no token in the vault", leaves any existing file alone and does not fail. A token in
+  the vault that is not `github_pat_` shaped does fail the apply.
+- **Use:** `swarm-gh pr view 123 -R OWNER/REPO` takes `gh`'s read forms (`pr`, `issue`, `repo`, `run`, `release` view and
+  list forms, `pr diff` and `checks`, `search`) and `api` as GET only. It refuses `auth`, `config`, `extension`, `alias`,
+  `secret`, `ssh-key`, `gpg-key`, `codespace`, any write method, `--input`, mutations and any host other than github.com,
+  with one line on stderr and exit 2. It runs the real `gh` from a fixed path with an empty private config folder and
+  `GH_TOKEN` in the child's environment only, so the owner's `gh` login is never reached; the token is masked in output.
+  `swarm-gh --check` exits 0 (token valid), 1 (missing or invalid) or 75 (network down); `make logins` shows it as
+  "GitHub (review agents, swarm-gh)" once a token has been applied, and `make verify CHUNK=agents` reports
+  `swarm-gh-token`.
+- **Policy:** the agents' deny rules cover Read and Edit of `~/.config/laptop-setup/swarm/**` and `cat`-style Bash reads of
+  it. These are speed bumps against slips, not a barrier against a determined agent: the token's strength is its scope
+  (public read-only, expires in 90 days). With the Claude sandbox on (`claude_sandbox_enabled`, off by default) a Read deny
+  also stops a sandboxed `swarm-gh` from reading the file, so run review agents unsandboxed or allow that path in the
+  sandbox profile.
+- **Rotate:** make a new token, run `make gh-review-token` again, then apply; delete the old token on GitHub.
+
 ## Network outages
 
 On a phone hotspot, outages of about 8 minutes ended agents' turns with `EAI_AGAIN` (December 2026). Claude Code

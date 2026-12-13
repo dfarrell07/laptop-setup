@@ -19,6 +19,7 @@
 #   refresh-helper       bring scripts/vault-pass.sh up to this version (no network, no key; make pull does it)
 #   edit | view         edit (then commit and push) or view the shared vault
 #   acli-token           set vault_acli_api_token (asked for, never echoed), then commit and push
+#   gh-review-token      set vault_gh_review_token (asked for, never echoed), then commit and push
 #   drive-token ACCOUNT CONF  set vault_drive_tokens.ACCOUNT from rclone's CONF (never echoed), then commit and push
 #   status               what is set up here (no secrets)
 #
@@ -807,6 +808,20 @@ cmd_acli_token() {
   [[ $(sha256sum "$S/vault.yml") != "$before" ]] || { ok "no change"; return 0; }
   publish_change "Vault: Atlassian token"
 }
+# make gh-review-token: the swarm's read-only GitHub token (asked for with echo off) into the shared vault, published like an edit.
+cmd_gh_review_token() {
+  cmd_pull
+  check_approved
+  local before py
+  before=$(sha256sum "$S/vault.yml")
+  py=$(ansible_python) || return 1
+  local rc=0
+  "$py" -I scripts/vault-set-gh-review-token.py "$S/vault.yml" || rc=$?
+  [[ $rc != 3 ]] || return 0  # already the vault's token
+  [[ $rc == 0 ]] || exit "$rc"
+  [[ $(sha256sum "$S/vault.yml") != "$before" ]] || { ok "no change"; return 0; }
+  publish_change "Vault: GitHub review token"
+}
 # make vault-drive-token: an authorized Drive token from the rclone config into the shared vault, published like an edit.
 cmd_drive_token() {
   cmd_pull
@@ -865,6 +880,7 @@ case ${1:-} in
   signing-key) shift; cmd_signing_key "${1:?usage: vault-shared.sh signing-key KEY}" ;;
   ssh-auth-keys) shift; cmd_ssh_auth_keys "${1:?usage: vault-shared.sh ssh-auth-keys SSH_DIR}" ;;
   acli-token) cmd_acli_token ;;
+  gh-review-token) cmd_gh_review_token ;;
   drive-token) shift; cmd_drive_token "${1:?usage: vault-shared.sh drive-token ACCOUNT CONF}" "${2:?usage: vault-shared.sh drive-token ACCOUNT CONF}" ;;
   view) cmd_view ;;
   status) cmd_status ;;
@@ -872,5 +888,5 @@ case ${1:-} in
     if ! shared_helper; then exit 3; fi
     [[ -n $S && -f $S/vault-pass.age ]] || die "shared vault helper is installed but its sealed password is missing; restore the secrets repository, then run make vault-pull"
     exit 0 ;;
-  *) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

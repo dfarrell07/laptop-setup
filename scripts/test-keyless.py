@@ -129,6 +129,16 @@ class SelectionTests(unittest.TestCase):
     def test_role_tags_select_their_secret_fields(self):
         self.assertIn('vault_ssh_auth_key', self.fields(('common', 'ssh')))
 
+    def test_agents_chunk_loads_the_optional_review_token_field(self):
+        for tags in (('agents',), ('claude',), ('swarm_gh',)):
+            for profile in ('work', 'personal'):
+                with self.subTest(tags=tags, profile=profile):
+                    self.assertIn('vault_gh_review_token', self.fields(tags, config={'profile': profile}))
+        self.assertNotIn('vault_gh_review_token', self.fields(('common', 'packages')))
+        # an empty or absent value must not fail the load: the field is exempt from the key and non-empty assertions
+        loader = (ROOT / 'common/tasks/load_secrets.yml').read_text()
+        self.assertGreaterEqual(loader.count("'vault_gh_review_token'"), 3)
+
     def test_notes_toggle_and_role_selector(self):
         self.assertEqual(self.fields(('notes',), config={'notes_enabled': False}), [])
         self.assertEqual(self.fields(('notes',), config={'notes_enabled': True}),

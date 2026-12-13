@@ -320,6 +320,9 @@ def secret_fields(catalog, enabled, tags=(), skipped=(), config=None, linux=None
     site = config.get('acli_site', 'redhat.atlassian.net' if config.get('profile', 'work') == 'work' else '')
     if selected('claude', 'agents', 'acli') and enabled_switch(config, 'acli_login_enabled', True) and site:
         fields.add('vault_acli_api_token')
+    # Optional: load_secrets.yml checks its shape when set; an empty or absent value is not a failure (swarm_gh.yml)
+    if selected('claude', 'agents', 'swarm_gh'):
+        fields.add('vault_gh_review_token')
     if (selected('containers') and enabled_switch(config, 'containers_registry_login_enabled', True)
             and (linux or (enabled_switch(config, 'containers_macos_machine_enabled', True)
                            and config.get('containers_macos_machine_registries',

@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -1904,6 +1905,77 @@ class ShippedFileTests(unittest.TestCase):
         stub = subprocess.run(['git', 'show', ':secrets/vault.yml'], cwd=ROOT,
                               check=True, capture_output=True, text=True).stdout
         self.assertIn("vault_acli_api_token: ''", stub)
+
+    def test_swarm_gh_token_tasks_are_wired_secret_tagged_and_never_log_the_token(self):
+        main = yaml.safe_load((ROOT / 'roles/claude/tasks/main.yml').read_text())
+        include = next(t for t in main if 'swarm_gh.yml' in str(t.get('ansible.builtin.include_tasks')))
+        self.assertIn('swarm_gh', include['tags'])
+        self.assertIn('swarm_gh', include['ansible.builtin.include_tasks']['apply']['tags'])
+        outer = yaml.safe_load((ROOT / 'roles/claude/tasks/swarm_gh.yml').read_text())
+        token_include = next(t for t in outer if 'swarm_gh_token.yml' in str(t.get('ansible.builtin.include_tasks')))
+        self.assertIn('secret', token_include['tags'])  # NOKEY=1 skips it
+        self.assertIn('secret', token_include['ansible.builtin.include_tasks']['apply']['tags'])
+        text = yaml.safe_dump(outer)
+        self.assertNotIn('_secrets', text)  # the wrapper deploy never touches the vault value
+
+        def walk(items):
+            for task in items:
+                yield task
+                yield from walk(task.get('block', []))
+        tasks = yaml.safe_load((ROOT / 'roles/claude/tasks/swarm_gh_token.yml').read_text())
+        for task in walk(tasks):
+            if 'block' in task:
+                continue
+            body = yaml.safe_dump({key: value for key, value in task.items() if key not in ('name', 'vars', 'when')})
+            self.assertNotIn('_secrets', body, task['name'])  # only a task-level var holds the vault value
+            if '_swarm_gh_token' in body:
+                self.assertTrue(task.get('no_log'), task['name'])
+        stub = subprocess.run(['git', 'show', ':secrets/vault.yml'], cwd=ROOT,
+                              check=True, capture_output=True, text=True).stdout
+        self.assertIn("vault_gh_review_token: ''", stub)
+        self.assertEqual(json.loads((ROOT / 'scripts/secret-vars.json').read_text()).get('gh_review_token'),
+                         'vault_gh_review_token')
+
+    def test_swarm_gh_token_file_is_written_private_or_reported_pending(self):
+        tasks = yaml.safe_load((ROOT / 'roles/claude/tasks/swarm_gh_token.yml').read_text())
+        token = 'github_pat_EXAMPLE0123456789abcdefghij_KLMNOP'
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / 'home'
+            home.mkdir()
+            swarm = home / '.config/laptop-setup/swarm'
+            target = swarm / 'gh-review-token'
+
+            def apply(value):
+                variables = {'ansible_facts': {'user_dir': str(home)}}
+                if value is not None:
+                    variables['_secrets'] = {'vault_gh_review_token': value}
+                return run_tasks(tasks, variables)
+
+            def pending(results):
+                return any('pending: no token in the vault' in str(r.get('msg', '')) for r in results)
+
+            for value in (None, '', '   '):  # no vault, an empty stub: pending, nothing created
+                self.assertTrue(pending(apply(value)), repr(value))
+                self.assertFalse(swarm.exists(), repr(value))
+            results = apply(token)
+            self.assertFalse(pending(results))
+            self.assertNotIn(token, json.dumps(results))  # no_log hides it from every result
+            self.assertEqual(target.read_text(), token + '\n')
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(swarm.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(swarm.parent.stat().st_mode), 0o700)
+            self.assertTrue(pending(apply('')))  # an empty vault value later leaves the existing file alone
+            self.assertEqual(target.read_text(), token + '\n')
+            target.chmod(0o644)
+            apply(token)  # a loose file is tightened
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+            target.unlink()
+            elsewhere = Path(directory) / 'elsewhere'
+            elsewhere.write_text('keep')
+            target.symlink_to(elsewhere)  # a symlink on the path fails the play and nothing is written through it
+            with self.assertRaises(AssertionError):
+                apply(token)
+            self.assertEqual(elsewhere.read_text(), 'keep')
 
     def test_acli_login_runs_alone_under_its_tag_with_a_default_site(self):
         """make acli-login runs --tags common,acli: the include and every task it pulls in carry the acli tag."""

@@ -105,6 +105,7 @@ rollout_catalog:
       - delegate-budget-log
       - claude-default-mode
       - claude-project-modes
+      - swarm-gh-token
       - claude-cross-session-inbound
       - agent-getty
       - agent-manager

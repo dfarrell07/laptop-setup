@@ -529,6 +529,50 @@ class SmokeTests(unittest.TestCase):
                 self.fail('the acli version check waited on the session bus')
             self.assertEqual(result.stdout.strip(), 'acli PASS')
 
+    def test_swarm_gh_token_check_reports_pending_and_loose_files(self):
+        """No token file is pending (a PASS); a missing wrapper WARNs; a loose, empty or symlinked file or folder FAILs."""
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('# swarm-gh-token (docs/agent-config.md)')
+        end = source.index('# agent-swarm (docs/agent-swarm.md)', start)
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / 'home'
+            home.mkdir()
+            tools = only_tools(Path(directory) / 'bin', 'stat')
+            wrapper = home / '.local/bin/swarm-gh'
+            swarm = home / '.config/laptop-setup/swarm'
+            token = swarm / 'gh-review-token'
+
+            def run(**overrides):
+                env = {'HOME': str(home), 'PATH': str(tools), 'CONTAINER': '', 'SYSTEM_ONLY': 'false', 'EUID': str(os.getuid())}
+                env.update(overrides)
+                return subprocess.run([BASH, '-c', 'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; };\n' + source[start:end]],
+                                      env=env, capture_output=True, text=True, timeout=30).stdout.strip()
+            self.assertTrue(run().startswith('swarm-gh-token WARN'))  # not deployed
+            self.assertEqual(run(CONTAINER='dev'), '')  # a container run does not see the host's home
+            wrapper.parent.mkdir(parents=True)
+            wrapper.write_text('#!/bin/sh\n')
+            wrapper.chmod(0o755)
+            self.assertIn('swarm-gh-token PASS pending: no token in the vault', run())
+            swarm.mkdir(parents=True)
+            swarm.chmod(0o700)
+            token.write_text('github_pat_EXAMPLE0123456789abcdefghij_KLMNOP\n')
+            token.chmod(0o600)
+            self.assertEqual(run(), 'swarm-gh-token PASS')
+            for mode in (0o644, 0o640, 0o660):
+                token.chmod(mode)
+                self.assertTrue(run().startswith('swarm-gh-token FAIL'), oct(mode))
+            token.chmod(0o600)
+            swarm.chmod(0o755)
+            self.assertTrue(run().startswith('swarm-gh-token FAIL'))
+            swarm.chmod(0o700)
+            token.write_text('')
+            token.chmod(0o600)
+            self.assertTrue(run().startswith('swarm-gh-token FAIL'))
+            token.unlink()
+            token.symlink_to(Path(directory) / 'elsewhere')
+            self.assertTrue(run().startswith('swarm-gh-token FAIL'))
+            self.assertNotIn('github_pat_', run())
+
     def test_acli_auth_is_not_applicable_only_without_a_vault_token(self):
         """The marker acli.yml writes whenever the vault holds a token decides n/a vs WARN; a failed login WARNs."""
         source = (ROOT / 'scripts/smoke-test.sh').read_text()

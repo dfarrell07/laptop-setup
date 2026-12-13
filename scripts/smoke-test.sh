@@ -2430,6 +2430,31 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     record "agent-start" "PASS"
   fi
 fi
+# swarm-gh-token (docs/agent-config.md), chunk agents: the read-only gh wrapper is deployed, and the review agents' token
+# file, when present, is a private non-empty regular file. No file is "pending", not a failure: the vault has no token yet.
+if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
+  _sg_dir="$HOME/.config/laptop-setup/swarm"
+  _sg_file="$_sg_dir/gh-review-token"
+  if [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
+    record "swarm-gh-token" "SKIP" "user scope is unreachable under sudo; re-run: make smoke-test-user"
+  elif [[ ! -x "$HOME/.local/bin/swarm-gh" ]]; then
+    record "swarm-gh-token" "WARN" "$HOME/.local/bin/swarm-gh missing — run: make apply CHUNK=agents NOSUDO=1"
+  elif [[ ! -e "$_sg_file" && ! -L "$_sg_file" ]]; then
+    record "swarm-gh-token" "PASS" "pending: no token in the vault (make gh-review-token, then make apply CHUNK=agents NOSUDO=1)"
+  elif [[ -L "$_sg_file" || ! -f "$_sg_file" || ! -s "$_sg_file" ]]; then
+    record "swarm-gh-token" "FAIL" "$_sg_file is a symlink, not a regular file, or empty: remove it, then make apply CHUNK=agents NOSUDO=1"
+  else
+    _sg_fm=$(stat -c '%a' "$_sg_file" 2>/dev/null || stat -f '%Lp' "$_sg_file" 2>/dev/null || echo '?')
+    _sg_dm=$(stat -c '%a' "$_sg_dir" 2>/dev/null || stat -f '%Lp' "$_sg_dir" 2>/dev/null || echo '?')
+    if [[ "$_sg_fm" != 600 || "$_sg_dm" != 700 ]]; then
+      record "swarm-gh-token" "FAIL" "token file mode $_sg_fm and folder mode $_sg_dm, expected 600 and 700: make apply CHUNK=agents NOSUDO=1"
+    else
+      record "swarm-gh-token" "PASS"
+    fi
+    unset _sg_fm _sg_dm
+  fi
+  unset _sg_dir _sg_file
+fi
 # agent-swarm (docs/agent-swarm.md), chunk agents_swarm: with agent_swarm_enabled, deployed, runs, and the shipped example
 # spec passes its syntax check. Only WARN; the owner's own spec is agent-swarm status's to report.
 if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then

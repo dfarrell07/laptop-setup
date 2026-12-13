@@ -2,7 +2,7 @@
        dotfiles packages repos notes \
        ssh desktop system repos_dnf redhat containers claude codex container \
        container-rebuild csb-audit ssh-keys github-ssh-keys vault-init vault-import vault-edit vault-view pull vault-share-init vault-join vault-add-key \
-       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token vault-merge acli-token acli-login update hooks pw-migrate gate worktree-prep \
+       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token vault-merge acli-token acli-login gh-review-token update hooks pw-migrate gate worktree-prep \
        smoke-test-container smoke-test-user logins relogin owner-todo owner-ack \
        ci syntax-check shellcheck markdownlint commitlint check-vars-sync \
        test-scripts test-poller test-gitleaks test-% \
@@ -164,6 +164,7 @@ help:
 	@echo "  vault-merge FILE=path  Merge a private YAML fragment into the local vault [FORCE=1] [DRY_RUN=1] [ADD_AUTH_KEYS=1]"
 	@echo "  acli-token             Ask for an Atlassian API token (hidden), store it in the vault, then make acli-login"
 	@echo "  acli-login             Log acli in to Jira from the vault (no sudo; from a desktop session)"
+	@echo "  gh-review-token        Ask for the review agents' read-only GitHub token (hidden, github_pat_), store it in the vault"
 	@echo "  vault-add-key [NOPIN=1] Enrol the plugged-in YubiKey (vault-remove-key RECIPIENT=age1...: drop one, new password)"
 	@echo "  usb-add                Allow blocked USB devices (USBGuard) and save their rules to config.yml"
 	@echo "  preflight              Check prerequisites and CSB detection"
@@ -702,6 +703,8 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-vault-signing-key.py' \
 	'.venv/bin/python3 -I scripts/test-vault-ssh-auth-keys.py' \
 	'.venv/bin/python3 -I scripts/test-vault-acli-token.py' \
+	'.venv/bin/python3 -I scripts/test-vault-gh-review-token.py' \
+	'.venv/bin/python3 -I scripts/test-swarm-gh.py' \
 	'.venv/bin/python3 -I scripts/test-vault-merge.py' \
 	'.venv/bin/python3 -I scripts/test-repos-dnf.py' \
 	'.venv/bin/python3 -I scripts/test-collection-source-verifier.py' \
@@ -873,6 +876,15 @@ acli-token: guard-not-root
 	py=$$(command -v python3); "$$py" -I -c "import ansible" 2>/dev/null || py=.venv/bin/python3; \
 	"$$py" -I scripts/vault-set-acli-token.py "$$vault"; rc=$$?; [ $$rc -eq 3 ] || [ $$rc -eq 0 ] || exit $$rc; fi'
 	@$(MAKE) --no-print-directory acli-login
+
+# Store the review agents' read-only GitHub token (fine-grained, github_pat_) in the vault: asked for with echo off, never
+# printed or logged, a classic ghp_ token refused. With the shared vault active it is committed and pushed like vault-edit.
+# Exit 3 from the helper: the vault already held it. Each machine then runs make apply CHUNK=agents NOSUDO=1.
+gh-review-token: guard-not-root
+	@python3 -I scripts/vault-lock.py -- sh -c 'vault=$$(bash scripts/vault-path.sh) || exit $$?; if scripts/vault-shared.sh active; then scripts/vault-shared.sh gh-review-token || exit $$?; else rc=$$?; [ $$rc -eq 3 ] || exit $$rc; \
+	py=$$(command -v python3); "$$py" -I -c "import ansible" 2>/dev/null || py=.venv/bin/python3; \
+	"$$py" -I scripts/vault-set-gh-review-token.py "$$vault"; rc=$$?; [ $$rc -eq 3 ] || [ $$rc -eq 0 ] || exit $$rc; fi'
+	@echo "Next, on each machine: make apply CHUNK=agents NOSUDO=1 (one vault key touch)"
 
 vault-status:
 	@scripts/vault-shared.sh status

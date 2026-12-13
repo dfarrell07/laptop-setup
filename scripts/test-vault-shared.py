@@ -89,6 +89,7 @@ class SharedVault(unittest.TestCase):
         shutil.copy(ROOT / 'scripts/yubikey-lib.sh', repo / 'scripts/yubikey-lib.sh')
         shutil.copy(ROOT / 'scripts/vault-set-signing-key.py', repo / 'scripts/vault-set-signing-key.py')
         shutil.copy(ROOT / 'scripts/vault-set-acli-token.py', repo / 'scripts/vault-set-acli-token.py')
+        shutil.copy(ROOT / 'scripts/vault-set-gh-review-token.py', repo / 'scripts/vault-set-gh-review-token.py')
         # The real wrapper pins ANSIBLE_VAULT_PASSWORD_FILE to scripts/vault-pass.sh; so does this stand-in, and it
         # swaps in a scripted editor for ansible-vault edit (the script itself clears EDITOR).
         (repo / 'scripts/verify-ansible-args.sh').write_text(
@@ -1137,6 +1138,23 @@ class SharedVault(unittest.TestCase):
         self.assertEqual(run(['git', f'--git-dir={self.remote}', 'log', '-1', '--format=%s', 'main']).stdout.strip(),
                          'Vault: Atlassian token')
 
+    def test_gh_review_token_lands_in_the_shared_vault_and_is_pushed(self):
+        a = self.init_a()
+        env = self.fallback_python_env(a)
+        token = 'github_pat_EXAMPLE0123456789abcdefghij_KLMNOP'
+        classic = run(['bash', str(a / 'scripts/vault-shared.sh'), 'gh-review-token'], cwd=a, env=env,
+                      input='ghp_' + 'a' * 36 + '\n', check=False)
+        self.assertNotEqual(classic.returncode, 0)  # a classic token is refused before anything is published
+        result = run(['bash', str(a / 'scripts/vault-shared.sh'), 'gh-review-token'], cwd=a, env=env, input=token + '\n')
+        self.assertNotIn(token, result.stdout + result.stderr)
+        self.assertIn(f"vault_gh_review_token: '{token}'", self.view('a', a))
+        log = run(['git', f'--git-dir={self.remote}', 'log', '-1', '--format=%s', 'main']).stdout.strip()
+        self.assertEqual(log, 'Vault: GitHub review token')
+        again = run(['bash', str(a / 'scripts/vault-shared.sh'), 'gh-review-token'], cwd=a, env=env, input=token + '\n')
+        self.assertIn('nothing changed', again.stderr)  # the same token: no new commit
+        self.assertEqual(run(['git', f'--git-dir={self.remote}', 'log', '-1', '--format=%s', 'main']).stdout.strip(),
+                         'Vault: GitHub review token')
+
     def test_init_refuses_a_plaintext_vault_and_changes_nothing(self):
         a = self.machine('a', None)
         run(['git', 'clone', '-q', str(self.remote), str(self.tmp / 'secrets-a')], env=self.env('a', a))
@@ -1186,7 +1204,7 @@ class SharedPythonSelection(unittest.TestCase):
                    env=dict(os.environ, PATH=str(self.bin) + ':' + os.environ['PATH']), check=False)
 
     def test_all_setters_use_the_checkout_interpreter_after_chdir(self):
-        for command in ('cmd_signing_key', 'cmd_ssh_auth_keys', 'cmd_acli_token', 'cmd_drive_token'):
+        for command in ('cmd_signing_key', 'cmd_ssh_auth_keys', 'cmd_acli_token', 'cmd_gh_review_token', 'cmd_drive_token'):
             with self.subTest(command=command):
                 result = self.setter(command)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -1201,7 +1219,7 @@ class SharedPythonSelection(unittest.TestCase):
             else:
                 fallback.write_text('#!/bin/sh\nexit 1\n')
                 fallback.chmod(0o700)
-            for command in ('cmd_signing_key', 'cmd_ssh_auth_keys', 'cmd_acli_token', 'cmd_drive_token'):
+            for command in ('cmd_signing_key', 'cmd_ssh_auth_keys', 'cmd_acli_token', 'cmd_gh_review_token', 'cmd_drive_token'):
                 with self.subTest(command=command, state=state):
                     result = self.setter(command)
                     self.assertEqual(result.returncode, 1, result.stderr)
