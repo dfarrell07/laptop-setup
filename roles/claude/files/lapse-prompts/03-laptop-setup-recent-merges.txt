@@ -1,8 +1,0 @@
-Read-only review. Do not modify files. Write findings as a numbered list rated blocking/minor/note, with file:line, under one page; if you find nothing, say so.
-
-Target: the most recently merged changes of github.com/dfarrell07/laptop-setup.
-
-1. Find a checkout with `git -C ~/src/dfarrell07/laptop-setup rev-parse --show-toplevel` (or look for laptop-setup under ~/src). If there is none, clone it read-only with `git clone --depth 100 https://github.com/dfarrell07/laptop-setup.git "$TMPDIR/laptop-setup"`. Never change a checkout's branch, index or working tree: read with `git log origin/main`, `git show`.
-2. Take the last 10 commits on origin/main (`git log origin/main -10 --stat`). Pick the three that change the most role or script logic and read their diffs in full.
-3. For each, look for bugs introduced, edge cases the commit's own tests do not cover, behaviour on macOS versus Linux (Fedora, RHEL, Debian), and docs the change should have updated but did not.
-4. Do not run `make apply`, anything that needs sudo or a hardware key, or anything that writes outside $TMPDIR.

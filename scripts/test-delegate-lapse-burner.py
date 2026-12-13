@@ -25,8 +25,8 @@ PROMPTS = ROOT / 'roles/claude/files/lapse-prompts'
 TASKS = ROOT / 'roles/claude/tasks/delegate_lapse_burner.yml'
 ANSIBLE = ROOT / '.venv/bin/ansible'
 DEFAULTS = yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())
-HEADER = ('Read-only review. Do not modify files. Write findings as a numbered list rated blocking/minor/note, with '
-          'file:line, under one page; if you find nothing, say so.')
+HEADER = ('Read-only review. Do not modify files. Write findings as a numbered list ordered by severity (blocking, minor, '
+          'note), each with file:line and how you verified it; if you find nothing, say so.')
 
 # The formats are the real ones (delegate-cli: cmd_run's closing prints, report()): the run directory first, then
 # `  started ...`, `  note:` and `  next:` lines; per target `<i> <target:<17> then `ok  <path> <N>B <verdict>` or
@@ -650,16 +650,36 @@ class WorkerTests(unittest.TestCase):
 
 
 class PromptTests(unittest.TestCase):
-    def test_about_a_dozen_self_contained_read_only_prompts(self):
+    def test_at_least_thirty_self_contained_read_only_prompts_with_a_30_minute_budget(self):
         files = sorted(PROMPTS.glob('*.txt'))
-        self.assertGreaterEqual(len(files), 10)
+        self.assertGreaterEqual(len(files), 30)
         for path in files:
             text = path.read_text()
             with self.subTest(path.name):
                 self.assertTrue(text.startswith(HEADER + '\n'))
                 self.assertIn('Target:', text)
-                self.assertLess(len(text), 3000)
+                self.assertIn('Budget: about 30 minutes', text)
+                self.assertIn('10 to 25', text)
+                self.assertIn('file:line', text)
+                self.assertIn('how you verified it', text)
+                self.assertIn('Read only: change nothing', text)
+                self.assertIn('git -C <checkout> archive', text)  # a snapshot: the owner's checkout is never touched
+                self.assertLess(len(text), 3500)
                 self.assertNotRegex(text, r'/home/|/Users/|@[a-z0-9-]+\.[a-z]|token|password', 'no personal data')
+                self.assertNotRegex(text, r'github\.com|https?://', 'no network address')
+                self.assertNotRegex(text, r'--write|--in-place|git (push|commit|checkout|stash)', 'read only')
+
+    def test_prompts_are_distinct_and_cover_both_repositories_and_every_kind_of_audit(self):
+        texts = {p.name: p.read_text() for p in PROMPTS.glob('*.txt')}
+        self.assertEqual(len(set(texts.values())), len(texts))
+        targets = [re.search(r'^Target: (.*)$', t, re.M).group(1) for t in texts.values()]
+        self.assertEqual(len(set(targets)), len(targets))
+        joined = '\n'.join(texts.values())
+        for needle in ['roles/system', 'roles/packages', 'scripts/', 'docs/agent-', 'prompt-free-agents', 'agent-start',
+                       'agent-manager', 'agent-getty', 'delegate', 'SKILL.md', 'hooks', 'Run each twice']:
+            self.assertIn(needle, joined)
+        for repo in ['laptop-setup', 'claude-skills']:
+            self.assertGreaterEqual(sum(1 for n in texts if f'-{repo}-' in f'-{n[3:]}'), 5, repo)
 
     def test_prompts_need_no_github_access(self):
         # a delegate run has no gh: a prompt built on it comes back BLOCKED (the clone fallbacks only matter where a run has network)
