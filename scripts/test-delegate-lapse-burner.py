@@ -130,7 +130,7 @@ case "$1" in
       : > "$FAKE_BARRIER/w.$$"
       i=0
       while [ "$(ls "$FAKE_BARRIER" | wc -l)" -lt "$FAKE_BARRIER_N" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
-      echo "peak $(ls "$FAKE_BARRIER" | wc -l)" >> "$FAKE_LOG"
+      echo "peak $(( $(ls "$FAKE_BARRIER" | wc -l) ))" >> "$FAKE_LOG"  # arithmetic drops BSD wc's padding
     fi
     if [ -n "$FAKE_WAIT_SEQ" ]; then  # one word per run: cut, fail or ok
       n=$(cat "$FAKE_LOG.wseq" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$FAKE_LOG.wseq"
