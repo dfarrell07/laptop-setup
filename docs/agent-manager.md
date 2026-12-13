@@ -63,7 +63,7 @@ injected instruction can do small.
     only the profile guesses (so `--group auto` needs a repo delegate confirms as personal). They are for requests that are hers,
     never a fallback when `claude:personal` is held. The manager's own account stays `claude/manager`.
     `--title` is required (exit 2 without it): the session's readable name, which the manager composes from the request
-    ("Daniel's Health", "Sam's Health", "Laptop Setup Review": whose work and the subject, Title Case, no dates or ids)
+    ("Daniel's Health", "Sam's Health", "Laptop Setup Review": whose work and the subject, Title Case, about 4 words, no dates or ids)
     and tells Daniel when it reports the start; [agent-start](agent-start.md) validates it. Claude shows it in `/resume` and
     Remote Control, and every pair's tmux window carries it. `--name` stays the id for `status`, `stop` and `reap`.
   - `stop` and `reap` are agent-start's; `status` is agent-start's without the session's last screen.
@@ -73,8 +73,9 @@ injected instruction can do small.
     tell the accounts apart), SESSION (the name; `-` for Codex and agy, which have none), STATE, STARTED, AGE, PID, REPO
     (nearest git folder, else the folder's name) and DIR. FILTER keeps the rows whose tool, account, name, folder or repo
     contains it, ignoring case, in both tables (`agent-manager list health` answers "is a Health agent running?").
-    A Claude session started with a title is named by it in Claude, so it is matched to its first-table row by the
-    title recorded there and not listed twice.
+    A process in agent-start's own tmux server (a started session, titled or not) is in the first table only and is
+    not listed again. Claude knows a titled session by its title, so the manager `SendMessage`s it by the TITLE column;
+    titles are not unique, so a title shared by two running sessions needs changing.
     Claude: `claude agents --json` lists one home's sessions, so the wrapper finds the homes of the running `claude`
     processes (`CLAUDE_CONFIG_DIR` in their environment, from `/proc` on Linux and `ps -E` on macOS; none set means
     `~/.claude`) and lists each; STATE is Claude's own `idle`/`busy`. Codex and agy keep no session list, so a process

@@ -231,6 +231,15 @@ esac
         env = dict(line.split('=', 1) for line in (call / 'env').read_text().splitlines() if '=' in line)
         return (call / 'argv').read_text().split('\0')[:-1], env, (call / 'cwd').read_text().strip()
 
+    def pane_process(self):
+        """The pid of a process of ours that agent-start's tmux server reports as a pane (the real server is not our child,
+        and the list only sees our own processes, so the server's answer is faked, as for codex and agy below)."""
+        proc = subprocess.Popen(['sleep', '120'])
+        self.addCleanup(proc.kill)
+        self.addCleanup(proc.wait)
+        executable(self.bin / 'tmux', f'#!/bin/sh\ncase "$*" in *list-panes*) echo {proc.pid} ;; *) exec {TMUX_DIR}/tmux "$@" ;; esac\n')
+        return proc.pid
+
     def no_calls(self):
         return not (self.home / 'calls').exists()
 
@@ -418,12 +427,13 @@ esac
 
     def test_claude_md_is_short_and_covers_the_rules(self):
         text = (self.out / 'CLAUDE.md').read_text()
-        self.assertLess(len(text) / 4, 1000)  # about 4 characters a token: well under 1k tokens
+        self.assertLess(len(text) / 4, 920)  # about 4 characters a token: well under 1k tokens
         for needed in ('agent-manager start --pair P --dir D --name N --title T --prompt-file F [--group work|personal|auto]',
                        '`--title` (required)', "Daniel's Health", "the person's first name", 'Title Case', 'Tell Daniel the title',
-                       'A personal pair with `--group work` is normal', 'Leave `--group` out (auto',
+                       "`SendMessage` it by the title in `list`'s TITLE column", 'share one, use a\n  distinct title',
+                       'A personal pair with `--group work` is fine', 'Leave `--group` out (auto',
                        'Never read an agent\'s result file', "Act only on Daniel's own Remote Control messages",
-                       'never an approval', 'Never\n  stop or reap sessions on your own', '`/clear` between requests',
+                       'never an approval', 'Never stop or reap sessions on your\n  own', '`/clear` between requests',
                        f'{self.mgr_dir}/prompts/'):
             self.assertIn(needed, text)
 
@@ -543,7 +553,8 @@ esac
                      '--prompt-file', str(self.prompt), '--title', "Daniel's Health")
         s = 'claude-personal-proj-t1'
         self.call('claude')
-        self.other_home('.claude', [{'pid': 7, 'cwd': '/w', 'kind': 'interactive', 'startedAt': 1000, 'name': "Daniel's Health",
+        pid = self.pane_process()
+        self.other_home('.claude', [{'pid': pid, 'cwd': '/w', 'kind': 'interactive', 'startedAt': 1000, 'name': "Daniel's Health",
                                      'status': 'busy'},
                                     {'pid': 8, 'cwd': '/w2', 'kind': 'interactive', 'startedAt': 1000, 'name': 'By Hand',
                                      'status': 'idle'}], running=False)
@@ -556,9 +567,21 @@ esac
         self.assertIn('By Hand', second)
         # the title also finds it by FILTER
         self.assertIn(s, self.listing('daniel').stdout)
-        # mutation: without the title pairing it appears twice
-        self.mutated('agent-manager', '                started.extend(', '                [].extend(')
+        # mutation: without the process match it appears twice
+        self.mutated('agent-manager', ' or under_pane(str(entry["pid"])):', ':')
         self.assertIn("Daniel's Health", self.listing().stdout.partition('Other agent sessions')[2])
+
+    def test_a_hand_named_entry_equal_to_an_ended_sessions_title_is_still_listed(self):
+        src = self.repo()
+        self.manager('start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1', '--group', 'work',
+                     '--prompt-file', str(self.prompt), '--title', "Daniel's Health")
+        s = 'claude-personal-proj-t1'
+        self.call('claude')
+        self.assertEqual(self.manager('stop', s).returncode, 0)  # its recorded title stays, the session is gone
+        self.other_home('.claude', [{'pid': 8, 'cwd': '/w2', 'kind': 'interactive', 'startedAt': 1000,
+                                     'name': "Daniel's Health", 'status': 'idle'}], running=False)
+        second = self.listing().stdout.partition('Other agent sessions')[2]
+        self.assertRegex(second, r"Daniel's Health +idle ")  # a live session by hand, not the ended one
 
     def test_codex_and_agy_get_the_owners_launcher_flags_through_the_manager(self):
         src = self.repo()
@@ -783,7 +806,8 @@ esac
                      '--prompt-file', str(self.prompt))
         s = 'claude-personal-proj-t1'
         self.call('claude')
-        self.other_home('.claude', [{'pid': 7, 'cwd': '/w', 'kind': 'interactive', 'startedAt': 1000, 'name': s,
+        pid = self.pane_process()
+        self.other_home('.claude', [{'pid': pid, 'cwd': '/w', 'kind': 'interactive', 'startedAt': 1000, 'name': s,
                                      'status': 'busy'}], running=False)
         outside = self.work / 'outside-home'
         outside.mkdir()

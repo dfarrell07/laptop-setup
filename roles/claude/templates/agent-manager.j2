@@ -46,7 +46,7 @@ list [FILTER]  every session agent-start started, one line each, then every othe
                IDLE: time since its screen last changed (near 0m while it works; long: waiting or stuck; -: not
                running);
                PAIR: harness/account; TITLE: its --title (- if none); DIR: the folder it works in (its worktree).
-               A Claude session started with a title is in the first table only (its second-table name is the title).
+               A session in agent-start's own tmux server is in the first table only.
 repos          the git repositories under the configured roots (one level down, or two for a folder of repos), one
                absolute path per line: the choices for start --dir. Read-only; the manager has no ls.
 status S       one session: state, start time and age, its settings (pair; group: the data class; mode; dir: the
@@ -166,17 +166,9 @@ other_sessions() {
 	"$(pybin)" -I -c '
 import json, os, re, shutil, subprocess, sys, time
 
-claude, flt, *started = sys.argv[1:]
+claude, flt = sys.argv[1:]
 flt = flt.lower()
 home = os.path.abspath(os.path.expanduser("~"))
-# Claude names a session agent-start started by its --title: pair it by the title recorded in its state directory
-for slug in list(started):
-    if re.fullmatch(r"[A-Za-z0-9_-]+", slug):
-        try:
-            with open(os.path.join(home, ".local/state/agent-start", slug, "meta"), encoding="utf-8", errors="replace") as handle:
-                started.extend(line[6:].rstrip("\n") for line in handle if line.startswith("title="))
-        except OSError:
-            pass
 
 
 def run(cmd, env=None, cwd=None):
@@ -346,8 +338,8 @@ for h in homes:
         failed.append(h)
         continue
     for entry in data:
-        if not isinstance(entry, dict) or entry.get("kind") != "interactive" or entry.get("name") in started \
-                or not isinstance(entry.get("pid"), int) or entry.get("pid") in seen_pids:
+        if not isinstance(entry, dict) or entry.get("kind") != "interactive" \
+                or not isinstance(entry.get("pid"), int) or entry.get("pid") in seen_pids or under_pane(str(entry["pid"])):
             continue
         seen_pids.add(entry.get("pid"))
         begun = entry.get("startedAt")
@@ -394,7 +386,7 @@ for h in failed:
 }
 
 list_all() {
-	local own rc=0 names flt=${1:-}
+	local own rc=0 flt=${1:-}
 	own=$("$AGENT_START" list) || rc=$?
 	if [ -n "$flt" ]; then
 		# the header line, then the rows that name the filter anywhere (case-insensitive)
@@ -403,10 +395,8 @@ list_all() {
 		printf '%s\n' "$own"
 	fi
 	[ "$rc" = 0 ] || return "$rc"
-	# agent-start's own sessions are already in the table above: skip them by name (SESSION is the first column)
-	names=$(printf '%s\n' "$own" | sed -n '2,$p' | awk '$1 !~ /^\(/ { print $1 }')
-	# shellcheck disable=SC2086 # session names hold no spaces
-	other_sessions "$flt" $names
+	# agent-start's own sessions are already in the table above: other_sessions skips the processes in its tmux server
+	other_sessions "$flt"
 }
 
 restart_pair() {
