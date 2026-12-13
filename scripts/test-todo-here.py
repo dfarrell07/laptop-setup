@@ -439,8 +439,8 @@ class TodoHereTests(unittest.TestCase):
         self.write_item(f'{UID}/x.json', id='x')
         real_open = todo_here.open_account_dir
 
-        def swap_after_check(directory, uid):
-            result = real_open(directory, uid)  # the account swaps its directory right after the check
+        def swap_after_check(sfd, uid):
+            result = real_open(sfd, uid)  # the account swaps its directory right after the check
             os.rename(self.spool / str(UID), self.base / 'moved')
             os.symlink(victim, self.spool / str(UID))
             return result
@@ -457,6 +457,73 @@ class TodoHereTests(unittest.TestCase):
             with self.assertRaises(todo_here.InputError):
                 todo_here.cmd_done(args)
         self.assertEqual((victim / 'x.json').read_text(), 'keep')
+
+    def swapper(self):
+        """A stand-in for open_account_dir that swaps the account's directory for a decoy right after the real check."""
+        decoy = self.base / 'decoy'
+        decoy.mkdir(exist_ok=True)
+        os.chmod(decoy, 0o755)
+        (decoy / 'decoy.json').write_text(json.dumps(self.valid(id='decoy')))
+        real_open = todo_here.open_account_dir
+
+        def swap_after_check(sfd, uid):
+            result = real_open(sfd, uid)
+            if not (self.base / 'moved').exists():
+                os.rename(self.spool / str(UID), self.base / 'moved')
+                os.symlink(decoy, self.spool / str(UID))
+            return result
+
+        return decoy, swap_after_check
+
+    def test_load_items_reads_the_verified_directory_not_a_swapped_one(self):
+        self.write_item(f'{UID}/real.json', id='real')
+        decoy, swap = self.swapper()
+        with mock.patch.object(todo_here, 'open_account_dir', swap):
+            items, ignored = todo_here.load_items(str(self.spool))
+        self.assertEqual([i['id'] for i in items], ['real'])  # not 'decoy'
+
+    def test_add_writes_to_the_verified_directory_not_a_swapped_one(self):
+        self.sub()
+        decoy, swap = self.swapper()
+        args = argparse.Namespace(id='mine', needs=['reboot'], what='w', command='', why='', by='')
+        with mock.patch.dict(os.environ, {'TODO_HERE_DIR': str(self.spool)}), \
+                mock.patch.object(todo_here, 'open_account_dir', swap), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(todo_here.cmd_add(args), 0)
+        self.assertEqual([p.name for p in decoy.iterdir()], ['decoy.json'])  # nothing written there
+        self.assertTrue((self.base / 'moved' / 'mine.json').exists())
+
+    def test_fchmod_failure_is_a_spool_error_and_closes_the_descriptor(self):
+        sfd, _ = todo_here.open_spool(str(self.spool))
+        closed = []
+        real_close = os.close
+        try:
+            with mock.patch.object(os, 'fchmod', side_effect=OSError(1, 'Operation not permitted')), \
+                    mock.patch.object(os, 'close', lambda fd: (closed.append(fd), real_close(fd))[1]):
+                with self.assertRaises(todo_here.SpoolError) as ctx:
+                    todo_here.ensure_account_dir(sfd, str(self.spool), UID)
+        finally:
+            real_close(sfd)
+        self.assertIn('cannot set the mode', str(ctx.exception))
+        self.assertEqual(len(closed), 1)
+
+    def test_role_creates_account_subdirs_as_the_user_without_chown(self):
+        yml = TASKS.read_text()
+        for label in ('(macOS)', '(Linux)'):
+            start = yml.index('- name: Create the todo-here subdirectory of the provisioning user ' + label)
+            task = yml[start:yml.index('\n\n', start)]
+            self.assertNotIn('owner:', task, label)
+            self.assertEqual('become: false' in task, label == '(Linux)', label)
+
+    def test_done_for_a_missing_account_directory_clears_nothing(self):
+        out = self.run_it('done', 'x')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('nothing to clear', out.stdout)
+
+    def test_spool_is_opened_once_and_symlinked_spool_is_refused(self):
+        link = self.base / 'spoollink'
+        os.symlink(self.spool, link)
+        with self.assertRaises(todo_here.SpoolError):
+            todo_here.open_spool(str(link))
 
     def test_done_account_requires_a_trusted_spool_owner(self):
         me = pwd.getpwuid(UID).pw_name
