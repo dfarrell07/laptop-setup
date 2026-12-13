@@ -454,6 +454,14 @@ class StateFileTests(unittest.TestCase):
         self.commit()
         self.assertEqual(self.row()['root_why'], 'owned')
 
+    def test_the_paths_most_chunks_list_in_the_real_catalog_are_the_shared_files_and_nothing_else(self):
+        catalog = yaml.safe_load((ROOT / 'group_vars/all/rollout.yml').read_text())['rollout_catalog']
+        common = state.common_claims(catalog)
+        self.assertIn('site.yml', common)
+        self.assertIn('common/tasks/pre_flight_checks.yml', common)
+        self.assertNotIn('default.config.yml', common)  # a tracked default changes the effective config: the chunk's own
+        self.assertEqual([p for p in common if p.startswith('roles/') and p != 'roles/common/tasks/main.yml'], [])
+
     def test_a_run_of_part_of_the_chunk_does_not_clear_an_owner_failure(self):
         self.stamp()
         self.stamp(rc=1)
