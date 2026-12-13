@@ -262,7 +262,9 @@ minutes (`_claude_lapse_burner_minutes`; `roles/claude/tasks/delegate_lapse_burn
   is the first line `delegate run` prints. F is the next of the `*.txt` files in `~/.local/share/delegate-lapse-prompts/`
   (`roles/claude/files/lapse-prompts/`: recent merges, test gaps, doc drift, security claims, scripts
   and roles of laptop-setup and claude-skills); the index is `lapse-burner.index`, it wraps, and a refusal does not advance
-  it.
+  it. Before a run, at most hourly, the burner fetches `origin/main` of the two checkouts under `~/src/dfarrell07/`
+  over public HTTPS with git's config off (the run's sandbox cannot fetch, so a stale checkout would be reviewed as current;
+  a failed fetch is ignored).
 - Results stay in delegate's run directory. `~/.local/state/delegate/lapse-burner-results.log` gets one line
   `DATE | prompt | result path` per review, `lapse-burner.log` one line per refusal or failure; each is trimmed past
   about 100 KB. The script always exits 0 so launchd does not respawn-loop.

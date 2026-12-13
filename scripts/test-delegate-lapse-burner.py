@@ -400,8 +400,9 @@ class BurnerTests(unittest.TestCase):
 
     def test_every_subprocess_has_a_timeout_and_none_uses_a_shell(self):
         text = SCRIPT.read_text()
-        self.assertEqual(len(re.findall(r'subprocess\.run\(', text)), 1)
+        self.assertEqual(len(re.findall(r'subprocess\.run\(', text)), 2)  # delegate, and the hourly git fetch
         self.assertIn('timeout=timeout', text)
+        self.assertIn('timeout=FETCH_TIMEOUT', text)
         self.assertNotIn('shell=True', text)
 
     def test_results_log_is_trimmed_to_about_100_kb(self):
@@ -417,7 +418,7 @@ class BurnerTests(unittest.TestCase):
         self.assertNotIn('/r/00000.md', results.read_text())
         self.assertTrue(all(line.startswith('2026-') or line.startswith('20') for line in lines))
         self.assertEqual(sorted(p.name for p in self.env.state.iterdir()),
-                         ['lapse-burner-results.log', 'lapse-burner.index', 'lapse-burner.lock'])  # no temp file
+                         ['lapse-burner-results.log', 'lapse-burner.fetched', 'lapse-burner.index', 'lapse-burner.lock'])  # no temp file
 
     def test_an_unexpected_error_is_one_log_line_and_exit_zero(self):
         self.env.state.mkdir(parents=True, mode=0o700)
@@ -426,6 +427,32 @@ class BurnerTests(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout + result.stderr), (0, ''))
         (line,) = self.env.read('lapse-burner.log').splitlines()
         self.assertIn('error:', line)
+
+    def test_checkouts_are_refreshed_before_a_run_at_most_hourly_and_failures_are_ignored(self):
+        git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com']
+        base = Path(self.env.tmp.name)
+        remote = base / 'remote'
+        remote.mkdir()
+        local = self.env.home / 'src/dfarrell07/laptop-setup'
+        local.mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q', '-b', 'main', str(base / 'upstream')], check=True)
+        subprocess.run(git + ['-C', str(base / 'upstream'), 'commit', '-q', '--allow-empty', '-m', 'one'], check=True)
+        subprocess.run(['git', 'clone', '-q', '--bare', str(base / 'upstream'), str(remote / 'laptop-setup.git')], check=True)
+        subprocess.run(['git', 'clone', '-q', str(remote / 'laptop-setup.git'), str(local)], check=True)
+        subprocess.run(git + ['-C', str(base / 'upstream'), 'commit', '-q', '--allow-empty', '-m', 'two'], check=True)
+        subprocess.run(['git', '-C', str(base / 'upstream'), 'push', '-q', str(remote / 'laptop-setup.git'), 'main'], check=True)
+        before = subprocess.run(['git', '-C', str(local), 'rev-parse', 'origin/main'], capture_output=True, text=True).stdout
+        self.assertEqual(self.env.run(LAPSE_BURNER_GIT_BASE=str(remote)).returncode, 0)
+        after = subprocess.run(['git', '-C', str(local), 'rev-parse', 'origin/main'], capture_output=True, text=True).stdout
+        self.assertNotEqual(before, after)  # origin/main moved; claude-skills has no checkout and is skipped
+        subprocess.run(git + ['-C', str(base / 'upstream'), 'commit', '-q', '--allow-empty', '-m', 'three'], check=True)
+        subprocess.run(['git', '-C', str(base / 'upstream'), 'push', '-q', str(remote / 'laptop-setup.git'), 'main'], check=True)
+        self.assertEqual(self.env.run(LAPSE_BURNER_GIT_BASE=str(remote)).returncode, 0)
+        again = subprocess.run(['git', '-C', str(local), 'rev-parse', 'origin/main'], capture_output=True, text=True).stdout
+        self.assertEqual(after, again)  # within the hour: no second fetch
+        (self.env.state / 'lapse-burner.fetched').write_text('0\n')
+        self.assertEqual(self.env.run(LAPSE_BURNER_GIT_BASE=str(base / 'nowhere')).returncode, 0)  # unreachable: ignored
+        self.assertEqual(self.env.read('lapse-burner.fetched').strip() == '0', False)
 
 
 class PromptTests(unittest.TestCase):

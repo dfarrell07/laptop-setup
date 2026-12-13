@@ -22,6 +22,10 @@ Every run (launchd StartInterval, 15 minutes by default) does at most one `deleg
 Always exits 0: launchd must not respawn-loop, and outside a lapse the run is a quiet no-op. Python standard library
 only, no shell. LAPSE_BURNER_DELEGATE (a fake delegate) and LAPSE_BURNER_STATE (the state directory) exist for the
 tests.
+
+Before a run it refreshes origin/main of the two checkouts the prompts read (at most hourly): the run's sandbox cannot
+fetch, so a stale checkout would be reviewed as if current. Public HTTPS only, no credentials, global git config off
+(an insteadOf rule could turn it into an SSH fetch that waits for a hardware key); failures are ignored.
 """
 import fcntl
 import os
@@ -41,6 +45,9 @@ WAIT_SECONDS = 35 * 60  # delegate caps a run at 30 minutes
 MAX_BYTES = 100_000  # a log is trimmed once it passes this ...
 KEEP_BYTES = 60_000  # ... down to at most this many bytes of its newest lines
 MAX_LINE = 400
+CHECKOUTS = ('laptop-setup', 'claude-skills')  # ~/src/dfarrell07/<name>, as the prompts name them
+REFRESH_SECONDS = 60 * 60
+FETCH_TIMEOUT = 120
 
 
 def state_dir():
@@ -161,10 +168,31 @@ def delegate(binary, args, timeout):
     return proc.returncode, proc.stdout, proc.stderr
 
 
+def refresh_checkouts(state):
+    stamp_path = os.path.join(state, 'lapse-burner.fetched')
+    if time.time() - read_number(stamp_path) < REFRESH_SECONDS:
+        return
+    with open(stamp_path, 'w') as handle:  # also after a failure: do not hammer an unreachable remote
+        handle.write('%d\n' % time.time())
+    base = os.environ.get('LAPSE_BURNER_GIT_BASE', 'https://github.com/dfarrell07')  # the tests point it at local repos
+    env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+    for name in CHECKOUTS:
+        path = os.path.join(os.path.expanduser('~'), 'src', 'dfarrell07', name)
+        if not os.path.exists(os.path.join(path, '.git')):
+            continue
+        try:
+            subprocess.run(['git', '-C', path, 'fetch', '--quiet', '--no-tags', '%s/%s.git' % (base, name),
+                            '+refs/heads/main:refs/remotes/origin/main'], stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=FETCH_TIMEOUT, env=env)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
 def burn(state, binary, files):
     index_path = os.path.join(state, 'lapse-burner.index')
     index = int(read_number(index_path)) % len(files)
     prompt = files[index]
+    refresh_checkouts(state)
     name = os.path.splitext(os.path.basename(prompt))[0]
     rc, out, err = delegate(binary, ['run', '--group', 'personal', '--kind', 'audit', '--target', TARGET,
                                      '--lapse-only', '--prompt-file', prompt], RUN_TIMEOUT)
