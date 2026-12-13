@@ -630,6 +630,37 @@ class EpilogueTests(unittest.TestCase):
                 self.assertIn('could not be checked' if cap else "Can't tell: logins", out.getvalue())
         self.assertLessEqual(todo.BRIEF_LOGINS_SECONDS, 4)
 
+    def test_unknown_chunk_names_are_cleaned_before_they_are_printed(self):
+        result = {'items': [], 'unknown_chunks': ['a\x1b[2Jb'], 'unknown_actions': [], 'checks_ran': True}
+        self.assertNotIn('\x1b', todo.render(result))
+
+    def test_a_command_with_a_line_break_at_its_edge_is_refused_not_stripped_first(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for index, command in enumerate(('"make x\\n"', '"\\nmake x"', '"make x\\r"')):
+                path = write_registry(directory, f'owner_actions:\n  x:\n    needs: a\n    command: {command}\n    why: y\n    ask: true\n',
+                                      f'edge{index}.yml')
+                with self.assertRaises(todo.RegistryError, msg=command):
+                    todo.load_actions((path,))
+
+    def test_watch_also_follows_both_registries_and_reloads_them_without_crashing_on_a_bad_edit(self):
+        paths = [str(p) for p in todo.signature_paths('/x/ack.json')]
+        self.assertIn(str(todo.ACTIONS), paths)
+        self.assertIn(str(todo.LOCAL_ACTIONS), paths)
+        with tempfile.TemporaryDirectory() as directory:
+            state, logins = Path(directory) / 's.json', Path(directory) / 'l.json'
+            state.write_text(json.dumps({'chunks': []}))
+            logins.write_text('{"logins": []}')
+            registry = write_registry(directory, 'owner_actions: {q: {needs: a, command: ask-me, why: c, ask: true}}\n')
+            def edit(_):
+                registry.write_text('owner_actions: [this is broken and longer\n')
+            out = io.StringIO()
+            with mock.patch('time.sleep', edit), contextlib.redirect_stdout(out), mock.patch.object(sys.stdout, 'isatty', create=True, return_value=False):
+                code = todo.main(['--watch', '--rounds', '2', '--state', str(state), '--logins', str(logins), '--actions', str(registry)])
+            self.assertEqual(code, 0)
+            self.assertIn('Next: ask-me', out.getvalue())
+            self.assertIn('could not read', out.getvalue())
+            self.assertIn('actions.yml', out.getvalue())
+
     def test_signature_changes_with_a_stamp_or_an_answer_and_not_otherwise(self):
         with tempfile.TemporaryDirectory() as directory:
             stamps, ack = Path(directory) / 'applied', Path(directory) / 'ack.json'

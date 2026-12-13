@@ -206,7 +206,7 @@ def load_actions(paths=(ACTIONS, LOCAL_ACTIONS)):
             for key in ('needs', 'command', 'why'):
                 if not isinstance(entry.get(key), str) or not entry[key].strip():
                     raise RegistryError(f'{where}: {key} must be a text')
-                if CONTROL.search(entry[key]) or (key == 'command' and LINE_BREAK.search(entry[key].strip())):
+                if CONTROL.search(entry[key]) or (key == 'command' and LINE_BREAK.search(entry[key])):
                     raise RegistryError(f'{where}: {key} has a control character (a command is one line: the owner copies it)')
             for key in ('before', 'until'):
                 if not isinstance(entry.get(key, ''), str):
@@ -455,7 +455,7 @@ def render(result):
     if result.get('logins_failed'):
         lines.append(f"Can't tell: logins ({clean(result['logins_failed'])}); make logins checks them.")
     if result['unknown_chunks']:
-        lines.append(f"Can't tell (no apply recorded and no check that needs no root): {', '.join(result['unknown_chunks'])}."
+        lines.append(f"Can't tell (no apply recorded and no check that needs no root): {', '.join(clean(n) for n in result['unknown_chunks'])}."
                      ' make plan CHUNK=x shows changed=0 when one is applied.')
     for step in unknown_steps:
         lines.append(clean(f"Can't tell: {step['name']} ({step['evidence'] or 'its probe gave no answer'}); to do it: {step['command']}"))
@@ -490,9 +490,10 @@ def brief(result):
     return f"Left for you: {len(items)} step{'' if len(items) == 1 else 's'}{tail}. Next: {nxt}   (make owner-todo lists them)"
 
 
-def signature_paths(ack_path):
+def signature_paths(ack_path, registries=(ACTIONS, LOCAL_ACTIONS)):
     state = state_dir()
-    return [state / 'applied', state / 'smoke.json', state / 'owner-smoke.json', ROOT / 'config.yml', Path(ack_path)]
+    return [state / 'applied', state / 'smoke.json', state / 'owner-smoke.json', ROOT / 'config.yml', Path(ack_path),
+            *map(Path, registries)]
 
 
 def signature(paths):
@@ -547,8 +548,9 @@ def main(argv=None):
     parser.add_argument('--logins')
     parser.add_argument('--actions', help='read the steps from this file instead of the registries (tests)')
     args = parser.parse_args(argv)
+    registries = (args.actions,) if args.actions else (ACTIONS, LOCAL_ACTIONS)
     try:
-        actions = load_actions((args.actions,) if args.actions else (ACTIONS, LOCAL_ACTIONS))
+        actions = load_actions(registries)
         ack_path = Path(args.actions).with_suffix('.ack.json') if args.actions else ACK_FILE
         if args.ack:
             record_ack(args.ack, actions, path=ack_path)
@@ -568,6 +570,10 @@ def main(argv=None):
     seconds = BRIEF_LOGINS_SECONDS if args.brief else 20 if args.watch else 180
 
     def compute():
+        nonlocal actions
+        if args.watch:  # an edit to a registry shows up on the next redraw; a bad one is an error line, not a dead watcher
+            actions = load_actions(registries)
+            check_names(actions, catalog)
         state = json.loads(Path(args.state).read_text()) if args.state else live_state(fast, 30 if fast else 900)
         logins = json.loads(Path(args.logins).read_text()) if args.logins else live_logins(seconds)
         result = build(state, logins, catalog, enabled, rollout, live=not fast, actions=actions, acks=load_acks(ack_path))
@@ -576,7 +582,7 @@ def main(argv=None):
         return result
 
     if args.watch:
-        return watch(lambda: render(compute()), signature_paths(ack_path), interval=args.interval, rounds=args.rounds)
+        return watch(lambda: render(compute()), signature_paths(ack_path, registries), interval=args.interval, rounds=args.rounds)
     if args.brief:
         try:
             print(brief(compute()))
