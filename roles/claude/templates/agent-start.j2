@@ -121,9 +121,10 @@ run      start the harness in detached tmux in D with the prompt file's text as 
          --add-dir D one more folder the harness may read and write (claude, codex and agy each take it); repeat it for
                      more. Each D is checked as --dir is, and more: absolute, no symbolic link, yours, mode 0700 or stricter
                      (a refusal exits 2). Recorded in status
-         --settings FILE  claude pairs only: a posture file passed as claude's --settings (permission rules such as
-                     deny). FILE is absolute, a regular file of yours, no link, not writable by group or others, one JSON
-                     object with no duplicate key and no permissions.defaultMode (--mode sets the mode). Recorded in status
+         --settings FILE  claude pairs only: a posture file, copied into the session's folder and passed as claude's
+                     --settings. It holds only permissions.deny and permissions.ask (lists of strings): any other key is
+                     refused. FILE is absolute, a regular file of yours, no link, no ACL, not writable by group or others,
+                     one JSON object with no duplicate key, and outside --dir and every --add-dir. Recorded in status
          In a git repository D, the session works in a new worktree detached at origin/HEAD, else origin/main or origin/master (--here: at D's
          HEAD; --no-worktree: in D itself). An untrusted D with no agent files is trusted until stop; one with
          them is refused. The session writes its summary to $AGENT_RESULT_FILE; a Claude session also
@@ -257,11 +258,15 @@ check_add_dir() {
 	[ -O "$ADD_REAL" ] || die "refused: --add-dir $d is not yours" 2
 	read -r perms _ < <(ls -ld "$ADD_REAL") || die "refused: cannot look at --add-dir $d" 2
 	[ "${perms:4:6}" = ------ ] || die "refused: --add-dir $d must be mode 0700 or stricter (chmod 700 it)" 2
+	[ "${perms:10:1}" != + ] ||
+		die "refused: --add-dir $d has an ACL (a + after its mode), which this check cannot read, so it may let others in: remove it (setfacl -b) or use a folder without one" 2
 }
 
 # A --settings posture file $1 for claude: an absolute path to a regular file of the user's, no symbolic link, that neither
-# group nor others can write, holding a JSON object with no duplicate key and no permissions.defaultMode (the permission
-# mode is --mode's; a file never sets it). Every refusal exits 2. Sets SETTINGS_REAL to its path with the folder resolved.
+# group nor others can write, holding a JSON object with no duplicate key that sets only permissions.deny and permissions.ask,
+# lists of strings: it can add rules that refuse, never one that allows (so no allow, defaultMode, additionalDirectories, hooks, env
+# or any other key; the permission mode is --mode's). $2 = copy: the session's own pinned copy, in its 0700 folder, where an ACL
+# the folder hands down is no widening. Every refusal exits 2. Sets SETTINGS_REAL to its path with the folder resolved.
 check_settings() {
 	local f=$1 perms _ py why rc=0
 	case $f in /*) ;; *) die "refused: --settings $f is not an absolute path to a file" 2 ;; esac
@@ -271,6 +276,8 @@ check_settings() {
 	[ -O "$f" ] || die "refused: --settings $f is not yours" 2
 	read -r perms _ < <(ls -ld "$f") || die "refused: cannot look at --settings $f" 2
 	[ "${perms:5:1}" != w ] && [ "${perms:8:1}" != w ] || die "refused: --settings $f is writable by group or others (chmod go-w it)" 2
+	[ "${perms:10:1}" != + ] || [ "${2:-}" = copy ] ||
+		die "refused: --settings $f has an ACL (a + after its mode), which this check cannot read: remove it (setfacl -b) or use a file without one" 2
 	py=$(trust_py) && [ -n "$py" ] || die "python3 is not installed"
 	why=$("$py" -I -c '
 import json, sys
@@ -290,10 +297,24 @@ except (OSError, ValueError) as e:
 if not isinstance(data, dict):
     print("is not a JSON object")
     sys.exit(1)
-perms = data.get("permissions")
-if isinstance(perms, dict) and "defaultMode" in perms:
-    print("sets permissions.defaultMode, which only --mode sets")
-    sys.exit(1)' "$f" 2>&1) || rc=$?
+for k in data:
+    if k != "permissions":
+        print("has the key " + k[:40] + ", which a posture file may not set (it holds only permissions.deny and permissions.ask)")
+        sys.exit(1)
+perms = data.get("permissions", {})
+if not isinstance(perms, dict):
+    print("has a permissions that is not an object")
+    sys.exit(1)
+for k, v in perms.items():
+    if k == "defaultMode":
+        print("sets permissions.defaultMode, which only --mode sets")
+        sys.exit(1)
+    if k not in ("deny", "ask"):
+        print("has the key permissions." + k[:40] + ", which a posture file may not set (it holds only permissions.deny and permissions.ask)")
+        sys.exit(1)
+    if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+        print("has permissions." + k + " that is not a list of strings")
+        sys.exit(1)' "$f" 2>&1) || rc=$?
 	why=$(printf '%s' "$why" | clean_line)
 	[ "$rc" = 0 ] || die "refused: --settings $f ${why:-could not be checked}" 2
 	SETTINGS_REAL=$(abspath "$(dirname "$f")")/$(basename "$f")
@@ -467,10 +488,12 @@ meta_get() { sed -n "s/^$2=//p" "$1/meta" | head -n 1; }
 
 # The keys launch and cleanup need, read from $1/meta in one pass into M_<key> (the first line of a key wins, as meta_get)
 meta_load() {
-	local k v
+	local k v line
 	M_pair='' M_mode='' M_via='' M_group='' M_group_guessed='' M_worktree='' M_repo='' M_trusted='' M_prompt='' M_report_to=''
-	M_chrome='' M_model='' M_title='' M_settings='' M_add_dir='' # M_add_dir: every add_dir line, one per line
-	while IFS='=' read -r k v; do
+	M_chrome='' M_model='' M_title='' M_settings='' M_settings_sha='' M_add_dir='' # M_add_dir: every add_dir line, one per line
+	while IFS= read -r line; do
+		k=${line%%=*} v=''
+		case $line in *=*) v=${line#*=} ;; esac # split at the first =: a value may end in one (a folder named x=)
 		case $k in
 		pair) [ -n "$M_pair" ] || M_pair=$v ;; mode) [ -n "$M_mode" ] || M_mode=$v ;; via) [ -n "$M_via" ] || M_via=$v ;;
 		group) [ -n "$M_group" ] || M_group=$v ;; group_guessed) [ -n "$M_group_guessed" ] || M_group_guessed=$v ;;
@@ -478,7 +501,7 @@ meta_load() {
 		trusted) [ -n "$M_trusted" ] || M_trusted=$v ;; prompt) [ -n "$M_prompt" ] || M_prompt=$v ;;
 		report_to) [ -n "$M_report_to" ] || M_report_to=$v ;; chrome) [ -n "$M_chrome" ] || M_chrome=$v ;;
 		model) [ -n "$M_model" ] || M_model=$v ;; title) [ -n "$M_title" ] || M_title=$v ;;
-		settings) [ -n "$M_settings" ] || M_settings=$v ;;
+		settings) [ -n "$M_settings" ] || M_settings=$v ;; settings_sha) [ -n "$M_settings_sha" ] || M_settings_sha=$v ;;
 		add_dir) M_add_dir=$M_add_dir$v$'\n' ;;
 		esac
 	done 2>/dev/null < "$1/meta"
@@ -707,6 +730,25 @@ unlock() {
 # link lock is a poll every 0.1 s, so a holder that retakes it at once always wins
 lock_yield() { use_flock || sleep 0.25; }
 
+# sha256 of the file $1
+sha_of() {
+	if command -v sha256sum >/dev/null; then sha256sum -- "$1"; else shasum -a 256 -- "$1"; fi | cut -d ' ' -f 1
+}
+
+# Pin the posture file: run's --settings FILE ($settings) is copied into the session's own folder as a 0600 file, the COPY
+# is checked, and the copy's path and sha256 are what meta records and claude gets, so a file the session (or anyone) edits
+# afterwards changes nothing. Needs $sdir to exist; on a refusal the caller removes $sdir.
+pin_settings() {
+	[ -n "$settings" ] || return 0
+	( # a subshell, so that a refusal's exit comes back here as a status for the caller to clean up after
+		(umask 077 && cat -- "$settings" > "$sdir/settings.json") || die "cannot copy --settings $settings into $sdir" 2
+		chmod 600 "$sdir/settings.json"
+		check_settings "$sdir/settings.json" copy
+	) || return $?
+	settings=$sdir/settings.json
+	settings_sha=$(sha_of "$settings")
+}
+
 # The session's meta and its digest from run's variables; written again as items (the worktree, a trust) are created
 write_meta() {
 	{
@@ -716,7 +758,7 @@ write_meta() {
 		printf 'chrome=%s\n' "$chrome"
 		[ -z "$model" ] || printf 'model=%s\n' "$model"
 		[ -z "$title" ] || printf 'title=%s\n' "$title"
-		[ -z "$settings" ] || printf 'settings=%s\n' "$settings"
+		[ -z "$settings" ] || printf 'settings=%s\nsettings_sha=%s\n' "$settings" "$settings_sha"
 		[ -z "$adddirs" ] || printf '%s' "$adddirs" | while IFS= read -r n; do printf 'add_dir=%s\n' "$n"; done
 		[ -z "$GUESSED" ] || printf 'group_guessed=1\n'
 		[ -z "$TRUSTED" ] || printf 'trusted=%s\ntrustfile=%s\n' "$TRUSTED" "$TRUSTFILE"
@@ -829,7 +871,7 @@ check_report() {
 
 run() {
 	local pair='' group='' dir='' name='' prompt='' wt=yes here='' report=${CLAUDE_CODE_BRIDGE_SESSION_ID:-} n chrome='' reported=''
-	local model='' top_prefix title='' have_title='' via='' mgr='' settings='' adddirs='' addraw='' d
+	local model='' top_prefix title='' have_title='' via='' mgr='' settings='' settings_sha='' adddirs='' addraw='' d
 	GUESSED=''
 	MODE=auto VIA=''
 	refuse_nested ''
@@ -915,7 +957,19 @@ EOF2
 	[ -d "$HOMEDIR" ] || die "refused: $pair is not configured here ($HOMEDIR missing)"
 	command -v "$HARNESS" >/dev/null || die "refused: $pair is not configured here ($HARNESS not on PATH)"
 	mode_args
-	if [ -n "$settings" ]; then check_settings "$settings"; settings=$SETTINGS_REAL; fi
+	if [ -n "$settings" ]; then
+		check_settings "$settings"
+		settings=$SETTINGS_REAL
+		# a posture file in a folder the session works in could be edited by it: keep it outside them all (the copy run
+		# pins is of the file as it is now)
+		while IFS= read -r d; do
+			[ -n "$d" ] || continue
+			case $settings in "$d"/*) die "refused: --settings $settings is inside $d, a folder the session can write: keep the posture file outside --dir and every --add-dir" 2 ;; esac
+		done <<EOF4
+$dir
+$adddirs
+EOF4
+	fi
 	[ -f "$prompt" ] && [ -r "$prompt" ] || die "--prompt-file $prompt is not a readable file"
 	prompt=$(abspath "$(dirname "$prompt")")/$(basename "$prompt")
 	n=$(wc -c < "$prompt" | tr -d ' ')
@@ -953,6 +1007,8 @@ EOF2
 		for s in $LIVE; do ! fleet_owned "$s" || nf=$((nf + 1)); done
 		if [ "$VIA" = fleet ]; then
 			[ "$nf" -lt "$FLEET_SLOTS" ] || die "refused: the fleet pool is full: $nf fleet sessions run already, the most it allows (agent_start_fleet_slots: $FLEET_SLOTS); agent-start stop one of them (reap leaves via=fleet sessions)" 4
+			# the pools share one cap: slots raised while the other pool was full must not take the machine past it
+			[ "$n" -lt "$MAX" ] || die "refused: the machine's cap is full: $n sessions run already (agent_start_max_sessions $MAX), so the fleet pool's free slot ($nf of $FLEET_SLOTS used) cannot be used until another session ends; agent-start reap or stop one" 4
 		else
 			n=$((n - nf))
 			[ "$n" -lt $((MAX - FLEET_SLOTS)) ] || die "refused: the non-fleet pool is full: $n sessions run already outside the fleet, the most this machine allows besides the fleet's $FLEET_SLOTS slots (agent_start_max_sessions $MAX minus agent_start_fleet_slots); agent-start reap or stop one" 4
@@ -968,6 +1024,7 @@ EOF2
 		# A fresh random path each time: trust given to one session's worktree never carries over to another's
 		wtpath=$(mktemp -d "$STATE/worktrees/$SESSION.XXXXXX") || die "cannot create a worktree directory"
 		mkdir -m 700 "$sdir" || { rmdir "$wtpath"; die "cannot create $sdir"; }
+		pin_settings || { prc=$?; rmdir "$wtpath"; rm -rf -- "$sdir"; exit "$prc"; }
 		git -C "$top" worktree add -q --detach "$wtpath" "$basec" >&2 || {
 			rmdir "$wtpath"
 			rm -rf -- "$sdir"
@@ -1011,6 +1068,7 @@ EOF2
 		[ ! -e "$RESULTS/$SESSION.$n" ] || mv "$RESULTS/$SESSION.$n" "$RESULTS/$SESSION-$(date +%s)-$$.$n"
 	done
 	[ -d "$sdir" ] || mkdir -m 700 "$sdir" || die "cannot create $sdir"
+	[ -z "$settings" ] || [ "$settings" = "$sdir/settings.json" ] || pin_settings || { prc=$?; rm -rf -- "$sdir"; exit "$prc"; }
 	write_meta
 	# The session's environment, NUL-separated, read by _exec
 	{
@@ -1138,8 +1196,11 @@ launch() {
 	addargs=()
 	if [ -n "$settings" ]; then
 		[ "$HARNESS" = claude ] || die "refused: settings=$settings in $sdir/meta, which only a claude session takes"
-		check_settings "$settings"
-		[ "$SETTINGS_REAL" = "$settings" ] || die "refused: settings=$settings in $sdir/meta is not a path run records"
+		# only the pinned copy in this session's own folder, unchanged since run copied it
+		[ "$settings" = "$sdir/settings.json" ] || die "refused: settings=$settings in $sdir/meta is not the copy run pins"
+		check_settings "$settings" copy
+		[ -n "$M_settings_sha" ] && [ "$(sha_of "$settings")" = "$M_settings_sha" ] ||
+			die "refused: $settings changed since run pinned it (settings_sha in $sdir/meta)"
 	fi
 	while IFS= read -r d; do
 		[ -n "$d" ] || continue

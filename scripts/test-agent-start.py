@@ -14,6 +14,7 @@ import pwd
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -99,6 +100,7 @@ class AgentStartBase(unittest.TestCase):
                      'antigravity_personal2_enabled': True, **extra}} for dest, extra in [('agent-start', {}), ('agent-start-cap2', {'agent_start_max_sessions': 2}),
                                                ('agent-start-cap20', {'agent_start_max_sessions': 20}),
                                                ('agent-start-slots', {'agent_start_max_sessions': 4, 'agent_start_fleet_slots': 1}),
+                                               ('agent-start-slots2', {'agent_start_max_sessions': 4, 'agent_start_fleet_slots': 2}),
                                                ('agent-start-ask', {'agents_chrome_ask_first': True}),
                                                ('agent-start-junk', {'agents_chrome_ask_first': 'maybe'}),
                                                ('agent-start-p2off', {'claude_personal2_instance_enabled': False,
@@ -2609,6 +2611,23 @@ class AgentStartFleetPools(AgentStartBase):
         self.assertEqual(self.run_in('d2').returncode, 4)  # the others are full again
         self.assertEqual(self.run_in('f2', fleet=True).returncode, 0)
 
+    def test_raised_slots_never_take_the_machine_past_its_cap(self):
+        # started under one slot: three others and the one fleet session fill the cap of 4
+        for n in ('a', 'b', 'c'):
+            self.assertEqual(self.run_in(n).returncode, 0, n)
+        self.assertEqual(self.run_in('f1', fleet=True).returncode, 0)
+        # the slots are raised to 2 (the fleet pool has room, 1 of 2) but the machine's 4 sessions are the cap
+        result = self.start(*self.run_args(name='f2', extra=['--via', 'fleet']), script='agent-start-slots2')
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertIn("the machine's cap is full", result.stderr)
+        self.assertIn('4 sessions run already (agent_start_max_sessions 4)', result.stderr)
+        self.assertNotIn('the fleet pool is full', result.stderr)
+        self.assertEqual(len(self.sessions()), 4)
+        # one session ends: the fleet's second slot is usable
+        self.start('stop', 'claude-personal-my_proj-a')
+        result = self.start(*self.run_args(name='f2', extra=['--via', 'fleet']), script='agent-start-slots2')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_a_via_fleet_line_without_its_digest_does_not_move_a_session_into_the_fleet_pool(self):
         self.assertEqual(self.run_in('a').returncode, 0)
         meta = self.state() / 'claude-personal-my_proj-a/meta'
@@ -2710,8 +2729,8 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         f = self.settings_file()
         self.started(extra=['--add-dir', str(a), '--settings', str(f), '--title', 'Mem Test', '--model', 'sonnet'])
         argv, _, _ = self.call('claude')
-        self.assertEqual(argv[:-1], ['--permission-mode', 'auto', '--model', 'sonnet', '--no-chrome', '--settings', str(f),
-                                     '--add-dir', str(a), '--name', 'Mem Test'])
+        self.assertEqual(argv[:-1], ['--permission-mode', 'auto', '--model', 'sonnet', '--no-chrome', '--settings',
+                                     str(self.state() / S / 'settings.json'), '--add-dir', str(a), '--name', 'Mem Test'])
 
     def test_codex_and_agy_get_one_add_dir_flag_each_before_the_prompt(self):
         a, b = self.folder('mem-a'), self.folder('mem-b')
@@ -2798,15 +2817,114 @@ class AgentStartAddDirAndSettings(AgentStartBase):
 
     # --- --settings ---
 
-    def test_a_posture_file_reaches_claude_as_its_settings_and_is_recorded(self):
+    def test_a_posture_file_reaches_claude_as_a_pinned_copy_and_is_recorded(self):
         f = self.settings_file(mode=0o644)  # readable by others is fine; only writable is refused
         self.started(extra=['--settings', str(f)])
         argv, _, _ = self.call('claude')
+        copy = self.state() / S / 'settings.json'
         i = argv.index('--settings')
-        self.assertEqual(argv[i + 1], str(f))
+        self.assertEqual(argv[i + 1], str(copy))  # claude gets the copy, not the file it was named by
         self.assertEqual(argv.count('--settings'), 1)
-        self.assertIn(f'\nsettings={f}\n', '\n' + (self.state() / S / 'meta').read_text())
-        self.assertIn(f'settings={f}\n', self.start('status', S).stdout)
+        self.assertEqual(copy.read_text(), f.read_text())
+        self.assertEqual(stat.S_IMODE(copy.stat().st_mode), 0o600)
+        meta = '\n' + (self.state() / S / 'meta').read_text()
+        self.assertIn(f'\nsettings={copy}\n', meta)
+        self.assertIn(f'\nsettings_sha={hashlib.sha256(f.read_bytes()).hexdigest()}\n', meta)
+        self.assertNotIn(str(f), meta)
+        status = self.start('status', S).stdout
+        self.assertIn(f'settings={copy}\n', status)
+
+    def test_editing_the_posture_file_after_run_changes_nothing_for_the_session(self):
+        f = self.settings_file()
+        self.started(extra=['--settings', str(f)])
+        before = (self.state() / S / 'settings.json').read_text()
+        f.write_text('{"permissions": {"deny": []}}\n')
+        self.assertEqual((self.state() / S / 'settings.json').read_text(), before)
+        f.unlink()
+        self.assertEqual((self.state() / S / 'settings.json').read_text(), before)
+
+    def test_a_posture_file_inside_a_folder_the_session_works_in_is_refused_run_and_check(self):
+        a = self.folder()
+        inside_add = a / 'p.json'
+        inside_add.write_text('{"permissions": {"deny": []}}\n')
+        inside_add.chmod(0o600)
+        inside_dir = self.dir / 'p.json'
+        self.dir.mkdir(exist_ok=True)
+        inside_dir.write_text('{"permissions": {"deny": []}}\n')
+        inside_dir.chmod(0o600)
+        nested = self.dir / 'sub'
+        nested.mkdir()
+        deep = nested / 'p.json'
+        deep.write_text('{"permissions": {"deny": []}}\n')
+        deep.chmod(0o600)
+        for label, extra in (('in --dir', ['--settings', str(inside_dir)]), ('below --dir', ['--settings', str(deep)]),
+                             ('in --add-dir', ['--settings', str(inside_add), '--add-dir', str(a)]),
+                             ('in --dir, with --no-worktree', ['--settings', str(inside_dir), '--no-worktree'])):
+            for check in (False, True):
+                self.refusal(extra, text='a folder the session can write', check=check)
+
+    # allowlist: a posture file holds permissions.deny and permissions.ask only
+    def test_a_posture_file_may_hold_only_deny_and_ask_rules(self):
+        bad = {
+            'allow': ('{"permissions": {"allow": ["Bash(*)"]}}', 'permissions.allow'),
+            'additionalDirectories': ('{"permissions": {"additionalDirectories": ["/"]}}', 'permissions.additionalDirectories'),
+            'defaultMode': ('{"permissions": {"defaultMode": "plan"}}', 'permissions.defaultMode'),
+            'disableBypassPermissionsMode': ('{"permissions": {"disableBypassPermissionsMode": "disable"}}',
+                                             'permissions.disableBypassPermissionsMode'),
+            'hooks': ('{"hooks": {"PreToolUse": []}}', 'the key hooks'),
+            'env': ('{"env": {"X": "1"}}', 'the key env'),
+            'apiKeyHelper': ('{"apiKeyHelper": "sh -c x"}', 'the key apiKeyHelper'),
+            'enableAllProjectMcpServers': ('{"enableAllProjectMcpServers": true}', 'the key enableAllProjectMcpServers'),
+            'another key beside permissions': ('{"permissions": {"deny": []}, "model": "x"}', 'the key model'),
+            'permissions not an object': ('{"permissions": ["deny"]}', 'permissions that is not an object'),
+            'deny not a list': ('{"permissions": {"deny": "Bash(git push:*)"}}', 'permissions.deny that is not a list of strings'),
+            'ask with a non-string': ('{"permissions": {"ask": ["a", 1]}}', 'permissions.ask that is not a list of strings'),
+            'deny null': ('{"permissions": {"deny": null}}', 'permissions.deny that is not a list of strings'),
+        }
+        for label, (body, text) in bad.items():
+            f = str(self.settings_file(body, 'allow.json'))
+            self.refusal(['--settings', f], text=text)
+            self.refusal(['--settings', f], text=text, check=True)
+        for body in ('{}', '{"permissions": {}}', '{"permissions": {"deny": [], "ask": ["Bash(git commit:*)"]}}',
+                     '{"permissions": {"ask": ["Edit"]}}'):
+            result = self.start('check', *self.run_args(extra=['--settings', str(self.settings_file(body, 'ok.json'))])[1:])
+            self.assertEqual(result.returncode, 0, (body, result.stderr))
+
+    def test_a_posture_file_with_an_acl_is_refused_and_so_is_an_add_dir_with_one(self):
+        # a stand-in ls that shows a + after the mode of the two paths, as ls does for a file or folder with an ACL
+        f = self.settings_file()
+        a = self.folder()
+        stub = self.bin / 'ls'
+        stub.write_text('#!/bin/bash\n/bin/ls "$@" | sed -E "s#^([-dl][rwx-]{9})[.+]? (.*(%s|%s))\\$#\\1+ \\2#"\n' % (f, a))
+        stub.chmod(0o755)
+        self.refusal(['--settings', str(f)], text='has an ACL', check=True)
+        self.refusal(['--settings', str(f)], text='has an ACL')
+        self.refusal(['--add-dir', str(a)], text='has an ACL', check=True)
+        self.refusal(['--add-dir', str(a)], text='has an ACL')
+        # a path without one is as before
+        other = self.settings_file(name='other.json')
+        result = self.start('check', *self.run_args(extra=['--settings', str(other)])[1:])
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which('setfacl') and shutil.which('getfacl'), 'setfacl is not installed')
+    def test_a_real_acl_on_an_add_dir_or_a_posture_file_is_refused(self):
+        a = self.folder()
+        f = self.settings_file()
+        for path in (a, f):
+            # a named group with no rights: the mode string stays 0700-looking but ends in +
+            r = subprocess.run(['setfacl', '-m', f'g:{os.getgid()}:---', str(path)], capture_output=True, text=True)
+            if r.returncode != 0:
+                self.skipTest('this filesystem takes no ACLs: ' + r.stderr.strip())
+        self.refusal(['--add-dir', str(a)], text='has an ACL', check=True)
+        self.refusal(['--settings', str(f)], text='has an ACL', check=True)
+
+    def test_a_folder_named_with_a_trailing_equals_sign_survives_the_launch_recheck(self):
+        a = self.folder('x=')
+        self.started(extra=['--add-dir', str(a)])
+        argv, _, _ = self.call('claude')
+        self.assertIn(str(a), argv)
+        self.assertIn(f'add_dir={a}\n', (self.state() / S / 'meta').read_text())
+        self.assertIn(f'add_dir={a}\n', self.start('status', S).stdout)
 
     def test_a_posture_file_is_for_claude_pairs_only(self):
         f = self.settings_file()
@@ -2859,22 +2977,43 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.state().exists())
 
-    def test_launch_checks_the_posture_file_again_from_the_recorded_state(self):
+    def test_launch_checks_the_pinned_posture_file_again_from_the_recorded_state(self):
         f = self.settings_file()
         self.started(extra=['--settings', str(f)])
         self.call('claude')
-        bad = self.settings_file('{"permissions": {"defaultMode": "bypassPermissions"}}', 'bad.json')
-        result = self.start('_launch', str(self.forge(S, settings=bad)))
-        self.assertIn('permissions.defaultMode', result.stderr)
-        loose = self.settings_file(name='loose.json', mode=0o666)
-        result = self.start('_launch', str(self.forge(S, settings=loose)))
-        self.assertIn('writable by group or others', result.stderr)
-        result = self.start('_launch', str(self.forge(S, settings='relative.json')))
-        self.assertIn('is not an absolute path', result.stderr)
+        sha = hashlib.sha256(f.read_bytes()).hexdigest()
+        forged = self.state() / 'forged'
+
+        def launch(label, text, copy=None, mode=0o600, **meta):
+            self.forge(S, settings=forged / 'settings.json', **meta)
+            if copy is not None:
+                (forged / 'settings.json').write_text(copy)
+            (forged / 'settings.json').chmod(mode)
+            result = self.start('_launch', str(forged))
+            self.assertNotEqual(result.returncode, 0, label)
+            self.assertIn(text, result.stderr, label)
+            self.assertFalse((forged / 'launched').exists(), label)
+
+        # the copy edited after run (the digest of meta is redone, as a forger would): the sha no longer matches
+        launch('edited copy', 'changed since run pinned it', copy='{"permissions": {"deny": ["x"]}}\n')
+        # the copy edited into a refused shape, its sha recorded too
+        bad = '{"permissions": {"defaultMode": "bypassPermissions"}}\n'
+        launch('defaultMode', 'permissions.defaultMode', copy=bad, settings_sha=hashlib.sha256(bad.encode()).hexdigest())
+        allow = '{"permissions": {"allow": ["Bash(*)"]}}\n'
+        launch('allow', 'permissions.allow', copy=allow, settings_sha=hashlib.sha256(allow.encode()).hexdigest())
+        launch('group writable copy', 'writable by group or others', mode=0o660)
+        # a path that is not the session's own copy
+        self.forge(S, settings=f)
+        result = self.start('_launch', str(forged))
+        self.assertIn('is not the copy run pins', result.stderr)
+        result = self.start('_launch', str(self.forge(S, settings=forged / 'settings.json', settings_sha='0' * 64)))
+        self.assertIn('changed since run pinned it', result.stderr)
         # a posture file in the state of another harness is not taken
-        result = self.start('_launch', str(self.forge(S, pair='codex/personal')))
+        self.forge(S, pair='codex/personal', settings=forged / 'settings.json')
+        result = self.start('_launch', str(forged))
         self.assertIn('which only a claude session takes', result.stderr)
-        self.assertFalse((self.state() / 'forged/launched').exists())
+        self.assertFalse((forged / 'launched').exists())
+        self.assertEqual(sha, hashlib.sha256((self.state() / S / 'settings.json').read_bytes()).hexdigest())
 
     def test_the_documented_sample_posture_file_passes_the_check_and_denies_the_documented_commands(self):
         docs = (ROOT / 'docs/agent-start.md').read_text()

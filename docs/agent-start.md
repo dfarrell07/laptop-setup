@@ -209,7 +209,9 @@ A full pool exits 4 and the message names it ("the fleet pool is full" or "the n
 setting to change. With `0`, a fleet session counts against the one cap like any other and the message is the plain
 cap message. Only a session whose state still verifies (the digest, as for the reap exemption) counts as a fleet
 session: a `via=fleet` line added to `meta` by hand leaves it in the other pool. `check` cannot see the cap in either
-form (`unchecked=cap`), so a later `run` can still exit 4.
+form (`unchecked=cap`), so a later `run` can still exit 4. The pools share the one cap: a fleet start is also refused
+("the machine's cap is full", exit 4) when `M` sessions run in all, even with a fleet slot free, as when the slots were
+raised while the other pool was full.
 
 ## Extra folders: `--add-dir`
 
@@ -222,16 +224,29 @@ absolute path to an existing folder, not a symbolic link (a link in a parent fol
 is what the harness gets), owned by you and mode 0700 or stricter. A refusal exits 2 with the reason, in `check` too. The
 folders are recorded in the session's `meta` (`add_dir=` lines, shown by `status`) and checked again at launch from
 that record, so a state directory edited after `run` (with its digest redone) still cannot add a folder `run` would
-refuse. Listing a folder twice adds it once.
+refuse. Listing a folder twice adds it once. A path with an ACL (a `+` after its mode in `ls -l`) is refused too: the
+mode check cannot see what an ACL grants, so remove it (`setfacl -b`) or use another folder.
+
+agent-start's own state, which holds every session's results and prompts, is refused like any home, and no exception is
+made for the results folder: other sessions' results live there. A fleet session that needs a results folder of its own
+gets a separate 0700 folder of the caller's, passed with `--add-dir`.
 
 ## Posture files: `--settings`
 
-`run --settings FILE` (claude pairs only; any other pair exits 2) passes `FILE` as Claude's `--settings`: a JSON file
-of settings for this session only, such as permission rules. It is refused (exit 2, in `check` too, and again at launch
-from the recorded path) unless `FILE` is an absolute path to a regular file that is not a symbolic link, is owned by you
-and is not writable by group or others, and holds one JSON object with no repeated key. It may never carry
-`permissions.defaultMode`: the permission mode is `--mode`'s, and a file must not lower it. The path is recorded in
-`meta` (`settings=`, shown by `status`). Nothing here deploys a posture file: the owner or the fleet's spec names one.
+`run --settings FILE` (claude pairs only; any other pair exits 2) passes `FILE` as Claude's `--settings`: a JSON file of
+permission rules for this session only. A posture file can only add deny and ask rules: it is refused (exit 2, in
+`check` too) unless `FILE` is an absolute path to a regular file that is not a symbolic link (and has no ACL), is owned by
+you and is not writable by group or others, and holds one JSON object with no repeated key whose only top-level key is
+`permissions`, and whose only keys are `deny` and `ask`, each a list of strings. Every other key is refused by name:
+`allow`, `additionalDirectories` and `defaultMode` (the permission mode is `--mode`'s, and a file must not lower it),
+`hooks`, `env`, `apiKeyHelper`, `enableAllProjectMcpServers` and any other. `FILE` may not lie inside `--dir` or any
+`--add-dir`, the folders the session can write; keep it outside them.
+
+`run` pins the file: it copies it into the session's own 0700 folder as a 0600 `settings.json`, checks the copy, records
+the copy's path and its sha256 in `meta` (`settings=`, `settings_sha=`, shown by `status`) and passes the copy to claude.
+Editing or deleting `FILE` afterwards changes nothing, and launch checks the copy again from that record (its path, its
+mode, the same rules and the sha256), so a copy edited after `run` is refused. Nothing here deploys a posture file: the
+owner or the fleet's spec names one.
 
 A sample for a reviewer that may read and comment locally but must not act on GitHub or push. It is a sample, not a
 shipped file: copy it where you keep your own, `chmod 600` it and pass it with `--settings`.
