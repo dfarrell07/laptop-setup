@@ -161,15 +161,15 @@ if [[ -n $slow ]]; then
   upd=$(cached upd 60 upd_probe)
   # Steps only the owner can do (root password, YubiKey touch, a browser sign-in): every make owner-todo run writes
   # owner-count ("N <epoch> U", U: checks that could not tell), the apply epilogue too. The bar only reads that file,
-  # so it runs no probe of its own from launchd. OWNER N in yellow; OWNER ? when nothing is listed but a check could
+  # so it runs no probe of its own from launchd. Owner N in yellow; Owner ? when nothing is listed but a check could
   # not tell; dimmed after 6 h without a refresh (the auto-apply job does not write it); hidden when N and U are 0 or
   # with no file.
   todo_n='' todo_at='' todo_u=''
   { read -r todo_n todo_at todo_u _ <"$HOME/.cache/laptop-setup/owner-count"; } 2>/dev/null || true
   left=  # a field left of CPU is shown: CPU gets its separator
   todo=
-  if [[ $todo_n =~ ^[1-9][0-9]{0,5}$ ]]; then todo="OWNER $todo_n"
-  elif [[ $todo_n == 0 && $todo_u =~ ^[1-9][0-9]{0,5}$ ]]; then todo="OWNER ?"; fi
+  if [[ $todo_n =~ ^[1-9][0-9]{0,5}$ ]]; then todo="Owner $todo_n"
+  elif [[ $todo_n == 0 && $todo_u =~ ^[1-9][0-9]{0,5}$ ]]; then todo="Owner ?"; fi
   if [[ -n $todo ]]; then
     [[ $todo_at =~ ^[1-9][0-9]{0,11}$ ]] || todo_at=0
     if ((now / 1000 - todo_at > 21600)); then set_field todo "$todo" "$idle"
@@ -177,7 +177,7 @@ if [[ -n $slow ]]; then
     left=1
   else hide todo; fi
   sep=off; [[ -z $left ]] || sep=on
-  args+=(--set upd icon.drawing=$sep)  # the separator after OWNER
+  args+=(--set upd icon.drawing=$sep)  # the separator after Owner
   case $upd in
     *restart*) set_field upd "Restart to update" "$yellow"; left=1 ;;
     *install*) set_field upd "Update available" "$yellow"; left=1 ;;

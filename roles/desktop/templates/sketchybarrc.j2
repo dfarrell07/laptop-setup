@@ -37,7 +37,7 @@ plugins={{ ansible_facts['user_dir'] }}/.config/sketchybar/plugins
   --subscribe workspaces aerospace_workspace_change aerospace_mode_change front_app_switched space_windows_change \
   display_change system_woke
 
-# Status fields, added right to left so they read in the Linux bar's order, after [OWNER] (macOS only: steps left in
+# Status fields, added right to left so they read in the Linux bar's order, after [Owner] (macOS only: steps left in
 # make owner-todo): [updates] CPU LOAD RAM disks [BAT]
 # VOL [MIC] [CTR] AI VPNs NET [ETH] [WIFI] time team-clocks. A field in brackets shows only when it has something to
 # say. The │ before each field is the i3bar separator; the first field shown has none (status.sh moves it).
@@ -79,6 +79,15 @@ done
 "$sketchybar" --set disk.{{ loop.index0 }} click_script={{ ('open -- ' ~ (d | quote)) | quote }}
 {% endfor %}
 "$sketchybar" --set vol script="$plugins/click.sh vol" --subscribe vol mouse.scrolled
+
+# Hovering on Owner opens a popup that lists those steps, what each is and the command to run (plugins/owner.sh reads
+# the list owner-todo leaves in ~/.cache/laptop-setup/owner-steps)
+"$sketchybar" --set todo script="$plugins/owner.sh" popup.align=left popup.background.color={{ sb(desktop_bar_bg) }} \
+  popup.background.border_color={{ sb(desktop_bar_separator) }} popup.background.border_width=1 \
+  popup.background.corner_radius=4 --subscribe todo mouse.entered mouse.exited mouse.exited.global
+for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do
+  "$sketchybar" --add item "todo.$n" popup.todo --set "todo.$n" label.padding_left=10 label.padding_right=10 drawing=off
+done
 
 # Hovering on RAM opens a popup that explains its color (macOS's memory pressure level), what is compressed and swapped,
 # the biggest programs and what to do (plugins/memory.sh fills it when the pointer arrives)
