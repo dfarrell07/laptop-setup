@@ -2918,6 +2918,108 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         self.refusal(['--add-dir', str(a)], text='has an ACL', check=True)
         self.refusal(['--settings', str(f)], text='has an ACL', check=True)
 
+    def test_a_posture_file_that_fails_its_pin_leaves_no_trust_grant_on_a_plain_folder(self):
+        state = self.trust_state()
+        data = self.work / 'data'
+        data.mkdir()
+        f = self.settings_file()
+        # the copy goes bad between its writing and its check (a stand-in ls rewrites it on the way)
+        stub = self.bin / 'ls'
+        stub.write_text('#!/bin/bash\n/bin/ls "$@"\nrc=$?\nfor last; do :; done\ncase $last in */settings.json) '
+                        'printf \'{"hooks": {}}\' > "$last" ;; esac\nexit $rc\n')
+        stub.chmod(0o755)
+        result = self.start(*self.run_args(dir=data, extra=['--no-worktree', '--settings', str(f)]))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('the key hooks', result.stderr)
+        self.assertEqual(self.trusted(state), [])
+        self.assertEqual(list(self.state().glob('claude-*')), [])  # no half-made session folder
+        self.assertEqual(self.sessions(), [])
+        # without the fault the same start is trusted for its session, as before
+        stub.unlink()
+        self.assertEqual(self.start(*self.run_args(dir=data, extra=['--no-worktree', '--settings', str(f)])).returncode, 0)
+        self.assertEqual(self.trusted(state), [str(data)])
+
+    def test_a_copy_that_differs_from_what_was_checked_is_refused_even_when_it_is_valid(self):
+        f = self.settings_file()
+        stub = self.bin / 'ls'
+        stub.write_text('#!/bin/bash\n/bin/ls "$@"\nrc=$?\nfor last; do :; done\ncase $last in */settings.json) '
+                        'printf \'{"permissions": {"deny": ["z"]}}\' > "$last" ;; esac\nexit $rc\n')
+        stub.chmod(0o755)
+        self.refusal(['--settings', str(f)], text='its copy changed while it was pinned')
+
+    def swap_after_the_checks(self, f, how):
+        """A stand-in ls that, the first time it is asked about F, changes F as `how` says after answering: the window
+        between the checks by path and the read."""
+        mark = self.work / 'swap-mark'
+        mark.write_text('')
+        other = self.work / 'other.json'
+        other.write_text('{"permissions": {"deny": []}}\n')
+        other.chmod(0o600)
+        action = {'fifo': f'rm -f "{f}"; mkfifo "{f}"', 'link': f'rm -f "{f}"; ln -s "{other}" "{f}"',
+                  'loose': f'chmod 666 "{f}"', 'bad': f'printf \'{{"allow": []}}\' > "{f}"'}[how]
+        stub = self.bin / 'ls'
+        stub.write_text(f'#!/bin/bash\n/bin/ls "$@"\nrc=$?\nfor last; do :; done\n'
+                        f'if [ "$last" = "{f}" ] && [ -e "{mark}" ]; then rm -f "{mark}"; {action}; fi\nexit $rc\n')
+        stub.chmod(0o755)
+
+    def test_a_posture_file_swapped_after_its_checks_is_refused_and_never_blocks_the_run(self):
+        for how, text in (('fifo', 'is not a regular file'), ('link', 'cannot be opened'),
+                          ('loose', 'is writable by group or others'), ('bad', 'the key allow')):
+            for check in (True, False):
+                f = self.settings_file(name=f'swap-{how}.json')
+                self.swap_after_the_checks(f, how)
+                # the suite's own timeout (60 s) would raise if a pipe blocked the open
+                self.refusal(['--settings', str(f)], text=text, check=check)
+                f.unlink(missing_ok=True)
+
+    def test_a_posture_file_over_64_kib_is_refused(self):
+        big = '{"permissions": {"deny": ["%s"]}}\n' % ('x' * 70000)
+        f = self.settings_file(big, 'big.json')
+        self.refusal(['--settings', str(f)], text='is over 64 KiB')
+        ok = self.settings_file('{"permissions": {"deny": ["%s"]}}\n' % ('x' * 60000), 'ok.json')
+        self.assertEqual(self.start('check', *self.run_args(extra=['--settings', str(ok)])[1:]).returncode, 0)
+
+    def test_a_posture_file_in_a_folder_others_can_write_needs_the_sticky_bit(self):
+        folder = self.work / 'pf'
+        folder.mkdir()
+        f = folder / 'p.json'
+        f.write_text('{"permissions": {"deny": []}}\n')
+        f.chmod(0o600)
+        for mode in (0o770, 0o707, 0o777):
+            folder.chmod(mode)
+            self.refusal(['--settings', str(f)], text='folder that group or others can write', check=True)
+            self.refusal(['--settings', str(f)], text='folder that group or others can write')
+        for mode in (0o1777, 0o1770, 0o700):
+            folder.chmod(mode)
+            result = self.start('check', *self.run_args(extra=['--settings', str(f)])[1:])
+            self.assertEqual(result.returncode, 0, (oct(mode), result.stderr))
+        folder.chmod(0o700)
+
+    def test_on_a_mac_an_at_sign_in_the_mode_is_asked_about_acls_and_only_there(self):
+        a = self.folder()
+        f = self.settings_file()
+        log = self.home / 'led-calls'
+        stub = self.bin / 'ls'
+        # macOS ls: an @ takes the place of the +, and ls -led lists ACL entries as " 0: user:... allow ..."
+        stub.write_text(f'#!/bin/bash\ncase " $* " in *" -led "*) echo led >> "{log}"; /bin/ls -ld "${{@: -1}}"\n'
+                        f'  [ -e "{self.work}/acl" ] && echo " 0: user:other allow read" ;;\n'
+                        '*) /bin/ls "$@" | sed -E "s/^([-dl][rwx-]{9})[.+]? /\\1@ /" ;;\nesac\nexit 0\n')
+        stub.chmod(0o755)
+        uname = self.bin / 'uname'
+        for system, asks in (('Darwin', True), ('Linux', False)):
+            uname.write_text(f'#!/bin/sh\necho {system}\n')
+            log.unlink(missing_ok=True)
+            for extra in (['--add-dir', str(a)], ['--settings', str(f)]):
+                result = self.start('check', *self.run_args(extra=extra)[1:])
+                self.assertEqual(result.returncode, 0, (system, extra, result.stderr))
+            self.assertEqual(log.exists(), asks, system)  # Linux never asks: an @ there is no ACL claim
+        # an entry listed: refused on a Mac
+        uname.write_text('#!/bin/sh\necho Darwin\n')
+        (self.work / 'acl').write_text('')
+        for extra in (['--add-dir', str(a)], ['--settings', str(f)]):
+            self.refusal(extra, text='has an ACL', check=True)
+            self.refusal(extra, text='has an ACL')
+
     def test_a_folder_named_with_a_trailing_equals_sign_survives_the_launch_recheck(self):
         a = self.folder('x=')
         self.started(extra=['--add-dir', str(a)])

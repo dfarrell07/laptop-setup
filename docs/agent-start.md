@@ -225,7 +225,9 @@ is what the harness gets), owned by you and mode 0700 or stricter. A refusal exi
 folders are recorded in the session's `meta` (`add_dir=` lines, shown by `status`) and checked again at launch from
 that record, so a state directory edited after `run` (with its digest redone) still cannot add a folder `run` would
 refuse. Listing a folder twice adds it once. A path with an ACL (a `+` after its mode in `ls -l`) is refused too: the
-mode check cannot see what an ACL grants, so remove it (`setfacl -b`) or use another folder.
+mode check cannot see what an ACL grants, so remove it (`setfacl -b`, `chmod -N` on macOS) or use another folder. On macOS an
+`@` (extended attributes) takes the `+`'s place and may hide it, so there agent-start also reads `ls -led` and refuses on any
+ACL entry line; on Linux an `@` is no ACL claim. The macOS branch is untested on a real Mac.
 
 agent-start's own state, which holds every session's results and prompts, is refused like any home, and no exception is
 made for the results folder: other sessions' results live there. A fleet session that needs a results folder of its own
@@ -240,10 +242,16 @@ you and is not writable by group or others, and holds one JSON object with no re
 `permissions`, and whose only keys are `deny` and `ask`, each a list of strings. Every other key is refused by name:
 `allow`, `additionalDirectories` and `defaultMode` (the permission mode is `--mode`'s, and a file must not lower it),
 `hooks`, `env`, `apiKeyHelper`, `enableAllProjectMcpServers` and any other. `FILE` may not lie inside `--dir` or any
-`--add-dir`, the folders the session can write; keep it outside them.
+`--add-dir`, the folders the session can write; keep it outside them. It must also be at most 64 KiB and lie in a folder
+that only you can write (a folder group or others can write needs the sticky bit, as `/tmp` has).
+
+The file is opened once, without following a link and without blocking on a pipe, and everything is judged from that one
+descriptor (a regular file, yours, not group or other writable, its size, its JSON), so a file swapped for a link or a pipe
+after the first tests is refused and what is checked is what is copied.
 
 `run` pins the file: it copies it into the session's own 0700 folder as a 0600 `settings.json`, checks the copy, records
 the copy's path and its sha256 in `meta` (`settings=`, `settings_sha=`, shown by `status`) and passes the copy to claude.
+On the `--no-worktree` path the pin comes before the folder's trust grant, so a refusal leaves no grant behind.
 Editing or deleting `FILE` afterwards changes nothing, and launch checks the copy again from that record (its path, its
 mode, the same rules and the sha256), so a copy edited after `run` is refused. Nothing here deploys a posture file: the
 owner or the fleet's spec names one.
