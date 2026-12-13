@@ -78,7 +78,11 @@ umask 077
 agent_umask() {
 	local perms owner group _
 	read -r perms _ owner group _ < <(ls -ldL "$HOME") || return 0
-	case $perms in *+) return 0 ;; esac # an ACL can let others in whatever the mode bits say
+	# an ACL can let others in whatever the mode bits say; macOS homes carry a deny-only ACL by default (group:everyone deny
+	# delete), so there only an allow entry counts
+	case $perms in
+	*+) if [ "$(uname)" = Darwin ]; then [[ $(ls -ldeL "$HOME") == *': '*' allow '* ]] && return 0; else return 0; fi ;;
+	esac
 	case ${perms:7:3} in ---) ;; *) return 0 ;; esac
 	case ${perms:4:3} in ---) ;; *) [ "$group" = "$owner" ] || return 0 ;; esac
 	umask 022
