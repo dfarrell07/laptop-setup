@@ -24,7 +24,7 @@
       {{ (lookup('ansible.builtin.file', role_path ~ '/files/todo-here.py')
          | regex_replace('^BAKED_DIR = ""', 'BAKED_DIR = ' ~ (todo_here_dir | to_json), multiline=True)
          | regex_replace('^BAKED_OWNER_UID = ""', 'BAKED_OWNER_UID = "' ~ (ansible_facts['user_uid'] | int) ~ '"',
-                         multiline=True)) ~ '\n' }}
+                         multiline=True)) }}
 
 # A rendering that kept the empty lines would trust the owner of whichever copy runs and the platform default path.
 - name: Assert the todo-here rendering carries the spool path and the owner uid
@@ -42,7 +42,7 @@
 
 - name: Deploy todo-here for the provisioning user
   ansible.builtin.copy:
-    content: "{{ _todo_here_content }}"
+    content: "{{ _todo_here_content }}\n"
     dest: "{{ ansible_facts['user_dir'] }}/.local/bin/todo-here"
     mode: "0755"
 
@@ -154,7 +154,7 @@
 
 - name: Deploy the todo-here copy other accounts can run (macOS)
   ansible.builtin.copy:
-    content: "{{ _todo_here_content }}"
+    content: "{{ _todo_here_content }}\n"
     dest: "{{ todo_here_shared_bin }}"
     mode: "0755"
   when: is_macos
@@ -257,7 +257,7 @@
 
     - name: Deploy the todo-here copy other accounts can run (Linux)
       ansible.builtin.copy:
-        content: "{{ _todo_here_content }}"
+        content: "{{ _todo_here_content }}\n"
         dest: "{{ todo_here_shared_bin }}"
         owner: root
         group: root
