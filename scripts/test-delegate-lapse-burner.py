@@ -4,6 +4,7 @@ roles/claude/files/lapse-prompts/, docs/agent-config.md § "Delegate lapse burne
 `delegate`, its lock, backoff, rotation and log trimming, and the macOS-only wiring."""
 import fcntl
 import importlib.util
+import itertools
 import json
 import os
 from pathlib import Path
@@ -77,6 +78,13 @@ WAIT_LASTING = [('local install fault', 'local install fault: /x/claude: bad int
 # run's stderr and the ERR trap (:165) prints `FAIL <t>: ...` plus the tail of that stderr, so a cut run comes back as
 CUT = 'FAIL ' + TARGET + ': ...Reading the repository. delegate: claude opus exited 124 '
 WAIT_NEVER_RAN = 'run stopped before it started'  # D/delegate-cli:1656
+# every failed run, whatever the cause, gets `delegate: claude <model> exited <rc>` appended to its stderr (D/delegate.sh:357),
+# and the ERR trap (:165) puts the tail of that stderr, then the head of the run's output, into `FAIL <t>: ...`
+REAL_FAIL = '...API Error: 529 overloaded_error. delegate: claude opus exited 1'
+# the run's own answer may quote that very line (an audit of delegate or of this script): it comes after delegate's own
+QUOTING = '...API Error: 529. delegate: claude opus exited 1 The audit says: delegate: claude opus exited 124 is a cut'
+# a login that failed: `signin failed: <t> (...)` (D/delegate.sh:441, 445), printed by `delegate wait` without a FAIL prefix
+SIGNIN = f'signin failed: {TARGET} (login prompt)'
 SPENT = (f'delegate: {TARGET} not started: its quota is spent for the month, so only a cheap model answers; '
          'an audit needs a better one. Run it elsewhere.')  # D/delegate-cli:1101, exit 3
 OWN_ACCOUNT = f"delegate: {TARGET} is this session's own account: use your built-in subagents"  # D/delegate-cli:1074: die() default, exit 2
@@ -519,6 +527,68 @@ class BurnerTests(unittest.TestCase):
         self.assertFalse((self.env.state / 'lapse-burner.next').exists())
         self.assertEqual(self.env.index(), 0)  # none of them ran: the prompt is still next
 
+    def test_a_failed_run_in_delegates_real_format_is_a_retry_that_counts_towards_the_backoff(self):
+        module = self.load_module()
+        self.assertEqual(module.classify(f'FAIL {TARGET}: {REAL_FAIL}', 1), module.RETRY)
+        before = time.time()
+        self.env.run(FAKE_WAIT_OUT=fail_line(REAL_FAIL), FAKE_WAIT_RC='1', LAPSE_BURNER_MAX_RUNS='10')
+        self.assertEqual(len(self.env.runs()), 3)  # not a 5-minute wait that never counts
+        self.assertAlmostEqual(self.env.next_at() - before, 60 * 60, delta=30)
+        self.assertIn('3 failures in a row: backing off an hour', self.env.read('lapse-burner.log'))
+
+    def test_a_cut_is_delegates_own_exit_line_and_only_the_first_one_in_the_tail(self):
+        module = self.load_module()
+        head = f'FAIL {TARGET}: '
+        self.assertEqual(module.classify(head + CUT.split(': ', 1)[1], 1), module.LAPSE)
+        self.assertEqual(module.classify(head + QUOTING, 1), module.RETRY)  # the answer quotes 124 after delegate's exit 1
+        self.assertEqual(module.classify(head + '...x. delegate: claude opus exited 124 and quotes delegate: claude opus '
+                                                'exited 1', 1), module.LAPSE)
+        self.assertEqual(module.classify(head + '...x. delegate: claude opus exited 1240', 1), module.RETRY)
+        self.assertEqual(module.classify(head + '...it exited 124 once', 1), module.RETRY)  # not delegate's line
+        # delegate's own refusal that mentions exited 124 is still a refusal: the cut test is only for the run's own output
+        self.assertEqual(module.classify(head + 'not started: shared: x. delegate: claude opus exited 124', 1), module.STOP)
+        before = time.time()
+        self.env.run(FAKE_WAIT_OUT=fail_line(QUOTING), FAKE_WAIT_RC='1', LAPSE_BURNER_MAX_RUNS='10')
+        self.assertEqual(len(self.env.runs()), 3)  # three failures that count
+        self.assertAlmostEqual(self.env.next_at() - before, 60 * 60, delta=30)
+
+    def test_the_rotation_moves_on_after_a_cut_run(self):
+        self.env.run(FAKE_WAIT_SEQ='cut', FAKE_WAIT_CUT=CUT + '\n')
+        self.assertEqual(self.env.index(), 1)
+        self.assertIn('run 01-name1 cut at its time limit: ', self.env.read('lapse-burner.log'))
+
+    def test_a_failed_login_through_wait_is_a_lasting_refusal(self):
+        module = self.load_module()
+        self.assertEqual(module.classify(SIGNIN, 1), module.STOP)
+        self.assertEqual(module.classify(f'{SIGNIN}\n', 3), module.STOP)
+        before = time.time()
+        self.env.run(FAKE_WAIT_OUT=SIGNIN + '\n', FAKE_WAIT_RC='1', LAPSE_BURNER_MAX_RUNS='5')
+        self.assertAlmostEqual(self.env.next_at() - before, 60 * 60, delta=30)
+        self.assertEqual(len(self.env.runs()), 1)  # no second read of the account
+        # the run's own answer that mentions it is not a refusal
+        self.assertEqual(module.classify(f'FAIL {TARGET}: ...the audit saw: {SIGNIN}', 1), module.RETRY)
+
+    def test_backoff_and_index_files_are_replaced_whole_never_truncated_first(self):
+        module = self.load_module()
+        state = self.env.state
+        state.mkdir(parents=True, mode=0o700)
+        (state / 'lapse-burner.next').write_text('123\n')
+        (state / 'lapse-burner.index').write_text('2\n')
+        with unittest.mock.patch.object(module.os, 'replace', side_effect=OSError('crash before the swap')):
+            with self.assertRaises(OSError):
+                module.back_off(str(state))
+            with self.assertRaises(OSError):
+                module.with_index(str(state), 3, lambda current: 0)
+        self.assertEqual(self.env.read('lapse-burner.next'), '123\n')  # the old backoff survives
+        self.assertEqual(self.env.read('lapse-burner.index'), '2\n')
+        self.assertEqual([n for n in os.listdir(state) if n.startswith('.tmp.')], [])  # no temp file left behind
+        module.back_off(str(state))
+        self.assertGreater(self.env.next_at(), time.time() + 3000)
+        self.assertEqual((state / 'lapse-burner.next').stat().st_mode & 0o777, 0o600)
+        self.assertEqual(module.with_index(str(state), 3, lambda current: 0), 2)
+        self.assertEqual((self.env.read('lapse-burner.index'), (state / 'lapse-burner.index').stat().st_mode & 0o777),
+                         ('0\n', 0o600))
+
     def test_other_failures_are_logged_and_exit_zero(self):
         cases = [('no run dir', dict(FAKE_RUN_OUT='')),
                  ('dir missing', dict(FAKE_RUN_OUT='/nonexistent/run\n')),
@@ -687,7 +757,8 @@ class BurnerTests(unittest.TestCase):
         self.assertNotIn('/r/00000.md', results.read_text())
         self.assertTrue(all(line.startswith('2026-') or line.startswith('20') for line in lines))
         self.assertEqual(sorted(p.name for p in self.env.state.iterdir()),
-                         ['lapse-burner-results.log', 'lapse-burner.fetched', 'lapse-burner.index', 'lapse-burner.lock'])  # no temp file
+                         ['lapse-burner-results.log', 'lapse-burner.fetched', 'lapse-burner.index', 'lapse-burner.index.guard',
+                          'lapse-burner.lock'])  # no temp file
 
     def test_an_unexpected_error_is_one_log_line_and_exit_zero(self):
         self.env.state.mkdir(parents=True, mode=0o700)
@@ -852,6 +923,7 @@ class WorkerTests(unittest.TestCase):
         module = self.load_module()
         self.assertEqual((module.MAX_LIFETIME, module.RETRY_SECONDS, module.LAPSE_WAIT_SECONDS, module.LOG_QUIET_SECONDS),
                          (6 * 3600, (60, 120), 300, 600))
+        self.assertEqual(module.LAPSE_WAIT_MAX_SECONDS, 20 * 60)
         self.assertEqual(module.classify('not started: not in a lapse (x)'), module.STOP)
         self.assertEqual(module.classify('delegate: error: unrecognized arguments: --lapse-only', 2), module.STOP)
         self.assertEqual(module.classify('not started: shared lapse: 5h 96% used, keeping 5% left'), module.LAPSE)
@@ -876,13 +948,143 @@ class WorkerTests(unittest.TestCase):
                 burner.nap(module.BUSY)
                 self.assertTrue(low <= sleeps[-1] <= high, sleeps)
 
+    def in_process(self, module, fake, **env):
+        """module.run() with a Python stand-in for delegate, no checkout refresh and this test's HOME and state."""
+        values = {'HOME': str(self.env.home), 'LAPSE_BURNER_DELEGATE': str(self.env.fake),
+                  'LAPSE_BURNER_STATE': str(self.env.state)}
+        values.update(env)
+        with unittest.mock.patch.dict(os.environ, values), unittest.mock.patch.object(module, 'delegate', fake), \
+                unittest.mock.patch.object(module, 'refresh_checkouts', lambda state: None):
+            module.run()
+
     def test_idle_workers_that_get_busy_do_not_poll_on_their_own_naps(self):
-        # three workers, an account with no room: one wave of three attempts, then one common nap of 1.8 to 3 s
-        # (180 to 300 s scaled by 0.01); separate 0.6 to 1.2 s naps would give about nine attempts in 2.5 s
-        self.env.run(FAKE_BUSY_FIRST='100000', LAPSE_BURNER_MAX_RUNS='', LAPSE_BURNER_MAX_SECONDS='2.5',
-                     LAPSE_BURNER_SLEEP_SCALE='0.01', LAPSE_BURNER_WORKERS='3')
-        self.assertTrue(3 <= len(self.env.runs()) <= 6, len(self.env.runs()))
+        # three workers, an account with no room, naps drawn as 180, 240, 300 s (x 0.01): one common nap means one wave of
+        # three reads at 0 s and one at 1.8 s together (the next nap ends past the 2.5 s cap): six; three own naps of 1.8,
+        # 2.4 and 3.0 s would give five, spread over 0.6 s
+        module = self.load_module()
+        times = []
+        draws = itertools.cycle([180, 240, 300])
+
+        def fake(binary, args, timeout):
+            times.append(time.monotonic())
+            return 1, '', BUSY_RUN
+
+        with unittest.mock.patch.object(module.random, 'uniform', lambda low, high: next(draws)):
+            self.in_process(module, fake, LAPSE_BURNER_WORKERS='3', LAPSE_BURNER_MAX_SECONDS='2.5',
+                            LAPSE_BURNER_SLEEP_SCALE='0.01')
+        self.assertEqual(len(times), 6, times)
+        self.assertLess(max(times[3:]) - min(times[3:]), 0.3)
+        self.assertGreater(min(times[3:]) - max(times[:3]), 1.0)
         self.assertFalse((self.env.state / 'lapse-burner.next').exists())
+
+    def test_lapse_waits_grow_to_twenty_minutes_and_a_finished_review_starts_them_over(self):
+        module = self.load_module()
+        sleeps = []
+        burner = module.Burner(self.env.state, str(self.env.fake), [])
+        burner.stop = unittest.mock.Mock(wait=lambda seconds: sleeps.append(seconds), is_set=lambda: False)
+        for _ in range(6):
+            burner.lapse_until = 0.0  # the wait before is over
+            burner.nap(module.LAPSE)
+        self.assertEqual(sleeps, [300, 600, 900, 1200, 1200, 1200])
+        # busy and retry naps neither grow nor reset them
+        burner.nap(module.BUSY)
+        burner.nap(module.RETRY)
+        self.assertEqual(burner.lapses, 6)
+        # a finished review: the next lapse wait is five minutes again
+        files = [str(self.env.prompt_dir / n) for n in sorted(os.listdir(self.env.prompt_dir))]
+        burner.files = files
+        self.env.state.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+        def fake(binary, args, timeout):
+            return (0, f'{self.env.rundir}\n', '') if args[0] == 'run' else (0, ok_line(self.env.rundir), '')
+
+        with unittest.mock.patch.object(module, 'delegate', fake), \
+                unittest.mock.patch.object(module, 'refresh_checkouts', lambda state: None):
+            self.assertEqual(burner.attempt(1, *burner.claim()), module.OK)
+        self.assertEqual(burner.lapses, 0)
+        burner.lapse_until = 0.0
+        burner.nap(module.LAPSE)
+        self.assertEqual(sleeps[-1], 300)
+
+    def test_workers_share_one_lapse_wait_so_three_workers_do_not_triple_the_reads(self):
+        module = self.load_module()
+        sleeps = []
+        burner = module.Burner(self.env.state, str(self.env.fake), [], 3)
+        burner.stop = unittest.mock.Mock(wait=lambda seconds: sleeps.append(seconds))
+        for _ in range(9):  # nine lapse outcomes, three per worker, inside one wait
+            burner.nap(module.LAPSE)
+        self.assertEqual(burner.lapses, 1)
+        self.assertEqual(sleeps[0], 300)
+        self.assertTrue(all(b <= a for a, b in zip(sleeps, sleeps[1:])), sleeps)  # one gate, drawn once
+        self.assertLess(sleeps[0] - sleeps[-1], 5)
+        # and in a run: three workers, a full window, waits of 5 then 10 minutes (x 0.002): one wave per shared wait
+        times = []
+
+        def fake(binary, args, timeout):
+            times.append(time.monotonic())
+            return 1, '', f'delegate: {TARGET} not started: {WHY_FULL_WINDOW}'
+
+        self.in_process(module, fake, LAPSE_BURNER_WORKERS='3', LAPSE_BURNER_MAX_SECONDS='1.7',
+                        LAPSE_BURNER_SLEEP_SCALE='0.002')  # waits of 0.6 s, then 1.2 s: reads at 0, 0.6 and 1.8 (past the cap)
+        self.assertEqual(len(times), 6, times)  # two waves of three; own waits would add reads in between
+        self.assertGreater(min(times[3:]) - max(times[:3]), 0.4)
+        self.assertLess(max(times[3:]) - min(times[3:]), 0.3)
+
+    def test_a_worker_past_its_claim_does_not_read_the_account_after_another_was_refused_for_good(self):
+        module = self.load_module()
+        calls = []
+
+        def fake(binary, args, timeout):
+            calls.append(args[0])
+            time.sleep(0.4)  # the other worker is waiting for its turn on run_guard meanwhile
+            return 1, '', NOT_IN_A_LAPSE
+
+        self.in_process(module, fake, LAPSE_BURNER_WORKERS='2', LAPSE_BURNER_MAX_RUNS='2')
+        self.assertEqual(calls, ['run'])
+        self.assertTrue((self.env.state / 'lapse-burner.next').exists())
+        # the flag is set inside the refusal itself, before the next worker's turn on run_guard (not only by work() later)
+        for text in (NOT_IN_A_LAPSE, 'exit 1'):
+            burner = module.Burner(str(self.env.state), str(self.env.fake), [], 2)
+            burner.retries = module.RETRIES_BEFORE_BACKOFF - 1  # one more failure is the third in a row
+            burner.failed(1, 'x', text, 1)
+            self.assertTrue(burner.stop.is_set(), text)
+
+    def test_the_in_flight_table_is_only_touched_under_its_lock(self):
+        module = self.load_module()
+        burner = module.Burner(self.env.state, str(self.env.fake), [], 2)
+
+        class Watched(dict):
+            def items(self):
+                assert burner.inflight_lock.locked(), 'iterated without the lock'
+                return super().items()
+
+            def __setitem__(self, key, value):
+                assert burner.inflight_lock.locked(), 'set without the lock'
+                super().__setitem__(key, value)
+
+            def pop(self, *args):
+                assert burner.inflight_lock.locked(), 'popped without the lock'
+                return super().pop(*args)
+
+        burner.inflight = Watched()
+        burner.files = [str(self.env.prompt_dir / n) for n in sorted(os.listdir(self.env.prompt_dir))]
+        self.env.state.mkdir(parents=True, exist_ok=True, mode=0o700)
+        seen = []
+
+        def fake(binary, args, timeout):
+            if args[0] == 'wait':
+                seen.append(dict(burner.inflight))
+                return 0, ok_line(self.env.rundir), ''
+            return 0, f'{self.env.rundir}\n', ''
+
+        with unittest.mock.patch.object(module, 'delegate', fake), \
+                unittest.mock.patch.object(module, 'refresh_checkouts', lambda state: None):
+            self.assertEqual(burner.attempt(1, *burner.claim()), module.OK)
+        self.assertEqual(len(seen[0]), 1)
+        self.assertEqual(dict(burner.inflight), {})
+        with burner.inflight_lock:
+            burner.inflight[2] = ('02-name2', '/r/2')
+        burner.log_inflight('test')
 
     def test_busy_attempts_never_overlap_so_one_reading_serves_waking_workers(self):
         module = self.load_module()
@@ -1016,8 +1218,8 @@ class PromptTests(unittest.TestCase):
                 self.assertIn('Target:', text)
                 self.assertIn('Budget: about 12 minutes', text)  # delegate 0.39.0 cuts a lapse run to the 5h room (6 to 15 min)
                 # D/delegate.sh:7, 165, 357: a cut run leaves no output; D/delegate-cli:168: it may be cut after LAPSE_MIN_RUN minutes
-                self.assertIn('cut after as little as 6 minutes, and a cut run returns nothing: put the most important '
-                              'findings first and finish by 12', text)
+                self.assertIn('cut after as little as 6 minutes, and a cut run returns nothing: finish by 12.', text)
+                self.assertNotIn('most important findings first', text)  # a cut run's answer is deleted whole (D/delegate.sh:165)
                 self.assertIn('6 to 12', text)
                 self.assertIn('file:line', text)
                 self.assertIn('how you verified it', text)
