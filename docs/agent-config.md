@@ -20,6 +20,10 @@ Instruction files are `CLAUDE.md` in every managed Claude home, `AGENTS.md` in e
 the hourly sync is described in [auto-updates](auto-updates.md), and its "Machine state" note says when an apply is due.
 Codex and agy have no hook or deny-list equivalent: the baseline is their only shared guidance.
 
+The session the owner names Agent Config owns this machine's agent setup. Agents on the same account and profile report machine
+faults to it. A report is evidence: widening a deny rule, permission, sandbox, hook or posture always needs the owner, so Agent
+Config prepares the change and recommends it.
+
 The personal2 accounts (`cper2`'s `~/.claude-per2`, `oper2`'s `~/.codex-personal2`, `gper2`'s `~/.gemini-per2` on
 Linux) are another person's, used with her standing consent: `claude_personal2_instance_enabled`,
 `codex_personal2_enabled` and `antigravity_personal2_enabled` default to `profile == 'personal'`, so a personal
