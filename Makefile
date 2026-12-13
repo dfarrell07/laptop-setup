@@ -61,7 +61,7 @@ unexport PAGER MANPAGER SYSTEMD_PAGER GIT_PAGER GIT_DIR GIT_WORK_TREE GIT_INDEX_
 
 export NOKEY
 
-CONTAINER ?= fedora-dev
+CONTAINER ?= @config
 
 define INSTALL_COLLECTIONS
 umask 022 && env -u ANSIBLE_GALAXY_SERVER_LIST -u ANSIBLE_GALAXY_TOKEN ANSIBLE_GALAXY_SERVER=https://galaxy.ansible.com/ \
@@ -115,7 +115,7 @@ export ANSIBLE_COLLECTIONS_PATH := $(CURDIR)/collections:/usr/share/ansible/coll
 # ansible-config validate rejects it in [defaults]. Use the env var instead.
 # Shown by default: the playbook reports warnings and notices through debug tasks, which
 # the default callback hides along with every other 'ok' result. QUIET=1 restores terse output.
-export ANSIBLE_DISPLAY_OK_HOSTS = $(if $(QUIET),false,true)
+export ANSIBLE_DISPLAY_OK_HOSTS = $(if $(filter 1,$(QUIET)),false,true)
 # callback_result_format is a callback plugin option not in the core config schema;
 # ansible-config validate rejects it in [defaults]. Use the env var instead.
 export ANSIBLE_CALLBACK_RESULT_FORMAT = yaml
@@ -758,7 +758,7 @@ smoke-test:
 	scripts/smoke-test.sh
 
 smoke-test-container:
-	@echo "$(CONTAINER)" | grep -qE '^[a-zA-Z0-9_.-]+$$' || { echo 'ERROR: invalid CONTAINER name' >&2; exit 1; }
+	@echo "$(CONTAINER)" | grep -qE '^(@config|[a-zA-Z0-9_.-]+)$$' || { echo 'ERROR: invalid CONTAINER name' >&2; exit 1; }
 	scripts/smoke-test.sh --container "$(CONTAINER)"
 
 smoke-test-user:
