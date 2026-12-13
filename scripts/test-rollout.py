@@ -595,6 +595,67 @@ class LinuxOnlyTests(unittest.TestCase):
 
 
 
+class UserPathsTests(unittest.TestCase):
+    """user_paths: a change there leaves a chunk's root part done, so only tasks that run without root may read them."""
+
+    @staticmethod
+    def load(path):
+        loader = type('Loader', (yaml.SafeLoader,), {})
+        loader.add_multi_constructor('!', lambda loader, suffix, node: loader.construct_scalar(node)
+                                     if isinstance(node, yaml.ScalarNode) else None)
+        return yaml.load(path.read_text(), Loader=loader) or []  # noqa: S506 - SafeLoader subclass
+
+    @classmethod
+    def tasks(cls, items, become=False):
+        """Every task in a task list with its effective become, blocks and their rescue/always included."""
+        for task in items or []:
+            if not isinstance(task, dict):
+                continue
+            here = bool(task.get('become', become))
+            yield task, here
+            for key in ('block', 'rescue', 'always'):
+                yield from cls.tasks(task.get(key), here)
+
+    def test_files_in_user_paths_are_read_only_by_tasks_that_run_without_root(self):
+        plays = self.load(ROOT / 'site.yml')
+        root_roles = {(r['role'] if isinstance(r, dict) else r) for play in plays if play.get('become')
+                      for r in play.get('roles', [])}
+        listed = 0
+        for name, entry in CATALOG.items():
+            for pattern in entry.get('user_paths', []):
+                matches = [p for p in ROOT.glob(pattern) if p.is_file()]
+                self.assertTrue(matches, f'{name}: user_paths {pattern} matches no file')
+                self.assertTrue(set(entry.get('user_paths', [])) <= set(entry.get('paths', [])) or any(
+                    Path(pattern).match(path) or pattern.startswith(path.rstrip('*')) for path in entry.get('paths', [])),
+                    f'{name}: user_paths {pattern} is not under its paths')
+                for path in matches:
+                    listed += 1
+                    rel = path.relative_to(ROOT)
+                    self.assertEqual(rel.parts[0], 'roles', f'{rel}: user_paths holds role files only')
+                    role = rel.parts[1]
+                    self.assertNotIn(role, root_roles, f'{rel}: role {role} runs in a play with become')
+                    if rel.parts[2] == 'tasks':
+                        for task, become in self.tasks(self.load(path)):
+                            self.assertFalse(become, f'{rel}: task {task.get("name")} runs with become')
+                    # every task that names the file (template src, include) must run without root
+                    users = 0
+                    for task_file in (ROOT / 'roles' / role / 'tasks').glob('*.yml'):
+                        for task, become in self.tasks(self.load(task_file)):
+                            body = {k: v for k, v in task.items() if k not in ('block', 'rescue', 'always')}
+                            if path.name in json.dumps(body, default=str):
+                                users += 1
+                                self.assertFalse(become, f'{rel}: read by {task_file.name} task {task.get("name")}, which runs with become')
+                    if rel.parts[2] == 'templates':  # a template another one includes is read wherever that one is
+                        covered = {q for pat in entry['user_paths'] for q in ROOT.glob(pat)}
+                        for other in (ROOT / 'roles' / role / 'templates').rglob('*'):
+                            pull = r'\{%-?\s*(?:include|import|from)\s+[\'"]' + re.escape(path.name) + '[\'"]'
+                            if other != path and other.is_file() and re.search(pull, other.read_text(errors='replace')):
+                                users += 1
+                                self.assertIn(other, covered, f'{rel}: included by {other.name}, which is not in user_paths')
+                    self.assertTrue(users or rel.parts[2] != 'templates', f'{rel}: no task reads it')
+        self.assertTrue(listed, 'no chunk lists user_paths: the test checks nothing')
+
+
 class NoSudoTests(unittest.TestCase):
     """make NOSUDO=1: a sudo chunk runs without a password and skips its root-only (become) tasks."""
 

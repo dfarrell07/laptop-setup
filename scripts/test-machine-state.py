@@ -436,6 +436,20 @@ class StateFileTests(unittest.TestCase):
         path.write_text(json.dumps(legacy))
         self.assertEqual(self.row()['root_why'], 'never')
 
+    def test_a_change_to_a_file_only_tasks_without_root_read_leaves_the_root_part_done(self):
+        self.registry.write_text(self.registry.read_text().replace('paths: [owned/**]', 'paths: [owned/**], user_paths: [owned/bar/**]'))
+        (self.root / 'owned/bar').mkdir(parents=True)
+        (self.root / 'owned/bar/x.j2').write_text('x\n')
+        self.commit()
+        self.stamp()
+        (self.root / 'owned/bar/x.j2').write_text('y\n')
+        self.commit()
+        self.assertIsNone(self.row()['root_why'])
+        self.assertEqual(self.row()['state'], 'DIRTY')  # the chunk itself still wants an (agent) apply
+        (self.root / 'owned/root.yml').write_text('x\n')
+        self.commit()
+        self.assertEqual(self.row()['root_why'], 'owned')
+
     def test_the_reason_tells_a_chunk_change_from_a_change_to_a_shared_file_and_a_config_change(self):
         self.stamp()
         (self.root / 'common').mkdir()

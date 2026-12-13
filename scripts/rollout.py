@@ -65,7 +65,7 @@ def load_catalog(registry=REGISTRY, parser=None):
             raise RolloutError(f'chunk {name}: desc is required')
         if entry.get('risk') not in RISKS:
             raise RolloutError(f'chunk {name}: risk must be one of {", ".join(RISKS)}')
-        for field in ('requires', 'verify', 'verify_macos', 'paths'):
+        for field in ('requires', 'verify', 'verify_macos', 'paths', 'user_paths'):
             value = entry.get(field, [])
             if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
                 raise RolloutError(f'chunk {name}: {field} must be a list of strings')

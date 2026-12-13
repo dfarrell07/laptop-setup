@@ -18,6 +18,8 @@
 # paths (repo-relative Git pathspecs) are the tracked inputs used to report drift since a chunk's last apply.
 # A role-wide ** includes its nested files. Within a split role, list tagged tasks and the files they use.
 # Repeat shared inputs for each consumer, including common play tasks and defaults that affect several chunks.
+# user_paths: role files among paths that only tasks without root read; a change there leaves the root part
+# done, so make owner-todo asks no root apply for it (scripts/test-rollout.py checks no root task reads them).
 # Undo notes and decision records live in docs/rollout-recovery.md, one heading per chunk.
 rollout_enable: all
 
@@ -78,6 +80,7 @@ rollout_catalog:
             common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
             common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
+    user_paths: [roles/desktop/tasks/macos_bar.yml, roles/desktop/templates/sketchybar*, roles/desktop/templates/i3status*]
     risk: low
     # scroll-direction is macOS-only here: a sway-only Linux host has no GNOME to check, and --only treats SKIP as failed
     verify_macos: [macos-firewall, macos-always-on, macos-auto-updates, macos-screen, macos-remote-access,
