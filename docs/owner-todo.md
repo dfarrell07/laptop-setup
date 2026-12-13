@@ -73,6 +73,12 @@ no prompt: exit 0 = done, 1 = todo, anything else = unknown, 5 s timeout.
   never asks USBGuard, whose IPC needs root, so while USBGuard runs it says unknown, not done.
 - `reboot`: the smoke check `reboot-pending`.
 - `quit-chrome`: `chrome-profiles` warns while Chrome holds the profile; the step is `make apply CHUNK=chrome` after quitting.
+- `drive-sync-setup`: Drive sync (`drive_sync`, docs/drive-sync.md) is enabled on a personal machine but not working: no
+  `drive_sync_accounts` in `config.yml`, or `drive-sync status` says an account is not set up or not authorized. It names the
+  order: OAuth client in the vault once, `drive_sync_accounts` and `drive_sync_host` in `config.yml`, `make apply
+  CHUNK=drive_sync`, `drive-sync auth <account>` (browser consent). The probe is `scripts/drive-sync-setup.py`: it reads only
+  `profile` and `drive_sync_accounts` from `config.yml` and the text of `drive-sync status`, never the rclone config or a
+  token. A work profile never shows it (Drive sync is refused there by design).
 - Logins keep their own catalog (`logins --json`); `unknown` stays a check, not a task.
 - Probe commands run as an argument list, never through a shell, from the tracked registry or the per-machine one
   (`~/.local/state/laptop-setup/owner-actions.yml`, same format); a `python` probe is limited to `scripts/*.py` of the checkout.
