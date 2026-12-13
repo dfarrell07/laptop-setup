@@ -1423,8 +1423,9 @@ def cmd_plan(args, settings):
     try:
         floor = serial_floor(settings)
         why = floor_error(serial_of(spec), spec.digest, floor)
-    except FleetError as exc:
-        floor, why = None, str(exc)
+    except FleetError as exc:  # a damaged floor file fails plan as it fails status
+        floor, why, code = None, None, 1
+        say('error: %s' % exc, sys.stderr)
     if why:
         say('warning: apply will refuse this spec: %s' % why, sys.stderr)
     if not current and floor and floor[0] > 0:
@@ -1556,8 +1557,8 @@ def cmd_apply(args, settings):
                 try:
                     switched = read_current(settings) == name
                 except FleetError:
-                    switched = False
-                if not switched:  # else the rename landed and only the folder sync failed: keep what current names
+                    switched = None  # current unreadable: it may name the new snapshot, so keep it
+                if switched is False:  # else the rename landed and only the folder sync failed: keep what current names
                     discard_snapshot(settings, name)
                 raise
             write_floor(settings, serial, spec.digest)

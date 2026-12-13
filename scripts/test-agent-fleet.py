@@ -781,10 +781,11 @@ class ParentFolders(FleetBase):
                             os.environ.pop('HOME', None)
                         self.assertIsNone(self.refusal(FLEET, self.spec / 'fleet.yml'))
                         self.assertIn('passes through a symbolic link', self.refusal(FLEET, self.home / 'hl/fleet/x'))
-                    code, out, err = self.cli('validate', '--syntax-only', env=env)
-                    self.assertEqual(code, 0, out + err)
-                    self.assertEqual(self.cli('validate', '--syntax-only', '--spec', str(self.home / 'hl/fleet'),
-                                              env=env)[0], 1)
+                        code, out, err = self.cli('validate', '--syntax-only', env=env)
+                        self.assertEqual(code, 0, out + err)
+                        self.assertEqual(self.cli('validate', '--syntax-only', '--spec', str(self.home / 'hl/fleet'),
+                                                  env=env)[0], 1)
+                        self.assertEqual(home, os.environ.get('HOME'))
 
     def test_a_home_reached_through_a_link_is_home_in_either_spelling(self):
         (self.tmp / 'homelink').symlink_to(self.home)
@@ -1503,7 +1504,7 @@ class Snapshot(Signatures):
         self.apply()
         first = self.snapshots()
         self.resign(2)
-        for module in (FLEET, mutate(("                if not switched:  # else the rename landed",
+        for module in (FLEET, mutate(("                if switched is False:  # else the rename landed",
                                       "                if False:  # else the rename landed"))):
             with self.subTest(mutant=module is not FLEET):
                 with mock.patch.object(module, 'switch_current', side_effect=OSError(28, 'No space left on device')):
@@ -1532,6 +1533,25 @@ class Snapshot(Signatures):
             self.apply(expect=1)
         self.assertTrue(self.current().is_dir())
         self.assertEqual(json.loads((self.current() / 'meta.json').read_text())['serial'], 3)
+        # and current cannot be read back either: unknown, so the snapshot it may name stays
+        switched = {'done': False}
+        real_read = FLEET.read_current
+
+        def switch_then_fail_unread(applied, name):
+            real_switch(applied, name)
+            switched['done'] = True
+            raise OSError(5, 'Input/output error')
+
+        def read_after(settings):
+            if switched['done']:
+                raise FLEET.FleetError('cannot read it back')
+            return real_read(settings)
+        self.resign(4)
+        with mock.patch.object(FLEET, 'switch_current', side_effect=switch_then_fail_unread), \
+                mock.patch.object(FLEET, 'read_current', side_effect=read_after):
+            self.apply(expect=1)
+        self.assertTrue(self.current().is_dir())
+        self.assertEqual(json.loads((self.current() / 'meta.json').read_text())['serial'], 4)
 
     def test_status_json_is_an_object_even_when_the_state_cannot_be_read(self):
         self.sign()
@@ -1572,6 +1592,16 @@ class Snapshot(Signatures):
                 code, out, _ = self.cli('status')
                 self.assertEqual(code, 1)
                 self.assertIn('the file is the only record', out)
+        # damaged and current missing: plan fails with the floor error, as status does
+        (self.applied() / 'current').unlink()
+        self.floor().write_text('garbage\n')
+        code, out, err = self.cli('plan')
+        self.assertEqual(code, 1, out + err)
+        self.assertIn('does not hold "<serial> <digest>"', err)
+        self.assertEqual(self.cli('status')[0], 1)
+        self.apply(expect=1)
+        self.floor().write_text('1 %s\n' % digest)
+        self.apply()
         # a floor file above everything applied holds: the snapshots cannot lower it
         self.floor().write_text('5 ' + 'f' * 64 + '\n')
         self.data['serial'] = 3
