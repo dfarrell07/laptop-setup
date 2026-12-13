@@ -1213,19 +1213,19 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY && [[ "$EUID" -ne 0 ]]; then
       unchanged) record "chrome-profiles" "PASS" ;;
       search-changed) record "chrome-profiles" "WARN" "search engines differ: make apply CHUNK=chrome" ;;
       search-running) record "chrome-profiles" "WARN" "search engines differ: quit Chrome, then make apply CHUNK=chrome" ;;
-      search-blocked) record "chrome-profiles" "WARN" "cannot read Chrome's search engines$_chrome_tcc" ;;
+      search-blocked) record "chrome-profiles" "SKIP" "cannot read Chrome's search engines$_chrome_tcc" ;;
       search-unknown) record "chrome-profiles" "WARN" "cannot check Chrome's search engines: make apply CHUNK=chrome shows why" ;;
       absent) record "chrome-profiles" "PASS" "no Chrome profile yet" ;;
       running) record "chrome-profiles" "WARN" "profile settings (zoom, color scheme, site settings) differ: quit Chrome, then make apply CHUNK=chrome" ;;
       changed) record "chrome-profiles" "WARN" "profile settings (zoom, color scheme, site settings) differ: make apply CHUNK=chrome" ;;
-      blocked) record "chrome-profiles" "WARN" "cannot read Chrome's profiles$_chrome_tcc" ;;
+      blocked) record "chrome-profiles" "SKIP" "cannot read Chrome's profiles$_chrome_tcc" ;;
       *) record "chrome-profiles" "WARN" "cannot check Chrome's profiles: make apply CHUNK=chrome shows why" ;;
     esac
     _chrome_out=$("${_chrome_py[@]}" extensions "$_chrome_spec" 2>&1) || true
     case "$_chrome_out" in
       ok) record "chrome-extensions" "PASS" ;;
       absent) record "chrome-extensions" "PASS" "no Chrome profile yet" ;;
-      blocked) record "chrome-extensions" "WARN" "cannot read Chrome's profiles$_chrome_tcc" ;;
+      blocked) record "chrome-extensions" "SKIP" "cannot read Chrome's profiles$_chrome_tcc" ;;
       chrome.py:*Local\ State*$'\n'blocked) record "chrome-extensions" "WARN" "cannot read Chrome's Local State, so no profile counts as personal: start and quit Chrome once, then make apply CHUNK=chrome" ;;
       chrome.py:*) record "chrome-extensions" "WARN" "$_chrome_out" ;;
       *) record "chrome-extensions" "WARN" "$(tr '\n' ';' <<<"$_chrome_out" | sed 's/;$//'): make chrome-extensions installs missing ones, docs/chrome.md" ;;
