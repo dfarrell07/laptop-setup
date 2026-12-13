@@ -171,6 +171,7 @@ CONTROL = re.compile(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]')  # text fields: a newline
 LINE_BREAK = re.compile(r'[\t\n\r]')
 ID_RE = re.compile(r'^[a-z][a-z0-9-]{0,40}$')
 PROBE_SECONDS = 5
+BRIEF_LOGINS_SECONDS = 4  # the apply epilogue must not stall the end of an apply on a locked keyring
 DEFAULT_ACK_DAYS = 90
 ACTION_KEYS = {'needs', 'command', 'why', 'platform', 'before', 'after', 'until', 'covers', 'probe', 'ask', 'expires_days'}
 
@@ -564,7 +565,7 @@ def main(argv=None):
         print(f'owner-todo: {error}', file=sys.stderr)
         return 2
     fast = args.fast or args.count or args.brief or args.watch
-    seconds = 20 if args.brief or args.watch else 180
+    seconds = BRIEF_LOGINS_SECONDS if args.brief else 20 if args.watch else 180
 
     def compute():
         state = json.loads(Path(args.state).read_text()) if args.state else live_state(fast, 30 if fast else 900)
