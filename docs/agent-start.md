@@ -247,12 +247,13 @@ never counts), and, for a linked worktree, its main checkout's. The folder below
 worktree's main checkout (untested against a real claude). A trusted parent of the repository does not count: claude asks.
 A new grant is recorded in `meta` (`trusted_add=` lines, each one an `--add-dir`, a folder above one or the main checkout of
 a linked one, which `meta` also names in `add_main=` lines when the run starts, so a worktree deleted later still explains
-the grant; any other line is never taken back) before it is made, so a run killed between the two leaves a line `reap` takes
-back (revoking an entry that was never added changes nothing; a folder already trusted is never recorded), and taken
-back at `stop`, `reap` and a failed start, unless another running session holds the same grant (a session that has ended and
-is not reaped yet counts when a new session decides whether to hold it, not when one decides whether to take it back): only
-what this session granted is withdrawn, as the flag only (an entry that existed before keeps its other fields, and the entry
-stays with the flag false). An extra folder with agent files in it (`.claude`, `CLAUDE.md`, `.mcp.json`, and the rest
+the grant; any other line is never taken back) right after it is made, and taken back at `stop`, `reap` and a failed
+start, unless another running session holds the same grant (a session that has ended and is not reaped yet counts when a
+new session decides whether to hold it, not when one decides whether to take it back): only what this session granted is
+withdrawn, as the flag only (an entry that existed before keeps its other fields, and the entry stays with the flag false).
+A run killed between a grant and the write that records it leaves that one grant with no line for `reap` to take back: it
+stays trusted. That is accepted on purpose, since a line written before the grant could make `reap` withdraw a trust the
+user gave meanwhile, which `reap` never does. An extra folder with agent files in it (`.claude`, `CLAUDE.md`, `.mcp.json`, and the rest
 `--dir` is refused for) that is not trusted is refused with exit 1 and nothing granted, naming the `--add-dir` as you passed
 it, unless a person is at the terminal to answer. Codex and agy show no such question for `--add-dir` (agy read a file in an
 extra folder at once; codex could not be started to see, its usage limit was reached), so nothing is granted for them.
