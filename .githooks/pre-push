@@ -41,6 +41,12 @@ if [ -n "$current_hookspath" ] && [ "$current_hookspath" != ".githooks" ]; then
   exit 1
 fi
 
+# The temporary copy of a committed vault blob (ciphertext) is removed even if the hook is interrupted.
+_vault_blob=""
+trap '[ -z "$_vault_blob" ] || rm -f "$_vault_blob"' EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
 # Validate one vault file as committed in <sha> (never the working tree, which
 # may differ from what is being pushed).
 check_vault_blob() {
@@ -51,7 +57,8 @@ check_vault_blob() {
   if ! git cat-file -e "$sha:$f" 2>/dev/null; then
     return 0  # deleted in this commit
   fi
-  first_line=$(git show "$sha:$f" | head -1)
+  # head closes the pipe early; under pipefail the SIGPIPE status of git show must not abort the hook.
+  first_line=$(git show "$sha:$f" | head -1) || true
   if ! grep -q '^\$ANSIBLE_VAULT' <<< "$first_line"; then
     # Accept only the restricted empty-value stub template; all real values need encryption.
     if git show "$sha:$f" | python3 -I "$_repo_root/scripts/verify-vault-stub.py"; then
@@ -82,7 +89,8 @@ check_vault_blob() {
     failed=1
     return 0
   fi
-  blob=$(mktemp)
+  _vault_blob=$(mktemp)
+  blob=$_vault_blob
   git show "$sha:$f" > "$blob"
   if ! ansible-vault view --vault-password-file="$vault_pass_file" "$blob" >/dev/null 2>&1; then
     echo "ERROR: $label has vault marker but is not validly encrypted or password is incorrect." >&2
@@ -90,6 +98,7 @@ check_vault_blob() {
     failed=1
   fi
   rm -f "$blob"
+  _vault_blob=""
 }
 
 # Validate each ref once; new branches have a zero remote SHA, deletions a zero local SHA.
