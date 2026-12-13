@@ -2,8 +2,8 @@
 # roles/claude/tasks/delegate_lapse_burner.yml
 # macOS-only recurring read-only review that spends a shared Claude account's lapsing quota (defaults:
 # _claude_lapse_burner_minutes; docs/agent-config.md § "Delegate lapse burner"). delegate-lapse-burner runs from a
-# LaunchAgent, takes ~/.local/state/delegate/lapse-burner.lock and does at most one `delegate run` per start; delegate
-# itself refuses outside a lapse. Nothing is deployed on Linux.
+# LaunchAgent, takes ~/.local/state/delegate/lapse-burner.lock and does at most one `delegate run` per start; its
+# `--lapse-only` makes delegate (0.38.3 or later) refuse outside a lapse. Nothing is deployed on Linux.
 
 # Untagged on purpose (like the role's other input guards): the number goes into a plist.
 - name: Assert the delegate lapse burner interval is whole minutes
