@@ -62,6 +62,13 @@ MACHINE_RE = re.compile(r'[A-Za-z0-9-]{1,63}\Z')
 MODEL_RE = re.compile(r'[A-Za-z0-9._@:\[\]][A-Za-z0-9._@:\[\]-]*\Z')
 DURATION_RE = re.compile(r'([1-9][0-9]{0,5})([smh])\Z')
 DIGEST_RE = re.compile(r'[0-9a-f]{64}\Z')
+SNAP_RE = re.compile(r'([0-9a-f]{64})-([0-9]{1,20})-([0-9]{1,10})\Z')  # applied/<digest>-<time ns>-<pid>
+FLOOR_RE = re.compile(r'([1-9][0-9]{0,18}) ([0-9a-f]{64})\n?\Z')
+FLOOR_FILE = 'floor'  # in the state folder: "<serial> <digest>", the highest serial apply has switched to
+SERIAL_MAX = 2 ** 63 - 1
+KEEP_OLD = 5  # snapshots kept besides the current one
+# sha256 of the shipped posture-draft-only.json: validate and status show a same-user edit of the deployed copy
+POSTURE_SHA256 = '19d6c8659a73fc71748ce63aae368b057f055ea31095e02e6376ff7d04de932e'
 LOCK_WAIT = 10  # seconds apply waits for another apply
 NAME_BUDGET = 40  # agent-start's --name cap; the fleet passes <agent>-<sched>-<7 base36 characters>
 
@@ -147,6 +154,53 @@ def _read_fd(fd, cap, label):
     return b''.join(chunks), info
 
 
+_HOME = {'path': None}  # the anchor for check_parents: the settings' home while a command runs, else $HOME
+
+
+def anchor_home():
+    return os.path.abspath(_HOME['path'] or os.path.expanduser('~'))
+
+
+def check_parents(path, create=False):
+    """Every folder above path, from /. Strictly below the home folder none may be a symbolic link, and each must be a
+    folder of this user's that neither group nor others can write; with create a missing one is made 0700, each only after
+    the one above it passed. The home folder and the folders above it (or every folder of a path outside home) are the
+    system's: links are followed there, but none may be writable by group or others unless it has the sticky bit (/tmp).
+    Raises Missing for a missing folder, FleetError for the rest."""
+    path = os.path.abspath(path)
+    home = anchor_home().rstrip('/') or '/'
+    parts = [p for p in path.split('/') if p]
+    for i in range(len(parts)):  # '/', '/a', '/a/b', ... up to the parent of path
+        folder = '/' + '/'.join(parts[:i])
+        if not folder.startswith(home.rstrip('/') + '/') or folder == home:
+            try:
+                info = os.stat(folder)
+            except FileNotFoundError:
+                raise Missing('%s: folder %s does not exist' % (path, folder))
+            except OSError as exc:
+                raise FleetError('%s: %s: %s' % (path, folder, exc.strerror))
+            if not stat.S_ISDIR(info.st_mode):
+                raise FleetError('%s: %s is not a folder' % (path, folder))
+            if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+                raise FleetError('%s: folder %s on the way is writable by group or others' % (path, folder))
+            continue
+        try:
+            info = os.lstat(folder)
+        except FileNotFoundError:
+            if not create:
+                raise Missing('%s: folder %s does not exist' % (path, folder))
+            try:
+                os.mkdir(folder, 0o700)
+            except FileExistsError:
+                pass
+            info = os.lstat(folder)
+        if stat.S_ISLNK(info.st_mode):
+            raise FleetError('%s passes through a symbolic link (%s)' % (path, folder))
+        if not stat.S_ISDIR(info.st_mode):
+            raise FleetError('%s: %s is not a folder' % (path, folder))
+        owned_private(info, 'folder %s on the way to %s' % (folder, path))
+
+
 def owned_private(info, label):
     """A file or folder this user owns that neither group nor others can write, else FleetError."""
     if info.st_uid != os.geteuid():
@@ -157,7 +211,8 @@ def owned_private(info, label):
 
 def read_file_nofollow(path, cap):
     """The bytes of a file of this user's (settings, allowed signers, the applied pointer): no link, no pipe, not
-    writable by group or others, at most cap bytes."""
+    writable by group or others, at most cap bytes, reached through folders check_parents accepts."""
+    check_parents(path)
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as exc:
@@ -173,6 +228,7 @@ def read_file_nofollow(path, cap):
 
 
 def open_dir_nofollow(path):
+    check_parents(path)
     try:
         info = os.lstat(path)
     except OSError as exc:
@@ -181,8 +237,6 @@ def open_dir_nofollow(path):
         raise FleetError('%s is a symbolic link' % path)
     if not stat.S_ISDIR(info.st_mode):
         raise FleetError('%s is not a folder' % path)
-    if os.path.realpath(path) != os.path.abspath(path):
-        raise FleetError('%s passes through a symbolic link' % path)
     try:
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError as exc:
@@ -279,6 +333,8 @@ def parse_yaml(data):
         raise FleetError('%s does not parse: %s' % (SPEC_FILE, str(exc).replace('\n', ' ')))
     except RecursionError:
         raise FleetError('%s is nested too deeply to read' % SPEC_FILE)
+    except ValueError as exc:  # an integer past Python's digit limit, a date out of range
+        raise FleetError('%s holds a value that cannot be read: %s' % (SPEC_FILE, str(exc)[:120]))
     if len(docs) != 1 or not isinstance(docs[0], dict):
         raise FleetError('%s must hold exactly one mapping' % SPEC_FILE)
     return docs[0]
@@ -310,7 +366,7 @@ def cron_error(expr):
         return 'needs 5 fields (minute hour day-of-month month day-of-week), got %d' % len(fields)
     for text, (label, low, high, names) in zip(fields, CRON_FIELDS):
         for item in text.split(','):
-            match = re.match(r'(\*|[0-9A-Za-z]+(?:-[0-9A-Za-z]+)?)(?:/([0-9]+))?\Z', item)
+            match = re.match(r'(\*|[0-9A-Za-z]{1,3}(?:-[0-9A-Za-z]{1,3})?)(?:/([0-9]{1,3}))?\Z', item)
             if not match:
                 return '%s: %r is not a value, range or step' % (label, item)
             base, step = match.group(1), match.group(2)
@@ -602,15 +658,22 @@ def validate(spec_data, spec, settings, level, machine=None):
     unknown_keys(report, 'top level', data, TOP_KEYS)
     if type(data.get('version')) is not int or data.get('version') != 1:
         report.error('top level', 'version must be 1')
-    if type(data.get('serial')) is not int or data.get('serial') < 1:
-        report.error('top level', 'serial must be a positive whole number, raised with every change you sign (apply '
-                     'refuses a lower one, so an old signed spec cannot be applied again)')
-    names = {}
+    if type(data.get('serial')) is not int or not 1 <= data.get('serial') <= SERIAL_MAX:
+        report.error('top level', 'serial must be a positive whole number up to 2**63-1, raised with every change you '
+                     'sign (apply refuses a lower one, so an old signed spec cannot be applied again)')
+    names, kinds = {}, {}
     for rel in prompt_refs(data):
-        other = names.setdefault(fold(rel), rel)
-        if other != rel:
-            report.error('top level', 'prompt files %s and %s differ only in case or Unicode form (one file on macOS)'
-                         % (other, rel))
+        parts = rel.split('/')
+        for i in range(1, len(parts) + 1):
+            name, kind = '/'.join(parts[:i]), 'file' if i == len(parts) else 'folder'
+            other = names.setdefault(fold(name), name)
+            if other != name:
+                report.error('top level', 'prompt paths %s and %s differ only in case or Unicode form (one name on macOS)'
+                             % (other, name))
+                names[fold(name)] = name  # one error per pair
+            if kinds.setdefault(fold(name), kind) != kind:
+                report.error('top level', 'prompt path %s is used as both a file and a folder' % name)
+                kinds[fold(name)] = 'both'
     machines = data.get('machines')
     if not isinstance(machines, dict) or not machines:
         report.error('top level', 'machines must be a mapping of machine ids (agent_fleet_machine) to their agents')
@@ -706,8 +769,24 @@ def validate(spec_data, spec, settings, level, machine=None):
     return report, result
 
 
+def posture_error(settings):
+    """Why the deployed draft-only posture file is not the shipped one, or None."""
+    try:
+        body = read_file_nofollow(settings['posture_draft_only'], 65536)
+    except (OSError, FleetError) as exc:
+        return 'cannot read the draft-only posture file (%s)' % exc
+    if hashlib.sha256(body).hexdigest() != POSTURE_SHA256:
+        return ('the draft-only posture file %s differs from the shipped one (edited after the chunk wrote it): '
+                'make apply CHUNK=agents_fleet NOSUDO=1' % settings['posture_draft_only'])
+    return None
+
+
 def host_checks(report, agents, spec, settings):
     """This machine's facts: roots, folders on disk, the fleet's slots and agent-start's own check of each agent."""
+    if any(a['posture'] == 'draft-only' for a in agents):
+        why = posture_error(settings)
+        if why:
+            report.error('posture', why)
     roots = []
     for root in settings['roots']:
         try:
@@ -909,7 +988,8 @@ def signature_state(spec, settings):
 # ---- applied snapshots ------------------------------------------------------------------------------------------------
 
 def private_dir(path):
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    """A 0700 folder of this user's at path; every folder above it is checked (check_parents) before any is made."""
+    check_parents(path, create=True)
     try:
         os.mkdir(path, 0o700)
     except FileExistsError:
@@ -969,38 +1049,114 @@ def state_paths(settings):
 
 
 def read_current(settings):
+    """The current snapshot's folder name in applied/ (<digest>-<time ns>-<pid>), or None."""
     _, applied, current = state_paths(settings)
     try:
         text = read_file_nofollow(current, 128).decode('ascii').strip()
-    except FileNotFoundError:
+    except (FileNotFoundError, Missing):
         return None
     except (OSError, UnicodeDecodeError) as exc:
         raise FleetError('cannot read %s (%s)' % (current, exc))
-    if not DIGEST_RE.match(text):
-        raise FleetError('%s does not hold a digest' % current)
+    if not SNAP_RE.match(text):
+        raise FleetError('%s does not name a snapshot' % current)
     return text
 
 
-def switch_current(applied, hexdigest):
-    """Point applied/current at the snapshot: a new file renamed over the old one, so a reader sees one or the other."""
-    tmp = os.path.join(applied, '.current-%d-%d' % (os.getpid(), time.monotonic_ns()))
+def replace_file(folder, name, text):
+    """folder/name holds text: a new file renamed over the old one, so a reader sees one or the other."""
+    tmp = os.path.join(folder, '.%s-%d-%d' % (name, os.getpid(), time.monotonic_ns()))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         try:
-            os.write(fd, (hexdigest + '\n').encode('ascii'))
+            os.write(fd, text.encode('ascii'))
             os.fsync(fd)
         finally:
             os.close(fd)
-        os.replace(tmp, os.path.join(applied, 'current'))
+        os.replace(tmp, os.path.join(folder, name))
     except BaseException:
         if os.path.lexists(tmp):
             os.unlink(tmp)
         raise
-    dirfd = os.open(applied, os.O_RDONLY | os.O_DIRECTORY)
+    dirfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(dirfd)
     finally:
         os.close(dirfd)
+
+
+def switch_current(applied, name):
+    """Point applied/current at the snapshot folder name in one rename."""
+    replace_file(applied, 'current', name + '\n')
+
+
+def read_floor_file(settings):
+    """(serial, digest) from the state folder's floor file, None when there is none; FleetError when it is damaged."""
+    path = os.path.join(settings['state_dir'], FLOOR_FILE)
+    try:
+        text = read_file_nofollow(path, 256).decode('ascii')
+    except (FileNotFoundError, Missing):
+        return None
+    except (OSError, UnicodeDecodeError, FleetError) as exc:
+        raise FleetError('cannot read the serial floor %s (%s): fix it to "<serial> <digest>" of the newest spec '
+                         'applied here, or remove it to take the floor from the snapshots that still verify' % (path, exc))
+    match = FLOOR_RE.match(text)
+    if not match or int(match.group(1)) > SERIAL_MAX:
+        raise FleetError('the serial floor %s does not hold "<serial> <digest>": fix it, or remove it to take the floor '
+                         'from the snapshots that still verify' % path)
+    return int(match.group(1)), match.group(2)
+
+
+def snapshot_names(settings):
+    """The snapshot folders in applied/, oldest first."""
+    _, applied, _ = state_paths(settings)
+    try:
+        names = os.listdir(applied)
+    except FileNotFoundError:
+        return []
+    found = [(SNAP_RE.match(n), n) for n in names]
+    return [n for m, n in sorted(found, key=lambda x: (int(x[0].group(2)), x[1]) if x[0] else (0, '')) if m]
+
+
+def serial_floor(settings):
+    """(serial, digest) of the highest serial applied here, (0, None) when nothing was: the floor file's, or a kept
+    snapshot's that still verifies when that is higher. A pointer rewritten or removed by hand does not lower it."""
+    best = read_floor_file(settings) or (0, None)
+    for name in snapshot_names(settings):
+        try:
+            serial = serial_of(load_verified_applied(settings, name))
+        except FleetError:
+            continue
+        if serial is not None and serial > best[0]:
+            best = (serial, name[:64])
+    return best
+
+
+def floor_error(serial, hexdigest, floor):
+    """Why a spec with serial and digest may not be applied over floor (serial, digest), or None."""
+    if serial is None:
+        return 'it has no serial'
+    if serial > floor[0] or (serial == floor[0] and hexdigest == floor[1]):
+        return None
+    return ('serial %d is not above serial %d, the highest applied here (an older spec, or another one signed with the '
+            'same serial): raise serial above %d and sign again' % (serial, floor[0], floor[0]))
+
+
+def write_floor(settings, serial, hexdigest):
+    """Raise the floor file to serial (never lower it)."""
+    old = read_floor_file(settings)
+    if old is None or serial > old[0]:
+        replace_file(settings['state_dir'], FLOOR_FILE, '%d %s\n' % (serial, hexdigest))
+
+
+def prune_snapshots(settings, keep):
+    """Remove all but the newest KEEP_OLD snapshot folders besides keep (the current one)."""
+    _, applied, _ = state_paths(settings)
+    old = [n for n in snapshot_names(settings) if n != keep]
+    for name in old[:max(0, len(old) - KEEP_OLD)]:
+        try:
+            remove_tree(os.path.join(applied, name))
+        except OSError as exc:
+            say('warning: could not remove the old snapshot %s: %s' % (name, exc), sys.stderr)
 
 
 class Lock(object):
@@ -1031,27 +1187,38 @@ class Lock(object):
         os.close(self.fd)
 
 
-def load_applied(settings, hexdigest):
+def load_applied(settings, name):
+    """The snapshot in applied/name, its files checked against the digest its name holds."""
     _, applied, _ = state_paths(settings)
-    spec = load_spec(os.path.join(applied, hexdigest))
-    if spec.digest != hexdigest:
-        raise FleetError('the applied snapshot %s no longer matches its digest (changed on disk)' % hexdigest[:12])
+    spec = load_spec(os.path.join(applied, name))
+    if spec.digest != name[:64]:
+        raise FleetError('the applied snapshot %s no longer matches its digest (changed on disk)' % name[:12])
     return spec
 
 
-def load_verified_applied(settings, hexdigest):
+def load_verified_applied(settings, name):
     """The applied snapshot, its digest and its signature checked again (a same-user process can rewrite it)."""
-    spec = load_applied(settings, hexdigest)
+    spec = load_applied(settings, name)
     try:
         verify_signature(spec, settings)
     except FleetError as exc:
-        raise FleetError('the applied snapshot %s: %s' % (hexdigest[:12], exc))
+        raise FleetError('the applied snapshot %s: %s' % (name[:12], exc))
+    return spec
+
+
+def load_current(settings, current):
+    """The current snapshot, verified and not below the serial floor (a pointer moved back to an older one)."""
+    spec = load_verified_applied(settings, current)
+    why = floor_error(serial_of(spec), current[:64], serial_floor(settings))
+    if why:
+        raise FleetError('the applied snapshot %s is older than one applied here before (%s): the pointer was moved '
+                         'back; apply the newest signed spec' % (current[:12], why))
     return spec
 
 
 def serial_of(spec):
     value = spec.data.get('serial') if isinstance(spec.data, dict) else None
-    return value if type(value) is int else None
+    return value if type(value) is int and 1 <= value <= SERIAL_MAX else None
 
 
 def remove_tree(path):
@@ -1155,28 +1322,35 @@ def cmd_plan(args, settings):
         return print_report(report, '')
     for line in report.warnings:
         say('warning: ' + line, sys.stderr)
-    old, old_spec, applied_note = [], None, 'nothing applied yet'
+    old, old_spec, applied_note, code = [], None, 'nothing applied yet', 0
     current = read_current(settings)
+    try:
+        why = floor_error(serial_of(spec), spec.digest, serial_floor(settings))
+    except FleetError as exc:
+        why = str(exc)
+    if why:
+        say('warning: apply will refuse this spec: %s' % why, sys.stderr)
     if current:
         try:
-            old_spec = load_verified_applied(settings, current)
+            old_spec = load_current(settings, current)
             _, old_result = validate(old_spec.data, old_spec, settings, FILES)
             old = old_result.get(machine, [])
             applied_note = 'applied %s serial %s' % (current[:12], serial_of(old_spec))
         except FleetError as exc:
-            old_spec = None
+            old_spec, code = None, 1
             applied_note = 'applied snapshot unusable (%s): showing everything as new' % exc
+            say('error: %s' % exc, sys.stderr)
     sig, _ = signature_state(spec, settings)
     say('spec %s digest %s serial %s, signature %s; %s' % (path, spec.digest, serial_of(spec), sig, applied_note))
-    if old_spec is not None and current == spec.digest:
+    if old_spec is not None and current[:64] == spec.digest:
         say('no changes')
-        return 0
+        return code
     lines = plan_lines(result[machine], spec, old, old_spec)
     for line in lines or ['no agent changes for %s (other machines or files changed)' % machine]:
         say(line)
     if sig != 'ok':
         say('apply needs a signature: agent-fleet sign --key KEY (one touch)')
-    return 0
+    return code
 
 
 def cmd_sign(args, settings):
@@ -1185,6 +1359,9 @@ def cmd_sign(args, settings):
     report, _ = validate(spec.data, spec, settings, FILES)
     if report.errors:
         return print_report(report, '')
+    why = floor_error(serial_of(spec), spec.digest, serial_floor(settings))
+    if why:
+        raise FleetError('apply here would refuse this spec: %s' % why)
     if not os.path.isfile(args.key):
         raise FleetError('--key %s is not a key file' % args.key)
     say('signing digest %s of %s (touch the key when it blinks)' % (spec.digest, path))
@@ -1235,16 +1412,24 @@ def cmd_apply(args, settings):
         if serial is None:
             raise FleetError('%s has no serial: add serial: N (a whole number above the applied one) and sign again'
                              % SPEC_FILE)
-        current = read_current(settings)
-        if current:
+        # the floor, not the pointer, says what may come back: a pointer moved or removed by hand does not lower it
+        why = floor_error(serial, spec.digest, serial_floor(settings))
+        if why:
+            raise FleetError(why)
+        try:
+            current = read_current(settings)
+        except FleetError as exc:
+            say('warning: %s: replaced' % exc, sys.stderr)
+            current = None
+        if current and current[:64] == spec.digest:
             try:
-                old_serial = serial_of(load_verified_applied(settings, current))
-            except FleetError as exc:
-                raise FleetError('%s; apply will not replace a snapshot it cannot check: move %s aside, then apply '
-                                 'again' % (exc, applied))
-            if old_serial is None or serial < old_serial or (serial == old_serial and current != spec.digest):
-                raise FleetError('serial %d is not above the applied serial %s (an older or different spec signed with '
-                                 'the same serial): raise serial and sign again' % (serial, old_serial))
+                load_verified_applied(settings, current)
+            except FleetError as exc:  # a broken copy of this spec: written again below
+                say('warning: %s: written again' % exc, sys.stderr)
+            else:
+                write_floor(settings, serial, spec.digest)
+                say('already applied %s serial %d for %s' % (spec.digest, serial, settings['machine']))
+                return 0
         stage = tempfile.mkdtemp(prefix='.stage-', dir=applied)
         try:
             write_snapshot(stage, spec, {'digest': spec.digest, 'machine': settings['machine'], 'serial': serial,
@@ -1259,30 +1444,42 @@ def cmd_apply(args, settings):
                 return print_report(report, '')
             for line in report.warnings:
                 say('warning: ' + line, sys.stderr)
-            final = os.path.join(applied, spec.digest)
-            if os.path.lexists(final):
-                # never reuse a folder this run did not write: its files could differ from what was checked
-                os.rename(final, os.path.join(applied, '.%s.old-%d' % (spec.digest, time.time_ns())))
-            os.rename(stage, final)
+            # a new folder each time, so the one current names stays whole until current names the new one
+            name = '%s-%d-%d' % (spec.digest, time.time_ns(), os.getpid())
+            if os.path.lexists(os.path.join(applied, name)):
+                raise FleetError('%s exists already' % os.path.join(applied, name))
+            os.rename(stage, os.path.join(applied, name))
             stage = None
-            switch_current(applied, spec.digest)
+            switch_current(applied, name)
+            write_floor(settings, serial, spec.digest)
         finally:
             if stage and os.path.isdir(stage):
                 remove_tree(stage)
+        prune_snapshots(settings, name)
     say('applied %s serial %d for %s' % (spec.digest, serial, settings['machine']))
     return 0
 
 
 def status_data(settings):
     data = {'machine': settings['machine'], 'applied': None, 'applied_at': None, 'serial': None, 'signature': 'none',
-            'spec': None, 'spec_signature': None, 'errors': []}
+            'floor': None, 'posture': None, 'spec': None, 'spec_signature': None, 'errors': []}
+    try:
+        floor = serial_floor(settings)
+        data['floor'] = floor[0]
+    except FleetError as exc:
+        floor = None
+        data['errors'].append(str(exc))
+    why = posture_error(settings)
+    data['posture'] = 'changed' if why else 'ok'
+    if why:
+        data['errors'].append(why)
     try:
         current = read_current(settings)
     except FleetError as exc:
         data['errors'].append(str(exc))
         current = None
     if current:
-        data['applied'] = current
+        data['applied'] = current[:64]
         try:
             spec = load_applied(settings, current)
             data['serial'] = serial_of(spec)
@@ -1290,18 +1487,21 @@ def status_data(settings):
             data['signature'] = state
             if state != 'ok':
                 data['errors'].append('applied snapshot: ' + (why or 'it has no signature'))
+            elif floor is not None and floor_error(data['serial'], current[:64], floor):
+                data['errors'].append('applied snapshot: serial %s is below serial %d, the highest applied here: the '
+                                      'pointer was moved back; apply the newest signed spec' % (data['serial'], floor[0]))
             try:
                 meta = json.loads(read_file_nofollow(os.path.join(state_paths(settings)[1], current, META_FILE),
                                                      MAX_FILE).decode('utf-8'))
                 data['applied_at'] = meta.get('applied_at') if isinstance(meta, dict) else None
-            except (OSError, ValueError, FleetError):
+            except (OSError, ValueError, RecursionError, FleetError):
                 pass
         except (OSError, FleetError) as exc:
             data['signature'] = 'bad'
             data['errors'].append('applied snapshot: %s' % exc)
     try:
         spec = load_spec(settings['spec_dir'])
-        data['spec'] = 'same' if spec.digest == current else 'changed'
+        data['spec'] = 'same' if current and spec.digest == current[:64] else 'changed'
         data['spec_signature'], _ = signature_state(spec, settings)
     except Missing:
         data['spec'] = 'missing'
@@ -1318,7 +1518,9 @@ def cmd_status(args, settings):
     else:
         say('machine: %s' % data['machine'])
         say('applied: %s%s' % (data['applied'] or 'none', ' at %s' % data['applied_at'] if data['applied_at'] else ''))
-        say('serial: %s' % (data['serial'] if data['serial'] is not None else '-'))
+        say('serial: %s (highest applied here: %s)' % (data['serial'] if data['serial'] is not None else '-',
+                                                        data['floor'] if data['floor'] is not None else '-'))
+        say('posture file: %s' % (data['posture'] or '-'))
         say('signature: %s' % data['signature'])
         say('spec: %s (signature %s)' % (data['spec'], data['spec_signature'] or '-'))
         for line in data['errors']:
@@ -1332,7 +1534,7 @@ def cmd_results(args, settings):
     current = read_current(settings)
     if not current:
         raise FleetError('nothing applied yet')
-    spec = load_verified_applied(settings, current)
+    spec = load_current(settings, current)
     _, result = validate(spec.data, spec, settings, FILES)
     agent = next((a for a in result.get(settings['machine'], []) if a['name'] == args.name), None)
     if agent is None:
@@ -1390,8 +1592,10 @@ def main(argv=None):
     if args.config and os.path.lexists(CONFIG):
         say('agent-fleet: --config is for tests; the installed copy reads %s' % CONFIG, sys.stderr)
         return 2
+    saved = _HOME['path']
     try:
         settings = load_settings(args.config or CONFIG)
+        _HOME['path'] = settings['home']
         return {'validate': cmd_validate, 'plan': cmd_plan, 'sign': cmd_sign, 'verify': cmd_verify, 'apply': cmd_apply,
                 'status': cmd_status, 'results': cmd_results}[args.cmd](args, settings)
     except FileNotFoundError as exc:
@@ -1400,6 +1604,8 @@ def main(argv=None):
     except (FleetError, OSError) as exc:
         say('agent-fleet: %s' % exc, sys.stderr)
         return 1
+    finally:
+        _HOME['path'] = saved
 
 
 if __name__ == '__main__':
