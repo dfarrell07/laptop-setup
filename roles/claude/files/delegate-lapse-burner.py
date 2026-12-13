@@ -24,7 +24,9 @@ interval only restarts workers that died.
    `not started: shared: ...`, logged out, not set up, `does not lapse`, exit 2, 3 or 127, any other `not started:`) ends
    all workers and writes a 60-minute backoff (lapse-burner.next), so another person's account is not read again at
    once. `shared lapse ... keeping N% left` (a full 5-hour window) waits 5 minutes. Busy and a failed run or wait sleep
-   60 to 120 seconds (random) and retry, with no global backoff. A start refused through `delegate wait` gives its
+   60 to 120 seconds (random) and retry, with no global backoff; after a busy refusal all workers wait out one
+   common nap (3 to 5 minutes with more than one worker) and their `delegate run` calls never overlap, so idle workers
+   do not each read the account on their own. A start refused through `delegate wait` gives its
    prompt back like one refused by `delegate run`. The process ends after 6 hours so a fresh start reads everything
    again.
 5. lapse-burner.log gets one line per refusal or failure, at most one per worker per 10 minutes for the same reason; a
@@ -56,6 +58,7 @@ TARGET = 'claude:personal2'
 DEFAULT_WORKERS = 1  # the role's claude_lapse_burner_workers sets it; more than one needs delegate 0.38.5
 MAX_WORKERS = 3
 RETRY_SECONDS = (60, 120)  # busy, and a run or wait failure
+BUSY_SECONDS_MANY = (180, 300)  # busy with more than one worker: the account has no room, so every worker waits this
 LAPSE_WAIT_SECONDS = 5 * 60  # a shared lapse with a reason, such as a full 5-hour window
 LONG_BACKOFF_SECONDS = 60 * 60  # a lasting refusal (see classify): all workers stop
 MAX_LIFETIME = 6 * 60 * 60  # one process lifetime; a later start reads everything again
@@ -275,11 +278,13 @@ def with_index(state, count, change):
 class Burner:
     """The workers of one process: shared stop flag, run counter, log dedupe and fetch guard."""
 
-    def __init__(self, state, binary, files):
-        self.state, self.binary, self.files = state, binary, files
+    def __init__(self, state, binary, files, workers=1):
+        self.state, self.binary, self.files, self.workers = state, binary, files, workers
         self.stop = threading.Event()
         self.guard = threading.Lock()  # attempts and the log dedupe table
         self.fetch_guard = threading.Lock()
+        self.run_guard = threading.Lock()  # one `delegate run` at a time: workers waking together share one reading
+        self.busy_until = 0.0  # monotonic time before which no idle worker starts again after a busy refusal
         self.attempts = 0
         self.quiet = {}
         self.began = time.monotonic()
@@ -328,17 +333,29 @@ class Burner:
         return action
 
     def nap(self, action):
-        seconds = LAPSE_WAIT_SECONDS if action == LAPSE else random.uniform(*RETRY_SECONDS)
+        """Sleep after a failure. Busy sets one gate for all workers (a common 60 to 120 s nap, 3 to 5 minutes with more
+        than one worker): each attempt reads the other person's account, and an account with no room for another run
+        has none for any worker."""
+        now = time.monotonic()
+        if action == BUSY:
+            with self.guard:
+                if self.busy_until <= now:
+                    low, high = BUSY_SECONDS_MANY if self.workers > 1 else RETRY_SECONDS
+                    self.busy_until = now + random.uniform(low, high) * self.scale
+                seconds = self.busy_until - now
+        else:
+            seconds = (LAPSE_WAIT_SECONDS if action == LAPSE else random.uniform(*RETRY_SECONDS)) * self.scale
         left = self.lifetime - (time.monotonic() - self.began)  # the lifetime cap ends a nap too
-        self.stop.wait(max(0.0, min(seconds * self.scale, left)))
+        self.stop.wait(max(0.0, min(seconds, left)))
 
     def attempt(self, worker, index, prompt):
         """One run of one prompt; returns OK, RETRY, LAPSE or STOP."""
         name = os.path.splitext(os.path.basename(prompt))[0]
         with self.fetch_guard:
             refresh_checkouts(self.state)
-        rc, out, err = delegate(self.binary, ['run', '--group', 'personal', '--kind', 'audit', '--target', TARGET,
-                                              '--lapse-only', '--prompt-file', prompt], RUN_TIMEOUT)
+        with self.run_guard:
+            rc, out, err = delegate(self.binary, ['run', '--group', 'personal', '--kind', 'audit', '--target', TARGET,
+                                                  '--lapse-only', '--prompt-file', prompt], RUN_TIMEOUT)
         lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
         if rc != 0 or not lines:
             why = one_line(err or out) or ('exit %s' % rc)
@@ -416,7 +433,7 @@ def run():
         files = prompts()
         if not binary or not files:
             return
-        burner = Burner(state, binary, files)
+        burner = Burner(state, binary, files, len(held))
         threads = [threading.Thread(target=burner.work, args=(number,)) for number, _ in held]
         for thread in threads:
             thread.start()

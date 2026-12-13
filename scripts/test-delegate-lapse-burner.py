@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import unittest.mock
@@ -88,11 +89,16 @@ case "$1" in
         echo "delegate: claude:personal2 not started: busy with another delegated run" >&2; exit 1
       fi
     fi
+    if [ -n "$FAKE_REFUSE_AT" ]; then
+      n=$(cat "$FAKE_LOG.runs" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$FAKE_LOG.runs"
+      if [ "$n" -eq "$FAKE_REFUSE_AT" ]; then echo "$FAKE_REFUSE_ERR" >&2; exit "${FAKE_REFUSE_RC:-1}"; fi
+    fi
     [ -n "$FAKE_CWD_LOG" ] && pwd >> "$FAKE_CWD_LOG"
     [ -n "$FAKE_RUN_ERR" ] && printf '%s\\n' "$FAKE_RUN_ERR" >&2
     printf '%s' "$FAKE_RUN_OUT"
     exit "${FAKE_RUN_RC:-0}" ;;
   wait)
+    [ -n "$FAKE_WAIT_SLEEP" ] && sleep "$FAKE_WAIT_SLEEP"
     if [ -n "$FAKE_BARRIER" ]; then
       : > "$FAKE_BARRIER/w.$$"
       i=0
@@ -342,7 +348,9 @@ class BurnerTests(unittest.TestCase):
 
     def test_lasting_refusals_back_off_an_hour_whatever_delegate_says_outside_a_lapse(self):
         run_refusals = [('not in a lapse', NOT_IN_A_LAPSE, '1'), ('logged out', LOGGED_OUT, '3'), ('quota spent', SPENT, '3'),
-                        ('own account, die() default', OWN_ACCOUNT, '2'), ('wrapper missing', 'delegate: not found', '127')]
+                        ('own account, die() default', OWN_ACCOUNT, '2'), ('wrapper missing', 'delegate: not found', '127'),
+                        ('usage text, other exit code', 'usage: delegate run [options]\ndelegate: error: unrecognized '
+                                                        'arguments: --lapse-only', '1')]
         run_refusals += [(why, f'delegate: {TARGET} not started: {why}', '1') for why in WHY_SHARED]
         run_refusals += [('does not lapse', f'delegate: {TARGET} not started: {WHY_NOT_LAPSING}', '1'),
                          ('not set up', f"delegate: {TARGET} can't run here: not set up. Run it elsewhere.", '3'),
@@ -395,6 +403,18 @@ class BurnerTests(unittest.TestCase):
                 self.assertFalse((self.env.state / 'lapse-burner.next').exists())  # the worker retries, no backoff
                 self.assertEqual(len(self.env.read('lapse-burner.log').splitlines()), 1)
                 self.assertEqual(self.env.read('lapse-burner-results.log'), '')
+
+    def test_a_wait_exit_code_other_than_zero_is_a_failure_even_with_a_result_line(self):
+        self.env.run(FAKE_WAIT_RC='1')  # ok_line(...) printed, but delegate wait says some target failed
+        self.assertEqual(self.env.read('lapse-burner-results.log'), '')
+        (line,) = self.env.read('lapse-burner.log').splitlines()
+        self.assertIn('run 01-name1 ', line)
+
+    def test_a_wait_that_gives_up_logs_that_the_run_is_still_running(self):
+        self.env.run(FAKE_WAIT_OUT='still running: delegate wait x\n', FAKE_WAIT_RC='124')
+        (line,) = self.env.read('lapse-burner.log').splitlines()
+        self.assertRegex(line, r'run 01-name1 still running after 35 minutes: ' + re.escape(str(self.env.rundir)))
+        self.assertFalse((self.env.state / 'lapse-burner.next').exists())
 
     def test_log_lines_stay_one_printable_line(self):
         self.env.run(FAKE_RUN_RC='1', FAKE_RUN_OUT='', FAKE_RUN_ERR='bad\n\x1b[31mforged 2026 line\t' + 'x' * 2000)
@@ -707,6 +727,76 @@ class WorkerTests(unittest.TestCase):
         for text in ['exit 1', '']:
             self.assertEqual(module.classify(text), module.RETRY, text)
         self.assertEqual(module.classify('not started: other'), module.STOP)  # an unknown refusal is not read again at once
+
+    def test_busy_workers_share_one_nap_and_it_is_longer_with_more_than_one_worker(self):
+        module = self.load_module()
+        self.assertEqual(module.BUSY_SECONDS_MANY, (180, 300))
+        for workers, (low, high) in [(1, (60, 120)), (3, (180, 300))]:
+            with self.subTest(workers):
+                sleeps = []
+                burner = module.Burner(self.env.state, str(self.env.fake), [], workers)
+                burner.stop = unittest.mock.Mock(wait=lambda seconds: sleeps.append(seconds))
+                for _ in range(9):  # nine busy refusals, three per worker, inside one nap
+                    burner.nap(module.BUSY)
+                self.assertTrue(low <= sleeps[0] <= high, sleeps)
+                self.assertTrue(all(b <= a for a, b in zip(sleeps, sleeps[1:])), sleeps)  # one gate, drawn once
+                self.assertLess(sleeps[0] - sleeps[-1], 5)
+                burner.busy_until = time.monotonic() - 1  # the nap is over: the next busy draws a new one
+                burner.nap(module.BUSY)
+                self.assertTrue(low <= sleeps[-1] <= high, sleeps)
+
+    def test_idle_workers_that_get_busy_do_not_poll_on_their_own_naps(self):
+        # three workers, an account with no room: one wave of three attempts, then one common nap of 1.8 to 3 s
+        # (180 to 300 s scaled by 0.01); separate 0.6 to 1.2 s naps would give about nine attempts in 2.5 s
+        self.env.run(FAKE_BUSY_FIRST='100000', LAPSE_BURNER_MAX_RUNS='', LAPSE_BURNER_MAX_SECONDS='2.5',
+                     LAPSE_BURNER_SLEEP_SCALE='0.01', LAPSE_BURNER_WORKERS='3')
+        self.assertTrue(3 <= len(self.env.runs()) <= 6, len(self.env.runs()))
+        self.assertFalse((self.env.state / 'lapse-burner.next').exists())
+
+    def test_busy_attempts_never_overlap_so_one_reading_serves_waking_workers(self):
+        module = self.load_module()
+        burner = module.Burner(self.env.state, str(self.env.fake), [], 3)
+        inside, peak = [0], [0]
+
+        def delegate(binary, args, timeout):
+            inside[0] += 1
+            peak[0] = max(peak[0], inside[0])
+            time.sleep(0.05)
+            inside[0] -= 1
+            return 1, '', BUSY_RUN
+
+        self.env.state.mkdir(parents=True, exist_ok=True, mode=0o700)
+        files = [str(self.env.prompt_dir / n) for n in sorted(os.listdir(self.env.prompt_dir))]
+        burner.files = files
+        with unittest.mock.patch.object(module, 'delegate', delegate), \
+                unittest.mock.patch.object(module, 'refresh_checkouts', lambda state: None):
+            threads = [threading.Thread(target=burner.attempt, args=(n, *burner.claim())) for n in (1, 2, 3)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(peak[0], 1)
+
+    def test_a_stop_ends_a_worker_that_is_mid_run_after_its_run_and_one_that_is_napping(self):
+        # worker A finishes its run (1 s wait) while worker B is refused outside a lapse: A must not start another run
+        result = self.env.run(LAPSE_BURNER_WORKERS='2', LAPSE_BURNER_MAX_RUNS='50', FAKE_REFUSE_AT='2',
+                              FAKE_REFUSE_ERR=NOT_IN_A_LAPSE, FAKE_WAIT_SLEEP='1')
+        self.assertEqual((result.returncode, result.stdout + result.stderr), (0, ''))
+        self.assertEqual(len(self.env.runs()), 2)
+        self.assertEqual(len(self.env.read('lapse-burner-results.log').splitlines()), 1)  # the finished run is kept
+        self.assertTrue((self.env.state / 'lapse-burner.next').exists())
+        # worker A is refused as busy and naps for minutes; B's refusal outside a lapse wakes it and ends the process
+        shutil.rmtree(self.env.state, ignore_errors=True)
+        self.env.calls.unlink(missing_ok=True)
+        self.env.calls.with_name('calls.busy').unlink(missing_ok=True)
+        self.env.calls.with_name('calls.runs').unlink(missing_ok=True)
+        started = time.monotonic()
+        result = self.env.run(LAPSE_BURNER_WORKERS='2', LAPSE_BURNER_MAX_RUNS='50', LAPSE_BURNER_SLEEP_SCALE='1',
+                              FAKE_BUSY_FIRST='1', FAKE_REFUSE_AT='1', FAKE_REFUSE_ERR=NOT_IN_A_LAPSE)
+        self.assertEqual((result.returncode, result.stdout + result.stderr), (0, ''))
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual(len(self.env.runs()), 2)
+        self.assertTrue((self.env.state / 'lapse-burner.next').exists())
 
 
 class PromptTests(unittest.TestCase):
