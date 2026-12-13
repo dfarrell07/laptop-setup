@@ -1563,6 +1563,8 @@ class Role(unittest.TestCase):
         realpath = tasks[names.index("Assert agent-fleet's folders are reached without symbolic links")]
         slots = tasks[names.index('Assert agent_start_fleet_slots fits under the session cap')]
         cases = [('linked parent', realpath, {'agent_fleet_dir': str(link / 'spec')}, False),
+                 ('linked state parent', realpath, {'_fleet_state': str(link / 'state/agent-fleet')}, False),
+                 ('real state path', realpath, {'_fleet_state': str(target / 'state/agent-fleet')}, True),
                  ('linked parent root', realpath, {'agent_fleet_roots': [str(link)]}, False),
                  ('real path', realpath, {'agent_fleet_dir': str(target / 'spec')}, True),
                  ('slots at the cap', slots, {'agent_start_fleet_slots': 4, 'agent_start_max_sessions': 4}, False),
@@ -1571,9 +1573,11 @@ class Role(unittest.TestCase):
                  ('slots fit', slots, {'agent_start_fleet_slots': 3, 'agent_start_max_sessions': 4}, True)]
         book = []
         for i, (case, task, change, _) in enumerate(cases):
-            values = {**self.GOOD, **change}
+            values = {**self.GOOD, **{k: v for k, v in change.items() if not k.startswith('_')}}
+            facts = [{'ansible.builtin.set_fact': {k: v for k, v in change.items() if k.startswith('_')}}] * any(
+                k.startswith('_') for k in change)
             book.append({'name': case, 'block': [dict(tasks[0], vars={**tasks[0].get('vars', {}), **values}),
-                                                 dict(tasks[1], vars=values), dict(task, vars=values),
+                                                 dict(tasks[1], vars=values), *facts, dict(task, vars=values),
                                                  {'ansible.builtin.copy': {'content': 'x', 'mode': '0600',
                                                                            'dest': str(self.out / f'passed-{i}')}}],
                          'rescue': [{'ansible.builtin.meta': 'clear_host_errors'}]})

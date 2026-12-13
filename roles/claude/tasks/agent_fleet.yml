@@ -33,6 +33,7 @@
   ansible.builtin.set_fact:
     _fleet_on: "{{ agent_fleet_enabled | bool }}"
     _fleet_libexec: "{{ ansible_facts['user_dir'] }}/.local/libexec/agent-fleet"
+    _fleet_state: "{{ ansible_facts['user_dir'] }}/.local/state/agent-fleet"
     _fleet_spec: "{{ agent_fleet_dir | regex_replace('^~', ansible_facts['user_dir']) | regex_replace('/+$', '') }}"
     _fleet_roots: "{{ agent_fleet_roots | map('regex_replace', '^~', ansible_facts['user_dir'])
                       | map('regex_replace', '/+$', '') | list }}"
@@ -61,9 +62,11 @@
 - name: Assert agent-fleet's folders are reached without symbolic links
   ansible.builtin.assert:
     that: (item | realpath) == item
-    fail_msg: "{{ item }} passes through a symbolic link: name agent_fleet_dir and agent_fleet_roots by their real path."
+    fail_msg: >-
+      {{ item }} passes through a symbolic link: name agent_fleet_dir and agent_fleet_roots by their real path, and keep
+      links out of the path to agent-fleet's state folder (the snapshots apply checks).
     quiet: true
-  loop: "{{ [_fleet_spec] + _fleet_roots }}"
+  loop: "{{ [_fleet_spec, _fleet_state] + _fleet_roots }}"
   when: _fleet_on
 
 # Fleet sessions run in slots set aside from the session cap, so the cap must leave room for at least one other session
@@ -127,7 +130,7 @@
           fleet_slots: "{{ agent_start_fleet_slots | int }}"
           allowed_signers: "{{ _fleet_libexec }}/allowed_signers"
           agent_start: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-start"
-          state_dir: "{{ ansible_facts['user_dir'] }}/.local/state/agent-fleet"
+          state_dir: "{{ _fleet_state }}"
           agent_start_state: "{{ ansible_facts['user_dir'] }}/.local/state/agent-start"
           home: "{{ ansible_facts['user_dir'] }}"
           posture_draft_only: "{{ _fleet_libexec }}/posture-draft-only.json"
