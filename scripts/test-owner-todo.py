@@ -207,11 +207,11 @@ class ActionTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def build(self, actions, chunks=(), host=(), acks=None, verdicts=None):
+    def build(self, actions, chunks=(), host=(), acks=None, verdicts=None, enabled=None):
         verdicts = verdicts or {}
         probe = lambda p, state: verdicts.get(p.get('host') or p.get('check') or p['argv'][0], ('todo', ''))
         state = {'chunks': list(chunks), 'host': list(host)}
-        return todo.build(state, {'logins': []}, CATALOG, list(CATALOG), rollout, actions=actions, acks=acks or {}, probe=probe)
+        return todo.build(state, {'logins': []}, CATALOG, enabled or list(CATALOG), rollout, actions=actions, acks=acks or {}, probe=probe)
 
     def test_the_tracked_registry_loads_and_names_real_chunks(self):
         actions = todo.load_actions((todo.ACTIONS,))
@@ -251,6 +251,21 @@ class ActionTests(unittest.TestCase):
         applied = chunk('sys_usbguard', 'APPLIED', stamp=DONE)
         self.assertEqual(self.build(actions, [applied])['items'], [])
         self.assertIn('usb-add', [i['name'] for i in self.build(actions, [chunk('sys_usbguard', 'PENDING', root=True)])['items']])
+
+    def test_a_step_tied_to_a_chunk_that_is_off_here_is_not_offered_or_counted_unknown(self):
+        actions = {'usb-add': act(before='sys_usbguard', until='sys_usbguard', probe={'argv': ['u']}, command='make usb-add'),
+                   'quit-chrome': act(before='chrome', probe={'check': 'chrome-profiles'}, command='quit it')}
+        every = [n for n in CATALOG if n != 'sys_usbguard']
+        result = self.build(actions, [chunk('sys_usbguard', 'OFF')], enabled=every, verdicts={'u': ('todo', '')})
+        self.assertNotIn('usb-add', [i['name'] for i in result['items']])
+        self.assertEqual(result['unknown_actions'], [])
+        self.assertIn('usb-add', [i['name'] for i in self.build(actions, [chunk('sys_usbguard', 'PENDING', root=True)])['items']])
+        # the chunk is enabled but not applicable on this platform: no probe answer exists, and it must not become "can't tell"
+        for state in ('N/A', 'OFF'):
+            result = self.build({'quit-chrome': actions['quit-chrome']}, [chunk('chrome', state)], verdicts={'chrome-profiles': ('unknown', 'no result')})
+            self.assertEqual((result['items'], result['unknown_actions']), ([], []), state)
+        listed = self.build({'quit-chrome': actions['quit-chrome']}, [chunk('chrome', 'PENDING', root=True)], verdicts={'chrome-profiles': ('unknown', 'no result')})
+        self.assertEqual([u['name'] for u in listed['unknown_actions']], ['quit-chrome'])
 
     def test_a_platform_step_is_skipped_on_the_other_platform(self):
         other = 'macos' if rollout.host_is_linux() else 'linux'

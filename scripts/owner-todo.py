@@ -312,14 +312,17 @@ def run_probe(probe, state):
     return {0: 'done', 1: 'todo'}.get(out.returncode, 'unknown'), note
 
 
-def action_items(state, actions, chunk_done, acks, linux, now=None, probe=run_probe):
-    """(items, unknown) for the registry steps on this platform; chunk_done(name) says a chunk's root part is applied here."""
+def action_items(state, actions, chunk_done, acks, linux, now=None, probe=run_probe, chunk_off=lambda name: False):
+    """(items, unknown) for the registry steps on this platform; chunk_done(name) says a chunk's root part is applied here and
+    chunk_off(name) that a chunk is disabled, OFF or N/A here, so a step tied to it has nothing to do."""
     items, unknown = [], []
     now = now or datetime.datetime.now(datetime.timezone.utc)
     for name, entry in actions.items():
         if entry.get('platform') and entry['platform'] != ('linux' if linux else 'macos'):
             continue
         if entry.get('until') and chunk_done(entry['until']):
+            continue
+        if chunk_off(entry.get('until')) or chunk_off(entry.get('before')):
             continue
         if entry.get('ask'):
             answer = acks.get(name)
@@ -390,7 +393,12 @@ def build(state, logins, catalog, enabled, rollout, live=True, actions=None, ack
         success = stamp['last_root_success'] if 'last_root_success' in stamp else (
             stamp.get('last_success') if (stamp.get('last_success') or {}).get('nosudo') is False else None)
         return bool(success) and row.get('root_why') != 'never'  # changed files since then do not undo that it was applied
-    steps, unknown_actions = action_items(state, actions or {}, chunk_done, acks or {}, rollout.host_is_linux(), probe=probe)
+    def chunk_off(name):
+        if name not in catalog:
+            return False  # empty, or a step name: only a chunk can be off
+        return name not in enabled or (rows.get(name) or {}).get('state') in ('N/A', 'OFF')
+    steps, unknown_actions = action_items(state, actions or {}, chunk_done, acks or {}, rollout.host_is_linux(), probe=probe,
+                                          chunk_off=chunk_off)
     covered |= {c for step in steps for c in step['covers']}
     items, unknown = chunk_items(state, catalog, enabled, rollout, covered)
     ordered = order_items(items + steps + logged, catalog, unknown_actions)
