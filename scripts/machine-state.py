@@ -498,6 +498,12 @@ def capability_success(stamp, field):
 DATA_ONLY = ('default.config.yml',)  # files that matter only as parsed data: a comment edit changes nothing applied
 
 
+def typed(data):
+    """Parsed YAML as text that keeps each value's type."""
+    return json.dumps(data, sort_keys=True, default=lambda value: f'{type(value).__name__}:{value!r}',
+                      ensure_ascii=False)
+
+
 @lru_cache(maxsize=64)
 def same_data(root, sha, path, text):
     """True when a DATA_ONLY file parses to the same data at the commit as its checkout text."""
@@ -507,7 +513,8 @@ def same_data(root, sha, path, text):
     if old.returncode:
         return False
     try:
-        return parse_yaml(old.stdout) == parse_yaml(text)
+        # typed: 1, 1.0, true and yes compare equal in Python, but Ansible may read them differently
+        return typed(parse_yaml(old.stdout)) == typed(parse_yaml(text))
     except Exception:  # noqa: BLE001 - unparsable either side: count it as changed
         return False
 
@@ -706,7 +713,7 @@ OWNER_SMOKE_MAX_AGE = 60  # seconds the owner check results are reused, if no st
 
 
 PENDING_WHY = {  # evidence text for pending_part's reasons
-    'never': 'no complete apply with {part} yet: the last ones ran without it or failed',
+    'never': 'no complete apply with {part} yet: the last ones ran without it or failed, or ran at a commit this checkout no longer has',
     'owned': "the chunk's files changed since the apply with {part}",
     'config': 'config.yml changed since the apply with {part}',
     'shared': 'only shared files changed since the apply with {part}',

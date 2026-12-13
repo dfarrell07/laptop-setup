@@ -124,6 +124,11 @@ class OwnerTodoTests(unittest.TestCase):
         # a failing check may be a secret task's: keep the touch
         item = build([chunk('containers', 'DIRTY', root=True, checks={'podman': 'FAIL'}, stamp=DONE)])['items'][0]
         self.assertEqual((item['needs'], item['command']), ('root password and YubiKey touch', 'make apply CHUNK=containers'))
+        # a failing check that a listed login covers may be a secret task's too (the registry token): keep the touch
+        rows = [{'name': 'registry-redhat-machine', 'title': 'Registry', 'state': 'missing', 'fix': 'make containers'}]
+        row = chunk('containers', 'DIRTY', root=True, checks={'podman-machine-registry-login': 'FAIL'}, stamp=DONE)
+        item = next(i for i in build([row], rows)['items'] if i['kind'] == 'chunk')
+        self.assertEqual(item['command'], 'make apply CHUNK=containers')
 
     def test_a_chunk_whose_apply_reads_no_vault_field_here_needs_no_touch(self):
         # e.g. agents on a personal profile: machine-state says its apply selects no secret, so an agent applies it
@@ -133,9 +138,18 @@ class OwnerTodoTests(unittest.TestCase):
         self.assertEqual((item['needs'], item['command']), ('root password', 'make apply CHUNK=agents'))
 
     def test_a_secret_step_of_a_root_chunk_asks_for_both(self):
-        # Applied with sudo and NOKEY=1: only the secret step is left, but make apply asks for the password again.
+        # Applied with sudo and NOKEY=1: only the secret step is left. A system chunk cannot run without sudo, so make
+        # apply asks for the password again.
         result = build([chunk('sys_optional', 'UNKNOWN', secret=True, stamp=DONE)])
         self.assertEqual(result['items'][0]['needs'], 'root password and YubiKey touch')
+        self.assertEqual(result['items'][0]['command'], 'make apply CHUNK=sys_optional')
+
+    def test_a_key_step_of_a_chunk_that_can_run_without_sudo_skips_the_password(self):
+        item = build([chunk('containers', 'UNKNOWN', secret=True, stamp=DONE)])['items'][0]
+        self.assertEqual((item['needs'], item['command']), ('YubiKey touch', 'make apply CHUNK=containers NOSUDO=1'))
+        # a failing check may be a root task's: the full apply
+        item = build([chunk('containers', 'DIRTY', secret=True, checks={'podman': 'FAIL'}, stamp=DONE)])['items'][0]
+        self.assertEqual((item['needs'], item['command']), ('root password and YubiKey touch', 'make apply CHUNK=containers'))
 
     def test_a_failed_owner_apply_keeps_the_chunk_listed_and_says_why(self):
         item = build([chunk('sys_time_dns', 'DIRTY', root='never', stamp=DONE)])['items'][0]
@@ -223,6 +237,9 @@ class OwnerTodoTests(unittest.TestCase):
                 {'name': 'netbird', 'title': 'NetBird', 'state': 'unknown', 'fix': 'netbird-login'}]
         result = build([], rows)
         self.assertEqual([(i['name'], i['command']) for i in result['items']], [('acli', 'make acli-login')])
+        self.assertEqual(result['items'][0]['needs'], 'browser/SSO login')
+        rows[1]['needs'] = 'YubiKey touch'  # the login catalog says what its fix asks for
+        self.assertEqual(build([], rows)['items'][0]['needs'], 'YubiKey touch')
 
     def test_command_line_reads_files_and_prints_json(self):
         with tempfile.TemporaryDirectory() as directory:

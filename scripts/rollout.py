@@ -187,12 +187,27 @@ def needs_key(catalog, enabled, name, config=None, linux=None):
     if not catalog[name].get('secrets', False):
         return False
     if config is None:
-        config = {**load_yaml(ROOT / 'default.config.yml'), **load_yaml(CONFIG)}
+        config = machine_settings()
+        if config is None:
+            return True  # unreadable settings: assume the touch rather than hide a step
     tags, skip = chunk_selection(catalog, name)
     try:
-        return bool(secret_fields(catalog, enabled, [tags], skip, config, linux))
-    except RolloutError:
-        return True  # a setting it cannot judge: assume the touch rather than hide a step
+        return bool(secret_fields(catalog, enabled, [tags], skip, config, linux, grub_eligible=cached_grub_eligible(config)))
+    except (RolloutError, OSError):
+        return True  # a setting or host file it cannot judge: assume the touch rather than hide a step
+
+
+_GRUB_ELIGIBLE = {}
+
+
+def cached_grub_eligible(config):
+    """host_grub_eligible once per process and CA path setting: status reports ask for every chunk, and on RHEL it runs
+    systemctl."""
+    paths = (config or {}).get('csb_ca_cert_paths')
+    key = repr(paths)
+    if key not in _GRUB_ELIGIBLE:
+        _GRUB_ELIGIBLE[key] = host_grub_eligible(config)
+    return _GRUB_ELIGIBLE[key]
 
 
 def chunk_args(catalog, enabled, name, linux=None, no_sudo=False):
@@ -392,20 +407,40 @@ def checks_command(catalog, chunks):
     return [str(ROOT / 'scripts/smoke-test.sh'), *scope, '--only', ','.join(checks)]
 
 
-def next_hint(catalog, enabled):
-    """Suggest where to start, preferring a chunk that needs no sudo prompt (status cannot tell what was applied)."""
-    first = next((n for n in enabled if not catalog[n].get('sudo', True)), enabled[0] if enabled else None)
+def key_need(catalog, enabled, name, config, linux):
+    """needs_key with these settings; with none, whether the chunk can ever ask for the key (its catalog flag)."""
+    if config is None:
+        return bool(catalog[name].get('secrets', False))
+    return needs_key(catalog, enabled, name, config, linux)
+
+
+def machine_settings():
+    """default.config.yml under config.yml, as pre-flight sees them; None when either cannot be read."""
+    try:
+        return {**load_yaml(ROOT / 'default.config.yml'), **load_yaml(CONFIG)}
+    except RolloutError:
+        return None
+
+
+def next_hint(catalog, enabled, linux=None, config=None):
+    """Suggest where to start, preferring a chunk that asks for neither the password nor the key here (status cannot
+    tell what was applied)."""
+    here = [n for n in enabled if not not_here(catalog, [n], linux)]
+    first = next((n for n in here if not needs_sudo(catalog[n], linux) and not key_need(catalog, enabled, n, config, linux)),
+                 here[0] if here else None)
     if not first:
         return 'Next: add chunks to rollout_enable in config.yml'
     return f'Start with: make plan CHUNK={first}, then the other ON chunks in table order'
 
 
-def status_table(catalog, enabled, linux=None):
+def status_table(catalog, enabled, linux=None, config=None):
+    """The make status table. needs: what make apply CHUNK=x asks for on this OS; with settings, also whether this
+    machine's settings make its apply read the vault at all (agents on a personal profile does not)."""
     width = max(len(n) for n in catalog)
     lines = [f'{"#":>2}  {"chunk":<{width}}  {"risk":<6}  {"state":<5}  {"needs":<5}  description']
     for i, (name, entry) in enumerate(catalog.items(), 1):
         state = 'n/a' if not_here(catalog, [name], linux) else 'ON' if name in enabled else 'off'
-        root, key = needs_sudo(entry, linux), entry.get('secrets', False)
+        root, key = needs_sudo(entry, linux), key_need(catalog, enabled, name, config, linux)
         needs = 'both' if root and key else 'root' if root else 'key' if key else 'none'
         lines.append(f'{i:>2}  {name:<{width}}  {entry["risk"]:<6}  {state:<5}  {needs:<5}  {entry["desc"]}')
     return lines
@@ -453,16 +488,17 @@ def main(argv=None):
             print(f'ROLLOUT: {len(enabled)} of {len(catalog)} chunks enabled; make applies only those. '
                   f'Skipped: {", ".join(off)}. (make status lists them)', file=sys.stderr)
     elif args.command == 'status':
-        print('\n'.join(status_table(catalog, enabled)))
+        settings = machine_settings()
+        print('\n'.join(status_table(catalog, enabled, config=settings)))
         if not_here(catalog, list(catalog)):
             print('\nn/a: Linux-only chunk; its roles do nothing on this OS, so make all and make verify pass over it.')
         if off:
             print(f'\nmake all applies only the ON chunks ({len(enabled)} of {len(catalog)}).')
-            print(next_hint(catalog, enabled))
+            print(next_hint(catalog, enabled, config=settings))
         else:
             print('\nAll chunks are enabled. make all applies every one; apply one at a time with make plan CHUNK=x and make apply CHUNK=x '
                   '(a rollout_enable list limits make all).')
-            print(next_hint(catalog, list(catalog)))
+            print(next_hint(catalog, list(catalog), config=settings))
     elif args.command == 'next-step':
         print(next_step(catalog, args.chunk))
     elif args.command in ('chunk-args', 'verify'):

@@ -97,6 +97,7 @@ _logins_catalog:
     kind: acli
     args: {site: "{{ acli_site | default('') }}"}
     fix: "make -C {{ playbook_dir | quote }} acli-login"
+    needs: YubiKey touch  # the acli play reads the token from the vault
     lasts: >-
       Atlassian API token: up to 1 year from creation (expiry shown on id.atlassian.com); rotate with make
       acli-token, then make acli-login
@@ -197,6 +198,12 @@ _logins_catalog:
       else 'podman login' ~ (' --authfile ' ~ (containers_auth_file
       | regex_replace('^(~|\$HOME|\$\{HOME\})(?=/|$)', ansible_facts['user_dir']) | quote)
       if containers_auth_file is defined else '') ~ ' registry.redhat.io' }}
+    # make containers asks for the password on Linux and reads the token from the vault; podman login asks for it typed
+    needs: >-
+      {{ 'root password and YubiKey touch'
+      if ansible_facts['system'] == 'Linux' and (containers_registry_login_enabled | default(true) | bool)
+      and 'registry.redhat.io' in containers_registry_login_hosts
+      else 'registry password' }}
     lasts: registry service-account token, until revoked
     refreshable: false
     when: {profile: [work]}
@@ -213,6 +220,11 @@ _logins_catalog:
       {{ ('make -C ' ~ (playbook_dir | quote) ~ ' containers')
       if (containers_registry_login_enabled | default(true) | bool) and 'registry.redhat.io' in containers_registry_login_hosts
       else _logins_machine_registry_manual }}
+    # make containers on macOS runs no root task, and reads the token from the vault
+    needs: >-
+      {{ 'YubiKey touch'
+      if (containers_registry_login_enabled | default(true) | bool) and 'registry.redhat.io' in containers_registry_login_hosts
+      else 'registry password' }}
     lasts: registry service-account token, until revoked
     refreshable: false
     when: {os: [Darwin], var: _logins_machine_registry_enabled}

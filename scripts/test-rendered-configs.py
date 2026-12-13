@@ -1311,7 +1311,7 @@ class RenderedConfigTests(unittest.TestCase):
             items = self.run_sketchybar_script('sketchybar_owner', {'__dir': name}, {'SENDER': 'mouse.entered'})
             self.assertEqual(items['todo'], {'popup.drawing': 'on'})
             self.assertEqual(items['todo.1']['label'],
-                             'Steps only you can do (root password, YubiKey touch or a sign-in), counted 10 min ago:')
+                             'Steps only you can do here (password, key touch, sign-in, reboot or a decision), counted 10 min ago:')
             self.assertEqual(items['todo.2']['label'], 'desktop (root password): GNOME, sway, i3 or AeroSpace configuration')
             self.assertEqual((items['todo.3']['label'], items['todo.3']['label.padding_left']), ('make apply CHUNK=desktop', '28'))
             self.assertEqual(items['todo.4']['label'], 'codex-personal2 (browser/SSO login): Codex personal2: expired')

@@ -159,7 +159,7 @@ if [[ -n $slow ]]; then
       awk '/^ *\{/ {n = 1; os = 0} /MobileSoftwareUpdate = 1;/ {os = 1} /^ *\}/ && n {print (os ? "restart" : "install"); n = 0}'
   }
   upd=$(cached upd 60 upd_probe)
-  # Steps only the owner can do (root password, YubiKey touch, a browser sign-in): every make owner-todo run writes
+  # Steps only the owner can do (root password, YubiKey touch, sign-in, reboot, a decision): every make owner-todo run writes
   # owner-count ("N <epoch> U", U: checks that could not tell), the apply epilogue too. The bar only reads that file,
   # so it runs no probe of its own from launchd. Owner N in yellow; Owner ? when nothing is listed but a check could
   # not tell; dimmed after 6 h without a refresh (the auto-apply job does not write it); hidden when N and U are 0 or

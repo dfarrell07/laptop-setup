@@ -13,11 +13,6 @@ yet; `todo-here list` does). Commands, safety model and limits: [todo-here.md](t
   cached smoke-check run, and `logins --json`.
 - A chunk is listed when its state is PENDING or DIRTY, or when its last successful apply was a `NOSUDO=1` or `NOKEY=1` one and
   the catalog says the chunk needs root or the key. Chunks with no recorded state are only counted.
-- The key counts only where the apply would read the vault: a chunk marked `secrets` whose one-chunk apply selects no vault
-  field with this machine's settings (`rollout.needs_key`; `agents` on a `personal` profile has no API key or Jira token)
-  asks for no touch, so an agent applies it. Every vault read needs a touch (the slot is programmed with touch required);
-  there is no "key inserted only" step. When only a chunk's root part is left, the command carries `NOKEY=1` and asks
-  for the password alone.
 - Weak points: the stamp says that tasks were skipped, not which, nor whether they would change anything. The 4-hourly
   auto-apply and every agent apply use NOSUDO/NOKEY, so they re-mark a chunk pending after the owner's full apply. `--quick`
   trusts a cached smoke run, so most chunks are UNKNOWN. Logins are the only live probe. Reboots, `make usb-add` and "quit
@@ -31,6 +26,22 @@ An **owner step** is the smallest thing only the owner can do: `id`, `kind` (`ch
 key, sso, console, reboot, decision), `command` (exactly what to type), `why`, `after` (ids that must be done first) and a
 **live probe**. Every run recomputes each step as `done`, `todo` or `unknown` from the machine as it is now. Nothing is stored
 as "the list".
+
+### What a chunk step asks for
+
+- The key counts only where the apply would read the vault: a chunk marked `secrets` whose one-chunk apply selects no vault
+  field with this machine's settings (`rollout.needs_key`; `agents` on a `personal` profile has no API key or Jira token)
+  asks for no touch, so an agent applies it. `make status` shows the same in its needs column. Every vault read needs a
+  touch (the slot is programmed with touch required); there is no "key inserted only" step.
+- Only the root part left (the key part current, no failing check, including checks a listed login covers): the command
+  carries `NOKEY=1` and asks for the password alone.
+- Only the key part left (the root part current, no failing check) in a chunk that can run without sudo (not `sys_*`, not
+  `nosudo: false`): the command carries `NOSUDO=1` and asks for the touch alone. Both rely on no task being both secret and
+  root-only, which `scripts/test-keyless.py` checks.
+- A login's step says what its fix asks for (`needs` in `group_vars/all/logins.yml`; a browser sign-in unless it says
+  otherwise): `make acli-login` reads the Jira token from the vault, and `make containers` asks for the password on Linux.
+- Known gap: a changed vault (`make vault-merge`) does not make any chunk pending; apply the chunks that read the changed
+  field by hand.
 
 ### Evidence for a chunk step, strongest first
 
