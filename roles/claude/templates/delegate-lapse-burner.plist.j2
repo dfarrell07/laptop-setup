@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- {{ ansible_managed }} -->
-<!-- Delegate lapse burner every {{ _claude_lapse_burner_minutes | int }} minutes (macOS only; docs/agent-config.md
-     § "Delegate lapse burner"). Each start does nothing unless the shared account's quota is about to lapse. Stop it:
+<!-- Delegate lapse burner every {{ _claude_lapse_burner_minutes | int }} minutes with {{ claude_lapse_burner_workers | int }} worker(s)
+     (macOS only; docs/agent-config.md § "Delegate lapse burner"). A start does nothing unless the shared account's quota
+     is about to lapse; a start while it runs does nothing. Stop it:
      launchctl bootout gui/$(id -u)/com.laptop-setup.delegate-lapse-burner -->
 <plist version="1.0">
 <dict>
@@ -19,6 +20,8 @@
   <dict>
     <key>PATH</key>
     <string>{{ ansible_facts['user_dir'] | e }}/.local/bin:{{ ansible_facts['user_dir'] | e }}/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>LAPSE_BURNER_WORKERS</key>
+    <string>{{ claude_lapse_burner_workers | int }}</string>
   </dict>
   <key>StartInterval</key>
   <integer>{{ (_claude_lapse_burner_minutes | int) * 60 }}</integer>

@@ -1,17 +1,19 @@
 ---
 # roles/claude/tasks/delegate_lapse_burner.yml
 # macOS-only recurring read-only review that spends a shared Claude account's lapsing quota (defaults:
-# _claude_lapse_burner_minutes; docs/agent-config.md § "Delegate lapse burner"). delegate-lapse-burner runs from a
-# LaunchAgent, takes ~/.local/state/delegate/lapse-burner.lock and does at most one `delegate run` per start; its
-# `--lapse-only` makes delegate (0.38.3 or later) refuse outside a lapse. Nothing is deployed on Linux.
+# _claude_lapse_burner_minutes, claude_lapse_burner_workers; docs/agent-config.md § "Delegate lapse burner").
+# delegate-lapse-burner runs from a LaunchAgent, takes flock slots ~/.local/state/delegate/lapse-burner[.N].lock for
+# its workers; its `--lapse-only` makes delegate (0.38.3 or later) refuse outside a lapse. Nothing is deployed on Linux.
 
 # Untagged on purpose (like the role's other input guards): the number goes into a plist.
-- name: Assert the delegate lapse burner interval is whole minutes
+- name: Assert the delegate lapse burner interval and workers are whole numbers in range
   ansible.builtin.assert:
     that:
       - _claude_lapse_burner_minutes | string is match('^([5-9]|[1-9][0-9]|1[0-1][0-9]|120)\Z')
+      - claude_lapse_burner_workers | string is match('^[1-3]\Z')
     fail_msg: >-
-      _claude_lapse_burner_minutes ({{ _claude_lapse_burner_minutes }}) must be a whole number of minutes, 5 to 120.
+      _claude_lapse_burner_minutes ({{ _claude_lapse_burner_minutes }}) must be a whole number of minutes, 5 to 120, and
+      claude_lapse_burner_workers ({{ claude_lapse_burner_workers }}) a whole number from 1 to 3.
 
 - name: Run the delegate lapse burner (macOS)
   when: is_macos

@@ -554,6 +554,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     codex/personal, agy/personal]
 #   agent_getty_dir: ~                (roles/claude/defaults) — folder Claude starts new sessions in (its trust prompt is answered)
 #   agent_getty_host: <hostname>      (roles/claude/defaults) — prefix of the daemons' names in Remote Control
+#   claude_lapse_burner_workers: 1    (roles/claude/defaults) — macOS: parallel runs of the delegate lapse burner on the shared
+#     Claude account, 1 to 3; one chains runs back to back, more need delegate 0.38.5 (docs/agent-config.md)
 #   agent_start_max_sessions: 4       (roles/claude/defaults) — most agent-start sessions running at once (docs/agent-start.md)
 #   agent_manager_home: ~/.claude-manager  (roles/claude/defaults) — the machine manager's account home (claude/manager pair
 #     in agent_getty_pairs; sign in once with /login; docs/agent-manager.md)

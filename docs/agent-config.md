@@ -248,7 +248,10 @@ session involved. The LaunchAgent `com.laptop-setup.delegate-lapse-burner` start
 (`_claude_lapse_burner_minutes`; `roles/claude/tasks/delegate_lapse_burner.yml`); launchd starts no second instance while
 the process runs, so the interval only restarts workers that died.
 
-- **Workers and slots.** One process runs W worker threads (`LAPSE_BURNER_WORKERS`, 1 to 3, a bad value means 1). Each
+- **Workers and slots.** One process runs W worker threads. W is `claude_lapse_burner_workers` (role default 1, a
+  `config.yml` setting, 1 to 3), which the LaunchAgent passes as `LAPSE_BURNER_WORKERS`; the script clamps it to 1 to 3
+  and reads a bad value as 1. Keep it 1 until parallel runs are confirmed (they spend the window faster and need delegate
+  0.38.5). Each
   worker owns an exclusive non-blocking flock slot in `~/.local/state/delegate/`: `lapse-burner.lock` (worker 1),
   `lapse-burner.2.lock`, `lapse-burner.3.lock`. A slot another burner or a manual loop holds is skipped, and a start that
   gets no slot exits quietly. The slots stay held while the process lives, so `lapse-burner.lock` is the single burner

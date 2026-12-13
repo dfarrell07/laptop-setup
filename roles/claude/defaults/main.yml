@@ -80,6 +80,11 @@ _claude_delegate_budget_hours: 3
 # § "Delegate lapse burner"). Otherwise a quiet no-op. Whole minutes, 5 to 120. Not a config.yml setting (underscore).
 _claude_lapse_burner_minutes: 15
 
+# macOS only: how many `delegate run`s the lapse burner keeps going at once (LAPSE_BURNER_WORKERS in its LaunchAgent), 1 to 3.
+# One worker chains runs back to back; more than one needs delegate 0.38.5 (before it the extra workers get "busy") and the
+# owner's say-so, since parallel runs spend the shared account's window faster. docs/agent-config.md § "Delegate lapse burner".
+claude_lapse_burner_workers: 1
+
 # Failing stand-ins for the commands vendor CLIs open a browser with (open on macOS, xdg-open and friends on Linux).
 # Unattended agy runs put this directory first on PATH: macOS's `open` ignores DISPLAY and BROWSER, so a signed-out agy
 # would otherwise open a sign-in tab. Not a config.yml setting (underscore).
