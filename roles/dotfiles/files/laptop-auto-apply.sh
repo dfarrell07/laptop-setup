@@ -340,8 +340,9 @@ record() { # chunk result
 # non-passing checks that are all FAIL or WARN lines ending in " (needs sudo)". Every SKIP is a real failure: the
 # generic --only SKIP ("...or needs root") and the "needs root (re-run: sudo ...)" read-failure warnings are not root-only
 root_only_failures() {
-  local bad rootish seen
-  grep -qE '^--- [0-9]+ PASS .*\(total [0-9]+\) ---' "$1" 2>/dev/null || return 1
+  local bad rootish seen total
+  total=$(sed -nE 's/^--- [0-9]+ PASS .*\(total ([0-9]+)\) ---$/\1/p' "$1" 2>/dev/null | tail -n 1)
+  [ -n "$total" ] && [ "$total" = "$2" ] || return 1
   seen=$(grep -cE '^(PASS|FAIL|WARN|SKIP|N/A) ' "$1" 2>/dev/null)
   [ "${seen:-0}" = "$2" ] || return 1
   bad=$(grep -cE '^(FAIL|WARN|SKIP) ' "$1" 2>/dev/null)

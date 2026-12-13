@@ -349,6 +349,11 @@ class AutoApplyTests(unittest.TestCase):
         # A summary but fewer checks than the chunk has
         self.assert_verify_failed(self.ROOT_ONLY, checks=3, root_pending=True)
 
+    def test_a_summary_total_that_disagrees_with_the_check_count_is_a_failure(self):
+        # Right number of status lines, but the summary counts a different total
+        out = 'PASS  a\\n' + self.ROOT_LINE + self.SUMMARY.format(p=1, w=0, f=1, s=0, t=3)
+        self.assert_verify_failed(out, root_pending=True)
+
     def test_root_pending_through_a_real_make_that_exits_2(self):
         # GNU make exits 2 when its recipe exits 1: the exit code that reaches the job
         real = shutil.which('make')
