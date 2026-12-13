@@ -176,6 +176,14 @@ class AgentConfigSyncTests(unittest.TestCase):
                      '`/retest` when CI failed on infra', 'Agents commit and tag unsigned', 'Do not sit idle'):
             self.assertIn(rule, baseline)
 
+    def test_baseline_has_no_round_cap_or_owner_hold_on_own_repo_merges(self):
+        # the owner's repos: agents merge their own PRs after the panel; no round limit, no "wait for the owner" hold
+        baseline = ' '.join((ROOT / 'roles/common/files/agent-baseline.md').read_text().split())
+        for gone in ('at most 4 rounds', 'surface the rest and do not merge', 'counts as a round'):
+            self.assertNotIn(gone, baseline)
+        self.assertIn('with no limit on rounds', baseline)
+        self.assertIn("never hold a merge for the owner's agreement", baseline)
+
     def test_parts_render_identically_in_ansible_and_the_sync(self):
         # Ansible's file lookup strips all trailing whitespace; the sync strips trailing newlines only
         for part in PARTS:

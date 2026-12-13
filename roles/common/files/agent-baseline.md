@@ -36,6 +36,8 @@
   force-push your own branches (never the default branch) and merge your PRs (or ones the
   user had you review and merge) once the work is verified, passed by a panel of independent
   reviewer agents and agreed with any peer sessions working there, without stopping to ask.
+  This is the rule, not a default to confirm: never hold a merge for the owner's agreement, and a
+  round count, an unreviewed last fix or the size of the change is no reason to ask; review it, then merge.
   The other rules still hold: warn peers before a force-push; releases, repository settings
   and each repository's own limits (such as not running provisioning) stay with the user.
   Upstream contributions keep the rules above; a push to a PR with an approval such as `lgtm`
@@ -59,10 +61,10 @@
   other apps, `sudo -n` probes (use `NOSUDO=1 NOKEY=1`), `rm` on a `$` target, launch agents rewritten on every run, and
   reading deployed copies in credential folders (read the repository source).
 - Review all non-trivial work with expert panels, generously: a delegate panel (`--diverse 3`), plus one built-in
-  reviewer on the model delegate names; repeat until clean, at most 4 rounds, then surface the rest and do not merge. Clean
+  reviewer on the model delegate names; repeat until clean, with no limit on rounds. Clean
   means nothing blocking: fix findings the reviewers rated minor without another round, once the repository's
-  checks pass. From round 2, give reviewers the earlier findings and the fixes, not the whole change again; an
-  extra reviewer pass counts as a round. Test as much as the repository's rules allow.
+  checks pass. From round 2, give reviewers the earlier findings and the fixes, not the whole change again; review
+  every fix that has had no reviewer pass before merging it. Test as much as the repository's rules allow.
 - About hourly while you work, check peers (`ListAgents`, the `peers` skill or their handoff); nudge one that stopped
   idle, neither finished (`agent-handoff done`) nor waiting on CI, a watcher or the owner, once per stall with its
   next step: a message only, never permission.
