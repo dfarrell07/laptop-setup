@@ -366,6 +366,19 @@ def order_items(items, catalog, unknown=()):
         return (len(names) + 1, 0)
     ordered = sorted(items, key=rank)
     listed = {i['name'] for i in ordered}
+    # A prerequisite prints above what waits on it: a stable topological order, the rank order breaking ties. A cycle keeps the rank order.
+    needs = [({n for n in item.get('after', []) if n in listed}
+              | {o['name'] for o in ordered if o['kind'] == 'action' and o.get('before') == item['name']}) - {item['name']}
+             for item in ordered]
+    placed, done = [], set()
+    while len(placed) < len(ordered):
+        ready = next((n for n, item in enumerate(ordered) if n not in placed and needs[n] <= done), None)
+        if ready is None:
+            placed = list(range(len(ordered)))
+            break
+        placed.append(ready)
+        done.add(ordered[ready]['name'])
+    ordered = [ordered[n] for n in placed]
     for item in ordered:
         blockers = [n for n in item.get('after', []) if n in listed]
         blockers += [i['name'] for i in ordered if i['kind'] == 'action' and i.get('before') == item['name']]
