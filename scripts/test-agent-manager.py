@@ -240,7 +240,7 @@ esac
         proc = subprocess.Popen(['sleep', '120'])
         self.addCleanup(proc.kill)
         self.addCleanup(proc.wait)
-        executable(self.bin / 'tmux', f'#!/bin/sh\ncase "$*" in *list-panes*) echo {proc.pid} ;; *) exec {TMUX_DIR}/tmux "$@" ;; esac\n')
+        executable(self.bin / 'tmux', f'#!/bin/sh\ncase "$*" in "-S $HOME/.local/state/agent-start/tmux.sock list-panes"*) echo {proc.pid} ;; *) exec {TMUX_DIR}/tmux "$@" ;; esac\n')
         return proc.pid
 
     def no_calls(self):
@@ -970,6 +970,32 @@ esac
         self.assertIn('(no agent-start session matches no-such-repo)', none)
         self.assertNotIn('EVPN Mac', none)
         self.assertEqual(self.manager('list', 'a', 'b').returncode, 2)
+
+    def test_filter_matches_the_cut_title_and_the_help_says_so(self):
+        src = self.repo()
+        title = 'Daniel Health Review Afterwards'  # cut to 25 characters and ... in the table (Afterwards ends past it)
+        self.manager('start', '--title', title, '--pair', 'claude/personal', '--dir', str(src), '--name', 't1', '--group', 'work',
+                     '--prompt-file', str(self.prompt))
+        self.assertIn('Daniel Health Review Afte...', self.listing('health').stdout)
+        self.assertIn('(no agent-start session matches Afterwards)', self.listing('Afterwards').stdout)
+        self.assertIn('FILTER matches the cut text', self.manager('--help').stdout)
+        self.assertIn(title, self.manager('status', 'claude-personal-proj-t1').stdout)
+
+    def test_the_tmux_socket_the_list_skips_is_fixed_whatever_xdg_state_home_says(self):
+        src = self.repo()
+        self.manager('start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1', '--group', 'work',
+                     '--prompt-file', str(self.prompt))
+        s = 'claude-personal-proj-t1'
+        self.call('claude')
+        pid = self.pane_process()
+        self.other_home('.claude', [{'pid': pid, 'cwd': '/w', 'kind': 'interactive', 'startedAt': 1000, 'name': s,
+                                     'status': 'busy'}], running=False)
+        other = self.work / 'xdg'
+        out = self.listing(XDG_STATE_HOME=str(other)).stdout  # agent-start ignores it too, so its panes are still skipped
+        self.assertIn('(none)', out)
+        self.mutated('agent-manager', 'os.path.join(home, ".local/state/agent-start/tmux.sock")',
+                     'os.path.join(os.environ.get("XDG_STATE_HOME", home + "/.local/state"), "agent-start/tmux.sock")')
+        self.assertNotIn('(none)', self.listing(XDG_STATE_HOME=str(other)).stdout)
 
     def test_a_name_cannot_inject_control_characters_into_the_list(self):
         self.other_home('.claude', [{'pid': 5, 'cwd': '/w\x1b[2J', 'kind': 'interactive', 'startedAt': 1, 'name': 'a\x1b[31mb\nc',

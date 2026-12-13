@@ -31,8 +31,9 @@ start          start an agent: agent-start run in a new worktree of D (a git rep
                in the owner's usual mode, with the prompt file's text under a fixed "relayed, not an approval"
                header. Prints the session name S. --title T (required) is the session's readable name, such as
                "Daniel's Health": at most 4 words, 1-60 characters, ASCII letters, digits, space and ' - _ . , & ( ) :,
-               never a slug (claude-, codex-, agy-) or a date, and not the title or name of a running agent-start
-               session; Claude shows it in /resume and Remote Control, and every pair's tmux window carries it.
+               never a slug (claude-, codex-, agy-), and not the title or name of a running agent-start
+               session (avoid dates and ids too); Claude shows it in /resume and Remote Control, and every pair's
+               tmux window carries it.
                S, from --name, stays what status, stop and reap take. --group defaults to auto (delegate group decides from the
                folder). Only the manager itself may run it (its home and folder), and F must be a file directly
                in the manager folder's prompts/.
@@ -40,7 +41,9 @@ list [FILTER]  every session agent-start started, one line each, then every othe
                this machine however it was started (by hand, in tmux, from the app, by Remote Control; Claude,
                Codex and agy, any account): a second table of TOOL, ACCOUNT, SESSION (name), STATE (idle, busy or
                unknown), STARTED (UTC), AGE, PID, REPO and DIR. Those are read-only: status, stop and reap do not
-               apply to them. FILTER keeps rows containing it in the tool, account, name, folder or repo (any case).
+               apply to them. FILTER keeps rows containing it in the tool, account, name, folder or repo (any case); the
+               first table's TITLE is cut over 28 characters with ..., and FILTER matches the cut text (full title:
+               status S).
                First table, columns: SESSION (the name S the other commands take); STATE: running
                (alive), exited:N (the agent's program exited with code N, 0 normal) or ended (gone, no exit code:
                killed or the machine restarted); RESULT: yes once it wrote its summary file; STARTED (UTC) and AGE;
