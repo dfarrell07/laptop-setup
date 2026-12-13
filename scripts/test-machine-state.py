@@ -1392,6 +1392,7 @@ class StateFileTests(unittest.TestCase):
                     self.assertIn('Error ' + str(rc), run.stderr)
                 if rc == 125:
                     self.assertFalse(output.exists())
+                    self.assertNotIn('not found', run.stderr)
                 else:
                     self.assertEqual(state.read_json(output), ['stamp', '--target', 'apply', '--exit-code', str(rc),
                                      'x', '--wrapper-args', '--tags', 'common,x', '--skip-tags', 'become'])
