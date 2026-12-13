@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import types
+import unicodedata
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -172,7 +173,8 @@ class TodoHereTests(unittest.TestCase):
             'hangul jungseong filler': ('ok', 'reboot', 'aᅠb', 'what'),
             'braille blank': ('ok', 'reboot', 'a⠀b', 'what'),
             'no-break space': ('ok', 'reboot', 'a b', 'what'),
-            'combining mark': ('ok', 'reboot', 'áb', 'what'),
+            'zalgo marks': ('ok', 'reboot', 'x\u0301\u0302\u0303b', 'what'),
+            'zero-width joiner': ('ok', 'reboot', 'a\u200db', 'what'),
             'private use': ('ok', 'reboot', 'ab', 'what'),
             'tag character': ('ok', 'reboot', 'a\U000e0041b', 'what'),
             'unassigned': ('ok', 'reboot', 'a͸b', 'what'),
@@ -197,9 +199,36 @@ class TodoHereTests(unittest.TestCase):
     def test_text_allowlist(self):
         for text in ('plain words', 'éè — ok', 'emoji \U0001F600', '日本語 テキスト', 'x=1; y->2 (z) $HOME ~/a.b'):
             self.assertIsNone(todo_here.text_problem('what', text), text)
-        for text in ('a\ud800b', 'a\udcffb', 'áb', 'aㅤb', 'a⠀b', 'a b', 'a\tb', 'a\x7fb', 'a\x85b',
-                     'a b', 'a​b', 'a‮b', 'ab', 'a͸b', 'a￾b'):
+        for text in ('a\ud800b', 'a\udcffb', 'a\u3164b', 'a\u2800b', 'a\u00a0b', 'a\tb', 'a\x7fb', 'a\x85b',
+                     'a\u2028b', 'a\u200bb', 'a\u202eb', 'a\ue000b', 'a\u0378b', 'a\ufffeb'):
             self.assertIsNotNone(todo_here.text_problem('what', text), repr(text))
+
+    def test_normal_text_with_marks_is_accepted(self):
+        for text in ('caf\u00e9', '\u2764\ufe0f heart', '\u0928\u092e\u0938\u094d\u0924\u0947',
+                     '\u0939\u093f\u0928\u094d\u0926\u0940', 'x\u0301\u0302 two marks', '\U0001F44D\U0001F3FD thumbs'):
+            self.assertEqual(unicodedata.normalize('NFC', text), text, text)
+            self.assertIsNone(todo_here.text_problem('what', text), text)
+
+    def test_marks_and_format_characters_are_refused(self):
+        zalgo = 'x' + '\u0301\u0302\u0303' + 'b'
+        for text in (zalgo, 'a \u0301b', '\u0301a', '\u200dx', 'a\u200db', '\U0001F468\u200d\U0001F469', 'a\u200eb',
+                     'a\u2060b', 'a\ufeffb', 'x\u20e3'):
+            self.assertIsNotNone(todo_here.text_problem('what', unicodedata.normalize('NFC', text)), repr(text))
+
+    def test_add_normalizes_to_nfc_and_strips_variation_selector(self):
+        out = self.run_it('add', 'nfc', '--needs', 'reboot', '--what', 'cafe\u0301 \u2764\ufe0f ok')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.listed()['items'][0]['what'], 'caf\u00e9 \u2764 ok')
+        out = self.run_it('add', 'zalgo', '--needs', 'reboot', '--what', 'x\u0301\u0302\u0303b')
+        self.assertEqual(out.returncode, 1)
+        out = self.run_it('add', 'zwj', '--needs', 'reboot', '--what', '\U0001F468\u200d\U0001F469')
+        self.assertEqual(out.returncode, 1)
+
+    def test_item_that_is_not_nfc_is_ignored_on_read(self):
+        self.write_item(f'{UID}-nfd.json', id='nfd', what='cafe\u0301')
+        self.write_item(f'{UID}-ok.json', id='ok')
+        data = self.listed()
+        self.assertEqual(([i['id'] for i in data['items']], data['ignored']), (['ok'], 1))
 
     def test_surrogate_in_argument_is_rejected_on_write(self):
         out = subprocess.run([sys.executable, '-I', str(SCRIPT), 'add', 'ok', '--needs', 'reboot', '--what', b'a\xffb'],
@@ -264,12 +293,46 @@ class TodoHereTests(unittest.TestCase):
         data = self.listed()
         self.assertEqual(([i['id'] for i in data['items']], data['ignored']), (['plain'], 1))
 
-    def test_hardlinked_item_is_ignored(self):
-        path = self.write_item(f'{UID}-linked.json', id='linked')
+    def test_hardlink_cannot_hide_an_item(self):
+        path = self.write_item(f'{UID}-real.json', id='real')
         os.link(path, self.base / 'elsewhere.json')
-        self.assertEqual(path.stat().st_nlink, 2)
+        os.link(path, self.spool / f'{UID}-aaa-alias.json')  # sorts first, same inode, content id does not match the name
+        self.assertGreater(path.stat().st_nlink, 2)
         data = self.listed()
-        self.assertEqual((data['items'], data['ignored']), ([], 1))
+        self.assertEqual(([i['id'] for i in data['items']], data['ignored']), (['real'], 1))
+        self.assertEqual(data['items'][0]['file'], f'{UID}-real.json')
+
+    def test_many_hardlinks_of_one_item_cannot_crowd_out_others(self):
+        path = self.write_item(f'{UID}-zzz-real.json', id='zzz-real')
+        for i in range(150):
+            os.link(path, self.spool / f'{UID}-a{i:03d}.json')
+        self.write_item(f'{UID}-zzz-other.json', id='zzz-other')
+        items, ignored = todo_here.load_items(str(self.spool))
+        self.assertEqual(sorted(i['id'] for i in items), ['zzz-other', 'zzz-real'])
+        self.assertEqual(ignored, 150)
+
+    def test_junk_owner_files_cannot_crowd_out_valid_items(self):
+        for i in range(90):  # owned by this uid, named right, invalid, and sorted before the real items
+            (self.spool / f'{UID}-a{i:03d}.json').write_text('not json')
+        for i in range(25):
+            self.write_item(f'{UID}-z{i:02d}.json', id=f'z{i:02d}')
+        items, ignored = todo_here.load_items(str(self.spool))
+        self.assertEqual((len(items), ignored), (10, 105))  # 90 junk opens, then the 10 that fit in the 100-open cap
+
+    def test_junk_cannot_block_add(self):
+        for i in range(30):
+            (self.spool / f'{UID}-j{i:02d}.json').write_text('not json')
+        out = self.add('fresh')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual([i['id'] for i in self.listed()['items']], ['fresh'])
+
+    def test_add_limit_counts_only_valid_items(self):
+        for i in range(20):
+            self.write_item(f'{UID}-v{i:02d}.json', id=f'v{i:02d}')
+        out = self.add('one-too-many')
+        self.assertEqual(out.returncode, 1)
+        self.assertIn('already 20', out.stderr)
+        self.assertEqual(self.add('v03').returncode, 0)  # replacing an existing one is fine
 
     def test_names_with_leading_zeros_are_ignored(self):
         self.write_item(f'0{UID}-x.json', id='x')
@@ -437,6 +500,8 @@ class TodoHereTests(unittest.TestCase):
         yml = TASKS.read_text()
         patterns = re.findall(r"regex_replace\('(\^BAKED_[A-Z_]+ = \"\")'", yml)
         assert sorted(patterns) == ['^BAKED_DIR = ""', '^BAKED_OWNER_UID = ""'], patterns
+        assert "'BAKED_DIR = ' ~ (todo_here_dir | to_json)" in yml
+        assert "'BAKED_OWNER_UID = \"' ~ (ansible_facts['user_uid'] | int) ~ '\"'" in yml
         source = SCRIPT.read_text()
         source = re.sub(r'^BAKED_DIR = ""', 'BAKED_DIR = ' + json.dumps(directory), source, flags=re.M)
         source = re.sub(r'^BAKED_OWNER_UID = ""', 'BAKED_OWNER_UID = "%d"' % uid, source, flags=re.M)

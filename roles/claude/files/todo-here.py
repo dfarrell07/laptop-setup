@@ -37,13 +37,17 @@ NEEDS = ("root password", "YubiKey touch", "browser login", "in person", "reboot
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}\Z")
 NAME = re.compile(r"^(0|[1-9][0-9]*)-([a-z0-9][a-z0-9-]{0,47})\.json\Z")
 LIMITS = {"what": 200, "command": 400, "why": 400, "by": 60, "host": 64}
-MAX_PER_ACCOUNT = 20  # items added and read per account (uid)
+MAX_PER_ACCOUNT = 20  # valid items added and read per account (uid)
+MAX_OPENS = 100  # files opened per account (uid) while looking for those items
 MAX_FILE = 4096
 ADDED = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z")  # exactly 20 characters
 # Allowlist of Unicode categories: letters, numbers, punctuation, symbols and the ASCII space. Everything else is refused
-# (controls, format characters such as bidi and zero-width, separators, combining marks, surrogates, private use, unassigned),
-# plus characters that look blank although they are letters or symbols.
+# (controls, format characters such as bidi, zero-width and the zero-width joiner, separators, surrogates, private use,
+# unassigned), plus characters that look blank although they are letters or symbols. Combining marks (Mn, Mc) are allowed
+# only directly after a letter, number or symbol, at most MAX_MARKS in a row (accents, emoji variation selectors, Indic scripts).
 ALLOWED_CATEGORIES = ("L", "N", "P", "S")
+MARK_BASES = ("L", "N", "S")
+MAX_MARKS = 2
 BLANK_LOOKING = frozenset("ᅟᅠㅤﾠ⠀")
 SECRET_PATTERNS = (
     re.compile(r"gh[opsur]_[A-Za-z0-9]{16,}"),
@@ -113,12 +117,29 @@ def text_problem(name, value):
         return "%s must not be empty" % name
     if len(value) > LIMITS[name]:
         return "%s is longer than %d characters" % (name, LIMITS[name])
+    if unicodedata.normalize("NFC", value) != value:
+        return "%s is not in Unicode NFC form" % name
+    previous = " "
+    marks = 0
     for ch in value:
-        if ch == " ":
-            continue
-        if unicodedata.category(ch)[0] not in ALLOWED_CATEGORIES or ch in BLANK_LOOKING:
+        category = unicodedata.category(ch)
+        if category in ("Mn", "Mc"):
+            marks += 1
+            if marks > MAX_MARKS or previous[0] not in MARK_BASES:
+                return "%s has a combining mark that does not follow a letter, number or symbol, or too many (U+%04X)" % (
+                    name, ord(ch))
+        elif ch != " " and (category[0] not in ALLOWED_CATEGORIES or ch in BLANK_LOOKING):
             return "%s contains a character that is not a letter, number, punctuation, symbol or space (U+%04X)" % (name, ord(ch))
+        else:
+            marks = 0
+        if category not in ("Mn", "Mc"):
+            previous = category
     return None
+
+
+def clean_text(value):
+    """What add stores: NFC, without emoji variation selectors."""
+    return unicodedata.normalize("NFC", value).replace("\ufe0f", "")
 
 
 def show(value):
@@ -192,15 +213,17 @@ def validate_item(data, uid, ident):
     return item
 
 
-def read_entry(directory, name, uid, ident):
-    """Open one spool entry without following symlinks; None when it is not a valid item owned by uid."""
+def read_json(directory, name, uid):
+    """Open one spool entry without following symlinks and parse it; None when it is not a regular file of at most 4 KiB
+    owned by uid, or not JSON. A hardlink is fine: it gives its creator no control over the content, and the content
+    must still validate and carry the id in the name."""
     try:
         fd = os.open(os.path.join(directory, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE or st.st_uid != uid or st.st_nlink != 1:
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE or st.st_uid != uid:
             return None
         raw = os.read(fd, MAX_FILE + 1)
     except OSError:
@@ -210,18 +233,62 @@ def read_entry(directory, name, uid, ident):
     if len(raw) > MAX_FILE:
         return None
     try:
-        return validate_item(json.loads(raw.decode("utf-8")), uid, ident)
+        return json.loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError, RecursionError):
         return None
 
 
+def candidates(directory, names, only_uid=None):
+    """Group the names <uid>-<ID>.json that the uid in the name owns (by lstat, no open) by uid, then by inode:
+    {uid: {(st_dev, st_ino): [(name, ident), ...]}}, names sorted. Hardlinks of one file share one inode, so one open
+    serves all of them."""
+    by_uid = {}
+    for name in sorted(names):
+        match = NAME.match(name)
+        if not match:
+            continue
+        uid = int(match.group(1))
+        if only_uid is not None and uid != only_uid:
+            continue
+        try:
+            st = os.lstat(os.path.join(directory, name))
+        except OSError:
+            continue
+        if st.st_uid == uid:
+            by_uid.setdefault(uid, {}).setdefault((st.st_dev, st.st_ino), []).append((name, match.group(2)))
+    return by_uid
+
+
+def valid_items(directory, uid, groups):
+    """The valid items of one uid from its candidate groups: read until 20 are valid, opening at most 100 files (one per
+    inode). A hardlink under another name, junk or an invalid file uses an open but never hides a valid item that is
+    reached within the cap and never counts against the account's limit."""
+    items = []
+    opens = 0
+    for entries in groups.values():
+        if len(items) >= MAX_PER_ACCOUNT or opens >= MAX_OPENS:
+            break
+        opens += 1
+        data = read_json(directory, entries[0][0], uid)
+        if not isinstance(data, dict):
+            continue
+        for name, ident in entries:  # only the name that carries the id in the content can be the item
+            if data.get("id") == ident:
+                item = validate_item(data, uid, ident)
+                if item is not None:
+                    item["file"] = name
+                    items.append(item)
+                break
+    return items
+
+
 def load_items(directory):
     """Return (items, ignored_count): every valid item, oldest first, as dicts with all fields plus uid and account
-    (the file's owner, never taken from the JSON). Names are filtered first; of the files named <uid>-<ID>.json that the
-    uid really owns, at most 20 per uid are read, the provisioning user's first. Everything else (other names, files
-    owned by someone else, entries that are not single-link regular files, too large or invalid, the ones over 20 for an
-    account) is counted in ignored_count. A missing spool gives ([], 0); an unsafe one raises SpoolError. Importable by
-    path (scripts/owner-todo.py)."""
+    (the file's owner, never taken from the JSON). Of the files named <uid>-<ID>.json that the uid really owns, each uid
+    gets up to 20 valid items, found by opening at most 100 files (hardlinks of one file count once). Everything else
+    (other names, files owned by someone else, aliases, too large or invalid files, anything past those limits) is
+    counted in ignored_count. A missing spool gives ([], 0); an unsafe one raises SpoolError. Importable by path
+    (scripts/owner-todo.py)."""
     try:
         check_spool(directory)
     except SpoolError:
@@ -232,51 +299,18 @@ def load_items(directory):
         names = sorted(n for n in os.listdir(directory) if not n.startswith(".tmp-"))
     except OSError as exc:
         raise SpoolError("the spool %s is unreadable: %s" % (directory, exc.strerror))
-    trusted = trusted_uids()
-    ignored = 0
-    by_uid = {}
-    for name in names:
-        match = NAME.match(name)
-        if not match:
-            ignored += 1
-            continue
-        uid = int(match.group(1))
-        try:  # no open: a name claiming another uid is dropped before it can use that account's quota
-            owned = os.lstat(os.path.join(directory, name)).st_uid == uid
-        except OSError:
-            owned = False
-        if owned:
-            by_uid.setdefault(uid, []).append((name, match.group(2)))
-        else:
-            ignored += 1
+    by_uid = candidates(directory, names)
     items = []
-    for uid in sorted(by_uid, key=lambda u: (u not in trusted, u)):
-        entries = by_uid[uid]
-        ignored += max(0, len(entries) - MAX_PER_ACCOUNT)
-        for name, ident in entries[:MAX_PER_ACCOUNT]:
-            item = read_entry(directory, name, uid, ident)
-            if item is None:
-                ignored += 1
-            else:
-                item["file"] = name
-                items.append(item)
+    for uid in sorted(by_uid):
+        items.extend(valid_items(directory, uid, by_uid[uid]))
     items.sort(key=lambda i: (i["added"], i["uid"], i["id"]))
-    return items, ignored
+    return items, len(names) - len(items)
 
 
 def own_names(directory, uid):
-    """The names in the spool that count against this uid's limit: <uid>-<ID>.json files that the uid owns."""
-    mine = []
-    for name in os.listdir(directory):
-        match = NAME.match(name)
-        if not match or int(match.group(1)) != uid:
-            continue
-        try:
-            if os.lstat(os.path.join(directory, name)).st_uid == uid:
-                mine.append(name)
-        except OSError:
-            pass
-    return mine
+    """The names that count against this uid's limit: its valid items only, as load_items would read them."""
+    groups = candidates(directory, os.listdir(directory), only_uid=uid).get(uid, {})
+    return [item["file"] for item in valid_items(directory, uid, groups)]
 
 
 def age_text(added, now):
@@ -294,7 +328,8 @@ def cmd_add(args):
     if not SLUG.match(args.id):
         raise InputError("ID must match [a-z0-9][a-z0-9-]{0,47}")
     needs = parse_needs(args.needs or [])
-    fields = {"what": args.what, "command": args.command, "why": args.why, "by": args.by}
+    fields = {"what": clean_text(args.what), "command": clean_text(args.command), "why": clean_text(args.why),
+              "by": clean_text(args.by)}
     for name, value in fields.items():
         if value == "" and name != "what":
             continue
@@ -311,8 +346,8 @@ def cmd_add(args):
     mine = own_names(directory, uid)
     if os.path.basename(final) not in mine and len(mine) >= MAX_PER_ACCOUNT:
         raise InputError("already %d items for this account; clear some first (todo-here done ID)" % MAX_PER_ACCOUNT)
-    item = {"id": args.id, "needs": needs, "what": args.what, "command": args.command, "why": args.why,
-            "by": args.by, "added": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "host": short_host()}
+    item = {"id": args.id, "needs": needs, "what": fields["what"], "command": fields["command"], "why": fields["why"],
+            "by": fields["by"], "added": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "host": short_host()}
     payload = (json.dumps(item, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
     if len(payload) > MAX_FILE:
         raise InputError("the item is larger than %d bytes" % MAX_FILE)
@@ -371,7 +406,7 @@ def cmd_list(args):
     for item in items:
         item["age"] = age_text(item["added"], now)
     if ignored:
-        print("todo-here: ignored %d spool entries (wrong owner, not a regular file, too large, invalid or over the "
+        print("todo-here: ignored %d spool entries (wrong owner, an alias, not a regular file, too large, invalid or over the "
               "%d-per-account limit)" % (ignored, MAX_PER_ACCOUNT), file=sys.stderr)
     if args.json:
         print(json.dumps({"items": items, "ignored": ignored}, ensure_ascii=False, indent=1))
