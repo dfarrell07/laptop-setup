@@ -8,11 +8,14 @@ Every run (launchd StartInterval, 15 minutes by default) does at most one `deleg
    The lock stays held for the whole run, so it is the one burner lock for this machine.
 2. <state>/lapse-burner.next holds an epoch time (a backoff); earlier than that: exit 0, quiet.
 3. Take the next prompt file of ~/.local/share/delegate-lapse-prompts/*.txt (rotation index in lapse-burner.index) and run
-   `delegate run --group personal --kind audit --target claude:personal2 --prompt-file F` (no --write: read-only), then
-   `delegate wait DIR`. (`--group personal`, not auto: launchd starts jobs in /, where auto only guesses and delegate
-   refuses a shared account.) delegate itself refuses outside the last hours of the shared account's week and when its
-   5-hour window is nearly full: that and any other failure write a backoff (15 minutes; 60 for a plain `not started:`
-   that is not about a shared lapse, to spare reads of another person's account) and one line to lapse-burner.log.
+   `delegate run --group personal --kind audit --target claude:personal2 --lapse-only --prompt-file F` (no --write:
+   read-only), then `delegate wait DIR`. (`--group personal`, not auto: launchd starts jobs in /, where auto only guesses
+   and delegate refuses a shared account.) `--lapse-only` (delegate 0.38.3 or later) makes delegate start only when a fresh
+   reading of the account says `shared lapse`; otherwise it exits 1 with `not started: not in a lapse (...)`. The script
+   never runs without the flag: an older delegate answers a usage error, which is logged and backs off an hour. Any
+   refusal or failure writes a backoff (15 minutes for busy or a `shared lapse` reason such as a nearly full 5-hour
+   window; 60 for any other `not started:` or a usage error, to spare reads of another person's account) and one line
+   to lapse-burner.log.
 4. A finished review stays in delegate's run dir; one line `DATE | prompt | result path` goes to
    lapse-burner-results.log.
 
@@ -32,6 +35,7 @@ import time
 TARGET = 'claude:personal2'
 BACKOFF_SECONDS = 15 * 60
 LONG_BACKOFF_SECONDS = 60 * 60  # refused outside the lapse window: ask again rarely
+USAGE_ERROR = re.compile(r'usage:|unrecognized arguments|unknown (option|argument)|invalid choice', re.I)
 RUN_TIMEOUT = 120  # `delegate run` starts in the background and prints the run directory at once
 WAIT_SECONDS = 35 * 60  # delegate caps a run at 30 minutes
 MAX_BYTES = 100_000  # a log is trimmed once it passes this ...
@@ -105,20 +109,21 @@ def note(state, text):
     append(os.path.join(state, 'lapse-burner.log'), '%s %s' % (stamp(), text))
 
 
-def backoff_for(text):
-    """Seconds to wait after a failure with this text: a plain refusal (`not started:` that is neither busy nor a shared
-    lapse reason, such as a full 5-hour window) means the week is not in its lapse window, so ask again in an hour."""
+def backoff_for(text, rc=None):
+    """Seconds to wait after a failure with this text: busy and a `shared lapse` reason (even one that holds the run back,
+    such as a nearly full 5-hour window) ask again in 15 minutes. Any other `not started:` (such as `not in a lapse`) and a
+    usage error (a delegate too old to know --lapse-only) ask again in an hour."""
     if 'busy with another' in text or 'shared lapse' in text:
         return BACKOFF_SECONDS
-    if 'not started' in text:
+    if 'not started' in text or rc == 2 or USAGE_ERROR.search(text):
         return LONG_BACKOFF_SECONDS
     return BACKOFF_SECONDS
 
 
-def back_off(state, text=''):
+def back_off(state, text='', rc=None):
     path = os.path.join(state, 'lapse-burner.next')
     with open(path, 'w') as handle:
-        handle.write('%d\n' % (time.time() + backoff_for(text)))
+        handle.write('%d\n' % (time.time() + backoff_for(text, rc)))
     os.chmod(path, 0o600)
 
 
@@ -162,12 +167,12 @@ def burn(state, binary, files):
     prompt = files[index]
     name = os.path.splitext(os.path.basename(prompt))[0]
     rc, out, err = delegate(binary, ['run', '--group', 'personal', '--kind', 'audit', '--target', TARGET,
-                                     '--prompt-file', prompt], RUN_TIMEOUT)
+                                     '--lapse-only', '--prompt-file', prompt], RUN_TIMEOUT)
     lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
     if rc != 0 or not lines:
         why = one_line(err or out) or ('exit %s' % rc)
         note(state, 'run %s refused or failed (%s): %s' % (name, 'timeout' if rc is None else 'rc=%s' % rc, why))
-        back_off(state, '%s %s' % (err, out))  # a refusal leaves the index alone: the same prompt is next
+        back_off(state, '%s %s' % (err, out), rc)  # a refusal leaves the index alone: the same prompt is next
         return
     rundir = lines[0]  # followed by `  started parallel: ...`, `  note: ...` and `  next: ...` lines
     with open(index_path, 'w') as handle:
