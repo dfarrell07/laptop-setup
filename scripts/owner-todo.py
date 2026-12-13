@@ -19,6 +19,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -166,7 +167,7 @@ def login_items(logins):
         if row.get('state') in LOGIN_TODO:
             needs = row.get('needs') if isinstance(row.get('needs'), str) and row.get('needs').strip() else 'browser/SSO login'
             items.append({'kind': 'login', 'name': row['name'], 'needs': needs,
-                          'command': row.get('fix', ''), 'why': row.get('detail') or f"{row.get('title', row['name'])}: {row['state']}",
+                          'command': 'relogin ' + shlex.quote(row['name']), 'why': row.get('detail') or f"{row.get('title', row['name'])}: {row['state']}",
                           'note': ''})
     return items
 
