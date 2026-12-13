@@ -258,17 +258,24 @@ the process runs, so the interval only restarts workers that died.
   lock: a manual loop must use the same path, and an agent session must not start a second loop while it is held. A
   manual loop on slot 1 does not stop slots 2 and 3.
 - **The loop.** A worker claims the next prompt (the rotation index `lapse-burner.index` is shared and claimed under its
-  own flock, so two workers never take the same prompt in a round; a refused start gives its prompt back), runs it,
+  own flock, so two workers never take the same prompt in a round; a refused start gives its prompt back, whether
+  `delegate run` or `delegate wait` reports the refusal, but a run that started and failed does not), runs it,
   waits for the result, logs it and starts the next run at once. delegate 0.38.5 lets up to three
   `delegate run --lapse-only --target claude:personal2` go at once in a lapse (the second needs the 5-hour window at 15%
   left or more, the third 25%, the 5% floor stays); before that the extra workers get "busy".
-- **Failures.** Busy, any other `not started:` refusal and any other failure: the worker sleeps 60 to 120 seconds
-  (random) and retries; there is no global backoff. A `shared lapse` refusal with a reason (such as a full 5-hour window,
-  "keeping 5% left"): the worker waits 5 minutes. `not started: not in a lapse (...)` (the account is outside its lapse
-  window) and a usage error (a delegate too old for `--lapse-only`) end all workers and write now plus 60 minutes to
-  `~/.local/state/delegate/lapse-burner.next`, an epoch time until which every start exits quietly, to save reads of
-  another person's account. The process ends after 6 hours so a fresh start reads everything again. The script has no
-  schedule check: `--lapse-only` leaves that to delegate.
+- **Failures.** Each refusal is read by the texts delegate prints, because every attempt makes delegate read the other
+  person's account. Lasting refusals end all workers and write now plus 60 minutes to
+  `~/.local/state/delegate/lapse-burner.next`, an epoch time until which every start exits quietly: `not started: not in
+  a lapse (...)`, every other `not started: shared: ...` (owner active, share used up, no complete weekly reading, a
+  weekly window about to reset), `logged out` and `not set up`, `shared lapse: <model week> does not lapse and is N%
+  used`, any exit 3 (quota spent, no usable target), any exit 2 (a delegate too old for `--lapse-only`, or its own
+  refusals), exit 127 (the `delegate` wrapper is missing) and any other `not started:`. A `shared lapse` refusal that
+  clears by itself (a full 5-hour window, "keeping 5% left"): the worker waits 5 minutes. `busy with another delegated
+  run` and a failure of a run or its wait (a started run that failed) retry after 60 to 120 seconds (random), with no
+  global backoff. Refusals that the supervisor reports through `delegate wait` (`FAIL ...: busy ...`, `FAIL ...: not
+  started: ...`) are classified the same way and give their prompt back like a refusal from `delegate run`; a run that
+  started and failed does not. The process ends after 6 hours so a fresh start reads everything again. The script has
+  no schedule check: `--lapse-only` leaves that to delegate.
 - The run is `delegate run --group personal --kind audit --target claude:personal2 --lapse-only --prompt-file F`
   (read-only; not `--group auto`, which only guesses from the working directory, and launchd starts jobs in `/`) and
   `delegate wait` (up to 35 minutes). `--lapse-only` needs delegate 0.38.3 or later: it starts the run only when a fresh
