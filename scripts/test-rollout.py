@@ -618,8 +618,8 @@ class UserPathsTests(unittest.TestCase):
 
     def test_files_in_user_paths_are_read_only_by_tasks_that_run_without_root(self):
         plays = self.load(ROOT / 'site.yml')
-        root_roles = {(r['role'] if isinstance(r, dict) else r) for play in plays if play.get('become')
-                      for r in play.get('roles', [])}
+        root_roles = {(r['role'] if isinstance(r, dict) else r) for play in plays for r in play.get('roles', [])
+                      if play.get('become') or (isinstance(r, dict) and r.get('become'))}  # play- or role-level become
         listed = 0
         for name, entry in CATALOG.items():
             for pattern in entry.get('user_paths', []):
@@ -639,7 +639,8 @@ class UserPathsTests(unittest.TestCase):
                             self.assertFalse(become, f'{rel}: task {task.get("name")} runs with become')
                     # every task that names the file (template src, include) must run without root
                     users = 0
-                    for task_file in (ROOT / 'roles' / role / 'tasks').glob('*.yml'):
+                    readers = [f for d in ('tasks', 'handlers') for ext in ('yml', 'yaml') for f in ROOT.glob(f'roles/*/{d}/**/*.{ext}')]
+                    for task_file in readers:  # every role's tasks and handlers: another role may name the file too
                         for task, become in self.tasks(self.load(task_file)):
                             body = {k: v for k, v in task.items() if k not in ('block', 'rescue', 'always')}
                             if path.name in json.dumps(body, default=str):
