@@ -272,7 +272,9 @@ the process runs, so the interval only restarts workers that died.
   refusals), exit 127 (the `delegate` wrapper is missing) and any other `not started:`. A `shared lapse` refusal that
   clears by itself (a full 5-hour window, "keeping 5% left"): the worker waits 5 minutes. `busy with another delegated
   run` and a failure of a run or its wait (a started run that failed) retry after 60 to 120 seconds (random), with no
-  global backoff. Refusals that the supervisor reports through `delegate wait` (`FAIL ...: busy ...`, `FAIL ...: not
+  global backoff. After a busy refusal all workers wait out one common nap (60 to 120 seconds; 3 to 5 minutes with more
+  than one worker), and their `delegate run` calls never overlap, so idle workers do not each read the account on their
+  own naps. Refusals that the supervisor reports through `delegate wait` (`FAIL ...: busy ...`, `FAIL ...: not
   started: ...`) are classified the same way and give their prompt back like a refusal from `delegate run`; a run that
   started and failed does not. The process ends after 6 hours so a fresh start reads everything again. The script has
   no schedule check: `--lapse-only` leaves that to delegate.
