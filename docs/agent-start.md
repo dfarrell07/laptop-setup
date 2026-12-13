@@ -11,7 +11,9 @@ agent-start check ARGS            # the same arguments as run: validates, prints
 agent-start list | status S | attach S | stop S | reap [--older-than 12h | --ended-only]
 ```
 
-`run` also takes `--via fleet`, which only the fleet reconciler passes ([Sessions the fleet owns](#sessions-the-fleet-owns)).
+`run` also takes `--via fleet`, which only the fleet reconciler passes ([Sessions the fleet owns](#sessions-the-fleet-owns),
+[Fleet slots](#fleet-slots)), `--add-dir D` (repeatable: [Extra folders](#extra-folders---add-dir)) and, for claude pairs,
+`--settings FILE` ([Posture files](#posture-files---settings)).
 
 ## What a session gets
 
@@ -197,11 +199,76 @@ via. It changes three things only:
   session) and counts as no manager in the `--chrome` rules, which apply as to any `claude/personal` session.
 - Everything else, including the umask, the environment and the cap, is as for any session.
 
+## Fleet slots
+
+`agent_start_fleet_slots` (default `0`: no separate pool) carves slots OUT of `agent_start_max_sessions` for the fleet.
+With `S` slots and a cap of `M`, a session started with `--via fleet` counts against the `S` fleet slots and only
+them, and every other session (interactive, the manager's, a getty's) counts against the other `M - S`, so neither
+kind starves the other. `S` must be below `M` (the playbook refuses otherwise), so other sessions always keep a slot.
+A full pool exits 4 and the message names it ("the fleet pool is full" or "the non-fleet pool is full") with the
+setting to change. With `0`, a fleet session counts against the one cap like any other and the message is the plain
+cap message. Only a session whose state still verifies (the digest, as for the reap exemption) counts as a fleet
+session: a `via=fleet` line added to `meta` by hand leaves it in the other pool. `check` cannot see the cap in either
+form (`unchecked=cap`), so a later `run` can still exit 4.
+
+## Extra folders: `--add-dir`
+
+`run --add-dir D` (repeatable) gives the harness more folders to work in, such as a memory or results folder outside
+the worktree: `claude --add-dir`, `codex --add-dir` and `agy --add-dir`, one flag per folder for codex and agy, one
+flag followed by every folder for claude. Claude's list is variadic and runs to the next option, so agent-start puts
+it before `--name`, and the prompt, the last argument, is never taken as a folder. Each `D` is checked as `--dir` is
+(`refuse_homes`: no agent home, laptop-setup config or agent-start state, in it or holding it), and more: it must be an
+absolute path to an existing folder, not a symbolic link (a link in a parent folder is resolved, and the resolved path
+is what the harness gets), owned by you and mode 0700 or stricter. A refusal exits 2 with the reason, in `check` too. The
+folders are recorded in the session's `meta` (`add_dir=` lines, shown by `status`) and checked again at launch from
+that record, so a state directory edited after `run` (with its digest redone) still cannot add a folder `run` would
+refuse. Listing a folder twice adds it once.
+
+## Posture files: `--settings`
+
+`run --settings FILE` (claude pairs only; any other pair exits 2) passes `FILE` as Claude's `--settings`: a JSON file
+of settings for this session only, such as permission rules. It is refused (exit 2, in `check` too, and again at launch
+from the recorded path) unless `FILE` is an absolute path to a regular file that is not a symbolic link, is owned by you
+and is not writable by group or others, and holds one JSON object with no repeated key. It may never carry
+`permissions.defaultMode`: the permission mode is `--mode`'s, and a file must not lower it. The path is recorded in
+`meta` (`settings=`, shown by `status`). Nothing here deploys a posture file: the owner or the fleet's spec names one.
+
+A sample for a reviewer that may read and comment locally but must not act on GitHub or push. It is a sample, not a
+shipped file: copy it where you keep your own, `chmod 600` it and pass it with `--settings`.
+
+```json
+{
+  "permissions": {
+    "deny": [
+      "Bash(gh pr review:*)",
+      "Bash(gh pr comment:*)",
+      "Bash(gh pr merge:*)",
+      "Bash(gh pr close:*)",
+      "Bash(gh api * -X *)",
+      "Bash(gh api -X *)",
+      "Bash(gh api * --method *)",
+      "Bash(gh api --method *)",
+      "Bash(gh api * -f *)",
+      "Bash(gh api * -F *)",
+      "Bash(gh api * --field *)",
+      "Bash(gh api * --raw-field *)",
+      "Bash(gh api * --input *)",
+      "Bash(git push:*)"
+    ]
+  }
+}
+```
+
+The limits are real: a deny rule on a Bash command is a guardrail, not a sandbox. The same effect is one `curl` away,
+`delegate run` reaches other accounts, and the rule patterns above are unverified against every spelling of the
+commands. The strong control is a read-only GitHub token for that session (a `GH_TOKEN` it is started with).
+
 ## Exit codes
 
 `0` done. `1` refused or failed (the default for a refusal). `2` bad usage or a guardrail (an option, mode or `--via`
 that is not allowed, a bypass for a caller that is not the manager). `3` the harness is logged out or out of quota
-(`run` ended it, so a caller can use another pair). `4` the session cap is full (`agent_start_max_sessions`). `5` the run
+(`run` ended it, so a caller can use another pair). `4` the session cap is full (`agent_start_max_sessions`; with fleet
+slots, the pool the session would count against). `5` the run
 lock stayed taken for the whole wait (`AGENT_START_LOCK_WAIT`, below). Callers that retry later can tell 4 and 5, which
 clear on their own, from 1.
 
@@ -224,8 +291,8 @@ clear on their own, from 1.
   again at launch from the recorded state: run it from a repository `delegate group` confirms, or use another pair.
 - **Requests:** a missing `--dir`; a `--dir` inside or holding an agent home (`~/.claude*`, `~/.codex*`, `~/.gemini*`,
   each pair's configured home), `~/.config/laptop-setup` or agent-start's state, so also `$HOME` itself; a name in use
-  (running, or not yet stopped); more than `agent_start_max_sessions` (default 4) running, counted under a lock so
-  parallel runs cannot pass it together (Linux: `flock`; elsewhere a symbolic link naming the holder's pid, broken
+  (running, or not yet stopped); more than `agent_start_max_sessions` (default 4) running (with fleet slots, more than a pool allows),
+  counted under a lock so parallel runs cannot pass it together (Linux: `flock`; elsewhere a symbolic link naming the holder's pid, broken
   when that process is gone, or after 2 s when it names none); and an unknown mode. A full cap exits 4. A command waits 300 s for that lock
   (`AGENT_START_LOCK_WAIT`, in seconds, default 300, and a smaller or non-numeric value is raised to 3 or falls back to the
   default; a wait that runs out exits 5), since a run holds it across `git worktree add` and the trust
@@ -251,6 +318,8 @@ the environment of the session and of the tmux server, the prompt's path through
 and trust, the cap under parallel runs, tampered state, list, status, stop and reap, and the Linux and macOS start
 paths; for `check`, that it leaves nothing behind and refuses exactly what `run` refuses (same stderr and exit code, over
 a table of refusals); for `--via fleet`, the sealed meta, the reap exemption and the bypass refusal; and the exit codes 4
-and 5 and the `kept-worktree:` line. Its tests are grouped in classes (one Ansible render each) that
+and 5 and the `kept-worktree:` line; for the fleet slots, each pool's own exit 4 and message; for `--add-dir` and `--settings`, the real
+argv of each harness (the prompt stays last), every refusal in `run`, in `check` and at launch, and that the documented sample posture
+file passes the check. Its tests are grouped in classes (one Ansible render each) that
 `scripts/run-tests.py` runs side by side; run with no arguments the script does the same, one process per class
 (`AGENT_START_TEST_SERIAL=1`: one process, `JOBS`: how many at once). `make smoke-test` reports `agent-start` (WARN while it is missing or broken).

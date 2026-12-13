@@ -557,6 +557,9 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   claude_lapse_burner_workers: 1    (roles/claude/defaults) — macOS: parallel runs of the delegate lapse burner on the shared
 #     Claude account, 1 to 3; one chains runs back to back, more need delegate 0.38.5 (docs/agent-config.md)
 #   agent_start_max_sessions: 4       (roles/claude/defaults) — most agent-start sessions running at once (docs/agent-start.md)
+#   agent_start_fleet_slots: 0        (roles/claude/defaults) — slots carved OUT of agent_start_max_sessions for sessions started with
+#     --via fleet: those count against these only and every other session against the rest, a full pool exits 4 naming it; 0 =
+#     no separate pool (docs/agent-start.md); at most agent_start_max_sessions minus 1
 #   agent_manager_home: ~/.claude-manager  (roles/claude/defaults) — the machine manager's account home (claude/manager pair
 #     in agent_getty_pairs; sign in once with /login; docs/agent-manager.md)
 #   agent_manager_dir: ~/.local/share/agent-manager  (roles/claude/defaults) — the manager's folder (CLAUDE.md, permissions)

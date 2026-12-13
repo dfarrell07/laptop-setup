@@ -17,6 +17,8 @@ P2_CLAUDE_ON={{ 1 if claude_personal2_instance_enabled | bool else 0 }}
 P2_CODEX_ON={{ 1 if codex_personal2_enabled | bool else 0 }}
 P2_AGY_ON={{ 1 if antigravity_personal2_enabled | bool else 0 }}
 MAX={{ agent_start_max_sessions | int }}
+# Slots carved out of MAX for sessions started with --via fleet (0: no separate pool)
+FLEET_SLOTS={{ agent_start_fleet_slots | int }}
 # 0 where the agents Chrome profile may be used without asking (chrome-agents --policy); anything unclear asks first
 CHROME_ASK_FIRST={{ 0 if agents_chrome_ask_first | string | lower in ['false', 'no', '0'] else 1 }}
 # Failing open/xdg-open stand-ins (agent_getty.yml): a signed-out agy opens a browser sign-in on every call
@@ -85,6 +87,7 @@ usage() {
 	cat <<'EOF'
 usage: agent-start run --pair HARNESS/ACCOUNT --group work|personal|auto --dir D --name N --prompt-file F
                        [--title T] [--mode M] [--model M] [--here | --no-worktree] [--report-to ADDR] [--chrome] [--via fleet]
+                       [--add-dir D]... [--settings FILE]
        agent-start check (the same arguments as run)
        agent-start list | status S | attach S | stop S | reap [--older-than 12h | --ended-only] [--dry-run]
 
@@ -115,6 +118,12 @@ run      start the harness in detached tmux in D with the prompt file's text as 
                      Without it Claude gets --no-chrome.
          --via fleet marks the session as the fleet reconciler's (docs/agent-start.md): reap never stops it, it may
                      use --no-worktree, and it takes none of the manager-only modes. No other value is accepted.
+         --add-dir D one more folder the harness may read and write (claude, codex and agy each take it); repeat it for
+                     more. Each D is checked as --dir is, and more: absolute, no symbolic link, yours, mode 0700 or stricter
+                     (a refusal exits 2). Recorded in status
+         --settings FILE  claude pairs only: a posture file passed as claude's --settings (permission rules such as
+                     deny). FILE is absolute, a regular file of yours, no link, not writable by group or others, one JSON
+                     object with no duplicate key and no permissions.defaultMode (--mode sets the mode). Recorded in status
          In a git repository D, the session works in a new worktree detached at origin/HEAD, else origin/main or origin/master (--here: at D's
          HEAD; --no-worktree: in D itself). An untrusted D with no agent files is trusted until stop; one with
          them is refused. The session writes its summary to $AGENT_RESULT_FILE; a Claude session also
@@ -135,7 +144,7 @@ list     every session, one line each:
 status   one session's details: state, start time and age, then its recorded settings (pair, group: the data
          class; mode: its permission mode; dir: the folder asked for; start: the folder it works in; repo and
          worktree when it got one; prompt: the prompt file; report_to: who it messages when done; via: who
-         started it; chrome: whether Claude in Chrome is on), its result file, and its last screen once the
+         started it; chrome: whether Claude in Chrome is on; settings and add_dir: the posture file and each extra folder), its result file, and its last screen once the
          harness exited
 attach   its screen (detach: C-b d)
 stop     end it and remove its worktree when nothing would be lost (kept, and said, otherwise: also as a line
@@ -145,7 +154,7 @@ reap     stop sessions that ended, wrote a result and then idled 10 minutes, or 
          stop and why ("would reap S (...)"), stop nothing. Worktrees whose session is gone are removed or kept too.
          Sessions started with --via fleet are never reaped
 Exit codes: 0 done, 1 refused or failed, 2 bad usage or a guardrail, 3 the harness is logged out or out of quota,
-4 the session cap is full, 5 the run lock stayed taken (AGENT_START_LOCK_WAIT seconds, at least 3, default 300)
+4 the session cap (or, with fleet slots, the full pool's) is full, 5 the run lock stayed taken (AGENT_START_LOCK_WAIT seconds, at least 3, default 300)
 EOF
 }
 
@@ -206,8 +215,9 @@ refuse_nested() {
 
 # Agent homes, laptop-setup's own config and agent-start's state are never in a session's working directory, nor is it
 refuse_homes() {
-	local h hp rest
-	[ "$1" != / ] && [ "$1" != "$(abspath "$HOME")" ] || die "refused: --dir is $1, which holds the agent homes"
+	local h hp rest label=${2:---dir} rc=2 # $2 names the option for --add-dir (exit 2, a usage refusal); --dir's is exit 1
+	[ -n "${2:-}" ] || rc=1
+	[ "$1" != / ] && [ "$1" != "$(abspath "$HOME")" ] || die "refused: $label is $1, which holds the agent homes" "$rc"
 	for h in "$HOME"/.claude* "$HOME"/.codex* "$HOME"/.gemini* "$HOME/.config/laptop-setup" "$CLAUDE_PERSONAL" \
 		"$CLAUDE_WORK" "$CODEX_WORK" "$CODEX_PERSONAL" "$CLAUDE_PERSONAL2" "$CODEX_PERSONAL2" "$STATE"; do
 		if [ ! -d "$h" ]; then
@@ -217,18 +227,76 @@ refuse_homes() {
 			hp=$STATE rest=''
 			while [ ! -d "$hp" ]; do rest=/${hp##*/}$rest hp=$(dirname "$hp"); done
 			hp=$(abspath "$hp") || continue
-			! under "$hp$rest" "$1" || die "refused: --dir holds an agent home or laptop-setup config ($h)"
+			! under "$hp$rest" "$1" || die "refused: $label holds an agent home or laptop-setup config ($h)" "$rc"
 			continue
 		fi
 		hp=$(abspath "$h") || continue
 		if [ "$h" = "$STATE" ]; then
 			# a session may work in another's worktree, but not in agent-start's own state
-			! under "$1" "$hp" || under "$1" "$hp/worktrees" || die "refused: --dir is inside $h"
+			! under "$1" "$hp" || under "$1" "$hp/worktrees" || die "refused: $label is inside $h" "$rc"
 		else
-			! under "$1" "$hp" || die "refused: --dir is inside an agent home or laptop-setup config ($h)"
+			! under "$1" "$hp" || die "refused: $label is inside an agent home or laptop-setup config ($h)" "$rc"
 		fi
-		! under "$hp" "$1" || die "refused: --dir holds an agent home or laptop-setup config ($h)"
+		! under "$hp" "$1" || die "refused: $label holds an agent home or laptop-setup config ($h)" "$rc"
 	done
+}
+
+# An --add-dir folder $1 is checked as --dir is (not an agent home, laptop-setup config or agent-start's state), and more:
+# an absolute path that is no symbolic link, a folder of the user's that no one else can enter (mode 0700 or stricter).
+# Every refusal exits 2. Sets ADD_REAL to the folder as the harness gets it (links in its parents resolved). Run checks it
+# for the request, and launch again from the recorded state.
+check_add_dir() {
+	local d=$1 perms _
+	case $d in /*) ;; *) die "refused: --add-dir $d is not an absolute path" 2 ;; esac
+	case $d in *[[:cntrl:]]*) die "refused: --add-dir has control characters" 2 ;; esac
+	while :; do case $d in ?*/) d=${d%/} ;; *) break ;; esac; done # a trailing / would follow a link below
+	[ -d "$d" ] || die "refused: --add-dir $d does not exist or is not a folder" 2
+	[ ! -L "$d" ] || die "refused: --add-dir $d is a symbolic link" 2
+	ADD_REAL=$(abspath "$d") || die "refused: cannot enter --add-dir $d" 2
+	refuse_homes "$ADD_REAL" --add-dir
+	[ -O "$ADD_REAL" ] || die "refused: --add-dir $d is not yours" 2
+	read -r perms _ < <(ls -ld "$ADD_REAL") || die "refused: cannot look at --add-dir $d" 2
+	[ "${perms:4:6}" = ------ ] || die "refused: --add-dir $d must be mode 0700 or stricter (chmod 700 it)" 2
+}
+
+# A --settings posture file $1 for claude: an absolute path to a regular file of the user's, no symbolic link, that neither
+# group nor others can write, holding a JSON object with no duplicate key and no permissions.defaultMode (the permission
+# mode is --mode's; a file never sets it). Every refusal exits 2. Sets SETTINGS_REAL to its path with the folder resolved.
+check_settings() {
+	local f=$1 perms _ py why rc=0
+	case $f in /*) ;; *) die "refused: --settings $f is not an absolute path to a file" 2 ;; esac
+	case $f in *[[:cntrl:]]*) die "refused: --settings has control characters" 2 ;; esac
+	[ ! -L "$f" ] || die "refused: --settings $f is a symbolic link" 2
+	[ -f "$f" ] && [ -r "$f" ] || die "refused: --settings $f is not a readable regular file" 2
+	[ -O "$f" ] || die "refused: --settings $f is not yours" 2
+	read -r perms _ < <(ls -ld "$f") || die "refused: cannot look at --settings $f" 2
+	[ "${perms:5:1}" != w ] && [ "${perms:8:1}" != w ] || die "refused: --settings $f is writable by group or others (chmod go-w it)" 2
+	py=$(trust_py) && [ -n "$py" ] || die "python3 is not installed"
+	why=$("$py" -I -c '
+import json, sys
+def pairs(items):
+    d = {}
+    for k, v in items:
+        if k in d:
+            raise ValueError("duplicate key " + k)
+        d[k] = v
+    return d
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        data = json.load(fh, object_pairs_hook=pairs)
+except (OSError, ValueError) as e:
+    print("is not valid JSON: " + str(e)[:80])
+    sys.exit(1)
+if not isinstance(data, dict):
+    print("is not a JSON object")
+    sys.exit(1)
+perms = data.get("permissions")
+if isinstance(perms, dict) and "defaultMode" in perms:
+    print("sets permissions.defaultMode, which only --mode sets")
+    sys.exit(1)' "$f" 2>&1) || rc=$?
+	why=$(printf '%s' "$why" | clean_line)
+	[ "$rc" = 0 ] || die "refused: --settings $f ${why:-could not be checked}" 2
+	SETTINGS_REAL=$(abspath "$(dirname "$f")")/$(basename "$f")
 }
 
 # Missing or unreadable machine facts mean a work machine (the common role writes them)
@@ -401,7 +469,7 @@ meta_get() { sed -n "s/^$2=//p" "$1/meta" | head -n 1; }
 meta_load() {
 	local k v
 	M_pair='' M_mode='' M_via='' M_group='' M_group_guessed='' M_worktree='' M_repo='' M_trusted='' M_prompt='' M_report_to=''
-	M_chrome='' M_model='' M_title=''
+	M_chrome='' M_model='' M_title='' M_settings='' M_add_dir='' # M_add_dir: every add_dir line, one per line
 	while IFS='=' read -r k v; do
 		case $k in
 		pair) [ -n "$M_pair" ] || M_pair=$v ;; mode) [ -n "$M_mode" ] || M_mode=$v ;; via) [ -n "$M_via" ] || M_via=$v ;;
@@ -410,6 +478,8 @@ meta_load() {
 		trusted) [ -n "$M_trusted" ] || M_trusted=$v ;; prompt) [ -n "$M_prompt" ] || M_prompt=$v ;;
 		report_to) [ -n "$M_report_to" ] || M_report_to=$v ;; chrome) [ -n "$M_chrome" ] || M_chrome=$v ;;
 		model) [ -n "$M_model" ] || M_model=$v ;; title) [ -n "$M_title" ] || M_title=$v ;;
+		settings) [ -n "$M_settings" ] || M_settings=$v ;;
+		add_dir) M_add_dir=$M_add_dir$v$'\n' ;;
 		esac
 	done 2>/dev/null < "$1/meta"
 }
@@ -646,6 +716,8 @@ write_meta() {
 		printf 'chrome=%s\n' "$chrome"
 		[ -z "$model" ] || printf 'model=%s\n' "$model"
 		[ -z "$title" ] || printf 'title=%s\n' "$title"
+		[ -z "$settings" ] || printf 'settings=%s\n' "$settings"
+		[ -z "$adddirs" ] || printf '%s' "$adddirs" | while IFS= read -r n; do printf 'add_dir=%s\n' "$n"; done
 		[ -z "$GUESSED" ] || printf 'group_guessed=1\n'
 		[ -z "$TRUSTED" ] || printf 'trusted=%s\ntrustfile=%s\n' "$TRUSTED" "$TRUSTFILE"
 	} > "$sdir/meta"
@@ -757,18 +829,22 @@ check_report() {
 
 run() {
 	local pair='' group='' dir='' name='' prompt='' wt=yes here='' report=${CLAUDE_CODE_BRIDGE_SESSION_ID:-} n chrome='' reported=''
-	local model='' top_prefix title='' have_title='' via='' mgr=''
+	local model='' top_prefix title='' have_title='' via='' mgr='' settings='' adddirs='' addraw='' d
 	GUESSED=''
 	MODE=auto VIA=''
 	refuse_nested ''
 	while [ $# -gt 0 ]; do
 		case $1 in
-		--pair | --group | --dir | --name | --prompt-file | --mode | --report-to | --model | --title | --via)
+		--pair | --group | --dir | --name | --prompt-file | --mode | --report-to | --model | --title | --via | --add-dir | --settings)
 			[ $# -ge 2 ] || die "$1 needs a value" 2
 			case $1 in
 			--pair) pair=$2 ;; --group) group=$2 ;; --dir) dir=$2 ;; --name) name=$2 ;; --prompt-file) prompt=$2 ;;
 			--mode) MODE=$2 ;; --report-to) report=$2 reported=$2 ;; --model) model=$2 ;; --via) via=$2 ;;
 			--title) title=$2 have_title=1 ;;
+			--add-dir) [ -n "$2" ] || die "refused: --add-dir needs a folder" 2
+				case $2 in *[[:cntrl:]]*) die "refused: --add-dir has control characters" 2 ;; esac; addraw=$addraw$2$'\n' ;;
+			--settings) [ -n "$2" ] && [ -z "$settings" ] || die "refused: --settings takes one file, given once" 2
+				case $2 in *[[:cntrl:]]*) die "refused: --settings has control characters" 2 ;; esac; settings=$2 ;;
 			esac
 			shift 2 ;;
 		--worktree) wt=yes; shift ;;
@@ -798,11 +874,19 @@ run() {
 		case $pair in claude/*) ;; *) die "--model is for claude pairs" 2 ;; esac
 		case $model in *[!]A-Za-z0-9._@:[-]* | -*) die "--model may hold only letters, digits and . _ @ : [ ] -" 2 ;; esac
 	fi
+	[ -z "$settings" ] || case $pair in claude/*) ;; *) die "refused: --settings is for claude pairs" 2 ;; esac
 	[ -d "$dir" ] || die "refused: --dir $dir does not exist"
 	dir=$(abspath "$dir") || die "refused: cannot enter $dir"
 	refuse_nested "$dir"
 	[ -n "$CHECK" ] || mkdir -p "$STATE" || die "cannot create $STATE"
 	refuse_homes "$dir"
+	while IFS= read -r d; do
+		[ -n "$d" ] || continue
+		check_add_dir "$d"
+		case $'\n'$adddirs in *$'\n'"$ADD_REAL"$'\n'*) ;; *) adddirs=$adddirs$ADD_REAL$'\n' ;; esac
+	done <<EOF2
+$addraw
+EOF2
 	if [ "$group" != work ]; then
 		# auto and an explicit personal both take delegate's answer: an explicit personal never lowers what delegate
 		# knows is work, and is exported only where delegate confirms it; a profile-only personal (exit 4) stays a
@@ -831,6 +915,7 @@ run() {
 	[ -d "$HOMEDIR" ] || die "refused: $pair is not configured here ($HOMEDIR missing)"
 	command -v "$HARNESS" >/dev/null || die "refused: $pair is not configured here ($HARNESS not on PATH)"
 	mode_args
+	if [ -n "$settings" ]; then check_settings "$settings"; settings=$SETTINGS_REAL; fi
 	[ -f "$prompt" ] && [ -r "$prompt" ] || die "--prompt-file $prompt is not a readable file"
 	prompt=$(abspath "$(dirname "$prompt")")/$(basename "$prompt")
 	n=$(wc -c < "$prompt" | tr -d ' ')
@@ -861,7 +946,20 @@ run() {
 	[ ! -e "$sdir" ] || die "refused: $SESSION was started before and not stopped (agent-start stop $SESSION)"
 	[ -z "$have_title" ] || ! title_taken "$title" || die "refused: --title $title is already the title or name of a running session (agent-start list); use another"
 	n=$(printf '%s' "$LIVE" | grep -c .)
-	[ "$n" -lt "$MAX" ] || die "refused: $n sessions run already, the most this machine allows (agent_start_max_sessions); agent-start reap or stop one (reap leaves via=fleet sessions: agent-start stop S frees a slot)" 4
+	if [ "$FLEET_SLOTS" -gt 0 ]; then
+		# two pools: the fleet's own slots (agent_start_fleet_slots) take only via=fleet sessions, the rest of the cap
+		# (agent_start_max_sessions minus the slots) every other session, so neither starves the other
+		local nf=0 s
+		for s in $LIVE; do ! fleet_owned "$s" || nf=$((nf + 1)); done
+		if [ "$VIA" = fleet ]; then
+			[ "$nf" -lt "$FLEET_SLOTS" ] || die "refused: the fleet pool is full: $nf fleet sessions run already, the most it allows (agent_start_fleet_slots: $FLEET_SLOTS); agent-start stop one of them (reap leaves via=fleet sessions)" 4
+		else
+			n=$((n - nf))
+			[ "$n" -lt $((MAX - FLEET_SLOTS)) ] || die "refused: the non-fleet pool is full: $n sessions run already outside the fleet, the most this machine allows besides the fleet's $FLEET_SLOTS slots (agent_start_max_sessions $MAX minus agent_start_fleet_slots); agent-start reap or stop one" 4
+		fi
+	else
+		[ "$n" -lt "$MAX" ] || die "refused: $n sessions run already, the most this machine allows (agent_start_max_sessions); agent-start reap or stop one (reap leaves via=fleet sessions: agent-start stop S frees a slot)" 4
+	fi
 
 	if [ -n "$wt" ] && top_prefix=$(git -C "$dir" rev-parse --show-toplevel --show-prefix 2>/dev/null) &&
 		top=${top_prefix%%$'\n'*} && [ -n "$top" ]; then
@@ -1035,6 +1133,24 @@ launch() {
 		export CLAUDE_CODE_USE_VERTEX=1
 	fi
 	command -v "$HARNESS" >/dev/null || die "$HARNESS is not on PATH"
+	# the posture file and the extra folders again, from the recorded state, as run checked them
+	local settings=$M_settings d addargs
+	addargs=()
+	if [ -n "$settings" ]; then
+		[ "$HARNESS" = claude ] || die "refused: settings=$settings in $sdir/meta, which only a claude session takes"
+		check_settings "$settings"
+		[ "$SETTINGS_REAL" = "$settings" ] || die "refused: settings=$settings in $sdir/meta is not a path run records"
+	fi
+	while IFS= read -r d; do
+		[ -n "$d" ] || continue
+		check_add_dir "$d"
+		[ "$ADD_REAL" = "$d" ] || die "refused: add_dir=$d in $sdir/meta is not a path run records"
+		# claude's --add-dir takes every value up to the next option (the --name below ends the list); the others' one each
+		if [ "$HARNESS" != claude ]; then addargs+=(--add-dir "$d")
+		else [ "${#addargs[@]}" -gt 0 ] || addargs=(--add-dir); addargs+=("$d"); fi
+	done <<EOF3
+$M_add_dir
+EOF3
 	text=$(cat -- "$prompt") || die "cannot read $prompt"
 	footer="When you are done, write a short summary of the outcome to $AGENT_RESULT_FILE"
 	if [ -n "$report" ]; then footer="$footer, then send one message with that file's path to session $report"; fi
@@ -1058,10 +1174,10 @@ $footer"
 	agent_umask
 	# shellcheck disable=SC2086 # MODEARGS: fixed words
 	case $HARNESS in
-	claude) claude $MODEARGS ${model:+--model "$model"} $chrome --name "${title:-$session}" "$text" ;;
-	codex) codex $MODEARGS "$text" ;;
+	claude) claude $MODEARGS ${model:+--model "$model"} $chrome ${settings:+--settings "$settings"} "${addargs[@]+"${addargs[@]}"}" --name "${title:-$session}" "$text" ;;
+	codex) codex $MODEARGS "${addargs[@]+"${addargs[@]}"}" "$text" ;;
 	# never a browser: stand-ins first on PATH (macOS open ignores BROWSER), empty displays (unset falls back to wayland-0)
-	agy) PATH="$NOBROWSER:$PATH" BROWSER="$NOBROWSER/xdg-open" DISPLAY='' WAYLAND_DISPLAY='' agy ${AGYDIR:+"--gemini_dir=$AGYDIR"} $MODEARGS -i "$text" ;;
+	agy) PATH="$NOBROWSER:$PATH" BROWSER="$NOBROWSER/xdg-open" DISPLAY='' WAYLAND_DISPLAY='' agy ${AGYDIR:+"--gemini_dir=$AGYDIR"} $MODEARGS "${addargs[@]+"${addargs[@]}"}" -i "$text" ;;
 	esac
 	rc=$?
 	umask "$oldmask"

@@ -98,6 +98,7 @@ class AgentStartBase(unittest.TestCase):
             'vars': {'claude_personal2_instance_enabled': True, 'codex_personal2_enabled': True,
                      'antigravity_personal2_enabled': True, **extra}} for dest, extra in [('agent-start', {}), ('agent-start-cap2', {'agent_start_max_sessions': 2}),
                                                ('agent-start-cap20', {'agent_start_max_sessions': 20}),
+                                               ('agent-start-slots', {'agent_start_max_sessions': 4, 'agent_start_fleet_slots': 1}),
                                                ('agent-start-ask', {'agents_chrome_ask_first': True}),
                                                ('agent-start-junk', {'agents_chrome_ask_first': 'maybe'}),
                                                ('agent-start-p2off', {'claude_personal2_instance_enabled': False,
@@ -2368,7 +2369,7 @@ class AgentStartFleet(AgentStartBase):
         self.assertIn('run needs --pair', self.start('run').stderr)
         self.assertFalse(self.state().exists())
         usage = self.start('--help').stdout
-        for text in ('agent-start check (the same arguments as run)','[--via fleet]', 'kept-worktree: PATH', '4 the session cap is full',
+        for text in ('agent-start check (the same arguments as run)','[--via fleet]', 'kept-worktree: PATH', '4 the session cap (or, with fleet slots',
                      '5 the run lock stayed taken', 'AGENT_START_LOCK_WAIT'):
             self.assertIn(text, usage)
 
@@ -2568,6 +2569,323 @@ class AgentStartFleet(AgentStartBase):
         self.assertNotIn('kept-worktree', result.stdout)
         self.assertIn(f'removed worktree {wts["clean"]}', result.stdout)
         self.assertFalse(wts['clean'].exists())
+
+
+class AgentStartFleetPools(AgentStartBase):
+    """agent_start_fleet_slots: a pool of its own for via=fleet sessions, carved out of agent_start_max_sessions."""
+
+    @classmethod
+    def setUpClass(cls):  # run-tests.py keeps a class with its own setUpClass in one process
+        super().setUpClass()
+
+    SLOTS = 'agent-start-slots'  # max 4, one fleet slot: fleet sessions 1, every other session 3
+
+    def run_in(self, name, fleet=False, **kw):
+        return self.start(*self.run_args(name=name, extra=['--via', 'fleet'] if fleet else (), **kw), script=self.SLOTS)
+
+    def test_fleet_sessions_count_against_the_fleet_pool_only_and_the_rest_against_the_rest(self):
+        self.assertEqual(self.run_in('f1', fleet=True).returncode, 0)
+        # the fleet pool (1 slot) is full: exit 4, and the message names the pool
+        result = self.run_in('f2', fleet=True)
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertIn('the fleet pool is full', result.stderr)
+        self.assertIn('agent_start_fleet_slots: 1', result.stderr)
+        # a fleet session takes nothing from the other pool: three others still start (3 = 4 - 1)
+        for n in ('a', 'b', 'c'):
+            self.assertEqual(self.run_in(n).returncode, 0, n)
+        self.assertEqual(len(self.sessions()), 4)  # the machine's whole cap is in use
+        result = self.run_in('d')
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertIn('the non-fleet pool is full', result.stderr)
+        self.assertIn('3 sessions run already outside the fleet', result.stderr)
+        self.assertIn("besides the fleet's 1 slots", result.stderr)
+        self.assertNotIn('the fleet pool is full', result.stderr)
+        # freeing one other session frees a slot of the other pool only
+        self.start('stop', 'claude-personal-my_proj-a')
+        self.assertEqual(self.run_in('f2', fleet=True).returncode, 4)
+        self.assertEqual(self.run_in('d').returncode, 0)
+        # and the fleet's own stop frees the fleet's
+        self.start('stop', 'claude-personal-my_proj-f1')
+        self.assertEqual(self.run_in('d2').returncode, 4)  # the others are full again
+        self.assertEqual(self.run_in('f2', fleet=True).returncode, 0)
+
+    def test_a_via_fleet_line_without_its_digest_does_not_move_a_session_into_the_fleet_pool(self):
+        self.assertEqual(self.run_in('a').returncode, 0)
+        meta = self.state() / 'claude-personal-my_proj-a/meta'
+        meta.write_text(meta.read_text() + 'via=fleet\n')  # hand-edited: the state no longer verifies
+        # still counted as an ordinary session, so the fleet pool is free and two more others fit, not three
+        self.assertEqual(self.run_in('f1', fleet=True).returncode, 0)
+        self.assertEqual(self.run_in('b').returncode, 0)
+        self.assertEqual(self.run_in('c').returncode, 0)
+        self.assertEqual(self.run_in('d').returncode, 4)
+
+    def test_without_fleet_slots_a_fleet_session_counts_as_any_and_the_message_is_the_old_one(self):
+        for n in ('a', 'b'):
+            self.assertEqual(self.start(*self.run_args(name=n, extra=['--via', 'fleet']),
+                                        script='agent-start-cap2').returncode, 0)
+        result = self.start(*self.run_args(name='c'), script='agent-start-cap2')
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertIn('2 sessions run already, the most this machine allows (agent_start_max_sessions)', result.stderr)
+        self.assertNotIn('pool', result.stderr)
+
+    def test_check_does_not_see_the_pools_and_says_so(self):
+        self.assertEqual(self.run_in('f1', fleet=True).returncode, 0)
+        for n in ('a', 'b', 'c'):
+            self.assertEqual(self.run_in(n).returncode, 0)
+        for extra in ((), ('--via', 'fleet')):
+            result = self.start('check', *self.run_args(name='z', extra=extra)[1:], script=self.SLOTS)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('unchecked=cap,lock,name,worktree', result.stdout)
+
+    def test_the_slots_must_leave_room_for_other_sessions(self):
+        tasks = yaml.safe_load((ROOT / 'roles/claude/tasks/agent_start.yml').read_text())
+        wanted = [t for t in tasks if t['name'] in ('Assert agent_start_max_sessions is a small positive number',
+                                                    'Assert agent_start_fleet_slots leaves room for other sessions')]
+        self.assertEqual(len(wanted), 2)
+        good = [(4, 0), (4, 3), ('4', '1')]
+        bad = [(4, 4), (4, 5), (1, 1), (4, -1), (4, 'x'), (4, '1.5')]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(lambda c: play(self.out, wanted, {'agent_start_max_sessions': c[0],
+                                                                      'agent_start_fleet_slots': c[1]}), good + bad))
+        for case, result in zip(good + bad, results):
+            if case in good:
+                self.assertEqual(result.returncode, 0, (case, result.stdout[-1500:]))
+            else:
+                self.assertNotEqual(result.returncode, 0, case)
+                self.assertIn('agent_start_fleet_slots must be a whole number', result.stdout, case)
+        self.assertEqual(yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())['agent_start_fleet_slots'], 0)
+
+
+class AgentStartAddDirAndSettings(AgentStartBase):
+    """--add-dir and --settings: validated like --dir (and more), recorded, passed to each harness, checked again at launch."""
+
+    @classmethod
+    def setUpClass(cls):  # run-tests.py keeps a class with its own setUpClass in one process
+        super().setUpClass()
+
+    def folder(self, name='mem', mode=0o700):
+        d = self.work / name
+        d.mkdir(exist_ok=True)
+        d.chmod(mode)
+        return d.resolve()
+
+    def settings_file(self, body=None, name='posture.json', mode=0o600):
+        f = self.work / name
+        f.write_text(body if body is not None else '{"permissions": {"deny": ["Bash(git push:*)"]}}\n')
+        f.chmod(mode)
+        return f
+
+    def refusal(self, extra, code=2, text='', pair='claude/personal', check=False, **kw):
+        args = self.run_args(pair, extra=extra)
+        result = self.start(*(['check', *args[1:]] if check else args), **kw)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        self.assertIn(text, result.stderr)
+        self.assertEqual(self.sessions(), [])
+        self.assertFalse((self.home / 'calls').exists())
+        return result
+
+    # --- --add-dir ---
+
+    def test_claude_gets_every_add_dir_before_the_name_option_and_the_prompt_stays_last(self):
+        a, b = self.folder('mem-a'), self.folder('mem b')
+        self.started(extra=['--add-dir', str(a), '--add-dir', f'{b}/', '--add-dir', str(a)])  # a repeated, b with a /
+        argv, _, _ = self.call('claude')
+        i = argv.index('--add-dir')
+        # variadic: one flag, every folder, then the option that ends the list
+        self.assertEqual(argv[i:i + 4], ['--add-dir', str(a), str(b), '--name'])
+        self.assertEqual(argv.count('--add-dir'), 1)
+        self.assertEqual(argv[i + 4], S)
+        self.assertEqual(len(argv), i + 6)  # the prompt is the one argument after --name's value
+        self.assertTrue(argv[-1].startswith('Task from agent-start (prompt file:'), argv[-1])
+        self.assertIn(MARKER, argv[-1])
+        meta = (self.state() / S / 'meta').read_text()
+        self.assertEqual([line for line in meta.splitlines() if line.startswith('add_dir=')],
+                         [f'add_dir={a}', f'add_dir={b}'])
+        status = self.start('status', S).stdout
+        self.assertIn(f'add_dir={a}\n', status)
+        self.assertIn(f'add_dir={b}\n', status)
+
+    def test_with_a_title_and_a_posture_file_the_order_is_still_flags_then_the_prompt(self):
+        a = self.folder()
+        f = self.settings_file()
+        self.started(extra=['--add-dir', str(a), '--settings', str(f), '--title', 'Mem Test', '--model', 'sonnet'])
+        argv, _, _ = self.call('claude')
+        self.assertEqual(argv[:-1], ['--permission-mode', 'auto', '--model', 'sonnet', '--no-chrome', '--settings', str(f),
+                                     '--add-dir', str(a), '--name', 'Mem Test'])
+
+    def test_codex_and_agy_get_one_add_dir_flag_each_before_the_prompt(self):
+        a, b = self.folder('mem-a'), self.folder('mem-b')
+        extra = ['--add-dir', str(a), '--add-dir', str(b)]
+        self.started('codex/personal', extra=extra, name='c1')
+        argv, _, _ = self.call('codex')
+        self.assertEqual(argv[:-1], ['--approve-for-me', '--add-dir', str(a), '--add-dir', str(b)])
+        self.assertTrue(argv[-1].startswith('Task from agent-start'))
+        shutil.rmtree(self.home / 'calls')
+        self.started('agy/personal', extra=extra, name='g1')
+        argv, _, _ = self.call('agy')
+        self.assertEqual(argv[-2], '-i')
+        self.assertTrue(argv[-1].startswith('Task from agent-start'))
+        self.assertEqual(argv[-6:-2], ['--add-dir', str(a), '--add-dir', str(b)])
+
+    def test_no_add_dir_leaves_the_argv_as_it_was(self):
+        self.started()
+        argv, _, _ = self.call('claude')
+        self.assertEqual(argv[:4], ['--permission-mode', 'auto', '--no-chrome', '--name'])
+        self.assertEqual(len(argv), 6)
+        self.assertNotIn('add_dir=', (self.state() / S / 'meta').read_text())
+
+    def test_an_add_dir_is_refused_with_exit_2_as_dir_would_be_and_more(self):
+        good = self.folder()
+        link = self.work / 'link'
+        link.symlink_to(good)
+        (self.work / 'file').write_text('x')
+        cases = [
+            ('relative', 'mem', 'is not an absolute path'),
+            ('missing', str(self.work / 'nope'), 'does not exist or is not a folder'),
+            ('a file', str(self.work / 'file'), 'does not exist or is not a folder'),
+            ('a link', str(link), 'is a symbolic link'),
+            ('a link with a slash', f'{link}/', 'is a symbolic link'),
+            ('group readable', str(self.folder('g', 0o750)), 'must be mode 0700 or stricter'),
+            ('others readable', str(self.folder('o', 0o705)), 'must be mode 0700 or stricter'),
+            ('group writable', str(self.folder('gw', 0o770)), 'must be mode 0700 or stricter'),
+            ('home', str(self.home), 'which holds the agent homes'),
+            ('root', '/', 'which holds the agent homes'),
+            ('inside a claude home', str(self.out / 'homes/claude'), '--add-dir is inside an agent home'),
+            ('holding the homes', str(self.out / 'homes'), '--add-dir holds an agent home'),
+            ('a dotted agent home', str(self.home / '.gemini'), '--add-dir is inside an agent home'),
+            ('control character', f'{good}\x01', 'control characters'),
+            ('a newline', f'{good}\n/x', 'control characters'),
+            ('empty', '', '--add-dir needs a folder'),
+        ]
+        for label, value, text in cases:
+            self.refusal(['--add-dir', value], text=text)
+            # check gives the same refusal: it validates the same way
+            self.refusal(['--add-dir', value], text=text, check=True)
+            # one bad folder among good ones refuses the whole run
+            self.refusal(['--add-dir', str(good), '--add-dir', value], text=text)
+        self.refusal(['--add-dir'], text='--add-dir needs a value')
+        self.assertFalse((self.state() / S).exists())
+
+    def test_an_add_dir_inside_agent_starts_own_state_is_refused(self):
+        self.started(name='first')  # creates the state directory
+        result = self.start(*self.run_args(name='second', extra=['--add-dir', str(self.state() / 'results')]))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('--add-dir is inside', result.stderr)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root owns what it makes')
+    def test_an_add_dir_that_is_not_the_users_is_refused(self):
+        self.refusal(['--add-dir', '/usr'], text='is not yours')
+
+    def test_check_accepts_a_good_add_dir_and_leaves_nothing_behind(self):
+        a = self.folder()
+        result = self.start('check', *self.run_args(extra=['--add-dir', str(a)])[1:])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.startswith('ok pair=claude/personal'), result.stdout)
+        self.assertFalse(self.state().exists())
+
+    def test_launch_checks_add_dir_again_from_the_recorded_state(self):
+        a = self.folder()
+        self.started(extra=['--add-dir', str(a)])
+        argv, _, _ = self.call('claude')
+        self.assertIn(str(a), argv)
+        (self.work / 'l').symlink_to(a)
+        for label, bad in (('a link', self.work / 'l'), ('loose mode', self.folder('loose', 0o755)),
+                           ('a home', self.out / 'homes/claude'), ('not the recorded real path', Path(f'{a}/../{a.name}'))):
+            result = self.start('_launch', str(self.forge(S, add_dir=bad)))
+            self.assertNotEqual(result.returncode, 0, label)
+            self.assertTrue(re.search('refused: (--add-dir|add_dir=)', result.stderr), (label, result.stderr))
+            self.assertFalse((self.state() / 'forged/launched').exists(), label)
+
+    # --- --settings ---
+
+    def test_a_posture_file_reaches_claude_as_its_settings_and_is_recorded(self):
+        f = self.settings_file(mode=0o644)  # readable by others is fine; only writable is refused
+        self.started(extra=['--settings', str(f)])
+        argv, _, _ = self.call('claude')
+        i = argv.index('--settings')
+        self.assertEqual(argv[i + 1], str(f))
+        self.assertEqual(argv.count('--settings'), 1)
+        self.assertIn(f'\nsettings={f}\n', '\n' + (self.state() / S / 'meta').read_text())
+        self.assertIn(f'settings={f}\n', self.start('status', S).stdout)
+
+    def test_a_posture_file_is_for_claude_pairs_only(self):
+        f = self.settings_file()
+        for pair in ('codex/personal', 'agy/personal', 'codex/work'):
+            self.refusal(['--settings', str(f)], text='--settings is for claude pairs', pair=pair)
+            self.refusal(['--settings', str(f)], text='--settings is for claude pairs', pair=pair, check=True)
+
+    def test_a_posture_file_is_refused_with_exit_2_unless_it_is_safe(self):
+        link = self.work / 'link.json'
+        link.symlink_to(self.settings_file())
+        (self.work / 'adir').mkdir()
+        fifo = self.work / 'fifo'
+        os.mkfifo(fifo)
+        cases = [
+            ('relative', 'posture.json', 'is not an absolute path'),
+            ('inline json', '{"permissions": {}}', 'is not an absolute path'),
+            ('missing', str(self.work / 'nope.json'), 'is not a readable regular file'),
+            ('a folder', str(self.work / 'adir'), 'is not a readable regular file'),
+            ('a fifo', str(fifo), 'is not a readable regular file'),
+            ('a link', str(link), 'is a symbolic link'),
+            ('group writable', str(self.settings_file(name='gw.json', mode=0o620)), 'writable by group or others'),
+            ('world writable', str(self.settings_file(name='ow.json', mode=0o602)), 'writable by group or others'),
+            ('not json', str(self.settings_file('deny everything', 'bad.json')), 'is not valid JSON'),
+            ('empty', str(self.settings_file('', 'empty.json')), 'is not valid JSON'),
+            ('an array', str(self.settings_file('[1]', 'arr.json')), 'is not a JSON object'),
+            ('a string', str(self.settings_file('"x"', 'str.json')), 'is not a JSON object'),
+            ('default mode', str(self.settings_file('{"permissions": {"defaultMode": "plan"}}', 'dm.json')),
+             'permissions.defaultMode'),
+            ('default mode bypass', str(self.settings_file(
+                '{"permissions": {"deny": [], "defaultMode": "bypassPermissions"}}', 'dmb.json')), 'permissions.defaultMode'),
+            ('default mode null', str(self.settings_file('{"permissions": {"defaultMode": null}}', 'dmn.json')),
+             'permissions.defaultMode'),
+            ('duplicate key', str(self.settings_file(
+                '{"permissions": {"deny": []}, "permissions": {"defaultMode": "auto"}}', 'dup.json')),
+             'duplicate key permissions'),
+            ('duplicate nested', str(self.settings_file(
+                '{"permissions": {"defaultMode": "x", "defaultMode": "y"}}', 'dup2.json')), 'duplicate key'),
+            ('control character', f'{self.work}/x\x01.json', 'control characters'),
+            ('empty value', '', '--settings takes one file, given once'),
+        ]
+        for label, value, text in cases:
+            self.refusal(['--settings', value], text=text)
+            self.refusal(['--settings', value], text=text, check=True)
+        good = self.settings_file(name='good.json')
+        self.refusal(['--settings', str(good), '--settings', str(good)], text='given once')
+        self.refusal(['--settings'], text='--settings needs a value')
+
+    def test_check_accepts_a_good_posture_file(self):
+        result = self.start('check', *self.run_args(extra=['--settings', str(self.settings_file())])[1:])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.state().exists())
+
+    def test_launch_checks_the_posture_file_again_from_the_recorded_state(self):
+        f = self.settings_file()
+        self.started(extra=['--settings', str(f)])
+        self.call('claude')
+        bad = self.settings_file('{"permissions": {"defaultMode": "bypassPermissions"}}', 'bad.json')
+        result = self.start('_launch', str(self.forge(S, settings=bad)))
+        self.assertIn('permissions.defaultMode', result.stderr)
+        loose = self.settings_file(name='loose.json', mode=0o666)
+        result = self.start('_launch', str(self.forge(S, settings=loose)))
+        self.assertIn('writable by group or others', result.stderr)
+        result = self.start('_launch', str(self.forge(S, settings='relative.json')))
+        self.assertIn('is not an absolute path', result.stderr)
+        # a posture file in the state of another harness is not taken
+        result = self.start('_launch', str(self.forge(S, pair='codex/personal')))
+        self.assertIn('which only a claude session takes', result.stderr)
+        self.assertFalse((self.state() / 'forged/launched').exists())
+
+    def test_the_documented_sample_posture_file_passes_the_check_and_denies_the_documented_commands(self):
+        docs = (ROOT / 'docs/agent-start.md').read_text()
+        m = re.search(r'## Posture files.*?```json\n(.*?)```', docs, re.S)
+        self.assertIsNotNone(m, 'docs/agent-start.md has no json sample under "Posture files"')
+        sample = self.settings_file(m.group(1), 'sample.json')
+        permissions = json.loads(m.group(1))['permissions']
+        for needle in ('gh pr review', 'gh pr comment', 'gh pr merge', 'gh pr close', 'gh api', 'git push'):
+            self.assertTrue(any(needle in rule for rule in permissions['deny']), needle)
+        self.assertNotIn('defaultMode', permissions)
+        self.started(extra=['--settings', str(sample)])
 
 
 class AgentStartRefusalWords(AgentStartBase):
