@@ -532,7 +532,8 @@ digest() {
 }
 
 # Make file $3 the meta or env ($2) of state directory $1 and its digest the meta.sum, such that a kill at any point leaves
-# a pair valid_sdir accepts: meta.sum first lists the digest of what is there and of what is coming (a rename is atomic),
+# a pair valid_sdir accepts (once a first meta is in place: a kill before then leaves no meta for reap to find, and no
+# grant either, as a grant is recorded in the meta before it is made): meta.sum first lists the digest of what is there and of what is coming (a rename is atomic),
 # then the new file takes its place, then meta.sum lists the new digest alone. One of meta and env is replaced at a time.
 seal() {
 	local cur new
@@ -563,7 +564,8 @@ meta_get() { sed -n "s/^$2=//p" "$1/meta" | head -n 1; }
 meta_load() {
 	local k v line
 	M_pair='' M_mode='' M_via='' M_group='' M_group_guessed='' M_worktree='' M_repo='' M_trusted='' M_prompt='' M_report_to=''
-	M_chrome='' M_model='' M_title='' M_settings='' M_settings_sha='' M_add_dir='' M_trusted_add='' # M_add_dir, M_trusted_add: every such line, one per line
+	M_chrome='' M_model='' M_title='' M_settings='' M_settings_sha='' M_add_dir='' M_trusted_add='' M_add_main=''
+	# M_add_dir, M_trusted_add, M_add_main: every such line, one per line
 	while IFS= read -r line; do
 		k=${line%%=*} v=''
 		case $line in *=*) v=${line#*=} ;; esac # split at the first =: a value may end in one (a folder named x=)
@@ -576,17 +578,18 @@ meta_load() {
 		model) [ -n "$M_model" ] || M_model=$v ;; title) [ -n "$M_title" ] || M_title=$v ;;
 		settings) [ -n "$M_settings" ] || M_settings=$v ;; settings_sha) [ -n "$M_settings_sha" ] || M_settings_sha=$v ;;
 		add_dir) M_add_dir=$M_add_dir$v$'\n' ;; trusted_add) M_trusted_add=$M_trusted_add$v$'\n' ;;
+		add_main) M_add_main=$M_add_main$v$'\n' ;;
 		esac
 	done 2>/dev/null < "$1/meta"
 }
 
-# The trusted_add= lines of the meta in M_* that run could have made (add_explains for its add_dir= lines; a line for any
+# The trusted_add= lines of the meta in M_* that run could have made (add_explains for its add_dir= and add_main= lines; a line for any
 # other folder is no grant of this session's, and is never taken back)
 own_adds() {
 	local a
 	while IFS= read -r a; do
 		[ -n "$a" ] || continue
-		! add_explains "$a" "$M_add_dir" || printf '%s\n' "$a"
+		! add_explains "$a" "$M_add_dir" "$M_add_main" || printf '%s\n' "$a"
 	done <<EOF9
 $M_trusted_add
 EOF9
@@ -663,14 +666,22 @@ linked_main() {
 	printf '%s\n' "$main"
 }
 
-# Whether trusted_add value $1 is one a run with the add_dir lines $2 (one per line) could have made: a folder above one of
-# them or equal to it, or the main checkout of a linked worktree among them (a line for any other folder is no grant of its)
+# Whether trusted_add value $1 is one a run with the add_dir lines $2 and the add_main lines $3 (one per line) could have
+# made: a folder above one of the add_dir folders or equal to it, or a main checkout run recorded for a linked one (what
+# run saw when the grant was made, not what the folder is by now: a worktree deleted since explains the grant still). A
+# meta from before add_main lines asks git instead. A line for any other folder is no grant of its
 add_explains() {
 	local d
 	while IFS= read -r d; do
 		[ -n "$d" ] || continue
+		[ "$d" != "$1" ] || return 0
+	done <<EOF11
+$3
+EOF11
+	while IFS= read -r d; do
+		[ -n "$d" ] || continue
 		case $d/ in "$1"/*) return 0 ;; esac
-		[ "$(linked_main "$d" 2>/dev/null)" != "$1" ] || return 0
+		[ -n "$3" ] || [ "$(linked_main "$d" 2>/dev/null)" != "$1" ] || return 0
 	done <<EOF10
 $2
 EOF10
@@ -691,21 +702,31 @@ trust_held() {
 		grep -qxF "trustfile=$2" "$m" 2>/dev/null || continue
 		grep -qxF "trusted=$1" "$m" && return 0
 		grep -qxF "trusted_add=$1" "$m" || continue
-		add_explains "$1" "$(sed -n 's/^add_dir=//p' "$m")" && return 0
+		add_explains "$1" "$(sed -n 's/^add_dir=//p' "$m")" "$(sed -n 's/^add_main=//p' "$m")" && return 0
 	done
 	return 1
 }
 
 # The folder whose trust claude would also take for $1, the folder the walk began at ($2) and now looks at, after $1, or
 # status 1 for none. $3 set for a repository: the top of the repository the folder lies in, when it is the repository's own
-# (it has a .git) and the folder is below it (a .git file naming a worktree anywhere else gives a top that does not hold
-# the folder, which never counts), then the main checkout of a linked worktree; claude does not take a trusted parent of a
-# repository. For a plain folder, the folder above.
+# (the first .git found going up from the folder is its own) and the folder is below it (a .git file naming a worktree
+# anywhere else, or a repository above, gives a top that is not the nearest .git: it never counts), then the main checkout
+# of a linked worktree; claude does not take a trusted parent of a repository. For a plain folder, the folder above.
+# git_dir_above prints the nearest folder at or above $1 that has a .git.
+git_dir_above() {
+	local g=$1
+	while [ ! -e "$g/.git" ]; do
+		[ "$g" != / ] || return 1
+		g=$(dirname "$g")
+	done
+	printf '%s\n' "$g"
+}
 trust_up() {
 	local top
 	if [ -n "$3" ]; then
 		[ "$1" = "$2" ] || return 1
-		if top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) && [ "$top" != "$1" ] && under "$1" "$top" && [ -e "$top/.git" ]; then
+		if top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) && [ "$top" != "$1" ] && under "$1" "$top" &&
+			[ "$(git_dir_above "$1")" = "$top" ]; then
 			printf '%s\n' "$top"
 			return 0
 		fi
@@ -725,6 +746,34 @@ trust_refusal() {
 	fi
 }
 
+# The grant seed_trust is about to make of folder $1 into meta (INTENT: dir for --dir's folder, add for an --add-dir), before
+# the helper adds it: a run killed between the two leaves a line reap revokes, which is harmless for an entry that was never
+# added (seed_trust checked that the folder was not trusted just before, so the line never names a trust of someone
+# else's), where a grant made first and recorded after could leak for good. The variables stay as they were; intent_clear
+# writes the meta again without the line when nothing was granted after all.
+INTENT_ON='' INTENT_OWN=''
+intent_write() { # $1 the folder about to be granted, or nothing: meta as it stands, with that line
+	local t=$TRUSTED a=$ADD_TRUSTED
+	case ${INTENT:-} in
+	dir) TRUSTED=$1 ;;
+	add)
+		TRUSTED=$INTENT_OWN # seed_trust cleared it: the folder of the run itself stays on record
+		[ -z "$1" ] || case $'\n'$ADD_TRUSTED in *$'\n'"$1"$'\n'*) ;; *) ADD_TRUSTED=$ADD_TRUSTED$1$'\n' ;; esac
+		;;
+	esac
+	write_meta
+	TRUSTED=$t ADD_TRUSTED=$a
+}
+intent_record() {
+	case ${INTENT:-} in dir | add) ;; *) return 0 ;; esac
+	intent_write "$1"
+	INTENT_ON=1
+}
+intent_clear() {
+	[ -z "$INTENT_ON" ] || intent_write ''
+	INTENT_ON=''
+}
+
 # A session nobody watches must not stop at "trust this folder?" (roles/common/files/agent-trust.py, the role's copy).
 # $1 the project (D's repository, else D), $2 the new worktree if any, $3 where the session starts, $4 set when $1 is a
 # repository ($5 --add-dir: for an extra folder, which changes only the refusal's words, with $6 as the name it gives the
@@ -733,7 +782,7 @@ trust_refusal() {
 # the terminal to answer.
 seed_trust() {
 	local project=$1 wt=$2 start=$3 repo=$4 d out target
-	TRUSTED='' TRUST_WHY=''
+	TRUSTED='' TRUST_WHY='' INTENT_ON=''
 	TRUST_BIN=$(trust_py) && [ -f "$TRUST" ] && [ -f "$TRUSTFILE" ] || { trust_note "${wt:-$project}"; return 0; }
 	d=$project
 	while :; do
@@ -755,7 +804,9 @@ seed_trust() {
 	target=${wt:-$project}
 	TRUST_WHY=$(trust_needs_owner "$target" "$start")
 	if [ -z "$TRUST_WHY" ]; then
+		[ -n "$wt" ] || intent_record "$target" # on record before it is made, so a kill in between leaves it to reap
 		out=$(trust_run "$target")
+		if [ "$out" != changed ]; then intent_clear; fi # nothing granted: no line for reap to revoke a folder of someone else's
 		if [ "$out" != changed ] && [ "$out" != unchanged ]; then
 			trust_failed "$target" "$out" || return 1
 			return 0
@@ -768,6 +819,7 @@ seed_trust() {
 		# something appeared between the check and the grant: take back what this run granted
 		if [ "$out" = changed ]; then
 			if [ -n "$wt" ]; then trust_run --remove "$target" >/dev/null || true; else trust_run --revoke "$target" >/dev/null || true; fi
+			intent_clear
 		fi
 	fi
 	if [ -t 2 ]; then trust_note "$target"; return 0; fi
@@ -778,22 +830,32 @@ seed_trust() {
 # Folder trust for every --add-dir ($adddirs, one per line), so claude does not stop at "Adding a new directory: ... a
 # directory you trust?" (its answer there lasts for the session only, but a trusted folder skips the question). Each folder
 # goes through seed_trust as a project of its own, and it is that folder itself, the one the checks looked at, that is
-# trusted: never the top of the repository it lies in (a .git file can name any top, through core.worktree), and so a
-# subfolder of a repository does not need the whole repository clean. A folder inside a repository is checked for trust
-# as itself only (a trusted repository above it does not count, nor does a parent of the repository).
+# granted: never the top of the repository it lies in (a .git file can name any top, through core.worktree), and so a
+# subfolder of a repository does not need the whole repository clean. A folder inside a repository counts as trusted by
+# its own entry, by the trusted top of its repository (trust_up: a real claude start did not ask for a folder below a
+# trusted top) or, for a linked worktree, by its main checkout's; a trusted parent of the repository does not count.
+# The main checkouts of linked folders are in meta (add_main=) before the first grant.
 # ADD_TRUSTED gets what this run granted or shares with another session's temporary grant (meta trusted_add=, taken back
 # at stop like TRUSTED), and each grant is in meta at once, so a run killed before it finishes leaves a session reap can
 # clean up after; a refusal (TRUST_WHY) takes back what this call granted. claude only: codex and agy ask nothing for an
 # extra folder. $1 the pair.
 seed_add_trust() {
-	local d repo own=$TRUSTED e
-	ADD_TRUSTED=''
+	local d repo own=$TRUSTED e m
+	INTENT_OWN=$own ADD_TRUSTED='' ADD_MAINS=''
 	[ "$HARNESS" = claude ] && [ -n "$adddirs" ] || return 0
+	# the main checkout of each linked worktree among the folders, on record before any grant: what a grant of it was for
+	while IFS= read -r d; do
+		[ -n "$d" ] || continue
+		m=$(linked_main "$d" 2>/dev/null) || continue
+		case $'\n'$ADD_MAINS in *$'\n'"$m"$'\n'*) ;; *) ADD_MAINS=$ADD_MAINS$m$'\n' ;; esac
+	done <<EOF12
+$adddirs
+EOF12
 	while IFS= read -r d; do
 		[ -n "$d" ] || continue
 		repo=''
 		! git -C "$d" rev-parse --git-dir >/dev/null 2>&1 || repo=1
-		if ! seed_trust "$d" '' "$d" "$repo" --add-dir "$(add_label "$d")"; then
+		if ! INTENT=add seed_trust "$d" '' "$d" "$repo" --add-dir "$(add_label "$d")"; then
 			TRUSTED=$own
 			while IFS= read -r e; do
 				[ -z "$e" ] || forget_trust "$1" "$e" --revoke "$SESSION"
@@ -941,6 +1003,7 @@ write_meta() {
 		[ -z "$title" ] || printf 'title=%s\n' "$title"
 		[ -z "$settings" ] || printf 'settings=%s\nsettings_sha=%s\n' "$settings" "$settings_sha"
 		[ -z "$adddirs" ] || printf '%s' "$adddirs" | while IFS= read -r n; do printf 'add_dir=%s\n' "$n"; done
+		[ -z "$ADD_MAINS" ] || printf '%s' "$ADD_MAINS" | while IFS= read -r n; do printf 'add_main=%s\n' "$n"; done
 		[ -z "$GUESSED" ] || printf 'group_guessed=1\n'
 		[ -z "$TRUSTED" ] || printf 'trusted=%s\n' "$TRUSTED"
 		[ -z "$ADD_TRUSTED" ] || printf '%s' "$ADD_TRUSTED" | while IFS= read -r n; do printf 'trusted_add=%s\n' "$n"; done
@@ -986,7 +1049,8 @@ abort_wt() {
 
 # What check tells about folder trust, read-only (the same walk as seed_trust, with the helper's --check): trusted, untrusted
 # (run would grant it, or refuse; an answer the helper cannot give counts as not trusted, as for run), or unknown (no helper
-# or no state file). $1 the folder; $2 exact: that folder itself, never its repository's top (an --add-dir, see seed_add_trust)
+# or no state file). $1 the folder; $2 exact: the folder as it is (an --add-dir: a subfolder of a repository, not its top, see
+# seed_add_trust), walked up by trust_up from there, where --dir's folder is its repository's top
 trust_state() {
 	local d out project repo=''
 	if [ -n "${2:-}" ]; then
@@ -1080,7 +1144,7 @@ check_report() {
 run() {
 	local pair='' group='' dir='' name='' prompt='' wt=yes here='' report=${CLAUDE_CODE_BRIDGE_SESSION_ID:-} n chrome='' reported=''
 	local model='' top_prefix title='' have_title='' via='' mgr='' settings='' settings_sha='' adddirs='' addraw='' addshow='' d
-	GUESSED='' ADD_TRUSTED='' ADD_TRUST_STATE=''
+	GUESSED='' ADD_TRUSTED='' ADD_MAINS='' ADD_TRUST_STATE=''
 	MODE=auto VIA=''
 	refuse_nested ''
 	while [ $# -gt 0 ]; do
@@ -1276,7 +1340,7 @@ EOF4
 		# the session's folder and the pinned posture file come before the trust grant: a refusal here leaves no grant behind
 		mkdir -m 700 "$sdir" || die "cannot create $sdir"
 		pin_settings || { prc=$?; rm -rf -- "$sdir"; exit "$prc"; }
-		seed_trust "$project" '' "$real" "$repo" || { rm -rf -- "$sdir"; die "refused: $TRUST_WHY"; }
+		INTENT=dir seed_trust "$project" '' "$real" "$repo" || { rm -rf -- "$sdir"; die "refused: $TRUST_WHY"; }
 		write_meta # the grant is on record at once: a run killed from here on leaves a session reap takes it back from
 		seed_add_trust "$pair" || {
 			[ -z "$TRUSTED" ] || forget_trust "$pair" "$TRUSTED" --revoke "$SESSION"
