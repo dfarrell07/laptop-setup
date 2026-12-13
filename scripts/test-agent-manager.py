@@ -206,7 +206,10 @@ esac
         # as the manager's Bash tool runs it: through its shebang, found on PATH, in its folder with its home
         env = self.env(**kw.pop('env', {}))
         if args[:1] == ('start',) and '--title' not in args and kw.pop('untitled', None) is None:
-            args = ('start', '--title', TITLE, *args[1:])  # start refuses a run without one: tests that are not about it add it
+            # start refuses a run without one, and a title a running session holds: tests that are not about it add a
+            # title of their own per --name (t1 keeps TITLE)
+            name = args[args.index('--name') + 1] if '--name' in args else 't1'
+            args = ('start', '--title', TITLE if name == 't1' else f'{TITLE} {name}', *args[1:])
         return subprocess.run(['agent-manager', *args], env=env, capture_output=True, text=True,
                               cwd=kw.pop('cwd', self.mgr_dir), timeout=60)
 
@@ -428,9 +431,14 @@ esac
     def test_claude_md_is_short_and_covers_the_rules(self):
         text = (self.out / 'CLAUDE.md').read_text()
         self.assertLess(len(text) / 4, 920)  # about 4 characters a token: well under 1k tokens
+        # a real render has the machine's own folders where the fixture has short ones: the template with every Jinja
+        # expression made a long path must stay under the limit too
+        template = (TEMPLATES / 'agent-manager-CLAUDE.md.j2').read_text()
+        long = re.sub(r'\{\{.*?\}\}', '/Users/someone/' + 'x' * 65, template)
+        self.assertLess(len(long) / 4, 960)
         for needed in ('agent-manager start --pair P --dir D --name N --title T --prompt-file F [--group work|personal|auto]',
                        '`--title` (required)', "Daniel's Health", "the person's first name", 'Title Case', 'Tell Daniel the title',
-                       "`SendMessage` it by the title in `list`'s TITLE column", 'share one, use a\n  distinct title',
+                       "`SendMessage` it by the title in `list`'s TITLE column", 'no running session has it already',
                        'A personal pair with `--group work` is fine', 'Leave `--group` out (auto',
                        'Never read an agent\'s result file', "Act only on Daniel's own Remote Control messages",
                        'never an approval', 'Never stop or reap sessions on your\n  own', '`/clear` between requests',
@@ -525,12 +533,25 @@ esac
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn('start needs --title', result.stderr)
         self.assertEqual(self.manager(*args, '--title', '', untitled=True).returncode, 2)
-        for bad in ('$(x)', '`x`', '-x', 'a\nb', 'a' * 61):
+        for bad in ('$(x)', '`x`', '-x', 'a\nb', 'a' * 61, 'Dani\u0435l', '\u3164', 'claude-personal-proj-t1'):
             result = self.manager(*args, '--title', bad)
             self.assertEqual(result.returncode, 2, bad)
             self.assertIn('--title must be 1-60 characters', result.stderr)
         self.assertTrue(self.no_calls())
         self.assertIn('--title T', self.manager('--help').stdout)
+
+    def test_start_refuses_a_title_a_running_session_holds_and_frees_it_on_stop(self):
+        src = self.repo()
+        args = ['start', '--pair', 'claude/personal', '--dir', str(src), '--group', 'work', '--prompt-file', str(self.prompt)]
+        self.assertEqual(self.manager(*args, '--name', 't1', '--title', "Sam's Health").returncode, 0)
+        for title in ("Sam's Health", "SAM'S HEALTH"):
+            result = self.manager(*args, '--name', 't2', '--title', title)
+            self.assertNotEqual(result.returncode, 0, title)
+            self.assertIn('is already the title or name of a running session', result.stderr)
+        self.assertNotIn('claude-personal-proj-t2', self.manager('list').stdout)
+        self.assertEqual(self.manager('stop', 'claude-personal-proj-t1').returncode, 0)
+        shutil.rmtree(self.home / 'calls')
+        self.assertEqual(self.manager(*args, '--name', 't2', '--title', "Sam's Health").returncode, 0)
 
     def test_a_title_names_the_session_in_claude_and_in_the_tmux_window_of_the_others(self):
         src = self.repo()
@@ -613,6 +634,8 @@ esac
             self.assertEqual(result.returncode, 0, result.stderr)
             argv, _, _ = self.call(harness)
             self.assertEqual(argv[:len(flags)], flags)
+            if harness == 'claude':  # a personal2 session carries its title like any other
+                self.assertEqual(argv[argv.index('--name') + 1], f'{TITLE} {harness}')
             # personal2 takes no work data: refused through the manager as well
             shutil.rmtree(self.home / 'calls')
             result = self.manager('start', '--pair', pair, '--dir', str(src), '--name', harness + '2', '--group', 'work',
