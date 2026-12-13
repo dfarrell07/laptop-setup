@@ -267,17 +267,21 @@ the process runs, so the interval only restarts workers that died.
   person's account. Lasting refusals end all workers and write now plus 60 minutes to
   `~/.local/state/delegate/lapse-burner.next`, an epoch time until which every start exits quietly: `not started: not in
   a lapse (...)`, every other `not started: shared: ...` (owner active, share used up, no complete weekly reading, a
-  weekly window about to reset), `logged out` and `not set up`, `shared lapse: <model week> does not lapse and is N%
-  used`, any exit 3 (quota spent, no usable target), any exit 2 (a delegate too old for `--lapse-only`, or its own
-  refusals), exit 127 (the `delegate` wrapper is missing) and any other `not started:`. A `shared lapse` refusal that
-  clears by itself (a full 5-hour window, "keeping 5% left"): the worker waits 5 minutes. `busy with another delegated
-  run` and a failure of a run or its wait (a started run that failed) retry after 60 to 120 seconds (random), with no
-  global backoff. After a busy refusal all workers wait out one common nap (60 to 120 seconds; 3 to 5 minutes with more
-  than one worker), and their `delegate run` calls never overlap, so idle workers do not each read the account on their
-  own naps. Refusals that the supervisor reports through `delegate wait` (`FAIL ...: busy ...`, `FAIL ...: not
-  started: ...`) are classified the same way and give their prompt back like a refusal from `delegate run`; a run that
-  started and failed does not. The process ends after 6 hours so a fresh start reads everything again. The script has
-  no schedule check: `--lapse-only` leaves that to delegate.
+  weekly window about to reset), `not started: logged out` and `not set up`, `shared lapse: <model week> does not lapse
+  and is N% used`, any exit 3 (quota spent, no usable target), any exit 2 (a delegate too old for `--lapse-only`, or its
+  own refusals), exit 127 (the `delegate` wrapper is missing) and any other `not started:`, so a read of the account
+  that fails once, even for a transient reason, also costs an hour. A started run that fails for a lasting local reason
+  (`local install fault`, `claude is not installed`, `quota is spent`, `unsupported:`) ends the burner the same way. A
+  `shared lapse` refusal that clears by itself (a full 5-hour window, "keeping 5% left"): the worker waits 5 minutes.
+  `busy with another delegated run` and a failure of a run or its wait (a started run that failed, a `delegate run` that
+  cannot start or times out) retry after 60 to 120 seconds (random), with no backoff until the third such failure in a
+  row with no finished review between (counted over all workers): then the burner backs off an hour too. After a busy
+  refusal all workers wait out one common nap (60 to 120 seconds; 3 to 5 minutes with more than one worker), and their
+  `delegate run` calls never overlap, so idle workers do not each read the account on their own naps. Refusals that the
+  supervisor reports through `delegate wait` (`FAIL ...: busy ...`, `FAIL ...: not started: ...`) are classified the same
+  way and give their prompt back like a refusal from `delegate run`; a run that started and failed does not.
+  The process ends after 6 hours so a fresh start reads everything again. The script has no schedule check:
+  `--lapse-only` leaves that to delegate.
 - The run is `delegate run --group personal --kind audit --target claude:personal2 --lapse-only --prompt-file F`
   (read-only; not `--group auto`, which only guesses from the working directory, and launchd starts jobs in `/`) and
   `delegate wait` (up to 35 minutes). `--lapse-only` needs delegate 0.38.3 or later: it starts the run only when a fresh

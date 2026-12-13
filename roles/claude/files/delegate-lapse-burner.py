@@ -23,8 +23,10 @@ interval only restarts workers that died.
 4. Failures, by the texts delegate prints (see classify): every lasting refusal (`not started: not in a lapse`,
    `not started: shared: ...`, logged out, not set up, `does not lapse`, exit 2, 3 or 127, any other `not started:`) ends
    all workers and writes a 60-minute backoff (lapse-burner.next), so another person's account is not read again at
-   once. `shared lapse ... keeping N% left` (a full 5-hour window) waits 5 minutes. Busy and a failed run or wait sleep
-   60 to 120 seconds (random) and retry, with no global backoff; after a busy refusal all workers wait out one
+   once; so do a started run that fails for a lasting local reason (`local install fault`, `is not installed`,
+   `quota is spent`, `unsupported:`) and the third failed run or wait in a row with no finished review between.
+   `shared lapse ... keeping N% left` (a full 5-hour window) waits 5 minutes. Busy and a failed run or wait sleep
+   60 to 120 seconds (random) and retry; after a busy refusal all workers wait out one
    common nap (3 to 5 minutes with more than one worker) and their `delegate run` calls never overlap, so idle workers
    do not each read the account on their own. A start refused through `delegate wait` gives its
    prompt back like one refused by `delegate run`. The process ends after 6 hours so a fresh start reads everything
@@ -67,8 +69,14 @@ MAX_LIFETIME = 6 * 60 * 60  # one process lifetime; a later start reads everythi
 LOG_QUIET_SECONDS = 10 * 60  # one log line per worker and reason in this time
 STOP_CODES = (2, 3, 127)  # delegate's die() default and usage errors, its exit-3 refusals, a wrapper that is not there
 # delegate-cli:1028 `not started: not in a lapse (...)`; budget.py:383 `shared lapse: X does not lapse and is N% used`;
-# budget.py:372-403 `shared: ...` after `not started: `; delegate-cli:1032 `can't run here: logged out` or `not set up`
-STOP_TEXT = re.compile(r'not in a lapse|does not lapse|not started: shared:|logged out|not set up', re.I)
+# budget.py:372-403 `shared: ...` after `not started: `. A started run that fails for a lasting local reason comes back through
+# `delegate wait` as `FAIL <t>: local install fault: ...` (delegate.sh:78), `FAIL <t>: claude is not installed (not on PATH)`
+# (:140), `FAIL <t>: its monthly quota is spent: ...` (:156, :419) or `unsupported: <t> (...)` (:76). A logged-out or
+# not-set-up account is `not started: logged out` / `not started: not set up (...)` (budget.py:936, 1068): the
+# `not started:` fallback in classify takes it.
+STOP_TEXT = re.compile(r'not in a lapse|does not lapse|not started: shared:|local install fault|is not installed|'
+                       r'quota is spent|unsupported:', re.I)
+RETRIES_BEFORE_BACKOFF = 3  # failed runs in a row, with no finished review between, that end the process and back off
 USAGE_ERROR = re.compile(r'usage:|unrecognized arguments|unknown (option|argument)|invalid choice', re.I)
 RUN_TIMEOUT = 120  # `delegate run` starts in the background and prints the run directory at once
 WAIT_SECONDS = 35 * 60  # delegate caps a run at 30 minutes
@@ -170,12 +178,14 @@ def classify(text, rc=None):
     """What to do after a failure with this text, by what delegate prints (skills/delegate/scripts, delegate-cli and
     budget.py; the tests quote each line):
     STOP: a lasting refusal; back off an hour and end every worker. Outside a lapse every blocked reading is
-      `not started: shared: ...`, a verdict `logged out` or `not set up`, or exit 3; also `not in a lapse (...)`,
+      `not started: shared: ...`, `not started: logged out` or `not set up`, or exit 3; also `not in a lapse (...)`,
       `shared lapse: <model week> does not lapse and is N% used`, a delegate too old to know --lapse-only or another
-      of its `die()` refusals (exit 2), a missing delegate wrapper (exit 127) and any other `not started:`.
+      of its `die()` refusals (exit 2), a missing delegate wrapper (exit 127), any other `not started:` and a started
+      run that failed for a lasting local reason (`local install fault`, `is not installed`, `quota is spent`,
+      `unsupported:`).
     BUSY: `busy with another delegated run`: the workers share one nap.
     LAPSE: `shared lapse: ... keeping N% left` (a full 5-hour window, which clears by itself): wait 5 minutes.
-    RETRY: a run or wait failure: wait 60 to 120 seconds."""
+    RETRY: a run or wait failure: wait 60 to 120 seconds; the third in a row (no finished review between) is a STOP."""
     if rc in STOP_CODES or USAGE_ERROR.search(text) or STOP_TEXT.search(text):
         return STOP
     if 'busy with another' in text:
@@ -289,6 +299,7 @@ class Burner:
         self.inflight = {}  # worker -> (prompt name, run directory) while `delegate wait` runs
         self.busy_until = 0.0  # monotonic time before which no idle worker starts again after a busy refusal
         self.attempts = 0
+        self.retries = 0  # RETRY outcomes since the last finished review, over all workers
         self.quiet = {}
         self.began = time.monotonic()
         self.lifetime = env_number('LAPSE_BURNER_MAX_SECONDS', MAX_LIFETIME)
@@ -331,8 +342,17 @@ class Burner:
         if action == STOP:
             note(self.state, 'w%d %s' % (worker, text))  # always logged: it ends the process
             back_off(self.state)
-        else:
-            self.say(worker, detail, text)
+            return action
+        if action == RETRY:
+            with self.guard:
+                self.retries += 1
+                repeated = self.retries >= RETRIES_BEFORE_BACKOFF
+            if repeated:  # every attempt makes delegate read the other person's account: not 30 to 60 times an hour
+                note(self.state, 'w%d %s' % (worker, text))
+                note(self.state, 'w%d %d failures in a row: backing off an hour' % (worker, RETRIES_BEFORE_BACKOFF))
+                back_off(self.state)
+                return STOP
+        self.say(worker, detail, text)
         return action
 
     def nap(self, action):
@@ -389,16 +409,21 @@ class Burner:
                 failure = line.strip()
         if failure or not result or rc != 0:
             reason = failure or err or out or 'rc=%s' % rc
-            if 'busy with another' in str(reason) or 'not started:' in str(reason):
-                self.unclaim(index)  # the supervisor refused the start (delegate-cli:1553-1565): the prompt never ran
+            if re.search(r'busy with another|not started:|run stopped before it started', str(reason)):
+                self.unclaim(index)  # the supervisor refused the start (delegate-cli:1553-1565, 1576): the prompt never ran
             return self.failed(worker, 'run %s %s' % (name, one_line(reason)), str(reason), rc)
         append(os.path.join(self.state, 'lapse-burner-results.log'), '%s | %s | %s' % (stamp(), name, result))
+        with self.guard:
+            self.retries = 0
         return OK
 
-    def log_inflight(self, why):
-        """One log line for each run still being waited for when the burner ends: delegate's own supervisor, in its own
-        session, finishes it and the review lands in the run directory, but no result line would name it."""
+    def log_inflight(self, why, only=None):
+        """One log line for each run still being waited for when the burner ends (only: this worker's run, when the other
+        workers go on waiting and log their own result): delegate's own supervisor, in its own session, finishes it and
+        the review lands in the run directory, but no result line would name it."""
         for worker, (name, rundir) in sorted(self.inflight.items()):
+            if only is not None and worker != only:
+                continue
             note(self.state, 'w%d run %s was still running when the burner ended (%s): %s' % (worker, name, why, rundir))
 
     def work(self, worker):
@@ -417,7 +442,7 @@ class Burner:
             self.stop.set()
             try:
                 note(self.state, 'error: %s: %s' % (type(err).__name__, one_line(err)))
-                self.log_inflight('error')
+                self.log_inflight('error', only=worker)
             except Exception:  # noqa: BLE001
                 print('delegate-lapse-burner: %s' % one_line(err), file=sys.stderr)
 
