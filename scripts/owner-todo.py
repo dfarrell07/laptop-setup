@@ -100,7 +100,7 @@ def evidence_for(chunk, bad, root, key):
             parts.append(f'no complete apply with {label} here yet' if done is None
                          else f"the last apply with {label} did not finish or the commit is unknown (since {done['time'][:10]})")
         else:
-            names = chunk.get('shared_files') or []
+            names = (chunk.get('shared_files') or {}).get(label) or []
             shown = ', '.join(names[:3]) + (f' and {len(names) - 3} more' if len(names) > 3 else '')
             parts.append(f"{'only shared files changed' + (f' ({shown})' if shown else '') if why == 'shared' else 'changed'}"
                          f" since the apply with {label} on {done['time'][:10]} ({done['sha'][:7]})"
@@ -125,9 +125,9 @@ def chunk_items(state, catalog, enabled, rollout, covered=()):
         if rollout.checks_are_full(entry) and passing:
             continue  # the checks cover every root and key task, and they pass: done, whatever the stamp says
         root_why, key_why = chunk.get('root_why'), chunk.get('key_why')
-        if passing and root_why in (None, 'shared', 'config') and key_why in (None, 'shared', 'config'):
-            # only a file every chunk shares or config.yml changed (never one of the chunk's own: that is 'owned'), and the checks pass
-            root_why = key_why = None
+        if passing and root_why in (None, 'shared') and key_why in (None, 'shared'):
+            root_why = key_why = None  # only a file every chunk shares changed, and the chunk's own checks pass
+            # a 'config' reason is cleared only by full checks (above): partial ones cannot see what a new setting would change
         # make apply asks for the password on any root chunk, also when only its secret step is left
         root = root_capable and bool(root_why or key_why or bad)
         key = key_capable and bool(key_why or (bad and not root_capable))

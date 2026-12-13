@@ -848,7 +848,7 @@ def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick,
         pending = False
         secret_pending = False
         root_why = key_why = None
-        shared_names = []
+        shared_names = {'root': [], 'key': []}
         checked_at = now
         if name in na:
             state, evidence, command = 'N/A', 'Linux-only chunk', ''
@@ -885,11 +885,10 @@ def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick,
             secret_pending = key_why is not None
             if secret_pending:
                 evidence += '. secret tasks pending (applied with NOKEY=1)'
-            for why, field in ((root_why, 'last_root_success'), (key_why, 'last_key_success')):
+            for part, why, field in (('root', root_why, 'last_root_success'), ('key', key_why, 'last_key_success')):
                 done = capability_success(stamp, field) if why == 'shared' else None
-                if done:
-                    shared_names = shared_files(root, done['sha'], common)
-                    break
+                if done:  # per part: the root and key applies can sit at different commits
+                    shared_names[part] = shared_files(root, done['sha'], common)
         rows.append(dict(name=name, state=state, evidence=evidence, next=command, checked_at=checked_at,
                          stamp=stamp, checks=checks, inferred=(state == 'APPLIED' and not (stamp and stamp.get('last_success'))), root_pending=pending, secret_pending=secret_pending,
                          root_why=root_why, key_why=key_why, shared_files=shared_names))

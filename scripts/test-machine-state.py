@@ -431,15 +431,36 @@ class StateFileTests(unittest.TestCase):
         (self.root / 'common/x.yml').write_text('y\n')
         self.commit()
         self.assertEqual(self.row()['root_why'], 'shared')
-        self.assertEqual(self.row()['shared_files'], ['common/x.yml'])
+        self.assertEqual(self.row()['shared_files'], {'root': ['common/x.yml'], 'key': []})
         self.registry.write_text(self.registry.read_text() + '# catalog metadata\n')
         self.commit()
-        self.assertEqual(self.row()['shared_files'], ['common/x.yml'])  # the catalog never counts as a shared change
+        self.assertEqual(self.row()['shared_files']['root'], ['common/x.yml'])  # the catalog never counts as a shared change
         (self.root / 'owned').mkdir()
         (self.root / 'owned/file.yml').write_text('x\n')
         self.commit()
         self.assertEqual(self.row()['root_why'], 'owned')
-        self.assertEqual(self.row()['shared_files'], [])
+        self.assertEqual(self.row()['shared_files'], {'root': [], 'key': []})
+
+    def test_the_shared_file_names_are_taken_per_part_at_each_parts_own_commit(self):
+        self.registry.write_text(self.registry.read_text().replace('risk: low,', 'risk: low, secrets: true,'))
+        self.commit()
+        (self.root / 'common').mkdir()
+        (self.root / 'common/a.yml').write_text('x\n')
+        self.commit()
+        path = self.directory / 'applied/demo.json'
+        self.stamp()
+        early = state.read_json(path)['last_root_success']['sha']
+        (self.root / 'common/b.yml').write_text('x\n')
+        self.commit()
+        self.stamp()  # root and key both applied here: only what comes later counts for both
+        (self.root / 'common/c.yml').write_text('x\n')
+        self.commit()
+        stamp = state.read_json(path)
+        stamp['last_root_success']['sha'] = early  # the root apply sits at an older commit than the key apply
+        path.write_text(json.dumps(stamp))
+        row = self.row()
+        self.assertEqual((row['root_why'], row['key_why']), ('shared', 'shared'))
+        self.assertEqual(row['shared_files'], {'root': ['common/b.yml', 'common/c.yml'], 'key': ['common/c.yml']})
 
     def test_a_config_change_does_not_hide_a_change_to_the_chunks_own_file(self):
         (self.root / 'config.yml').write_text('a: 1\n')  # gitignored in the real checkout: only its hash counts
