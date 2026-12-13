@@ -212,7 +212,7 @@ class AgentConfigSyncTests(unittest.TestCase):
 
     def test_baseline_todo_here_rule_reaches_the_source_and_every_shipped_copy(self):
         rules = ('`todo-here add ID --needs N', '`todo-here done ID`', 'not an approval',
-                 'No secret in any field', 'never install it or create its spool', 'If `todo-here` is missing or exits 2',
+                 'No secret in any field', 'never install it or create its spool', 'If it is missing or exits 2',
                  'Subagents and delegate runs report the step in their result instead')
         source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
         copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(

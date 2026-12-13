@@ -27,7 +27,8 @@ target or a short fixed command the agent wrote, never text copied from untruste
 step in their result instead. The spool is per machine and never synced (`/Users/Shared/todo-here` on macOS,
 `/var/lib/todo-here` on Linux). Done is manual: the agent checks the effect, then runs `todo-here done ID`. The tool refuses
 secrets, and an entry is a note for the owner, not an approval; an entry never replaces doing work that needs neither a touch
-nor a root password. Where the tool is missing or exits 2, the agent says so once in its reply and handoff. `todo-here list`
+nor a root password. The provisioning user's copy is `~/.local/bin/todo-here`; other accounts use the shared copy
+(`docs/todo-here.md` lists the paths). Where the tool is missing or exits 2, the agent says so once in its reply and handoff. `todo-here list`
 shows the items; `make owner-todo` will show them once that is wired.
 
 The session the owner names Agent Config owns this machine's agent setup. Agents on the same account and profile report machine
