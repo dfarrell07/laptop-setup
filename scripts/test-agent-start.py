@@ -2036,6 +2036,340 @@ class AgentStartTrust(AgentStartBase):
         self.assertIn(f'warning: trust of {data} was not taken back', out)
 
 
+@unittest.skipUnless(TMUX, 'tmux not installed')
+class AgentStartFleet(AgentStartBase):
+    """check, --via fleet, the reap exemption, the exit codes and the kept-worktree line (what the fleet reconciler needs)."""
+
+    @classmethod
+    def setUpClass(cls):  # run-tests.py keeps a class with its own setUpClass in one process
+        super().setUpClass()
+
+    def tree(self, root):
+        """Every path under root and the bytes of each regular file; None where there is no such directory."""
+        if not root.exists():
+            return None
+        return sorted((str(p.relative_to(root)), p.read_bytes() if p.is_file() else None) for p in root.rglob('*'))
+
+    def check_run(self, *args, **kw):
+        """check with the arguments of a run (the leading 'run' of run_args dropped)."""
+        assert args[0] == 'run', args
+        return self.start('check', *args[1:], **kw)
+
+    def delegate_says(self, body):
+        delegate = self.bin / 'delegate'
+        delegate.write_text(f'#!/bin/sh\n[ "$1 $2 $3" = "group --strict --dir" ] || exit 2\n{body}\n')
+        delegate.chmod(0o755)
+
+    # --- check ---
+
+    def test_check_prints_one_line_and_leaves_nothing_behind(self):
+        src = self.repo()
+        scratch = self.work / 'scratch'
+        scratch.mkdir()
+        state = self.trust_state()
+        trust_before = state.read_text()
+        self.delegate_says('echo personal')
+        agent_tmp = self.out / 'agent tmp'
+        shutil.rmtree(agent_tmp, ignore_errors=True)
+        for group, extra, where in (('work', [], self.dir), ('auto', [], self.dir), ('work', [], src),
+                                    ('work', ['--here'], src), ('work', ['--no-worktree'], src),
+                                    ('work', ['--mode', 'plan', '--model', 'opus'], src)):
+            result = self.check_run(*self.run_args(group=group, dir=where, extra=extra), TMPDIR=str(scratch))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            mode = 'plan' if '--mode' in extra else 'auto'
+            resolved = 'personal' if group == 'auto' else group
+            self.assertEqual(result.stdout, f'ok pair=claude/personal group={resolved} mode={mode} trust=untrusted '
+                             'unchecked=cap,lock,name,worktree\n')
+            self.assertEqual(result.stderr, '')
+        # nothing was made anywhere: no state directory or lock, no worktree, no temp file, no tmux server, no harness
+        self.assertFalse(self.state().exists())
+        self.assertFalse(agent_tmp.exists())
+        self.assertEqual(list(scratch.iterdir()), [])
+        self.assertFalse((self.home / 'calls').exists())
+        self.assertFalse((self.home / 'tmux-argv').exists())
+        self.assertFalse((self.home / 'systemd-run.log').exists())
+        self.assertEqual(state.read_text(), trust_before)
+        listed = subprocess.run(['git', '-C', str(src), 'worktree', 'list'], capture_output=True, text=True, check=True)
+        self.assertEqual(len(listed.stdout.splitlines()), 1, listed.stdout)
+        # where a state directory exists already, it is left exactly as it was (no lock file made either)
+        self.started(name='other')
+        before = self.tree(self.state())
+        self.assertEqual(self.check_run(*self.run_args(dir=src)).returncode, 0)
+        self.assertEqual(self.tree(self.state()), before)
+        self.assertEqual(self.sessions(), ['claude-personal-my_proj-other'])
+
+    def test_check_reports_trust_and_a_guessed_group_and_names_what_it_cannot_see(self):
+        self.assertIn(' trust=unknown ', self.check_run(*self.run_args()).stdout)  # no helper installed
+        state = self.trust_state()
+        self.assertIn(' trust=untrusted ', self.check_run(*self.run_args()).stdout)
+        trusted = {'projects': {str(self.dir): {'hasTrustDialogAccepted': True}}}
+        state.write_text(json.dumps(trusted))
+        self.assertIn(' trust=trusted ', self.check_run(*self.run_args()).stdout)
+        # a folder below a trusted one is covered by it
+        (self.dir / 'below').mkdir()
+        self.assertIn(' trust=trusted ', self.check_run(*self.run_args(dir=self.dir / 'below')).stdout)
+        self.assertEqual(json.loads(state.read_text()), trusted)
+        # a group that only the machine's profile says is personal is flagged
+        self.delegate_says('exit 4')
+        out = self.check_run(*self.run_args(group='auto')).stdout
+        self.assertIn('group=personal mode=auto ', out)
+        self.assertIn(' guessed=1 ', out)
+        # a full cap, a name in use: none of it is seen, and the line says so
+        for n in ('a', 'b'):
+            self.assertEqual(self.start(*self.run_args(name=n), script='agent-start-cap2').returncode, 0)
+        out = self.check_run(*self.run_args(name='a'), script='agent-start-cap2')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(out.stdout.startswith('ok pair=claude/personal '), out.stdout)
+        self.assertTrue(out.stdout.endswith('unchecked=cap,lock,name,worktree\n'), out.stdout)
+
+    def test_check_refuses_what_run_refuses_with_the_same_words_and_code(self):
+        self.machine('personal')
+        long_prompt = self.work / 'long.md'
+        long_prompt.write_text('x' * 100001)
+        dangling = self.work / 'dangling.md'
+        dangling.symlink_to(self.work / 'nowhere.md')
+        base = self.run_args()
+        with_prompt = lambda path: [*base[:-3], '--prompt-file', str(path)]  # noqa: E731
+        manager = {'AGENT_START_CALLER': 'agent-manager'}
+        cases = [
+            ('personal2 on a guessed group', self.run_args('claude/personal2', 'auto'), {}),
+            ('personal2 on work data', self.run_args('claude/personal2', 'work'), {}),
+            ('via fleet with bypass', self.run_args(extra=['--via', 'fleet', '--mode', 'bypass']), {}),
+            ('via fleet with bypass from the manager', self.run_args(extra=['--via', 'fleet', '--mode', 'bypass']), manager),
+            ('via other', self.run_args(extra=['--via', 'other']), {}),
+            ('via manager', self.run_args(extra=['--via', 'manager']), {}),
+            ('long name', self.run_args(name='n' * 41), {}),
+            ('odd name', self.run_args(name='a b'), {}),
+            ('bad pair', self.run_args('claude/team'), {}),
+            ('bad mode', self.run_args(extra=['--mode', 'yolo']), {}),
+            ('bypass', self.run_args(extra=['--mode', 'bypass']), {}),
+            ('bad group', self.run_args(group='team'), {}),
+            ('missing dir', self.run_args(dir=self.work / 'missing'), {}),
+            ('agent home', self.run_args(dir=self.out / 'homes/codex personal'), {}),
+            ('claude work on personal data', self.run_args('claude/work', 'personal'), {}),
+            ('chrome for another pair', self.run_args('codex/personal', extra=['--chrome']), {}),
+            ('chrome from the manager', self.run_args(extra=['--chrome']), manager),
+            ('model for another pair', self.run_args('codex/personal', extra=['--model', 'opus']), {}),
+            ('missing option', base[:-2], {}),
+            ('unknown option', self.run_args(extra=['--allow-bypass']), {}),
+            ('long prompt', with_prompt(long_prompt), {}),
+            ('dangling prompt', with_prompt(dangling), {}),
+        ]
+        self.delegate_says('exit 4')
+        checked = [self.start('check', *args[1:], **env) for _, args, env in cases]
+        # check made nothing, where a run that refuses late (after it has made the state directory) does
+        self.assertFalse(self.state().exists())
+        self.assertFalse((self.home / 'calls').exists())
+        for (what, args, env), check in zip(cases, checked):
+            ran = self.start(*args, **env)
+            self.assertNotEqual(ran.returncode, 0, what)
+            self.assertNotEqual(ran.stderr, '', what)
+            self.assertEqual((check.returncode, check.stderr, check.stdout),
+                             (ran.returncode, ran.stderr, ran.stdout), what)
+        # delegate saying the folder holds work data, for an explicit personal group
+        self.delegate_says('echo work')
+        args = self.run_args(group='personal')
+        ran, checked = self.start(*args), self.start('check', *args[1:])
+        self.assertIn('delegate group says', ran.stderr)
+        self.assertEqual((checked.returncode, checked.stderr), (ran.returncode, ran.stderr))
+        # no answer at all
+        (self.bin / 'delegate').unlink()
+        args = self.run_args(group='auto')
+        ran, checked = self.start(*args), self.start('check', *args[1:])
+        self.assertIn('delegate group not available', ran.stderr)
+        self.assertEqual((checked.returncode, checked.stderr), (ran.returncode, ran.stderr))
+        self.assertFalse((self.home / 'calls').exists())
+
+    def test_check_with_nothing_to_check_is_a_usage_error_and_the_usage_names_the_new_parts(self):
+        result = self.start('check')
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn('run needs --pair', result.stderr)
+        self.assertFalse(self.state().exists())
+        usage = self.start('--help').stdout
+        for text in ('agent-start check (the same arguments as run)','[--via fleet]', 'kept-worktree: PATH', '4 the session cap is full',
+                     '5 the run lock stayed taken', 'AGENT_START_LOCK_WAIT'):
+            self.assertIn(text, usage)
+
+    # --- --via fleet ---
+
+    def test_via_fleet_is_sealed_in_meta_forces_no_worktree_and_follows_no_manager_rule(self):
+        src = self.repo()
+        self.started(dir=src, extra=['--via', 'fleet'], name='f1')
+        session = 'claude-personal-src-f1'
+        sdir = self.state() / session
+        self.assertIn('\nvia=fleet\n', (sdir / 'meta').read_text())
+        self.assertEqual((sdir / 'meta.sum').read_text(), self.digest(sdir))
+        argv, _, cwd = self.call('claude')
+        self.assertEqual(argv[:2], ['--permission-mode', 'auto'])  # an ordinary session
+        self.assertEqual(cwd, str(self.worktree(session)))  # in the usual new worktree
+        # it does not force a worktree: --no-worktree and --here keep working
+        self.started(dir=src, extra=['--via', 'fleet', '--no-worktree'], name='f2')
+        self.assertEqual(list((self.state() / 'worktrees').glob('claude-personal-src-f2.*')), [])
+        self.assertIn('\nvia=fleet\n', (self.state() / 'claude-personal-src-f2/meta').read_text())
+        self.started(dir=src, extra=['--via', 'fleet', '--here'], name='f3')
+        self.assertIn('\nvia=fleet\n', (self.state() / 'claude-personal-src-f3/meta').read_text())
+        # and a plain folder, no repository at all, is fine: the manager's sessions need one
+        self.started(extra=['--via', 'fleet'], name='f4')
+        self.assertIn('\nvia=fleet\n', (self.state() / 'claude-personal-my_proj-f4/meta').read_text())
+        # a session without it records no via
+        self.start('stop', 'claude-personal-my_proj-f4')
+        self.started(name='f5')
+        self.assertNotIn('via=', (self.state() / 'claude-personal-my_proj-f5/meta').read_text())
+
+    def test_via_takes_only_fleet_and_never_with_bypass(self):
+        for value in ('manager', 'other', 'Fleet', 'fleet,manager'):
+            self.refused(self.start(*self.run_args(extra=['--via', value])), '--via takes only fleet')
+        self.refused(self.start(*self.run_args(extra=['--via'])), '--via')
+        self.refused(self.start(*self.run_args(extra=['--via', 'fleet', '--mode', 'bypass'])),
+                     '--via fleet cannot be combined with --mode bypass')
+        # the manager's marker does not lift that
+        self.refused(self.start(*self.run_args(extra=['--via', 'fleet', '--mode', 'bypass']),
+                                AGENT_START_CALLER='agent-manager'), '--via fleet cannot be combined with --mode bypass')
+
+    def test_a_sessions_via_cannot_be_changed_into_a_bypass_or_anything_else_at_launch(self):
+        self.started(extra=['--via', 'fleet'])
+        sdir = self.state() / S
+        # a changed meta without its digest redone
+        forged = self.forge(S)
+        (forged / 'meta').write_text((forged / 'meta').read_text().replace('via=fleet', 'via=manager'))
+        result = self.start('_launch', str(forged))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('is not a state directory agent-start made', result.stderr)
+        # a digest redone: a via that is neither the manager's nor the fleet's, and fleet's with a bypass mode
+        result = self.start('_launch', str(self.forge(S, via='other')))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('refused: via=other', result.stderr)
+        result = self.start('_launch', str(self.forge(S, mode='bypass')))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--mode bypass is only for agent-manager', result.stderr)
+        self.assertEqual((sdir / 'meta.sum').read_text(), self.digest(sdir))
+
+    def test_a_fleet_session_gets_chrome_by_the_ordinary_rules_and_the_manager_still_does_not(self):
+        self.started(extra=['--via', 'fleet', '--chrome'])
+        self.assertEqual(self.call('claude')[0][:3], ['--permission-mode', 'auto', '--chrome'])
+        # the usual refusals hold, and the manager's marker on a fleet run is still the manager's
+        result = self.start(*self.run_args('codex/personal', extra=['--via', 'fleet', '--chrome'], name='t2'))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--chrome needs --pair claude/personal', result.stderr)
+        # at launch the recorded chrome is checked by the recorded via: fine for fleet, refused for the manager's
+        result = self.start('_launch', str(self.forge(S, chrome='1')))
+        self.assertNotIn('is not for agent-manager', result.stderr)
+        self.assertNotIn('refused at launch', result.stderr)
+        src = self.repo()  # the manager's sessions have a worktree, so the forged one needs one too
+        self.started(dir=src, name='w1', extra=['--via', 'fleet'])
+        result = self.start('_launch', str(self.forge('claude-personal-src-w1', via='manager', mode='bypass', chrome='1')))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('runs only in --mode auto', result.stderr)
+
+    # --- exit codes ---
+
+    def test_a_full_cap_exits_4_and_a_lock_that_stays_taken_exits_5(self):
+        for n in ('a', 'b'):
+            self.assertEqual(self.start(*self.run_args(name=n), script='agent-start-cap2').returncode, 0)
+        result = self.start(*self.run_args(name='c'), script='agent-start-cap2')
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertIn('2 sessions run already', result.stderr)
+        self.assertEqual(self.start(*self.run_args(name='c', extra=['--via', 'fleet']),
+                                    script='agent-start-cap2').returncode, 4)
+        # a refusal that is not the cap keeps 1, and a usage error 2
+        self.assertEqual(self.start(*self.run_args(name='a'), script='agent-start-cap2').returncode, 1)
+        self.assertEqual(self.start(*self.run_args(name='c', dir=self.work / 'missing')).returncode, 1)
+        self.assertEqual(self.start(*self.run_args(name='x y')).returncode, 2)
+        for n in ('a', 'b'):
+            self.start('stop', f'claude-personal-my_proj-{n}')
+        if sys.platform.startswith('linux'):
+            lock = open(self.state() / 'lock.flock', 'a')
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            release = lock.close
+        else:
+            (self.state() / 'lock').symlink_to(str(os.getpid()))
+            release = lambda: (self.state() / 'lock').unlink(missing_ok=True)  # noqa: E731
+        self.addCleanup(release)
+        began = time.monotonic()
+        result = self.start(*self.run_args(name='d'), AGENT_START_LOCK_WAIT='3')
+        self.assertEqual(result.returncode, 5, result.stderr)
+        self.assertGreater(time.monotonic() - began, 2.8)
+        self.assertIn('for 3 s (AGENT_START_LOCK_WAIT)', result.stderr)
+        # clamped to 3 s
+        result = self.start(*self.run_args(name='d'), AGENT_START_LOCK_WAIT='1')
+        self.assertEqual(result.returncode, 5, result.stderr)
+        self.assertIn('for 3 s (AGENT_START_LOCK_WAIT)', result.stderr)
+        self.assertEqual(self.sessions(), [])
+
+    # --- reap and stop ---
+
+    def test_reap_never_takes_a_fleet_session_but_stop_still_does(self):
+        self.started(name='plain')
+        self.started(name='fleet', extra=['--via', 'fleet'])
+        self.started(name='fleet2', extra=['--via', 'fleet'])
+        plain, fleet, fleet2 = (f'claude-personal-my_proj-{n}' for n in ('plain', 'fleet', 'fleet2'))
+        self.tmux('kill-server')  # all three have ended
+        self.assertEqual(self.start('reap', '--dry-run').stdout, f'would reap {plain} (ended)\n')
+        self.assertEqual(self.start('reap', '--ended-only', '--dry-run').stdout, f'would reap {plain} (ended)\n')
+        out = self.start('reap', '--ended-only').stdout
+        self.assertIn(f'reaping {plain} (ended)', out)
+        self.assertNotIn('fleet', out)
+        self.assertFalse((self.state() / plain).exists())
+        for s in (fleet, fleet2):
+            self.assertTrue((self.state() / s).is_dir())
+        self.assertEqual(self.start('reap').stdout, '')
+        self.assertEqual(self.start('reap', '--older-than', '1s').stdout, '')
+        listed = self.start('list').stdout
+        self.assertIn(fleet, listed)
+        self.assertIn(fleet2, listed)
+        # stop still ends it and removes its state
+        self.assertEqual(self.start('stop', fleet).returncode, 0)
+        self.assertFalse((self.state() / fleet).exists())
+        self.assertTrue((self.state() / fleet2).is_dir())
+
+    def test_reap_leaves_an_idle_fleet_session_running_and_takes_an_idle_plain_one(self):
+        self.started(name='plain')
+        self.started(name='fleet', extra=['--via', 'fleet'])
+        time.sleep(2)
+        self.assertRegex(self.start('reap', '--dry-run', '--older-than', '1s').stdout,
+                         r'^would reap claude-personal-my_proj-plain \(idle [^)]+\)\n$')
+        out = self.start('reap', '--older-than', '1s').stdout
+        self.assertIn('reaping claude-personal-my_proj-plain (idle', out)
+        self.assertNotIn('fleet', out)
+        self.assertEqual(self.sessions(), ['claude-personal-my_proj-fleet'])
+        self.assertEqual(self.start('reap', '--dry-run', '--older-than', '1s').stdout, '')
+        self.assertEqual(self.start('stop', 'claude-personal-my_proj-fleet').returncode, 0)
+        self.assertEqual(self.sessions(), [])
+
+    def test_a_session_whose_meta_was_edited_to_say_fleet_is_not_exempt(self):
+        self.started(name='plain')
+        sdir = self.state() / 'claude-personal-my_proj-plain'
+        meta = sdir / 'meta'
+        meta.write_text(meta.read_text() + 'via=fleet\n')  # the digest is not redone
+        self.tmux('kill-server')
+        self.assertEqual(self.start('reap', '--dry-run').stdout, 'would reap claude-personal-my_proj-plain (ended)\n')
+        # with the digest redone the same line is a fleet session's
+        (sdir / 'meta.sum').write_text(self.digest(sdir))
+        self.assertEqual(self.start('reap', '--dry-run').stdout, '')
+
+    def test_stop_prints_a_stable_kept_worktree_line_and_exits_0(self):
+        src = self.repo()
+        names = ('dirty', 'detached', 'clean', 'fleet')
+        for n in names:
+            self.started(dir=src, name=n, extra=['--via', 'fleet'] if n == 'fleet' else [])
+        wts = {n: self.worktree(f'claude-personal-src-{n}') for n in names}
+        (wts['dirty'] / 'new').write_text('x\n')
+        git('commit', '-qm', 'detached work', '--allow-empty', cwd=wts['detached'])
+        (wts['fleet'] / 'new').write_text('x\n')
+        for n in ('dirty', 'detached', 'fleet'):
+            result = self.start('stop', f'claude-personal-src-{n}')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.count('kept-worktree:'), 1, result.stdout)
+            self.assertIn(f'kept-worktree: {wts[n]}\n', result.stdout.splitlines(keepends=True))
+            self.assertIn(f'kept worktree {wts[n]}', result.stdout)  # the sentence is still there
+            self.assertTrue(wts[n].exists())
+        result = self.start('stop', 'claude-personal-src-clean')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('kept-worktree', result.stdout)
+        self.assertIn(f'removed worktree {wts["clean"]}', result.stdout)
+        self.assertFalse(wts['clean'].exists())
+
+
 class SmokeAndFactsTests(unittest.TestCase):
     def test_smoke_check_warns_until_agent_start_runs(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
