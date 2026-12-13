@@ -19,6 +19,7 @@ import shutil
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1790,7 +1791,10 @@ class Snapshot(Signatures):
         self.assertIn('is not a plain file', err)
         mutant = mutate(("        if not stat.S_ISREG(os.fstat(self.fd).st_mode):\n", "        if False:\n"))
         with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', SWARM.ALLOWED_KEY_TYPES):
-            self.assertEqual(self.cli('apply', module=mutant)[0], 0)
+            code, _, err = self.cli('apply', module=mutant)
+        self.assertNotIn('is not a plain file', err)  # without the check the lock is not refused for its kind ...
+        if sys.platform != 'darwin':  # ... and flock on a FIFO works on Linux; macOS refuses it for another reason
+            self.assertEqual(code, 0)
 
     def test_a_failed_signature_write_leaves_no_temporary_file(self):
         for module in (SWARM, mutate(("        if os.path.lexists(tmp):\n            os.unlink(tmp)\n        raise\n    say('wrote",
@@ -2026,7 +2030,7 @@ class RealAgentStart(SwarmBase):
         nobrowser.mkdir(exist_ok=True)
         bin_ = self.tmp / 'bin'
         bin_.mkdir()
-        for name in ('claude', 'codex', 'agy'):
+        for name in ('claude', 'codex', 'agy', *(() if shutil.which('tmux', path='/usr/local/bin:/usr/bin:/bin') else ('tmux',))):  # agent-start check wants tmux
             (bin_ / name).write_text('#!/bin/sh\nexit 0\n')
         (bin_ / 'delegate').write_text('#!/bin/sh\necho "${DELEGATE_SAYS:-personal}"\n')
         for f in bin_.iterdir():
@@ -2365,13 +2369,13 @@ class Role(unittest.TestCase):
             self.assertEqual(check.returncode, 0, check.stdout)
 
     def test_the_script_runs_on_its_own_and_reports_usage(self):
-        run = subprocess.run([shutil.which('python3'), '-I', str(SCRIPT), '--help'], capture_output=True, text=True)
+        run = subprocess.run([sys.executable, '-I', str(SCRIPT), '--help'], capture_output=True, text=True)  # PyYAML lives in the venv
         self.assertEqual(run.returncode, 0, run.stderr)
         for word in ('validate', 'plan', 'sign', 'verify', 'apply', 'status', 'results'):
             self.assertIn(word, run.stdout)
         for word in ('reconcile', 'accept', ' run ', ' stop '):
             self.assertNotIn(word, run.stdout)
-        self.assertEqual(subprocess.run([shutil.which('python3'), '-I', str(SCRIPT)], capture_output=True).returncode, 2)
+        self.assertEqual(subprocess.run([sys.executable, '-I', str(SCRIPT)], capture_output=True).returncode, 2)
 
 
 if __name__ == '__main__':

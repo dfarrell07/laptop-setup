@@ -632,7 +632,9 @@ class AgentGettyTests(unittest.TestCase):
         self.addCleanup(self.reap, claude)
         self.addCleanup(self.stop_server, env, 'claude-personal')
         self.assertTrue(wait_for(lambda: daemon_log.exists() and 'not logged in' in daemon_log.read_text()))
-        self.assertEqual(Path(f'{log}.umask').read_text().split(), ['0022'])  # the daemon's umask: the case under test
+        umask_file = Path(f'{log}.umask')
+        self.assertTrue(wait_for(lambda: umask_file.exists() and umask_file.read_text().strip()))  # written by the fake, not before
+        self.assertEqual(umask_file.read_text().split(), ['0022'])  # the daemon's umask: the case under test
         self.assertEqual(daemon_log.stat().st_mode & 0o777, 0o600)
 
     # what codex remote-control 0.173 prints when it cannot connect, an API-key sign-in and a network outage alike
