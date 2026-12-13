@@ -1166,6 +1166,50 @@ class RenderedConfigTests(unittest.TestCase):
                     self.assertNotIn('"name":"mic"', update)
                 json.loads(update)  # still a valid i3bar array
 
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
+    def test_bar_shows_the_owner_todo_count_first(self):
+        """OWNER N in yellow from ~/.cache/laptop-setup/owner-count ("N <epoch> U"), OWNER ? at 0 with U unchecked,
+        dimmed after 6 h, no field at 0, absent or garbled; the first field, as on the macOS bar."""
+        defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
+        yellow, idle = (defaults[k] for k in ('desktop_alacritty_color_normal_yellow', 'desktop_bar_inactive_ws_text'))
+        now = int(time.time())
+        with tempfile.TemporaryDirectory() as name:
+            stubs = Path(name)
+
+            def stub(command, body):
+                (stubs / command).write_text('#!/bin/sh\n' + body + '\n')
+                (stubs / command).chmod(0o755)
+            stub('i3status', 'printf \'{"version":1}\\n[\\n[{"name":"volume","full_text":"VOL 40%%"},'
+                             '{"name":"wireless","full_text":"WIFI"}]\\n\'')
+            for quiet in ['nmcli', 'tailscale', 'rpm', 'podman', 'ps', 'wpctl']:
+                stub(quiet, 'exit 1')
+            script = stubs / 'bar-status'
+            script.write_text(self.read('bar_status'))
+            count = stubs / 'owner-count'
+
+            def run(text):
+                if text is None:
+                    count.unlink(missing_ok=True)
+                else:
+                    count.write_text(text)
+                result = subprocess.run(['bash', str(script)], capture_output=True, text=True, timeout=30,
+                                        env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name,
+                                                 BAR_OWNER_COUNT=str(count)))
+                blocks = json.loads(result.stdout.splitlines()[-1])
+                return blocks[0] if blocks[0]['name'] == 'owner' else None
+            todo = run(f'4 {now - 60} 1\n')
+            self.assertEqual((todo['full_text'], todo['color']), ('OWNER 4', yellow))
+            todo = run(f'2 {now - 7 * 3600} 0\n')  # no refresh for 7 h: still shown, dimmed
+            self.assertEqual((todo['full_text'], todo['color']), ('OWNER 2', idle))
+            self.assertEqual(run(f'3 {now}\n')['color'], yellow)  # the older two-field form
+            todo = run(f'0 {now} 2\n')  # nothing listed, but two checks could not tell
+            self.assertEqual((todo['full_text'], todo['color']), ('OWNER ?', yellow))
+            for text in ('1 junk\n', f'1 0{now}\n'):  # an unreadable time counts as old
+                self.assertEqual(run(text)['color'], idle)
+            for text in (f'0 {now}\n', f'0 {now} 0\n', f'0 {now} x\n', f'08 {now}\n', f'1234567 {now}\n', None, 'x y\n', ''):
+                with self.subTest(text=text):
+                    self.assertIsNone(run(text))
+
     def test_i3status_uses_the_palette_and_ends_with_the_clocks(self):
         conf = self.read('i3status_clocks')
         defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
