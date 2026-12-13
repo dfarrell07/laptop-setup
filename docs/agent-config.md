@@ -260,7 +260,7 @@ minutes (`_claude_lapse_burner_minutes`; `roles/claude/tasks/delegate_lapse_burn
   reading of the account says `shared lapse`, otherwise exits 1 with `not started: not in a lapse (...)`. The script
   never runs without it; an older delegate fails with a usage error, which is logged and backs off an hour. The run directory
   is the first line `delegate run` prints. F is the next of the `*.txt` files in `~/.local/share/delegate-lapse-prompts/`
-  (`roles/claude/files/lapse-prompts/`: reviews of open PRs, recent merges, test gaps, doc drift, security claims, scripts
+  (`roles/claude/files/lapse-prompts/`: recent merges, test gaps, doc drift, security claims, scripts
   and roles of laptop-setup and claude-skills); the index is `lapse-burner.index`, it wraps, and a refusal does not advance
   it.
 - Results stay in delegate's run directory. `~/.local/state/delegate/lapse-burner-results.log` gets one line
