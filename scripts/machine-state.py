@@ -486,10 +486,18 @@ def changed_since(root, sha, specs):
     return any(out.split('\0'))
 
 
-def pending_part(root, config_sha, entry, stamp, field, wanted):
+def common_claims(catalog):
+    """Catalog `paths` entries that most chunks list (pre-flight, vars.yml, common task files): every chunk depends on
+    them, so a change there is a shared change, not a change to the chunk that happens to list it."""
+    counts = Counter(path for entry in catalog.values() for path in dict.fromkeys(entry.get('paths', [])))
+    return frozenset(path for path, count in counts.items() if count >= 3 and 2 * count > len(catalog))
+
+
+def pending_part(root, config_sha, entry, stamp, field, wanted, common=frozenset()):
     """Why the root (or key) part of a chunk still needs the owner, or None when it does not: 'never' (no apply that ran it
     succeeded: none recorded or a later one failed), 'config' (config.yml changed since), 'owned' (a file of
-    the chunk changed since) or 'shared' (only a file all chunks share changed: site.yml, common/, group_vars/all/*.yml). Chunks
+    the chunk changed since) or 'shared' (only a file all chunks share
+    changed: site.yml, common/, group_vars/all/*.yml, or a path most chunks list). Chunks
     nobody has applied here at all are not pending but unknown (the caller counts them apart)."""
     if not wanted or not stamp:
         return None
@@ -506,9 +514,10 @@ def pending_part(root, config_sha, entry, stamp, field, wanted):
     if config_sha != done['config_sha256']:
         return 'config'
     excluded = chunk_paths({})[len(SHARED_PATHS):]
-    if changed_since(root, done['sha'], [*entry.get('paths', []), *excluded]):
-        return 'owned'  # a file the catalog gives this chunk, even one such as site.yml that other chunks share
-    return 'shared' if changed_since(root, done['sha'], [*SHARED_PATHS, *excluded]) else None
+    own = [path for path in entry.get('paths', []) if path not in common]
+    if changed_since(root, done['sha'], [*own, *excluded]):
+        return 'owned'  # a file the catalog gives this chunk alone or to few others (agents claims its own role files)
+    return 'shared' if changed_since(root, done['sha'], [*SHARED_PATHS, *sorted(common), *excluded]) else None
 
 
 def drift(root, current_head, config_sha, entry, stamp):
@@ -821,6 +830,7 @@ def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick,
     if not quick and not smoke:
         private_dir(directory)
         atomic_write(directory / 'smoke.json', json.dumps(cache) + '\n')
+    common = common_claims(catalog)
     rows = []
     for name, entry in catalog.items():
         stamp = read_stamp(directory / 'applied' / (name + '.json'))
@@ -855,12 +865,12 @@ def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick,
                 evidence = '. '.join([evidence, *notes])
             success = stamp and stamp['last_success']
             root_why = None if state == 'N/A' else pending_part(root, digest, entry, stamp, 'last_root_success',
-                                                                rollout.needs_sudo(entry, linux))
+                                                                rollout.needs_sudo(entry, linux), common)
             pending = root_why is not None
             if pending:
                 evidence += '. root tasks pending (applied with NOSUDO=1)'
             key_why = None if state == 'N/A' else pending_part(root, digest, entry, stamp, 'last_key_success',
-                                                               entry.get('secrets', False))
+                                                               entry.get('secrets', False), common)
             secret_pending = key_why is not None
             if secret_pending:
                 evidence += '. secret tasks pending (applied with NOKEY=1)'

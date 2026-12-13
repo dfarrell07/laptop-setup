@@ -396,7 +396,7 @@ class ActionTests(unittest.TestCase):
             self.assertEqual(ack.read_text(), '{broken')
             self.assertEqual([p.name for p in Path(directory).glob('.owner-ack-*')], [])
 
-    def test_count_prints_the_number_of_steps_left_and_ack_writes_nothing_else(self):
+    def test_count_prints_the_number_of_steps_left(self):
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory) / 'state.json'
             state.write_text(json.dumps({'chunks': [chunk('sys_time_dns', 'DIRTY', root=True)]}))
