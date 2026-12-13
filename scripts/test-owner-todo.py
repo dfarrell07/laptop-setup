@@ -648,6 +648,18 @@ class EpilogueTests(unittest.TestCase):
                              'x?[31m\tYubiKey touch\tmake apply CHUNK=x\t\n')
             todo.write_count({'items': []}, path)
             self.assertEqual(path.with_name('owner-steps').read_text(), '')
+            # a list that cannot be written is removed, and the count is still written; no temporary file is left
+            path.with_name('owner-steps').write_text('old\n')
+            todo.write_count({'items': [{'name': 'a', 'needs': 'n', 'command': 'c', 'why': 'w\ud800'}]}, path)
+            self.assertEqual(path.with_name('owner-steps').read_text(), 'a\tn\tc\tw?\n')  # a lone surrogate: replaced
+            path.with_name('owner-steps').unlink()
+            path.with_name('owner-steps').mkdir()
+            path.with_name('owner-steps').joinpath('x').write_text('')
+            todo.write_count({'items': [1, 2]}, path)
+            self.assertEqual(path.read_text().split()[0], '2')
+            self.assertEqual(sorted(p.name for p in path.parent.iterdir()), ['owner-count', 'owner-steps'])
+            # bidi overrides and zero-width characters cannot make a command look like another
+            self.assertEqual(todo.clean('rm \u202ex\u200b\u2066'), 'rm ?x??')
             Path(directory, 'file').write_text('')
             todo.write_count({'items': []}, Path(directory) / 'file' / 'x' / 'owner-count')  # parent is a file: swallowed
 

@@ -245,7 +245,8 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
 - **RAM in yellow or red:** RAM shows used/total GiB, but its color is the kernel's memory pressure, not the fraction:
   macOS's own level (warn yellow, critical red), or on Linux the share of the last 10 s that tasks waited on memory
   (5% yellow, 20% red). Yellow means the machine is compressing and swapping, which slows everything; red means apps
-  stall. On macOS hovering over RAM shows what is compressed and swapped and the biggest programs. Quit what you
+  stall. On macOS hovering over RAM shows what is compressed and swapped and the biggest programs (hovering over Owner lists
+  the steps left for you, with the command for each). Quit what you
   don't need, or give the podman VM less memory (`containers_macos_machine_memory_mb`, then recreate the machine).
 - **Clicks:** VOL mutes and scrolls the volume, MIC mutes; CPU, LOAD and RAM open htop (Linux, in
   `desktop_terminal`) or Activity Monitor (macOS); the network fields open `net-menu` on sway (VPN fields too; right-click:

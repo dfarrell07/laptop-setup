@@ -1032,6 +1032,11 @@ class RenderedConfigTests(unittest.TestCase):
             result = subprocess.run(['bash', str(Path(name) / 'rc')], capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             right = re.findall(r'--add item (\S+) right', log.read_text())
+            # the Owner popup: as many rows as its plugin fills, and hover events
+            rows = int(re.search(r'^rows=(\d+)', self.read('sketchybar_owner'), re.M).group(1))
+            self.assertEqual(re.findall(r'--add item (todo\.\d+) popup\.todo', log.read_text()),
+                             [f'todo.{n}' for n in range(1, rows + 1)])
+            self.assertIn('--subscribe todo mouse.entered mouse.exited mouse.exited.global', log.read_text())
             # added right to left, so reversed they read left to right as on Linux
             self.assertEqual(right[::-1], ['status', 'todo', 'upd', 'cpu', 'load', 'ram', 'disk.0', 'disk.1', 'disk.2',
                                            'bat', 'vol', 'mic', 'ctr', 'ai', 'vpn.0', 'vpn.1', 'vpn.nc', 'net', 'eth',
@@ -1300,6 +1305,7 @@ class RenderedConfigTests(unittest.TestCase):
             (cache / 'owner-steps').write_text(
                 'desktop\troot password\tmake apply CHUNK=desktop\tGNOME, sway, i3 or AeroSpace configuration\n'
                 'codex-personal2\tbrowser/SSO login\t\tCodex personal2: expired\n'  # an empty middle field stays in place
+                'short\tline\n'  # fewer than four fields: skipped, never shifted
                 'agents\tYubiKey touch\tmake apply CHUNK=agents\t\n'
                 f"registry\tbrowser/SSO login\tread -r {'x' * 120}\tRed Hat registry\n")
             items = self.run_sketchybar_script('sketchybar_owner', {'__dir': name}, {'SENDER': 'mouse.entered'})
@@ -1316,6 +1322,11 @@ class RenderedConfigTests(unittest.TestCase):
             for row in range(11, 15):
                 self.assertEqual(items[f'todo.{row}'], {'drawing': 'off'})
             self.assertNotIn('todo.15', items)
+            # under launchd's empty locale a cut still ends on a whole character
+            (cache / 'owner-steps').write_text('caf\u00e9\t\tx\t' + '\u00e9' * 100 + '\n')
+            items = self.run_sketchybar_script('sketchybar_owner', {'__dir': name}, {'SENDER': 'mouse.entered', 'LANG': '',
+                                                                                    'LC_ALL': '', 'LC_CTYPE': ''})
+            self.assertEqual(items['todo.2']['label'], 'caf\u00e9: ' + '\u00e9' * 80)  # no needs: no empty brackets
             # eight steps: six shown, the rest counted; an old count says so
             (cache / 'owner-count').write_text(f'8 {now - 8 * 3600} 0\n')
             (cache / 'owner-steps').write_text(''.join(f's{i}\troot password\tmake apply CHUNK=s{i}\tx\n' for i in range(8)))

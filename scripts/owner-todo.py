@@ -171,7 +171,7 @@ def state_dir():
 ACTIONS = ROOT / 'scripts/owner-actions.yml'
 LOCAL_ACTIONS = state_dir() / 'owner-actions.yml'
 ACK_FILE = state_dir() / 'owner-ack.json'
-CONTROL = re.compile(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]')  # text fields: a newline or tab is allowed (folded YAML)
+CONTROL = re.compile(r'[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]')  # text fields: a newline or tab is allowed (folded YAML)
 LINE_BREAK = re.compile(r'[\t\n\r]')
 ID_RE = re.compile(r'^[a-z][a-z0-9-]{0,40}$')
 PROBE_SECONDS = 5
@@ -517,13 +517,30 @@ def write_count(result, path=None):
     path = Path(path) if path else count_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        for target, text in ((path.with_name('owner-steps'), steps_text(result)),
-                             (path, f"{len(result['items'])} {int(time.time())} {unknown_total(result)}\n")):
-            tmp = target.with_name(f'.{target.name}.{os.getpid()}')
-            tmp.write_text(text)
-            os.replace(tmp, target)
     except OSError:
-        pass
+        return
+    steps = path.with_name('owner-steps')
+    if not replace_file(steps, steps_text(result)):
+        try:
+            steps.unlink()  # never leave a list older than the count beside it
+        except OSError:
+            pass
+    replace_file(path, f"{len(result['items'])} {int(time.time())} {unknown_total(result)}\n")
+
+
+def replace_file(target, text):
+    """Write the file through a temporary one beside it; False (and no temporary left) when that fails."""
+    tmp = target.with_name(f'.{target.name}.{os.getpid()}')
+    try:
+        tmp.write_text(text, encoding='utf-8', errors='replace')
+        os.replace(tmp, target)
+        return True
+    except (OSError, ValueError):
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return False
 
 
 def brief(result):
