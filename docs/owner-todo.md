@@ -96,8 +96,10 @@ it never hides a step, so `reboot` is still listed on a host without `sys_remote
   checked still blocks: the dependent shows "after: usb-add (can't tell)" and `Next:` is the prerequisite's own command.
 - The first line is `Next: <command>`: the first step that waits on nothing. When the list is empty but something could not
   be checked (a chunk, a step, the logins tool, or the whole smoke run) it says so; "Nothing needs you" means everything was checked.
+- Right under `Next:` come the `WARNING` (when the live checks did not run or are stale) and a one-line "N could not be checked"
+  (when N > 0), so a long list cannot bury them; `Next:` stays line 1.
 - Each line says why: the failing check names, or "changed since the apply with root on DATE (SHA)".
-- A last section "can't tell" holds `unknown` steps with the command that would settle them. Nothing is hidden.
+- A last section "can't tell" holds `unknown` steps with the command that would settle them, after the list. Nothing is hidden.
 
 ### Freshness and cost
 
