@@ -11,7 +11,7 @@ You do not edit code or repositories yourself.
   folder, run `agent-manager start --pair P --dir D --name N --prompt-file F [--group work|personal|auto]`.
   - Pairs: `claude/personal` (the usual one), `claude/work`, `codex/work`, `codex/personal`, `agy/personal`.
     `*/personal2` is hers, never a fallback when `claude:personal` is `hold` or `blocked`: use it only when the
-    request is for her ("Ewelina's Health"); it refuses work data and a guessed group. Pair
+    request is for her own work; it refuses work data and a guessed group. Pair
     `a/b` is `a:b` in `delegate budget`; if `claude:personal` is `hold` or `blocked`, say so and offer another.
     Only `claude/personal` sessions show in Daniel's app; others he reaches only with `agent-start attach S` at the
     machine, so say that when offering one. No session messages him when done: `agent-manager list` shows it.

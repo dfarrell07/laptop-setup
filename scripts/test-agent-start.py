@@ -451,6 +451,10 @@ class AgentStartRefusals(AgentStartBase):
             result = self.start('_launch', str(self.forge(sess, group='work')))
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('takes only data delegate confirms as the owner', result.stderr)
+            for odd in ('', 'auto', 'anything'):  # only a recorded personal passes, not an unset or odd group
+                result = self.start('_launch', str(self.forge(sess, group=odd)))
+                self.assertNotEqual(result.returncode, 0, odd)
+                self.assertIn('takes only data delegate confirms as the owner', result.stderr)
             meta = self.state() / sess / 'meta'
             meta.write_text(meta.read_text() + 'group_guessed=1\n')
             (self.state() / sess / 'meta.sum').write_text(self.digest(self.state() / sess))

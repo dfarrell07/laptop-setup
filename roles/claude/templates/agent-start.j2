@@ -218,10 +218,10 @@ personal2_here() {
 }
 
 # A personal2 session takes only data delegate confirms as personal: never work data (--group work, or delegate's
-# answer) and never a guess from the machine's profile alone. $1 the pair, $2 the resolved group, $3 set when guessed
+# answer) or an unset or odd group in a state directory and never a guess from the machine's profile alone. $1 the pair, $2 the resolved group, $3 set when guessed
 personal2_data() {
 	case $1 in */personal2) ;; *) return 0 ;; esac
-	[ "$2" != work ] || die "refused: $1 takes only data delegate confirms as the owner's personal data, not --group work: run it from a repo delegate group confirms, or use another pair" 2
+	[ "$2" = personal ] || die "refused: $1 takes only data delegate confirms as the owner's personal data, not --group ${2:-unset}: run it from a repo delegate group confirms, or use another pair" 2
 	[ -z "$3" ] || die "refused: $1 takes only data delegate confirms as the owner's personal data, and only the machine's profile says this is personal: run it from a repo delegate group confirms, or use another pair" 2
 }
 
