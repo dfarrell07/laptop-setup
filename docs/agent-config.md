@@ -129,6 +129,14 @@ and to `add` a line, not ask the owner, when a fix has to wait. The file is not 
 it points to lives on one, and drive sync is off on work machines, `docs/drive-sync.md`): the baseline has an agent ask the other
 machine's session when a PR's work came from there. Tested in `scripts/test-agent-deferred.py`.
 
+## Steps only the owner can do
+
+An agent on any account that needs a root password, a YubiKey touch, a browser login, a reboot or the owner at the keyboard
+adds an item with `todo-here add` (deployed by the claude role beside `agent-handoff` and `agent-deferred`; a copy other
+accounts can run lives in `/Users/Shared/todo-here-bin` on macOS and `/usr/local/bin` on Linux) instead of asking in chat, and
+clears it once the owner has done it. The list is per machine, in a sticky shared spool, and shown by `make owner-todo`.
+Commands, safety model and limits: [todo-here.md](todo-here.md). Tested in `scripts/test-todo-here.py`.
+
 ## Questions never block
 
 Claude Code's `AskUserQuestion` opens a dialog that holds the whole session until someone picks an option: no tool runs
