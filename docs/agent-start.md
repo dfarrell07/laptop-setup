@@ -170,8 +170,9 @@ ok pair=claude/personal group=work mode=auto trust=trusted unchecked=cap,lock,na
 - `group` is the resolved group (`--group auto` asks `delegate group --strict` as `run` does); the word `guessed=1` follows
   `mode` and `trust` when only the machine's profile says personal.
 - `trust` is `trusted` (the folder or one above it is trusted already), `untrusted` (`run` would grant trust to a folder
-  with nothing to switch on, or refuse) or `unknown` (no helper, no state file, or an answer it cannot read). It is read
-  only. For a session without a worktree (`--no-worktree`, or a folder that is no repository) `check` also gives `run`'s
+  with nothing to switch on, or refuse; an answer the helper cannot give counts as not trusted, as for `run`) or `unknown`
+  (no helper or no state file). It is read only.
+  For a session without a worktree (`--no-worktree`, or a folder that is no repository) `check` also gives `run`'s
   refusal for an untrusted folder with files that matter when nobody is at a terminal. For a new worktree that refusal
   shows only in the worktree itself.
 - If the caller's `TMPDIR` cannot be written, `check` still asks delegate (it only loses delegate's reason on a refusal).

@@ -206,15 +206,18 @@ refuse_nested() {
 
 # Agent homes, laptop-setup's own config and agent-start's state are never in a session's working directory, nor is it
 refuse_homes() {
-	local h hp
+	local h hp rest
 	[ "$1" != / ] && [ "$1" != "$(abspath "$HOME")" ] || die "refused: --dir is $1, which holds the agent homes"
 	for h in "$HOME"/.claude* "$HOME"/.codex* "$HOME"/.gemini* "$HOME/.config/laptop-setup" "$CLAUDE_PERSONAL" \
 		"$CLAUDE_WORK" "$CODEX_WORK" "$CODEX_PERSONAL" "$CLAUDE_PERSONAL2" "$CODEX_PERSONAL2" "$STATE"; do
 		if [ ! -d "$h" ]; then
 			# check does not create $STATE, which run does first: a folder that would hold it is refused either way
 			[ -n "$CHECK" ] && [ "$h" = "$STATE" ] || continue
-			hp=$(abspath "$HOME") || continue
-			! under "$hp/${STATE#"$HOME"/}" "$1" || die "refused: --dir holds an agent home or laptop-setup config ($h)"
+			# as run sees it: the deepest folder that exists, with any link in it resolved, and the rest below it
+			hp=$STATE rest=''
+			while [ ! -d "$hp" ]; do rest=/${hp##*/}$rest hp=$(dirname "$hp"); done
+			hp=$(abspath "$hp") || continue
+			! under "$hp$rest" "$1" || die "refused: --dir holds an agent home or laptop-setup config ($h)"
 			continue
 		fi
 		hp=$(abspath "$h") || continue
@@ -340,10 +343,11 @@ auto_group() {
 	GUESSED=''
 	command -v delegate >/dev/null || die "delegate group not available: pass --group work"
 	[ -z "$CHECK" ] || tmpdir=${TMPDIR:-/tmp} # check leaves nothing in the state directory
-	if ! err=$(mktemp "$tmpdir/group.XXXXXX" 2>/dev/null); then
+	if [ -z "$CHECK" ]; then
+		err=$(mktemp "$tmpdir/group.XXXXXX") || die "cannot create a temporary file in $tmpdir"
+	else
 		# run writes in its state directory, so check must not refuse where run would not: it only loses delegate's reason
-		[ -n "$CHECK" ] || die "cannot create a temporary file in $tmpdir"
-		err=/dev/null
+		err=$(mktemp "$tmpdir/group.XXXXXX" 2>/dev/null) || err=/dev/null
 	fi
 	out=$(env -u AGENT_DATA_GROUP delegate group --strict --dir "$1" 2>"$err")
 	rc=$?
@@ -684,7 +688,8 @@ abort_wt() {
 }
 
 # What check tells about folder trust, read-only (the same walk as seed_trust, with the helper's --check): trusted, untrusted
-# (run would grant it, or refuse), or unknown (no helper, no state file, or an answer it cannot read). $1 the folder
+# (run would grant it, or refuse; an answer the helper cannot give counts as not trusted, as for run), or unknown (no helper
+# or no state file). $1 the folder
 trust_state() {
 	local d out project repo=''
 	d=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) && repo=1 || d=$1
@@ -692,7 +697,7 @@ trust_state() {
 	TRUST_BIN=$(trust_py) && [ -f "$TRUST" ] && [ -f "$TRUSTFILE" ] || { echo unknown; return; }
 	while :; do
 		out=$(trust_run --check "$d")
-		case $out in unchanged) echo trusted; return ;; changed) ;; *) echo unknown; return ;; esac
+		case $out in unchanged) echo trusted; return ;; esac # any other answer goes on, as in seed_trust
 		[ "$HARNESS" = claude ] || break
 		if [ -n "$repo" ]; then
 			[ "$d" = "$project" ] && d=$(linked_main "$project") || break
@@ -1127,7 +1132,8 @@ cleanup() {
 		if [ -n "$wt" ]; then
 			echo "kept worktree $wt: $sdir changed since run made it, so it is not removed"
 			# the path comes from a meta that changed: only the one run would have made is a path for a caller to act on
-			case $wt in "$STATE/worktrees/$s".??????) echo "kept-worktree: $wt" ;; esac
+			# (a ? in a case pattern also matches a /, so the random part must be letters and digits, as drop_worktree has it)
+			case $wt in "$STATE/worktrees/$s".??????) case ${wt#"$STATE/worktrees/$s."} in *[!A-Za-z0-9]*) ;; *) echo "kept-worktree: $wt" ;; esac ;; esac
 		fi
 		wt=''
 	fi
