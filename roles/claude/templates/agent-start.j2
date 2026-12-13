@@ -365,7 +365,7 @@ valid_sdir() {
 # Output cleaning for what a state file holds: C0 controls, DEL and C1 controls (UTF-8 C2 80-9F) never reach a terminal.
 # clean_text keeps newlines and tabs, clean_line drops them too
 clean_text() { LC_ALL=C tr -d '\000-\010\013-\037\177' | LC_ALL=C sed "s/$(printf '\302')[$(printf '\200')-$(printf '\237')]//g"; }
-clean_line() { clean_text | tr -d '\n\t'; }
+clean_line() { clean_text | LC_ALL=C tr -d '\n\t'; }
 meta_get() { sed -n "s/^$2=//p" "$1/meta" | head -n 1; }
 
 # The keys launch and cleanup need, read from $1/meta in one pass into M_<key> (the first line of a key wins, as meta_get)

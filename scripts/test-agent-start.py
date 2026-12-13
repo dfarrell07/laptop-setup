@@ -850,13 +850,17 @@ class AgentStartRefusals(AgentStartBase):
     def test_list_and_status_strip_control_characters_from_a_forged_title(self):
         self.started(extra=['--title', 'Fine'])
         meta = self.state() / S / 'meta'
-        forged = meta.read_text().replace('title=Fine', 'title=Fi\x1b[31mne\u0085\u009bx\x07\r')
+        forged = meta.read_text().replace('title=Fine', 'title=Fi\x1b[31mne\u0085\u009b\tx\x07\r')
         meta.write_text(forged)
         (self.state() / S / 'meta.sum').write_text(self.digest(self.state() / S))
-        for out in (self.start('list').stdout, self.start('status', S).stdout):
-            for bad in ('\x1b', '\x07', '\r', '\u0085', '\u009b'):
-                self.assertNotIn(bad, out)
-            self.assertIn('Fi[31mnex', out)
+        out = self.start('list').stdout
+        for bad in ('\x1b', '\x07', '\r', '\u0085', '\u009b', '\t'):
+            self.assertNotIn(bad, out)
+        self.assertIn('Fi[31mnex', out)  # list also drops the tab (clean_line, run under LC_ALL=C)
+        out = self.start('status', S).stdout
+        for bad in ('\x1b', '\x07', '\r', '\u0085', '\u009b'):
+            self.assertNotIn(bad, out)
+        self.assertIn('Fi[31mne\tx', out)  # status keeps tabs
         # by removal: each cleaner is what keeps them out
         for old, new, command in (('title=$(meta_get "$STATE/$s" title | clean_line)', 'title=$(meta_get "$STATE/$s" title)',
                                    ('list',)),
