@@ -81,6 +81,10 @@ about one machine only, such as a question to IT, goes in `~/.local/state/laptop
 must not repeat), because the repository is public. A bad entry stops owner-todo with the file and id named. `make owner-todo
 COUNT=1` prints just the number of steps left.
 
+A step tied to a chunk that is disabled, OFF or N/A on this machine is left out, but only through `until` (the step is done once
+that chunk is applied) or `for` (the step exists only for that chunk, such as `quit-chrome` for `chrome`). `before` only orders:
+it never hides a step, so `reboot` is still listed on a host without `sys_remote_access`.
+
 ### Order and output
 
 - Steps are sorted by the catalog order (`sys_remote_access` last, a step just before the chunk it names in `before`); a step

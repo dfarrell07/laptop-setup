@@ -10,6 +10,8 @@
 #                  `match: text`, only a warning whose detail holds the text is todo (another warning is the chunk's to list)
 #   before / after chunk names or ids: the step is listed before the chunk, or only after the named steps are done
 #   until          a chunk: once its root part is applied here, the step is done whatever the probe says
+#   for            a chunk: when it is disabled, OFF or N/A here the step does not apply and is left out (`before` only
+#                  orders, it never hides a step)
 #   covers         smoke checks this step reports, so the chunk does not list them a second time
 #   platform       linux or macos; leave out for both
 # Steps that depend on one machine (a question to IT, a firewall exception) go in ~/.local/state/laptop-setup/owner-actions.yml.
@@ -27,6 +29,7 @@ owner_actions:
     command: quit Chrome (all windows), then make apply CHUNK=chrome
     why: the Chrome policy and bookmark files are written only while Chrome does not hold the profiles
     before: chrome
+    for: chrome
     covers: [chrome-profiles]
     probe: {check: chrome-profiles, match: 'quit Chrome, then'}
   reboot:

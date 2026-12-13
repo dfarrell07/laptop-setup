@@ -254,7 +254,7 @@ class ActionTests(unittest.TestCase):
 
     def test_a_step_tied_to_a_chunk_that_is_off_here_is_not_offered_or_counted_unknown(self):
         actions = {'usb-add': act(before='sys_usbguard', until='sys_usbguard', probe={'argv': ['u']}, command='make usb-add'),
-                   'quit-chrome': act(before='chrome', probe={'check': 'chrome-profiles'}, command='quit it')}
+                   'quit-chrome': act(before='chrome', **{'for': 'chrome'}, probe={'check': 'chrome-profiles'}, command='quit it')}
         every = [n for n in CATALOG if n != 'sys_usbguard']
         result = self.build(actions, [chunk('sys_usbguard', 'OFF')], enabled=every, verdicts={'u': ('todo', '')})
         self.assertNotIn('usb-add', [i['name'] for i in result['items']])
@@ -266,6 +266,24 @@ class ActionTests(unittest.TestCase):
             self.assertEqual((result['items'], result['unknown_actions']), ([], []), state)
         listed = self.build({'quit-chrome': actions['quit-chrome']}, [chunk('chrome', 'PENDING', root=True)], verdicts={'chrome-profiles': ('unknown', 'no result')})
         self.assertEqual([u['name'] for u in listed['unknown_actions']], ['quit-chrome'])
+
+    def test_before_only_orders_so_a_step_is_still_listed_when_that_chunk_is_off(self):
+        actions = {'reboot': act(before='sys_remote_access', probe={'host': 'reboot-pending'}, command='reboot now')}
+        every = [n for n in CATALOG if n != 'sys_remote_access']
+        for rows in ([], [chunk('sys_remote_access', 'OFF')], [chunk('sys_remote_access', 'N/A')]):
+            result = self.build(actions, rows, enabled=every, verdicts={'reboot-pending': ('todo', 'kernel 1 < 2')})
+            self.assertEqual([i['name'] for i in result['items']], ['reboot'])
+
+    def test_the_for_key_is_validated_like_before(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bad = write_registry(directory, 'owner_actions: {x: {needs: a, command: b, why: c, ask: true, for: [chrome]}}', 'bad.yml')
+            with self.assertRaises(todo.RegistryError):
+                todo.load_actions((bad,))
+            good = write_registry(directory, 'owner_actions: {x: {needs: a, command: b, why: c, ask: true, for: chrome}}', 'good.yml')
+            self.assertEqual(todo.load_actions((good,))['x']['for'], 'chrome')
+        with self.assertRaises(todo.RegistryError):
+            todo.check_names({'x': act(ask=True, **{'for': 'chromee'})}, CATALOG)
+        todo.check_names({'x': act(ask=True, **{'for': 'chrome'})}, CATALOG)
 
     def test_a_platform_step_is_skipped_on_the_other_platform(self):
         other = 'macos' if rollout.host_is_linux() else 'linux'

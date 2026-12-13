@@ -173,7 +173,7 @@ ID_RE = re.compile(r'^[a-z][a-z0-9-]{0,40}$')
 PROBE_SECONDS = 5
 BRIEF_LOGINS_SECONDS = 4  # the apply epilogue must not stall the end of an apply on a locked keyring
 DEFAULT_ACK_DAYS = 90
-ACTION_KEYS = {'needs', 'command', 'why', 'platform', 'before', 'after', 'until', 'covers', 'probe', 'ask', 'expires_days'}
+ACTION_KEYS = {'needs', 'command', 'why', 'platform', 'before', 'after', 'until', 'for', 'covers', 'probe', 'ask', 'expires_days'}
 
 
 class RegistryError(Exception):
@@ -208,7 +208,7 @@ def load_actions(paths=(ACTIONS, LOCAL_ACTIONS)):
                     raise RegistryError(f'{where}: {key} must be a text')
                 if CONTROL.search(entry[key]) or (key == 'command' and LINE_BREAK.search(entry[key])):
                     raise RegistryError(f'{where}: {key} has a control character (a command is one line: the owner copies it)')
-            for key in ('before', 'until'):
+            for key in ('before', 'until', 'for'):
                 if not isinstance(entry.get(key, ''), str):
                     raise RegistryError(f'{where}: {key} must be one name')
             for key in ('after', 'covers'):
@@ -241,10 +241,10 @@ def load_actions(paths=(ACTIONS, LOCAL_ACTIONS)):
 
 
 def check_names(actions, catalog):
-    """Every before, until and after must name a chunk or a step, so a typo cannot silently never block anything."""
+    """Every before, until, for and after must name a chunk or a step, so a typo cannot silently never block anything."""
     known = set(catalog) | set(actions)
     for name, entry in actions.items():
-        for ref in [entry.get('before'), entry.get('until'), *entry.get('after', [])]:
+        for ref in [entry.get('before'), entry.get('until'), entry.get('for'), *entry.get('after', [])]:
             if ref and ref not in known:
                 raise RegistryError(f'{name}: {ref} is neither a chunk nor a step')
 
@@ -315,7 +315,7 @@ def run_probe(probe, state):
 
 def action_items(state, actions, chunk_done, acks, linux, now=None, probe=run_probe, chunk_off=lambda name: False):
     """(items, unknown) for the registry steps on this platform; chunk_done(name) says a chunk's root part is applied here and
-    chunk_off(name) that a chunk is disabled, OFF or N/A here, so a step tied to it has nothing to do."""
+    chunk_off(name) that a chunk is disabled, OFF or N/A here, so a step tied to it by `until` or `for` has nothing to do."""
     items, unknown = [], []
     now = now or datetime.datetime.now(datetime.timezone.utc)
     for name, entry in actions.items():
@@ -323,7 +323,7 @@ def action_items(state, actions, chunk_done, acks, linux, now=None, probe=run_pr
             continue
         if entry.get('until') and chunk_done(entry['until']):
             continue
-        if chunk_off(entry.get('until')) or chunk_off(entry.get('before')):
+        if chunk_off(entry.get('until')) or chunk_off(entry.get('for')):  # `before` only orders: it never hides a step
             continue
         if entry.get('ask'):
             answer = acks.get(name)
