@@ -462,7 +462,8 @@ more often.
 - **Model mix.** Work spreads over model families and accounts through delegate, not through agents' choices: runs go
   to the account with the most spare quota for its pace (so accounts drain evenly; every pool is account-wide), a
   panel (`--diverse 3`) takes one member per family and a family's repeats take its next model, and while the
-  session's own Claude pool has spare a panel also suggests a built-in reviewer on the other Claude model. Machine
+  session's own Claude pool has spare a panel also suggests a built-in reviewer on the other Claude model (when that
+  week is nearly spent, delegate's hook refuses non-haiku built-in subagents and the delegate panel alone reviews). Machine
   rules hold underneath: personal2 only where `machine.json` says personal, work content only on work-allowed
   accounts (`delegate where` lists both groups). The shared `claude:personal2` also takes work content in delegate runs,
   but only quota its own use would leave unspent: while its week is under a line that rises over the weekdays to 75%

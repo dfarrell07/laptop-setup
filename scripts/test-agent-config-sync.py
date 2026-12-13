@@ -198,6 +198,18 @@ class AgentConfigSyncTests(unittest.TestCase):
             for rule in rules:
                 self.assertIn(rule, flat, name)
 
+    def test_baseline_own_week_spent_rule_reaches_the_source_and_every_shipped_copy(self):
+        rules = ('run no built-in reviewers or subagents', 'the delegate panel alone reviews',
+                 'wait for a reset instead of merging unreviewed')
+        source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
+        copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
+            run_sync=False).items()}}
+        self.assertEqual(len(copies), 6)
+        for name, text in copies.items():
+            flat = ' '.join(text.split())
+            for rule in rules:
+                self.assertIn(rule, flat, name)
+
     def test_parts_render_identically_in_ansible_and_the_sync(self):
         # Ansible's file lookup strips all trailing whitespace; the sync strips trailing newlines only
         for part in PARTS:
