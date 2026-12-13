@@ -170,6 +170,31 @@ def require_enabled(catalog, enabled, name):
         raise RolloutError(f"chunk '{name}' is not enabled; add it to rollout_enable in config.yml (make status shows the list)")
 
 
+def chunk_selection(catalog, name):
+    """The --tags value and skipped tags that select exactly one chunk (see chunk_args)."""
+    system = name.startswith('sys_')
+    required = closure(catalog, name)
+    keep = {name} | (required if not system else {n for n in required if not n.startswith('sys_')})
+    return f"common,{'system' if system else name}", [n for n in catalog if n not in keep]
+
+
+def needs_key(catalog, enabled, name, config=None, linux=None):
+    """Whether `make apply CHUNK=name` reads the vault (a YubiKey touch) with these settings.
+
+    A chunk marked secrets may select no secret field here (agents on a personal profile has no API
+    key or Jira token to install); pre-flight then loads no vault, and the apply asks for no touch.
+    """
+    if not catalog[name].get('secrets', False):
+        return False
+    if config is None:
+        config = {**load_yaml(ROOT / 'default.config.yml'), **load_yaml(CONFIG)}
+    tags, skip = chunk_selection(catalog, name)
+    try:
+        return bool(secret_fields(catalog, enabled, [tags], skip, config, linux))
+    except RolloutError:
+        return True  # a setting it cannot judge: assume the touch rather than hide a step
+
+
 def chunk_args(catalog, enabled, name, linux=None, no_sudo=False):
     """Extra ansible-playbook arguments that apply exactly one enabled chunk.
 
@@ -187,13 +212,11 @@ def chunk_args(catalog, enabled, name, linux=None, no_sudo=False):
     # intra-role features inherit their parent's tag (login_shell inside desktop) and a system chunk must still
     # keep required non-system chunks unskipped for tasks selected by their inherited tags. Other
     # system chunks stay skipped, because the `system` tag would otherwise select them too.
-    required = closure(catalog, name)
-    keep = {name} | (required if not system else {n for n in required if not n.startswith('sys_')})
-    skip = [n for n in catalog if n not in keep]
+    tags, skip = chunk_selection(catalog, name)
     sudo = needs_sudo(catalog[name], linux) and not no_sudo
     if not sudo:
         skip.append('become')
-    args = ['--tags', f"common,{'system' if system else name}"]
+    args = ['--tags', tags]
     if skip:
         args += ['--skip-tags', ','.join(skip)]
     if sudo:

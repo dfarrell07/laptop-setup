@@ -13,6 +13,11 @@ yet; `todo-here list` does). Commands, safety model and limits: [todo-here.md](t
   cached smoke-check run, and `logins --json`.
 - A chunk is listed when its state is PENDING or DIRTY, or when its last successful apply was a `NOSUDO=1` or `NOKEY=1` one and
   the catalog says the chunk needs root or the key. Chunks with no recorded state are only counted.
+- The key counts only where the apply would read the vault: a chunk marked `secrets` whose one-chunk apply selects no vault
+  field with this machine's settings (`rollout.needs_key`; `agents` on a `personal` profile has no API key or Jira token)
+  asks for no touch, so an agent applies it. Every vault read needs a touch (the slot is programmed with touch required);
+  there is no "key inserted only" step. When only a chunk's root part is left, the command carries `NOKEY=1` and asks
+  for the password alone.
 - Weak points: the stamp says that tasks were skipped, not which, nor whether they would change anything. The 4-hourly
   auto-apply and every agent apply use NOSUDO/NOKEY, so they re-mark a chunk pending after the owner's full apply. `--quick`
   trusts a cached smoke run, so most chunks are UNKNOWN. Logins are the only live probe. Reboots, `make usb-add` and "quit
@@ -43,7 +48,8 @@ as "the list".
    - `config`: `config.yml` changed since the last full apply, and no file of the chunk did;
    - `shared`: only a file every chunk shares changed (`site.yml`, `ansible.cfg`, `common/`, `group_vars/all/*.yml`,
      `collections-dist/`), or a path that most chunks list in their catalog `paths` (at least three, and more than half: the
-     pre-flight and `vars.yml` files each chunk depends on; `default.config.yml` stays the chunk's own).
+     pre-flight and `vars.yml` files each chunk depends on; `default.config.yml` stays the chunk's own, but a change
+     there counts only when its parsed data changed: comment edits are no change).
      A path only a few chunks list is theirs: a change there is
      `owned`. Such a chunk is not
      listed while its own live checks pass, so one shared edit does not put every root chunk back on the list.
