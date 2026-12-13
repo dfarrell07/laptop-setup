@@ -756,7 +756,7 @@ class AgentStartRefusals(AgentStartBase):
 
     def test_bad_titles_are_refused_not_cleaned(self):
         bad = ['', ' ', '-x', ' x', 'x ', 'a' * 61, 'a\nb', 'a\tb', 'a\x01b', '$(x)', '`x`', 'a;b', 'a|b', 'a"b', 'a#b', 'a/b',
-               'a{b}', '{{ x }}', 'a\\b', '...']
+               'a{b}', '{{ x }}', 'a\\b', '...', '=', 'title=x', 'a\rb', 'a\u2028b']
         for title in bad:
             self.refused(self.start(*self.run_args(extra=['--title', title])), '--title must be 1-60 characters')
         self.refused(self.start(*self.run_args(extra=['--title'])), '--title needs a value')
@@ -775,7 +775,7 @@ class AgentStartRefusals(AgentStartBase):
 
     def test_launch_checks_the_title_again_from_the_state(self):
         self.started(extra=['--title', 'Fine Title'])
-        for bad in ('-x', 'a\x01b'):
+        for bad in ('-x', 'a\x01b', 'title=x', 'a\rb', 'a\u2028b', 'x ', '...'):
             result = self.start('_launch', str(self.forge(S, title=bad)))
             self.assertIn('refused: title in', result.stderr)
         argv, _, _ = self.call('claude')

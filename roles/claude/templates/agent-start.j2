@@ -93,8 +93,9 @@ run      start the harness in detached tmux in D with the prompt file's text as 
          agy/personal2 (the second person's own accounts; agy/personal2 on Linux only). A personal2 pair
          takes only a group delegate confirms as personal: not --group work, not a guess from the profile.
          --title     the session's readable name, such as "Daniel's Health": 1-60 characters, letters, digits, space
-                     and ' - _ . , & ( ) : only, not starting with -. Claude shows it (/resume, Remote Control); every
-                     pair's tmux window carries it. S stays the name every other command takes
+                     and ' - _ . , & ( ) : only, with at least one letter or digit, not starting with - or a space
+                     and not ending in a space. Claude shows it (/resume, Remote Control); every pair's tmux window
+                     carries it. S stays the name every other command takes
          --group     the data class, exported as AGENT_DATA_GROUP (delegate picks targets by it). auto and
                      personal ask delegate group --strict --dir D: personal is refused unless it answers
                      personal, and a profile-only personal is not exported (personal: only for your own repos)
@@ -614,8 +615,9 @@ write_meta() {
 # Whether $1 is a session title: 1-60 characters, Unicode letters, digits and marks, space and ' - _ . , & ( ) :, not
 # starting with - and not starting or ending with a space. A title is data: it goes to the harness and tmux as one argument
 valid_title() {
-	command -v python3 >/dev/null || die "python3 is not installed"
-	python3 -I -c '
+	local py
+	py=$(trust_py) && [ -n "$py" ] || die "python3 is not installed"
+	"$py" -I -c '
 import sys, unicodedata
 t = sys.argv[1]
 ok = 1 <= len(t) <= 60 and t[0] not in "- " and t[-1] != " " and any(c.isalnum() for c in t)
@@ -664,7 +666,7 @@ run() {
 	case $name in *[!A-Za-z0-9_-]* | '') die "--name may hold only letters, digits, _ and -" 2 ;; esac
 	[ ${#name} -le 40 ] || die "--name is longer than 40 characters" 2
 	case $report in *[!A-Za-z0-9._:@/-]*) die "--report-to has characters a session address does not" 2 ;; esac
-	[ -z "$have_title" ] || valid_title "$title" || die "--title must be 1-60 characters: letters, digits, spaces and ' - _ . , & ( ) :, not starting with - or a space, not ending in a space" 2
+	[ -z "$have_title" ] || valid_title "$title" || die "--title must be 1-60 characters: letters, digits, spaces and ' - _ . , & ( ) :, with a letter or digit, not starting with - or a space, not ending in a space" 2
 	if [ -n "$model" ]; then
 		case $pair in claude/*) ;; *) die "--model is for claude pairs" 2 ;; esac
 		case $model in *[!]A-Za-z0-9._@:[-]* | -*) die "--model may hold only letters, digits and . _ @ : [ ] -" 2 ;; esac
@@ -893,7 +895,8 @@ launch() {
 	prompt=$M_prompt report=$M_report_to chrome=$M_chrome
 	model=$M_model title=$M_title
 	case $model in *[!]A-Za-z0-9._@:[-]* | -*) die "refused: model=$model in $sdir/meta" ;; esac
-	case $title in -* | *[[:cntrl:]]*) die "refused: title in $sdir/meta" ;; esac
+	[ -z "$title" ] || valid_title "$title" || die "refused: title in $sdir/meta"
+
 	pair_setup "$pair"
 	personal2_data "$pair" "$M_group" "$M_group_guessed"
 	mode_args
