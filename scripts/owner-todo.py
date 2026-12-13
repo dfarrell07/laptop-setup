@@ -443,17 +443,19 @@ def render(result):
             lines.append(f"Next: {clean(blocker['command'])}  ({blocker['name']} could not be checked, and the steps below wait on it)")
         else:
             lines.append('Next: nothing can start: these steps wait on each other (' + ', '.join(i['name'] for i in items) + ')')
+    if not result.get('checks_ran', True):  # right under Next: the owner reads the top, and a stale list must not look fresh
+        lines.append('WARNING: the live checks did not run (smoke failed or timed out); this list rests on the apply stamps alone.'
+                     if result.get('live', True) else
+                     'WARNING: no recent live check result (older than 30 min, or an apply since); this list rests on the apply stamps'
+                     ' alone. make owner-todo runs the checks.')
+    if items and unknown_total(result):
+        lines.append(f"{unknown_total(result)} could not be checked; details at the end.")
     for item in items:
         wait = f" [after: {', '.join(item['blocked_by'])}]" if item.get('blocked_by') else ''
         lines.append(clean(f"- {item['name']} ({item['needs']}): {item['command']}{wait}"))
         detail = ' | '.join(x for x in (item.get('evidence', ''), item['why'], item['note']) if x)
         if detail:
             lines.append(clean(f'    {detail}'))
-    if not result.get('checks_ran', True):
-        lines.append('WARNING: the live checks did not run (smoke failed or timed out); this list rests on the apply stamps alone.'
-                     if result.get('live', True) else
-                     'WARNING: no recent live check result (older than 30 min, or an apply since); this list rests on the apply stamps'
-                     ' alone. make owner-todo runs the checks.')
     if result.get('unknown_logins'):
         lines.append(f"Can't tell: {', '.join(clean(n) for n in result['unknown_logins'])} (login status unknown); make logins checks them.")
     if result.get('logins_failed'):

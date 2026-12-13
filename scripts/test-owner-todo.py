@@ -595,6 +595,23 @@ class EpilogueTests(unittest.TestCase):
         self.assertIn("Can't tell: konflux", todo.render(result))
         self.assertNotIn('Nothing needs you', todo.render(result))
 
+    def test_the_warning_and_the_count_of_unchecked_things_come_right_after_next(self):
+        steps = [{'name': f's{n}', 'command': f'run s{n}', 'needs': 'root', 'why': '', 'note': '', 'blocked_by': []} for n in range(8)]
+        unknown_step = {'name': 'usb-add', 'evidence': 'probe timed out', 'command': 'make usb-add'}
+        result = {'items': steps, 'unknown_chunks': ['sys_mounts'], 'unknown_actions': [unknown_step], 'unknown_logins': ['konflux'],
+                  'checks_ran': False, 'live': False}
+        lines = todo.render(result).splitlines()
+        self.assertEqual(lines[0], 'Next: run s0')
+        self.assertTrue(lines[1].startswith('WARNING: no recent live check result'), lines[1])
+        self.assertEqual(lines[2], '4 could not be checked; details at the end.')  # chunk, step, login, smoke run
+        self.assertTrue(lines[3].startswith('- s0 '), lines[3])
+        self.assertTrue(lines[-1].startswith("Can't tell: usb-add"), lines[-1])
+        self.assertEqual(sum(line.startswith('WARNING') for line in lines), 1)
+        quiet = todo.render(dict(result, unknown_chunks=[], unknown_actions=[], unknown_logins=[], checks_ran=True)).splitlines()
+        self.assertEqual(quiet[0], 'Next: run s0')
+        self.assertTrue(quiet[1].startswith('- s0 '), quiet[1])
+        self.assertFalse([line for line in quiet if 'could not be checked' in line])
+
     def test_a_fast_read_with_no_valid_saved_checks_says_so(self):
         state = {'chunks': [chunk('sys_mounts', 'PENDING')], 'checks_cached': False}
         result = todo.build(state, {'logins': []}, CATALOG, list(CATALOG), rollout, live=False)
