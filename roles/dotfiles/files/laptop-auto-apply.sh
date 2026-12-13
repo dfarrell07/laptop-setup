@@ -16,14 +16,15 @@
 #      checking again that the checkout has not moved and nothing else started
 # A chunk is tried at most once per commit and config.yml; a failed try (failed or timed-out verify too) is reported
 # until main or config.yml changes, and retried after a day (a timed-out apply is not recorded, so the next run
-# retries it); a chunk still due after a verified apply is reported as failed.
+# retries it); a chunk still due after a verified apply is reported as failed. A verify whose only non-passing
+# checks say "(needs sudo)" for a chunk with root tasks pending is root-pending, the owner's step, not a failure.
 # Unlike laptop-agent-config-sync this runs code fetched from main (docs/auto-updates.md weighs that).
 #
 # Files, in ~/.config/laptop-setup/auto-apply (Claude sessions cannot write there):
 #   auto-apply.conf  checkout=<main worktree>, origin=<expected origin URL>, chunks=<allowlist> (from the dotfiles role)
 #   status           one line: ok|failed|skipped|error <UTC time> <HEAD> <detail> (the last finished run; a run that
 #                    finds the lock held changes nothing)
-#   attempted        "<chunk> <HEAD> <config.yml blob> <ok|failed|verify-failed> <epoch>" per chunk last tried
+#   attempted        "<chunk> <HEAD> <config.yml blob> <ok|root-pending|failed|verify-failed> <epoch>" per chunk last tried
 #   last-ok          touched by each ok run (the auto-apply smoke check warns when it is two days old)
 #   lock             a directory holding the owner's token ("<pid> <time>"); held only while that pid runs this script,
 #                    else the next run takes it over
@@ -319,11 +320,11 @@ if [ "$rc" -ne 0 ]; then
   timed_out "$rc" && finish error "make state timed out after ${step_timeout}s"
   finish error "make state failed: $(tail -n 1 "$out_dir/state.err")"
 fi
-# "<chunk> <state> <number of checks>" for every chunk
+# "<chunk> <state> <number of checks> <root tasks pending: 1 or 0>" for every chunk
 rows=$(.venv/bin/python3 -I -c '
 import json, sys
 for row in json.load(open(sys.argv[1], encoding="utf-8"))["chunks"]:
-    print(row["name"], row["state"], len(row.get("checks") or {}))
+    print(row["name"], row["state"], len(row.get("checks") or {}), int(bool(row.get("root_pending"))))
 ' "$state_json") || finish error "cannot read make state JSON"
 
 # The last try of a chunk at this commit and config.yml: "<result> <epoch>", or nothing
@@ -333,12 +334,20 @@ record() { # chunk result
     > "$attempted.tmp" && mv -f "$attempted.tmp" "$attempted"
 }
 
-applied='' failed='' verify_failed='' failed_before='' retried='' stopped='' due=0
+# make verify output: true when it has non-passing checks and every one of them says it needs sudo or root
+root_only_failures() {
+  local bad rootish
+  bad=$(grep -cE '^(FAIL|WARN|SKIP) ' "$1" 2>/dev/null)
+  rootish=$(grep -E '^(FAIL|WARN|SKIP) ' "$1" 2>/dev/null | grep -cE '\(needs sudo\)|needs root')
+  [ "${bad:-0}" -gt 0 ] && [ "$bad" = "$rootish" ]
+}
+
+applied='' failed='' verify_failed='' root_waiting='' failed_before='' retried='' stopped='' due=0
 for chunk in $chunks; do
   row=$(printf '%s\n' "$rows" | grep -E "^$chunk " | head -n 1)
   # shellcheck disable=SC2086  # split "<chunk> <state> <checks>" into fields
   set -- $row
-  state=${2:-missing} checks=${3:-0}
+  state=${2:-missing} checks=${3:-0} root_pending=${4:-0}
   case "$state" in DIRTY|PENDING) ;; *) continue ;; esac
   due=$((due + 1))
   # shellcheck disable=SC2046  # "<result> <epoch>" into fields
@@ -348,6 +357,11 @@ for chunk in $chunks; do
       # Applied and verified at this commit and config.yml, yet due again: the apply does not take
       log "$chunk is $state after an apply at this commit and config.yml; not applying it again until either changes"
       retried="$retried $chunk"
+      continue ;;
+    root-pending)
+      # Applied without root and verified except for checks only the owner's root apply can satisfy: not a failure
+      log "$chunk is $state: only the owner's root apply is left; not trying it again until main or config.yml changes"
+      root_waiting="$root_waiting $chunk"
       continue ;;
     failed|verify-failed)
       if [ $(( $(date +%s) - ${2:-0} )) -lt "$retry_after" ]; then
@@ -384,11 +398,18 @@ for chunk in $chunks; do
   fi
   # Stopped before its verify, the chunk is not recorded: the next run applies and verifies it again
   if ! reason=$(unchanged); then stopped="before verifying $chunk: $reason"; break; fi
-  run_limited "$step_timeout" make --no-print-directory verify CHUNK="$chunk" >> "$out_dir/$chunk.log" 2>&1
+  verify_out="$out_dir/$chunk.verify"
+  run_limited "$step_timeout" make --no-print-directory verify CHUNK="$chunk" > "$verify_out" 2>&1
   rc=$?
+  cat "$verify_out" >> "$out_dir/$chunk.log" 2>/dev/null
   if [ "$rc" -eq 0 ]; then
     record "$chunk" ok
     log "$chunk: applied and verified"
+  elif ! timed_out "$rc" && [ "$root_pending" = 1 ] && root_only_failures "$verify_out"; then
+    # Every check that did not pass says it needs sudo and the chunk's root tasks were never applied: the owner's step
+    record "$chunk" root-pending
+    log "$chunk: applied; the checks left need the owner's root apply (make apply CHUNK=$chunk)"
+    root_waiting="$root_waiting $chunk"
   elif timed_out "$rc"; then
     log "$chunk: applied, but make verify CHUNK=$chunk timed out after ${step_timeout}s"
     record "$chunk" verify-failed
@@ -403,6 +424,7 @@ done
 detail="applied:${applied:- none}"
 [ -z "$failed" ] || detail="$detail; apply failed:$failed"
 [ -z "$verify_failed" ] || detail="$detail; verify failed:$verify_failed"
+[ -z "$root_waiting" ] || detail="$detail; waiting for the owner's root apply:$root_waiting"
 [ -z "$failed_before" ] || detail="$detail; failed earlier at this commit:$failed_before"
 [ -z "$retried" ] || detail="$detail; still due after a verified apply at this commit:$retried"
 [ "$due" -gt 0 ] || detail="nothing due on the allowlist ($chunks)"

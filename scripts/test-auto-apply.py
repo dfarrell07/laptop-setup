@@ -49,7 +49,7 @@ case "$target" in
     [ -z "${FAKE_ON_PULL:-}" ] || eval "$FAKE_ON_PULL" ;;
   state) [ -z "${FAKE_STATE_RC:-}" ] || { echo "state broke" >&2; exit "$FAKE_STATE_RC"; }; cat "$FAKE_STATE" ;;
   apply) [ -z "${FAKE_ON_APPLY:-}" ] || eval "$FAKE_ON_APPLY"; rc_var="FAKE_APPLY_RC_$chunk"; exit "${!rc_var:-0}" ;;
-  verify) exit "${FAKE_VERIFY_RC:-0}" ;;
+  verify) [ -z "${FAKE_VERIFY_OUT:-}" ] || printf '%b' "$FAKE_VERIFY_OUT"; exit "${FAKE_VERIFY_RC:-0}" ;;
   *) exit 2 ;;
 esac
 '''
@@ -90,8 +90,9 @@ def git(*args, cwd=None):
     return subprocess.run(['git', *args], cwd=cwd, env=GIT_ENV, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def chunk(name, state, checks=1):
-    return dict(name=name, state=state, checks={f'{name}-check-{i}': {'status': 'FAIL'} for i in range(checks)})
+def chunk(name, state, checks=1, root_pending=False):
+    return dict(name=name, state=state, root_pending=root_pending,
+                checks={f'{name}-check-{i}': {'status': 'FAIL'} for i in range(checks)})
 
 
 class AutoApplyTests(unittest.TestCase):
@@ -265,6 +266,36 @@ class AutoApplyTests(unittest.TestCase):
         result = self.run_job()
         self.assertEqual(result.returncode, 1)
         self.assertIn('failed earlier at this commit: dotfiles', self.status())
+
+    ROOT_ONLY = 'PASS  a\\nFAIL  macos-firewall - firewall off, run: make apply CHUNK=desktop (needs sudo)\\n'
+
+    def test_root_pending_is_ok_and_not_retried_until_main_moves(self):
+        self.write_state([chunk('desktop', 'PENDING', 2, root_pending=True)])
+        self.configure(chunks='desktop')
+        result = self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=self.ROOT_ONLY)
+        self.assertEqual(result.returncode, 0, result.stdout + self.status())
+        self.assertRegex(self.status(), r"^ok .*waiting for the owner's root apply: desktop")
+        self.assertIn('desktop', (self.base / 'attempted').read_text())
+        self.assertIn('root-pending', (self.base / 'attempted').read_text())
+        first = len(self.calls())
+        self.assertEqual(self.run_job().returncode, 0)
+        self.assertEqual(self.applies(first), [])
+        self.assertRegex(self.status(), r"^ok .*waiting for the owner's root apply: desktop")
+
+    def test_a_non_root_check_failing_beside_root_ones_is_still_a_failure(self):
+        self.write_state([chunk('desktop', 'PENDING', 2, root_pending=True)])
+        self.configure(chunks='desktop')
+        out = self.ROOT_ONLY + 'FAIL  aerospace-config - missing\\n'
+        result = self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=out)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('verify failed: desktop', self.status())
+
+    def test_root_checks_failing_with_no_root_work_pending_is_still_a_failure(self):
+        self.write_state([chunk('desktop', 'PENDING', 2, root_pending=False)])
+        self.configure(chunks='desktop')
+        result = self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=self.ROOT_ONLY)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('verify failed: desktop', self.status())
 
     def test_a_timed_out_verify_stays_reported(self):
         result = self.run_job(FAKE_SLEEP_verify='30', LAPTOP_AUTO_APPLY_STEP_TIMEOUT='2')
