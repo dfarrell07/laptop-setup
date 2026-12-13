@@ -2424,6 +2424,25 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     record "agent-start" "PASS"
   fi
 fi
+# agent-fleet (docs/agent-fleet.md), chunk agents_fleet: with agent_fleet_enabled, deployed, runs, and the shipped example
+# spec passes its syntax check. Only WARN; the owner's own spec is agent-fleet status's to report.
+if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
+  _fleet_bin="$HOME/.local/bin/agent-fleet"
+  if [[ "$(_cfg_yes_no agent_fleet_enabled no)" != yes ]]; then
+    record "agent-fleet" "PASS" "not applicable: agent_fleet_enabled is off"
+  elif [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
+    record "agent-fleet" "SKIP" "user scope is unreachable under sudo; re-run: make smoke-test-user"
+  elif [[ ! -x "$_fleet_bin" ]]; then
+    record "agent-fleet" "WARN" "$_fleet_bin missing — run: make apply CHUNK=agents_fleet NOSUDO=1"
+  elif ! "$_fleet_bin" --help &>/dev/null; then
+    record "agent-fleet" "WARN" "agent-fleet --help failed: re-run make apply CHUNK=agents_fleet NOSUDO=1"
+  elif ! "$_fleet_bin" validate --syntax-only --spec "$HOME/.local/libexec/agent-fleet/example" &>/dev/null; then
+    record "agent-fleet" "WARN" "the shipped example spec fails validation: re-run make apply CHUNK=agents_fleet NOSUDO=1"
+  else
+    record "agent-fleet" "PASS"
+  fi
+  unset _fleet_bin
+fi
 if [[ -d "$HOME/.claude-personal" ]]; then
   record "claude-retired-home" "WARN" "$HOME/.claude-personal is no longer managed (no 0700 tmpfiles rule); review and remove it"
 fi
