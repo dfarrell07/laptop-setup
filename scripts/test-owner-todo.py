@@ -445,6 +445,24 @@ class ActionTests(unittest.TestCase):
         out = todo.render(self.build(actions))
         self.assertIn('Next: nothing can start: these steps wait on each other (a, b)', out)
 
+    def test_a_prerequisite_always_prints_above_its_dependents(self):
+        names = lambda result: [i['name'] for i in result['items']]
+        after = self.build({'late': act(after=['early'], ask=True, command='run late'), 'early': act(ask=True, command='run early')})
+        self.assertEqual(names(after), ['early', 'late'])
+        before = self.build({'y': act(ask=True, command='run y'), 'x': act(before='y', ask=True, command='run x')})
+        self.assertEqual(names(before), ['x', 'y'])
+        chain = self.build({'c': act(after=['b'], ask=True), 'b': act(after=['a'], ask=True), 'a': act(ask=True)})
+        self.assertEqual(names(chain), ['a', 'b', 'c'])
+        chunks = [chunk('sys_mounts', 'PENDING', root=True), chunk('sys_remote_access', 'PENDING', root=True)]
+        later = self.build({'follow': act(after=['sys_remote_access'], before='sys_mounts', ask=True)}, chunks)
+        self.assertEqual(names(later), ['sys_remote_access', 'follow', 'sys_mounts'])
+        free = self.build({'k': act(ask=True), 'j': act(ask=True)})
+        self.assertEqual(names(free), ['k', 'j'])  # no dependency: the rank order stays
+
+    def test_steps_waiting_in_a_cycle_keep_the_rank_order_and_nothing_hangs(self):
+        actions = {'a': act(after=['b'], ask=True), 'b': act(after=['a'], ask=True), 'c': act(after=['a'], ask=True)}
+        self.assertEqual([i['name'] for i in self.build(actions)['items']], ['a', 'b', 'c'])
+
     def test_answers_go_to_the_same_file_they_are_read_from_and_a_corrupt_file_is_never_overwritten(self):
         with tempfile.TemporaryDirectory() as directory:
             registry = write_registry(directory, 'owner_actions: {q: {needs: a, command: b, why: c, ask: true}}\n')

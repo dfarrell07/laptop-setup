@@ -94,6 +94,8 @@ it never hides a step, so `reboot` is still listed on a host without `sys_remote
 - Steps are sorted by the catalog order (`sys_remote_access` last, a step just before the chunk it names in `before`); a step
   whose prerequisite is not done is shown as "after: x" and never as the next command. A prerequisite that could not be
   checked still blocks: the dependent shows "after: usb-add (can't tell)" and `Next:` is the prerequisite's own command.
+  A prerequisite (a step's `after`, or a step whose `before` names it) always prints above its dependents: a stable
+  topological order with the catalog order breaking ties; steps that wait on each other in a cycle keep the catalog order.
 - The first line is `Next: <command>`: the first step that waits on nothing. When the list is empty but something could not
   be checked (a chunk, a step, the logins tool, or the whole smoke run) it says so; "Nothing needs you" means everything was checked.
 - Right under `Next:` come the `WARNING` (when the live checks did not run or are stale) and a one-line "N could not be checked"
