@@ -60,8 +60,18 @@ class TodoHereTests(unittest.TestCase):
         data.update(over)
         return data
 
+    def sub(self, uid=UID):
+        """The account's subdirectory of the spool, created 0755 if missing."""
+        path = self.spool / str(uid)
+        if not path.exists():
+            path.mkdir()
+            os.chmod(path, 0o755)
+        return path
+
     def write_item(self, name, **over):
         data = self.valid(**over)
+        if '/' in name:
+            self.sub(name.split('/')[0])
         path = self.spool / name
         path.write_text(json.dumps(data))
         return path
@@ -70,10 +80,12 @@ class TodoHereTests(unittest.TestCase):
     def test_add_list_done_round_trip(self):
         out = self.add('restore-slot', '--command', 'make setup-yubikeys', '--why', 'Slot 2 is empty', '--by', 'health')
         self.assertEqual(out.returncode, 0, out.stderr)
-        path = self.spool / f'{UID}-restore-slot.json'
+        path = self.sub() / f'restore-slot.json'
         self.assertTrue(path.is_file())
         self.assertEqual(oct(path.stat().st_mode & 0o777), '0o644')
-        self.assertEqual([p.name for p in self.spool.iterdir()], [path.name])  # no temp file left
+        self.assertEqual([p.name for p in self.spool.iterdir()], [str(UID)])
+        self.assertEqual(oct(path.parent.stat().st_mode & 0o777), '0o755')
+        self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])  # no temp file left
         data = self.listed()
         self.assertEqual(data['ignored'], 0)
         item = data['items'][0]
@@ -111,8 +123,8 @@ class TodoHereTests(unittest.TestCase):
         self.assertIn('nothing to clear', out.stdout)
 
     def test_oldest_first_and_mine(self):
-        self.write_item(f'{UID}-new.json', id='new', added='2026-02-01T00:00:00Z')
-        self.write_item(f'{UID}-old.json', id='old', added='2026-01-01T00:00:00Z')
+        self.write_item(f'{UID}/new.json', id='new', added='2026-02-01T00:00:00Z')
+        self.write_item(f'{UID}/old.json', id='old', added='2026-01-01T00:00:00Z')
         self.assertEqual([i['id'] for i in self.listed()['items']], ['old', 'new'])
         out = self.run_it('list', '--mine', '--json')
         self.assertEqual(len(json.loads(out.stdout)['items']), 2)
@@ -225,8 +237,8 @@ class TodoHereTests(unittest.TestCase):
         self.assertEqual(out.returncode, 1)
 
     def test_item_that_is_not_nfc_is_ignored_on_read(self):
-        self.write_item(f'{UID}-nfd.json', id='nfd', what='cafe\u0301')
-        self.write_item(f'{UID}-ok.json', id='ok')
+        self.write_item(f'{UID}/nfd.json', id='nfd', what='cafe\u0301')
+        self.write_item(f'{UID}/ok.json', id='ok')
         data = self.listed()
         self.assertEqual(([i['id'] for i in data['items']], data['ignored']), (['ok'], 1))
 
@@ -238,9 +250,9 @@ class TodoHereTests(unittest.TestCase):
 
     def test_surrogate_in_item_is_ignored_and_list_does_not_crash(self):
         # json.dumps escapes a lone surrogate as \ud800; json.loads turns it back into one
-        self.write_item(f'{UID}-sur.json', id='sur', what='a\ud800b')
-        self.write_item(f'{UID}-sur2.json', id='sur2', by='\udcff')
-        self.write_item(f'{UID}-good.json', id='good')
+        self.write_item(f'{UID}/sur.json', id='sur', what='a\ud800b')
+        self.write_item(f'{UID}/sur2.json', id='sur2', by='\udcff')
+        self.write_item(f'{UID}/good.json', id='good')
         for args in (('list',), ('list', '--json')):
             out = self.run_it(*args)
             self.assertEqual(out.returncode, 0, out.stderr)
@@ -253,7 +265,7 @@ class TodoHereTests(unittest.TestCase):
         for as_json in (False, True):
             out = io.TextIOWrapper(io.BytesIO(), encoding='utf-8', errors='strict')
             with mock.patch.dict(os.environ, {'TODO_HERE_DIR': str(self.spool)}), \
-                    mock.patch.object(todo_here, 'load_items', lambda directory: ([dict(item)], 0)), \
+                    mock.patch.object(todo_here, 'load_items', lambda directory, notes=None: ([dict(item)], 0)), \
                     mock.patch.object(sys, 'stdout', out):
                 self.assertEqual(todo_here.cmd_list(argparse.Namespace(json=as_json, mine=False)), 0)
             out.flush()
@@ -261,7 +273,7 @@ class TodoHereTests(unittest.TestCase):
             self.assertIn('ud800', text)
 
     def test_listing_puts_the_account_first_and_collapses_spaces(self):
-        self.write_item(f'{UID}-sp.json', id='sp', what='a          b' + ' ' * 20 + 'c', by='bot')
+        self.write_item(f'{UID}/sp.json', id='sp', what='a          b' + ' ' * 20 + 'c', by='bot')
         line = self.run_it('list').stdout.splitlines()[0]
         me = pwd.getpwuid(UID).pw_name
         self.assertTrue(line.startswith(f'{me}: sp  [reboot]  a b c'), line)
@@ -277,134 +289,214 @@ class TodoHereTests(unittest.TestCase):
 
     # safety of the spool and of what is read
     def test_account_comes_from_file_owner_not_json(self):
-        self.write_item(f'{UID}-x.json', id='x', account='root', uid=0)
+        self.write_item(f'{UID}/x.json', id='x', account='root', uid=0)
         # extra keys make the item invalid rather than trusted
         data = self.listed()
         self.assertEqual((data['items'], data['ignored']), ([], 1))
-        self.write_item(f'{UID}-y.json', id='y')
+        self.write_item(f'{UID}/y.json', id='y')
         self.assertEqual(self.listed()['items'][0]['account'], pwd.getpwuid(UID).pw_name)
 
     def test_symlink_item_is_ignored(self):
         target = self.base / 'target.json'
         target.write_text(json.dumps(self.valid(id='link')))
-        os.symlink(target, self.spool / f'{UID}-link.json')
+        os.symlink(target, self.sub() / f'link.json')
         # the same content as a regular file is accepted, so only the symlink is why it is ignored
-        self.write_item(f'{UID}-plain.json', id='plain')
+        self.write_item(f'{UID}/plain.json', id='plain')
         data = self.listed()
         self.assertEqual(([i['id'] for i in data['items']], data['ignored']), (['plain'], 1))
 
     def test_hardlink_cannot_hide_an_item(self):
-        path = self.write_item(f'{UID}-real.json', id='real')
+        path = self.write_item(f'{UID}/real.json', id='real')
         os.link(path, self.base / 'elsewhere.json')
-        os.link(path, self.spool / f'{UID}-aaa-alias.json')  # sorts first, same inode, content id does not match the name
+        os.link(path, self.sub() / f'aaa-alias.json')  # sorts first, same inode, content id does not match the name
         self.assertGreater(path.stat().st_nlink, 2)
         data = self.listed()
         self.assertEqual(([i['id'] for i in data['items']], data['ignored']), (['real'], 1))
-        self.assertEqual(data['items'][0]['file'], f'{UID}-real.json')
+        self.assertEqual(data['items'][0]['file'], f'{UID}/real.json')
 
     def test_many_hardlinks_of_one_item_cannot_crowd_out_others(self):
-        path = self.write_item(f'{UID}-zzz-real.json', id='zzz-real')
+        path = self.write_item(f'{UID}/zzz-real.json', id='zzz-real')
         for i in range(150):
-            os.link(path, self.spool / f'{UID}-a{i:03d}.json')
-        self.write_item(f'{UID}-zzz-other.json', id='zzz-other')
+            os.link(path, self.sub() / f'a{i:03d}.json')
+        self.write_item(f'{UID}/zzz-other.json', id='zzz-other')
         items, ignored = todo_here.load_items(str(self.spool))
         self.assertEqual(sorted(i['id'] for i in items), ['zzz-other', 'zzz-real'])
         self.assertEqual(ignored, 150)
 
     def test_junk_owner_files_cannot_crowd_out_valid_items(self):
         for i in range(90):  # owned by this uid, named right, invalid, and sorted before the real items
-            (self.spool / f'{UID}-a{i:03d}.json').write_text('not json')
+            (self.sub() / f'a{i:03d}.json').write_text('not json')
         for i in range(25):
-            self.write_item(f'{UID}-z{i:02d}.json', id=f'z{i:02d}')
+            self.write_item(f'{UID}/z{i:02d}.json', id=f'z{i:02d}')
         items, ignored = todo_here.load_items(str(self.spool))
         self.assertEqual((len(items), ignored), (10, 105))  # 90 junk opens, then the 10 that fit in the 100-open cap
 
     def test_junk_cannot_block_add(self):
         for i in range(30):
-            (self.spool / f'{UID}-j{i:02d}.json').write_text('not json')
+            (self.sub() / f'j{i:02d}.json').write_text('not json')
         out = self.add('fresh')
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual([i['id'] for i in self.listed()['items']], ['fresh'])
 
     def test_add_limit_counts_only_valid_items(self):
         for i in range(20):
-            self.write_item(f'{UID}-v{i:02d}.json', id=f'v{i:02d}')
+            self.write_item(f'{UID}/v{i:02d}.json', id=f'v{i:02d}')
         out = self.add('one-too-many')
         self.assertEqual(out.returncode, 1)
         self.assertIn('already 20', out.stderr)
         self.assertEqual(self.add('v03').returncode, 0)  # replacing an existing one is fine
 
     def test_names_with_leading_zeros_are_ignored(self):
-        self.write_item(f'0{UID}-x.json', id='x')
-        self.write_item(f'00-y.json', id='y')
-        self.write_item(f'{UID}-z.json', id='z')
+        for name in (f'0{UID}', '00'):
+            (self.spool / name).mkdir()
+            os.chmod(self.spool / name, 0o755)
+            self.write_item(f'{name}/x.json', id='x')
+        self.write_item(f'{UID}/z.json', id='z')
         data = self.listed()
         self.assertEqual(([i['id'] for i in data['items']], data['ignored']), (['z'], 2))
-        self.assertIsNone(todo_here.NAME.match('007-a.json'))
-        self.assertTrue(todo_here.NAME.match('0-a.json'))
-        self.assertTrue(todo_here.NAME.match('502-a.json'))
+        self.assertIsNone(todo_here.UIDNAME.match('007'))
+        self.assertTrue(todo_here.UIDNAME.match('0'))
+        self.assertTrue(todo_here.UIDNAME.match('502'))
+        self.assertTrue(todo_here.NAME.match('a.json'))
 
-    def test_item_named_for_another_uid_is_ignored(self):
+    def test_subdir_owned_by_the_wrong_uid_is_ignored_and_reported(self):
         other = UID + 1 if UID != 0 else 1
-        self.write_item(f'{other}-forged.json', id='forged')
+        self.write_item(f'{other}/forged.json', id='forged')  # really owned by this uid, so the directory is not the other's
+        self.write_item(f'{UID}/real.json', id='real')
+        data = self.listed()
+        self.assertEqual(([i['id'] for i in data['items']], data['ignored']), (['real'], 1))
+        self.assertEqual(data['notes'], [f'ignored: spool/{other} is not owned by that account (owner uid {UID})'])
+        self.assertIn(f'ignored: spool/{other} is not owned by that account', self.run_it('list').stderr)
+
+    def test_subdir_with_mocked_owner_is_ignored(self):
+        real_lstat = os.lstat
+
+        def fake(path, *args, **kwargs):  # the subdirectory looks owned by someone else
+            st = real_lstat(path, *args, **kwargs)
+            if os.path.basename(str(path)) == str(UID):
+                fields = list(st)
+                fields[4] = UID + 7
+                return os.stat_result(fields)
+            return st
+
+        self.write_item(f'{UID}/real.json', id='real')
+        notes = []
+        with mock.patch.object(os, 'lstat', fake):
+            items, ignored = todo_here.load_items(str(self.spool), notes)
+        self.assertEqual((items, ignored), ([], 1))
+        self.assertIn('is not owned by that account', notes[0])
+
+    def test_group_or_other_writable_subdir_is_ignored(self):
+        self.write_item(f'{UID}/real.json', id='real')
+        for mode in (0o775, 0o757):
+            os.chmod(self.sub(), mode)
+            data = self.listed()
+            self.assertEqual((data['items'], data['ignored']), ([], 1))
+            self.assertIn('writable by group or others', data['notes'][0])
+        os.chmod(self.sub(), 0o755)
+        self.assertEqual(len(self.listed()['items']), 1)
+
+    def test_symlinked_subdir_is_ignored(self):
+        real = self.base / 'elsewhere'
+        real.mkdir()
+        os.chmod(real, 0o755)
+        (real / 'x.json').write_text(json.dumps(self.valid(id='x')))
+        os.symlink(real, self.spool / str(UID))
         data = self.listed()
         self.assertEqual((data['items'], data['ignored']), ([], 1))
-        self.assertIn('ignored 1', self.run_it('list').stderr)
+        self.assertIn('is a symlink', data['notes'][0])
+
+    def test_precreated_wrong_owner_subdir_makes_add_refuse(self):
+        real_lstat = os.lstat
+
+        def fake(path, *args, **kwargs):
+            st = real_lstat(path, *args, **kwargs)
+            if os.path.basename(str(path)) == str(UID):
+                fields = list(st)
+                fields[4] = UID + 7
+                return os.stat_result(fields)
+            return st
+
+        self.sub()
+        args = argparse.Namespace(id='mine', needs=['reboot'], what='w', command='', why='', by='')
+        with mock.patch.dict(os.environ, {'TODO_HERE_DIR': str(self.spool)}), mock.patch.object(os, 'lstat', fake):
+            with self.assertRaises(todo_here.SpoolError) as ctx:
+                todo_here.cmd_add(args)
+        self.assertIn(f'spool/{UID} is not owned by that account', str(ctx.exception))
+        self.assertIn('refusing to add', str(ctx.exception))
+        self.assertEqual(list(self.sub().iterdir()), [])
+        os.chmod(self.sub(), 0o777)  # a writable one is refused too, from a real run
+        out = self.add()
+        self.assertEqual(out.returncode, 2)
+        self.assertIn('writable by group or others', out.stderr)
+
+    def test_add_creates_the_subdir_0755_under_a_strict_umask(self):
+        old = os.umask(0o077)
+        try:
+            out = subprocess.run([sys.executable, '-I', str(SCRIPT), 'add', 'x', '--needs', 'reboot', '--what', 'w'],
+                                 env=self.env, capture_output=True, text=True, timeout=30,
+                                 preexec_fn=lambda: os.umask(0o077))
+        finally:
+            os.umask(old)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        sub = self.spool / str(UID)
+        self.assertEqual((oct(sub.stat().st_mode & 0o777), sub.stat().st_uid), ('0o755', UID))
 
     def test_oversize_file_is_ignored(self):
         # every field is valid; only the JSON whitespace pushes the file past 4096 bytes
-        path = self.spool / f'{UID}-big.json'
+        path = self.sub() / f'big.json'
         path.write_text(json.dumps(self.valid(id='big')) + ' ' * 5000)
         self.assertGreater(path.stat().st_size, 4096)
-        self.write_item(f'{UID}-small.json', id='small')
+        self.write_item(f'{UID}/small.json', id='small')
         data = self.listed()
         self.assertEqual(([i['id'] for i in data['items']], data['ignored']), (['small'], 1))
 
     def test_invalid_content_is_ignored(self):
-        (self.spool / f'{UID}-junk.json').write_text('not json')
-        self.write_item(f'{UID}-esc.json', id='esc', what='red \x1b[31m')
-        self.write_item(f'{UID}-bad-needs.json', id='bad-needs', needs=['sudo'])
-        self.write_item(f'{UID}-other-id.json', id='someone-else')
-        self.write_item(f'{UID}-date.json', id='date', added='yesterday')
+        (self.sub() / f'junk.json').write_text('not json')
+        self.write_item(f'{UID}/esc.json', id='esc', what='red \x1b[31m')
+        self.write_item(f'{UID}/bad-needs.json', id='bad-needs', needs=['sudo'])
+        self.write_item(f'{UID}/other-id.json', id='someone-else')
+        self.write_item(f'{UID}/date.json', id='date', added='yesterday')
         self.write_item('README.json', id='readme')
         data = self.listed()
         self.assertEqual((data['items'], data['ignored']), ([], 6))
 
     def test_fifo_entry_does_not_hang(self):
-        os.mkfifo(self.spool / f'{UID}-pipe.json')
+        os.mkfifo(self.sub() / f'pipe.json')
         data = self.listed()
         self.assertEqual((data['items'], data['ignored']), ([], 1))
 
     def test_entry_limit(self):
         # 25 valid items of one account: the per-account cap, not validity, drops the last five
         for i in range(25):
-            self.write_item(f'{UID}-n{i:03d}.json', id=f'n{i:03d}')
+            self.write_item(f'{UID}/n{i:03d}.json', id=f'n{i:03d}')
         items, ignored = todo_here.load_items(str(self.spool))
         self.assertEqual((len(items), ignored), (20, 5))
         self.assertEqual(items[0]['id'], 'n000')
 
-    def test_junk_does_not_crowd_out_real_items(self):
-        other = UID + 1 if UID != 0 else 1
+    def test_planted_top_level_files_are_ignored(self):
+        real = self.write_item(f'{UID}/zzz-real.json', id='zzz-real')
         for i in range(250):
-            (self.spool / f'0-junk-{i:03d}.txt').write_text('x')  # sorts before the real item, name does not match
-            self.write_item(f'{other}-forged-{i:03d}.json', id=f'forged-{i:03d}')  # right name, owned by someone else
-        self.write_item(f'{UID}-zzz-real.json', id='zzz-real')
+            (self.spool / f'0-junk-{i:03d}.txt').write_text('x')
+            os.link(real, self.spool / f'{UID}-a{i:03d}.json')  # hardlinks of the real item, named for the account
+            (self.spool / f'{UID}-b{i:03d}.json').write_text(json.dumps(self.valid(id=f'b{i:03d}')))  # valid-looking
         items, ignored = todo_here.load_items(str(self.spool))
-        self.assertEqual(([i['id'] for i in items], ignored), (['zzz-real'], 500))
+        self.assertEqual(([i['id'] for i in items], ignored), (['zzz-real'], 750))
+        self.assertEqual(items[0]['file'], f'{UID}/zzz-real.json')
 
     def test_planted_files_do_not_count_against_another_account(self):
         real_lstat = os.lstat
 
         def planted_lstat(path, *args, **kwargs):  # files named for this uid but owned by someone else
             st = real_lstat(path, *args, **kwargs)
-            if os.path.basename(str(path)).startswith(f'{UID}-planted'):
+            if os.path.basename(str(path)).startswith('planted'):
                 fields = list(st)
                 fields[4] = UID + 7
                 return os.stat_result(fields)
             return st
 
         for i in range(25):
-            (self.spool / f'{UID}-planted-{i}.json').write_text('{}')
+            (self.sub() / f'planted-{i}.json').write_text('{}')
         args = argparse.Namespace(id='mine', needs=['reboot'], what='w', command='', why='', by='')
         with mock.patch.dict(os.environ, {'TODO_HERE_DIR': str(self.spool)}), mock.patch.object(os, 'lstat', planted_lstat):
             with contextlib.redirect_stdout(io.StringIO()):
@@ -413,8 +505,10 @@ class TodoHereTests(unittest.TestCase):
         self.assertEqual(([i['id'] for i in items], ignored), (['mine'], 25))
 
     def test_temp_files_are_not_counted(self):
-        (self.spool / '.tmp-abc').write_text('half')
+        (self.sub() / '.tmp-abc').write_text('half')
         self.assertEqual(self.listed()['ignored'], 0)
+        (self.spool / '.tmp-top').write_text('half')  # at the top level every file is ignored
+        self.assertEqual(self.listed()['ignored'], 1)
 
     def test_non_sticky_world_writable_spool_refused(self):
         os.chmod(self.spool, 0o777)
@@ -478,7 +572,7 @@ class TodoHereTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {'TODO_HERE_DIR': str(self.spool)}), mock.patch.object(os, 'geteuid', lambda: stranger):
             with self.assertRaises(todo_here.InputError):
                 todo_here.cmd_done(args)
-        self.assertTrue((self.spool / f'{UID}-mine.json').exists())
+        self.assertTrue((self.sub() / f'mine.json').exists())
 
     def test_bad_id_for_done(self):
         self.assertEqual(self.run_it('done', '../etc').returncode, 1)
@@ -549,7 +643,7 @@ class TodoHereTests(unittest.TestCase):
             with mock.patch.object(os, 'fsync', side_effect=exc):
                 with self.assertRaises(exc):
                     self.add_in_process()
-            self.assertEqual(list(self.spool.iterdir()), [])
+            self.assertEqual(list(self.sub().iterdir()), [])
 
     def test_directory_is_fsynced_and_unsupported_is_ignored(self):
         real_fsync = os.fsync
@@ -576,7 +670,7 @@ class TodoHereTests(unittest.TestCase):
         self.add('stamp')
         self.assertEqual(len(self.listed()['items'][0]['added']), 20)
         for added in ('2026-1-1T00:00:00Z', '2026-01-01T00:00:00Z ', '2026-01-01T00:00:00', '٢026-01-01T00:00:00Z'):
-            self.write_item(f'{UID}-late.json', id='late', added=added)
+            self.write_item(f'{UID}/late.json', id='late', added=added)
             self.assertEqual([i['id'] for i in self.listed()['items']], ['stamp'], added)
 
     # the importable hook
