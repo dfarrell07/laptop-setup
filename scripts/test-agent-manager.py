@@ -430,7 +430,9 @@ esac
 
     def test_claude_md_is_short_and_covers_the_rules(self):
         text = (self.out / 'CLAUDE.md').read_text()
-        self.assertLess(len(text) / 4, 920)  # about 4 characters a token: well under 1k tokens
+        # about 4 characters a token: well under 1k tokens. The fixture folder is measured at a fixed length: macOS
+        # resolves /tmp to /private/tmp, which would add 8 characters for each of its three mentions
+        self.assertLess(len(text.replace(str(self.out), '/tmp/tmpXXXXXXXX')) / 4, 920)
         # a real render has the machine's own folders where the fixture has short ones: the template with every Jinja
         # expression made a long path must stay under the limit too
         template = (TEMPLATES / 'agent-manager-CLAUDE.md.j2').read_text()
