@@ -1,7 +1,7 @@
 ---
-# agent-fleet spec, version 1 (docs/agent-fleet.md). Copy this folder to agent_fleet_dir, edit it, then:
-#   agent-fleet validate; agent-fleet plan; agent-fleet sign --key ~/.ssh/id_ed25519_sk; agent-fleet apply
-# Placeholders only: machine ids are agent_fleet_machine on each machine (its agent_getty_host by default).
+# agent-swarm spec, version 1 (docs/agent-swarm.md). Copy this folder to agent_swarm_dir, edit it, then:
+#   agent-swarm validate; agent-swarm plan; agent-swarm sign --key ~/.ssh/id_ed25519_sk; agent-swarm apply
+# Placeholders only: machine ids are agent_swarm_machine on each machine (its agent_getty_host by default).
 version: 1
 serial: 1  # raise it with every change you sign: apply refuses a lower one (no replay of an old spec)
 machines:

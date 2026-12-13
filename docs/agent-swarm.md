@@ -1,19 +1,19 @@
-# agent-fleet: the owner's signed spec of each machine's agents
+# agent-swarm: the owner's signed spec of each machine's agents
 
-`~/.local/bin/agent-fleet` (script `roles/claude/files/agent-fleet.py`, wrapper `roles/claude/templates/agent-fleet.j2`,
-chunk `agents_fleet`, off by default) holds the agents the owner wants on each machine in one spec: which account, which
+`~/.local/bin/agent-swarm` (script `roles/claude/files/agent-swarm.py`, wrapper `roles/claude/templates/agent-swarm.j2`,
+chunk `agents_swarm`, off by default) holds the agents the owner wants on each machine in one spec: which account, which
 folder, which prompts and when. **This phase is read-only:** it validates the spec, signs it with the owner's touch key and
 copies it into a private snapshot. It starts, stops and schedules nothing; the schedule engine comes in a later phase and
-will launch only from the snapshot, through [agent-start](agent-start.md) with `--via fleet`.
+will launch only from the snapshot, through [agent-start](agent-start.md) with `--via swarm`.
 
 ```text
-agent-fleet validate [--spec DIR] [--syntax-only]   # the spec, its prompt files and this machine's facts
-agent-fleet plan [--spec DIR]                       # what apply would change against the applied snapshot
-agent-fleet sign --key ~/.ssh/id_ed25519_sk         # owner: one touch, writes fleet.sig
-agent-fleet verify [--spec DIR]                     # fleet.sig against agent_fleet_allowed_signers
-agent-fleet apply [--spec DIR]                      # verify, validate, snapshot, switch
-agent-fleet status [--json]                         # applied digest, its signature, whether the spec folder changed
-agent-fleet results NAME                            # paths of an agent's result files, never their text
+agent-swarm validate [--spec DIR] [--syntax-only]   # the spec, its prompt files and this machine's facts
+agent-swarm plan [--spec DIR]                       # what apply would change against the applied snapshot
+agent-swarm sign --key ~/.ssh/id_ed25519_sk         # owner: one touch, writes swarm.sig
+agent-swarm verify [--spec DIR]                     # swarm.sig against agent_swarm_allowed_signers
+agent-swarm apply [--spec DIR]                      # verify, validate, snapshot, switch
+agent-swarm status [--json]                         # applied digest, its signature, whether the spec folder changed
+agent-swarm results NAME                            # paths of an agent's result files, never their text
 ```
 
 Exit codes: 0 done, 1 refused or invalid (every error on its own line), 2 bad usage.
@@ -22,12 +22,12 @@ Exit codes: 0 done, 1 refused or invalid (every error on its own line), 2 bad us
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `agent_fleet_enabled` | `false` | install the tool (off: the chunk removes it; the spec and snapshots stay) |
-| `agent_fleet_dir` | `~/.config/laptop-setup/fleet` | the spec folder: `fleet.yml`, the prompt files, `fleet.sig` |
-| `agent_fleet_roots` | `[~/src]` | an agent's `dir` must lie strictly below one of these |
-| `agent_fleet_machine` | `agent_getty_host` | this machine's key under `machines:` |
-| `agent_fleet_allowed_signers` | `[]` | `sk-ssh-ed25519@openssh.com AAAA... comment` lines: the keys apply accepts |
-| `agent_start_fleet_slots` | `0` | agent-start slots for fleet sessions; one per schedule, below the session cap |
+| `agent_swarm_enabled` | `false` | install the tool (off: the chunk removes it; the spec and snapshots stay) |
+| `agent_swarm_dir` | `~/.config/laptop-setup/swarm` | the spec folder: `swarm.yml`, the prompt files, `swarm.sig` |
+| `agent_swarm_roots` | `[~/src]` | an agent's `dir` must lie strictly below one of these |
+| `agent_swarm_machine` | `agent_getty_host` | this machine's key under `machines:` |
+| `agent_swarm_allowed_signers` | `[]` | `sk-ssh-ed25519@openssh.com AAAA... comment` lines: the keys apply accepts |
+| `agent_start_swarm_slots` | `0` | agent-start slots for swarm sessions; one per schedule, below the session cap |
 
 The spec folder lives outside the checkout, so its project paths and prompts never reach the public repository. The
 role checks the paths (absolute or `~/`, no `.` or `..`, never `/` or the home folder, no symbolic link at or on the
@@ -37,13 +37,13 @@ way to them or to the state folder) and that every signer is a touch key. Next t
 
 ## The spec
 
-A copy of the shipped example is in `~/.local/libexec/agent-fleet/example/` (`fleet.yml` and a prompt). Version 1:
+A copy of the shipped example is in `~/.local/libexec/agent-swarm/example/` (`swarm.yml` and a prompt). Version 1:
 
 ```yaml
 version: 1
 serial: 1                         # raise it with every signed edit: apply refuses a lower one
 machines:
-  example-laptop:                 # agent_fleet_machine
+  example-laptop:                 # agent_swarm_machine
     partner_dirs: [~/src/partner] # optional: the second person's folders
     agents:
       - name: review              # 1-14 of a-z 0-9 -, unique on the machine
@@ -82,20 +82,20 @@ machines:
 - two schedules whose result files would share a name;
 - a cron expression that is not 5-field syntax with single spaces, or with a value longer than 3 characters (only the
   syntax: the engine is the next phase);
-- a prompt path that is absolute, has `.` or `..` parts, names `fleet.yml`, `fleet.sig` or `meta.json` in any case, or
+- a prompt path that is absolute, has `.` or `..` parts, names `swarm.yml`, `swarm.sig` or `meta.json` in any case, or
   passes through a symbolic link; two prompt paths, or folders on them, that differ only in case or Unicode form, and a
   name used as both a file and a folder (on macOS both are one name);
   a prompt that is not a regular file of yours, is writable by group or others, or is over 100000 bytes; one schedule's
   prompts over 95904 bytes joined (room for the header the engine adds);
 - on this machine (`validate` and `apply`): a machine missing from the spec; a `dir` that is missing, a symbolic link or not
-  strictly below a root; a `dir` overlapping the spec or state folder; more schedules than `agent_start_fleet_slots` (each
+  strictly below a root; a `dir` overlapping the spec or state folder; more schedules than `agent_start_swarm_slots` (each
   schedule can have one fire running); and whatever the real `agent-start check` refuses for the agent's pair, group,
   folder, mode, name, worktree and model. A `check` that resolves another pair, group or mode is an error; `guessed=1`
   (the group comes from the machine's profile, not a confirmed folder) is an error for a partner agent and a warning for
   the owner's; an untrusted folder is a warning. A `draft-only` agent with a posture file whose sha256 is not the shipped
   one (edited after the chunk wrote it) is an error. These host checks run only once the spec itself has no errors.
 
-Every file agent-fleet reads or writes (the settings, the spec, each prompt, the snapshots, the floor) is reached through
+Every file agent-swarm reads or writes (the settings, the spec, each prompt, the snapshots, the floor) is reached through
 folders it checks first, from `/` down, walking the path exactly as it is then opened: a relative path or one with a `..`
 component is refused (a `..` after a link climbs from the link's target), and so is one with `//`, a `.` component or a
 trailing `/`, after which the kernel follows a link in the last component. `--spec` is made plain once (taken from the
@@ -119,18 +119,18 @@ Inside an agent-start session use `validate --syntax-only`: the real `agent-star
 ## Trust model
 
 The spec decides what runs unattended under the owner's accounts, so it is approved by one thing only: a signature by a
-touch key pinned in `agent_fleet_allowed_signers`. A prompt from a terminal is not a control (any agent can get a pty), and
+touch key pinned in `agent_swarm_allowed_signers`. A prompt from a terminal is not a control (any agent can get a pty), and
 neither is a file mode (every agent runs as the same user).
 
-- **Digest.** sha256 over `agent-fleet-spec-v1`, then each file (`fleet.yml` and every prompt any machine names), sorted by
+- **Digest.** sha256 over `agent-swarm-spec-v1`, then each file (`swarm.yml` and every prompt any machine names), sorted by
   name, as name, length and bytes. Renaming, adding or editing any of them changes it.
-- **Signature.** `sign` runs `ssh-keygen -Y sign -n agent-fleet` over the line `agent-fleet-spec-v1 sha256:<digest>` and
-  writes `fleet.sig`. `verify` and `apply` run `ssh-keygen -Y verify` with the pinned keys only. The role writes each key as
-  `agent-fleet namespaces="agent-fleet" sk-ssh-ed25519@openssh.com ...`; agent-fleet refuses an allowed-signers file with any
+- **Signature.** `sign` runs `ssh-keygen -Y sign -n agent-swarm` over the line `agent-swarm-spec-v1 sha256:<digest>` and
+  writes `swarm.sig`. `verify` and `apply` run `ssh-keygen -Y verify` with the pinned keys only. The role writes each key as
+  `agent-swarm namespaces="agent-swarm" sk-ssh-ed25519@openssh.com ...`; agent-swarm refuses an allowed-signers file with any
   other key type or option (`no-touch-required` included), so a software key cannot be pinned. `ssh-keygen -Y verify`
-  does not check the touch flag itself, so agent-fleet reads the signature and refuses one whose flags lack user presence.
-- **Serial.** The signed `fleet.yml` carries `serial`. The floor is the highest serial ever applied on this machine: the
-  larger of `~/.local/state/agent-fleet/floor` (0600, `<serial> <digest>`, only ever raised) and the serial of each kept
+  does not check the touch flag itself, so agent-swarm reads the signature and refuses one whose flags lack user presence.
+- **Serial.** The signed `swarm.yml` carries `serial`. The floor is the highest serial ever applied on this machine: the
+  larger of `~/.local/state/agent-swarm/floor` (0600, `<serial> <digest>`, only ever raised) and the serial of each kept
   snapshot that still verifies. `apply` refuses a spec whose serial is not above the floor, unless it is the same serial and
   digest, so an older signed spec cannot be brought back, also not by pointing `applied/current` back at an old snapshot or
   deleting it. The floor stops pointer moves only: a same-user process that deletes the floor file and the snapshots
@@ -139,7 +139,7 @@ neither is a file mode (every agent runs as the same user).
   older serial could apply again. `sign` refuses such a spec before the key is touched and `plan` warns. To roll back,
   sign the old content with a higher serial.
 - **Snapshot.** `apply` reads the spec once, checks the signature over those bytes, writes them to a staging folder in
-  `~/.local/state/agent-fleet/applied/`, validates the staged copy against this machine (`agent-start check` reads the staged
+  `~/.local/state/agent-swarm/applied/`, validates the staged copy against this machine (`agent-start check` reads the staged
   prompt), renames it to a new `applied/<digest>-<time>-<pid>/` and then replaces `applied/current` (a file naming that
   folder) in one rename, so the folder `current` names is never rewritten. When that switch fails (a full disk), the new
   folder is renamed out of the snapshot names and removed, so the floor never counts a snapshot `current` never named;
@@ -171,21 +171,35 @@ neither is a file mode (every agent runs as the same user).
 - **`agent-start check` cannot predict everything:** refusals that depend on the worktree it would create happen at fire time.
 - **A signature is per spec, not per machine:** a signed spec is valid on every machine listed in it.
 
+## The old name
+
+The tool was called `agent-fleet` until the rename (the endpoint manager IT runs is also called Fleet). Nothing was signed or
+deployed under the old name, so only the entry points are kept, for a while, and are to be removed together once nothing
+calls them:
+
+- `~/.local/bin/agent-fleet` is a shim that prints `agent-fleet is now agent-swarm` to stderr and runs `agent-swarm`; the
+  chunk removes it when `agent_swarm_enabled` is false.
+- `agent-start run --via fleet` is read as `--via swarm` (the session records `via=swarm`).
+- The old `agent_fleet_enabled`, `agent_fleet_dir`, `agent_fleet_roots`, `agent_fleet_machine`, `agent_fleet_allowed_signers`
+  and `agent_start_fleet_slots` are read when the `swarm` setting of the same name is not set.
+- Not kept: the spec folder name and `fleet.yml`, `fleet.sig`, the `agent-fleet` ssh-keygen namespace and the `agent-fleet`
+  state and libexec folders.
+
 ## Owner workflow
 
-1. Turn it on: `agent_fleet_enabled: true`, your touch key in `agent_fleet_allowed_signers` (`cat ~/.ssh/id_ed25519_sk.pub`),
-   at least one `agent_start_fleet_slots`; then `make apply CHUNK=agents_fleet NOSUDO=1` (no sudo, no key).
-2. Start from the example: copy `~/.local/libexec/agent-fleet/example/` to `agent_fleet_dir` and edit `fleet.yml` and the
+1. Turn it on: `agent_swarm_enabled: true`, your touch key in `agent_swarm_allowed_signers` (`cat ~/.ssh/id_ed25519_sk.pub`),
+   at least one `agent_start_swarm_slots`; then `make apply CHUNK=agents_swarm NOSUDO=1` (no sudo, no key).
+2. Start from the example: copy `~/.local/libexec/agent-swarm/example/` to `agent_swarm_dir` and edit `swarm.yml` and the
    prompts there.
-3. `agent-fleet validate` on each machine the spec names, then `agent-fleet plan` to read what changes.
-4. `agent-fleet sign --key ~/.ssh/id_ed25519_sk` and touch the key. Any later edit needs a new signature.
-5. `agent-fleet apply`, then `agent-fleet status`.
+3. `agent-swarm validate` on each machine the spec names, then `agent-swarm plan` to read what changes.
+4. `agent-swarm sign --key ~/.ssh/id_ed25519_sk` and touch the key. Any later edit needs a new signature.
+5. `agent-swarm apply`, then `agent-swarm status`.
 
 Agents may run `validate`, `plan`, `verify`, `status` and `results` and propose spec edits; only the owner signs.
 
 ## Verification
 
-`make verify CHUNK=agents_fleet` runs the `agent-fleet` smoke check (the wrapper runs and the shipped example passes
-`validate --syntax-only`; PASS when off). The tests are `scripts/test-agent-fleet.py`: validator refusals, signing and
+`make verify CHUNK=agents_swarm` runs the `agent-swarm` smoke check (the wrapper runs and the shipped example passes
+`validate --syntax-only`; PASS when off). The tests are `scripts/test-agent-swarm.py`: validator refusals, signing and
 verifying with a real `ssh-keygen` key, snapshot, serial floor and pruning, parent folder, symbolic link and size refusals,
 the atomic switch and a real `agent-start check`.

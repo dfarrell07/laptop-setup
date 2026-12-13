@@ -366,7 +366,7 @@ _codex_role=$(_cfg_yes_no codex_enabled yes)
 unset _p2_default
 _agent_sync=$(_cfg_yes_no agent_config_sync_enabled yes)
 _auto_apply=$(_cfg_yes_no auto_apply_enabled no)
-_fleet_on=$(_cfg_yes_no agent_fleet_enabled no)
+_swarm_on=$(_cfg_yes_no agent_swarm_enabled "$(_cfg_yes_no agent_fleet_enabled no)") # agent_fleet_enabled: the old name
 _browser_cli=$(_cfg_yes_no agents_browser_cli_enabled yes)
 _browser_cli_dl=$(_cfg_yes_no packages_install_binaries yes)
 _bc_home1=${_claude_home:-$HOME/.claude} _bc_home2=${_claude_home2:-$HOME/.claude-per2} _bc_home2_off=$_claude_home2_off
@@ -2430,26 +2430,26 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     record "agent-start" "PASS"
   fi
 fi
-# agent-fleet (docs/agent-fleet.md), chunk agents_fleet: with agent_fleet_enabled, deployed, runs, and the shipped example
-# spec passes its syntax check. Only WARN; the owner's own spec is agent-fleet status's to report.
+# agent-swarm (docs/agent-swarm.md), chunk agents_swarm: with agent_swarm_enabled, deployed, runs, and the shipped example
+# spec passes its syntax check. Only WARN; the owner's own spec is agent-swarm status's to report.
 if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
-  _fleet_bin="$HOME/.local/bin/agent-fleet"
-  if [[ "$_fleet_on" != yes ]]; then
-    record "agent-fleet" "PASS" "not applicable: agent_fleet_enabled is off"
+  _swarm_bin="$HOME/.local/bin/agent-swarm"
+  if [[ "$_swarm_on" != yes ]]; then
+    record "agent-swarm" "PASS" "not applicable: agent_swarm_enabled is off"
   elif [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
-    record "agent-fleet" "SKIP" "user scope is unreachable under sudo; re-run: make smoke-test-user"
-  elif [[ ! -x "$_fleet_bin" ]]; then
-    record "agent-fleet" "WARN" "$_fleet_bin missing — run: make apply CHUNK=agents_fleet NOSUDO=1"
-  elif ! "$_fleet_bin" --help &>/dev/null; then
-    record "agent-fleet" "WARN" "agent-fleet --help failed: re-run make apply CHUNK=agents_fleet NOSUDO=1"
-  elif ! "$_fleet_bin" validate --syntax-only --spec "$HOME/.local/libexec/agent-fleet/example" &>/dev/null; then
-    record "agent-fleet" "WARN" "the shipped example spec fails validation: re-run make apply CHUNK=agents_fleet NOSUDO=1"
+    record "agent-swarm" "SKIP" "user scope is unreachable under sudo; re-run: make smoke-test-user"
+  elif [[ ! -x "$_swarm_bin" ]]; then
+    record "agent-swarm" "WARN" "$_swarm_bin missing — run: make apply CHUNK=agents_swarm NOSUDO=1"
+  elif ! "$_swarm_bin" --help &>/dev/null; then
+    record "agent-swarm" "WARN" "agent-swarm --help failed: re-run make apply CHUNK=agents_swarm NOSUDO=1"
+  elif ! "$_swarm_bin" validate --syntax-only --spec "$HOME/.local/libexec/agent-swarm/example" &>/dev/null; then
+    record "agent-swarm" "WARN" "the shipped example spec fails validation: re-run make apply CHUNK=agents_swarm NOSUDO=1"
   else
-    record "agent-fleet" "PASS"
+    record "agent-swarm" "PASS"
   fi
-  unset _fleet_bin
+  unset _swarm_bin
 fi
-unset _fleet_on
+unset _swarm_on
 if [[ -d "$HOME/.claude-personal" ]]; then
   record "claude-retired-home" "WARN" "$HOME/.claude-personal is no longer managed (no 0700 tmpfiles rule); review and remove it"
 fi
