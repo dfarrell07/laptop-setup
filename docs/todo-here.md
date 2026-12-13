@@ -25,7 +25,7 @@ todo-here add restore-yubikey-slot --needs "YubiKey touch" --what "Restore the b
     --command "make setup-yubikeys" --why "Slot 2 is empty" --by health-agent
 todo-here list [--json] [--mine]       # oldest first; --json is {"items": [...], "ignored": N}
 todo-here done restore-yubikey-slot    # alias: clear; a missing item is exit 0 with a note
-todo-here done ID --account NAME       # the spool's owner only: clear another account's item
+todo-here done ID --account NAME       # root, or the spool's owner (see below): another account's item
 todo-here path                         # print the spool directory
 ```
 
@@ -40,13 +40,22 @@ todo-here path                         # print the spool directory
 
 ## Where it lives
 
-One spool directory per machine, one JSON file per item named `<uid>-<ID>.json`:
+One spool directory per machine, one subdirectory per account named by its uid (decimal, no leading zeros), one JSON
+file per item named `<ID>.json` inside it (`<spool>/501/restore-slot.json`):
 
 - macOS: `/Users/Shared/todo-here`. `/Users/Shared` is root-owned 1777, so the provisioning user creates it without root.
 - Linux: `/var/lib/todo-here`, created by a `become` task.
-- Owned by the provisioning user, mode 1777 (sticky). Anyone can create files; only a file's creator or the directory's
-  owner can delete or rename one, so the owner can clear any item. The path is `todo_here_dir` in the claude role's
+- Owned by the provisioning user, mode 1777 (sticky). Anyone can create entries; only an entry's creator or the directory's
+  owner can delete or rename one, so the owner can remove or set aside any account's subdirectory. The path is `todo_here_dir` in the claude role's
   defaults and is baked into the deployed tool; `TODO_HERE_DIR` overrides it for tests only.
+- `add` creates `<spool>/<uid>` on first use, mode 0755, owned by the account that runs it. Only that account (and root)
+  can create entries in it, so nobody else can plant files, links or hardlinks among its items. The sticky spool stops
+  other accounts from removing or renaming it. Files at the top level of the spool are never read; `list` counts them as
+  ignored.
+- If someone creates `<spool>/<victim uid>` before the victim's first `add`, the victim's `add` refuses (exit 2) with
+  "spool/501 is not owned by that account ... refusing to add" and the path, and `list` prints
+  `ignored: spool/501 is not owned by that account` for everyone. The spool's owner removes it (`rm -r`) and the account
+  adds again.
 - The shared copy of the tool is not inside the spool, so nobody can replace it by creating files there.
 
 The role refuses a spool path that is a symlink, not a directory, or owned by an account other than the provisioning user
@@ -57,15 +66,14 @@ and root, rather than adopt it.
 Any account can write to the spool, so everything read from it is treated as untrusted input to the owner's terminal:
 
 - The account shown for an item is the file's owner (`st_uid`, looked up with `pwd`), never a field in the JSON.
-- Names are filtered first: only `<uid>-<ID>.json` (uid without leading zeros) is considered, and a file whose owner is not
-  the uid in its name is dropped by `lstat` before it is opened, so it cannot use that account's quota. Reading then opens
-  each entry with `O_NOFOLLOW` and checks it is a regular file of at most 4 KiB owned by the uid in its name, whose JSON
-  validates and whose `id` matches the name. Anything else is skipped and counted: the reader prints one warning line with
-  the count. Hardlinks are not refused, because a hardlink gives its creator no control over the content (refusing them would
-  let any local account hide another's items, since macOS lets any user hardlink files it does not own): a link under
-  another name has an `id` that does not match it and is ignored, and entries that share an inode are opened once. Per
-  account the reader keeps looking until it has 20 valid items, opening at most 100 files (one per inode), so a junk or
-  alias entry never counts against the 20 and never blocks `add`; the rest count as ignored.
+- Only the subdirectories `<uid>/` are entered, and only when `lstat` shows a real directory (not a symlink) owned by
+  the uid in its name and not writable by group or others; otherwise it is skipped, counted as ignored and reported on one
+  line (`ignored: spool/502 is not owned by that account`; also in `list --json` as `notes`). Inside, only
+  `<ID>.json` names owned by the account are considered. Each is opened with `O_NOFOLLOW` and must be a regular file of at
+  most 4 KiB owned by that account, with valid JSON whose `id` matches the name. Anything else is skipped and counted: the
+  reader prints one warning line with the count. As defence in depth, entries sharing an inode are opened once and an
+  account is read until 20 valid items, opening at most 100 files. Hardlinks are not special-cased: they can only be
+  planted where the account itself can write, and the content must still match the name.
 - Text is validated on write and again on read against an allowlist of Unicode categories: letters (L), numbers (N),
   punctuation (P), symbols (S) and the ASCII space. `add` first converts the text to NFC (so accents pasted from macOS
   work) and drops emoji variation selectors (U+FE0F); an item whose text is not in NFC form is ignored on read. Combining
@@ -95,18 +103,16 @@ Any account can write to the spool, so everything read from it is treated as unt
 
 - **Social engineering.** A local account can add a plausible item with a harmful `command`. The listing names the real
   account and the tool never runs a command; the owner reads the account and the command before running either. Treat an
-  item from an account you do not expect as suspect and clear it with `todo-here done ID --account NAME`.
+  item from an account you do not expect as suspect. Root clears it with `todo-here done ID --account NAME`; the provisioning user cannot unlink inside another account's 0755 subdirectory, so `done` says so and prints the `mv` that sets that account's whole subdirectory aside (`<spool>/<uid>` to `<spool>/.removed-<uid>`).
 - **Squatting.** On a machine where the spool does not exist yet, another account could create the path first. The role
   refuses to adopt it, `add` refuses it and `list` warns; the check uses the owner uid baked in at deploy time, so a copy
   of the tool made some other way relies on the owner of the file instead.
 - **Denial of service.** The per-account limit of 20 items is enforced by the tool, not the filesystem: an account that
-  bypasses the tool can fill the directory with files or plant a file named for another account's ID (that account's
-  `add` then fails with a permission error; the owner removes the file). Readers filter by name and owner first and open
-  at most 100 files per account, so such files are ignored and counted, and cannot use another account's quota or block its
-  `add`; they still cost disk space and a longer directory listing, and only the owner can remove them (`rm` in the
-  spool). The 100-open cap is also a bound: an account that owns 100 or more invalid files sorting before its real items
-  (or an attacker hardlinking that many distinct files owned by it under such names) can push the later items out of
-  view until the owner removes the junk. The directory listing and one `lstat` per entry are the cost of a large spool:
+  bypasses the tool can fill the spool with top-level files or directories, or create `<victim uid>` first (that account's
+  `add` then refuses; see Where it lives). Top-level files are never read and cannot reach another account's items or
+  quota, and a per-account subdirectory only its owner can write to, so nobody else can plant files or hardlinks among
+  an account's items. Such entries cost disk space and a longer directory listing, and only the owner can remove them
+  (`rm` in the spool). The directory listing and one `lstat` per entry are the cost of a large spool:
   about 6 microseconds per entry measured (10,000 empty entries: 0.057 s for a whole `list`), so roughly 6 seconds and
   some memory for a spool of a million entries.
 - **No confidentiality.** Item files are world-readable (0644): every account can read every item. Never put secrets in

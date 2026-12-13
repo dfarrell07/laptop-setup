@@ -10,8 +10,8 @@ Example: todo-here add restore-yubikey-slot --needs "YubiKey touch" --what "Rest
            --command "make setup-yubikeys" --by health-agent
 
 NEEDS: root password, YubiKey touch, browser login, in person, reboot (repeat --needs or separate with commas).
-One spool directory per machine (never synced), one small JSON file per item, named <uid>-<ID>.json. The account
-that added an item is the file's owner, not a field in it. Exit codes: 0 ok, 1 bad input, 2 spool unavailable.
+One spool directory per machine (never synced), one subdirectory per account (<uid>, created by that account), one small
+JSON file per item inside it, named <ID>.json. The account that added an item owns it, not a field in it. Exit codes: 0 ok, 1 bad input, 2 spool unavailable.
 Python 3.9 standard library only (macOS /usr/bin/python3).
 """
 import argparse
@@ -35,7 +35,8 @@ DEFAULT_DIR = "/Users/Shared/todo-here" if sys.platform == "darwin" else "/var/l
 
 NEEDS = ("root password", "YubiKey touch", "browser login", "in person", "reboot")
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}\Z")
-NAME = re.compile(r"^(0|[1-9][0-9]*)-([a-z0-9][a-z0-9-]{0,47})\.json\Z")
+UIDNAME = re.compile(r"^(0|[1-9][0-9]*)\Z")  # a per-account subdirectory of the spool
+NAME = re.compile(r"^([a-z0-9][a-z0-9-]{0,47})\.json\Z")  # an item inside it
 LIMITS = {"what": 200, "command": 400, "why": 400, "by": 60, "host": 64}
 MAX_PER_ACCOUNT = 20  # valid items added and read per account (uid)
 MAX_OPENS = 100  # files opened per account (uid) while looking for those items
@@ -238,57 +239,76 @@ def read_json(directory, name, uid):
         return None
 
 
-def candidates(directory, names, only_uid=None):
-    """Group the names <uid>-<ID>.json that the uid in the name owns (by lstat, no open) by uid, then by inode:
-    {uid: {(st_dev, st_ino): [(name, ident), ...]}}, names sorted. Hardlinks of one file share one inode, so one open
+def account_dir(directory, uid):
+    return os.path.join(directory, str(uid))
+
+
+def subdir_problem(directory, uid):
+    """None when spool/<uid> is a real directory owned by that uid and not writable by group or others; else why not."""
+    path = account_dir(directory, uid)
+    label = "spool/%d" % uid
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        return "%s is unreadable: %s" % (label, exc.strerror)
+    if stat.S_ISLNK(st.st_mode):
+        return "%s is a symlink" % label
+    if not stat.S_ISDIR(st.st_mode):
+        return "%s is not a directory" % label
+    if st.st_uid != uid:
+        return "%s is not owned by that account (owner uid %d)" % (label, st.st_uid)
+    if st.st_mode & 0o022:
+        return "%s is writable by group or others" % label
+    return None
+
+
+def candidates(path, names, uid):
+    """Group the item names (<ID>.json) inside one account's subdirectory that the uid owns (by lstat, no open) by
+    inode: {(st_dev, st_ino): [(name, ident), ...]}, names sorted. Hardlinks of one file share one inode, so one open
     serves all of them."""
-    by_uid = {}
+    groups = {}
     for name in sorted(names):
         match = NAME.match(name)
         if not match:
             continue
-        uid = int(match.group(1))
-        if only_uid is not None and uid != only_uid:
-            continue
         try:
-            st = os.lstat(os.path.join(directory, name))
+            st = os.lstat(os.path.join(path, name))
         except OSError:
             continue
         if st.st_uid == uid:
-            by_uid.setdefault(uid, {}).setdefault((st.st_dev, st.st_ino), []).append((name, match.group(2)))
-    return by_uid
+            groups.setdefault((st.st_dev, st.st_ino), []).append((name, match.group(1)))
+    return groups
 
 
-def valid_items(directory, uid, groups):
-    """The valid items of one uid from its candidate groups: read until 20 are valid, opening at most 100 files (one per
-    inode). A hardlink under another name, junk or an invalid file uses an open but never hides a valid item that is
-    reached within the cap and never counts against the account's limit."""
+def valid_items(path, uid, groups):
+    """The valid items of one account from its candidate groups: read until 20 are valid, opening at most 100 files (one
+    per inode). Only the account itself can create entries in its subdirectory; the caps are defence in depth."""
     items = []
     opens = 0
     for entries in groups.values():
         if len(items) >= MAX_PER_ACCOUNT or opens >= MAX_OPENS:
             break
         opens += 1
-        data = read_json(directory, entries[0][0], uid)
+        data = read_json(path, entries[0][0], uid)
         if not isinstance(data, dict):
             continue
         for name, ident in entries:  # only the name that carries the id in the content can be the item
             if data.get("id") == ident:
                 item = validate_item(data, uid, ident)
                 if item is not None:
-                    item["file"] = name
+                    item["file"] = "%d/%s" % (uid, name)
                     items.append(item)
                 break
     return items
 
 
-def load_items(directory):
+def load_items(directory, notes=None):
     """Return (items, ignored_count): every valid item, oldest first, as dicts with all fields plus uid and account
-    (the file's owner, never taken from the JSON). Of the files named <uid>-<ID>.json that the uid really owns, each uid
-    gets up to 20 valid items, found by opening at most 100 files (hardlinks of one file count once). Everything else
-    (other names, files owned by someone else, aliases, too large or invalid files, anything past those limits) is
-    counted in ignored_count. A missing spool gives ([], 0); an unsafe one raises SpoolError. Importable by path
-    (scripts/owner-todo.py)."""
+    (the file's owner, never taken from the JSON). Only the subdirectories <uid>/ are entered, and only when the entry is a
+    real directory owned by that uid and not writable by group or others; anything else at the top level (files, links,
+    other names) is counted in ignored_count and never read. Inside, items are checked as in read_json and validate_item,
+    at most 20 valid per account. If a list is given as notes, one line per refused subdirectory is appended to it. A
+    missing spool gives ([], 0); an unsafe one raises SpoolError. Importable by path (scripts/owner-todo.py)."""
     try:
         check_spool(directory)
     except SpoolError:
@@ -296,21 +316,65 @@ def load_items(directory):
             return [], 0
         raise
     try:
-        names = sorted(n for n in os.listdir(directory) if not n.startswith(".tmp-"))
+        top = sorted(os.listdir(directory))
     except OSError as exc:
         raise SpoolError("the spool %s is unreadable: %s" % (directory, exc.strerror))
-    by_uid = candidates(directory, names)
     items = []
-    for uid in sorted(by_uid):
-        items.extend(valid_items(directory, uid, by_uid[uid]))
+    ignored = 0
+    for entry in top:
+        match = UIDNAME.match(entry)
+        if not match:
+            ignored += 1
+            continue
+        uid = int(entry)
+        problem = subdir_problem(directory, uid)
+        if problem:
+            ignored += 1
+            if notes is not None:
+                notes.append("ignored: " + problem)
+            continue
+        path = account_dir(directory, uid)
+        try:
+            inner = [n for n in os.listdir(path) if not n.startswith(".tmp-")]
+        except OSError as exc:
+            ignored += 1
+            if notes is not None:
+                notes.append("ignored: spool/%d is unreadable: %s" % (uid, exc.strerror))
+            continue
+        found = valid_items(path, uid, candidates(path, inner, uid))
+        items.extend(found)
+        ignored += len(inner) - len(found)
     items.sort(key=lambda i: (i["added"], i["uid"], i["id"]))
-    return items, len(names) - len(items)
+    return items, ignored
 
 
 def own_names(directory, uid):
-    """The names that count against this uid's limit: its valid items only, as load_items would read them."""
-    groups = candidates(directory, os.listdir(directory), only_uid=uid).get(uid, {})
-    return [item["file"] for item in valid_items(directory, uid, groups)]
+    """The item names that count against this uid's limit: its valid items only, as load_items would read them."""
+    path = account_dir(directory, uid)
+    try:
+        inner = os.listdir(path)
+    except OSError:
+        return []
+    return [item["file"].split("/", 1)[1] for item in valid_items(path, uid, candidates(path, inner, uid))]
+
+
+def ensure_account_dir(directory, uid):
+    """Create spool/<uid> (0755, owned by the caller) on first use, or check the existing one; SpoolError when someone
+    else created it first."""
+    path = account_dir(directory, uid)
+    try:
+        os.mkdir(path, 0o755)
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        raise SpoolError("cannot create %s: %s" % (path, exc.strerror))
+    else:
+        os.chmod(path, 0o755)  # the umask may have narrowed it
+    problem = subdir_problem(directory, uid)
+    if problem:
+        raise SpoolError("%s; refusing to add (someone may have created it first: the spool's owner removes it, "
+                         "rm -r %s)" % (problem, path))
+    return path
 
 
 def age_text(added, now):
@@ -342,7 +406,8 @@ def cmd_add(args):
     if warning:
         raise SpoolError(warning + "; refusing to add")
     uid = os.geteuid()
-    final = os.path.join(directory, "%d-%s.json" % (uid, args.id))
+    sub_path = ensure_account_dir(directory, uid)
+    final = os.path.join(sub_path, "%s.json" % args.id)
     mine = own_names(directory, uid)
     if os.path.basename(final) not in mine and len(mine) >= MAX_PER_ACCOUNT:
         raise InputError("already %d items for this account; clear some first (todo-here done ID)" % MAX_PER_ACCOUNT)
@@ -351,11 +416,11 @@ def cmd_add(args):
     payload = (json.dumps(item, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
     if len(payload) > MAX_FILE:
         raise InputError("the item is larger than %d bytes" % MAX_FILE)
-    tmp = os.path.join(directory, ".tmp-" + secrets.token_hex(8))
+    tmp = os.path.join(sub_path, ".tmp-" + secrets.token_hex(8))
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
     except OSError as exc:
-        raise SpoolError("cannot write in the spool %s: %s" % (directory, exc.strerror))
+        raise SpoolError("cannot write in %s: %s" % (sub_path, exc.strerror))
     try:
         try:
             os.fchmod(fd, 0o644)
@@ -373,10 +438,9 @@ def cmd_add(args):
             pass
         if not isinstance(exc, OSError):
             raise
-        hint = " (another account may have planted that name; the owner can remove it)" if exc.errno in (errno.EPERM, errno.EACCES) else ""
-        raise SpoolError("cannot store the item: %s%s" % (exc.strerror, hint))
+        raise SpoolError("cannot store the item: %s" % exc.strerror)
     try:  # make the rename durable; not every filesystem can fsync a directory
-        dir_fd = os.open(directory, os.O_RDONLY)
+        dir_fd = os.open(sub_path, os.O_RDONLY)
         try:
             os.fsync(dir_fd)
         finally:
@@ -398,7 +462,10 @@ def cmd_list(args):
             stream.reconfigure(errors="backslashreplace")
         except (AttributeError, ValueError, OSError):
             pass
-    items, ignored = load_items(directory)
+    notes = []
+    items, ignored = load_items(directory, notes)
+    for note in notes:
+        print("todo-here: " + note, file=sys.stderr)
     if args.mine:
         uid = os.geteuid()
         items = [i for i in items if i["uid"] == uid]
@@ -406,10 +473,10 @@ def cmd_list(args):
     for item in items:
         item["age"] = age_text(item["added"], now)
     if ignored:
-        print("todo-here: ignored %d spool entries (wrong owner, an alias, not a regular file, too large, invalid or over the "
-              "%d-per-account limit)" % (ignored, MAX_PER_ACCOUNT), file=sys.stderr)
+        print("todo-here: ignored %d spool entries (not a per-account directory, wrong owner, not a regular file, too "
+              "large, invalid or over the %d-per-account limit)" % (ignored, MAX_PER_ACCOUNT), file=sys.stderr)
     if args.json:
-        print(json.dumps({"items": items, "ignored": ignored}, ensure_ascii=False, indent=1))
+        print(json.dumps({"items": items, "ignored": ignored, "notes": notes}, ensure_ascii=False, indent=1))
         return 0
     for item in items:  # the account comes first so that item text can never push it out of sight
         by = show(item["by"]) + ", " if item["by"] else ""
@@ -436,14 +503,19 @@ def cmd_done(args):
         if target != uid and uid not in (0, st.st_uid):
             raise InputError("only the spool's owner may clear another account's item")
         uid = target
-    path = os.path.join(directory, "%d-%s.json" % (uid, args.id))
+    path = os.path.join(account_dir(directory, uid), "%s.json" % args.id)
     try:
         os.unlink(path)
     except FileNotFoundError:
         print("todo-here: no item %s for %s (nothing to clear)" % (args.id, account_name(uid)))
         return 0
     except OSError as exc:
-        raise InputError("cannot remove %s: %s" % (os.path.basename(path), exc.strerror))
+        hint = ""
+        if exc.errno in (errno.EPERM, errno.EACCES) and uid != os.geteuid():
+            hint = (" (the subdirectory belongs to that account, so only it or root can remove one item; the spool's owner "
+                    "can set the whole directory aside: mv %s %s)" % (account_dir(directory, uid),
+                                                                       os.path.join(directory, ".removed-%d" % uid)))
+        raise InputError("cannot remove %s: %s%s" % (os.path.basename(path), exc.strerror, hint))
     print("todo-here: cleared %s" % args.id)
     return 0
 
