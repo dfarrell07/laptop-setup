@@ -3020,6 +3020,131 @@ class AgentStartAddDirAndSettings(AgentStartBase):
             self.refusal(extra, text='has an ACL', check=True)
             self.refusal(extra, text='has an ACL')
 
+    # --- folder trust for --add-dir: claude asks "Adding a new directory: ... trust it?" at start, so a session nobody
+    # watches would sit there for good ---
+
+    def meta_lines(self, session, key):
+        meta = (self.state() / session / 'meta').read_text().splitlines()
+        return [line.split('=', 1)[1] for line in meta if line.startswith(key + '=')]
+
+    def test_an_untrusted_add_dir_is_trusted_for_the_session_and_taken_back_at_stop(self):
+        state = self.trust_state()
+        a, b = self.folder('mem-a'), self.folder('mem-b')
+        for name, extra, project in (('t1', ['--no-worktree'], self.dir), ('t2', [], None)):
+            self.started(name=name, extra=[*extra, '--add-dir', str(a), '--add-dir', str(b)],
+                         dir=project or self.repo())
+            session = f'claude-personal-{"my.proj" if project else "src"}-{name}'.replace('.', '_')
+            self.assertIn(str(a), self.trusted(state))
+            self.assertIn(str(b), self.trusted(state))
+            self.assertEqual(sorted(self.meta_lines(session, 'trusted_add')), sorted([str(a), str(b)]))
+            self.assertEqual(self.meta_lines(session, 'trustfile'), [str(state)])  # said once
+            self.start('stop', session)
+            self.assertEqual(self.trusted(state), [])
+            self.assertEqual(self.sessions(), [])
+
+    def test_an_add_dir_claude_already_trusts_is_left_trusted_at_stop(self):
+        state = self.trust_state()
+        a = self.folder()
+        state.write_text(json.dumps({'projects': {str(a): {'hasTrustDialogAccepted': True, 'allowedTools': ['x']}}}))
+        self.started(extra=['--no-worktree', '--add-dir', str(a)])
+        self.assertEqual(self.meta_lines(S, 'trusted_add'), [])
+        self.start('stop', S)
+        self.assertEqual(json.loads(state.read_text())['projects'][str(a)],
+                         {'hasTrustDialogAccepted': True, 'allowedTools': ['x']})
+
+    def test_an_add_dir_two_sessions_share_stays_trusted_until_the_last_one_stops(self):
+        state = self.trust_state()
+        a = self.folder()
+        self.started(name='t1', extra=['--no-worktree', '--add-dir', str(a)])
+        self.started(name='t2', extra=['--no-worktree', '--add-dir', str(a)])
+        self.assertEqual(self.meta_lines('claude-personal-my_proj-t2', 'trusted_add'), [str(a)])
+        self.start('stop', 'claude-personal-my_proj-t1')
+        self.assertIn(str(a), self.trusted(state))
+        self.start('stop', 'claude-personal-my_proj-t2')
+        self.assertNotIn(str(a), self.trusted(state))
+
+    def test_an_add_dir_with_agent_files_is_refused_and_the_run_gives_back_what_it_granted(self):
+        state = self.trust_state()
+        a, b = self.folder('mem-a'), self.folder('mem-b')
+        (b / 'CLAUDE.md').write_text('x\n')
+        for extra, project in (('--no-worktree', self.dir), ('--here', self.repo())):
+            result = self.start(*self.run_args(dir=project, extra=[extra, '--add-dir', str(a), '--add-dir', str(b)]))
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn(f'--add-dir {b} is not trusted', result.stderr)
+            self.assertIn('drop this --add-dir', result.stderr)
+            self.assertEqual(self.trusted(state), [])  # not a, not the project, not the new worktree
+            self.assertEqual(self.sessions(), [])
+            self.assertEqual(list((self.state() / 'worktrees').iterdir()), [])
+            self.assertFalse((self.state() / S).exists())
+            self.assertFalse((self.home / 'calls').exists())
+
+    def test_check_reports_add_dir_trust_and_refuses_what_run_refuses(self):
+        state = self.trust_state()
+        a = self.folder()
+        args = self.run_args(extra=['--no-worktree', '--add-dir', str(a)])[1:]
+        line = self.start('check', *args).stdout
+        self.assertIn(' trust=untrusted add_trust=untrusted unchecked=', line)
+        state.write_text(json.dumps({'projects': {str(a): {'hasTrustDialogAccepted': True}}}))
+        self.assertIn(' add_trust=trusted unchecked=', self.start('check', *args).stdout)
+        self.assertNotIn('add_trust', self.start('check', *self.run_args(extra=['--no-worktree'])[1:]).stdout)
+        (a / '.mcp.json').write_text('{}\n')
+        state.write_text('{"projects": {}}\n')
+        self.refusal(['--no-worktree', '--add-dir', str(a)], code=1, text='is not trusted', check=True)
+        self.assertEqual(self.trusted(state), [])  # check grants nothing
+        # no state file: unknown, as for --dir
+        state.unlink()
+        (a / '.mcp.json').unlink()
+        self.assertIn('add_trust=unknown', self.start('check', *args).stdout)
+
+    def test_codex_and_agy_get_no_trust_entry_for_an_add_dir(self):
+        state = self.trust_state()
+        a = self.folder()
+        codex = self.out / 'homes/codex personal/config.toml'
+        agy = self.home / '.gemini/antigravity-cli/settings.json'
+        agy.parent.mkdir(parents=True, exist_ok=True)
+        codex.write_text('model = "x"\n')
+        agy.write_text('{"trustedWorkspaces": []}\n')
+        for pair in ('codex/personal', 'agy/personal'):
+            result = self.start(*self.run_args(pair, 'personal', extra=['--no-worktree', '--add-dir', str(a)]))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            session = f'{pair.replace("/", "-")}-my_proj-t1'
+            self.assertEqual(self.meta_lines(session, 'trusted_add'), [])
+            self.assertNotIn('add_trust', self.start('check', *self.run_args(pair, 'personal', name='t2',
+                             extra=['--add-dir', str(a)])[1:]).stdout)
+            self.start('stop', session)
+        self.assertEqual(self.trusted(state), [])
+        # only --dir's own trust (the folder with nothing to switch on) is ever written to their files
+        self.assertNotIn(str(a), codex.read_text())
+        self.assertNotIn(str(a), agy.read_text())
+
+    def test_a_start_that_fails_takes_the_add_dir_trust_back_at_once_or_when_reaped(self):
+        state = self.trust_state()
+        a = self.folder()
+        extra = ['--no-worktree', '--add-dir', str(a)]
+        (self.home / 'tmux-broken').write_text('')  # tmux cannot start the session: run cleans up itself
+        result = self.start(*self.run_args(extra=extra))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('could not start tmux session', result.stderr)
+        self.assertEqual(self.trusted(state), [])
+        (self.home / 'tmux-broken').unlink()
+        # a harness that exits at once stays for status, as for --dir; reap ends it and takes the trust back
+        (self.bin / 'claude').write_text('#!/bin/bash\necho "boom"\nexit 3\n')
+        result = self.start(*self.run_args(extra=extra), AGENT_START_SETTLE='30')
+        self.assertIn('exited at once', result.stderr)
+        self.assertIn(str(a), self.trusted(state))
+        self.start('reap')
+        self.assertEqual(self.trusted(state), [])
+
+    def test_a_forged_trusted_add_line_cannot_revoke_a_folder_the_run_never_granted(self):
+        state = self.trust_state()
+        a, b = self.folder('mem-a'), self.folder('mem-b')
+        state.write_text(json.dumps({'projects': {str(b): {'hasTrustDialogAccepted': True}}}))
+        self.started(extra=['--no-worktree', '--add-dir', str(a)])
+        meta = self.state() / S / 'meta'
+        meta.write_text(meta.read_text() + f'trusted_add={b}\n')  # the digest no longer matches
+        self.start('stop', S)
+        self.assertIn(str(b), self.trusted(state))
+
     def test_a_folder_named_with_a_trailing_equals_sign_survives_the_launch_recheck(self):
         a = self.folder('x=')
         self.started(extra=['--add-dir', str(a)])

@@ -120,7 +120,8 @@ run      start the harness in detached tmux in D with the prompt file's text as 
                      use --no-worktree, and it takes none of the manager-only modes. No other value is accepted.
          --add-dir D one more folder the harness may read and write (claude, codex and agy each take it); repeat it for
                      more. Each D is checked as --dir is, and more: absolute, no symbolic link, yours, mode 0700 or stricter
-                     (a refusal exits 2). Recorded in status
+                     (a refusal exits 2). Recorded in status. A claude pair also trusts each D until stop, as for --dir
+                     (claude asks "trust this directory?" for a new one), and refuses one with agent files in it
          --settings FILE  claude pairs only: a posture file, copied into the session's folder and passed as claude's
                      --settings. It holds only permissions.deny and permissions.ask (lists of strings): any other key is
                      refused. FILE is absolute, a regular file of yours, no link, no ACL, not writable by group or others,
@@ -130,7 +131,7 @@ run      start the harness in detached tmux in D with the prompt file's text as 
          them is refused. The session writes its summary to $AGENT_RESULT_FILE; a Claude session also
          messages --report-to (default: the caller's $CLAUDE_CODE_BRIDGE_SESSION_ID) when done.
 check    run's validation with no side effects (no state, worktree, lock, trust or tmux): prints one line,
-         ok pair=P group=G mode=M trust=T unchecked=..., and exits 0, or refuses with run's own message and exit code
+         ok pair=P group=G mode=M trust=T [add_trust=T] unchecked=..., and exits 0, or refuses with run's own message and exit code
          (it cannot see the cap, the lock, a name or title in use or a worktree-only refusal: unchecked)
 list     every session, one line each:
            SESSION  its name S (<pair>-<dir>-<name>), what status, attach and stop take
@@ -269,7 +270,7 @@ check_add_dir() {
 	read -r perms _ < <(ls -ld "$ADD_REAL") || die "refused: cannot look at --add-dir $d" 2
 	[ "${perms:4:6}" = ------ ] || die "refused: --add-dir $d must be mode 0700 or stricter (chmod 700 it)" 2
 	! has_acl "$ADD_REAL" "$perms" ||
-		die "refused: --add-dir $d has an ACL (a + after its mode), which this check cannot read, so it may let others in: remove it (setfacl -b, chmod -N on macOS) or use a folder without one" 2
+		die "refused: --add-dir $d has an ACL entry (a + after its mode or, on macOS, an @ with ACL lines from ls -led), which this check cannot read, so it may let others in: remove it (setfacl -b, chmod -N on macOS) or use a folder without one" 2
 }
 
 # A --settings posture file $1 for claude: an absolute path to a regular file of the user's, no symbolic link, that neither
@@ -288,7 +289,7 @@ check_settings() {
 	read -r perms _ < <(ls -ld "$f") || die "refused: cannot look at --settings $f" 2
 	[ "${perms:5:1}" != w ] && [ "${perms:8:1}" != w ] || die "refused: --settings $f is writable by group or others (chmod go-w it)" 2
 	[ "${2:-}" = copy ] || ! has_acl "$f" "$perms" ||
-		die "refused: --settings $f has an ACL (a + after its mode), which this check cannot read: remove it (setfacl -b, chmod -N on macOS) or use a file without one" 2
+		die "refused: --settings $f has an ACL entry (a + after its mode or, on macOS, an @ with ACL lines from ls -led), which this check cannot read: remove it (setfacl -b, chmod -N on macOS) or use a file without one" 2
 	py=$(trust_py) && [ -n "$py" ] || die "python3 is not installed"
 	# The authoritative check is made on one open descriptor (no link followed, no blocking on a pipe), so a file swapped
 	# for a link or a pipe after the tests above is refused too, and what is parsed is what is copied ($3: the 0600 copy to
@@ -533,7 +534,7 @@ meta_get() { sed -n "s/^$2=//p" "$1/meta" | head -n 1; }
 meta_load() {
 	local k v line
 	M_pair='' M_mode='' M_via='' M_group='' M_group_guessed='' M_worktree='' M_repo='' M_trusted='' M_prompt='' M_report_to=''
-	M_chrome='' M_model='' M_title='' M_settings='' M_settings_sha='' M_add_dir='' # M_add_dir: every add_dir line, one per line
+	M_chrome='' M_model='' M_title='' M_settings='' M_settings_sha='' M_add_dir='' M_trusted_add='' # M_add_dir, M_trusted_add: every such line, one per line
 	while IFS= read -r line; do
 		k=${line%%=*} v=''
 		case $line in *=*) v=${line#*=} ;; esac # split at the first =: a value may end in one (a folder named x=)
@@ -545,7 +546,7 @@ meta_load() {
 		report_to) [ -n "$M_report_to" ] || M_report_to=$v ;; chrome) [ -n "$M_chrome" ] || M_chrome=$v ;;
 		model) [ -n "$M_model" ] || M_model=$v ;; title) [ -n "$M_title" ] || M_title=$v ;;
 		settings) [ -n "$M_settings" ] || M_settings=$v ;; settings_sha) [ -n "$M_settings_sha" ] || M_settings_sha=$v ;;
-		add_dir) M_add_dir=$M_add_dir$v$'\n' ;;
+		add_dir) M_add_dir=$M_add_dir$v$'\n' ;; trusted_add) M_trusted_add=$M_trusted_add$v$'\n' ;;
 		esac
 	done 2>/dev/null < "$1/meta"
 }
@@ -626,19 +627,23 @@ trust_held() {
 	local m
 	for m in "$STATE"/*/meta; do
 		[ "$m" != "$STATE/$3/meta" ] || continue
-		grep -qxF "trusted=$1" "$m" 2>/dev/null && grep -qxF "trustfile=$2" "$m" && return 0
+		{ grep -qxF "trusted=$1" "$m" 2>/dev/null || grep -qxF "trusted_add=$1" "$m" 2>/dev/null; } && grep -qxF "trustfile=$2" "$m" && return 0
 	done
 	return 1
 }
 
-# What run says when nobody can answer for untrusted project $1, and trust_needs_owner said $2
+# What run says when nobody can answer for untrusted project $1, and trust_needs_owner said $2 ($3 --add-dir: for an extra folder)
 trust_refusal() {
-	echo "$1 is not trusted in $HOMEDIR and $2: open it there once and answer, or pass another --dir (a session can write elsewhere by absolute path)"
+	if [ "${3:-}" = --add-dir ]; then
+		echo "--add-dir $1 is not trusted in $HOMEDIR and $2, so the session would stop at \"trust this folder?\" for it: open it there once and answer, or drop this --add-dir"
+	else
+		echo "$1 is not trusted in $HOMEDIR and $2: open it there once and answer, or pass another --dir (a session can write elsewhere by absolute path)"
+	fi
 }
 
 # A session nobody watches must not stop at "trust this folder?" (roles/common/files/agent-trust.py, the role's copy).
 # $1 the project (D's repository, else D), $2 the new worktree if any, $3 where the session starts, $4 set when $1 is a
-# repository. A trusted project passes its trust to the worktree. Otherwise a folder with nothing for trust to switch
+# repository ($5 --add-dir: for an extra folder, which changes only the refusal's words). A trusted project passes its trust to the worktree. Otherwise a folder with nothing for trust to switch
 # on is trusted until the session is stopped (TRUSTED), and any other is refused (TRUST_WHY) unless a person is at
 # the terminal to answer.
 seed_trust() {
@@ -686,8 +691,39 @@ seed_trust() {
 		fi
 	fi
 	if [ -t 2 ]; then trust_note "$target"; return 0; fi
-	TRUST_WHY=$(trust_refusal "$project" "$TRUST_WHY")
+	TRUST_WHY=$(trust_refusal "$project" "$TRUST_WHY" "${5:-}")
 	return 1
+}
+
+# Folder trust for every --add-dir ($adddirs, one per line), so claude does not stop at "Adding a new directory: ... a
+# directory you trust?" (its answer there lasts for the session only, but a trusted folder skips the question). Each folder
+# goes through seed_trust as a project of its own. ADD_TRUSTED gets what this run granted or shares with another
+# session's temporary grant (meta trusted_add=, taken back at stop like TRUSTED); a refusal (TRUST_WHY) takes back what
+# this call granted. claude only: codex and agy ask nothing for an extra folder. $1 the pair.
+seed_add_trust() {
+	local d top repo project_trusted=$TRUSTED e
+	ADD_TRUSTED=''
+	[ "$HARNESS" = claude ] && [ -n "$adddirs" ] || return 0
+	while IFS= read -r d; do
+		[ -n "$d" ] || continue
+		repo=''
+		top=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null) && repo=1 || top=$d
+		if ! seed_trust "$top" '' "$d" "$repo" --add-dir; then
+			TRUSTED=$project_trusted
+			while IFS= read -r e; do
+				[ -z "$e" ] || forget_trust "$1" "$e" --revoke "$SESSION"
+			done <<EOF5
+$ADD_TRUSTED
+EOF5
+			ADD_TRUSTED=''
+			return 1
+		fi
+		[ -z "$TRUSTED" ] || case $'\n'$ADD_TRUSTED in *$'\n'"$TRUSTED"$'\n'*) ;; *) ADD_TRUSTED=$ADD_TRUSTED$TRUSTED$'\n' ;; esac
+	done <<EOF3
+$adddirs
+EOF3
+	TRUSTED=$project_trusted
+	TRUST_WHY=''
 }
 
 # Take back the trust run gave folder $2 for session $4 of pair $1: $3 is --remove for its worktree, else --revoke
@@ -806,7 +842,9 @@ write_meta() {
 		[ -z "$settings" ] || printf 'settings=%s\nsettings_sha=%s\n' "$settings" "$settings_sha"
 		[ -z "$adddirs" ] || printf '%s' "$adddirs" | while IFS= read -r n; do printf 'add_dir=%s\n' "$n"; done
 		[ -z "$GUESSED" ] || printf 'group_guessed=1\n'
-		[ -z "$TRUSTED" ] || printf 'trusted=%s\ntrustfile=%s\n' "$TRUSTED" "$TRUSTFILE"
+		[ -z "$TRUSTED" ] || printf 'trusted=%s\n' "$TRUSTED"
+		[ -z "$ADD_TRUSTED" ] || printf '%s' "$ADD_TRUSTED" | while IFS= read -r n; do printf 'trusted_add=%s\n' "$n"; done
+		[ -z "$TRUSTED$ADD_TRUSTED" ] || printf 'trustfile=%s\n' "$TRUSTFILE"
 	} > "$sdir/meta"
 	digest "$sdir" > "$sdir/meta.sum"
 }
@@ -907,17 +945,43 @@ check_where() {
 	[ -z "$why" ] || [ -t 2 ] || die "refused: $(trust_refusal "$project" "$why")"
 }
 
+# What check tells about the trust of the --add-dir folders ($adddirs), read-only and only where run would seed it (claude):
+# untrusted when any is (run would grant it, or refuse: that refusal is made here too), else unknown when any is, else
+# trusted; nothing for no folders. Run's own refusals come first, as for --dir.
+check_add_trust() {
+	local d top why state='' one
+	[ "$HARNESS" = claude ] && [ -n "$adddirs" ] || return 0
+	while IFS= read -r d; do
+		[ -n "$d" ] || continue
+		one=$(trust_state "$d")
+		case $one in
+		untrusted)
+			top=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null) || top=$d
+			why=$(trust_needs_owner "$top" "$d")
+			[ -z "$why" ] || [ -t 2 ] || die "refused: $(trust_refusal "$top" "$why" --add-dir)"
+			state=untrusted
+			;;
+		unknown) [ "$state" = untrusted ] || state=unknown ;;
+		*) [ -n "$state" ] || state=trusted ;;
+		esac
+	done <<EOF6
+$adddirs
+EOF6
+	ADD_TRUST_STATE=$state
+}
+
 # check's one line, after run's validation passed ($1 the pair, $2 the resolved group, $3 the resolved --dir). Not seen: the cap, the lock, a name in use, and
-# the refusals only a new worktree shows (a guessed group read again there, folder trust with nobody at a terminal)
+# the refusals only a new worktree shows (a guessed group read again there, folder trust with nobody at a terminal).
+# trust= is --dir's; add_trust= (only with --add-dir on a claude pair) is the extra folders': trusted, untrusted or unknown
 check_report() {
-	printf 'ok pair=%s group=%s mode=%s trust=%s%s unchecked=cap,lock,name,worktree\n' "$1" "$2" "$MODE" \
-		"$(trust_state "$3")" "${GUESSED:+ guessed=1}"
+	printf 'ok pair=%s group=%s mode=%s trust=%s%s%s unchecked=cap,lock,name,worktree\n' "$1" "$2" "$MODE" \
+		"$(trust_state "$3")" "${ADD_TRUST_STATE:+ add_trust=$ADD_TRUST_STATE}" "${GUESSED:+ guessed=1}"
 }
 
 run() {
 	local pair='' group='' dir='' name='' prompt='' wt=yes here='' report=${CLAUDE_CODE_BRIDGE_SESSION_ID:-} n chrome='' reported=''
 	local model='' top_prefix title='' have_title='' via='' mgr='' settings='' settings_sha='' adddirs='' addraw='' d
-	GUESSED=''
+	GUESSED='' ADD_TRUSTED='' ADD_TRUST_STATE=''
 	MODE=auto VIA=''
 	refuse_nested ''
 	while [ $# -gt 0 ]; do
@@ -1032,6 +1096,8 @@ EOF4
 	if [ -n "$CHECK" ]; then # everything above is run's own validation; nothing below happens
 		[ ! -L "$STATE" ] || die "refused: $STATE is a symbolic link"
 		check_where "$dir" "$wt" "$here"
+		ADD_TRUST_STATE=''
+		check_add_trust
 		check_report "$pair" "$group" "$dir"
 		return 0
 	fi
@@ -1096,6 +1162,11 @@ EOF4
 			abort_wt
 			die "refused: $TRUST_WHY"
 		}
+		seed_add_trust "$pair" || {
+			forget_trust "$pair" "$wtpath" --remove "$SESSION"
+			abort_wt
+			die "refused: $TRUST_WHY"
+		}
 	else
 		[ "$VIA" != manager ] || die "refused: agent-manager sessions need a git repository with origin/HEAD, origin/main or origin/master (got $dir)"
 		top=''
@@ -1106,6 +1177,11 @@ EOF4
 		mkdir -m 700 "$sdir" || die "cannot create $sdir"
 		pin_settings || { prc=$?; rm -rf -- "$sdir"; exit "$prc"; }
 		seed_trust "$project" '' "$real" "$repo" || { rm -rf -- "$sdir"; die "refused: $TRUST_WHY"; }
+		seed_add_trust "$pair" || {
+			[ -z "$TRUSTED" ] || forget_trust "$pair" "$TRUSTED" --revoke "$SESSION"
+			rm -rf -- "$sdir"
+			die "refused: $TRUST_WHY"
+		}
 	fi
 
 	if [ -e "$result" ]; then # an earlier session's result under this name
@@ -1343,15 +1419,20 @@ prune_results() {
 # meta), never another path a changed meta names. $2 nokeep: leave no note or screen (run printed it, and it may show a
 # sign-in page).
 cleanup() {
-	local s=$1 sdir=$STATE/$1 wt top pair trusted
+	local s=$1 sdir=$STATE/$1 wt top pair trusted added e
 	# its last screen, while there is one to take
 	[ -e "$sdir/screen.log" ] || [ ! -d "$sdir" ] ||
 		t capture-pane -p -t "=$s:" 2>/dev/null | tail -n 50 | cut -c 1-300 > "$sdir/screen.log"
 	t kill-session -t "=$s" 2>/dev/null
 	meta_load "$sdir"
-	wt=$M_worktree top=$M_repo pair=$M_pair trusted=$M_trusted
+	wt=$M_worktree top=$M_repo pair=$M_pair trusted=$M_trusted added=$M_trusted_add
 	if valid_sdir "$sdir"; then
 		[ -z "$trusted" ] || forget_trust "$pair" "$trusted" --revoke "$s"
+		while IFS= read -r e; do
+			[ -z "$e" ] || forget_trust "$pair" "$e" --revoke "$s"
+		done <<EOF4
+$added
+EOF4
 	else
 		if [ -n "$wt" ]; then
 			echo "kept worktree $wt: $sdir changed since run made it, so it is not removed"
