@@ -6,6 +6,8 @@
 # reads those two files, as the bar field does: no probe. /bin/bash 3.2.
 set -u
 PATH=${PATH:-/usr/bin:/bin}:/usr/sbin:/sbin
+export LC_ALL=en_US.UTF-8  # launchd sets no locale: bash would cut text by bytes, mid-character
+home={{ ansible_facts['user_dir'] | quote }}
 sketchybar=${SKETCHYBAR:-{{ ansible_facts['user_dir'] }}/.local/bin/sketchybar}
 {% raw %}
 case ${SENDER:-} in
@@ -14,7 +16,7 @@ case ${SENDER:-} in
 esac
 
 rows=14  # sketchybarrc adds todo.1 .. todo.14: a heading, two rows a step for six steps, and a closing line
-dir=$HOME/.cache/laptop-setup
+dir=${HOME:-$home}/.cache/laptop-setup
 n='' at='' u=''
 [[ -f $dir/owner-count ]] && { read -r n at u _ <"$dir/owner-count"; } 2>/dev/null
 [[ $n =~ ^[0-9]{1,6}$ ]] || n=0
@@ -39,17 +41,18 @@ shown=0
 if [[ -f $dir/owner-steps ]]; then
   while IFS= read -r line && ((shown < 6)); do
     [[ -n $line ]] || continue
+    tabs=${line//[!$'\t']/}
+    ((${#tabs} == 3)) || continue  # four fields or nothing: a short line would shift them
     # split on tabs by hand: read with IFS=tab would merge empty fields
     name=${line%%$'\t'*} rest=${line#*$'\t'}
     needs=${rest%%$'\t'*} rest=${rest#*$'\t'}
     command=${rest%%$'\t'*} why=${rest#*$'\t'}
-    [[ $why == "$command" ]] && why=''  # fewer than four fields
-    add "${name:0:60} (${needs:0:40})${why:+: ${why:0:110}}"
+    add "${name:0:60}${needs:+ (${needs:0:40})}${why:+: ${why:0:80}}"
     if [[ -z $command ]]; then command='(make owner-todo shows how)'
     elif ((${#command} > 110)); then command="${command:0:90}… (in full: make owner-todo)"; fi  # a label cannot be copied
     add "$command" 28
     shown=$((shown + 1))
-  done < <(head -n 50 "$dir/owner-steps" 2>/dev/null)
+  done < <(head -c 16384 "$dir/owner-steps" 2>/dev/null | head -n 50)  # bounded: bash reads a pipe a byte at a time
 fi
 more=$((n - shown))
 foot=
