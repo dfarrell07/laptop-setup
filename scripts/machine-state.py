@@ -630,8 +630,18 @@ def age_text(seconds):
             return f'{int(seconds) // scale}{unit}'
 
 
+def smoke_max_age_seconds():
+    """Age limit on reused check results: MACHINE_STATE_SMOKE_MAX_AGE minutes (default 30; inf is unlimited). Junk and nan
+    fall back to the default instead of crashing the run."""
+    try:
+        minutes = float(os.environ.get('MACHINE_STATE_SMOKE_MAX_AGE', '30'))
+    except ValueError:
+        minutes = 30.0
+    return (minutes if minutes == minutes else 30.0) * 60
+
+
 def cached_smoke(directory, now, root, repo_head, digest):
-    limit = float(os.environ.get('MACHINE_STATE_SMOKE_MAX_AGE', '30')) * 60
+    limit = smoke_max_age_seconds()
     try:
         cache = read_json(directory / 'smoke.json')
         if (cache and cache.get('sha') == repo_head and cache.get('path') == str(root)
@@ -695,7 +705,7 @@ def merged_quick_smoke(directory, now, root, repo_head, digest, catalog, enabled
         when = base['time'] if results or selected else None
     try:
         saved = read_json(directory / 'owner-smoke.json')
-        limit = float(os.environ.get('MACHINE_STATE_SMOKE_MAX_AGE', '30')) * 60
+        limit = smoke_max_age_seconds()
         if (isinstance(saved, dict) and saved.get('sha') == repo_head and saved.get('config_sha256') == digest
                 and isinstance(saved['smoke']['results'], list) and isinstance(saved['selected'], list)
                 and isinstance(saved['marks'], dict) and 0 <= age_seconds(saved['time'], now) < limit):
