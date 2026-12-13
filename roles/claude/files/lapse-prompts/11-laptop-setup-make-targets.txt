@@ -1,8 +1,0 @@
-Read-only review. Do not modify files. Write findings as a numbered list rated blocking/minor/note, with file:line, under one page; if you find nothing, say so.
-
-Target: the Make targets listed in CLAUDE.md and README.md of github.com/dfarrell07/laptop-setup versus the Makefile.
-
-1. Find a checkout with `git -C ~/src/dfarrell07/laptop-setup rev-parse --show-toplevel` (or look for laptop-setup under ~/src). If there is none, clone it read-only with `git clone --depth 1 https://github.com/dfarrell07/laptop-setup.git "$TMPDIR/laptop-setup"`. Never change a checkout's branch, index or working tree.
-2. List every target named in CLAUDE.md's "Make targets" block and `make help` output (read the Makefile; do not run targets other than `make -n` dry runs and `make help`). Check each exists, takes the variables the docs name, and does what its one-line description says.
-3. Check the other direction too: targets in the Makefile's `.PHONY` list that no document mentions, and test suites under `scripts/` (files named `test-*.py`) that the Makefile's test list does not run.
-4. Do not run `make apply`, `make all`, `make check` or anything that needs sudo or a hardware key.

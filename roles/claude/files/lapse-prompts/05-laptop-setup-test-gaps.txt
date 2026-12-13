@@ -1,8 +1,0 @@
-Read-only review. Do not modify files. Write findings as a numbered list rated blocking/minor/note, with file:line, under one page; if you find nothing, say so.
-
-Target: test gaps in the Python test suites under `scripts/` (files named `test-*.py`) of github.com/dfarrell07/laptop-setup.
-
-1. Find a checkout with `git -C ~/src/dfarrell07/laptop-setup rev-parse --show-toplevel` (or look for laptop-setup under ~/src). If there is none, clone it read-only with `git clone --depth 1 https://github.com/dfarrell07/laptop-setup.git "$TMPDIR/laptop-setup"`. Never change a checkout's branch, index or working tree.
-2. Pick three scripts under `scripts/` (Python or shell) that have a matching test suite, preferring ones changed recently (`git log --since=30.days --name-only -- scripts`). Read each script and its test.
-3. Find behaviours the script has that no test asserts: error paths, empty or malformed input, a missing tool, macOS-only or Linux-only branches, concurrency or locking, and cleanup of temp files. Name the exact function or branch and a concrete test case that would pin it.
-4. Do not run the test suite with sudo, run `make apply`, or write outside $TMPDIR.

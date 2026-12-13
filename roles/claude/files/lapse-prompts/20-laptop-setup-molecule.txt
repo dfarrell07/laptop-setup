@@ -1,0 +1,14 @@
+Read-only review. Do not modify files. Write findings as a numbered list ordered by severity (blocking, minor, note), each with file:line and how you verified it; if you find nothing, say so.
+
+Target: the molecule scenarios of laptop-setup.
+
+Budget: about 30 minutes. A thorough run takes 10 to 25 of them: read whole files, not excerpts, and follow each claim to the code that backs it before you report it.
+
+Method:
+1. Find the checkout: `git -C ~/src/dfarrell07/laptop-setup rev-parse --show-toplevel` (or look for laptop-setup under ~/src). If there is none, say so and stop. No network is needed and none is allowed.
+2. Work on a snapshot so the checkout stays untouched: `mkdir -p "$TMPDIR/snap" && git -C <checkout> archive origin/main | tar -x -C "$TMPDIR/snap"` (HEAD if origin/main is missing). Read and run only from the snapshot; scratch files go only under $TMPDIR.
+3. Read molecule/shared and each scenario directory (converge, verify, molecule.yml, overrides).
+4. Check: verify playbooks assert real outcomes and not only that tasks ran; variable overrides in system-container-overrides.yml hide no behaviour the role has on a real host; scenarios that share state; roles or chunks no scenario touches; assertions that are always true; platform-specific tasks no scenario reaches.
+Report: findings ordered by severity, each with file:line in the snapshot, what is wrong or untrue, and how you verified it (the lines read, or the command run and its output). Drop any finding that has no file:line evidence. Close with one line on what you covered and what you skipped.
+
+Read only: change nothing in ~/src or anywhere outside $TMPDIR. No network, no sudo, no hardware key, no installs, no `make apply`, no paid model calls.

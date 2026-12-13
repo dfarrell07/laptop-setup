@@ -1,8 +1,0 @@
-Read-only review. Do not modify files. Write findings as a numbered list rated blocking/minor/note, with file:line, under one page; if you find nothing, say so.
-
-Target: drift between `docs/*.md` and the code of github.com/dfarrell07/laptop-setup.
-
-1. Find a checkout with `git -C ~/src/dfarrell07/laptop-setup rev-parse --show-toplevel` (or look for laptop-setup under ~/src). If there is none, clone it read-only with `git clone --depth 1 https://github.com/dfarrell07/laptop-setup.git "$TMPDIR/laptop-setup"`. Never change a checkout's branch, index or working tree.
-2. Pick two files under `docs/` (rotate: prefer the one whose last change is oldest, `git log -1 --format=%cs -- docs/FILE`). Check each concrete claim against the code: file paths, Make targets, variable names and defaults, systemd unit or LaunchAgent labels, commands and flags, and numbers such as intervals and limits.
-3. Report each claim that is wrong, stale or no longer verifiable, with the doc line and the code line that contradicts it.
-4. Do not run `make apply` or anything that needs sudo or a hardware key.

@@ -1,8 +1,0 @@
-Read-only review. Do not modify files. Write findings as a numbered list rated blocking/minor/note, with file:line, under one page; if you find nothing, say so.
-
-Target: the claims in SECURITY.md of github.com/dfarrell07/laptop-setup versus the implementation.
-
-1. Find a checkout with `git -C ~/src/dfarrell07/laptop-setup rev-parse --show-toplevel` (or look for laptop-setup under ~/src). If there is none, clone it read-only with `git clone --depth 1 https://github.com/dfarrell07/laptop-setup.git "$TMPDIR/laptop-setup"`. Never change a checkout's branch, index or working tree.
-2. Pick three concrete, checkable claims in SECURITY.md (a guard, a validation, a permission mode, a pinned hash, a refusal) that you have not been given before: prefer sections about the Ansible wrapper, config guards, vault handling and downloads.
-3. For each, find the code that implements it and try to find a way past it: an input it does not cover, an ordering gap, a bypass flag, a file mode left loose, a value that reaches a shell or template unchecked. Say which claims hold.
-4. Do not run `make apply`, put any value into a real vault or config file, or run anything that needs sudo or a hardware key.
