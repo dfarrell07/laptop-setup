@@ -9,8 +9,8 @@ interval only restarts workers that died.
 
 1. Each worker owns a slot, a flock (exclusive, non-blocking) on <state>/lapse-burner.lock (worker 1) or
    lapse-burner.2.lock, lapse-burner.3.lock. A slot held by another burner or by a manual loop is skipped; a start that
-   gets no slot exits quietly. The slot stays held while the process lives, so slot 1 is the one burner lock for this
-   machine.
+   gets no slot exits quietly. The slot stays held while the process lives. With the default of one worker, slot 1 is the
+   one burner lock for this machine; with more, a manual loop on slot 1 does not stop the workers on slots 2 and 3.
 2. <state>/lapse-burner.next holds an epoch time (a backoff); earlier than that: exit 0, quiet.
 3. A worker loops: claim the next prompt file of ~/.local/share/delegate-lapse-prompts/*.txt (the rotation index in
    lapse-burner.index is shared and claimed under its own flock, so two workers never take the same prompt in a round),
@@ -26,8 +26,10 @@ interval only restarts workers that died.
    once; so do a started run that fails for a lasting local reason (`local install fault`, `is not installed`,
    `quota is spent`, `unsupported:`) and the third failed run or wait in a row with no finished review between.
    `shared lapse ... keeping N% left` (a full 5-hour window) and `not started: the 5h window has room for N min above
-   the owner's margin` (delegate 0.39.0 cuts a lapse run to the room) wait 5 minutes, and so does a run delegate cut
-   (`exited 124`): neither counts as a failure or resets the count. Busy and a failed run or wait sleep
+   the owner's margin` (delegate 0.39.0 cuts a lapse run to the room) wait, and so does a run delegate cut
+   (`exited 124`): neither counts as a failure or resets the count. The window does not refill bit by bit, it resets at a
+   fixed time, so these waits grow with each one in a row (5, 10, 15, then 20 minutes; an OK run resets them) and the
+   workers share one wait, so a full window is not read every 5 minutes for hours. Busy and a failed run or wait sleep
    60 to 120 seconds (random) and retry; after a busy refusal all workers wait out one
    common nap (3 to 5 minutes with more than one worker) and their `delegate run` calls never overlap, so idle workers
    do not each read the account on their own. A start refused through `delegate wait` gives its
@@ -65,7 +67,8 @@ DEFAULT_WORKERS = 1  # the role's claude_lapse_burner_workers sets it; more than
 MAX_WORKERS = 3
 RETRY_SECONDS = (60, 120)  # busy, and a run or wait failure
 BUSY_SECONDS_MANY = (180, 300)  # busy with more than one worker: the account has no room, so every worker waits this
-LAPSE_WAIT_SECONDS = 5 * 60  # a shared lapse with a reason, such as a full 5-hour window
+LAPSE_WAIT_SECONDS = 5 * 60  # a shared lapse with a reason, such as a full 5-hour window: the first wait ...
+LAPSE_WAIT_MAX_SECONDS = 20 * 60  # ... then 10, 15 and 20 minutes while the lapse waits go on with no run between
 LONG_BACKOFF_SECONDS = 60 * 60  # a lasting refusal (see classify): all workers stop
 MAX_LIFETIME = 6 * 60 * 60  # one process lifetime; a later start reads everything again
 LOG_QUIET_SECONDS = 10 * 60  # one log line per worker and reason in this time
@@ -75,19 +78,23 @@ STOP_CODES = (2, 3, 127)  # delegate's die() default and usage errors, its exit-
 # `delegate wait` as `FAIL <t>: local install fault: ...` (delegate.sh:78), `FAIL <t>: claude is not installed (not on PATH)`
 # (:145), `FAIL <t>: its monthly quota is spent: ...` (:161, :424) or `unsupported: <t> (...)` (:76). A logged-out or
 # not-set-up account is `not started: logged out` / `not started: not set up (...)` (budget.py:596, 1093): the
-# `not started:` fallback in classify takes it.
+# `not started:` fallback in classify takes it. A run whose login failed prints `signin failed: <t> (...)` (delegate.sh:441,
+# 445, exit 3 of delegate.sh); delegate-cli:1511, 1523 read it as the marker of a logged-out account, and `delegate wait`
+# passes it through without a `FAIL` prefix.
 STOP_TEXT = re.compile(r'not in a lapse|does not lapse|not started: shared:|local install fault|is not installed|'
-                       r'quota is spent|unsupported:', re.I)
+                       r'quota is spent|unsupported:|signin failed:', re.I)
 # delegate-cli:1643 (0.39.0), through `delegate wait`: `FAIL <t>: not started: the 5h window has room for N min above the
 # owner's margin, a run needs 6`. The window is too full for a run right now and refills: a wait, not a lasting refusal, so
 # classify tests it before the generic `not started:` fallback.
 # The figure is `{mins:.0f}` of (left - margin - what other runs may still spend) / 1.6, so it can be 0, -0 or negative.
 LAPSE_ROOM = re.compile(r"not started: the 5h window has room for -?\d+ min above the owner's margin", re.I)
 # delegate.sh:165 writes `FAIL <t>: ...` plus up to 600 bytes of the failed run's own stderr and output after it, and delegate
-# prints `delegate: claude <model> exited 124` (delegate.sh:357) for a run its timeout ended: delegate 0.39.0 cuts a lapse run
-# to the room the 5h window has above the owner's margin, so this is the normal end of a run near the margin.
+# prints `delegate: claude <model> exited <rc>` (delegate.sh:357) after every run that failed; rc 124 is a run its timeout ended:
+# delegate 0.39.0 cuts a lapse run to the room the 5h window has above the owner's margin, so this is the normal end of a run
+# near the margin. The run's stderr, with that line last, comes before its output in the `FAIL` tail, so the first match is
+# delegate's own line and not a quotation in the run's answer.
 FAIL_HEAD = re.compile(r'FAIL \S+: ')
-CUT_RUN = re.compile(r'\bexited 124\b')
+DELEGATE_EXIT = re.compile(r'delegate: \S+ \S+ exited (\d+)')
 RETRIES_BEFORE_BACKOFF = 3  # failed runs in a row, with no finished review between, that end the process and back off
 USAGE_ERROR = re.compile(r'usage:|unrecognized arguments|unknown (option|argument)|invalid choice', re.I)
 RUN_TIMEOUT = 120  # `delegate run` starts in the background and prints the run directory at once
@@ -197,6 +204,12 @@ def fail_tail(text):
     return tail, tail.startswith('...')
 
 
+def cut_run(tail):
+    """Whether delegate's own `exited <rc>` line (the first one in the tail of a run's own output) says 124."""
+    match = DELEGATE_EXIT.search(tail)
+    return bool(match) and match.group(1) == '124'
+
+
 def classify(text, rc=None):
     """What to do after a failure with this text, by what delegate prints (skills/delegate/scripts, delegate-cli and
     budget.py; the tests quote each line):
@@ -207,8 +220,9 @@ def classify(text, rc=None):
       run that failed for a lasting local reason (`local install fault`, `is not installed`, `quota is spent`,
       `unsupported:`).
     BUSY: `busy with another delegated run`: the workers share one nap.
-    LAPSE: `shared lapse: ... keeping N% left` (a full 5-hour window, which clears by itself) and `not started: the 5h
-      window has room for N min above the owner's margin` (delegate 0.39.0, a window too full for a run): wait 5 minutes.
+    LAPSE: `shared lapse: ... keeping N% left` (a full 5-hour window, which clears only at the window's fixed reset) and
+      `not started: the 5h window has room for N min above the owner's margin` (delegate 0.39.0, a window too full for a
+      run): wait 5 minutes, then 10, 15 and 20 while nothing finishes in between (see Burner.nap).
     LAPSE too: `FAIL <t>: ...delegate: claude <m> exited 124`: delegate cut the run at the 5h room, the normal end of a run
       near the owner's margin (neither a failure that counts nor a finished review that resets the count).
     RETRY: a run or wait failure: wait 60 to 120 seconds; the third in a row (no finished review between) is a STOP."""
@@ -216,7 +230,7 @@ def classify(text, rc=None):
     if rc in STOP_CODES:
         return STOP
     if own_output:  # never delegate's own refusal: nothing in it is read as one
-        return LAPSE if CUT_RUN.search(text) else RETRY
+        return LAPSE if cut_run(text) else RETRY
     if USAGE_ERROR.search(text) or STOP_TEXT.search(text):
         return STOP
     if 'busy with another' in text:
@@ -228,11 +242,25 @@ def classify(text, rc=None):
     return RETRY
 
 
+def write_atomic(path, text):
+    """Write a private file through a temp file and os.replace: a signal or crash in between leaves the old content, never an
+    empty file (an empty backoff file reads as 0 and loses the backoff)."""
+    fd, tmp = tempfile.mkstemp(prefix='.tmp.', dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, 'w') as handle:
+            handle.write(text)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def back_off(state, seconds=LONG_BACKOFF_SECONDS):
-    path = os.path.join(state, 'lapse-burner.next')
-    with open(path, 'w') as handle:
-        handle.write('%d\n' % (time.time() + seconds))
-    os.chmod(path, 0o600)
+    write_atomic(os.path.join(state, 'lapse-burner.next'), '%d\n' % (time.time() + seconds))
 
 
 def read_number(path, default=0.0):
@@ -303,16 +331,21 @@ def index_value(raw, count):
 
 
 def with_index(state, count, change):
-    """Run change(current_index) -> new_index_or_None under an exclusive flock on the index file; return current."""
-    fd = os.open(os.path.join(state, 'lapse-burner.index'), os.O_RDWR | os.O_CREAT, 0o600)
+    """Run change(current_index) -> new_index_or_None under an exclusive flock on lapse-burner.index.guard (the index file
+    itself is replaced atomically, so it cannot carry the lock); return current."""
+    path = os.path.join(state, 'lapse-burner.index')
+    fd = os.open(path + '.guard', os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        current = index_value(os.read(fd, 64).decode('ascii', 'replace'), count)
+        try:
+            with open(path, 'rb') as handle:
+                raw = handle.read(64).decode('ascii', 'replace')
+        except OSError:
+            raw = ''
+        current = index_value(raw, count)
         new = change(current)
         if new is not None:
-            os.lseek(fd, 0, os.SEEK_SET)
-            os.ftruncate(fd, 0)
-            os.write(fd, b'%d\n' % new)
+            write_atomic(path, '%d\n' % new)
         return current
     finally:
         os.close(fd)
@@ -328,7 +361,10 @@ class Burner:
         self.fetch_guard = threading.Lock()
         self.run_guard = threading.Lock()  # one `delegate run` at a time: workers waking together share one reading
         self.inflight = {}  # worker -> (prompt name, run directory) while `delegate wait` runs
+        self.inflight_lock = threading.Lock()  # the SIGTERM handler iterates it while workers change it
         self.busy_until = 0.0  # monotonic time before which no idle worker starts again after a busy refusal
+        self.lapse_until = 0.0  # the same for a lapse wait (a full 5-hour window, a cut run)
+        self.lapses = 0  # lapse waits in a row, with no finished review between
         self.attempts = 0
         self.retries = 0  # RETRY outcomes since the last finished review, over all workers
         self.quiet = {}
@@ -373,6 +409,7 @@ class Burner:
         if action == STOP:
             note(self.state, 'w%d %s' % (worker, text))  # always logged: it ends the process
             back_off(self.state)
+            self.stop.set()  # before the next worker's turn on run_guard
             return action
         if action == RETRY:
             with self.guard:
@@ -382,6 +419,7 @@ class Burner:
                 note(self.state, 'w%d %s' % (worker, text))
                 note(self.state, 'w%d %d failures in a row: backing off an hour' % (worker, RETRIES_BEFORE_BACKOFF))
                 back_off(self.state)
+                self.stop.set()
                 return STOP
         self.say(worker, detail, text)
         return action
@@ -389,7 +427,9 @@ class Burner:
     def nap(self, action):
         """Sleep after a failure. Busy sets one gate for all workers (a common 60 to 120 s nap, 3 to 5 minutes with more
         than one worker): each attempt reads the other person's account, and an account with no room for another run
-        has none for any worker."""
+        has none for any worker. A lapse wait is one such gate too, and it grows: 5 minutes, then 10, 15 and 20 for each
+        further gate with no finished review between, because a full 5-hour window does not refill bit by bit, it resets at
+        a fixed time, and every attempt in the meantime is a paid read of the other person's account."""
         now = time.monotonic()
         if action == BUSY:
             with self.guard:
@@ -397,8 +437,16 @@ class Burner:
                     low, high = BUSY_SECONDS_MANY if self.workers > 1 else RETRY_SECONDS
                     self.busy_until = now + random.uniform(low, high) * self.scale
                 seconds = self.busy_until - now
+        elif action == LAPSE:
+            with self.guard:
+                if self.lapse_until <= now:
+                    self.lapses += 1
+                    seconds = min(LAPSE_WAIT_SECONDS * self.lapses, LAPSE_WAIT_MAX_SECONDS) * self.scale
+                    self.lapse_until = now + seconds
+                else:
+                    seconds = self.lapse_until - now
         else:
-            seconds = (LAPSE_WAIT_SECONDS if action == LAPSE else random.uniform(*RETRY_SECONDS)) * self.scale
+            seconds = random.uniform(*RETRY_SECONDS) * self.scale
         left = self.lifetime - (time.monotonic() - self.began)  # the lifetime cap ends a nap too
         self.stop.wait(max(0.0, min(seconds, left)))
 
@@ -408,21 +456,27 @@ class Burner:
         with self.fetch_guard:
             refresh_checkouts(self.state)
         with self.run_guard:
+            if self.stop.is_set():  # another worker was refused for good while this one waited its turn: no further read
+                self.unclaim(index)
+                return STOP
             rc, out, err = delegate(self.binary, ['run', '--group', 'personal', '--kind', 'audit', '--target', TARGET,
                                                   '--lapse-only', '--prompt-file', prompt], RUN_TIMEOUT)
-        lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
-        if rc != 0 or not lines:
-            why = one_line(err or out) or ('exit %s' % rc)
-            self.unclaim(index)  # a refusal leaves the rotation alone: the same prompt is next
-            return self.failed(worker, 'run %s refused or failed (%s): %s' % (name, 'timeout' if rc is None else
-                                                                             'rc=%s' % rc, why),
-                               '%s %s' % (err, out), rc)
+            lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+            if rc != 0 or not lines:
+                why = one_line(err or out) or ('exit %s' % rc)
+                self.unclaim(index)  # a refusal leaves the rotation alone: the same prompt is next
+                # inside the guard: a STOP sets the stop flag before the next worker may read the account
+                return self.failed(worker, 'run %s refused or failed (%s): %s' % (name, 'timeout' if rc is None else
+                                                                                 'rc=%s' % rc, why),
+                                   '%s %s' % (err, out), rc)
         rundir = lines[0]  # followed by `  started parallel: ...`, `  note: ...` and `  next: ...` lines
         if not os.path.isdir(rundir):
             return self.failed(worker, 'run %s printed no run directory: %s' % (name, one_line(out)), 'no run directory')
-        self.inflight[worker] = (name, rundir)
+        with self.inflight_lock:
+            self.inflight[worker] = (name, rundir)
         rc, out, err = delegate(self.binary, ['wait', rundir, '--timeout', str(WAIT_SECONDS)], WAIT_SECONDS + 120)
-        self.inflight.pop(worker, None)  # an error before this leaves it for log_inflight
+        with self.inflight_lock:
+            self.inflight.pop(worker, None)  # an error before this leaves it for log_inflight
         if rc == 124:
             return self.failed(worker, 'run %s still running after %d minutes: %s' % (name, WAIT_SECONDS // 60, rundir),
                                'still running')
@@ -443,18 +497,21 @@ class Burner:
             tail, own_output = fail_tail(str(reason))
             if not own_output and re.search(r'busy with another|not started:|run stopped before it started', tail):
                 self.unclaim(index)  # the supervisor refused the start (delegate-cli:1619-1632, 1656): the prompt never ran
-            what = 'cut at its time limit: ' if classify(str(reason), rc) == LAPSE and CUT_RUN.search(str(reason)) else ''
+            what = 'cut at its time limit: ' if own_output and cut_run(tail) and classify(str(reason), rc) == LAPSE else ''
             return self.failed(worker, 'run %s %s%s' % (name, what, one_line(reason)), str(reason), rc)
         append(os.path.join(self.state, 'lapse-burner-results.log'), '%s | %s | %s' % (stamp(), name, result))
         with self.guard:
             self.retries = 0
+            self.lapses = 0
         return OK
 
     def log_inflight(self, why, only=None):
         """One log line for each run still being waited for when the burner ends (only: this worker's run, when the other
         workers go on waiting and log their own result): delegate's own supervisor, in its own session, finishes it and
         the review lands in the run directory, but no result line would name it."""
-        for worker, (name, rundir) in sorted(self.inflight.items()):
+        with self.inflight_lock:
+            running = sorted(self.inflight.items())
+        for worker, (name, rundir) in running:
             if only is not None and worker != only:
                 continue
             note(self.state, 'w%d run %s was still running when the burner ended (%s): %s' % (worker, name, why, rundir))

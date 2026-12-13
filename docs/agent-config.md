@@ -255,8 +255,9 @@ the process runs, so the interval only restarts workers that died.
   worker owns an exclusive non-blocking flock slot in `~/.local/state/delegate/`: `lapse-burner.lock` (worker 1),
   `lapse-burner.2.lock`, `lapse-burner.3.lock`. A slot another burner or a manual loop holds is skipped, and a start that
   gets no slot exits quietly. The slots stay held while the process lives, so `lapse-burner.lock` is the single burner
-  lock: a manual loop must use the same path, and an agent session must not start a second loop while it is held. A
-  manual loop on slot 1 does not stop slots 2 and 3.
+  lock: a manual loop must use the same path, and an agent session must not start a second loop while it is held. With
+  the default of one worker a manual loop on slot 1 makes the job exit quietly; with more, the job still runs on the
+  other free slots beside it (the global "no second loop while its lock is held" rule is about slot 1 only).
 - **The loop.** A worker claims the next prompt (the rotation index `lapse-burner.index` is shared and claimed under its
   own flock, so two workers never take the same prompt in a round; a refused start gives its prompt back, whether
   `delegate run` or `delegate wait` reports the refusal, but a run that started and failed does not), runs it,
@@ -271,11 +272,14 @@ the process runs, so the interval only restarts workers that died.
   and is N% used`, any exit 3 (quota spent, no usable target), any exit 2 (a delegate too old for `--lapse-only`, or its
   own refusals), exit 127 (the `delegate` wrapper is missing) and any other `not started:`, so a read of the account
   that fails once, even for a transient reason, also costs an hour. A started run that fails for a lasting local reason
-  (`local install fault`, `claude is not installed`, `quota is spent`, `unsupported:`) ends the burner the same way. A
-  `shared lapse` refusal that clears by itself (a full 5-hour window, "keeping 5% left") and delegate 0.39.0's `not
-  started: the 5h window has room for N min above the owner's margin, a run needs 6` (it cuts each lapse run to the room
+  (`local install fault`, `claude is not installed`, `quota is spent`, `unsupported:`, `signin failed:`) ends the burner the same way. A
+  `shared lapse` refusal about a full 5-hour window ("keeping 5% left"; it lasts until the window's fixed reset, up to
+  about 5 hours, not a few minutes) and delegate 0.39.0's
+  `not started: the 5h window has room for N min above the owner's margin, a run needs 6` (it cuts each lapse run to the room
   the window has above the owner's 5% margin, less what other runs may still spend, at about 1.6% of the window per
-  minute; the figure can be 0 or negative): the worker waits 5 minutes. So does a run that delegate cut at that room (`FAIL
+  minute; the figure can be 0 or negative): the worker waits, first 5 minutes, then 10, 15 and 20 for each further such
+  wait with no finished review between (an OK run starts again at 5), and all workers share one wait, because each
+  attempt is a paid read of the other person's account. So does a run that delegate cut at that room (`FAIL
   <t>: ...delegate: claude <model> exited 124`, the normal end of a run near the margin): it is logged as "cut", counts
   neither as a failure nor as a finished review, and the rotation moves on. Delegate's refusal texts are read only right
   after `FAIL <t>:`, never in the run's own output that follows `...`.
