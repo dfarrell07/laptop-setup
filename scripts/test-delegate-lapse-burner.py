@@ -53,6 +53,16 @@ case "$1" in
   run)
     case "$*" in *"--group personal "*) ;; *)
       echo "delegate: --group auto in $(pwd): not a confirmed group" >&2; exit 1 ;; esac
+    for arg in "$@"; do case "$arg" in
+      run|--group|personal|--kind|audit|--target|claude:personal2|--prompt-file|--lapse-only|/*) ;;
+      *) echo "usage: delegate run [options]" >&2
+         echo "delegate: error: unrecognized arguments: $arg" >&2; exit 2 ;;
+    esac; done
+    if [ -n "$FAKE_OLD" ]; then case "$*" in *--lapse-only*)
+      echo "usage: delegate run [options]" >&2
+      echo "delegate: error: unrecognized arguments: --lapse-only" >&2; exit 2 ;; esac; fi
+    case "$*" in *--lapse-only*) [ -n "$FAKE_NOT_IN_LAPSE" ] && {
+      echo "delegate: claude:personal2 not started: not in a lapse (its week resets in 4d 3h)" >&2; exit 1; } ;; esac
     [ -n "$FAKE_CWD_LOG" ] && pwd >> "$FAKE_CWD_LOG"
     [ -n "$FAKE_RUN_ERR" ] && printf '%s\\n' "$FAKE_RUN_ERR" >&2
     printf '%s' "$FAKE_RUN_OUT"
@@ -120,7 +130,7 @@ class BurnerTests(unittest.TestCase):
         self.assertEqual(result.stdout + result.stderr, '')
         run, wait = self.env.calls_made()
         self.assertEqual(run, f'run --group personal --kind audit --target claude:personal2 '
-                              f'--prompt-file {self.env.prompt_dir}/01-name1.txt')
+                              f'--lapse-only --prompt-file {self.env.prompt_dir}/01-name1.txt')
         self.assertNotIn('--write', run)
         self.assertNotIn('--in-place', run)
         self.assertRegex(wait, rf'^wait {re.escape(str(self.env.rundir))} --timeout 2100$')
@@ -178,6 +188,31 @@ class BurnerTests(unittest.TestCase):
                 before = time.time()
                 self.env.run(FAKE_WAIT_OUT=fail_line(why), FAKE_WAIT_RC='1')
                 self.assertAlmostEqual(self.env.next_at() - before, 15 * 60, delta=30)
+
+    def test_not_in_a_lapse_backs_off_an_hour_and_logs_one_line(self):
+        before = time.time()
+        self.assertEqual(self.env.run(FAKE_NOT_IN_LAPSE='1').returncode, 0)
+        self.assertAlmostEqual(self.env.next_at() - before, 60 * 60, delta=30)
+        (line,) = self.env.read('lapse-burner.log').splitlines()
+        self.assertIn('not in a lapse', line)
+        self.assertEqual(self.env.read('lapse-burner-results.log'), '')
+        self.assertEqual(len(self.env.calls_made()), 1)  # no wait for a run that never started
+
+    def test_an_old_delegate_without_lapse_only_is_never_run_without_the_flag(self):
+        before = time.time()
+        self.assertEqual(self.env.run(FAKE_OLD='1').returncode, 0)
+        self.assertAlmostEqual(self.env.next_at() - before, 60 * 60, delta=30)
+        (line,) = self.env.read('lapse-burner.log').splitlines()
+        self.assertIn('unrecognized arguments', line)
+        calls = self.env.calls_made()
+        self.assertEqual(len(calls), 1)
+        self.assertIn('--lapse-only', calls[0])
+        self.assertEqual(self.env.read('lapse-burner-results.log'), '')
+
+    def test_the_fake_delegate_rejects_unknown_flags(self):
+        result = subprocess.run([str(self.env.fake), 'run', '--group', 'personal', '--bogus'],
+                                capture_output=True, text=True, env={'FAKE_LOG': str(self.env.calls)})
+        self.assertEqual(result.returncode, 2)
 
     def test_run_is_started_from_root_with_an_explicit_personal_group(self):
         cwd_log = self.env.tmp.name + '/cwd'
@@ -523,6 +558,10 @@ class WiringTests(unittest.TestCase):
         self.assertIn('~/.local/state/delegate/lapse-burner.lock', baseline)
         docs = (ROOT / 'docs/agent-config.md').read_text()
         section = docs.split('## Delegate lapse burner', 1)[1].split('\n## ', 1)[0]
+        self.assertIn('--lapse-only', section)
+        self.assertIn('0.38.3', section)
+        self.assertNotIn('delegate itself refuses', section)
+        self.assertIn('--lapse-only', (ROOT / 'roles/claude/files/delegate-lapse-burner.py').read_text().split('"""', 2)[1])
         for text in ['lapse-burner.lock', 'launchctl bootout gui/$(id -u)/com.laptop-setup.delegate-lapse-burner',
                      'lapse-burner-results.log', 'macOS only']:
             self.assertIn(text, section)
