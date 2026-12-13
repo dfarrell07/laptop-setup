@@ -1,8 +1,0 @@
-Read-only review. Do not modify files. Write findings as a numbered list rated blocking/minor/note, with file:line, under one page; if you find nothing, say so.
-
-Target: the oldest open pull request of github.com/dfarrell07/claude-skills.
-
-1. Find a checkout with `git -C ~/src/dfarrell07/claude-skills rev-parse --show-toplevel` (or look for claude-skills under ~/src). If there is none, clone it read-only with `git clone --depth 100 https://github.com/dfarrell07/claude-skills.git "$TMPDIR/claude-skills"`. Never change a checkout's branch, index or working tree: read with `git show`, `git diff` and `gh`.
-2. List open PRs with `gh pr list --repo dfarrell07/claude-skills --state open --json number,title,createdAt,updatedAt --limit 50`. If there are none, say so and stop. Otherwise take the one created first.
-3. Read its description and diff (`gh pr diff N --repo dfarrell07/claude-skills`). Review for correctness bugs, missed edge cases, skills whose SKILL.md instructions no longer match their scripts, missing tests, and shell or Python pitfalls (quoting, error handling, races).
-4. Do not comment on the PR, push, or run anything that needs sudo or a hardware key.

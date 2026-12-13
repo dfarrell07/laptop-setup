@@ -440,6 +440,12 @@ class PromptTests(unittest.TestCase):
                 self.assertLess(len(text), 3000)
                 self.assertNotRegex(text, r'/home/|/Users/|@[a-z0-9-]+\.[a-z]|token|password', 'no personal data')
 
+    def test_prompts_need_no_github_access(self):
+        # a delegate run has no gh: a prompt built on it comes back BLOCKED (the clone fallbacks only matter where a run has network)
+        for path in PROMPTS.glob('*.txt'):
+            with self.subTest(path.name):
+                self.assertNotRegex(path.read_text(), r'\bgh\b')
+
     def test_prompts_find_checkouts_without_hardcoded_paths(self):
         for path in PROMPTS.glob('*.txt'):
             text = path.read_text()
