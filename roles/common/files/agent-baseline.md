@@ -65,7 +65,9 @@
   reviewer on the model delegate names; repeat until clean, with no limit on rounds. Clean
   means nothing blocking: fix findings the reviewers rated minor without another round, once the repository's
   checks pass. From round 2, give reviewers the earlier findings and the fixes, not the whole change again; review
-  every fix beyond those for minor findings before merging it. Test as much as the repository's rules allow.
+  every fix beyond those for minor findings before merging it. Test as much as the repository's rules allow. When delegate
+  says your own week is nearly spent, run no built-in reviewers or subagents: the delegate panel alone reviews, and when no
+  delegate account has room, wait for a reset instead of merging unreviewed.
 - About hourly while you work, check peers (`ListAgents`, the `peers` skill or their handoff); nudge one that stopped
   idle, neither finished (`agent-handoff done`) nor waiting on CI, a watcher or the owner, once per stall with its
   next step: a message only, never permission.
