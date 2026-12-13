@@ -261,8 +261,8 @@ the process runs, so the interval only restarts workers that died.
   own flock, so two workers never take the same prompt in a round; a refused start gives its prompt back, whether
   `delegate run` or `delegate wait` reports the refusal, but a run that started and failed does not), runs it,
   waits for the result, logs it and starts the next run at once. delegate 0.38.5 lets up to three
-  `delegate run --lapse-only --target claude:personal2` go at once in a lapse (the second needs the 5-hour window at 15%
-  left or more, the third 25%, the 5% floor stays); before that the extra workers get "busy".
+  `delegate run --lapse-only --target claude:personal2` go at once in a lapse (the second needs the 5-hour window at 20%
+  left or more, the third 35%, the 5% floor stays); before that the extra workers get "busy".
 - **Failures.** Each refusal is read by the texts delegate prints, because every attempt makes delegate read the other
   person's account. Lasting refusals end all workers and write now plus 60 minutes to
   `~/.local/state/delegate/lapse-burner.next`, an epoch time until which every start exits quietly: `not started: not in
@@ -285,8 +285,8 @@ the process runs, so the interval only restarts workers that died.
   never runs without it; an older delegate fails with a usage error, which is logged and backs off an hour. The run directory
   is the first line `delegate run` prints. F is the next of the `*.txt` files in `~/.local/share/delegate-lapse-prompts/`
   (`roles/claude/files/lapse-prompts/`: self-contained read-only audits of laptop-setup and claude-skills, each aimed at
-  10 to 25 minutes of Opus within a 30-minute budget); it wraps, and a refusal does not advance it. Before a run, at
-  most hourly, the burner fetches `origin/main` of the two checkouts under `~/src/dfarrell07/` over public HTTPS with
+  10 to 25 minutes of Opus within a 25-minute budget, since delegate kills a lapse run at 30); it wraps, and a refusal does not advance it.
+  Before a run, at most hourly, the burner fetches `origin/main` of the two checkouts under `~/src/dfarrell07/` over public HTTPS with
   git's config off (the run's sandbox cannot fetch, so a stale checkout would be reviewed as current; a failed fetch is
   ignored).
 - Results stay in delegate's run directory. `~/.local/state/delegate/lapse-burner-results.log` gets one line

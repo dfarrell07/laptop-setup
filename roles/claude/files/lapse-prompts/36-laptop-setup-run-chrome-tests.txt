@@ -2,7 +2,7 @@ Read-only review. Do not modify files. Write findings as a numbered list ordered
 
 Target: the Chrome, drive and desktop test suites of laptop-setup (test-chrome*.py, test-drive-sync.py, test-agents-chrome-profile.py, test-net-menu.py, test-aerospace-terminal.py, test-macos-wallpaper.py).
 
-Budget: about 30 minutes. A thorough run takes 10 to 25 of them: read whole files, not excerpts, and follow each claim to the code that backs it before you report it.
+Budget: about 25 minutes. A thorough run takes 10 to 25 of them: read whole files, not excerpts, and follow each claim to the code that backs it before you report it. Write findings to the output as you go, not only at the end: the run is killed after 30 minutes and only what was written is kept.
 
 Method:
 1. Find the checkout: `git -C ~/src/dfarrell07/laptop-setup rev-parse --show-toplevel` (or look for laptop-setup under ~/src). If there is none, say so and stop. No network is needed and none is allowed.

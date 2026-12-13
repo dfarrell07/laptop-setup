@@ -2,7 +2,7 @@ Read-only review. Do not modify files. Write findings as a numbered list ordered
 
 Target: the test suites of claude-skills (skills/*/tests, skills/cve-agent/scripts/test.sh, the Makefile test targets).
 
-Budget: about 30 minutes. A thorough run takes 10 to 25 of them: read whole files, not excerpts, and follow each claim to the code that backs it before you report it.
+Budget: about 25 minutes. A thorough run takes 10 to 25 of them: read whole files, not excerpts, and follow each claim to the code that backs it before you report it. Write findings to the output as you go, not only at the end: the run is killed after 30 minutes and only what was written is kept.
 
 Method:
 1. Find the checkout: `git -C ~/src/dfarrell07/claude-skills rev-parse --show-toplevel` (or look for claude-skills under ~/src). If there is none, say so and stop. No network is needed and none is allowed.

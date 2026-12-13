@@ -842,7 +842,7 @@ class WorkerTests(unittest.TestCase):
 
 
 class PromptTests(unittest.TestCase):
-    def test_at_least_thirty_self_contained_read_only_prompts_with_a_30_minute_budget(self):
+    def test_at_least_thirty_self_contained_read_only_prompts_that_fit_the_30_minute_kill(self):
         files = sorted(PROMPTS.glob('*.txt'))
         self.assertGreaterEqual(len(files), 30)
         for path in files:
@@ -850,7 +850,8 @@ class PromptTests(unittest.TestCase):
             with self.subTest(path.name):
                 self.assertTrue(text.startswith(HEADER + '\n'))
                 self.assertIn('Target:', text)
-                self.assertIn('Budget: about 30 minutes', text)
+                self.assertIn('Budget: about 25 minutes', text)  # delegate kills a lapse run at 1800 s (delegate.sh:93)
+                self.assertIn('Write findings to the output as you go', text)  # a killed run keeps only what was written
                 self.assertIn('10 to 25', text)
                 self.assertIn('file:line', text)
                 self.assertIn('how you verified it', text)
