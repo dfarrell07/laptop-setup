@@ -22,6 +22,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 TASKS = ROOT / 'roles/claude/tasks/todo_here.yml'
 SCRIPT = ROOT / 'roles/claude/files/todo-here.py'
+ANSIBLE = Path(sys.executable).parent / 'ansible-playbook'
 UID = os.geteuid()
 
 _spec = importlib.util.spec_from_file_location('todo_here', SCRIPT)
@@ -723,6 +724,37 @@ class TodoHereTests(unittest.TestCase):
         # the unrendered file must keep the lines the role looks for
         self.assertEqual(len(re.findall(r'^BAKED_OWNER_UID = ""', SCRIPT.read_text(), flags=re.M)), 1)
         self.assertEqual(len(re.findall(r'^BAKED_DIR = ""', SCRIPT.read_text(), flags=re.M)), 1)
+
+    @unittest.skipUnless(ANSIBLE.exists(), 'needs ansible-playbook beside this Python')
+    def test_real_ansible_rendering_is_runnable_python(self):
+        """Run the role's own render task through Ansible and execute what it would deploy."""
+        import yaml
+        render = [t for t in yaml.safe_load(TASKS.read_text()) if 'ansible.builtin.set_fact' in t
+                  and '_todo_here_content' in t['ansible.builtin.set_fact']]
+        self.assertEqual(len(render), 1)
+        # the copy tasks' content, exactly as the role writes it (YAML decodes its escapes)
+        nested = re.findall(r'content: ("\{\{ _todo_here_content \}\}[^"]*")', TASKS.read_text())
+        self.assertEqual(len(set(nested)), 1, nested)
+        self.assertEqual(len(nested), 3, nested)
+        content = yaml.safe_load(nested[0])
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            out = home / 'todo-here'
+            play = [{'hosts': 'localhost', 'gather_facts': False,
+                     'vars': {'role_path': str(ROOT / 'roles/claude'), 'todo_here_dir': str(home / 'spool'),
+                              'ansible_facts': {'user_uid': os.getuid()}},
+                     'tasks': render + [{'ansible.builtin.copy': {'content': content,
+                                                                  'dest': str(out), 'mode': '0700'}}]}]
+            (home / 'play.yml').write_text(yaml.safe_dump(play))
+            run = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local',
+                                  str(home / 'play.yml')], capture_output=True, text=True, timeout=300, cwd=home,
+                                 env={**os.environ, 'HOME': str(home), 'ANSIBLE_LOCAL_TEMP': str(home / 'tmp'),
+                                      'ANSIBLE_VAULT_PASSWORD_FILE': str(ROOT / 'scripts/vault-pass-ci.sh')})
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            text = out.read_text()
+            self.assertTrue(text.endswith(')\n'), repr(text[-40:]))
+            compile(text, str(out), 'exec')
+            self.assertIn('BAKED_DIR = ' + json.dumps(str(home / 'spool')), text)
 
     def test_role_asserts_the_rendering_and_the_spool_owner(self):
         yml = TASKS.read_text()
