@@ -1187,10 +1187,11 @@ class RenderedConfigTests(unittest.TestCase):
             script.write_text(self.read('bar_status'))
             count = stubs / 'owner-count'
 
-            def run(text):
-                if text is None:
-                    count.unlink(missing_ok=True)
-                else:
+            def run(text, fifo=False):
+                count.unlink(missing_ok=True)
+                if fifo:
+                    os.mkfifo(count)  # a read on it would block the bar for good
+                elif text is not None:
                     count.write_text(text)
                 result = subprocess.run(['bash', str(script)], capture_output=True, text=True, timeout=30,
                                         env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name,
@@ -1209,6 +1210,7 @@ class RenderedConfigTests(unittest.TestCase):
             for text in (f'0 {now}\n', f'0 {now} 0\n', f'0 {now} x\n', f'08 {now}\n', f'1234567 {now}\n', None, 'x y\n', ''):
                 with self.subTest(text=text):
                     self.assertIsNone(run(text))
+            self.assertIsNone(run(None, fifo=True))  # not a regular file: no field, and the bar still prints
 
     def test_i3status_uses_the_palette_and_ends_with_the_clocks(self):
         conf = self.read('i3status_clocks')

@@ -125,7 +125,7 @@ stamps and cached results; `--json` has the same fields.
   refreshes it, an agent's included; the auto-apply does not run it, so a bar item shows the last count until the owner or an
   agent runs it again.
   Both bars show it as the first field: `OWNER N` in yellow (`OWNER ?` when nothing is listed but U checks could not tell),
-  dimmed once the file is 6 hours old, absent at 0 or with no file. The sway bar gets it from `i3status-bar.sh.j2` in the
+  dimmed once the time written in the file is 6 hours old, absent at 0 or with no file. The sway bar gets it from `i3status-bar.sh.j2` in the
   desktop role; GNOME has no item for it (no extension is built), so there use `make owner-todo COUNT=1`.
   The fast forms (`--fast`, `--count`, `--brief`, `--watch`) never replace the saved `state.json`, and
   they use the newest live results of the last `make owner-todo` while no apply has changed a stamp since.
