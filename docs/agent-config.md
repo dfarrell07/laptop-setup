@@ -26,15 +26,17 @@ can still fix faults that narrow permissions, but loosening a limit (adding an a
 relaxing a permission, sandbox, hook exception, guard or posture) always needs the owner, so a prompt fix that adds an allow rule
 waits for the owner: Agent Config prepares the change and recommends it.
 
-The personal2 accounts (`cper2`'s `~/.claude-per2`, `oper2`'s `~/.codex-personal2`, `gper2`'s `~/.gemini-per2` on
-Linux) are another person's, used with her standing consent: `claude_personal2_instance_enabled`,
+The personal2 accounts (`cper2`'s `~/.claude-per2`, `oper2`'s `~/.codex-personal2`, `gper2`'s `~/.gemini-per2`) are
+another person's, used with her standing consent: `claude_personal2_instance_enabled`,
 `codex_personal2_enabled` and `antigravity_personal2_enabled` default to `profile == 'personal'`, so a personal
 machine gets each home, its managed settings and instructions, and its launcher, and [agent-start](agent-start.md) and
-the manager start `claude/personal2`, `codex/personal2` and `agy/personal2` sessions there like any other pair (agy on
-Linux only). On `profile: work` pre-flight refuses turning one on, the launchers are not rendered, and the agents
-chunk deletes the three homes and their `.unused` copies (a symlink loses the link only), stopping first at a home
-that holds the owner's data (conversations, history, own skills, commands or agents) until
-`personal2_remove_with_data: true` ([rollout-recovery](rollout-recovery.md): no undo). A work machine's agent-start
+the manager start `claude/personal2`, `codex/personal2` and `agy/personal2` sessions there like any other pair (on
+macOS agy keeps `gper2`'s login in a file in its home, `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, not in the Keychain item
+`gper` uses). `machine.json`'s `personal2_accounts` lists the tools with one here (empty on work) for delegate. On
+`profile: work` pre-flight refuses turning one on, the launchers are not rendered, and the agents chunk deletes the
+three homes and their `.unused` copies (a symlink loses the link only), stopping first at a home that holds
+the owner's data (conversations, history, own skills, commands or agents) until `personal2_remove_with_data: true`
+([rollout-recovery](rollout-recovery.md): no undo). A work machine's agent-start
 refuses a personal2 pair, as does a personal machine whose account toggle is off, and a personal2 start takes only
 data delegate confirms as personal ([agent-start](agent-start.md) § "Refusals"). The Claude settings policy of every
 other Claude account keeps denying the three paths everywhere, so those sessions' tools never read them; a

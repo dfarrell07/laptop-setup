@@ -737,10 +737,13 @@ print('service-account-user')
         self.assertEqual(json.loads(result.stdout)['logins'][0]['state'], 'ok', result.stderr)
 
     def test_agy_isolated_keyring_uses_a_null_session_bus(self):
+        """gper2's home: a null session bus on Linux, and on macOS agy's file token store, so its login stays out of
+        the Keychain item gper's account uses."""
         self.stub('agy', """
 import os, sys
 with open(os.environ['CALLS'], 'a') as log:
-    log.write(os.environ.get('DBUS_SESSION_BUS_ADDRESS', '<unset>') + ' ' + sys.argv[2] + '\\n')
+    log.write(os.environ.get('DBUS_SESSION_BUS_ADDRESS', '<unset>') + ' '
+              + os.environ.get('AGY_CLI_FORCE_FILE_TOKEN_STORAGE', '<unset>') + ' ' + sys.argv[2] + '\\n')
 print('pool\\tlimit name\\t25%\\t2026-01-01T00:00:00Z')
 """)
         (self.home / '.gemini-per2').mkdir()
@@ -750,9 +753,10 @@ print('pool\\tlimit name\\t25%\\t2026-01-01T00:00:00Z')
                               isolated_keyring=True)]
         result = self.run_tool(entries, '--json', env={'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/1/bus'})
         self.assertEqual([row['state'] for row in json.loads(result.stdout)['logins']], ['ok', 'ok'], result.stdout)
+        file_store = '1' if sys.platform == 'darwin' else '<unset>'
         self.assertEqual(sorted(self.calls.read_text().splitlines()),
-                         sorted(['unix:path=/run/user/1/bus --gemini_dir=' + str(self.home / '.gemini'),
-                                 'unix:path=/dev/null --gemini_dir=' + str(self.home / '.gemini-per2')]))
+                         sorted(['unix:path=/run/user/1/bus <unset> --gemini_dir=' + str(self.home / '.gemini'),
+                                 f'unix:path=/dev/null {file_store} --gemini_dir=' + str(self.home / '.gemini-per2')]))
 
     def test_duplicate_name_warns_and_preserves_the_rest_of_the_catalog(self):
         first = self.entry('command', name='first', argv=['gh', 'auth', 'status'])
@@ -1366,7 +1370,11 @@ class RenderingTests(unittest.TestCase):
                 self.assertEqual(names.count('claude-dir-claude-third'), 1)
                 self.assertEqual(names.count('claude-personal2'), 1 if profile == 'personal' else 0)  # #282: personal machines only
                 self.assertEqual('codex-personal2' in names, profile == 'personal')  # oper2: personal machines only
-                self.assertEqual('agy-personal2' in names, system == 'Linux' and profile == 'personal')  # gper2: Linux
+                self.assertEqual('agy-personal2' in names, profile == 'personal')  # gper2: personal machines only
+                if 'agy-personal2' in names:  # macOS: agy's file token store, so the login is not gper's Keychain item
+                    fix = next(row for row in rows if row['name'] == 'agy-personal2')['fix']
+                    self.assertEqual('AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy ' in fix, system == 'Darwin', fix)
+                    self.assertEqual('DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null agy ' in fix, system == 'Linux', fix)
                 self.assertNotIn('registry-redhat-machine', names)  # no macOS work machine in this fixture
                 self.assertIn('claude-dir-claude-personal2', names)
                 self.assertIn('agy', names)  # no ~/.gemini at render time

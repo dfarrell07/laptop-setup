@@ -309,7 +309,7 @@ class MigrationTests(unittest.TestCase):
             'Deploy global Antigravity working agreements (managed by Ansible; edits are overwritten each run)']]
         self.assertEqual(len(selected), 2)
         for system, enabled, homes in [('Linux', True, ['.gemini', '.gemini-per2']), ('Linux', False, ['.gemini']),
-                                       ('Darwin', True, ['.gemini'])]:
+                                       ('Darwin', True, ['.gemini', '.gemini-per2']), ('Darwin', False, ['.gemini'])]:
             with self.subTest(system=system, personal2=enabled), tempfile.TemporaryDirectory() as name:
                 directory = Path(name)
                 variables = yaml.safe_load((ROOT / 'roles/antigravity/defaults/main.yml').read_text())
@@ -650,7 +650,7 @@ class MigrationTests(unittest.TestCase):
 
     def test_antigravity_account_homes_and_seed_only_settings(self):
         for system, enabled, homes in [('Linux', True, ['.gemini', '.gemini-per2']), ('Linux', False, ['.gemini']),
-                                       ('Darwin', True, ['.gemini'])]:
+                                       ('Darwin', True, ['.gemini', '.gemini-per2']), ('Darwin', False, ['.gemini'])]:
             with self.subTest(system=system, personal2=enabled), tempfile.TemporaryDirectory() as name:
                 directory = Path(name)
                 variables = {'ansible_facts': {'user_dir': name, 'system': system},
@@ -1189,7 +1189,7 @@ notes && print -r -- "PWD:$PWD"
             self.assertEqual(re.findall(r'^_\w*\(\)', launchers, re.M), [])
             binary_dir = directory / 'bin'
             binary_dir.mkdir()
-            recorder = '#!/usr/bin/env python3\nimport os,sys,json\nprint(json.dumps({"tool":os.path.basename(sys.argv[0]),"args":sys.argv[1:],"env":{k:v for k,v in os.environ.items() if k.startswith(("CLAUDE_","ANTHROPIC_","GOOGLE_","CODEX_","OPENAI_","DBUS_","TMPDIR"))}}))\n'
+            recorder = '#!/usr/bin/env python3\nimport os,sys,json\nprint(json.dumps({"tool":os.path.basename(sys.argv[0]),"args":sys.argv[1:],"env":{k:v for k,v in os.environ.items() if k.startswith(("CLAUDE_","ANTHROPIC_","GOOGLE_","CODEX_","OPENAI_","DBUS_","AGY_","TMPDIR"))}}))\n'
             for tool in ['claude', 'codex', 'agy']:
                 path = binary_dir / tool
                 path.write_text(recorder)
@@ -1244,6 +1244,7 @@ print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBU
             self.assertEqual(records[6]['args'], ['--gemini_dir=' + name + '/.gemini-per2',
                                                   '--mode=accept-edits', '--dangerously-skip-permissions', 'seventh'])
             self.assertEqual(records[6]['env']['DBUS_SESSION_BUS_ADDRESS'], 'unix:path=/dev/null')
+            self.assertNotIn('AGY_CLI_FORCE_FILE_TOKEN_STORAGE', records[6]['env'])  # Linux: the null bus separates it
             self.assertEqual(oct((Path(name) / '.gemini-per2').stat().st_mode & 0o777), '0o700')
             self.assertEqual(records[7]['env']['CODEX_HOME'], name + '/.codex-personal2')
             self.assertEqual(records[7]['args'], ['--ask-for-approval=never', '--sandbox=danger-full-access', 'eighth'])
@@ -1305,7 +1306,7 @@ print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBU
                 for rc in ['zshrc', 'zshenv']], variables=defaults)
             subprocess.run(['zsh', '-n', str(config)], check=True)
             content = config.read_text()
-            self.assertNotIn('gper2()', content)  # Linux only: the Keychain would share gper's login
+            self.assertIn('gper2()', content)  # macOS too: agy's file token store keeps it out of gper's Keychain item
             # macOS keeps its per-user TMPDIR: zshenv finds podman's machine socket through it
             self.assertIn('agent_tmpdir() { :; }', content)
             self.assertNotIn('TMPDIR="$HOME/tmp/t"', content)
@@ -1334,10 +1335,18 @@ print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBU
             self.assertLess(effective_path.index(f'{brew}/bin'), effective_path.index('/usr/bin'))
             self.assertEqual(len(effective_path), len(set(effective_path)))
             launchers = content[content.index('claude_check_base_url()'):content.index('# --- Device access')]
-            probe.write_text(launchers + '\ncwork mac-work\noper mac-personal\n')
+            probe.write_text(launchers + '\ncwork mac-work\noper mac-personal\ngper2 mac-second\n'
+                             + 'print -r -- "PARENT:${AGY_CLI_FORCE_FILE_TOKEN_STORAGE-unset}"\n')
             mac_result = subprocess.run([shutil.which('zsh'), '-f', str(probe)], env=env,
                                         capture_output=True, text=True, check=True)
-            mac_records = [json.loads(line) for line in mac_result.stdout.splitlines()]
+            mac_rows = mac_result.stdout.splitlines()
+            mac_records = [json.loads(line) for line in mac_rows[:-1]]
+            self.assertEqual(mac_rows[-1], 'PARENT:unset')  # the file-store switch stays with gper2's agy
+            self.assertEqual(mac_records[2]['args'], ['--gemini_dir=' + name + '/.gemini-per2',
+                                                      '--mode=accept-edits', '--dangerously-skip-permissions', 'mac-second'])
+            # one login file in gper2's home, not the Keychain item gper's login uses; the session bus is left alone
+            self.assertEqual(mac_records[2]['env']['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'], '1')
+            self.assertEqual(mac_records[2]['env']['DBUS_SESSION_BUS_ADDRESS'], 'fixture-bus')
             self.assertEqual(mac_records[0]['env']['CLAUDE_CONFIG_DIR'], defaults['claude_work_config_dir'])
             self.assertEqual(mac_records[0]['args'][-1], 'mac-work')
             self.assertEqual(mac_records[1]['env']['CODEX_HOME'], name + '/.codex-personal')
@@ -1356,7 +1365,7 @@ print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBU
         """cper2, oper2 and gper2 (another person's accounts) render on personal machines only, from profile alone."""
         for profile, system, expected in [('work', 'Linux', []), ('work', 'Darwin', []),
                                           ('personal', 'Linux', ['cper2()', 'oper2()', 'gper2()']),
-                                          ('personal', 'Darwin', ['cper2()', 'oper2()'])]:
+                                          ('personal', 'Darwin', ['cper2()', 'oper2()', 'gper2()'])]:
             with self.subTest(profile=profile, system=system), tempfile.TemporaryDirectory() as name:
                 directory = Path(name)
                 defaults = yaml.safe_load((ROOT / 'roles/dotfiles/defaults/main.yml').read_text())

@@ -424,8 +424,11 @@ def check_agy(args, run):
     env.pop('DISPLAY', None)
     env.update(WAYLAND_DISPLAY='', BROWSER=str(directory / 'xdg-open'), PATH=str(directory) + ':' + env.get('PATH', ''))
     if args.get('isolated_keyring'):
-        # like gper2: a null session bus keeps this home's login out of the desktop keyring the default home uses
+        # like gper2: a null session bus keeps this home's login out of the desktop keyring the default home uses, and
+        # on macOS agy's file token store keeps it out of the one Keychain item every agy home would share
         env['DBUS_SESSION_BUS_ADDRESS'] = 'unix:path=/dev/null'
+        if sys.platform == 'darwin':
+            env['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'] = '1'
     _, output, error = run(['agy', '--prompt=/usage', '--gemini_dir=' + args.get('config_dir', str(Path.home() / '.gemini')),
                             '--mode=plan'], env=env,
                            stop_when=lambda text: agy_usage(text) or 'Authentication required' in text)

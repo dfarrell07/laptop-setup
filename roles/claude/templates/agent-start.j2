@@ -31,7 +31,7 @@ CHROME_CONTEXT={{ 'work' if agents_chrome_context == 'work' else 'personal' }} #
 TRUST_PY={{ ansible_facts.get('python', {}).get('executable', 'python3') | quote }} # Ansible's own python3
 {% raw %}
 AGY_HOME=$HOME/.gemini # gper's home
-AGY_HOME2=$HOME/.gemini-per2 # gper2's home (Linux, personal machines)
+AGY_HOME2=$HOME/.gemini-per2 # gper2's home (personal machines)
 TRUST=$HOME/.local/libexec/agent-start/agent-trust.py
 MACHINE=$HOME/.local/share/laptop-setup/machine.json
 RUNS=$HOME/.cache/delegate/runs # delegate's run directories: a delegated child works in one
@@ -109,7 +109,7 @@ usage: agent-start run --pair HARNESS/ACCOUNT --group work|personal|auto --dir D
 run      start the harness in detached tmux in D with the prompt file's text as its first message, and print
          the session name S (<pair>-<dir>-<name>). Pairs: claude/personal, claude/work, codex/work,
          codex/personal, agy/personal, and on a personal machine claude/personal2, codex/personal2 and
-         agy/personal2 (the second person's own accounts; agy/personal2 on Linux only). A personal2 pair
+         agy/personal2 (the second person's own accounts). A personal2 pair
          takes only a group delegate confirms as personal: not --group work, not a guess from the profile.
          --title     the session's readable name, such as "Daniel's Health": at most 4 words, 1-60 characters, ASCII
                      letters, digits, space and ' - _ . , & ( ) : only, with at least one letter or digit, not
@@ -421,8 +421,6 @@ pair_setup() {
 		personal2_here "$1" codex_personal2_enabled "$P2_CODEX_ON" ;;
 	agy/personal2) HARNESS=agy HOMEDIR=$AGY_HOME2 TRUSTFILE=$AGY_HOME2/antigravity-cli/settings.json AGYDIR=$AGY_HOME2
 		personal2_here "$1" antigravity_personal2_enabled "$P2_AGY_ON"
-		# gper2 is Linux only: on macOS agy keeps its login in the Keychain, which a second home does not separate
-		[ "$(uname -s)" = Linux ] || die "refused: agy/personal2 is not available on $(uname -s): agy keeps its login in the Keychain there, so a second home would share the first account's"
 		for c in open xdg-open; do
 			[ -x "$NOBROWSER/$c" ] || die "refused: agy needs the no-browser stand-ins ($NOBROWSER/$c missing: make apply CHUNK=agents)"
 		done ;;
@@ -443,8 +441,10 @@ pair_env() {
 	codex/personal) printf '%s\0' "CODEX_HOME=$CODEX_PERSONAL" ;;
 	claude/personal2) printf '%s\0' "CLAUDE_CONFIG_DIR=$CLAUDE_PERSONAL2" CLAUDE_CODE_USE_VERTEX=0 ENABLE_CLAUDEAI_MCP_SERVERS=false ;;
 	codex/personal2) printf '%s\0' "CODEX_HOME=$CODEX_PERSONAL2" ;;
-	# the null session bus keeps this login out of the desktop keyring gper's account uses (gper2 in zshrc.j2)
-	agy/personal2) printf '%s\0' DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null ;;
+	# as gper2 (zshrc.j2): the null session bus keeps this login out of the desktop keyring gper's account uses; on
+	# macOS, where agy keeps a login in one Keychain item whatever the home, agy's file token store keeps it in the home
+	agy/personal2) if [ "$(uname -s)" = Linux ]; then printf '%s\0' DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null
+		else printf '%s\0' AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1; fi ;;
 	esac
 }
 

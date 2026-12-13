@@ -472,10 +472,20 @@ class AgentStartRefusals(AgentStartBase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(f'is switched off here ({off}: false)', result.stderr)
 
-    def test_agy_personal2_is_linux_only(self):
+    def test_agy_personal2_on_macos_keeps_its_login_in_a_file(self):
+        # macOS keeps agy logins in one Keychain item: agy's file token store gives gper2's home a login of its own
         self.machine('personal')
         (self.bin / 'uname').write_text('#!/bin/sh\necho Darwin\n')
-        self.refused(self.start(*self.run_args('agy/personal2', 'personal')), 'agy/personal2 is not available on Darwin')
+        self.started('agy/personal2', 'personal')
+        argv, env, _ = self.call('agy')
+        self.assertEqual(argv[0], f'--gemini_dir={self.home}/.gemini-per2')
+        self.assertEqual(env['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'], '1')
+        self.assertNotEqual(env.get('DBUS_SESSION_BUS_ADDRESS'), 'unix:path=/dev/null')
+        # gper's account keeps the Keychain
+        self.started('agy/personal', 'personal', name='t2')
+        self.assertTrue(wait_for(lambda: len(list((self.home / 'calls').glob('agy-*/cwd'))) == 2))
+        envs = [c.read_text() for c in (self.home / 'calls').glob('agy-*/env')]
+        self.assertEqual(len([e for e in envs if 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE' in e]), 1)
 
     def test_every_pair_the_usage_names_is_accepted(self):
         # a personal machine with every home: each pair named in the usage text and the unknown-pair message starts
@@ -1204,6 +1214,7 @@ class AgentStartStartedSession(AgentStartBase):
         argv, env, _ = self.call('agy')
         self.assertEqual(argv[:3], [f'--gemini_dir={self.home}/.gemini-per2', '--mode=plan', '-i'])
         self.assertEqual(env['DBUS_SESSION_BUS_ADDRESS'], 'unix:path=/dev/null')
+        self.assertNotIn('AGY_CLI_FORCE_FILE_TOKEN_STORAGE', env)  # Linux: the null bus separates the login
         self.assertEqual(env['PATH'].split(':')[0], str(self.out / 'no-browser'))
         # the first account's agy keeps agy's own home, and --chrome stays claude/personal's
         self.started('agy/personal', 'personal', name='t4')
@@ -3861,7 +3872,8 @@ class SmokeAndFactsTests(unittest.TestCase):
             # no work_delegation: work data never goes to personal accounts, and a delegate before 0.17 reads a
             # missing value as work; a leftover setting in config.yml changes nothing
             self.assertEqual(written(), {'profile': 'personal', 'work_orgs': [], 'personal_owners': ['someone'],
-                                         'work_dirs': [f'{directory}/src/proj']})
+                                         'work_dirs': [f'{directory}/src/proj'],
+                                         'personal2_accounts': ['claude', 'codex', 'agy']})
             result = run(profile='personal', agent_work_delegation='personal', dotfiles_work_src_dirs=[])
             self.assertEqual(result.returncode, 0, result.stdout[-2000:])
             self.assertEqual(written()['work_dirs'], [])  # rewritten by this run
@@ -3877,13 +3889,27 @@ class SmokeAndFactsTests(unittest.TestCase):
                 self.assertIn('plain folder names', result.stdout, bad)
             run(dotfiles_github_user='SomeOne', dotfiles_work_src_dirs=['proj', 'Other_x'])
             self.assertEqual(written(), {'profile': 'work', 'work_orgs': [], 'personal_owners': ['someone'],
-                                         'work_dirs': [f'{directory}/src/proj', f'{directory}/src/Other_x']})
+                                         'work_dirs': [f'{directory}/src/proj', f'{directory}/src/Other_x'],
+                                         'personal2_accounts': []})
             self.assertTrue((facts / 'machine.json').read_text().endswith('}\n'))
             orgs = ['Org', 'git.example.com/team', 'GitLab.example.com', 'gitlab.example.com/Group/sub.group']
             result = run(agent_work_orgs=orgs, agent_personal_owners=[], dotfiles_github_user='CHANGE_ME')
-            self.assertEqual(written(), {'profile': 'work', 'personal_owners': [], 'work_dirs': [],
+            self.assertEqual(written(), {'profile': 'work', 'personal_owners': [], 'work_dirs': [], 'personal2_accounts': [],
                                          'work_orgs': ['org', 'git.example.com/team', 'gitlab.example.com',
                                                        'gitlab.example.com/group/sub.group']})
+            # personal2_accounts: the tools with a second personal account here (delegate's personal2 routing).
+            # Each needs its tool and its account on, and a work machine has none, whatever the toggles say.
+            on = {'claude_personal2_instance_enabled': True, 'codex_personal2_enabled': True,
+                  'antigravity_personal2_enabled': True, 'codex_enabled': True, 'antigravity_enabled': True}
+            cases = [({'profile': 'work', **on}, []),
+                     ({'profile': 'personal', **on, 'claude_personal2_instance_enabled': False}, ['codex', 'agy']),
+                     ({'profile': 'personal', **on, 'codex_enabled': False}, ['claude', 'agy']),
+                     ({'profile': 'personal', **on, 'codex_personal2_enabled': 'no'}, ['claude', 'agy']),
+                     ({'profile': 'personal', **on, 'antigravity_enabled': False}, ['claude', 'codex']),
+                     ({'profile': 'personal', **on, 'antigravity_personal2_enabled': False}, ['claude', 'codex'])]
+            for variables, expected in cases:
+                self.assertEqual(run(**variables).returncode, 0)
+                self.assertEqual(written()['personal2_accounts'], expected, variables)
             # an unset login is not an owner
             run(dotfiles_github_user='CHANGE_ME')
             self.assertEqual(written()['personal_owners'], [])

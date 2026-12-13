@@ -10,7 +10,8 @@
 # machine gets the personal2 accounts (cper2, oper2, gper2: another person's); on a work machine the agents chunk
 # DELETES their homes (~/.claude-per2, ~/.codex-personal2, ~/.gemini-per2 and .unused copies; a home holding user
 # data stops the run until personal2_remove_with_data: true). The common role records the profile in
-# ~/.local/share/laptop-setup/machine.json for runtime tools such as claude-skills' delegate.
+# ~/.local/share/laptop-setup/machine.json for runtime tools such as claude-skills' delegate, with personal2_accounts
+# (the tools with a personal2 account here; empty on work).
 desktop_environment: CHANGE_ME  # Linux: sway/i3/gnome; macOS: aerospace; set explicitly before provisioning
 # Sway and i3 configs are managed (rewritten with a config.<timestamp>~ backup); hand edits go in
 # ~/.config/{sway,i3}/config.local, which they include and laptop-setup never touches.
@@ -708,8 +709,9 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   antigravity_enabled: true                    (roles/antigravity/defaults) — agy for gper/gper2; installed when missing,
 #     then self-updating; packages_install_binaries: false skips it
 #   antigravity_personal2_enabled: <profile == personal>  (roles/antigravity/defaults) — gper2 and its ~/.gemini-per2
-#     home (Linux). A personal machine where that account is not signed in sets false (a logged-out home opens a
-#     browser sign-in whenever a tool probes it); off there does not delete ~/.gemini-per2 (smoke check personal2-homes
+#     home (macOS: login in a file there, AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1, not gper's Keychain item). A personal
+#     machine where that account is not signed in sets false (a logged-out home opens a browser sign-in whenever a
+#     tool probes it); off there does not delete ~/.gemini-per2 (smoke check personal2-homes
 #     warns: after make backup, move it aside). Refused on a profile: work machine, whose agents chunk deletes the home
 #   antigravity_model: ""                        (roles/antigravity/defaults) — empty: agy's own default; a display name pins new homes
 #   antigravity_verbosity: low                   (roles/antigravity/defaults) — seed-only

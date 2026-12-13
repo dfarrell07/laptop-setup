@@ -111,8 +111,8 @@ manager.
   subscriptions"); the work profile uses Vertex.
 - `agy/work`: there is no work Antigravity launcher or home.
 - `codex/personal2`: `oper2`'s home (`~/.codex-personal2`, personal machines only) has no pair in the script yet.
-  `agy/personal2`: `gper2` is Linux-only (`antigravity_personal2_enabled`, personal machines only), and agy's daemon
-  service is one per user.
+  `agy/personal2`: `gper2`'s home (`antigravity_personal2_enabled`, personal machines only) has no getty unit:
+  agy's daemon service is one per user.
 
 ## Verification
 

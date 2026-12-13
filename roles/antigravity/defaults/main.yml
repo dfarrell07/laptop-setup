@@ -6,16 +6,17 @@ antigravity_enabled: true
 packages_install_binaries: true  # shared offline switch
 antigravity_manifest_base: https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests
 antigravity_bin_dir: "{{ ansible_facts['user_dir'] }}/.local/bin"
-# Second agy account (gper2, Linux only), another person's: personal machines only (pre_flight_checks refuses it on
-# work, where the claude role deletes ~/.gemini-per2). A personal machine that does not use it sets false in
+# Second agy account (gper2), another person's: personal machines only (pre_flight_checks refuses it on work, where
+# the claude role deletes ~/.gemini-per2). Its login stays apart from gper's: on Linux a null session bus keeps it out
+# of the desktop keyring, on macOS AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 makes agy keep it in a file in its home instead
+# of the one Keychain item every agy home would share. A personal machine that does not use it sets false in
 # config.yml: an existing ~/.gemini-per2 reads as a configured account to tools that probe agy logins, and a
 # logged-out agy opens a browser sign-in on every call. Authoritative in group_vars/all/vars.yml.
 antigravity_personal2_enabled: "{{ profile | default('work') == 'personal' }}"
 # Homes that get the managed GEMINI.md (shared agent baseline): gper's, and gper2's when enabled (zshrc.j2).
 antigravity_gemini_homes: >-
   {{ [ansible_facts['user_dir'] ~ '/.gemini']
-     + ([ansible_facts['user_dir'] ~ '/.gemini-per2']
-        if ansible_facts['system'] == 'Linux' and antigravity_personal2_enabled | bool else []) }}
+     + ([ansible_facts['user_dir'] ~ '/.gemini-per2'] if antigravity_personal2_enabled | bool else []) }}
 # Seeded once into each home's antigravity-cli/settings.json (agy owns the file afterwards). Logins are browser OAuth
 # per account and machine: no token is seeded, stored in the vault or committed.
 # Empty: no `model` key, so agy uses its own current default (a pinned name went stale when agy dropped Gemini 3.8
