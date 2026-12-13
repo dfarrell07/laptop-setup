@@ -253,11 +253,11 @@ after the first tests is refused and what is checked is what is copied.
 the copy's path and its sha256 in `meta` (`settings=`, `settings_sha=`, shown by `status`) and passes the copy to claude.
 On the `--no-worktree` path the pin comes before the folder's trust grant, so a refusal leaves no grant behind.
 Editing or deleting `FILE` afterwards changes nothing, and launch checks the copy again from that record (its path, its
-mode, the same rules and the sha256), so a copy edited after `run` is refused. Nothing here deploys a posture file: the
-owner or the fleet's spec names one.
+mode, the same rules and the sha256), so a copy edited after `run` is refused. agent-start deploys no posture file: the
+owner names one, and the `agents_fleet` chunk ships this sample as the fleet's `draft-only` posture.
 
-A sample for a reviewer that may read and comment locally but must not act on GitHub or push. It is a sample, not a
-shipped file: copy it where you keep your own, `chmod 600` it and pass it with `--settings`.
+A sample for a reviewer that may read and comment locally but must not act on GitHub or push. Outside the fleet, copy it
+where you keep your own, `chmod 600` it and pass it with `--settings`.
 
 ```json
 {
