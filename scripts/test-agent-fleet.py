@@ -13,6 +13,7 @@ import io
 import json
 import os
 from pathlib import Path
+import pwd
 import shutil
 import stat
 import struct
@@ -1869,6 +1870,7 @@ class Role(unittest.TestCase):
         self.assertEqual(settings['fleet_slots'], 2)
         self.assertEqual(settings['machine'], 'example-laptop')
         self.assertEqual(settings['spec_dir'], str(target))
+        self.assertEqual(settings['home'], os.path.realpath(pwd.getpwuid(os.geteuid()).pw_dir))
         self.assertTrue(settings['posture_draft_only'].endswith('/.local/libexec/agent-fleet/posture-draft-only.json'))
         self.assertTrue(settings['roots'][1].startswith('/') and settings['roots'][1].endswith('/src'), settings['roots'])
         self.assertEqual(stat.S_IMODE((dest / 'settings.json').stat().st_mode), 0o600)
@@ -1881,13 +1883,23 @@ class Role(unittest.TestCase):
         (target / 'spec').mkdir(parents=True)
         link = self.out / 'parent-link'
         link.symlink_to(target)
+        # a home folder whose .local is a link: the state folder below it is reached through a linked parent
+        linked_local = self.out / 'home-linked-local'
+        linked_local.mkdir()
+        (linked_local / '.local').symlink_to(target)
         tasks = copy.deepcopy(self.tasks)
         names = [t.get('name', '') for t in tasks]
         realpath = tasks[names.index("Assert agent-fleet's folders are reached without symbolic links")]
         slots = tasks[names.index('Assert agent_start_fleet_slots fits under the session cap')]
         cases = [('linked parent', realpath, {'agent_fleet_dir': str(link / 'spec')}, False),
-                 ('linked state parent', realpath, {'_fleet_state': str(link / 'state/agent-fleet')}, False),
-                 ('real state path', realpath, {'_fleet_state': str(target / 'state/agent-fleet')}, True),
+                 # a home reached through a link (Silverblue /home, macOS /var) is fine: ~ and the state folder are
+                 # named by its real path
+                 ('linked home', realpath, {'ansible_facts': {'user_dir': str(link)}, 'agent_fleet_dir': '~/spec',
+                                            'agent_fleet_roots': ['~/spec']}, True),
+                 ('linked state parent', realpath, {'ansible_facts': {'user_dir': str(linked_local)},
+                                                    'agent_fleet_dir': str(target / 'spec')}, False),
+                 ('real home', realpath, {'ansible_facts': {'user_dir': str(target)}, 'agent_fleet_dir': '~/spec',
+                                          'agent_fleet_roots': ['~/spec']}, True),
                  ('linked parent root', realpath, {'agent_fleet_roots': [str(link)]}, False),
                  ('real path', realpath, {'agent_fleet_dir': str(target / 'spec')}, True),
                  ('slots at the cap', slots, {'agent_start_fleet_slots': 4, 'agent_start_max_sessions': 4}, False),
@@ -1896,11 +1908,9 @@ class Role(unittest.TestCase):
                  ('slots fit', slots, {'agent_start_fleet_slots': 3, 'agent_start_max_sessions': 4}, True)]
         book = []
         for i, (case, task, change, _) in enumerate(cases):
-            values = {**self.GOOD, **{k: v for k, v in change.items() if not k.startswith('_')}}
-            facts = [{'ansible.builtin.set_fact': {k: v for k, v in change.items() if k.startswith('_')}}] * any(
-                k.startswith('_') for k in change)
+            values = {**self.GOOD, **change}
             book.append({'name': case, 'block': [dict(tasks[0], vars={**tasks[0].get('vars', {}), **values}),
-                                                 dict(tasks[1], vars=values), *facts, dict(task, vars=values),
+                                                 dict(tasks[1], vars=values), dict(task, vars=values),
                                                  {'ansible.builtin.copy': {'content': 'x', 'mode': '0600',
                                                                            'dest': str(self.out / f'passed-{i}')}}],
                          'rescue': [{'ansible.builtin.meta': 'clear_host_errors'}]})

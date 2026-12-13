@@ -8,12 +8,12 @@
       - agent_fleet_enabled | string | lower in ['true', 'false', 'yes', 'no']
       - agent_fleet_dir is string and agent_fleet_dir is match('^(/|~/)[A-Za-z0-9._/-]+\Z')
       - "'/../' not in (agent_fleet_dir ~ '/') and '/./' not in (agent_fleet_dir ~ '/') and '//' not in agent_fleet_dir"
-      - _fleet_dir not in ['', '/', ansible_facts['user_dir'] | regex_replace('/+$', '')]
+      - _fleet_dir not in ['', '/'] + _fleet_homes
       - agent_fleet_roots is sequence and agent_fleet_roots is not string and agent_fleet_roots | length > 0
       - agent_fleet_roots | reject('string') | list | length == 0
       - agent_fleet_roots | reject('match', '^(/|~/)[A-Za-z0-9._/-]*\Z') | list | length == 0
       - agent_fleet_roots | select('search', '(^|/)\.\.?(/|$)|//') | list | length == 0
-      - _fleet_roots | select('in', ['', '/', ansible_facts['user_dir'] | regex_replace('/+$', '')]) | list | length == 0
+      - _fleet_roots | select('in', ['', '/'] + _fleet_homes) | list | length == 0
       - agent_fleet_machine is string and agent_fleet_machine is match('^[A-Za-z0-9-]{1,63}\Z')
       - agent_fleet_allowed_signers is sequence and agent_fleet_allowed_signers is not string
       - agent_fleet_allowed_signers | reject('string') | list | length == 0
@@ -28,14 +28,18 @@
     _fleet_roots: "{{ agent_fleet_roots | select('string') | map('regex_replace', '^~', ansible_facts['user_dir'])
                       | map('regex_replace', '/+$', '') | list }}"
     _fleet_signer_re: '^sk-ssh-ed25519@openssh\.com AAAA[A-Za-z0-9+/]+={0,3}( [ -~]{1,100})?\Z'
+    # the home folder as the system spells it and as its real path (Silverblue /home and macOS /var are links)
+    _fleet_homes: "{{ [ansible_facts['user_dir'] | regex_replace('/+$', ''), ansible_facts['user_dir'] | realpath] }}"
 
 - name: Set agent-fleet's paths
   ansible.builtin.set_fact:
     _fleet_on: "{{ agent_fleet_enabled | bool }}"
     _fleet_libexec: "{{ ansible_facts['user_dir'] }}/.local/libexec/agent-fleet"
-    _fleet_state: "{{ ansible_facts['user_dir'] }}/.local/state/agent-fleet"
-    _fleet_spec: "{{ agent_fleet_dir | regex_replace('^~', ansible_facts['user_dir']) | regex_replace('/+$', '') }}"
-    _fleet_roots: "{{ agent_fleet_roots | map('regex_replace', '^~', ansible_facts['user_dir'])
+    # ~ and the state folder by the home folder's real path: a linked home (Silverblue, macOS) is not a linked parent
+    _fleet_home: "{{ ansible_facts['user_dir'] | realpath }}"
+    _fleet_state: "{{ ansible_facts['user_dir'] | realpath }}/.local/state/agent-fleet"
+    _fleet_spec: "{{ agent_fleet_dir | regex_replace('^~', ansible_facts['user_dir'] | realpath) | regex_replace('/+$', '') }}"
+    _fleet_roots: "{{ agent_fleet_roots | map('regex_replace', '^~', ansible_facts['user_dir'] | realpath)
                       | map('regex_replace', '/+$', '') | list }}"
 
 # A link would let whoever controls its target decide where specs are read from or agents may work
@@ -132,7 +136,7 @@
           agent_start: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-start"
           state_dir: "{{ _fleet_state }}"
           agent_start_state: "{{ ansible_facts['user_dir'] }}/.local/state/agent-start"
-          home: "{{ ansible_facts['user_dir'] }}"
+          home: "{{ _fleet_home }}"
           posture_draft_only: "{{ _fleet_libexec }}/posture-draft-only.json"
 
     - name: Deploy agent-fleet
