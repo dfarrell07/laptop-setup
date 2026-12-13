@@ -119,13 +119,23 @@ class CheckoutTests(unittest.TestCase):
 
     def test_an_empty_galaxy_token_is_allowed_but_not_one_with_content(self):
         """ansible-galaxy creates an empty, mode 600 galaxy_token in ANSIBLE_HOME when that is the checkout (`make
-        worktree-prep` on macOS); it holds a token or nothing and Ansible never loads it, so only an empty regular file passes."""
+        worktree-prep` on macOS); it holds a token or nothing and ansible-playbook never loads it, so only an empty regular file passes."""
         for mode in ('provision', 'check'):
             with self.subTest(mode=mode):
                 self.assertEqual(self.check({'galaxy_token': ''}, mode=mode), ([], []))
                 problems, _ = self.check({'galaxy_token': 'secret\n'}, mode=mode)
                 self.assertEqual(len(problems), 1, problems)
                 self.assertIn('galaxy_token', problems[0])
+
+    def test_galaxy_token_allowance_is_the_exact_name_and_a_regular_file(self):
+        def link(root):
+            (root / 'real.txt').write_text('')
+            (root / 'galaxy_token').symlink_to('real.txt')
+        problems, _ = self.check(setup=link)
+        self.assertTrue(any('galaxy_token' in p for p in problems), problems)
+        for planted in ({'galaxy_token/x.yml': 'x\n'}, {'sub/galaxy_token': ''}):
+            problems, _ = self.check(planted)
+            self.assertEqual(len(problems), 1, (planted, problems))
 
     def test_toolbox_migrate_lock_alone_is_allowed(self):
         """Fedora's toolbox leaves an empty toolbox/migrate.lock in the working directory; only that file passes."""
