@@ -111,6 +111,12 @@ smoke run with the checks of the chunks that have an owner part (about a minute)
 dropped when any of those chunks' stamps change, so a run after an apply is always fresh. `--fast` skips live checks and uses
 stamps and cached results; `--json` has the same fields.
 
+The fast forms (`--fast`, `--count`, `--brief`, `--watch`) reuse the last live results for at most 30 minutes
+(`MACHINE_STATE_SMOKE_MAX_AGE`, in minutes, default 30, in `scripts/machine-state.py`), and only while the commit and
+`config.yml` are unchanged and no apply has touched a chunk's stamp. Older or invalidated results are not used: the render
+prints a `WARNING` right under `Next:` ("no recent live check result (older than 30 min, or an apply since)") and the count
+file's U figure includes it. A plain `make owner-todo` always runs the checks again.
+
 ### After every command (rollout step 4)
 
 - `make apply` and the role targets end with `owner-todo --brief` (one line: how many steps are left and the next command) when
