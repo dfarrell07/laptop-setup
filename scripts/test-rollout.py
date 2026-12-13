@@ -433,6 +433,15 @@ class VerifyAndDocsTests(unittest.TestCase):
         self.assertEqual((need(mac, 'agents'), need(linux, 'agents'), need(mac, 'ssh_client')), ('none', 'root', 'key'))
         work = rollout.status_table(CATALOG, list(CATALOG), linux=False, config={'profile': 'work'})
         self.assertEqual(need(work, 'agents'), 'key')
+        # an off chunk shows what it would ask for once enabled; an n/a one shows nothing
+        off = rollout.status_table(CATALOG, ['dotfiles'], linux=True, config={'profile': 'work'})
+        self.assertEqual((need(off, 'ssh_client'), need(off, 'containers')), ('key', 'both'))
+        self.assertEqual(need(mac, 'sys_optional'), '-')
+
+    def test_default_config_sets_no_setting_that_selects_secrets(self):
+        # the wrapper reads only config.yml for these, the owner-todo prediction reads default.config.yml too
+        defaults = rollout.load_yaml(rollout.ROOT / 'default.config.yml')
+        self.assertEqual([key for key in rollout.SECRET_SETTINGS if key in defaults and key != 'profile'], [])
 
     def test_every_chunk_has_a_recovery_section(self):
         text = (ROOT / 'docs/rollout-recovery.md').read_text()

@@ -192,7 +192,7 @@ def needs_key(catalog, enabled, name, config=None, linux=None):
             return True  # unreadable settings: assume the touch rather than hide a step
     tags, skip = chunk_selection(catalog, name)
     try:
-        return bool(secret_fields(catalog, enabled, [tags], skip, config, linux, grub_eligible=cached_grub_eligible(config)))
+        return bool(secret_fields(catalog, enabled, [tags], skip, config, linux, grub_eligible=lambda: cached_grub_eligible(config)))
     except (RolloutError, OSError):
         return True  # a setting or host file it cannot judge: assume the touch rather than hide a step
 
@@ -202,7 +202,7 @@ _GRUB_ELIGIBLE = {}
 
 def cached_grub_eligible(config):
     """host_grub_eligible once per process and CA path setting: status reports ask for every chunk, and on RHEL it runs
-    systemctl."""
+    systemctl. The cache is process-wide; a test that changes the host answer clears _GRUB_ELIGIBLE."""
     paths = (config or {}).get('csb_ca_cert_paths')
     key = repr(paths)
     if key not in _GRUB_ELIGIBLE:
@@ -332,7 +332,8 @@ def secret_fields(catalog, enabled, tags=(), skipped=(), config=None, linux=None
     # Enabling the password reads its hash. Removing deployed protection needs the key's authorization but no hash,
     # so it asks for the marker load_secrets.yml does not require in the vault.
     if linux and selected('system', 'sys_optional', 'become'):
-        eligible = host_grub_eligible(config) if grub_eligible is None else grub_eligible
+        eligible = (host_grub_eligible(config) if grub_eligible is None
+                    else grub_eligible() if callable(grub_eligible) else grub_eligible)
         if eligible:
             enabled = enabled_switch(config, 'system_grub_password_enabled')
             fields.add('vault_grub_password_hash' if enabled else 'grub_password_removal')
@@ -440,8 +441,9 @@ def status_table(catalog, enabled, linux=None, config=None):
     lines = [f'{"#":>2}  {"chunk":<{width}}  {"risk":<6}  {"state":<5}  {"needs":<5}  description']
     for i, (name, entry) in enumerate(catalog.items(), 1):
         state = 'n/a' if not_here(catalog, [name], linux) else 'ON' if name in enabled else 'off'
-        root, key = needs_sudo(entry, linux), key_need(catalog, enabled, name, config, linux)
-        needs = 'both' if root and key else 'root' if root else 'key' if key else 'none'
+        # an off chunk: what it would ask for once enabled (its own tag is skipped while it is off)
+        root, key = needs_sudo(entry, linux), key_need(catalog, list(enabled) + [name] * (name not in enabled), name, config, linux)
+        needs = '-' if state == 'n/a' else 'both' if root and key else 'root' if root else 'key' if key else 'none'
         lines.append(f'{i:>2}  {name:<{width}}  {entry["risk"]:<6}  {state:<5}  {needs:<5}  {entry["desc"]}')
     return lines
 

@@ -513,7 +513,7 @@ def same_data(root, sha, path, text):
     if old.returncode:
         return False
     try:
-        # typed: 1, 1.0, true and yes compare equal in Python, but Ansible may read them differently
+        # typed: 1, 1.0 and true compare equal in Python, but Ansible may read them differently (mixed-type keys: changed)
         return typed(parse_yaml(old.stdout)) == typed(parse_yaml(text))
     except Exception:  # noqa: BLE001 - unparsable either side: count it as changed
         return False
