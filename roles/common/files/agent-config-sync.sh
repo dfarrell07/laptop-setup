@@ -13,7 +13,7 @@
 #   status, lock
 # Each target is rendered exactly as its Ansible template renders it: "# <header>", a blank line, then the parts
 # (trailing newlines stripped) joined by a blank line. When main's watched paths differ from what a role last applied,
-# the files end with a "Machine state" note asking for `make apply CHUNK=agents NOSUDO=1`, so sessions surface it.
+# the files end with a "Machine state" note asking for `make apply CHUNK=agents NOKEY=1 NOSUDO=1`, so sessions surface it.
 set -eu
 umask 077
 
@@ -34,7 +34,7 @@ git_() {
         -c http.lowSpeedTime=60 "$@"
 }
 
-[ -f "$base/sync.conf" ] || die "no $base/sync.conf; run make apply CHUNK=agents NOSUDO=1"
+[ -f "$base/sync.conf" ] || die "no $base/sync.conf; run make apply CHUNK=agents NOKEY=1 NOSUDO=1"
 
 url='' branch='' header=''
 while IFS= read -r line || [ -n "$line" ]; do

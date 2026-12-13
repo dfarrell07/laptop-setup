@@ -125,7 +125,7 @@
         - name: Mark the playwright-cli install incomplete
           ansible.builtin.copy:
             dest: "{{ _pwcli_marker }}"
-            content: "playwright-cli {{ _pwcli_pin }} install started; re-run: make apply CHUNK=agents NOSUDO=1\n"
+            content: "playwright-cli {{ _pwcli_pin }} install started; re-run: make apply CHUNK=agents NOKEY=1 NOSUDO=1\n"
             mode: "0600"
 
         - name: Remove the playwright-cli wrapper during the install
@@ -206,7 +206,7 @@
             msg: >-
               WARNING: playwright-cli install failed, and the wrapper is removed until it succeeds:
               {{ _pwcli_install_error | truncate(300) }}. Check that npm is installed and the registry is reachable, then
-              re-run: make apply CHUNK=agents NOSUDO=1
+              re-run: make apply CHUNK=agents NOKEY=1 NOSUDO=1
           when: _pwcli_install_error is defined
 
 - name: Check for the installed playwright-cli
@@ -248,7 +248,7 @@
     msg: >-
       WARNING: playwright-cli in {{ _pwcli_prefix }} is
       {{ 'an incomplete install' if _pwcli_incomplete.stat.exists else 'not the pinned ' ~ _pwcli_pin }}, so the
-      wrapper is removed; re-run: make apply CHUNK=agents NOSUDO=1
+      wrapper is removed; re-run: make apply CHUNK=agents NOKEY=1 NOSUDO=1
   when:
     - agents_browser_cli_enabled | bool
     - _pwcli_chrome.stat.exists

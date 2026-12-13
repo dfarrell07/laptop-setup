@@ -41,7 +41,7 @@ The dnf update set is `system_dnf_automatic_upgrade_type` (`default`: all update
   `~/.local/state/log/laptop-agent-config-sync.log`) fetches only laptop-setup `main` over HTTPS, with no user git
   config, hooks or replace refs, into a blobless clone in `~/.config/laptop-setup/agent-sync` (which Claude sessions
   cannot write), and renders the managed instruction files as the agents roles do. It never runs code from the fetch: a
-  change to an agent role's code or settings waits for `make apply CHUNK=agents NOSUDO=1`, and until then every rendered
+  change to an agent role's code or settings waits for `make apply CHUNK=agents NOKEY=1 NOSUDO=1`, and until then every rendered
   file ends with a "Machine state" note naming the role (`make verify CHUNK=agents`: `agent-config-sync`). Instruction
   text merged to `main` reaches every agent within the hour, so it gets the same review as code. A file applied from a
   feature branch is replaced by `main`'s. `agent_config_sync_enabled: false` turns it off.

@@ -101,7 +101,7 @@ class SetupTests(unittest.TestCase):
         (self.home / '.config/laptop-setup/agents-chrome.json').unlink()
         result = self.run_setup()
         self.assertEqual(result.returncode, 1)
-        self.assertIn('make apply CHUNK=agents NOSUDO=1', result.stderr)
+        self.assertIn('make apply CHUNK=agents NOKEY=1 NOSUDO=1', result.stderr)
 
     def test_no_agents_profile_opens_sign_in_and_store_there_only(self):
         self.host()
