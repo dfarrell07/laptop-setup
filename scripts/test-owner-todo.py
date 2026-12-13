@@ -5,9 +5,11 @@ import datetime
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -375,6 +377,27 @@ class ActionTests(unittest.TestCase):
             self.assertEqual((items, [u['name'] for u in result['unknown_actions']]), ([], ['drive-sync-setup']), (status, code))
         # a not-authorized line still wins over a nonzero exit
         self.assertEqual(len(self.drive_step(config, 'owner: not authorized (drive-sync auth owner)', code=1)[0]), 1)
+
+    def test_a_status_that_outlasts_the_wait_is_cannot_tell_and_its_process_group_is_killed(self):
+        probe = load('drive-sync-setup')
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(probe, 'WAIT_SECONDS', 0.3):
+            conf, pidfile, stub = Path(directory) / 'config.yml', Path(directory) / 'pids', Path(directory) / 'drive-sync'
+            conf.write_text('profile: personal\ndrive_sync_accounts: [owner]\n')
+            stub.write_text(f"#!/bin/sh\nsleep 60 &\necho \"$$ $!\" > '{pidfile}'\nwait\n")  # a child, as bash's rclone is
+            stub.chmod(0o700)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = probe.check(conf, stub)
+            self.assertEqual(code, 2)
+            self.assertIn('no answer in time', out.getvalue())
+            for pid in map(int, pidfile.read_text().split()):
+                for _ in range(50):  # init reaps the orphaned child a moment after the kill
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.1)
+                else:
+                    self.fail(f'process {pid} of the status run is still alive')
 
     def test_the_drive_sync_step_text_names_the_token_copy_and_the_order(self):
         step = todo.load_actions((todo.ACTIONS,))['drive-sync-setup']
