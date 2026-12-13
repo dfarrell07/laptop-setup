@@ -96,12 +96,16 @@ machines:
   one (edited after the chunk wrote it) is an error. These host checks run only once the spec itself has no errors.
 
 Every file agent-fleet reads or writes (the settings, the spec, each prompt, the snapshots, the floor) is reached through
-folders it checks first, from `/` down. Strictly below the home folder each one must be a real folder, not a symbolic
-link, owned by the owner and not writable by group or others. The home folder and the folders above it, and all folders of
-a path outside home, belong to the system: links there are followed (macOS reaches home through `/var` or `/Users`,
-Silverblue through `/var/home`), but none may be writable by group or others unless it has the sticky bit, as `/tmp` has.
-`apply` makes a missing state folder only after the folder above it passed, one level at a time. The spec folder and each
-folder on a prompt's path below it are then opened without following links.
+folders it checks first, from `/` down, walking the path exactly as it is then opened: a relative path or one with a `..`
+component is refused (a `..` after a link climbs from the link's target). The home folder is the password database's for
+the effective user, never `$HOME`, in both its own spelling and its real path. Strictly below it each folder must be a
+real folder, not a symbolic link, owned by the owner and not writable by group or others. The home folder and the
+folders above it, and all folders of a path outside home, belong to the system: links there are followed (macOS reaches
+home through `/var` or `/Users`, Silverblue through `/var/home`), and each such folder and every folder of its real path
+must belong to root or the owner and not be writable by group or others unless it has the sticky bit, as `/tmp` has. A
+home of `/` counts as none: every folder is then judged as the system's. `apply` makes a missing state folder only after
+the folder above it passed, one level at a time. The spec folder and each folder on a prompt's path below it are then
+opened without following links. The role names `~` and the state folder by the home folder's real path.
 
 `plan` and `sign` check everything but this machine, so the owner can sign one spec for several machines from any of them.
 Inside an agent-start session use `validate --syntax-only`: the real `agent-start check` refuses to run from a session.
@@ -123,13 +127,18 @@ neither is a file mode (every agent runs as the same user).
   larger of `~/.local/state/agent-fleet/floor` (0600, `<serial> <digest>`, only ever raised) and the serial of each kept
   snapshot that still verifies. `apply` refuses a spec whose serial is not above the floor, unless it is the same serial and
   digest, so an older signed spec cannot be brought back, also not by pointing `applied/current` back at an old snapshot or
-  deleting it. A damaged floor file stops `apply` and `status` until it is fixed or removed (then the snapshots give the
-  floor). `sign` refuses such a spec before the key is touched and `plan` warns. To roll back, sign the old content with a
-  higher serial.
+  deleting it. The floor stops pointer moves only: a same-user process that deletes the floor file and the snapshots
+  resets it. A damaged floor file stops `apply` and `status` until it is fixed or removed; removed, the kept snapshots that
+  still verify give the floor, and after a key is unpinned or old snapshots are pruned the file is the only record, so an
+  older serial could apply again. `sign` refuses such a spec before the key is touched and `plan` warns. To roll back,
+  sign the old content with a higher serial.
 - **Snapshot.** `apply` reads the spec once, checks the signature over those bytes, writes them to a staging folder in
   `~/.local/state/agent-fleet/applied/`, validates the staged copy against this machine (`agent-start check` reads the staged
   prompt), renames it to a new `applied/<digest>-<time>-<pid>/` and then replaces `applied/current` (a file naming that
-  folder) in one rename, so the folder `current` names is never rewritten. Folders are 0700 and files 0600, created new;
+  folder) in one rename, so the folder `current` names is never rewritten. When that switch fails (a full disk), the new
+  folder is renamed out of the snapshot names and removed, so the floor never counts a snapshot `current` never named;
+  only a crash between the two renames leaves one, which `status` then reports as a pointer moved back until the same
+  signed spec is applied again. Folders are 0700 and files 0600, created new;
   symbolic links are refused everywhere. A later edit of the spec folder changes nothing applied until it is signed and
   applied again. The same spec again, when its snapshot still verifies, is `already applied` and changes nothing. A current
   snapshot that no longer verifies (tampered, or signed by a key no longer pinned) is replaced by any spec a pinned key
@@ -138,7 +147,9 @@ neither is a file mode (every agent runs as the same user).
 - **Status.** `status` re-reads the applied snapshot and checks its digest and signature again, so a same-user change to it
   shows as an error (a missing or bad signature included), and shows its serial, the floor and whether the spec folder still
   matches it. A current snapshot below the floor (the pointer moved back) is an error in `status`, `plan` and `results`, and
-  so is a posture file whose sha256 is not the shipped one.
+  so is a posture file whose sha256 is not the shipped one. A missing `applied/current` once a serial was applied is an
+  error in `status` and `plan` until `apply` runs again (a serial above the floor, or the same signed spec).
+  `status --json` prints an object with `errors` even when the settings or the state cannot be read.
 
 ## Honest limits
 
