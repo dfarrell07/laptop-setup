@@ -30,10 +30,10 @@ Exit codes: 0 done, 1 refused or invalid (every error on its own line), 2 bad us
 | `agent_start_fleet_slots` | `0` | agent-start slots for fleet sessions; one per schedule, below the session cap |
 
 The spec folder lives outside the checkout, so its project paths and prompts never reach the public repository. The
-role checks the paths (absolute or `~/`, no `.` or `..`, never `/` or the home folder, no symbolic link) and that every
-signer is a touch key. Next to the script it installs `settings.json` (the paths above; `--config` is refused while it
-is there, the option is for tests) and `posture-draft-only.json`, the [agent-start sample posture
-file](agent-start.md#posture-files---settings) that every `draft-only` agent gets as `--settings`.
+role checks the paths (absolute or `~/`, no `.` or `..`, never `/` or the home folder, no symbolic link at or on the
+way to them or to the state folder) and that every signer is a touch key. Next to the script it installs `settings.json`
+(the paths above; `--config` is refused while it is there, the option is for tests) and `posture-draft-only.json`, the
+[agent-start sample posture file](agent-start.md#posture-files---settings) that every `draft-only` agent gets as `--settings`.
 
 ## The spec
 
@@ -71,7 +71,8 @@ machines:
   or over 100000 bytes;
 - the version 1 cuts: `common:` (repo sync), `keepalive`, `restart`, `history`, `lifecycle`, `role`, `pick: rotate|random`,
   `overlap: queue`;
-- a `version` other than the integer 1, a `serial` that is not a positive integer;
+- a `version` other than the integer 1, a `serial` that is not a whole number from 1 to 2**63-1, a number too long for
+  Python to read;
 - `group: auto` or a missing group; a `*/work` pair with group personal; group work on any pair but `claude/work` (version 1
   work agents are reviewers); a `*/personal2` pair with group work or without `person: partner`, and a partner on any other
   pair; `posture: draft-only` on a codex or agy pair;
@@ -79,9 +80,11 @@ machines:
 - two agents sharing or nesting a folder where either has `worktree: false`;
 - an agent name and schedule id longer than 31 characters together (agent-start's `--name` holds 40, with a 9-character stamp);
 - two schedules whose result files would share a name;
-- a cron expression that is not 5-field syntax with single spaces (only the syntax: the engine is the next phase);
+- a cron expression that is not 5-field syntax with single spaces, or with a value longer than 3 characters (only the
+  syntax: the engine is the next phase);
 - a prompt path that is absolute, has `.` or `..` parts, names `fleet.yml`, `fleet.sig` or `meta.json` in any case, or
-  passes through a symbolic link; two prompt paths that differ only in case or Unicode form;
+  passes through a symbolic link; two prompt paths, or folders on them, that differ only in case or Unicode form, and a
+  name used as both a file and a folder (on macOS both are one name);
   a prompt that is not a regular file of yours, is writable by group or others, or is over 100000 bytes; one schedule's
   prompts over 95904 bytes joined (room for the header the engine adds);
 - on this machine (`validate` and `apply`): a machine missing from the spec; a `dir` that is missing, a symbolic link or not
@@ -89,8 +92,16 @@ machines:
   schedule can have one fire running); and whatever the real `agent-start check` refuses for the agent's pair, group,
   folder, mode, name, worktree and model. A `check` that resolves another pair, group or mode is an error; `guessed=1`
   (the group comes from the machine's profile, not a confirmed folder) is an error for a partner agent and a warning for
-  the owner's; an untrusted folder is a warning. These host checks run only once the spec itself has no errors.
-  Every folder on the way to the spec, the state and each prompt must be the owner's and not writable by group or others.
+  the owner's; an untrusted folder is a warning. A `draft-only` agent with a posture file whose sha256 is not the shipped
+  one (edited after the chunk wrote it) is an error. These host checks run only once the spec itself has no errors.
+
+Every file agent-fleet reads or writes (the settings, the spec, each prompt, the snapshots, the floor) is reached through
+folders it checks first, from `/` down. Strictly below the home folder each one must be a real folder, not a symbolic
+link, owned by the owner and not writable by group or others. The home folder and the folders above it, and all folders of
+a path outside home, belong to the system: links there are followed (macOS reaches home through `/var` or `/Users`,
+Silverblue through `/var/home`), but none may be writable by group or others unless it has the sticky bit, as `/tmp` has.
+`apply` makes a missing state folder only after the folder above it passed, one level at a time. The spec folder and each
+folder on a prompt's path below it are then opened without following links.
 
 `plan` and `sign` check everything but this machine, so the owner can sign one spec for several machines from any of them.
 Inside an agent-start session use `validate --syntax-only`: the real `agent-start check` refuses to run from a session.
@@ -108,18 +119,26 @@ neither is a file mode (every agent runs as the same user).
   `agent-fleet namespaces="agent-fleet" sk-ssh-ed25519@openssh.com ...`; agent-fleet refuses an allowed-signers file with any
   other key type or option (`no-touch-required` included), so a software key cannot be pinned. `ssh-keygen -Y verify`
   does not check the touch flag itself, so agent-fleet reads the signature and refuses one whose flags lack user presence.
-- **Serial.** The signed `fleet.yml` carries `serial`. `apply` refuses a spec whose serial is below the applied one, or
-  equal with another digest, so an older signed spec cannot be brought back. To roll back, sign the old content with a
+- **Serial.** The signed `fleet.yml` carries `serial`. The floor is the highest serial ever applied on this machine: the
+  larger of `~/.local/state/agent-fleet/floor` (0600, `<serial> <digest>`, only ever raised) and the serial of each kept
+  snapshot that still verifies. `apply` refuses a spec whose serial is not above the floor, unless it is the same serial and
+  digest, so an older signed spec cannot be brought back, also not by pointing `applied/current` back at an old snapshot or
+  deleting it. A damaged floor file stops `apply` and `status` until it is fixed or removed (then the snapshots give the
+  floor). `sign` refuses such a spec before the key is touched and `plan` warns. To roll back, sign the old content with a
   higher serial.
 - **Snapshot.** `apply` reads the spec once, checks the signature over those bytes, writes them to a staging folder in
   `~/.local/state/agent-fleet/applied/`, validates the staged copy against this machine (`agent-start check` reads the staged
-  prompt), renames it to `applied/<digest>/` and then replaces `applied/current` (a file holding the digest) in one rename.
-  Folders are 0700 and files 0600, created new; symbolic links are refused everywhere. A later edit of the spec folder
-  changes nothing applied until it is signed and applied again. An existing `applied/<digest>/` folder is never reused:
-  it is moved aside to `.<digest>.old-<time>`. If the current snapshot no longer verifies, `apply` refuses until it is
-  moved aside by hand, and `plan` says so instead of showing no changes. Old snapshots are kept.
+  prompt), renames it to a new `applied/<digest>-<time>-<pid>/` and then replaces `applied/current` (a file naming that
+  folder) in one rename, so the folder `current` names is never rewritten. Folders are 0700 and files 0600, created new;
+  symbolic links are refused everywhere. A later edit of the spec folder changes nothing applied until it is signed and
+  applied again. The same spec again, when its snapshot still verifies, is `already applied` and changes nothing. A current
+  snapshot that no longer verifies (tampered, or signed by a key no longer pinned) is replaced by any spec a pinned key
+  signed with a serial above the floor; the floor still holds. Besides the current one the five newest snapshots are kept
+  and older ones removed.
 - **Status.** `status` re-reads the applied snapshot and checks its digest and signature again, so a same-user change to it
-  shows as an error (a missing or bad signature included), and shows its serial and whether the spec folder still matches it.
+  shows as an error (a missing or bad signature included), and shows its serial, the floor and whether the spec folder still
+  matches it. A current snapshot below the floor (the pointer moved back) is an error in `status`, `plan` and `results`, and
+  so is a posture file whose sha256 is not the shipped one.
 
 ## Honest limits
 
@@ -151,5 +170,5 @@ Agents may run `validate`, `plan`, `verify`, `status` and `results` and propose 
 
 `make verify CHUNK=agents_fleet` runs the `agent-fleet` smoke check (the wrapper runs and the shipped example passes
 `validate --syntax-only`; PASS when off). The tests are `scripts/test-agent-fleet.py`: validator refusals, signing and
-verifying with a real `ssh-keygen` key, snapshot, symbolic link and size refusals, the atomic switch and a real
-`agent-start check`.
+verifying with a real `ssh-keygen` key, snapshot, serial floor and pruning, parent folder, symbolic link and size refusals,
+the atomic switch and a real `agent-start check`.
