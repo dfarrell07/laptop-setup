@@ -2,8 +2,8 @@
 
 An agent that hits a step it cannot do (a root password, a YubiKey touch, a browser login, a reboot, standing at the
 keyboard) adds an item to this machine's list instead of telling the owner in chat. The owner's `make owner-todo` (to be
-renamed `make todo-here`) shows those items beside the chunk steps it works out itself, and an agent clears an item once
-the owner has done it.
+renamed `make todo-here`) will show those items beside the chunk steps it works out itself (it does not yet: until then
+`todo-here list` is the way to see them), and an agent clears an item once the owner has done it.
 
 The list is per machine and never synced: every item means the owner is physically at that keyboard. It is open to every
 unix account on the machine (on the Mac, dfarrell07 uid 501 and ewelina uid 502), so a health agent running as another
@@ -34,7 +34,8 @@ todo-here path                         # print the spool directory
 - **Needs** (`--needs`, repeatable or a comma list): `root password`, `YubiKey touch`, `browser login`, `in person`,
   `reboot`.
 - **Text fields**: `--what` (required, 200 characters), `--command` (400), `--why` (400), `--by` (60, who is asking).
-  The tool adds the time and the short hostname. At most 20 items per account, 4 KiB per item.
+  The tool adds the time and the short hostname. At most 20 items per account (counted from the files that account
+  really owns), 4 KiB per item.
 - **Exit codes**: 0 ok, 1 bad input (also usage errors), 2 the spool is unavailable or unsafe.
 
 ## Where it lives
@@ -56,16 +57,28 @@ and root, rather than adopt it.
 Any account can write to the spool, so everything read from it is treated as untrusted input to the owner's terminal:
 
 - The account shown for an item is the file's owner (`st_uid`, looked up with `pwd`), never a field in the JSON.
-- Reading opens each entry with `O_NOFOLLOW`, then checks it is a regular file, at most 4 KiB, and owned by the uid in its
-  name. Anything else, and any invalid JSON or field, is skipped and counted: the reader prints one warning line with the
-  count. At most 200 entries are read.
-- Text is validated on write and again on read: no control characters (tabs, newlines, escape sequences), bidi overrides
-  (U+202A-202E, U+2066-2069), zero-width characters (U+200B-200F, U+FEFF) or line separators, and the length limits
-  above. A hostile account therefore cannot repaint the owner's terminal.
-- Writes are atomic: a random temporary file in the spool created with `O_CREAT|O_EXCL|O_NOFOLLOW`, fsync, then rename over
-  the account's own file.
-- The tool refuses to write secrets: values that look like a GitHub token, `sk-` key, Slack or AWS key, private-key
-  header, or a 40+ character base64 run (mixed case and digits, so a git sha passes) are rejected with an error.
+- Names are filtered first: only `<uid>-<ID>.json` (uid without leading zeros) is considered, and a file whose owner is not
+  the uid in its name is dropped by `lstat` before it is opened, so it cannot use that account's quota. Reading then opens
+  each entry with `O_NOFOLLOW` and checks it is a regular file with a single link (a hardlink is refused), at most 4 KiB, and
+  owned by the uid in its name. Anything else, and any invalid JSON or field, is skipped and counted: the reader prints one
+  warning line with the count. At most 20 entries are read per account, the provisioning user's first, so junk files can
+  neither hide real items nor let one account crowd out another; the rest count as ignored.
+- Text is validated on write and again on read against an allowlist of Unicode categories: letters (L), numbers (N),
+  punctuation (P), symbols (S) and the ASCII space. Controls (tabs, newlines, escape sequences), format characters (bidi
+  overrides, zero-width, BOM, tags), separators (line, paragraph, no-break and other spaces), combining marks,
+  surrogates, private-use and unassigned code points are refused, and so are the characters that look blank although they
+  are letters or symbols: the Hangul fillers U+115F, U+1160, U+3164, U+FFA0 and the Braille blank U+2800. The length
+  limits above apply. The listing collapses runs of spaces, prints the account first on each line
+  (`ewelina: id  [needs]  what  (by, age ago)`) so item text cannot push it off screen, and escapes instead of failing on any
+  character the terminal cannot encode. A hostile account therefore cannot repaint the owner's terminal.
+- `added` is exactly `YYYY-MM-DDTHH:MM:SSZ` (20 ASCII characters).
+- Writes are atomic: a random temporary file in the spool created with `O_CREAT|O_EXCL|O_NOFOLLOW`, written in full (short
+  writes are looped), fsync, rename over the account's own file, then an fsync of the directory (errors ignored where a
+  filesystem cannot). The temporary file is removed on any error, including an interrupt.
+- The tool refuses to write secrets: values that look like a GitHub or GitLab (`glpat-`) token, `sk-` key, Slack, AWS
+  (`AKIA`, `ASIA`) or Google (`AIza`) key, JWT (`eyJ...` dot `eyJ...`), private-key header, or a 40+ character run of base64
+  characters, `-` and `_` (mixed case and digits) are rejected with an error. An all-lowercase hex run passes by design, so a
+  git sha can be named.
 - It refuses a spool that is a symlink, not a directory, or group or other writable without the sticky bit. `add` also
   refuses, and `list` warns about, a spool owned by anyone but root or the provisioning user (the uid is baked into the
   deployed tool).
@@ -80,10 +93,11 @@ Any account can write to the spool, so everything read from it is treated as unt
 - **Squatting.** On a machine where the spool does not exist yet, another account could create the path first. The role
   refuses to adopt it, `add` refuses it and `list` warns; the check uses the owner uid baked in at deploy time, so a copy
   of the tool made some other way relies on the owner of the file instead.
-- **Denial of service.** The per-account limit of 20 items and the 200-entry read limit are enforced by the tool, not the
-  filesystem: an account that bypasses the tool can fill the directory or plant a file named for another account's ID
-  (that account's `add` then fails with a permission error; the owner removes the file). Such files are ignored by
-  readers, and only the owner can remove them (`rm` in the spool).
+- **Denial of service.** The per-account limit of 20 items is enforced by the tool, not the filesystem: an account that
+  bypasses the tool can fill the directory with files or plant a file named for another account's ID (that account's
+  `add` then fails with a permission error; the owner removes the file). Readers filter by name and owner first and read at
+  most 20 files per account, so such files are ignored and counted, and cannot hide another account's items or use its
+  quota; they still cost disk space and a longer directory listing, and only the owner can remove them (`rm` in the spool).
 - **No confidentiality.** Item files are world-readable (0644): every account can read every item. Never put secrets in
   one; the tool's secret check is a safety net, not a guarantee.
 - **No sync, no expiry.** An item stays until someone clears it. A reinstalled machine starts with an empty list.
