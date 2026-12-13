@@ -169,11 +169,15 @@ cache, as it does in `run`. It prints one line and exits 0:
 ok pair=claude/personal group=work mode=auto trust=trusted unchecked=cap,lock,name,worktree
 ```
 
+With `--add-dir` on a claude pair the line also has `add_trust=` after `trust=`.
+
 - `group` is the resolved group (`--group auto` asks `delegate group --strict` as `run` does); the word `guessed=1` follows
   `mode` and `trust` when only the machine's profile says personal.
 - `trust` is `trusted` (the folder or one above it is trusted already), `untrusted` (`run` would grant trust to a folder
   with nothing to switch on, or refuse; an answer the helper cannot give counts as not trusted, as for `run`) or `unknown`
-  (no helper or no state file). It is read only.
+  (no helper or no state file). It is read only. `add_trust` is the same for the `--add-dir` folders together:
+  `untrusted` when any is (`run` would grant it, or refuse, and `check` refuses with `run`'s words), else `unknown`
+  when any is, else `trusted`.
   For a session without a worktree (`--no-worktree`, or a folder that is no repository) `check` also gives `run`'s
   refusal for an untrusted folder with files that matter when nobody is at a terminal. For a new worktree that refusal
   shows only in the worktree itself.
@@ -224,10 +228,22 @@ absolute path to an existing folder, not a symbolic link (a link in a parent fol
 is what the harness gets), owned by you and mode 0700 or stricter. A refusal exits 2 with the reason, in `check` too. The
 folders are recorded in the session's `meta` (`add_dir=` lines, shown by `status`) and checked again at launch from
 that record, so a state directory edited after `run` (with its digest redone) still cannot add a folder `run` would
-refuse. Listing a folder twice adds it once. A path with an ACL (a `+` after its mode in `ls -l`) is refused too: the
+refuse. Listing a folder twice adds it once. A path with an ACL entry (a `+` after its mode in `ls -l`) is refused too: the
 mode check cannot see what an ACL grants, so remove it (`setfacl -b`, `chmod -N` on macOS) or use another folder. On macOS an
 `@` (extended attributes) takes the `+`'s place and may hide it, so there agent-start also reads `ls -led` and refuses on any
 ACL entry line; on Linux an `@` is no ACL claim. The macOS branch is untested on a real Mac.
+
+Claude stops at a blocking question for an extra folder it has not worked in ("Adding a new directory: ... Is this a
+directory you created or one you trust?"; its answer holds for that session only), which a session nobody watches would
+never answer. So on a claude pair `run` trusts each `--add-dir` the way it trusts `--dir`, by setting
+`projects[D].hasTrustDialogAccepted` in the account's `.claude.json` (a trusted folder skips the question; checked
+against a real start). A folder already trusted, or below a trusted plain folder, is left alone. A new grant is recorded
+in `meta` (`trusted_add=` lines) and taken back at `stop`, `reap` and a failed start, unless another running session holds
+the same grant: only what this session granted is withdrawn, as the flag only (an entry that existed before keeps
+its other fields, and the entry stays with the flag false). An extra folder with agent files in it (`.claude`, `CLAUDE.md`,
+`.mcp.json`, and the rest `--dir` is refused for) that is not trusted is refused with exit 1 and nothing granted, unless a
+person is at the terminal to answer. Codex and agy show no such question for `--add-dir` (agy read a file in an extra
+folder at once; codex could not be started to see, its usage limit was reached), so nothing is granted for them.
 
 agent-start's own state, which holds every session's results and prompts, is refused like any home, and no exception is
 made for the results folder: other sessions' results live there. A fleet session that needs a results folder of its own
