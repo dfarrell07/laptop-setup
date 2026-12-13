@@ -75,7 +75,8 @@ injected instruction can do small.
     contains it, ignoring case, in both tables (`agent-manager list health` answers "is a Health agent running?").
     A process in agent-start's own tmux server (a started session, titled or not) is in the first table only and is
     not listed again. Claude knows a titled session by its title, so the manager `SendMessage`s it by the TITLE column;
-    `agent-start run` refuses a title that a running session already holds, so each running title is unique.
+    `agent-start run` refuses a title that a running agent-start session already holds, so titles are unique among those
+    sessions only: a session started by hand or from the app can share one, and a title in both tables needs Daniel's say.
     Claude: `claude agents --json` lists one home's sessions, so the wrapper finds the homes of the running `claude`
     processes (`CLAUDE_CONFIG_DIR` in their environment, from `/proc` on Linux and `ps -E` on macOS; none set means
     `~/.claude`) and lists each; STATE is Claude's own `idle`/`busy`. Codex and agy keep no session list, so a process
