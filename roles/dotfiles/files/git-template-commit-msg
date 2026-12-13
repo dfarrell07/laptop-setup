@@ -24,8 +24,11 @@ fi
 # no local setting or AGENTS.md rule reliably stops it (docs/agent-config.md), and the owner wants no AI attribution in any
 # repository. Drop lines that only attribute a tool, here for every commit on this machine: a Co-authored-by whose address
 # is noreply@anthropic.com, noreply@openai.com or Copilot's GitHub noreply, Assisted-by, Claude-Session, a claude.ai session
-# link, and "Generated with/by <tool>" (human co-authors and Signed-off-by stay), then any blank lines left at the end.
-_ai_trailer='^(Co-authored-by:[[:space:]]*[^<]*<(noreply@(anthropic|openai)\.com|[0-9]+\+Copilot@users\.noreply\.github\.com)>|Assisted-by:[[:space:]]*(Claude|Codex|Copilot|Gemini|Antigravity|ChatGPT|GPT|Cursor|Aider)([^[:alnum:]<][^<]*)?|Claude-Session:.*|https://claude\.ai/code/session_[[:alnum:]_-]+|(🤖[[:space:]]*)?Generated (with|by) \[?(Claude Code|Claude|Codex|Gemini CLI|Gemini|Copilot|Antigravity|ChatGPT|Cursor)\]?(\([^)]*\))?\.?)[[:space:]]*$'
+# link, and "Generated with/by <tool>" (also "Generated-by: <tool>" and a " (https://...)" link after the tool; human
+# co-authors and Signed-off-by stay), then any blank lines left at the end.
+# Assisted-by with an address is kept unless the address is one of those three noreply ones (a human's name stays). Known
+# limit: "Assisted-by: Claude Dupont" with no address is stripped, because a tool name starts it; not fixed on purpose.
+_ai_trailer='^(Co-authored-by:[[:space:]]*[^<]*<(noreply@(anthropic|openai)\.com|[0-9]+\+Copilot@users\.noreply\.github\.com)>|Assisted-by:[[:space:]]*(Claude|Codex|Copilot|Gemini|Antigravity|ChatGPT|GPT|Cursor|Aider)([^[:alnum:]<][^<]*)?(<(noreply@(anthropic|openai)\.com|[0-9]+\+Copilot@users\.noreply\.github\.com)>)?|Claude-Session:.*|https://claude\.ai/code/session_[[:alnum:]_-]+|(🤖[[:space:]]*)?Generated([[:space:]]+|-)(with|by):?[[:space:]]+\[?(Claude Code|Claude|Codex|Gemini CLI|Gemini|Copilot|Antigravity|ChatGPT|Cursor)\]?(\([^)]*\)|[[:space:]]+\(https?://[^)]*\))?\.?)[[:space:]]*$'
 if grep -qiE "$_ai_trailer" "$1" 2>/dev/null; then
   _stripped=$(mktemp "$1.XXXXXX") &&
     grep -viE "$_ai_trailer" "$1" |
