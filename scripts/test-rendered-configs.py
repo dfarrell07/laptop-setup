@@ -1898,8 +1898,8 @@ def production_task(path, name):
 
 
 
-SSHD_PROBE_ADDRESSES = ['100.64.0.1', '203.0.113.5', 'fd7a:115c:a1e0::1', '2001:db8::5']  # the play's probes: tailnet and
-# outside addresses (TEST-NET-3, 2001:db8::/32), IPv4 and IPv6
+# the play's probes: tailnet and outside addresses (TEST-NET-3, 2001:db8::/32, link-local), IPv4 and IPv6
+SSHD_PROBE_ADDRESSES = ['100.64.0.1', '203.0.113.5', 'fd7a:115c:a1e0::1', '2001:db8::5', 'fe80::1']
 
 
 def sshd_effective_check(*outputs, user='u', allow_from=None):
@@ -2288,7 +2288,7 @@ class MacTaskTests(unittest.TestCase):
 
     def test_macos_sshd_effective_settings_must_be_key_only(self):
         """sshd -T sample output (lowercase keys, one per line, one allowusers line per entry): every one of the three
-        settings must be there, and the allowusers lines are exactly user@<range>, for both probe addresses."""
+        settings must be there, and the allowusers lines are exactly user@<range>, for every probe address."""
         good = ('port 22\npasswordauthentication no\nkbdinteractiveauthentication no\npubkeyauthentication yes\n'
                 'authenticationmethods publickey\nallowusers u@100.64.0.0/10\nallowusers u@fd7a:115c:a1e0::/48\n')
         sshd_effective_check(good)
@@ -2296,8 +2296,9 @@ class MacTaskTests(unittest.TestCase):
                       'authenticationmethods publickey,password'):
             key = wrong.split()[0]
             text = '\n'.join(wrong if line.startswith(key + ' ') else line for line in good.splitlines())
-            for outputs in ([text], [good, text]):  # a tailnet login, or only one from outside it (a Match Address block)
-                with self.subTest(wrong, outside_only=len(outputs) == 2):
+            # a tailnet login, only one from outside it (a Match Address block), or only the last IPv6 probe
+            for outputs in ([text], [good, text], [good] * (len(SSHD_PROBE_ADDRESSES) - 1) + [text]):
+                with self.subTest(wrong, failing=len(outputs) - 1):
                     with self.assertRaisesRegex(AssertionError, f'from {SSHD_PROBE_ADDRESSES[len(outputs) - 1]} .*shows .*{wrong}'):
                         sshd_effective_check(*outputs)
         with self.assertRaisesRegex(AssertionError, 'must Include'):
@@ -2308,8 +2309,8 @@ class MacTaskTests(unittest.TestCase):
                             ('any address', 'allowusers u\n'), ('a range missing', 'allowusers u@100.64.0.0/10\n'),
                             ('a wider range', allow.replace('/10', '/8')), ('none', '')]:
             text = good.replace(allow, users)
-            for outputs in ([text], [good, text]):
-                with self.subTest(name, outside_only=len(outputs) == 2):
+            for outputs in ([text], [good, text], [good] * (len(SSHD_PROBE_ADDRESSES) - 1) + [text]):
+                with self.subTest(name, failing=len(outputs) - 1):
                     with self.assertRaisesRegex(AssertionError, 'allowusers'):
                         sshd_effective_check(*outputs)
         # the configured ranges, as written, in any order
