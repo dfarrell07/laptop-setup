@@ -447,6 +447,36 @@ class CheckoutTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:  # gone before the removal even starts
             self.assertEqual(parser._remove_bytecode_cache(Path(directory).resolve(), cache), [])
 
+    def test_bytecode_cache_removal_retries_once_when_an_entry_vanishes(self):
+        """A FileNotFoundError with the directory still there (an entry inside vanished) gets one more pass."""
+        cache = 'scripts/__pycache__'
+        planted = {cache + '/ok.cpython-314.pyc': 'x'}
+        real_rmtree = shutil.rmtree
+
+        def make(failures):
+            calls = []
+
+            def flaky(path, *args, **kwargs):
+                if Path(path).name != '__pycache__':  # the mock is global: leave the test's own cleanup alone
+                    return real_rmtree(path, *args, **kwargs)
+                calls.append(path)
+                if len(calls) <= failures:
+                    raise FileNotFoundError(path)
+                return real_rmtree(path, *args, **kwargs)
+            return flaky, calls
+
+        flaky, calls = make(1)
+        with mock.patch.object(parser.shutil, 'rmtree', side_effect=flaky):
+            def gone(root):
+                self.assertFalse(os.path.lexists(root / cache))
+            self.assertEqual(self.check(planted, remove_bytecode=True, after=gone), ([], []))
+        self.assertEqual(len(calls), 2)
+        flaky, calls = make(2)
+        with mock.patch.object(parser.shutil, 'rmtree', side_effect=flaky):
+            found = self.refused(planted, remove_bytecode=True)
+        self.assertRefusedAlone(found, cache, 'could not be removed (FileNotFoundError)')
+        self.assertEqual(len(calls), 2)
+
     def test_bytecode_cache_that_cannot_be_removed_is_still_refused(self):
         cache = 'scripts/__pycache__'
         real_rmtree = shutil.rmtree

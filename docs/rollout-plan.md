@@ -54,7 +54,7 @@ missing destination basenames. Host rows cover the running kernel and Tailscale.
 Reports live in `${XDG_STATE_HOME:-~/.local/state}/laptop-setup`. A full run saves the smoke JSON with its
 selection, time, repo SHA, config hash and checkout path in `smoke.json`. `make state QUICK=1` reuses smoke results
 younger than 30 minutes only when HEAD, config hash and checkout path still match, and shows their age.
-Set `MACHINE_STATE_SMOKE_MAX_AGE` in minutes to change the limit (zero disables reuse).
+Set `MACHINE_STATE_SMOKE_MAX_AGE` in minutes to change the limit (zero or a negative value disables reuse).
 Without fresh results, quick mode reports stamps and drift only. Both modes update `state.json` and `state.md`.
 `JSON=1` prints the JSON report. `make state-summary` reads its saved summary, age and commit without needing PyYAML.
 
