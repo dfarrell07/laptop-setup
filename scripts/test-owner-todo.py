@@ -315,6 +315,66 @@ class ActionTests(unittest.TestCase):
             todo.check_names({'x': act(ask=True, **{'for': 'chromee'})}, CATALOG)
         todo.check_names({'x': act(ask=True, **{'for': 'chrome'})}, CATALOG)
 
+    def drive_step(self, config, status, chunks=(), enabled=None):
+        """The tracked drive-sync-setup step, probed by the real script against a config.yml text and a stub `drive-sync status`."""
+        entry = todo.load_actions((todo.ACTIONS,))['drive-sync-setup']
+        with tempfile.TemporaryDirectory() as directory:
+            conf = Path(directory) / 'config.yml'
+            conf.write_text(config)
+            stub = Path(directory) / 'drive-sync'
+            stub.write_text(f"#!/bin/sh\nprintf '%s\\n' '{status}'\n")
+            stub.chmod(0o700)
+            probe = dict(entry['probe'], argv=[*entry['probe']['argv'], '--config', str(conf), '--drive-sync', str(stub)])
+            real = lambda p, state: todo.run_probe(probe, state)
+            result = todo.build({'chunks': list(chunks), 'host': []}, {'logins': []}, CATALOG, enabled or list(CATALOG), rollout,
+                                actions={'drive-sync-setup': entry}, acks={}, probe=real)
+        return [i for i in result['items'] if i['name'] == 'drive-sync-setup'], result
+
+    def test_the_drive_sync_step_is_listed_for_a_personal_machine_with_no_accounts(self):
+        for config in ('profile: personal\n', 'profile: personal\ndrive_sync_accounts: []\n'):
+            items, _ = self.drive_step(config, 'nothing to say')
+            self.assertEqual(len(items), 1, config)
+            step = items[0]
+            self.assertEqual(step['kind'], 'action')
+            for word in ('vault', 'drive_sync_accounts', 'drive_sync_host', 'make apply CHUNK=drive_sync', 'drive-sync auth'):
+                self.assertIn(word, step['command'] + ' ' + step['why'], word)
+
+    def test_the_drive_sync_step_is_listed_while_status_says_not_authorized(self):
+        config = 'profile: personal\ndrive_sync_accounts: [owner]\ndrive_sync_host: mac\n'
+        self.assertEqual(len(self.drive_step(config, 'owner: not authorized (drive-sync auth owner)')[0]), 1)
+        self.assertEqual(len(self.drive_step(config, 'owner: not set up (no remote drive-owner): make apply CHUNK=drive_sync')[0]), 1)
+
+    def test_the_drive_sync_step_is_hidden_once_status_reports_authorized(self):
+        config = 'profile: personal\ndrive_sync_accounts: [owner]\ndrive_sync_host: mac\n'
+        items, result = self.drive_step(config, 'owner: Total: 15 GiB Used: 1 GiB')
+        self.assertEqual((items, result['unknown_actions']), ([], []))
+
+    def test_the_drive_sync_step_is_hidden_on_a_work_profile_whatever_the_config_says(self):
+        for config in ('', 'profile: work\n', 'profile: work\ndrive_sync_accounts: [owner]\n'):
+            items, result = self.drive_step(config, 'owner: not authorized (drive-sync auth owner)')
+            self.assertEqual((items, result['unknown_actions']), ([], []), config)
+
+    def test_the_drive_sync_step_is_hidden_when_the_chunk_is_off_here(self):
+        config = 'profile: personal\n'
+        self.assertEqual(self.drive_step(config, '', enabled=[n for n in CATALOG if n != 'drive_sync'])[0], [])
+        for state in ('OFF', 'N/A'):
+            self.assertEqual(self.drive_step(config, '', chunks=[chunk('drive_sync', state)])[0], [], state)
+
+    def test_the_drive_sync_probe_cannot_tell_when_the_config_or_the_command_is_unusable(self):
+        items, result = self.drive_step('profile: [\n', '')
+        self.assertEqual((items, [u['name'] for u in result['unknown_actions']]), ([], ['drive-sync-setup']))
+        items, result = self.drive_step('profile: personal\ndrive_sync_accounts: owner\n', '')
+        self.assertEqual([u['name'] for u in result['unknown_actions']], ['drive-sync-setup'])
+
+    def test_the_drive_sync_probe_lists_the_step_when_accounts_are_set_but_the_command_is_not_deployed_yet(self):
+        script = ROOT / 'scripts' / 'drive-sync-setup.py'
+        with tempfile.TemporaryDirectory() as directory:
+            conf = Path(directory) / 'config.yml'
+            conf.write_text('profile: personal\ndrive_sync_accounts: [owner]\n')
+            code = subprocess.run([sys.executable, '-I', str(script), '--config', str(conf), '--drive-sync', str(Path(directory) / 'missing')],
+                                  capture_output=True, text=True, check=False).returncode
+        self.assertEqual(code, 1)
+
     def test_a_platform_step_is_skipped_on_the_other_platform(self):
         other = 'macos' if rollout.host_is_linux() else 'linux'
         self.assertEqual(self.build({'x': act(platform=other, probe={'argv': ['x']})})['items'], [])
