@@ -2439,6 +2439,8 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     record "swarm-gh-token" "SKIP" "user scope is unreachable under sudo; re-run: make smoke-test-user"
   elif [[ ! -x "$HOME/.local/bin/swarm-gh" ]]; then
     record "swarm-gh-token" "WARN" "$HOME/.local/bin/swarm-gh missing — run: make apply CHUNK=agents NOSUDO=1"
+  elif [[ -L "$_sg_dir" ]]; then
+    record "swarm-gh-token" "FAIL" "$_sg_dir is a symlink: remove it, then make apply CHUNK=agents NOSUDO=1"
   elif [[ ! -e "$_sg_file" && ! -L "$_sg_file" ]]; then
     record "swarm-gh-token" "PASS" "pending: no token in the vault (make gh-review-token, then make apply CHUNK=agents NOSUDO=1)"
   elif [[ -L "$_sg_file" || ! -f "$_sg_file" || ! -s "$_sg_file" ]]; then

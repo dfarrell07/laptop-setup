@@ -198,9 +198,10 @@ class SelectionTests(unittest.TestCase):
     def test_needs_key_follows_the_fields_a_one_chunk_apply_selects(self):
         catalog, _ = rollout.load_catalog()
         enabled = list(catalog)
-        # agents: the API key and Jira token are work-profile secrets; a personal apply loads no vault, so asks no touch
+        # agents: the API key and Jira token are work-profile secrets, but the review token (optional, every profile)
+        # makes any agents apply read the vault; only NOKEY=1 avoids the touch
         self.assertTrue(rollout.needs_key(catalog, enabled, 'agents', {'profile': 'work'}, linux=False))
-        self.assertFalse(rollout.needs_key(catalog, enabled, 'agents', {'profile': 'personal'}, linux=False))
+        self.assertTrue(rollout.needs_key(catalog, enabled, 'agents', {'profile': 'personal'}, linux=False))
         self.assertTrue(rollout.needs_key(catalog, enabled, 'ssh_client', {'profile': 'personal'}, linux=False))
         self.assertFalse(rollout.needs_key(catalog, enabled, 'desktop', {'profile': 'work'}, linux=False))  # no secrets
         # the same selection chunk_args makes

@@ -1142,8 +1142,8 @@ class SharedVault(unittest.TestCase):
         a = self.init_a()
         env = dict(self.fallback_python_env(a), LAPTOP_SETUP_TEST_TOKEN_ON_STDIN='1')
         token = 'github_pat_EXAMPLE0123456789abcdefghij_KLMNOP'
-        classic =run(['bash', str(a / 'scripts/vault-shared.sh'), 'gh-review-token'], cwd=a, env=env,
-                      input='ghp_' + 'a' * 36 + '\n', check=False)
+        classic = run(['bash', str(a / 'scripts/vault-shared.sh'), 'gh-review-token'], cwd=a, env=env,
+                     input='ghp_' + 'a' * 36 + '\n', check=False)
         self.assertNotEqual(classic.returncode, 0)  # a classic token is refused before anything is published
         result = run(['bash', str(a / 'scripts/vault-shared.sh'), 'gh-review-token'], cwd=a, env=env, input=token + '\n')
         self.assertNotIn(token, result.stdout + result.stderr)

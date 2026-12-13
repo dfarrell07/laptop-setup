@@ -439,7 +439,7 @@ def next_hint(catalog, enabled, linux=None, config=None):
 
 def status_table(catalog, enabled, linux=None, config=None):
     """The make status table. needs: what make apply CHUNK=x asks for on this OS; with settings, also whether this
-    machine's settings make its apply read the vault at all (agents on a personal profile does not)."""
+    machine's settings make its apply read the vault at all (the optional review token makes agents do so on every profile)."""
     width = max(len(n) for n in catalog)
     lines = [f'{"#":>2}  {"chunk":<{width}}  {"risk":<6}  {"state":<5}  {"needs":<5}  description']
     for i, (name, entry) in enumerate(catalog.items(), 1):

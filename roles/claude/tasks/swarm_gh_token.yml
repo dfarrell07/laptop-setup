@@ -2,7 +2,7 @@
 # The review agents' GitHub token, from vault_gh_review_token (make gh-review-token) to
 # ~/.config/laptop-setup/swarm/gh-review-token: folder 0700, file 0600, token plus one newline. Included only through the
 # secret tag, so NOKEY=1 skips it. The value never reaches a command line or the output (no_log, no diff); swarm-gh reads
-# the file and passes the token to the real gh in the child's environment only.
+# the file and writes it into a private hosts.yml for the real gh (never an environment variable).
 - name: Look for symlinks on the token path
   ansible.builtin.stat:
     path: "{{ item }}"

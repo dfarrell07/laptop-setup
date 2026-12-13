@@ -574,6 +574,12 @@ class SmokeTests(unittest.TestCase):
             token.unlink()
             token.symlink_to(Path(directory) / 'elsewhere')
             self.assertTrue(run().startswith('swarm-gh-token FAIL'))
+            moved = Path(directory) / 'moved-swarm'
+            swarm.rename(moved)
+            swarm.symlink_to(moved)
+            self.assertTrue(run().startswith('swarm-gh-token FAIL'), 'a symlinked swarm folder')
+            swarm.unlink()
+            moved.rename(swarm)
             # the check never prints the token file, whichever state it is in (token.write_text above held a real-shaped one)
             token.unlink()
             token.write_text('github_pat_EXAMPLE0123456789abcdefghij_KLMNOP\n')

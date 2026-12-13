@@ -111,7 +111,7 @@ _logins_catalog:
     args:
       config_dir: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/swarm"
       argv: ["{{ ansible_facts['user_dir'] }}/.local/bin/swarm-gh", "--check"]
-    fix: "make -C {{ playbook_dir | quote }} gh-review-token, then make apply CHUNK=agents NOSUDO=1"
+    fix: "make -C {{ playbook_dir | quote }} gh-review-token, then make -C {{ playbook_dir | quote }} apply CHUNK=agents NOSUDO=1"
     lasts: "90 days (the fine-grained token's expiry, shown on github.com/settings/personal-access-tokens)"
     refreshable: false
   - name: claude
