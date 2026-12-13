@@ -7,6 +7,15 @@
       - agent_start_max_sessions | int >= 1 and agent_start_max_sessions | int <= 32
     fail_msg: agent_start_max_sessions must be a whole number from 1 to 32 (got {{ agent_start_max_sessions }}).
 
+- name: Assert agent_start_fleet_slots leaves room for other sessions
+  ansible.builtin.assert:
+    that:
+      - agent_start_fleet_slots | string is match('^[0-9]+$')
+      - agent_start_fleet_slots | int < agent_start_max_sessions | int
+    fail_msg: >-
+      agent_start_fleet_slots must be a whole number from 0 up to one less than agent_start_max_sessions, so other
+      sessions keep a slot (got {{ agent_start_fleet_slots }} of {{ agent_start_max_sessions }}).
+
 - name: Create agent-start's helper directory
   ansible.builtin.file:
     path: "{{ ansible_facts['user_dir'] }}/.local/libexec/agent-start"
