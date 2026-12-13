@@ -777,6 +777,48 @@ class WorkerTests(unittest.TestCase):
                 thread.join()
         self.assertEqual(peak[0], 1)
 
+    def test_sigterm_logs_the_runs_still_in_flight_and_exits_zero(self):
+        full = {k: v for k, v in os.environ.items() if not k.startswith(('LAPSE_BURNER', 'FAKE_'))}
+        full.update(HOME=str(self.env.home), PATH='/usr/bin:/bin', LAPSE_BURNER_DELEGATE=str(self.env.fake),
+                    LAPSE_BURNER_STATE=str(self.env.state), LAPSE_BURNER_WORKERS='2', FAKE_LOG=str(self.env.calls),
+                    FAKE_RUN_OUT=run_out(self.env.rundir), FAKE_WAIT_OUT=ok_line(self.env.rundir), FAKE_WAIT_SLEEP='5')
+        proc = subprocess.Popen([sys.executable, '-I', str(SCRIPT)], env=full, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 20
+            while len([c for c in self.env.calls_made() if c.startswith('wait ')]) < 2 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            proc.terminate()
+            out, err = proc.communicate(timeout=20)
+        finally:
+            proc.kill()
+        self.assertEqual((proc.returncode, out, err), (0, '', ''))
+        lines = self.env.read('lapse-burner.log').splitlines()
+        self.assertEqual(len(lines), 2, lines)
+        for worker, line in zip((1, 2), lines):
+            self.assertRegex(line, rf'w{worker} run 0\d-name\d was still running when the burner ended \(signal 15\): '
+                                   + re.escape(str(self.env.rundir)))
+        self.assertEqual(self.env.read('lapse-burner-results.log'), '')
+
+    def test_an_error_while_waiting_logs_the_run_in_flight(self):
+        module = self.load_module()
+        real = module.delegate
+
+        def broken(binary, args, timeout):
+            if args[0] == 'wait':
+                raise RuntimeError('boom')
+            return real(binary, args, timeout)
+
+        env = {'HOME': str(self.env.home), 'LAPSE_BURNER_DELEGATE': str(self.env.fake), 'LAPSE_BURNER_MAX_RUNS': '1',
+               'LAPSE_BURNER_STATE': str(self.env.state), 'FAKE_LOG': str(self.env.calls),
+               'FAKE_RUN_OUT': run_out(self.env.rundir)}
+        with unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.object(module, 'delegate', broken):
+            module.run()
+        error, flight = self.env.read('lapse-burner.log').splitlines()
+        self.assertIn('error: RuntimeError: boom', error)
+        self.assertRegex(flight, r'w1 run 01-name1 was still running when the burner ended \(error\): '
+                         + re.escape(str(self.env.rundir)))
+
     def test_a_stop_ends_a_worker_that_is_mid_run_after_its_run_and_one_that_is_napping(self):
         # worker A finishes its run (1 s wait) while worker B is refused outside a lapse: A must not start another run
         result = self.env.run(LAPSE_BURNER_WORKERS='2', LAPSE_BURNER_MAX_RUNS='50', FAKE_REFUSE_AT='2',

@@ -31,7 +31,8 @@ interval only restarts workers that died.
    again.
 5. lapse-burner.log gets one line per refusal or failure, at most one per worker per 10 minutes for the same reason; a
    finished review stays in delegate's run dir and one line `DATE | prompt | result path` goes to
-   lapse-burner-results.log.
+   lapse-burner-results.log. A run still in flight when the process is stopped (SIGTERM) or a worker dies of an error is
+   logged with its run directory.
 
 Always exits 0: launchd must not respawn-loop, and outside a lapse the run is a quiet no-op. Python standard library
 only, no shell. For the tests: LAPSE_BURNER_DELEGATE (a fake delegate), LAPSE_BURNER_STATE (the state directory),
@@ -48,6 +49,7 @@ import os
 import random
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -284,6 +286,7 @@ class Burner:
         self.guard = threading.Lock()  # attempts and the log dedupe table
         self.fetch_guard = threading.Lock()
         self.run_guard = threading.Lock()  # one `delegate run` at a time: workers waking together share one reading
+        self.inflight = {}  # worker -> (prompt name, run directory) while `delegate wait` runs
         self.busy_until = 0.0  # monotonic time before which no idle worker starts again after a busy refusal
         self.attempts = 0
         self.quiet = {}
@@ -366,7 +369,9 @@ class Burner:
         rundir = lines[0]  # followed by `  started parallel: ...`, `  note: ...` and `  next: ...` lines
         if not os.path.isdir(rundir):
             return self.failed(worker, 'run %s printed no run directory: %s' % (name, one_line(out)), 'no run directory')
+        self.inflight[worker] = (name, rundir)
         rc, out, err = delegate(self.binary, ['wait', rundir, '--timeout', str(WAIT_SECONDS)], WAIT_SECONDS + 120)
+        self.inflight.pop(worker, None)  # an error before this leaves it for log_inflight
         if rc == 124:
             return self.failed(worker, 'run %s still running after %d minutes: %s' % (name, WAIT_SECONDS // 60, rundir),
                                'still running')
@@ -390,6 +395,12 @@ class Burner:
         append(os.path.join(self.state, 'lapse-burner-results.log'), '%s | %s | %s' % (stamp(), name, result))
         return OK
 
+    def log_inflight(self, why):
+        """One log line for each run still being waited for when the burner ends: delegate's own supervisor, in its own
+        session, finishes it and the review lands in the run directory, but no result line would name it."""
+        for worker, (name, rundir) in sorted(self.inflight.items()):
+            note(self.state, 'w%d run %s was still running when the burner ended (%s): %s' % (worker, name, why, rundir))
+
     def work(self, worker):
         try:
             while True:
@@ -406,6 +417,7 @@ class Burner:
             self.stop.set()
             try:
                 note(self.state, 'error: %s: %s' % (type(err).__name__, one_line(err)))
+                self.log_inflight('error')
             except Exception:  # noqa: BLE001
                 print('delegate-lapse-burner: %s' % one_line(err), file=sys.stderr)
 
@@ -435,10 +447,25 @@ def run():
             return
         burner = Burner(state, binary, files, len(held))
         threads = [threading.Thread(target=burner.work, args=(number,)) for number, _ in held]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
+
+        def terminated(signum, frame):  # launchd stopping the job: say what is still running, then go (flocks are released)
+            try:
+                burner.log_inflight('signal %d' % signum)
+            finally:
+                os._exit(0)
+
+        try:
+            previous = signal.signal(signal.SIGTERM, terminated)
+        except ValueError:  # not the main thread: no handler
+            previous = None
+        try:
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        finally:
+            if previous is not None:
+                signal.signal(signal.SIGTERM, previous)
     finally:
         for _, fd in held:
             os.close(fd)

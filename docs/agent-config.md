@@ -291,8 +291,9 @@ the process runs, so the interval only restarts workers that died.
   ignored).
 - Results stay in delegate's run directory. `~/.local/state/delegate/lapse-burner-results.log` gets one line
   `DATE | prompt | result path` per review; `lapse-burner.log` gets one line per refusal or failure, at most one per worker
-  per 10 minutes for the same reason. Each is trimmed past about 100 KB. The script always exits 0 so launchd does not
-  respawn-loop.
+  per 10 minutes for the same reason; a run still being waited for when launchd stops the job (SIGTERM) or a worker dies
+  of an error gets one line naming its run directory. Each is trimmed past about 100 KB. The script always exits 0 so
+  launchd does not respawn-loop.
 - Stop it: `launchctl bootout gui/$(id -u)/com.laptop-setup.delegate-lapse-burner` (the next `make apply CHUNK=agents`
   loads it again; to keep it off delete the plist in `~/Library/LaunchAgents`).
 - A prompt file removed from the repository is deleted from `~/.local/share/delegate-lapse-prompts/` by the next apply.
