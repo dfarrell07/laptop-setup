@@ -12,5 +12,5 @@ if [ "$(id -u)" = 0 ]; then
 	exit 2
 fi
 [ -x "$PY" ] || PY=$(command -v python3) || { echo "agent-fleet: python3 is not installed" >&2; exit 1; }
-exec "$PY" -I "$LIBEXEC/agent-fleet.py" --config "$LIBEXEC/settings.json" "$@"
+exec "$PY" -I "$LIBEXEC/agent-fleet.py" "$@"
 {% endraw %}
