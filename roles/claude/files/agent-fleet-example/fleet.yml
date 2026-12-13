@@ -1,0 +1,32 @@
+---
+# agent-fleet spec, version 1 (docs/agent-fleet.md). Copy this folder to agent_fleet_dir, edit it, then:
+#   agent-fleet validate; agent-fleet plan; agent-fleet sign --key ~/.ssh/id_ed25519_sk; agent-fleet apply
+# Placeholders only: machine ids are agent_fleet_machine on each machine (its agent_getty_host by default).
+version: 1
+machines:
+  example-laptop:
+    agents:
+      - name: review
+        pair: claude/personal
+        group: personal
+        dir: ~/src/example-project
+        mode: auto
+        posture: draft-only  # the session drafts; it pushes, posts and merges nothing
+        schedules:
+          - id: daily
+            cron: "30 7 * * 1-5"  # quote cron: a leading * would read as a YAML alias
+            prompts: [prompts/review.md]
+            timeout: 30m
+  example-desktop:
+    partner_dirs: [~/src/partner]
+    agents:
+      - name: health
+        pair: claude/personal2
+        group: personal
+        person: partner
+        dir: ~/src/partner/notes
+        schedules:
+          - id: weekly
+            cron: "0 9 * * sun"
+            prompts: [prompts/review.md]
+            catchup: none
