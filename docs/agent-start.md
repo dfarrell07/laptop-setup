@@ -88,7 +88,8 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
   name S (`--name`) stays the id that `status`, `attach`, `stop` and `reap` take. The title is data: it is stored as
   `title=` in the session's `meta` and passed as one argument, never through a shell string. Claude gets `--name T`
   instead of S, so `/resume` and Remote Control show it; every pair's tmux window is named T, so `attach` and the status
-  line show it for Codex and agy too. `list` has a TITLE column (`-` when none) and `status` shows `title=` (`list` ends a title longer than 28 characters with `...`).
+  line show it for Codex and agy too. `list` has a TITLE column (`-` when none) and `status` shows `title=`
+  (`list` ends a title longer than 28 characters with `...`).
   A peer that addressed a Claude session by its slug must now use its title.
 - **Model:** `--model M` (Claude pairs) starts the session on that model; without it the home's setting applies.
   Sonnet for execution work, Opus where judgment is the work (`docs/agent-config.md` § "Context").
