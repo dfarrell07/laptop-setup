@@ -100,7 +100,10 @@ def evidence_for(chunk, bad, root, key):
             parts.append(f'no complete apply with {label} here yet' if done is None
                          else f"the last apply with {label} did not finish or the commit is unknown (since {done['time'][:10]})")
         else:
-            parts.append(f"changed since the apply with {label} on {done['time'][:10]} ({done['sha'][:7]})"
+            names = chunk.get('shared_files') or []
+            shown = ', '.join(names[:3]) + (f' and {len(names) - 3} more' if len(names) > 3 else '')
+            parts.append(f"{'only shared files changed' + (f' ({shown})' if shown else '') if why == 'shared' else 'changed'}"
+                         f" since the apply with {label} on {done['time'][:10]} ({done['sha'][:7]})"
                          + (' (config.yml)' if why == 'config' else ''))
     return '; '.join(parts)
 

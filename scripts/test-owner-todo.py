@@ -154,6 +154,15 @@ class OwnerTodoTests(unittest.TestCase):
         self.assertEqual(build([chunk('sys_optional', 'DIRTY', root='config', secret='config', checks={'a': 'PASS'},
                                       stamp=DONE)])['items'], [])
 
+    def test_a_chunk_listed_for_a_shared_change_alone_says_so_with_the_file_names(self):
+        row = dict(chunk('desktop', 'UNKNOWN', root='shared', stamp=DONE), shared_files=['common/tasks/x.yml', 'site.yml'])
+        evidence = build([row])['items'][0]['evidence']
+        self.assertIn('only shared files changed (common/tasks/x.yml, site.yml)', evidence)
+        self.assertIn('(bbbbbbb)', evidence)
+        many = dict(row, shared_files=[f'common/{n}.yml' for n in 'abcde'])
+        self.assertIn('(common/a.yml, common/b.yml, common/c.yml and 2 more)', build([many])['items'][0]['evidence'])
+        self.assertNotIn('only shared', build([chunk('desktop', 'UNKNOWN', root='owned', stamp=DONE)])['items'][0]['evidence'])
+
     def test_checks_that_all_came_back_unknown_are_called_out(self):
         row = chunk('sys_mounts', 'UNKNOWN', checks={'a': 'UNKNOWN', 'b': 'UNKNOWN'})
         self.assertFalse(build([row])['checks_ran'])

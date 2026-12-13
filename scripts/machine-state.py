@@ -495,6 +495,14 @@ def common_claims(catalog):
                      if count >= 3 and 2 * count > len(catalog) and path != 'default.config.yml')
 
 
+def shared_files(root, sha, common=frozenset()):
+    """Sorted names of the shared files that changed since a commit (what makes a part 'shared'), tracked ones only."""
+    excluded = chunk_paths({})[len(SHARED_PATHS):]
+    out = git(root, 'diff', '--name-only', '--no-renames', '--no-ext-diff', '--no-textconv', '-z', sha, '--',
+              *SHARED_PATHS, *sorted(common), *excluded, check=False).stdout
+    return sorted(name for name in out.split('\0') if name)
+
+
 def pending_part(root, config_sha, entry, stamp, field, wanted, common=frozenset()):
     """Why the root (or key) part of a chunk still needs the owner, or None when it does not: 'never' (no apply that ran it
     succeeded: none recorded or a later one failed), 'owned' (a file of the chunk changed since), 'config'
@@ -840,6 +848,7 @@ def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick,
         pending = False
         secret_pending = False
         root_why = key_why = None
+        shared_names = []
         checked_at = now
         if name in na:
             state, evidence, command = 'N/A', 'Linux-only chunk', ''
@@ -876,9 +885,14 @@ def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick,
             secret_pending = key_why is not None
             if secret_pending:
                 evidence += '. secret tasks pending (applied with NOKEY=1)'
+            for why, field in ((root_why, 'last_root_success'), (key_why, 'last_key_success')):
+                done = capability_success(stamp, field) if why == 'shared' else None
+                if done:
+                    shared_names = shared_files(root, done['sha'], common)
+                    break
         rows.append(dict(name=name, state=state, evidence=evidence, next=command, checked_at=checked_at,
                          stamp=stamp, checks=checks, inferred=(state == 'APPLIED' and not (stamp and stamp.get('last_success'))), root_pending=pending, secret_pending=secret_pending,
-                         root_why=root_why, key_why=key_why))
+                         root_why=root_why, key_why=key_why, shared_files=shared_names))
     return rows
 
 
