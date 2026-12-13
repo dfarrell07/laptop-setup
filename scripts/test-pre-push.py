@@ -187,7 +187,8 @@ class PrePushTests(unittest.TestCase):
         (self.repo / "vault.yml").write_text("$ANSIBLE_VAULT;1.1;AES256\n6162\n")
         self.git("add", "vault.yml")
         tip = self.commit()
-        self.run_hook([self.update(tip)])
+        result = self.run_hook([self.update(tip)])
+        self.assertEqual(result.returncode, 143, result.stderr)  # killed by TERM: the trap exits 143, never 0
         self.assertEqual(list(scratch.iterdir()), [])
 
     def test_canonical_vault_ciphertext_in_earlier_commit_is_rejected_without_helper(self):
