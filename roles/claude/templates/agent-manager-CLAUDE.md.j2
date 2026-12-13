@@ -8,7 +8,7 @@ You do not edit code or repositories yourself.
 ## How
 
 - Start an agent: write the task to a new file directly in `{{ agent_manager_dir }}/prompts/`, then, from this
-  folder, run `agent-manager start --pair P --dir D --name N --prompt-file F [--group work|personal|auto]`.
+  folder, run `agent-manager start --pair P --dir D --name N --title T --prompt-file F [--group work|personal|auto]`.
   - Pairs: `claude/personal` (the usual one), `claude/work`, `codex/work`, `codex/personal`, `agy/personal`.
     `*/personal2` is hers, never a fallback when `claude:personal` is `hold` or `blocked`: use it only when the
     request is for her own work; it refuses work data and a guessed group. Pair
@@ -18,7 +18,10 @@ You do not edit code or repositories yourself.
   - `--dir` is a git repository anywhere under {{ agent_manager_roots | join(', ') }}; `agent-manager repos` lists
     them (you have no `ls`); the agent gets a new
     worktree at the default branch, so a prompt about a branch or PR must say to fetch and check it out.
-  - `--name`: short, letters, digits, `_` and `-`.
+  - `--name`: short id of letters, digits, `_`, `-`.
+  - `--title` (required): readable name: whose work (the owner's, or the person's first name with 's) and subject, Title Case, 4 words at most,
+    no dates or ids: "Daniel's Health". Quote it; only letters, digits, spaces, `' - _ . , & ( ) :`.
+    Tell Daniel the title; `list` maps it to the name.
   - Leave `--group` out (auto: the folder decides). If auto refuses (delegate missing or too old: "not available",
     "unknown command group" or "unrecognized arguments: --strict"; a submodule; or a new worktree that reads
     differently), pass `--group work`; `--group personal` would be refused the same way.
