@@ -709,6 +709,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-worktree-prep.py' \
 	'.venv/bin/python3 -I scripts/test-vault-path.py' \
 	'.venv/bin/python3 -I scripts/test-vault-lock.py' \
+	'.venv/bin/python3 -I scripts/test-machine-lock.py' \
 	'.venv/bin/python3 -I scripts/test-laptop-migration.py' \
 	'.venv/bin/python3 -I scripts/test-claude-privacy.py' \
 	'.venv/bin/python3 -I scripts/test-agent-tmp.py' \
@@ -750,9 +751,12 @@ test-scripts: .venv
 		$(if $(filter command line,$(origin TEST_LIST)),--list) -- $(TEST_SCRIPTS)
 
 # Local pre-commit gate: lint, syntax-check, check-vars-sync and test-scripts side by side, at the lowest CPU priority
-# so a VM or a desktop on the same machine keeps running smoothly (an idle machine runs it just as fast).
+# so a VM or a desktop on the same machine keeps running smoothly (an idle machine runs it just as fast). Gates from
+# several worktrees queue behind one per-user lock (scripts/machine-lock.py): one gate with every core beats three
+# thrashing. GATE_LOCK=0 skips the lock.
 gate: .venv
-	nice -n 19 $(MAKE) --no-print-directory -j4 --output-sync=target lint syntax-check test-scripts
+	$(if $(filter 0,$(GATE_LOCK)),,.venv/bin/python3 -I scripts/machine-lock.py gate --) \
+		nice -n 19 $(MAKE) --no-print-directory -j4 --output-sync=target lint syntax-check test-scripts
 
 # --output-sync needs GNU make 4: say so while the Makefile is read, before anything runs (with -j or -k too), not
 # "unrecognized option" after the venv is built. macOS ships make 3.81; the dotfiles chunk puts Homebrew's first on PATH.
