@@ -55,8 +55,10 @@ file per item named `<ID>.json` inside it (`<spool>/501/restore-slot.json`):
   ignored.
 - If someone creates `<spool>/<victim uid>` before the victim's first `add`, the victim's `add` refuses (exit 2) with
   "spool/501 is not owned by that account ... refusing to add" and the path, and `list` prints
-  `ignored: spool/501 is not owned by that account` for everyone. The spool's owner removes it (`rm -r`) and the account
-  adds again.
+  `ignored: spool/501 is not owned by that account` for everyone. The spool's owner sets it aside (`mv <spool>/501
+  <spool>/.removed-501`, the command the message prints) and the account adds again. The claude role creates and
+  asserts the provisioning user's own subdirectory (0755) on both systems, check mode included, so that account cannot be
+  squatted.
 - The shared copy of the tool is not inside the spool, so nobody can replace it by creating files there.
 
 The role refuses a spool path that is a symlink, not a directory, or owned by an account other than the provisioning user
@@ -67,10 +69,13 @@ and root, rather than adopt it.
 Any account can write to the spool, so everything read from it is treated as untrusted input to the owner's terminal:
 
 - The account shown for an item is the file's owner (`st_uid`, looked up with `pwd`), never a field in the JSON.
-- Only the subdirectories `<uid>/` are entered, and only when `lstat` shows a real directory (not a symlink) owned by
-  the uid in its name and not writable by group or others; otherwise it is skipped, counted as ignored and reported on one
+- Only the subdirectories `<uid>/` are entered, and only when the directory, opened with `O_NOFOLLOW`, is a real one (not a
+  symlink) owned by the uid in its name and not writable by group or others (checked with `fstat` on the open
+  descriptor); otherwise it is skipped, counted as ignored and reported on one
   line (`ignored: spool/502 is not owned by that account`; also in `list --json` as `notes`). Inside, only
-  `<ID>.json` names owned by the account are considered. Each is opened with `O_NOFOLLOW` and must be a regular file of at
+  `<ID>.json` names owned by the account are considered. All later reads, writes, renames, unlinks and fsyncs go through
+  that descriptor (`dir_fd`), so
+  swapping the directory for a symlink afterwards has no effect. Each file is opened with `O_NOFOLLOW` and must be a regular file of at
   most 4 KiB owned by that account, with valid JSON whose `id` matches the name. Anything else is skipped and counted: the
   reader prints one warning line with the count. As defence in depth, entries sharing an inode are opened once and an
   account is read until 20 valid items, opening at most 100 files. Hardlinks are not special-cased: they can only be
