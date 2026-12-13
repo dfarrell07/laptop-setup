@@ -8,9 +8,11 @@ Every run (launchd StartInterval, 15 minutes by default) does at most one `deleg
    The lock stays held for the whole run, so it is the one burner lock for this machine.
 2. <state>/lapse-burner.next holds an epoch time (a backoff); earlier than that: exit 0, quiet.
 3. Take the next prompt file of ~/.local/share/delegate-lapse-prompts/*.txt (rotation index in lapse-burner.index) and run
-   `delegate run --group auto --kind audit --target claude:personal2 --prompt-file F` (no --write: read-only), then
-   `delegate wait DIR`. delegate itself refuses outside the last hours of the shared account's week and when its 5-hour
-   window is nearly full: that and any other failure write a 15-minute backoff and one line to lapse-burner.log.
+   `delegate run --group personal --kind audit --target claude:personal2 --prompt-file F` (no --write: read-only), then
+   `delegate wait DIR`. (`--group personal`, not auto: launchd starts jobs in /, where auto only guesses and delegate
+   refuses a shared account.) delegate itself refuses outside the last hours of the shared account's week and when its
+   5-hour window is nearly full: that and any other failure write a backoff (15 minutes; 60 for a plain `not started:`
+   that is not about a shared lapse, to spare reads of another person's account) and one line to lapse-burner.log.
 4. A finished review stays in delegate's run dir; one line `DATE | prompt | result path` goes to
    lapse-burner-results.log.
 
@@ -29,6 +31,7 @@ import time
 
 TARGET = 'claude:personal2'
 BACKOFF_SECONDS = 15 * 60
+LONG_BACKOFF_SECONDS = 60 * 60  # refused outside the lapse window: ask again rarely
 RUN_TIMEOUT = 120  # `delegate run` starts in the background and prints the run directory at once
 WAIT_SECONDS = 35 * 60  # delegate caps a run at 30 minutes
 MAX_BYTES = 100_000  # a log is trimmed once it passes this ...
@@ -102,10 +105,20 @@ def note(state, text):
     append(os.path.join(state, 'lapse-burner.log'), '%s %s' % (stamp(), text))
 
 
-def back_off(state):
+def backoff_for(text):
+    """Seconds to wait after a failure with this text: a plain refusal (`not started:` that is neither busy nor a shared
+    lapse reason, such as a full 5-hour window) means the week is not in its lapse window, so ask again in an hour."""
+    if 'busy with another' in text or 'shared lapse' in text:
+        return BACKOFF_SECONDS
+    if 'not started' in text:
+        return LONG_BACKOFF_SECONDS
+    return BACKOFF_SECONDS
+
+
+def back_off(state, text=''):
     path = os.path.join(state, 'lapse-burner.next')
     with open(path, 'w') as handle:
-        handle.write('%d\n' % (time.time() + BACKOFF_SECONDS))
+        handle.write('%d\n' % (time.time() + backoff_for(text)))
     os.chmod(path, 0o600)
 
 
@@ -148,15 +161,15 @@ def burn(state, binary, files):
     index = int(read_number(index_path)) % len(files)
     prompt = files[index]
     name = os.path.splitext(os.path.basename(prompt))[0]
-    rc, out, err = delegate(binary, ['run', '--group', 'auto', '--kind', 'audit', '--target', TARGET,
+    rc, out, err = delegate(binary, ['run', '--group', 'personal', '--kind', 'audit', '--target', TARGET,
                                      '--prompt-file', prompt], RUN_TIMEOUT)
     lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
     if rc != 0 or not lines:
         why = one_line(err or out) or ('exit %s' % rc)
         note(state, 'run %s refused or failed (%s): %s' % (name, 'timeout' if rc is None else 'rc=%s' % rc, why))
-        back_off(state)  # a refusal leaves the index alone: the same prompt is next
+        back_off(state, '%s %s' % (err, out))  # a refusal leaves the index alone: the same prompt is next
         return
-    rundir = lines[-1]
+    rundir = lines[0]  # followed by `  started parallel: ...`, `  note: ...` and `  next: ...` lines
     with open(index_path, 'w') as handle:
         handle.write('%d\n' % ((index + 1) % len(files)))
     if not os.path.isdir(rundir):
@@ -171,15 +184,19 @@ def burn(state, binary, files):
     result = None
     failure = None
     for line in out.splitlines():
-        line = line.strip()
-        match = re.match(r'(/\S+\.md)(?:\s|$)', line)
-        if match and result is None and not line.startswith('FAIL'):
-            result = match.group(1)
-        elif line.startswith('FAIL') and failure is None:
-            failure = line
+        # delegate wait prints `<i> <target> ok  <path>.md <N>B <verdict>` or `<i> <target> FAIL ...` per target
+        match = re.match(r'\d+\s+\S+\s+(ok\s+)?(.*)$', line.strip())
+        if not match:
+            continue
+        found = re.search(r'(/\S+\.md)\s+\d+B\b', match.group(2))
+        if match.group(1) and found and result is None:
+            result = found.group(1)
+        elif match.group(2).startswith('FAIL') and failure is None:
+            failure = line.strip()
     if failure or not result or rc != 0:
-        note(state, 'run %s %s' % (name, one_line(failure or err or out or 'rc=%s' % rc)))
-        back_off(state)
+        reason = failure or err or out or 'rc=%s' % rc
+        note(state, 'run %s %s' % (name, one_line(reason)))
+        back_off(state, reason)
         return
     append(os.path.join(state, 'lapse-burner-results.log'), '%s | %s | %s' % (stamp(), name, result))
 

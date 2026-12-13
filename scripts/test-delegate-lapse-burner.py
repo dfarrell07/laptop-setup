@@ -28,10 +28,32 @@ DEFAULTS = yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())
 HEADER = ('Read-only review. Do not modify files. Write findings as a numbered list rated blocking/minor/note, with '
           'file:line, under one page; if you find nothing, say so.')
 
+# The formats are the real ones (delegate-cli: cmd_run's closing prints, report()): the run directory first, then
+# `  started ...`, `  note:` and `  next:` lines; per target `<i> <target:<17> then `ok  <path> <N>B <verdict>` or
+# `FAIL <target>: <why>`.
+TARGET = 'claude:personal2'
+
+
+def run_out(rundir, notes=('a note',)):
+    return (f'{rundir}\n  started parallel: 1 {TARGET}; working in /\n' + ''.join(f'  note: {n}\n' for n in notes)
+            + f'  next: delegate wait {rundir}\n')
+
+
+def ok_line(rundir, verdict='VERDICT: nothing blocking'):
+    return f'1 {TARGET:<17} ok  {rundir}/1.md 1234B {verdict}\n'
+
+
+def fail_line(why):
+    return f'1 {TARGET:<17} FAIL {TARGET}: {why}\n'
+
+
 FAKE = """#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_LOG"
 case "$1" in
   run)
+    case "$*" in *"--group personal "*) ;; *)
+      echo "delegate: --group auto in $(pwd): not a confirmed group" >&2; exit 1 ;; esac
+    [ -n "$FAKE_CWD_LOG" ] && pwd >> "$FAKE_CWD_LOG"
     [ -n "$FAKE_RUN_ERR" ] && printf '%s\\n' "$FAKE_RUN_ERR" >&2
     printf '%s' "$FAKE_RUN_OUT"
     exit "${FAKE_RUN_RC:-0}" ;;
@@ -63,16 +85,16 @@ class Env:
         for i in range(prompts):
             (self.prompt_dir / f'0{i + 1}-name{i + 1}.txt').write_text(f'prompt {i + 1}\n')
 
-    def run(self, **env):
-        values = {'FAKE_LOG': str(self.calls), 'FAKE_RUN_OUT': f'{self.rundir}\n',
-                  'FAKE_WAIT_OUT': f'{self.rundir}/1.md 1234B ok\n'}
+    def run(self, cwd='/', **env):  # launchd starts jobs in /
+        values = {'FAKE_LOG': str(self.calls), 'FAKE_RUN_OUT': run_out(self.rundir),
+                  'FAKE_WAIT_OUT': ok_line(self.rundir)}
         values.update(env)
         full = {k: v for k, v in os.environ.items() if not k.startswith(('LAPSE_BURNER', 'FAKE_'))}
         full.update(HOME=str(self.home), PATH='/usr/bin:/bin', LAPSE_BURNER_DELEGATE=str(self.fake),
                     LAPSE_BURNER_STATE=str(self.state))
         full.update(values)
         return subprocess.run([sys.executable, '-I', str(SCRIPT)], env=full, capture_output=True, text=True,
-                              timeout=60)
+                              timeout=60, cwd=cwd)
 
     def calls_made(self):
         return self.calls.read_text().splitlines() if self.calls.exists() else []
@@ -97,7 +119,7 @@ class BurnerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout + result.stderr, '')
         run, wait = self.env.calls_made()
-        self.assertEqual(run, f'run --group auto --kind audit --target claude:personal2 '
+        self.assertEqual(run, f'run --group personal --kind audit --target claude:personal2 '
                               f'--prompt-file {self.env.prompt_dir}/01-name1.txt')
         self.assertNotIn('--write', run)
         self.assertNotIn('--in-place', run)
@@ -119,10 +141,11 @@ class BurnerTests(unittest.TestCase):
         self.assertEqual(len([c for c in self.env.calls_made() if c.startswith('run ')]), 1)
 
     def test_refusal_writes_a_backoff_and_exits_quietly(self):
-        why = 'FAIL claude:personal2: not started: shared lapse: 5h 96% used, keeping 5% left\n'
+        why = fail_line('not started: shared lapse: 5h 96% used, keeping 5% left')
         for name, kwargs in [('wait refusal', dict(FAKE_WAIT_OUT=why, FAKE_WAIT_RC='1')),
-                             ('busy', dict(FAKE_WAIT_OUT='FAIL claude:personal2: busy with another delegated run '
-                                                         '(run again for another account)\n', FAKE_WAIT_RC='1')),
+                             ('busy', dict(FAKE_WAIT_OUT=fail_line('busy with another delegated run '
+                                                                          '(run again for another account)'),
+                                          FAKE_WAIT_RC='1')),
                              ('run refused', dict(FAKE_RUN_RC='1', FAKE_RUN_OUT='',
                                                   FAKE_RUN_ERR='delegate: claude:personal2 not started: busy with '
                                                                'another delegated run'))]:
@@ -138,11 +161,68 @@ class BurnerTests(unittest.TestCase):
                 self.assertRegex(line, r'^\d{4}-\d\d-\d\dT')
                 self.assertEqual(self.env.read('lapse-burner-results.log'), '')
 
+    def test_a_plain_refusal_outside_the_lapse_window_backs_off_an_hour(self):
+        plain = 'not started: its week is not near the reset'
+        for name, kwargs in [('wait', dict(FAKE_WAIT_OUT=fail_line(plain), FAKE_WAIT_RC='1')),
+                             ('run', dict(FAKE_RUN_RC='1', FAKE_RUN_OUT='', FAKE_RUN_ERR=f'delegate: {TARGET} {plain}'))]:
+            with self.subTest(name):
+                shutil.rmtree(self.env.state, ignore_errors=True)
+                before = time.time()
+                self.assertEqual(self.env.run(**kwargs).returncode, 0)
+                self.assertAlmostEqual(self.env.next_at() - before, 60 * 60, delta=30)
+        for name, why in [('full window', 'not started: shared lapse: 5h 96% used, keeping 5% left'),
+                          ('busy', 'busy with another delegated run (run again for another account)'),
+                          ('other failure', 'exit 1')]:
+            with self.subTest(name):
+                shutil.rmtree(self.env.state, ignore_errors=True)
+                before = time.time()
+                self.env.run(FAKE_WAIT_OUT=fail_line(why), FAKE_WAIT_RC='1')
+                self.assertAlmostEqual(self.env.next_at() - before, 15 * 60, delta=30)
+
+    def test_run_is_started_from_root_with_an_explicit_personal_group(self):
+        cwd_log = self.env.tmp.name + '/cwd'
+        self.env.run(cwd='/', FAKE_CWD_LOG=cwd_log)
+        self.assertEqual(Path(cwd_log).read_text(), '/\n')
+        self.assertEqual(len(self.env.read('lapse-burner-results.log').splitlines()), 1)  # the fake refuses --group auto
+
+    def test_run_directory_is_the_first_line_of_the_real_run_output(self):
+        out = run_out(self.env.rundir, notes=('first note', 'second note'))
+        self.assertEqual(out.splitlines()[0], str(self.env.rundir))
+        self.assertGreater(len(out.splitlines()), 3)
+        self.env.run(FAKE_RUN_OUT=out)
+        self.assertEqual(self.env.calls_made()[1], f'wait {self.env.rundir} --timeout 2100')
+        self.assertEqual(self.env.read('lapse-burner.log'), '')
+
+    def test_wait_lines_in_the_real_format_are_read(self):
+        rundir = self.env.rundir
+        cases = [('ok', ok_line(rundir), f'{rundir}/1.md'),
+                 ('ok with a moved hint', ok_line(rundir).rstrip() + ' (after claude:personal)\n', f'{rundir}/1.md'),
+                 ('verdict that says FAIL', ok_line(rundir, 'VERDICT: FAIL in 3 places'), f'{rundir}/1.md'),
+                 ('verdict that names another md', ok_line(rundir, 'VERDICT: see /x/y.md 5B'), f'{rundir}/1.md'),
+                 ('no VERDICT line', ok_line(rundir, 'no VERDICT line'), f'{rundir}/1.md')]
+        for name, wait_out, expected in cases:
+            with self.subTest(name):
+                shutil.rmtree(self.env.state, ignore_errors=True)
+                self.env.run(FAKE_WAIT_OUT=wait_out)
+                (line,) = self.env.read('lapse-burner-results.log').splitlines()
+                self.assertTrue(line.endswith(f'| 01-name1 | {expected}'), line)
+                self.assertFalse((self.env.state / 'lapse-burner.next').exists())
+        failures = [('FAIL after the target', fail_line('exit 1')), ('killed', f'1 {TARGET:<17} FAIL: the run was killed\n'),
+                    ('running', f'1 {TARGET:<17} running 3m\n'),
+                    ('only a question', fail_line(f'no answer, only a question ({rundir}/1.md)'))]
+        for name, wait_out in failures:
+            with self.subTest(name):
+                shutil.rmtree(self.env.state, ignore_errors=True)
+                self.env.run(FAKE_WAIT_OUT=wait_out, FAKE_WAIT_RC='1')
+                self.assertEqual(self.env.read('lapse-burner-results.log'), '')
+                self.assertEqual(len(self.env.read('lapse-burner.log').splitlines()), 1)
+                self.assertGreater(self.env.next_at(), time.time())
+
     def test_a_refused_start_does_not_advance_the_rotation_but_a_started_run_does(self):
         self.env.run(FAKE_RUN_RC='1', FAKE_RUN_OUT='', FAKE_RUN_ERR='not started: busy')
         self.assertEqual(self.env.index(), 0)
         (self.env.state / 'lapse-burner.next').unlink()  # the refusal's backoff
-        self.env.run(FAKE_WAIT_OUT='FAIL claude:personal2: not started: shared lapse: keeping 5% left\n',
+        self.env.run(FAKE_WAIT_OUT=fail_line('not started: shared lapse: keeping 5% left'),
                      FAKE_WAIT_RC='1')  # wait refused a started run: the prompt counts as tried
         self.assertEqual(self.env.index(), 1)
 
@@ -150,7 +230,7 @@ class BurnerTests(unittest.TestCase):
         cases = [('run exit 3', dict(FAKE_RUN_RC='3', FAKE_RUN_OUT='', FAKE_RUN_ERR='no usable target')),
                  ('no run dir', dict(FAKE_RUN_OUT='')),
                  ('dir missing', dict(FAKE_RUN_OUT='/nonexistent/run\n')),
-                 ('wait failed', dict(FAKE_WAIT_OUT='FAIL claude:personal2: exit 1\n', FAKE_WAIT_RC='1')),
+                 ('wait failed', dict(FAKE_WAIT_OUT=fail_line('exit 1'), FAKE_WAIT_RC='1')),
                  ('still running', dict(FAKE_WAIT_OUT='still running: delegate wait x\n', FAKE_WAIT_RC='124')),
                  ('no result path', dict(FAKE_WAIT_OUT='done\n'))]
         for name, kwargs in cases:
@@ -242,8 +322,8 @@ class BurnerTests(unittest.TestCase):
                 full = {k: v for k, v in os.environ.items() if not k.startswith(('LAPSE_BURNER', 'FAKE_'))}
                 full.update(HOME=str(self.env.home), LAPSE_BURNER_STATE=str(self.env.state),
                             PATH='/usr/bin:/bin' + (f':{directory}' if where == 'path' else ''),
-                            FAKE_LOG=str(self.env.calls), FAKE_RUN_OUT=f'{self.env.rundir}\n',
-                            FAKE_WAIT_OUT=f'{self.env.rundir}/1.md 1B ok\n')
+                            FAKE_LOG=str(self.env.calls), FAKE_RUN_OUT=run_out(self.env.rundir),
+                            FAKE_WAIT_OUT=ok_line(self.env.rundir))
                 result = subprocess.run([sys.executable, '-I', str(SCRIPT)], env=full, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(len(self.env.calls_made()), 2)
@@ -382,7 +462,7 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(block['when'], 'is_macos')
         self.assertNotIn('tags', block)
         deployed = [t['name'] for t in block['block']]
-        self.assertEqual(len(deployed), 5)
+        self.assertEqual(len(deployed), 7)
         self.assertEqual(task_named('Deploy delegate-lapse-burner (macOS)')['ansible.builtin.copy'],
                          {'src': 'delegate-lapse-burner.py', 'mode': '0755',
                           'dest': "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-lapse-burner"})
@@ -391,6 +471,14 @@ class WiringTests(unittest.TestCase):
         self.assertTrue(prompts['dest'].endswith('/.local/share/delegate-lapse-prompts/'))
         top = [k for t in tasks for k in t if k.startswith('ansible.builtin.') and t.get('when') != 'is_macos']
         self.assertEqual(top, ['ansible.builtin.assert'])  # nothing else outside the macOS block: Linux gets nothing
+
+    def test_prompts_removed_from_the_role_are_removed_from_the_mac(self):
+        find = task_named('Find deployed lapse burner prompts (macOS)')['ansible.builtin.find']
+        self.assertTrue(find['paths'].endswith('/.local/share/delegate-lapse-prompts'))
+        self.assertEqual(find['patterns'], '*.txt')
+        drop = task_named('Remove lapse burner prompts no longer in the role (macOS)')
+        self.assertEqual(drop['ansible.builtin.file']['state'], 'absent')
+        self.assertIn("fileglob', role_path ~ '/files/lapse-prompts/*.txt'", ' '.join(drop['when'].split()))
 
     def test_interval_default_and_guard(self):
         self.assertEqual(DEFAULTS['_claude_lapse_burner_minutes'], 15)

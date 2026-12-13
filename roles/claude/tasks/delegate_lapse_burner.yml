@@ -29,6 +29,23 @@
         mode: "0644"
         directory_mode: "0755"
 
+    - name: Find deployed lapse burner prompts (macOS)
+      ansible.builtin.find:
+        paths: "{{ ansible_facts['user_dir'] }}/.local/share/delegate-lapse-prompts"
+        patterns: "*.txt"
+      register: _claude_lapse_burner_deployed
+
+    - name: Remove lapse burner prompts no longer in the role (macOS)
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ _claude_lapse_burner_deployed.files }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+      when: >-
+        item.path | basename not in
+        (query('ansible.builtin.fileglob', role_path ~ '/files/lapse-prompts/*.txt') | map('basename') | list)
+
     - name: Ensure the LaunchAgents directory exists for the lapse burner (macOS)
       ansible.builtin.file:
         path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents"
