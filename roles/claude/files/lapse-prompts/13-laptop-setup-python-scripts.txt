@@ -1,0 +1,8 @@
+Read-only review. Do not modify files. Write findings as a numbered list rated blocking/minor/note, with file:line, under one page; if you find nothing, say so.
+
+Target: error handling and robustness of the Python scripts under `scripts/` and `roles/*/files/` of github.com/dfarrell07/laptop-setup.
+
+1. Find a checkout with `git -C ~/src/dfarrell07/laptop-setup rev-parse --show-toplevel` (or look for laptop-setup under ~/src). If there is none, clone it read-only with `git clone --depth 1 https://github.com/dfarrell07/laptop-setup.git "$TMPDIR/laptop-setup"`. Never change a checkout's branch, index or working tree.
+2. Pick two non-test Python scripts (prefer the ones changed most recently: `git log --since=30.days --name-only -- scripts roles/*/files '*.py'`) and read them in full.
+3. Look for unhandled exceptions on bad or missing input, subprocess calls without a timeout or with `shell=True`, files written non-atomically or with loose modes, temp files left behind, race conditions between check and use, locale or macOS-versus-Linux differences, and secrets that could reach a log or a traceback.
+4. Do not run the scripts against real home directories, and do not write outside $TMPDIR.

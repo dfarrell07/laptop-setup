@@ -232,6 +232,33 @@ see the pace over days: `~/.local/bin/delegate-budget-log`, every 3 hours (`_cla
 - `make smoke-test` reports `delegate-budget-log`: WARN when the runner is missing or the timer or LaunchAgent is not
   active. Tests: `scripts/test-delegate-budget-log.py` (a fake `delegate` on `PATH`).
 
+## Delegate lapse burner
+
+macOS only (the agents chunk deploys nothing of it on Linux). When delegate reports a "shared lapse" on the shared Claude
+account `claude:personal2` (quota that resets unused), `~/.local/bin/delegate-lapse-burner` spends it on one read-only review
+per run, with no agent session involved. The LaunchAgent `com.laptop-setup.delegate-lapse-burner` starts it every 15
+minutes (`_claude_lapse_burner_minutes`; `roles/claude/tasks/delegate_lapse_burner.yml`).
+
+- Each start takes an exclusive non-blocking flock on `~/.local/state/delegate/lapse-burner.lock` and exits quietly when it is
+  held. The lock stays held for the whole run, so it is the single burner lock: a manual loop must use the same path, and an
+  agent session must not start a second loop while it is held.
+- `~/.local/state/delegate/lapse-burner.next` holds an epoch time: until then every start exits quietly. A refusal
+  (`not started: ...`, busy, or a shared lapse whose 5-hour window is full, "keeping 5% left") or any other failure writes
+  now plus 15 minutes there. Outside the last 36 hours before the week reset delegate itself refuses; the script has no
+  schedule check.
+- The run is `delegate run --group auto --kind audit --target claude:personal2 --prompt-file F` (read-only) and
+  `delegate wait` (up to 35 minutes). F is the next of the `*.txt` files in `~/.local/share/delegate-lapse-prompts/`
+  (`roles/claude/files/lapse-prompts/`: reviews of open PRs, recent merges, test gaps, doc drift, security claims,
+  scripts and roles of laptop-setup and claude-skills); the index is `lapse-burner.index`, it wraps, and a refusal does
+  not advance it.
+- Results stay in delegate's run directory. `~/.local/state/delegate/lapse-burner-results.log` gets one line
+  `DATE | prompt | result path` per review, `lapse-burner.log` one line per refusal or failure; each is trimmed past
+  about 100 KB. The script always exits 0 so launchd does not respawn-loop.
+- Stop it: `launchctl bootout gui/$(id -u)/com.laptop-setup.delegate-lapse-burner` (the next `make apply CHUNK=agents`
+  loads it again; to keep it off delete the plist in `~/Library/LaunchAgents`).
+- Tests: `scripts/test-delegate-lapse-burner.py` (a fake delegate through `LAPSE_BURNER_DELEGATE`, a temporary state
+  directory through `LAPSE_BURNER_STATE`).
+
 ## `--plugin-dir .`: what it added
 
 Scan of 366 Git checkouts and the session directories in use (November 2026), repeated independently by a

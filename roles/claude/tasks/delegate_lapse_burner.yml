@@ -1,0 +1,50 @@
+---
+# roles/claude/tasks/delegate_lapse_burner.yml
+# macOS-only recurring read-only review that spends a shared Claude account's lapsing quota (defaults:
+# _claude_lapse_burner_minutes; docs/agent-config.md § "Delegate lapse burner"). delegate-lapse-burner runs from a
+# LaunchAgent, takes ~/.local/state/delegate/lapse-burner.lock and does at most one `delegate run` per start; delegate
+# itself refuses outside a lapse. Nothing is deployed on Linux.
+
+# Untagged on purpose (like the role's other input guards): the number goes into a plist.
+- name: Assert the delegate lapse burner interval is whole minutes
+  ansible.builtin.assert:
+    that:
+      - _claude_lapse_burner_minutes | string is match('^([5-9]|[1-9][0-9]|1[0-1][0-9]|120)\Z')
+    fail_msg: >-
+      _claude_lapse_burner_minutes ({{ _claude_lapse_burner_minutes }}) must be a whole number of minutes, 5 to 120.
+
+- name: Run the delegate lapse burner (macOS)
+  when: is_macos
+  block:
+    - name: Deploy delegate-lapse-burner (macOS)
+      ansible.builtin.copy:
+        src: delegate-lapse-burner.py
+        dest: "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-lapse-burner"
+        mode: "0755"
+
+    - name: Deploy the lapse burner prompts (macOS)
+      ansible.builtin.copy:
+        src: lapse-prompts/
+        dest: "{{ ansible_facts['user_dir'] }}/.local/share/delegate-lapse-prompts/"
+        mode: "0644"
+        directory_mode: "0755"
+
+    - name: Ensure the LaunchAgents directory exists for the lapse burner (macOS)
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents"
+        state: directory
+        mode: "0755"
+
+    - name: Deploy the delegate lapse burner LaunchAgent (macOS)
+      ansible.builtin.template:
+        src: delegate-lapse-burner.plist.j2
+        dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-lapse-burner.plist"
+        mode: "0644"
+      register: _claude_lapse_burner_plist
+
+    - name: Load the delegate lapse burner LaunchAgent (macOS)
+      ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
+      vars:
+        _launchd_agent_label: com.laptop-setup.delegate-lapse-burner
+        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-lapse-burner.plist"
+        _launchd_agent_changed: "{{ _claude_lapse_burner_plist is changed }}"

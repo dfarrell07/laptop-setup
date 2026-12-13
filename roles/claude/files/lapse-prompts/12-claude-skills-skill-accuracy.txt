@@ -1,0 +1,8 @@
+Read-only review. Do not modify files. Write findings as a numbered list rated blocking/minor/note, with file:line, under one page; if you find nothing, say so.
+
+Target: SKILL.md accuracy in github.com/dfarrell07/claude-skills.
+
+1. Find a checkout with `git -C ~/src/dfarrell07/claude-skills rev-parse --show-toplevel` (or look for claude-skills under ~/src). If there is none, clone it read-only with `git clone --depth 1 https://github.com/dfarrell07/claude-skills.git "$TMPDIR/claude-skills"`. Never change a checkout's branch, index or working tree.
+2. Pick two skills under `skills/` (prefer the ones whose scripts changed most recently: `git log --since=30.days --name-only -- skills`). Compare each SKILL.md and its references with the scripts it names: flags, subcommands, exit codes, file paths, environment variables, and output formats.
+3. Report instructions a model following SKILL.md would get wrong because the script changed, flags that do not exist, and behaviour the script has that SKILL.md never mentions but a caller needs. Also check that the frontmatter `description` says when to use the skill and when not to.
+4. Do not run anything that needs sudo or a hardware key, call a paid or metered model, or write outside $TMPDIR.

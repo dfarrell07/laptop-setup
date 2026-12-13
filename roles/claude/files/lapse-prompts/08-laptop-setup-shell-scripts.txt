@@ -1,0 +1,8 @@
+Read-only review. Do not modify files. Write findings as a numbered list rated blocking/minor/note, with file:line, under one page; if you find nothing, say so.
+
+Target: shellcheck-level and portability issues in the `scripts/*.sh` of github.com/dfarrell07/laptop-setup.
+
+1. Find a checkout with `git -C ~/src/dfarrell07/laptop-setup rev-parse --show-toplevel` (or look for laptop-setup under ~/src). If there is none, clone it read-only with `git clone --depth 1 https://github.com/dfarrell07/laptop-setup.git "$TMPDIR/laptop-setup"`. Never change a checkout's branch, index or working tree.
+2. Pick two scripts under `scripts/` (prefer those changed most recently: `git log --since=30.days --name-only -- 'scripts/*.sh'`). If `shellcheck` is installed run `shellcheck -x` on them; either way read them.
+3. Look for unquoted expansions, `set -e` traps (a command in a condition or `||` list), pipelines hiding failures, temp files without cleanup, unsafe use of `rm`, bashisms under a `sh` shebang, GNU-only flags that break on macOS (sed -i, readlink -f, date -d, stat -c), and secrets that could reach a log or `set -x`.
+4. Do not run the scripts, and do not write outside $TMPDIR.

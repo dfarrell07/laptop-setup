@@ -259,7 +259,9 @@ open until you are done. To undo:
   `systemctl --user disable --now delegate-budget-log.timer`, delete
   `~/.config/systemd/user/delegate-budget-log.{service,timer}`, `~/.local/bin/delegate-budget-log` and
   the whole `~/.local/state/delegate` directory, lock file included (macOS: `launchctl bootout gui/$(id -u)/com.laptop-setup.delegate-budget-log` and
-  delete its plist in `~/Library/LaunchAgents`). Jira:
+  delete its plist in `~/Library/LaunchAgents`). Delegate lapse burner (macOS, docs/agent-config.md § "Delegate lapse burner"):
+  `launchctl bootout gui/$(id -u)/com.laptop-setup.delegate-lapse-burner`, delete its plist, `~/.local/bin/delegate-lapse-burner` and
+  `~/.local/share/delegate-lapse-prompts`. Jira:
   `acli jira auth logout` and delete `~/.config/laptop-setup/acli-token.sha256` and `acli-token-configured` there. If `claude_queue_enabled` was on:
   `systemctl --user disable --now claude-queue.timer`, delete
   `~/.config/systemd/user/claude-queue.{service,timer}` and `~/.local/bin/claude-queue-poller.sh`, `systemctl --user daemon-reload`, and
