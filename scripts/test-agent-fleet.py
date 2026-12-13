@@ -827,6 +827,80 @@ class ParentFolders(FleetBase):
         with mock.patch.object(os, 'getcwd', return_value=str(self.home / '.config')):
             self.assertEqual(self.cli('validate', '--syntax-only', '--spec', 'fleet')[0], 0)
 
+    def test_a_trailing_slash_or_dot_never_lets_the_last_component_be_a_link(self):
+        # the kernel follows a link named with a trailing /, // or /. even under O_NOFOLLOW
+        (self.tmp / 'away').mkdir(mode=0o755)
+        (self.tmp / 'away').chmod(0o755)
+        shutil.copytree(self.spec, self.tmp / 'away/fleet')
+        (self.home / 'sl').symlink_to(self.tmp / 'away/fleet')
+        (self.home / 'pl').symlink_to(self.tmp / 'away')
+        for tail in ('/', '//', '/.', '/./'):
+            with self.subTest(tail=tail):
+                with self.assertRaises(FLEET.FleetError):
+                    FLEET.load_spec(str(self.home / 'sl') + tail)
+                with self.assertRaises(FLEET.FleetError):
+                    FLEET.private_dir(str(self.home / 'pl') + tail)
+                self.assertEqual(stat.S_IMODE((self.tmp / 'away').stat().st_mode), 0o755)
+                code, out, err = self.cli('validate', '--syntax-only', '--spec', str(self.home / 'sl') + tail)
+                self.assertEqual(code, 1, out + err)
+                self.assertIn('symbolic link', out + err)
+        for path in (str(self.home) + '//x', str(self.home) + '/./x', str(self.home) + '/x/', str(self.home) + '/x/.'):
+            with self.subTest(path=path):
+                self.assertIn('is not a plain path', self.refusal(FLEET, path) or '')
+        # on the command line a real folder named with a trailing / or /. is still that folder
+        for tail in ('/', '/.'):
+            self.assertEqual(self.cli('validate', '--syntax-only', '--spec', str(self.spec) + tail)[0], 0)
+
+    def test_a_user_missing_from_the_password_database_is_an_error_status_json_reports(self):
+        ANCHOR['path'] = None
+        with mock.patch('pwd.getpwuid', side_effect=KeyError('getpwuid(): uid not found')):
+            with self.assertRaises(FLEET.FleetError) as caught:
+                FLEET.home_anchors()
+            self.assertIn('uid %d' % os.geteuid(), str(caught.exception))
+            code, out, err = self.cli('status', '--json')
+        self.assertEqual(code, 1, out + err)
+        self.assertIn('uid %d' % os.geteuid(), json.loads(out)['errors'][0])
+
+    def test_an_empty_or_relative_home_gives_no_anchor(self):
+        for home in ('', 'rel/home'):
+            with self.subTest(home=home), self.passwd_home(home), \
+                    mock.patch('os.getcwd', return_value=str(self.home)):
+                self.assertEqual(FLEET.home_anchors(), set())
+
+    def test_a_link_outside_home_belongs_to_root_or_this_user(self):
+        # a link another user left in a sticky folder, pointing at a folder of this user's
+        (self.tmp / 'sticky').mkdir()
+        (self.tmp / 'sticky').chmod(0o1777)
+        self.addCleanup((self.tmp / 'sticky').chmod, 0o700)
+        (self.tmp / 'outside').mkdir(mode=0o700)
+        link = self.tmp / 'sticky/l'
+        link.symlink_to(self.tmp / 'outside')
+        self.assertIsNone(self.refusal(FLEET, link / 'x'))
+        real_lstat = os.lstat
+
+        def lstat(path, *args, **kwargs):
+            info = real_lstat(path, *args, **kwargs)
+            if os.fspath(path) == str(link):
+                return types.SimpleNamespace(st_mode=info.st_mode, st_uid=os.geteuid() + 1)
+            return info
+        with mock.patch('os.lstat', side_effect=lstat):
+            self.assertIn('%s belongs to uid %d, neither root nor you' % (link, os.geteuid() + 1),
+                          self.refusal(FLEET, link / 'x') or '')
+            self.assertIsNone(self.refusal(mutate("raise FleetError('%s: %s belongs to uid %d, neither root nor you'"),
+                                           link / 'x'))
+        # this user's link to a folder of another user's: the walk of its real path refuses it
+        real_target = str(self.tmp / 'outside')
+
+        def lstat_target(path, *args, **kwargs):
+            info = real_lstat(path, *args, **kwargs)
+            if os.fspath(path) == real_target:
+                return types.SimpleNamespace(st_mode=info.st_mode, st_uid=os.geteuid() + 1)
+            return info
+        with mock.patch('os.lstat', side_effect=lstat_target):
+            self.assertIn('folder %s on the way belongs to uid' % real_target, self.refusal(FLEET, link / 'x') or '')
+            self.assertIsNone(self.refusal(mutate("raise FleetError('%s: folder %s on the way belongs to uid"),
+                                           link / 'x'))
+
     def test_a_home_of_slash_judges_every_folder_as_the_systems(self):
         with self.passwd_home('/'):
             self.assertEqual(FLEET.home_anchors(), set())
@@ -845,7 +919,8 @@ class ParentFolders(FleetBase):
         with mock.patch('os.geteuid', return_value=other):
             why = self.refusal(FLEET, outside / 'x')
             self.assertIn('neither root nor you', why or '')
-            self.assertIsNone(self.refusal(mutate("raise FleetError('%s: folder %s on the way belongs to uid"),
+            self.assertIsNone(self.refusal(mutate("raise FleetError('%s: folder %s on the way belongs to uid",
+                                                  "raise FleetError('%s: %s belongs to uid %d, neither root nor you'"),
                                            outside / 'x'))
 
     def test_private_dir_checks_each_folder_before_it_makes_anything(self):

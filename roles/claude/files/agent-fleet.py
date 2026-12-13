@@ -159,9 +159,17 @@ _HOME = {'path': None}  # tests point check_parents at a temporary home here; el
 
 def home_anchors():
     """The effective user's home folder as the password database spells it and as its real path (Silverblue /home and
-    macOS /var are links), never $HOME, which the caller sets. A home of / gives none: every folder is then the system's."""
-    home = _HOME['path'] or pwd.getpwuid(os.geteuid()).pw_dir
+    macOS /var are links), never $HOME, which the caller sets. A home of /, or one that is empty or relative (realpath
+    would take it from the working folder), gives none: every folder is then the system's."""
+    home = _HOME['path']
+    if home is None:
+        try:
+            home = pwd.getpwuid(os.geteuid()).pw_dir
+        except KeyError:
+            raise FleetError('uid %d has no entry in the password database: cannot tell its home folder' % os.geteuid())
     anchors = set()
+    if not home.startswith('/'):
+        return anchors
     for spelling in (home, os.path.realpath(home)):
         parts = [p for p in spelling.split('/') if p not in ('', '.')]
         if spelling.startswith('/') and parts and '..' not in parts:
@@ -171,19 +179,39 @@ def home_anchors():
 
 def path_parts(path):
     """The components of path as the kernel walks them. A relative path and any .. are refused: a .. after a link climbs
-    from the link's target, so no check on the path's text could tell where it leads."""
+    from the link's target, so no check on the path's text could tell where it leads. Callers open this very string, so
+    it must be plain too: after a trailing /, // or . the kernel follows a link in the last component even under
+    O_NOFOLLOW."""
     if not isinstance(path, str) or not path.startswith('/'):
         raise FleetError('%s is not an absolute path' % (path,))
-    parts = path.split('/')
+    if path == '/':
+        return []
+    parts = path[1:].split('/')
     if '..' in parts:
         raise FleetError('%s has a .. component: name the folder without it' % path)
-    return [p for p in parts if p not in ('', '.')]
+    if '' in parts or '.' in parts:
+        raise FleetError('%s is not a plain path (no //, . or trailing /)' % path)
+    return parts
+
+
+def plain_path(path):
+    """A path typed on the command line, made plain once (relative ones from the working folder, a real path; //, . and
+    a trailing / dropped) so the string checked is the string opened; .. is kept for path_parts to refuse."""
+    if not path.startswith('/'):
+        path = os.path.join(os.getcwd(), path)
+    parts = path.split('/')
+    if '..' in parts:
+        return path
+    return '/' + '/'.join(p for p in parts if p not in ('', '.'))
 
 
 def check_system_folder(path, folder, seen):
     """folder, at or above home or outside it, followed through links: it and every folder of its real path must belong
-    to root or this user, and none may be writable by group or others unless it has the sticky bit (/tmp)."""
+    to root or this user, and none may be writable by group or others unless it has the sticky bit (/tmp). folder
+    itself, a link or not, must belong to root or this user too: a link another user left in a sticky folder could point
+    anywhere."""
     try:
+        own = os.lstat(folder)
         info = os.stat(folder)
     except FileNotFoundError:
         raise Missing('%s: folder %s does not exist' % (path, folder))
@@ -191,6 +219,8 @@ def check_system_folder(path, folder, seen):
         raise FleetError('%s: %s: %s' % (path, folder, exc.strerror))
     if not stat.S_ISDIR(info.st_mode):
         raise FleetError('%s: %s is not a folder' % (path, folder))
+    if own.st_uid not in (0, os.geteuid()):
+        raise FleetError('%s: %s belongs to uid %d, neither root nor you' % (path, folder, own.st_uid))
     real = [p for p in os.path.realpath(folder).split('/') if p]
     for i in range(len(real) + 1):
         step = '/' + '/'.join(real[:i])
@@ -1680,8 +1710,8 @@ def main(argv=None):
     if args.config and os.path.lexists(CONFIG):
         say('agent-fleet: --config is for tests; the installed copy reads %s' % CONFIG, sys.stderr)
         return 2
-    if getattr(args, 'spec', None) and not args.spec.startswith('/'):
-        args.spec = os.path.join(os.getcwd(), args.spec)  # the working folder is a real path; check_parents refuses ..
+    if getattr(args, 'spec', None):
+        args.spec = plain_path(args.spec)
     try:
         settings = load_settings(args.config or CONFIG)
         return {'validate': cmd_validate, 'plan': cmd_plan, 'sign': cmd_sign, 'verify': cmd_verify, 'apply': cmd_apply,
