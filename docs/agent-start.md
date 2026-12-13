@@ -237,18 +237,21 @@ Claude stops at a blocking question for an extra folder it has not worked in ("A
 directory you created or one you trust?"; its answer holds for that session only), which a session nobody watches would
 never answer. So on a claude pair `run` trusts each `--add-dir` the way it trusts `--dir`, by setting
 `projects[D].hasTrustDialogAccepted` in the account's `.claude.json` (a trusted folder skips the question; checked
-against a real start, also for a subfolder of a repository with only the subfolder trusted). It is the folder you passed
-that is trusted and checked, never the top of the repository it lies in (a `.git` file can name any top through
-`core.worktree`), so a subfolder of a repository is judged by its own files and the folders above it, not the whole
-repository's. A folder already trusted, or below a trusted plain folder, is left alone; for a folder inside a repository
-only its own entry counts (or its main checkout's, for a linked worktree). A new grant is recorded in `meta`
-(`trusted_add=` lines, each one an `--add-dir` or a folder above one; any other line is never taken back) as soon as it is
-made, and taken back at `stop`, `reap` and a failed start, unless another running session holds the same grant: only what
-this session granted is withdrawn, as the flag only (an entry that existed before keeps its other fields, and the entry
-stays with the flag false). An extra folder with agent files in it (`.claude`, `CLAUDE.md`, `.mcp.json`, and the rest `--dir`
-is refused for) that is not trusted is refused with exit 1 and nothing granted, naming the `--add-dir` as you passed it,
-unless a person is at the terminal to answer. Codex and agy show no such question for `--add-dir` (agy read a file in an extra
-folder at once; codex could not be started to see, its usage limit was reached), so nothing is granted for them.
+against a real start). It is the folder you passed that is granted and checked, never the top of the repository it lies in
+(a `.git` file can name any top through `core.worktree`), so a subfolder of a repository is judged by its own files and the
+folders above it, not the whole repository's. A folder already trusted, or below a trusted plain folder, is left alone. For
+a folder inside a repository the entries that count are its own, the top of that repository when the folder is below it and
+the top has a `.git` (a trusted repository covers the folders below it, as a start in the real claude showed; a `.git` file
+naming a top somewhere else never counts), and, for a linked worktree, its main checkout's. A trusted parent of the
+repository does not count: claude asks. A new grant is recorded in `meta` (`trusted_add=` lines, each one an `--add-dir`, a
+folder above one or the main checkout of a linked one; any other line is never taken back) as soon as it is made, and taken
+back at `stop`, `reap` and a failed start, unless another running session holds the same grant (a session that has ended and
+is not reaped yet counts when a new session decides whether to hold it, not when one decides whether to take it back): only
+what this session granted is withdrawn, as the flag only (an entry that existed before keeps its other fields, and the entry
+stays with the flag false). An extra folder with agent files in it (`.claude`, `CLAUDE.md`, `.mcp.json`, and the rest
+`--dir` is refused for) that is not trusted is refused with exit 1 and nothing granted, naming the `--add-dir` as you passed
+it, unless a person is at the terminal to answer. Codex and agy show no such question for `--add-dir` (agy read a file in an
+extra folder at once; codex could not be started to see, its usage limit was reached), so nothing is granted for them.
 
 agent-start's own state, which holds every session's results and prompts, is refused like any home, and no exception is
 made for the results folder: other sessions' results live there. A fleet session that needs a results folder of its own
