@@ -361,6 +361,7 @@ _codex_role=$(_cfg_yes_no codex_enabled yes)
 unset _p2_default
 _agent_sync=$(_cfg_yes_no agent_config_sync_enabled yes)
 _auto_apply=$(_cfg_yes_no auto_apply_enabled no)
+_fleet_on=$(_cfg_yes_no agent_fleet_enabled no)
 _browser_cli=$(_cfg_yes_no agents_browser_cli_enabled yes)
 _browser_cli_dl=$(_cfg_yes_no packages_install_binaries yes)
 _bc_home1=${_claude_home:-$HOME/.claude} _bc_home2=${_claude_home2:-$HOME/.claude-per2} _bc_home2_off=$_claude_home2_off
@@ -2428,7 +2429,7 @@ fi
 # spec passes its syntax check. Only WARN; the owner's own spec is agent-fleet status's to report.
 if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   _fleet_bin="$HOME/.local/bin/agent-fleet"
-  if [[ "$(_cfg_yes_no agent_fleet_enabled no)" != yes ]]; then
+  if [[ "$_fleet_on" != yes ]]; then
     record "agent-fleet" "PASS" "not applicable: agent_fleet_enabled is off"
   elif [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
     record "agent-fleet" "SKIP" "user scope is unreachable under sudo; re-run: make smoke-test-user"
@@ -2443,6 +2444,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   fi
   unset _fleet_bin
 fi
+unset _fleet_on
 if [[ -d "$HOME/.claude-personal" ]]; then
   record "claude-retired-home" "WARN" "$HOME/.claude-personal is no longer managed (no 0700 tmpfiles rule); review and remove it"
 fi
