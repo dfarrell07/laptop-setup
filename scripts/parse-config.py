@@ -626,10 +626,21 @@ def _remove_bytecode_cache(root, directory):
     path = root / directory
     if path.is_symlink():
         return ['%s: __pycache__ is a symlink; remove it (Python would load byte code from its target)' % ascii(directory)]
+    if not os.path.lexists(path):
+        return []  # another process removed it since git listed it: the goal is met
     if path.parent.resolve() != path.parent or not path.is_dir():
         return ['%s: not a plain directory inside the checkout; remove it' % ascii(directory)]
     try:
         shutil.rmtree(path)  # fd-based on Linux (rmtree.avoids_symlink_attacks): never follows a link inside
+    except FileNotFoundError:
+        if os.path.lexists(path):  # only an entry inside vanished (a parallel run): one more pass finishes the job
+            try:
+                shutil.rmtree(path)
+            except FileNotFoundError:
+                if os.path.lexists(path):
+                    return ['%s: could not be removed (FileNotFoundError); remove it' % ascii(directory)]
+            except OSError as error:
+                return ['%s: could not be removed (%s); remove it' % (ascii(directory), type(error).__name__)]
     except OSError as error:
         return ['%s: could not be removed (%s); remove it' % (ascii(directory), type(error).__name__)]
     return []

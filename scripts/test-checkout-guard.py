@@ -429,6 +429,36 @@ class CheckoutTests(unittest.TestCase):
                     self.assertTrue((root / cache).is_dir())
                 self.assertRefusedAlone(self.refused(planted, after=kept), cache, 'make deletes it')
 
+    def test_bytecode_cache_that_vanishes_during_removal_is_not_an_error(self):
+        """Another process (a parallel test, Python itself) may delete the cache first: the goal is met, so no refusal."""
+        cache = 'scripts/__pycache__'
+        planted = {cache + '/ok.cpython-314.pyc': 'x'}
+        real_rmtree = shutil.rmtree
+
+        def raced(path, *args, **kwargs):
+            real_rmtree(path, *args, **kwargs)
+            if Path(path).name == '__pycache__':  # the mock is global: leave the test's own cleanup alone
+                raise FileNotFoundError(path)
+
+        def gone(root):
+            self.assertFalse(os.path.lexists(root / cache))
+        with mock.patch.object(parser.shutil, 'rmtree', side_effect=raced):
+            self.assertEqual(self.check(planted, remove_bytecode=True, after=gone), ([], []))
+        with tempfile.TemporaryDirectory() as directory:  # gone before the removal even starts
+            self.assertEqual(parser._remove_bytecode_cache(Path(directory).resolve(), cache), [])
+
+    def test_bytecode_cache_that_cannot_be_removed_is_still_refused(self):
+        cache = 'scripts/__pycache__'
+        real_rmtree = shutil.rmtree
+
+        def refused_removal(path, *args, **kwargs):
+            if Path(path).name == '__pycache__':
+                raise PermissionError(path)
+            real_rmtree(path, *args, **kwargs)
+        with mock.patch.object(parser.shutil, 'rmtree', side_effect=refused_removal):
+            found = self.refused({cache + '/ok.cpython-314.pyc': 'x'}, remove_bytecode=True)
+        self.assertRefusedAlone(found, cache, 'could not be removed (PermissionError)')
+
     def test_symlinked_pycache_is_refused_and_its_target_kept(self):
         for cache in ['roles/r/filter_plugins/__pycache__', 'filter_plugins/__pycache__']:
             with self.subTest(cache=cache):
