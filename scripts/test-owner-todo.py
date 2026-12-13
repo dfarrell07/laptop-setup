@@ -140,27 +140,34 @@ class OwnerTodoTests(unittest.TestCase):
         self.assertEqual(self.names(build([chunk('sys_time_dns', 'DIRTY', root='owned', checks={'a': 'PASS'}, stamp=DONE)])),
                          ['sys_time_dns'])
 
-    def test_a_config_change_does_not_relist_a_chunk_whose_checks_pass(self):
-        # make usb-add writes config.yml: the ~20 chunks applied before stay done while their own live checks pass
-        self.assertEqual(build([chunk('sys_time_dns', 'DIRTY', root='config', checks={'a': 'PASS'}, stamp=DONE)])['items'], [])
-        self.assertEqual(build([chunk('sys_time_dns', 'DIRTY', root='config', checks={'a': 'PASS', 'b': 'N/A'}, stamp=DONE)])['items'], [])
-        # a failing check, no check, or a check that could not tell keeps it listed
-        for checks in ({'a': 'FAIL'}, {'a': 'PASS', 'b': 'WARN'}, {}, {'a': 'ROOT-UNKNOWN'}):
-            row = chunk('sys_time_dns', 'DIRTY', root='config', checks=checks, stamp=DONE)
-            self.assertEqual(self.names(build([row])), ['sys_time_dns'], checks)
-        # the key part follows the same rule, and a part that never ran stays listed
-        self.assertEqual(self.names(build([chunk('sys_optional', 'DIRTY', root='config', secret='never', checks={'a': 'PASS'},
-                                                 stamp=DONE)])), ['sys_optional'])
-        self.assertEqual(build([chunk('sys_optional', 'DIRTY', root='config', secret='config', checks={'a': 'PASS'},
-                                      stamp=DONE)])['items'], [])
+    def test_a_config_change_clears_a_chunk_only_when_its_checks_are_full_and_pass(self):
+        # make usb-add writes config.yml: partial checks cannot see a new rule, so they never clear it (they do clear 'shared')
+        row = chunk('sys_time_dns', 'DIRTY', root='config', checks={'a': 'PASS'}, stamp=DONE)
+        item = build([row])['items'][0]
+        self.assertIn('(config.yml)', item['evidence'])
+        with mock.patch.object(rollout, 'checks_are_full', return_value=True):
+            self.assertEqual(build([row])['items'], [])
+            self.assertEqual(build([chunk('sys_time_dns', 'DIRTY', root='config', checks={'a': 'PASS', 'b': 'N/A'}, stamp=DONE)])['items'], [])
+            for checks in ({'a': 'FAIL'}, {'a': 'PASS', 'b': 'WARN'}, {}, {'a': 'ROOT-UNKNOWN'}):
+                bad = chunk('sys_time_dns', 'DIRTY', root='config', checks=checks, stamp=DONE)
+                self.assertEqual(self.names(build([bad])), ['sys_time_dns'], checks)
+        # a config reason on the key part is listed too when the checks are partial
+        both = chunk('sys_optional', 'DIRTY', root='config', secret='config', checks={'a': 'PASS'}, stamp=DONE)
+        self.assertEqual(self.names(build([both])), ['sys_optional'])
 
     def test_a_chunk_listed_for_a_shared_change_alone_says_so_with_the_file_names(self):
-        row = dict(chunk('desktop', 'UNKNOWN', root='shared', stamp=DONE), shared_files=['common/tasks/x.yml', 'site.yml'])
+        row = dict(chunk('desktop', 'UNKNOWN', root='shared', stamp=DONE), shared_files={'root': ['common/tasks/x.yml', 'site.yml']})
         evidence = build([row])['items'][0]['evidence']
         self.assertIn('only shared files changed (common/tasks/x.yml, site.yml)', evidence)
         self.assertIn('(bbbbbbb)', evidence)
-        many = dict(row, shared_files=[f'common/{n}.yml' for n in 'abcde'])
+        many = dict(row, shared_files={'root': [f'common/{n}.yml' for n in 'abcde']})
         self.assertIn('(common/a.yml, common/b.yml, common/c.yml and 2 more)', build([many])['items'][0]['evidence'])
+        both = dict(chunk('sys_optional', 'DIRTY', root='shared', secret='shared', stamp=DONE),
+                    shared_files={'root': ['site.yml'], 'key': ['ansible.cfg']})
+        evidence = build([both])['items'][0]['evidence']
+        self.assertIn('with root on 2026-12-01 (bbbbbbb)', evidence)
+        self.assertIn('only shared files changed (site.yml) since the apply with root', evidence)
+        self.assertIn('only shared files changed (ansible.cfg) since the apply with key', evidence)
         self.assertNotIn('only shared', build([chunk('desktop', 'UNKNOWN', root='owned', stamp=DONE)])['items'][0]['evidence'])
 
     def test_checks_that_all_came_back_unknown_are_called_out(self):

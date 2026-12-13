@@ -43,9 +43,10 @@ as "the list".
      A path only a few chunks list is theirs: a change there is
      `owned`. Such a chunk is not
      listed while its own live checks pass, so one shared edit does not put every root chunk back on the list.
-     The same holds for `config`: `make usb-add` writes `config.yml`, and the chunks applied before stay done while their checks pass.
-     A chunk with no passing check cannot be cleared, so it stays listed; for a shared-only change its line reads "only shared
-     files changed (names)", which tells you it is low risk. `group_vars/all/rollout.yml` is never counted as a change.
+     A `config` reason is stricter: `make usb-add` or any `config.yml` setting can add work that partial checks do not see (a new
+     USBGuard rule is not applied while the existing checks pass), so only full checks (`owner_checks_full`) that pass clear it.
+     A chunk with no passing check cannot be cleared; for a shared-only change its line reads "only shared files changed
+     (names)", which tells you it is low risk. `group_vars/all/rollout.yml` is never counted as a change.
    The same for the key. Stamps written before the change are read as: `last_success` with `nosudo` false counts as a root
    success; a missing flag counts as skipped, so the part is listed, never hidden. A full apply from a dirty tree counts as done
    (the stamp cannot say which files were dirty); the path diff still catches later edits.
