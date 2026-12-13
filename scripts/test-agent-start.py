@@ -2165,8 +2165,9 @@ class AgentStartFleet(AgentStartBase):
             ran = self.start(*args, **env)
             self.assertNotEqual(ran.returncode, 0, what)
             self.assertNotEqual(ran.stderr, '', what)
-            self.assertEqual((check.returncode, check.stderr, check.stdout),
-                             (ran.returncode, ran.stderr, ran.stdout), what)
+            # the same words, except that each names its own command (a missing option: "check needs", "run needs")
+            self.assertEqual((check.returncode, check.stderr.replace('agent-start: check needs', 'agent-start: run needs'),
+                              check.stdout), (ran.returncode, ran.stderr, ran.stdout), what)
         # delegate saying the folder holds work data, for an explicit personal group
         self.delegate_says('echo work')
         args = self.run_args(group='personal')
@@ -2363,7 +2364,8 @@ class AgentStartFleet(AgentStartBase):
     def test_check_with_nothing_to_check_is_a_usage_error_and_the_usage_names_the_new_parts(self):
         result = self.start('check')
         self.assertEqual(result.returncode, 2, result.stdout)
-        self.assertIn('run needs --pair', result.stderr)
+        self.assertIn('check needs --pair', result.stderr)
+        self.assertIn('run needs --pair', self.start('run').stderr)
         self.assertFalse(self.state().exists())
         usage = self.start('--help').stdout
         for text in ('agent-start check (the same arguments as run)','[--via fleet]', 'kept-worktree: PATH', '4 the session cap is full',
@@ -2566,6 +2568,27 @@ class AgentStartFleet(AgentStartBase):
         self.assertNotIn('kept-worktree', result.stdout)
         self.assertIn(f'removed worktree {wts["clean"]}', result.stdout)
         self.assertFalse(wts['clean'].exists())
+
+
+class AgentStartRefusalWords(AgentStartBase):
+    """The words of two usage refusals: which command is missing an option, and where a readable name goes."""
+
+    @classmethod
+    def setUpClass(cls):  # run-tests.py keeps a class with its own setUpClass in one process
+        super().setUpClass()
+
+    def test_a_missing_option_names_the_command_and_a_bad_name_points_at_title(self):
+        for command, other in (('run', 'check'), ('check', 'run')):
+            result = self.start(command)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(f'{command} needs --pair, --group, --dir, --name and --prompt-file', result.stderr)
+            self.assertNotIn(f'{other} needs', result.stderr)
+        for command in ('run', 'check'):
+            for bad in ('a b', 'x/y', 'é', 'a;b'):
+                result = self.start(command, *self.run_args(name=bad)[1:])
+                self.assertEqual(result.returncode, 2, (bad, result.stderr))
+                self.assertIn('--name may hold only letters, digits, _ and - (a readable name with spaces goes in --title)',
+                              result.stderr)
 
 
 class SmokeAndFactsTests(unittest.TestCase):

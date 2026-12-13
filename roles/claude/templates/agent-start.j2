@@ -779,7 +779,7 @@ run() {
 		esac
 	done
 	[ -n "$pair" ] && [ -n "$group" ] && [ -n "$dir" ] && [ -n "$name" ] && [ -n "$prompt" ] ||
-		die "run needs --pair, --group, --dir, --name and --prompt-file (agent-start --help)" 2
+		die "$([ -n "$CHECK" ] && echo check || echo run) needs --pair, --group, --dir, --name and --prompt-file (agent-start --help)" 2
 	case $group in work | personal | auto) ;; *) die "--group must be work, personal or auto" 2 ;; esac
 	# only the fleet reconciler passes this; the manager's via=manager is set below, never asked for
 	case $via in '') ;; fleet) VIA=fleet ;; *) die "refused: --via takes only fleet" 2 ;; esac
@@ -790,7 +790,7 @@ run() {
 		# the manager path always works in a fresh worktree
 		[ -n "$wt" ] && [ -z "$here" ] || die "refused: agent-manager sessions always get a new worktree" 2
 	fi
-	case $name in *[!A-Za-z0-9_-]* | '') die "--name may hold only letters, digits, _ and -" 2 ;; esac
+	case $name in *[!A-Za-z0-9_-]* | '') die "--name may hold only letters, digits, _ and - (a readable name with spaces goes in --title)" 2 ;; esac
 	[ ${#name} -le 40 ] || die "--name is longer than 40 characters" 2
 	case $report in *[!A-Za-z0-9._:@/-]*) die "--report-to has characters a session address does not" 2 ;; esac
 	[ -z "$have_title" ] || valid_title "$title" || die "--title must be 1-60 characters and at most 4 words: ASCII letters, digits, spaces and ' - _ . , & ( ) :, with a letter or digit, not starting with - or a space, not ending in a space, not a slug (claude-, codex-, agy-)" 2
