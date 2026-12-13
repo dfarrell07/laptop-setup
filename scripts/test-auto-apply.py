@@ -49,7 +49,11 @@ case "$target" in
     [ -z "${FAKE_ON_PULL:-}" ] || eval "$FAKE_ON_PULL" ;;
   state) [ -z "${FAKE_STATE_RC:-}" ] || { echo "state broke" >&2; exit "$FAKE_STATE_RC"; }; cat "$FAKE_STATE" ;;
   apply) [ -z "${FAKE_ON_APPLY:-}" ] || eval "$FAKE_ON_APPLY"; rc_var="FAKE_APPLY_RC_$chunk"; exit "${!rc_var:-0}" ;;
-  verify) [ -z "${FAKE_VERIFY_OUT:-}" ] || printf '%b' "$FAKE_VERIFY_OUT"; exit "${FAKE_VERIFY_RC:-0}" ;;
+  verify)
+    if [ -n "${FAKE_REAL_MAKE:-}" ]; then exec "$FAKE_REAL_MAKE" -f "$FAKE_MAKEFILE" "$@"; fi
+    [ -z "${FAKE_VERIFY_OUT:-}" ] || printf '%b' "$FAKE_VERIFY_OUT"
+    # make exits 2 when its recipe exits 1
+    rc=${FAKE_VERIFY_RC:-0}; [ "$rc" -ne 1 ] || rc=2; exit "$rc" ;;
   *) exit 2 ;;
 esac
 '''
@@ -90,10 +94,11 @@ def git(*args, cwd=None):
     return subprocess.run(['git', *args], cwd=cwd, env=GIT_ENV, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def chunk(name, state, checks=1, root_pending=False, root_why=None, root_unapplied=False):
+def chunk(name, state, checks=1, root_pending=False, root_why=None, root_unapplied=False, verify_checks=None):
     if root_pending and root_why is None:
         root_why = 'never'
     return dict(name=name, state=state, root_pending=root_pending, root_why=root_why, root_unapplied=root_unapplied,
+                verify_checks=checks if verify_checks is None else verify_checks,
                 checks={f'{name}-check-{i}': {'status': 'FAIL'} for i in range(checks)})
 
 
@@ -269,7 +274,7 @@ class AutoApplyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('failed earlier at this commit: dotfiles', self.status())
 
-    ROOT_LINE = 'FAIL  macos-firewall - firewall off, run: make apply CHUNK=desktop (needs sudo)\\n'
+    ROOT_LINE = 'FAIL  macos-firewall — firewall off, run: make apply CHUNK=desktop (needs sudo)\\n'
     SUMMARY = '\\n--- {p} PASS / {w} WARN / {f} FAIL / {s} SKIP (total {t}) ---\\n'
     ROOT_ONLY = 'PASS  a\\n' + ROOT_LINE + SUMMARY.format(p=1, w=0, f=1, s=0, t=2)
 
@@ -312,7 +317,7 @@ class AutoApplyTests(unittest.TestCase):
         self.assertRegex(self.status(), r"waiting for the owner's root apply: desktop")
 
     def test_a_non_root_check_failing_beside_root_ones_is_still_a_failure(self):
-        out = ('PASS  a\\n' + self.ROOT_LINE + 'FAIL  aerospace-config - missing\\n'
+        out = ('PASS  a\\n' + self.ROOT_LINE + 'FAIL  aerospace-config — missing\\n'
                + self.SUMMARY.format(p=1, w=0, f=2, s=0, t=3))
         self.assert_verify_failed(out, checks=3, root_pending=True)
 
@@ -323,28 +328,53 @@ class AutoApplyTests(unittest.TestCase):
         self.assert_verify_failed(self.ROOT_ONLY, root_pending=True, root_why='shared')
 
     def test_the_generic_only_skip_is_a_failure_alone_and_beside_a_root_failure(self):
-        skip = 'SKIP  x - check did not run on this box (not applicable, or needs root)\\n'
+        skip = 'SKIP  x — check did not run on this box (not applicable, or needs root)\\n'
         self.assert_verify_failed('PASS  a\\n' + skip + self.SUMMARY.format(p=1, w=0, f=0, s=1, t=2), root_pending=True)
         out = skip + self.ROOT_LINE + self.SUMMARY.format(p=0, w=0, f=1, s=1, t=2)
         self.assert_verify_failed(out, root_pending=True)
 
     def test_a_needs_root_read_failure_warning_is_a_failure(self):
-        warn = 'WARN  x - could not read it (needs root (re-run: sudo make verify))\\n'
+        warn = 'WARN  x — could not read it (needs root (re-run: sudo make verify))\\n'
         out = 'PASS  a\\n' + warn + self.SUMMARY.format(p=1, w=1, f=0, s=0, t=2)
         self.assert_verify_failed(out, root_pending=True)
 
     def test_needs_sudo_inside_a_non_root_detail_is_a_failure(self):
-        out = ('PASS  a\\nFAIL  x - needs sudo (tailscale up) to fix it, not a root check\\n'
+        out = ('PASS  a\\nFAIL  x — needs sudo (tailscale up) to fix it, not a root check\\n'
                + self.SUMMARY.format(p=1, w=0, f=1, s=0, t=2))
         self.assert_verify_failed(out, root_pending=True)
 
     def test_a_root_failure_then_a_cut_short_verify_is_a_failure(self):
         # No summary line: the run crashed or was killed after the root failure
-        self.assert_verify_failed('PASS  a\\n' + self.ROOT_LINE, root_pending=True)
+        self.assert_verify_failed('PASS  a\\n' + self.ROOT_LINE, rc='1', root_pending=True)
         # A summary but fewer checks than the chunk has
         self.assert_verify_failed(self.ROOT_ONLY, checks=3, root_pending=True)
-        # A crash exit code other than 1
-        self.assert_verify_failed(self.ROOT_ONLY, rc='2', root_pending=True)
+
+    def test_root_pending_through_a_real_make_that_exits_2(self):
+        # GNU make exits 2 when its recipe exits 1: the exit code that reaches the job
+        real = shutil.which('make')
+        if not real:
+            self.skipTest('no make')
+        makefile = self.dir / 'Makefile.verify'
+        makefile.write_text('verify:\n\t@printf \'%b\' "$$FAKE_VERIFY_OUT"; exit 1\n')
+        self.desktop(root_pending=True)
+        result = self.run_job(FAKE_REAL_MAKE=real, FAKE_MAKEFILE=str(makefile), FAKE_VERIFY_OUT=self.ROOT_ONLY)
+        self.assertEqual(result.returncode, 0, result.stdout + self.status())
+        self.assertRegex(self.status(), r"waiting for the owner's root apply: desktop")
+        (self.base / 'attempted').unlink()
+        result = self.run_job(FAKE_REAL_MAKE=real, FAKE_MAKEFILE=str(makefile), FAKE_VERIFY_OUT=self.ROOT_LINE)
+        self.assertEqual(result.returncode, 1, result.stdout + self.status())
+
+    def test_the_check_count_comes_from_verify_checks_not_the_cached_results(self):
+        # quick mode with no cache: no per-check results, yet verify runs two checks
+        self.write_state([dict(chunk('desktop', 'PENDING', 0, root_pending=True), verify_checks=2)])
+        self.configure(chunks='desktop')
+        result = self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=self.ROOT_ONLY)
+        self.assertEqual(result.returncode, 0, result.stdout + self.status())
+        self.assertRegex(self.status(), r"waiting for the owner's root apply: desktop")
+        (self.base / 'attempted').unlink()
+        self.write_state([dict(chunk('desktop', 'PENDING', 2, root_pending=True), verify_checks=3)])
+        result = self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=self.ROOT_ONLY)
+        self.assertEqual(result.returncode, 1, result.stdout + self.status())
 
     def test_a_stale_root_pending_record_is_retried_when_nothing_is_root_pending_now(self):
         self.desktop(root_pending=True)

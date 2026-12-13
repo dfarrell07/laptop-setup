@@ -320,13 +320,13 @@ if [ "$rc" -ne 0 ]; then
   timed_out "$rc" && finish error "make state timed out after ${step_timeout}s"
   finish error "make state failed: $(tail -n 1 "$out_dir/state.err")"
 fi
-# "<chunk> <state> <number of checks> <root: 1 when only the owner's root apply is left (root tasks pending for a reason
+# "<chunk> <state> <number of smoke checks make verify runs for it> <root: 1 when only the owner's root apply is left (root tasks pending for a reason
 # other than a changed shared file, or never applied here with sudo wanted), else 0>" for every chunk
 rows=$(.venv/bin/python3 -I -c '
 import json, sys
 for row in json.load(open(sys.argv[1], encoding="utf-8"))["chunks"]:
     owner = (row.get("root_pending") and row.get("root_why") in ("never", "owned", "config")) or row.get("root_unapplied")
-    print(row["name"], row["state"], len(row.get("checks") or {}), int(bool(owner)))
+    print(row["name"], row["state"], row.get("verify_checks", 0), int(bool(owner)))
 ' "$state_json") || finish error "cannot read make state JSON"
 
 # The last try of a chunk at this commit and config.yml: "<result> <epoch>", or nothing
@@ -415,7 +415,7 @@ for chunk in $chunks; do
   if [ "$rc" -eq 0 ]; then
     record "$chunk" ok
     log "$chunk: applied and verified"
-  elif ! timed_out "$rc" && [ "$rc" -eq 1 ] && [ "$root_pending" = 1 ] && root_only_failures "$verify_out" "$checks"; then
+  elif ! timed_out "$rc" && [ "$rc" -ne 0 ] && [ "$root_pending" = 1 ] && root_only_failures "$verify_out" "$checks"; then
     # Every check that did not pass says it needs sudo and the chunk's root tasks are the owner's to apply
     record "$chunk" root-pending
     log "$chunk: applied; the checks left need the owner's root apply (make apply CHUNK=$chunk)"

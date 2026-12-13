@@ -2104,6 +2104,7 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
                                       ).stdout.rstrip('\n').split('\n')
             (bindir / 'tailscale').rename(d / 'tailscale')  # not installed yet: the apply brews it, then needs root
             self.assertTrue(run()[0].startswith('tailscaled-daemon FAIL tailscale not installed; the apply brews it'))
+            self.assertNotIn('(needs sudo)', run()[0])  # a skipped brew step needs no root
             cfg.write_text('packages_brew: [git]\npackages_extra_brew:\n  - tailscale\n')
             self.assertTrue(run()[0].startswith('tailscaled-daemon FAIL tailscale not installed'))
             cfg.write_text('packages_brew: [git, jq]\n')  # a list without it: the role installs no daemon

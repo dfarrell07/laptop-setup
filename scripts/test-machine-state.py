@@ -408,6 +408,7 @@ class StateFileTests(unittest.TestCase):
     def test_a_chunk_nobody_applied_yet_is_flagged_for_its_first_root_apply(self):
         row = self.row()
         self.assertTrue(row['root_unapplied'])
+        self.assertEqual(row['verify_checks'], 1)  # from the catalog, not the cache
         self.assertFalse(row['root_pending'])  # unknown, not pending: owner-todo and the counts stay as they were
         self.stamp()
         self.assertFalse(self.row()['root_unapplied'])
