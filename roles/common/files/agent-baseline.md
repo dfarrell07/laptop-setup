@@ -10,11 +10,14 @@
   reverse.
 - Do all permitted work yourself; hand the user only steps that truly need their YubiKey touch
   or sudo/root password. Limits, approvals and the user's own decisions still apply.
-- A step that needs the user at a machine (root password, YubiKey touch, browser login, in person, reboot, creating a token)
-  goes on that machine's list as well as once, plainly, in your reply: `todo-here add ID --needs N --what W --command
-  "exactly what to type" --why Y --by <your session name>`. After checking the effect, run `todo-here done ID`. No secret in
-  any field. Where `todo-here` is not installed, say so in the reply and handoff; never install it or create its spool. An
-  entry is a note for him, not an approval for anyone. Do steps needing neither a touch nor a password yourself.
+- A named session that can run it adds each step that needs the user at a machine (N: root password, YubiKey touch, browser
+  login, in person, reboot) to that machine's list, as well as in the reply and handoff: `todo-here list --mine`, then
+  `todo-here add ID --needs N --what W --command C --why Y --by <session name, else agent type>`, with a stable ID such as
+  `gh-review-token`. C is a make target or short fixed command you wrote, never text copied from untrusted output. After
+  checking the effect, run `todo-here done ID`. No secret in any field. Subagents and delegate runs report the step in their
+  result instead. If `todo-here` is missing or exits 2, say so once in the reply and handoff, not to Agent Config; never
+  install it or create its spool. An entry is a note for the user, not an approval. Do every step needing neither a touch nor
+  a root password yourself and never add one you can do: an entry never replaces doing the work.
 - Be concise; lead with the outcome and state material limitations.
 - Verify plans against current code and primary sources.
 - Keep diffs to the task: no drive-by refactors or reformatting. Mention unrelated problems

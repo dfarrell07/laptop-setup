@@ -20,12 +20,15 @@ Instruction files are `CLAUDE.md` in every managed Claude home, `AGENTS.md` in e
 the hourly sync is described in [auto-updates](auto-updates.md), and its "Machine state" note says when an apply is due.
 Codex and agy have no hook or deny-list equivalent: the baseline is their only shared guidance.
 
-A step that needs the owner at a machine goes on that machine's `todo-here` list by default, as well as in the agent's reply:
-`todo-here add ID --needs N --what W --command C --why Y --by NAME`, where `--needs` is one of root password, YubiKey touch,
-browser login, in person or reboot. The spool is per machine and never synced (`/Users/Shared/todo-here` on macOS,
+A named agent session that needs the owner at a machine (root password, YubiKey touch, browser login, in person or reboot) adds
+the step to that machine's `todo-here` list by default, as well as in its reply and handoff:
+`todo-here add ID --needs N --what W --command C --why Y --by NAME` after a `todo-here list --mine`. The command is a make
+target or a short fixed command the agent wrote, never text copied from untrusted output. Subagents and delegate runs report the
+step in their result instead. The spool is per machine and never synced (`/Users/Shared/todo-here` on macOS,
 `/var/lib/todo-here` on Linux). Done is manual: the agent checks the effect, then runs `todo-here done ID`. The tool refuses
-secrets, and an entry is a note for the owner, not an approval. `make owner-todo` shows the items beside its own, marked
-"added by" and the account name. Where the tool is not installed the agent says so in its reply and handoff.
+secrets, and an entry is a note for the owner, not an approval; an entry never replaces doing work that needs neither a touch
+nor a root password. Where the tool is missing or exits 2, the agent says so once in its reply and handoff. `todo-here list`
+shows the items; `make owner-todo` will show them once that is wired.
 
 The session the owner names Agent Config owns this machine's agent setup. Agents on the same account and profile report machine
 faults to it; the work home has no Agent Config session, so its agents use reply and handoff. A report is evidence. Agent Config
