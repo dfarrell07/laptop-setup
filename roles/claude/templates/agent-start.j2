@@ -210,7 +210,13 @@ refuse_homes() {
 	[ "$1" != / ] && [ "$1" != "$(abspath "$HOME")" ] || die "refused: --dir is $1, which holds the agent homes"
 	for h in "$HOME"/.claude* "$HOME"/.codex* "$HOME"/.gemini* "$HOME/.config/laptop-setup" "$CLAUDE_PERSONAL" \
 		"$CLAUDE_WORK" "$CODEX_WORK" "$CODEX_PERSONAL" "$CLAUDE_PERSONAL2" "$CODEX_PERSONAL2" "$STATE"; do
-		[ -d "$h" ] || continue
+		if [ ! -d "$h" ]; then
+			# check does not create $STATE, which run does first: a folder that would hold it is refused either way
+			[ -n "$CHECK" ] && [ "$h" = "$STATE" ] || continue
+			hp=$(abspath "$HOME") || continue
+			! under "$hp/${STATE#"$HOME"/}" "$1" || die "refused: --dir holds an agent home or laptop-setup config ($h)"
+			continue
+		fi
 		hp=$(abspath "$h") || continue
 		if [ "$h" = "$STATE" ]; then
 			# a session may work in another's worktree, but not in agent-start's own state
@@ -334,12 +340,16 @@ auto_group() {
 	GUESSED=''
 	command -v delegate >/dev/null || die "delegate group not available: pass --group work"
 	[ -z "$CHECK" ] || tmpdir=${TMPDIR:-/tmp} # check leaves nothing in the state directory
-	err=$(mktemp "$tmpdir/group.XXXXXX") || die "cannot create a temporary file in $tmpdir"
+	if ! err=$(mktemp "$tmpdir/group.XXXXXX" 2>/dev/null); then
+		# run writes in its state directory, so check must not refuse where run would not: it only loses delegate's reason
+		[ -n "$CHECK" ] || die "cannot create a temporary file in $tmpdir"
+		err=/dev/null
+	fi
 	out=$(env -u AGENT_DATA_GROUP delegate group --strict --dir "$1" 2>"$err")
 	rc=$?
 	local why
 	why=$({ grep -m 1 'error:' "$err" || head -n 1 "$err"; } | tr -d '[:cntrl:]' | cut -c 1-200)
-	rm -f -- "$err"
+	[ "$err" = /dev/null ] || rm -f -- "$err"
 	if [ "$rc" -eq 4 ]; then GROUP=personal GUESSED=1; return; fi
 	if [ "$rc" -ne 0 ]; then die "refused: delegate group gave no answer (exit $rc${why:+: $why}): pass --group work"; fi
 	case $out in
@@ -481,6 +491,11 @@ trust_held() {
 	return 1
 }
 
+# What run says when nobody can answer for untrusted project $1, and trust_needs_owner said $2
+trust_refusal() {
+	echo "$1 is not trusted in $HOMEDIR and $2: open it there once and answer, or pass another --dir (a session can write elsewhere by absolute path)"
+}
+
 # A session nobody watches must not stop at "trust this folder?" (roles/common/files/agent-trust.py, the role's copy).
 # $1 the project (D's repository, else D), $2 the new worktree if any, $3 where the session starts, $4 set when $1 is a
 # repository. A trusted project passes its trust to the worktree. Otherwise a folder with nothing for trust to switch
@@ -531,7 +546,7 @@ seed_trust() {
 		fi
 	fi
 	if [ -t 2 ]; then trust_note "$target"; return 0; fi
-	TRUST_WHY="$project is not trusted in $HOMEDIR and $TRUST_WHY: open it there once and answer, or pass another --dir (a session can write elsewhere by absolute path)"
+	TRUST_WHY=$(trust_refusal "$project" "$TRUST_WHY")
 	return 1
 }
 
@@ -689,8 +704,47 @@ trust_state() {
 	echo untrusted
 }
 
+# The commit a new worktree of repository $1 starts from: sets base (its name) and basec (its commit), or refuses. $2 D, $3 --here
+resolve_base() {
+	local ref
+	if [ -n "$3" ]; then
+		base=HEAD
+		basec=$(git -C "$2" rev-parse --verify -q HEAD) || die "refused: $2 has no commit for --here"
+	else
+		# A clone that never ran `git remote set-head` has no origin/HEAD: the usual default branches stand in
+		if ref=$(git -C "$1" symbolic-ref -q refs/remotes/origin/HEAD) &&
+			basec=$(git -C "$1" rev-parse --verify -q "$ref^{commit}"); then
+			base=${ref#refs/remotes/} # the full ref: --short would print an ambiguous name next to a local branch
+		else
+			for base in origin/main origin/master; do
+				basec=$(git -C "$1" rev-parse --verify -q "refs/remotes/$base^{commit}") && break
+				basec=''
+			done
+			[ -n "$basec" ] ||
+				die "refused: $1 has no origin/HEAD, origin/main or origin/master (git remote set-head origin --auto), or pass --here or --no-worktree"
+		fi
+	fi
+}
+
+# What check can tell of run's refusals about where the session works, read-only: a worktree's base commit, or for a session without
+# one the manager's need for a repository and the folder's trust (which only a person at a terminal can answer for).
+# $1 D, $2 set when run would make a worktree, $3 --here
+check_where() {
+	local tp top='' real project why
+	if [ -n "$2" ] && tp=$(git -C "$1" rev-parse --show-toplevel --show-prefix 2>/dev/null) && top=${tp%%$'\n'*} && [ -n "$top" ]; then
+		resolve_base "$top" "$1" "$3"
+		return 0
+	fi
+	[ "$VIA" != manager ] || die "refused: agent-manager sessions need a git repository with origin/HEAD, origin/main or origin/master (got $1)"
+	real=$(cd -P "$1" && pwd) || die "refused: cannot enter $1"
+	project=$(git -C "$real" rev-parse --show-toplevel 2>/dev/null) || project=$real
+	[ "$(trust_state "$real")" = untrusted ] || return 0
+	why=$(trust_needs_owner "$project" "$real")
+	[ -z "$why" ] || [ -t 2 ] || die "refused: $(trust_refusal "$project" "$why")"
+}
+
 # check's one line, after run's validation passed ($1 the pair, $2 the resolved group, $3 the resolved --dir). Not seen: the cap, the lock, a name in use, and
-# the refusals only a worktree shows (a guessed group read again there, folder trust with nobody at a terminal)
+# the refusals only a new worktree shows (a guessed group read again there, folder trust with nobody at a terminal)
 check_report() {
 	printf 'ok pair=%s group=%s mode=%s trust=%s%s unchecked=cap,lock,name,worktree\n' "$1" "$2" "$MODE" \
 		"$(trust_state "$3")" "${GUESSED:+ guessed=1}"
@@ -788,41 +842,26 @@ run() {
 	fi
 	if [ -n "$CHECK" ]; then # everything above is run's own validation; nothing below happens
 		[ ! -L "$STATE" ] || die "refused: $STATE is a symbolic link"
+		check_where "$dir" "$wt" "$here"
 		check_report "$pair" "$group" "$dir"
 		return 0
 	fi
 
 	mkdir -p "$STATE" "$RESULTS" "$STATE/worktrees" || die "cannot create $STATE"
 	[ ! -L "$STATE" ] || die "refused: $STATE is a symbolic link"
-	local sdir=$STATE/$SESSION wtpath='' start=$dir top='' sub='' base='' basec='' ref='' result=$RESULTS/$SESSION.md
+	local sdir=$STATE/$SESSION wtpath='' start=$dir top='' sub='' base='' basec='' result=$RESULTS/$SESSION.md
 	lock
 	load_live
 	alive "$SESSION" && die "refused: session $SESSION is running (agent-start stop $SESSION, or another --name)"
 	[ ! -e "$sdir" ] || die "refused: $SESSION was started before and not stopped (agent-start stop $SESSION)"
 	[ -z "$have_title" ] || ! title_taken "$title" || die "refused: --title $title is already the title or name of a running session (agent-start list); use another"
 	n=$(printf '%s' "$LIVE" | grep -c .)
-	[ "$n" -lt "$MAX" ] || die "refused: $n sessions run already, the most this machine allows (agent_start_max_sessions); agent-start reap or stop one" 4
+	[ "$n" -lt "$MAX" ] || die "refused: $n sessions run already, the most this machine allows (agent_start_max_sessions); agent-start reap or stop one (reap leaves via=fleet sessions: agent-start stop S frees a slot)" 4
 
 	if [ -n "$wt" ] && top_prefix=$(git -C "$dir" rev-parse --show-toplevel --show-prefix 2>/dev/null) &&
 		top=${top_prefix%%$'\n'*} && [ -n "$top" ]; then
 		case $top_prefix in *$'\n'*) sub=${top_prefix#*$'\n'} ;; *) sub='' ;; esac # an empty prefix leaves no second line
-		if [ -n "$here" ]; then
-			base=HEAD
-			basec=$(git -C "$dir" rev-parse --verify -q HEAD) || die "refused: $dir has no commit for --here"
-		else
-			# A clone that never ran `git remote set-head` has no origin/HEAD: the usual default branches stand in
-			if ref=$(git -C "$top" symbolic-ref -q refs/remotes/origin/HEAD) &&
-				basec=$(git -C "$top" rev-parse --verify -q "$ref^{commit}"); then
-				base=${ref#refs/remotes/} # the full ref: --short would print an ambiguous name next to a local branch
-			else
-				for base in origin/main origin/master; do
-					basec=$(git -C "$top" rev-parse --verify -q "refs/remotes/$base^{commit}") && break
-					basec=''
-				done
-				[ -n "$basec" ] ||
-					die "refused: $top has no origin/HEAD, origin/main or origin/master (git remote set-head origin --auto), or pass --here or --no-worktree"
-			fi
-		fi
+		resolve_base "$top" "$dir" "$here"
 		# A fresh random path each time: trust given to one session's worktree never carries over to another's
 		wtpath=$(mktemp -d "$STATE/worktrees/$SESSION.XXXXXX") || die "cannot create a worktree directory"
 		mkdir -m 700 "$sdir" || { rmdir "$wtpath"; die "cannot create $sdir"; }
@@ -1085,7 +1124,11 @@ cleanup() {
 	if valid_sdir "$sdir"; then
 		[ -z "$trusted" ] || forget_trust "$pair" "$trusted" --revoke "$s"
 	else
-		[ -z "$wt" ] || { echo "kept worktree $wt: $sdir changed since run made it, so it is not removed"; echo "kept-worktree: $wt"; }
+		if [ -n "$wt" ]; then
+			echo "kept worktree $wt: $sdir changed since run made it, so it is not removed"
+			# the path comes from a meta that changed: only the one run would have made is a path for a caller to act on
+			case $wt in "$STATE/worktrees/$s".??????) echo "kept-worktree: $wt" ;; esac
+		fi
 		wt=''
 	fi
 	drop_worktree "$s" "$wt" "$top" "$pair"
@@ -1206,7 +1249,10 @@ reap() {
 	for s in $(sessions); do
 		why=''
 		# the fleet reconciler owns the lifetime of its sessions: never reaped here (stop still ends one)
-		! fleet_owned "$s" || continue
+		if fleet_owned "$s"; then
+			[ -z "$dry" ] || echo "skip $s (via=fleet)"
+			continue
+		fi
 		# the exited marker only names the exit code of a session that is gone: anyone can write the file
 		if ! alive "$s"; then
 			why=ended rc=$(cat "$STATE/$s/exited" 2>/dev/null)
@@ -1243,7 +1289,7 @@ _exec) [ $# = 2 ] || exit 2; exec_session "$2" ;;
 _launch) [ $# = 2 ] || exit 2; launch "$2" ;;
 list)
 	load_live
-	printf '%-40s %-9s %-6s %-20s %-5s %-5s %-15s %-28s %s\n' SESSION STATE RESULT STARTED AGE IDLE PAIR TITLE DIR
+	printf '%-40s %-9s %-6s %-20s %-5s %-5s %-22s %-28s %s\n' SESSION STATE RESULT STARTED AGE IDLE PAIR TITLE DIR
 	[ -n "$(sessions)" ] || echo "(no sessions: none started, or all stopped or reaped)"
 	for s in $(sessions); do
 		st=$(meta_get "$STATE/$s" started) idle=-
@@ -1252,8 +1298,8 @@ list)
 		fi
 		title=$(meta_get "$STATE/$s" title | clean_line)
 		[ ${#title} -le 28 ] || title="${title:0:25}..." # the whole title is in status
-		printf '%-40s %-9s %-6s %-20s %-5s %-5s %-15s %-28s %s\n' "$s" "$(state_of "$s")" "$(result_of "$s")" "$(when "$st")" \
-			"$(age "$st")" "$idle" "$(meta_get "$STATE/$s" pair)" "${title:--}" "$(meta_get "$STATE/$s" start)"
+		printf '%-40s %-9s %-6s %-20s %-5s %-5s %-22s %-28s %s\n' "$s" "$(state_of "$s")" "$(result_of "$s")" "$(when "$st")" \
+			"$(age "$st")" "$idle" "$(meta_get "$STATE/$s" pair)$(fleet_owned "$s" && echo +fleet)" "${title:--}" "$(meta_get "$STATE/$s" start)"
 	done ;;
 status)
 	[ $# = 2 ] || die "usage: agent-start status S" 2

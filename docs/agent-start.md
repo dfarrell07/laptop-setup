@@ -7,7 +7,7 @@ owner starts from the phone; `delegate` covers short side runs that return a fil
 
 ```text
 agent-start run --pair claude/personal --group work|personal|auto --dir ~/src/x --name fix-ci --prompt-file /path/task.md [--title "CI Fixes"]
-agent-start check ARGS            # the same arguments as run: validates, prints one line, changes nothing
+agent-start check ARGS            # the same arguments as run: validates, prints one line, creates nothing
 agent-start list | status S | attach S | stop S | reap [--older-than 12h | --ended-only]
 ```
 
@@ -149,15 +149,19 @@ a finished session waiting for the owner's confirmation stays. Neither a result 
 session. With the machine manager on, a daily timer runs `reap --ended-only` ([agent-manager](agent-manager.md));
 otherwise nothing runs it on a timer. A tmux server that cannot be reached is an error, never "ended". `reap` in every
 form (`--dry-run`, `--ended-only`, `--older-than`, and the manager's passthrough) skips a session that is the fleet's
-([below](#sessions-the-fleet-owns)).
+([below](#sessions-the-fleet-owns)); `reap --dry-run` says `skip S (via=fleet)` for each, and `list` marks its pair
+`+fleet`.
 
 ## `check`
 
 `agent-start check ARGS` takes the arguments of `run` and goes through the same validation code, so it refuses what `run`
 refuses with the same words and exit code (a bad pair, mode, name, `--via`, prompt file, `--dir`, the personal2 data rule,
-a group `delegate` answers work for, `--chrome` conditions). Where `run` would go on to take the lock and make anything,
-`check` stops: it creates no state directory, lock, worktree, temporary file or tmux server, starts no harness and
-changes no trust file. It prints one line and exits 0:
+a group `delegate` answers work for, `--chrome` conditions, a manager session without a repository, a folder that holds
+`agent-start`'s state, a worktree base that does not exist, and the trust refusal for a session without a worktree).
+Where `run` would go on to take the lock and make anything, `check` stops: it creates no state directory, lock,
+worktree, temporary file or tmux server, starts no harness and changes no trust file. Its one side effect is the
+question `--group auto` and `--group personal` ask: `delegate group --strict` can call `gh` and write delegate's own
+cache, as it does in `run`. It prints one line and exits 0:
 
 ```text
 ok pair=claude/personal group=work mode=auto trust=trusted unchecked=cap,lock,name,worktree
@@ -167,21 +171,27 @@ ok pair=claude/personal group=work mode=auto trust=trusted unchecked=cap,lock,na
   `mode` and `trust` when only the machine's profile says personal.
 - `trust` is `trusted` (the folder or one above it is trusted already), `untrusted` (`run` would grant trust to a folder
   with nothing to switch on, or refuse) or `unknown` (no helper, no state file, or an answer it cannot read). It is read
-  only; whether `run` would refuse an untrusted folder with files that matter shows only in the new worktree.
+  only. For a session without a worktree (`--no-worktree`, or a folder that is no repository) `check` also gives `run`'s
+  refusal for an untrusted folder with files that matter when nobody is at a terminal. For a new worktree that refusal
+  shows only in the worktree itself.
+- If the caller's `TMPDIR` cannot be written, `check` still asks delegate (it only loses delegate's reason on a refusal).
 - `unchecked=` names what `check` cannot predict, because it depends on the moment or on the new worktree: the session cap,
-  the run lock, a name in use, and the refusals only a worktree shows (a guessed group read again there, folder trust with
-  nobody at a terminal). A later `run` can still fail on any of them (exit 4 for the cap).
+  the run lock, a name in use, and the refusals only a new worktree shows (a guessed group read again there, folder trust
+  with nobody at a terminal). A later `run` can still fail on any of them (exit 4 for the cap).
 
 ## Sessions the fleet owns
 
 `run --via fleet` marks a session as one the fleet reconciler started. Only `fleet` is accepted (any other value,
 including `manager`, is refused with exit 2), and not together with `--mode bypass`. The mark is written into the
-session's `meta` before the digest is made, so editing it later fails the digest and `_exec` refuses the state; `_exec`
-also refuses any `via` other than `manager` and `fleet`. It changes three things only:
+session's `meta` before the digest is made, so editing it later fails the digest and `_exec` refuses the state; the
+launch (`_launch`) also refuses any `via` other than empty, `manager` and `fleet`. `--via ''` is accepted and means no
+via. It changes three things only:
 
-- `reap` skips the session (all modes). It is ended by `stop`, which works on it as on any session, or by the reconciler.
-  A `via=fleet` line added to a session's `meta` by hand, with no digest redone, does not exempt it. A session of the
-  fleet that runs away is the reconciler's to stop; the 12 h idle rule does not apply to it.
+- `reap` skips the session (all modes). Only `stop` (which works on it as on any session) or the reconciler ends it:
+  not the 12 h idle rule, not `--ended-only` or the daily timer, so a fleet session whose tmux has died keeps its state
+  directory and kept worktree until one of them runs, and a full cap can only be freed with `stop S`. Where this
+  shows: `reap --dry-run` prints `skip S (via=fleet)`, `list` writes `+fleet` after the pair, and the cap refusal (exit
+  4) names `stop`. A `via=fleet` line added to a session's `meta` by hand, with no digest redone, does not exempt it.
 - It is not the manager's: it gets no worktree rule (`--no-worktree`, `--here` and a plain folder work as for any
   session) and counts as no manager in the `--chrome` rules, which apply as to any `claude/personal` session.
 - Everything else, including the umask, the environment and the cap, is as for any session.
