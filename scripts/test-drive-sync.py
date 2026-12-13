@@ -523,6 +523,19 @@ class DriveSyncTests(unittest.TestCase):
         self.assertIn('owner: Free: 1 GiB', self.run_sync('status').stdout)
         self.assertIn('owner: Drive refused the token', self.run_sync('status', no_token=1).stdout)
 
+    def test_status_local_reads_the_config_only_and_never_asks_drive(self):
+        self.conf.write_text('[drive-owner]\ntype = drive\ntoken = present\n')
+        self.log.unlink(missing_ok=True)
+        result = self.run_sync('status', '--local')
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, 'owner: token present (not checked with Drive)'))
+        self.assertEqual(self.calls('about'), [])
+        self.conf.write_text('[drive-owner]\ntype = drive\n')
+        self.assertIn('owner: not authorized (drive-sync auth owner)', self.run_sync('status', '--local').stdout)
+        self.assertIn('owner: not set up', self.run_sync('status', '--local', no_remote=1).stdout)
+        self.conf.unlink()
+        self.assertIn('owner: not set up (no remote drive-owner)', self.run_sync('status', '--local').stdout)
+        self.assertEqual(self.run_sync('status', '--bogus').returncode, 1)
+
 
 class RenderTests(unittest.TestCase):
     """macOS rendering (Homebrew bash, the LaunchAgent) and the README; runs on any OS."""

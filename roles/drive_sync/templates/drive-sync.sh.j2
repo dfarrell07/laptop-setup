@@ -5,7 +5,7 @@
 #   drive-sync auth <account>               browser consent for this machine (stores the token in the rclone config)
 #   drive-sync push [--timer] [<account>]   push now (all accounts by default); --timer: skip if a push is running
 #   drive-sync pull <account> <host>/<path> another machine's files into .pulled/<host>/ (this host: restore)
-#   drive-sync status                       remotes and Drive free space
+#   drive-sync status [--local]             remotes and Drive free space (--local: remotes and token presence only, no Drive call)
 #   drive-sync adopt <account>              claim this host's Drive folder after a reinstall (a new machine-id)
 set -euo pipefail
 umask 077
@@ -260,10 +260,14 @@ case ${1:-} in
   pull) shift; pull "$@" ;;
   adopt) shift; adopt "$@" ;;
   status)
+    LOCAL=false
+    [[ ${2:-} == --local ]] && { LOCAL=true; shift; }
+    [[ $# -eq 1 ]] || die "usage: drive-sync status [--local]"
     for account in "${ACCOUNTS[@]}"; do
       printf '%s: ' "$account"
       if ! configured "$account"; then printf 'not set up (no remote drive-%s): make apply CHUNK=drive_sync' "$account"
       elif ! has_token "$account"; then printf 'not authorized (drive-sync auth %s)' "$account"
+      elif $LOCAL; then printf 'token present (not checked with Drive)'
       else rc about "drive-$account:" 2>/dev/null | tr '\n' ' ' ||
         printf 'Drive refused the token or is unreachable (drive-sync auth %s)' "$account"; fi
       echo
