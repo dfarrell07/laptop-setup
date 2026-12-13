@@ -61,7 +61,7 @@ TRACKED = {'group_vars/all/vars.yml': 'x: 1\n', 'secrets/vault.yml': 'vault_x: "
            'group_vars/all/local_repos.yml.example': 'git_repos_local: []\n',
            'inventory/localhost.yml': 'all:\n  hosts:\n    localhost: {}\n',
            'roles/r/tasks/main.yml': '[]\n', 'roles/r/filter_plugins/ok.py': 'x = 1\n', 'filter_plugins/ok.py': 'x = 1\n',
-           'molecule/s/converge.yml': '[]\n', 'scripts/tool.py': 'x = 1\n', '.gitignore': 'ignored-dir/\n*.secret\n'}
+           'molecule/s/converge.yml': '[]\n', 'scripts/tool.py': 'x = 1\n', '.gitignore': 'ignored-dir/\n*.secret\ngalaxy_token\n'}
 LOCAL_REPOS_OK = "git_repos_local:\n  - url: 'git@git.example.internal:group/repo.git'\n    dest: rh-context/group/repo\n"
 
 
@@ -116,6 +116,16 @@ class CheckoutTests(unittest.TestCase):
         for mode in ('provision', 'check'):
             with self.subTest(mode=mode):
                 self.assertEqual(self.check(allowed, mode=mode), ([], []))
+
+    def test_an_empty_galaxy_token_is_allowed_but_not_one_with_content(self):
+        """ansible-galaxy creates an empty, mode 600 galaxy_token in ANSIBLE_HOME when that is the checkout (`make
+        worktree-prep` on macOS); it holds a token or nothing and Ansible never loads it, so only an empty regular file passes."""
+        for mode in ('provision', 'check'):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.check({'galaxy_token': ''}, mode=mode), ([], []))
+                problems, _ = self.check({'galaxy_token': 'secret\n'}, mode=mode)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn('galaxy_token', problems[0])
 
     def test_toolbox_migrate_lock_alone_is_allowed(self):
         """Fedora's toolbox leaves an empty toolbox/migrate.lock in the working directory; only that file passes."""

@@ -298,7 +298,8 @@ The allowlist: `config.yml`, `CLAUDE.local.md`, the Chrome bookmark list (`local
 side files the vault scripts leave beside `vault.yml` and `scripts/vault-pass.sh`, and the generated or scratch directories `.venv/`,
 `collections/` (checked by `verify-collections.sh`), `node_modules/`, `galaxy_cache/`, `tmp/` and `.claude/`, plus
 `toolbox/migrate.lock` while it is the only file there and an empty regular file (Fedora's toolbox writes it to the working
-directory when `XDG_RUNTIME_DIR` is unset). Anything else, such as a
+directory when `XDG_RUNTIME_DIR` is unset) and an empty regular `galaxy_token` (`ansible-galaxy` creates one in `ANSIBLE_HOME`
+when that is the checkout, as under `make worktree-prep` on macOS; one with content is refused). Anything else, such as a
 scratch directory, belongs outside the checkout. For `ansible-playbook` the wrapper also sets `ANSIBLE_HOME=/` (root-owned, so no
 `plugins/<type>/` can appear there); it pins every plugin path to `/dev/null` and the roles and collections paths to the checkout's,
 and rejects `-i` and `-M`.

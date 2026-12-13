@@ -723,6 +723,18 @@ def _differs_from_head(root, git, head_blobs):
     return differs
 
 
+def _empty_galaxy_token(root, name):
+    """galaxy_token as an empty regular file: ansible-galaxy creates one (mode 600) in ANSIBLE_HOME when that is the checkout, as
+    ansible-lint and Molecule keep it. Ansible never loads it, but one with content is a token that does not belong here."""
+    if name != 'galaxy_token':
+        return False
+    try:
+        token = os.lstat(root / 'galaxy_token')
+    except OSError:
+        return False
+    return stat.S_ISREG(token.st_mode) and token.st_size == 0
+
+
 def _toolbox_lock_only(root, name):
     """toolbox/migrate.lock, an empty file Fedora's toolbox writes relative to the working directory when
     XDG_RUNTIME_DIR is unset, and nothing else under toolbox/ (git reports the directory as one entry)."""
@@ -873,7 +885,7 @@ def checkout_violations(root=ROOT, inventories=(), mode='provision', remove_byte
     for name, ignored in other:
         if UNTRACKED_ALLOWED.fullmatch(name) or any(name == d or name.startswith(d + '/') for d in caches):
             continue
-        if _toolbox_lock_only(root, name):
+        if _toolbox_lock_only(root, name) or _empty_galaxy_token(root, name):
             continue
         if ignored or strict:
             found.append(_untracked_message(name, ignored))
