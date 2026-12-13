@@ -960,6 +960,19 @@ class StateFileTests(unittest.TestCase):
         state.atomic_write(path, '{')
         self.assertEqual(self.report()['chunks'][0]['checks'], {})
 
+    def test_junk_smoke_max_age_falls_back_to_the_default(self):
+        """A junk or nan MACHINE_STATE_SMOKE_MAX_AGE reads as the 30 minute default; inf stays unlimited."""
+        self.report(False, {'one': 'PASS'})
+        fresh = self.report()['chunks'][0]['checks']
+        self.assertIn('one', fresh)
+        for junk in ('junk', '', 'nan', '1e'):
+            with self.subTest(value=junk), mock.patch.dict(os.environ, MACHINE_STATE_SMOKE_MAX_AGE=junk):
+                self.assertEqual(state.smoke_max_age_seconds(), 1800.0)
+                self.assertEqual(self.report()['chunks'][0]['checks'], fresh)
+        with mock.patch.dict(os.environ, MACHINE_STATE_SMOKE_MAX_AGE='inf'):
+            self.assertEqual(state.smoke_max_age_seconds(), float('inf'))
+            self.assertEqual(self.report()['chunks'][0]['checks'], fresh)
+
     def test_cache_boundary_and_new_selection(self):
         with mock.patch.object(state, 'utc_now', return_value='2026-01-01T01:00:00Z'):
             self.report(False, {'one': 'PASS'})
