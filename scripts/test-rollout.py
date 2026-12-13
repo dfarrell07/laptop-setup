@@ -615,28 +615,40 @@ class NoSudoTests(unittest.TestCase):
         with self.assertRaises(rollout.RolloutError):
             rollout.load_catalog(bad)
 
-    def test_make_containers_asks_for_sudo_on_linux_only(self):
-        recipe = re.search(r'(?m)^containers: .*\n\t(.*)$', (ROOT / 'Makefile').read_text()).group(1)
-        self.assertIn('$(if $(filter Darwin,$(shell uname -s)),--skip-tags become,--ask-become-pass)', recipe)
+    # The chunks each Ansible tag of a role target applies
+    TAG_CHUNKS = {'dotfiles': ['dotfiles'], 'packages': ['packages'], 'git_repos': ['repos'], 'notes': ['repos'],
+                  'ssh': ['ssh_client'], 'desktop': ['desktop'], 'repos_dnf': ['repos_dnf'], 'redhat': ['redhat'],
+                  'containers': ['containers'], 'claude': ['agents'], 'codex': ['agents'], 'acli': ['agents'],
+                  'distrobox': ['distrobox'], 'system': [n for n in CATALOG if n.startswith('sys_')]}
 
-    def test_role_targets_ask_for_sudo_on_macos_exactly_when_their_chunks_need_it(self):
-        # role target -> the chunks its tags apply; on macOS the password prompt must match rollout.needs_sudo
-        targets = {'dotfiles': ['dotfiles'], 'packages': ['packages'], 'repos': ['repos'], 'notes': ['repos'],
-                   'ssh': ['ssh_client'], 'desktop': ['desktop'], 'repos_dnf': ['repos_dnf'], 'redhat': ['redhat'],
-                   'containers': ['containers'], 'claude': ['agents'], 'codex': ['agents'],
-                   'system': [n for n in CATALOG if n.startswith('sys_')]}
+    USER_PART_ONLY = ('acli-login', 'codex')
+
+    def test_targets_that_run_tagged_plays_ask_for_sudo_exactly_when_their_chunks_need_it(self):
+        # Every Makefile recipe running `ansible-playbook site.yml --tags ...`: on each platform the password prompt
+        # (after expanding the Darwin conditional) must match rollout.needs_sudo for the chunks its tags apply
         makefile = (ROOT / 'Makefile').read_text()
-        for target, chunks in targets.items():
-            with self.subTest(target=target):
-                recipe = re.search(rf'(?m)^{target}: .*\n\t(.*)$', makefile).group(1)
-                if '--ask-become-pass' not in recipe:
-                    asks_on_macos = False
-                elif '$(filter Darwin,$(shell uname -s))' in recipe:
-                    asks_on_macos = False
-                else:
-                    asks_on_macos = True
-                wanted = any(rollout.needs_sudo(CATALOG[c], linux=False) for c in chunks)
-                self.assertEqual(asks_on_macos, wanted, recipe)
+        found = {}
+        for rule in re.finditer(r'(?m)^([\w%.-]+):[^\n]*\n((?:\t[^\n]*\n)+)', makefile):
+            tags = re.search(r'ansible-playbook site\.yml\b[^\n]*?--tags (\S+)', rule.group(2))
+            if tags:
+                found[rule.group(1)] = (tags.group(1).split(','), rule.group(2))
+        for expected in ('minimal', 'repos-%', 'acli-login', 'containers', 'claude', 'system', 'dotfiles'):
+            self.assertIn(expected, found)
+        for target, (tags, recipe) in found.items():
+            chunks = []
+            for tag in tags:
+                if tag != 'common':
+                    self.assertIn(tag, self.TAG_CHUNKS, f'{target}: map the tag {tag} to its chunks in TAG_CHUNKS')
+                    chunks += self.TAG_CHUNKS[tag]
+            for linux in (False, True):
+                with self.subTest(target=target, linux=linux):
+                    expanded = re.sub(r'\$\(if \$\(filter Darwin,\$\(shell uname -s\)\),([^,()]*),([^,()]*)\)',
+                                      lambda m: m.group(2 if linux else 1), recipe)
+                    self.assertNotIn('$(if', expanded)
+                    wanted = any(rollout.needs_sudo(CATALOG[c], linux=linux) for c in chunks)
+                    if linux and target in self.USER_PART_ONLY:
+                        wanted = False  # runs the agents chunk's user-level tasks only; its root part is make apply CHUNK=agents
+                    self.assertEqual('--ask-become-pass' in expanded, wanted, expanded)
 
     def test_makefile_passes_no_sudo_only_for_nosudo_1(self):
         makefile = (ROOT / 'Makefile').read_text()

@@ -320,11 +320,13 @@ if [ "$rc" -ne 0 ]; then
   timed_out "$rc" && finish error "make state timed out after ${step_timeout}s"
   finish error "make state failed: $(tail -n 1 "$out_dir/state.err")"
 fi
-# "<chunk> <state> <number of checks> <root tasks pending: 1 or 0>" for every chunk
+# "<chunk> <state> <number of checks> <root: 1 when only the owner's root apply is left (root tasks pending for a reason
+# other than a changed shared file, or never applied here with sudo wanted), else 0>" for every chunk
 rows=$(.venv/bin/python3 -I -c '
 import json, sys
 for row in json.load(open(sys.argv[1], encoding="utf-8"))["chunks"]:
-    print(row["name"], row["state"], len(row.get("checks") or {}), int(bool(row.get("root_pending"))))
+    owner = (row.get("root_pending") and row.get("root_why") in ("never", "owned", "config")) or row.get("root_unapplied")
+    print(row["name"], row["state"], len(row.get("checks") or {}), int(bool(owner)))
 ' "$state_json") || finish error "cannot read make state JSON"
 
 # The last try of a chunk at this commit and config.yml: "<result> <epoch>", or nothing
@@ -334,11 +336,16 @@ record() { # chunk result
     > "$attempted.tmp" && mv -f "$attempted.tmp" "$attempted"
 }
 
-# make verify output: true when it has non-passing checks and every one of them says it needs sudo or root
+# make verify output: true when it ran to its summary line, listed one line per check of the chunk ($2), and has
+# non-passing checks that are all FAIL or WARN lines ending in " (needs sudo)". Every SKIP is a real failure: the
+# generic --only SKIP ("...or needs root") and the "needs root (re-run: sudo ...)" read-failure warnings are not root-only
 root_only_failures() {
-  local bad rootish
+  local bad rootish seen
+  grep -qE '^--- [0-9]+ PASS .*\(total [0-9]+\) ---' "$1" 2>/dev/null || return 1
+  seen=$(grep -cE '^(PASS|FAIL|WARN|SKIP|N/A) ' "$1" 2>/dev/null)
+  [ "${seen:-0}" = "$2" ] || return 1
   bad=$(grep -cE '^(FAIL|WARN|SKIP) ' "$1" 2>/dev/null)
-  rootish=$(grep -E '^(FAIL|WARN|SKIP) ' "$1" 2>/dev/null | grep -cE '\(needs sudo\)|needs root')
+  rootish=$(grep -E '^(FAIL|WARN) ' "$1" 2>/dev/null | grep -cE ' \(needs sudo\)$')
   [ "${bad:-0}" -gt 0 ] && [ "$bad" = "$rootish" ]
 }
 
@@ -352,7 +359,10 @@ for chunk in $chunks; do
   due=$((due + 1))
   # shellcheck disable=SC2046  # "<result> <epoch>" into fields
   set -- $(last_try "$chunk")
-  case "${1:-}" in
+  last=${1:-} last_at=${2:-}
+  # A root-pending record only holds while the chunk is still waiting for the owner's root apply
+  [ "$last" != root-pending ] || [ "$root_pending" = 1 ] || last=stale
+  case "$last" in
     ok)
       # Applied and verified at this commit and config.yml, yet due again: the apply does not take
       log "$chunk is $state after an apply at this commit and config.yml; not applying it again until either changes"
@@ -364,8 +374,8 @@ for chunk in $chunks; do
       root_waiting="$root_waiting $chunk"
       continue ;;
     failed|verify-failed)
-      if [ $(( $(date +%s) - ${2:-0} )) -lt "$retry_after" ]; then
-        log "$chunk: its last try at this commit and config.yml failed ($1); see $out_dir/$chunk.log"
+      if [ $(( $(date +%s) - ${last_at:-0} )) -lt "$retry_after" ]; then
+        log "$chunk: its last try at this commit and config.yml failed ($last); see $out_dir/$chunk.log"
         failed_before="$failed_before $chunk"
         continue
       fi ;;
@@ -405,8 +415,8 @@ for chunk in $chunks; do
   if [ "$rc" -eq 0 ]; then
     record "$chunk" ok
     log "$chunk: applied and verified"
-  elif ! timed_out "$rc" && [ "$root_pending" = 1 ] && root_only_failures "$verify_out"; then
-    # Every check that did not pass says it needs sudo and the chunk's root tasks were never applied: the owner's step
+  elif ! timed_out "$rc" && [ "$rc" -eq 1 ] && [ "$root_pending" = 1 ] && root_only_failures "$verify_out" "$checks"; then
+    # Every check that did not pass says it needs sudo and the chunk's root tasks are the owner's to apply
     record "$chunk" root-pending
     log "$chunk: applied; the checks left need the owner's root apply (make apply CHUNK=$chunk)"
     root_waiting="$root_waiting $chunk"

@@ -858,6 +858,7 @@ def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick,
         pending = False
         secret_pending = False
         root_why = key_why = None
+        root_unapplied = False
         shared_names = {'root': [], 'key': []}
         checked_at = now
         if name in na:
@@ -888,6 +889,8 @@ def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick,
             root_why = None if state == 'N/A' else pending_part(root, digest, entry, stamp, 'last_root_success',
                                                                 rollout.needs_sudo(entry, linux), common)
             pending = root_why is not None
+            # No apply recorded yet, so pending_part cannot say: the first apply with NOSUDO leaves its root tasks to the owner
+            root_unapplied = not stamp and state != 'N/A' and rollout.needs_sudo(entry, linux)
             if pending:
                 evidence += '. root tasks pending (applied with NOSUDO=1)'
             key_why = None if state == 'N/A' else pending_part(root, digest, entry, stamp, 'last_key_success',
@@ -901,7 +904,7 @@ def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick,
                     shared_names[part] = shared_files(root, done['sha'], common)
         rows.append(dict(name=name, state=state, evidence=evidence, next=command, checked_at=checked_at,
                          stamp=stamp, checks=checks, inferred=(state == 'APPLIED' and not (stamp and stamp.get('last_success'))), root_pending=pending, secret_pending=secret_pending,
-                         root_why=root_why, key_why=key_why, shared_files=shared_names))
+                         root_why=root_why, root_unapplied=root_unapplied, key_why=key_why, shared_files=shared_names))
     return rows
 
 
