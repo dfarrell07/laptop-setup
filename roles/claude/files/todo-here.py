@@ -35,20 +35,29 @@ DEFAULT_DIR = "/Users/Shared/todo-here" if sys.platform == "darwin" else "/var/l
 
 NEEDS = ("root password", "YubiKey touch", "browser login", "in person", "reboot")
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}\Z")
-NAME = re.compile(r"^([0-9]+)-([a-z0-9][a-z0-9-]{0,47})\.json\Z")
+NAME = re.compile(r"^(0|[1-9][0-9]*)-([a-z0-9][a-z0-9-]{0,47})\.json\Z")
 LIMITS = {"what": 200, "command": 400, "why": 400, "by": 60, "host": 64}
-MAX_PER_UID = 20
+MAX_PER_ACCOUNT = 20  # items added and read per account (uid)
 MAX_FILE = 4096
-MAX_ENTRIES = 200
+ADDED = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z")  # exactly 20 characters
+# Allowlist of Unicode categories: letters, numbers, punctuation, symbols and the ASCII space. Everything else is refused
+# (controls, format characters such as bidi and zero-width, separators, combining marks, surrogates, private use, unassigned),
+# plus characters that look blank although they are letters or symbols.
+ALLOWED_CATEGORIES = ("L", "N", "P", "S")
+BLANK_LOOKING = frozenset("ᅟᅠㅤﾠ⠀")
 SECRET_PATTERNS = (
     re.compile(r"gh[opsur]_[A-Za-z0-9]{16,}"),
     re.compile(r"github_pat_[A-Za-z0-9_]{16,}"),
+    re.compile(r"glpat-[A-Za-z0-9_-]{16,}"),
     re.compile(r"(?<![A-Za-z0-9])sk-(?!ssh-|ecdsa-)[A-Za-z0-9_-]{16,}"),
     re.compile(r"xox[abeprs]-[A-Za-z0-9-]{10,}"),
     re.compile(r"AKIA[0-9A-Z]{16}"),
+    re.compile(r"ASIA[0-9A-Z]{16}"),
+    re.compile(r"AIza[A-Za-z0-9_-]{30,}"),
+    re.compile(r"eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY"),
 )
-LONG_RUN = re.compile(r"[A-Za-z0-9+/=]{40,}")
+LONG_RUN = re.compile(r"[A-Za-z0-9+/=_-]{40,}")
 
 
 class SpoolError(Exception):
@@ -105,10 +114,16 @@ def text_problem(name, value):
     if len(value) > LIMITS[name]:
         return "%s is longer than %d characters" % (name, LIMITS[name])
     for ch in value:
-        # Cc: control characters incl. tab, newline, escape; Cf: bidi overrides, zero-width, BOM; Zl/Zp: line separators
-        if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp"):
-            return "%s contains a control, bidi or zero-width character (U+%04X)" % (name, ord(ch))
+        if ch == " ":
+            continue
+        if unicodedata.category(ch)[0] not in ALLOWED_CATEGORIES or ch in BLANK_LOOKING:
+            return "%s contains a character that is not a letter, number, punctuation, symbol or space (U+%04X)" % (name, ord(ch))
     return None
+
+
+def show(value):
+    """Text for the terminal: runs of spaces collapsed, and never an encoding error (a bad character is escaped)."""
+    return re.sub(r" {2,}", " ", value).encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def secret_problem(name, value):
@@ -148,6 +163,8 @@ def account_name(uid):
 
 
 def parse_added(value):
+    if not isinstance(value, str) or not ADDED.match(value):
+        raise ValueError("bad timestamp")
     return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
@@ -183,7 +200,7 @@ def read_entry(directory, name, uid, ident):
         return None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE or st.st_uid != uid:
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE or st.st_uid != uid or st.st_nlink != 1:
             return None
         raw = os.read(fd, MAX_FILE + 1)
     except OSError:
@@ -200,9 +217,11 @@ def read_entry(directory, name, uid, ident):
 
 def load_items(directory):
     """Return (items, ignored_count): every valid item, oldest first, as dicts with all fields plus uid and account
-    (the file's owner, never taken from the JSON). Entries that are not regular files owned by the uid in their name,
-    are too large, invalid, oddly named or beyond the first 200 are counted in ignored_count. A missing spool gives
-    ([], 0); an unsafe one raises SpoolError. Importable by path (scripts/owner-todo.py)."""
+    (the file's owner, never taken from the JSON). Names are filtered first; of the files named <uid>-<ID>.json that the
+    uid really owns, at most 20 per uid are read, the provisioning user's first. Everything else (other names, files
+    owned by someone else, entries that are not single-link regular files, too large or invalid, the ones over 20 for an
+    account) is counted in ignored_count. A missing spool gives ([], 0); an unsafe one raises SpoolError. Importable by
+    path (scripts/owner-todo.py)."""
     try:
         check_spool(directory)
     except SpoolError:
@@ -213,18 +232,51 @@ def load_items(directory):
         names = sorted(n for n in os.listdir(directory) if not n.startswith(".tmp-"))
     except OSError as exc:
         raise SpoolError("the spool %s is unreadable: %s" % (directory, exc.strerror))
-    ignored = max(0, len(names) - MAX_ENTRIES)
-    items = []
-    for name in names[:MAX_ENTRIES]:
+    trusted = trusted_uids()
+    ignored = 0
+    by_uid = {}
+    for name in names:
         match = NAME.match(name)
-        item = read_entry(directory, name, int(match.group(1)), match.group(2)) if match else None
-        if item is None:
+        if not match:
             ignored += 1
+            continue
+        uid = int(match.group(1))
+        try:  # no open: a name claiming another uid is dropped before it can use that account's quota
+            owned = os.lstat(os.path.join(directory, name)).st_uid == uid
+        except OSError:
+            owned = False
+        if owned:
+            by_uid.setdefault(uid, []).append((name, match.group(2)))
         else:
-            item["file"] = name
-            items.append(item)
+            ignored += 1
+    items = []
+    for uid in sorted(by_uid, key=lambda u: (u not in trusted, u)):
+        entries = by_uid[uid]
+        ignored += max(0, len(entries) - MAX_PER_ACCOUNT)
+        for name, ident in entries[:MAX_PER_ACCOUNT]:
+            item = read_entry(directory, name, uid, ident)
+            if item is None:
+                ignored += 1
+            else:
+                item["file"] = name
+                items.append(item)
     items.sort(key=lambda i: (i["added"], i["uid"], i["id"]))
     return items, ignored
+
+
+def own_names(directory, uid):
+    """The names in the spool that count against this uid's limit: <uid>-<ID>.json files that the uid owns."""
+    mine = []
+    for name in os.listdir(directory):
+        match = NAME.match(name)
+        if not match or int(match.group(1)) != uid:
+            continue
+        try:
+            if os.lstat(os.path.join(directory, name)).st_uid == uid:
+                mine.append(name)
+        except OSError:
+            pass
+    return mine
 
 
 def age_text(added, now):
@@ -256,9 +308,9 @@ def cmd_add(args):
         raise SpoolError(warning + "; refusing to add")
     uid = os.geteuid()
     final = os.path.join(directory, "%d-%s.json" % (uid, args.id))
-    mine = [n for n in os.listdir(directory) if n.startswith("%d-" % uid) and NAME.match(n)]
-    if os.path.basename(final) not in mine and len(mine) >= MAX_PER_UID:
-        raise InputError("already %d items for this account; clear some first (todo-here done ID)" % MAX_PER_UID)
+    mine = own_names(directory, uid)
+    if os.path.basename(final) not in mine and len(mine) >= MAX_PER_ACCOUNT:
+        raise InputError("already %d items for this account; clear some first (todo-here done ID)" % MAX_PER_ACCOUNT)
     item = {"id": args.id, "needs": needs, "what": args.what, "command": args.command, "why": args.why,
             "by": args.by, "added": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "host": short_host()}
     payload = (json.dumps(item, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
@@ -272,18 +324,30 @@ def cmd_add(args):
     try:
         try:
             os.fchmod(fd, 0o644)
-            os.write(fd, payload)
+            view = memoryview(payload)
+            while len(view):
+                view = view[os.write(fd, view):]
             os.fsync(fd)
         finally:
             os.close(fd)
         os.rename(tmp, final)
-    except OSError as exc:
+    except BaseException as exc:
         try:
             os.unlink(tmp)
         except OSError:
             pass
+        if not isinstance(exc, OSError):
+            raise
         hint = " (another account may have planted that name; the owner can remove it)" if exc.errno in (errno.EPERM, errno.EACCES) else ""
         raise SpoolError("cannot store the item: %s%s" % (exc.strerror, hint))
+    try:  # make the rename durable; not every filesystem can fsync a directory
+        dir_fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass
     print("todo-here: added %s (%s)" % (args.id, ", ".join(needs)))
     return 0
 
@@ -294,6 +358,11 @@ def cmd_list(args):
     warning = owner_warning(st)
     if warning:
         print("todo-here: warning: " + warning, file=sys.stderr)
+    for stream in (sys.stdout, sys.stderr):  # a bad character must never raise while printing
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):
+            pass
     items, ignored = load_items(directory)
     if args.mine:
         uid = os.geteuid()
@@ -303,17 +372,18 @@ def cmd_list(args):
         item["age"] = age_text(item["added"], now)
     if ignored:
         print("todo-here: ignored %d spool entries (wrong owner, not a regular file, too large, invalid or over the "
-              "%d-entry limit)" % (ignored, MAX_ENTRIES), file=sys.stderr)
+              "%d-per-account limit)" % (ignored, MAX_PER_ACCOUNT), file=sys.stderr)
     if args.json:
         print(json.dumps({"items": items, "ignored": ignored}, ensure_ascii=False, indent=1))
         return 0
-    for item in items:
-        by = " / " + item["by"] if item["by"] else ""
-        print("%s  [%s]  %s  (%s%s, %s ago)" % (item["id"], ", ".join(item["needs"]), item["what"], item["account"], by, item["age"]))
+    for item in items:  # the account comes first so that item text can never push it out of sight
+        by = show(item["by"]) + ", " if item["by"] else ""
+        print("%s: %s  [%s]  %s  (%s%s ago)" % (show(item["account"]), item["id"], ", ".join(item["needs"]), show(item["what"]),
+                                                by, item["age"]))
         if item["command"]:
-            print("    run: " + item["command"])
+            print("    run: " + show(item["command"]))
         if item["why"]:
-            print("    why: " + item["why"])
+            print("    why: " + show(item["why"]))
     return 0
 
 

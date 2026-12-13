@@ -1,15 +1,25 @@
 #!/usr/bin/env python3
 """todo-here: the per-machine list of what only the owner can do, safe to write from any account."""
+import argparse
+import ast
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import pwd
+import re
+import stat
 import subprocess
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
+TASKS = ROOT / 'roles/claude/tasks/todo_here.yml'
 SCRIPT = ROOT / 'roles/claude/files/todo-here.py'
 UID = os.geteuid()
 
@@ -31,7 +41,7 @@ class TodoHereTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_it(self, *args, env=None):
-        return subprocess.run(['python3', '-I', str(SCRIPT), *args], env=env or self.env, capture_output=True,
+        return subprocess.run([sys.executable, '-I', str(SCRIPT), *args], env=env or self.env, capture_output=True,
                               text=True, timeout=30)
 
     def add(self, ident='restore-slot', *extra):
@@ -42,10 +52,15 @@ class TodoHereTests(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         return json.loads(out.stdout)
 
-    def write_item(self, name, **over):
+    @staticmethod
+    def valid(**over):
         data = {'id': 'x', 'needs': ['reboot'], 'what': 'w', 'command': '', 'why': '', 'by': '',
                 'added': '2026-01-01T00:00:00Z', 'host': 'h'}
         data.update(over)
+        return data
+
+    def write_item(self, name, **over):
+        data = self.valid(**over)
         path = self.spool / name
         path.write_text(json.dumps(data))
         return path
@@ -145,6 +160,22 @@ class TodoHereTests(unittest.TestCase):
             'sk key': ('ok', 'reboot', 'w', 'command', 'export K=sk-' + 'a' * 30),
             'base64 run': ('ok', 'reboot', 'w', 'why', 'key ' + 'Ab3' * 15),
             'private key': ('ok', 'reboot', 'w', 'why', '-----BEGIN OPENSSH PRIVATE KEY-----'),
+            'gitlab token': ('ok', 'reboot', 'w', 'why', 'glpat-' + 'a' * 20),
+            'google key': ('ok', 'reboot', 'w', 'why', 'AIza' + 'a' * 35),
+            'aws session key': ('ok', 'reboot', 'w', 'why', 'ASIA' + 'A' * 16),
+            'jwt': ('ok', 'reboot', 'w', 'why', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln'),
+            'dashed run': ('ok', 'reboot', 'w', 'why', 'key ' + 'Ab3-' * 12),
+            'underscored run': ('ok', 'reboot', 'w', 'why', 'key ' + 'Ab3_' * 12),
+            'hangul filler': ('ok', 'reboot', 'aㅤb', 'what'),
+            'halfwidth hangul filler': ('ok', 'reboot', 'aﾠb', 'what'),
+            'hangul choseong filler': ('ok', 'reboot', 'aᅟb', 'what'),
+            'hangul jungseong filler': ('ok', 'reboot', 'aᅠb', 'what'),
+            'braille blank': ('ok', 'reboot', 'a⠀b', 'what'),
+            'no-break space': ('ok', 'reboot', 'a b', 'what'),
+            'combining mark': ('ok', 'reboot', 'áb', 'what'),
+            'private use': ('ok', 'reboot', 'ab', 'what'),
+            'tag character': ('ok', 'reboot', 'a\U000e0041b', 'what'),
+            'unassigned': ('ok', 'reboot', 'a͸b', 'what'),
         }
         for label, case in cases.items():
             with self.subTest(label):
@@ -162,6 +193,51 @@ class TodoHereTests(unittest.TestCase):
                           'ssh-keygen -t ed25519-sk; sk-ssh-ed25519@openssh.com /Users/someone/laptop-setup/scripts/x',
                           '--why', 'Unicode is fine: éè — ok')
         self.assertEqual(out.returncode, 0, out.stderr)
+
+    def test_text_allowlist(self):
+        for text in ('plain words', 'éè — ok', 'emoji \U0001F600', '日本語 テキスト', 'x=1; y->2 (z) $HOME ~/a.b'):
+            self.assertIsNone(todo_here.text_problem('what', text), text)
+        for text in ('a\ud800b', 'a\udcffb', 'áb', 'aㅤb', 'a⠀b', 'a b', 'a\tb', 'a\x7fb', 'a\x85b',
+                     'a b', 'a​b', 'a‮b', 'ab', 'a͸b', 'a￾b'):
+            self.assertIsNotNone(todo_here.text_problem('what', text), repr(text))
+
+    def test_surrogate_in_argument_is_rejected_on_write(self):
+        out = subprocess.run([sys.executable, '-I', str(SCRIPT), 'add', 'ok', '--needs', 'reboot', '--what', b'a\xffb'],
+                             env=self.env, capture_output=True, timeout=30)
+        self.assertEqual(out.returncode, 1, out.stderr)
+        self.assertEqual(list(self.spool.iterdir()), [])
+
+    def test_surrogate_in_item_is_ignored_and_list_does_not_crash(self):
+        # json.dumps escapes a lone surrogate as \ud800; json.loads turns it back into one
+        self.write_item(f'{UID}-sur.json', id='sur', what='a\ud800b')
+        self.write_item(f'{UID}-sur2.json', id='sur2', by='\udcff')
+        self.write_item(f'{UID}-good.json', id='good')
+        for args in (('list',), ('list', '--json')):
+            out = self.run_it(*args)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn('ignored 2', out.stderr)
+        self.assertEqual([i['id'] for i in self.listed()['items']], ['good'])
+
+    def test_printer_never_raises_on_bad_text(self):
+        item = self.valid(id='bad', what='a\ud800b é', by='\udcff', command='c', why='y', uid=UID, account='me\ud800',
+                          age='1s')
+        for as_json in (False, True):
+            out = io.TextIOWrapper(io.BytesIO(), encoding='utf-8', errors='strict')
+            with mock.patch.dict(os.environ, {'TODO_HERE_DIR': str(self.spool)}), \
+                    mock.patch.object(todo_here, 'load_items', lambda directory: ([dict(item)], 0)), \
+                    mock.patch.object(sys, 'stdout', out):
+                self.assertEqual(todo_here.cmd_list(argparse.Namespace(json=as_json, mine=False)), 0)
+            out.flush()
+            text = out.buffer.getvalue().decode('utf-8')
+            self.assertIn('ud800', text)
+
+    def test_listing_puts_the_account_first_and_collapses_spaces(self):
+        self.write_item(f'{UID}-sp.json', id='sp', what='a          b' + ' ' * 20 + 'c', by='bot')
+        line = self.run_it('list').stdout.splitlines()[0]
+        me = pwd.getpwuid(UID).pw_name
+        self.assertTrue(line.startswith(f'{me}: sp  [reboot]  a b c'), line)
+        self.assertNotIn('  c', line.replace('  [reboot]  ', ''))
+        self.assertIn('bot', line)
 
     def test_file_size_limit(self):
         # 4-byte characters: 200 + 400 + 400 characters cannot fit in 4 KiB
@@ -181,10 +257,29 @@ class TodoHereTests(unittest.TestCase):
 
     def test_symlink_item_is_ignored(self):
         target = self.base / 'target.json'
-        target.write_text(json.dumps({'id': 'link'}))
+        target.write_text(json.dumps(self.valid(id='link')))
         os.symlink(target, self.spool / f'{UID}-link.json')
+        # the same content as a regular file is accepted, so only the symlink is why it is ignored
+        self.write_item(f'{UID}-plain.json', id='plain')
+        data = self.listed()
+        self.assertEqual(([i['id'] for i in data['items']], data['ignored']), (['plain'], 1))
+
+    def test_hardlinked_item_is_ignored(self):
+        path = self.write_item(f'{UID}-linked.json', id='linked')
+        os.link(path, self.base / 'elsewhere.json')
+        self.assertEqual(path.stat().st_nlink, 2)
         data = self.listed()
         self.assertEqual((data['items'], data['ignored']), ([], 1))
+
+    def test_names_with_leading_zeros_are_ignored(self):
+        self.write_item(f'0{UID}-x.json', id='x')
+        self.write_item(f'00-y.json', id='y')
+        self.write_item(f'{UID}-z.json', id='z')
+        data = self.listed()
+        self.assertEqual(([i['id'] for i in data['items']], data['ignored']), (['z'], 2))
+        self.assertIsNone(todo_here.NAME.match('007-a.json'))
+        self.assertTrue(todo_here.NAME.match('0-a.json'))
+        self.assertTrue(todo_here.NAME.match('502-a.json'))
 
     def test_item_named_for_another_uid_is_ignored(self):
         other = UID + 1 if UID != 0 else 1
@@ -194,9 +289,13 @@ class TodoHereTests(unittest.TestCase):
         self.assertIn('ignored 1', self.run_it('list').stderr)
 
     def test_oversize_file_is_ignored(self):
-        self.write_item(f'{UID}-big.json', id='big', what='x' * 5000)
+        # every field is valid; only the JSON whitespace pushes the file past 4096 bytes
+        path = self.spool / f'{UID}-big.json'
+        path.write_text(json.dumps(self.valid(id='big')) + ' ' * 5000)
+        self.assertGreater(path.stat().st_size, 4096)
+        self.write_item(f'{UID}-small.json', id='small')
         data = self.listed()
-        self.assertEqual((data['items'], data['ignored']), ([], 1))
+        self.assertEqual(([i['id'] for i in data['items']], data['ignored']), (['small'], 1))
 
     def test_invalid_content_is_ignored(self):
         (self.spool / f'{UID}-junk.json').write_text('not json')
@@ -214,9 +313,41 @@ class TodoHereTests(unittest.TestCase):
         self.assertEqual((data['items'], data['ignored']), ([], 1))
 
     def test_entry_limit(self):
-        for i in range(210):
-            (self.spool / f'{UID}-n{i:03d}.json').write_text('{}')
-        self.assertEqual(todo_here.load_items(str(self.spool)), ([], 210))
+        # 25 valid items of one account: the per-account cap, not validity, drops the last five
+        for i in range(25):
+            self.write_item(f'{UID}-n{i:03d}.json', id=f'n{i:03d}')
+        items, ignored = todo_here.load_items(str(self.spool))
+        self.assertEqual((len(items), ignored), (20, 5))
+        self.assertEqual(items[0]['id'], 'n000')
+
+    def test_junk_does_not_crowd_out_real_items(self):
+        other = UID + 1 if UID != 0 else 1
+        for i in range(250):
+            (self.spool / f'0-junk-{i:03d}.txt').write_text('x')  # sorts before the real item, name does not match
+            self.write_item(f'{other}-forged-{i:03d}.json', id=f'forged-{i:03d}')  # right name, owned by someone else
+        self.write_item(f'{UID}-zzz-real.json', id='zzz-real')
+        items, ignored = todo_here.load_items(str(self.spool))
+        self.assertEqual(([i['id'] for i in items], ignored), (['zzz-real'], 500))
+
+    def test_planted_files_do_not_count_against_another_account(self):
+        real_lstat = os.lstat
+
+        def planted_lstat(path, *args, **kwargs):  # files named for this uid but owned by someone else
+            st = real_lstat(path, *args, **kwargs)
+            if os.path.basename(str(path)).startswith(f'{UID}-planted'):
+                fields = list(st)
+                fields[4] = UID + 7
+                return os.stat_result(fields)
+            return st
+
+        for i in range(25):
+            (self.spool / f'{UID}-planted-{i}.json').write_text('{}')
+        args = argparse.Namespace(id='mine', needs=['reboot'], what='w', command='', why='', by='')
+        with mock.patch.dict(os.environ, {'TODO_HERE_DIR': str(self.spool)}), mock.patch.object(os, 'lstat', planted_lstat):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(todo_here.cmd_add(args), 0)
+            items, ignored = todo_here.load_items(str(self.spool))
+        self.assertEqual(([i['id'] for i in items], ignored), (['mine'], 25))
 
     def test_temp_files_are_not_counted(self):
         (self.spool / '.tmp-abc').write_text('half')
@@ -276,8 +407,112 @@ class TodoHereTests(unittest.TestCase):
         out = self.run_it('done', 'mine', '--account', 'no-such-account-xyz')
         self.assertEqual(out.returncode, 1)
 
+    def test_done_account_refused_for_a_non_owner(self):
+        me = pwd.getpwuid(UID).pw_name
+        self.add('mine')
+        stranger = UID + 12345
+        args = argparse.Namespace(id='mine', account=me)
+        with mock.patch.dict(os.environ, {'TODO_HERE_DIR': str(self.spool)}), mock.patch.object(os, 'geteuid', lambda: stranger):
+            with self.assertRaises(todo_here.InputError):
+                todo_here.cmd_done(args)
+        self.assertTrue((self.spool / f'{UID}-mine.json').exists())
+
     def test_bad_id_for_done(self):
         self.assertEqual(self.run_it('done', '../etc').returncode, 1)
+
+    # the trusted owner uid and the deploy-time substitution
+    def test_trusted_uid_from_the_baked_value(self):
+        env = {k: v for k, v in os.environ.items() if k not in ('TODO_HERE_DIR', 'TODO_HERE_TRUSTED_UID')}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(todo_here, 'BAKED_OWNER_UID', '4242'):
+            self.assertEqual(todo_here.trusted_uids(), {0, 4242})
+            st = os.stat_result((0o41777, 1, 1, 2, 777, 0, 0, 0, 0, 0))
+            self.assertIn('uid 777', todo_here.owner_warning(st))
+            self.assertIsNone(todo_here.owner_warning(os.stat_result((0o41777, 1, 1, 2, 4242, 0, 0, 0, 0, 0))))
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(todo_here, 'BAKED_OWNER_UID', ''):
+            self.assertEqual(todo_here.trusted_uids(), {0, SCRIPT.stat().st_uid})
+
+    @staticmethod
+    def bake(directory, uid):
+        """Apply the two regex_replace calls of todo_here.yml to the source and load the result as a module."""
+        yml = TASKS.read_text()
+        patterns = re.findall(r"regex_replace\('(\^BAKED_[A-Z_]+ = \"\")'", yml)
+        assert sorted(patterns) == ['^BAKED_DIR = ""', '^BAKED_OWNER_UID = ""'], patterns
+        source = SCRIPT.read_text()
+        source = re.sub(r'^BAKED_DIR = ""', 'BAKED_DIR = ' + json.dumps(directory), source, flags=re.M)
+        source = re.sub(r'^BAKED_OWNER_UID = ""', 'BAKED_OWNER_UID = "%d"' % uid, source, flags=re.M)
+        module = types.ModuleType('baked_todo_here')
+        module.__file__ = str(SCRIPT)
+        exec(compile(source, 'baked', 'exec'), module.__dict__)
+        return source, module
+
+    def test_baking_substitution(self):
+        source, baked = self.bake('/Users/Shared/todo-here', 501)
+        self.assertNotIn('BAKED_OWNER_UID = ""', source)
+        self.assertNotIn('BAKED_DIR = ""', source)
+        env = {k: v for k, v in os.environ.items() if k not in ('TODO_HERE_DIR', 'TODO_HERE_TRUSTED_UID')}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(baked.trusted_uids(), {0, 501})
+            self.assertEqual(baked.spool_dir(), '/Users/Shared/todo-here')
+        # the unrendered file must keep the lines the role looks for
+        self.assertEqual(len(re.findall(r'^BAKED_OWNER_UID = ""', SCRIPT.read_text(), flags=re.M)), 1)
+        self.assertEqual(len(re.findall(r'^BAKED_DIR = ""', SCRIPT.read_text(), flags=re.M)), 1)
+
+    def test_role_asserts_the_rendering_and_the_spool_owner(self):
+        yml = TASKS.read_text()
+        self.assertIn("'BAKED_OWNER_UID = \"\"' not in _todo_here_content", yml)
+        self.assertGreaterEqual(yml.count('Verify the todo-here'), 2)  # macOS and Linux owner checks after creation
+
+    def test_source_parses_as_python_39(self):
+        ast.parse(SCRIPT.read_text(), feature_version=(3, 9))
+        ast.parse(Path(__file__).read_text(), feature_version=(3, 9))
+
+    # the write path
+    def add_in_process(self, ident='w1'):
+        args = argparse.Namespace(id=ident, needs=['reboot'], what='w', command='', why='', by='')
+        with mock.patch.dict(os.environ, {'TODO_HERE_DIR': str(self.spool)}), contextlib.redirect_stdout(io.StringIO()):
+            return todo_here.cmd_add(args)
+
+    def test_short_writes_are_completed(self):
+        real_write = os.write
+        with mock.patch.object(os, 'write', lambda fd, data: real_write(fd, bytes(data)[:7])):
+            self.assertEqual(self.add_in_process(), 0)
+        item = self.listed()['items'][0]
+        self.assertEqual(item['id'], 'w1')
+
+    def test_temp_file_is_removed_on_any_exception(self):
+        for exc in (KeyboardInterrupt, ValueError):
+            with mock.patch.object(os, 'fsync', side_effect=exc):
+                with self.assertRaises(exc):
+                    self.add_in_process()
+            self.assertEqual(list(self.spool.iterdir()), [])
+
+    def test_directory_is_fsynced_and_unsupported_is_ignored(self):
+        real_fsync = os.fsync
+        synced = []
+
+        def fsync(fd):
+            synced.append(stat.S_ISDIR(os.fstat(fd).st_mode))
+            real_fsync(fd)
+
+        with mock.patch.object(os, 'fsync', fsync):
+            self.assertEqual(self.add_in_process('w1'), 0)
+        self.assertEqual(synced, [False, True])
+
+        def refuse_dirs(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(22, 'not supported')
+            real_fsync(fd)
+
+        with mock.patch.object(os, 'fsync', refuse_dirs):
+            self.assertEqual(self.add_in_process('w2'), 0)
+        self.assertEqual(sorted(i['id'] for i in self.listed()['items']), ['w1', 'w2'])
+
+    def test_added_is_exactly_twenty_characters(self):
+        self.add('stamp')
+        self.assertEqual(len(self.listed()['items'][0]['added']), 20)
+        for added in ('2026-1-1T00:00:00Z', '2026-01-01T00:00:00Z ', '2026-01-01T00:00:00', '٢026-01-01T00:00:00Z'):
+            self.write_item(f'{UID}-late.json', id='late', added=added)
+            self.assertEqual([i['id'] for i in self.listed()['items']], ['stamp'], added)
 
     # the importable hook
     def test_load_items_import(self):
