@@ -1078,6 +1078,35 @@ class AgentStartStartedSession(AgentStartBase):
         self.addCleanup(subprocess.run, ['setfacl', '-b', str(self.home)])
         self.assertEqual(self.harness_umask('acl'), '0077')
 
+    def test_the_macos_home_acl_probe_uses_its_own_ls_and_fails_closed(self):
+        # Darwin (uname stub) with a stub BSD ls: -ldL lists the home, -ldeL adds its ACL entries; the home is 0700 so only the
+        # ACL (or a failed probe) can keep 077
+        self.home.chmod(0o700)
+        self.addCleanup(self.home.chmod, 0o755)
+        (self.bin / 'uname').write_text('#!/bin/sh\necho Darwin\n')
+        who = pwd.getpwuid(os.getuid()).pw_name
+        cases = (
+            ('deny-only', 'drwx------+', ' 0: group:everyone deny delete', 0, '0022'),
+            ('allow', 'drwx------+', ' 0: user:other allow list,search', 0, '0077'),
+            ('xattr-allow', 'drwx------@', ' 0: user:other allow list,search', 0, '0077'),
+            ('xattr-only', 'drwx------@', '', 0, '0022'),
+            ('probe-fails', 'drwx------+', '', 1, '0077'),
+        )
+        for name, perms, entry, rc, expected in cases:
+            stub = self.work / f'bsd-ls-{name}'
+            stub.write_text(f'#!/bin/sh\nline="{perms} 5 {who} {who} 160 Dec 13 10:00 $HOME"\n'
+                            f'case "$1" in -ldL) echo "$line";; -ldeL) [ {rc} = 0 ] || exit {rc}; echo "$line"; '
+                            f'[ -z "{entry}" ] || echo "{entry}";; *) exit 9;; esac\n')
+            stub.chmod(0o755)
+            script = self.out / 'agent-start'
+            original = script.read_text()
+            self.assertIn('ls=/bin/ls', original)
+            script.write_text(original.replace('ls=/bin/ls', f'ls={stub}'))  # /bin/ls cannot be stubbed on PATH
+            try:
+                self.assertEqual(self.harness_umask(f'm-{name}'), expected, name)
+            finally:
+                script.write_text(original)
+
     def test_a_home_that_is_a_symlink_is_judged_by_its_target(self):
         link = self.work / 'homelink'
         link.symlink_to(self.home)

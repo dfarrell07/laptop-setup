@@ -76,12 +76,22 @@ umask 077
 # The harness (not this script) runs under 022 where no one else can enter the home directory, as the shells under ~/src
 # do (zshrc.j2): agents write shared worktrees that peers and container builds must read. macOS homes are 755, so 077 stays
 agent_umask() {
-	local perms owner group _
-	read -r perms _ owner group _ < <(ls -ldL "$HOME") || return 0
+	local perms owner group acl _ ls=ls
+	# macOS: its own ls (-e lists ACLs; the GNU ls first on PATH has no -e)
+	[ "$(uname)" = Darwin ] && ls=/bin/ls
+	read -r perms _ owner group _ < <("$ls" -ldL "$HOME") || return 0
 	# an ACL can let others in whatever the mode bits say; macOS homes carry a deny-only ACL by default (group:everyone deny
-	# delete), so there only an allow entry counts
+	# delete), so there only an allow entry counts; there extended attributes show @ in place of the + (ls(1)), so both count,
+	# and a failed listing keeps 077
 	case $perms in
-	*+) if [ "$(uname)" = Darwin ]; then [[ $(ls -ldeL "$HOME") == *': '*' allow '* ]] && return 0; else return 0; fi ;;
+	*[+@])
+		if [ "$(uname)" = Darwin ]; then
+			acl=$("$ls" -ldeL "$HOME") || return 0
+			[[ $acl == *': '*' allow '* ]] && return 0
+		elif [[ $perms == *+ ]]; then
+			return 0
+		fi
+		;;
 	esac
 	case ${perms:7:3} in ---) ;; *) return 0 ;; esac
 	case ${perms:4:3} in ---) ;; *) [ "$group" = "$owner" ] || return 0 ;; esac
