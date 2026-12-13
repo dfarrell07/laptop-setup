@@ -95,10 +95,14 @@ class AgentStartBase(unittest.TestCase):
         homes = cls.out / 'homes'
         tasks = [{'name': f'render {dest}', 'ansible.builtin.template': {
             'src': str(ROOT / 'roles/claude/templates/agent-start.j2'), 'dest': str(cls.out / dest), 'mode': '0755'},
-            'vars': extra} for dest, extra in [('agent-start', {}), ('agent-start-cap2', {'agent_start_max_sessions': 2}),
+            'vars': {'claude_personal2_instance_enabled': True, 'codex_personal2_enabled': True,
+                     'antigravity_personal2_enabled': True, **extra}} for dest, extra in [('agent-start', {}), ('agent-start-cap2', {'agent_start_max_sessions': 2}),
                                                ('agent-start-cap20', {'agent_start_max_sessions': 20}),
                                                ('agent-start-ask', {'agents_chrome_ask_first': True}),
                                                ('agent-start-junk', {'agents_chrome_ask_first': 'maybe'}),
+                                               ('agent-start-p2off', {'claude_personal2_instance_enabled': False,
+                                                                      'codex_personal2_enabled': False,
+                                                                      'antigravity_personal2_enabled': False}),
                                                ('agent-start-personal', {'agents_chrome_context': 'personal',
                                                                          'agents_chrome_ask_first': False})]]
         result = play(cls.out, tasks, {
@@ -397,19 +401,71 @@ class AgentStartRefusals(AgentStartBase):
                            ('codex/personal2', self.out / 'homes/codex-personal2'),
                            ('agy/personal2', self.home / '.gemini-per2')):
             shutil.rmtree(home)
-            self.refused(self.start(*self.run_args(pair)), f'{pair} is not configured here')
+            self.refused(self.start(*self.run_args(pair, 'personal')), f'{pair} is not configured here')
         (self.home / '.gemini-per2').mkdir()
         (self.bin / 'agy').unlink()
-        self.refused(self.start(*self.run_args('agy/personal2')), 'agy not on PATH')
+        self.refused(self.start(*self.run_args('agy/personal2', 'personal')), 'agy not on PATH')
         (self.bin / 'agy').write_text(STUB.format(name='agy'))
         (self.bin / 'agy').chmod(0o755)
         (self.out / 'no-browser/xdg-open').unlink()
-        self.refused(self.start(*self.run_args('agy/personal2')), 'agy needs the no-browser stand-ins')
+        self.refused(self.start(*self.run_args('agy/personal2', 'personal')), 'agy needs the no-browser stand-ins')
+
+    def test_personal2_pairs_follow_their_account_toggles(self):
+        # a leftover home and the harness are not enough: the toggle off refuses, whatever the group
+        self.machine('personal')
+        for pair, toggle in (('claude/personal2', 'claude_personal2_instance_enabled'),
+                             ('codex/personal2', 'codex_personal2_enabled'),
+                             ('agy/personal2', 'antigravity_personal2_enabled')):
+            self.refused(self.start(*self.run_args(pair, 'personal'), script='agent-start-p2off'),
+                         f'refused: {pair} is switched off here ({toggle}: false)')
+        # the other pairs are untouched
+        result = self.start(*self.run_args('claude/personal', 'personal'), script='agent-start-p2off')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_personal2_pairs_refuse_work_and_guessed_data(self):
+        self.machine('personal')
+        guess = self.bin / 'delegate'
+        for pair in ('claude/personal2', 'codex/personal2', 'agy/personal2'):
+            # --group work, and a delegate answer of work, are the owner's work data
+            self.refused(self.start(*self.run_args(pair, 'work')), 'takes only data delegate confirms as the owner')
+            self.refused(self.start(*self.run_args(pair, 'work')), 'or use another pair')
+            old = guess.read_text()
+            guess.write_text('#!/bin/sh\necho work\n')
+            self.refused(self.start(*self.run_args(pair, 'auto')), 'not --group work')
+            # only the machine's profile says personal: a guess (exit 4), explicit or auto
+            guess.write_text('#!/bin/sh\nexit 4\n')
+            for group in ('auto', 'personal'):
+                self.refused(self.start(*self.run_args(pair, group)), 'only the machine\'s profile says this is personal')
+            guess.write_text(old)
+        self.assertEqual(self.sessions(), [])
+
+    def test_launch_rechecks_the_personal2_data_rule_from_the_recorded_state(self):
+        self.machine('personal')
+        for pair, off in (('claude/personal2', 'claude_personal2_instance_enabled'),
+                          ('codex/personal2', 'codex_personal2_enabled'), ('agy/personal2', 'antigravity_personal2_enabled')):
+            name = pair.replace('/', '-')
+            self.started(pair, 'personal', name='t' + name[:3])
+            sess = f'{pair.split("/")[0]}-personal2-my_proj-t{name[:3]}'
+            self.assertIn(sess, self.sessions())
+            self.assertIn('\ngroup=personal\n', (self.state() / sess / 'meta').read_text())
+            result = self.start('_launch', str(self.forge(sess, group='work')))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('takes only data delegate confirms as the owner', result.stderr)
+            meta = self.state() / sess / 'meta'
+            meta.write_text(meta.read_text() + 'group_guessed=1\n')
+            (self.state() / sess / 'meta.sum').write_text(self.digest(self.state() / sess))
+            result = self.start('_launch', str(self.forge(sess)))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("only the machine's profile says this is personal", result.stderr)
+            # the toggle is checked again too
+            result = self.start('_launch', str(self.forge(sess, group_guessed='')), script='agent-start-p2off')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(f'is switched off here ({off}: false)', result.stderr)
 
     def test_agy_personal2_is_linux_only(self):
         self.machine('personal')
         (self.bin / 'uname').write_text('#!/bin/sh\necho Darwin\n')
-        self.refused(self.start(*self.run_args('agy/personal2')), 'agy/personal2 is not available on Darwin')
+        self.refused(self.start(*self.run_args('agy/personal2', 'personal')), 'agy/personal2 is not available on Darwin')
 
     def test_every_pair_the_usage_names_is_accepted(self):
         # a personal machine with every home: each pair named in the usage text and the unknown-pair message starts
@@ -421,7 +477,8 @@ class AgentStartRefusals(AgentStartBase):
         unknown = self.start(*self.run_args('claude/team')).stderr
         self.assertEqual(set(re.findall(r'\b(?:claude|codex|agy)/(?:work|personal2?)\b', unknown)), listed)
         for pair in sorted(listed - {'claude/work', 'codex/work'}):  # the work pairs need a work machine
-            result = self.start(*self.run_args(pair, name='x' + pair.replace('/', '-')), script='agent-start-cap20')
+            result = self.start(*self.run_args(pair, 'personal', name='x' + pair.replace('/', '-')),
+                                script='agent-start-cap20')
             self.assertEqual(result.returncode, 0, f'{pair}: {result.stdout}{result.stderr}')
         self.machine('work')
         for pair in ('claude/work', 'codex/work'):

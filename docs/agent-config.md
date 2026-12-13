@@ -29,8 +29,11 @@ Linux only). On `profile: work` pre-flight refuses turning one on, the launchers
 chunk deletes the three homes and their `.unused` copies (a symlink loses the link only), stopping first at a home
 that holds the owner's data (conversations, history, own skills, commands or agents) until
 `personal2_remove_with_data: true` ([rollout-recovery](rollout-recovery.md): no undo). A work machine's agent-start
-refuses a personal2 pair. The Claude settings policy keeps denying the paths everywhere, so an agent's tools never
-read those homes, a session running as her account included.
+refuses a personal2 pair, as does a personal machine whose account toggle is off, and a personal2 start takes only
+data delegate confirms as personal ([agent-start](agent-start.md) § "Refusals"). The Claude settings policy of every
+other Claude account keeps denying the three paths everywhere, so those sessions' tools never read them; a
+`claude/personal2` session has its own home's policy, which denies the other homes but not its own, and Codex and agy
+sessions have no deny list at all (their baseline instructions are guidance only).
 Smoke check `personal2-homes` checks both directions.
 
 ## Findings
@@ -401,9 +404,11 @@ more often.
   panel (`--diverse 3`) takes one member per family and a family's repeats take its next model, and while the
   session's own Claude pool has spare a panel also suggests a built-in reviewer on the other Claude model. Machine
   rules hold underneath: personal2 only where `machine.json` says personal, work content only on work-allowed
-  accounts (`delegate where` lists both groups). The shared `claude:personal2` also takes work content, but only
-  quota its own use would leave unspent: while its week is under a line that rises over the weekdays to 75% (the
-  delegate skill's `references/accounts.md` has the rules).
+  accounts (`delegate where` lists both groups). The shared `claude:personal2` also takes work content in delegate runs,
+  but only quota its own use would leave unspent: while its week is under a line that rises over the weekdays to 75%
+  (the delegate skill's `references/accounts.md` has the rules). That pacing and read-only rule are delegate's: the
+  owner waived them for agent-start and agent-manager starts on personal2 (any harness, any mode), which keep only the
+  data rule (data delegate confirms as personal; never work or a guess).
   Reviews and side work go through delegate by default (the baseline's Panels line); built-in `opus` is for a single
   quick check or when delegate has no usable target, so a spare week is used instead of lapsing (decided 2026-12-12:
   Mac sessions had sent every review to built-in Opus, and the shared account's week sat unused).
