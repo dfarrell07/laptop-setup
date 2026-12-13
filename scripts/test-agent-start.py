@@ -3263,15 +3263,13 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         self.assertEqual(self.meta_lines(S, 'trusted_add'), [str(out)])
         self.start('stop', S)
         self.assertEqual(self.trusted(state), [])
-        # for a folder inside a repository only its own entry counts: a trusted repository or a trusted parent of it is
-        # no trust of the folder, so the folder is granted, and check says so
-        for above in (self.work, src):
-            state.write_text(json.dumps({'projects': {str(above): {'hasTrustDialogAccepted': True}}}))
-            self.assertIn(' add_trust=untrusted ', self.start('check', *self.run_args(extra=args)[1:]).stdout)
-            self.started(extra=args)
-            self.assertEqual(self.add_trusted(state), sorted([str(above), str(out)]))
-            self.start('stop', S)
-            self.assertEqual(self.trusted(state), [str(above)])
+        # a trusted parent of the repository is no trust of the folder (real claude still asks), so the folder is granted
+        state.write_text(json.dumps({'projects': {str(self.work): {'hasTrustDialogAccepted': True}}}))
+        self.assertIn(' add_trust=untrusted ', self.start('check', *self.run_args(extra=args)[1:]).stdout)
+        self.started(extra=args)
+        self.assertEqual(self.add_trusted(state), sorted([str(self.work), str(out)]))
+        self.start('stop', S)
+        self.assertEqual(self.trusted(state), [str(self.work)])
         # agent files above the folder that claude reads from there still refuse, naming the folder as passed
         state.write_text('{"projects": {}}\n')
         (src / '.mcp.json').write_text('{}\n')
@@ -3279,6 +3277,57 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         result = self.refusal([*args[:1], '--add-dir', f'{out}/'], code=1, text=f'--add-dir {out}/ ({out}) is not trusted')
         self.assertIn('.mcp.json would apply there too', result.stderr)
         self.assertEqual(self.trusted(state), [])
+
+    def test_an_add_dir_under_a_trusted_repository_top_is_trusted_even_with_agent_files_at_the_top(self):
+        state = self.trust_state()
+        src = self.repo()
+        (src / '.claude').mkdir()  # real claude read the trusted top and did not ask for a folder below it
+        (src / '.mcp.json').write_text('{}\n')
+        out = src / 'out'
+        out.mkdir(mode=0o700)
+        args = ['--no-worktree', '--add-dir', str(out)]
+        # the top is not trusted: refused, as run and check say
+        self.refusal(args, code=1, text=f'--add-dir {out} is not trusted')
+        self.refusal(args, code=1, text=f'--add-dir {out} is not trusted', check=True)
+        state.write_text(json.dumps({'projects': {str(src): {'hasTrustDialogAccepted': True}}}))
+        shutil.rmtree(self.home / 'calls', ignore_errors=True)
+        self.assertIn(' add_trust=trusted ', self.start('check', *self.run_args(extra=args)[1:]).stdout)
+        self.started(extra=args)
+        self.assertEqual(self.add_trusted(state), [str(src)])  # nothing granted for the folder, nothing of the top's taken
+        self.assertEqual(self.meta_lines(S, 'trusted_add'), [])
+        self.start('stop', S)
+        self.assertEqual(self.add_trusted(state), [str(src)])
+
+    def test_an_add_dir_under_a_top_another_session_trusts_holds_that_top_until_both_stop(self):
+        state = self.trust_state()
+        src = self.repo()
+        out = src / 'out'
+        out.mkdir(mode=0o700)
+        owner, extra = 'claude-personal-src-p', 'claude-personal-my_proj-q'
+        for first in (owner, extra):
+            self.started(name='p', dir=src, extra=['--no-worktree'])
+            self.started(name='q', extra=['--no-worktree', '--add-dir', str(out)])
+            self.assertEqual(self.add_trusted(state), [str(src)])  # one grant, the top, for both
+            self.assertEqual(self.meta_lines(extra, 'trusted_add'), [str(src)])
+            self.start('stop', first)
+            self.assertEqual(self.add_trusted(state), [str(src)])  # the other still runs on it
+            self.start('stop', extra if first == owner else owner)
+            self.assertEqual(self.trusted(state), [])
+
+    def test_a_git_file_naming_an_ancestor_as_its_worktree_does_not_make_the_ancestor_the_top_that_counts(self):
+        state = self.trust_state()
+        a = self.folder('mem-a')
+        git('init', '-q', str(a), cwd=self.work)
+        shutil.move(str(a / '.git'), str(self.work / 'gd'))
+        (a / '.git').write_text(f'gitdir: {self.work / "gd"}\n')
+        git('config', '--file', str(self.work / 'gd/config'), 'core.worktree', str(self.work), cwd=self.work)
+        top = subprocess.run(['git', '-C', str(a), 'rev-parse', '--show-toplevel'], capture_output=True, text=True)
+        self.assertEqual(top.stdout.strip(), str(self.work))  # git says the top is above the folder, with no .git of its own
+        state.write_text(json.dumps({'projects': {str(self.work): {'hasTrustDialogAccepted': True}}}))
+        args = ['--no-worktree', '--add-dir', str(a)]
+        self.assertIn(' add_trust=untrusted ', self.start('check', *self.run_args(extra=args)[1:]).stdout)
+        self.started(extra=args)
+        self.assertEqual(self.add_trusted(state), sorted([str(self.work), str(a)]))  # the folder itself is granted
 
     def test_an_add_dir_whose_git_file_names_another_worktree_grants_only_the_add_dir(self):
         state = self.trust_state()
@@ -3301,6 +3350,14 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         (elsewhere / 'CLAUDE.md').write_text('x\n')
         self.started(extra=['--no-worktree', '--add-dir', str(a)])
         self.assertEqual(self.add_trusted(state), [str(a)])
+        self.start('stop', S)
+        # nor is that top trusted for the folder, even when it is a repository of its own and claude trusts it: the folder
+        # is not below it
+        git('init', '-q', str(elsewhere), cwd=self.work)
+        state.write_text(json.dumps({'projects': {str(elsewhere): {'hasTrustDialogAccepted': True}}}))
+        self.assertIn(' add_trust=untrusted ', self.start('check', *self.run_args(extra=['--no-worktree', '--add-dir', str(a)])[1:]).stdout)
+        self.started(extra=['--no-worktree', '--add-dir', str(a)])
+        self.assertEqual(self.add_trusted(state), sorted([str(a), str(elsewhere)]))
 
     def test_a_refusal_names_the_add_dir_as_it_was_passed(self):
         state = self.trust_state()
@@ -3346,6 +3403,59 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         self.start('reap', '--ended-only')
         self.assertEqual(self.trusted(state), [])
 
+    def kill_at_state_rename(self):
+        """A mv in front of the real one: $HOME/mv-kill holds N, and the Nth rename of a state file (meta, env or their
+        sum, which run writes through a .new file) kills the agent-start that made it; $HOME/mv-calls counts them."""
+        (self.bin / 'mv').write_text(f'''#!/bin/sh
+case "$*" in *meta.new*|*env.new*|*meta.sum.new*) ;; *) exec {shutil.which('mv')} "$@" ;; esac
+echo x >> "$HOME/mv-calls"
+if [ -f "$HOME/mv-kill" ] && [ "$(wc -l < "$HOME/mv-calls")" -eq "$(cat "$HOME/mv-kill")" ]; then kill -9 "$PPID"; sleep 2; exit 1; fi
+exec {shutil.which('mv')} "$@"
+''')
+        (self.bin / 'mv').chmod(0o755)
+
+    def test_a_run_killed_at_any_rename_of_its_state_leaves_a_session_reap_cleans_up_with_its_grants(self):
+        state = self.trust_state()
+        self.kill_at_state_rename()
+        a, b = self.folder('mem-a'), self.folder('mem-b')
+        src = self.repo()
+        variants = (('--no-worktree', self.dir, S), ('--here', src, 'claude-personal-src-t1'))
+        counts = {}
+        for extra, project, session in variants:  # a whole run first: how many renames it makes
+            (self.home / 'mv-calls').unlink(missing_ok=True)
+            self.started(dir=project, extra=[extra, '--add-dir', str(a), '--add-dir', str(b)])
+            counts[session] = len((self.home / 'mv-calls').read_text().split())
+            self.assertEqual((self.state() / session / 'meta.sum').read_text(), self.digest(self.state() / session))
+            self.start('stop', session)
+            self.assertEqual(self.trusted(state), [])
+        for extra, project, session in variants:
+            self.assertGreaterEqual(counts[session], 12)
+            # Each state write is three renames (the sum that takes both digests, the new file, the sum alone). A kill before
+            # the second leaves the old meta in place, without the one grant made just before that write (as for any record
+            # of a grant made after it): that grant is the one thing that may stay. From the second rename on, all is on record.
+            for n in range(1, counts[session] + 1):
+                (self.home / 'mv-calls').unlink(missing_ok=True)
+                (self.home / 'mv-kill').write_text(str(n))
+                result = subprocess.run(['/bin/bash', str(self.out / 'agent-start'), *self.run_args(
+                    dir=project, extra=[extra, '--add-dir', str(a), '--add-dir', str(b)])], env=self.env(), capture_output=True,
+                    text=True, cwd=self.work, timeout=60, start_new_session=True)
+                self.assertEqual(result.returncode, -9, f'{session} rename {n}: {result.stdout}{result.stderr}')
+                (self.home / 'mv-kill').unlink()
+                self.tmux('kill-server')
+                self.start('reap', '--ended-only')
+                label = f'{session} killed at rename {n} of {counts[session]}'
+                if n % 3 == 0 or n > counts[session] - 3:  # the new meta is in place, or no grant is in flight any more
+                    self.assertEqual(self.trusted(state), [], label)
+                else:
+                    self.assertLessEqual(len(self.trusted(state)), 1, label)
+                if n > 2:  # before the first meta is in place there is nothing on record for reap to find
+                    self.assertFalse((self.state() / session).exists(), label)
+                    self.assertEqual(list((self.state() / 'worktrees').glob('*')), [], label)
+                else:
+                    shutil.rmtree(self.state() / session, ignore_errors=True)
+                    shutil.rmtree(self.state() / 'worktrees', ignore_errors=True)
+                state.write_text('{"projects": {}}\n')  # a grant in flight is no one's to take back: the next kill starts clean
+
     def test_a_trusted_add_line_for_a_folder_that_is_no_add_dir_of_the_session_is_never_taken_back(self):
         state = self.trust_state()
         a, b, c = self.folder('mem-a'), self.folder('mem-b'), self.folder('mem-c')
@@ -3383,6 +3493,21 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         self.start('reap')
         self.assertEqual(self.trusted(state), [])
 
+    def test_a_dead_unreaped_session_with_the_grant_is_still_a_holder_to_a_new_session_that_shares_it(self):
+        state = self.trust_state()
+        a = self.folder()
+        self.started(name='t1', extra=['--no-worktree', '--add-dir', str(a)])
+        self.tmux('kill-session', '-t', f'={S}')  # t1 ended, and nobody has reaped it
+        self.assertTrue((self.state() / S / 'meta').exists())
+        self.started(name='t2', extra=['--no-worktree', '--add-dir', str(a)])
+        t2 = 'claude-personal-my_proj-t2'
+        self.assertEqual(self.meta_lines(t2, 'trusted_add'), [str(a)])  # it records the hold t1 had
+        self.start('reap')  # t1's turn: t2 still runs on the grant
+        self.assertFalse((self.state() / S).exists())
+        self.assertEqual(self.add_trusted(state), [str(a)])
+        self.start('stop', t2)
+        self.assertEqual(self.trusted(state), [])
+
     def test_a_refused_run_leaves_an_add_dir_grant_another_running_session_holds(self):
         state = self.trust_state()
         a, b = self.folder('mem-a'), self.folder('mem-b')
@@ -3418,6 +3543,33 @@ class AgentStartAddDirAndSettings(AgentStartBase):
             self.assertEqual(self.add_trusted(state), [str(d)])  # the other still runs on it
             self.start('stop', order[1])
             self.assertEqual(self.trusted(state), [])
+
+    def linked(self):
+        """A repository, and a linked worktree of it outside the repository."""
+        src = self.repo()
+        wt = self.work / 'linkedwt'
+        git('worktree', 'add', '-q', '-b', 'wt', str(wt), cwd=src)
+        return src, wt.resolve()
+
+    def test_a_linked_worktree_add_dir_and_its_main_checkout_hold_each_others_grant_both_ways(self):
+        state = self.trust_state()
+        src, wt = self.linked()
+        extra = 'claude-personal-my_proj-q'
+        for style, owner in (('dir', 'claude-personal-src-p'), ('add', 'claude-personal-linkedwt-p')):
+            for order in ((0, 1), (1, 0)):
+                if style == 'dir':  # p works in the main checkout, q has its linked worktree as an extra folder
+                    self.started(name='p', dir=src, extra=['--no-worktree'])
+                    self.started(name='q', extra=['--no-worktree', '--add-dir', str(wt)])
+                else:  # q has the main checkout as an extra folder, p works in the linked worktree
+                    self.started(name='q', extra=['--no-worktree', '--add-dir', str(src)])
+                    self.started(name='p', dir=wt, extra=['--no-worktree'])
+                label = f'{style} {order}'
+                self.assertEqual(self.add_trusted(state), [str(src)], label)  # one grant, the main checkout's
+                stops = [owner, extra]
+                self.start('stop', stops[order[0]])
+                self.assertEqual(self.add_trusted(state), [str(src)], label)  # the other still runs on it
+                self.start('stop', stops[order[1]])
+                self.assertEqual(self.trusted(state), [], label)
 
     def test_a_folder_named_with_a_trailing_equals_sign_survives_the_launch_recheck(self):
         a = self.folder('x=')

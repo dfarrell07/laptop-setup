@@ -523,20 +523,34 @@ chrome_refusal() { # pair group mode via
 	fi
 }
 
+# $2 meta or env, with $3 a file to count in place of it (seal)
 digest() {
-	if command -v sha256sum >/dev/null; then cat "$1/meta" "$1/env" 2>/dev/null | sha256sum
-	else cat "$1/meta" "$1/env" 2>/dev/null | shasum -a 256; fi | cut -d ' ' -f 1
+	local m=$1/meta e=$1/env
+	case ${2:-} in meta) m=$3 ;; env) e=$3 ;; esac
+	if command -v sha256sum >/dev/null; then cat "$m" "$e" 2>/dev/null | sha256sum
+	else cat "$m" "$e" 2>/dev/null | shasum -a 256; fi | cut -d ' ' -f 1
+}
+
+# Make file $3 the meta or env ($2) of state directory $1 and its digest the meta.sum, such that a kill at any point leaves
+# a pair valid_sdir accepts: meta.sum first lists the digest of what is there and of what is coming (a rename is atomic),
+# then the new file takes its place, then meta.sum lists the new digest alone. One of meta and env is replaced at a time.
+seal() {
+	local cur new
+	cur=$(digest "$1") new=$(digest "$1" "$2" "$3")
+	printf '%s\n%s\n' "$cur" "$new" > "$1/meta.sum.new" && mv -f "$1/meta.sum.new" "$1/meta.sum" &&
+		mv -f "$3" "$1/$2" &&
+		printf '%s\n' "$new" > "$1/meta.sum.new" && mv -f "$1/meta.sum.new" "$1/meta.sum"
 }
 
 # A session's state directory as run left it: $STATE/<name>, a real directory of this user's with mode 0700, and its
-# meta and env unchanged since (their digest). The digest is an unkeyed SHA-256 that the same user can recompute: a
+# meta and env unchanged since (their digest, one of the lines of meta.sum). The digest is an unkeyed SHA-256 that the same user can recompute: a
 # guardrail against stale or hand-edited state, not proof that run made it. What limits _exec is the mode allowlist.
 valid_sdir() {
 	local name=${1#"$STATE"/} # the whole path, which holds a /, unless it starts with $STATE/
 	case $name in '' | *[!A-Za-z0-9_-]*) return 1 ;; esac
 	[ ! -L "$STATE" ] && [ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] || return 1
 	[ -n "$(find "$1" -maxdepth 0 -perm 700 2>/dev/null)" ] || return 1
-	[ -f "$1/meta.sum" ] && [ "$(digest "$1")" = "$(cat "$1/meta.sum")" ]
+	[ -f "$1/meta.sum" ] && grep -qxF -- "$(digest "$1")" "$1/meta.sum"
 }
 
 # Output cleaning for what a state file holds: C0 controls, DEL and C1 controls (UTF-8 C2 80-9F) never reach a terminal.
@@ -566,18 +580,13 @@ meta_load() {
 	done 2>/dev/null < "$1/meta"
 }
 
-# The trusted_add= lines of the meta in M_* that run could have made: each one is an add_dir= line of it or lies above one
-# (a line for any other folder is no grant of this session's, and is never taken back)
+# The trusted_add= lines of the meta in M_* that run could have made (add_explains for its add_dir= lines; a line for any
+# other folder is no grant of this session's, and is never taken back)
 own_adds() {
-	local a d
+	local a
 	while IFS= read -r a; do
 		[ -n "$a" ] || continue
-		while IFS= read -r d; do
-			[ -n "$d" ] || continue
-			case $d/ in "$a"/*) printf '%s\n' "$a"; break ;; esac
-		done <<EOF8
-$M_add_dir
-EOF8
+		! add_explains "$a" "$M_add_dir" || printf '%s\n' "$a"
 	done <<EOF9
 $M_trusted_add
 EOF9
@@ -654,23 +663,57 @@ linked_main() {
 	printf '%s\n' "$main"
 }
 
+# Whether trusted_add value $1 is one a run with the add_dir lines $2 (one per line) could have made: a folder above one of
+# them or equal to it, or the main checkout of a linked worktree among them (a line for any other folder is no grant of its)
+add_explains() {
+	local d
+	while IFS= read -r d; do
+		[ -n "$d" ] || continue
+		case $d/ in "$1"/*) return 0 ;; esac
+		[ "$(linked_main "$d" 2>/dev/null)" != "$1" ] || return 0
+	done <<EOF10
+$2
+EOF10
+	return 1
+}
+
 # Whether a live session other than $3 holds a temporary trust of folder $1 in trust file $2: its trusted= line, or a
-# trusted_add= line that lies in (or is above) one of its own add_dir= lines (a line anywhere else is no grant of its run)
+# trusted_add= line that add_explains for its own add_dir= lines. $4 any: to decide whether to hold too, a session that
+# ended and is not reaped yet counts (whoever reaps it takes the grant back), to decide whether to take back, only a live one
 trust_held() {
-	local m s line
+	local m s
 	load_live
 	for m in "$STATE"/*/meta; do
 		s=${m#"$STATE"/}
 		s=${s%/meta}
-		[ "$s" != "$3" ] && alive "$s" || continue
+		[ "$s" != "$3" ] || continue
+		[ -n "${4:-}" ] || alive "$s" || continue
 		grep -qxF "trustfile=$2" "$m" 2>/dev/null || continue
 		grep -qxF "trusted=$1" "$m" && return 0
 		grep -qxF "trusted_add=$1" "$m" || continue
-		while IFS= read -r line; do
-			case $line in add_dir=*) case ${line#add_dir=}/ in "$1"/*) return 0 ;; esac ;; esac
-		done < "$m"
+		add_explains "$1" "$(sed -n 's/^add_dir=//p' "$m")" && return 0
 	done
 	return 1
+}
+
+# The folder whose trust claude would also take for $1, the folder the walk began at ($2) and now looks at, after $1, or
+# status 1 for none. $3 set for a repository: the top of the repository the folder lies in, when it is the repository's own
+# (it has a .git) and the folder is below it (a .git file naming a worktree anywhere else gives a top that does not hold
+# the folder, which never counts), then the main checkout of a linked worktree; claude does not take a trusted parent of a
+# repository. For a plain folder, the folder above.
+trust_up() {
+	local top
+	if [ -n "$3" ]; then
+		[ "$1" = "$2" ] || return 1
+		if top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) && [ "$top" != "$1" ] && under "$1" "$top" && [ -e "$top/.git" ]; then
+			printf '%s\n' "$top"
+			return 0
+		fi
+		linked_main "$2"
+	else
+		[ "$1" != / ] || return 1
+		dirname "$1"
+	fi
 }
 
 # What run says when nobody can answer for untrusted project $1, and trust_needs_owner said $2 ($3 --add-dir: for an extra folder)
@@ -697,7 +740,7 @@ seed_trust() {
 		if [ "$(trust_run --check "$d")" = unchanged ]; then
 			if [ -z "$wt" ]; then
 				# another session's temporary grant: hold it too, so its stop does not pull it from under this one
-				! trust_held "$d" "$TRUSTFILE" '' || TRUSTED=$d
+				! trust_held "$d" "$TRUSTFILE" '' any || TRUSTED=$d
 				return 0
 			fi
 			out=$(trust_run "$wt")
@@ -705,14 +748,9 @@ seed_trust() {
 			return 0
 		fi
 		# claude lets a trusted folder cover the plain folders under it, never a repository; a trusted repository covers
-		# its own linked worktrees
+		# the folders below it and its own linked worktrees (trust_up)
 		[ "$HARNESS" = claude ] || break
-		if [ -n "$repo" ]; then
-			[ "$d" = "$project" ] && d=$(linked_main "$project") || break
-		else
-			[ "$d" != / ] || break
-			d=$(dirname "$d")
-		fi
+		d=$(trust_up "$d" "$project" "$repo") || break
 	done
 	target=${wt:-$project}
 	TRUST_WHY=$(trust_needs_owner "$target" "$start")
@@ -907,8 +945,8 @@ write_meta() {
 		[ -z "$TRUSTED" ] || printf 'trusted=%s\n' "$TRUSTED"
 		[ -z "$ADD_TRUSTED" ] || printf '%s' "$ADD_TRUSTED" | while IFS= read -r n; do printf 'trusted_add=%s\n' "$n"; done
 		[ -z "$TRUSTED$ADD_TRUSTED" ] || printf 'trustfile=%s\n' "$TRUSTFILE"
-	} > "$sdir/meta"
-	digest "$sdir" > "$sdir/meta.sum"
+	} > "$sdir/meta.new"
+	seal "$sdir" meta "$sdir/meta.new" # never a meta and a sum that disagree, whatever kills this run
 }
 
 # Whether $1 is a session title: at most 4 words, 1-60 characters, ASCII letters, digits, space and ' - _ . , & ( ) :, with a letter or digit,
@@ -963,12 +1001,7 @@ trust_state() {
 		out=$(trust_run --check "$d")
 		case $out in unchanged) echo trusted; return ;; esac # any other answer goes on, as in seed_trust
 		[ "$HARNESS" = claude ] || break
-		if [ -n "$repo" ]; then
-			[ "$d" = "$project" ] && d=$(linked_main "$project") || break
-		else
-			[ "$d" != / ] || break
-			d=$(dirname "$d")
-		fi
+		d=$(trust_up "$d" "$project" "$repo") || break
 	done
 	echo untrusted
 }
@@ -1269,8 +1302,8 @@ EOF4
 			"GIT_CONFIG_PARAMETERS=$UNSIGNED"
 		[ -n "$GUESSED" ] || printf '%s\0' "AGENT_DATA_GROUP=$group"
 		[ -z "$report" ] || printf '%s\0' "AGENT_REPORT_TO=$report"
-	} > "$sdir/env"
-	digest "$sdir" > "$sdir/meta.sum"
+	} > "$sdir/env.new"
+	seal "$sdir" env "$sdir/env.new"
 
 	# Linux: the tmux server in its own scope, so it outlives the unit of whoever started it (a getty pair's restart)
 	local self wname=()
