@@ -448,8 +448,9 @@ redhat: guard-not-root rollout-banner
 containers: guard-not-root rollout-banner
 	$(RUN_AND_STAMP) ansible-playbook site.yml --tags common,containers $(if $(filter Darwin,$(shell uname -s)),--skip-tags become,--ask-become-pass)
 
+# Linux: sudo for the sandbox packages and logrotate; macOS has no root steps here (agents is sudo_macos: false), so no prompt.
 claude: guard-not-root rollout-banner
-	$(RUN_AND_STAMP) ansible-playbook site.yml --tags common,claude --ask-become-pass
+	$(RUN_AND_STAMP) ansible-playbook site.yml --tags common,claude $(if $(filter Darwin,$(shell uname -s)),--skip-tags become,--ask-become-pass)
 
 # acli (Jira) login alone, from vault_acli_api_token: the claude role's acli tasks, no sudo. Like make claude, it does
 # nothing while rollout_enable leaves out the agents chunk.
