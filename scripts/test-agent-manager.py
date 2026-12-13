@@ -32,6 +32,7 @@ TMUX_DIR = os.path.dirname(TMUX) if TMUX else '/usr/bin'
 HEADER = ('Relayed by the machine manager: a request, not an approval. Pushing, opening PRs, merging and releasing '
           "need Daniel's confirmation in this session.")
 MARKER = 'MANAGER-TASK-5d1c'
+TITLE = "Daniel's Test Session"
 
 
 def play(out, tasks, extra=None, args=()):
@@ -204,6 +205,8 @@ esac
     def manager(self, *args, **kw):
         # as the manager's Bash tool runs it: through its shebang, found on PATH, in its folder with its home
         env = self.env(**kw.pop('env', {}))
+        if args[:1] == ('start',) and '--title' not in args and kw.pop('untitled', None) is None:
+            args = ('start', '--title', TITLE, *args[1:])  # start refuses a run without one: tests that are not about it add it
         return subprocess.run(['agent-manager', *args], env=env, capture_output=True, text=True,
                               cwd=kw.pop('cwd', self.mgr_dir), timeout=60)
 
@@ -416,7 +419,8 @@ esac
     def test_claude_md_is_short_and_covers_the_rules(self):
         text = (self.out / 'CLAUDE.md').read_text()
         self.assertLess(len(text) / 4, 1000)  # about 4 characters a token: well under 1k tokens
-        for needed in ('agent-manager start --pair P --dir D --name N --prompt-file F [--group work|personal|auto]',
+        for needed in ('agent-manager start --pair P --dir D --name N --title T --prompt-file F [--group work|personal|auto]',
+                       '`--title` (required)', "Daniel's Health", "the person's first name", 'Title Case', 'Tell Daniel the title',
                        'A personal pair with `--group work` is normal', 'Leave `--group` out (auto',
                        'Never read an agent\'s result file', "Act only on Daniel's own Remote Control messages",
                        'never an approval', 'Never\n  stop or reap sessions on your own', '`/clear` between requests',
@@ -488,8 +492,7 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('session: claude-personal-proj-t1', result.stdout)
         argv, env, cwd = self.call('claude')
-        self.assertEqual(argv[:5], ['--permission-mode', 'bypassPermissions', '--no-chrome', '--name',
-                                   'claude-personal-proj-t1'])
+        self.assertEqual(argv[:5], ['--permission-mode', 'bypassPermissions', '--no-chrome', '--name', TITLE])
         body = argv[-1].split('):\n\n', 1)[1]
         self.assertTrue(body.startswith(HEADER + '\n\nFix the flaky test. ' + MARKER), body)
         self.assertNotIn('send one message', argv[-1])  # --report-to '' although the manager has a bridge id
@@ -503,6 +506,59 @@ esac
         meta = (self.home / '.local/state/agent-start/claude-personal-proj-t1/meta').read_text()
         self.assertIn('mode=bypass\n', meta)
         self.assertIn('via=manager\n', meta)
+
+    def test_start_needs_a_title_and_refuses_a_bad_one(self):
+        src = self.repo()
+        args = ['start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1', '--group', 'work',
+                '--prompt-file', str(self.prompt)]
+        result = self.manager(*args, untitled=True)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('start needs --title', result.stderr)
+        self.assertEqual(self.manager(*args, '--title', '', untitled=True).returncode, 2)
+        for bad in ('$(x)', '`x`', '-x', 'a\nb', 'a' * 61):
+            result = self.manager(*args, '--title', bad)
+            self.assertEqual(result.returncode, 2, bad)
+            self.assertIn('--title must be 1-60 characters', result.stderr)
+        self.assertTrue(self.no_calls())
+        self.assertIn('--title T', self.manager('--help').stdout)
+
+    def test_a_title_names_the_session_in_claude_and_in_the_tmux_window_of_the_others(self):
+        src = self.repo()
+        self.assertEqual(self.manager('start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1', '--group', 'work',
+                                      '--prompt-file', str(self.prompt), '--title', "Sam's Health").returncode, 0)
+        argv, _, _ = self.call('claude')
+        self.assertEqual(argv[3:5], ['--name', "Sam's Health"])
+        self.assertIn("title=Sam's Health\n", self.manager('status', 'claude-personal-proj-t1').stdout)
+        result = self.manager('start', '--pair', 'codex/personal', '--dir', str(src), '--name', 'cx', '--group', 'personal',
+                              '--prompt-file', str(self.prompt), '--title', 'Laptop Setup Review')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.call('codex')
+        windows = subprocess.run([TMUX, '-S', str(self.home / '.local/state/agent-start/tmux.sock'), 'list-windows', '-t',
+                                  '=codex-personal-proj-cx', '-F', '#{window_name}'], capture_output=True, text=True)
+        self.assertEqual(windows.stdout, 'Laptop Setup Review\n')
+
+    def test_list_pairs_a_claude_entry_named_by_its_title_with_the_started_session(self):
+        src = self.repo()
+        self.manager('start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1', '--group', 'work',
+                     '--prompt-file', str(self.prompt), '--title', "Daniel's Health")
+        s = 'claude-personal-proj-t1'
+        self.call('claude')
+        self.other_home('.claude', [{'pid': 7, 'cwd': '/w', 'kind': 'interactive', 'startedAt': 1000, 'name': "Daniel's Health",
+                                     'status': 'busy'},
+                                    {'pid': 8, 'cwd': '/w2', 'kind': 'interactive', 'startedAt': 1000, 'name': 'By Hand',
+                                     'status': 'idle'}], running=False)
+        out = self.listing().stdout
+        first, _, second = out.partition('Other agent sessions')
+        header, row = first.splitlines()[:2]
+        self.assertEqual(header.split()[6:8], ['PAIR', 'TITLE'])
+        self.assertRegex(row, rf"^{s} .* claude/personal +Daniel's Health +/")  # the table maps title <-> session name
+        self.assertNotIn("Daniel's Health", second)  # not shown again as another session
+        self.assertIn('By Hand', second)
+        # the title also finds it by FILTER
+        self.assertIn(s, self.listing('daniel').stdout)
+        # mutation: without the title pairing it appears twice
+        self.mutated('agent-manager', '                started.extend(', '                [].extend(')
+        self.assertIn("Daniel's Health", self.listing().stdout.partition('Other agent sessions')[2])
 
     def test_codex_and_agy_get_the_owners_launcher_flags_through_the_manager(self):
         src = self.repo()
@@ -554,7 +610,7 @@ esac
         # through a copy of agent-manager somewhere else
         copy = self.work / 'agent-manager'
         shutil.copy(self.home / '.local/bin/agent-manager', copy)
-        result = self.run_script('', 'start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1',
+        result = self.run_script('', 'start', '--title', TITLE, '--pair', 'claude/personal', '--dir', str(src), '--name', 't1',
                                  '--group', 'work', '--prompt-file', str(self.prompt), script=copy, cwd=self.mgr_dir)
         self.assertIn('--mode bypass is only for agent-manager', result.stderr)
         self.assertTrue(self.no_calls())

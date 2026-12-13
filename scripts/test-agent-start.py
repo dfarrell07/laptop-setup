@@ -729,6 +729,58 @@ class AgentStartRefusals(AgentStartBase):
         argv, _, _ = self.call('claude')
         self.assertEqual(argv[2:4], ['--model', 'sonnet[1m]'])
 
+    def test_a_title_reaches_claude_as_one_argument_and_names_the_tmux_window(self):
+        title = "Daniel's  Health (Q4): a & b, c_d-e.f"  # an apostrophe, double spaces, shell-looking characters
+        self.started(extra=['--title', title])
+        argv, _, _ = self.call('claude')
+        self.assertEqual(argv[:4], ['--permission-mode', 'auto', '--no-chrome', '--name'])
+        self.assertEqual(argv[4], title)
+        self.assertEqual(len([a for a in argv if title in a]), 1)  # one word, and nowhere else
+        self.assertIn(f'\ntitle={title}\n', '\n' + (self.state() / S / 'meta').read_text())
+        self.assertEqual(self.tmux('list-windows', '-t', f'={S}', '-F', '#{window_name}').stdout, title + '\n')
+        self.assertEqual(self.sessions(), [S])  # the slug stays the session name
+        lines = self.start('list').stdout.splitlines()
+        self.assertEqual(lines[0].split(), ['SESSION', 'STATE', 'RESULT', 'STARTED', 'AGE', 'IDLE', 'PAIR', 'TITLE', 'DIR'])
+        self.assertIn(f'claude/personal {title}', lines[1])
+        self.assertIn(f'title={title}\n', self.start('status', S).stdout)
+        self.assertEqual(self.start('stop', S).returncode, 0)
+
+    def test_a_title_names_the_tmux_window_of_codex_and_agy_whose_argv_has_none(self):
+        title = "Sam's Health"
+        for pair, harness in (('codex/personal', 'codex'), ('agy/personal', 'agy')):
+            self.started(pair, name=harness, extra=['--title', title])
+            argv, _, _ = self.call(harness)
+            self.assertFalse([a for a in argv if title in a], argv)
+            name = f'{pair.replace("/", "-")}-my_proj-{harness}'
+            self.assertEqual(self.tmux('list-windows', '-t', f'={name}', '-F', '#{window_name}').stdout, title + '\n')
+
+    def test_bad_titles_are_refused_not_cleaned(self):
+        bad = ['', ' ', '-x', ' x', 'x ', 'a' * 61, 'a\nb', 'a\tb', 'a\x01b', '$(x)', '`x`', 'a;b', 'a|b', 'a"b', 'a#b', 'a/b',
+               'a{b}', '{{ x }}', 'a\\b', '...']
+        for title in bad:
+            self.refused(self.start(*self.run_args(extra=['--title', title])), '--title must be 1-60 characters')
+        self.refused(self.start(*self.run_args(extra=['--title'])), '--title needs a value')
+        self.assertFalse((self.state() / S).exists())
+        # the limits themselves, and letters beyond ASCII, are fine
+        for n, title in enumerate(['a' * 60, 'Z', 'Pr\u00fcfung f\u00fcr Zo\u00eb \u65e5\u672c', 'A-b_c.d,e&f(g):h']):
+            self.started(name=f'ok{n}', extra=['--title', title])
+        self.assertEqual(len(self.sessions()), 4)
+
+    def test_without_a_title_nothing_changes(self):
+        self.started()
+        argv, _, _ = self.call('claude')
+        self.assertEqual(argv[:5], ['--permission-mode', 'auto', '--no-chrome', '--name', S])
+        self.assertNotIn('title=', (self.state() / S / 'meta').read_text())
+        self.assertEqual(self.start('list').stdout.splitlines()[1].split()[7:], ['-', str(self.dir)])
+
+    def test_launch_checks_the_title_again_from_the_state(self):
+        self.started(extra=['--title', 'Fine Title'])
+        for bad in ('-x', 'a\x01b'):
+            result = self.start('_launch', str(self.forge(S, title=bad)))
+            self.assertIn('refused: title in', result.stderr)
+        argv, _, _ = self.call('claude')
+        self.assertEqual(argv[4], 'Fine Title')
+
     def test_launch_refuses_chrome_for_another_pair(self):
         self.started('claude/work')
         result = self.start('_launch', str(self.forge('claude-work-my_proj-t1', chrome='1')))
@@ -1332,11 +1384,11 @@ class AgentStartListStopReap(AgentStartBase):
     def test_list_status_and_stop(self):
         self.started()
         lines = self.start('list').stdout.splitlines()
-        self.assertEqual(lines[0].split(), ['SESSION', 'STATE', 'RESULT', 'STARTED', 'AGE', 'IDLE', 'PAIR', 'DIR'])
+        self.assertEqual(lines[0].split(), ['SESSION', 'STATE', 'RESULT', 'STARTED', 'AGE', 'IDLE', 'PAIR', 'TITLE', 'DIR'])
         row = lines[1].split()
         self.assertEqual(row[:3], [S, 'running', 'no'])
         self.assertRegex(row[3], r'^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
-        self.assertEqual(row[4:], ['0m', '0m', 'claude/personal', str(self.dir)])
+        self.assertEqual(row[4:], ['0m', '0m', 'claude/personal', '-', str(self.dir)])
         result = self.state() / f'results/{S}.md'
         result.write_text('done\n')
         status = self.start('status', S).stdout
