@@ -7,7 +7,7 @@ Budget: about 30 minutes. A thorough run takes 10 to 25 of them: read whole file
 Method:
 1. Find the checkout: `git -C ~/src/dfarrell07/laptop-setup rev-parse --show-toplevel` (or look for laptop-setup under ~/src). If there is none, say so and stop. No network is needed and none is allowed.
 2. Work on a snapshot so the checkout stays untouched: `mkdir -p "$TMPDIR/snap" && git -C <checkout> archive origin/main | tar -x -C "$TMPDIR/snap"` (HEAD if origin/main is missing). Read and run only from the snapshot; scratch files go only under $TMPDIR.
-3. Read those files, roles/claude/tasks/delegate_budget.yml, delegate_lapse_burner.yml, personal2_remove.yml, the docs/agent-config.md sections on delegate, and scripts/test-delegate-budget-log.py and test-delegate-lapse-burner.py.
+3. Read those files, roles/claude/tasks/delegate_budget.yml, delegate_lapse_burner.yml, personal2_remove.yml, the docs/agent-config.md sections on delegate, and test-delegate-budget-log.py and test-delegate-lapse-burner.py.
 4. Check: the deployed wrapper passes arguments through safely; account and group names match the docs; log rotation and file modes; lock handling between the budget log, the lapse burner and manual runs; removal tasks undo exactly what the deploy tasks created; the burner threads, flock slots and backoffs behave as its docstring says. Run both suites.
 Report: findings ordered by severity, each with file:line in the snapshot, what is wrong or untrue, and how you verified it (the lines read, or the command run and its output). Drop any finding that has no file:line evidence. Close with one line on what you covered and what you skipped.
 
