@@ -2220,7 +2220,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY && [[ -z "${ONLY:-}" || "${ONLY:-}" =
         _at_msg+=("agent-tmp-clean.timer is not active (make apply CHUNK=agents)")
     elif ! launchctl print "gui/$(id -u)/com.laptop-setup.agent-tmp-clean" &>/dev/null &&
          ! launchctl print "user/$(id -u)/com.laptop-setup.agent-tmp-clean" &>/dev/null; then
-      _at_msg+=("LaunchAgent com.laptop-setup.agent-tmp-clean not loaded (make apply CHUNK=agents NOSUDO=1)")
+      _at_msg+=("LaunchAgent com.laptop-setup.agent-tmp-clean not loaded (make apply CHUNK=agents NOKEY=1 NOSUDO=1)")
     fi
     if (( ${#_at_msg[@]} == 0 )); then record "agent-tmp" "PASS" "$_at: $((_at_kb / 1024)) MB"
     else record "agent-tmp" "WARN" "$(printf '%s; ' "${_at_msg[@]}" | sed 's/; $//')"; fi
@@ -2242,7 +2242,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
         _db_msg+=("delegate-budget-log.timer is not active (make apply CHUNK=agents)")
     elif ! launchctl print "gui/$(id -u)/com.laptop-setup.delegate-budget-log" &>/dev/null &&
          ! launchctl print "user/$(id -u)/com.laptop-setup.delegate-budget-log" &>/dev/null; then
-      _db_msg+=("LaunchAgent com.laptop-setup.delegate-budget-log not loaded (make apply CHUNK=agents NOSUDO=1)")
+      _db_msg+=("LaunchAgent com.laptop-setup.delegate-budget-log not loaded (make apply CHUNK=agents NOKEY=1 NOSUDO=1)")
     fi
     if (( ${#_db_msg[@]} == 0 )); then record "delegate-budget-log" "PASS"
     else record "delegate-budget-log" "WARN" "$(printf '%s; ' "${_db_msg[@]}" | sed 's/; $//')"; fi
@@ -2407,9 +2407,9 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     fi
     _mgr_sums="$HOME/.local/state/agent-manager/files.sha256"
     if [[ ! -s "$_mgr_sums" ]]; then
-      _mgr_bad+=("$_mgr_sums missing — run: make apply CHUNK=agents NOSUDO=1")
+      _mgr_bad+=("$_mgr_sums missing — run: make apply CHUNK=agents NOKEY=1 NOSUDO=1")
     elif ! { if command -v sha256sum &>/dev/null; then sha256sum --quiet -c "$_mgr_sums"; else shasum -a 256 -c "$_mgr_sums"; fi; } &>/dev/null; then
-      _mgr_bad+=("the manager's CLAUDE.md or .claude/settings.local.json changed since provisioning (make apply CHUNK=agents NOSUDO=1 restores them)")
+      _mgr_bad+=("the manager's CLAUDE.md or .claude/settings.local.json changed since provisioning (make apply CHUNK=agents NOKEY=1 NOSUDO=1 restores them)")
     fi
     if (( ${#_mgr_bad[@]} )); then record "agent-manager" "WARN" "$(IFS=';'; echo "${_mgr_bad[*]}")"
     else record "agent-manager" "PASS"; fi
@@ -2423,9 +2423,9 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   if [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
     record "agent-start" "SKIP" "user scope is unreachable under sudo; re-run: make smoke-test-user"
   elif [[ ! -x "$HOME/.local/bin/agent-start" ]]; then
-    record "agent-start" "WARN" "$HOME/.local/bin/agent-start missing — run: make apply CHUNK=agents NOSUDO=1"
+    record "agent-start" "WARN" "$HOME/.local/bin/agent-start missing — run: make apply CHUNK=agents NOKEY=1 NOSUDO=1"
   elif ! "$HOME/.local/bin/agent-start" --help &>/dev/null; then
-    record "agent-start" "WARN" "agent-start --help failed: re-run make apply CHUNK=agents NOSUDO=1"
+    record "agent-start" "WARN" "agent-start --help failed: re-run make apply CHUNK=agents NOKEY=1 NOSUDO=1"
   else
     record "agent-start" "PASS"
   fi
@@ -2464,7 +2464,7 @@ if [[ "$_agent_sync" == yes && -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   elif [[ ! -f "$_as_dir/sync.conf" ]] \
        || { $IS_LINUX && ! systemctl --user is-enabled laptop-agent-config-sync.timer &>/dev/null; } \
        || { ! $IS_LINUX && [[ ! -f "$HOME/Library/LaunchAgents/com.laptop-setup.agent-config-sync.plist" ]]; }; then
-    record "agent-config-sync" "WARN" "the hourly agent instruction sync is not set up — run: make apply CHUNK=agents NOSUDO=1"
+    record "agent-config-sync" "WARN" "the hourly agent instruction sync is not set up — run: make apply CHUNK=agents NOKEY=1 NOSUDO=1"
   elif [[ ! -f "$_as_dir/status" ]]; then
     record "agent-config-sync" "WARN" "has not run yet (laptop-agent-config-sync)"
   elif [[ -n "$(find "$_as_dir/status" -mmin +1500 2>/dev/null)" ]]; then
@@ -2472,7 +2472,7 @@ if [[ "$_agent_sync" == yes && -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   else
     case $(head -c 300 "$_as_dir/status") in
       ok\ *) record "agent-config-sync" "PASS" ;;
-      stale\ *) record "agent-config-sync" "WARN" "$(head -c 300 "$_as_dir/status") — run: make apply CHUNK=agents NOSUDO=1" ;;
+      stale\ *) record "agent-config-sync" "WARN" "$(head -c 300 "$_as_dir/status") — run: make apply CHUNK=agents NOKEY=1 NOSUDO=1" ;;
       *) record "agent-config-sync" "FAIL" "$(head -c 300 "$_as_dir/status")" ;;
     esac
   fi
@@ -2546,7 +2546,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
       _bc_status=$_bc_fail _bc_detail="install incomplete, wrapper removed: $(head -c 200 "$_bc_marker")"
     elif [[ -z "$_bc_bin" ]]; then
       if [[ "$_browser_cli_dl" == no ]]; then _bc_detail="not installed: packages_install_binaries is off"
-      else _bc_status=$_bc_fail _bc_detail="not installed — run: make apply CHUNK=agents NOSUDO=1"; fi
+      else _bc_status=$_bc_fail _bc_detail="not installed — run: make apply CHUNK=agents NOKEY=1 NOSUDO=1"; fi
     elif [[ "$_bc_bin" != "$HOME/.local/bin/playwright-cli" ]]; then
       _bc_status=WARN _bc_detail="playwright-cli on PATH is $_bc_bin, not the managed wrapper ~/.local/bin/playwright-cli"
     elif ! $IS_LINUX && [[ "${LAPTOP_AUTO_APPLY_RUNNING:-}" == 1 ]]; then
@@ -2587,7 +2587,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
 
       _bc_out=$("${_bc_py[@]}" hosts "$HOME/.config/laptop-setup/native-messaging-hosts.json" 2>/dev/null | head -n 5 | tr '\n' ';')
       if [[ -z "$_bc_out" ]]; then record "chrome-native-hosts" "PASS"
-      else record "chrome-native-hosts" "WARN" "${_bc_out%;} — a native host runs outside Chrome's sandbox; review it, then make apply CHUNK=agents NOSUDO=1 records it"; fi
+      else record "chrome-native-hosts" "WARN" "${_bc_out%;} — a native host runs outside Chrome's sandbox; review it, then make apply CHUNK=agents NOKEY=1 NOSUDO=1 records it"; fi
 
       # the helper prints profiles holding the extension, ?folder for a browser folder it could not list, and here
       # =status for its exit status: no output is a clean check only when it ran
@@ -2658,7 +2658,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   if [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
     record "delegate-command" "SKIP" "user scope is unreachable under sudo; re-run: make smoke-test-user"
   elif [[ ! -x "$HOME/.local/bin/delegate" ]]; then
-    record "delegate-command" "WARN" "$HOME/.local/bin/delegate missing — run: make apply CHUNK=agents NOSUDO=1"
+    record "delegate-command" "WARN" "$HOME/.local/bin/delegate missing — run: make apply CHUNK=agents NOKEY=1 NOSUDO=1"
   elif [[ ! -x "$_dlg_cli" ]]; then
     record "delegate-command" "WARN" "the claude-skills marketplace clone has no delegate-cli: start claude once to install it, or run claude plugin marketplace update claude-skills if it is old"
   elif ! "$HOME/.local/bin/delegate" --help &>/dev/null; then

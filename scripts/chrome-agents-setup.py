@@ -49,7 +49,7 @@ def load_settings():
     try:
         data = json.loads(SETTINGS.read_text(encoding='utf-8'))
     except FileNotFoundError:
-        fail('%s is missing: run make apply CHUNK=agents NOSUDO=1 first' % SETTINGS)
+        fail('%s is missing: run make apply CHUNK=agents NOKEY=1 NOSUDO=1 first' % SETTINGS)
     except (OSError, ValueError) as err:
         fail('cannot read %s (%s)' % (SETTINGS, type(err).__name__))
     ok = (isinstance(data, dict) and isinstance(data.get('profile_name'), str) and data['profile_name'].strip()
@@ -57,7 +57,7 @@ def load_settings():
           and all(isinstance(d, str) for d in data['work_domains']) and isinstance(data.get('claude_home'), str)
           and isinstance(data.get('launcher'), str))
     if not ok:
-        fail('%s is not what the agents chunk writes: re-run make apply CHUNK=agents NOSUDO=1' % SETTINGS)
+        fail('%s is not what the agents chunk writes: re-run make apply CHUNK=agents NOKEY=1 NOSUDO=1' % SETTINGS)
     return data
 
 
@@ -264,7 +264,7 @@ def main(argv):
     claude_home = os.path.expanduser(settings['claude_home'])
     if settings['context'] == 'work' and not [d for d in settings['work_domains'] if d.strip()]:
         fail('a work agents profile needs agents_chrome_work_domains: set it in config.yml, then make apply '
-             'CHUNK=agents NOSUDO=1 (docs/chrome.md)')
+             'CHUNK=agents NOKEY=1 NOSUDO=1 (docs/chrome.md)')
 
     host_step = None
     if host_ready(claude_home):

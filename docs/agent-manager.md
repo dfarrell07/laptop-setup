@@ -123,7 +123,7 @@ user can set the variables, fake the parent (`exec -a`), copy the script or reco
 
 ## One-time steps
 
-1. Add `claude/manager` to `agent_getty_pairs` in `config.yml`, then `make apply CHUNK=agents NOSUDO=1`.
+1. Add `claude/manager` to `agent_getty_pairs` in `config.yml`, then `make apply CHUNK=agents NOKEY=1 NOSUDO=1`.
 2. Sign the manager home in with the personal claude.ai account (Remote Control needs claude.ai): after
    `make apply CHUNK=dotfiles NOSUDO=1`, `make logins` lists `claude-manager` while it is signed out, and
    `make relogin` signs it in (browser) and restarts the pair. The apply seeds the home past Claude's first-run
@@ -169,7 +169,7 @@ after a reboot, restart the pair and note it on the issue.
 
 ## Mac test plan
 
-1. `make apply CHUNK=agents NOSUDO=1` with `claude/manager` listed; the one-time steps above.
+1. `make apply CHUNK=agents NOKEY=1 NOSUDO=1` with `claude/manager` listed; the one-time steps above.
 2. `agent-getty attach claude-manager`: the header shows `· /rc active` (after five starts, `· /rc`), there was no
    trust question, and the first reply is the one-line `agent-manager list` summary.
    `~/Library/Logs/agent-getty-claude-manager.log` says "claude-manager is up (Remote Control on, idle in claude agents

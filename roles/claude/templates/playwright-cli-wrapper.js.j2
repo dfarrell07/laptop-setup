@@ -190,7 +190,7 @@ for (const [manifest, want] of [[path.join(PACKAGE, 'package.json'), PIN],
   } catch {
   }
   if (version !== want)
-    refuse(`${manifest} is version ${version}, not the reviewed ${want}; re-run: make apply CHUNK=agents NOSUDO=1`);
+    refuse(`${manifest} is version ${version}, not the reviewed ${want}; re-run: make apply CHUNK=agents NOKEY=1 NOSUDO=1`);
 }
 const {parseArgs, program} = require(PROGRAM);
 const argv = process.argv.slice(2);
