@@ -26,17 +26,20 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
   `work-env`, Vertex), `codex/work` and `codex/personal` (`owork`, `oper`), `agy/personal` (`gper`), and on a personal machine only
   `claude/personal2`, `codex/personal2` and `agy/personal2` (`cper2`, `oper2`, `gper2`: the second person's own accounts, which
   she has consented to; `agy/personal2` is Linux only and runs with `--gemini_dir` and a null session bus, as `gper2` does,
-  and the personal2 sessions need their homes, `~/.claude-per2`, `~/.codex-personal2` and `~/.gemini-per2`). The pair and
+  and the personal2 sessions need their homes, `~/.claude-per2`, `~/.codex-personal2` and `~/.gemini-per2`, and their
+  account toggles on). Any harness may start there, in any `--mode`, with no pacing: the owner waived read-only runs
+  and quota pacing for starts (delegate keeps its own). Only the data rule holds, below. The pair and
   `--group` are separate: a personal account on work data (`--pair claude/personal --group work`) is the usual case
   and starts plainly; the group only sets the floor for the session's own delegated runs. `--group auto` asks
   `delegate group --strict --dir D` (D with links resolved, as `pwd -P` gives it, and the caller's environment
   without `AGENT_DATA_GROUP`, which delegate would otherwise echo back) and uses its one-word answer. Exit 4
   means only the machine's profile says personal: the session starts as personal (`group_guessed=1` in its state)
-  without `AGENT_DATA_GROUP`, so its own delegate guesses again and, as for any guess, leaves personal2 out; such a
-  session never gets `--chrome` (start it from a repository of yours, which delegate confirms). `run` asks again
-  for the new worktree, whose remotes can differ from D's (submodules not checked out, another commit), and refuses unless it too is a guess
-  or work. An explicit `--group personal` asks the same and is refused unless delegate answers
-  personal (exit 0, exported) or only guesses (exit 4, handled as above); `--group work` is exported as given. A
+  without `AGENT_DATA_GROUP`, so its own delegate guesses again and, as for any guess, leaves personal2 out (a
+  personal2 pair is refused on it); such a session never gets `--chrome` (start it from a repository of yours, which
+  delegate confirms). `run` asks again for the new worktree, whose remotes can differ from D's (submodules not checked
+  out, another commit), and refuses unless it too is a guess or work. An explicit `--group personal` asks the same and
+  is refused unless delegate answers personal (exit 0, exported) or only guesses (exit 4, handled as above); `--group
+  work` is exported as given. A
   `--dir` inside a submodule, whose worktree cannot see the superproject, a missing command, any other non-zero
   exit (an older delegate without `--strict` exits 2) or any other output is a refusal that names its reason and
   asks for `--group work` (an explicit personal takes the same checks, so it cannot get past one).
@@ -132,11 +135,16 @@ otherwise nothing runs it on a timer. A tmux server that cannot be reached is an
   hides the command from its children. These are guardrails against mistakes, not a security boundary: the same user
   can unset the variables or call the script by path.
 - **Accounts:** an unknown pair and a pair whose home or harness is missing are refused. So is a personal2 pair on a
-  machine whose `machine.json` says `profile: work` (missing means work; a work machine has no personal2 account, and
-  `agy/personal2` on macOS, where agy's login is in the Keychain). So are `claude/work` and `codex/work` on a machine
-  whose `machine.json` says `profile: personal` (missing means work), `claude/work` without its `work-env`, and
-  `claude/work` with `--group personal`. An explicit `--group personal` is refused where `delegate group --strict
-  --dir D` answers `work` (delegate's own floor) or gives no answer (missing, too old, or in conflict).
+  machine whose `machine.json` says `profile: work` (missing means work; a work machine has no personal2 account), and
+  one whose account toggle (`claude_personal2_instance_enabled`, `codex_personal2_enabled`,
+  `antigravity_personal2_enabled`) is off, even with a leftover home. `agy/personal2` is also refused on macOS, where
+  agy's login is in the Keychain and a second home would share the first account's. So are `claude/work` and
+  `codex/work` on a machine whose `machine.json` says `profile: personal` (missing means work), `claude/work` without
+  its `work-env`, and `claude/work` with `--group personal`. An explicit `--group personal` is refused where `delegate
+  group --strict --dir D` answers `work` (delegate's own floor) or gives no answer (missing, too old, or in conflict).
+- **Personal2 data rule:** a personal2 pair takes only data delegate confirms as personal. `--group work`, a group that
+  resolves to work, and a guess from the machine's profile alone (exit 4, `group_guessed=1`) are refused, in `run` and
+  again at launch from the recorded state: run it from a repository `delegate group` confirms, or use another pair.
 - **Requests:** a missing `--dir`; a `--dir` inside or holding an agent home (`~/.claude*`, `~/.codex*`, `~/.gemini*`,
   each pair's configured home), `~/.config/laptop-setup` or agent-start's state, so also `$HOME` itself; a name in use
   (running, or not yet stopped); more than `agent_start_max_sessions` (default 4) running, counted under a lock so

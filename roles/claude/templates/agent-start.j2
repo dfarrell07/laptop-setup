@@ -12,6 +12,10 @@ CODEX_WORK={{ codex_work_config_dir | quote }}
 CODEX_PERSONAL={{ codex_personal_config_dir | quote }}
 CLAUDE_PERSONAL2={{ claude_personal2_config_dir | quote }}
 CODEX_PERSONAL2={{ codex_personal2_config_dir | quote }}
+# The personal2 account toggles (group_vars/all/vars.yml): 1 on, 0 off
+P2_CLAUDE_ON={{ 1 if claude_personal2_instance_enabled | bool else 0 }}
+P2_CODEX_ON={{ 1 if codex_personal2_enabled | bool else 0 }}
+P2_AGY_ON={{ 1 if antigravity_personal2_enabled | bool else 0 }}
 MAX={{ agent_start_max_sessions | int }}
 # 0 where the agents Chrome profile may be used without asking (chrome-agents --policy); anything unclear asks first
 CHROME_ASK_FIRST={{ 0 if agents_chrome_ask_first | string | lower in ['false', 'no', '0'] else 1 }}
@@ -86,7 +90,8 @@ usage: agent-start run --pair HARNESS/ACCOUNT --group work|personal|auto --dir D
 run      start the harness in detached tmux in D with the prompt file's text as its first message, and print
          the session name S (<pair>-<dir>-<name>). Pairs: claude/personal, claude/work, codex/work,
          codex/personal, agy/personal, and on a personal machine claude/personal2, codex/personal2 and
-         agy/personal2 (the second person's own accounts; agy/personal2 on Linux only).
+         agy/personal2 (the second person's own accounts; agy/personal2 on Linux only). A personal2 pair
+         takes only a group delegate confirms as personal: not --group work, not a guess from the profile.
          --group     the data class, exported as AGENT_DATA_GROUP (delegate picks targets by it). auto and
                      personal ask delegate group --strict --dir D: personal is refused unless it answers
                      personal, and a profile-only personal is not exported (personal: only for your own repos)
@@ -204,9 +209,20 @@ machine_profile() {
 }
 
 # The personal2 accounts (cper2, oper2, gper2) exist only on personal machines (pre_flight_checks refuses them on work,
-# and a work machine's agents chunk deletes their homes): a work machine refuses the pair, whatever is left on disk
+# and a work machine's agents chunk deletes their homes): a work machine refuses the pair, whatever is left on disk,
+# and so does a personal one where the account's toggle is off (a leftover home alone does not make it usable).
+# $2 the toggle's name, $3 its value
 personal2_here() {
 	[ "$(machine_profile)" = personal ] || die "refused: $1 runs only on a profile: personal machine ($MACHINE); a work machine has no personal2 account"
+	[ "$3" = 1 ] || die "refused: $1 is switched off here ($2: false)"
+}
+
+# A personal2 session takes only data delegate confirms as personal: never work data (--group work, or delegate's
+# answer) and never a guess from the machine's profile alone. $1 the pair, $2 the resolved group, $3 set when guessed
+personal2_data() {
+	case $1 in */personal2) ;; *) return 0 ;; esac
+	[ "$2" != work ] || die "refused: $1 takes only data delegate confirms as the owner's personal data, not --group work: run it from a repo delegate group confirms, or use another pair" 2
+	[ -z "$3" ] || die "refused: $1 takes only data delegate confirms as the owner's personal data, and only the machine's profile says this is personal: run it from a repo delegate group confirms, or use another pair" 2
 }
 
 # The pair's harness, home and trust file (the shell launchers' cper, cper2, cwork, owork, oper, oper2, gper and gper2).
@@ -222,11 +238,11 @@ pair_setup() {
 		[ "$(machine_profile)" = work ] || die "refused: codex/work runs only on a profile: work machine ($MACHINE)" ;;
 	codex/personal) HARNESS=codex HOMEDIR=$CODEX_PERSONAL TRUSTFILE=$CODEX_PERSONAL/config.toml ;;
 	claude/personal2) HARNESS=claude HOMEDIR=$CLAUDE_PERSONAL2 TRUSTFILE=$CLAUDE_PERSONAL2/.claude.json
-		personal2_here "$1" ;;
+		personal2_here "$1" claude_personal2_instance_enabled "$P2_CLAUDE_ON" ;;
 	codex/personal2) HARNESS=codex HOMEDIR=$CODEX_PERSONAL2 TRUSTFILE=$CODEX_PERSONAL2/config.toml
-		personal2_here "$1" ;;
+		personal2_here "$1" codex_personal2_enabled "$P2_CODEX_ON" ;;
 	agy/personal2) HARNESS=agy HOMEDIR=$AGY_HOME2 TRUSTFILE=$AGY_HOME2/antigravity-cli/settings.json AGYDIR=$AGY_HOME2
-		personal2_here "$1"
+		personal2_here "$1" antigravity_personal2_enabled "$P2_AGY_ON"
 		# gper2 is Linux only: on macOS agy keeps its login in the Keychain, which a second home does not separate
 		[ "$(uname -s)" = Linux ] || die "refused: agy/personal2 is not available on $(uname -s): agy keeps its login in the Keychain there, so a second home would share the first account's"
 		for c in open xdg-open; do
@@ -288,7 +304,8 @@ manager_caller() {
 # --group auto: delegate group decides from the folder (work_orgs and work_dirs in machine.json). It
 # prints work or personal and exits 0, or exits non-zero with its reason on stderr; anything else is a refusal.
 # --strict exits 4 when only the machine's profile says personal: that guess stays a guess (GUESSED=1, no
-# AGENT_DATA_GROUP), so the session's own delegate guesses again and keeps personal2 off unconfirmed data. An older
+# AGENT_DATA_GROUP), so the session's own delegate guesses again and keeps personal2 off unconfirmed data (a personal2 pair itself
+# refuses a guess or work: personal2_data). An older
 # delegate without --strict exits 2: a refusal. An explicit --group personal asks the same and must hear personal.
 # The caller's AGENT_DATA_GROUP is dropped: delegate's auto would answer with it instead of the folder.
 auto_group() {
@@ -659,6 +676,7 @@ run() {
 		[ -z "$n" ] || die "refused: $n" 2
 	fi
 	pair_setup "$pair"
+	personal2_data "$pair" "$group" "$GUESSED"
 	[ "$pair:$group" != claude/work:personal ] ||
 		die "refused: claude/work (Vertex, work account) does not take --group personal"
 	[ -d "$HOMEDIR" ] || die "refused: $pair is not configured here ($HOMEDIR missing)"
@@ -856,6 +874,7 @@ launch() {
 	model=$M_model
 	case $model in *[!]A-Za-z0-9._@:[-]* | -*) die "refused: model=$model in $sdir/meta" ;; esac
 	pair_setup "$pair"
+	personal2_data "$pair" "$M_group" "$M_group_guessed"
 	mode_args
 	case $chrome in
 	'') chrome=--no-chrome ;; # even where a home turned Claude in Chrome on for every session

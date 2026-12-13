@@ -106,6 +106,8 @@ class AgentManagerTests(unittest.TestCase):
                   'codex_personal_config_dir': str(cls.homes / 'codex-personal'),
                   'claude_personal2_config_dir': str(cls.homes / 'claude-per2'),
                   'codex_personal2_config_dir': str(cls.homes / 'codex-personal2'),
+                  'claude_personal2_instance_enabled': True, 'codex_personal2_enabled': True,
+                  'antigravity_personal2_enabled': True,
                   '_claude_no_browser_dir': str(out / 'no-browser')}
         (out / 'no-browser').mkdir()
         for name in ('open', 'xdg-open'):
@@ -532,8 +534,14 @@ esac
             self.assertEqual(result.returncode, 0, result.stderr)
             argv, _, _ = self.call(harness)
             self.assertEqual(argv[:len(flags)], flags)
-            facts.unlink()
+            # personal2 takes no work data: refused through the manager as well
             shutil.rmtree(self.home / 'calls')
+            result = self.manager('start', '--pair', pair, '--dir', str(src), '--name', harness + '2', '--group', 'work',
+                                  '--prompt-file', str(self.prompt))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('takes only data delegate confirms as the owner', result.stderr)
+            self.assertTrue(self.no_calls())
+            facts.unlink()
 
     def test_bypass_is_refused_for_every_other_caller(self):
         src = self.repo()
