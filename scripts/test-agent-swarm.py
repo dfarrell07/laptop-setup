@@ -2218,6 +2218,63 @@ class Role(unittest.TestCase):
         self.assertIn("{{ ansible_facts['user_dir'] }}/.local/bin/agent-fleet", removed['ansible.builtin.file']['loop']
                       if 'loop' in removed['ansible.builtin.file'] else removed['loop'])
 
+    def test_old_agent_fleet_files_are_named_in_one_warning_and_the_old_libexec_goes(self):
+        tasks = copy.deepcopy(self.tasks)
+        names = [t.get('name', '') for t in tasks]
+        look = tasks[names.index("Look for agent-fleet's old spec folder, spec files and state folder")]
+        warn = tasks[names.index('Name the old agent-fleet files that agent-swarm does not read')]
+        gone = tasks[names.index('Remove the old agent-fleet libexec folder')]
+        self.assertNotIn('when', gone)  # on or off, the old tool's own code goes
+
+        def run(name, on, make):
+            home = self.out / name
+            spec = home / '.config/laptop-setup/swarm'
+            state = home / '.local/state/agent-swarm'
+            for d in (spec, state, home / '.local/libexec/agent-fleet'):
+                d.mkdir(parents=True)
+            (home / '.local/libexec/agent-fleet/agent-fleet.py').write_text('old code\n')
+            make(home, spec)
+            facts = {'ansible_facts': {'user_dir': str(home)}}
+            common = dict(facts, _swarm_on=on, _swarm_spec=str(spec), _swarm_state=str(state))
+            steps = [dict(t, vars=dict(t.get('vars', {}), **common)) for t in (look, warn, gone)]
+            result = play(self.out, steps)
+            self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
+            return home, spec, result.stdout
+
+        def old_files(home, spec):
+            (spec / 'fleet.yml').write_text('machines: {}\n')
+            (spec / 'fleet.sig').write_text('sig\n')
+            (home / '.local/state/agent-fleet').mkdir()
+            (home / '.config/laptop-setup/fleet').mkdir()
+
+        home, spec, out = run('old-on', True, old_files)
+        self.assertEqual(out.count('WARNING: agent-swarm does not read the old agent-fleet files'), 1, out)
+        flat = ' '.join(out.replace('\\n', ' ').split())
+        for path in (home / '.config/laptop-setup/fleet', spec / 'fleet.yml', spec / 'fleet.sig', home / '.local/state/agent-fleet'):
+            self.assertIn(str(path), flat)
+        self.assertIn('rename fleet.yml to swarm.yml', flat)
+        self.assertIn('Nothing was changed or deleted', flat)
+        for kept in (spec / 'fleet.yml', spec / 'fleet.sig', home / '.local/state/agent-fleet', home / '.config/laptop-setup/fleet'):
+            self.assertTrue(kept.exists(), kept)
+        self.assertFalse((home / '.local/libexec/agent-fleet').exists())
+        # nothing old, or the chunk off: no warning; the old libexec still goes
+        home, spec, out = run('old-none', True, lambda h, s: None)
+        self.assertNotIn('WARNING', out)
+        self.assertFalse((home / '.local/libexec/agent-fleet').exists())
+        home, spec, out = run('old-off', False, old_files)
+        self.assertNotIn('WARNING', out)
+        self.assertTrue((spec / 'fleet.yml').exists())
+        self.assertFalse((home / '.local/libexec/agent-fleet').exists())
+        # a spec folder that is the old default folder is the spec, not a leftover
+        home = self.out / 'old-same'
+        (home / '.config/laptop-setup/fleet').mkdir(parents=True)
+        (home / '.local/state/agent-swarm').mkdir(parents=True)
+        common = {'ansible_facts': {'user_dir': str(home)}, '_swarm_on': True,
+                  '_swarm_spec': str(home / '.config/laptop-setup/fleet'), '_swarm_state': str(home / '.local/state/agent-swarm')}
+        result = play(self.out, [dict(t, vars=dict(t.get('vars', {}), **common)) for t in (look, warn)])
+        self.assertEqual(result.returncode, 0, result.stdout[-2000:])
+        self.assertNotIn('WARNING', result.stdout)
+
     def test_the_old_agent_fleet_settings_are_read_when_the_swarm_ones_are_not_set(self):
         names = ['agent_swarm_enabled', 'agent_swarm_dir', 'agent_swarm_roots', 'agent_swarm_machine',
                  'agent_swarm_allowed_signers', 'agent_start_swarm_slots']

@@ -73,6 +73,35 @@
   loop: "{{ [_swarm_spec, _swarm_state] + _swarm_roots }}"
   when: _swarm_on
 
+# The old agent-fleet name (docs/agent-swarm.md, "The old name"): the owner's spec and snapshots are theirs, so they are
+# named, never moved, signed for or deleted here
+- name: Look for agent-fleet's old spec folder, spec files and state folder
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+  loop: "{{ _swarm_old_paths }}"
+  register: _swarm_old
+  when: _swarm_on
+  vars:
+    _swarm_old_dir: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/fleet"
+    _swarm_old_paths: >-
+      {{ ([_swarm_old_dir] | reject('equalto', _swarm_spec) | list)
+         + [_swarm_spec ~ '/fleet.yml', _swarm_spec ~ '/fleet.sig', _swarm_state | regex_replace('agent-swarm$', 'agent-fleet')] }}
+
+- name: Name the old agent-fleet files that agent-swarm does not read
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: agent-swarm does not read the old agent-fleet files: {{ _swarm_found | join(', ') }}. Move the spec
+      to {{ _swarm_spec }}, rename fleet.yml to swarm.yml and sign it again with a touch (agent-swarm sign; the old
+      fleet.sig is not valid for the new name). The old snapshots under the agent-fleet state folder can be deleted by
+      hand. Nothing was changed or deleted.
+  vars:
+    _swarm_found: >-
+      {{ _swarm_old.results | default([]) | selectattr('stat.exists', 'defined') | selectattr('stat.exists')
+         | map(attribute='item') | list }}
+  when: _swarm_on and _swarm_found | length > 0
+
 # Swarm sessions run in slots set aside from the session cap, so the cap must leave room for at least one other session
 - name: Assert agent_start_swarm_slots fits under the session cap
   ansible.builtin.assert:
@@ -155,6 +184,12 @@
           exec {{ (ansible_facts['user_dir'] ~ '/.local/bin/agent-swarm') | quote }} "$@"
         dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-fleet"
         mode: "0755"
+
+# agent-fleet's own deployed code (the old libexec folder), not user data: gone once the new one is in place or the chunk is off
+- name: Remove the old agent-fleet libexec folder
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/.local/libexec/agent-fleet"
+    state: absent
 
 # Off: the tool goes; the owner's spec folder and the applied snapshots stay (docs/rollout-recovery.md)
 - name: Remove agent-swarm when it is off
