@@ -703,12 +703,18 @@ class Files(FleetBase):
         self.assertIn('Permission denied', errors[0])
 
     def test_a_spec_folder_reached_through_a_linked_parent_is_refused(self):
+        # a link to a folder inside home, and one to a private folder of this user's outside it
         (self.home / 'hl').symlink_to(self.home / '.config')
-        self.settings['spec_dir'] = str(self.home / 'hl/fleet')
-        with self.assertRaises(FLEET.FleetError) as caught:
-            FLEET.load_spec(self.settings['spec_dir'])
-        self.assertIn('passes through a symbolic link (%s)' % (self.home / 'hl'), str(caught.exception))
-        self.assertEqual(mutate(LINK_RULE).load_spec(self.settings['spec_dir']).data['serial'], 1)
+        (self.tmp / 'outside').mkdir(mode=0o700)
+        shutil.copytree(self.spec, self.tmp / 'outside/fleet')
+        (self.home / 'ol').symlink_to(self.tmp / 'outside')
+        for link in ('hl', 'ol'):
+            with self.subTest(link=link):
+                spec = str(self.home / link / 'fleet')
+                with self.assertRaises(FLEET.FleetError) as caught:
+                    FLEET.load_spec(spec)
+                self.assertIn('passes through a symbolic link (%s)' % (self.home / link), str(caught.exception))
+                self.assertEqual(mutate(LINK_RULE).load_spec(spec).data['serial'], 1)
 
 
 class ParentFolders(FleetBase):
@@ -755,6 +761,92 @@ class ParentFolders(FleetBase):
         # a path outside home is judged like the folders above it: links followed
         (self.tmp / 'outlink').symlink_to(self.tmp / 'home/src')
         self.assertIsNone(self.refusal(FLEET, self.tmp / 'outlink/proj/x'))
+
+    def passwd_home(self, home):
+        """The password database's home for this user is home; check_parents takes it from there, not from ANCHOR."""
+        ANCHOR['path'] = None
+        entry = pwd.getpwuid(os.geteuid())
+        fake = types.SimpleNamespace(**{k: getattr(entry, k) for k in ('pw_name', 'pw_uid', 'pw_gid', 'pw_shell')},
+                                     pw_dir=str(home))
+        return mock.patch('pwd.getpwuid', return_value=fake)
+
+    def test_the_home_comes_from_the_password_database_never_from_HOME(self):
+        (self.home / 'hl').symlink_to(self.home / '.config')
+        with self.passwd_home(self.home):
+            for home in ('/', str(self.tmp), str(self.tmp / 'elsewhere'), '/nonexistent', None):
+                with self.subTest(HOME=home):
+                    env = {} if home is None else {'HOME': home}
+                    with mock.patch.dict(os.environ, env):
+                        if home is None:
+                            os.environ.pop('HOME', None)
+                        self.assertIsNone(self.refusal(FLEET, self.spec / 'fleet.yml'))
+                        self.assertIn('passes through a symbolic link', self.refusal(FLEET, self.home / 'hl/fleet/x'))
+                    code, out, err = self.cli('validate', '--syntax-only', env=env)
+                    self.assertEqual(code, 0, out + err)
+                    self.assertEqual(self.cli('validate', '--syntax-only', '--spec', str(self.home / 'hl/fleet'),
+                                              env=env)[0], 1)
+
+    def test_a_home_reached_through_a_link_is_home_in_either_spelling(self):
+        (self.tmp / 'homelink').symlink_to(self.home)
+        (self.home / 'hl').symlink_to(self.home / '.config')
+        with self.passwd_home(self.tmp / 'homelink'):
+            for top in (self.home, self.tmp / 'homelink'):
+                with self.subTest(top=top):
+                    self.assertIsNone(self.refusal(FLEET, top / '.config/fleet/fleet.yml'))
+                    self.assertEqual(FLEET.load_spec(str(top / '.config/fleet')).data['serial'], 1)
+                    self.assertIn('passes through a symbolic link (%s)' % (top / 'hl'),
+                                  self.refusal(FLEET, top / 'hl/fleet/fleet.yml'))
+        # a spelling the password database does not give is judged as the system's: links followed, and every folder of
+        # the real path must be root's or this user's and closed to group and others
+        with self.passwd_home(self.home):
+            self.assertIsNone(self.refusal(FLEET, self.tmp / 'homelink/hl/fleet/fleet.yml'))
+            (self.home / '.config').chmod(0o777)
+            try:
+                self.assertIn('folder %s on the way is writable' % (self.home / '.config'),
+                              self.refusal(FLEET, self.tmp / 'homelink/hl/fleet/fleet.yml'))
+            finally:
+                (self.home / '.config').chmod(0o700)
+
+    def test_dot_dot_and_relative_paths_are_refused_before_anything_is_read(self):
+        # <home>/link/../evil: the text names <home>/evil, the kernel climbs from the link's target into an open folder
+        (self.tmp / 'open/sub').mkdir(parents=True)
+        (self.tmp / 'open').chmod(0o777)
+        self.addCleanup((self.tmp / 'open').chmod, 0o700)
+        shutil.copytree(self.spec, self.tmp / 'open/evil')
+        (self.home / 'link').symlink_to(self.tmp / 'open/sub')
+        evil = str(self.home / 'link/../evil')
+        with self.assertRaises(FLEET.FleetError) as caught:
+            FLEET.load_spec(evil)
+        self.assertIn('has a .. component', str(caught.exception))
+        self.assertEqual(self.cli('validate', '--syntax-only', '--spec', evil)[0], 1)
+        self.assertEqual(self.cli('validate', '--syntax-only', '--spec', str(self.home / '.config/../.config/fleet'))[0], 1)
+        for path in ('relative/x', '', 'x'):
+            with self.subTest(path=path):
+                self.assertIn('is not an absolute path', self.refusal(FLEET, path))
+        # a relative --spec is taken from the working folder
+        with mock.patch.object(os, 'getcwd', return_value=str(self.home / '.config')):
+            self.assertEqual(self.cli('validate', '--syntax-only', '--spec', 'fleet')[0], 0)
+
+    def test_a_home_of_slash_judges_every_folder_as_the_systems(self):
+        with self.passwd_home('/'):
+            self.assertEqual(FLEET.home_anchors(), set())
+            self.assertIsNone(self.refusal(FLEET, self.spec / 'fleet.yml'))
+            (self.home / '.config').chmod(0o777)
+            try:
+                self.assertIn('writable by group or others', self.refusal(FLEET, self.spec / 'fleet.yml'))
+            finally:
+                (self.home / '.config').chmod(0o700)
+
+    def test_outside_home_every_folder_belongs_to_root_or_this_user(self):
+        outside = self.tmp / 'outside'
+        outside.mkdir()
+        self.assertIsNone(self.refusal(FLEET, outside / 'x'))
+        other = os.geteuid() + 1
+        with mock.patch('os.geteuid', return_value=other):
+            why = self.refusal(FLEET, outside / 'x')
+            self.assertIn('neither root nor you', why or '')
+            self.assertIsNone(self.refusal(mutate("raise FleetError('%s: folder %s on the way belongs to uid"),
+                                           outside / 'x'))
 
     def test_private_dir_checks_each_folder_before_it_makes_anything(self):
         (self.home / 'open').mkdir(mode=0o777)
@@ -1292,6 +1384,107 @@ class Snapshot(Signatures):
         self.apply(mutate(("        try:\n            serial = serial_of(load_verified_applied(settings, name))\n",
                            "        try:\n            raise FleetError('skip')\n")))
 
+    def test_status_names_a_pointer_at_another_spec_of_the_same_serial(self):
+        self.sign()
+        self.apply()
+        self.floor().write_text('1 ' + 'e' * 64 + '\n')
+        code, out, _ = self.cli('status')
+        self.assertEqual(code, 1)
+        self.assertIn('serial 1 was applied here as another spec (eeeeeeeeeeee)', out)
+        self.assertNotIn('below', out)
+
+    def test_a_missing_pointer_above_a_floor_is_an_error_until_apply_runs_again(self):
+        self.sign()
+        self.apply()
+        self.resign(2)
+        self.apply()
+        for removed in ('current', 'current and every snapshot'):
+            with self.subTest(removed=removed):
+                (self.applied() / 'current').unlink()
+                if removed != 'current':
+                    for name in self.snapshots():
+                        shutil.rmtree(self.applied() / name)
+                code, out, _ = self.cli('status', '--json')
+                self.assertEqual(code, 1)
+                self.assertIn('the active pointer applied/current is missing though serial 2 was applied here',
+                              ' '.join(json.loads(out)['errors']))
+                code, out, err = self.cli('plan')
+                self.assertEqual(code, 1, out + err)
+                self.assertIn('the active pointer applied/current is missing', err)
+                # the same signed spec brings it back
+                self.apply()
+                self.assertEqual(self.cli('status')[0], 0)
+        mutant = mutate(("            data['errors'].append(pointer_missing(floor))", "            pass"))
+        (self.applied() / 'current').unlink()
+        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
+            self.assertEqual(self.cli('status', module=mutant)[0], 0)
+        mutant = mutate(("        code, applied_note = 1, 'the active pointer is missing", "        _, applied_note = 1, 'the "
+                         "active pointer is missing"))
+        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
+            self.assertEqual(self.cli('plan', module=mutant)[0], 0)
+
+    def test_a_failed_switch_leaves_no_snapshot_behind(self):
+        self.sign()
+        self.apply()
+        first = self.snapshots()
+        self.resign(2)
+        for module in (FLEET, mutate(("                if not switched:  # else the rename landed",
+                                      "                if False:  # else the rename landed"))):
+            with self.subTest(mutant=module is not FLEET):
+                with mock.patch.object(module, 'switch_current', side_effect=OSError(28, 'No space left on device')):
+                    _, err = self.apply(module, expect=1)
+                self.assertIn('No space left on device', err)
+                self.assertEqual(self.snapshots() == first, module is FLEET, self.snapshots())
+                self.assertEqual(self.floor().read_text().split()[0], '1')
+                if module is FLEET:
+                    self.assertEqual([p.name for p in self.applied().iterdir() if p.name.startswith('.')], [])
+                    self.assertEqual(self.cli('status')[0], 0)
+                else:  # what a crash between the rename and the switch leaves: reported, and the same spec recovers
+                    code, out, _ = self.cli('status')
+                    self.assertEqual(code, 1)
+                    self.assertIn('the pointer was moved back', out)
+                    self.apply()
+                    self.assertEqual(self.cli('status')[0], 0)
+                    self.assertEqual(self.floor().read_text().split()[0], '2')
+        # the pointer written but its folder sync failed: current names the new snapshot, which stays
+        real_switch = FLEET.switch_current
+
+        def switch_then_fail(applied, name):
+            real_switch(applied, name)
+            raise OSError(5, 'Input/output error')
+        self.resign(3)
+        with mock.patch.object(FLEET, 'switch_current', side_effect=switch_then_fail):
+            self.apply(expect=1)
+        self.assertTrue(self.current().is_dir())
+        self.assertEqual(json.loads((self.current() / 'meta.json').read_text())['serial'], 3)
+
+    def test_status_json_is_an_object_even_when_the_state_cannot_be_read(self):
+        self.sign()
+        self.apply()
+        self.applied().chmod(0)
+        try:
+            code, out, err = self.cli('status', '--json')
+            self.assertEqual(code, 1, out + err)
+            data = json.loads(out)
+            self.assertTrue(any('applied' in e for e in data['errors']), data)
+            self.assertEqual(self.cli('plan')[0], 1)
+        finally:
+            self.applied().chmod(0o700)
+        # applied/ swapped for a link: refused, never listed through it
+        (self.tmp / 'away').mkdir(mode=0o700)
+        self.applied().rename(self.tmp / 'away/applied')
+        self.applied().symlink_to(self.tmp / 'away/applied')
+        with self.assertRaises(FLEET.FleetError):
+            FLEET.snapshot_names(self.settings)
+        code, out, _ = self.cli('status', '--json')
+        self.assertEqual(code, 1)
+        self.assertTrue(json.loads(out)['errors'])
+        # settings that cannot be read still give an object
+        self.config.write_text('{')
+        code, out, _ = self.cli('status', '--json')
+        self.assertEqual(code, 1)
+        self.assertIn('cannot read the settings', json.loads(out)['errors'][0])
+
     def test_the_floor_file_is_read_strictly_and_raised_only(self):
         self.sign()
         self.apply()
@@ -1303,7 +1496,7 @@ class Snapshot(Signatures):
                 self.assertIn('does not hold "<serial> <digest>"', err)
                 code, out, _ = self.cli('status')
                 self.assertEqual(code, 1)
-                self.assertIn('fix it, or remove it', out)
+                self.assertIn('the file is the only record', out)
         # a floor file above everything applied holds: the snapshots cannot lower it
         self.floor().write_text('5 ' + 'f' * 64 + '\n')
         self.data['serial'] = 3
@@ -1329,16 +1522,17 @@ class Snapshot(Signatures):
         self.key = self.make_key('new')
         self.pin(self.key)
         self.assertEqual(self.cli('status')[0], 1)
+        # another serial 1 spec by the new key, before any snapshot of the new key's exists: the old snapshot no longer
+        # verifies, so the floor file alone remembers what the old key signed
+        (self.spec / 'prompts/a.md').write_text('other words\n')
+        self.raw_sign()  # sign refuses it
+        _, err = self.apply(expect=1)
+        self.assertIn('serial 1 is not above serial 1', err)
+        self.apply(mutate(("    best = read_floor_file(settings) or (0, None)\n", "    best = (0, None)\n")))
         self.resign(2)
         out, _ = self.apply()
         self.assertIn('applied', out)
         self.assertEqual(self.cli('status')[0], 0)
-        # serial 1 by the new key is still refused: the floor file remembers what the old key signed
-        self.data['serial'] = 1
-        self.write_spec()
-        self.raw_sign()  # sign refuses it
-        _, err = self.apply(expect=1)
-        self.assertIn('serial 1 is not above serial 2', err)
         # a floor that cannot be read stops apply
         self.resign(3)
         self.floor().write_text('garbage\n')

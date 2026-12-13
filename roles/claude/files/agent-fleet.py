@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import posixpath
+import pwd
 import re
 import stat
 import struct
@@ -61,7 +62,6 @@ SCHED_RE = re.compile(r'[a-z0-9][a-z0-9-]*\Z')
 MACHINE_RE = re.compile(r'[A-Za-z0-9-]{1,63}\Z')
 MODEL_RE = re.compile(r'[A-Za-z0-9._@:\[\]][A-Za-z0-9._@:\[\]-]*\Z')
 DURATION_RE = re.compile(r'([1-9][0-9]{0,5})([smh])\Z')
-DIGEST_RE = re.compile(r'[0-9a-f]{64}\Z')
 SNAP_RE = re.compile(r'([0-9a-f]{64})-([0-9]{1,20})-([0-9]{1,10})\Z')  # applied/<digest>-<time ns>-<pid>
 FLOOR_RE = re.compile(r'([1-9][0-9]{0,18}) ([0-9a-f]{64})\n?\Z')
 FLOOR_FILE = 'floor'  # in the state folder: "<serial> <digest>", the highest serial apply has switched to
@@ -154,35 +154,75 @@ def _read_fd(fd, cap, label):
     return b''.join(chunks), info
 
 
-_HOME = {'path': None}  # the anchor for check_parents: the settings' home while a command runs, else $HOME
+_HOME = {'path': None}  # tests point check_parents at a temporary home here; else the password database's
 
 
-def anchor_home():
-    return os.path.abspath(_HOME['path'] or os.path.expanduser('~'))
+def home_anchors():
+    """The effective user's home folder as the password database spells it and as its real path (Silverblue /home and
+    macOS /var are links), never $HOME, which the caller sets. A home of / gives none: every folder is then the system's."""
+    home = _HOME['path'] or pwd.getpwuid(os.geteuid()).pw_dir
+    anchors = set()
+    for spelling in (home, os.path.realpath(home)):
+        parts = [p for p in spelling.split('/') if p not in ('', '.')]
+        if spelling.startswith('/') and parts and '..' not in parts:
+            anchors.add('/' + '/'.join(parts))
+    return anchors
+
+
+def path_parts(path):
+    """The components of path as the kernel walks them. A relative path and any .. are refused: a .. after a link climbs
+    from the link's target, so no check on the path's text could tell where it leads."""
+    if not isinstance(path, str) or not path.startswith('/'):
+        raise FleetError('%s is not an absolute path' % (path,))
+    parts = path.split('/')
+    if '..' in parts:
+        raise FleetError('%s has a .. component: name the folder without it' % path)
+    return [p for p in parts if p not in ('', '.')]
+
+
+def check_system_folder(path, folder, seen):
+    """folder, at or above home or outside it, followed through links: it and every folder of its real path must belong
+    to root or this user, and none may be writable by group or others unless it has the sticky bit (/tmp)."""
+    try:
+        info = os.stat(folder)
+    except FileNotFoundError:
+        raise Missing('%s: folder %s does not exist' % (path, folder))
+    except OSError as exc:
+        raise FleetError('%s: %s: %s' % (path, folder, exc.strerror))
+    if not stat.S_ISDIR(info.st_mode):
+        raise FleetError('%s: %s is not a folder' % (path, folder))
+    real = [p for p in os.path.realpath(folder).split('/') if p]
+    for i in range(len(real) + 1):
+        step = '/' + '/'.join(real[:i])
+        if step in seen:
+            continue
+        try:
+            info = os.lstat(step)
+        except OSError as exc:
+            raise FleetError('%s: %s: %s' % (path, step, exc.strerror))
+        if not stat.S_ISDIR(info.st_mode):
+            raise FleetError('%s: %s is not a folder' % (path, step))
+        if info.st_uid not in (0, os.geteuid()):
+            raise FleetError('%s: folder %s on the way belongs to uid %d, neither root nor you' % (path, step, info.st_uid))
+        if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+            raise FleetError('%s: folder %s on the way is writable by group or others' % (path, step))
+        seen.add(step)
 
 
 def check_parents(path, create=False):
-    """Every folder above path, from /. Strictly below the home folder none may be a symbolic link, and each must be a
-    folder of this user's that neither group nor others can write; with create a missing one is made 0700, each only after
-    the one above it passed. The home folder and the folders above it (or every folder of a path outside home) are the
-    system's: links are followed there, but none may be writable by group or others unless it has the sticky bit (/tmp).
-    Raises Missing for a missing folder, FleetError for the rest."""
-    path = os.path.abspath(path)
-    home = anchor_home().rstrip('/') or '/'
-    parts = [p for p in path.split('/') if p]
+    """Every folder above path, from /, walked as the kernel will walk path itself (callers open exactly this string;
+    relative paths and .. are refused). Strictly below the home folder (either spelling, home_anchors) none may be a
+    symbolic link, and each must be a folder of this user's that neither group nor others can write; with create a
+    missing one is made 0700, each only after the one above it passed. The home folder, the folders above it and every
+    folder of a path outside home are the system's (check_system_folder). Raises Missing for a missing folder, FleetError
+    for the rest."""
+    parts = path_parts(path)
+    anchors = home_anchors()
+    seen = set()
     for i in range(len(parts)):  # '/', '/a', '/a/b', ... up to the parent of path
         folder = '/' + '/'.join(parts[:i])
-        if not folder.startswith(home.rstrip('/') + '/') or folder == home:
-            try:
-                info = os.stat(folder)
-            except FileNotFoundError:
-                raise Missing('%s: folder %s does not exist' % (path, folder))
-            except OSError as exc:
-                raise FleetError('%s: %s: %s' % (path, folder, exc.strerror))
-            if not stat.S_ISDIR(info.st_mode):
-                raise FleetError('%s: %s is not a folder' % (path, folder))
-            if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
-                raise FleetError('%s: folder %s on the way is writable by group or others' % (path, folder))
+        if not any(folder.startswith(anchor + '/') for anchor in anchors):
+            check_system_folder(path, folder, seen)
             continue
         try:
             info = os.lstat(folder)
@@ -1089,6 +1129,11 @@ def switch_current(applied, name):
     replace_file(applied, 'current', name + '\n')
 
 
+FLOOR_FIX = ('fix it to "<serial> <digest>" of the newest spec applied here. Removing it takes the floor from the kept '
+             'snapshots that still verify; after a key is unpinned or old snapshots are pruned the file is the only '
+             'record, and an older serial could apply again')
+
+
 def read_floor_file(settings):
     """(serial, digest) from the state folder's floor file, None when there is none; FleetError when it is damaged."""
     path = os.path.join(settings['state_dir'], FLOOR_FILE)
@@ -1097,12 +1142,10 @@ def read_floor_file(settings):
     except (FileNotFoundError, Missing):
         return None
     except (OSError, UnicodeDecodeError, FleetError) as exc:
-        raise FleetError('cannot read the serial floor %s (%s): fix it to "<serial> <digest>" of the newest spec '
-                         'applied here, or remove it to take the floor from the snapshots that still verify' % (path, exc))
+        raise FleetError('cannot read the serial floor %s (%s): %s' % (path, exc, FLOOR_FIX))
     match = FLOOR_RE.match(text)
     if not match or int(match.group(1)) > SERIAL_MAX:
-        raise FleetError('the serial floor %s does not hold "<serial> <digest>": fix it, or remove it to take the floor '
-                         'from the snapshots that still verify' % path)
+        raise FleetError('the serial floor %s does not hold "<serial> <digest>": %s' % (path, FLOOR_FIX))
     return int(match.group(1)), match.group(2)
 
 
@@ -1110,9 +1153,15 @@ def snapshot_names(settings):
     """The snapshot folders in applied/, oldest first."""
     _, applied, _ = state_paths(settings)
     try:
-        names = os.listdir(applied)
-    except FileNotFoundError:
+        fd = open_dir_nofollow(applied)
+    except Missing:
         return []
+    try:
+        names = os.listdir(fd)
+    except OSError as exc:
+        raise FleetError('cannot list %s: %s' % (applied, exc.strerror))
+    finally:
+        os.close(fd)
     found = [(SNAP_RE.match(n), n) for n in names]
     return [n for m, n in sorted(found, key=lambda x: (int(x[0].group(2)), x[1]) if x[0] else (0, '')) if m]
 
@@ -1129,6 +1178,11 @@ def serial_floor(settings):
         if serial is not None and serial > best[0]:
             best = (serial, name[:64])
     return best
+
+
+def pointer_missing(floor):
+    return ('the active pointer applied/current is missing though serial %d was applied here: apply again with a serial '
+            'above %d or the same signed spec (digest %s)' % (floor[0], floor[0], (floor[1] or '-')[:12]))
 
 
 def floor_error(serial, hexdigest, floor):
@@ -1219,6 +1273,18 @@ def load_current(settings, current):
 def serial_of(spec):
     value = spec.data.get('serial') if isinstance(spec.data, dict) else None
     return value if type(value) is int and 1 <= value <= SERIAL_MAX else None
+
+
+def discard_snapshot(settings, name):
+    """Take back a snapshot that current never came to name (the switch failed): renamed out of the snapshot names
+    first, so the floor never counts it even when the removal fails."""
+    _, applied, _ = state_paths(settings)
+    aside = os.path.join(applied, '.failed-' + name)
+    try:
+        os.rename(os.path.join(applied, name), aside)
+        remove_tree(aside)
+    except OSError as exc:
+        say('warning: could not remove the snapshot %s that was never switched to: %s' % (name[:12], exc), sys.stderr)
 
 
 def remove_tree(path):
@@ -1325,11 +1391,15 @@ def cmd_plan(args, settings):
     old, old_spec, applied_note, code = [], None, 'nothing applied yet', 0
     current = read_current(settings)
     try:
-        why = floor_error(serial_of(spec), spec.digest, serial_floor(settings))
+        floor = serial_floor(settings)
+        why = floor_error(serial_of(spec), spec.digest, floor)
     except FleetError as exc:
-        why = str(exc)
+        floor, why = None, str(exc)
     if why:
         say('warning: apply will refuse this spec: %s' % why, sys.stderr)
+    if not current and floor and floor[0] > 0:
+        code, applied_note = 1, 'the active pointer is missing: showing everything as new'
+        say('error: %s' % pointer_missing(floor), sys.stderr)
     if current:
         try:
             old_spec = load_current(settings, current)
@@ -1450,7 +1520,16 @@ def cmd_apply(args, settings):
                 raise FleetError('%s exists already' % os.path.join(applied, name))
             os.rename(stage, os.path.join(applied, name))
             stage = None
-            switch_current(applied, name)
+            try:
+                switch_current(applied, name)
+            except BaseException:
+                try:
+                    switched = read_current(settings) == name
+                except FleetError:
+                    switched = False
+                if not switched:  # else the rename landed and only the folder sync failed: keep what current names
+                    discard_snapshot(settings, name)
+                raise
             write_floor(settings, serial, spec.digest)
         finally:
             if stage and os.path.isdir(stage):
@@ -1478,6 +1557,9 @@ def status_data(settings):
     except FleetError as exc:
         data['errors'].append(str(exc))
         current = None
+    else:
+        if current is None and floor and floor[0] > 0:
+            data['errors'].append(pointer_missing(floor))
     if current:
         data['applied'] = current[:64]
         try:
@@ -1488,8 +1570,14 @@ def status_data(settings):
             if state != 'ok':
                 data['errors'].append('applied snapshot: ' + (why or 'it has no signature'))
             elif floor is not None and floor_error(data['serial'], current[:64], floor):
-                data['errors'].append('applied snapshot: serial %s is below serial %d, the highest applied here: the '
-                                      'pointer was moved back; apply the newest signed spec' % (data['serial'], floor[0]))
+                if data['serial'] is None:
+                    detail = 'it has no serial'
+                elif data['serial'] == floor[0]:
+                    detail = 'serial %d was applied here as another spec (%s)' % (floor[0], floor[1][:12])
+                else:
+                    detail = 'serial %d is below serial %d, the highest applied here' % (data['serial'], floor[0])
+                data['errors'].append('applied snapshot: %s: the pointer was moved back; apply the newest signed spec'
+                                      % detail)
             try:
                 meta = json.loads(read_file_nofollow(os.path.join(state_paths(settings)[1], current, META_FILE),
                                                      MAX_FILE).decode('utf-8'))
@@ -1592,20 +1680,20 @@ def main(argv=None):
     if args.config and os.path.lexists(CONFIG):
         say('agent-fleet: --config is for tests; the installed copy reads %s' % CONFIG, sys.stderr)
         return 2
-    saved = _HOME['path']
+    if getattr(args, 'spec', None) and not args.spec.startswith('/'):
+        args.spec = os.path.join(os.getcwd(), args.spec)  # the working folder is a real path; check_parents refuses ..
     try:
         settings = load_settings(args.config or CONFIG)
-        _HOME['path'] = settings['home']
         return {'validate': cmd_validate, 'plan': cmd_plan, 'sign': cmd_sign, 'verify': cmd_verify, 'apply': cmd_apply,
                 'status': cmd_status, 'results': cmd_results}[args.cmd](args, settings)
     except FileNotFoundError as exc:
-        say('agent-fleet: %s: %s' % (exc.filename, exc.strerror), sys.stderr)
-        return 1
+        message = '%s: %s' % (exc.filename, exc.strerror)
     except (FleetError, OSError) as exc:
-        say('agent-fleet: %s' % exc, sys.stderr)
-        return 1
-    finally:
-        _HOME['path'] = saved
+        message = str(exc)
+    if args.cmd == 'status' and args.json:  # a caller parsing --json always gets an object
+        say(json.dumps({'machine': None, 'errors': [message]}, sort_keys=True))
+    say('agent-fleet: %s' % message, sys.stderr)
+    return 1
 
 
 if __name__ == '__main__':
