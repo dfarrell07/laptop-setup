@@ -619,6 +619,25 @@ class NoSudoTests(unittest.TestCase):
         recipe = re.search(r'(?m)^containers: .*\n\t(.*)$', (ROOT / 'Makefile').read_text()).group(1)
         self.assertIn('$(if $(filter Darwin,$(shell uname -s)),--skip-tags become,--ask-become-pass)', recipe)
 
+    def test_role_targets_ask_for_sudo_on_macos_exactly_when_their_chunks_need_it(self):
+        # role target -> the chunks its tags apply; on macOS the password prompt must match rollout.needs_sudo
+        targets = {'dotfiles': ['dotfiles'], 'packages': ['packages'], 'repos': ['repos'], 'notes': ['repos'],
+                   'ssh': ['ssh_client'], 'desktop': ['desktop'], 'repos_dnf': ['repos_dnf'], 'redhat': ['redhat'],
+                   'containers': ['containers'], 'claude': ['agents'], 'codex': ['agents'],
+                   'system': [n for n in CATALOG if n.startswith('sys_')]}
+        makefile = (ROOT / 'Makefile').read_text()
+        for target, chunks in targets.items():
+            with self.subTest(target=target):
+                recipe = re.search(rf'(?m)^{target}: .*\n\t(.*)$', makefile).group(1)
+                if '--ask-become-pass' not in recipe:
+                    asks_on_macos = False
+                elif '$(filter Darwin,$(shell uname -s))' in recipe:
+                    asks_on_macos = False
+                else:
+                    asks_on_macos = True
+                wanted = any(rollout.needs_sudo(CATALOG[c], linux=False) for c in chunks)
+                self.assertEqual(asks_on_macos, wanted, recipe)
+
     def test_makefile_passes_no_sudo_only_for_nosudo_1(self):
         makefile = (ROOT / 'Makefile').read_text()
         for target in ('plan', 'apply'):
