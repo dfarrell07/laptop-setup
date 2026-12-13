@@ -755,16 +755,19 @@ class SmokeTests(unittest.TestCase):
                     self.assertEqual(run(work), ['machine-facts PASS', 'personal2-homes FAIL'])
                     (h / path).write_text('oper() (\ncper() { x; }\n')
                     self.assertEqual(run(work), ['machine-facts PASS', 'personal2-homes PASS'])
-            # personal: each enabled account's home must be there; Linux only for gper2
+            # personal: each enabled account's home must be there, gper2's on macOS too (agy's file token store)
             (facts / 'machine.json').write_text('{"profile": "personal", "work_dirs": []}\n')
             personal = 'profile=personal; _codex_personal2=yes; _agy_personal2=yes'
             self.assertEqual(run(personal), ['machine-facts PASS', 'personal2-homes WARN'])
             for name in ['.claude-per2', '.codex-personal2']:
                 (h / name).mkdir()
             self.assertEqual(run(personal), ['machine-facts PASS', 'personal2-homes WARN'])  # gper2 missing
-            self.assertEqual(run(personal + '; IS_LINUX=false'), ['machine-facts PASS', 'personal2-homes PASS'])
+            self.assertEqual(run(personal + '; IS_LINUX=false'), ['machine-facts PASS', 'personal2-homes WARN'])
             (h / '.gemini-per2').mkdir()
             self.assertEqual(run(personal), ['machine-facts PASS', 'personal2-homes PASS'])
+            self.assertEqual(run(personal + '; IS_LINUX=false'), ['machine-facts PASS', 'personal2-homes PASS'])
+            self.assertEqual(run(personal + '; IS_LINUX=false; _agy_personal2=no'),
+                             ['machine-facts PASS', 'personal2-homes WARN'])  # a leftover home warns on macOS too
             # a home left behind with its account (or role) off warns, as agy-unused-homes did
             self.assertEqual(run(personal + '; _agy_personal2=no'), ['machine-facts PASS', 'personal2-homes WARN'])
             self.assertEqual(run(personal + '; _agy_role=no'), ['machine-facts PASS', 'personal2-homes WARN'])

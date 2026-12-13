@@ -789,7 +789,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     _p2_on() { [[ "$1" == yes && "$2" == yes ]] && echo yes || echo no; }
     _p2_homes=(".claude-per2 $($_claude_home2_off && echo no || echo yes) claude_personal2_instance_enabled"
                ".codex-personal2 $(_p2_on "$_codex_role" "$_codex_personal2") codex_personal2_enabled")
-    ! $IS_LINUX || _p2_homes+=(".gemini-per2 $(_p2_on "$_agy_role" "$_agy_personal2") antigravity_personal2_enabled")
+    _p2_homes+=(".gemini-per2 $(_p2_on "$_agy_role" "$_agy_personal2") antigravity_personal2_enabled")
     for _h in "${_p2_homes[@]}"; do
       read -r _d _want _key <<<"$_h"
       # shellcheck disable=SC2088  # paths to show, not to expand

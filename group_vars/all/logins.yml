@@ -234,7 +234,8 @@ _logins_catalog:
     lasts: until revoked
     refreshable: false
     when: {var: _logins_agy_enabled}
-  # gper2: a second Antigravity home on Linux, its login kept out of the desktop keyring by a null session bus
+  # gper2: a second Antigravity home, its login kept apart from gper's: out of the desktop keyring by a null session
+  # bus on Linux, out of the Keychain item by agy's file token store on macOS
   - name: agy-personal2
     title: Antigravity second personal account (gper2)
     hint: Finish sign-in in the browser, then /quit agy.
@@ -243,8 +244,9 @@ _logins_catalog:
     fix: >-
       mkdir -p {{ (ansible_facts['user_dir'] ~ '/.gemini-per2') | quote }} &&
       chmod 700 {{ (ansible_facts['user_dir'] ~ '/.gemini-per2') | quote }} &&
-      DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null agy {{ ('--gemini_dir=' ~ ansible_facts['user_dir'] ~ '/.gemini-per2') | quote }}
+      {{ 'DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null' if ansible_facts['system'] == 'Linux' else 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1' }}
+      agy {{ ('--gemini_dir=' ~ ansible_facts['user_dir'] ~ '/.gemini-per2') | quote }}
       {{ dotfiles_gemini_launcher_args | map('quote') | join(' ') }}
     lasts: until revoked
     refreshable: false
-    when: {os: [Linux], profile: [personal], var: _logins_agy_personal2_enabled}
+    when: {profile: [personal], var: _logins_agy_personal2_enabled}

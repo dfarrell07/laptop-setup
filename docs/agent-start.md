@@ -30,7 +30,8 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
 - **Account:** the pair's home, as the launchers set it: `claude/personal` (`cper`), `claude/work` (`cwork`'s
   `work-env`, Vertex), `codex/work` and `codex/personal` (`owork`, `oper`), `agy/personal` (`gper`), and on a personal machine only
   `claude/personal2`, `codex/personal2` and `agy/personal2` (`cper2`, `oper2`, `gper2`: the second person's own accounts, which
-  she has consented to; `agy/personal2` is Linux only and runs with `--gemini_dir` and a null session bus, as `gper2` does,
+  she has consented to; `agy/personal2` runs with `--gemini_dir` and, as `gper2` does, a null session bus on Linux and
+  `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` on macOS (agy's file token store, so its login is not the Keychain item `gper` uses),
   and the personal2 sessions need their homes, `~/.claude-per2`, `~/.codex-personal2` and `~/.gemini-per2`, and their
   account toggles on). Any harness may start there, in any `--mode`, with no pacing: the owner waived read-only runs
   and quota pacing for starts (delegate keeps its own). Only the data rule holds, below. The pair and
@@ -350,8 +351,7 @@ clear on their own, from 1.
 - **Accounts:** an unknown pair and a pair whose home or harness is missing are refused. So is a personal2 pair on a
   machine whose `machine.json` says `profile: work` (missing means work; a work machine has no personal2 account), and
   one whose account toggle (`claude_personal2_instance_enabled`, `codex_personal2_enabled`,
-  `antigravity_personal2_enabled`) is off, even with a leftover home. `agy/personal2` is also refused on macOS, where
-  agy's login is in the Keychain and a second home would share the first account's. So are `claude/work` and
+  `antigravity_personal2_enabled`) is off, even with a leftover home. So are `claude/work` and
   `codex/work` on a machine whose `machine.json` says `profile: personal` (missing means work), `claude/work` without
   its `work-env`, and `claude/work` with `--group personal`. An explicit `--group personal` is refused where `delegate
   group --strict --dir D` answers `work` (delegate's own floor) or gives no answer (missing, too old, or in conflict).
