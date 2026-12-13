@@ -431,10 +431,15 @@ class StateFileTests(unittest.TestCase):
         (self.root / 'common/x.yml').write_text('y\n')
         self.commit()
         self.assertEqual(self.row()['root_why'], 'shared')
+        self.assertEqual(self.row()['shared_files'], ['common/x.yml'])
+        self.registry.write_text(self.registry.read_text() + '# catalog metadata\n')
+        self.commit()
+        self.assertEqual(self.row()['shared_files'], ['common/x.yml'])  # the catalog never counts as a shared change
         (self.root / 'owned').mkdir()
         (self.root / 'owned/file.yml').write_text('x\n')
         self.commit()
         self.assertEqual(self.row()['root_why'], 'owned')
+        self.assertEqual(self.row()['shared_files'], [])
 
     def test_a_config_change_does_not_hide_a_change_to_the_chunks_own_file(self):
         (self.root / 'config.yml').write_text('a: 1\n')  # gitignored in the real checkout: only its hash counts
