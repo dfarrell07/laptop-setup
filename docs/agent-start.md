@@ -82,9 +82,10 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
 - **Title:** `--title T` (optional) is the session's readable name, such as "Daniel's Health": at most 4 words, 1-60
   characters, ASCII letters, digits, space and `' - _ . , & ( ) :` only (no non-ASCII look-alikes, blank fillers or combining
   marks; `I`/`l`/`1` and `O`/`0` are accepted), with at least one letter or digit, not starting with `-` or a space,
-  not ending in a space and not slug-shaped (`claude-`, `codex-`, `agy-`); anything else is refused, never cleaned (`_launch` checks it again). `run` also refuses a
-  title already held by a running session (compared without case, with runs of spaces collapsed and trailing punctuation
-  dropped), or equal to a running session's name, because the manager addresses a session by its title. Only agent-start
+  not ending in a space and not slug-shaped (`claude-`, `codex-`, `agy-`); anything else is refused, never cleaned
+  (`_launch` checks it again). `run` also refuses a title already held by a running session (compared without case,
+  with runs of spaces collapsed and trailing punctuation dropped), or equal to a running session's name, because the
+  manager addresses a session by its title. Only agent-start
   sessions are checked: a session started by hand or from the app can share a title. A session that has exited or ended
   but is not yet stopped or reaped holds no title, so `list` can show one title twice (`exited:0` and running). The
   name S (`--name`) stays the id that `status`, `attach`, `stop` and `reap` take. The title is data: it is stored as
