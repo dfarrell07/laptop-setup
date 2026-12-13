@@ -1,0 +1,126 @@
+---
+# roles/claude/tasks/agent_fleet.yml — agent-fleet (docs/agent-fleet.md), chunk agents_fleet: the validator, signer and
+# snapshot of the owner's signed fleet spec. Read-only phase: no timer or unit, nothing is started or scheduled.
+
+- name: Assert the agent-fleet settings are plain
+  ansible.builtin.assert:
+    that:
+      - agent_fleet_enabled | string | lower in ['true', 'false', 'yes', 'no']
+      - agent_fleet_dir is string and agent_fleet_dir is match('^(/|~/)[A-Za-z0-9._/-]+\Z')
+      - "'/../' not in (agent_fleet_dir ~ '/') and '/./' not in (agent_fleet_dir ~ '/') and '//' not in agent_fleet_dir"
+      - _fleet_dir not in ['', '/', ansible_facts['user_dir'] | regex_replace('/+$', '')]
+      - agent_fleet_roots is sequence and agent_fleet_roots is not string and agent_fleet_roots | length > 0
+      - agent_fleet_roots | reject('string') | list | length == 0
+      - agent_fleet_roots | reject('match', '^(/|~/)[A-Za-z0-9._/-]*\Z') | list | length == 0
+      - agent_fleet_roots | select('search', '(^|/)\.\.?(/|$)|//') | list | length == 0
+      - _fleet_roots | select('in', ['', '/', ansible_facts['user_dir'] | regex_replace('/+$', '')]) | list | length == 0
+      - agent_fleet_machine is string and agent_fleet_machine is match('^[A-Za-z0-9-]{1,63}\Z')
+      - agent_fleet_allowed_signers is sequence and agent_fleet_allowed_signers is not string
+      - agent_fleet_allowed_signers | reject('string') | list | length == 0
+      - agent_fleet_allowed_signers | reject('match', _fleet_signer_re) | list | length == 0
+    fail_msg: >-
+      agent_fleet_dir must be a plain absolute or ~/ path other than / and the home directory, agent_fleet_roots a
+      non-empty list of such paths, agent_fleet_machine letters, digits and - (at most 63), and agent_fleet_allowed_signers
+      a list of touch-key public key lines (sk-ssh-ed25519@openssh.com AAAA... [comment]); got dir {{ agent_fleet_dir }},
+      roots {{ agent_fleet_roots }}, machine {{ agent_fleet_machine }}.
+  vars:
+    _fleet_dir: "{{ agent_fleet_dir | regex_replace('^~', ansible_facts['user_dir']) | regex_replace('/+$', '') }}"
+    _fleet_roots: "{{ agent_fleet_roots | select('string') | map('regex_replace', '^~', ansible_facts['user_dir'])
+                      | map('regex_replace', '/+$', '') | list }}"
+    _fleet_signer_re: '^sk-ssh-ed25519@openssh\.com AAAA[A-Za-z0-9+/]+={0,3}( [ -~]{1,100})?\Z'
+
+- name: Set agent-fleet's paths
+  ansible.builtin.set_fact:
+    _fleet_on: "{{ agent_fleet_enabled | bool }}"
+    _fleet_libexec: "{{ ansible_facts['user_dir'] }}/.local/libexec/agent-fleet"
+    _fleet_spec: "{{ agent_fleet_dir | regex_replace('^~', ansible_facts['user_dir']) | regex_replace('/+$', '') }}"
+    _fleet_roots: "{{ agent_fleet_roots | map('regex_replace', '^~', ansible_facts['user_dir'])
+                      | map('regex_replace', '/+$', '') | list }}"
+
+# A link would let whoever controls its target decide where specs are read from or agents may work
+- name: Check agent-fleet's folders for symbolic links
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+  loop: "{{ [_fleet_spec] + _fleet_roots }}"
+  register: _fleet_links
+  when: _fleet_on
+
+- name: Assert agent-fleet's folders are not symbolic links
+  ansible.builtin.assert:
+    that: not (item.stat.islnk | default(false))
+    fail_msg: "{{ item.item }} is a symbolic link: agent_fleet_dir and agent_fleet_roots must be real folders."
+    quiet: true
+  loop: "{{ _fleet_links.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item | default('') }}"
+  when: _fleet_on
+
+- name: Agent-fleet files
+  when: _fleet_on
+  block:
+    - name: Create agent-fleet's folders
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - "{{ _fleet_libexec }}"
+        - "{{ _fleet_libexec }}/example"
+        - "{{ _fleet_libexec }}/example/prompts"
+        - "{{ _fleet_spec }}"
+
+    - name: Deploy agent-fleet's script and the example spec
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ _fleet_libexec }}/{{ item.dest }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - {src: agent-fleet.py, dest: agent-fleet.py, mode: "0700"}
+        - {src: agent-fleet-example/fleet.yml, dest: example/fleet.yml, mode: "0600"}
+        - {src: agent-fleet-example/prompts/review.md, dest: example/prompts/review.md, mode: "0600"}
+
+    # Only the touch keys pinned here can sign a spec apply accepts; the namespace keeps an ssh login signature out
+    - name: Write agent-fleet's allowed signers
+      ansible.builtin.copy:
+        content: |
+          # {{ ansible_managed }}: agent_fleet_allowed_signers
+          {% for key in agent_fleet_allowed_signers %}
+          agent-fleet namespaces="agent-fleet" {{ key }}
+          {% endfor %}
+        dest: "{{ _fleet_libexec }}/allowed_signers"
+        mode: "0600"
+
+    - name: Write agent-fleet's settings
+      ansible.builtin.copy:
+        content: "{{ _fleet_settings | to_nice_json }}\n"
+        dest: "{{ _fleet_libexec }}/settings.json"
+        mode: "0600"
+      vars:
+        _fleet_settings:
+          spec_dir: "{{ _fleet_spec }}"
+          roots: "{{ _fleet_roots }}"
+          machine: "{{ agent_fleet_machine }}"
+          fleet_slots: "{{ agent_start_fleet_slots | int }}"
+          allowed_signers: "{{ _fleet_libexec }}/allowed_signers"
+          agent_start: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-start"
+          state_dir: "{{ ansible_facts['user_dir'] }}/.local/state/agent-fleet"
+          agent_start_state: "{{ ansible_facts['user_dir'] }}/.local/state/agent-start"
+          home: "{{ ansible_facts['user_dir'] }}"
+
+    - name: Deploy agent-fleet
+      ansible.builtin.template:
+        src: agent-fleet.j2
+        dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-fleet"
+        mode: "0755"
+
+# Off: the tool goes; the owner's spec folder and the applied snapshots stay (docs/rollout-recovery.md)
+- name: Remove agent-fleet when it is off
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ ansible_facts['user_dir'] }}/.local/bin/agent-fleet"
+    - "{{ _fleet_libexec }}"
+  when: not _fleet_on

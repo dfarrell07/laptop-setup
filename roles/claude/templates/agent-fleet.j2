@@ -1,0 +1,16 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# agent-fleet: the declared agents of this machine, in one signed spec (docs/agent-fleet.md in laptop-setup). This
+# phase validates, signs and snapshots the spec; it starts and schedules nothing. Runs with Ansible's own python3,
+# which has PyYAML. bash 3.2 compatible (macOS).
+set -u
+PY={{ ansible_facts.get('python', {}).get('executable', 'python3') | quote }}
+LIBEXEC={{ (ansible_facts['user_dir'] ~ '/.local/libexec/agent-fleet') | quote }}
+{% raw %}
+if [ "$(id -u)" = 0 ]; then
+	echo "agent-fleet: run it as yourself, not as root" >&2
+	exit 2
+fi
+[ -x "$PY" ] || PY=$(command -v python3) || { echo "agent-fleet: python3 is not installed" >&2; exit 1; }
+exec "$PY" -I "$LIBEXEC/agent-fleet.py" --config "$LIBEXEC/settings.json" "$@"
+{% endraw %}
