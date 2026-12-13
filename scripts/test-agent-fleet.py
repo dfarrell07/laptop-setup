@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import shutil
 import stat
 import struct
@@ -1607,6 +1608,24 @@ class Snapshot(Signatures):
         # no draft-only agent: validate does not need the file
         self.agent()['posture'] = 'normal'
         self.assertFalse(any('differs' in e for e in self.check(level=FLEET.HOST, data=self.data)[0]))
+
+    def test_the_posture_denies_git_push_forms_and_not_other_commands_that_say_push(self):
+        deny = json.loads((ROOT / 'roles/claude/files/agent-fleet-posture-draft-only.json').read_text())['permissions']['deny']
+
+        def denied(command):  # Claude Code's Bash rules: "prefix:*" is a prefix, otherwise * matches any text
+            for rule in deny:
+                body = rule[len('Bash('):-1]
+                if body.endswith(':*') and (command == body[:-2] or command.startswith(body[:-2] + ' ')):
+                    return True
+                if not body.endswith(':*') and re.fullmatch('.*'.join(map(re.escape, body.split('*'))), command):
+                    return True
+            return False
+        for command in ('git push', 'git push origin main', 'git -C wt push', 'git -C wt push origin x',
+                        'git -c a=b push', 'git -c a=b push --force', 'git -C wt -c a=b push'):
+            self.assertTrue(denied(command), command)
+        for command in ('git -C wt log --grep pushed', 'git -C wt config --get remote.origin.pushurl',
+                        'git -C wt log --grep=push-fix', 'git -c a=b log --oneline'):
+            self.assertFalse(denied(command), command)
 
     def test_status_without_anything_applied(self):
         code, out, _ = self.cli('status', '--json')

@@ -290,8 +290,10 @@ where you keep your own, `chmod 600` it and pass it with `--settings`.
       "Bash(gh api -F*)",
       "Bash(gh api * -F*)",
       "Bash(git push:*)",
-      "Bash(git -C * push*)",
-      "Bash(git -c * push*)"
+      "Bash(git -C * push)",
+      "Bash(git -C * push *)",
+      "Bash(git -c * push)",
+      "Bash(git -c * push *)"
     ]
   }
 }

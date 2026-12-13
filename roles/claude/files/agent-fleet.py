@@ -68,7 +68,7 @@ FLOOR_FILE = 'floor'  # in the state folder: "<serial> <digest>", the highest se
 SERIAL_MAX = 2 ** 63 - 1
 KEEP_OLD = 5  # snapshots kept besides the current one
 # sha256 of the shipped posture-draft-only.json: validate and status show a same-user edit of the deployed copy
-POSTURE_SHA256 = '19d6c8659a73fc71748ce63aae368b057f055ea31095e02e6376ff7d04de932e'
+POSTURE_SHA256 = '354c6ac7c78efe1b0f1f5de5a5cd4af524e05d65961bfe17f76232047da66da4'
 LOCK_WAIT = 10  # seconds apply waits for another apply
 NAME_BUDGET = 40  # agent-start's --name cap; the fleet passes <agent>-<sched>-<7 base36 characters>
 
