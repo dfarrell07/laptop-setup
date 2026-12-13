@@ -241,10 +241,14 @@ against a real start). It is the folder you passed that is granted and checked, 
 (a `.git` file can name any top through `core.worktree`), so a subfolder of a repository is judged by its own files and the
 folders above it, not the whole repository's. A folder already trusted, or below a trusted plain folder, is left alone. For
 a folder inside a repository the entries that count are its own, the top of that repository when the folder is below it and
-the top has a `.git` (a trusted repository covers the folders below it, as a start in the real claude showed; a `.git` file
-naming a top somewhere else never counts), and, for a linked worktree, its main checkout's. A trusted parent of the
-repository does not count: claude asks. A new grant is recorded in `meta` (`trusted_add=` lines, each one an `--add-dir`, a
-folder above one or the main checkout of a linked one; any other line is never taken back) as soon as it is made, and taken
+the top is the nearest `.git` going up from the folder (a trusted repository covers the folders below it, as a start in
+the real claude showed; a `.git` file naming a top somewhere else, or a repository above the folder through `core.worktree`,
+never counts), and, for a linked worktree, its main checkout's. The folder below a linked worktree does not look at that
+worktree's main checkout (untested against a real claude). A trusted parent of the repository does not count: claude asks.
+A new grant is recorded in `meta` (`trusted_add=` lines, each one an `--add-dir`, a folder above one or the main checkout of
+a linked one, which `meta` also names in `add_main=` lines when the run starts, so a worktree deleted later still explains
+the grant; any other line is never taken back) before it is made, so a run killed between the two leaves a line `reap` takes
+back (revoking an entry that was never added changes nothing; a folder already trusted is never recorded), and taken
 back at `stop`, `reap` and a failed start, unless another running session holds the same grant (a session that has ended and
 is not reaped yet counts when a new session decides whether to hold it, not when one decides whether to take it back): only
 what this session granted is withdrawn, as the flag only (an entry that existed before keeps its other fields, and the entry

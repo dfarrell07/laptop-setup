@@ -3254,6 +3254,24 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         self.started(extra=args)
         self.assertEqual(self.add_trusted(state), sorted([str(self.work), str(a)]))  # the folder itself is granted
 
+    def test_a_git_file_naming_a_real_repository_above_the_folder_does_not_make_that_repository_count(self):
+        state = self.trust_state()
+        above = self.folder('above')
+        git('init', '-q', str(above), cwd=self.work)
+        a = above / 'mem-a'
+        a.mkdir(mode=0o700)
+        git('init', '-q', str(a), cwd=self.work)
+        shutil.move(str(a / '.git'), str(self.work / 'gd'))
+        (a / '.git').write_text(f'gitdir: {self.work / "gd"}\n')
+        git('config', '--file', str(self.work / 'gd/config'), 'core.worktree', str(above), cwd=self.work)
+        top = subprocess.run(['git', '-C', str(a), 'rev-parse', '--show-toplevel'], capture_output=True, text=True)
+        self.assertEqual(top.stdout.strip(), str(above))  # git says the top is the repository above, which has its own .git
+        state.write_text(json.dumps({'projects': {str(above): {'hasTrustDialogAccepted': True}}}))
+        args = ['--no-worktree', '--add-dir', str(a)]
+        self.assertIn(' add_trust=untrusted ', self.start('check', *self.run_args(extra=args)[1:]).stdout)
+        self.started(extra=args)
+        self.assertEqual(self.add_trusted(state), sorted([str(above), str(a)]))  # the folder itself is granted
+
     def test_an_add_dir_whose_git_file_names_another_worktree_grants_only_the_add_dir(self):
         state = self.trust_state()
         elsewhere = self.folder('elsewhere')
@@ -3308,7 +3326,8 @@ class AgentStartAddDirAndSettings(AgentStartBase):
             self.assertEqual(result.returncode, -9, result.stdout + result.stderr)
             (self.home / 'kill').unlink()
             self.assertIn(str(a), self.trusted(state))
-            self.assertEqual(self.meta_lines(session, 'trusted_add'), [str(a)])  # on record before b was tried
+            # a is on record, and so is b, which the run meant to grant when it was killed (before it was made)
+            self.assertEqual(self.meta_lines(session, 'trusted_add'), [str(a), str(b)])
             self.start('reap', '--ended-only')
             self.assertEqual(self.trusted(state), [])
             self.assertFalse((self.state() / session).exists())
@@ -3355,9 +3374,9 @@ exec {shutil.which('mv')} "$@"
             self.assertEqual(self.trusted(state), [])
         for extra, project, session in variants:
             self.assertGreaterEqual(counts[session], 12)
-            # Each state write is three renames (the sum that takes both digests, the new file, the sum alone). A kill before
-            # the second leaves the old meta in place, without the one grant made just before that write (as for any record
-            # of a grant made after it): that grant is the one thing that may stay. From the second rename on, all is on record.
+            # Each state write is three renames (the sum that takes both digests, the new file, the sum alone). A grant is on
+            # record before it is made, so no kill leaves one that reap cannot take back (reap revokes an entry that was
+            # never added without harm), and before the first meta is in place (renames 1 and 2) none is made yet.
             for n in range(1, counts[session] + 1):
                 (self.home / 'mv-calls').unlink(missing_ok=True)
                 (self.home / 'mv-kill').write_text(str(n))
@@ -3369,17 +3388,13 @@ exec {shutil.which('mv')} "$@"
                 self.tmux('kill-server')
                 self.start('reap', '--ended-only')
                 label = f'{session} killed at rename {n} of {counts[session]}'
-                if n % 3 == 0 or n > counts[session] - 3:  # the new meta is in place, or no grant is in flight any more
-                    self.assertEqual(self.trusted(state), [], label)
-                else:
-                    self.assertLessEqual(len(self.trusted(state)), 1, label)
+                self.assertEqual(self.trusted(state), [], label)
                 if n > 2:  # before the first meta is in place there is nothing on record for reap to find
                     self.assertFalse((self.state() / session).exists(), label)
                     self.assertEqual(list((self.state() / 'worktrees').glob('*')), [], label)
                 else:
                     shutil.rmtree(self.state() / session, ignore_errors=True)
                     shutil.rmtree(self.state() / 'worktrees', ignore_errors=True)
-                state.write_text('{"projects": {}}\n')  # a grant in flight is no one's to take back: the next kill starts clean
 
     def test_a_trusted_add_line_for_a_folder_that_is_no_add_dir_of_the_session_is_never_taken_back(self):
         state = self.trust_state()
@@ -3495,6 +3510,43 @@ exec {shutil.which('mv')} "$@"
                 self.assertEqual(self.add_trusted(state), [str(src)], label)  # the other still runs on it
                 self.start('stop', stops[order[1]])
                 self.assertEqual(self.trusted(state), [], label)
+
+    def test_a_linked_worktree_deleted_before_the_stops_still_leaves_the_grant_to_the_last_holder(self):
+        state = self.trust_state()
+        src, wt = self.linked()
+        main_session, extra = 'claude-personal-src-p', 'claude-personal-my_proj-q'
+        n = 0
+        for when in ('before-first', 'before-last'):
+            for first, last in ((main_session, extra), (extra, main_session)):
+                for end in ('stop', 'reap'):
+                    n += 1
+                    remove = 'rm' if n % 2 else 'worktree-remove'
+                    label = f'{when} {first[-1]} first {end} {remove}'
+                    if not wt.exists():
+                        git('worktree', 'add', '-q', '-b', f'wt{n}', str(wt), cwd=src)
+                    self.started(name='p', dir=src, extra=['--no-worktree'])
+                    self.started(name='q', extra=['--no-worktree', '--add-dir', str(wt)])
+                    self.assertEqual(self.add_trusted(state), [str(src)], label)
+
+                    def delete():
+                        if remove == 'rm':
+                            shutil.rmtree(wt)
+                        else:
+                            git('worktree', 'remove', '--force', str(wt), cwd=src)
+
+                    if when == 'before-first':
+                        delete()
+                    if end == 'stop':
+                        self.start('stop', first)
+                    else:
+                        self.tmux('kill-session', '-t', f'={first}')
+                        self.start('reap')
+                    self.assertEqual(self.add_trusted(state), [str(src)], label)  # the other one still runs on it
+                    if when == 'before-last':
+                        delete()
+                    self.start('stop', last)
+                    self.assertEqual(self.trusted(state), [], label)
+                    git('worktree', 'prune', cwd=src)
 
     def test_a_folder_named_with_a_trailing_equals_sign_survives_the_launch_recheck(self):
         a = self.folder('x=')
