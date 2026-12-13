@@ -7,8 +7,11 @@ owner starts from the phone; `delegate` covers short side runs that return a fil
 
 ```text
 agent-start run --pair claude/personal --group work|personal|auto --dir ~/src/x --name fix-ci --prompt-file /path/task.md [--title "CI Fixes"]
+agent-start check ARGS            # the same arguments as run: validates, prints one line, changes nothing
 agent-start list | status S | attach S | stop S | reap [--older-than 12h | --ended-only]
 ```
+
+`run` also takes `--via fleet`, which only the fleet reconciler passes ([Sessions the fleet owns](#sessions-the-fleet-owns)).
 
 ## What a session gets
 
@@ -115,10 +118,10 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
   sends, payments, terms and signatures; never `dontAsk` or a bypass), `--group`
   equal to the profile's context (`agents_chrome_context`: `--group work` on a work machine;
   `--group auto` counts as what `delegate group` resolves it to), and not from agent-manager (`AGENT_START_CALLER`
-  set, or a manager session's recorded `via=manager`). Refused where `chrome-agents --policy` says to ask first
-  (`agents_chrome_ask_first`, true on personal machines by default). `run` and the session's launch both check this,
-  except the caller variable, which only `run` sees. Every other Claude session, the manager's bypass sessions
-  included, gets `--no-chrome`, so a home with `claudeInChromeDefaultEnabled: true` cannot load it either;
+  set, or a manager session's recorded `via=manager`; a `--via fleet` session is not the manager). Refused where
+  `chrome-agents --policy` says to ask first (`agents_chrome_ask_first`, true on personal machines by default). `run` and
+  the session's launch both check this, except the caller variable, which only `run` sees. Every other Claude session,
+  the manager's bypass sessions included, gets `--no-chrome`, so a home with `claudeInChromeDefaultEnabled: true` cannot load it either;
   [chrome.md](chrome.md#agents-and-the-browser).
 - **Remote Control:** Claude sessions register when the home's `remoteControlAtStartup` is on, as `run` reports.
   `claude/work` runs on Vertex without it: reach it with `agent-start attach` or a cross-session message. agy has its
@@ -133,7 +136,8 @@ its screen printed and `run` exits 3, so a caller such as delegate can use anoth
 rendered within that wait. `stop` ends
 the session and removes its worktree only when it is the session's own random path, the session's state is unchanged
 since `run`, the worktree has no changes (untracked and ignored files count, except regenerable caches such as
-`__pycache__`) and its `HEAD` is on a branch; otherwise it keeps it and says so. `run` records the worktree in the
+`__pycache__`) and its `HEAD` is on a branch; otherwise it keeps it and says so, in a sentence and in a line a program
+can match, `kept-worktree: <path>` on its own line of stdout (the exit code stays 0). `run` records the worktree in the
 session's state as soon as it exists, and `reap` also sweeps worktrees under `worktrees/` older than 5 minutes whose
 state directory is gone (a run killed in between, a state directory removed by hand) with the same remove-or-keep
 rule, and says nothing about one it keeps: a worktree kept for a reason that later clears (the work is committed to a
@@ -143,7 +147,52 @@ still starting. `reap` stops sessions that ended (the harness exited) or whose p
 minutes, and ones idle longer than `--older-than` (default 12 h); `--ended-only` stops only the first two kinds, so
 a finished session waiting for the owner's confirmation stays. Neither a result file nor an `exited` file ends a live
 session. With the machine manager on, a daily timer runs `reap --ended-only` ([agent-manager](agent-manager.md));
-otherwise nothing runs it on a timer. A tmux server that cannot be reached is an error, never "ended".
+otherwise nothing runs it on a timer. A tmux server that cannot be reached is an error, never "ended". `reap` in every
+form (`--dry-run`, `--ended-only`, `--older-than`, and the manager's passthrough) skips a session that is the fleet's
+([below](#sessions-the-fleet-owns)).
+
+## `check`
+
+`agent-start check ARGS` takes the arguments of `run` and goes through the same validation code, so it refuses what `run`
+refuses with the same words and exit code (a bad pair, mode, name, `--via`, prompt file, `--dir`, the personal2 data rule,
+a group `delegate` answers work for, `--chrome` conditions). Where `run` would go on to take the lock and make anything,
+`check` stops: it creates no state directory, lock, worktree, temporary file or tmux server, starts no harness and
+changes no trust file. It prints one line and exits 0:
+
+```text
+ok pair=claude/personal group=work mode=auto trust=trusted unchecked=cap,lock,name,worktree
+```
+
+- `group` is the resolved group (`--group auto` asks `delegate group --strict` as `run` does); the word `guessed=1` follows
+  `mode` and `trust` when only the machine's profile says personal.
+- `trust` is `trusted` (the folder or one above it is trusted already), `untrusted` (`run` would grant trust to a folder
+  with nothing to switch on, or refuse) or `unknown` (no helper, no state file, or an answer it cannot read). It is read
+  only; whether `run` would refuse an untrusted folder with files that matter shows only in the new worktree.
+- `unchecked=` names what `check` cannot predict, because it depends on the moment or on the new worktree: the session cap,
+  the run lock, a name in use, and the refusals only a worktree shows (a guessed group read again there, folder trust with
+  nobody at a terminal). A later `run` can still fail on any of them (exit 4 for the cap).
+
+## Sessions the fleet owns
+
+`run --via fleet` marks a session as one the fleet reconciler started. Only `fleet` is accepted (any other value,
+including `manager`, is refused with exit 2), and not together with `--mode bypass`. The mark is written into the
+session's `meta` before the digest is made, so editing it later fails the digest and `_exec` refuses the state; `_exec`
+also refuses any `via` other than `manager` and `fleet`. It changes three things only:
+
+- `reap` skips the session (all modes). It is ended by `stop`, which works on it as on any session, or by the reconciler.
+  A `via=fleet` line added to a session's `meta` by hand, with no digest redone, does not exempt it. A session of the
+  fleet that runs away is the reconciler's to stop; the 12 h idle rule does not apply to it.
+- It is not the manager's: it gets no worktree rule (`--no-worktree`, `--here` and a plain folder work as for any
+  session) and counts as no manager in the `--chrome` rules, which apply as to any `claude/personal` session.
+- Everything else, including the umask, the environment and the cap, is as for any session.
+
+## Exit codes
+
+`0` done. `1` refused or failed (the default for a refusal). `2` bad usage or a guardrail (an option, mode or `--via`
+that is not allowed, a bypass for a caller that is not the manager). `3` the harness is logged out or out of quota
+(`run` ended it, so a caller can use another pair). `4` the session cap is full (`agent_start_max_sessions`). `5` the run
+lock stayed taken for the whole wait (`AGENT_START_LOCK_WAIT`, below). Callers that retry later can tell 4 and 5, which
+clear on their own, from 1.
 
 ## Refusals
 
@@ -166,8 +215,9 @@ otherwise nothing runs it on a timer. A tmux server that cannot be reached is an
   each pair's configured home), `~/.config/laptop-setup` or agent-start's state, so also `$HOME` itself; a name in use
   (running, or not yet stopped); more than `agent_start_max_sessions` (default 4) running, counted under a lock so
   parallel runs cannot pass it together (Linux: `flock`; elsewhere a symbolic link naming the holder's pid, broken
-  when that process is gone, or after 2 s when it names none); and an unknown mode. A command waits 300 s for that lock
-  (`AGENT_START_LOCK_WAIT`, in seconds, at least 3), since a run holds it across `git worktree add` and the trust
+  when that process is gone, or after 2 s when it names none); and an unknown mode. A full cap exits 4. A command waits 300 s for that lock
+  (`AGENT_START_LOCK_WAIT`, in seconds, default 300, and a smaller or non-numeric value is raised to 3 or falls back to the
+  default; a wait that runs out exits 5), since a run holds it across `git worktree add` and the trust
   checks; `stop`, `reap` and the cleanup after a failed or stuck start wait 30 s at most (a start that cannot get it
   then leaves its session for `reap` and still exits with its own status).
 - **Stale or edited state:** the pane runs `agent-start _exec <state dir>`, which launches only a directory directly
@@ -188,6 +238,8 @@ and gives it the task, or a session there gets a cross-session message asking it
 `scripts/test-agent-start.py` runs the rendered script against stub harnesses on its own tmux socket: every refusal,
 the environment of the session and of the tmux server, the prompt's path through argv and the log, names, worktrees
 and trust, the cap under parallel runs, tampered state, list, status, stop and reap, and the Linux and macOS start
-paths. Its tests are grouped in classes (one Ansible render each) that `scripts/run-tests.py` runs side by side; run with no
-arguments the script does the same, one process per class (`AGENT_START_TEST_SERIAL=1`: one process, `JOBS`: how many
-at once). `make smoke-test` reports `agent-start` (WARN while it is missing or broken).
+paths; for `check`, that it leaves nothing behind and refuses exactly what `run` refuses (same stderr and exit code, over
+a table of refusals); for `--via fleet`, the sealed meta, the reap exemption and the bypass refusal; and the exit codes 4
+and 5 and the `kept-worktree:` line. Its tests are grouped in classes (one Ansible render each) that
+`scripts/run-tests.py` runs side by side; run with no arguments the script does the same, one process per class
+(`AGENT_START_TEST_SERIAL=1`: one process, `JOBS`: how many at once). `make smoke-test` reports `agent-start` (WARN while it is missing or broken).
