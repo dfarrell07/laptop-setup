@@ -2180,6 +2180,140 @@ class AgentStartFleet(AgentStartBase):
         self.assertEqual((checked.returncode, checked.stderr), (ran.returncode, ran.stderr))
         self.assertFalse((self.home / 'calls').exists())
 
+    def as_manager(self, *args, **env):
+        """Run agent-start with a parent that looks like `agent-manager start`, as test_the_managers_bypass_never_gets_chrome."""
+        manager = self.home / '.local/bin/agent-manager'
+        cmd = shlex.join(['/bin/bash', str(self.out / 'agent-start'), *args]) + '; rc=$?; exit $rc'
+        return subprocess.run(['bash', '-c', f'exec -a {shlex.quote(f"/bin/bash {manager} start")} bash -c ' + shlex.quote(cmd)],
+                              env=self.env(AGENT_START_CALLER='agent-manager', **env), capture_output=True, text=True,
+                              cwd=self.work, timeout=60)
+
+    def same_answer(self, what, args, **env):
+        """check and then run give the same stdout, stderr and exit code (a refusal, that is; run is made last)."""
+        checked = self.start('check', *args[1:], **env)
+        ran = self.start(*args, **env)
+        self.assertNotEqual(ran.returncode, 0, what)
+        self.assertEqual((checked.returncode, checked.stderr, checked.stdout), (ran.returncode, ran.stderr, ran.stdout), what)
+        return ran
+
+    def test_check_gives_runs_trust_refusal_for_a_session_without_a_worktree(self):
+        self.trust_state()
+        src = self.repo()
+        (self.dir / 'CLAUDE.md').write_text('rules\n')  # a plain folder with a file trust would switch on
+        (src / 'AGENTS.md').write_text('rules\n')
+        self.assertIn('is not trusted', self.same_answer('plain folder', self.run_args()).stderr)
+        self.assertIn('is not trusted', self.same_answer('repo, no worktree', self.run_args(dir=src, extra=['--no-worktree'])).stderr)
+        self.assertIn('is not trusted', self.same_answer('fleet, no worktree', self.run_args(
+            dir=src, extra=['--no-worktree', '--via', 'fleet'])).stderr)
+        # a folder with nothing to switch on is granted by run: check says ok, and makes no grant
+        state = self.out / 'homes/claude/.claude.json'
+        (self.dir / 'CLAUDE.md').unlink()
+        before = state.read_text()
+        result = self.check_run(*self.run_args())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(' trust=untrusted ', result.stdout)
+        self.assertEqual(state.read_text(), before)
+        # and a trusted folder passes whatever it holds
+        (self.dir / 'CLAUDE.md').write_text('rules\n')
+        state.write_text(json.dumps({'projects': {str(self.dir): {'hasTrustDialogAccepted': True}}}))
+        result = self.check_run(*self.run_args())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(' trust=trusted ', result.stdout)
+        self.assertEqual(self.start(*self.run_args()).returncode, 0)
+
+    def test_check_refuses_where_run_would_for_the_manager_the_state_directory_and_the_base_commit(self):
+        # the manager's session needs a repository
+        self.assertFalse(self.state().exists())
+        ran = self.as_manager(*self.run_args(extra=['--mode', 'bypass']))
+        checked = self.as_manager('check', *self.run_args(extra=['--mode', 'bypass'])[1:])
+        self.assertIn('agent-manager sessions need a git repository', ran.stderr)
+        self.assertEqual((checked.returncode, checked.stderr, checked.stdout), (ran.returncode, ran.stderr, ran.stdout))
+        self.assertEqual(ran.returncode, 1)
+        shutil.rmtree(self.state(), ignore_errors=True)
+        src = self.repo()
+        ok = self.as_manager('check', *self.run_args(dir=src, extra=['--mode', 'bypass'])[1:])
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertIn(' mode=bypass ', ok.stdout)
+        # a folder that holds agent-start's state, which does not exist yet (run makes it first, then refuses)
+        shutil.rmtree(self.state(), ignore_errors=True)
+        self.assertIn('holds an agent home or laptop-setup config', self.same_answer(
+            'dir holds the state', self.run_args(dir=self.home / '.local')).stderr)
+        # a state directory that is a symbolic link
+        shutil.rmtree(self.state())
+        elsewhere = self.work / 'elsewhere'
+        elsewhere.mkdir()
+        self.state().symlink_to(elsewhere)
+        self.assertIn('is a symbolic link', self.same_answer('state link', self.run_args()).stderr)
+        self.state().unlink()
+        # a repository with no origin/HEAD, origin/main or origin/master, and one with no commit for --here
+        bare = self.work / 'nobase'
+        bare.mkdir()
+        git('init', '-q', '-b', 'main', cwd=bare)
+        git('commit', '-qm', 'one', '--allow-empty', cwd=bare)
+        self.assertIn('has no origin/HEAD, origin/main or origin/master',
+                      self.same_answer('no base', self.run_args(dir=bare)).stderr)
+        empty = self.work / 'nocommit'
+        empty.mkdir()
+        git('init', '-q', '-b', 'main', cwd=empty)
+        self.assertIn('has no commit for --here', self.same_answer('no commit', self.run_args(dir=empty, extra=['--here'])).stderr)
+        # with --no-worktree or --here the missing origin does not matter
+        for extra in (['--no-worktree'], ['--here']):
+            result = self.check_run(*self.run_args(dir=bare, extra=extra))
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_check_does_not_refuse_when_the_callers_tmpdir_cannot_be_written(self):
+        self.delegate_says('echo personal')
+        shutil.rmtree(self.out / 'agent tmp', ignore_errors=True)  # no root: check keeps the caller's TMPDIR
+        for tmpdir in (self.work / 'no' / 'such' / 'dir', '/proc/nowhere'):
+            result = self.check_run(*self.run_args(group='auto'), TMPDIR=str(tmpdir))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, 'ok pair=claude/personal group=personal mode=auto trust=unknown '
+                                            'unchecked=cap,lock,name,worktree\n')
+            self.assertEqual(result.stderr, '')
+        # delegate is still asked: its refusal is a refusal, without its reason
+        self.delegate_says('echo "error: nothing" >&2; exit 1')
+        result = self.check_run(*self.run_args(group='auto'), TMPDIR=str(self.work / 'no/such/dir'))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('delegate group gave no answer (exit 1)', result.stderr)
+
+    # --- kept-worktree lines ---
+
+    def test_the_kept_worktree_line_shows_for_ignored_files_and_for_changed_state_but_only_for_the_sessions_own_path(self):
+        src = self.repo()
+        (src / '.gitignore').write_text('.env\n')
+        git('add', '.gitignore', cwd=src)
+        git('commit', '-qm', 'ignore', cwd=src)
+        git('push', '-q', 'origin', 'HEAD:main', cwd=src)
+        # ignored files in the worktree
+        self.started(dir=src, name='ign')
+        wt = self.worktree('claude-personal-src-ign')
+        (wt / '.env').write_text('SECRET=1\n')
+        result = self.start('stop', 'claude-personal-src-ign')
+        self.assertIn('it has ignored files', result.stdout)
+        self.assertEqual(result.stdout.splitlines().count(f'kept-worktree: {wt}'), 1, result.stdout)
+        # a state directory changed since run made it, the worktree path still the session's own
+        self.started(dir=src, name='own')
+        own = self.worktree('claude-personal-src-own')
+        meta = self.state() / 'claude-personal-src-own/meta'
+        meta.write_text(meta.read_text() + 'model=x\n')  # the digest is not redone
+        result = self.start('stop', 'claude-personal-src-own')
+        self.assertIn('changed since run made it', result.stdout)
+        self.assertEqual(result.stdout.splitlines().count(f'kept-worktree: {own}'), 1, result.stdout)
+        # a path that is not the one run made for the session is never printed as one for a caller to act on
+        self.started(dir=src, name='other')
+        self.started(dir=src, name='forged')
+        other = self.worktree('claude-personal-src-other')
+        meta = self.state() / 'claude-personal-src-forged/meta'
+        meta.write_text(re.sub(r'(?m)^worktree=.*$', f'worktree={other}', meta.read_text()))
+        result = self.start('stop', 'claude-personal-src-forged')
+        self.assertIn('changed since run made it', result.stdout)
+        self.assertNotIn('kept-worktree:', result.stdout)
+        meta = self.state() / 'claude-personal-src-other/meta'
+        meta.write_text(re.sub(r'(?m)^worktree=.*$', 'worktree=/etc', meta.read_text()))
+        result = self.start('stop', 'claude-personal-src-other')
+        self.assertNotIn('kept-worktree:', result.stdout)
+        self.assertTrue(other.exists())
+
     def test_check_with_nothing_to_check_is_a_usage_error_and_the_usage_names_the_new_parts(self):
         result = self.start('check')
         self.assertEqual(result.returncode, 2, result.stdout)
@@ -2269,6 +2403,7 @@ class AgentStartFleet(AgentStartBase):
         result = self.start(*self.run_args(name='c'), script='agent-start-cap2')
         self.assertEqual(result.returncode, 4, result.stderr)
         self.assertIn('2 sessions run already', result.stderr)
+        self.assertIn('agent-start stop S frees a slot', result.stderr)  # reap leaves a fleet session: stop is the way
         self.assertEqual(self.start(*self.run_args(name='c', extra=['--via', 'fleet']),
                                     script='agent-start-cap2').returncode, 4)
         # a refusal that is not the cap keeps 1, and a usage error 2
@@ -2277,6 +2412,8 @@ class AgentStartFleet(AgentStartBase):
         self.assertEqual(self.start(*self.run_args(name='x y')).returncode, 2)
         for n in ('a', 'b'):
             self.start('stop', f'claude-personal-my_proj-{n}')
+        # The symlink lock (macOS, or a host without flock) gives exit 5 on the same wait; a Linux host with flock never takes
+        # that path, so only the flock one is tested here (the macOS scenario is where the other branch runs)
         if sys.platform.startswith('linux'):
             lock = open(self.state() / 'lock.flock', 'a')
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -2304,8 +2441,9 @@ class AgentStartFleet(AgentStartBase):
         self.started(name='fleet2', extra=['--via', 'fleet'])
         plain, fleet, fleet2 = (f'claude-personal-my_proj-{n}' for n in ('plain', 'fleet', 'fleet2'))
         self.tmux('kill-server')  # all three have ended
-        self.assertEqual(self.start('reap', '--dry-run').stdout, f'would reap {plain} (ended)\n')
-        self.assertEqual(self.start('reap', '--ended-only', '--dry-run').stdout, f'would reap {plain} (ended)\n')
+        skipped = f'skip {fleet} (via=fleet)\nskip {fleet2} (via=fleet)\n'  # said, so the owner sees why a slot stays taken
+        self.assertEqual(self.start('reap', '--dry-run').stdout, f'{skipped}would reap {plain} (ended)\n')
+        self.assertEqual(self.start('reap', '--ended-only', '--dry-run').stdout, f'{skipped}would reap {plain} (ended)\n')
         out = self.start('reap', '--ended-only').stdout
         self.assertIn(f'reaping {plain} (ended)', out)
         self.assertNotIn('fleet', out)
@@ -2317,6 +2455,12 @@ class AgentStartFleet(AgentStartBase):
         listed = self.start('list').stdout
         self.assertIn(fleet, listed)
         self.assertIn(fleet2, listed)
+        # list shows which sessions are the fleet's, where it shows the pair; the layout of the others' rows is unchanged
+        rows = {line.split()[0]: line.split() for line in listed.splitlines()[1:]}
+        self.assertEqual(rows[fleet][6], 'claude/personal+fleet')
+        self.assertEqual(rows[fleet2][6], 'claude/personal+fleet')
+        self.assertEqual(listed.splitlines()[0].split(), ['SESSION', 'STATE', 'RESULT', 'STARTED', 'AGE', 'IDLE', 'PAIR', 'DIR'])
+        self.assertNotIn('+fleet', self.start('list').stdout.replace('claude/personal+fleet', ''))
         # stop still ends it and removes its state
         self.assertEqual(self.start('stop', fleet).returncode, 0)
         self.assertFalse((self.state() / fleet).exists())
@@ -2327,12 +2471,14 @@ class AgentStartFleet(AgentStartBase):
         self.started(name='fleet', extra=['--via', 'fleet'])
         time.sleep(2)
         self.assertRegex(self.start('reap', '--dry-run', '--older-than', '1s').stdout,
-                         r'^would reap claude-personal-my_proj-plain \(idle [^)]+\)\n$')
+                         r'^skip claude-personal-my_proj-fleet \(via=fleet\)\n'
+                         r'would reap claude-personal-my_proj-plain \(idle [^)]+\)\n$')
         out = self.start('reap', '--older-than', '1s').stdout
         self.assertIn('reaping claude-personal-my_proj-plain (idle', out)
         self.assertNotIn('fleet', out)
         self.assertEqual(self.sessions(), ['claude-personal-my_proj-fleet'])
-        self.assertEqual(self.start('reap', '--dry-run', '--older-than', '1s').stdout, '')
+        self.assertEqual(self.start('reap', '--dry-run', '--older-than', '1s').stdout,
+                         'skip claude-personal-my_proj-fleet (via=fleet)\n')
         self.assertEqual(self.start('stop', 'claude-personal-my_proj-fleet').returncode, 0)
         self.assertEqual(self.sessions(), [])
 
@@ -2345,7 +2491,7 @@ class AgentStartFleet(AgentStartBase):
         self.assertEqual(self.start('reap', '--dry-run').stdout, 'would reap claude-personal-my_proj-plain (ended)\n')
         # with the digest redone the same line is a fleet session's
         (sdir / 'meta.sum').write_text(self.digest(sdir))
-        self.assertEqual(self.start('reap', '--dry-run').stdout, '')
+        self.assertEqual(self.start('reap', '--dry-run').stdout, 'skip claude-personal-my_proj-plain (via=fleet)\n')
 
     def test_stop_prints_a_stable_kept_worktree_line_and_exits_0(self):
         src = self.repo()
