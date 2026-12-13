@@ -1347,13 +1347,16 @@ class RenderedConfigTests(unittest.TestCase):
         effective = self.out / 'sshd_effective'
         user = getpass.getuser()  # the drop-in was rendered with this host's ansible_facts['user_id']
         match = 'Match Address 203.0.113.0/24\n    PasswordAuthentication yes\n    AllowUsers *\n'
+        match6 = 'Match Address 2000::/3\n    PasswordAuthentication yes\n    AllowUsers *\n'
         for name, earlier, include, tail, error in [
                 ('ours first', None, True, '', None),
                 ('earlier drop-in', 'PasswordAuthentication yes\n', True, '', 'shows .*passwordauthentication yes'),
                 ('earlier AllowUsers', 'AllowUsers nobody\n', True, '', r'allowusers .*nobody@?'),
                 ('no Include', None, False, '', 'shows .*passwordauthentication yes'),
                 ('Match outside the tailnet', None, True, match, r'from 203\.0\.113\.5 .*shows passwordauthentication yes,'
-                                                                  r'.* and allowusers \*, not')]:
+                                                                  r'.* and allowusers \*, not'),
+                ('Match outside the tailnet, IPv6 only', None, True, match6,
+                 r'from 2001:db8::5 .*shows passwordauthentication yes,.* and allowusers \*, not')]:
             with self.subTest(name):
                 (dropins / '000-aaa.conf').unlink(missing_ok=True)
                 if earlier:
@@ -1895,7 +1898,8 @@ def production_task(path, name):
 
 
 
-SSHD_PROBE_ADDRESSES = ['100.64.0.1', '203.0.113.5']  # the play's probes: a tailnet address and TEST-NET-3 outside it
+SSHD_PROBE_ADDRESSES = ['100.64.0.1', '203.0.113.5', 'fd7a:115c:a1e0::1', '2001:db8::5']  # the play's probes: tailnet and
+# outside addresses (TEST-NET-3, 2001:db8::/32), IPv4 and IPv6
 
 
 def sshd_effective_check(*outputs, user='u', allow_from=None):
