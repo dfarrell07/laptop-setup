@@ -405,6 +405,13 @@ class StateFileTests(unittest.TestCase):
         self.stamp()
         self.assertIsNone(self.row()['root_why'])
 
+    def test_a_chunk_nobody_applied_yet_is_flagged_for_its_first_root_apply(self):
+        row = self.row()
+        self.assertTrue(row['root_unapplied'])
+        self.assertFalse(row['root_pending'])  # unknown, not pending: owner-todo and the counts stay as they were
+        self.stamp()
+        self.assertFalse(self.row()['root_unapplied'])
+
     def test_a_chunk_whose_every_apply_failed_is_pending_not_hidden(self):
         self.stamp(rc=1)
         self.assertEqual(self.row()['root_why'], 'never')

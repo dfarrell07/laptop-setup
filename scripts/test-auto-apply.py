@@ -90,8 +90,10 @@ def git(*args, cwd=None):
     return subprocess.run(['git', *args], cwd=cwd, env=GIT_ENV, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def chunk(name, state, checks=1, root_pending=False):
-    return dict(name=name, state=state, root_pending=root_pending,
+def chunk(name, state, checks=1, root_pending=False, root_why=None, root_unapplied=False):
+    if root_pending and root_why is None:
+        root_why = 'never'
+    return dict(name=name, state=state, root_pending=root_pending, root_why=root_why, root_unapplied=root_unapplied,
                 checks={f'{name}-check-{i}': {'status': 'FAIL'} for i in range(checks)})
 
 
@@ -267,11 +269,23 @@ class AutoApplyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('failed earlier at this commit: dotfiles', self.status())
 
-    ROOT_ONLY = 'PASS  a\\nFAIL  macos-firewall - firewall off, run: make apply CHUNK=desktop (needs sudo)\\n'
+    ROOT_LINE = 'FAIL  macos-firewall - firewall off, run: make apply CHUNK=desktop (needs sudo)\\n'
+    SUMMARY = '\\n--- {p} PASS / {w} WARN / {f} FAIL / {s} SKIP (total {t}) ---\\n'
+    ROOT_ONLY = 'PASS  a\\n' + ROOT_LINE + SUMMARY.format(p=1, w=0, f=1, s=0, t=2)
+
+    def desktop(self, **kw):
+        self.write_state([chunk('desktop', 'PENDING', kw.pop('checks', 2), **kw)])
+        self.configure(chunks='desktop')
+
+    def assert_verify_failed(self, out, rc='1', **kw):
+        self.desktop(**kw)
+        (self.base / 'attempted').unlink(missing_ok=True)
+        result = self.run_job(FAKE_VERIFY_RC=rc, FAKE_VERIFY_OUT=out)
+        self.assertEqual(result.returncode, 1, result.stdout + self.status())
+        self.assertIn('verify failed: desktop', self.status())
 
     def test_root_pending_is_ok_and_not_retried_until_main_moves(self):
-        self.write_state([chunk('desktop', 'PENDING', 2, root_pending=True)])
-        self.configure(chunks='desktop')
+        self.desktop(root_pending=True)
         result = self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=self.ROOT_ONLY)
         self.assertEqual(result.returncode, 0, result.stdout + self.status())
         self.assertRegex(self.status(), r"^ok .*waiting for the owner's root apply: desktop")
@@ -282,19 +296,64 @@ class AutoApplyTests(unittest.TestCase):
         self.assertEqual(self.applies(first), [])
         self.assertRegex(self.status(), r"^ok .*waiting for the owner's root apply: desktop")
 
+    def test_root_pending_for_owned_and_config_changes_too(self):
+        for why in ('owned', 'config'):
+            with self.subTest(why=why):
+                self.desktop(root_pending=True, root_why=why)
+                result = self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=self.ROOT_ONLY)
+                self.assertEqual(result.returncode, 0, result.stdout + self.status())
+                self.assertRegex(self.status(), r"waiting for the owner's root apply: desktop")
+                (self.base / 'attempted').unlink()
+
+    def test_a_first_apply_with_no_stamp_is_root_pending(self):
+        self.desktop(root_unapplied=True)
+        result = self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=self.ROOT_ONLY)
+        self.assertEqual(result.returncode, 0, result.stdout + self.status())
+        self.assertRegex(self.status(), r"waiting for the owner's root apply: desktop")
+
     def test_a_non_root_check_failing_beside_root_ones_is_still_a_failure(self):
-        self.write_state([chunk('desktop', 'PENDING', 2, root_pending=True)])
-        self.configure(chunks='desktop')
-        out = self.ROOT_ONLY + 'FAIL  aerospace-config - missing\\n'
-        result = self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=out)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('verify failed: desktop', self.status())
+        out = ('PASS  a\\n' + self.ROOT_LINE + 'FAIL  aerospace-config - missing\\n'
+               + self.SUMMARY.format(p=1, w=0, f=2, s=0, t=3))
+        self.assert_verify_failed(out, checks=3, root_pending=True)
 
     def test_root_checks_failing_with_no_root_work_pending_is_still_a_failure(self):
-        self.write_state([chunk('desktop', 'PENDING', 2, root_pending=False)])
-        self.configure(chunks='desktop')
+        self.assert_verify_failed(self.ROOT_ONLY, root_pending=False)
+
+    def test_root_checks_failing_when_only_shared_files_changed_is_a_failure(self):
+        self.assert_verify_failed(self.ROOT_ONLY, root_pending=True, root_why='shared')
+
+    def test_the_generic_only_skip_is_a_failure_alone_and_beside_a_root_failure(self):
+        skip = 'SKIP  x - check did not run on this box (not applicable, or needs root)\\n'
+        self.assert_verify_failed('PASS  a\\n' + skip + self.SUMMARY.format(p=1, w=0, f=0, s=1, t=2), root_pending=True)
+        out = skip + self.ROOT_LINE + self.SUMMARY.format(p=0, w=0, f=1, s=1, t=2)
+        self.assert_verify_failed(out, root_pending=True)
+
+    def test_a_needs_root_read_failure_warning_is_a_failure(self):
+        warn = 'WARN  x - could not read it (needs root (re-run: sudo make verify))\\n'
+        out = 'PASS  a\\n' + warn + self.SUMMARY.format(p=1, w=1, f=0, s=0, t=2)
+        self.assert_verify_failed(out, root_pending=True)
+
+    def test_needs_sudo_inside_a_non_root_detail_is_a_failure(self):
+        out = ('PASS  a\\nFAIL  x - needs sudo (tailscale up) to fix it, not a root check\\n'
+               + self.SUMMARY.format(p=1, w=0, f=1, s=0, t=2))
+        self.assert_verify_failed(out, root_pending=True)
+
+    def test_a_root_failure_then_a_cut_short_verify_is_a_failure(self):
+        # No summary line: the run crashed or was killed after the root failure
+        self.assert_verify_failed('PASS  a\\n' + self.ROOT_LINE, root_pending=True)
+        # A summary but fewer checks than the chunk has
+        self.assert_verify_failed(self.ROOT_ONLY, checks=3, root_pending=True)
+        # A crash exit code other than 1
+        self.assert_verify_failed(self.ROOT_ONLY, rc='2', root_pending=True)
+
+    def test_a_stale_root_pending_record_is_retried_when_nothing_is_root_pending_now(self):
+        self.desktop(root_pending=True)
+        self.assertEqual(self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=self.ROOT_ONLY).returncode, 0)
+        first = len(self.calls())
+        self.desktop(root_pending=False)
         result = self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=self.ROOT_ONLY)
-        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.applies(first), ['desktop'])
+        self.assertEqual(result.returncode, 1, result.stdout + self.status())
         self.assertIn('verify failed: desktop', self.status())
 
     def test_a_timed_out_verify_stays_reported(self):
