@@ -500,14 +500,28 @@ def count_path():
     return xdg('XDG_CACHE_HOME', '.cache') / 'laptop-setup/owner-count'
 
 
+def steps_text(result):
+    """One line per step for a status bar's hover list: name, needs, command and what it is, tab-separated and cleaned (no
+    tab, line break or control character inside a field), in the order make owner-todo prints them."""
+    rows = []
+    for item in result['items']:
+        if isinstance(item, dict):
+            rows.append('\t'.join(clean(item.get(key) or '') for key in ('name', 'needs', 'command', 'why')))
+    return ''.join(f'{row}\n' for row in rows)
+
+
 def write_count(result, path=None):
-    """Leave 'N <epoch> U' (steps left, when counted, how many things could not be checked) for a status bar to read, so it never has to run a probe itself. Best effort: never fails the caller."""
+    """Leave 'N <epoch> U' (steps left, when counted, how many things could not be checked) for a status bar to read, so it
+    never has to run a probe itself, and the steps themselves next to it in owner-steps (steps_text), written first so the
+    list is never older than the count. Best effort: never fails the caller."""
     path = Path(path) if path else count_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f'.{path.name}.{os.getpid()}')
-        tmp.write_text(f"{len(result['items'])} {int(time.time())} {unknown_total(result)}\n")
-        os.replace(tmp, path)
+        for target, text in ((path.with_name('owner-steps'), steps_text(result)),
+                             (path, f"{len(result['items'])} {int(time.time())} {unknown_total(result)}\n")):
+            tmp = target.with_name(f'.{target.name}.{os.getpid()}')
+            tmp.write_text(text)
+            os.replace(tmp, target)
     except OSError:
         pass
 

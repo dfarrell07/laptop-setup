@@ -3,7 +3,7 @@
 # Bar status_command: runs i3status and rewrites each update. Drops the GiB unit from RAM, shortens disk units
 # (893.1G), adds watts to the battery while discharging, and adds fields i3status cannot produce: "Restart to
 # update" (a core package is newer than the boot), "Update failed" (an automatic update job failed), CSB FAIL (IT's last compliance run failed),
-# OWNER (first in the bar: steps left for make owner-todo, from its count file), the RAM field's color (memory pressure), MIC (the default microphone: muted, or on in yellow), CTR (running rootless Podman
+# Owner (first in the bar: steps left for make owner-todo, from its count file), the RAM field's color (memory pressure), MIC (the default microphone: muted, or on in yellow), CTR (running rootless Podman
 # containers), AI (interactive agent sessions), with desktop_i3status_vpn one block per configured VPN (up, down or
 # missing) plus active NetworkManager VPNs, and NET (download and upload rate of the default-route network card).
 # It also takes the bar's clicks (i3bar click_events): VOL mutes, scrolls the volume and right-click opens pavucontrol;
@@ -144,15 +144,15 @@ updates_failed() {
 
 # Steps only the owner can do (root password, YubiKey touch, a browser sign-in): every make owner-todo run writes
 # ~/.cache/laptop-setup/owner-count ("N <epoch> U", U: checks that could not tell). The bar only reads that file and
-# runs no probe. OWNER N in yellow; OWNER ? when nothing is listed but a check could not tell; dimmed after 6 h
+# runs no probe. Owner N in yellow; Owner ? when nothing is listed but a check could not tell; dimmed after 6 h
 # without a refresh (the auto-apply job does not write it); no field when N and U are 0 or there is no file. Prints
 # the field with its trailing comma. GNOME shows nothing: this bar is sway's.
 owner_field() {
   local n= at= u= now text color file="${BAR_OWNER_COUNT:-$HOME/.cache/laptop-setup/owner-count}"
   [[ -f $file ]] || return 0 # a FIFO or a device there would block the whole bar in read
   { read -r n at u _ <"$file"; } 2>/dev/null || true
-  if [[ $n =~ ^[1-9][0-9]{0,5}$ ]]; then text="OWNER $n"
-  elif [[ $n == 0 && $u =~ ^[1-9][0-9]{0,5}$ ]]; then text='OWNER ?'
+  if [[ $n =~ ^[1-9][0-9]{0,5}$ ]]; then text="Owner $n"
+  elif [[ $n == 0 && $u =~ ^[1-9][0-9]{0,5}$ ]]; then text='Owner ?'
   else return 0; fi
   [[ $at =~ ^[1-9][0-9]{0,11}$ ]] || at=0
   printf -v now '%(%s)T' -1

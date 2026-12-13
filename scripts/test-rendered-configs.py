@@ -101,6 +101,7 @@ CASES = {
     'sketchybar_workspaces': ('roles/desktop/templates/sketchybar-workspaces.sh.j2', {}),
     'sketchybar_click': ('roles/desktop/templates/sketchybar-click.sh.j2', {}),
     'sketchybar_memory': ('roles/desktop/templates/sketchybar-memory.sh.j2', {}),
+    'sketchybar_owner': ('roles/desktop/templates/sketchybar-owner.sh.j2', {}),
     # AeroSpace with the bar on, before and after the packages chunk built SketchyBar
     'aerospace_bar': ('roles/desktop/templates/aerospace.toml.j2', {
         'desktop_environment': 'aerospace', '_desktop_sketchybar_bin': {'stat': {'executable': True}}}),
@@ -762,12 +763,12 @@ class RenderedConfigTests(unittest.TestCase):
             third = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': '0'})
             for item in ('bat', 'ctr', 'net', 'wifi', 'mic', 'todo'):
                 self.assertEqual(third[item], {'drawing': 'off'}, item)
-            self.assertEqual(third['upd'], {'icon.drawing': 'off', 'drawing': 'off'})  # no OWNER: no separator
+            self.assertEqual(third['upd'], {'icon.drawing': 'off', 'drawing': 'off'})  # no Owner: no separator
             self.assertEqual(third['vol']['label'], 'VOL 40%')
             self.assertEqual(third['cpu']['icon.drawing'], 'off')  # CPU is first: no separator
 
     def test_sketchybar_owner_field_reads_the_owner_todo_count_file(self):
-        """OWNER N in yellow from ~/.cache/laptop-setup/owner-count ("N <epoch> U"), OWNER ? at 0 with U unchecked,
+        """Owner N in yellow from ~/.cache/laptop-setup/owner-count ("N <epoch> U"), Owner ? at 0 with U unchecked,
         dimmed after 6 h, hidden at 0, absent or garbled;
         CPU and UPD get their separators only when a field left of them shows."""
         quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'pmset', 'osascript', 'ps', 'podman', 'scutil',
@@ -789,13 +790,13 @@ class RenderedConfigTests(unittest.TestCase):
                 return items['todo'], items['upd']['icon.drawing'], items['cpu']['icon.drawing']
             now = int(time.time())
             todo, upd_sep, cpu_sep = run(f'4 {now - 60} 1\n')
-            self.assertEqual((todo['label'], todo['label.color'], todo['drawing']), ('OWNER 4', yellow, 'on'))
+            self.assertEqual((todo['label'], todo['label.color'], todo['drawing']), ('Owner 4', yellow, 'on'))
             self.assertEqual((upd_sep, cpu_sep), ('on', 'on'))
             todo, _, _ = run(f'2 {now - 7 * 3600} 0\n')  # no refresh for 7 h: still shown, dimmed
-            self.assertEqual((todo['label'], todo['label.color']), ('OWNER 2', idle))
+            self.assertEqual((todo['label'], todo['label.color']), ('Owner 2', idle))
             self.assertEqual(run(f'3 {now}\n')[0]['label.color'], yellow)  # the older two-field form
             todo, upd_sep, _ = run(f'0 {now} 2\n')  # nothing listed, but two checks could not tell
-            self.assertEqual((todo['label'], todo['label.color'], upd_sep), ('OWNER ?', yellow, 'on'))
+            self.assertEqual((todo['label'], todo['label.color'], upd_sep), ('Owner ?', yellow, 'on'))
             for text in ('1 junk\n', f'1 0{now}\n'):  # an unreadable time counts as old
                 self.assertEqual(run(text)[0]['label.color'], idle)
             for text in (f'0 {now}\n', f'0 {now} 0\n', f'0 {now} x\n', f'08 {now}\n', f'007 {now}\n', f'1234567 {now}\n', None, 'x y\n', ''):
@@ -1168,7 +1169,7 @@ class RenderedConfigTests(unittest.TestCase):
 
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
     def test_bar_shows_the_owner_todo_count_first(self):
-        """OWNER N in yellow from ~/.cache/laptop-setup/owner-count ("N <epoch> U"), OWNER ? at 0 with U unchecked,
+        """Owner N in yellow from ~/.cache/laptop-setup/owner-count ("N <epoch> U"), Owner ? at 0 with U unchecked,
         dimmed after 6 h, no field at 0, absent or garbled; the first field, as on the macOS bar."""
         defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
         yellow, idle = (defaults[k] for k in ('desktop_alacritty_color_normal_yellow', 'desktop_bar_inactive_ws_text'))
@@ -1199,12 +1200,12 @@ class RenderedConfigTests(unittest.TestCase):
                 blocks = json.loads(result.stdout.splitlines()[-1])
                 return blocks[0] if blocks[0]['name'] == 'owner' else None
             todo = run(f'4 {now - 60} 1\n')
-            self.assertEqual((todo['full_text'], todo['color']), ('OWNER 4', yellow))
+            self.assertEqual((todo['full_text'], todo['color']), ('Owner 4', yellow))
             todo = run(f'2 {now - 7 * 3600} 0\n')  # no refresh for 7 h: still shown, dimmed
-            self.assertEqual((todo['full_text'], todo['color']), ('OWNER 2', idle))
+            self.assertEqual((todo['full_text'], todo['color']), ('Owner 2', idle))
             self.assertEqual(run(f'3 {now}\n')['color'], yellow)  # the older two-field form
             todo = run(f'0 {now} 2\n')  # nothing listed, but two checks could not tell
-            self.assertEqual((todo['full_text'], todo['color']), ('OWNER ?', yellow))
+            self.assertEqual((todo['full_text'], todo['color']), ('Owner ?', yellow))
             for text in ('1 junk\n', f'1 0{now}\n'):  # an unreadable time counts as old
                 self.assertEqual(run(text)['color'], idle)
             for text in (f'0 {now}\n', f'0 {now} 0\n', f'0 {now} x\n', f'08 {now}\n', f'1234567 {now}\n', None, 'x y\n', ''):
@@ -1287,6 +1288,53 @@ class RenderedConfigTests(unittest.TestCase):
             for sender in ('mouse.exited', 'mouse.exited.global', 'forced'):
                 self.assertEqual(self.run_sketchybar_script('sketchybar_memory', {'__dir': name, 'ps': 'exit 99'},
                                                             {'SENDER': sender}), {'ram': {'popup.drawing': 'off'}})
+
+    def test_sketchybar_owner_popup_lists_the_steps_and_their_commands(self):
+        """Hovering on Owner lists owner-todo's steps from ~/.cache/laptop-setup/owner-steps: a heading with the count's
+        age, two rows a step (what it is, then the command), at most six steps, a closing line; unused rows hidden."""
+        now = int(time.time())
+        with tempfile.TemporaryDirectory() as name:
+            cache = Path(name, '.cache/laptop-setup')
+            cache.mkdir(parents=True)
+            (cache / 'owner-count').write_text(f'4 {now - 600} 1\n')
+            (cache / 'owner-steps').write_text(
+                'desktop\troot password\tmake apply CHUNK=desktop\tGNOME, sway, i3 or AeroSpace configuration\n'
+                'codex-personal2\tbrowser/SSO login\t\tCodex personal2: expired\n'  # an empty middle field stays in place
+                'agents\tYubiKey touch\tmake apply CHUNK=agents\t\n'
+                f"registry\tbrowser/SSO login\tread -r {'x' * 120}\tRed Hat registry\n")
+            items = self.run_sketchybar_script('sketchybar_owner', {'__dir': name}, {'SENDER': 'mouse.entered'})
+            self.assertEqual(items['todo'], {'popup.drawing': 'on'})
+            self.assertEqual(items['todo.1']['label'],
+                             'Steps only you can do (root password, YubiKey touch or a sign-in), counted 10 min ago:')
+            self.assertEqual(items['todo.2']['label'], 'desktop (root password): GNOME, sway, i3 or AeroSpace configuration')
+            self.assertEqual((items['todo.3']['label'], items['todo.3']['label.padding_left']), ('make apply CHUNK=desktop', '28'))
+            self.assertEqual(items['todo.4']['label'], 'codex-personal2 (browser/SSO login): Codex personal2: expired')
+            self.assertEqual(items['todo.5']['label'], '(make owner-todo shows how)')
+            self.assertEqual((items['todo.6']['label'], items['todo.7']['label']), ('agents (YubiKey touch)', 'make apply CHUNK=agents'))
+            self.assertEqual(items['todo.9']['label'], 'read -r ' + 'x' * 82 + '… (in full: make owner-todo)')
+            self.assertEqual(items['todo.10']['label'], '1 could not be checked. make owner-todo checks again and shows the details')
+            for row in range(11, 15):
+                self.assertEqual(items[f'todo.{row}'], {'drawing': 'off'})
+            self.assertNotIn('todo.15', items)
+            # eight steps: six shown, the rest counted; an old count says so
+            (cache / 'owner-count').write_text(f'8 {now - 8 * 3600} 0\n')
+            (cache / 'owner-steps').write_text(''.join(f's{i}\troot password\tmake apply CHUNK=s{i}\tx\n' for i in range(8)))
+            items = self.run_sketchybar_script('sketchybar_owner', {'__dir': name}, {'SENDER': 'mouse.entered'})
+            self.assertIn('counted 8 h ago', items['todo.1']['label'])
+            self.assertEqual(items['todo.13']['label'], 'make apply CHUNK=s5')
+            self.assertEqual(items['todo.14']['label'],
+                             '2 more. This count may be stale. make owner-todo checks again and shows the details')
+            # a count from before owner-steps existed, or no files at all: still a popup that points at make owner-todo
+            (cache / 'owner-steps').unlink()
+            items = self.run_sketchybar_script('sketchybar_owner', {'__dir': name}, {'SENDER': 'mouse.entered'})
+            self.assertTrue(items['todo.2']['label'].startswith('8 left. '), items['todo.2'])
+            (cache / 'owner-count').unlink()
+            items = self.run_sketchybar_script('sketchybar_owner', {'__dir': name}, {'SENDER': 'mouse.entered'})
+            self.assertIn('at an unknown time', items['todo.1']['label'])
+            # the pointer leaving, or the bar's start-up run, closes it without reading anything
+            for sender in ('mouse.exited', 'mouse.exited.global', 'forced'):
+                self.assertEqual(self.run_sketchybar_script('sketchybar_owner', {'__dir': name}, {'SENDER': sender}),
+                                 {'todo': {'popup.drawing': 'off'}})
 
     def test_sketchybar_clicks_match_the_linux_bar(self):
         with tempfile.TemporaryDirectory() as name:

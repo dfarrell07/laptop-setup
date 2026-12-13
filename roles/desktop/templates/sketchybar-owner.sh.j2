@@ -1,0 +1,65 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# SketchyBar: the steps behind the Owner field, in a popup under it while the pointer is on it (sketchybarrc.j2).
+# Every owner-todo run (make owner-todo, the apply epilogue) writes ~/.cache/laptop-setup/owner-steps next to
+# owner-count: one line a step, "name<TAB>needs<TAB>command<TAB>what it is", cleaned of control characters. This only
+# reads those two files, as the bar field does: no probe. /bin/bash 3.2.
+set -u
+PATH=${PATH:-/usr/bin:/bin}:/usr/sbin:/sbin
+sketchybar=${SKETCHYBAR:-{{ ansible_facts['user_dir'] }}/.local/bin/sketchybar}
+{% raw %}
+case ${SENDER:-} in
+  mouse.entered) ;;
+  *) exec "$sketchybar" --set todo popup.drawing=off ;;  # left, or the bar's start-up run
+esac
+
+rows=14  # sketchybarrc adds todo.1 .. todo.14: a heading, two rows a step for six steps, and a closing line
+dir=$HOME/.cache/laptop-setup
+n='' at='' u=''
+[[ -f $dir/owner-count ]] && { read -r n at u _ <"$dir/owner-count"; } 2>/dev/null
+[[ $n =~ ^[0-9]{1,6}$ ]] || n=0
+[[ $u =~ ^[0-9]{1,6}$ ]] || u=0
+[[ $at =~ ^[1-9][0-9]{0,11}$ ]] || at=0
+
+age=$(($(date +%s) - at))
+if ((at == 0)); then when='at an unknown time'
+elif ((age < 120)); then when='just now'
+elif ((age < 7200)); then when="$((age / 60)) min ago"
+elif ((age < 172800)); then when="$((age / 3600)) h ago"
+else when="$((age / 86400)) days ago"; fi
+
+args=() row=0
+add() { # label [left padding]: the next popup row
+  ((row < rows)) || return 0
+  row=$((row + 1))
+  args+=(--set "todo.$row" drawing=on label="$1" label.padding_left="${2:-10}")
+}
+add "Steps only you can do (root password, YubiKey touch or a sign-in), counted $when:"
+shown=0
+if [[ -f $dir/owner-steps ]]; then
+  while IFS= read -r line && ((shown < 6)); do
+    [[ -n $line ]] || continue
+    # split on tabs by hand: read with IFS=tab would merge empty fields
+    name=${line%%$'\t'*} rest=${line#*$'\t'}
+    needs=${rest%%$'\t'*} rest=${rest#*$'\t'}
+    command=${rest%%$'\t'*} why=${rest#*$'\t'}
+    [[ $why == "$command" ]] && why=''  # fewer than four fields
+    add "${name:0:60} (${needs:0:40})${why:+: ${why:0:110}}"
+    if [[ -z $command ]]; then command='(make owner-todo shows how)'
+    elif ((${#command} > 110)); then command="${command:0:90}… (in full: make owner-todo)"; fi  # a label cannot be copied
+    add "$command" 28
+    shown=$((shown + 1))
+  done < <(head -n 50 "$dir/owner-steps" 2>/dev/null)
+fi
+more=$((n - shown))
+foot=
+if ((shown == 0 && n > 0)); then foot="$n left. "; elif ((more > 0)); then foot="$more more. "; fi
+((u > 0)) && foot+="$u could not be checked. "
+((age > 21600)) && foot+="This count may be stale. "
+add "${foot}make owner-todo checks again and shows the details"
+while ((row < rows)); do
+  row=$((row + 1))
+  args+=(--set "todo.$row" drawing=off)
+done
+exec "$sketchybar" "${args[@]}" --set todo popup.drawing=on
+{% endraw %}

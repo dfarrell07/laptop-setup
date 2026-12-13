@@ -635,11 +635,19 @@ class EpilogueTests(unittest.TestCase):
     def test_the_count_file_is_n_and_an_epoch_written_atomically_and_never_fails_the_caller(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'cache/owner-count'
-            todo.write_count({'items': [1, 2, 3]}, path)
+            steps = [{'name': 'desktop', 'needs': 'root password', 'command': 'make apply CHUNK=desktop', 'why': 'GNOME\tor\nsway'},
+                     {'name': 'x\x1b[31m', 'needs': 'YubiKey touch', 'command': 'make apply CHUNK=x', 'why': None}, 3]
+            todo.write_count({'items': steps}, path)
             number, stamp, unknown = path.read_text().split()
             self.assertEqual((number, unknown), ('3', '0'))
             self.assertLess(abs(int(stamp) - int(todo.time.time())), 5)
-            self.assertEqual([p.name for p in path.parent.iterdir()], ['owner-count'])
+            self.assertEqual(sorted(p.name for p in path.parent.iterdir()), ['owner-count', 'owner-steps'])
+            # the hover list: four tab-separated fields a line, no tab, line break or escape inside one
+            self.assertEqual(path.with_name('owner-steps').read_text(),
+                             'desktop\troot password\tmake apply CHUNK=desktop\tGNOME or sway\n'
+                             'x?[31m\tYubiKey touch\tmake apply CHUNK=x\t\n')
+            todo.write_count({'items': []}, path)
+            self.assertEqual(path.with_name('owner-steps').read_text(), '')
             Path(directory, 'file').write_text('')
             todo.write_count({'items': []}, Path(directory) / 'file' / 'x' / 'owner-count')  # parent is a file: swallowed
 
