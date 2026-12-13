@@ -58,6 +58,7 @@ ssh_rh_git_key_enabled: true
 notes_transcrypt_enabled: true
 codex_work_login_enabled: true
 acli_login_enabled: true
+swarm_gh_token_enabled: "{{ profile | default('work') == 'work' }}"
 containers_registry_login_enabled: true
 # Public hosts with vault-managed credentials, used by logins.json without opening the vault.
 containers_registry_login_hosts: "{{ ['registry.redhat.io'] if profile | default('work') == 'work' else [] }}"

@@ -420,9 +420,9 @@ class VerifyAndDocsTests(unittest.TestCase):
         self.assertIn('table order', hint)
         # never a chunk that asks for the key: ssh_client needs a touch on every profile
         self.assertNotIn('CHUNK=ssh_client', hint)
-        # on a personal Mac, a chunk that reads no secret and needs no root may come first; a Linux-only chunk never does
-        mac = rollout.next_hint(CATALOG, ['sys_auditd', 'ssh_client', 'dotfiles'], linux=False, config={'profile': 'personal'})
-        self.assertTrue(mac.startswith('Start with: make plan CHUNK=dotfiles,'), mac)
+        # on a personal Mac, agents asks for nothing, so it may come first; a Linux-only chunk never does
+        mac = rollout.next_hint(CATALOG, ['sys_auditd', 'ssh_client', 'agents'], linux=False, config={'profile': 'personal'})
+        self.assertTrue(mac.startswith('Start with: make plan CHUNK=agents,'), mac)
 
     def test_status_needs_follow_this_machines_settings(self):
         def need(rows, name):
@@ -430,9 +430,7 @@ class VerifyAndDocsTests(unittest.TestCase):
         personal = {'profile': 'personal'}
         mac = rollout.status_table(CATALOG, list(CATALOG), linux=False, config=personal)
         linux = rollout.status_table(CATALOG, list(CATALOG), linux=True, config=personal)
-        # agents reads the vault on every profile now (the optional review token), so it asks for the key here too
-        self.assertEqual((need(mac, 'agents'), need(linux, 'agents'), need(mac, 'ssh_client')), ('key', 'both', 'key'))
-        self.assertEqual((need(mac, 'dotfiles'), need(mac, 'notes')), ('none', 'none'))
+        self.assertEqual((need(mac, 'agents'), need(linux, 'agents'), need(mac, 'ssh_client')), ('none', 'root', 'key'))
         work = rollout.status_table(CATALOG, list(CATALOG), linux=False, config={'profile': 'work'})
         self.assertEqual(need(work, 'agents'), 'key')
         # an off chunk shows what it would ask for once enabled; an n/a one shows nothing

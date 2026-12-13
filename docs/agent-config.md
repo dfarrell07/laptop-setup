@@ -495,7 +495,9 @@ separate fine-grained token, `vault_gh_review_token`, and `~/.local/bin/swarm-gh
 - **Apply:** `make apply CHUNK=agents NOSUDO=1` on each machine (one vault key touch; `NOKEY=1` skips it). It writes
   `~/.config/laptop-setup/swarm/gh-review-token` (folder 0700, file 0600, the token and one newline). With no token in the
   vault the apply reports "pending: no token in the vault", leaves any existing file alone and does not fail. A token in
-  the vault that is not `github_pat_` shaped does fail the apply.
+  the vault that is not `github_pat_` shaped does fail the apply. The token is applied on the work profile only by
+  default (`swarm_gh_token_enabled`, true on work and false on personal; set it in `config.yml` to override), so a
+  personal-profile `agents` apply reads no vault and asks for no key; `make gh-review-token` works on any machine.
 - **Use:** `swarm-gh pr view 123 -R OWNER/REPO` takes `gh`'s read forms (`pr`, `issue`, `repo`, `run`, `release` view and
   list forms, `pr diff`, `checks` and `status`, `search`) and `api` as GET only. It refuses `auth`, `config`, `extension`,
   `alias`, `secret`, `ssh-key`, `gpg-key`, `codespace`, any write method, `--input`, mutations, `-w` and `--web` (a

@@ -30,9 +30,9 @@ as "the list".
 ### What a chunk step asks for
 
 - The key counts only where the apply would read the vault: a chunk marked `secrets` whose one-chunk apply selects no vault
-  field with this machine's settings (`rollout.needs_key`; `desktop` and `dotfiles` select none; `agents` does on every
-  profile, for the optional review token) asks for no touch, so an agent applies it. `make status` shows the same in its
-  needs column. Every vault read needs a touch (the slot is programmed with touch required); there is no "key inserted only" step.
+  field with this machine's settings (`rollout.needs_key`; `agents` on a `personal` profile has no API key or Jira token)
+  asks for no touch, so an agent applies it. `make status` shows the same in its needs column. Every vault read needs a
+  touch (the slot is programmed with touch required); there is no "key inserted only" step.
 - Only the root part left (the key part current, no failing check, including checks a listed login covers) in a chunk other than `sys_*`
   (their GRUB tasks are both secret and root): the command carries `NOKEY=1` and asks for the password alone.
 - Only the key part left (the root part current, no failing check, including checks a listed login covers) in a chunk that can run without

@@ -131,10 +131,25 @@ class SelectionTests(unittest.TestCase):
         self.assertIn('vault_ssh_auth_key', self.fields(('common', 'ssh')))
 
     def test_agents_chunk_loads_the_optional_review_token_field(self):
+        # work profile reads it by default; personal reads no vault for it unless swarm_gh_token_enabled says so
         for tags in (('agents',), ('claude',), ('swarm_gh',)):
-            for profile in ('work', 'personal'):
-                with self.subTest(tags=tags, profile=profile):
-                    self.assertIn('vault_gh_review_token', self.fields(tags, config={'profile': profile}))
+            for config, expected in (({'profile': 'work'}, True), ({}, True), ({'profile': 'personal'}, False),
+                                     ({'profile': 'personal', 'swarm_gh_token_enabled': True}, True),
+                                     ({'profile': 'work', 'swarm_gh_token_enabled': 'false'}, False)):
+                with self.subTest(tags=tags, config=config):
+                    fields = self.fields(tags, config=config)
+                    self.assertEqual('vault_gh_review_token' in fields, expected, fields)
+        with self.assertRaises(rollout.RolloutError):
+            self.fields(('agents',), config={'swarm_gh_token_enabled': 'maybe'})
+        catalog, _ = rollout.load_catalog()
+        enabled = list(catalog)
+        self.assertFalse(rollout.needs_key(catalog, enabled, 'agents', {'profile': 'personal'}, linux=False))
+        self.assertTrue(rollout.needs_key(catalog, enabled, 'agents', {'profile': 'personal', 'swarm_gh_token_enabled': True}, linux=False))
+        self.assertTrue(rollout.needs_key(catalog, enabled, 'agents', {'profile': 'work'}, linux=False))
+        # the task include follows the same switch, so a personal apply does not even try the token
+        include = next(task for task in yaml.safe_load((ROOT / 'roles/claude/tasks/swarm_gh.yml').read_text())
+                       if task.get('ansible.builtin.include_tasks', {}).get('file') == 'swarm_gh_token.yml')
+        self.assertEqual(include['when'], 'swarm_gh_token_enabled | bool')
         self.assertNotIn('vault_gh_review_token', self.fields(('common', 'packages')))
         # an empty or absent value must not fail the load: the field is exempt from the key and non-empty assertions
         tasks = {task['name']: task for task in yaml.safe_load((ROOT / 'common/tasks/load_secrets.yml').read_text())}
@@ -198,10 +213,9 @@ class SelectionTests(unittest.TestCase):
     def test_needs_key_follows_the_fields_a_one_chunk_apply_selects(self):
         catalog, _ = rollout.load_catalog()
         enabled = list(catalog)
-        # agents: the API key and Jira token are work-profile secrets, but the review token (optional, every profile)
-        # makes any agents apply read the vault; only NOKEY=1 avoids the touch
+        # agents: the API key and Jira token are work-profile secrets; a personal apply loads no vault, so asks no touch
         self.assertTrue(rollout.needs_key(catalog, enabled, 'agents', {'profile': 'work'}, linux=False))
-        self.assertTrue(rollout.needs_key(catalog, enabled, 'agents', {'profile': 'personal'}, linux=False))
+        self.assertFalse(rollout.needs_key(catalog, enabled, 'agents', {'profile': 'personal'}, linux=False))
         self.assertTrue(rollout.needs_key(catalog, enabled, 'ssh_client', {'profile': 'personal'}, linux=False))
         self.assertFalse(rollout.needs_key(catalog, enabled, 'desktop', {'profile': 'work'}, linux=False))  # no secrets
         # the same selection chunk_args makes

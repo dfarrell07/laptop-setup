@@ -19,4 +19,5 @@
     file: swarm_gh_token.yml
     apply:
       tags: [secret]
+  when: swarm_gh_token_enabled | bool
   tags: [secret]

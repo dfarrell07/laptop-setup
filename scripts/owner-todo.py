@@ -117,7 +117,7 @@ def chunk_items(state, catalog, enabled, rollout, covered=()):
         if entry is None or name not in enabled or chunk['state'] in ('N/A', 'OFF'):
             continue
         root_capable = rollout.needs_sudo(entry)
-        # whether its apply reads the vault with this machine's settings (only chunks that select no vault field, such as dotfiles, do not)
+        # whether its apply reads the vault with this machine's settings (agents on a personal profile does not)
         key_capable = bool(chunk.get('key_needed', entry.get('secrets', False)))
         if not (root_capable or key_capable):
             continue  # an agent applies it: make apply CHUNK=x NOKEY=1 NOSUDO=1
