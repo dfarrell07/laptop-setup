@@ -3510,6 +3510,8 @@ exec {shutil.which('mv')} "$@"
         src = self.repo()
         wt = self.work / 'linkedwt'
         git('worktree', 'add', '-q', '-b', 'wt', str(wt), cwd=src)
+        for folder in (src, wt):
+            folder.chmod(0o700)  # a 022 umask (CI) makes them 0755, which --add-dir refuses
         return src, wt.resolve()
 
     def test_a_linked_worktree_add_dir_and_its_main_checkout_hold_each_others_grant_both_ways(self):
@@ -3545,6 +3547,7 @@ exec {shutil.which('mv')} "$@"
                     label = f'{when} {first[-1]} first {end} {remove}'
                     if not wt.exists():
                         git('worktree', 'add', '-q', '-b', f'wt{n}', str(wt), cwd=src)
+                        wt.chmod(0o700)
                     self.started(name='p', dir=src, extra=['--no-worktree'])
                     self.started(name='q', extra=['--no-worktree', '--add-dir', str(wt)])
                     self.assertEqual(self.add_trusted(state), [str(src)], label)
