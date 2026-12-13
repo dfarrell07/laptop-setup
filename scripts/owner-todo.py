@@ -190,7 +190,7 @@ ID_RE = re.compile(r'^[a-z][a-z0-9-]{0,40}$')
 PROBE_SECONDS = 5
 BRIEF_LOGINS_SECONDS = 4  # the apply epilogue must not stall the end of an apply on a locked keyring
 DEFAULT_ACK_DAYS = 90
-ACTION_KEYS = {'needs', 'command', 'why', 'platform', 'before', 'after', 'until', 'for', 'covers', 'probe', 'ask', 'expires_days'}
+ACTION_KEYS = {'needs', 'command', 'why', 'platform', 'before', 'after', 'until', 'for', 'keep_na', 'covers', 'probe', 'ask', 'expires_days'}
 
 
 class RegistryError(Exception):
@@ -228,6 +228,8 @@ def load_actions(paths=(ACTIONS, LOCAL_ACTIONS)):
             for key in ('before', 'until', 'for'):
                 if not isinstance(entry.get(key, ''), str):
                     raise RegistryError(f'{where}: {key} must be one name')
+            if 'keep_na' in entry and (entry['keep_na'] is not True or not entry.get('for')):
+                raise RegistryError(f'{where}: keep_na is true and goes with `for`')
             for key in ('after', 'covers'):
                 if not isinstance(entry.get(key, []), list) or not all(isinstance(x, str) for x in entry.get(key, [])):
                     raise RegistryError(f'{where}: {key} must be a list of names')
@@ -330,9 +332,10 @@ def run_probe(probe, state):
     return {0: 'done', 1: 'todo'}.get(out.returncode, 'unknown'), note
 
 
-def action_items(state, actions, chunk_done, acks, linux, now=None, probe=run_probe, chunk_off=lambda name: False):
+def action_items(state, actions, chunk_done, acks, linux, now=None, probe=run_probe, chunk_off=lambda name, keep_na=False: False):
     """(items, unknown) for the registry steps on this platform; chunk_done(name) says a chunk's root part is applied here and
-    chunk_off(name) that a chunk is disabled, OFF or N/A here, so a step tied to it by `until` or `for` has nothing to do."""
+    chunk_off(name) that a chunk is disabled, OFF or N/A here, so a step tied to it by `until` or `for` has nothing to do;
+    chunk_off(name, keep_na=True) leaves N/A out (an entry with `keep_na`: the chunk reads N/A because this step is undone)."""
     items, unknown = [], []
     now = now or datetime.datetime.now(datetime.timezone.utc)
     for name, entry in actions.items():
@@ -340,7 +343,8 @@ def action_items(state, actions, chunk_done, acks, linux, now=None, probe=run_pr
             continue
         if entry.get('until') and chunk_done(entry['until']):
             continue
-        if chunk_off(entry.get('until')) or chunk_off(entry.get('for')):  # `before` only orders: it never hides a step
+        # `before` only orders: it never hides a step
+        if chunk_off(entry.get('until')) or chunk_off(entry.get('for'), keep_na=bool(entry.get('keep_na'))):
             continue
         if entry.get('ask'):
             answer = acks.get(name)
@@ -428,10 +432,10 @@ def build(state, logins, catalog, enabled, rollout, live=True, actions=None, ack
         success = stamp['last_root_success'] if 'last_root_success' in stamp else (
             stamp.get('last_success') if (stamp.get('last_success') or {}).get('nosudo') is False else None)
         return bool(success) and row.get('root_why') != 'never'  # changed files since then do not undo that it was applied
-    def chunk_off(name):
+    def chunk_off(name, keep_na=False):
         if name not in catalog:
             return False  # empty, or a step name: only a chunk can be off
-        return name not in enabled or (rows.get(name) or {}).get('state') in ('N/A', 'OFF')
+        return name not in enabled or (rows.get(name) or {}).get('state') in (('OFF',) if keep_na else ('N/A', 'OFF'))
     steps, unknown_actions = action_items(state, actions or {}, chunk_done, acks or {}, rollout.host_is_linux(), probe=probe,
                                           chunk_off=chunk_off)
     covered |= {c for step in steps for c in step['covers']}

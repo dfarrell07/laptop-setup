@@ -12,6 +12,8 @@
 #   until          a chunk: once its root part is applied here, the step is done whatever the probe says
 #   for            a chunk: when it is disabled, OFF or N/A here the step does not apply and is left out (`before` only
 #                  orders, it never hides a step)
+#   keep_na        true, with `for`: N/A does not hide the step, only a disabled or OFF chunk does (drive_sync reads N/A
+#                  while no account is configured, which is when its step is due)
 #   covers         smoke checks this step reports, so the chunk does not list them a second time
 #   platform       linux or macos; leave out for both
 # Steps that depend on one machine (a question to IT, a firewall exception) go in ~/.local/state/laptop-setup/owner-actions.yml.
@@ -44,6 +46,7 @@ owner_actions:
       instead of a consent of their own. A machine that does not want Drive sync sets rollout_enable in config.yml to a list
       of chunks without drive_sync, which removes this step
     for: drive_sync
+    keep_na: true
     probe: {argv: [scripts/drive-sync-setup.py], python: true}
   reboot:
     needs: reboot
