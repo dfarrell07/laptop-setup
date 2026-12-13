@@ -182,6 +182,13 @@ calls them:
 - `agent-start run --via fleet` is read as `--via swarm` (the session records `via=swarm`).
 - The old `agent_fleet_enabled`, `agent_fleet_dir`, `agent_fleet_roots`, `agent_fleet_machine`, `agent_fleet_allowed_signers`
   and `agent_start_fleet_slots` are read when the `swarm` setting of the same name is not set.
+- The chunk removes `~/.local/libexec/agent-fleet`, the old tool's own deployed code, whether the chunk is on (after the
+  new folder is in place) or off.
+- When `agent_swarm_enabled` is true and the old spec folder (`~/.config/laptop-setup/fleet`), `fleet.yml` or `fleet.sig`
+  in the spec folder, or the old state folder (`~/.local/state/agent-fleet`) exists, the apply prints one warning naming
+  them. It fails nothing and deletes nothing: move the spec, rename `fleet.yml` to `swarm.yml` and sign again with a
+  touch (the old signature is not valid for the new namespace); the old snapshots can be deleted by hand. Sessions
+  already started with `via=fleet` are not covered by the alias.
 - Not kept: the spec folder name and `fleet.yml`, `fleet.sig`, the `agent-fleet` ssh-keygen namespace and the `agent-fleet`
   state and libexec folders.
 
