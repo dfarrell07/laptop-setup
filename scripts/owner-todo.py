@@ -56,7 +56,7 @@ def live_logins(seconds=180):
     """`logins --json`, or {'logins': [], 'failed': why} when it could not answer: no answer is not the same as no logins due."""
     tool = Path.home() / '.local/bin/logins'
     if not tool.exists():
-        return {'logins': []}
+        return {'logins': [], 'failed': 'logins tool not installed (make apply CHUNK=dotfiles)'}
     try:
         out = subprocess.run([str(tool), '--json'], capture_output=True, text=True, errors='replace', timeout=seconds,
                              stdin=subprocess.DEVNULL)

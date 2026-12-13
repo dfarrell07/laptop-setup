@@ -497,6 +497,15 @@ class EpilogueTests(unittest.TestCase):
             with mock.patch.object(todo.Path, 'home', return_value=Path(directory)):
                 self.assertIn('PermissionError', todo.live_logins(5)['failed'])
 
+    def test_a_missing_logins_tool_is_a_failure_not_no_logins_due(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(todo.Path, 'home', return_value=Path(directory)):
+            answer = todo.live_logins(5)
+            self.assertIn('logins tool not installed', answer['failed'])
+            self.assertIn('make apply CHUNK=dotfiles', answer['failed'])
+            result = todo.build({'chunks': []}, answer, CATALOG, list(CATALOG), rollout)
+            self.assertNotIn('Nothing needs you', todo.render(result))
+            self.assertIn("Can't tell: logins", todo.render(result))
+
     def test_a_login_tool_answer_without_a_logins_list_is_a_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             tool = Path(directory) / '.local/bin/logins'
