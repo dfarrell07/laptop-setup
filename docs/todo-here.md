@@ -46,7 +46,8 @@ file per item named `<ID>.json` inside it (`<spool>/501/restore-slot.json`):
 - macOS: `/Users/Shared/todo-here`. `/Users/Shared` is root-owned 1777, so the provisioning user creates it without root.
 - Linux: `/var/lib/todo-here`, created by a `become` task.
 - Owned by the provisioning user, mode 1777 (sticky). Anyone can create entries; only an entry's creator or the directory's
-  owner can delete or rename one, so the owner can remove or set aside any account's subdirectory. The path is `todo_here_dir` in the claude role's
+  owner can delete or rename one, so the owner can remove or set aside any account's subdirectory. The path is
+  `todo_here_dir` in the claude role's
   defaults and is baked into the deployed tool; `TODO_HERE_DIR` overrides it for tests only.
 - `add` creates `<spool>/<uid>` on first use, mode 0755, owned by the account that runs it. Only that account (and root)
   can create entries in it, so nobody else can plant files, links or hardlinks among its items. The sticky spool stops
@@ -103,7 +104,9 @@ Any account can write to the spool, so everything read from it is treated as unt
 
 - **Social engineering.** A local account can add a plausible item with a harmful `command`. The listing names the real
   account and the tool never runs a command; the owner reads the account and the command before running either. Treat an
-  item from an account you do not expect as suspect. Root clears it with `todo-here done ID --account NAME`; the provisioning user cannot unlink inside another account's 0755 subdirectory, so `done` says so and prints the `mv` that sets that account's whole subdirectory aside (`<spool>/<uid>` to `<spool>/.removed-<uid>`).
+  item from an account you do not expect as suspect. Root clears it with `todo-here done ID --account NAME`; the
+  provisioning user cannot unlink inside another account's 0755 subdirectory, so `done` says so and prints the `mv` that
+  sets that account's whole subdirectory aside (`<spool>/<uid>` to `<spool>/.removed-<uid>`).
 - **Squatting.** On a machine where the spool does not exist yet, another account could create the path first. The role
   refuses to adopt it, `add` refuses it and `list` warns; the check uses the owner uid baked in at deploy time, so a copy
   of the tool made some other way relies on the owner of the file instead.
