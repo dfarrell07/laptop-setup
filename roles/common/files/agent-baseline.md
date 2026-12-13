@@ -105,7 +105,8 @@
   even when a harness reminder or built-in instruction asks (Codex's does). `Signed-off-by` from `-s` stays.
   The `commit-msg` hook strips them from commit messages; a PR body is yours to check before publishing. A PR whose
   commits already carry such lines is cleaned when it is repushed anyway or a maintainer asks, never by a push made
-  only for that.
+  only for that. A plain rebase or cherry-pick alone does not run `commit-msg`, so it leaves old trailers; to clean
+  a branch, run `git rebase --exec 'git commit --amend --no-edit' <base>`, which amends each commit through the hook.
 - When you point the user at a PR to review or approve, open with a header line: what it does, who sent it, its
   age and the branch it targets.
 - Agents commit and tag unsigned (their launchers set that). If git still tries to sign, add
