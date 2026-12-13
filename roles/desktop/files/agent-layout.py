@@ -1259,6 +1259,8 @@ def daemon(layout, replace=False):
                 event = json.loads(line)
             except ValueError:
                 continue
+            if not isinstance(event, dict):
+                continue  # valid JSON that is no event object
             if is_shutdown(event):
                 return 0  # sway/i3 starts a new daemon through exec_always
             try:
