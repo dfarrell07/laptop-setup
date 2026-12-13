@@ -122,6 +122,8 @@ def chunk_items(state, catalog, enabled, rollout, covered=()):
             continue  # an agent applies it: make apply CHUNK=x NOKEY=1 NOSUDO=1
         checks = {n: c for n, c in (chunk.get('checks') or {}).items() if n not in covered}  # a listed login covers its check
         bad = [n for n, c in checks.items() if c['status'] in BAD]
+        # a check a listed login covers may be one a secret task feeds (registry, Jira): NOKEY=1 waits for it too
+        any_bad = any(c['status'] in BAD for c in (chunk.get('checks') or {}).values())
         passing = not bad and checks_pass(checks)
         if rollout.checks_are_full(entry) and passing:
             continue  # the checks cover every root and key task, and they pass: done, whatever the stamp says
@@ -129,15 +131,19 @@ def chunk_items(state, catalog, enabled, rollout, covered=()):
         if passing and root_why in (None, 'shared') and key_why in (None, 'shared'):
             root_why = key_why = None  # only a file every chunk shares changed, and the chunk's own checks pass
             # a 'config' reason is cleared only by full checks (above): partial ones cannot see what a new setting would change
-        # make apply asks for the password on any root chunk, also when only its secret step is left
-        root = root_capable and bool(root_why or key_why or bad)
+        # only the key part is left and no check fails: NOSUDO=1 runs every secret task without the password (secret
+        # tasks are never root-only: test-keyless.py), except in sys_* and nosudo: false chunks, which cannot run without it
+        nosudo = (root_capable and key_capable and bool(key_why) and not root_why and not bad
+                  and not name.startswith('sys_') and entry.get('nosudo', True))
+        # otherwise make apply asks for the password on any root chunk, also when only its secret step is left
+        root = root_capable and not nosudo and bool(root_why or key_why or bad)
         key = key_capable and bool(key_why or (bad and not root_capable))
         if not (root or key):
             if not (chunk.get('stamp') or {}).get('last_success'):
                 unknown.append(name)  # never applied here, and no failing check: passing checks cannot cover the root tasks
             continue
         # the key part is done and no check fails: NOKEY=1 spares the touch a root-only rerun would otherwise ask for
-        nokey = root and key_capable and not key_why and not bad
+        nokey = root and key_capable and not key_why and not any_bad
         touch = key_capable and (root or key) and not nokey
         needs = ' and '.join(n for n, on in (('root password', root), ('YubiKey touch', touch)) if on)
         note = []
@@ -147,7 +153,7 @@ def chunk_items(state, catalog, enabled, rollout, covered=()):
             note.append('needs a reboot afterwards')
         chunk = dict(chunk, root_why=root_why, key_why=key_why)
         items.append({'kind': 'chunk', 'name': name, 'needs': needs,
-                      'command': f"make apply CHUNK={name}{' NOKEY=1' if nokey else ''}",
+                      'command': f"make apply CHUNK={name}{' NOKEY=1' if nokey else ' NOSUDO=1' if nosudo else ''}",
                       'why': entry.get('desc', ''), 'evidence': evidence_for(chunk, bad, root, touch),
                       'note': '; '.join(note)})
     return items, unknown
@@ -157,7 +163,8 @@ def login_items(logins):
     items = []
     for row in logins.get('logins', []):
         if row.get('state') in LOGIN_TODO:
-            items.append({'kind': 'login', 'name': row['name'], 'needs': 'browser/SSO login',
+            needs = row.get('needs') if isinstance(row.get('needs'), str) and row.get('needs').strip() else 'browser/SSO login'
+            items.append({'kind': 'login', 'name': row['name'], 'needs': needs,
                           'command': row.get('fix', ''), 'why': row.get('detail') or f"{row.get('title', row['name'])}: {row['state']}",
                           'note': ''})
     return items

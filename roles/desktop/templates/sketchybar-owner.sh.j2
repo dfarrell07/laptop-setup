@@ -36,7 +36,7 @@ add() { # label [left padding]: the next popup row
   row=$((row + 1))
   args+=(--set "todo.$row" drawing=on label="$1" label.padding_left="${2:-10}")
 }
-add "Steps only you can do (root password, YubiKey touch or a sign-in), counted $when:"
+add "Steps only you can do here (password, key touch, sign-in, reboot or a decision), counted $when:"
 shown=0
 if [[ -f $dir/owner-steps ]]; then
   while IFS= read -r line && ((shown < 6)); do

@@ -70,6 +70,31 @@ class SelectionTests(unittest.TestCase):
                          'roles/packages/tasks/install_brew.yml'):
             walk(yaml.safe_load((ROOT / filename).read_text()))
 
+    def test_no_task_is_both_secret_and_root_only(self):
+        # owner-todo offers NOKEY=1 for a root-only rerun and NOSUDO=1 for a key-only one: both rely on the secret and the
+        # root-only (become) tasks being apart, so that each part's apply runs every task of that part
+        def walk(tasks, filename, inherited=(), became=False):
+            for task in tasks if isinstance(tasks, list) else []:
+                if not isinstance(task, dict):
+                    continue
+                tags = set(inherited) | set(task.get('tags', []) if isinstance(task.get('tags'), list) else [task.get('tags')])
+                applied = task.get('apply') if isinstance(task.get('apply'), dict) else {}
+                tags |= set(applied.get('tags', []) if isinstance(applied.get('tags'), list) else [applied.get('tags')])
+                root = became or task.get('become') is True or applied.get('become') is True or 'become' in tags
+                self.assertFalse(root and 'secret' in tags, f"{filename}: {task.get('name')}")
+                for key in ('block', 'rescue', 'always', 'tasks', 'pre_tasks', 'post_tasks', 'roles'):
+                    walk(task.get(key, []), filename, tags, root and key not in ('tasks', 'pre_tasks', 'post_tasks', 'roles')
+                         or (key in ('tasks', 'pre_tasks', 'post_tasks', 'roles') and task.get('become') is True))
+
+        class Loader(yaml.SafeLoader):
+            pass
+        Loader.add_multi_constructor('!', lambda loader, suffix, node: None)
+        files = sorted(ROOT.glob('roles/*/tasks/**/*.yml')) + sorted(ROOT.glob('common/tasks/*.yml'))
+        files += [ROOT / 'pre-flight.yml', ROOT / 'site.yml']
+        self.assertGreater(len(files), 50)
+        for path in files:
+            walk(yaml.load(path.read_text(), Loader=Loader), path.relative_to(ROOT))
+
     def test_secret_skip_never_requires_fields(self):
         for skipped in ('secret', 'all', 'tagged'):
             with self.subTest(skipped=skipped):

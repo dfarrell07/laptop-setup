@@ -371,7 +371,7 @@ class StateFileTests(unittest.TestCase):
         row = result['chunks'][0]
         self.assertTrue(row['root_pending'])
         self.assertFalse(row['inferred'])
-        self.assertIn('root tasks pending (no complete apply with root yet: the last ones ran without it or failed)',
+        self.assertIn('root tasks pending (no complete apply with root yet: the last ones ran without it or failed, or ran at a commit this checkout no longer has)',
                       row['evidence'])
         self.assertIn('UNKNOWN (root tasks pending)', state.text_row(row))
         self.assertIn('UNKNOWN (root tasks pending)', (self.directory / 'state.md').read_text())
@@ -797,6 +797,10 @@ class StateFileTests(unittest.TestCase):
         self.assertEqual(self.row()['root_why'], 'owned')
         self.assertIn('changed since apply: default.config.yml', self.row()['evidence'])
         (self.root / 'default.config.yml').write_text('a: [\n')  # unparsable: a change
+        self.assertEqual(self.row()['root_why'], 'owned')
+        (self.root / 'default.config.yml').write_text('a: true\n')  # equal to 1 in Python, not to Ansible: a change
+        self.assertEqual(self.row()['root_why'], 'owned')
+        (self.root / 'default.config.yml').write_text('a: 1.0\n')
         self.assertEqual(self.row()['root_why'], 'owned')
 
     def test_guard_cannot_judge_an_unknown_commit_and_says_so(self):

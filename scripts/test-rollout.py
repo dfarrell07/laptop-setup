@@ -414,10 +414,25 @@ class VerifyAndDocsTests(unittest.TestCase):
 
     def test_status_hint_is_a_start_not_progress(self):
         # status cannot tell which chunks were applied, so it must not present one chunk as the next step forever
-        first = next(n for n, e in CATALOG.items() if not e.get('sudo', True))
-        hint = rollout.next_hint(CATALOG, list(CATALOG))
+        first = next(n for n, e in CATALOG.items() if not e.get('sudo', True) and not e.get('secrets', False))
+        hint = rollout.next_hint(CATALOG, list(CATALOG), linux=True)
         self.assertTrue(hint.startswith(f'Start with: make plan CHUNK={first},'), hint)
         self.assertIn('table order', hint)
+        # never a chunk that asks for the key: ssh_client needs a touch on every profile
+        self.assertNotIn('CHUNK=ssh_client', hint)
+        # on a personal Mac, agents asks for nothing, so it may come first; a Linux-only chunk never does
+        mac = rollout.next_hint(CATALOG, ['sys_auditd', 'ssh_client', 'agents'], linux=False, config={'profile': 'personal'})
+        self.assertTrue(mac.startswith('Start with: make plan CHUNK=agents,'), mac)
+
+    def test_status_needs_follow_this_machines_settings(self):
+        def need(rows, name):
+            return next(line for line in rows if f' {name} ' in line).split()[4]
+        personal = {'profile': 'personal'}
+        mac = rollout.status_table(CATALOG, list(CATALOG), linux=False, config=personal)
+        linux = rollout.status_table(CATALOG, list(CATALOG), linux=True, config=personal)
+        self.assertEqual((need(mac, 'agents'), need(linux, 'agents'), need(mac, 'ssh_client')), ('none', 'root', 'key'))
+        work = rollout.status_table(CATALOG, list(CATALOG), linux=False, config={'profile': 'work'})
+        self.assertEqual(need(work, 'agents'), 'key')
 
     def test_every_chunk_has_a_recovery_section(self):
         text = (ROOT / 'docs/rollout-recovery.md').read_text()

@@ -1406,7 +1406,11 @@ class RenderingTests(unittest.TestCase):
                 agy = next(row for row in rows if row['name'] == 'agy')
                 self.assertEqual(agy['args']['timeout'], 60)
                 if profile == 'work':
-                    konflux = next(row for row in rows if row['name'] == 'konflux')
+                    registry = next(row for row in rows if row['name'] == 'registry-redhat')
+                    self.assertEqual(registry['needs'], 'root password and YubiKey touch')  # make containers on Linux
+                self.assertNotIn('needs', ssh)  # a browser login: gh refreshes its scope, no key touch
+                konflux = next((row for row in rows if row['name'] == 'konflux'), None)
+                if profile == 'work':
                     self.assertEqual(konflux['lasts'], 'about 24 hours (cluster OAuth policy); relogin each working day')
                     self.assertEqual(konflux['warn_days'], .25)
                     self.assertEqual(konflux['fix'], 'env -u KUBECONFIG oc login --web --kubeconfig '

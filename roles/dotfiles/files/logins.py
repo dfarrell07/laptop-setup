@@ -546,9 +546,10 @@ def read_entries(path):
                 raise ValueError
             if any(ord(character) < 32 or ord(character) == 127 for character in entry[field]):
                 raise ValueError
-        hint = entry.get('hint', '')
-        if not isinstance(hint, str) or any(ord(character) < 32 or ord(character) == 127 for character in hint):
-            raise ValueError
+        for field in ('hint', 'needs'):
+            value = entry.get(field, '')
+            if not isinstance(value, str) or any(ord(character) < 32 or ord(character) == 127 for character in value):
+                raise ValueError
         if not isinstance(entry.get('args', {}), dict) or not isinstance(entry.get('refreshable'), bool):
             raise ValueError
         for value in (entry.get('warn_days', 5), entry.get('args', {}).get('timeout', 20)):
@@ -678,10 +679,15 @@ def run_fixes(entries, rows, options, directory):
         repaired = True
 
 
+# what a fix asks of the owner, unless the catalog entry says otherwise (owner-todo shows it)
+DEFAULT_NEEDS = 'browser/SSO login'
+
+
 def row_for(entry):
     state, left, detail = check(entry)
     return dict(name=entry['name'], title=entry['title'], state=state, left_seconds=left,
-                fix=entry['fix'], lasts=entry['lasts'], detail=detail)
+                fix=entry['fix'], lasts=entry['lasts'], detail=detail,
+                needs=entry.get('needs', '').strip() or DEFAULT_NEEDS)
 
 
 def report(rows):
