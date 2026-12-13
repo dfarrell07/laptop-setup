@@ -296,7 +296,8 @@ work machine includes `cper`; delegate runs, agent-getty and the other launchers
   the pages still needed, and prints the clicks left with the window to do them in; re-run it until it says ready,
   then it prints the Gmail check (`NOOPEN=1` prints the pages instead of opening them):
   1. Work machine: set `agents_chrome_work_domains: [<your work email domain>]` in `config.yml` (it stays private
-     there) and run `make apply CHUNK=agents NOKEY=1 NOSUDO=1`. Personal machine: nothing to set (`agents_chrome_context`
+     there) and run `make apply CHUNK=agents NOKEY=1 NOSUDO=1`; the key part follows with a plain `make apply CHUNK=agents`, which
+     is yours to run. Personal machine: nothing to set (`agents_chrome_context`
      defaults to `personal` on `profile: personal`).
   2. Run `chrome-agents`. It opens Chrome in the profile named `Agents` (`agents_chrome_profile_name`), so one you
      already made in Chrome's UI is reused if you rename it to that; with none, Chrome creates the directory `Agents`

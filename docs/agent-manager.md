@@ -123,7 +123,8 @@ user can set the variables, fake the parent (`exec -a`), copy the script or reco
 
 ## One-time steps
 
-1. Add `claude/manager` to `agent_getty_pairs` in `config.yml`, then `make apply CHUNK=agents NOKEY=1 NOSUDO=1`.
+1. Add `claude/manager` to `agent_getty_pairs` in `config.yml`, then `make apply CHUNK=agents NOKEY=1 NOSUDO=1`; the key part follows with a plain
+   `make apply CHUNK=agents`, which is yours to run.
 2. Sign the manager home in with the personal claude.ai account (Remote Control needs claude.ai): after
    `make apply CHUNK=dotfiles NOSUDO=1`, `make logins` lists `claude-manager` while it is signed out, and
    `make relogin` signs it in (browser) and restarts the pair. The apply seeds the home past Claude's first-run
