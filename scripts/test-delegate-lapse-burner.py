@@ -47,6 +47,24 @@ def fail_line(why):
     return f'1 {TARGET:<17} FAIL {TARGET}: {why}\n'
 
 
+# The refusal texts are the ones delegate 0.38.5 prints (D = skills/delegate/scripts in claude-skills):
+# `delegate run` refuses on stderr as `delegate: <target> not started: <why>`, exit 1 (D/delegate-cli:1024-1029); the
+# supervisor refuses through `delegate wait` as `FAIL <target>: <text>` (D/delegate-cli:1553-1565).
+BUSY_RUN = f'delegate: {TARGET} not started: busy with another delegated run'  # D/delegate-cli:1024
+BUSY_WAIT = 'busy with another delegated run (run again for another account)'  # D/delegate-cli:1553 and 1565
+WHY_FULL_WINDOW = 'shared lapse: 5h 96% used, keeping 5% left'  # D/budget.py:379: clears when the window rolls over
+WHY_NOT_LAPSING = 'shared lapse: seven_day_sonnet does not lapse and is 70% used'  # D/budget.py:383: a lasting state
+WHY_OPEN = ('shared lapse: seven_day 80% used, resets in 1d 2h: use each 5h window down to 5% left '
+            '[5h left 60%]')  # D/budget.py:385-387: a reading that allows a run
+# outside a lapse every blocked reading is `shared: ...` (D/budget.py:372, 374, 393, 403), then `not started: <why>`
+WHY_SHARED = ['shared: no complete weekly reading', 'shared: a weekly window is about to reset',
+              'shared: owner active (5h 55% used), rolls over in 2h 10m', 'shared: seven_day 80% used > 60% share so far']
+NOT_IN_A_LAPSE = f'delegate: {TARGET} not started: not in a lapse (shared: owner active (5h 55% used))'  # D/delegate-cli:1029
+LOGGED_OUT = f"delegate: {TARGET} can't run here: logged out. Run it elsewhere."  # D/delegate-cli:1032, exit 3
+SPENT = (f'delegate: {TARGET} not started: its quota is spent for the month, so only a cheap model answers; '
+         'an audit needs a better one. Run it elsewhere.')  # D/delegate-cli:1037, exit 3
+OWN_ACCOUNT = f"delegate: {TARGET} is this session's own account: use your built-in subagents"  # D/delegate-cli:1010: die() default, exit 2
+
 FAKE = """#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_LOG"
 case "$1" in
@@ -178,17 +196,13 @@ class BurnerTests(unittest.TestCase):
         self.assertEqual(len(self.env.runs()), 1)
 
     def test_a_refusal_is_logged_once_with_no_global_backoff_and_the_worker_retries(self):
-        why = fail_line('not started: shared lapse: 5h 96% used, keeping 5% left')
+        why = fail_line(f'not started: {WHY_FULL_WINDOW}')
         for name, kwargs in [('wait refusal', dict(FAKE_WAIT_OUT=why, FAKE_WAIT_RC='1')),
-                             ('busy', dict(FAKE_WAIT_OUT=fail_line('busy with another delegated run '
-                                                                          '(run again for another account)'),
-                                          FAKE_WAIT_RC='1')),
-                             ('run refused', dict(FAKE_RUN_RC='1', FAKE_RUN_OUT='',
-                                                  FAKE_RUN_ERR='delegate: claude:personal2 not started: busy with '
-                                                               'another delegated run')),
-                             ('other not started', dict(FAKE_RUN_RC='1', FAKE_RUN_OUT='',
-                                                        FAKE_RUN_ERR=f'delegate: {TARGET} not started: its week is not '
-                                                                     'near the reset'))]:
+                             ('busy', dict(FAKE_WAIT_OUT=fail_line(BUSY_WAIT), FAKE_WAIT_RC='1')),
+                             ('run refused', dict(FAKE_RUN_RC='1', FAKE_RUN_OUT='', FAKE_RUN_ERR=BUSY_RUN)),
+                             ('run refused, full window', dict(FAKE_RUN_RC='1', FAKE_RUN_OUT='',
+                                                               FAKE_RUN_ERR=f'delegate: {TARGET} not started: '
+                                                                            + WHY_FULL_WINDOW))]:
             with self.subTest(name):
                 shutil.rmtree(self.env.state, ignore_errors=True)
                 self.env.calls.unlink(missing_ok=True)
@@ -314,15 +328,60 @@ class BurnerTests(unittest.TestCase):
                 self.assertFalse((self.env.state / 'lapse-burner.next').exists())
 
     def test_a_refused_start_does_not_advance_the_rotation_but_a_started_run_does(self):
-        self.env.run(FAKE_RUN_RC='1', FAKE_RUN_OUT='', FAKE_RUN_ERR='not started: busy')
+        self.env.run(FAKE_RUN_RC='1', FAKE_RUN_OUT='', FAKE_RUN_ERR=BUSY_RUN)
         self.assertEqual(self.env.index(), 0)
-        self.env.run(FAKE_WAIT_OUT=fail_line('not started: shared lapse: keeping 5% left'),
-                     FAKE_WAIT_RC='1')  # wait refused a started run: the prompt counts as tried
+        # the supervisor's refusals come back through wait (D/delegate-cli:1553-1565): the prompt never ran, so it is next again
+        for why in [BUSY_WAIT, f'not started: {WHY_FULL_WINDOW}', f'not started: {WHY_SHARED[0]}']:
+            with self.subTest(why):
+                shutil.rmtree(self.env.state, ignore_errors=True)
+                self.env.run(FAKE_WAIT_OUT=fail_line(why), FAKE_WAIT_RC='1')
+                self.assertEqual(self.env.index(), 0)
+        shutil.rmtree(self.env.state, ignore_errors=True)
+        self.env.run(FAKE_WAIT_OUT=fail_line('exit 1'), FAKE_WAIT_RC='1')  # a run that started and failed counts as tried
         self.assertEqual(self.env.index(), 1)
 
+    def test_lasting_refusals_back_off_an_hour_whatever_delegate_says_outside_a_lapse(self):
+        run_refusals = [('not in a lapse', NOT_IN_A_LAPSE, '1'), ('logged out', LOGGED_OUT, '3'), ('quota spent', SPENT, '3'),
+                        ('own account, die() default', OWN_ACCOUNT, '2'), ('wrapper missing', 'delegate: not found', '127')]
+        run_refusals += [(why, f'delegate: {TARGET} not started: {why}', '1') for why in WHY_SHARED]
+        run_refusals += [('does not lapse', f'delegate: {TARGET} not started: {WHY_NOT_LAPSING}', '1'),
+                         ('not set up', f"delegate: {TARGET} can't run here: not set up. Run it elsewhere.", '3'),
+                         ('an unknown not started', f'delegate: {TARGET} not started: some new reason', '1')]
+        for name, err, rc in run_refusals:
+            with self.subTest(name):
+                shutil.rmtree(self.env.state, ignore_errors=True)
+                self.env.calls.unlink(missing_ok=True)
+                before = time.time()
+                result = self.env.run(FAKE_RUN_RC=rc, FAKE_RUN_OUT='', FAKE_RUN_ERR=err, LAPSE_BURNER_MAX_RUNS='5')
+                self.assertEqual((result.returncode, result.stdout + result.stderr), (0, ''))
+                self.assertAlmostEqual(self.env.next_at() - before, 60 * 60, delta=30)
+                self.assertEqual(len(self.env.runs()), 1)  # no second read of the owner's account
+                (line,) = self.env.read('lapse-burner.log').splitlines()
+                self.assertIn(err.split('delegate: ', 1)[-1][:25], line)
+        # the same refusals when the supervisor reports them through wait (`FAIL <target>: ...`)
+        wait_refusals = [f'not started: {NOT_IN_A_LAPSE.split("not started: ")[1]}', f'not started: {WHY_NOT_LAPSING}',
+                         f'not started: {WHY_SHARED[2]}']
+        for why in wait_refusals:
+            with self.subTest('wait: ' + why):
+                shutil.rmtree(self.env.state, ignore_errors=True)
+                self.env.calls.unlink(missing_ok=True)
+                before = time.time()
+                self.env.run(FAKE_WAIT_OUT=fail_line(why), FAKE_WAIT_RC='1', LAPSE_BURNER_MAX_RUNS='5')
+                self.assertAlmostEqual(self.env.next_at() - before, 60 * 60, delta=30)
+                self.assertEqual(len(self.env.runs()), 1)
+                self.assertEqual(self.env.index(), 0)
+
+    def test_only_busy_failures_and_a_full_window_retry_without_a_backoff(self):
+        module = self.load_module()
+        for text in [BUSY_RUN, BUSY_WAIT, 'exit 1', '', 'no answer, only a question (/r/1.md)']:
+            self.assertIn(module.classify(text), (module.BUSY, module.RETRY), text)
+        self.assertEqual(module.classify(BUSY_RUN), module.BUSY)
+        self.assertEqual(module.classify(BUSY_WAIT), module.BUSY)
+        self.assertEqual(module.classify(f'not started: {WHY_FULL_WINDOW}'), module.LAPSE)
+        self.assertEqual(module.classify(f'not started: {WHY_OPEN}'), module.LAPSE)
+
     def test_other_failures_are_logged_and_exit_zero(self):
-        cases = [('run exit 3', dict(FAKE_RUN_RC='3', FAKE_RUN_OUT='', FAKE_RUN_ERR='no usable target')),
-                 ('no run dir', dict(FAKE_RUN_OUT='')),
+        cases = [('no run dir', dict(FAKE_RUN_OUT='')),
                  ('dir missing', dict(FAKE_RUN_OUT='/nonexistent/run\n')),
                  ('wait failed', dict(FAKE_WAIT_OUT=fail_line('exit 1'), FAKE_WAIT_RC='1')),
                  ('still running', dict(FAKE_WAIT_OUT='still running: delegate wait x\n', FAKE_WAIT_RC='124')),
@@ -645,8 +704,9 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(module.classify('not started: not in a lapse (x)'), module.STOP)
         self.assertEqual(module.classify('delegate: error: unrecognized arguments: --lapse-only', 2), module.STOP)
         self.assertEqual(module.classify('not started: shared lapse: 5h 96% used, keeping 5% left'), module.LAPSE)
-        for text in ['busy with another delegated run', 'not started: other', 'exit 1', '']:
+        for text in ['exit 1', '']:
             self.assertEqual(module.classify(text), module.RETRY, text)
+        self.assertEqual(module.classify('not started: other'), module.STOP)  # an unknown refusal is not read again at once
 
 
 class PromptTests(unittest.TestCase):

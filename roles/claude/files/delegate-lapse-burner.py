@@ -20,10 +20,13 @@ interval only restarts workers that died.
    0.38.3 or later) makes delegate start only when a fresh reading of the account says `shared lapse`; otherwise it exits
    1 with `not started: not in a lapse (...)`. The script never runs without the flag. delegate 0.38.5 lets up to three
    such runs go at once; before that the extra workers get "busy".
-4. Failures: busy, any other refusal and any failure make the worker sleep 60 to 120 seconds (random) and retry, with no
-   global backoff. A `shared lapse` refusal with a reason (a full 5-hour window) waits 5 minutes. `not started: not in a
-   lapse` and a usage error (a delegate too old to know --lapse-only) end all workers and write a 60-minute backoff
-   (lapse-burner.next). The process ends after 6 hours so a fresh start reads everything again.
+4. Failures, by the texts delegate prints (see classify): every lasting refusal (`not started: not in a lapse`,
+   `not started: shared: ...`, logged out, not set up, `does not lapse`, exit 2, 3 or 127, any other `not started:`) ends
+   all workers and writes a 60-minute backoff (lapse-burner.next), so another person's account is not read again at
+   once. `shared lapse ... keeping N% left` (a full 5-hour window) waits 5 minutes. Busy and a failed run or wait sleep
+   60 to 120 seconds (random) and retry, with no global backoff. A start refused through `delegate wait` gives its
+   prompt back like one refused by `delegate run`. The process ends after 6 hours so a fresh start reads everything
+   again.
 5. lapse-burner.log gets one line per refusal or failure, at most one per worker per 10 minutes for the same reason; a
    finished review stays in delegate's run dir and one line `DATE | prompt | result path` goes to
    lapse-burner-results.log.
@@ -52,11 +55,15 @@ import time
 TARGET = 'claude:personal2'
 DEFAULT_WORKERS = 1  # the role's claude_lapse_burner_workers sets it; more than one needs delegate 0.38.5
 MAX_WORKERS = 3
-RETRY_SECONDS = (60, 120)  # busy, any other refusal, any failure
+RETRY_SECONDS = (60, 120)  # busy, and a run or wait failure
 LAPSE_WAIT_SECONDS = 5 * 60  # a shared lapse with a reason, such as a full 5-hour window
-LONG_BACKOFF_SECONDS = 60 * 60  # not in a lapse, or a delegate too old for --lapse-only: all workers stop
+LONG_BACKOFF_SECONDS = 60 * 60  # a lasting refusal (see classify): all workers stop
 MAX_LIFETIME = 6 * 60 * 60  # one process lifetime; a later start reads everything again
 LOG_QUIET_SECONDS = 10 * 60  # one log line per worker and reason in this time
+STOP_CODES = (2, 3, 127)  # delegate's die() default and usage errors, its exit-3 refusals, a wrapper that is not there
+# delegate-cli:1028 `not started: not in a lapse (...)`; budget.py:383 `shared lapse: X does not lapse and is N% used`;
+# budget.py:372-403 `shared: ...` after `not started: `; delegate-cli:1032 `can't run here: logged out` or `not set up`
+STOP_TEXT = re.compile(r'not in a lapse|does not lapse|not started: shared:|logged out|not set up', re.I)
 USAGE_ERROR = re.compile(r'usage:|unrecognized arguments|unknown (option|argument)|invalid choice', re.I)
 RUN_TIMEOUT = 120  # `delegate run` starts in the background and prints the run directory at once
 WAIT_SECONDS = 35 * 60  # delegate caps a run at 30 minutes
@@ -66,7 +73,7 @@ MAX_LINE = 400
 CHECKOUTS = ('laptop-setup', 'claude-skills')  # ~/src/dfarrell07/<name>, as the prompts name them
 REFRESH_SECONDS = 60 * 60
 FETCH_TIMEOUT = 120
-STOP, LAPSE, RETRY, OK = 'stop', 'lapse', 'retry', 'ok'
+STOP, LAPSE, BUSY, RETRY, OK = 'stop', 'lapse', 'busy', 'retry', 'ok'
 LOG_LOCK = threading.Lock()
 
 
@@ -155,15 +162,23 @@ def note(state, text):
 
 
 def classify(text, rc=None):
-    """What to do after a failure with this text: STOP (not in a lapse, or a delegate too old to know --lapse-only: back
-    off an hour), LAPSE (a `shared lapse` reason such as a nearly full 5-hour window: wait 5 minutes) or RETRY (busy, any
-    other `not started:`, any other failure: wait 60 to 120 seconds)."""
-    if 'not in a lapse' in text or rc == 2 or USAGE_ERROR.search(text):
+    """What to do after a failure with this text, by what delegate prints (skills/delegate/scripts, delegate-cli and
+    budget.py; the tests quote each line):
+    STOP: a lasting refusal; back off an hour and end every worker. Outside a lapse every blocked reading is
+      `not started: shared: ...`, a verdict `logged out` or `not set up`, or exit 3; also `not in a lapse (...)`,
+      `shared lapse: <model week> does not lapse and is N% used`, a delegate too old to know --lapse-only or another
+      of its `die()` refusals (exit 2), a missing delegate wrapper (exit 127) and any other `not started:`.
+    BUSY: `busy with another delegated run`: the workers share one nap.
+    LAPSE: `shared lapse: ... keeping N% left` (a full 5-hour window, which clears by itself): wait 5 minutes.
+    RETRY: a run or wait failure: wait 60 to 120 seconds."""
+    if rc in STOP_CODES or USAGE_ERROR.search(text) or STOP_TEXT.search(text):
         return STOP
     if 'busy with another' in text:
-        return RETRY
+        return BUSY
     if 'shared lapse' in text:
         return LAPSE
+    if 'not started:' in text:
+        return STOP
     return RETRY
 
 
@@ -352,7 +367,9 @@ class Burner:
                 failure = line.strip()
         if failure or not result or rc != 0:
             reason = failure or err or out or 'rc=%s' % rc
-            return self.failed(worker, 'run %s %s' % (name, one_line(reason)), str(reason))
+            if 'busy with another' in str(reason) or 'not started:' in str(reason):
+                self.unclaim(index)  # the supervisor refused the start (delegate-cli:1553-1565): the prompt never ran
+            return self.failed(worker, 'run %s %s' % (name, one_line(reason)), str(reason), rc)
         append(os.path.join(self.state, 'lapse-burner-results.log'), '%s | %s | %s' % (stamp(), name, result))
         return OK
 
