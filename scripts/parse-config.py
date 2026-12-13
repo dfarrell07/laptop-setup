@@ -725,7 +725,7 @@ def _differs_from_head(root, git, head_blobs):
 
 def _empty_galaxy_token(root, name):
     """galaxy_token as an empty regular file: ansible-galaxy creates one (mode 600) in ANSIBLE_HOME when that is the checkout, as
-    ansible-lint and Molecule keep it. Ansible never loads it, but one with content is a token that does not belong here."""
+    ansible-lint and Molecule keep it. ansible-playbook never loads it, but one with content is a token that does not belong here."""
     if name != 'galaxy_token':
         return False
     try:
