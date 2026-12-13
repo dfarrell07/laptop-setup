@@ -55,6 +55,9 @@ BUSY_RUN = f'delegate: {TARGET} not started: busy with another delegated run'  #
 BUSY_WAIT = 'busy with another delegated run (run again for another account)'  # D/delegate-cli:1553 and 1565
 WHY_FULL_WINDOW = 'shared lapse: 5h 96% used, keeping 5% left'  # D/budget.py:379: clears when the window rolls over
 WHY_NOT_LAPSING = 'shared lapse: seven_day_sonnet does not lapse and is 70% used'  # D/budget.py:383: a lasting state
+# delegate 0.39.0 cuts a lapse run to the room the 5h window has above the owner's margin and refuses a start with less than
+# LAPSE_MIN_RUN (6) minutes, through `delegate wait`: a window too full for a run, which refills (a wait, not a STOP)
+WHY_ROOM = "not started: the 5h window has room for 3 min above the owner's margin, a run needs 6"  # D/delegate-cli:1643
 WHY_OPEN = ('shared lapse: seven_day 80% used, resets in 1d 2h: use each 5h window down to 5% left '
             '[5h left 60%]')  # D/budget.py:385-387: a reading that allows a run
 # outside a lapse every blocked reading is `shared: ...` (D/budget.py:372, 374, 393, 403), then `not started: <why>`
@@ -218,6 +221,7 @@ class BurnerTests(unittest.TestCase):
         why = fail_line(f'not started: {WHY_FULL_WINDOW}')
         for name, kwargs in [('wait refusal', dict(FAKE_WAIT_OUT=why, FAKE_WAIT_RC='1')),
                              ('busy', dict(FAKE_WAIT_OUT=fail_line(BUSY_WAIT), FAKE_WAIT_RC='1')),
+                             ('wait refusal, no room in the window', dict(FAKE_WAIT_OUT=fail_line(WHY_ROOM), FAKE_WAIT_RC='1')),
                              ('run refused', dict(FAKE_RUN_RC='1', FAKE_RUN_OUT='', FAKE_RUN_ERR=BUSY_RUN)),
                              ('run refused, full window', dict(FAKE_RUN_RC='1', FAKE_RUN_OUT='',
                                                                FAKE_RUN_ERR=f'delegate: {TARGET} not started: '
@@ -350,7 +354,7 @@ class BurnerTests(unittest.TestCase):
         self.env.run(FAKE_RUN_RC='1', FAKE_RUN_OUT='', FAKE_RUN_ERR=BUSY_RUN)
         self.assertEqual(self.env.index(), 0)
         # the supervisor's refusals come back through wait (D/delegate-cli:1553-1565): the prompt never ran, so it is next again
-        for why in [BUSY_WAIT, f'not started: {WHY_FULL_WINDOW}', f'not started: {WHY_SHARED[0]}']:
+        for why in [BUSY_WAIT, f'not started: {WHY_FULL_WINDOW}', f'not started: {WHY_SHARED[0]}', WHY_ROOM]:
             with self.subTest(why):
                 shutil.rmtree(self.env.state, ignore_errors=True)
                 self.env.run(FAKE_WAIT_OUT=fail_line(why), FAKE_WAIT_RC='1')
@@ -447,6 +451,15 @@ class BurnerTests(unittest.TestCase):
         self.assertEqual(module.classify(BUSY_WAIT), module.BUSY)
         self.assertEqual(module.classify(f'not started: {WHY_FULL_WINDOW}'), module.LAPSE)
         self.assertEqual(module.classify(f'not started: {WHY_OPEN}'), module.LAPSE)
+        self.assertEqual(module.classify(WHY_ROOM), module.LAPSE)  # before the generic `not started:` STOP
+        self.assertEqual(module.classify(f'FAIL {TARGET}: {WHY_ROOM}', 1), module.LAPSE)
+        self.assertEqual(module.classify('not started: some new reason'), module.STOP)
+
+    def test_a_window_without_room_for_a_run_never_backs_off_however_often_it_repeats(self):
+        self.env.run(FAKE_WAIT_OUT=fail_line(WHY_ROOM), FAKE_WAIT_RC='1', LAPSE_BURNER_MAX_RUNS='6')
+        self.assertEqual(len(self.env.runs()), 6)  # past the three-failures-in-a-row backoff
+        self.assertFalse((self.env.state / 'lapse-burner.next').exists())
+        self.assertEqual(self.env.index(), 0)  # none of them ran: the prompt is still next
 
     def test_other_failures_are_logged_and_exit_zero(self):
         cases = [('no run dir', dict(FAKE_RUN_OUT='')),
@@ -902,7 +915,7 @@ class WorkerTests(unittest.TestCase):
 
 
 class PromptTests(unittest.TestCase):
-    def test_at_least_thirty_self_contained_read_only_prompts_that_fit_the_30_minute_kill(self):
+    def test_at_least_thirty_self_contained_read_only_prompts_that_fit_the_cut_lapse_run(self):
         files = sorted(PROMPTS.glob('*.txt'))
         self.assertGreaterEqual(len(files), 30)
         for path in files:
@@ -910,9 +923,9 @@ class PromptTests(unittest.TestCase):
             with self.subTest(path.name):
                 self.assertTrue(text.startswith(HEADER + '\n'))
                 self.assertIn('Target:', text)
-                self.assertIn('Budget: about 25 minutes', text)  # delegate kills a lapse run at 1800 s (delegate.sh:93)
-                self.assertIn('a killed run returns nothing: finish by 25', text)  # D/delegate.sh:7, 160, 352: no output survives
-                self.assertIn('10 to 25', text)
+                self.assertIn('Budget: about 12 minutes', text)  # delegate 0.39.0 cuts a lapse run to the 5h room (6 to 15 min)
+                self.assertIn('a cut run returns nothing: finish by 12', text)  # D/delegate.sh:7, 160, 352: no output survives
+                self.assertIn('6 to 12', text)
                 self.assertIn('file:line', text)
                 self.assertIn('how you verified it', text)
                 self.assertIn('Read only: change nothing', text)

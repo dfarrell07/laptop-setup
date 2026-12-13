@@ -272,7 +272,10 @@ the process runs, so the interval only restarts workers that died.
   own refusals), exit 127 (the `delegate` wrapper is missing) and any other `not started:`, so a read of the account
   that fails once, even for a transient reason, also costs an hour. A started run that fails for a lasting local reason
   (`local install fault`, `claude is not installed`, `quota is spent`, `unsupported:`) ends the burner the same way. A
-  `shared lapse` refusal that clears by itself (a full 5-hour window, "keeping 5% left"): the worker waits 5 minutes.
+  `shared lapse` refusal that clears by itself (a full 5-hour window, "keeping 5% left") and delegate 0.39.0's `not
+  started: the 5h window has room for N min above the owner's margin, a run needs 6` (it cuts each lapse run to the room
+  the window has above the owner's 5% margin, less what other runs may still spend, at about 1.6% of the window per
+  minute): the worker waits 5 minutes.
   `busy with another delegated run` and a failure of a run or its wait (a started run that failed, a `delegate run` that
   cannot start or times out) retry after 60 to 120 seconds (random), with no backoff until the third such failure in a
   row with no finished review between (counted over all workers): then the burner backs off an hour too. After a busy
@@ -289,7 +292,8 @@ the process runs, so the interval only restarts workers that died.
   never runs without it; an older delegate fails with a usage error, which is logged and backs off an hour. The run directory
   is the first line `delegate run` prints. F is the next of the `*.txt` files in `~/.local/share/delegate-lapse-prompts/`
   (`roles/claude/files/lapse-prompts/`: self-contained read-only audits of laptop-setup and claude-skills, each aimed at
-  10 to 25 minutes of Opus within a 25-minute budget, since delegate kills a lapse run at 30); it wraps, and a refusal does not advance it.
+  6 to 12 minutes of Opus within a 12-minute budget, since delegate 0.39.0 cuts a lapse run to the room the 5-hour
+  window has and a cut run returns nothing); it wraps, and a refusal does not advance it.
   Before a run, at most hourly, the burner fetches `origin/main` of the two checkouts under `~/src/dfarrell07/` over public HTTPS with
   git's config off (the run's sandbox cannot fetch, so a stale checkout would be reviewed as current; a failed fetch is
   ignored).

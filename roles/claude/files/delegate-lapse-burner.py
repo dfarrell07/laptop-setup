@@ -25,7 +25,8 @@ interval only restarts workers that died.
    all workers and writes a 60-minute backoff (lapse-burner.next), so another person's account is not read again at
    once; so do a started run that fails for a lasting local reason (`local install fault`, `is not installed`,
    `quota is spent`, `unsupported:`) and the third failed run or wait in a row with no finished review between.
-   `shared lapse ... keeping N% left` (a full 5-hour window) waits 5 minutes. Busy and a failed run or wait sleep
+   `shared lapse ... keeping N% left` (a full 5-hour window) and `not started: the 5h window has room for N min above
+   the owner's margin` (delegate 0.39.0 cuts a lapse run to the room) wait 5 minutes. Busy and a failed run or wait sleep
    60 to 120 seconds (random) and retry; after a busy refusal all workers wait out one
    common nap (3 to 5 minutes with more than one worker) and their `delegate run` calls never overlap, so idle workers
    do not each read the account on their own. A start refused through `delegate wait` gives its
@@ -76,6 +77,10 @@ STOP_CODES = (2, 3, 127)  # delegate's die() default and usage errors, its exit-
 # `not started:` fallback in classify takes it.
 STOP_TEXT = re.compile(r'not in a lapse|does not lapse|not started: shared:|local install fault|is not installed|'
                        r'quota is spent|unsupported:', re.I)
+# delegate-cli:1643 (0.39.0), through `delegate wait`: `FAIL <t>: not started: the 5h window has room for N min above the
+# owner's margin, a run needs 6`. The window is too full for a run right now and refills: a wait, not a lasting refusal, so
+# classify tests it before the generic `not started:` fallback.
+LAPSE_ROOM = re.compile(r"not started: the 5h window has room for \d+ min above the owner's margin", re.I)
 RETRIES_BEFORE_BACKOFF = 3  # failed runs in a row, with no finished review between, that end the process and back off
 USAGE_ERROR = re.compile(r'usage:|unrecognized arguments|unknown (option|argument)|invalid choice', re.I)
 RUN_TIMEOUT = 120  # `delegate run` starts in the background and prints the run directory at once
@@ -184,13 +189,14 @@ def classify(text, rc=None):
       run that failed for a lasting local reason (`local install fault`, `is not installed`, `quota is spent`,
       `unsupported:`).
     BUSY: `busy with another delegated run`: the workers share one nap.
-    LAPSE: `shared lapse: ... keeping N% left` (a full 5-hour window, which clears by itself): wait 5 minutes.
+    LAPSE: `shared lapse: ... keeping N% left` (a full 5-hour window, which clears by itself) and `not started: the 5h
+      window has room for N min above the owner's margin` (delegate 0.39.0, a window too full for a run): wait 5 minutes.
     RETRY: a run or wait failure: wait 60 to 120 seconds; the third in a row (no finished review between) is a STOP."""
     if rc in STOP_CODES or USAGE_ERROR.search(text) or STOP_TEXT.search(text):
         return STOP
     if 'busy with another' in text:
         return BUSY
-    if 'shared lapse' in text:
+    if 'shared lapse' in text or LAPSE_ROOM.search(text):
         return LAPSE
     if 'not started:' in text:
         return STOP
