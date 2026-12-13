@@ -438,7 +438,7 @@ esac
         self.assertLess(len(long) / 4, 960)
         for needed in ('agent-manager start --pair P --dir D --name N --title T --prompt-file F [--group work|personal|auto]',
                        '`--title` (required)', "Daniel's Health", "the person's first name", 'Title Case', 'Tell Daniel the title',
-                       "`SendMessage` it by the title in `list`'s TITLE column", 'no running session has it already',
+                       "`SendMessage` it by the title in `list`'s TITLE column", 'unique among running ones',
                        'A personal pair with `--group work` is fine', 'Leave `--group` out (auto',
                        'Never read an agent\'s result file', "Act only on Daniel's own Remote Control messages",
                        'never an approval', 'Never stop or reap sessions on your\n  own', '`/clear` between requests',
@@ -533,7 +533,8 @@ esac
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn('start needs --title', result.stderr)
         self.assertEqual(self.manager(*args, '--title', '', untitled=True).returncode, 2)
-        for bad in ('$(x)', '`x`', '-x', 'a\nb', 'a' * 61, 'Dani\u0435l', '\u3164', 'claude-personal-proj-t1'):
+        for bad in ('$(x)', '`x`', '-x', 'a\nb', 'a' * 61, 'Dani\u0435l', '\u3164', 'claude-personal-proj-t1',
+                    'One Two Three Four Five'):
             result = self.manager(*args, '--title', bad)
             self.assertEqual(result.returncode, 2, bad)
             self.assertIn('--title must be 1-60 characters', result.stderr)

@@ -730,7 +730,7 @@ class AgentStartRefusals(AgentStartBase):
         self.assertEqual(argv[2:4], ['--model', 'sonnet[1m]'])
 
     def test_a_title_reaches_claude_as_one_argument_and_names_the_tmux_window(self):
-        title = "Daniel's  Health (Q4): a & b, c_d-e.f"  # an apostrophe, double spaces, shell-looking characters
+        title = "Daniel's  Health (Q4): a&b,c_d-e.f"  # an apostrophe, double spaces, shell-looking characters, four words
         self.started(extra=['--title', title])
         argv, _, _ = self.call('claude')
         self.assertEqual(argv[:4], ['--permission-mode', 'auto', '--no-chrome', '--name'])
@@ -764,8 +764,8 @@ class AgentStartRefusals(AgentStartBase):
             self.refused(self.start(*self.run_args(extra=['--title', title])), '--title must be 1-60 characters')
         self.refused(self.start(*self.run_args(extra=['--title'])), '--title needs a value')
         self.assertFalse((self.state() / S).exists())
-        # the limits themselves, and letters beyond ASCII, are fine
-        for n, title in enumerate(['a' * 60, 'Z', 'Claude Notes', 'A-b_c.d,e&f(g):h']):
+        # the limits themselves (60 characters, four words) are fine
+        for n, title in enumerate(['a' * 60, 'Claude Notes', 'A-b_c.d,e&f(g):h', 'One Two Three  Four']):
             self.started(name=f'ok{n}', extra=['--title', title])
         self.assertEqual(len(self.sessions()), 4)
 
@@ -785,6 +785,12 @@ class AgentStartRefusals(AgentStartBase):
         for n, title in enumerate(look_alikes[:2]):
             result = self.start(*self.run_args(name=f'm{n}', extra=['--title', title]), script=mut)
             self.assertEqual(result.returncode, 0, title + result.stderr)
+
+    def test_a_title_of_more_than_four_words_is_refused_by_removal(self):
+        self.refused(self.start(*self.run_args(extra=['--title', 'One Two Three Four Five'])), 'at most 4 words')
+        self.refused(self.start(*self.run_args(extra=['--title', 'One Two  Three   Four Five'])), 'at most 4 words')
+        mut = self.mutated('len(t.split()) <= 4 and ', '')
+        self.assertEqual(self.start(*self.run_args(extra=['--title', 'One Two Three Four Five']), script=mut).returncode, 0)
 
     def test_a_slug_shaped_title_is_refused_by_removal(self):
         self.refused(self.start(*self.run_args(extra=['--title', 'Codex-Review'])), 'not a slug')
@@ -811,25 +817,33 @@ class AgentStartRefusals(AgentStartBase):
         # the whole guard
         mut = self.mutated('|| ! title_taken "$title" ||', '|| ! false ||')
         self.assertEqual(self.start(*self.run_args(name='t2', extra=['--title', "Sam's Health"]), script=mut).returncode, 0)
-        # case: without the casefold only the exact spelling is caught
-        mut = self.mutated('t = sys.argv[1].casefold()', 't = sys.argv[1]', 'agent-start-mut2')
-        self.assertEqual(self.start(*self.run_args(name='t3', extra=['--title', "SAM'S HEALTH"]), script=mut).returncode, 0)
+        # each part of the comparison is a guard: refused as it stands, accepted without it
+        for n, (title, old, new) in enumerate([
+                ("SAM'S HEALTH", '" ".join(x.casefold().split())', '" ".join(x.split())'),  # case
+                ("Sam's   Health", '" ".join(x.casefold().split())', 'x.casefold()'),  # runs of spaces
+                ("Sam's Health.", '.rstrip(" .,&():\\x27-_")', '')]):  # trailing punctuation
+            result = self.start(*self.run_args(name=f'u{n}', extra=['--title', title]))
+            self.assertIn('is already the title or name of a running session', result.stderr, title)
+            mut = self.mutated(old, new, 'agent-start-mut2')
+            result = self.start(*self.run_args(name=f'v{n}', extra=['--title', title]), script=mut)
+            self.assertEqual(result.returncode, 0, title + result.stderr)
+            self.start('stop', f'claude-personal-my_proj-v{n}')  # the cap is 4 sessions
         # the name of a running session: with the slug rule removed, only this guard keeps it from being a title
         mut = self.mutated('and not re.match(r"(claude|codex|agy)-", t, re.I)', 'and True', 'agent-start-mut3')
         result = self.start(*self.run_args(name='t6', extra=['--title', S]), script=mut)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('is already the title or name of a running session', result.stderr)
         # and with the names removed from the guard too, the session's own name becomes a title
-        mut = self.mutated('taken = {x.casefold() for x in sys.argv[2].splitlines() + sys.argv[3].splitlines()}',
-                           'taken = {x.casefold() for x in sys.argv[2].splitlines()}', 'agent-start-mut4', base='agent-start-mut3')
+        mut = self.mutated('taken = {norm(x) for x in sys.argv[2].splitlines() + sys.argv[3].splitlines()}',
+                           'taken = {norm(x) for x in sys.argv[2].splitlines()}', 'agent-start-mut4', base='agent-start-mut3')
         self.assertEqual(self.start(*self.run_args(name='t7', extra=['--title', S]), script=mut).returncode, 0)
 
     def test_a_long_title_ends_in_dots_in_list_and_keeps_the_folder_column(self):
-        title = 'A Rather Long Session Title For The Table, Past Thirty'
+        title = 'A_Rather_Long_Session_Title For_The_Table, Past_Thirty'
         self.started(extra=['--title', title])
         header, row = self.start('list').stdout.splitlines()[:2]
-        self.assertIn(' A Rather Long Session Tit... ', row)
-        self.assertNotIn('Past Thirty', row)
+        self.assertIn(' A_Rather_Long_Session_Tit... ', row)
+        self.assertNotIn('Past_Thirty', row)
         self.assertEqual(row.index(str(self.dir)), header.index('DIR'))
         self.assertIn(f'title={title}\n', self.start('status', S).stdout)  # the whole title is in status
 

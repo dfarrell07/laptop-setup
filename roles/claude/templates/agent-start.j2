@@ -95,8 +95,8 @@ run      start the harness in detached tmux in D with the prompt file's text as 
          --title     the session's readable name, such as "Daniel's Health": at most 4 words, 1-60 characters, ASCII
                      letters, digits, space and ' - _ . , & ( ) : only, with at least one letter or digit, not
                      starting with - or a space and not ending in a space, never a slug (claude-, codex-, agy-). It
-                     must differ (any case) from every running session's title and name: the manager addresses
-                     a session by its title. Claude shows it (/resume, Remote Control); every pair's tmux window
+                     must differ (ignoring case, extra spaces and trailing punctuation) from every running session's
+                     title and name: the manager addresses a session by its title. Claude shows it (/resume, Remote Control); every pair's tmux window
                      carries it. S stays the name every other command takes
          --group     the data class, exported as AGENT_DATA_GROUP (delegate picks targets by it). auto and
                      personal ask delegate group --strict --dir D: personal is refused unless it answers
@@ -618,7 +618,7 @@ write_meta() {
 	digest "$sdir" > "$sdir/meta.sum"
 }
 
-# Whether $1 is a session title: 1-60 characters, ASCII letters, digits, space and ' - _ . , & ( ) :, with a letter or digit,
+# Whether $1 is a session title: at most 4 words, 1-60 characters, ASCII letters, digits, space and ' - _ . , & ( ) :, with a letter or digit,
 # not starting with - and not starting or ending with a space, and not slug-shaped. ASCII only: no look-alike letters, blank
 # fillers or combining marks. A title is data: it goes to the harness and tmux as one argument
 valid_title() {
@@ -627,20 +627,23 @@ valid_title() {
 	"$py" -I -c '
 import re, sys
 t = sys.argv[1]
-ok = t.isascii() and 1 <= len(t) <= 60 and t[0] not in "- " and t[-1] != " " and any(c.isalnum() for c in t)
+ok = t.isascii() and 1 <= len(t) <= 60 and len(t.split()) <= 4 and t[0] not in "- " and t[-1] != " " and any(c.isalnum() for c in t)
 ok = ok and all(c.isalnum() or c in " \x27-_.,&():" for c in t) and not re.match(r"(claude|codex|agy)-", t, re.I)
 sys.exit(0 if ok else 1)' "$1"
 }
 
-# Whether $1 is the title (any case) of a running session or the name of one: the manager addresses a session by its title
+# Whether $1 is the title of a running session or the name of one, ignoring case, runs of spaces and trailing punctuation
+# (the manager addresses a session by its title). Look-alikes such as I/l/1 and O/0 are not caught
 title_taken() {
 	local py s titles=''
 	py=$(trust_py) && [ -n "$py" ] || die "python3 is not installed"
 	for s in $LIVE; do titles="$titles$(meta_get "$STATE/$s" title 2>/dev/null)"$'\n'; done
 	"$py" -I -c '
 import sys
-t = sys.argv[1].casefold()
-taken = {x.casefold() for x in sys.argv[2].splitlines() + sys.argv[3].splitlines()}
+def norm(x):
+    return " ".join(x.casefold().split()).rstrip(" .,&():\x27-_")
+t = norm(sys.argv[1])
+taken = {norm(x) for x in sys.argv[2].splitlines() + sys.argv[3].splitlines()}
 sys.exit(0 if t in taken else 1)' "$1" "$titles" "$LIVE"
 }
 
@@ -685,7 +688,7 @@ run() {
 	case $name in *[!A-Za-z0-9_-]* | '') die "--name may hold only letters, digits, _ and -" 2 ;; esac
 	[ ${#name} -le 40 ] || die "--name is longer than 40 characters" 2
 	case $report in *[!A-Za-z0-9._:@/-]*) die "--report-to has characters a session address does not" 2 ;; esac
-	[ -z "$have_title" ] || valid_title "$title" || die "--title must be 1-60 characters: ASCII letters, digits, spaces and ' - _ . , & ( ) :, with a letter or digit, not starting with - or a space, not ending in a space, not a slug (claude-, codex-, agy-)" 2
+	[ -z "$have_title" ] || valid_title "$title" || die "--title must be 1-60 characters and at most 4 words: ASCII letters, digits, spaces and ' - _ . , & ( ) :, with a letter or digit, not starting with - or a space, not ending in a space, not a slug (claude-, codex-, agy-)" 2
 	if [ -n "$model" ]; then
 		case $pair in claude/*) ;; *) die "--model is for claude pairs" 2 ;; esac
 		case $model in *[!]A-Za-z0-9._@:[-]* | -*) die "--model may hold only letters, digits and . _ @ : [ ] -" 2 ;; esac
