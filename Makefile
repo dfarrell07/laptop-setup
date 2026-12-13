@@ -105,7 +105,7 @@ override OWNER_LEFT = owner_left() { [ -t 1 ] && [ -z "$$LAPTOP_SETUP_QUIET" ] |
 # Give the stamp the same selectors the wrapper received. Always return the wrapper's exit code.
 override RUN_AND_STAMP = run_and_stamp() { $(GUARD_APPLY) --target $@ --wrapper-args "$$@"; \
     [ $$? -ne 3 ] || return 125; $(VERIFY_AND_RUN) "$$@"; rc=$$?; \
-    if [ $$rc -ne 125 ] && $(STAMP_STATE) stamp --target $@ --exit-code $$rc --wrapper-args "$$@"; then $(OWNER_LEFT); fi; \
+    if [ $$rc -ne 125 ] && { $(STAMP_STATE) stamp --target $@ --exit-code $$rc --wrapper-args "$$@"; }; then $(OWNER_LEFT); fi; \
     return $$rc; }; run_and_stamp
 
 # Prevent ANSIBLE_COLLECTIONS_PATH injection (CWE-426) — guard against untrusted collections search path. REQUIRED: block environment variable override.
@@ -560,7 +560,7 @@ apply: guard-not-root .venv
 	@args=$$(.venv/bin/python3 -I scripts/rollout.py chunk-args $(if $(filter 1,$(NOSUDO)),--no-sudo) $(if $(filter 1,$(NOKEY)),--no-key) "$$CHUNK") || exit 2; \
 	  $(GUARD_APPLY) --target apply "$$CHUNK" --wrapper-args $$args; [ $$? -ne 3 ] || exit 125; \
 	  $(VERIFY_AND_RUN) ansible-playbook site.yml $$args; rc=$$?; \
-	  stamped=0; if [ $$rc -ne 125 ] && $(STAMP_STATE) stamp --target apply --exit-code $$rc "$$CHUNK" --wrapper-args $$args; then stamped=1; fi; \
+	  stamped=0; if [ $$rc -ne 125 ] && { $(STAMP_STATE) stamp --target apply --exit-code $$rc "$$CHUNK" --wrapper-args $$args; }; then stamped=1; fi; \
 	  if [ $$rc -eq 0 ]; then .venv/bin/python3 -I scripts/rollout.py next-step "$$CHUNK"; fi; \
 	  if [ $$stamped -eq 1 ]; then $(OWNER_LEFT); fi; exit $$rc
 
