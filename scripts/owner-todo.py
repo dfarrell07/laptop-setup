@@ -367,16 +367,20 @@ def order_items(items, catalog, unknown=()):
     ordered = sorted(items, key=rank)
     listed = {i['name'] for i in ordered}
     # A prerequisite prints above what waits on it: a stable topological order, the rank order breaking ties. A cycle keeps the rank order.
-    needs = [({n for n in item.get('after', []) if n in listed}
-              | {o['name'] for o in ordered if o['kind'] == 'action' and o.get('before') == item['name']}) - {item['name']}
+    before_of = {}  # item name -> the actions that name it in `before`
+    for o in ordered:
+        if o['kind'] == 'action' and o.get('before'):
+            before_of.setdefault(o['before'], set()).add(o['name'])
+    needs = [({n for n in item.get('after', []) if n in listed} | before_of.get(item['name'], set())) - {item['name']}
              for item in ordered]
-    placed, done = [], set()
+    placed, in_order, done = [], set(), set()  # indices in order, the same as a set, and the names placed
     while len(placed) < len(ordered):
-        ready = next((n for n, item in enumerate(ordered) if n not in placed and needs[n] <= done), None)
-        if ready is None:
-            placed = list(range(len(ordered)))
+        ready = next((n for n in range(len(ordered)) if n not in in_order and needs[n] <= done), None)
+        if ready is None:  # a cycle: what is left keeps its rank order
+            placed += [n for n in range(len(ordered)) if n not in in_order]
             break
         placed.append(ready)
+        in_order.add(ready)
         done.add(ordered[ready]['name'])
     ordered = [ordered[n] for n in placed]
     for item in ordered:
@@ -438,6 +442,15 @@ def unknown_total(result):
             + len(result.get('unknown_logins', [])) + (not result.get('checks_ran', True)))
 
 
+def smoke_max_age_minutes():
+    """The age limit machine-state.py puts on reused live check results: MACHINE_STATE_SMOKE_MAX_AGE minutes, default 30."""
+    try:
+        minutes = float(os.environ.get('MACHINE_STATE_SMOKE_MAX_AGE', '30'))
+    except ValueError:
+        return 30.0
+    return minutes if minutes == minutes and minutes != float('inf') else 30.0  # nan and inf say nothing
+
+
 def render(result):
     lines = []
     items = result['items']
@@ -459,10 +472,11 @@ def render(result):
     if not result.get('checks_ran', True):  # right under Next: the owner reads the top, and a stale list must not look fresh
         lines.append('WARNING: the live checks did not run (smoke failed or timed out); this list rests on the apply stamps alone.'
                      if result.get('live', True) else
-                     'WARNING: no recent live check result (older than 30 min, or an apply since); this list rests on the apply stamps'
-                     ' alone. make owner-todo runs the checks.')
-    if items and unknown_total(result):
-        lines.append(f"{unknown_total(result)} could not be checked; details at the end.")
+                     f'WARNING: no recent live check result (older than {smoke_max_age_minutes():g} min, or an apply since); this list rests on'
+                     ' the apply stamps alone. make owner-todo runs the checks.')
+    details = unknown_total(result) - (not result.get('checks_ran', True))  # the stale run has its WARNING and no line at the end
+    if items and details:
+        lines.append(f"{details} could not be checked; details at the end.")
     for item in items:
         wait = f" [after: {', '.join(item['blocked_by'])}]" if item.get('blocked_by') else ''
         lines.append(clean(f"- {item['name']} ({item['needs']}): {item['command']}{wait}"))

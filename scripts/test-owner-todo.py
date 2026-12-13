@@ -462,6 +462,10 @@ class ActionTests(unittest.TestCase):
     def test_steps_waiting_in_a_cycle_keep_the_rank_order_and_nothing_hangs(self):
         actions = {'a': act(after=['b'], ask=True), 'b': act(after=['a'], ask=True), 'c': act(after=['a'], ask=True)}
         self.assertEqual([i['name'] for i in self.build(actions)['items']], ['a', 'b', 'c'])
+        # an unrelated pair that sits out of rank order is still ordered while the cycle keeps its rank order
+        mixed = {'a': act(after=['b'], ask=True), 'b': act(after=['a'], ask=True), 'late': act(after=['early'], ask=True),
+                 'early': act(ask=True)}
+        self.assertEqual([i['name'] for i in self.build(mixed)['items']], ['early', 'late', 'a', 'b'])
 
     def test_answers_go_to_the_same_file_they_are_read_from_and_a_corrupt_file_is_never_overwritten(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -621,7 +625,7 @@ class EpilogueTests(unittest.TestCase):
         lines = todo.render(result).splitlines()
         self.assertEqual(lines[0], 'Next: run s0')
         self.assertTrue(lines[1].startswith('WARNING: no recent live check result'), lines[1])
-        self.assertEqual(lines[2], '4 could not be checked; details at the end.')  # chunk, step, login, smoke run
+        self.assertEqual(lines[2], '3 could not be checked; details at the end.')  # chunk, step, login: the stale run has its WARNING
         self.assertTrue(lines[3].startswith('- s0 '), lines[3])
         self.assertTrue(lines[-1].startswith("Can't tell: usb-add"), lines[-1])
         self.assertEqual(sum(line.startswith('WARNING') for line in lines), 1)
@@ -629,6 +633,22 @@ class EpilogueTests(unittest.TestCase):
         self.assertEqual(quiet[0], 'Next: run s0')
         self.assertTrue(quiet[1].startswith('- s0 '), quiet[1])
         self.assertFalse([line for line in quiet if 'could not be checked' in line])
+
+    def test_a_stale_run_alone_prints_the_warning_but_no_count_line_for_details_that_do_not_exist(self):
+        step = {'name': 'a', 'command': 'run a', 'needs': 'root', 'why': '', 'note': '', 'blocked_by': []}
+        base = {'items': [step], 'unknown_chunks': [], 'unknown_actions': [], 'checks_ran': False, 'live': False}
+        for items in ([step], []):
+            with self.subTest(items=len(items)):
+                lines = todo.render(dict(base, items=items)).splitlines()
+                self.assertTrue(lines[1].startswith('WARNING: no recent live check result'), lines)
+                self.assertFalse([line for line in lines if 'could not be checked' in line and not line.startswith('Nothing')], lines)
+
+    def test_the_stale_warning_names_the_limit_in_force(self):
+        result = {'items': [], 'unknown_chunks': [], 'unknown_actions': [], 'checks_ran': False, 'live': False}
+        self.assertIn('older than 30 min', todo.render(result))
+        for value, said in (('5', 'older than 5 min'), ('0.5', 'older than 0.5 min'), ('junk', 'older than 30 min')):
+            with self.subTest(value=value), mock.patch.dict(todo.os.environ, MACHINE_STATE_SMOKE_MAX_AGE=value):
+                self.assertIn(said, todo.render(result))
 
     def test_an_unknown_chunk_line_does_not_claim_there_is_no_check(self):
         partial = build([chunk('sys_mounts', 'UNKNOWN', checks={'a': 'PASS'})])  # a passing partial check exists
