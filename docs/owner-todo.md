@@ -35,14 +35,17 @@ as "the list".
    rewritten by an older checkout drops these fields; until every checkout is current, such a rewrite can hide a failure.
    A chunk's root part is pending, with a reason, when:
    - `never`: no full apply is recorded, the commit is unknown, or a full apply failed after the last success;
-   - `config`: `config.yml` changed since the last full apply;
-   - `owned`: a file in the chunk's `paths` changed since;
+   - `owned`: a file in the chunk's `paths` changed since (checked first, so a config change never hides it);
+   - `config`: `config.yml` changed since the last full apply, and no file of the chunk did;
    - `shared`: only a file every chunk shares changed (`site.yml`, `ansible.cfg`, `common/`, `group_vars/all/*.yml`,
      `collections-dist/`), or a path that most chunks list in their catalog `paths` (at least three, and more than half: the
      pre-flight and `vars.yml` files each chunk depends on; `default.config.yml` stays the chunk's own).
      A path only a few chunks list is theirs: a change there is
      `owned`. Such a chunk is not
      listed while its own live checks pass, so one shared edit does not put every root chunk back on the list.
+     The same holds for `config`: `make usb-add` writes `config.yml`, and the chunks applied before stay done while their checks pass.
+     A chunk with no passing check cannot be cleared, so it stays listed; for a shared-only change its line reads "only shared
+     files changed (names)", which tells you it is low risk. `group_vars/all/rollout.yml` is never counted as a change.
    The same for the key. Stamps written before the change are read as: `last_success` with `nosudo` false counts as a root
    success; a missing flag counts as skipped, so the part is listed, never hidden. A full apply from a dirty tree counts as done
    (the stamp cannot say which files were dirty); the path diff still catches later edits.
