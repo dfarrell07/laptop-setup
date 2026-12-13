@@ -170,18 +170,24 @@ def delegate(binary, args, timeout):
 
 def refresh_checkouts(state):
     stamp_path = os.path.join(state, 'lapse-burner.fetched')
-    if time.time() - read_number(stamp_path) < REFRESH_SECONDS:
+    if 0 <= time.time() - read_number(stamp_path) < REFRESH_SECONDS:  # a stamp in the future (clock jump) does not block
         return
     with open(stamp_path, 'w') as handle:  # also after a failure: do not hammer an unreachable remote
         handle.write('%d\n' % time.time())
     base = os.environ.get('LAPSE_BURNER_GIT_BASE', 'https://github.com/dfarrell07')  # the tests point it at local repos
-    env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+    env = {k: v for k, v in os.environ.items() if k not in ('GIT_ASKPASS', 'SSH_ASKPASS', 'GCM_INTERACTIVE')}
+    env.update(GIT_TERMINAL_PROMPT='0', GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+    # the global config is off, so the settings that matter are passed: check objects, give up on a stalled link before
+    # the kill, never touch submodules, FETCH_HEAD or auto maintenance in the owner's repository
+    options = ['-c', 'fetch.fsckObjects=true', '-c', 'core.askPass=', '-c', 'http.lowSpeedLimit=1000',
+               '-c', 'http.lowSpeedTime=30', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false']
     for name in CHECKOUTS:
         path = os.path.join(os.path.expanduser('~'), 'src', 'dfarrell07', name)
         if not os.path.exists(os.path.join(path, '.git')):
             continue
         try:
-            subprocess.run(['git', '-C', path, 'fetch', '--quiet', '--no-tags', '%s/%s.git' % (base, name),
+            subprocess.run(['git'] + options + ['-C', path, 'fetch', '--quiet', '--no-tags', '--no-recurse-submodules',
+                            '--no-write-fetch-head', '%s/%s.git' % (base, name),
                             '+refs/heads/main:refs/remotes/origin/main'], stdin=subprocess.DEVNULL,
                            capture_output=True, timeout=FETCH_TIMEOUT, env=env)
         except (OSError, subprocess.TimeoutExpired):
