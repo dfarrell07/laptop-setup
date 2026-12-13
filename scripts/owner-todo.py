@@ -116,7 +116,8 @@ def chunk_items(state, catalog, enabled, rollout, covered=()):
         if entry is None or name not in enabled or chunk['state'] in ('N/A', 'OFF'):
             continue
         root_capable = rollout.needs_sudo(entry)
-        key_capable = bool(entry.get('secrets', False))
+        # whether its apply reads the vault with this machine's settings (agents on a personal profile does not)
+        key_capable = bool(chunk.get('key_needed', entry.get('secrets', False)))
         if not (root_capable or key_capable):
             continue  # an agent applies it: make apply CHUNK=x NOKEY=1 NOSUDO=1
         checks = {n: c for n, c in (chunk.get('checks') or {}).items() if n not in covered}  # a listed login covers its check
@@ -135,15 +136,19 @@ def chunk_items(state, catalog, enabled, rollout, covered=()):
             if not (chunk.get('stamp') or {}).get('last_success'):
                 unknown.append(name)  # never applied here, and no failing check: passing checks cannot cover the root tasks
             continue
-        needs = ' and '.join(n for n, on in (('root password', root), ('YubiKey touch', key_capable and (root or key))) if on)
+        # the key part is done and no check fails: NOKEY=1 spares the touch a root-only rerun would otherwise ask for
+        nokey = root and key_capable and not key_why and not bad
+        touch = key_capable and (root or key) and not nokey
+        needs = ' and '.join(n for n, on in (('root password', root), ('YubiKey touch', touch)) if on)
         note = []
         if entry.get('risk') == 'high':
             note.append('high risk: it asks you to type the chunk name')
         if 'reboot' in entry.get('desc', '').lower():
             note.append('needs a reboot afterwards')
         chunk = dict(chunk, root_why=root_why, key_why=key_why)
-        items.append({'kind': 'chunk', 'name': name, 'needs': needs, 'command': f'make apply CHUNK={name}',
-                      'why': entry.get('desc', ''), 'evidence': evidence_for(chunk, bad, root, key_capable and (root or key)),
+        items.append({'kind': 'chunk', 'name': name, 'needs': needs,
+                      'command': f"make apply CHUNK={name}{' NOKEY=1' if nokey else ''}",
+                      'why': entry.get('desc', ''), 'evidence': evidence_for(chunk, bad, root, touch),
                       'note': '; '.join(note)})
     return items, unknown
 

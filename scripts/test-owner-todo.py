@@ -118,6 +118,20 @@ class OwnerTodoTests(unittest.TestCase):
         self.assertEqual(got, {'agents': 'root password and YubiKey touch', 'repos': 'YubiKey touch',
                                'chrome': 'root password'})
 
+    def test_a_root_step_of_a_chunk_whose_key_part_is_done_skips_the_touch(self):
+        item = build([chunk('containers', 'DIRTY', root=True, stamp=DONE)])['items'][0]
+        self.assertEqual((item['needs'], item['command']), ('root password', 'make apply CHUNK=containers NOKEY=1'))
+        # a failing check may be a secret task's: keep the touch
+        item = build([chunk('containers', 'DIRTY', root=True, checks={'podman': 'FAIL'}, stamp=DONE)])['items'][0]
+        self.assertEqual((item['needs'], item['command']), ('root password and YubiKey touch', 'make apply CHUNK=containers'))
+
+    def test_a_chunk_whose_apply_reads_no_vault_field_here_needs_no_touch(self):
+        # e.g. agents on a personal profile: machine-state says its apply selects no secret, so an agent applies it
+        result = build([dict(chunk('repos', 'DIRTY', secret='never', stamp=DONE), key_needed=False)])
+        self.assertEqual(self.names(result), [])
+        item = build([dict(chunk('agents', 'DIRTY', root=True, stamp=DONE), key_needed=False)])['items'][0]
+        self.assertEqual((item['needs'], item['command']), ('root password', 'make apply CHUNK=agents'))
+
     def test_a_secret_step_of_a_root_chunk_asks_for_both(self):
         # Applied with sudo and NOKEY=1: only the secret step is left, but make apply asks for the password again.
         result = build([chunk('sys_optional', 'UNKNOWN', secret=True, stamp=DONE)])

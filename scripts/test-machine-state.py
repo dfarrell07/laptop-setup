@@ -310,6 +310,11 @@ class StateFileTests(unittest.TestCase):
         linux = mock.patch.object(state.rollout, 'host_is_linux', return_value=True)  # checks read as on Linux whatever runs the test
         linux.start()
         self.addCleanup(linux.stop)
+        # the fixture chunk selects no real vault field: a chunk marked secrets needs the key here unless a test says not
+        self.key = mock.patch.object(state.rollout, 'needs_key', side_effect=lambda catalog, enabled, name, *a: bool(
+            catalog[name].get('secrets', False)))
+        self.key.start()
+        self.addCleanup(self.key.stop)
         registry = self.root / 'group_vars/all'
         registry.mkdir(parents=True)
         self.registry = registry / 'rollout.yml'
@@ -366,7 +371,8 @@ class StateFileTests(unittest.TestCase):
         row = result['chunks'][0]
         self.assertTrue(row['root_pending'])
         self.assertFalse(row['inferred'])
-        self.assertIn('root tasks pending (applied with NOSUDO=1)', row['evidence'])
+        self.assertIn('root tasks pending (no complete apply with root yet: the last ones ran without it or failed)',
+                      row['evidence'])
         self.assertIn('UNKNOWN (root tasks pending)', state.text_row(row))
         self.assertIn('UNKNOWN (root tasks pending)', (self.directory / 'state.md').read_text())
         for path in (self.directory, self.directory / 'applied'):
@@ -767,6 +773,32 @@ class StateFileTests(unittest.TestCase):
         self.applied_branch('elsewhere', 'x\n')
         self.assertEqual(self.lacking(), [])
 
+    def test_a_chunk_whose_apply_reads_no_vault_field_here_has_no_secret_part(self):
+        # agents on a personal profile: marked secrets, but this machine's settings select no field, so no touch
+        self.registry.write_text(self.registry.read_text().replace('risk: low,', 'risk: low, secrets: true,'))
+        self.commit()
+        with mock.patch.dict(os.environ, NOKEY='1'):
+            self.stamp()
+        with mock.patch.object(state.rollout, 'needs_key', return_value=False):
+            row = self.report(False, {'one': 'PASS'})['chunks'][0]
+        self.assertEqual((row['key_needed'], row['secret_pending'], row['key_why']), (False, False, None))
+        self.assertNotIn('secret tasks pending', row['evidence'])
+
+    def test_a_comment_edit_to_the_default_config_is_no_change(self):
+        self.registry.write_text(self.registry.read_text().replace('paths: [owned/**]', 'paths: [owned/**, default.config.yml]'))
+        (self.root / 'default.config.yml').write_text('a: 1  # one\n')
+        self.commit()
+        self.stamp()
+        (self.root / 'default.config.yml').write_text('# about a\na: 1  # still one\n')
+        self.commit()
+        self.assertIsNone(self.row()['root_why'])
+        self.assertNotIn('changed since apply', self.row()['evidence'])
+        (self.root / 'default.config.yml').write_text('a: 2\n')  # a value: a change, committed or not
+        self.assertEqual(self.row()['root_why'], 'owned')
+        self.assertIn('changed since apply: default.config.yml', self.row()['evidence'])
+        (self.root / 'default.config.yml').write_text('a: [\n')  # unparsable: a change
+        self.assertEqual(self.row()['root_why'], 'owned')
+
     def test_guard_cannot_judge_an_unknown_commit_and_says_so(self):
         stamp = self.stamp()
         stamp['last_attempt']['sha'] = 'f' * 40
@@ -783,7 +815,8 @@ class StateFileTests(unittest.TestCase):
         report = self.report(False, {'one': 'PASS'})
         row = report['chunks'][0]
         self.assertTrue(row['secret_pending'])
-        self.assertIn('secret tasks pending (applied with NOKEY=1)', row['evidence'])
+        self.assertIn('secret tasks pending (no complete apply with key yet', row['evidence'])
+        self.assertTrue(row['key_needed'])
         self.assertIn('(secret tasks pending)', state.text_row(row))
         self.assertIn('with secret tasks pending', report['summary'])
         self.assertIn('generated_at', report)

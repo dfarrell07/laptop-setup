@@ -130,6 +130,22 @@ class SelectionTests(unittest.TestCase):
                 release.write_text('ID=fedora\n')
                 self.assertTrue(rollout.host_grub_eligible())
 
+    def test_needs_key_follows_the_fields_a_one_chunk_apply_selects(self):
+        catalog, _ = rollout.load_catalog()
+        enabled = list(catalog)
+        # agents: the API key and Jira token are work-profile secrets; a personal apply loads no vault, so asks no touch
+        self.assertTrue(rollout.needs_key(catalog, enabled, 'agents', {'profile': 'work'}, linux=False))
+        self.assertFalse(rollout.needs_key(catalog, enabled, 'agents', {'profile': 'personal'}, linux=False))
+        self.assertTrue(rollout.needs_key(catalog, enabled, 'ssh_client', {'profile': 'personal'}, linux=False))
+        self.assertFalse(rollout.needs_key(catalog, enabled, 'desktop', {'profile': 'work'}, linux=False))  # no secrets
+        # the same selection chunk_args makes
+        tags, skip = rollout.chunk_selection(catalog, 'agents')
+        args = rollout.chunk_args(catalog, enabled, 'agents', linux=False)
+        self.assertEqual(args[:2], ['--tags', tags])
+        self.assertEqual(args[3].split(','), skip + ['become'])
+        # a setting it cannot judge counts as needing the key
+        self.assertTrue(rollout.needs_key(catalog, enabled, 'agents', {'codex_enabled': 'maybe'}, linux=False))
+
     def test_grub_host_eligibility_overrides_enabled_toggle(self):
         catalog, _ = rollout.load_catalog()
         self.assertEqual(rollout.secret_fields(catalog, list(catalog), ['sys_optional'],

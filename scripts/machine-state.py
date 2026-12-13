@@ -177,6 +177,22 @@ def parse_yaml(content):
     return yaml_module().load(content, Loader=vars_loader())
 
 
+def key_settings(root):
+    """The public settings that decide which vault fields an apply reads (rollout.needs_key), or None when unreadable."""
+    try:
+        return {**rollout.load_yaml(root / 'default.config.yml', parser=parse_yaml),
+                **rollout.load_yaml(root / 'config.yml', parser=parse_yaml)}
+    except rollout.RolloutError:
+        return None
+
+
+def chunk_needs_key(catalog, enabled, name, settings, linux):
+    """Whether the chunk's apply asks for a touch here; with unreadable settings, whether it ever can."""
+    if settings is None:
+        return bool(catalog[name].get('secrets', False))
+    return rollout.needs_key(catalog, enabled, name, settings, linux)
+
+
 def selection(root):
     # Check the parsing dependency here, before rollout wraps YAML errors.
     yaml_module()
@@ -479,11 +495,43 @@ def capability_success(stamp, field):
     return success if success and success.get(skipped) is False else None
 
 
+DATA_ONLY = ('default.config.yml',)  # files that matter only as parsed data: a comment edit changes nothing applied
+
+
+@lru_cache(maxsize=64)
+def same_data(root, sha, path, text):
+    """True when a DATA_ONLY file parses to the same data at the commit as its checkout text."""
+    if path not in DATA_ONLY:
+        return False
+    old = git(root, 'show', f'{sha}:{path}', check=False)
+    if old.returncode:
+        return False
+    try:
+        return parse_yaml(old.stdout) == parse_yaml(text)
+    except Exception:  # noqa: BLE001 - unparsable either side: count it as changed
+        return False
+
+
+def tracked_changes(root, sha, specs):
+    """Tracked files under the pathspecs that differ from the commit, less DATA_ONLY files whose data is unchanged."""
+    out = git(root, 'diff', '--name-only', '--no-renames', '--no-ext-diff', '--no-textconv', '-z', sha, '--', *specs).stdout
+    names = [name for name in out.split('\0') if name]
+    for path in DATA_ONLY:
+        if path in names:
+            try:
+                text = (Path(root) / path).read_text(errors='strict')
+            except (OSError, ValueError):
+                continue  # deleted or unreadable: a change
+            if same_data(str(root), sha, path, text):
+                names.remove(path)
+    return names
+
+
 def changed_since(root, sha, specs):
     """True when a tracked file under the pathspecs differs from the commit, or an untracked one exists."""
-    out = git(root, 'diff', '--name-only', '--no-renames', '--no-ext-diff', '--no-textconv', '-z', sha, '--', *specs).stdout
-    out += git(root, 'ls-files', '--others', '--exclude-standard', '-z', '--', *specs).stdout
-    return any(out.split('\0'))
+    if tracked_changes(root, sha, specs):
+        return True
+    return any(git(root, 'ls-files', '--others', '--exclude-standard', '-z', '--', *specs).stdout.split('\0'))
 
 
 def common_claims(catalog):
@@ -547,8 +595,7 @@ def drift(root, current_head, config_sha, entry, stamp):
         reasons.append(f'apply commit {sha[:8]} unknown to git')
     else:
         paths = chunk_paths(entry)
-        changes = git(root, 'diff', '--name-only', '--no-renames', '--no-ext-diff', '--no-textconv',
-                      '-z', sha, '--', *paths).stdout
+        changes = ''.join(name + '\0' for name in tracked_changes(root, sha, paths))
         changes += git(root, 'ls-files', '--others', '--exclude-standard', '-z', '--', *paths).stdout
         if changes:
             shared, owned = [], []
@@ -658,11 +705,19 @@ def cached_smoke(directory, now, root, repo_head, digest):
 OWNER_SMOKE_MAX_AGE = 60  # seconds the owner check results are reused, if no stamp changed meanwhile
 
 
-def owner_chunks(catalog, enabled, linux):
+PENDING_WHY = {  # evidence text for pending_part's reasons
+    'never': 'no complete apply with {part} yet: the last ones ran without it or failed',
+    'owned': "the chunk's files changed since the apply with {part}",
+    'config': 'config.yml changed since the apply with {part}',
+    'shared': 'only shared files changed since the apply with {part}',
+}
+
+
+def owner_chunks(catalog, enabled, linux, settings):
     """Enabled chunks whose apply asks the owner for root or the key here: the ones owner-todo has to judge."""
     na = rollout.not_here(catalog, catalog, linux)
     return [n for n in enabled if n not in na and rollout.checks_for(catalog[n], linux)
-            and (rollout.needs_sudo(catalog[n], linux) or catalog[n].get('secrets', False))]
+            and (rollout.needs_sudo(catalog[n], linux) or chunk_needs_key(catalog, enabled, n, settings, linux))]
 
 
 def owner_marks(directory, names):
@@ -731,7 +786,7 @@ def owner_smoke(root, directory, catalog, enabled, repo_head, digest, now):
     minute when the commit, config and every owner chunk's stamp are unchanged, so a rerun right after an apply always looks
     again. A run that fails or times out leaves the checks out (they read UNKNOWN)."""
     linux = rollout.host_is_linux()
-    names = owner_chunks(catalog, enabled, linux)
+    names = owner_chunks(catalog, enabled, linux, key_settings(root))
     selected = list(dict.fromkeys(c for n in names for c in rollout.checks_for(catalog[n], linux)))
     marks = owner_marks(directory, names)
     cache_path = directory / 'owner-smoke.json'
@@ -851,6 +906,7 @@ def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick,
         private_dir(directory)
         atomic_write(directory / 'smoke.json', json.dumps(cache) + '\n')
     common = common_claims(catalog)
+    settings = key_settings(root)
     rows = []
     for name, entry in catalog.items():
         stamp = read_stamp(directory / 'applied' / (name + '.json'))
@@ -860,6 +916,7 @@ def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick,
         root_why = key_why = None
         root_unapplied = False
         verify_checks = len(rollout.checks_for(entry, linux))
+        key_needed = False
         shared_names = {'root': [], 'key': []}
         checked_at = now
         if name in na:
@@ -893,19 +950,20 @@ def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick,
             # No apply recorded yet, so pending_part cannot say: the first apply with NOSUDO leaves its root tasks to the owner
             root_unapplied = not stamp and state != 'N/A' and rollout.needs_sudo(entry, linux)
             if pending:
-                evidence += '. root tasks pending (applied with NOSUDO=1)'
-            key_why = None if state == 'N/A' else pending_part(root, digest, entry, stamp, 'last_key_success',
-                                                               entry.get('secrets', False), common)
+                evidence += f'. root tasks pending ({PENDING_WHY[root_why].format(part="root")})'
+            key_needed = state != 'N/A' and chunk_needs_key(catalog, enabled, name, settings, linux)
+            key_why = pending_part(root, digest, entry, stamp, 'last_key_success', key_needed, common) if key_needed else None
             secret_pending = key_why is not None
             if secret_pending:
-                evidence += '. secret tasks pending (applied with NOKEY=1)'
+                evidence += f'. secret tasks pending ({PENDING_WHY[key_why].format(part="key")})'
             for part, why, field in (('root', root_why, 'last_root_success'), ('key', key_why, 'last_key_success')):
                 done = capability_success(stamp, field) if why == 'shared' else None
                 if done:  # per part: the root and key applies can sit at different commits
                     shared_names[part] = shared_files(root, done['sha'], common)
         rows.append(dict(name=name, state=state, evidence=evidence, next=command, checked_at=checked_at,
                          stamp=stamp, checks=checks, inferred=(state == 'APPLIED' and not (stamp and stamp.get('last_success'))), root_pending=pending, secret_pending=secret_pending,
-                         root_why=root_why, root_unapplied=root_unapplied, verify_checks=verify_checks, key_why=key_why, shared_files=shared_names))
+                         root_why=root_why, root_unapplied=root_unapplied, verify_checks=verify_checks, key_why=key_why,
+                         key_needed=key_needed, shared_files=shared_names))
     return rows
 
 
