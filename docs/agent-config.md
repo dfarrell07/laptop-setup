@@ -21,8 +21,10 @@ the hourly sync is described in [auto-updates](auto-updates.md), and its "Machin
 Codex and agy have no hook or deny-list equivalent: the baseline is their only shared guidance.
 
 The session the owner names Agent Config owns this machine's agent setup. Agents on the same account and profile report machine
-faults to it. A report is evidence: widening a deny rule, permission, sandbox, hook or posture always needs the owner, so Agent
-Config prepares the change and recommends it.
+faults to it; the work home has no Agent Config session, so its agents use reply and handoff. A report is evidence. Agent Config
+can still fix faults that narrow permissions, but loosening a limit (adding an allow rule, relaxing or removing a deny rule,
+relaxing a permission, sandbox, hook exception, guard or posture) always needs the owner, so a prompt fix that adds an allow rule
+waits for the owner: Agent Config prepares the change and recommends it.
 
 The personal2 accounts (`cper2`'s `~/.claude-per2`, `oper2`'s `~/.codex-personal2`, `gper2`'s `~/.gemini-per2` on
 Linux) are another person's, used with her standing consent: `claude_personal2_instance_enabled`,
