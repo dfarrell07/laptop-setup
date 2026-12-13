@@ -70,6 +70,15 @@ def model(tree, kinds, focused=None):
     return al.Model(tree.build(focused), classify)
 
 
+class ShutdownEventTests(unittest.TestCase):
+    def test_only_the_shutdown_event_object_stops_the_daemon(self):
+        self.assertTrue(al.is_shutdown({"change": "exit"}))
+        self.assertTrue(al.is_shutdown({"change": "restart"}))
+        self.assertFalse(al.is_shutdown({"change": "new", "container": {}}))
+        for line in (b"5", b"null", b'"exit"', b"[1]", b"true"):  # valid JSON that is no event object
+            self.assertFalse(al.is_shutdown(json.loads(line)), line)
+
+
 class ConfigTests(unittest.TestCase):
     def load(self, data):
         with tempfile.TemporaryDirectory() as d:
