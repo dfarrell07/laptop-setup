@@ -113,9 +113,11 @@ stamps and cached results; `--json` has the same fields.
 
 The fast forms (`--fast`, `--count`, `--brief`, `--watch`) reuse the last live results for at most 30 minutes
 (`MACHINE_STATE_SMOKE_MAX_AGE`, in minutes, default 30, in `scripts/machine-state.py`), and only while the commit and
-`config.yml` are unchanged and no apply has touched a chunk's stamp. Older or invalidated results are not used: the render
-prints a `WARNING` right under `Next:` ("no recent live check result (older than 30 min, or an apply since)") and the count
-file's U figure includes it. A plain `make owner-todo` always runs the checks again.
+`config.yml` are unchanged. An apply drops only that chunk's results; the others stay in use. When no valid result is left, the
+render prints a `WARNING` ("no recent live check result (older than 30 min, or an apply since)", with the limit in force) on the
+line under the first one (`Next:`, or "Nothing is confirmed left for you ..." when the list is empty), and the count file's U
+figure includes it. A plain `make owner-todo` runs the checks, but reuses its own previous run for at most 60 s
+(`OWNER_SMOKE_MAX_AGE`) while no stamp has changed.
 
 ### After every command (rollout step 4)
 
