@@ -72,28 +72,46 @@ class SelectionTests(unittest.TestCase):
 
     def test_no_task_is_both_secret_and_root_only(self):
         # owner-todo offers NOKEY=1 for a root-only rerun and NOSUDO=1 for a key-only one: both rely on the secret and the
-        # root-only (become) tasks being apart, so that each part's apply runs every task of that part
-        def walk(tasks, filename, inherited=(), became=False):
-            for task in tasks if isinstance(tasks, list) else []:
-                if not isinstance(task, dict):
-                    continue
-                tags = set(inherited) | set(task.get('tags', []) if isinstance(task.get('tags'), list) else [task.get('tags')])
-                applied = task.get('apply') if isinstance(task.get('apply'), dict) else {}
-                tags |= set(applied.get('tags', []) if isinstance(applied.get('tags'), list) else [applied.get('tags')])
-                root = became or task.get('become') is True or applied.get('become') is True or 'become' in tags
-                self.assertFalse(root and 'secret' in tags, f"{filename}: {task.get('name')}")
-                for key in ('block', 'rescue', 'always', 'tasks', 'pre_tasks', 'post_tasks', 'roles'):
-                    walk(task.get(key, []), filename, tags, root and key not in ('tasks', 'pre_tasks', 'post_tasks', 'roles')
-                         or (key in ('tasks', 'pre_tasks', 'post_tasks', 'roles') and task.get('become') is True))
-
+        # root-only (become) tasks being apart in the chunks that can run without sudo, the Play 2 roles. Walk each from
+        # its main.yml through static imports, carrying tags and become from blocks, imports and apply:.
         class Loader(yaml.SafeLoader):
             pass
         Loader.add_multi_constructor('!', lambda loader, suffix, node: None)
-        files = sorted(ROOT.glob('roles/*/tasks/**/*.yml')) + sorted(ROOT.glob('common/tasks/*.yml'))
-        files += [ROOT / 'pre-flight.yml', ROOT / 'site.yml']
-        self.assertGreater(len(files), 50)
-        for path in files:
-            walk(yaml.load(path.read_text(), Loader=Loader), path.relative_to(ROOT))
+
+        def as_list(value):
+            return value if isinstance(value, list) else [] if value is None else [value]
+
+        seen, checked = set(), []
+
+        def walk(tasks, where, tags, root):
+            for task in as_list(tasks):
+                if not isinstance(task, dict):
+                    continue
+                applied = task.get('apply') if isinstance(task.get('apply'), dict) else {}
+                mine = set(tags) | set(as_list(task.get('tags'))) | set(as_list(applied.get('tags')))
+                became = root or task.get('become') is True or applied.get('become') is True or 'become' in mine
+                checked.append(where)
+                self.assertFalse(became and 'secret' in mine, f"{where}: {task.get('name')}")
+                for key in ('block', 'rescue', 'always'):
+                    walk(task.get(key), where, mine, became)
+                for key in ('import_tasks', 'include_tasks', 'ansible.builtin.import_tasks', 'ansible.builtin.include_tasks'):
+                    target = task.get(key)
+                    target = target.get('file') if isinstance(target, dict) else target
+                    if isinstance(target, str) and '{' not in target:
+                        path = (where.parent / target).resolve()
+                        if path.is_file() and (path, frozenset(mine), became) not in seen:
+                            seen.add((path, frozenset(mine), became))
+                            walk(yaml.load(path.read_text(), Loader=Loader), path, mine, became)
+
+        plays = yaml.load((ROOT / 'site.yml').read_text(), Loader=Loader)
+        user = next(play for play in plays if play.get('become') is False and play.get('hosts') == 'localhost')
+        roles = [entry['role'] if isinstance(entry, dict) else entry for entry in user['roles']]
+        self.assertIn('containers', roles)
+        for role in roles:
+            main = ROOT / 'roles' / role / 'tasks/main.yml'
+            if main.is_file():
+                walk(yaml.load(main.read_text(), Loader=Loader), main, set(), False)
+        self.assertIn(ROOT / 'roles/common/tasks/rootless_podman.yml', {Path(w) for w in checked})
 
     def test_secret_skip_never_requires_fields(self):
         for skipped in ('secret', 'all', 'tagged'):

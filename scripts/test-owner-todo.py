@@ -143,6 +143,9 @@ class OwnerTodoTests(unittest.TestCase):
         result = build([chunk('sys_optional', 'UNKNOWN', secret=True, stamp=DONE)])
         self.assertEqual(result['items'][0]['needs'], 'root password and YubiKey touch')
         self.assertEqual(result['items'][0]['command'], 'make apply CHUNK=sys_optional')
+        # nor NOKEY=1 for a system chunk whose root part is left: its GRUB tasks are secret and root
+        item = build([chunk('sys_optional', 'DIRTY', root=True, secret=True, stamp=DONE)])['items'][0]
+        self.assertEqual(item['command'], 'make apply CHUNK=sys_optional')
 
     def test_a_key_step_of_a_chunk_that_can_run_without_sudo_skips_the_password(self):
         item = build([chunk('containers', 'UNKNOWN', secret=True, stamp=DONE)])['items'][0]

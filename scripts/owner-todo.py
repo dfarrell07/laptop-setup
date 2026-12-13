@@ -133,7 +133,7 @@ def chunk_items(state, catalog, enabled, rollout, covered=()):
             # a 'config' reason is cleared only by full checks (above): partial ones cannot see what a new setting would change
         # only the key part is left and no check fails: NOSUDO=1 runs every secret task without the password (secret
         # tasks are never root-only: test-keyless.py), except in sys_* and nosudo: false chunks, which cannot run without it
-        nosudo = (root_capable and key_capable and bool(key_why) and not root_why and not bad
+        nosudo = (root_capable and key_capable and bool(key_why) and not root_why and not any_bad
                   and not name.startswith('sys_') and entry.get('nosudo', True))
         # otherwise make apply asks for the password on any root chunk, also when only its secret step is left
         root = root_capable and not nosudo and bool(root_why or key_why or bad)
@@ -143,7 +143,8 @@ def chunk_items(state, catalog, enabled, rollout, covered=()):
                 unknown.append(name)  # never applied here, and no failing check: passing checks cannot cover the root tasks
             continue
         # the key part is done and no check fails: NOKEY=1 spares the touch a root-only rerun would otherwise ask for
-        nokey = root and key_capable and not key_why and not any_bad
+        # not in sys_* chunks: their secret tasks (GRUB) also run as root, so NOKEY=1 would skip part of the root work
+        nokey = root and key_capable and not key_why and not any_bad and not name.startswith('sys_')
         touch = key_capable and (root or key) and not nokey
         needs = ' and '.join(n for n, on in (('root password', root), ('YubiKey touch', touch)) if on)
         note = []

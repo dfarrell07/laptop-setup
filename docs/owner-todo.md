@@ -33,11 +33,11 @@ as "the list".
   field with this machine's settings (`rollout.needs_key`; `agents` on a `personal` profile has no API key or Jira token)
   asks for no touch, so an agent applies it. `make status` shows the same in its needs column. Every vault read needs a
   touch (the slot is programmed with touch required); there is no "key inserted only" step.
-- Only the root part left (the key part current, no failing check, including checks a listed login covers): the command
-  carries `NOKEY=1` and asks for the password alone.
-- Only the key part left (the root part current, no failing check) in a chunk that can run without sudo (not `sys_*`, not
-  `nosudo: false`): the command carries `NOSUDO=1` and asks for the touch alone. Both rely on no task being both secret and
-  root-only, which `scripts/test-keyless.py` checks.
+- Only the root part left (the key part current, no failing check, including checks a listed login covers) in a chunk other than `sys_*`
+  (their GRUB tasks are both secret and root): the command carries `NOKEY=1` and asks for the password alone.
+- Only the key part left (the root part current, no failing check, including checks a listed login covers) in a chunk that can run without
+  sudo (not `sys_*`, not `nosudo: false`): the command carries `NOSUDO=1` and asks for the touch alone. Both rely on no task being both
+  secret and root-only in a chunk that can run without sudo (the Play 2 roles), which `scripts/test-keyless.py` checks.
 - A login's step says what its fix asks for (`needs` in `group_vars/all/logins.yml`; a browser sign-in unless it says
   otherwise): `make acli-login` reads the Jira token from the vault, and `make containers` asks for the password on Linux.
 - Known gap: a changed vault (`make vault-merge`) does not make any chunk pending; apply the chunks that read the changed
