@@ -104,6 +104,8 @@ class AgentManagerTests(unittest.TestCase):
                   'claude_runtime_config_dir': str(cls.homes / 'runtime'),
                   'codex_work_config_dir': str(cls.homes / 'codex'),
                   'codex_personal_config_dir': str(cls.homes / 'codex-personal'),
+                  'claude_personal2_config_dir': str(cls.homes / 'claude-per2'),
+                  'codex_personal2_config_dir': str(cls.homes / 'codex-personal2'),
                   '_claude_no_browser_dir': str(out / 'no-browser')}
         (out / 'no-browser').mkdir()
         for name in ('open', 'xdg-open'):
@@ -141,13 +143,14 @@ class AgentManagerTests(unittest.TestCase):
         shutil.rmtree(self.roots, ignore_errors=True)
         shutil.rmtree(self.mgr_home.parent, ignore_errors=True)
         shutil.rmtree(self.mgr_dir, ignore_errors=True)
-        for d in ('claude', 'claude-work', 'runtime', 'codex', 'codex-personal'):
+        for d in ('claude', 'claude-work', 'runtime', 'codex', 'codex-personal', 'claude-per2', 'codex-personal2'):
             (self.homes / d).mkdir(parents=True)
         (self.homes / 'claude/settings.json').write_text('{"remoteControlAtStartup": true}\n')
         (self.roots / 'src').mkdir(parents=True)
         self.outside = self.work / 'outside'
         self.outside.mkdir()
         (self.home / '.gemini').mkdir(parents=True)
+        (self.home / '.gemini-per2').mkdir()
         bindir = self.home / '.local/bin'
         bindir.mkdir(parents=True)
         for name in ('agent-start', 'agent-manager', 'agent-getty'):
@@ -508,6 +511,29 @@ esac
             self.assertEqual(result.returncode, 0, result.stderr)
             argv, _, _ = self.call(harness)
             self.assertEqual(argv[:2], flags)
+
+    def test_the_manager_starts_personal2_pairs_on_a_personal_machine_only(self):
+        src = self.repo()
+        for pair, harness, flags in (('claude/personal2', 'claude', ['--permission-mode', 'bypassPermissions']),
+                                     ('codex/personal2', 'codex', ['--ask-for-approval=never', '--sandbox=danger-full-access']),
+                                     ('agy/personal2', 'agy', [f'--gemini_dir={self.home}/.gemini-per2',
+                                                               '--mode=accept-edits', '--dangerously-skip-permissions'])):
+            args = ('start', '--pair', pair, '--dir', str(src), '--name', harness, '--group', 'personal',
+                    '--prompt-file', str(self.prompt))
+            # no machine facts mean a work machine, which has no personal2 account
+            result = self.manager(*args)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(f'refused: {pair} runs only on a profile: personal machine', result.stderr)
+            self.assertTrue(self.no_calls())
+            facts = self.home / '.local/share/laptop-setup/machine.json'
+            facts.parent.mkdir(parents=True, exist_ok=True)
+            facts.write_text(json.dumps({'profile': 'personal', 'work_orgs': []}, indent=2) + '\n')  # a key per line
+            result = self.manager(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            argv, _, _ = self.call(harness)
+            self.assertEqual(argv[:len(flags)], flags)
+            facts.unlink()
+            shutil.rmtree(self.home / 'calls')
 
     def test_bypass_is_refused_for_every_other_caller(self):
         src = self.repo()

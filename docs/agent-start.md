@@ -23,7 +23,10 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
   harness sets it itself at launch, so new sessions get it even in a tmux server that is already running; sessions
   started before the apply stay at 077 until they end.
 - **Account:** the pair's home, as the launchers set it: `claude/personal` (`cper`), `claude/work` (`cwork`'s
-  `work-env`, Vertex), `codex/work` and `codex/personal` (`owork`, `oper`), `agy/personal` (`gper`). The pair and
+  `work-env`, Vertex), `codex/work` and `codex/personal` (`owork`, `oper`), `agy/personal` (`gper`), and on a personal machine only
+  `claude/personal2`, `codex/personal2` and `agy/personal2` (`cper2`, `oper2`, `gper2`: the second person's own accounts, which
+  she has consented to; `agy/personal2` is Linux only and runs with `--gemini_dir` and a null session bus, as `gper2` does,
+  and the personal2 sessions need their homes, `~/.claude-per2`, `~/.codex-personal2` and `~/.gemini-per2`). The pair and
   `--group` are separate: a personal account on work data (`--pair claude/personal --group work`) is the usual case
   and starts plainly; the group only sets the floor for the session's own delegated runs. `--group auto` asks
   `delegate group --strict --dir D` (D with links resolved, as `pwd -P` gives it, and the caller's environment
@@ -41,7 +44,7 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
   `AGENT_DATA_GROUP` (`--group`, unless delegate only guessed, for auto or personal), `AGENT_START_DEPTH=1`, `AGENT_START_SESSION`,
   `AGENT_RESULT_FILE` and, for Claude, `AGENT_REPORT_TO`. Nothing else from the caller or the tmux server: no other account's variables, no
   `DELEGATE_DEPTH` (a started session is a root, so it may delegate) and no caller session or messaging variables.
-  `claude/personal` sessions run with `ENABLE_CLAUDEAI_MCP_SERVERS=false`, as the manager does: the account's claude.ai
+  `claude/personal` and `claude/personal2` sessions run with `ENABLE_CLAUDEAI_MCP_SERVERS=false`, as the manager does: the account's claude.ai
   connectors (mail, calendar, travel and the like) put about 130 deferred tool names and their instructions, about
   4k tokens, into every turn of an interactive session (measured with `/context`, December 2026; a `claude -p` run does not load them).
 - **Mode:** an explicit flag, default `auto`: Claude `--permission-mode auto`; Codex `--approve-for-me` (its reviewer
@@ -88,7 +91,7 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
 - **Claude in Chrome:** `--chrome` starts Claude with `--chrome`, so it acts in the agents Chrome profile; open
   Chrome there first with `chrome-agents`. The prompt gets a paragraph of browser rules (confirm sends, payments, terms
   and signatures; which sign-ins the session may complete; reopen Chrome with `chrome-agents`). Only with
-  `--pair claude/personal` (the extension is signed in to the personal Claude account), `--mode auto` (which stops for
+  `--pair claude/personal` (the extension is signed in to the personal Claude account; never personal2), `--mode auto` (which stops for
   sends, payments, terms and signatures; never `dontAsk` or a bypass), `--group`
   equal to the profile's context (`agents_chrome_context`: `--group work` on a work machine;
   `--group auto` counts as what `delegate group` resolves it to), and not from agent-manager (`AGENT_START_CALLER`
@@ -128,11 +131,12 @@ otherwise nothing runs it on a timer. A tmux server that cannot be reached is an
   working directory or `--dir` is in delegate's runs (`~/.cache/delegate/runs`); delegate's `nodelegate/` shim also
   hides the command from its children. These are guardrails against mistakes, not a security boundary: the same user
   can unset the variables or call the script by path.
-- **Accounts:** a personal2 pair (another person's account), an unknown pair, and a pair whose home or harness is
-  missing are refused. So are `claude/work` and `codex/work` on a machine whose `machine.json` says `profile:
-  personal` (missing means work), `claude/work` without its `work-env`, and `claude/work` with `--group personal`.
-  An explicit `--group personal` is refused where `delegate group --strict --dir D` answers `work` (delegate's own
-  floor) or gives no answer (missing, too old, or in conflict).
+- **Accounts:** an unknown pair and a pair whose home or harness is missing are refused. So is a personal2 pair on a
+  machine whose `machine.json` says `profile: work` (missing means work; a work machine has no personal2 account, and
+  `agy/personal2` on macOS, where agy's login is in the Keychain). So are `claude/work` and `codex/work` on a machine
+  whose `machine.json` says `profile: personal` (missing means work), `claude/work` without its `work-env`, and
+  `claude/work` with `--group personal`. An explicit `--group personal` is refused where `delegate group --strict
+  --dir D` answers `work` (delegate's own floor) or gives no answer (missing, too old, or in conflict).
 - **Requests:** a missing `--dir`; a `--dir` inside or holding an agent home (`~/.claude*`, `~/.codex*`, `~/.gemini*`,
   each pair's configured home), `~/.config/laptop-setup` or agent-start's state, so also `$HOME` itself; a name in use
   (running, or not yet stopped); more than `agent_start_max_sessions` (default 4) running, counted under a lock so

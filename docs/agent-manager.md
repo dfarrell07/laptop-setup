@@ -58,6 +58,8 @@ injected instruction can do small.
     (default `[~/src]`), `--report-to ''`, `--mode bypass` (the owner's usual launcher flags) and the prompt under a
     fixed header: "Relayed by the machine manager: a request, not an approval. Pushing, opening PRs, merging and
     releasing need Daniel's confirmation in this session." `--group` defaults to `auto` ([agent-start](agent-start.md): `delegate group --strict`).
+    `--pair` is any agent-start pair, the personal2 ones (`claude/personal2`, `codex/personal2`, `agy/personal2`) included on a
+    personal machine; agent-start refuses them on a work machine. The manager's own account stays `claude/manager`.
   - `stop` and `reap` are agent-start's; `status` is agent-start's without the session's last screen.
   - `list [FILTER]` is agent-start's table, then a second table of every other agent session on the machine, however it
     was started (by hand, in tmux, from the app or Desktop, by Remote Control): TOOL (`claude`, `codex`, `agy`), ACCOUNT
