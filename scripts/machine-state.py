@@ -578,6 +578,8 @@ def pending_part(root, config_sha, entry, stamp, field, wanted, common=frozenset
         return 'never'  # the owner's later apply failed part-way: what it changed is unknown
     excluded = chunk_paths({})[len(SHARED_PATHS):]
     own = [path for path in entry.get('paths', []) if path not in common]
+    if field == 'last_root_success':  # files that only tasks without root read (the catalog's user_paths) leave it done
+        own += [':(exclude)' + path for path in entry.get('user_paths', [])]
     if changed_since(root, done['sha'], [*own, *excluded]):
         return 'owned'  # a file the catalog gives this chunk alone or to few others (agents claims its own role files)
     if config_sha != done['config_sha256']:
