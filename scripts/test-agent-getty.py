@@ -549,6 +549,58 @@ class AgentGettyTests(unittest.TestCase):
         if skipped:
             self.skipTest('; '.join(skipped))
 
+    def umask_in(self, fake, home=None):
+        """The umask the daemon runs under, with HOME optionally pointed elsewhere (a symlink to the home)."""
+        env, log = self.script_env(fake)
+        if home:
+            env['HOME'] = str(home)
+        proc = self.getty(env, 'run', 'codex-personal')
+        self.addCleanup(self.reap, proc)
+        self.addCleanup(self.stop_server, env, 'codex-personal')
+        umask_log = Path(f'{log}.umask')
+        self.assertTrue(wait_for(lambda: umask_log.exists() and umask_log.read_text()), fake)
+        self.reap(proc)
+        self.stop_server(env, 'codex-personal')
+        return umask_log.read_text().split()
+
+    def test_an_acl_on_the_home_keeps_077(self):
+        # a 0700 home with a named-user ACL entry (mask --x) can look private by its mode bits, but the ACL lets that user in
+        if not shutil.which('setfacl'):
+            self.skipTest('setfacl is not installed')
+        gid = self.home_group('private')  # the one case where only the ACL check keeps 077
+        if gid is None:
+            self.skipTest('no private group to chgrp the home to without root')
+        os.chown(self.home, -1, gid)
+        self.home.chmod(0o700)
+        self.addCleanup(self.home.chmod, 0o755)
+        acl = subprocess.run(['setfacl', '-m', 'u:root:x', str(self.home)], capture_output=True, text=True)
+        if acl.returncode:
+            self.skipTest(f'no ACL support here: {acl.stderr.strip()}')
+        self.addCleanup(subprocess.run, ['setfacl', '-b', str(self.home)])
+        self.assertEqual(self.umask_in('acl'), ['0077'])
+
+    def test_a_home_that_is_a_symlink_is_judged_by_its_target(self):
+        link = self.out / 'homelink'
+        link.symlink_to(self.home)
+        self.addCleanup(link.unlink)
+        self.addCleanup(self.home.chmod, 0o755)
+        for mode, expected in ((0o700, '0022'), (0o755, '0077')):
+            self.home.chmod(mode)
+            self.assertEqual(self.umask_in(f'link{mode:o}', home=link), [expected], f'target mode {mode:o}')
+
+    def test_the_scripts_own_log_stays_private_under_022(self):
+        self.home.chmod(0o700)
+        self.addCleanup(self.home.chmod, 0o755)
+        env, log = self.script_env('private', 'echo "not logged in"; exec sleep 300\n')
+        logs = self.home / 'Library/Logs' if sys.platform == 'darwin' else self.out / 'state-private/agent-getty'
+        daemon_log = logs / 'agent-getty-claude-personal-daemon.log'
+        claude = self.getty(env, 'run', 'claude-personal')
+        self.addCleanup(self.reap, claude)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        self.assertTrue(wait_for(lambda: daemon_log.exists() and 'not logged in' in daemon_log.read_text()))
+        self.assertEqual(Path(f'{log}.umask').read_text().split(), ['0022'])  # the daemon's umask: the case under test
+        self.assertEqual(daemon_log.stat().st_mode & 0o777, 0o600)
+
     # what codex remote-control 0.173 prints when it cannot connect, an API-key sign-in and a network outage alike
     ERRORED = 'echo "Error: Remote control is enabled on testhost but the connection is errored."; exit 1\n'
     API_KEY = 'WARNING: proceeding, even though we could not create PATH aliases\nAPI key configured - sk-svc***abcde'
