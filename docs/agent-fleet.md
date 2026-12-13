@@ -97,15 +97,21 @@ machines:
 
 Every file agent-fleet reads or writes (the settings, the spec, each prompt, the snapshots, the floor) is reached through
 folders it checks first, from `/` down, walking the path exactly as it is then opened: a relative path or one with a `..`
-component is refused (a `..` after a link climbs from the link's target). The home folder is the password database's for
-the effective user, never `$HOME`, in both its own spelling and its real path. Strictly below it each folder must be a
+component is refused (a `..` after a link climbs from the link's target), and so is one with `//`, a `.` component or a
+trailing `/`, after which the kernel follows a link in the last component. `--spec` is made plain once (taken from the
+working folder when relative) before any check. The home folder is the password database's for the effective user,
+never `$HOME`, in both its own spelling and its real path; a user with no entry there is an error, and an empty or
+relative home counts as none. Strictly below it each folder must be a
 real folder, not a symbolic link, owned by the owner and not writable by group or others. The home folder and the
 folders above it, and all folders of a path outside home, belong to the system: links there are followed (macOS reaches
 home through `/var` or `/Users`, Silverblue through `/var/home`), and each such folder and every folder of its real path
-must belong to root or the owner and not be writable by group or others unless it has the sticky bit, as `/tmp` has. A
-home of `/` counts as none: every folder is then judged as the system's. `apply` makes a missing state folder only after
-the folder above it passed, one level at a time. The spec folder and each folder on a prompt's path below it are then
-opened without following links. The role names `~` and the state folder by the home folder's real path.
+must belong to root or the owner and not be writable by group or others unless it has the sticky bit, as `/tmp` has; a
+link there must belong to root or the owner too. A home of `/` counts as none: every folder is then judged as the
+system's. `apply` makes a missing state folder only after the folder above it passed, one level at a time. The spec
+folder and each folder on a prompt's path below it are then opened without following links. The role names `~` and the
+state folder by the home folder's real path. The folders above are checked by path, then the file is opened by path, so
+a folder could change between the two; only root or the owner can change any of them, and either could change the files
+anyway.
 
 `plan` and `sign` check everything but this machine, so the owner can sign one spec for several machines from any of them.
 Inside an agent-start session use `validate --syntax-only`: the real `agent-start check` refuses to run from a session.
