@@ -282,7 +282,7 @@ class AgentStartBase(unittest.TestCase):
 
     def flaky_trust(self):
         """Put a stand-in in front of the trust helper: $HOME/busy holds how many edits it answers busy, then it runs the
-        real one; $HOME/kill makes an edit kill its whole process group. $HOME/trust-calls counts the edits."""
+        real one; $HOME/kill makes an edit (the Nth, when it holds N) kill its whole process group. $HOME/trust-calls counts the edits."""
         helper = self.home / '.local/libexec/agent-start/agent-trust.py'
         helper.rename(helper.with_name('agent-trust-real.py'))
         helper.write_text('''import os, runpy, signal, sys
@@ -291,7 +291,10 @@ if '--check' not in sys.argv:
     with open(home + '/trust-calls', 'a') as calls:
         calls.write('x')
     if os.path.exists(home + '/kill'):
-        os.killpg(os.getpgrp(), signal.SIGKILL)
+        # empty: every edit kills; a number: only that edit (counting from 1)
+        want = open(home + '/kill').read().strip()
+        if not want or int(want) == len(open(home + '/trust-calls').read()):
+            os.killpg(os.getpgrp(), signal.SIGKILL)
     if os.path.exists(home + '/busy'):
         left = int(open(home + '/busy').read())
         if left:
@@ -2967,10 +2970,11 @@ class AgentStartAddDirAndSettings(AgentStartBase):
 
     def test_a_posture_file_with_an_acl_is_refused_and_so_is_an_add_dir_with_one(self):
         # a stand-in ls that shows a + after the mode of the two paths, as ls does for a file or folder with an ACL
+        # (it replaces a . or @ there too, which a real ls shows on SELinux hosts and on macOS)
         f = self.settings_file()
         a = self.folder()
         stub = self.bin / 'ls'
-        stub.write_text('#!/bin/bash\n/bin/ls "$@" | sed -E "s#^([-dl][rwx-]{9})[.+]? (.*(%s|%s))\\$#\\1+ \\2#"\n' % (f, a))
+        stub.write_text('#!/bin/bash\n/bin/ls "$@" | sed -E "s#^([-dl][rwx-]{9})[.+@]? (.*(%s|%s))\\$#\\1+ \\2#"\n' % (f, a))
         stub.chmod(0o755)
         self.refusal(['--settings', str(f)], text='has an ACL', check=True)
         self.refusal(['--settings', str(f)], text='has an ACL')
@@ -2980,6 +2984,27 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         other = self.settings_file(name='other.json')
         result = self.start('check', *self.run_args(extra=['--settings', str(other)])[1:])
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_on_macos_an_at_sign_after_the_mode_is_an_acl_only_when_ls_led_lists_entries(self):
+        # macOS shows @ for extended attributes (every new file there has one) and the ACL lines only to ls -led
+        f = self.settings_file()
+        a = self.folder()
+        other = self.folder('other')
+        (self.bin / 'uname').write_text('#!/bin/sh\necho Darwin\n')
+        (self.bin / 'uname').chmod(0o755)
+        stub = self.bin / 'ls'
+        stub.write_text(
+            '#!/bin/bash\nfor last; do :; done\n'
+            '/bin/ls "$@" | sed -E "s#^([-dl][rwx-]{9})[.+@]? #\\1@ #"\n'
+            'case " $* " in *" -led "*) case $last in %s | %s) echo " 0: user:x allow read" ;; esac ;; esac\n' % (f, a))
+        stub.chmod(0o755)
+        self.refusal(['--settings', str(f)], text='has an ACL', check=True)
+        self.refusal(['--add-dir', str(a)], text='has an ACL', check=True)
+        self.refusal(['--add-dir', str(a)], text='has an ACL')
+        # an @ with no ACL line behind it is the usual case there: accepted
+        for extra in (['--add-dir', str(other)], ['--settings', str(self.settings_file(name='other.json'))]):
+            result = self.start('check', *self.run_args(extra=extra)[1:])
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipUnless(shutil.which('setfacl') and shutil.which('getfacl'), 'setfacl is not installed')
     def test_a_real_acl_on_an_add_dir_or_a_posture_file_is_refused(self):
@@ -3097,6 +3122,10 @@ class AgentStartAddDirAndSettings(AgentStartBase):
 
     # --- folder trust for --add-dir: claude asks "Adding a new directory: ... trust it?" at start, so a session nobody
     # watches would sit there for good ---
+
+    def add_trusted(self, state):
+        """What is trusted besides the default project folder, which a session of the default --dir trusts too."""
+        return [path for path in self.trusted(state) if path != str(self.dir)]
 
     def meta_lines(self, session, key):
         meta = (self.state() / session / 'meta').read_text().splitlines()
@@ -3219,6 +3248,176 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         meta.write_text(meta.read_text() + f'trusted_add={b}\n')  # the digest no longer matches
         self.start('stop', S)
         self.assertIn(str(b), self.trusted(state))
+
+    def test_an_add_dir_inside_a_repository_is_trusted_as_itself_and_not_as_the_repository(self):
+        state = self.trust_state()
+        src = self.repo()
+        out = src / 'out'
+        out.mkdir(mode=0o700)
+        (src / 'CLAUDE.md').write_text('the repository has agent files\n')  # the folder passed is clean: no refusal
+        args = ['--no-worktree', '--add-dir', str(out)]
+        self.assertIn(' add_trust=untrusted ', self.start('check', *self.run_args(extra=args)[1:]).stdout)
+        self.started(extra=args)
+        self.assertEqual(self.add_trusted(state), [str(out)])  # not src, and the path validated is the path granted
+        self.assertEqual(self.meta_lines(S, 'trusted_add'), self.meta_lines(S, 'add_dir'))
+        self.assertEqual(self.meta_lines(S, 'trusted_add'), [str(out)])
+        self.start('stop', S)
+        self.assertEqual(self.trusted(state), [])
+        # for a folder inside a repository only its own entry counts: a trusted repository or a trusted parent of it is
+        # no trust of the folder, so the folder is granted, and check says so
+        for above in (self.work, src):
+            state.write_text(json.dumps({'projects': {str(above): {'hasTrustDialogAccepted': True}}}))
+            self.assertIn(' add_trust=untrusted ', self.start('check', *self.run_args(extra=args)[1:]).stdout)
+            self.started(extra=args)
+            self.assertEqual(self.add_trusted(state), sorted([str(above), str(out)]))
+            self.start('stop', S)
+            self.assertEqual(self.trusted(state), [str(above)])
+        # agent files above the folder that claude reads from there still refuse, naming the folder as passed
+        state.write_text('{"projects": {}}\n')
+        (src / '.mcp.json').write_text('{}\n')
+        shutil.rmtree(self.home / 'calls')  # the refusal below must show that nothing started
+        result = self.refusal([*args[:1], '--add-dir', f'{out}/'], code=1, text=f'--add-dir {out}/ ({out}) is not trusted')
+        self.assertIn('.mcp.json would apply there too', result.stderr)
+        self.assertEqual(self.trusted(state), [])
+
+    def test_an_add_dir_whose_git_file_names_another_worktree_grants_only_the_add_dir(self):
+        state = self.trust_state()
+        elsewhere = self.folder('elsewhere')
+        a = self.folder('mem-a')
+        git('init', '-q', str(a), cwd=self.work)
+        shutil.move(str(a / '.git'), str(self.work / 'gd'))
+        (a / '.git').write_text(f'gitdir: {self.work / "gd"}\n')
+        git('config', '--file', str(self.work / 'gd/config'), 'core.worktree', str(elsewhere), cwd=self.work)
+        top = subprocess.run(['git', '-C', str(a), 'rev-parse', '--show-toplevel'], capture_output=True, text=True)
+        self.assertEqual(top.stdout.strip(), str(elsewhere))  # what asking git would have granted
+        args = ['--no-worktree', '--add-dir', str(a)]
+        self.assertIn(' add_trust=untrusted ', self.start('check', *self.run_args(extra=args)[1:]).stdout)
+        self.started(extra=args)
+        self.assertEqual(self.add_trusted(state), [str(a)])  # never the path nothing checked
+        self.assertEqual(self.meta_lines(S, 'trusted_add'), [str(a)])
+        self.start('stop', S)
+        self.assertEqual(self.trusted(state), [])
+        # the folder it names is not trusted by a refusal either: agent files in that top change nothing for this folder
+        (elsewhere / 'CLAUDE.md').write_text('x\n')
+        self.started(extra=['--no-worktree', '--add-dir', str(a)])
+        self.assertEqual(self.add_trusted(state), [str(a)])
+
+    def test_a_refusal_names_the_add_dir_as_it_was_passed(self):
+        state = self.trust_state()
+        b = self.folder('mem-b')
+        (b / 'CLAUDE.md').write_text('x\n')
+        result = self.refusal(['--no-worktree', '--add-dir', f'{b}/'], code=1, text=f'--add-dir {b}/ ({b}) is not trusted')
+        self.assertIn('drop this --add-dir', result.stderr)
+        self.refusal(['--no-worktree', '--add-dir', f'{b}/'], code=1, text=f'--add-dir {b}/ ({b}) is not trusted', check=True)
+        self.refusal(['--no-worktree', '--add-dir', str(b)], code=1, text=f'--add-dir {b} is not trusted')
+        self.assertEqual(self.trusted(state), [])
+
+    def test_a_run_killed_between_two_add_dir_grants_leaves_the_first_on_record_for_reap(self):
+        state = self.trust_state()
+        self.flaky_trust()
+        a, b = self.folder('mem-a'), self.folder('mem-b')
+        for extra, project, session in (('--no-worktree', self.dir, S), ('--here', self.repo(), 'claude-personal-src-t1')):
+            (self.home / 'trust-calls').unlink(missing_ok=True)
+            # edit 1 trusts --dir (or the new worktree), edit 2 is a, edit 3 is b
+            (self.home / 'kill').write_text('3')
+            result = subprocess.run(['/bin/bash', str(self.out / 'agent-start'), *self.run_args(
+                dir=project, extra=[extra, '--add-dir', str(a), '--add-dir', str(b)])], env=self.env(), capture_output=True,
+                text=True, cwd=self.work, timeout=60, start_new_session=True)
+            self.assertEqual(result.returncode, -9, result.stdout + result.stderr)
+            (self.home / 'kill').unlink()
+            self.assertIn(str(a), self.trusted(state))
+            self.assertEqual(self.meta_lines(session, 'trusted_add'), [str(a)])  # on record before b was tried
+            self.start('reap', '--ended-only')
+            self.assertEqual(self.trusted(state), [])
+            self.assertFalse((self.state() / session).exists())
+
+    def test_a_run_killed_after_it_trusted_dir_leaves_that_grant_on_record_for_reap(self):
+        state = self.trust_state()
+        self.flaky_trust()
+        a = self.folder()
+        (self.home / 'kill').write_text('2')  # edit 1 trusts --dir, edit 2 would be the first --add-dir
+        result = subprocess.run(['/bin/bash', str(self.out / 'agent-start'), *self.run_args(
+            extra=['--no-worktree', '--add-dir', str(a)])], env=self.env(), capture_output=True, text=True, cwd=self.work,
+            timeout=60, start_new_session=True)
+        self.assertEqual(result.returncode, -9, result.stdout + result.stderr)
+        (self.home / 'kill').unlink()
+        self.assertEqual(self.trusted(state), [str(self.dir)])
+        self.assertEqual(self.meta_lines(S, 'trusted'), [str(self.dir)])
+        self.start('reap', '--ended-only')
+        self.assertEqual(self.trusted(state), [])
+
+    def test_a_trusted_add_line_for_a_folder_that_is_no_add_dir_of_the_session_is_never_taken_back(self):
+        state = self.trust_state()
+        a, b, c = self.folder('mem-a'), self.folder('mem-b'), self.folder('mem-c')
+        state.write_text(json.dumps({'projects': {str(b): {'hasTrustDialogAccepted': True}}}))
+        self.started(name='t1', extra=['--no-worktree', '--add-dir', str(a)])
+        sdir = self.state() / S
+        (sdir / 'meta').write_text((sdir / 'meta').read_text() + f'trusted_add={b}\n')
+        (sdir / 'meta.sum').write_text(self.digest(sdir))  # a meta that passes its check, with a line run never wrote
+        # a grant of c by a real session is not held by the line either
+        self.started(name='t2', extra=['--no-worktree', '--add-dir', str(c)])
+        sdir2 = self.state() / 'claude-personal-my_proj-t2'
+        self.assertEqual(self.meta_lines('claude-personal-my_proj-t2', 'trusted_add'), [str(c)])
+        (sdir / 'meta').write_text((sdir / 'meta').read_text() + f'trusted_add={c}\n')
+        (sdir / 'meta.sum').write_text(self.digest(sdir))
+        self.start('stop', 'claude-personal-my_proj-t2')
+        self.assertNotIn(str(c), self.trusted(state))  # t1's extra line holds nothing
+        self.start('stop', S)
+        self.assertEqual(self.trusted(state), [str(b)])
+        self.assertFalse(sdir2.exists())
+
+    def test_a_dead_session_with_the_grant_does_not_hold_it_for_a_live_one_to_keep(self):
+        state = self.trust_state()
+        a = self.folder()
+        self.started(name='t1', extra=['--no-worktree', '--add-dir', str(a)])
+        boom = self.bin / 'claude.new'  # t1's own stub is running: replace the file, never write into it
+        boom.write_text('#!/bin/bash\necho "boom"\nexit 3\n')
+        boom.chmod(0o755)
+        os.replace(boom, self.bin / 'claude')
+        result = self.start(*self.run_args(name='t2', extra=['--no-worktree', '--add-dir', str(a)]), AGENT_START_SETTLE='30')
+        self.assertIn('exited at once', result.stderr)
+        self.assertEqual(self.meta_lines('claude-personal-my_proj-t2', 'trusted_add'), [str(a)])  # it shared t1's grant
+        self.assertNotIn('claude-personal-my_proj-t2', self.sessions())
+        self.start('stop', S)
+        self.assertEqual(self.trusted(state), [])  # t2 is not running: nothing keeps the grant
+        self.start('reap')
+        self.assertEqual(self.trusted(state), [])
+
+    def test_a_refused_run_leaves_an_add_dir_grant_another_running_session_holds(self):
+        state = self.trust_state()
+        a, b = self.folder('mem-a'), self.folder('mem-b')
+        (b / 'CLAUDE.md').write_text('x\n')
+        self.started(name='t1', extra=['--no-worktree', '--add-dir', str(a)])
+        for i, (extra, project) in enumerate((('--no-worktree', self.dir), ('--here', self.repo()))):
+            result = self.start(*self.run_args(name=f'x{i}', dir=project, extra=[extra, '--add-dir', str(a), '--add-dir', str(b)]))
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn(f'--add-dir {b} is not trusted', result.stderr)
+            self.assertEqual(self.add_trusted(state), [str(a)])  # t1 still holds it
+        self.start('stop', S)
+        self.assertEqual(self.trusted(state), [])
+
+    def test_a_dir_trust_and_an_add_dir_trust_of_one_folder_hold_each_other_both_ways(self):
+        state = self.trust_state()
+        d = self.folder('shared')
+        owner = 'claude-personal-shared-p'
+        extra = 'claude-personal-my_proj-q'
+        for first in ('dir', 'add'):
+            if first == 'dir':
+                self.started(name='p', dir=d, extra=['--no-worktree'])
+                self.started(name='q', extra=['--no-worktree', '--add-dir', str(d)])
+                self.assertEqual(self.meta_lines(owner, 'trusted'), [str(d)])
+                self.assertEqual(self.meta_lines(extra, 'trusted_add'), [str(d)])
+            else:
+                self.started(name='q', extra=['--no-worktree', '--add-dir', str(d)])
+                self.started(name='p', dir=d, extra=['--no-worktree'])
+                self.assertEqual(self.meta_lines(extra, 'trusted_add'), [str(d)])
+                self.assertEqual(self.meta_lines(owner, 'trusted'), [str(d)])
+            self.assertEqual(self.add_trusted(state), [str(d)])
+            order = (owner, extra) if first == 'dir' else (extra, owner)
+            self.start('stop', order[0])
+            self.assertEqual(self.add_trusted(state), [str(d)])  # the other still runs on it
+            self.start('stop', order[1])
+            self.assertEqual(self.trusted(state), [])
 
     def test_a_folder_named_with_a_trailing_equals_sign_survives_the_launch_recheck(self):
         a = self.folder('x=')
