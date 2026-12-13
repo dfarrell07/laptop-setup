@@ -105,6 +105,33 @@ def check_spool(directory):
     return st
 
 
+def open_spool(directory):
+    """Open the spool once, without following a symlink, and verify the open descriptor like check_spool: (fd, st).
+    Account directories are opened relative to this descriptor, so the path cannot be swapped under us."""
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise SpoolError("the spool %s is a symlink or not a directory; refusing it" % directory)
+        if exc.errno == errno.ENOENT:
+            raise SpoolError("the spool %s does not exist (the claude role creates it: make apply CHUNK=agents)" % directory)
+        raise SpoolError("the spool %s is unreadable: %s" % (directory, exc.strerror))
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISDIR(st.st_mode):
+            raise SpoolError("the spool %s is not a directory" % directory)
+        if st.st_mode & 0o022 and not st.st_mode & stat.S_ISVTX:
+            raise SpoolError("the spool %s is writable by others without the sticky bit; refusing it" % directory)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, st
+
+
+class Missing(str):
+    """The reason text for an account directory that does not exist."""
+
+
 def owner_warning(st):
     if st.st_uid not in trusted_uids():
         return "the spool is owned by uid %d, not root or the provisioning user: someone may have created it first" % st.st_uid
@@ -243,17 +270,20 @@ def account_dir(directory, uid):
     return os.path.join(directory, str(uid))
 
 
-def open_account_dir(directory, uid):
-    """Open spool/<uid> and verify the open descriptor: (fd, None), or (None, why not). It must be a real directory (never
-    a symlink), owned by that uid and not writable by group or others. Everything after this works relative to the fd, so
-    the account cannot swap the directory for a symlink afterwards."""
-    path = account_dir(directory, uid)
+def open_account_dir(sfd, uid):
+    """Open spool/<uid> relative to the open spool sfd and verify the open descriptor: (fd, None), or (None, why not;
+    a Missing when it does not exist). It must be a real directory (never a symlink), owned by that uid and not writable
+    by group or others. Everything after this works relative to the fd, so the account cannot swap the directory for a
+    symlink afterwards."""
+    name = str(uid)
     label = "spool/%d" % uid
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=sfd)
     except OSError as exc:
         try:
-            mode = os.lstat(path).st_mode
+            mode = os.lstat(name, dir_fd=sfd).st_mode
+        except FileNotFoundError:
+            return None, Missing("%s does not exist" % label)
         except OSError:
             return None, "%s is unreadable: %s" % (label, exc.strerror)
         if stat.S_ISLNK(mode):
@@ -327,13 +357,20 @@ def load_items(directory, notes=None):
     subdirectory is appended to it. A missing spool gives ([], 0); an unsafe one raises SpoolError. Importable by path
     (scripts/owner-todo.py)."""
     try:
-        check_spool(directory)
+        sfd, _ = open_spool(directory)
     except SpoolError:
         if not os.path.lexists(directory):
             return [], 0
         raise
     try:
-        top = sorted(os.listdir(directory))
+        return scan_spool(sfd, directory, notes)
+    finally:
+        os.close(sfd)
+
+
+def scan_spool(sfd, directory, notes):
+    try:
+        top = sorted(os.listdir(sfd))
     except OSError as exc:
         raise SpoolError("the spool %s is unreadable: %s" % (directory, exc.strerror))
     items = []
@@ -343,7 +380,7 @@ def load_items(directory, notes=None):
             ignored += 1
             continue
         uid = int(entry)
-        dfd, problem = open_account_dir(directory, uid)
+        dfd, problem = open_account_dir(sfd, uid)
         if problem:
             ignored += 1
             if notes is not None:
@@ -374,24 +411,28 @@ def own_names(dfd, uid):
     return [item["file"].split("/", 1)[1] for item in valid_items(dfd, uid, candidates(dfd, inner, uid))]
 
 
-def ensure_account_dir(directory, uid):
+def ensure_account_dir(sfd, directory, uid):
     """Create spool/<uid> (0755, owned by the caller) on first use, or check the existing one; return its verified open
     descriptor. SpoolError when someone else created it first."""
     path = account_dir(directory, uid)
     created = False
     try:
-        os.mkdir(path, 0o755)
+        os.mkdir(str(uid), 0o755, dir_fd=sfd)
         created = True
     except FileExistsError:
         pass
     except OSError as exc:
         raise SpoolError("cannot create %s: %s" % (path, exc.strerror))
-    dfd, problem = open_account_dir(directory, uid)
+    dfd, problem = open_account_dir(sfd, uid)
     if problem:
         raise SpoolError("%s; refusing to add (someone may have created it first: the spool's owner sets it aside with "
                          "mv %s %s)" % (problem, path, os.path.join(directory, ".removed-%d" % uid)))
     if created:
-        os.fchmod(dfd, 0o755)  # the umask may have narrowed it
+        try:
+            os.fchmod(dfd, 0o755)  # the umask may have narrowed it
+        except OSError as exc:
+            os.close(dfd)
+            raise SpoolError("cannot set the mode of %s: %s" % (path, exc.strerror))
     return dfd
 
 
@@ -465,7 +506,11 @@ def cmd_add(args):
         raise SpoolError(warning + "; refusing to add")
     uid = os.geteuid()
     sub_path = account_dir(directory, uid)
-    dfd = ensure_account_dir(directory, uid)
+    sfd, _ = open_spool(directory)
+    try:
+        dfd = ensure_account_dir(sfd, directory, uid)
+    finally:
+        os.close(sfd)
     try:
         store_item(args, dfd, sub_path, uid, needs, fields)
     finally:
@@ -527,11 +572,14 @@ def cmd_done(args):
         if target != uid and not (uid == 0 or (uid == st.st_uid and st.st_uid in trusted_uids())):
             raise InputError("only root or the provisioning user, as owner of the spool, may clear another account's item")
         uid = target
-    path = os.path.join(account_dir(directory, uid), "%s.json" % args.id)
-    if not os.path.lexists(account_dir(directory, uid)):
+    sfd, _ = open_spool(directory)
+    try:
+        dfd, problem = open_account_dir(sfd, uid)
+    finally:
+        os.close(sfd)
+    if isinstance(problem, Missing):
         print("todo-here: no item %s for %s (nothing to clear)" % (args.id, account_name(uid)))
         return 0
-    dfd, problem = open_account_dir(directory, uid)
     if problem:
         raise InputError("%s; not clearing anything there" % problem)
     try:
@@ -545,7 +593,7 @@ def cmd_done(args):
             hint = (" (the subdirectory belongs to that account, so only it or root can remove one item; the spool's owner "
                     "can set the whole directory aside: mv %s %s)" % (account_dir(directory, uid),
                                                                        os.path.join(directory, ".removed-%d" % uid)))
-        raise InputError("cannot remove %s: %s%s" % (os.path.basename(path), exc.strerror, hint))
+        raise InputError("cannot remove %s.json: %s%s" % (args.id, exc.strerror, hint))
     finally:
         os.close(dfd)
     print("todo-here: cleared %s" % args.id)

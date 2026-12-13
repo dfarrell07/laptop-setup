@@ -227,11 +227,13 @@
           {{ _todo_here_own_pre_linux.stat.uid | default('?') }}: another account created it first. Set it aside by hand
           (mv it to {{ todo_here_dir }}/.removed-{{ ansible_facts['user_uid'] }}); todo-here will not adopt it.
 
+    # Created as the provisioning user, without `owner:`: root would chown a directory another account created after the check
+    # above, and the verification below then catches a squatted one (the spool is 1777, so anyone can create entries in it).
     - name: Create the todo-here subdirectory of the provisioning user (Linux)
+      become: false
       ansible.builtin.file:
         path: "{{ todo_here_dir }}/{{ ansible_facts['user_uid'] }}"
         state: directory
-        owner: "{{ ansible_facts['user_id'] }}"
         mode: "0755"
         follow: false
 
