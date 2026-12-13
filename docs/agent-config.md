@@ -244,10 +244,12 @@ minutes (`_claude_lapse_burner_minutes`; `roles/claude/tasks/delegate_lapse_burn
   agent session must not start a second loop while it is held.
 - `~/.local/state/delegate/lapse-burner.next` holds an epoch time: until then every start exits quietly. A refusal
   (`not started: ...`, busy, or a shared lapse whose 5-hour window is full, "keeping 5% left") or any other failure writes
-  now plus 15 minutes there. Outside the last 36 hours before the week reset delegate itself refuses; the script has no
-  schedule check.
-- The run is `delegate run --group auto --kind audit --target claude:personal2 --prompt-file F` (read-only) and
-  `delegate wait` (up to 35 minutes). F is the next of the `*.txt` files in `~/.local/share/delegate-lapse-prompts/`
+  now plus 15 minutes there; a plain `not started:` that is not busy and not a shared lapse reason (the account is outside
+  its lapse window) writes now plus 60 minutes, to save reads of another person's account. delegate itself refuses
+  outside the last 36 hours before the week reset; the script has no schedule check.
+- The run is `delegate run --group personal --kind audit --target claude:personal2 --prompt-file F` (read-only; not
+  `--group auto`, which only guesses from the working directory, and launchd starts jobs in `/`) and `delegate wait` (up
+  to 35 minutes). The run directory is the first line `delegate run` prints. F is the next of the `*.txt` files in `~/.local/share/delegate-lapse-prompts/`
   (`roles/claude/files/lapse-prompts/`: reviews of open PRs, recent merges, test gaps, doc drift, security claims,
   scripts and roles of laptop-setup and claude-skills); the index is `lapse-burner.index`, it wraps, and a refusal does
   not advance it.
@@ -256,6 +258,7 @@ minutes (`_claude_lapse_burner_minutes`; `roles/claude/tasks/delegate_lapse_burn
   about 100 KB. The script always exits 0 so launchd does not respawn-loop.
 - Stop it: `launchctl bootout gui/$(id -u)/com.laptop-setup.delegate-lapse-burner` (the next `make apply CHUNK=agents`
   loads it again; to keep it off delete the plist in `~/Library/LaunchAgents`).
+- A prompt file removed from the repository is deleted from `~/.local/share/delegate-lapse-prompts/` by the next apply.
 - Tests: `scripts/test-delegate-lapse-burner.py` (a fake delegate through `LAPSE_BURNER_DELEGATE`, a temporary state
   directory through `LAPSE_BURNER_STATE`).
 
