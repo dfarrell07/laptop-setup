@@ -92,9 +92,11 @@ run      start the harness in detached tmux in D with the prompt file's text as 
          codex/personal, agy/personal, and on a personal machine claude/personal2, codex/personal2 and
          agy/personal2 (the second person's own accounts; agy/personal2 on Linux only). A personal2 pair
          takes only a group delegate confirms as personal: not --group work, not a guess from the profile.
-         --title     the session's readable name, such as "Daniel's Health": 1-60 characters, letters, digits, space
-                     and ' - _ . , & ( ) : only, with at least one letter or digit, not starting with - or a space
-                     and not ending in a space. Claude shows it (/resume, Remote Control); every pair's tmux window
+         --title     the session's readable name, such as "Daniel's Health": at most 4 words, 1-60 characters, ASCII
+                     letters, digits, space and ' - _ . , & ( ) : only, with at least one letter or digit, not
+                     starting with - or a space and not ending in a space, never a slug (claude-, codex-, agy-). It
+                     must differ (any case) from every running session's title and name: the manager addresses
+                     a session by its title. Claude shows it (/resume, Remote Control); every pair's tmux window
                      carries it. S stays the name every other command takes
          --group     the data class, exported as AGENT_DATA_GROUP (delegate picks targets by it). auto and
                      personal ask delegate group --strict --dir D: personal is refused unless it answers
@@ -123,7 +125,7 @@ list     every session, one line each:
            IDLE     time since its screen last changed (a working agent's spinner keeps it near 0m; a long
                     IDLE means it is waiting for input or stuck); - when it isn't running
            PAIR     harness/account it runs on; TITLE  its --title (- when none; it holds spaces, so it is
-                    not one word); DIR  the folder it works in (its worktree, if it got one)
+                    not one word; longer than 28 characters it ends in ..., the whole title is in status); DIR  the folder it works in (its worktree, if it got one)
 status   one session's details: state, start time and age, then its recorded settings (pair, group: the data
          class; mode: its permission mode; dir: the folder asked for; start: the folder it works in; repo and
          worktree when it got one; prompt: the prompt file; report_to: who it messages when done; via: who
@@ -360,6 +362,10 @@ valid_sdir() {
 	[ -f "$1/meta.sum" ] && [ "$(digest "$1")" = "$(cat "$1/meta.sum")" ]
 }
 
+# Output cleaning for what a state file holds: C0 controls, DEL and C1 controls (UTF-8 C2 80-9F) never reach a terminal.
+# clean_text keeps newlines and tabs, clean_line drops them too
+clean_text() { LC_ALL=C tr -d '\000-\010\013-\037\177' | LC_ALL=C sed "s/$(printf '\302')[$(printf '\200')-$(printf '\237')]//g"; }
+clean_line() { clean_text | tr -d '\n\t'; }
 meta_get() { sed -n "s/^$2=//p" "$1/meta" | head -n 1; }
 
 # The keys launch and cleanup need, read from $1/meta in one pass into M_<key> (the first line of a key wins, as meta_get)
@@ -612,17 +618,30 @@ write_meta() {
 	digest "$sdir" > "$sdir/meta.sum"
 }
 
-# Whether $1 is a session title: 1-60 characters, Unicode letters, digits and marks, space and ' - _ . , & ( ) :, not
-# starting with - and not starting or ending with a space. A title is data: it goes to the harness and tmux as one argument
+# Whether $1 is a session title: 1-60 characters, ASCII letters, digits, space and ' - _ . , & ( ) :, with a letter or digit,
+# not starting with - and not starting or ending with a space, and not slug-shaped. ASCII only: no look-alike letters, blank
+# fillers or combining marks. A title is data: it goes to the harness and tmux as one argument
 valid_title() {
 	local py
 	py=$(trust_py) && [ -n "$py" ] || die "python3 is not installed"
 	"$py" -I -c '
-import sys, unicodedata
+import re, sys
 t = sys.argv[1]
-ok = 1 <= len(t) <= 60 and t[0] not in "- " and t[-1] != " " and any(c.isalnum() for c in t)
-ok = ok and all(c.isalnum() or c in " \x27-_.,&():" or unicodedata.category(c).startswith("M") for c in t)
+ok = t.isascii() and 1 <= len(t) <= 60 and t[0] not in "- " and t[-1] != " " and any(c.isalnum() for c in t)
+ok = ok and all(c.isalnum() or c in " \x27-_.,&():" for c in t) and not re.match(r"(claude|codex|agy)-", t, re.I)
 sys.exit(0 if ok else 1)' "$1"
+}
+
+# Whether $1 is the title (any case) of a running session or the name of one: the manager addresses a session by its title
+title_taken() {
+	local py s titles=''
+	py=$(trust_py) && [ -n "$py" ] || die "python3 is not installed"
+	for s in $LIVE; do titles="$titles$(meta_get "$STATE/$s" title 2>/dev/null)"$'\n'; done
+	"$py" -I -c '
+import sys
+t = sys.argv[1].casefold()
+taken = {x.casefold() for x in sys.argv[2].splitlines() + sys.argv[3].splitlines()}
+sys.exit(0 if t in taken else 1)' "$1" "$titles" "$LIVE"
 }
 
 # Take back the worktree run just made and the session's state directory, for a refusal
@@ -666,7 +685,7 @@ run() {
 	case $name in *[!A-Za-z0-9_-]* | '') die "--name may hold only letters, digits, _ and -" 2 ;; esac
 	[ ${#name} -le 40 ] || die "--name is longer than 40 characters" 2
 	case $report in *[!A-Za-z0-9._:@/-]*) die "--report-to has characters a session address does not" 2 ;; esac
-	[ -z "$have_title" ] || valid_title "$title" || die "--title must be 1-60 characters: letters, digits, spaces and ' - _ . , & ( ) :, with a letter or digit, not starting with - or a space, not ending in a space" 2
+	[ -z "$have_title" ] || valid_title "$title" || die "--title must be 1-60 characters: ASCII letters, digits, spaces and ' - _ . , & ( ) :, with a letter or digit, not starting with - or a space, not ending in a space, not a slug (claude-, codex-, agy-)" 2
 	if [ -n "$model" ]; then
 		case $pair in claude/*) ;; *) die "--model is for claude pairs" 2 ;; esac
 		case $model in *[!]A-Za-z0-9._@:[-]* | -*) die "--model may hold only letters, digits and . _ @ : [ ] -" 2 ;; esac
@@ -725,6 +744,7 @@ run() {
 	load_live
 	alive "$SESSION" && die "refused: session $SESSION is running (agent-start stop $SESSION, or another --name)"
 	[ ! -e "$sdir" ] || die "refused: $SESSION was started before and not stopped (agent-start stop $SESSION)"
+	[ -z "$have_title" ] || ! title_taken "$title" || die "refused: --title $title is already the title or name of a running session (agent-start list); use another"
 	n=$(printf '%s' "$LIVE" | grep -c .)
 	[ "$n" -lt "$MAX" ] || die "refused: $n sessions run already, the most this machine allows (agent_start_max_sessions); agent-start reap or stop one"
 
@@ -1166,7 +1186,8 @@ list)
 		if alive "$s" && act=$(t display-message -p -t "=$s:" '#{session_activity}' 2>/dev/null) && [ -n "$act" ]; then
 			idle=$(age "$act")
 		fi
-		title=$(meta_get "$STATE/$s" title | tr -d '\000-\037\177')
+		title=$(meta_get "$STATE/$s" title | clean_line)
+		[ ${#title} -le 28 ] || title="${title:0:25}..." # the whole title is in status
 		printf '%-40s %-9s %-6s %-20s %-5s %-5s %-15s %-28s %s\n' "$s" "$(state_of "$s")" "$(result_of "$s")" "$(when "$st")" \
 			"$(age "$st")" "$idle" "$(meta_get "$STATE/$s" pair)" "${title:--}" "$(meta_get "$STATE/$s" start)"
 	done ;;
@@ -1178,7 +1199,7 @@ status)
 	echo "session: $2"
 	echo "state: $(state_of "$2")"
 	echo "started: $(when "$st") (age $(age "$st"))"
-	sed -e '/^started=/d' "$STATE/$2/meta"
+	sed -e '/^started=/d' "$STATE/$2/meta" | clean_text
 	echo "result: $(result_of "$2") ($RESULTS/$2.md)"
 	if [ -f "$STATE/$2/screen.log" ]; then
 		echo "last screen:"

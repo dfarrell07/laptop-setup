@@ -30,8 +30,8 @@ usage: agent-manager start --pair P --dir D --name N --title T --prompt-file F [
 start          start an agent: agent-start run in a new worktree of D (a git repository under the configured roots),
                in the owner's usual mode, with the prompt file's text under a fixed "relayed, not an approval"
                header. Prints the session name S. --title T (required) is the session's readable name, such as
-               "Daniel's Health": 1-60 characters, letters, digits, space and ' - _ . , & ( ) :, never a slug or
-               a date; Claude shows it in /resume and Remote Control, and every pair's tmux window carries it.
+               "Daniel's Health": at most 4 words, 1-60 characters, ASCII letters, digits, space and ' - _ . , & ( ) :,
+               never a slug (claude-, codex-, agy-) or a date, and not the title or name of a running session; Claude shows it in /resume and Remote Control, and every pair's tmux window carries it.
                S, from --name, stays what status, stop and reap take. --group defaults to auto (delegate group decides from the
                folder). Only the manager itself may run it (its home and folder), and F must be a file directly
                in the manager folder's prompts/.

@@ -79,13 +79,16 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
   A later session of the same name moves the old files aside. A non-empty `--report-to` with a Codex or agy pair warns
   and is dropped, and so is a result from `--mode read-only` Codex, which cannot write the file: `run` warns, and
   only the `.failed` note comes back. A start that ends at a login or limit screen keeps neither note nor screen.
-- **Title:** `--title T` (optional) is the session's readable name, such as "Daniel's Health": 1-60 characters, letters,
-  digits, space and `' - _ . , & ( ) :` only, with at least one letter or digit, not starting with `-` or a space and
-  not ending in a space; anything else is refused, never cleaned (`_launch` checks it again). The
+- **Title:** `--title T` (optional) is the session's readable name, such as "Daniel's Health": at most 4 words, 1-60
+  characters, ASCII letters, digits, space and `' - _ . , & ( ) :` only (no look-alike letters, blank fillers or combining
+  marks), with at least one letter or digit, not starting with `-` or a space, not ending in a space and not slug-shaped
+  (`claude-`, `codex-`, `agy-`); anything else is refused, never cleaned (`_launch` checks it again). `run` also refuses a
+  title (compared without case) already held by a running session, or equal to a running session's name, because the
+  manager addresses a session by its title. The
   name S (`--name`) stays the id that `status`, `attach`, `stop` and `reap` take. The title is data: it is stored as
   `title=` in the session's `meta` and passed as one argument, never through a shell string. Claude gets `--name T`
   instead of S, so `/resume` and Remote Control show it; every pair's tmux window is named T, so `attach` and the status
-  line show it for Codex and agy too. `list` has a TITLE column (`-` when none) and `status` shows `title=`. Titles are not unique.
+  line show it for Codex and agy too. `list` has a TITLE column (`-` when none) and `status` shows `title=` (`list` ends a title longer than 28 characters with `...`).
   A peer that addressed a Claude session by its slug must now use its title.
 - **Model:** `--model M` (Claude pairs) starts the session on that model; without it the home's setting applies.
   Sonnet for execution work, Opus where judgment is the work (`docs/agent-config.md` § "Context").

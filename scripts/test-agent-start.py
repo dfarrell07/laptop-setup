@@ -741,13 +741,13 @@ class AgentStartRefusals(AgentStartBase):
         self.assertEqual(self.sessions(), [S])  # the slug stays the session name
         lines = self.start('list').stdout.splitlines()
         self.assertEqual(lines[0].split(), ['SESSION', 'STATE', 'RESULT', 'STARTED', 'AGE', 'IDLE', 'PAIR', 'TITLE', 'DIR'])
-        self.assertIn(f'claude/personal {title}', lines[1])
+        self.assertIn(f'claude/personal {title[:25]}...', lines[1])  # a title of 37 characters ends in dots in the table
         self.assertIn(f'title={title}\n', self.start('status', S).stdout)
         self.assertEqual(self.start('stop', S).returncode, 0)
 
     def test_a_title_names_the_tmux_window_of_codex_and_agy_whose_argv_has_none(self):
-        title = "Sam's Health"
         for pair, harness in (('codex/personal', 'codex'), ('agy/personal', 'agy')):
+            title = f"Sam's {harness} Health"
             self.started(pair, name=harness, extra=['--title', title])
             argv, _, _ = self.call(harness)
             self.assertFalse([a for a in argv if title in a], argv)
@@ -756,15 +756,110 @@ class AgentStartRefusals(AgentStartBase):
 
     def test_bad_titles_are_refused_not_cleaned(self):
         bad = ['', ' ', '-x', ' x', 'x ', 'a' * 61, 'a\nb', 'a\tb', 'a\x01b', '$(x)', '`x`', 'a;b', 'a|b', 'a"b', 'a#b', 'a/b',
-               'a{b}', '{{ x }}', 'a\\b', '...', '=', 'title=x', 'a\rb', 'a\u2028b']
+               'a{b}', '{{ x }}', 'a\\b', '...', '=', 'title=x', 'a\rb', 'a\u2028b',
+               # ASCII only: a blank filler, a Cyrillic look-alike, accents, combining marks; and slug-shaped titles
+               '\u3164', "Daniel's Health\u3164", 'Dani\u0435l', 'Pr\u00fcfung', 'e\u0301', 'a' + '\u0301' * 59, '\u65e5\u672c',
+               'claude-personal-proj-t1', 'Claude-Notes', 'codex-x', 'AGY-1']
         for title in bad:
             self.refused(self.start(*self.run_args(extra=['--title', title])), '--title must be 1-60 characters')
         self.refused(self.start(*self.run_args(extra=['--title'])), '--title needs a value')
         self.assertFalse((self.state() / S).exists())
         # the limits themselves, and letters beyond ASCII, are fine
-        for n, title in enumerate(['a' * 60, 'Z', 'Pr\u00fcfung f\u00fcr Zo\u00eb \u65e5\u672c', 'A-b_c.d,e&f(g):h']):
+        for n, title in enumerate(['a' * 60, 'Z', 'Claude Notes', 'A-b_c.d,e&f(g):h']):
             self.started(name=f'ok{n}', extra=['--title', title])
         self.assertEqual(len(self.sessions()), 4)
+
+    def mutated(self, old, new, name='agent-start-mut', base='agent-start'):
+        """A copy of the rendered script with one guard changed: the proof that a test sees the guard."""
+        text = (self.out / base).read_text()
+        self.assertEqual(text.count(old), 1, old)
+        (self.out / name).write_text(text.replace(old, new))
+        return name
+
+    def test_the_title_charset_is_ascii_by_removal(self):
+        look_alikes = ['\u3164', 'Dani\u0435l', 'e\u0301']
+        for title in look_alikes:
+            self.refused(self.start(*self.run_args(extra=['--title', title])), '--title must be 1-60 characters')
+        mut = self.mutated('ok = t.isascii() and 1 <= len(t)', 'ok = 1 <= len(t)')
+        # without the ASCII rule the blank filler and the Cyrillic letter pass the letter test (the marks are refused anyway)
+        for n, title in enumerate(look_alikes[:2]):
+            result = self.start(*self.run_args(name=f'm{n}', extra=['--title', title]), script=mut)
+            self.assertEqual(result.returncode, 0, title + result.stderr)
+
+    def test_a_slug_shaped_title_is_refused_by_removal(self):
+        self.refused(self.start(*self.run_args(extra=['--title', 'Codex-Review'])), 'not a slug')
+        mut = self.mutated('and not re.match(r"(claude|codex|agy)-", t, re.I)', 'and True')
+        self.assertEqual(self.start(*self.run_args(extra=['--title', 'Codex-Review']), script=mut).returncode, 0)
+
+    def test_a_title_held_by_a_running_session_is_refused(self):
+        self.started(extra=['--title', "Sam's Health"])
+        for title in ("Sam's Health", "SAM'S HEALTH", "sam's health"):
+            result = self.start(*self.run_args(name='t2', extra=['--title', title]))
+            self.assertNotEqual(result.returncode, 0, title)
+            self.assertIn('is already the title or name of a running session', result.stderr)
+        self.assertEqual(self.sessions(), [S])  # nothing else started, and no state left for the refused name
+        self.assertFalse((self.state() / 'claude-personal-my_proj-t2').exists())
+        self.started(name='t3', extra=['--title', "Sam's Wealth"])  # another title is fine
+        # an untitled session holds no title
+        self.started(name='t4')
+        # an ended session holds nothing: stop frees the title
+        self.assertEqual(self.start('stop', S).returncode, 0)
+        self.started(name='t5', extra=['--title', "Sam's Health"])
+
+    def test_the_title_guards_are_proven_by_removal(self):
+        self.started(extra=['--title', "Sam's Health"])
+        # the whole guard
+        mut = self.mutated('|| ! title_taken "$title" ||', '|| ! false ||')
+        self.assertEqual(self.start(*self.run_args(name='t2', extra=['--title', "Sam's Health"]), script=mut).returncode, 0)
+        # case: without the casefold only the exact spelling is caught
+        mut = self.mutated('t = sys.argv[1].casefold()', 't = sys.argv[1]', 'agent-start-mut2')
+        self.assertEqual(self.start(*self.run_args(name='t3', extra=['--title', "SAM'S HEALTH"]), script=mut).returncode, 0)
+        # the name of a running session: with the slug rule removed, only this guard keeps it from being a title
+        mut = self.mutated('and not re.match(r"(claude|codex|agy)-", t, re.I)', 'and True', 'agent-start-mut3')
+        result = self.start(*self.run_args(name='t6', extra=['--title', S]), script=mut)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('is already the title or name of a running session', result.stderr)
+        # and with the names removed from the guard too, the session's own name becomes a title
+        mut = self.mutated('taken = {x.casefold() for x in sys.argv[2].splitlines() + sys.argv[3].splitlines()}',
+                           'taken = {x.casefold() for x in sys.argv[2].splitlines()}', 'agent-start-mut4', base='agent-start-mut3')
+        self.assertEqual(self.start(*self.run_args(name='t7', extra=['--title', S]), script=mut).returncode, 0)
+
+    def test_a_long_title_ends_in_dots_in_list_and_keeps_the_folder_column(self):
+        title = 'A Rather Long Session Title For The Table, Past Thirty'
+        self.started(extra=['--title', title])
+        header, row = self.start('list').stdout.splitlines()[:2]
+        self.assertIn(' A Rather Long Session Tit... ', row)
+        self.assertNotIn('Past Thirty', row)
+        self.assertEqual(row.index(str(self.dir)), header.index('DIR'))
+        self.assertIn(f'title={title}\n', self.start('status', S).stdout)  # the whole title is in status
+
+    def test_list_and_status_strip_control_characters_from_a_forged_title(self):
+        self.started(extra=['--title', 'Fine'])
+        meta = self.state() / S / 'meta'
+        forged = meta.read_text().replace('title=Fine', 'title=Fi\x1b[31mne\u0085\u009bx\x07\r')
+        meta.write_text(forged)
+        (self.state() / S / 'meta.sum').write_text(self.digest(self.state() / S))
+        for out in (self.start('list').stdout, self.start('status', S).stdout):
+            for bad in ('\x1b', '\x07', '\r', '\u0085', '\u009b'):
+                self.assertNotIn(bad, out)
+            self.assertIn('Fi[31mnex', out)
+        # by removal: each cleaner is what keeps them out
+        for old, new, command in (('title=$(meta_get "$STATE/$s" title | clean_line)', 'title=$(meta_get "$STATE/$s" title)',
+                                   ('list',)),
+                                  ('"$STATE/$2/meta" | clean_text', '"$STATE/$2/meta"', ('status', S))):
+            mut = self.mutated(old, new)
+            self.assertIn('\x1b', self.start(*command, script=mut).stdout)
+        # the C1 pass alone
+        c1 = "| LC_ALL=C sed \"s/$(printf '\\302')[$(printf '\\200')-$(printf '\\237')]//g\""
+        mut = self.mutated(c1, '')
+        self.assertIn('\u0085', self.start('list', script=mut).stdout)
+
+    def test_a_personal2_session_can_carry_a_title(self):
+        self.machine('personal')
+        self.started('claude/personal2', 'personal', name='p2', extra=['--title', "Sam's Health"])
+        argv, _, _ = self.call('claude')
+        self.assertEqual(argv[argv.index('--name') + 1], "Sam's Health")
+        self.assertIn("title=Sam's Health\n", self.start('status', 'claude-personal2-my_proj-p2').stdout)
 
     def test_without_a_title_nothing_changes(self):
         self.started()
