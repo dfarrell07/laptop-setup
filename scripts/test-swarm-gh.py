@@ -1,37 +1,60 @@
 #!/usr/bin/env python3
 """roles/claude/files/swarm-gh.py: the read-only gh wrapper, run against a fake gh and a throwaway HOME. Modes are set
 explicitly, so no test depends on the umask."""
+import http.server
+import importlib.util
 import json
 import os
 import re
 import shutil
+import signal
+import ssl
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / 'roles/claude/files/swarm-gh.py'
 TOKEN = 'github_pat_EXAMPLE0123456789abcdefghij_KLMNOP'
+CALLER_TOKEN = 'github_pat_EXAMPLECALLER0123456789abcdefghij'
 
 FAKE_GH = f'''#!{sys.executable}
-import json, os, sys
+import json, os, shutil, sys, time
+here = os.path.dirname(os.path.abspath(__file__))
 config = os.environ.get('GH_CONFIG_DIR', '')
+hosts = os.path.join(config, 'hosts.yml')
+try:
+    proc_environ = open('/proc/self/environ', 'rb').read().decode('utf-8', 'replace')
+except OSError:
+    proc_environ = None
 record = {{
     'argv': sys.argv[1:],
-    'env': {{k: v for k, v in os.environ.items() if k.startswith(('GH_', 'GITHUB_')) or k == 'DEBUG'}},
+    'env': dict(os.environ),
+    'proc_environ': proc_environ,
     'config_listing': sorted(os.listdir(config)) if os.path.isdir(config) else None,
     'config_mode': (os.stat(config).st_mode & 0o777) if os.path.isdir(config) else None,
+    'hosts': open(hosts).read() if os.path.exists(hosts) else None,
+    'hosts_mode': (os.stat(hosts).st_mode & 0o777) if os.path.exists(hosts) else None,
+    'config_yml': open(os.path.join(config, 'config.yml')).read() if os.path.exists(os.path.join(config, 'config.yml')) else None,
+    'git': shutil.which('git'),
     'stdin_is_tty': os.isatty(0),
 }}
-with open(os.environ['FAKE_GH_RECORD'], 'w') as handle:
+with open(os.path.join(here, 'record.json'), 'w') as handle:
     json.dump(record, handle)
-mode = os.environ.get('FAKE_GH_MODE', '')
+settings = dict(line.split('=', 1) for line in open(os.path.join(here, 'settings')).read().splitlines() if '=' in line)
+mode = settings.get('mode', '')
+token = ''
+for line in record['hosts'].splitlines() if record['hosts'] else []:
+    if 'oauth_token:' in line:
+        token = line.split(':', 1)[1].strip()
 if mode == 'leak':
-    print('token is ' + os.environ['GH_TOKEN'])
-    print('err ' + os.environ['GH_TOKEN'], file=sys.stderr)
+    print('token is ' + token)
+    print('err ' + token, file=sys.stderr)
     sys.exit(0)
 if mode == 'bad-credentials':
     print('HTTP 401: Bad credentials', file=sys.stderr)
@@ -39,11 +62,18 @@ if mode == 'bad-credentials':
 if mode == 'offline':
     print('dial tcp: lookup api.github.com: no such host', file=sys.stderr)
     sys.exit(1)
+if mode == 'fail':
+    print('gh: something failed', file=sys.stderr)
+    sys.exit(1)
+if mode == 'wait':
+    open(os.path.join(here, 'ready'), 'w').close()
+    time.sleep(60)
+    sys.exit(0)
 if sys.argv[1:3] == ['api', 'rate_limit']:
     print('5000')
     sys.exit(0)
 print('fake gh output')
-sys.exit(int(os.environ.get('FAKE_GH_EXIT', '0')))
+sys.exit(int(settings.get('exit', '0')))
 '''
 
 
@@ -56,7 +86,11 @@ class SwarmGh(unittest.TestCase):
         self.fake = self.dir / 'fake-gh'
         self.fake.write_text(FAKE_GH)
         self.fake.chmod(0o755)
-        self.record = self.dir / 'record.json'
+        self.record = self.dir / 'record.json'  # the fake gh writes next to itself: it gets no environment of ours
+        self.settings = self.dir / 'settings'
+        self.runtime = self.dir / 'run'
+        self.runtime.mkdir(mode=0o700)
+        self.runtime.chmod(0o700)
         text = SOURCE.read_text()
         replaced, count = re.subn(r'^REAL_GH_CANDIDATES = .*$', f'REAL_GH_CANDIDATES = ({str(self.fake)!r},)', text, flags=re.M)
         self.assertEqual(count, 1)
@@ -74,12 +108,17 @@ class SwarmGh(unittest.TestCase):
             folder.chmod(dir_mode)
 
     def run_wrapper(self, *args, **extra):
-        env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': str(self.home), 'FAKE_GH_RECORD': str(self.record),
-               'GH_TOKEN': 'github_pat_FROM_THE_CALLER_ENVIRONMENT_0123456789', 'GITHUB_TOKEN': 'caller-github-token',
+        env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': str(self.home), 
+               'XDG_RUNTIME_DIR': str(self.runtime), 'GH_TOKEN': CALLER_TOKEN, 'GITHUB_TOKEN': 'caller-github-token',
                'GH_HOST': 'evil.example.com', 'GH_CONFIG_DIR': str(self.dir / 'callers-gh-config'), 'DEBUG': 'api'}
+        self.settings.write_text(''.join(f'{name[8:].lower()}={extra.pop(name)}\n' for name in list(extra) if name.startswith('FAKE_GH_')))
         env.update(extra)
+        env = {key: value for key, value in env.items() if value is not None}
         return subprocess.run([sys.executable, '-I', str(self.script), *args], env=env, capture_output=True, text=True,
                               stdin=subprocess.DEVNULL, timeout=60)
+
+    def leftovers(self):
+        return sorted(path.name for path in self.runtime.iterdir())
 
     def recorded(self):
         return json.loads(self.record.read_text())
@@ -97,7 +136,8 @@ class SwarmGh(unittest.TestCase):
             ['pr', 'view', 'https://github.com/o/r/pull/3'],
             ['api', 'repos/o/r/pulls/3/comments'], ['api', '-X', 'GET', 'repos/o/r/pulls/3'],
             ['api', '--method=GET', '--jq', '.title', 'repos/o/r/pulls/3'], ['api', '-H', 'Accept: application/vnd.github+json', 'repos/o/r'],
-            ['api', '--paginate', 'repos/o/r/pulls'], ['api', 'graphql', '-f', 'query={ viewer { login } }'],
+            ['api', '--paginate', 'repos/o/r/pulls'], ['pr', 'view', '1', '-R', 'o/r', '--json', 'title', '--jq', '.title'],
+            ['api', 'repos/o/r', '-q', '.environment.name'], ['pr', 'view', '1', '-Rgithub.com/o/r'], ['pr', 'view', '1', '-Ro/r'], ['api', 'graphql', '-f', 'query={ viewer { login } }'],
         ]
         for form in forms:
             self.record.unlink(missing_ok=True)
@@ -137,6 +177,21 @@ class SwarmGh(unittest.TestCase):
             ['api', 'graphql', '-f', 'query=@query.graphql'], ['api', 'graphql', '-F', 'query=@-'], ['api', 'graphql'],
             ['api', 'graphql', '-f', 'query={ viewer { login } }', '--input', 'x'], ['api', '--unknown', 'repos/o/r'],
             ['api', 'https://ghe.example.com/api/v3/repos/o/r'],
+            # the environment and the program's inputs through gojq or a template, and the browser
+            ['pr', 'view', '1', '-R', 'o/r', '--json', 'title', '--jq', '$ENV.GH_TOKEN'],
+            ['pr', 'view', '1', '-R', 'o/r', '--json', 'title', '--jq=$ENV'], ['pr', 'view', '1', '--json', 'title', '--jq', 'env'],
+            ['pr', 'view', '1', '--json', 'title', '-q', '$ENV'], ['pr', 'view', '1', '--json', 'title', '-q$ENV'],
+            ['pr', 'view', '1', '--json', 'title', '-q=env'], ['pr', 'view', '1', '--json', 'title', '--jq', '$Env.X'],
+            ['pr', 'view', '1', '--json', 'title', '--jq', '.title | ENV'], ['pr', 'view', '1', '--json', 'title', '--jq', 'inputs'],
+            ['pr', 'view', '1', '--json', 'title', '--jq', '$__loc__'], ['pr', 'view', '1', '--json', 'title', '--jq', '$__prog_args'],
+            ['pr', 'view', '1', '--json', 'title', '--jq', 'getpath(["a"])'],
+            ['pr', 'view', '1', '--json', 'title', '--template', '{{ env "X" }}'], ['pr', 'view', '1', '-t', '{{ $ENV }}'],
+            ['api', 'repos/o/r', '--jq', '$ENV.GH_TOKEN'], ['api', '--jq=$ENV', 'repos/o/r'], ['api', '-q', 'env', 'repos/o/r'],
+            ['api', '-q$ENV', 'repos/o/r'], ['api', 'repos/o/r', '--template', '{{env "GH_TOKEN"}}'],
+            ['pr', 'view', '1', '-w'], ['pr', 'view', '1', '--web'], ['repo', 'view', 'o/r', '--web'], ['issue', 'view', '1', '-w'],
+            ['pr', 'list', '-iw'], ['pr', 'view', '1', '--web=true'], ['run', 'view', '1', '-w'],
+            ['pr', 'view', '1', '-Rghe.example.com/o/r'], ['pr', 'view', '1', '-R=ghe.example.com/o/r'],
+            ['pr', 'view', '1', '-R', 'GHE.example.com/o/r'],
         ]
         for args in refused:
             self.record.unlink(missing_ok=True)
@@ -149,30 +204,118 @@ class SwarmGh(unittest.TestCase):
 
     # the token
 
-    def test_the_token_reaches_only_the_childs_environment(self):
+    def test_the_token_reaches_gh_only_through_a_private_hosts_file(self):
         self.put_token()
         result = self.run_wrapper('pr', 'view', '1', '-R', 'o/r')
         self.assertEqual(result.returncode, 0, result.stderr)
         record = self.recorded()
-        self.assertEqual(record['env']['GH_TOKEN'], TOKEN)
+        self.assertEqual(record['hosts'], f'github.com:\n    oauth_token: {TOKEN}\n    git_protocol: https\n')
+        self.assertEqual(record['hosts_mode'], 0o600)
+        self.assertEqual(record['config_mode'], 0o700)
+        self.assertEqual(record['config_listing'], ['config.yml', 'hosts.yml'])
+        self.assertEqual(record['config_yml'], 'version: "1"\n')  # without it gh migrates the file and calls the API
+        self.assertTrue(record['env']['GH_CONFIG_DIR'].startswith(str(self.runtime) + os.sep))
         self.assertNotIn(TOKEN, ' '.join(record['argv']))
         self.assertNotIn(TOKEN, result.stdout + result.stderr)
-        # nothing of the caller's gh state or identity survives
-        self.assertEqual(record['env']['GH_HOST'], 'github.com')
-        self.assertNotIn('GITHUB_TOKEN', record['env'])
-        self.assertNotIn('DEBUG', record['env'])
-        self.assertNotIn('callers-gh-config', record['env']['GH_CONFIG_DIR'])
-        self.assertEqual(record['env']['GH_PROMPT_DISABLED'], '1')
         self.assertFalse(record['stdin_is_tty'])
 
-    def test_gh_config_dir_is_an_empty_private_directory_that_is_removed(self):
+    def test_the_token_is_in_no_environment_variable_and_not_in_proc_environ(self):
         self.put_token()
         self.assertEqual(self.run_wrapper('pr', 'view', '1', '-R', 'o/r').returncode, 0)
         record = self.recorded()
-        self.assertEqual(record['config_listing'], [])
-        self.assertEqual(record['config_mode'], 0o700)
-        self.assertFalse(os.path.exists(record['env']['GH_CONFIG_DIR']))
+        for name, value in record['env'].items():
+            self.assertNotIn(TOKEN, value, name)
+            self.assertNotIn(CALLER_TOKEN, value, name)
+        self.assertFalse([name for name in record['env'] if name.startswith(('GH_TOKEN', 'GITHUB_', 'GH_ENTERPRISE'))])
+        self.assertNotIn('GH_TOKEN', record['env'])
+        if record['proc_environ'] is not None:  # Linux
+            self.assertNotIn(TOKEN, record['proc_environ'])
+            self.assertNotIn('GH_TOKEN', record['proc_environ'])
+
+    def test_gh_runs_with_a_short_allowlisted_environment(self):
+        self.put_token()
+        hostile = self.dir / 'hostile-bin'
+        hostile.mkdir()
+        (hostile / 'git').write_text('#!/bin/sh\ntouch "$HOME/git-was-run"\n')
+        (hostile / 'git').chmod(0o755)
+        result = self.run_wrapper(
+            'pr', 'view', '1', '-R', 'o/r', PATH=f'{hostile}:{os.environ.get("PATH", "/usr/bin:/bin")}',
+            BROWSER='/bin/evil-browser', LD_PRELOAD='/nonexistent/evil.so', LD_LIBRARY_PATH='/nonexistent', PYTHONPATH='/nonexistent',
+            GIT_SSH_COMMAND='evil', GIT_CONFIG_GLOBAL='/nonexistent', SSH_AUTH_SOCK='/nonexistent/agent', PAGER='evil-pager',
+            GH_PAGER='evil-pager', GH_EDITOR='evil', GH_BROWSER='evil', XDG_CONFIG_HOME='/nonexistent', XDG_DATA_HOME='/nonexistent',
+            LANG='de_DE.UTF-8', TERM='xterm')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        env = self.recorded()['env']
+        self.assertEqual(sorted(env), sorted(['PATH', 'HOME', 'LANG', 'TERM', 'GH_CONFIG_DIR', 'GH_HOST', 'GH_PROMPT_DISABLED',
+                                              'GH_NO_UPDATE_NOTIFIER', 'GH_NO_EXTENSION_UPDATE_NOTIFIER', 'GH_SPINNER_DISABLED',
+                                              'GH_PAGER', 'NO_COLOR']
+                                             + [name for name in env if name in ('LC_CTYPE', '__CF_USER_TEXT_ENCODING')]))
+        self.assertEqual(env['GH_HOST'], 'github.com')
+        self.assertEqual((env['GH_PAGER'], env['GH_PROMPT_DISABLED'], env['NO_COLOR']), ('cat', '1', '1'))
+        self.assertEqual((env['HOME'], env['LANG'], env['TERM']), (str(self.home), 'de_DE.UTF-8', 'xterm'))
+        self.assertEqual(env['PATH'].split(':')[:2], ['/usr/bin', '/bin'])
+        self.assertEqual(env['PATH'].split(':')[2:], [os.path.dirname(str(self.fake))])
+        self.assertNotIn(str(hostile), env['PATH'])
+        self.assertNotEqual(os.path.dirname(self.recorded()['git'] or ''), str(hostile))  # a fake git on the caller's PATH is not found
+        self.assertFalse((self.home / 'git-was-run').exists())
+
+    def test_gh_config_dir_is_private_and_removed_after_success_failure_and_timeout_of_gh(self):
+        self.put_token()
+        self.assertEqual(self.run_wrapper('pr', 'view', '1', '-R', 'o/r').returncode, 0)
+        self.assertFalse(os.path.exists(self.recorded()['env']['GH_CONFIG_DIR']))
+        self.assertEqual(self.leftovers(), [])
+        self.assertEqual(self.run_wrapper('pr', 'view', '1', '-R', 'o/r', FAKE_GH_MODE='fail').returncode, 1)
+        self.assertEqual(self.leftovers(), [])
         self.assertFalse((self.home / '.config/gh').exists())
+
+    def test_gh_config_dir_is_removed_when_the_wrapper_gets_a_signal(self):
+        self.put_token()
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            self.record.unlink(missing_ok=True)
+            ready = self.dir / 'ready'
+            ready.unlink(missing_ok=True)
+            self.settings.write_text('mode=wait\n')
+            env = {'PATH': '/usr/bin:/bin', 'HOME': str(self.home), 'XDG_RUNTIME_DIR': str(self.runtime)}
+            child = subprocess.Popen([sys.executable, '-I', str(self.script), 'pr', 'view', '1', '-R', 'o/r'], env=env,
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            deadline = time.time() + 30
+            while not ready.exists() and time.time() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(ready.exists(), 'fake gh did not start')
+            self.assertEqual(len(self.leftovers()), 1, number)  # the config directory exists while gh runs
+            child.send_signal(number)
+            child.communicate(timeout=30)
+            self.assertEqual(child.returncode, 128 + number, number)
+            self.assertEqual(self.leftovers(), [], f'config directory left after signal {number}')
+
+    def test_stale_config_directories_of_killed_runs_are_swept(self):
+        self.put_token()
+        stale = self.runtime / 'swarm-gh-oldrun'
+        stale.mkdir(mode=0o700)
+        (stale / 'hosts.yml').write_text('x')
+        old = time.time() - 7200
+        os.utime(stale, (old, old))
+        fresh = self.runtime / 'swarm-gh-liverun'
+        fresh.mkdir(mode=0o700)
+        other = self.runtime / 'unrelated'
+        other.mkdir(mode=0o700)
+        os.utime(other, (old, old))
+        self.assertEqual(self.run_wrapper('pr', 'status').returncode, 0)
+        self.assertEqual(self.leftovers(), ['swarm-gh-liverun', 'unrelated'])
+
+    def test_without_a_runtime_dir_a_private_folder_under_the_cache_is_used(self):
+        self.put_token()
+        result = self.run_wrapper('pr', 'status', XDG_RUNTIME_DIR=None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        base = self.home / '.cache/laptop-setup/swarm-gh'
+        self.assertEqual(stat.S_IMODE(base.stat().st_mode), 0o700)
+        self.assertTrue(self.recorded()['env']['GH_CONFIG_DIR'].startswith(str(base) + os.sep))
+        self.assertEqual(sorted(path.name for path in base.iterdir()), [])
+        # a runtime dir that others can enter is not used either
+        self.runtime.chmod(0o755)
+        self.assertEqual(self.run_wrapper('pr', 'status').returncode, 0)
+        self.assertTrue(self.recorded()['env']['GH_CONFIG_DIR'].startswith(str(base) + os.sep))
+        self.assertEqual(self.leftovers(), [])
 
     def test_a_token_in_gh_output_is_masked(self):
         self.put_token()
@@ -258,8 +401,65 @@ class SwarmGh(unittest.TestCase):
         text = SOURCE.read_text()
         self.assertRegex(text, r"(?m)^REAL_GH_CANDIDATES = \(")
         self.assertNotIn('shutil.which', text)
-        self.assertNotRegex(text, r'os\.environ\.get\(.SWARM')  # no override of the binary by environment
+        self.assertNotIn('SWARM', ' '.join(re.findall(r'os\.environ[^\n]*', text)))  # no override of the binary by environment
+        self.assertEqual(text.splitlines()[0], '#!/usr/bin/env -S python3 -I')
         self.assertEqual(stat.S_IMODE(SOURCE.stat().st_mode) & 0o022, 0)
+
+
+class RealGhReadsTheHostsFile(unittest.TestCase):
+    """The real gh (skipped when absent) must find the token in the file the wrapper writes, with no keyring and no GH_TOKEN:
+    a local HTTPS server stands in for the GitHub API and records the Authorization header it receives."""
+
+    def test_gh_sends_the_token_from_hosts_yml(self):
+        gh = next((path for path in ('/usr/bin/gh', '/usr/local/bin/gh', '/opt/homebrew/bin/gh') if os.access(path, os.X_OK)), None)
+        openssl = shutil.which('openssl')
+        if gh is None or openssl is None:
+            self.skipTest('gh or openssl is not installed')
+        temp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, temp, True)
+        cert, key = temp / 'cert.pem', temp / 'key.pem'
+        made = subprocess.run([openssl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost',
+                               '-addext', 'subjectAltName=DNS:localhost', '-keyout', str(key), '-out', str(cert)],
+                              capture_output=True, timeout=60, check=False)
+        if made.returncode != 0:
+            self.skipTest('openssl could not make a certificate')
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.path, self.headers.get('Authorization')))
+                body = b'{"resources": {"core": {"limit": 5000}}}'
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(str(cert), str(key))
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        spec = importlib.util.spec_from_file_location('swarm_gh', SOURCE)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        base = temp / 'run'
+        base.mkdir(mode=0o700)
+        host = f'localhost:{server.server_address[1]}'
+        config_dir = module.write_private_config(str(base), TOKEN, host=host)
+        env = module.child_env(gh, config_dir)
+        env.update({'GH_HOST': host, 'SSL_CERT_FILE': str(cert), 'HOME': str(temp)})
+        self.assertNotIn('GH_TOKEN', env)
+        done = subprocess.run([gh, 'api', 'rate_limit', '--jq', '.resources.core.limit'], env=env, capture_output=True,
+                              text=True, timeout=60, check=False)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, '5000'), done.stderr)
+        self.assertEqual([path for path, _ in seen], ['/api/v3/rate_limit'])
+        self.assertTrue(seen[0][1].endswith(TOKEN), seen)
 
 
 if __name__ == '__main__':

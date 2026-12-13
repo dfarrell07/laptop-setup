@@ -37,10 +37,21 @@ class VaultGhReviewToken(unittest.TestCase):
     def encrypt(self):
         subprocess.run([str(VAULT_BIN), 'encrypt', str(self.vault)], env=self.env, check=True, capture_output=True)
 
-    def run_script(self, token):
+    def run_script(self, token, stdin_allowed=True):
+        env = dict(self.env, **({'LAPTOP_SETUP_TEST_TOKEN_ON_STDIN': '1'} if stdin_allowed else {}))
         return subprocess.run([sys.executable, '-I', str(self.dir / 'scripts/vault-set-gh-review-token.py'), str(self.vault)],
-                              input=token + '\n', cwd=self.dir, env=self.env, capture_output=True, text=True,
+                              input=token + '\n', cwd=self.dir, env=env, capture_output=True, text=True,
                               timeout=60)
+
+    def test_with_no_terminal_it_refuses_and_reads_nothing(self):
+        before = self.vault.read_bytes()
+        result = self.run_script(TOKEN, stdin_allowed=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('no terminal', result.stderr)
+        self.assertIn('nothing changed', result.stderr)
+        self.assertNotIn(TOKEN, result.stdout + result.stderr)
+        self.assertNotIn('Traceback', result.stderr)
+        self.assertEqual(self.vault.read_bytes(), before)
 
     def decrypted(self):
         out = subprocess.run([str(VAULT_BIN), 'view', str(self.vault)], env=self.env, check=True, capture_output=True,

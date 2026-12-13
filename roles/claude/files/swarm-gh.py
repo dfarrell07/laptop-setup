@@ -1,22 +1,26 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 """swarm-gh: the real gh, read-only, with the swarm's read-only GitHub token (docs/agent-config.md § "Review agents' GitHub token").
 
   swarm-gh pr view 123 --repo OWNER/REPO       any allowed read form; arguments pass through to gh
   swarm-gh --check                             exit 0 token works, 1 missing or invalid, 75 GitHub unreachable
 
 The token is read from ~/.config/laptop-setup/swarm/gh-review-token (make gh-review-token puts it in the vault, the
-agents chunk writes it there). It reaches only the gh child, in GH_TOKEN; gh's own config directory is a fresh empty
-private one, so the keyring and the user's gh login are never used. Only read forms are allowed (see READ and api_args);
-everything else exits 2 without running gh. The token is also scrubbed from gh's output, as a last guard. Output is
-collected and then printed, so a long-running gh (--watch) shows nothing until it ends.
+agents chunk writes it there). It reaches gh only through a hosts.yml (mode 0600) in a fresh private config directory
+that exists for one call and is removed after it, also on SIGTERM, SIGINT and SIGHUP: never in an environment variable,
+so gh's children (git, a browser, a pager, gojq's $ENV) and /proc/PID/environ never see it. gh runs with a short
+allowlisted environment, so the user's gh login, keyring and aliases are never used. Only read forms are allowed (see
+READ and api_args); everything else exits 2 without running gh. The token is also scrubbed from gh's output, as a last
+guard. Output is collected and then printed, so a long-running gh (--watch) shows nothing until it ends.
 """
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlsplit
 
 # Where the real gh lives (never PATH: this wrapper is itself on PATH, and a PATH entry an agent controls would get the token).
@@ -24,6 +28,7 @@ REAL_GH_CANDIDATES = ('/usr/bin/gh', '/usr/local/bin/gh', '/opt/homebrew/bin/gh'
 HOST = 'github.com'
 TOKEN_RE = re.compile(r'^github_pat_[A-Za-z0-9_]{20,300}$')
 TIMEOUT = 600
+PREFIX = 'swarm-gh-'
 
 READ = {
     'pr': {'view', 'list', 'diff', 'checks', 'status'},
@@ -34,6 +39,9 @@ READ = {
     'search': {'prs', 'issues', 'repos', 'code', 'commits'},
 }
 NEVER = {'auth', 'config', 'extension', 'alias', 'secret', 'ssh-key', 'gpg-key', 'codespace'}
+# gojq (gh --jq/-q) and Go templates (--template/-t) can reach the environment and the program's inputs: refuse any value
+# that names them. The token is not in the environment, so this is defence in depth.
+JQ_FORBIDDEN = re.compile(r'\$ENV|\benv\b|\binputs?\b|\$__loc__|\$__prog_args|\bgetpath\b|\binput_filename\b', re.I)
 
 # gh api flags: the ones that take a value (short letter or long name) and the plain ones
 API_SHORT_VALUE = set('XHfFqtp')
@@ -140,10 +148,42 @@ def api_flag(name, value, fields):
         fields.append((key, text))
 
 
+def check_expression(value, flag):
+    if JQ_FORBIDDEN.search(value):
+        refuse(f'{flag} may not use env, $ENV, input, getpath or the program arguments')
+
+
+def check_flags(args):
+    """Flags that open a browser or run an expression, wherever they stand (long, short, attached or clustered)."""
+    for position, arg in enumerate(args):
+        following = args[position + 1] if position + 1 < len(args) else ''
+        if arg == '--':
+            break
+        if arg.startswith('--'):
+            name, eq, value = arg[2:].partition('=')
+            if name == 'web':
+                refuse('--web would open a browser')
+            if name in ('jq', 'template'):
+                check_expression(value if eq else following, '--' + name)
+        elif len(arg) > 1 and arg[0] == '-' and not arg[1].isdigit():
+            cluster = arg[1:]
+            if cluster[0] == 'R':  # -R OWNER/REPO, -ROWNER/REPO or -R=OWNER/REPO: the rest is the value
+                if len(cluster) > 1:
+                    check_repo_value(cluster[1:].lstrip('='))
+                continue
+            for place, letter in enumerate(cluster):
+                if letter == 'w':
+                    refuse('-w would open a browser')
+                if letter in 'qt':
+                    check_expression(cluster[place + 1:] or following, '-' + letter)
+                    break
+
+
 def check_args(args):
     """Return None when args is an allowed read form of gh, else raise Refused."""
     if not args:
         refuse('no command')
+    check_flags(args)
     first = args[0]
     if first.startswith('-'):
         refuse('give a gh command first')
@@ -212,26 +252,94 @@ def real_gh():
     return None
 
 
-def child_env(token, config_dir):
-    env = {key: value for key, value in os.environ.items() if not key.startswith(('GH_', 'GITHUB_')) and key != 'DEBUG'}
-    env.update({'GH_TOKEN': token, 'GH_CONFIG_DIR': config_dir, 'GH_HOST': HOST, 'GH_PROMPT_DISABLED': '1',
-                'GH_NO_UPDATE_NOTIFIER': '1', 'GH_NO_EXTENSION_UPDATE_NOTIFIER': '1', 'GH_SPINNER_DISABLED': '1',
-                'GH_PAGER': 'cat', 'NO_COLOR': '1'})
-    return env
+def runtime_base():
+    """A private (0700, mine, not a symlink) folder for the per-call config directory: the user runtime dir, else the cache."""
+    candidates = []
+    runtime = os.environ.get('XDG_RUNTIME_DIR', '')
+    if runtime.startswith('/'):
+        candidates.append(runtime)
+    candidates.append(os.path.join(os.path.expanduser('~'), '.cache/laptop-setup/swarm-gh'))
+    for path in candidates:
+        try:
+            os.makedirs(path, mode=0o700, exist_ok=True)
+            info = os.lstat(path)
+        except OSError:
+            continue
+        if stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o077:
+            return path
+    return None
+
+
+def sweep_stale(base):
+    """Remove config directories a killed run (SIGKILL, power loss) left behind."""
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(base, name)
+        try:
+            info = os.lstat(path)
+            if (name.startswith(PREFIX) and stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+                    and time.time() - info.st_mtime > TIMEOUT + 300):
+                shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            pass
+
+
+def write_private_config(base, token, host=HOST):
+    """A fresh 0700 directory under base holding hosts.yml (0600, the token) and config.yml (version 1, which stops gh
+    migrating the file: that calls the API and rewrites it). The token goes nowhere else: not the environment."""
+    config_dir = tempfile.mkdtemp(prefix=PREFIX, dir=base)  # mode 0700
+    try:
+        files = {'hosts.yml': f'{host}:\n    oauth_token: {token}\n    git_protocol: https\n',
+                 'config.yml': 'version: "1"\n'}
+        for name, text in files.items():
+            fd = os.open(os.path.join(config_dir, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, 'w') as handle:
+                handle.write(text)
+    except BaseException:
+        shutil.rmtree(config_dir, ignore_errors=True)
+        raise
+    return config_dir
+
+
+def child_env(gh, config_dir):
+    """A short allowlisted environment: no token, no LD_*, GIT_*, BROWSER, PAGER, PYTHON*, SSH_*, XDG_* or caller GH_*."""
+    path = ['/usr/bin', '/bin']
+    if os.path.dirname(gh) not in path:
+        path.append(os.path.dirname(gh))
+    return {'PATH': ':'.join(path), 'HOME': os.path.expanduser('~'), 'LANG': os.environ.get('LANG') or 'C.UTF-8',
+            'TERM': os.environ.get('TERM') or 'dumb', 'GH_CONFIG_DIR': config_dir, 'GH_HOST': HOST,
+            'GH_PROMPT_DISABLED': '1', 'GH_NO_UPDATE_NOTIFIER': '1', 'GH_NO_EXTENSION_UPDATE_NOTIFIER': '1',
+            'GH_SPINNER_DISABLED': '1', 'GH_PAGER': 'cat', 'NO_COLOR': '1'}
+
+
+def stop_on_signal(number, _frame):
+    raise SystemExit(128 + number)  # unwinds through the finally that removes the config directory
 
 
 def run_gh(gh, args, token):
-    config_dir = tempfile.mkdtemp(prefix='swarm-gh-')  # mode 0700, empty
+    base = runtime_base()
+    if base is None:
+        return 2, b'', b'swarm-gh: no private folder for the config (XDG_RUNTIME_DIR or ~/.cache)\n'
+    sweep_stale(base)
+    old = {number: signal.signal(number, stop_on_signal) for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    config_dir = None
     try:
+        config_dir = write_private_config(base, token)
         try:
-            done = subprocess.run([gh] + args, env=child_env(token, config_dir), stdin=subprocess.DEVNULL,
+            done = subprocess.run([gh] + args, env=child_env(gh, config_dir), stdin=subprocess.DEVNULL,
                                   capture_output=True, timeout=TIMEOUT, check=False)
         except subprocess.TimeoutExpired:
             return 124, b'', b'swarm-gh: gh timed out\n'
         except OSError:
             return 2, b'', b'swarm-gh: gh could not be run\n'
     finally:
-        shutil.rmtree(config_dir, ignore_errors=True)
+        if config_dir:
+            shutil.rmtree(config_dir, ignore_errors=True)
+        for number, handler in old.items():
+            signal.signal(number, handler)
     secret = token.encode()
     return done.returncode, done.stdout.replace(secret, b'***'), done.stderr.replace(secret, b'***')
 

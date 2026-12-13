@@ -542,11 +542,14 @@ class SmokeTests(unittest.TestCase):
             swarm = home / '.config/laptop-setup/swarm'
             token = swarm / 'gh-review-token'
 
+            outputs = []
+
             def run(**overrides):
                 env = {'HOME': str(home), 'PATH': str(tools), 'CONTAINER': '', 'SYSTEM_ONLY': 'false', 'EUID': str(os.getuid())}
                 env.update(overrides)
-                return subprocess.run([BASH, '-c', 'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; };\n' + source[start:end]],
-                                      env=env, capture_output=True, text=True, timeout=30).stdout.strip()
+                outputs.append(subprocess.run([BASH, '-c', 'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; };\n' + source[start:end]],
+                                              env=env, capture_output=True, text=True, timeout=30).stdout.strip())
+                return outputs[-1]
             self.assertTrue(run().startswith('swarm-gh-token WARN'))  # not deployed
             self.assertEqual(run(CONTAINER='dev'), '')  # a container run does not see the host's home
             wrapper.parent.mkdir(parents=True)
@@ -571,7 +574,13 @@ class SmokeTests(unittest.TestCase):
             token.unlink()
             token.symlink_to(Path(directory) / 'elsewhere')
             self.assertTrue(run().startswith('swarm-gh-token FAIL'))
-            self.assertNotIn('github_pat_', run())
+            # the check never prints the token file, whichever state it is in (token.write_text above held a real-shaped one)
+            token.unlink()
+            token.write_text('github_pat_EXAMPLE0123456789abcdefghij_KLMNOP\n')
+            token.chmod(0o644)
+            run()
+            self.assertGreaterEqual(len([line for line in outputs if 'FAIL' in line]), 5)
+            self.assertNotIn('github_pat_', '\n'.join(outputs))
 
     def test_acli_auth_is_not_applicable_only_without_a_vault_token(self):
         """The marker acli.yml writes whenever the vault holds a token decides n/a vs WARN; a failed login WARNs."""

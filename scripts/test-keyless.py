@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import re
 import shlex
 from pathlib import Path
 import shutil
@@ -136,8 +137,19 @@ class SelectionTests(unittest.TestCase):
                     self.assertIn('vault_gh_review_token', self.fields(tags, config={'profile': profile}))
         self.assertNotIn('vault_gh_review_token', self.fields(('common', 'packages')))
         # an empty or absent value must not fail the load: the field is exempt from the key and non-empty assertions
-        loader = (ROOT / 'common/tasks/load_secrets.yml').read_text()
-        self.assertGreaterEqual(loader.count("'vault_gh_review_token'"), 3)
+        tasks = {task['name']: task for task in yaml.safe_load((ROOT / 'common/tasks/load_secrets.yml').read_text())}
+
+        def exempt(expression):
+            listed = re.search(r"difference\(\[([^\]]*)\]\)", expression)
+            return listed is not None and "'vault_gh_review_token'" in listed.group(1)
+        presence = tasks['Refuse the stub or missing selected fields before any provisioning write']
+        self.assertTrue(any('_secret_fields' in line and exempt(line) for line in presence['ansible.builtin.assert']['that']))
+        scalar = tasks['Validate each selected scalar secret']
+        self.assertTrue(exempt(scalar['loop']))
+        # and when it is set, its shape is checked, for this field only
+        shape = tasks['Validate the optional review-agent GitHub token when set']
+        self.assertIn('github_pat_', json.dumps(shape['ansible.builtin.assert']['that']))
+        self.assertIn("'vault_gh_review_token' in _secrets", shape['when'])
 
     def test_notes_toggle_and_role_selector(self):
         self.assertEqual(self.fields(('notes',), config={'notes_enabled': False}), [])

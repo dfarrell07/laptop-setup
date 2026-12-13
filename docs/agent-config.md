@@ -498,18 +498,36 @@ separate fine-grained token, `vault_gh_review_token`, and `~/.local/bin/swarm-gh
   the vault that is not `github_pat_` shaped does fail the apply.
 - **Use:** `swarm-gh pr view 123 -R OWNER/REPO` takes `gh`'s read forms (`pr`, `issue`, `repo`, `run`, `release` view and
   list forms, `pr diff` and `checks`, `search`) and `api` as GET only. It refuses `auth`, `config`, `extension`, `alias`,
-  `secret`, `ssh-key`, `gpg-key`, `codespace`, any write method, `--input`, mutations and any host other than github.com,
-  with one line on stderr and exit 2. It runs the real `gh` from a fixed path with an empty private config folder and
-  `GH_TOKEN` in the child's environment only, so the owner's `gh` login is never reached; the token is masked in output.
-  `swarm-gh --check` exits 0 (token valid), 1 (missing or invalid) or 75 (network down); `make logins` shows it as
-  "GitHub (review agents, swarm-gh)" once a token has been applied, and `make verify CHUNK=agents` reports
+  `secret`, `ssh-key`, `gpg-key`, `codespace`, any write method, `--input`, mutations, `-w` and `--web` (a browser), any
+  `--jq`, `-q`, `--template` or `-t` value that names `env`, `$ENV`, `input(s)`, `getpath`, `$__loc__` or `$__prog_args`
+  (case-insensitive), and any host other than github.com (also in the attached `-Rhost/o/r` form), with one line on stderr
+  and exit 2. `swarm-gh --check` exits 0 (token valid), 1 (missing or invalid) or 75 (network down); `make logins` shows it
+  as "GitHub (review agents, swarm-gh)" once a token has been applied, and `make verify CHUNK=agents` reports
   `swarm-gh-token`.
-- **Policy:** the agents' deny rules cover Read and Edit of `~/.config/laptop-setup/swarm/**` and `cat`-style Bash reads of
-  it. These are speed bumps against slips, not a barrier against a determined agent: the token's strength is its scope
-  (public read-only, expires in 90 days). With the Claude sandbox on (`claude_sandbox_enabled`, off by default) a Read deny
-  also stops a sandboxed `swarm-gh` from reading the file, so run review agents unsandboxed or allow that path in the
-  sandbox profile.
-- **Rotate:** make a new token, run `make gh-review-token` again, then apply; delete the old token on GitHub.
+- **How the token reaches gh:** never in an environment variable (`GH_TOKEN` and `GITHUB_TOKEN` are not set). Each call
+  makes a fresh folder (0700) under `$XDG_RUNTIME_DIR`, or `~/.cache/laptop-setup/swarm-gh` where there is none (macOS),
+  writes `hosts.yml` (0600: github.com, `oauth_token`, `git_protocol: https`) and a `config.yml` of `version: "1"` there
+  (without it gh migrates the file, calls the API and rewrites it), points `GH_CONFIG_DIR` at it and removes it when gh ends,
+  fails or times out, and on SIGTERM, SIGINT and SIGHUP; a run killed harder leaves a folder that the next call removes
+  after about 15 minutes. gh 2.x reads `oauth_token` from `hosts.yml` first and has no setting to turn the keyring off;
+  it is only consulted when the file has no token. gh runs from a fixed path with a short allowlisted environment: `PATH`
+  (`/usr/bin:/bin` plus gh's folder), `HOME`, `LANG`, `TERM`, `GH_CONFIG_DIR`, `GH_HOST=github.com`, `GH_PROMPT_DISABLED`,
+  the update-notifier switches, `GH_PAGER=cat` and `NO_COLOR`. `LD_*`, `GIT_*`, `BROWSER`, `PAGER`, `PYTHON*`, `SSH_*`,
+  `XDG_*` and the caller's `GH_*` are dropped, so `gh`'s children (`git`, a browser, a pager), gojq's `$ENV` and
+  `/proc/PID/environ` never see the token, and the owner's `gh` login is never reached. The `$ENV` and `env` refusals above
+  are therefore defence in depth. The token is also masked in output. The script runs as `python3 -I`; `env` finds
+  `python3`, which keeps the shebang the same on macOS and Linux (an agent that controls `PATH` already has the user's own
+  files, so that adds nothing to what a same-user agent can do).
+- **Policy, plainly:** the agents' Claude deny rules cover Read and Edit of `~/.config/laptop-setup/swarm/**` and `cat`-style
+  Bash reads of it. They are speed bumps against slips, not a barrier: they do not stop an agent that deliberately works
+  around them (`cd` and `cat`, `python -c`, a glob, reading `/proc/*/environ` or the config folder while gh runs). Codex
+  and agy have no path deny rules at all. The real protection is the token's scope: fine-grained, read-only on public
+  repositories, no permissions, 90-day expiry, revocable on GitHub at once. With the Claude sandbox on
+  (`claude_sandbox_enabled`, off by default) a Read deny also stops a sandboxed `swarm-gh` from reading the file, so run
+  review agents unsandboxed or allow that path in the sandbox profile.
+- **Rotate:** make a new token and run `make gh-review-token` again (it needs a terminal and refuses to read a pipe, so the
+  token stays out of shell history); the old file is replaced at the next apply, and a removed vault value does not delete
+  an existing file. Revoke the old token on GitHub.
 
 ## Network outages
 

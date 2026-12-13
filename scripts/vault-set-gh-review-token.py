@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Store the swarm's read-only GitHub token in the vault (make gh-review-token).
 
-Asks for the token with echo off on the terminal (or reads one line from stdin when it is not a terminal), checks that it
+Asks for the token with echo off on the terminal (with no terminal it refuses and reads nothing), checks that it
 is a fine-grained token (github_pat_...; a classic ghp_ token is refused as too broad), then sets vault_gh_review_token the
 way make acli-token sets the Atlassian token: the vault is decrypted in memory with scripts/vault-pass.sh (a YubiKey
 touch), re-encrypted with the same password and replaced atomically. The token is never printed, logged or written in
@@ -11,6 +11,7 @@ Usage: vault-set-gh-review-token.py VAULT_FILE
 """
 import getpass
 import importlib.util
+import os
 import re
 import sys
 from pathlib import Path
@@ -33,9 +34,16 @@ def read_token():
         print('Create a fine-grained token at https://github.com/settings/personal-access-tokens/new: '
               'public repositories (read-only), no permissions, 90 days', file=sys.stderr)
         token = getpass.getpass('GitHub token (input hidden): ')
+    elif os.environ.get('LAPTOP_SETUP_TEST_TOKEN_ON_STDIN') == '1':
+        token = sys.stdin.readline()  # only the test suites set this
     else:
-        token = sys.stdin.readline()
+        # `echo github_pat_... | make gh-review-token` would leave the token in the shell history
+        raise NoTerminal
     return token.strip()
+
+
+class NoTerminal(Exception):
+    pass
 
 
 def refusal(token):
@@ -59,6 +67,9 @@ def main():
         helpers.die(f'{vault} is not an encrypted vault: make vault-init (or vault-import) first; nothing changed')
     try:
         token = read_token()
+    except NoTerminal:
+        helpers.die('there is no terminal to ask on (stdin is not read, so the token stays out of shell history): '
+                    'run make gh-review-token from a terminal; nothing changed')
     except (KeyboardInterrupt, EOFError):
         print(file=sys.stderr)
         helpers.die('cancelled; nothing changed')
