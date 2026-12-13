@@ -57,7 +57,10 @@ def check(config_path, command):
     try:
         out, _ = process.communicate(timeout=WAIT_SECONDS)
     except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)  # bash and any rclone it started
+        try:
+            os.killpg(process.pid, signal.SIGKILL)  # bash and any rclone it started
+        except ProcessLookupError:  # it ended just now
+            pass
         process.communicate()
         print('drive-sync status gave no answer in time')
         return 2

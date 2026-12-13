@@ -76,7 +76,9 @@ no prompt: exit 0 = done, 1 = todo, anything else = unknown, 5 s timeout.
   `scripts/drive-sync-setup.py`: it reads `profile` and `drive_sync_accounts` from `config.yml` and runs `drive-sync status
   --local`, which reads the rclone config's remote list and whether each remote has a token line (a token is never printed)
   and makes no Drive call. It is done only when that exits 0 and names every account as `token present`; a failing command or a
-  line it does not know is "can't tell", never done. A work profile never shows it (Drive sync is refused there by design). The
+  line it does not know is "can't tell", never done. A machine whose deployed `drive-sync` is older ignores `--local` and asks
+  Drive, so the probe ends "can't tell" (it stops waiting after 3 s) until `make apply CHUNK=drive_sync` is run again.
+  A work profile never shows it (Drive sync is refused there by design). The
   step is a probe, not a question, so `make owner-ack` cannot clear it; a machine that does not want Drive sync sets
   `rollout_enable` in `config.yml` to a list of chunks without `drive_sync`.
 - Logins keep their own catalog (`logins --json`); `unknown` stays a check, not a task.
