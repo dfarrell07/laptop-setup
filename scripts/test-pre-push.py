@@ -166,6 +166,30 @@ class PrePushTests(unittest.TestCase):
         result = self.run_hook([self.update(self.git("rev-parse", "HEAD").strip())])
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_large_plaintext_vault_file_is_reported_not_aborted_by_sigpipe(self):
+        # head -1 closes the pipe on a blob bigger than the pipe buffer; under pipefail that must not abort the hook silently.
+        (self.repo / "vault.yml").write_text("plaintext: value\n" + "x: " + "y" * 80 + "\n" * 1 + ("z: " + "w" * 80 + "\n") * 50000)
+        self.git("add", "vault.yml")
+        tip = self.commit()
+        result = self.run_hook([self.update(tip)])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("not encrypted", result.stderr)
+
+    def test_vault_check_removes_its_temporary_blob_when_interrupted(self):
+        # The temporary copy of the committed vault blob must not outlive a hook killed mid-check.
+        scratch = self.root / "tmpdir"
+        scratch.mkdir()
+        self.env["TMPDIR"] = str(scratch)
+        killer = self.tools / "ansible-vault"
+        killer.write_text('#!/bin/sh\nkill -TERM "$PPID"\nsleep 5\n')
+        killer.chmod(0o755)
+        (self.repo / "scripts/vault-pass-ci.sh").write_text("#!/bin/sh\nexit 91\n")
+        (self.repo / "vault.yml").write_text("$ANSIBLE_VAULT;1.1;AES256\n6162\n")
+        self.git("add", "vault.yml")
+        tip = self.commit()
+        self.run_hook([self.update(tip)])
+        self.assertEqual(list(scratch.iterdir()), [])
+
     def test_canonical_vault_ciphertext_in_earlier_commit_is_rejected_without_helper(self):
         from ansible.parsing.vault import VaultLib, VaultSecret
         marker = self.root / 'decrypt-called'
