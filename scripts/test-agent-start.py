@@ -96,6 +96,7 @@ class AgentStartBase(unittest.TestCase):
         tasks = [{'name': f'render {dest}', 'ansible.builtin.template': {
             'src': str(ROOT / 'roles/claude/templates/agent-start.j2'), 'dest': str(cls.out / dest), 'mode': '0755'},
             'vars': extra} for dest, extra in [('agent-start', {}), ('agent-start-cap2', {'agent_start_max_sessions': 2}),
+                                               ('agent-start-cap20', {'agent_start_max_sessions': 20}),
                                                ('agent-start-ask', {'agents_chrome_ask_first': True}),
                                                ('agent-start-junk', {'agents_chrome_ask_first': 'maybe'}),
                                                ('agent-start-personal', {'agents_chrome_context': 'personal',
@@ -104,6 +105,8 @@ class AgentStartBase(unittest.TestCase):
             'claude_default_config_dir': str(homes / 'claude'), 'claude_work_config_dir': str(homes / 'claude-work'),
             'claude_runtime_config_dir': str(homes / 'runtime'), 'codex_work_config_dir': str(homes / 'codex'),
             'codex_personal_config_dir': str(homes / 'codex personal'),
+            'claude_personal2_config_dir': str(homes / 'claude-per2'),
+            'codex_personal2_config_dir': str(homes / 'codex-personal2'),
             '_claude_no_browser_dir': str(cls.out / 'no-browser'), '_claude_agent_tmpdir': str(cls.out / 'agent tmp')})
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
@@ -117,13 +120,14 @@ class AgentStartBase(unittest.TestCase):
         self.home = self.work / 'home'
         homes = self.out / 'homes'
         shutil.rmtree(homes, ignore_errors=True)
-        for d in ('claude', 'claude-work', 'runtime', 'codex', 'codex personal'):
+        for d in ('claude', 'claude-work', 'runtime', 'codex', 'codex personal', 'claude-per2', 'codex-personal2'):
             (homes / d).mkdir(parents=True)
         (homes / 'claude/settings.json').write_text('{"remoteControlAtStartup": true}\n')
         (homes / 'runtime/work-env').write_text(
             f'export CLAUDE_CONFIG_DIR={homes}/claude-work\nexport CLAUDE_CODE_USE_VERTEX=1\n'
             'export ANTHROPIC_VERTEX_PROJECT_ID=work-project\n')
         (self.home / '.gemini').mkdir(parents=True)
+        (self.home / '.gemini-per2').mkdir()
         nobrowser = self.out / 'no-browser'
         shutil.rmtree(nobrowser, ignore_errors=True)
         nobrowser.mkdir()
@@ -365,8 +369,6 @@ class AgentStartRefusals(AgentStartBase):
         self.refused(self.start(*self.run_args(dir=self.home / '.local')), '--dir holds')
 
     def test_pairs_not_possible_here_are_refused(self):
-        for pair in ('claude/personal2', 'codex/personal2'):
-            self.refused(self.start(*self.run_args(pair)), "another person's account")
         self.refused(self.start(*self.run_args('claude/team')), "unknown pair 'claude/team'")
         self.refused(self.start(*self.run_args('claude/work', 'personal')), 'does not take --group personal')
         (self.out / 'homes/runtime/work-env').unlink()
@@ -377,6 +379,55 @@ class AgentStartRefusals(AgentStartBase):
         self.refused(self.start(*self.run_args('codex/personal')), 'codex/personal is not configured here')
         (self.bin / 'agy').unlink()
         self.refused(self.start(*self.run_args('agy/personal')), 'agy not on PATH')
+
+    def test_personal2_pairs_are_refused_on_a_work_machine(self):
+        # the home and the harness are there, but personal2 accounts exist only on personal machines
+        for pair in ('claude/personal2', 'codex/personal2', 'agy/personal2'):
+            for group in ('work', 'personal'):
+                self.refused(self.start(*self.run_args(pair, group)),
+                             f'refused: {pair} runs only on a profile: personal machine')
+        self.refused(self.start(*self.run_args('claude/personal2')), 'a work machine has no personal2 account')
+        # missing machine facts mean a work machine
+        (self.home / '.local/share/laptop-setup/machine.json').unlink()
+        self.refused(self.start(*self.run_args('codex/personal2')), 'runs only on a profile: personal machine')
+
+    def test_personal2_pairs_need_their_home_and_harness_here(self):
+        self.machine('personal')
+        for pair, home in (('claude/personal2', self.out / 'homes/claude-per2'),
+                           ('codex/personal2', self.out / 'homes/codex-personal2'),
+                           ('agy/personal2', self.home / '.gemini-per2')):
+            shutil.rmtree(home)
+            self.refused(self.start(*self.run_args(pair)), f'{pair} is not configured here')
+        (self.home / '.gemini-per2').mkdir()
+        (self.bin / 'agy').unlink()
+        self.refused(self.start(*self.run_args('agy/personal2')), 'agy not on PATH')
+        (self.bin / 'agy').write_text(STUB.format(name='agy'))
+        (self.bin / 'agy').chmod(0o755)
+        (self.out / 'no-browser/xdg-open').unlink()
+        self.refused(self.start(*self.run_args('agy/personal2')), 'agy needs the no-browser stand-ins')
+
+    def test_agy_personal2_is_linux_only(self):
+        self.machine('personal')
+        (self.bin / 'uname').write_text('#!/bin/sh\necho Darwin\n')
+        self.refused(self.start(*self.run_args('agy/personal2')), 'agy/personal2 is not available on Darwin')
+
+    def test_every_pair_the_usage_names_is_accepted(self):
+        # a personal machine with every home: each pair named in the usage text and the unknown-pair message starts
+        self.machine('personal')
+        usage = self.start('--help').stdout
+        listed = set(re.findall(r'\b(?:claude|codex|agy)/(?:work|personal2?)\b', usage))
+        self.assertEqual(listed, {'claude/personal', 'claude/work', 'codex/work', 'codex/personal', 'agy/personal',
+                                  'claude/personal2', 'codex/personal2', 'agy/personal2'})
+        unknown = self.start(*self.run_args('claude/team')).stderr
+        self.assertEqual(set(re.findall(r'\b(?:claude|codex|agy)/(?:work|personal2?)\b', unknown)), listed)
+        for pair in sorted(listed - {'claude/work', 'codex/work'}):  # the work pairs need a work machine
+            result = self.start(*self.run_args(pair, name='x' + pair.replace('/', '-')), script='agent-start-cap20')
+            self.assertEqual(result.returncode, 0, f'{pair}: {result.stdout}{result.stderr}')
+        self.machine('work')
+        for pair in ('claude/work', 'codex/work'):
+            result = self.start(*self.run_args(pair, name='x' + pair.replace('/', '-')), script='agent-start-cap20')
+            self.assertEqual(result.returncode, 0, f'{pair}: {result.stdout}{result.stderr}')
+        self.assertEqual(len(self.sessions()), 8)
 
     def test_claude_work_needs_a_work_machine_and_missing_facts_mean_work(self):
         self.machine('personal')
@@ -817,6 +868,36 @@ class AgentStartStartedSession(AgentStartBase):
         # the caller may delete the prompt file once run returns
         self.prompt.unlink()
         self.assertIn(MARKER, self.call('claude')[0][-1])
+
+    def test_personal2_pairs_start_on_a_personal_machine_with_their_own_account_variables(self):
+        self.machine('personal')
+        homes = self.out / 'homes'
+        self.started('claude/personal2', 'personal')
+        argv, env, _ = self.call('claude')
+        self.assertEqual(argv[:3], ['--permission-mode', 'auto', '--no-chrome'])
+        self.assertEqual(env['CLAUDE_CONFIG_DIR'], str(homes / 'claude-per2'))
+        self.assertEqual((env['CLAUDE_CODE_USE_VERTEX'], env['ENABLE_CLAUDEAI_MCP_SERVERS']), ('0', 'false'))
+        self.assertEqual(env['AGENT_DATA_GROUP'], 'personal')
+        self.assertNotIn('ANTHROPIC_VERTEX_PROJECT_ID', env)
+        self.assertIn('claude-personal2-my_proj-t1', self.sessions())
+        self.started('codex/personal2', 'personal', name='t2')
+        argv, env, _ = self.call('codex')
+        self.assertEqual(argv[0], '--approve-for-me')
+        self.assertEqual(env['CODEX_HOME'], str(homes / 'codex-personal2'))
+        self.assertNotIn('OPENAI_API_KEY', env)
+        self.started('agy/personal2', 'personal', name='t3', extra=['--mode', 'plan'])
+        argv, env, _ = self.call('agy')
+        self.assertEqual(argv[:3], [f'--gemini_dir={self.home}/.gemini-per2', '--mode=plan', '-i'])
+        self.assertEqual(env['DBUS_SESSION_BUS_ADDRESS'], 'unix:path=/dev/null')
+        self.assertEqual(env['PATH'].split(':')[0], str(self.out / 'no-browser'))
+        # the first account's agy keeps agy's own home, and --chrome stays claude/personal's
+        self.started('agy/personal', 'personal', name='t4')
+        self.assertTrue(wait_for(lambda: len(list((self.home / 'calls').glob('agy-*/cwd'))) == 2))
+        self.assertEqual(len([c for c in (self.home / 'calls').glob('agy-*/argv')
+                              if '--gemini_dir' not in c.read_text()]), 1)
+        result = self.start(*self.run_args('claude/personal2', 'personal', name='t5', extra=['--chrome']))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--chrome needs --pair claude/personal', result.stderr)
 
     def test_claude_work_sources_work_env_without_remote_control(self):
         out = self.started('claude/work').stdout

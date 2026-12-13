@@ -10,6 +10,8 @@ CLAUDE_WORK={{ claude_work_config_dir | quote }}
 WORK_ENV={{ (claude_runtime_config_dir ~ '/work-env') | quote }}
 CODEX_WORK={{ codex_work_config_dir | quote }}
 CODEX_PERSONAL={{ codex_personal_config_dir | quote }}
+CLAUDE_PERSONAL2={{ claude_personal2_config_dir | quote }}
+CODEX_PERSONAL2={{ codex_personal2_config_dir | quote }}
 MAX={{ agent_start_max_sessions | int }}
 # 0 where the agents Chrome profile may be used without asking (chrome-agents --policy); anything unclear asks first
 CHROME_ASK_FIRST={{ 0 if agents_chrome_ask_first | string | lower in ['false', 'no', '0'] else 1 }}
@@ -23,6 +25,7 @@ CHROME_CONTEXT={{ 'work' if agents_chrome_context == 'work' else 'personal' }} #
 TRUST_PY={{ ansible_facts.get('python', {}).get('executable', 'python3') | quote }} # Ansible's own python3
 {% raw %}
 AGY_HOME=$HOME/.gemini # gper's home
+AGY_HOME2=$HOME/.gemini-per2 # gper2's home (Linux, personal machines)
 TRUST=$HOME/.local/libexec/agent-start/agent-trust.py
 MACHINE=$HOME/.local/share/laptop-setup/machine.json
 RUNS=$HOME/.cache/delegate/runs # delegate's run directories: a delegated child works in one
@@ -82,7 +85,8 @@ usage: agent-start run --pair HARNESS/ACCOUNT --group work|personal|auto --dir D
 
 run      start the harness in detached tmux in D with the prompt file's text as its first message, and print
          the session name S (<pair>-<dir>-<name>). Pairs: claude/personal, claude/work, codex/work,
-         codex/personal, agy/personal (never personal2: another person's account).
+         codex/personal, agy/personal, and on a personal machine claude/personal2, codex/personal2 and
+         agy/personal2 (the second person's own accounts; agy/personal2 on Linux only).
          --group     the data class, exported as AGENT_DATA_GROUP (delegate picks targets by it). auto and
                      personal ask delegate group --strict --dir D: personal is refused unless it answers
                      personal, and a profile-only personal is not exported (personal: only for your own repos)
@@ -93,7 +97,7 @@ run      start the harness in detached tmux in D with the prompt file's text as 
                      setting. Sonnet for execution work, opus where judgment is the work
                      (docs/agent-config.md § "Context").
          --chrome    start Claude with --chrome (Claude in Chrome, in the agents Chrome profile; open it with
-                     chrome-agents): claude/personal, --mode auto and the profile's --group only (auto resolved
+                     chrome-agents): claude/personal only (not personal2), --mode auto and the profile's --group only (auto resolved
                      first; never a group only the machine's profile guessed), never for agent-manager, and
                      refused where chrome-agents --policy says ask first.
                      Without it Claude gets --no-chrome.
@@ -179,7 +183,7 @@ refuse_homes() {
 	local h hp
 	[ "$1" != / ] && [ "$1" != "$(abspath "$HOME")" ] || die "refused: --dir is $1, which holds the agent homes"
 	for h in "$HOME"/.claude* "$HOME"/.codex* "$HOME"/.gemini* "$HOME/.config/laptop-setup" "$CLAUDE_PERSONAL" \
-		"$CLAUDE_WORK" "$CODEX_WORK" "$CODEX_PERSONAL" "$STATE"; do
+		"$CLAUDE_WORK" "$CODEX_WORK" "$CODEX_PERSONAL" "$CLAUDE_PERSONAL2" "$CODEX_PERSONAL2" "$STATE"; do
 		[ -d "$h" ] || continue
 		hp=$(abspath "$h") || continue
 		if [ "$h" = "$STATE" ]; then
@@ -199,10 +203,17 @@ machine_profile() {
 	if [ "$p" = personal ]; then echo personal; else echo work; fi
 }
 
-# The pair's harness, home and trust file (the shell launchers' cper, cwork, owork, oper and gper)
+# The personal2 accounts (cper2, oper2, gper2) exist only on personal machines (pre_flight_checks refuses them on work,
+# and a work machine's agents chunk deletes their homes): a work machine refuses the pair, whatever is left on disk
+personal2_here() {
+	[ "$(machine_profile)" = personal ] || die "refused: $1 runs only on a profile: personal machine ($MACHINE); a work machine has no personal2 account"
+}
+
+# The pair's harness, home and trust file (the shell launchers' cper, cper2, cwork, owork, oper, oper2, gper and gper2).
+# AGYDIR: the home an agy pair passes as --gemini_dir (none: agy's own ~/.gemini)
 pair_setup() {
+	AGYDIR=''
 	case $1 in
-	*/personal2) die "refused: $1 is another person's account; agent-start never starts it (delegate runs it read-only)" ;;
 	claude/personal) HARNESS=claude HOMEDIR=$CLAUDE_PERSONAL TRUSTFILE=$CLAUDE_PERSONAL/.claude.json ;;
 	claude/work) HARNESS=claude HOMEDIR=$CLAUDE_WORK TRUSTFILE=$CLAUDE_WORK/.claude.json # work-env sets the rest
 		[ "$(machine_profile)" = work ] || die "refused: claude/work runs only on a profile: work machine ($MACHINE)"
@@ -210,11 +221,22 @@ pair_setup() {
 	codex/work) HARNESS=codex HOMEDIR=$CODEX_WORK TRUSTFILE=$CODEX_WORK/config.toml
 		[ "$(machine_profile)" = work ] || die "refused: codex/work runs only on a profile: work machine ($MACHINE)" ;;
 	codex/personal) HARNESS=codex HOMEDIR=$CODEX_PERSONAL TRUSTFILE=$CODEX_PERSONAL/config.toml ;;
+	claude/personal2) HARNESS=claude HOMEDIR=$CLAUDE_PERSONAL2 TRUSTFILE=$CLAUDE_PERSONAL2/.claude.json
+		personal2_here "$1" ;;
+	codex/personal2) HARNESS=codex HOMEDIR=$CODEX_PERSONAL2 TRUSTFILE=$CODEX_PERSONAL2/config.toml
+		personal2_here "$1" ;;
+	agy/personal2) HARNESS=agy HOMEDIR=$AGY_HOME2 TRUSTFILE=$AGY_HOME2/antigravity-cli/settings.json AGYDIR=$AGY_HOME2
+		personal2_here "$1"
+		# gper2 is Linux only: on macOS agy keeps its login in the Keychain, which a second home does not separate
+		[ "$(uname -s)" = Linux ] || die "refused: agy/personal2 is not available on $(uname -s): agy keeps its login in the Keychain there, so a second home would share the first account's"
+		for c in open xdg-open; do
+			[ -x "$NOBROWSER/$c" ] || die "refused: agy needs the no-browser stand-ins ($NOBROWSER/$c missing: make apply CHUNK=agents)"
+		done ;;
 	agy/personal) HARNESS=agy HOMEDIR=$AGY_HOME TRUSTFILE=$AGY_HOME/antigravity-cli/settings.json
 		for c in open xdg-open; do
 			[ -x "$NOBROWSER/$c" ] || die "refused: agy needs the no-browser stand-ins ($NOBROWSER/$c missing: make apply CHUNK=agents)"
 		done ;;
-	*) die "unknown pair '$1' (claude/personal, claude/work, codex/work, codex/personal, agy/personal)" 2 ;;
+	*) die "unknown pair '$1' (claude/personal, claude/work, codex/work, codex/personal, agy/personal, claude/personal2, codex/personal2, agy/personal2)" 2 ;;
 	esac
 }
 
@@ -225,6 +247,10 @@ pair_env() {
 	claude/personal) printf '%s\0' "CLAUDE_CONFIG_DIR=$CLAUDE_PERSONAL" CLAUDE_CODE_USE_VERTEX=0 ENABLE_CLAUDEAI_MCP_SERVERS=false ;;
 	codex/work) printf '%s\0' "CODEX_HOME=$CODEX_WORK" ;;
 	codex/personal) printf '%s\0' "CODEX_HOME=$CODEX_PERSONAL" ;;
+	claude/personal2) printf '%s\0' "CLAUDE_CONFIG_DIR=$CLAUDE_PERSONAL2" CLAUDE_CODE_USE_VERTEX=0 ENABLE_CLAUDEAI_MCP_SERVERS=false ;;
+	codex/personal2) printf '%s\0' "CODEX_HOME=$CODEX_PERSONAL2" ;;
+	# the null session bus keeps this login out of the desktop keyring gper's account uses (gper2 in zshrc.j2)
+	agy/personal2) printf '%s\0' DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null ;;
 	esac
 }
 
@@ -872,7 +898,7 @@ $footer"
 	claude) claude $MODEARGS ${model:+--model "$model"} $chrome --name "$session" "$text" ;;
 	codex) codex $MODEARGS "$text" ;;
 	# never a browser: stand-ins first on PATH (macOS open ignores BROWSER), empty displays (unset falls back to wayland-0)
-	agy) PATH="$NOBROWSER:$PATH" BROWSER="$NOBROWSER/xdg-open" DISPLAY='' WAYLAND_DISPLAY='' agy $MODEARGS -i "$text" ;;
+	agy) PATH="$NOBROWSER:$PATH" BROWSER="$NOBROWSER/xdg-open" DISPLAY='' WAYLAND_DISPLAY='' agy ${AGYDIR:+"--gemini_dir=$AGYDIR"} $MODEARGS -i "$text" ;;
 	esac
 	rc=$?
 	umask "$oldmask"
