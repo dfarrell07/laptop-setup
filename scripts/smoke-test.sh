@@ -177,6 +177,11 @@ _cfg_yes_no() { # KEY DEFAULT
   v=$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')
   case $v in true|yes|on|1) echo yes ;; false|no|off|0) echo no ;; *) printf '%s\n' "$v" ;; esac
 }
+# --container @config (make smoke-test-container's default): the distrobox name config.yml sets, else fedora-dev
+if [[ "$CONTAINER" == @config ]]; then
+  CONTAINER=$(_cfg_value container_name)
+  [[ "$CONTAINER" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || CONTAINER="fedora-dev"
+fi
 profile="work"
 grep -qE '^profile:[[:space:]]*["'"'"']?personal["'"'"']?([[:space:]]|$)' "$_cfg" 2>/dev/null && profile="personal"
 [[ -z "$PROFILE_OVERRIDE" ]] || profile="$PROFILE_OVERRIDE"

@@ -463,6 +463,28 @@ class SmokeTests(unittest.TestCase):
                     self.assertEqual(data['failures'], sum(status == 'FAIL' for status in checks.values()))
 
 
+    def test_container_at_config_uses_the_configured_container_name(self):
+        """make smoke-test-container passes @config: the container_name from config.yml, fedora-dev when unset or invalid."""
+        for config, expected in [('container_name: my-box\n', 'my-box'), ('profile: work\n', 'fedora-dev'),
+                                 ('container_name: "bad name; x"\n', 'fedora-dev')]:
+            with self.subTest(config=config), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / 'scripts').mkdir()
+                (root / 'scripts/smoke-test.sh').write_text((ROOT / 'scripts/smoke-test.sh').read_text())
+                (root / 'config.yml').write_text(config)
+                binaries = root / 'bin'
+                binaries.mkdir()
+                log = root / 'distrobox.log'
+                fake = binaries / 'distrobox'
+                fake.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> ' + shlex.quote(str(log)) + '\nexit 1\n')
+                fake.chmod(0o755)
+                env = dict(os.environ, HOME=str(root), PATH=str(binaries) + ':' + os.environ['PATH'])
+                subprocess.run(['bash', str(root / 'scripts/smoke-test.sh'), '--json', '--user-only',
+                                '--container', '@config'], cwd=root, env=env, capture_output=True, text=True, timeout=120)
+                self.assertTrue(log.exists(), 'distrobox was never called')
+                self.assertTrue(all(line.startswith('enter ' + expected + ' ') for line in log.read_text().splitlines()),
+                                log.read_text()[:300])
+
     def test_gitconfig_check_fails_when_signing_key_file_is_missing(self):
         """dotfiles can enable commit signing before ssh_client deploys the key; verify must not PASS then."""
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
