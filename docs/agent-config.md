@@ -275,7 +275,10 @@ the process runs, so the interval only restarts workers that died.
   `shared lapse` refusal that clears by itself (a full 5-hour window, "keeping 5% left") and delegate 0.39.0's `not
   started: the 5h window has room for N min above the owner's margin, a run needs 6` (it cuts each lapse run to the room
   the window has above the owner's 5% margin, less what other runs may still spend, at about 1.6% of the window per
-  minute): the worker waits 5 minutes.
+  minute; the figure can be 0 or negative): the worker waits 5 minutes. So does a run that delegate cut at that room (`FAIL
+  <t>: ...delegate: claude <model> exited 124`, the normal end of a run near the margin): it is logged as "cut", counts
+  neither as a failure nor as a finished review, and the rotation moves on. Delegate's refusal texts are read only right
+  after `FAIL <t>:`, never in the run's own output that follows `...`.
   `busy with another delegated run` and a failure of a run or its wait (a started run that failed, a `delegate run` that
   cannot start or times out) retry after 60 to 120 seconds (random), with no backoff until the third such failure in a
   row with no finished review between (counted over all workers): then the burner backs off an hour too. After a busy

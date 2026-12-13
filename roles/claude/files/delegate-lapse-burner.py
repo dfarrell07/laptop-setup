@@ -26,7 +26,8 @@ interval only restarts workers that died.
    once; so do a started run that fails for a lasting local reason (`local install fault`, `is not installed`,
    `quota is spent`, `unsupported:`) and the third failed run or wait in a row with no finished review between.
    `shared lapse ... keeping N% left` (a full 5-hour window) and `not started: the 5h window has room for N min above
-   the owner's margin` (delegate 0.39.0 cuts a lapse run to the room) wait 5 minutes. Busy and a failed run or wait sleep
+   the owner's margin` (delegate 0.39.0 cuts a lapse run to the room) wait 5 minutes, and so does a run delegate cut
+   (`exited 124`): neither counts as a failure or resets the count. Busy and a failed run or wait sleep
    60 to 120 seconds (random) and retry; after a busy refusal all workers wait out one
    common nap (3 to 5 minutes with more than one worker) and their `delegate run` calls never overlap, so idle workers
    do not each read the account on their own. A start refused through `delegate wait` gives its
@@ -69,18 +70,24 @@ LONG_BACKOFF_SECONDS = 60 * 60  # a lasting refusal (see classify): all workers 
 MAX_LIFETIME = 6 * 60 * 60  # one process lifetime; a later start reads everything again
 LOG_QUIET_SECONDS = 10 * 60  # one log line per worker and reason in this time
 STOP_CODES = (2, 3, 127)  # delegate's die() default and usage errors, its exit-3 refusals, a wrapper that is not there
-# delegate-cli:1028 `not started: not in a lapse (...)`; budget.py:383 `shared lapse: X does not lapse and is N% used`;
-# budget.py:372-403 `shared: ...` after `not started: `. A started run that fails for a lasting local reason comes back through
+# delegate-cli:1093 `not started: not in a lapse (...)`; budget.py:402 `shared lapse: X does not lapse and is N% used`;
+# budget.py:391-422 `shared: ...` after `not started: `. A started run that fails for a lasting local reason comes back through
 # `delegate wait` as `FAIL <t>: local install fault: ...` (delegate.sh:78), `FAIL <t>: claude is not installed (not on PATH)`
-# (:140), `FAIL <t>: its monthly quota is spent: ...` (:156, :419) or `unsupported: <t> (...)` (:76). A logged-out or
-# not-set-up account is `not started: logged out` / `not started: not set up (...)` (budget.py:936, 1068): the
+# (:145), `FAIL <t>: its monthly quota is spent: ...` (:161, :424) or `unsupported: <t> (...)` (:76). A logged-out or
+# not-set-up account is `not started: logged out` / `not started: not set up (...)` (budget.py:596, 1093): the
 # `not started:` fallback in classify takes it.
 STOP_TEXT = re.compile(r'not in a lapse|does not lapse|not started: shared:|local install fault|is not installed|'
                        r'quota is spent|unsupported:', re.I)
 # delegate-cli:1643 (0.39.0), through `delegate wait`: `FAIL <t>: not started: the 5h window has room for N min above the
 # owner's margin, a run needs 6`. The window is too full for a run right now and refills: a wait, not a lasting refusal, so
 # classify tests it before the generic `not started:` fallback.
-LAPSE_ROOM = re.compile(r"not started: the 5h window has room for \d+ min above the owner's margin", re.I)
+# The figure is `{mins:.0f}` of (left - margin - what other runs may still spend) / 1.6, so it can be 0, -0 or negative.
+LAPSE_ROOM = re.compile(r"not started: the 5h window has room for -?\d+ min above the owner's margin", re.I)
+# delegate.sh:165 writes `FAIL <t>: ...` plus up to 600 bytes of the failed run's own stderr and output after it, and delegate
+# prints `delegate: claude <model> exited 124` (delegate.sh:357) for a run its timeout ended: delegate 0.39.0 cuts a lapse run
+# to the room the 5h window has above the owner's margin, so this is the normal end of a run near the margin.
+FAIL_HEAD = re.compile(r'FAIL \S+: ')
+CUT_RUN = re.compile(r'\bexited 124\b')
 RETRIES_BEFORE_BACKOFF = 3  # failed runs in a row, with no finished review between, that end the process and back off
 USAGE_ERROR = re.compile(r'usage:|unrecognized arguments|unknown (option|argument)|invalid choice', re.I)
 RUN_TIMEOUT = 120  # `delegate run` starts in the background and prints the run directory at once
@@ -179,6 +186,17 @@ def note(state, text):
     append(os.path.join(state, 'lapse-burner.log'), '%s %s' % (stamp(), text))
 
 
+def fail_tail(text):
+    """(the text after `FAIL <target>: `, whether that is the failed run's own stderr and output). A `FAIL` line embeds up to
+    600 bytes of what the run itself printed after `...` (delegate.sh:165), and an audit of delegate or of this script can
+    print any refusal text, so delegate's own refusals are read only where delegate puts them: right after the marker."""
+    match = FAIL_HEAD.search(text)
+    if not match:
+        return text, False
+    tail = text[match.end():]
+    return tail, tail.startswith('...')
+
+
 def classify(text, rc=None):
     """What to do after a failure with this text, by what delegate prints (skills/delegate/scripts, delegate-cli and
     budget.py; the tests quote each line):
@@ -191,8 +209,15 @@ def classify(text, rc=None):
     BUSY: `busy with another delegated run`: the workers share one nap.
     LAPSE: `shared lapse: ... keeping N% left` (a full 5-hour window, which clears by itself) and `not started: the 5h
       window has room for N min above the owner's margin` (delegate 0.39.0, a window too full for a run): wait 5 minutes.
+    LAPSE too: `FAIL <t>: ...delegate: claude <m> exited 124`: delegate cut the run at the 5h room, the normal end of a run
+      near the owner's margin (neither a failure that counts nor a finished review that resets the count).
     RETRY: a run or wait failure: wait 60 to 120 seconds; the third in a row (no finished review between) is a STOP."""
-    if rc in STOP_CODES or USAGE_ERROR.search(text) or STOP_TEXT.search(text):
+    text, own_output = fail_tail(text)
+    if rc in STOP_CODES:
+        return STOP
+    if own_output:  # never delegate's own refusal: nothing in it is read as one
+        return LAPSE if CUT_RUN.search(text) else RETRY
+    if USAGE_ERROR.search(text) or STOP_TEXT.search(text):
         return STOP
     if 'busy with another' in text:
         return BUSY
@@ -415,9 +440,11 @@ class Burner:
                 failure = line.strip()
         if failure or not result or rc != 0:
             reason = failure or err or out or 'rc=%s' % rc
-            if re.search(r'busy with another|not started:|run stopped before it started', str(reason)):
-                self.unclaim(index)  # the supervisor refused the start (delegate-cli:1553-1565, 1576): the prompt never ran
-            return self.failed(worker, 'run %s %s' % (name, one_line(reason)), str(reason), rc)
+            tail, own_output = fail_tail(str(reason))
+            if not own_output and re.search(r'busy with another|not started:|run stopped before it started', tail):
+                self.unclaim(index)  # the supervisor refused the start (delegate-cli:1619-1632, 1656): the prompt never ran
+            what = 'cut at its time limit: ' if classify(str(reason), rc) == LAPSE and CUT_RUN.search(str(reason)) else ''
+            return self.failed(worker, 'run %s %s%s' % (name, what, one_line(reason)), str(reason), rc)
         append(os.path.join(self.state, 'lapse-burner-results.log'), '%s | %s | %s' % (stamp(), name, result))
         with self.guard:
             self.retries = 0
