@@ -3326,8 +3326,7 @@ class AgentStartAddDirAndSettings(AgentStartBase):
             self.assertEqual(result.returncode, -9, result.stdout + result.stderr)
             (self.home / 'kill').unlink()
             self.assertIn(str(a), self.trusted(state))
-            # a is on record, and so is b, which the run meant to grant when it was killed (before it was made)
-            self.assertEqual(self.meta_lines(session, 'trusted_add'), [str(a), str(b)])
+            self.assertEqual(self.meta_lines(session, 'trusted_add'), [str(a)])  # on record before b was tried
             self.start('reap', '--ended-only')
             self.assertEqual(self.trusted(state), [])
             self.assertFalse((self.state() / session).exists())
@@ -3346,6 +3345,23 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         self.assertEqual(self.meta_lines(S, 'trusted'), [str(self.dir)])
         self.start('reap', '--ended-only')
         self.assertEqual(self.trusted(state), [])
+
+    def test_a_folder_the_user_trusts_after_a_run_was_killed_before_its_grant_is_not_taken_back_by_reap(self):
+        state = self.trust_state()
+        self.flaky_trust()
+        a = self.folder()
+        (self.home / 'kill').write_text('2')  # edit 1 trusts --dir, edit 2 (the --add-dir) is killed before it is made
+        result = subprocess.run(['/bin/bash', str(self.out / 'agent-start'), *self.run_args(
+            extra=['--no-worktree', '--add-dir', str(a)])], env=self.env(), capture_output=True, text=True, cwd=self.work,
+            timeout=60, start_new_session=True)
+        self.assertEqual(result.returncode, -9, result.stdout + result.stderr)
+        (self.home / 'kill').unlink()
+        self.assertEqual(self.trusted(state), [str(self.dir)])
+        data = json.loads(state.read_text())
+        data['projects'][str(a)] = {'hasTrustDialogAccepted': True}  # the user answers claude's question for it
+        state.write_text(json.dumps(data))
+        self.start('reap', '--ended-only')
+        self.assertEqual(self.trusted(state), [str(a)])  # only what the run granted is withdrawn
 
     def kill_at_state_rename(self):
         """A mv in front of the real one: $HOME/mv-kill holds N, and the Nth rename of a state file (meta, env or their
@@ -3374,9 +3390,10 @@ exec {shutil.which('mv')} "$@"
             self.assertEqual(self.trusted(state), [])
         for extra, project, session in variants:
             self.assertGreaterEqual(counts[session], 12)
-            # Each state write is three renames (the sum that takes both digests, the new file, the sum alone). A grant is on
-            # record before it is made, so no kill leaves one that reap cannot take back (reap revokes an entry that was
-            # never added without harm), and before the first meta is in place (renames 1 and 2) none is made yet.
+            # Each state write is three renames (the sum that takes both digests, the new file, the sum alone). A kill before
+            # the second leaves the old meta in place, without the one grant made just before that write (a grant is recorded
+            # after it is made, never before): that grant is the one thing that may stay. From the second rename on, all is
+            # on record.
             for n in range(1, counts[session] + 1):
                 (self.home / 'mv-calls').unlink(missing_ok=True)
                 (self.home / 'mv-kill').write_text(str(n))
@@ -3388,13 +3405,17 @@ exec {shutil.which('mv')} "$@"
                 self.tmux('kill-server')
                 self.start('reap', '--ended-only')
                 label = f'{session} killed at rename {n} of {counts[session]}'
-                self.assertEqual(self.trusted(state), [], label)
+                if n % 3 == 0 or n > counts[session] - 3:  # the new meta is in place, or no grant is in flight any more
+                    self.assertEqual(self.trusted(state), [], label)
+                else:
+                    self.assertLessEqual(len(self.trusted(state)), 1, label)
                 if n > 2:  # before the first meta is in place there is nothing on record for reap to find
                     self.assertFalse((self.state() / session).exists(), label)
                     self.assertEqual(list((self.state() / 'worktrees').glob('*')), [], label)
                 else:
                     shutil.rmtree(self.state() / session, ignore_errors=True)
                     shutil.rmtree(self.state() / 'worktrees', ignore_errors=True)
+                state.write_text('{"projects": {}}\n')  # a grant in flight is no one's to take back: the next kill starts clean
 
     def test_a_trusted_add_line_for_a_folder_that_is_no_add_dir_of_the_session_is_never_taken_back(self):
         state = self.trust_state()
