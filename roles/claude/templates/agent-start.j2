@@ -17,8 +17,8 @@ P2_CLAUDE_ON={{ 1 if claude_personal2_instance_enabled | bool else 0 }}
 P2_CODEX_ON={{ 1 if codex_personal2_enabled | bool else 0 }}
 P2_AGY_ON={{ 1 if antigravity_personal2_enabled | bool else 0 }}
 MAX={{ agent_start_max_sessions | int }}
-# Slots carved out of MAX for sessions started with --via fleet (0: no separate pool)
-FLEET_SLOTS={{ agent_start_fleet_slots | int }}
+# Slots carved out of MAX for sessions started with --via swarm (0: no separate pool)
+SWARM_SLOTS={{ agent_start_swarm_slots | int }}
 # 0 where the agents Chrome profile may be used without asking (chrome-agents --policy); anything unclear asks first
 CHROME_ASK_FIRST={{ 0 if agents_chrome_ask_first | string | lower in ['false', 'no', '0'] else 1 }}
 # Failing open/xdg-open stand-ins (agent_getty.yml): a signed-out agy opens a browser sign-in on every call
@@ -101,7 +101,7 @@ agent_umask() {
 usage() {
 	cat <<'EOF'
 usage: agent-start run --pair HARNESS/ACCOUNT --group work|personal|auto --dir D --name N --prompt-file F
-                       [--title T] [--mode M] [--model M] [--here | --no-worktree] [--report-to ADDR] [--chrome] [--via fleet]
+                       [--title T] [--mode M] [--model M] [--here | --no-worktree] [--report-to ADDR] [--chrome] [--via swarm]
                        [--add-dir D]... [--settings FILE]
        agent-start check (the same arguments as run)
        agent-start list | status S | attach S | stop S | reap [--older-than 12h | --ended-only] [--dry-run]
@@ -131,7 +131,7 @@ run      start the harness in detached tmux in D with the prompt file's text as 
                      first; never a group only the machine's profile guessed), never for agent-manager, and
                      refused where chrome-agents --policy says ask first.
                      Without it Claude gets --no-chrome.
-         --via fleet marks the session as the fleet reconciler's (docs/agent-start.md): reap never stops it, it may
+         --via swarm marks the session as the swarm reconciler's (docs/agent-start.md): reap never stops it, it may
                      use --no-worktree, and it takes none of the manager-only modes. No other value is accepted.
          --add-dir D one more folder the harness may read and write (claude, codex and agy each take it); repeat it for
                      more. Each D is checked as --dir is, and more: absolute, no symbolic link, yours, mode 0700 or stricter
@@ -156,7 +156,7 @@ list     every session, one line each:
            STARTED  start time (UTC); AGE  time since then (m, h, d)
            IDLE     time since its screen last changed (a working agent's spinner keeps it near 0m; a long
                     IDLE means it is waiting for input or stuck); - when it isn't running
-           PAIR     harness/account it runs on (+fleet after it when a fleet started it); TITLE  its --title (- when none; it holds spaces, so it is
+           PAIR     harness/account it runs on (+swarm after it when a swarm started it); TITLE  its --title (- when none; it holds spaces, so it is
                     not one word; longer than 28 characters it ends in ..., the whole title is in status); DIR  the folder it works in (its worktree, if it got one)
 status   one session's details: state, start time and age, then its recorded settings (pair, group: the data
          class; mode: its permission mode; dir: the folder asked for; start: the folder it works in; repo and
@@ -169,9 +169,9 @@ stop     end it and remove its worktree when nothing would be lost (kept, and sa
 reap     stop sessions that ended, wrote a result and then idled 10 minutes, or idled longer than --older-than
          (s, m, h or d); --ended-only: only those that ended or whose pane is dead; --dry-run: print which it would
          stop and why ("would reap S (...)"), stop nothing. Worktrees whose session is gone are removed or kept too.
-         Sessions started with --via fleet are never reaped
+         Sessions started with --via swarm are never reaped
 Exit codes: 0 done, 1 refused or failed, 2 bad usage or a guardrail, 3 the harness is logged out or out of quota,
-4 the session cap (or, with fleet slots, the full pool's) is full, 5 the run lock stayed taken (AGENT_START_LOCK_WAIT seconds, at least 3, default 300)
+4 the session cap (or, with swarm slots, the full pool's) is full, 5 the run lock stayed taken (AGENT_START_LOCK_WAIT seconds, at least 3, default 300)
 EOF
 }
 
@@ -1153,9 +1153,9 @@ run() {
 	[ -n "$pair" ] && [ -n "$group" ] && [ -n "$dir" ] && [ -n "$name" ] && [ -n "$prompt" ] ||
 		die "$([ -n "$CHECK" ] && echo check || echo run) needs --pair, --group, --dir, --name and --prompt-file (agent-start --help)" 2
 	case $group in work | personal | auto) ;; *) die "--group must be work, personal or auto" 2 ;; esac
-	# only the fleet reconciler passes this; the manager's via=manager is set below, never asked for
-	case $via in '') ;; fleet) VIA=fleet ;; *) die "refused: --via takes only fleet" 2 ;; esac
-	[ -z "$VIA" ] || [ "$MODE" != bypass ] || die "refused: --via fleet cannot be combined with --mode bypass" 2
+	# only the swarm reconciler passes this; the manager's via=manager is set below, never asked for
+	case $via in '') ;; swarm | fleet) VIA=swarm ;; *) die "refused: --via takes only swarm" 2 ;; esac # fleet: the old name
+	[ -z "$VIA" ] || [ "$MODE" != bypass ] || die "refused: --via swarm cannot be combined with --mode bypass" 2
 	if [ "$MODE" = bypass ]; then
 		manager_caller || die "refused: --mode bypass is only for agent-manager (docs/agent-manager.md)" 2
 		VIA=manager
@@ -1201,7 +1201,7 @@ EOF2
 	if [ -n "$chrome" ]; then
 		# after --group auto is resolved; VIA (bypass) or AGENT_START_CALLER (any run agent-manager starts) mark the
 		# manager path
-		[ "$VIA" != manager ] || mgr=manager # a fleet session is not the manager's
+		[ "$VIA" != manager ] || mgr=manager # a swarm session is not the manager's
 		n=$(chrome_refusal "$pair" "$group" "$MODE" "${mgr:-${AGENT_START_CALLER:-}}")
 		[ -z "$n" ] || die "refused: $n" 2
 	fi
@@ -1257,21 +1257,21 @@ EOF4
 	[ ! -e "$sdir" ] || die "refused: $SESSION was started before and not stopped (agent-start stop $SESSION)"
 	[ -z "$have_title" ] || ! title_taken "$title" || die "refused: --title $title is already the title or name of a running session (agent-start list); use another"
 	n=$(printf '%s' "$LIVE" | grep -c .)
-	if [ "$FLEET_SLOTS" -gt 0 ]; then
-		# two pools: the fleet's own slots (agent_start_fleet_slots) take only via=fleet sessions, the rest of the cap
+	if [ "$SWARM_SLOTS" -gt 0 ]; then
+		# two pools: the swarm's own slots (agent_start_swarm_slots) take only via=swarm sessions, the rest of the cap
 		# (agent_start_max_sessions minus the slots) every other session, so neither starves the other
 		local nf=0 s
-		for s in $LIVE; do ! fleet_owned "$s" || nf=$((nf + 1)); done
-		if [ "$VIA" = fleet ]; then
-			[ "$nf" -lt "$FLEET_SLOTS" ] || die "refused: the fleet pool is full: $nf fleet sessions run already, the most it allows (agent_start_fleet_slots: $FLEET_SLOTS); agent-start stop one of them (reap leaves via=fleet sessions)" 4
+		for s in $LIVE; do ! swarm_owned "$s" || nf=$((nf + 1)); done
+		if [ "$VIA" = swarm ]; then
+			[ "$nf" -lt "$SWARM_SLOTS" ] || die "refused: the swarm pool is full: $nf swarm sessions run already, the most it allows (agent_start_swarm_slots: $SWARM_SLOTS); agent-start stop one of them (reap leaves via=swarm sessions)" 4
 			# the pools share one cap: slots raised while the other pool was full must not take the machine past it
-			[ "$n" -lt "$MAX" ] || die "refused: the machine's cap is full: $n sessions run already (agent_start_max_sessions $MAX), so the fleet pool's free slot ($nf of $FLEET_SLOTS used) cannot be used until another session ends; agent-start reap or stop one" 4
+			[ "$n" -lt "$MAX" ] || die "refused: the machine's cap is full: $n sessions run already (agent_start_max_sessions $MAX), so the swarm pool's free slot ($nf of $SWARM_SLOTS used) cannot be used until another session ends; agent-start reap or stop one" 4
 		else
 			n=$((n - nf))
-			[ "$n" -lt $((MAX - FLEET_SLOTS)) ] || die "refused: the non-fleet pool is full: $n sessions run already outside the fleet, the most this machine allows besides the fleet's $FLEET_SLOTS slots (agent_start_max_sessions $MAX minus agent_start_fleet_slots); agent-start reap or stop one" 4
+			[ "$n" -lt $((MAX - SWARM_SLOTS)) ] || die "refused: the non-swarm pool is full: $n sessions run already outside the swarm, the most this machine allows besides the swarm's $SWARM_SLOTS slots (agent_start_max_sessions $MAX minus agent_start_swarm_slots); agent-start reap or stop one" 4
 		fi
 	else
-		[ "$n" -lt "$MAX" ] || die "refused: $n sessions run already, the most this machine allows (agent_start_max_sessions); agent-start reap or stop one (reap leaves via=fleet sessions: agent-start stop S frees a slot)" 4
+		[ "$n" -lt "$MAX" ] || die "refused: $n sessions run already, the most this machine allows (agent_start_max_sessions); agent-start reap or stop one (reap leaves via=swarm sessions: agent-start stop S frees a slot)" 4
 	fi
 
 	if [ -n "$wt" ] && top_prefix=$(git -C "$dir" rev-parse --show-toplevel --show-prefix 2>/dev/null) &&
@@ -1439,7 +1439,7 @@ launch() {
 	session=${sdir#"$STATE"/}
 	meta_load "$sdir"
 	pair=$M_pair MODE=$M_mode VIA=$M_via
-	case $VIA in '' | manager | fleet) ;; *) die "refused: via=$VIA in $sdir/meta" ;; esac
+	case $VIA in '' | manager | swarm) ;; *) die "refused: via=$VIA in $sdir/meta" ;; esac
 	# the manager's bypass sessions were made in a fresh worktree; a state directory naming none is not one of them
 	[ "$VIA" != manager ] || [ -n "$M_worktree" ] || VIA=''
 	prompt=$M_prompt report=$M_report_to chrome=$M_chrome
@@ -1687,8 +1687,8 @@ sweep_worktrees() {
 	done
 }
 
-# Whether session $1 was started with --via fleet, from a state directory that is still as run made it
-fleet_owned() { [ "$(meta_get "$STATE/$1" via)" = fleet ] && valid_sdir "$STATE/$1"; }
+# Whether session $1 was started with --via swarm, from a state directory that is still as run made it
+swarm_owned() { [ "$(meta_get "$STATE/$1" via)" = swarm ] && valid_sdir "$STATE/$1"; }
 
 # Stop what is done: a session that ended (its harness exited) or whose pane is dead, one that wrote its result and then idled 10 minutes
 # (never one still writing or messaging), and one idle longer than the limit. A result file alone proves nothing.
@@ -1710,9 +1710,9 @@ reap() {
 	now=$(date +%s)
 	for s in $(sessions); do
 		why=''
-		# the fleet reconciler owns the lifetime of its sessions: never reaped here (stop still ends one)
-		if fleet_owned "$s"; then
-			[ -z "$dry" ] || echo "skip $s (via=fleet)"
+		# the swarm reconciler owns the lifetime of its sessions: never reaped here (stop still ends one)
+		if swarm_owned "$s"; then
+			[ -z "$dry" ] || echo "skip $s (via=swarm)"
 			continue
 		fi
 		# the exited marker only names the exit code of a session that is gone: anyone can write the file
@@ -1761,7 +1761,7 @@ list)
 		title=$(meta_get "$STATE/$s" title | clean_line)
 		[ ${#title} -le 28 ] || title="${title:0:25}..." # the whole title is in status
 		printf '%-40s %-9s %-6s %-20s %-5s %-5s %-22s %-28s %s\n' "$s" "$(state_of "$s")" "$(result_of "$s")" "$(when "$st")" \
-			"$(age "$st")" "$idle" "$(meta_get "$STATE/$s" pair)$(fleet_owned "$s" && echo +fleet)" "${title:--}" "$(meta_get "$STATE/$s" start)"
+			"$(age "$st")" "$idle" "$(meta_get "$STATE/$s" pair)$(swarm_owned "$s" && echo +swarm)" "${title:--}" "$(meta_get "$STATE/$s" start)"
 	done ;;
 status)
 	[ $# = 2 ] || die "usage: agent-start status S" 2

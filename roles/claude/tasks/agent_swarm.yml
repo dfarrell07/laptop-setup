@@ -1,0 +1,168 @@
+---
+# roles/claude/tasks/agent_swarm.yml — agent-swarm (docs/agent-swarm.md), chunk agents_swarm: the validator, signer and
+# snapshot of the owner's signed swarm spec. Read-only phase: no timer or unit, nothing is started or scheduled.
+
+- name: Assert the agent-swarm settings are plain
+  ansible.builtin.assert:
+    that:
+      - agent_swarm_enabled | string | lower in ['true', 'false', 'yes', 'no']
+      - agent_swarm_dir is string and agent_swarm_dir is match('^(/|~/)[A-Za-z0-9._/-]+\Z')
+      - "'/../' not in (agent_swarm_dir ~ '/') and '/./' not in (agent_swarm_dir ~ '/') and '//' not in agent_swarm_dir"
+      - _swarm_dir not in ['', '/'] + _swarm_homes
+      - agent_swarm_roots is sequence and agent_swarm_roots is not string and agent_swarm_roots | length > 0
+      - agent_swarm_roots | reject('string') | list | length == 0
+      - agent_swarm_roots | reject('match', '^(/|~/)[A-Za-z0-9._/-]*\Z') | list | length == 0
+      - agent_swarm_roots | select('search', '(^|/)\.\.?(/|$)|//') | list | length == 0
+      - _swarm_roots | select('in', ['', '/'] + _swarm_homes) | list | length == 0
+      - agent_swarm_machine is string and agent_swarm_machine is match('^[A-Za-z0-9-]{1,63}\Z')
+      - agent_swarm_allowed_signers is sequence and agent_swarm_allowed_signers is not string
+      - agent_swarm_allowed_signers | reject('string') | list | length == 0
+      - agent_swarm_allowed_signers | reject('match', _swarm_signer_re) | list | length == 0
+    fail_msg: >-
+      agent_swarm_dir must be a plain absolute or ~/ path other than / and the home directory, agent_swarm_roots a
+      non-empty list of such paths, agent_swarm_machine letters, digits and - (at most 63), and agent_swarm_allowed_signers
+      a list of touch-key public key lines (sk-ssh-ed25519@openssh.com AAAA... [comment]); got dir {{ agent_swarm_dir }},
+      roots {{ agent_swarm_roots }}, machine {{ agent_swarm_machine }}.
+  vars:
+    _swarm_dir: "{{ agent_swarm_dir | regex_replace('^~', ansible_facts['user_dir']) | regex_replace('/+$', '') }}"
+    _swarm_roots: "{{ agent_swarm_roots | select('string') | map('regex_replace', '^~', ansible_facts['user_dir'])
+                      | map('regex_replace', '/+$', '') | list }}"
+    _swarm_signer_re: '^sk-ssh-ed25519@openssh\.com AAAA[A-Za-z0-9+/]+={0,3}( [ -~]{1,100})?\Z'
+    # the home folder as the system spells it and as its real path (Silverblue /home and macOS /var are links)
+    _swarm_homes: "{{ [ansible_facts['user_dir'] | regex_replace('/+$', ''), ansible_facts['user_dir'] | realpath] }}"
+
+- name: Set agent-swarm's paths
+  ansible.builtin.set_fact:
+    _swarm_on: "{{ agent_swarm_enabled | bool }}"
+    _swarm_libexec: "{{ ansible_facts['user_dir'] }}/.local/libexec/agent-swarm"
+    # ~ and the state folder by the home folder's real path: a linked home (Silverblue, macOS) is not a linked parent
+    _swarm_home: "{{ ansible_facts['user_dir'] | realpath }}"
+    _swarm_state: "{{ ansible_facts['user_dir'] | realpath }}/.local/state/agent-swarm"
+    _swarm_spec: "{{ agent_swarm_dir | regex_replace('^~', ansible_facts['user_dir'] | realpath) | regex_replace('/+$', '') }}"
+    _swarm_roots: "{{ agent_swarm_roots | map('regex_replace', '^~', ansible_facts['user_dir'] | realpath)
+                      | map('regex_replace', '/+$', '') | list }}"
+
+# A link would let whoever controls its target decide where specs are read from or agents may work
+- name: Check agent-swarm's folders for symbolic links
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+  loop: "{{ [_swarm_spec] + _swarm_roots }}"
+  register: _swarm_links
+  when: _swarm_on
+
+- name: Assert agent-swarm's folders are not symbolic links
+  ansible.builtin.assert:
+    that: not (item.stat.islnk | default(false))
+    fail_msg: "{{ item.item }} is a symbolic link: agent_swarm_dir and agent_swarm_roots must be real folders."
+    quiet: true
+  loop: "{{ _swarm_links.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item | default('') }}"
+  when: _swarm_on
+
+# A path through a linked parent folder is the same risk as a link at the end (the controller is this machine)
+- name: Assert agent-swarm's folders are reached without symbolic links
+  ansible.builtin.assert:
+    that: (item | realpath) == item
+    fail_msg: >-
+      {{ item }} passes through a symbolic link: name agent_swarm_dir and agent_swarm_roots by their real path, and keep
+      links out of the path to agent-swarm's state folder (the snapshots apply checks).
+    quiet: true
+  loop: "{{ [_swarm_spec, _swarm_state] + _swarm_roots }}"
+  when: _swarm_on
+
+# Swarm sessions run in slots set aside from the session cap, so the cap must leave room for at least one other session
+- name: Assert agent_start_swarm_slots fits under the session cap
+  ansible.builtin.assert:
+    that:
+      - agent_start_swarm_slots | string is match('^[0-9]+$')
+      - agent_start_swarm_slots | int < agent_start_max_sessions | int
+    fail_msg: >-
+      agent_start_swarm_slots ({{ agent_start_swarm_slots }}) must be a whole number from 0 to one below
+      agent_start_max_sessions ({{ agent_start_max_sessions }}).
+    quiet: true
+  when: _swarm_on
+
+- name: Agent-swarm files
+  when: _swarm_on
+  block:
+    - name: Create agent-swarm's folders
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - "{{ _swarm_libexec }}"
+        - "{{ _swarm_libexec }}/example"
+        - "{{ _swarm_libexec }}/example/prompts"
+        - "{{ _swarm_spec }}"
+
+    - name: Deploy agent-swarm's script and the example spec
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ _swarm_libexec }}/{{ item.dest }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - {src: agent-swarm.py, dest: agent-swarm.py, mode: "0700"}
+        - {src: agent-swarm-posture-draft-only.json, dest: posture-draft-only.json, mode: "0600"}
+        - {src: agent-swarm-example/swarm.yml, dest: example/swarm.yml, mode: "0600"}
+        - {src: agent-swarm-example/prompts/review.md, dest: example/prompts/review.md, mode: "0600"}
+
+    # Only the touch keys pinned here can sign a spec apply accepts; the namespace keeps an ssh login signature out
+    - name: Write agent-swarm's allowed signers
+      ansible.builtin.copy:
+        content: |
+          # {{ ansible_managed }}: agent_swarm_allowed_signers
+          {% for key in agent_swarm_allowed_signers %}
+          agent-swarm namespaces="agent-swarm" {{ key }}
+          {% endfor %}
+        dest: "{{ _swarm_libexec }}/allowed_signers"
+        mode: "0600"
+
+    - name: Write agent-swarm's settings
+      ansible.builtin.copy:
+        content: "{{ _swarm_settings | to_nice_json }}\n"
+        dest: "{{ _swarm_libexec }}/settings.json"
+        mode: "0600"
+      vars:
+        _swarm_settings:
+          spec_dir: "{{ _swarm_spec }}"
+          roots: "{{ _swarm_roots }}"
+          machine: "{{ agent_swarm_machine }}"
+          swarm_slots: "{{ agent_start_swarm_slots | int }}"
+          allowed_signers: "{{ _swarm_libexec }}/allowed_signers"
+          agent_start: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-start"
+          state_dir: "{{ _swarm_state }}"
+          agent_start_state: "{{ ansible_facts['user_dir'] }}/.local/state/agent-start"
+          home: "{{ _swarm_home }}"
+          posture_draft_only: "{{ _swarm_libexec }}/posture-draft-only.json"
+
+    - name: Deploy agent-swarm
+      ansible.builtin.template:
+        src: agent-swarm.j2
+        dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-swarm"
+        mode: "0755"
+
+    # The old name, kept for a while (docs/agent-swarm.md, "The old name")
+    - name: Deploy the agent-fleet alias
+      ansible.builtin.copy:
+        content: |
+          #!/bin/sh
+          # {{ ansible_managed }}: the old name of agent-swarm, removed when agent_swarm_enabled is false
+          echo "agent-fleet is now agent-swarm" >&2
+          exec {{ (ansible_facts['user_dir'] ~ '/.local/bin/agent-swarm') | quote }} "$@"
+        dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-fleet"
+        mode: "0755"
+
+# Off: the tool goes; the owner's spec folder and the applied snapshots stay (docs/rollout-recovery.md)
+- name: Remove agent-swarm when it is off
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ ansible_facts['user_dir'] }}/.local/bin/agent-swarm"
+    - "{{ ansible_facts['user_dir'] }}/.local/bin/agent-fleet"
+    - "{{ _swarm_libexec }}"
+  when: not _swarm_on

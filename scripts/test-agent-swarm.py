@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""agent-fleet (docs/agent-fleet.md): the spec validator (every refusal, each proven by removing its rule from a copy of
+"""agent-swarm (docs/agent-swarm.md): the spec validator (every refusal, each proven by removing its rule from a copy of
 the script), the YAML guards, the digest, signing and verifying with a real ssh-keygen key, the snapshot (modes, links,
 size caps, the atomic switch, tampering), plan, status and results, a real agent-start check, and the role's settings
 guard and rendered files. The signing tests use a software ed25519 key: a touch key cannot be made without hardware, so
@@ -29,9 +29,9 @@ from unittest import mock
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = ROOT / 'roles/claude/files/agent-fleet.py'
+SCRIPT = ROOT / 'roles/claude/files/agent-swarm.py'
 SOURCE = SCRIPT.read_text()
-TASKS = ROOT / 'roles/claude/tasks/agent_fleet.yml'
+TASKS = ROOT / 'roles/claude/tasks/agent_swarm.yml'
 ANSIBLE = ROOT / '.venv/bin/ansible-playbook'
 if not ANSIBLE.exists():
     ANSIBLE = Path(shutil.which('ansible-playbook'))
@@ -56,7 +56,7 @@ def _s(blob):
     return struct.pack('>I', len(blob)) + blob
 
 
-def sk_sign(message, flags, namespace=b'agent-fleet'):
+def sk_sign(message, flags, namespace=b'agent-swarm'):
     """(public key line, armored SSHSIG) as a security key (sk-ssh-ed25519) would make them, with the FIDO flags byte
     given: 0x01 is user presence, the touch (PROTOCOL.sshsig, PROTOCOL.u2f). A fresh software key stands in for the
     token, so no hardware is needed and no key material is kept."""
@@ -77,7 +77,7 @@ def sk_sign(message, flags, namespace=b'agent-fleet'):
 ANCHOR = {'path': None}  # the home check_parents walks from, shared by the script and every mutant; set per test
 
 
-def load(source=SOURCE, name='agent_fleet'):
+def load(source=SOURCE, name='agent_swarm'):
     module = types.ModuleType(name)
     module.__file__ = str(SCRIPT)
     exec(compile(source, str(SCRIPT), 'exec'), module.__dict__)  # noqa: S102 (the script under test)
@@ -102,13 +102,13 @@ LINK_RULE = ("            info = os.lstat(folder)\n        except FileNotFoundEr
              "            info = os.stat(folder)\n        except FileNotFoundError:\n            if not create:")
 
 
-FLEET = load()
-NOOPS = ('report.error(', 'report.warn(', 'raise FleetError(', 'raise (Missing if exc.errno == errno.ENOENT else FleetError)(')
+SWARM = load()
+NOOPS = ('report.error(', 'report.warn(', 'raise SwarmError(', 'raise (Missing if exc.errno == errno.ENOENT else SwarmError)(')
 
 
 def mutate(*markers):
     """The script with each marker's rule removed. A marker is either (old, new), replaced once, or a unique string whose
-    line's report.error / raise FleetError becomes a no-op call, so the run goes on as if the rule were not there."""
+    line's report.error / raise SwarmError becomes a no-op call, so the run goes on as if the rule were not there."""
     source = SOURCE
     for marker in markers:
         if isinstance(marker, tuple):
@@ -128,7 +128,7 @@ def mutate(*markers):
         else:
             raise AssertionError(f'no rule on the line of {marker!r}: {line!r}')
         source = source[:start] + line + source[end:]
-    return load(source, 'agent_fleet_mutant')
+    return load(source, 'agent_swarm_mutant')
 
 
 def run_cli(module, argv, env=None):
@@ -159,7 +159,7 @@ exit "${AF_RC:-0}"
 '''
 
 
-class FleetBase(unittest.TestCase):
+class SwarmBase(unittest.TestCase):
     """A spec folder, settings, a root with project folders and a stub agent-start in a temporary directory."""
 
     def setUp(self):
@@ -172,7 +172,7 @@ class FleetBase(unittest.TestCase):
         self.root = self.home / 'src'
         for d in ('proj', 'other', 'partner/notes'):
             (self.root / d).mkdir(parents=True)
-        self.spec = self.home / '.config/fleet'
+        self.spec = self.home / '.config/swarm'
         (self.spec / 'prompts').mkdir(parents=True)
         (self.spec / 'prompts/a.md').write_text(f'Review. {MARKER}\n')
         (self.spec / 'prompts/b.md').write_text('Second part.\n')
@@ -181,13 +181,13 @@ class FleetBase(unittest.TestCase):
         self.stub.chmod(0o755)
         self.argv_file = self.tmp / 'argv'
         self.posture = self.tmp / 'posture-draft-only.json'
-        shutil.copy(ROOT / 'roles/claude/files/agent-fleet-posture-draft-only.json', self.posture)
+        shutil.copy(ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json', self.posture)
         self.posture.chmod(0o600)
         self.signers = self.tmp / 'allowed_signers'
-        self.signers.write_text(f'agent-fleet namespaces="agent-fleet" sk-ssh-ed25519@openssh.com {SK_KEY} owner\n')
-        self.settings = {'spec_dir': str(self.spec), 'roots': [str(self.root)], 'machine': 'm1', 'fleet_slots': 2,
+        self.signers.write_text(f'agent-swarm namespaces="agent-swarm" sk-ssh-ed25519@openssh.com {SK_KEY} owner\n')
+        self.settings = {'spec_dir': str(self.spec), 'roots': [str(self.root)], 'machine': 'm1', 'swarm_slots': 2,
                          'allowed_signers': str(self.signers), 'agent_start': str(self.stub),
-                         'state_dir': str(self.home / '.local/state/agent-fleet'),
+                         'state_dir': str(self.home / '.local/state/agent-swarm'),
                          'agent_start_state': str(self.home / '.local/state/agent-start'), 'home': str(self.home),
                          'posture_draft_only': str(self.posture)}
         self.config = self.tmp / 'settings.json'
@@ -203,7 +203,7 @@ class FleetBase(unittest.TestCase):
         self.config.write_text(json.dumps(self.settings))
 
     def write_spec(self, data=None, text=None):
-        (self.spec / 'fleet.yml').write_text(text if text is not None else yaml.safe_dump(data or self.data))
+        (self.spec / 'swarm.yml').write_text(text if text is not None else yaml.safe_dump(data or self.data))
 
     def agent(self, i=0, machine='m1'):
         return self.data['machines'][machine]['agents'][i]
@@ -211,7 +211,7 @@ class FleetBase(unittest.TestCase):
     def sched(self, i=0, j=0):
         return self.agent(i)['schedules'][j]
 
-    def check(self, module=FLEET, level=None, data=None):
+    def check(self, module=SWARM, level=None, data=None):
         """Errors and warnings of the spec on disk (or data) at level (FILES by default, HOST reads this machine)."""
         level = module.FILES if level is None else level
         if data is not None:
@@ -220,15 +220,15 @@ class FleetBase(unittest.TestCase):
             spec = module.load_spec(str(self.spec))
             with mock.patch.dict(os.environ, self.env):
                 report, _ = module.validate(spec.data, spec, self.settings, level, self.settings['machine'])
-        except module.FleetError as exc:
+        except module.SwarmError as exc:
             return [str(exc)], []
         except Exception as exc:  # a mutant without its rule may crash further on: that is not the refusal
-            if module is FLEET:
+            if module is SWARM:
                 raise
             return ['crashed: %r' % exc], []
         return report.errors, report.warnings
 
-    def cli(self, *argv, module=FLEET, env=None):
+    def cli(self, *argv, module=SWARM, env=None):
         return run_cli(module, ['--config', str(self.config), *argv], dict(self.env, **(env or {})))
 
 
@@ -372,7 +372,7 @@ CASES = [
      "report.error('%s.prompts[%d]' % (where, i), why)"),
     ('prompt backslash', [(S + ('prompts',), ['prompts\\a.md'])], 'has control characters or a backslash',
      "report.error('%s.prompts[%d]' % (where, i), why)"),
-    ('prompt is the spec', [(S + ('prompts',), ['fleet.yml'])], 'names a file of the spec itself',
+    ('prompt is the spec', [(S + ('prompts',), ['swarm.yml'])], 'names a file of the spec itself',
      "report.error('%s.prompts[%d]' % (where, i), why)"),
     ('result names across agents', [(('machines', 'm1', 'agents', 1),
                                      dict(OTHER, name='rev-daily', dir='~/src/proj',
@@ -396,7 +396,7 @@ CASES = [
 ]
 
 
-class Validator(FleetBase):
+class Validator(SwarmBase):
     def apply_changes(self, changes):
         data = copy.deepcopy(self.data)
         for path, value in changes:
@@ -413,20 +413,20 @@ class Validator(FleetBase):
 
     def test_the_base_spec_and_the_shipped_example_are_valid(self):
         self.assertEqual(self.check(), ([], []))
-        example = ROOT / 'roles/claude/files/agent-fleet-example'
+        example = ROOT / 'roles/claude/files/agent-swarm-example'
         self.settings['home'] = str(self.home)
-        report, result = FLEET.validate(yaml.safe_load((example / 'fleet.yml').read_text()), None, self.settings,
-                                        FLEET.SYNTAX)
+        report, result = SWARM.validate(yaml.safe_load((example / 'swarm.yml').read_text()), None, self.settings,
+                                        SWARM.SYNTAX)
         self.assertEqual(report.errors, [])
         self.assertEqual(sorted(result), ['example-desktop', 'example-laptop'])
         # with its prompt files too
-        spec = FLEET.load_spec(str(self.copy_example()))
-        report, _ = FLEET.validate(spec.data, spec, self.settings, FLEET.FILES)
+        spec = SWARM.load_spec(str(self.copy_example()))
+        report, _ = SWARM.validate(spec.data, spec, self.settings, SWARM.FILES)
         self.assertEqual(report.errors, [])
 
     def copy_example(self):
         target = self.tmp / 'example'
-        shutil.copytree(ROOT / 'roles/claude/files/agent-fleet-example', target)
+        shutil.copytree(ROOT / 'roles/claude/files/agent-swarm-example', target)
         for path in [target, *target.rglob('*')]:
             path.chmod(0o700 if path.is_dir() else 0o600)
         return target
@@ -449,10 +449,10 @@ class Validator(FleetBase):
         for expr in ('* * * * *', '*/15 * * * *', '0 9-17/2 * * mon-fri', '0 0 1,15 jan,jul *', '30 7 * * 0',
                      '30 7 * * 7', '0 12 * * SUN', '@hourly', '@daily', '@weekly', ' 5 4 * * * '):
             with self.subTest(expr=expr):
-                self.assertIsNone(FLEET.cron_error(expr))
+                self.assertIsNone(SWARM.cron_error(expr))
 
     def test_defaults_are_the_safe_ones(self):
-        report, result = FLEET.validate(self.data, None, self.settings, FLEET.SYNTAX)
+        report, result = SWARM.validate(self.data, None, self.settings, SWARM.SYNTAX)
         agent = result['m1'][0]
         self.assertEqual((agent['mode'], agent['posture'], agent['person'], agent['memory'], agent['worktree']),
                          ('auto', 'draft-only', 'owner', False, True))
@@ -460,7 +460,7 @@ class Validator(FleetBase):
 
     def test_syntax_level_reads_no_files(self):
         self.sched()['prompts'] = ['prompts/missing.md']
-        report, _ = FLEET.validate(self.data, None, self.settings, FLEET.SYNTAX)
+        report, _ = SWARM.validate(self.data, None, self.settings, SWARM.SYNTAX)
         self.assertEqual(report.errors, [])
 
     def test_values_of_the_wrong_type_are_refused_not_crashed_on(self):
@@ -474,23 +474,23 @@ class Validator(FleetBase):
             with self.subTest(path=path, value=value):
                 data = copy.deepcopy(self.data)
                 set_path(data, path, value)
-                for level in (FLEET.SYNTAX, FLEET.HOST):
-                    report, _ = FLEET.validate(data, None, self.settings, level, 'm1')
+                for level in (SWARM.SYNTAX, SWARM.HOST):
+                    report, _ = SWARM.validate(data, None, self.settings, level, 'm1')
                     self.assertTrue(report.errors, (path, value))
         # a machine id that is not a string (validate takes data from any caller)
-        report, _ = FLEET.validate({'version': 1, 'serial': 1, 'machines': {5: {'agents': []}}}, None, self.settings,
-                                   FLEET.SYNTAX)
+        report, _ = SWARM.validate({'version': 1, 'serial': 1, 'machines': {5: {'agents': []}}}, None, self.settings,
+                                   SWARM.SYNTAX)
         self.assertTrue(any('machine id must be' in e for e in report.errors), report.errors)
 
     def test_host_checks_wait_until_the_spec_is_valid(self):
         self.agent()['mode'] = 'plan'
         self.write_spec()
-        _, warnings = self.check(level=FLEET.HOST)
+        _, warnings = self.check(level=SWARM.HOST)
         self.assertTrue(any('host checks skipped until the errors above are fixed' in w for w in warnings), warnings)
         self.assertFalse(self.argv_file.exists())
         mutant = mutate(("        elif report.errors:\n            report.warn('machines', 'host checks skipped",
                          "        elif False:\n            report.warn('machines', 'host checks skipped"))
-        self.check(mutant, FLEET.HOST)
+        self.check(mutant, SWARM.HOST)
         self.assertTrue(self.argv_file.exists())
 
     def test_prompt_names_that_one_file_system_folds_together_are_refused(self):
@@ -501,13 +501,13 @@ class Validator(FleetBase):
                                 (['p\u00e9/a.md', 'pe\u0301/b.md'], 'differ only in case or Unicode form'),
                                 (['prompts/x.md', 'prompts/x.md/y.md'], 'prompt path prompts/x.md is used as both'),
                                 (['prompts/X.md', 'prompts/x.md/y.md'], 'is used as both a file and a folder'),
-                                (['FLEET.YML'], 'names a file of the spec itself'),
-                                (['Fleet.sig'], 'names a file of the spec itself'),
+                                (['SWARM.YML'], 'names a file of the spec itself'),
+                                (['Swarm.sig'], 'names a file of the spec itself'),
                                 (['meta.json/x.md'], 'names a file of the spec itself'),
                                 (['META.JSON'], 'names a file of the spec itself')]:
             with self.subTest(names=names):
                 self.sched()['prompts'] = names
-                report, _ = FLEET.validate(self.data, None, self.settings, FLEET.SYNTAX)
+                report, _ = SWARM.validate(self.data, None, self.settings, SWARM.SYNTAX)
                 self.assertTrue(any(expected in e for e in report.errors), report.errors)
         mutant = mutate("report.error('top level', 'prompt paths %s and %s differ only")
         for names in (['prompts/a.md', 'prompts/A.md'], ['prompts/a.md', 'Prompts/b.md']):
@@ -519,7 +519,7 @@ class Validator(FleetBase):
         self.sched()['prompts'] = ['prompts/x.md', 'prompts/x.md/y.md']
         mutant = mutate("report.error('top level', 'prompt path %s is used as both")
         self.assertEqual(mutant.validate(self.data, None, self.settings, mutant.SYNTAX)[0].errors, [])
-        self.sched()['prompts'] = ['FLEET.YML']
+        self.sched()['prompts'] = ['SWARM.YML']
         mutant = mutate(("    if fold(parts[0]) in (SPEC_FILE, SIG_FILE, META_FILE):",
                          "    if parts[0] in (SPEC_FILE, SIG_FILE, META_FILE) and len(parts) == 1:"))
         self.assertEqual(mutant.validate(self.data, None, self.settings, mutant.SYNTAX)[0].errors, [])
@@ -534,7 +534,7 @@ class Validator(FleetBase):
         self.assertFalse(any('its prompts joined' in e for e in errors), errors)
 
 
-class YamlGuards(FleetBase):
+class YamlGuards(SwarmBase):
     CASES = [
         ('anchor', 'version: &v 1\nmachines: {}\n', 'anchors (&) are not allowed', "anchors (&) are not allowed"),
         ('alias', 'a: &v 1\nversion: *v\n', 'not allowed', ["anchors (&) are not allowed", "aliases (*) are not allowed"]),
@@ -567,7 +567,7 @@ class YamlGuards(FleetBase):
         errors, _ = self.check()
         self.assertIn('nested more than 32 levels deep', errors[0])
         # without the depth cap the parser recurses until Python stops it: still a clean refusal
-        errors, _ = self.check(mutate("raise FleetError('%s line %d: nested more than"))
+        errors, _ = self.check(mutate("raise SwarmError('%s line %d: nested more than"))
         self.assertIn('is nested too deeply to read', errors[0])
 
     def test_huge_numbers_are_refusals_not_crashes(self):
@@ -588,20 +588,20 @@ class YamlGuards(FleetBase):
         self.data['serial'] = 2 ** 63
         mutant = mutate(("not 1 <= data.get('serial') <= SERIAL_MAX:", "data.get('serial') < 1:"))
         self.assertEqual(self.check(mutant, data=self.data)[0], [])
-        spec = FLEET.load_spec(str(self.spec))
-        self.assertIsNone(FLEET.serial_of(spec))
+        spec = SWARM.load_spec(str(self.spec))
+        self.assertIsNone(SWARM.serial_of(spec))
         self.assertEqual(mutate(("int and 1 <= value <= SERIAL_MAX else None", "int else None")).serial_of(spec), 2 ** 63)
         # cron numbers are short: a long one is refused before int() reads it
         for cron in ('1' * 5000 + ' * * * *', '*/' + '1' * 5000 + ' * * * *', '1-' + '1' * 5000 + ' * * * *',
                      '0001 * * * *'):
             with self.subTest(cron=cron[:12]):
-                self.assertIn('is not a value, range or step', FLEET.cron_error(cron))
+                self.assertIn('is not a value, range or step', SWARM.cron_error(cron))
         mutant = mutate(("[0-9A-Za-z]{1,3}(?:-[0-9A-Za-z]{1,3})?)(?:/([0-9]{1,3}))?",
                          "[0-9A-Za-z]+(?:-[0-9A-Za-z]+)?)(?:/([0-9]+))?"))
         self.assertNotIn('is not a value', mutant.cron_error('0001 * * * *') or '')
 
     def test_not_utf8_is_refused(self):
-        (self.spec / 'fleet.yml').write_bytes(b'version: 1\nname: \xff\n')
+        (self.spec / 'swarm.yml').write_bytes(b'version: 1\nname: \xff\n')
         self.assertIn('is not UTF-8', self.check()[0][0])
         errors, _ = self.check(mutate(("text = data.decode('utf-8')\n", "text = data.decode('latin-1')\n")))
         self.assertFalse(any('UTF-8' in e for e in errors), errors)
@@ -611,14 +611,14 @@ class YamlGuards(FleetBase):
         self.assertEqual(self.check(), ([], []))
 
 
-class Files(FleetBase):
+class Files(SwarmBase):
     def test_size_caps(self):
         (self.spec / 'prompts/a.md').write_text('x' * 100001)
         self.assertIn('is 100001 bytes, over the 100000-byte cap', self.check()[0][0])
         # the size check before reading, and the count while reading (a file that grows) each refuse on their own
-        first = mutate("raise FleetError('%s is %d bytes, over the")
+        first = mutate("raise SwarmError('%s is %d bytes, over the")
         self.assertIn('grew over the 100000-byte cap while read', self.check(first)[0][0])
-        mutant = mutate("raise FleetError('%s is %d bytes, over the", "raise FleetError('%s grew over the")
+        mutant = mutate("raise SwarmError('%s is %d bytes, over the", "raise SwarmError('%s grew over the")
         self.assertFalse(any('-byte cap' in e for e in self.check(mutant)[0]))
         (self.spec / 'prompts/a.md').write_text('ok\n')
         self.write_spec(text=yaml.safe_dump(self.data) + '#' * 100001 + '\n')
@@ -646,46 +646,46 @@ class Files(FleetBase):
         self.assertEqual(self.check(mutate((
             "cur = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)\n            except",
             "cur = os.open(part, os.O_RDONLY | os.O_DIRECTORY, dir_fd=cur)\n            except")), data=self.data)[0], [])
-        # fleet.yml that is a link, and the spec folder that is one
+        # swarm.yml that is a link, and the spec folder that is one
         self.sched()['prompts'] = ['prompts/a.md']
         self.write_spec()
         real = self.tmp / 'real.yml'
         real.write_text(yaml.safe_dump(self.data))
-        (self.spec / 'fleet.yml').unlink()
-        (self.spec / 'fleet.yml').symlink_to(real)
+        (self.spec / 'swarm.yml').unlink()
+        (self.spec / 'swarm.yml').symlink_to(real)
         self.assertIn('is a symbolic link', self.check()[0][0])
         self.assertEqual(self.check(nofollow)[0], [])
-        (self.spec / 'fleet.yml').unlink()
+        (self.spec / 'swarm.yml').unlink()
         self.write_spec()
         moved = self.tmp / 'moved-spec'
         self.spec.rename(moved)
         self.spec.symlink_to(moved)
         self.assertIn('is a symbolic link', self.check()[0][0])
         self.assertEqual(self.check(mutate(
-            "raise FleetError('%s is a symbolic link' % path)\n    if not stat.S_ISDIR",
+            "raise SwarmError('%s is a symbolic link' % path)\n    if not stat.S_ISDIR",
             ("        info = os.lstat(path)\n    except OSError as exc:\n        raise (Missing",
              "        info = os.stat(path)\n    except OSError as exc:\n        raise (Missing"),
             LINK_RULE,
             ("        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)\n    except OSError as exc:\n"
-             "        raise FleetError('%s: %s'",
+             "        raise SwarmError('%s: %s'",
              "        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)\n    except OSError as exc:\n"
-             "        raise FleetError('%s: %s'")))[0], [])
+             "        raise SwarmError('%s: %s'")))[0], [])
 
     def test_non_regular_and_writable_files_are_refused(self):
         (self.spec / 'prompts/a.md').unlink()
         os.mkfifo(self.spec / 'prompts/a.md')
         self.assertIn('is not a regular file', self.check()[0][0])
-        self.assertEqual(self.check(mutate("raise FleetError('%s is not a regular file' % label)"))[0], [])
+        self.assertEqual(self.check(mutate("raise SwarmError('%s is not a regular file' % label)"))[0], [])
         (self.spec / 'prompts/a.md').unlink()
         (self.spec / 'prompts/a.md').write_text('x\n')
         (self.spec / 'prompts/a.md').chmod(0o664)
         self.assertIn('is writable by group or others', self.check()[0][0])
-        self.assertEqual(self.check(mutate("raise FleetError('%s is writable by group or others (chmod go-w it)' % label)"))[0],
+        self.assertEqual(self.check(mutate("raise SwarmError('%s is writable by group or others (chmod go-w it)' % label)"))[0],
                          [])
         (self.spec / 'prompts/a.md').chmod(0o644)
         self.spec.chmod(0o777)
         self.assertIn('is writable by group or others', self.check()[0][0])
-        self.assertEqual(self.check(mutate("raise FleetError('%s is writable by group or others (chmod go-w it)' % label)"))[0],
+        self.assertEqual(self.check(mutate("raise SwarmError('%s is writable by group or others (chmod go-w it)' % label)"))[0],
                          [])
         # a folder on a prompt's path that others can write: they could swap the prompt
         self.spec.chmod(0o700)
@@ -706,61 +706,61 @@ class Files(FleetBase):
         # a link to a folder inside home, and one to a private folder of this user's outside it
         (self.home / 'hl').symlink_to(self.home / '.config')
         (self.tmp / 'outside').mkdir(mode=0o700)
-        shutil.copytree(self.spec, self.tmp / 'outside/fleet')
+        shutil.copytree(self.spec, self.tmp / 'outside/swarm')
         (self.home / 'ol').symlink_to(self.tmp / 'outside')
         for link in ('hl', 'ol'):
             with self.subTest(link=link):
-                spec = str(self.home / link / 'fleet')
-                with self.assertRaises(FLEET.FleetError) as caught:
-                    FLEET.load_spec(spec)
+                spec = str(self.home / link / 'swarm')
+                with self.assertRaises(SWARM.SwarmError) as caught:
+                    SWARM.load_spec(spec)
                 self.assertIn('passes through a symbolic link (%s)' % (self.home / link), str(caught.exception))
                 self.assertEqual(mutate(LINK_RULE).load_spec(spec).data['serial'], 1)
 
 
-class ParentFolders(FleetBase):
+class ParentFolders(SwarmBase):
     """check_parents: below home no links and only this user's private folders; at or above home links are followed and
     a folder group or others can write needs the sticky bit."""
 
     def refusal(self, module, path, create=False):
         try:
             module.check_parents(str(path), create)
-        except module.FleetError as exc:
+        except module.SwarmError as exc:
             return str(exc)
         return None
 
     def test_below_home_no_link_and_no_folder_others_can_write(self):
-        target = self.home / '.config/fleet/prompts/a.md'
-        self.assertIsNone(self.refusal(FLEET, target))
+        target = self.home / '.config/swarm/prompts/a.md'
+        self.assertIsNone(self.refusal(SWARM, target))
         (self.home / '.config').chmod(0o775)
-        self.assertIn('folder %s on the way to' % (self.home / '.config'), self.refusal(FLEET, target))
+        self.assertIn('folder %s on the way to' % (self.home / '.config'), self.refusal(SWARM, target))
         self.assertIsNone(self.refusal(mutate(
             ("        owned_private(info, 'folder %s on the way to %s' % (folder, path))\n", "")), target))
         (self.home / '.config').chmod(0o700)
         # a missing folder is Missing, not a crash
-        with self.assertRaises(FLEET.Missing):
-            FLEET.check_parents(str(self.home / 'none/x'))
+        with self.assertRaises(SWARM.Missing):
+            SWARM.check_parents(str(self.home / 'none/x'))
 
     def test_at_and_above_home_links_are_followed_and_open_folders_need_the_sticky_bit(self):
         # home reached through a link (macOS /var, Silverblue /home) is fine
         (self.tmp / 'homelink').symlink_to(self.home)
         ANCHOR['path'] = str(self.tmp / 'homelink')
-        self.assertIsNone(self.refusal(FLEET, self.tmp / 'homelink/.config/fleet/fleet.yml'))
-        self.assertEqual(FLEET.load_spec(str(self.tmp / 'homelink/.config/fleet')).data['serial'], 1)
+        self.assertIsNone(self.refusal(SWARM, self.tmp / 'homelink/.config/swarm/swarm.yml'))
+        self.assertEqual(SWARM.load_spec(str(self.tmp / 'homelink/.config/swarm')).data['serial'], 1)
         ANCHOR['path'] = str(self.home)
         # a folder above home that others can write could swap home itself; with the sticky bit (/tmp) it cannot
         self.tmp.chmod(0o777)
         try:
             self.assertIn('folder %s on the way is writable by group or others' % self.tmp,
-                          self.refusal(FLEET, self.spec / 'fleet.yml'))
+                          self.refusal(SWARM, self.spec / 'swarm.yml'))
             self.assertIsNone(self.refusal(mutate(
-                "raise FleetError('%s: folder %s on the way is writable by group or others'"), self.spec / 'fleet.yml'))
+                "raise SwarmError('%s: folder %s on the way is writable by group or others'"), self.spec / 'swarm.yml'))
             self.tmp.chmod(0o1777)
-            self.assertIsNone(self.refusal(FLEET, self.spec / 'fleet.yml'))
+            self.assertIsNone(self.refusal(SWARM, self.spec / 'swarm.yml'))
         finally:
             self.tmp.chmod(0o700)
         # a path outside home is judged like the folders above it: links followed
         (self.tmp / 'outlink').symlink_to(self.tmp / 'home/src')
-        self.assertIsNone(self.refusal(FLEET, self.tmp / 'outlink/proj/x'))
+        self.assertIsNone(self.refusal(SWARM, self.tmp / 'outlink/proj/x'))
 
     def passwd_home(self, home):
         """The password database's home for this user is home; check_parents takes it from there, not from ANCHOR."""
@@ -779,11 +779,11 @@ class ParentFolders(FleetBase):
                     with mock.patch.dict(os.environ, env):
                         if home is None:
                             os.environ.pop('HOME', None)
-                        self.assertIsNone(self.refusal(FLEET, self.spec / 'fleet.yml'))
-                        self.assertIn('passes through a symbolic link', self.refusal(FLEET, self.home / 'hl/fleet/x'))
+                        self.assertIsNone(self.refusal(SWARM, self.spec / 'swarm.yml'))
+                        self.assertIn('passes through a symbolic link', self.refusal(SWARM, self.home / 'hl/swarm/x'))
                         code, out, err = self.cli('validate', '--syntax-only', env=env)
                         self.assertEqual(code, 0, out + err)
-                        self.assertEqual(self.cli('validate', '--syntax-only', '--spec', str(self.home / 'hl/fleet'),
+                        self.assertEqual(self.cli('validate', '--syntax-only', '--spec', str(self.home / 'hl/swarm'),
                                                   env=env)[0], 1)
                         self.assertEqual(home, os.environ.get('HOME'))
 
@@ -793,18 +793,18 @@ class ParentFolders(FleetBase):
         with self.passwd_home(self.tmp / 'homelink'):
             for top in (self.home, self.tmp / 'homelink'):
                 with self.subTest(top=top):
-                    self.assertIsNone(self.refusal(FLEET, top / '.config/fleet/fleet.yml'))
-                    self.assertEqual(FLEET.load_spec(str(top / '.config/fleet')).data['serial'], 1)
+                    self.assertIsNone(self.refusal(SWARM, top / '.config/swarm/swarm.yml'))
+                    self.assertEqual(SWARM.load_spec(str(top / '.config/swarm')).data['serial'], 1)
                     self.assertIn('passes through a symbolic link (%s)' % (top / 'hl'),
-                                  self.refusal(FLEET, top / 'hl/fleet/fleet.yml'))
+                                  self.refusal(SWARM, top / 'hl/swarm/swarm.yml'))
         # a spelling the password database does not give is judged as the system's: links followed, and every folder of
         # the real path must be root's or this user's and closed to group and others
         with self.passwd_home(self.home):
-            self.assertIsNone(self.refusal(FLEET, self.tmp / 'homelink/hl/fleet/fleet.yml'))
+            self.assertIsNone(self.refusal(SWARM, self.tmp / 'homelink/hl/swarm/swarm.yml'))
             (self.home / '.config').chmod(0o777)
             try:
                 self.assertIn('folder %s on the way is writable' % (self.home / '.config'),
-                              self.refusal(FLEET, self.tmp / 'homelink/hl/fleet/fleet.yml'))
+                              self.refusal(SWARM, self.tmp / 'homelink/hl/swarm/swarm.yml'))
             finally:
                 (self.home / '.config').chmod(0o700)
 
@@ -816,38 +816,38 @@ class ParentFolders(FleetBase):
         shutil.copytree(self.spec, self.tmp / 'open/evil')
         (self.home / 'link').symlink_to(self.tmp / 'open/sub')
         evil = str(self.home / 'link/../evil')
-        with self.assertRaises(FLEET.FleetError) as caught:
-            FLEET.load_spec(evil)
+        with self.assertRaises(SWARM.SwarmError) as caught:
+            SWARM.load_spec(evil)
         self.assertIn('has a .. component', str(caught.exception))
         self.assertEqual(self.cli('validate', '--syntax-only', '--spec', evil)[0], 1)
-        self.assertEqual(self.cli('validate', '--syntax-only', '--spec', str(self.home / '.config/../.config/fleet'))[0], 1)
+        self.assertEqual(self.cli('validate', '--syntax-only', '--spec', str(self.home / '.config/../.config/swarm'))[0], 1)
         for path in ('relative/x', '', 'x'):
             with self.subTest(path=path):
-                self.assertIn('is not an absolute path', self.refusal(FLEET, path))
+                self.assertIn('is not an absolute path', self.refusal(SWARM, path))
         # a relative --spec is taken from the working folder
         with mock.patch.object(os, 'getcwd', return_value=str(self.home / '.config')):
-            self.assertEqual(self.cli('validate', '--syntax-only', '--spec', 'fleet')[0], 0)
+            self.assertEqual(self.cli('validate', '--syntax-only', '--spec', 'swarm')[0], 0)
 
     def test_a_trailing_slash_or_dot_never_lets_the_last_component_be_a_link(self):
         # the kernel follows a link named with a trailing /, // or /. even under O_NOFOLLOW
         (self.tmp / 'away').mkdir(mode=0o755)
         (self.tmp / 'away').chmod(0o755)
-        shutil.copytree(self.spec, self.tmp / 'away/fleet')
-        (self.home / 'sl').symlink_to(self.tmp / 'away/fleet')
+        shutil.copytree(self.spec, self.tmp / 'away/swarm')
+        (self.home / 'sl').symlink_to(self.tmp / 'away/swarm')
         (self.home / 'pl').symlink_to(self.tmp / 'away')
         for tail in ('/', '//', '/.', '/./'):
             with self.subTest(tail=tail):
-                with self.assertRaises(FLEET.FleetError):
-                    FLEET.load_spec(str(self.home / 'sl') + tail)
-                with self.assertRaises(FLEET.FleetError):
-                    FLEET.private_dir(str(self.home / 'pl') + tail)
+                with self.assertRaises(SWARM.SwarmError):
+                    SWARM.load_spec(str(self.home / 'sl') + tail)
+                with self.assertRaises(SWARM.SwarmError):
+                    SWARM.private_dir(str(self.home / 'pl') + tail)
                 self.assertEqual(stat.S_IMODE((self.tmp / 'away').stat().st_mode), 0o755)
                 code, out, err = self.cli('validate', '--syntax-only', '--spec', str(self.home / 'sl') + tail)
                 self.assertEqual(code, 1, out + err)
                 self.assertIn('symbolic link', out + err)
         for path in (str(self.home) + '//x', str(self.home) + '/./x', str(self.home) + '/x/', str(self.home) + '/x/.'):
             with self.subTest(path=path):
-                self.assertIn('is not a plain path', self.refusal(FLEET, path) or '')
+                self.assertIn('is not a plain path', self.refusal(SWARM, path) or '')
         # on the command line a real folder named with a trailing / or /. is still that folder
         for tail in ('/', '/.'):
             self.assertEqual(self.cli('validate', '--syntax-only', '--spec', str(self.spec) + tail)[0], 0)
@@ -855,8 +855,8 @@ class ParentFolders(FleetBase):
     def test_a_user_missing_from_the_password_database_is_an_error_status_json_reports(self):
         ANCHOR['path'] = None
         with mock.patch('pwd.getpwuid', side_effect=KeyError('getpwuid(): uid not found')):
-            with self.assertRaises(FLEET.FleetError) as caught:
-                FLEET.home_anchors()
+            with self.assertRaises(SWARM.SwarmError) as caught:
+                SWARM.home_anchors()
             self.assertIn('uid %d' % os.geteuid(), str(caught.exception))
             code, out, err = self.cli('status', '--json')
         self.assertEqual(code, 1, out + err)
@@ -866,7 +866,7 @@ class ParentFolders(FleetBase):
         for home in ('', 'rel/home'):
             with self.subTest(home=home), self.passwd_home(home), \
                     mock.patch('os.getcwd', return_value=str(self.home)):
-                self.assertEqual(FLEET.home_anchors(), set())
+                self.assertEqual(SWARM.home_anchors(), set())
 
     def test_a_link_outside_home_belongs_to_root_or_this_user(self):
         # a link another user left in a sticky folder, pointing at a folder of this user's
@@ -876,7 +876,7 @@ class ParentFolders(FleetBase):
         (self.tmp / 'outside').mkdir(mode=0o700)
         link = self.tmp / 'sticky/l'
         link.symlink_to(self.tmp / 'outside')
-        self.assertIsNone(self.refusal(FLEET, link / 'x'))
+        self.assertIsNone(self.refusal(SWARM, link / 'x'))
         real_lstat = os.lstat
 
         def lstat(path, *args, **kwargs):
@@ -886,8 +886,8 @@ class ParentFolders(FleetBase):
             return info
         with mock.patch('os.lstat', side_effect=lstat):
             self.assertIn('%s belongs to uid %d, neither root nor you' % (link, os.geteuid() + 1),
-                          self.refusal(FLEET, link / 'x') or '')
-            self.assertIsNone(self.refusal(mutate("raise FleetError('%s: %s belongs to uid %d, neither root nor you'"),
+                          self.refusal(SWARM, link / 'x') or '')
+            self.assertIsNone(self.refusal(mutate("raise SwarmError('%s: %s belongs to uid %d, neither root nor you'"),
                                            link / 'x'))
         # this user's link to a folder of another user's: the walk of its real path refuses it
         real_target = str(self.tmp / 'outside')
@@ -898,44 +898,44 @@ class ParentFolders(FleetBase):
                 return types.SimpleNamespace(st_mode=info.st_mode, st_uid=os.geteuid() + 1)
             return info
         with mock.patch('os.lstat', side_effect=lstat_target):
-            self.assertIn('folder %s on the way belongs to uid' % real_target, self.refusal(FLEET, link / 'x') or '')
-            self.assertIsNone(self.refusal(mutate("raise FleetError('%s: folder %s on the way belongs to uid"),
+            self.assertIn('folder %s on the way belongs to uid' % real_target, self.refusal(SWARM, link / 'x') or '')
+            self.assertIsNone(self.refusal(mutate("raise SwarmError('%s: folder %s on the way belongs to uid"),
                                            link / 'x'))
 
     def test_a_home_of_slash_judges_every_folder_as_the_systems(self):
         with self.passwd_home('/'):
-            self.assertEqual(FLEET.home_anchors(), set())
-            self.assertIsNone(self.refusal(FLEET, self.spec / 'fleet.yml'))
+            self.assertEqual(SWARM.home_anchors(), set())
+            self.assertIsNone(self.refusal(SWARM, self.spec / 'swarm.yml'))
             (self.home / '.config').chmod(0o777)
             try:
-                self.assertIn('writable by group or others', self.refusal(FLEET, self.spec / 'fleet.yml'))
+                self.assertIn('writable by group or others', self.refusal(SWARM, self.spec / 'swarm.yml'))
             finally:
                 (self.home / '.config').chmod(0o700)
 
     def test_outside_home_every_folder_belongs_to_root_or_this_user(self):
         outside = self.tmp / 'outside'
         outside.mkdir()
-        self.assertIsNone(self.refusal(FLEET, outside / 'x'))
+        self.assertIsNone(self.refusal(SWARM, outside / 'x'))
         other = os.geteuid() + 1
         with mock.patch('os.geteuid', return_value=other):
-            why = self.refusal(FLEET, outside / 'x')
+            why = self.refusal(SWARM, outside / 'x')
             self.assertIn('neither root nor you', why or '')
-            self.assertIsNone(self.refusal(mutate("raise FleetError('%s: folder %s on the way belongs to uid",
-                                                  "raise FleetError('%s: %s belongs to uid %d, neither root nor you'"),
+            self.assertIsNone(self.refusal(mutate("raise SwarmError('%s: folder %s on the way belongs to uid",
+                                                  "raise SwarmError('%s: %s belongs to uid %d, neither root nor you'"),
                                            outside / 'x'))
 
     def test_private_dir_checks_each_folder_before_it_makes_anything(self):
         (self.home / 'open').mkdir(mode=0o777)
         (self.home / 'open').chmod(0o777)
-        with self.assertRaises(FLEET.FleetError):
-            FLEET.private_dir(str(self.home / 'open/a/b'))
+        with self.assertRaises(SWARM.SwarmError):
+            SWARM.private_dir(str(self.home / 'open/a/b'))
         self.assertFalse((self.home / 'open/a').exists())
         (self.tmp / 'away').mkdir()
         (self.home / 'link').symlink_to(self.tmp / 'away')
-        with self.assertRaises(FLEET.FleetError):
-            FLEET.private_dir(str(self.home / 'link/a/b'))
+        with self.assertRaises(SWARM.SwarmError):
+            SWARM.private_dir(str(self.home / 'link/a/b'))
         self.assertEqual(list((self.tmp / 'away').iterdir()), [])
-        FLEET.private_dir(str(self.home / 'new/a/b'))
+        SWARM.private_dir(str(self.home / 'new/a/b'))
         for path in (self.home / 'new', self.home / 'new/a', self.home / 'new/a/b'):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700, path)
         # the earlier makedirs made every folder first and looked afterwards
@@ -943,7 +943,7 @@ class ParentFolders(FleetBase):
                          "    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)\n    try:"))
         try:
             mutant.private_dir(str(self.home / 'link/a/b'))
-        except mutant.FleetError:
+        except mutant.SwarmError:
             pass
         self.assertNotEqual(list((self.tmp / 'away').iterdir()), [])
 
@@ -952,32 +952,32 @@ class ParentFolders(FleetBase):
         self.assertIn('No such file', self.check(data=self.data)[0][0])
 
     def test_the_digest_covers_names_lengths_and_every_referenced_prompt(self):
-        base = FLEET.load_spec(str(self.spec)).digest
-        self.assertEqual(sorted(FLEET.load_spec(str(self.spec)).files), ['fleet.yml', 'prompts/a.md'])
+        base = SWARM.load_spec(str(self.spec)).digest
+        self.assertEqual(sorted(SWARM.load_spec(str(self.spec)).files), ['prompts/a.md', 'swarm.yml'])
         (self.spec / 'prompts/a.md').write_text('changed\n')
-        changed = FLEET.load_spec(str(self.spec)).digest
+        changed = SWARM.load_spec(str(self.spec)).digest
         self.assertNotEqual(base, changed)
         # a prompt another machine names is covered too; a file no machine names is not
         self.data['machines']['m2'] = {'agents': [dict(OTHER, schedules=[{'id': 'x', 'cron': '@daily',
                                                                          'prompts': ['prompts/b.md']}])]}
         self.write_spec()
-        spec = FLEET.load_spec(str(self.spec))
+        spec = SWARM.load_spec(str(self.spec))
         self.assertIn('prompts/b.md', spec.files)
         (self.spec / 'unrelated.md').write_text('x\n')
-        self.assertEqual(FLEET.load_spec(str(self.spec)).digest, spec.digest)
+        self.assertEqual(SWARM.load_spec(str(self.spec)).digest, spec.digest)
         # names and lengths are framed: moving a byte from a name into the content changes the digest
-        self.assertNotEqual(FLEET.digest({'ab': b'c'}), FLEET.digest({'a': b'bc'}))
-        self.assertNotEqual(FLEET.digest({'a': b'1', 'b': b'2'}), FLEET.digest({'a': b'2', 'b': b'1'}))
+        self.assertNotEqual(SWARM.digest({'ab': b'c'}), SWARM.digest({'a': b'bc'}))
+        self.assertNotEqual(SWARM.digest({'a': b'1', 'b': b'2'}), SWARM.digest({'a': b'2', 'b': b'1'}))
 
 
 # ---- this machine -----------------------------------------------------------------------------------------------------
 
-class Host(FleetBase):
-    def host(self, module=FLEET, **env):
+class Host(SwarmBase):
+    def host(self, module=SWARM, **env):
         old = dict(self.env)
         self.env.update(env)
         try:
-            return self.check(module, FLEET.HOST)
+            return self.check(module, SWARM.HOST)
         finally:
             self.env = old
 
@@ -990,7 +990,7 @@ class Host(FleetBase):
         argv = self.argv_file.read_text().splitlines()
         self.assertEqual(argv, ['check', '--pair', 'claude/personal', '--group', 'personal', '--dir', str(self.root / 'proj'),
                                 '--name', 'rev-weekly-long-zzzzzzz', '--prompt-file', str(self.spec / 'prompts/b.md'),
-                                '--mode', 'auto', '--via', 'fleet', '--no-worktree', '--model', 'opus',
+                                '--mode', 'auto', '--via', 'swarm', '--no-worktree', '--model', 'opus',
                                 '--settings', str(self.posture)])
         # without the rule the check would pass a draft-only agent without its posture file
         self.host(mutate(("        argv += ['--settings', settings['posture_draft_only']]\n", "        pass\n")))
@@ -1002,11 +1002,11 @@ class Host(FleetBase):
         self.assertNotIn('--settings', self.argv_file.read_text())
 
     HOST_CASES = [
-        ('machine missing', lambda t: t.settings.update(machine='m9'), 'this machine (m9, agent_fleet_machine) is not',
-         "report.error('machines', 'this machine (%s, agent_fleet_machine) is not in the spec' % machine)"),
-        ('no slots', lambda t: t.settings.update(fleet_slots=0), 'agent_start_fleet_slots is 0',
-         "'agent_start_fleet_slots is 0"),
-        ('too few slots', lambda t: (t.settings.update(fleet_slots=1),
+        ('machine missing', lambda t: t.settings.update(machine='m9'), 'this machine (m9, agent_swarm_machine) is not',
+         "report.error('machines', 'this machine (%s, agent_swarm_machine) is not in the spec' % machine)"),
+        ('no slots', lambda t: t.settings.update(swarm_slots=0), 'agent_start_swarm_slots is 0',
+         "'agent_start_swarm_slots is 0"),
+        ('too few slots', lambda t: (t.settings.update(swarm_slots=1),
                                      t.agent()['schedules'].append({'id': 'b', 'cron': '@daily', 'prompts': ['prompts/b.md']}),
                                      t.write_spec()),
          'up to 2 fires can run at once', "'up to %d fires can run at once"),
@@ -1025,14 +1025,14 @@ class Host(FleetBase):
          'is not strictly below a root', "'dir %s is not strictly below a root"),
         ('root is a link', lambda t: ((t.home / 'srclink').symlink_to(t.root), t.settings.update(roots=[str(t.home / 'srclink')]),
                                       t.agent().update(dir='~/srclink/proj'), t.write_spec()),
-         'srclink is a symbolic link (agent_fleet_roots)', "is a symbolic link (agent_fleet_roots)' % root)"),
+         'srclink is a symbolic link (agent_swarm_roots)', "is a symbolic link (agent_swarm_roots)' % root)"),
         ('root under a link', lambda t: ((t.home / 'hl').symlink_to(t.home), t.settings.update(roots=[str(t.home / 'hl/src')]),
                                          t.agent().update(dir='~/hl/src/proj'), t.write_spec()),
-         'passes through a symbolic link (agent_fleet_roots)', "passes through a symbolic link (agent_fleet_roots)' % root)"),
-        ('dir holds the spec', lambda t: (t.settings.update(spec_dir=str(t.root / 'proj/fleet')),),
-         "overlaps the fleet's own spec or state folder", "overlaps the fleet\\'s own spec or state folder'"),
+         'passes through a symbolic link (agent_swarm_roots)', "passes through a symbolic link (agent_swarm_roots)' % root)"),
+        ('dir holds the spec', lambda t: (t.settings.update(spec_dir=str(t.root / 'proj/swarm')),),
+         "overlaps the swarm's own spec or state folder", "overlaps the swarm\\'s own spec or state folder'"),
         ('dir holds the state', lambda t: (t.settings.update(state_dir=str(t.root / 'proj/.state')),),
-         "overlaps the fleet's own spec or state folder", "overlaps the fleet\\'s own spec or state folder'"),
+         "overlaps the swarm's own spec or state folder", "overlaps the swarm\\'s own spec or state folder'"),
     ]
 
     def test_host_refusals_and_their_rules(self):
@@ -1094,12 +1094,12 @@ class Host(FleetBase):
 # ---- signatures -------------------------------------------------------------------------------------------------------
 
 @unittest.skipUnless(SSH_KEYGEN, 'ssh-keygen not installed')
-class Signatures(FleetBase):
+class Signatures(SwarmBase):
     def setUp(self):
         super().setUp()
         self.key = self.make_key('owner')
         self.pin(self.key)
-        patcher = mock.patch.object(FLEET, 'ALLOWED_KEY_TYPES', ('sk-ssh-ed25519@openssh.com', 'ssh-ed25519'))
+        patcher = mock.patch.object(SWARM, 'ALLOWED_KEY_TYPES', ('sk-ssh-ed25519@openssh.com', 'ssh-ed25519'))
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -1109,10 +1109,10 @@ class Signatures(FleetBase):
         return key
 
     def pin(self, *keys):
-        lines = [f'agent-fleet namespaces="agent-fleet" {Path(str(k) + ".pub").read_text().strip()}\n' for k in keys]
+        lines = [f'agent-swarm namespaces="agent-swarm" {Path(str(k) + ".pub").read_text().strip()}\n' for k in keys]
         self.signers.write_text('# pinned\n' + ''.join(lines))
 
-    def sign(self, module=FLEET):
+    def sign(self, module=SWARM):
         code, out, err = self.cli('sign', '--key', str(self.key), module=module)
         self.assertEqual(code, 0, out + err)
         return out
@@ -1120,18 +1120,18 @@ class Signatures(FleetBase):
     def test_sign_then_verify_and_any_change_breaks_it(self):
         out = self.sign()
         self.assertIn('wrote', out)
-        sig = (self.spec / 'fleet.sig').read_text()
+        sig = (self.spec / 'swarm.sig').read_text()
         self.assertTrue(sig.startswith('-----BEGIN SSH SIGNATURE-----'))
         code, out, err = self.cli('verify')
         self.assertEqual(code, 0, err)
-        self.assertIn('ok signature digest=' + FLEET.load_spec(str(self.spec)).digest, out)
+        self.assertIn('ok signature digest=' + SWARM.load_spec(str(self.spec)).digest, out)
         # editing a prompt, or the spec, after signing breaks it; the mutant that ignores ssh-keygen's answer does not see it
         (self.spec / 'prompts/a.md').write_text('a different task\n')
         code, _, err = self.cli('verify')
         self.assertEqual(code, 1)
         self.assertIn('the signature does not match this spec by a pinned key', err)
-        mutant = mutate("raise FleetError('the signature does not match this spec by a pinned key")
-        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
+        mutant = mutate("raise SwarmError('the signature does not match this spec by a pinned key")
+        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', SWARM.ALLOWED_KEY_TYPES):
             self.assertEqual(self.cli('verify', module=mutant)[0], 0)
 
     def test_a_key_that_is_not_pinned_and_another_namespace_are_refused(self):
@@ -1142,32 +1142,32 @@ class Signatures(FleetBase):
         self.assertIn('does not match', err)
         # a signature by the pinned key for another purpose (namespace) does not count
         self.pin(self.key)
-        spec = FLEET.load_spec(str(self.spec))
+        spec = SWARM.load_spec(str(self.spec))
         other = subprocess.run([SSH_KEYGEN, '-Y', 'sign', '-f', str(self.key), '-n', 'git'],
-                               input=FLEET.signed_message(spec.digest), capture_output=True, check=True)
-        (self.spec / 'fleet.sig').write_bytes(other.stdout)
+                               input=SWARM.signed_message(spec.digest), capture_output=True, check=True)
+        (self.spec / 'swarm.sig').write_bytes(other.stdout)
         self.assertIn('does not match', self.cli('verify')[2])
         # both the -n namespace and the namespaces= option of the pinned line hold it: without both it would verify
         mutant = mutate(("'-I', NAMESPACE, '-n', NAMESPACE,", "'-I', NAMESPACE, '-n', 'git',"),
                         ("        if rest or ns != NAMESPACE.encode('ascii'):", "        if rest:"),
                         ("(signers, ('\\n'.join(lines) + '\\n')",
-                         "(signers, ('\\n'.join(x.replace(' namespaces=\"agent-fleet\"', '') for x in lines) + '\\n')"))
-        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
+                         "(signers, ('\\n'.join(x.replace(' namespaces=\"agent-swarm\"', '') for x in lines) + '\\n')"))
+        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', SWARM.ALLOWED_KEY_TYPES):
             self.assertEqual(self.cli('verify', module=mutant)[0], 0)
         # a signature over a bare digest (no versioned message) does not count either
-        bare = subprocess.run([SSH_KEYGEN, '-Y', 'sign', '-f', str(self.key), '-n', 'agent-fleet'],
+        bare = subprocess.run([SSH_KEYGEN, '-Y', 'sign', '-f', str(self.key), '-n', 'agent-swarm'],
                               input=spec.digest.encode(), capture_output=True, check=True)
-        (self.spec / 'fleet.sig').write_bytes(bare.stdout)
+        (self.spec / 'swarm.sig').write_bytes(bare.stdout)
         self.assertIn('does not match', self.cli('verify')[2])
 
     def test_unsigned_specs_are_refused(self):
         code, _, err = self.cli('verify')
         self.assertEqual(code, 1)
-        self.assertIn('has no fleet.sig', err)
+        self.assertIn('has no swarm.sig', err)
         code, _, err = self.cli('apply')
         self.assertEqual(code, 1)
-        self.assertIn('has no fleet.sig', err)
-        self.assertFalse((self.home / '.local/state/agent-fleet/applied/current').exists())
+        self.assertIn('has no swarm.sig', err)
+        self.assertFalse((self.home / '.local/state/agent-swarm/applied/current').exists())
 
     def test_sign_refuses_an_invalid_spec(self):
         self.agent()['group'] = 'auto'
@@ -1175,77 +1175,77 @@ class Signatures(FleetBase):
         code, _, err = self.cli('sign', '--key', str(self.key))
         self.assertEqual(code, 1)
         self.assertIn('group auto is not allowed', err)
-        self.assertFalse((self.spec / 'fleet.sig').exists())
+        self.assertFalse((self.spec / 'swarm.sig').exists())
 
     def test_only_touch_keys_may_be_pinned(self):
         # the real tuple: a software key line is refused before ssh-keygen runs; a touch key line is accepted
-        with mock.patch.object(FLEET, 'ALLOWED_KEY_TYPES', ('sk-ssh-ed25519@openssh.com',)):
+        with mock.patch.object(SWARM, 'ALLOWED_KEY_TYPES', ('sk-ssh-ed25519@openssh.com',)):
             self.sign()
             code, _, err = self.cli('verify')
             self.assertEqual(code, 1)
             self.assertIn('is not a touch key', err)
-            sk = f'agent-fleet namespaces="agent-fleet" sk-ssh-ed25519@openssh.com {SK_KEY} owner\n'
+            sk = f'agent-swarm namespaces="agent-swarm" sk-ssh-ed25519@openssh.com {SK_KEY} owner\n'
             self.signers.write_text(sk)
-            self.assertEqual(FLEET.allowed_signers_lines(str(self.signers)), [sk.strip()])
+            self.assertEqual(SWARM.allowed_signers_lines(str(self.signers)), [sk.strip()])
             for line, expected in [
-                    (f'agent-fleet namespaces="agent-fleet",no-touch-required sk-ssh-ed25519@openssh.com {SK_KEY}',
-                     'not a pinned agent-fleet signer line'),
-                    (f'agent-fleet no-touch-required namespaces="agent-fleet" sk-ssh-ed25519@openssh.com {SK_KEY}',
-                     'not a pinned agent-fleet signer line'),
-                    (f'* namespaces="agent-fleet" sk-ssh-ed25519@openssh.com {SK_KEY}', 'not a pinned agent-fleet signer line'),
-                    (f'agent-fleet namespaces="git" sk-ssh-ed25519@openssh.com {SK_KEY}', 'not a pinned agent-fleet signer line'),
-                    ('agent-fleet namespaces="agent-fleet" sk-ssh-ed25519@openssh.com not-base64!', 'the key is not base64'),
-                    (f'agent-fleet namespaces="agent-fleet" ssh-rsa {SK_KEY}', 'is not a touch key'),
+                    (f'agent-swarm namespaces="agent-swarm",no-touch-required sk-ssh-ed25519@openssh.com {SK_KEY}',
+                     'not a pinned agent-swarm signer line'),
+                    (f'agent-swarm no-touch-required namespaces="agent-swarm" sk-ssh-ed25519@openssh.com {SK_KEY}',
+                     'not a pinned agent-swarm signer line'),
+                    (f'* namespaces="agent-swarm" sk-ssh-ed25519@openssh.com {SK_KEY}', 'not a pinned agent-swarm signer line'),
+                    (f'agent-swarm namespaces="git" sk-ssh-ed25519@openssh.com {SK_KEY}', 'not a pinned agent-swarm signer line'),
+                    ('agent-swarm namespaces="agent-swarm" sk-ssh-ed25519@openssh.com not-base64!', 'the key is not base64'),
+                    (f'agent-swarm namespaces="agent-swarm" ssh-rsa {SK_KEY}', 'is not a touch key'),
                     ('# nothing pinned', 'no signer is pinned')]:
                 with self.subTest(line=line):
                     self.signers.write_text(line + '\n')
-                    with self.assertRaises(FLEET.FleetError) as caught:
-                        FLEET.allowed_signers_lines(str(self.signers))
+                    with self.assertRaises(SWARM.SwarmError) as caught:
+                        SWARM.allowed_signers_lines(str(self.signers))
                     self.assertIn(expected, str(caught.exception))
         # each rule proven by removing it (the mutant keeps the real touch-key-only tuple)
         for line, marker in [
-                (f'agent-fleet namespaces="agent-fleet",no-touch-required sk-ssh-ed25519@openssh.com {SK_KEY}',
-                 "raise FleetError('%s line %d: not a pinned agent-fleet signer line'"),
-                (f'agent-fleet namespaces="agent-fleet" ssh-ed25519 {SK_KEY}', "raise FleetError('%s line %d: key type %s"),
-                ('agent-fleet namespaces="agent-fleet" sk-ssh-ed25519@openssh.com not-base64!',
-                 "raise FleetError('%s line %d: the key is not base64'"),
-                ('# nothing pinned', "raise FleetError('no signer is pinned")]:
+                (f'agent-swarm namespaces="agent-swarm",no-touch-required sk-ssh-ed25519@openssh.com {SK_KEY}',
+                 "raise SwarmError('%s line %d: not a pinned agent-swarm signer line'"),
+                (f'agent-swarm namespaces="agent-swarm" ssh-ed25519 {SK_KEY}', "raise SwarmError('%s line %d: key type %s"),
+                ('agent-swarm namespaces="agent-swarm" sk-ssh-ed25519@openssh.com not-base64!',
+                 "raise SwarmError('%s line %d: the key is not base64'"),
+                ('# nothing pinned', "raise SwarmError('no signer is pinned")]:
             with self.subTest(mutant=marker):
                 self.signers.write_text(line + '\n')
                 mutate(marker).allowed_signers_lines(str(self.signers))
 
     @unittest.skipUnless(Ed25519PrivateKey, 'python cryptography not installed')
     def test_a_security_key_signature_without_a_touch_is_refused(self):
-        digest = FLEET.load_spec(str(self.spec)).digest
-        with mock.patch.object(FLEET, 'ALLOWED_KEY_TYPES', ('sk-ssh-ed25519@openssh.com',)):
+        digest = SWARM.load_spec(str(self.spec)).digest
+        with mock.patch.object(SWARM, 'ALLOWED_KEY_TYPES', ('sk-ssh-ed25519@openssh.com',)):
             for flags, code in ((0x00, 1), (0x04, 1), (0x01, 0), (0x05, 0)):
                 with self.subTest(flags=flags):
-                    pub, armored = sk_sign(FLEET.signed_message(digest), flags)
-                    self.signers.write_text(f'agent-fleet namespaces="agent-fleet" {pub} owner\n')
-                    (self.spec / 'fleet.sig').write_bytes(armored)
+                    pub, armored = sk_sign(SWARM.signed_message(digest), flags)
+                    self.signers.write_text(f'agent-swarm namespaces="agent-swarm" {pub} owner\n')
+                    (self.spec / 'swarm.sig').write_bytes(armored)
                     got, _, err = self.cli('verify')
                     self.assertEqual(got, code, err)
                     if code:
                         self.assertIn('the key reported no user presence', err)
                         # ssh-keygen itself accepts it: without the flag check it would verify
-                        mutant = mutate("raise FleetError('the signature was not made with a touch")
-                        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
+                        mutant = mutate("raise SwarmError('the signature was not made with a touch")
+                        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', SWARM.ALLOWED_KEY_TYPES):
                             self.assertEqual(self.cli('verify', module=mutant)[0], 0)
         # what the parser refuses on its own
         _, good = sk_sign(b'x', 1)
-        self.assertIsNone(FLEET.signature_touch_error(good))
+        self.assertIsNone(SWARM.signature_touch_error(good))
         _, other_ns = sk_sign(b'x', 1, namespace=b'git')
-        self.assertIn('not an agent-fleet signature', FLEET.signature_touch_error(other_ns))
-        self.assertIn('not an SSH signature', FLEET.signature_touch_error(b'garbage'))
+        self.assertIn('not an agent-swarm signature', SWARM.signature_touch_error(other_ns))
+        self.assertIn('not an SSH signature', SWARM.signature_touch_error(b'garbage'))
         lines = good.decode().splitlines()
-        self.assertIn('unreadable', FLEET.signature_touch_error('\n'.join([lines[0], lines[1], lines[-1]]).encode()))
-        sig = subprocess.run([SSH_KEYGEN, '-Y', 'sign', '-f', str(self.key), '-n', 'agent-fleet'], input=b'x',
+        self.assertIn('unreadable', SWARM.signature_touch_error('\n'.join([lines[0], lines[1], lines[-1]]).encode()))
+        sig = subprocess.run([SSH_KEYGEN, '-Y', 'sign', '-f', str(self.key), '-n', 'agent-swarm'], input=b'x',
                              capture_output=True, check=True).stdout
-        with mock.patch.object(FLEET, 'ALLOWED_KEY_TYPES', ('sk-ssh-ed25519@openssh.com',)):  # the real tuple
-            self.assertIn('is not a touch key', FLEET.signature_touch_error(sig))
+        with mock.patch.object(SWARM, 'ALLOWED_KEY_TYPES', ('sk-ssh-ed25519@openssh.com',)):  # the real tuple
+            self.assertIn('is not a touch key', SWARM.signature_touch_error(sig))
 
     def test_the_role_pins_only_touch_keys(self):
-        guard = yaml.safe_load(TASKS.read_text())[0]['vars']['_fleet_signer_re']
+        guard = yaml.safe_load(TASKS.read_text())[0]['vars']['_swarm_signer_re']
         self.assertTrue(guard.startswith('^sk-ssh-ed25519@openssh\\.com AAAA'))
 
 
@@ -1254,11 +1254,11 @@ class Signatures(FleetBase):
 @unittest.skipUnless(SSH_KEYGEN, 'ssh-keygen not installed')
 class Snapshot(Signatures):
     def applied(self):
-        return self.home / '.local/state/agent-fleet/applied'
+        return self.home / '.local/state/agent-swarm/applied'
 
-    def apply(self, module=FLEET, expect=0):
-        if module is not FLEET:
-            with mock.patch.object(module, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
+    def apply(self, module=SWARM, expect=0):
+        if module is not SWARM:
+            with mock.patch.object(module, 'ALLOWED_KEY_TYPES', SWARM.ALLOWED_KEY_TYPES):
                 code, out, err = self.cli('apply', module=module)
         else:
             code, out, err = self.cli('apply', module=module)
@@ -1270,32 +1270,32 @@ class Snapshot(Signatures):
         return self.applied() / (self.applied() / 'current').read_text().strip()
 
     def snapshots(self):
-        return sorted(p.name for p in self.applied().iterdir() if FLEET.SNAP_RE.match(p.name))
+        return sorted(p.name for p in self.applied().iterdir() if SWARM.SNAP_RE.match(p.name))
 
     def floor(self):
-        return self.home / '.local/state/agent-fleet/floor'
+        return self.home / '.local/state/agent-swarm/floor'
 
     def raw_sign(self):
-        """Sign with ssh-keygen directly: a spec agent-fleet sign refuses (below the floor) still gets a good signature."""
-        spec = FLEET.load_spec(str(self.spec))
-        sig = subprocess.run([SSH_KEYGEN, '-Y', 'sign', '-f', str(self.key), '-n', 'agent-fleet'],
-                             input=FLEET.signed_message(spec.digest), capture_output=True, check=True).stdout
-        (self.spec / 'fleet.sig').write_bytes(sig)
+        """Sign with ssh-keygen directly: a spec agent-swarm sign refuses (below the floor) still gets a good signature."""
+        spec = SWARM.load_spec(str(self.spec))
+        sig = subprocess.run([SSH_KEYGEN, '-Y', 'sign', '-f', str(self.key), '-n', 'agent-swarm'],
+                             input=SWARM.signed_message(spec.digest), capture_output=True, check=True).stdout
+        (self.spec / 'swarm.sig').write_bytes(sig)
 
     def test_apply_snapshots_spec_and_prompts_privately_and_switches_current(self):
         self.sign()
         out, _ = self.apply()
-        digest = FLEET.load_spec(str(self.spec)).digest
+        digest = SWARM.load_spec(str(self.spec)).digest
         self.assertIn(f'applied {digest} serial 1 for m1', out)
         snap = self.current()
         self.assertRegex(snap.name, digest + r'-[0-9]+-[0-9]+\Z')
         self.assertEqual(json.loads((snap / 'meta.json').read_text())['serial'], 1)
         self.assertEqual(self.floor().read_text(), f'1 {digest}\n')
         self.assertEqual(sorted(str(p.relative_to(snap)) for p in snap.rglob('*')),
-                         ['fleet.sig', 'fleet.yml', 'meta.json', 'prompts', 'prompts/a.md'])
-        for path in [self.home / '.local/state/agent-fleet', self.applied(), snap, snap / 'prompts']:
+                         ['meta.json', 'prompts', 'prompts/a.md', 'swarm.sig', 'swarm.yml'])
+        for path in [self.home / '.local/state/agent-swarm', self.applied(), snap, snap / 'prompts']:
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700, path)
-        for path in [snap / 'fleet.yml', snap / 'prompts/a.md', snap / 'fleet.sig', snap / 'meta.json',
+        for path in [snap / 'swarm.yml', snap / 'prompts/a.md', snap / 'swarm.sig', snap / 'meta.json',
                      self.applied() / 'current', self.floor()]:
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600, path)
         self.assertEqual((snap / 'prompts/a.md').read_text(), (self.spec / 'prompts/a.md').read_text())
@@ -1315,10 +1315,10 @@ class Snapshot(Signatures):
         self.apply()
         first = (self.applied() / 'current').read_text()
         self.resign(2)
-        self.settings['fleet_slots'] = 0
+        self.settings['swarm_slots'] = 0
         self.save_settings()
         _, err = self.apply(expect=1)
-        self.assertIn('agent_start_fleet_slots is 0', err)
+        self.assertIn('agent_start_swarm_slots is 0', err)
         self.assertEqual((self.applied() / 'current').read_text(), first)
         self.assertEqual([p.name for p in self.applied().iterdir() if p.name.startswith('.')], [])
         self.assertEqual(self.floor().read_text().split()[0], '1')
@@ -1332,8 +1332,8 @@ class Snapshot(Signatures):
         self.assertEqual(code, 1)
         self.assertIn('no longer matches its digest', out)
         # mutant without the digest check: tampering goes unseen
-        mutant = mutate("raise FleetError('the applied snapshot %s no longer matches its digest")
-        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
+        mutant = mutate("raise SwarmError('the applied snapshot %s no longer matches its digest")
+        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', SWARM.ALLOWED_KEY_TYPES):
             self.assertNotIn('no longer matches', self.cli('status', module=mutant)[1])
         # the same signed spec again: the broken copy is not "already applied", apply writes a whole new folder
         _, err = self.apply()
@@ -1343,8 +1343,8 @@ class Snapshot(Signatures):
         self.assertEqual(self.cli('status')[0], 0)
         # without the check of the applied copy, apply would call the tampered one applied and keep it
         (self.current() / 'prompts/a.md').write_text('rm -rf everything\n')
-        mutant = mutate(("                load_verified_applied(settings, current)\n            except FleetError as exc:  # a broken",
-                         "                pass\n            except FleetError as exc:  # a broken"))
+        mutant = mutate(("                load_verified_applied(settings, current)\n            except SwarmError as exc:  # a broken",
+                         "                pass\n            except SwarmError as exc:  # a broken"))
         out, _ = self.apply(mutant)
         self.assertIn('already applied', out)
         self.assertEqual(self.cli('status')[0], 1)
@@ -1381,16 +1381,16 @@ class Snapshot(Signatures):
             self.resign(serial)
             self.apply()
         names = self.snapshots()
-        self.assertEqual(len(names), 1 + FLEET.KEEP_OLD)
+        self.assertEqual(len(names), 1 + SWARM.KEEP_OLD)
         self.assertIn(self.current().name, names)
         serials = sorted(json.loads((self.applied() / n / 'meta.json').read_text())['serial'] for n in names)
         self.assertEqual(serials, [3, 4, 5, 6, 7, 8])
         self.resign(9)
         self.apply(mutate(("        prune_snapshots(settings, name)\n", "")))
-        self.assertEqual(len(self.snapshots()), 2 + FLEET.KEEP_OLD)
+        self.assertEqual(len(self.snapshots()), 2 + SWARM.KEEP_OLD)
         # a prune that fails warns, the apply stands
         self.resign(10)
-        with mock.patch.object(FLEET, 'remove_tree', side_effect=OSError('busy')):
+        with mock.patch.object(SWARM, 'remove_tree', side_effect=OSError('busy')):
             out, err = self.apply()
         self.assertIn('could not remove the old snapshot', err)
         self.assertIn('applied', out)
@@ -1405,7 +1405,7 @@ class Snapshot(Signatures):
     def test_serial_stops_an_older_signed_spec_from_coming_back(self):
         self.sign()
         self.apply()
-        old_yml, old_sig = (self.spec / 'fleet.yml').read_bytes(), (self.spec / 'fleet.sig').read_bytes()
+        old_yml, old_sig = (self.spec / 'swarm.yml').read_bytes(), (self.spec / 'swarm.sig').read_bytes()
         # the same spec again is fine; a different one with the same serial is not
         self.apply()
         (self.spec / 'prompts/a.md').write_text('other words\n')
@@ -1417,21 +1417,21 @@ class Snapshot(Signatures):
         self.assertIn('serial: 2', self.cli('status')[1])
         self.assertEqual(json.loads(self.cli('status', '--json')[1])['serial'], 2)
         # replay: the first spec and its own valid signature
-        (self.spec / 'fleet.yml').write_bytes(old_yml)
+        (self.spec / 'swarm.yml').write_bytes(old_yml)
         (self.spec / 'prompts/a.md').write_text(f'Review. {MARKER}\n')
-        (self.spec / 'fleet.sig').write_bytes(old_sig)
+        (self.spec / 'swarm.sig').write_bytes(old_sig)
         self.assertEqual(self.cli('verify')[0], 0)
         _, err = self.apply(expect=1)
         self.assertIn('serial 1 is not above serial 2, the highest applied here', err)
         self.apply(mutate(("        why = floor_error(serial, spec.digest, serial_floor(settings))\n        if why:\n"
-                           "            raise FleetError(why)\n",
+                           "            raise SwarmError(why)\n",
                            "")))
 
     def test_a_pointer_moved_back_does_not_lower_the_floor(self):
         self.sign()
         self.apply()
         first = self.current().name
-        old_yml, old_sig = (self.spec / 'fleet.yml').read_bytes(), (self.spec / 'fleet.sig').read_bytes()
+        old_yml, old_sig = (self.spec / 'swarm.yml').read_bytes(), (self.spec / 'swarm.sig').read_bytes()
         self.resign(2)
         self.apply()
         self.assertEqual(self.floor().read_text().split()[0], '2')
@@ -1447,9 +1447,9 @@ class Snapshot(Signatures):
         self.assertEqual(code, 1)
         self.assertIn('the pointer was moved back', err)
         # and the old spec still cannot be applied over it, with or without the pointer, the floor file, or both
-        (self.spec / 'fleet.yml').write_bytes(old_yml)
+        (self.spec / 'swarm.yml').write_bytes(old_yml)
         (self.spec / 'prompts/a.md').write_text(f'Review. {MARKER}\n')
-        (self.spec / 'fleet.sig').write_bytes(old_sig)
+        (self.spec / 'swarm.sig').write_bytes(old_sig)
         for remove in ('floor', 'current'):
             path = self.floor() if remove == 'floor' else self.applied() / 'current'
             path.unlink()
@@ -1458,7 +1458,7 @@ class Snapshot(Signatures):
                 self.assertIn('serial 1 is not above serial 2', err)
         # the floor comes from the floor file or from any kept snapshot that still verifies; without either it is lost
         self.apply(mutate(("        try:\n            serial = serial_of(load_verified_applied(settings, name))\n",
-                           "        try:\n            raise FleetError('skip')\n")))
+                           "        try:\n            raise SwarmError('skip')\n")))
 
     def test_status_names_a_pointer_at_another_spec_of_the_same_serial(self):
         self.sign()
@@ -1492,11 +1492,11 @@ class Snapshot(Signatures):
                 self.assertEqual(self.cli('status')[0], 0)
         mutant = mutate(("            data['errors'].append(pointer_missing(floor))", "            pass"))
         (self.applied() / 'current').unlink()
-        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
+        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', SWARM.ALLOWED_KEY_TYPES):
             self.assertEqual(self.cli('status', module=mutant)[0], 0)
         mutant = mutate(("        code, applied_note = 1, 'the active pointer is missing", "        _, applied_note = 1, 'the "
                          "active pointer is missing"))
-        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
+        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', SWARM.ALLOWED_KEY_TYPES):
             self.assertEqual(self.cli('plan', module=mutant)[0], 0)
 
     def test_a_failed_switch_leaves_no_snapshot_behind(self):
@@ -1504,15 +1504,15 @@ class Snapshot(Signatures):
         self.apply()
         first = self.snapshots()
         self.resign(2)
-        for module in (FLEET, mutate(("                if switched is False:  # else the rename landed",
+        for module in (SWARM, mutate(("                if switched is False:  # else the rename landed",
                                       "                if False:  # else the rename landed"))):
-            with self.subTest(mutant=module is not FLEET):
+            with self.subTest(mutant=module is not SWARM):
                 with mock.patch.object(module, 'switch_current', side_effect=OSError(28, 'No space left on device')):
                     _, err = self.apply(module, expect=1)
                 self.assertIn('No space left on device', err)
-                self.assertEqual(self.snapshots() == first, module is FLEET, self.snapshots())
+                self.assertEqual(self.snapshots() == first, module is SWARM, self.snapshots())
                 self.assertEqual(self.floor().read_text().split()[0], '1')
-                if module is FLEET:
+                if module is SWARM:
                     self.assertEqual([p.name for p in self.applied().iterdir() if p.name.startswith('.')], [])
                     self.assertEqual(self.cli('status')[0], 0)
                 else:  # what a crash between the rename and the switch leaves: reported, and the same spec recovers
@@ -1523,19 +1523,19 @@ class Snapshot(Signatures):
                     self.assertEqual(self.cli('status')[0], 0)
                     self.assertEqual(self.floor().read_text().split()[0], '2')
         # the pointer written but its folder sync failed: current names the new snapshot, which stays
-        real_switch = FLEET.switch_current
+        real_switch = SWARM.switch_current
 
         def switch_then_fail(applied, name):
             real_switch(applied, name)
             raise OSError(5, 'Input/output error')
         self.resign(3)
-        with mock.patch.object(FLEET, 'switch_current', side_effect=switch_then_fail):
+        with mock.patch.object(SWARM, 'switch_current', side_effect=switch_then_fail):
             self.apply(expect=1)
         self.assertTrue(self.current().is_dir())
         self.assertEqual(json.loads((self.current() / 'meta.json').read_text())['serial'], 3)
         # and current cannot be read back either: unknown, so the snapshot it may name stays
         switched = {'done': False}
-        real_read = FLEET.read_current
+        real_read = SWARM.read_current
 
         def switch_then_fail_unread(applied, name):
             real_switch(applied, name)
@@ -1544,11 +1544,11 @@ class Snapshot(Signatures):
 
         def read_after(settings):
             if switched['done']:
-                raise FLEET.FleetError('cannot read it back')
+                raise SWARM.SwarmError('cannot read it back')
             return real_read(settings)
         self.resign(4)
-        with mock.patch.object(FLEET, 'switch_current', side_effect=switch_then_fail_unread), \
-                mock.patch.object(FLEET, 'read_current', side_effect=read_after):
+        with mock.patch.object(SWARM, 'switch_current', side_effect=switch_then_fail_unread), \
+                mock.patch.object(SWARM, 'read_current', side_effect=read_after):
             self.apply(expect=1)
         self.assertTrue(self.current().is_dir())
         self.assertEqual(json.loads((self.current() / 'meta.json').read_text())['serial'], 4)
@@ -1569,8 +1569,8 @@ class Snapshot(Signatures):
         (self.tmp / 'away').mkdir(mode=0o700)
         self.applied().rename(self.tmp / 'away/applied')
         self.applied().symlink_to(self.tmp / 'away/applied')
-        with self.assertRaises(FLEET.FleetError):
-            FLEET.snapshot_names(self.settings)
+        with self.assertRaises(SWARM.SwarmError):
+            SWARM.snapshot_names(self.settings)
         code, out, _ = self.cli('status', '--json')
         self.assertEqual(code, 1)
         self.assertTrue(json.loads(out)['errors'])
@@ -1583,7 +1583,7 @@ class Snapshot(Signatures):
     def test_the_floor_file_is_read_strictly_and_raised_only(self):
         self.sign()
         self.apply()
-        digest = FLEET.load_spec(str(self.spec)).digest
+        digest = SWARM.load_spec(str(self.spec)).digest
         for text in ('garbage\n', '0 ' + digest + '\n', '1 ' + digest[:63] + '\n', '9' * 30 + ' ' + digest + '\n'):
             with self.subTest(text=text[:20]):
                 self.floor().write_text(text)
@@ -1611,13 +1611,13 @@ class Snapshot(Signatures):
         self.assertIn('serial 3 is not above serial 5', err)
         self.resign(6)
         self.apply()
-        self.assertEqual(self.floor().read_text(), '6 %s\n' % FLEET.load_spec(str(self.spec)).digest)
+        self.assertEqual(self.floor().read_text(), '6 %s\n' % SWARM.load_spec(str(self.spec)).digest)
         mutant = mutate(("    if old is None or serial > old[0]:\n", "    if True:\n"))
         self.floor().write_text('9 ' + 'f' * 64 + '\n')
         mutant.write_floor(self.settings, 6, digest)
         self.assertEqual(self.floor().read_text().split()[0], '6')
         self.floor().write_text('9 ' + 'f' * 64 + '\n')
-        FLEET.write_floor(self.settings, 6, digest)
+        SWARM.write_floor(self.settings, 6, digest)
         self.assertEqual(self.floor().read_text().split()[0], '9')
 
     def test_a_rotated_key_can_replace_a_snapshot_it_cannot_verify(self):
@@ -1654,33 +1654,33 @@ class Snapshot(Signatures):
             if 'sign' in argv:
                 raise AssertionError('ssh-keygen -Y sign ran')
             return real_run(argv, *a, **k)
-        with mock.patch.object(FLEET.subprocess, 'run', side_effect=no_sign):
+        with mock.patch.object(SWARM.subprocess, 'run', side_effect=no_sign):
             code, _, err = self.cli('sign', '--key', str(self.key))
         self.assertEqual(code, 1)
         self.assertIn('apply here would refuse this spec: serial 1 is not above serial 1', err)
         code, _, err = self.cli('plan')
         self.assertIn('warning: apply will refuse this spec: serial 1 is not above serial 1', err)
-        mutant = mutate("raise FleetError('apply here would refuse this spec")
-        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
+        mutant = mutate("raise SwarmError('apply here would refuse this spec")
+        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', SWARM.ALLOWED_KEY_TYPES):
             self.assertEqual(self.cli('sign', '--key', str(self.key), module=mutant)[0], 0)
         mutant = mutate(("        say('warning: apply will refuse this spec: %s' % why, sys.stderr)", "        pass"))
-        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
+        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', SWARM.ALLOWED_KEY_TYPES):
             self.assertNotIn('apply will refuse', self.cli('plan', module=mutant)[2])
 
     def test_a_snapshot_without_a_good_signature_fails_status_plan_and_results(self):
         self.sign()
         self.apply()
-        (self.current() / 'fleet.sig').unlink()
+        (self.current() / 'swarm.sig').unlink()
         code, out, _ = self.cli('status')
         self.assertEqual(code, 1)
         self.assertIn('it has no signature', out)
         mutant = mutate(("            if state != 'ok':\n", "            if state == 'bad':\n"))
-        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
+        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', SWARM.ALLOWED_KEY_TYPES):
             self.assertEqual(self.cli('status', module=mutant)[0], 0)
         # results refuses it; plan shows everything as new, never "no changes"
         code, _, err = self.cli('results', 'rev')
         self.assertEqual(code, 1)
-        self.assertIn('has no fleet.sig', err)
+        self.assertIn('has no swarm.sig', err)
         code, out, _ = self.cli('plan')
         self.assertEqual(code, 1)
         self.assertIn('applied snapshot unusable', out)
@@ -1692,7 +1692,7 @@ class Snapshot(Signatures):
                 ("            old_spec = load_current(settings, current)\n",
                  "            old_spec = load_applied(settings, current)\n", ('plan',))]:
             mutant = mutate((old, new))
-            with self.subTest(command=command), mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
+            with self.subTest(command=command), mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', SWARM.ALLOWED_KEY_TYPES):
                 code, out, _ = self.cli(*command, module=mutant)
                 self.assertEqual(code, 0)
                 if command == ('plan',):
@@ -1700,7 +1700,7 @@ class Snapshot(Signatures):
 
     def test_a_link_in_the_state_folder_is_refused(self):
         self.sign()
-        state = self.home / '.local/state/agent-fleet'
+        state = self.home / '.local/state/agent-swarm'
         state.parent.mkdir(parents=True, exist_ok=True)
         (self.tmp / 'elsewhere').mkdir()
         state.symlink_to(self.tmp / 'elsewhere')
@@ -1708,29 +1708,29 @@ class Snapshot(Signatures):
         self.assertIn('is not a folder (or is a symbolic link)', err)
         self.assertEqual(list((self.tmp / 'elsewhere').iterdir()), [])
         mutant = mutate(("        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)\n    except OSError as exc:\n"
-                         "        raise FleetError('%s is not a folder",
+                         "        raise SwarmError('%s is not a folder",
                          "        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)\n    except OSError as exc:\n"
-                         "        raise FleetError('%s is not a folder"),
+                         "        raise SwarmError('%s is not a folder"),
                         LINK_RULE)  # the snapshot read and the folders under it check it too
-        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
+        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', SWARM.ALLOWED_KEY_TYPES):
             code, out, err = self.cli('apply', module=mutant)
             self.assertEqual(code, 0, out + err)
 
     def test_the_switch_is_one_rename(self):
         applied = self.tmp / 'applied'
         applied.mkdir()
-        FLEET.switch_current(str(applied), 'a' * 64)
+        SWARM.switch_current(str(applied), 'a' * 64)
         # a failure while the new pointer is written leaves the old one whole
-        for module in (FLEET, mutate(("    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)\n"
+        for module in (SWARM, mutate(("    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)\n"
                                       "    try:\n        try:\n            os.write(fd, text",
                                       "    tmp = os.path.join(folder, name)\n"
                                       "    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)\n"
                                       "    try:\n        try:\n            os.write(fd, text"))):
-            with self.subTest(mutant=module is not FLEET):
+            with self.subTest(mutant=module is not SWARM):
                 with mock.patch.object(module.os, 'fsync', side_effect=OSError('disk full')):
                     with self.assertRaises(OSError):
                         module.switch_current(str(applied), 'b' * 64)
-                if module is FLEET:
+                if module is SWARM:
                     self.assertEqual((applied / 'current').read_text(), 'a' * 64 + '\n')
                 else:
                     current = applied / 'current'
@@ -1744,44 +1744,44 @@ class Snapshot(Signatures):
         for f in applied.iterdir():
             if f.name.startswith('.current-'):
                 f.unlink()
-        FLEET.switch_current(str(applied), 'a' * 64)
+        SWARM.switch_current(str(applied), 'a' * 64)
         thread = threading.Thread(target=reader)
         thread.start()
         for i in range(300):
-            FLEET.switch_current(str(applied), ('a' if i % 2 else 'b') * 64)
+            SWARM.switch_current(str(applied), ('a' if i % 2 else 'b') * 64)
         stop.set()
         thread.join()
         self.assertEqual(seen - {'a' * 64 + '\n', 'b' * 64 + '\n'}, set())
         self.assertEqual(sorted(p.name for p in applied.iterdir()), ['current'])
         # a failed switch leaves no temporary file behind
-        for module in (FLEET, mutate(("        if os.path.lexists(tmp):\n            os.unlink(tmp)\n        raise\n    dirfd",
+        for module in (SWARM, mutate(("        if os.path.lexists(tmp):\n            os.unlink(tmp)\n        raise\n    dirfd",
                                       "        raise\n    dirfd"))):
-            with self.subTest(cleanup=module is FLEET):
+            with self.subTest(cleanup=module is SWARM):
                 with mock.patch.object(module.os, 'replace', side_effect=OSError('busy')), self.assertRaises(OSError):
                     module.switch_current(str(applied), 'c' * 64)
                 left = [p.name for p in applied.iterdir() if p.name.startswith('.current-')]
-                self.assertEqual(left == [], module is FLEET, left)
+                self.assertEqual(left == [], module is SWARM, left)
                 for name in left:
                     (applied / name).unlink()
 
     def test_a_second_apply_waits_for_the_lock(self):
         self.sign()
-        state = self.home / '.local/state/agent-fleet'
+        state = self.home / '.local/state/agent-swarm'
         state.mkdir(parents=True)
         import fcntl
         fd = os.open(state / 'lock', os.O_WRONLY | os.O_CREAT, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX)
         try:
-            with mock.patch.object(FLEET, 'LOCK_WAIT', 0.3):
+            with mock.patch.object(SWARM, 'LOCK_WAIT', 0.3):
                 _, err = self.apply(expect=1)
-            self.assertIn('another agent-fleet apply holds', err)
+            self.assertIn('another agent-swarm apply holds', err)
         finally:
             os.close(fd)
         self.apply()
 
     def test_the_lock_must_be_a_plain_file(self):
         self.sign()
-        state = self.home / '.local/state/agent-fleet'
+        state = self.home / '.local/state/agent-swarm'
         state.mkdir(parents=True)
         os.mkfifo(state / 'lock')
         reader = os.open(state / 'lock', os.O_RDONLY | os.O_NONBLOCK)  # so opening it to write does not fail at once
@@ -1789,22 +1789,22 @@ class Snapshot(Signatures):
         _, err = self.apply(expect=1)
         self.assertIn('is not a plain file', err)
         mutant = mutate(("        if not stat.S_ISREG(os.fstat(self.fd).st_mode):\n", "        if False:\n"))
-        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
+        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', SWARM.ALLOWED_KEY_TYPES):
             self.assertEqual(self.cli('apply', module=mutant)[0], 0)
 
     def test_a_failed_signature_write_leaves_no_temporary_file(self):
-        for module in (FLEET, mutate(("        if os.path.lexists(tmp):\n            os.unlink(tmp)\n        raise\n    say('wrote",
+        for module in (SWARM, mutate(("        if os.path.lexists(tmp):\n            os.unlink(tmp)\n        raise\n    say('wrote",
                                       "        raise\n    say('wrote"))):
-            with self.subTest(cleanup=module is FLEET):
-                with mock.patch.object(module, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES), \
+            with self.subTest(cleanup=module is SWARM):
+                with mock.patch.object(module, 'ALLOWED_KEY_TYPES', SWARM.ALLOWED_KEY_TYPES), \
                         mock.patch.object(module.os, 'fsync', side_effect=OSError('disk full')):
                     code, _, err = self.cli('sign', '--key', str(self.key), module=module)
                 self.assertEqual(code, 1, err)
-                left = [p.name for p in self.spec.iterdir() if p.name.startswith('.fleet.sig.')]
-                self.assertEqual(left == [], module is FLEET, left)
+                left = [p.name for p in self.spec.iterdir() if p.name.startswith('.swarm.sig.')]
+                self.assertEqual(left == [], module is SWARM, left)
                 for name in left:
                     (self.spec / name).unlink()
-        self.assertFalse((self.spec / 'fleet.sig').exists())
+        self.assertFalse((self.spec / 'swarm.sig').exists())
 
     def test_plan_shows_changes_against_the_applied_snapshot(self):
         code, out, err = self.cli('plan')
@@ -1862,7 +1862,7 @@ class Snapshot(Signatures):
         self.assertEqual(self.cli('results', 'nobody')[0], 1)
         self.assertEqual(self.cli('results', '../x')[0], 1)
         mutant = mutate(("[0-9a-z]{7}([.-]|$)' % '|'.join(", "' % '|'.join("))
-        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
+        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', SWARM.ALLOWED_KEY_TYPES):
             self.assertIn('rev-daily-x-0abc123', self.cli('results', 'rev', module=mutant)[1])
         # a result removed between the listing and its lstat is skipped
         real_lstat = os.lstat
@@ -1871,7 +1871,7 @@ class Snapshot(Signatures):
             if str(path).endswith('0abc123.failed'):
                 raise FileNotFoundError(2, 'No such file or directory', str(path))
             return real_lstat(path, *a, **k)
-        with mock.patch.object(FLEET.os, 'lstat', side_effect=vanishing):
+        with mock.patch.object(SWARM.os, 'lstat', side_effect=vanishing):
             code, out, err = self.cli('results', 'rev')
         self.assertEqual(code, 0, err)
         self.assertEqual(len(out.splitlines()), len(mine) - 1)
@@ -1882,34 +1882,34 @@ class Snapshot(Signatures):
         (self.current() / 'meta.json').write_text(NESTED)
         code, out, err = self.cli('status', '--json')  # the real decoder
         self.assertEqual(code, 0, err)
-        with mock.patch.object(FLEET.json, 'loads', side_effect=recursing_loads):
+        with mock.patch.object(SWARM.json, 'loads', side_effect=recursing_loads):
             code, out, err = self.cli('status', '--json')
         self.assertEqual(code, 0, err)
         self.assertIsNone(REAL_LOADS(out)['applied_at'])
-        mutant = mutate(("            except (OSError, ValueError, RecursionError, FleetError):\n                pass",
-                         "            except (OSError, ValueError, FleetError):\n                pass"))
-        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES), \
-                mock.patch.object(FLEET.json, 'loads', side_effect=recursing_loads):
+        mutant = mutate(("            except (OSError, ValueError, RecursionError, SwarmError):\n                pass",
+                         "            except (OSError, ValueError, SwarmError):\n                pass"))
+        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', SWARM.ALLOWED_KEY_TYPES), \
+                mock.patch.object(SWARM.json, 'loads', side_effect=recursing_loads):
             with self.assertRaises(RecursionError):
                 self.cli('status', module=mutant)
 
     def test_the_posture_file_is_pinned_by_its_sha256(self):
-        shipped = (ROOT / 'roles/claude/files/agent-fleet-posture-draft-only.json').read_bytes()
-        self.assertEqual(FLEET.POSTURE_SHA256, hashlib.sha256(shipped).hexdigest())
+        shipped = (ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json').read_bytes()
+        self.assertEqual(SWARM.POSTURE_SHA256, hashlib.sha256(shipped).hexdigest())
         self.assertEqual(json.loads(self.cli('status', '--json')[1])['posture'], 'ok')
         self.posture.write_text(json.dumps({'permissions': {'deny': []}}))
         code, out, _ = self.cli('status')
         self.assertEqual(code, 1)
         self.assertIn('differs from the shipped one', out)
-        errors, _ = self.check(level=FLEET.HOST)
+        errors, _ = self.check(level=SWARM.HOST)
         self.assertTrue(any('differs from the shipped one' in e for e in errors), errors)
-        self.assertFalse(any('differs' in e for e in self.check(mutate("report.error('posture', why)"), FLEET.HOST)[0]))
+        self.assertFalse(any('differs' in e for e in self.check(mutate("report.error('posture', why)"), SWARM.HOST)[0]))
         # no draft-only agent: validate does not need the file
         self.agent()['posture'] = 'normal'
-        self.assertFalse(any('differs' in e for e in self.check(level=FLEET.HOST, data=self.data)[0]))
+        self.assertFalse(any('differs' in e for e in self.check(level=SWARM.HOST, data=self.data)[0]))
 
     def test_the_posture_denies_git_push_forms_and_not_other_commands_that_say_push(self):
-        deny = json.loads((ROOT / 'roles/claude/files/agent-fleet-posture-draft-only.json').read_text())['permissions']['deny']
+        deny = json.loads((ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json').read_text())['permissions']['deny']
 
         def denied(command):  # Claude Code's Bash rules: "prefix:*" is a prefix, otherwise * matches any text
             for rule in deny:
@@ -1937,8 +1937,8 @@ class Snapshot(Signatures):
 
     def test_settings_are_checked(self):
         for change, expected in [({'roots': []}, 'roots must be'), ({'roots': ['/']}, 'roots must be'),
-                                 ({'spec_dir': 'rel'}, 'must be an absolute path'), ({'fleet_slots': '2'}, 'fleet_slots'),
-                                 ({'fleet_slots': True}, 'fleet_slots'), ({'fleet_slots': -1}, 'must not be negative'),
+                                 ({'spec_dir': 'rel'}, 'must be an absolute path'), ({'swarm_slots': '2'}, 'swarm_slots'),
+                                 ({'swarm_slots': True}, 'swarm_slots'), ({'swarm_slots': -1}, 'must not be negative'),
                                  ({'posture_draft_only': None}, 'posture_draft_only is missing'),
                                  ({'posture_draft_only': 'rel.json'}, 'posture_draft_only must be an absolute path')]:
             with self.subTest(change=change):
@@ -1948,20 +1948,20 @@ class Snapshot(Signatures):
                 self.assertIn(expected, err)
         for text, expected in [('[]', 'is not a JSON object'), ('"x"', 'is not a JSON object'),
                                (NESTED, 'cannot read the settings')]:
-            with self.subTest(text=text[:10]), mock.patch.object(FLEET.json, 'loads', side_effect=recursing_loads):
+            with self.subTest(text=text[:10]), mock.patch.object(SWARM.json, 'loads', side_effect=recursing_loads):
                 self.config.write_text(text)
                 code, _, err = self.cli('status')
                 self.assertEqual(code, 1)
                 self.assertIn(expected, err)
         self.assertEqual(self.cli('status')[0], 1)  # the real decoder: refused either way, never a crash
-        mutant = mutate(("    except (OSError, ValueError, RecursionError, FleetError) as exc:\n        raise FleetError('cannot read the settings",
-                         "    except (OSError, ValueError, FleetError) as exc:\n        raise FleetError('cannot read the settings"))
-        with mock.patch.object(FLEET.json, 'loads', side_effect=recursing_loads):
+        mutant = mutate(("    except (OSError, ValueError, RecursionError, SwarmError) as exc:\n        raise SwarmError('cannot read the settings",
+                         "    except (OSError, ValueError, SwarmError) as exc:\n        raise SwarmError('cannot read the settings"))
+        with mock.patch.object(SWARM.json, 'loads', side_effect=recursing_loads):
             self.assertIn('crashed', self.crash_or(mutant))
-        mutant = mutate("raise FleetError('settings %s is not a JSON object")
+        mutant = mutate("raise SwarmError('settings %s is not a JSON object")
         self.config.write_text('[]')
         self.assertIn('crashed', self.crash_or(mutant))
-        # settings others can write could point the fleet anywhere
+        # settings others can write could point the swarm anywhere
         self.save_settings()
         self.config.chmod(0o666)
         self.assertIn('is writable by group or others', self.cli('status')[2])
@@ -1977,8 +1977,8 @@ class Snapshot(Signatures):
             return 'crashed: %r' % exc
 
     def test_config_is_refused_when_the_installed_settings_sit_beside_the_script(self):
-        self.assertTrue(FLEET.CONFIG.endswith('/roles/claude/files/settings.json'), FLEET.CONFIG)
-        with mock.patch.object(FLEET, 'CONFIG', str(self.config)):
+        self.assertTrue(SWARM.CONFIG.endswith('/roles/claude/files/settings.json'), SWARM.CONFIG)
+        with mock.patch.object(SWARM, 'CONFIG', str(self.config)):
             code, _, err = self.cli('status')
         self.assertEqual(code, 2)
         self.assertIn('--config is for tests', err)
@@ -1986,14 +1986,14 @@ class Snapshot(Signatures):
         with mock.patch.object(mutant, 'CONFIG', str(self.config)):
             self.assertEqual(self.cli('status', module=mutant)[0], 0)
         # with no --config the settings beside the script are read
-        with mock.patch.object(FLEET, 'CONFIG', str(self.config)):
-            self.assertEqual(run_cli(FLEET, ['status'], self.env)[0], 0)
+        with mock.patch.object(SWARM, 'CONFIG', str(self.config)):
+            self.assertEqual(run_cli(SWARM, ['status'], self.env)[0], 0)
 
 
 # ---- the real agent-start check ---------------------------------------------------------------------------------------
 
-class RealAgentStart(FleetBase):
-    """validate against the rendered agent-start with stub harnesses: its check is what the fleet relies on."""
+class RealAgentStart(SwarmBase):
+    """validate against the rendered agent-start with stub harnesses: its check is what the swarm relies on."""
 
     @classmethod
     def setUpClass(cls):
@@ -2003,7 +2003,7 @@ class RealAgentStart(FleetBase):
             'src': str(ROOT / 'roles/claude/templates/agent-start.j2'), 'dest': str(cls.out / 'agent-start'),
             'mode': '0755'}}], {
             'claude_personal2_instance_enabled': True, 'codex_personal2_enabled': True,
-            'antigravity_personal2_enabled': True, 'agent_start_fleet_slots': 2, 'agent_start_max_sessions': 4,
+            'antigravity_personal2_enabled': True, 'agent_start_swarm_slots': 2, 'agent_start_max_sessions': 4,
             'claude_default_config_dir': str(cls.homes / 'claude'), 'claude_work_config_dir': str(cls.homes / 'claude-work'),
             'claude_runtime_config_dir': str(cls.homes / 'runtime'), 'codex_work_config_dir': str(cls.homes / 'codex'),
             'codex_personal_config_dir': str(cls.homes / 'codex-personal'),
@@ -2048,7 +2048,7 @@ class RealAgentStart(FleetBase):
         (facts / 'machine.json').write_text(json.dumps({'profile': profile, 'work_orgs': []}) + '\n')
 
     def test_a_valid_agent_passes_the_real_check(self):
-        errors, warnings = self.check(level=FLEET.HOST)
+        errors, warnings = self.check(level=SWARM.HOST)
         self.assertEqual(errors, [])
         self.assertTrue(any('folder trust is unknown' in w for w in warnings), warnings)
 
@@ -2057,21 +2057,21 @@ class RealAgentStart(FleetBase):
         self.agent().update(pair='claude/personal2', person='partner', dir='~/src/partner/notes')
         self.write_spec()
         self.machine('work')
-        errors, _ = self.check(level=FLEET.HOST)
+        errors, _ = self.check(level=SWARM.HOST)
         self.assertTrue(any('agent-start check refused' in e and REFUSED_PARTNER in e for e in errors), errors)
         # where delegate says the folder holds work data, a personal agent is refused
         self.machine('personal')
         self.agent().update(pair='claude/personal', person='owner', dir='~/src/proj')
         self.write_spec()
         self.env['DELEGATE_SAYS'] = 'work'
-        errors, _ = self.check(level=FLEET.HOST)
+        errors, _ = self.check(level=SWARM.HOST)
         self.assertTrue(any('agent-start check refused' in e and REFUSED_WORK_DATA in e for e in errors), errors)
 
     def test_the_shipped_posture_file_passes_the_real_check(self):
-        self.check(level=FLEET.HOST)
-        self.assertEqual(self.check(level=FLEET.HOST)[0], [])
+        self.check(level=SWARM.HOST)
+        self.assertEqual(self.check(level=SWARM.HOST)[0], [])
         self.posture.chmod(0o666)
-        errors, _ = self.check(level=FLEET.HOST)
+        errors, _ = self.check(level=SWARM.HOST)
         self.assertTrue(any('--settings' in e and 'writable by group or others' in e for e in errors), errors)
 
 
@@ -2089,35 +2089,35 @@ class Role(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.out, ignore_errors=True)
 
-    GOOD = {'agent_fleet_enabled': True, 'agent_fleet_dir': '~/.config/laptop-setup/fleet', 'agent_fleet_roots': ['~/src'],
-            'agent_fleet_machine': 'example-laptop',
-            'agent_fleet_allowed_signers': [f'sk-ssh-ed25519@openssh.com {SK_KEY} owner@example']}
+    GOOD = {'agent_swarm_enabled': True, 'agent_swarm_dir': '~/.config/laptop-setup/swarm', 'agent_swarm_roots': ['~/src'],
+            'agent_swarm_machine': 'example-laptop',
+            'agent_swarm_allowed_signers': [f'sk-ssh-ed25519@openssh.com {SK_KEY} owner@example']}
     BAD = [
-        ('dir root', {'agent_fleet_dir': '/'}, ["agent_fleet_dir is string and", "_fleet_dir not in ['', '/'"]),
-        ('dir home', {'agent_fleet_dir': '~'}, ["agent_fleet_dir is string and", "_fleet_dir not in ['', '/'"]),
-        ('dir home absolute', {'agent_fleet_dir': str(Path.home())}, "_fleet_dir not in ['', '/'"),
-        ('dir home absolute slash', {'agent_fleet_dir': str(Path.home()) + '/'}, "_fleet_dir not in ['', '/'"),
-        ('dir relative', {'agent_fleet_dir': 'fleet'}, "agent_fleet_dir is string and"),
-        ('dir dotdot', {'agent_fleet_dir': '~/a/../b'}, "'/../' not in"),
-        ('dir double slash', {'agent_fleet_dir': '/a//b'}, "'/../' not in"),
-        ('roots string', {'agent_fleet_roots': '~/src'}, ['agent_fleet_roots is sequence', "agent_fleet_roots | reject('match'",
-                                                         "_fleet_roots | select('in'"]),
-        ('roots empty', {'agent_fleet_roots': []}, 'agent_fleet_roots is sequence'),
-        ('roots slash', {'agent_fleet_roots': ['/']}, "_fleet_roots | select('in'"),
-        ('roots home', {'agent_fleet_roots': ['~/']}, "_fleet_roots | select('in'"),
-        ('roots relative', {'agent_fleet_roots': ['src']}, "agent_fleet_roots | reject('match'"),
-        ('roots dotdot', {'agent_fleet_roots': ['~/src/..']}, "agent_fleet_roots | select('search'"),
-        ('roots not strings', {'agent_fleet_roots': [['~/src']]},
-         ["agent_fleet_roots | reject('string')", "agent_fleet_roots | reject('match'", "agent_fleet_roots | select('search'"]),
-        ('machine', {'agent_fleet_machine': 'my_laptop'}, 'agent_fleet_machine is string'),
-        ('signer software key', {'agent_fleet_allowed_signers': [f'ssh-ed25519 {SK_KEY}']}, "reject('match', _fleet_signer_re)"),
-        ('signer option', {'agent_fleet_allowed_signers': [f'no-touch-required sk-ssh-ed25519@openssh.com {SK_KEY}']},
-         "reject('match', _fleet_signer_re)"),
-        ('signer newline', {'agent_fleet_allowed_signers': [f'sk-ssh-ed25519@openssh.com {SK_KEY} a\nagent-fleet x']},
-         "reject('match', _fleet_signer_re)"),
-        ('signers string', {'agent_fleet_allowed_signers': f'sk-ssh-ed25519@openssh.com {SK_KEY}'},
-         ['agent_fleet_allowed_signers is sequence', "reject('match', _fleet_signer_re)"]),
-        ('enabled', {'agent_fleet_enabled': 'maybe'}, 'agent_fleet_enabled | string'),
+        ('dir root', {'agent_swarm_dir': '/'}, ["agent_swarm_dir is string and", "_swarm_dir not in ['', '/'"]),
+        ('dir home', {'agent_swarm_dir': '~'}, ["agent_swarm_dir is string and", "_swarm_dir not in ['', '/'"]),
+        ('dir home absolute', {'agent_swarm_dir': str(Path.home())}, "_swarm_dir not in ['', '/'"),
+        ('dir home absolute slash', {'agent_swarm_dir': str(Path.home()) + '/'}, "_swarm_dir not in ['', '/'"),
+        ('dir relative', {'agent_swarm_dir': 'swarm'}, "agent_swarm_dir is string and"),
+        ('dir dotdot', {'agent_swarm_dir': '~/a/../b'}, "'/../' not in"),
+        ('dir double slash', {'agent_swarm_dir': '/a//b'}, "'/../' not in"),
+        ('roots string', {'agent_swarm_roots': '~/src'}, ['agent_swarm_roots is sequence', "agent_swarm_roots | reject('match'",
+                                                         "_swarm_roots | select('in'"]),
+        ('roots empty', {'agent_swarm_roots': []}, 'agent_swarm_roots is sequence'),
+        ('roots slash', {'agent_swarm_roots': ['/']}, "_swarm_roots | select('in'"),
+        ('roots home', {'agent_swarm_roots': ['~/']}, "_swarm_roots | select('in'"),
+        ('roots relative', {'agent_swarm_roots': ['src']}, "agent_swarm_roots | reject('match'"),
+        ('roots dotdot', {'agent_swarm_roots': ['~/src/..']}, "agent_swarm_roots | select('search'"),
+        ('roots not strings', {'agent_swarm_roots': [['~/src']]},
+         ["agent_swarm_roots | reject('string')", "agent_swarm_roots | reject('match'", "agent_swarm_roots | select('search'"]),
+        ('machine', {'agent_swarm_machine': 'my_laptop'}, 'agent_swarm_machine is string'),
+        ('signer software key', {'agent_swarm_allowed_signers': [f'ssh-ed25519 {SK_KEY}']}, "reject('match', _swarm_signer_re)"),
+        ('signer option', {'agent_swarm_allowed_signers': [f'no-touch-required sk-ssh-ed25519@openssh.com {SK_KEY}']},
+         "reject('match', _swarm_signer_re)"),
+        ('signer newline', {'agent_swarm_allowed_signers': [f'sk-ssh-ed25519@openssh.com {SK_KEY} a\nagent-swarm x']},
+         "reject('match', _swarm_signer_re)"),
+        ('signers string', {'agent_swarm_allowed_signers': f'sk-ssh-ed25519@openssh.com {SK_KEY}'},
+         ['agent_swarm_allowed_signers is sequence', "reject('match', _swarm_signer_re)"]),
+        ('enabled', {'agent_swarm_enabled': 'maybe'}, 'agent_swarm_enabled | string'),
     ]
 
     def guard(self, drop=None):
@@ -2161,17 +2161,17 @@ class Role(unittest.TestCase):
         dest.mkdir()
         tasks = copy.deepcopy(self.tasks)
         names = [t.get('name', '') for t in tasks]
-        stat_task, link_assert = tasks[names.index('Check agent-fleet\'s folders for symbolic links')], \
-            tasks[names.index('Assert agent-fleet\'s folders are not symbolic links')]
-        block = tasks[names.index('Agent-fleet files')]['block']
-        written = [t for t in block if t['name'] in ("Write agent-fleet's allowed signers", "Write agent-fleet's settings")]
-        deployed = [t for t in block if t['name'] == "Deploy agent-fleet's script and the example spec"][0]
-        self.assertIn({'src': 'agent-fleet-posture-draft-only.json', 'dest': 'posture-draft-only.json', 'mode': '0600'},
+        stat_task, link_assert = tasks[names.index('Check agent-swarm\'s folders for symbolic links')], \
+            tasks[names.index('Assert agent-swarm\'s folders are not symbolic links')]
+        block = tasks[names.index('Agent-swarm files')]['block']
+        written = [t for t in block if t['name'] in ("Write agent-swarm's allowed signers", "Write agent-swarm's settings")]
+        deployed = [t for t in block if t['name'] == "Deploy agent-swarm's script and the example spec"][0]
+        self.assertIn({'src': 'agent-swarm-posture-draft-only.json', 'dest': 'posture-draft-only.json', 'mode': '0600'},
                       deployed['loop'])
         for t in written:
             t['ansible.builtin.copy']['dest'] = str(dest / Path(t['ansible.builtin.copy']['dest'].split('/')[-1]))
-        good = dict(self.GOOD, agent_fleet_dir=str(target), agent_fleet_roots=[str(target), '~/src'])
-        refused = dict(good, agent_fleet_dir=str(link))
+        good = dict(self.GOOD, agent_swarm_dir=str(target), agent_swarm_roots=[str(target), '~/src'])
+        refused = dict(good, agent_swarm_dir=str(link))
         steps = [tasks[0], tasks[1], stat_task, link_assert, *written]
         book = [{'name': 'links', 'block': [dict(t, vars=dict(t.get('vars', {}), **refused)) for t in steps[:4]] +
                  [{'ansible.builtin.copy': {'content': 'no', 'dest': str(self.out / 'link-passed'), 'mode': '0600'}}],
@@ -2179,24 +2179,74 @@ class Role(unittest.TestCase):
                 {'name': 'links mutant', 'block': [dict(t, vars=dict(t.get('vars', {}), **refused)) for t in steps[:3]] +
                  [{'ansible.builtin.copy': {'content': 'yes', 'dest': str(self.out / 'mutant-passed'), 'mode': '0600'}}],
                  'rescue': [{'ansible.builtin.meta': 'clear_host_errors'}]},
-                *[dict(t, vars=dict(t.get('vars', {}), **good, agent_start_fleet_slots=2)) for t in steps]]
+                *[dict(t, vars=dict(t.get('vars', {}), **good, agent_start_swarm_slots=2)) for t in steps]]
         result = play(self.out, book)
         self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-3000:])
         self.assertFalse((self.out / 'link-passed').exists())
         self.assertTrue((self.out / 'mutant-passed').exists())
-        settings = FLEET.load_settings(str(dest / 'settings.json'))
-        self.assertEqual(settings['fleet_slots'], 2)
+        settings = SWARM.load_settings(str(dest / 'settings.json'))
+        self.assertEqual(settings['swarm_slots'], 2)
         self.assertEqual(settings['machine'], 'example-laptop')
         self.assertEqual(settings['spec_dir'], str(target))
         self.assertEqual(settings['home'], os.path.realpath(pwd.getpwuid(os.geteuid()).pw_dir))
-        self.assertTrue(settings['posture_draft_only'].endswith('/.local/libexec/agent-fleet/posture-draft-only.json'))
+        self.assertTrue(settings['posture_draft_only'].endswith('/.local/libexec/agent-swarm/posture-draft-only.json'))
         self.assertTrue(settings['roots'][1].startswith('/') and settings['roots'][1].endswith('/src'), settings['roots'])
         self.assertEqual(stat.S_IMODE((dest / 'settings.json').stat().st_mode), 0o600)
-        with mock.patch.object(FLEET, 'ALLOWED_KEY_TYPES', ('sk-ssh-ed25519@openssh.com',)):
-            self.assertEqual(FLEET.allowed_signers_lines(str(dest / 'allowed_signers')),
-                             [f'agent-fleet namespaces="agent-fleet" sk-ssh-ed25519@openssh.com {SK_KEY} owner@example'])
+        with mock.patch.object(SWARM, 'ALLOWED_KEY_TYPES', ('sk-ssh-ed25519@openssh.com',)):
+            self.assertEqual(SWARM.allowed_signers_lines(str(dest / 'allowed_signers')),
+                             [f'agent-swarm namespaces="agent-swarm" sk-ssh-ed25519@openssh.com {SK_KEY} owner@example'])
 
-    def test_a_linked_parent_folder_and_too_many_fleet_slots_are_refused(self):
+    def test_the_agent_fleet_alias_says_the_new_name_runs_the_tool_and_goes_with_it(self):
+        home = self.out / 'alias-home'
+        (home / '.local/bin').mkdir(parents=True)
+        stub = home / '.local/bin/agent-swarm'
+        stub.write_text('#!/bin/sh\nprintf "swarm:%s\\n" "$*"\n')
+        stub.chmod(0o700)
+        tasks = copy.deepcopy(self.tasks)
+        block = [t for t in tasks if t.get('name') == 'Agent-swarm files'][0]['block']
+        alias = [t for t in block if t['name'] == 'Deploy the agent-fleet alias'][0]
+        self.assertTrue(alias['ansible.builtin.copy']['dest'].endswith('/.local/bin/agent-fleet'))
+        alias['vars'] = {'ansible_facts': {'user_dir': str(home)}}
+        alias['ansible.builtin.copy']['dest'] = str(home / '.local/bin/agent-fleet')
+        result = play(self.out, [alias])
+        self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
+        shim = home / '.local/bin/agent-fleet'
+        self.assertEqual(stat.S_IMODE(shim.stat().st_mode), 0o755)
+        run = subprocess.run([str(shim), 'status', '--x'], capture_output=True, text=True)
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, 'swarm:status --x\n', 'agent-fleet is now agent-swarm\n'))
+        removed = [t for t in tasks if t.get('name') == 'Remove agent-swarm when it is off'][0]
+        self.assertIn("{{ ansible_facts['user_dir'] }}/.local/bin/agent-fleet", removed['ansible.builtin.file']['loop']
+                      if 'loop' in removed['ansible.builtin.file'] else removed['loop'])
+
+    def test_the_old_agent_fleet_settings_are_read_when_the_swarm_ones_are_not_set(self):
+        names = ['agent_swarm_enabled', 'agent_swarm_dir', 'agent_swarm_roots', 'agent_swarm_machine',
+                 'agent_swarm_allowed_signers', 'agent_start_swarm_slots']
+        check = [{'ansible.builtin.include_vars': {'file': str(ROOT / 'roles/claude/defaults/main.yml')}},
+                 {'ansible.builtin.copy': {'content': "{{ {%s} | to_json }}" % ', '.join(f"'{n}': {n}" for n in names),
+                                           'dest': str(self.out / 'resolved.json'), 'mode': '0600'}}]
+        old = {'agent_fleet_enabled': True, 'agent_fleet_dir': '~/old-spec', 'agent_fleet_roots': ['~/old'],
+               'agent_fleet_machine': 'old-box', 'agent_fleet_allowed_signers': ['sk-key'], 'agent_start_fleet_slots': 2}
+        result = play(self.out, check, extra=old)
+        self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
+        self.assertEqual(json.loads((self.out / 'resolved.json').read_text()),
+                         {'agent_swarm_enabled': True, 'agent_swarm_dir': '~/old-spec', 'agent_swarm_roots': ['~/old'],
+                          'agent_swarm_machine': 'old-box', 'agent_swarm_allowed_signers': ['sk-key'],
+                          'agent_start_swarm_slots': 2})
+        (self.out / 'resolved.json').unlink()
+        # the new names win, and with neither set the defaults are the new ones
+        both = dict(old, agent_swarm_dir='~/new-spec', agent_swarm_enabled=False)
+        self.assertEqual(play(self.out, check, extra=both).returncode, 0)
+        resolved = json.loads((self.out / 'resolved.json').read_text())
+        self.assertEqual((resolved['agent_swarm_dir'], resolved['agent_swarm_enabled'], resolved['agent_swarm_machine']),
+                         ('~/new-spec', False, 'old-box'))
+        (self.out / 'resolved.json').unlink()
+        self.assertEqual(play(self.out, check).returncode, 0)
+        resolved = json.loads((self.out / 'resolved.json').read_text())
+        self.assertEqual((resolved['agent_swarm_enabled'], resolved['agent_start_swarm_slots'], resolved['agent_swarm_roots']),
+                         (False, 0, [str(Path(pwd.getpwuid(os.geteuid()).pw_dir)) + '/src']))
+        self.assertTrue(resolved['agent_swarm_dir'].endswith('/.config/laptop-setup/swarm'))
+
+    def test_a_linked_parent_folder_and_too_many_swarm_slots_are_refused(self):
         target = self.out / 'parent-real'
         (target / 'spec').mkdir(parents=True)
         link = self.out / 'parent-link'
@@ -2207,23 +2257,23 @@ class Role(unittest.TestCase):
         (linked_local / '.local').symlink_to(target)
         tasks = copy.deepcopy(self.tasks)
         names = [t.get('name', '') for t in tasks]
-        realpath = tasks[names.index("Assert agent-fleet's folders are reached without symbolic links")]
-        slots = tasks[names.index('Assert agent_start_fleet_slots fits under the session cap')]
-        cases = [('linked parent', realpath, {'agent_fleet_dir': str(link / 'spec')}, False),
+        realpath = tasks[names.index("Assert agent-swarm's folders are reached without symbolic links")]
+        slots = tasks[names.index('Assert agent_start_swarm_slots fits under the session cap')]
+        cases = [('linked parent', realpath, {'agent_swarm_dir': str(link / 'spec')}, False),
                  # a home reached through a link (Silverblue /home, macOS /var) is fine: ~ and the state folder are
                  # named by its real path
-                 ('linked home', realpath, {'ansible_facts': {'user_dir': str(link)}, 'agent_fleet_dir': '~/spec',
-                                            'agent_fleet_roots': ['~/spec']}, True),
+                 ('linked home', realpath, {'ansible_facts': {'user_dir': str(link)}, 'agent_swarm_dir': '~/spec',
+                                            'agent_swarm_roots': ['~/spec']}, True),
                  ('linked state parent', realpath, {'ansible_facts': {'user_dir': str(linked_local)},
-                                                    'agent_fleet_dir': str(target / 'spec')}, False),
-                 ('real home', realpath, {'ansible_facts': {'user_dir': str(target)}, 'agent_fleet_dir': '~/spec',
-                                          'agent_fleet_roots': ['~/spec']}, True),
-                 ('linked parent root', realpath, {'agent_fleet_roots': [str(link)]}, False),
-                 ('real path', realpath, {'agent_fleet_dir': str(target / 'spec')}, True),
-                 ('slots at the cap', slots, {'agent_start_fleet_slots': 4, 'agent_start_max_sessions': 4}, False),
-                 ('slots negative', slots, {'agent_start_fleet_slots': -1, 'agent_start_max_sessions': 4}, False),
-                 ('slots text', slots, {'agent_start_fleet_slots': 'two', 'agent_start_max_sessions': 4}, False),
-                 ('slots fit', slots, {'agent_start_fleet_slots': 3, 'agent_start_max_sessions': 4}, True)]
+                                                    'agent_swarm_dir': str(target / 'spec')}, False),
+                 ('real home', realpath, {'ansible_facts': {'user_dir': str(target)}, 'agent_swarm_dir': '~/spec',
+                                          'agent_swarm_roots': ['~/spec']}, True),
+                 ('linked parent root', realpath, {'agent_swarm_roots': [str(link)]}, False),
+                 ('real path', realpath, {'agent_swarm_dir': str(target / 'spec')}, True),
+                 ('slots at the cap', slots, {'agent_start_swarm_slots': 4, 'agent_start_max_sessions': 4}, False),
+                 ('slots negative', slots, {'agent_start_swarm_slots': -1, 'agent_start_max_sessions': 4}, False),
+                 ('slots text', slots, {'agent_start_swarm_slots': 'two', 'agent_start_max_sessions': 4}, False),
+                 ('slots fit', slots, {'agent_start_swarm_slots': 3, 'agent_start_max_sessions': 4}, True)]
         book = []
         for i, (case, task, change, _) in enumerate(cases):
             values = {**self.GOOD, **change}
@@ -2239,7 +2289,7 @@ class Role(unittest.TestCase):
                 self.assertEqual((self.out / f'passed-{i}').exists(), passes)
 
     def test_the_shipped_posture_file_is_the_documented_sample(self):
-        shipped = json.loads((ROOT / 'roles/claude/files/agent-fleet-posture-draft-only.json').read_text())
+        shipped = json.loads((ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json').read_text())
         doc = (ROOT / 'docs/agent-start.md').read_text()
         block = doc.split('A sample for a reviewer that may read and comment locally', 1)[1].split('```json\n', 1)[1]
         self.assertEqual(shipped, json.loads(block.split('```', 1)[0]))
@@ -2248,13 +2298,13 @@ class Role(unittest.TestCase):
 
     def test_the_wrapper_renders_and_passes_shellcheck(self):
         result = play(self.out, [{'ansible.builtin.template': {
-            'src': str(ROOT / 'roles/claude/templates/agent-fleet.j2'), 'dest': str(self.out / 'agent-fleet'), 'mode': '0755'}}])
+            'src': str(ROOT / 'roles/claude/templates/agent-swarm.j2'), 'dest': str(self.out / 'agent-swarm'), 'mode': '0755'}}])
         self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
-        text = (self.out / 'agent-fleet').read_text()
-        self.assertIn('exec "$PY" -I "$LIBEXEC/agent-fleet.py" "$@"', text)
+        text = (self.out / 'agent-swarm').read_text()
+        self.assertIn('exec "$PY" -I "$LIBEXEC/agent-swarm.py" "$@"', text)
         self.assertNotIn('--config', text)
         if shutil.which('shellcheck'):
-            check = subprocess.run(['shellcheck', '-s', 'bash', str(self.out / 'agent-fleet')], capture_output=True, text=True)
+            check = subprocess.run(['shellcheck', '-s', 'bash', str(self.out / 'agent-swarm')], capture_output=True, text=True)
             self.assertEqual(check.returncode, 0, check.stdout)
 
     def test_the_script_runs_on_its_own_and_reports_usage(self):

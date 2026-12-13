@@ -783,25 +783,25 @@ esac
         self.assertEqual(stop.returncode, 0, stop.stderr)
         self.assertNotIn(s, self.manager('list').stdout)
 
-    def test_reap_through_the_manager_skips_a_session_the_fleet_started(self):
+    def test_reap_through_the_manager_skips_a_session_the_swarm_started(self):
         src = self.repo()
-        for name, extra in (('plain', []), ('fleet', ['--via', 'fleet'])):
+        for name, extra in (('plain', []), ('swarm', ['--via', 'swarm'])):
             result = self.run_script('agent-start', 'run', '--pair', 'claude/personal', '--group', 'work', '--dir', str(src),
                                      '--name', name, '--prompt-file', str(self.prompt), *extra)
             self.assertEqual(result.returncode, 0, result.stderr)
-        plain, fleet = 'claude-personal-proj-plain', 'claude-personal-proj-fleet'
+        plain, swarm = 'claude-personal-proj-plain', 'claude-personal-proj-swarm'
         state = self.home / '.local/state/agent-start'
         subprocess.run([TMUX, '-S', str(state / 'tmux.sock'), 'kill-server'], capture_output=True)  # both have ended
         dry = self.manager('reap', '--dry-run')
         self.assertEqual(dry.returncode, 0, dry.stderr)
-        self.assertEqual(dry.stdout, f'skip {fleet} (via=fleet)\nwould reap {plain} (ended)\n')
+        self.assertEqual(dry.stdout, f'would reap {plain} (ended)\nskip {swarm} (via=swarm)\n')
         reaped = self.manager('reap', '--ended-only')
         self.assertEqual(reaped.returncode, 0, reaped.stderr)
         self.assertIn(f'reaping {plain} (ended)', reaped.stdout)
         self.assertFalse((state / plain).exists())
-        self.assertTrue((state / fleet).is_dir())
+        self.assertTrue((state / swarm).is_dir())
         self.assertEqual(self.manager('reap', '--older-than', '1s').stdout, '')
-        self.assertTrue((state / fleet).is_dir())
+        self.assertTrue((state / swarm).is_dir())
 
     # --- list: every Claude session on the machine, however it was started ---
 

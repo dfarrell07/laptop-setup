@@ -616,13 +616,13 @@
 - name: Agent-start, agent sessions started with a task (docs/agent-start.md)
   ansible.builtin.include_tasks: agent_start.yml
 
-# Its own chunk (agents_fleet), inside the claude role: make apply CHUNK=agents skips it
-- name: Agent-fleet, the owner's signed spec of this machine's agents (docs/agent-fleet.md)
+# Its own chunk (agents_swarm), inside the claude role: make apply CHUNK=agents skips it
+- name: Agent-swarm, the owner's signed spec of this machine's agents (docs/agent-swarm.md)
   ansible.builtin.include_tasks:
-    file: agent_fleet.yml
+    file: agent_swarm.yml
     apply:
-      tags: [agents_fleet]
-  tags: [agents_fleet]
+      tags: [agents_swarm]
+  tags: [agents_swarm]
 
 # Before agent-getty, which starts the pair: its home must be set up and past the first-run screens by then
 - name: Machine manager, the claude/manager pair's folder, wrapper and timers (docs/agent-manager.md)

@@ -425,17 +425,17 @@ open until you are done. To undo:
   3. `sudo sssctl config-check && sudo systemctl restart sssd`; `getent passwd $USER` must show the old shell.
   4. `sudo sss_cache -E`. Only now remove zsh if wanted.
 
-## agents_fleet
+## agents_swarm
 
-- **Why:** `agent-fleet` ([agent-fleet.md](agent-fleet.md)): validates, signs and snapshots the owner's spec of each machine's
-  agents. Off by default (`agent_fleet_enabled: false`); this phase starts and schedules nothing.
-- **Breaks if wrong:** nothing runs from it yet. A wrong `agent_fleet_allowed_signers` makes `agent-fleet apply` refuse
+- **Why:** `agent-swarm` ([agent-swarm.md](agent-swarm.md)): validates, signs and snapshots the owner's spec of each machine's
+  agents. Off by default (`agent_swarm_enabled: false`); this phase starts and schedules nothing.
+- **Breaks if wrong:** nothing runs from it yet. A wrong `agent_swarm_allowed_signers` makes `agent-swarm apply` refuse
   every spec (empty or wrong key) or accept a spec signed by that key; the role accepts only `sk-ssh-ed25519` touch keys.
-- **Verify:** `make verify CHUNK=agents_fleet` (`agent-fleet`: the wrapper runs and the shipped example passes
-  `validate --syntax-only`; PASS when off), then `agent-fleet status`.
-- **Undo:** set `agent_fleet_enabled: false` and apply the chunk again: it removes `~/.local/bin/agent-fleet` and
-  `~/.local/libexec/agent-fleet` (script, settings, allowed signers, example). The owner's spec folder (`agent_fleet_dir`)
-  and the applied snapshots in `~/.local/state/agent-fleet` stay; delete them by hand if wanted.
+- **Verify:** `make verify CHUNK=agents_swarm` (`agent-swarm`: the wrapper runs and the shipped example passes
+  `validate --syntax-only`; PASS when off), then `agent-swarm status`.
+- **Undo:** set `agent_swarm_enabled: false` and apply the chunk again: it removes `~/.local/bin/agent-swarm` and
+  `~/.local/libexec/agent-swarm` (script, settings, allowed signers, example). The owner's spec folder (`agent_swarm_dir`)
+  and the applied snapshots in `~/.local/state/agent-swarm` stay; delete them by hand if wanted.
 
 ## redhat
 

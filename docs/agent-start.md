@@ -11,8 +11,8 @@ agent-start check ARGS            # the same arguments as run: validates, prints
 agent-start list | status S | attach S | stop S | reap [--older-than 12h | --ended-only]
 ```
 
-`run` also takes `--via fleet`, which only the fleet reconciler passes ([Sessions the fleet owns](#sessions-the-fleet-owns),
-[Fleet slots](#fleet-slots)), `--add-dir D` (repeatable: [Extra folders](#extra-folders---add-dir)) and, for claude pairs,
+`run` also takes `--via swarm`, which only the swarm reconciler passes ([Sessions the swarm owns](#sessions-the-swarm-owns),
+[Swarm slots](#swarm-slots)), `--add-dir D` (repeatable: [Extra folders](#extra-folders---add-dir)) and, for claude pairs,
 `--settings FILE` ([Posture files](#posture-files---settings)).
 
 ## What a session gets
@@ -121,7 +121,7 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
   sends, payments, terms and signatures; never `dontAsk` or a bypass), `--group`
   equal to the profile's context (`agents_chrome_context`: `--group work` on a work machine;
   `--group auto` counts as what `delegate group` resolves it to), and not from agent-manager (`AGENT_START_CALLER`
-  set, or a manager session's recorded `via=manager`; a `--via fleet` session is not the manager). Refused where
+  set, or a manager session's recorded `via=manager`; a `--via swarm` session is not the manager). Refused where
   `chrome-agents --policy` says to ask first (`agents_chrome_ask_first`, true on personal machines by default). `run` and
   the session's launch both check this, except the caller variable, which only `run` sees. Every other Claude session,
   the manager's bypass sessions included, gets `--no-chrome`, so a home with `claudeInChromeDefaultEnabled: true` cannot load it either;
@@ -151,9 +151,9 @@ minutes, and ones idle longer than `--older-than` (default 12 h); `--ended-only`
 a finished session waiting for the owner's confirmation stays. Neither a result file nor an `exited` file ends a live
 session. With the machine manager on, a daily timer runs `reap --ended-only` ([agent-manager](agent-manager.md));
 otherwise nothing runs it on a timer. A tmux server that cannot be reached is an error, never "ended". `reap` in every
-form (`--dry-run`, `--ended-only`, `--older-than`, and the manager's passthrough) skips a session that is the fleet's
-([below](#sessions-the-fleet-owns)); `reap --dry-run` says `skip S (via=fleet)` for each, and `list` marks its pair
-`+fleet`.
+form (`--dry-run`, `--ended-only`, `--older-than`, and the manager's passthrough) skips a session that is the swarm's
+([below](#sessions-the-swarm-owns)); `reap --dry-run` says `skip S (via=swarm)` for each, and `list` marks its pair
+`+swarm`.
 
 ## `check`
 
@@ -187,35 +187,35 @@ With `--add-dir` on a claude pair the line also has `add_trust=` after `trust=`.
   the run lock, a name or title in use, and the refusals only a new worktree shows (a guessed group read again there, folder trust
   with nobody at a terminal). A later `run` can still fail on any of them (exit 4 for the cap).
 
-## Sessions the fleet owns
+## Sessions the swarm owns
 
-`run --via fleet` marks a session as one the fleet reconciler started. Only `fleet` is accepted (any other value,
+`run --via swarm` marks a session as one the swarm reconciler started. Only `swarm` is accepted, and `fleet` as its old name (any other value,
 including `manager`, is refused with exit 2), and not together with `--mode bypass`. The mark is written into the
 session's `meta` before the digest is made, so editing it later fails the digest and `_exec` refuses the state; the
-launch (`_launch`) also refuses any `via` other than empty, `manager` and `fleet`. `--via ''` is accepted and means no
+launch (`_launch`) also refuses any `via` other than empty, `manager` and `swarm`. `--via ''` is accepted and means no
 via. It changes three things only:
 
 - `reap` skips the session (all modes). Only `stop` (which works on it as on any session) or the reconciler ends it:
-  not the 12 h idle rule, not `--ended-only` or the daily timer, so a fleet session whose tmux has died keeps its state
+  not the 12 h idle rule, not `--ended-only` or the daily timer, so a swarm session whose tmux has died keeps its state
   directory and kept worktree until one of them runs, and a full cap can only be freed with `stop S`. Where this
-  shows: `reap --dry-run` prints `skip S (via=fleet)`, `list` writes `+fleet` after the pair, and the cap refusal (exit
-  4) names `stop`. A `via=fleet` line added to a session's `meta` by hand, with no digest redone, does not exempt it.
+  shows: `reap --dry-run` prints `skip S (via=swarm)`, `list` writes `+swarm` after the pair, and the cap refusal (exit
+  4) names `stop`. A `via=swarm` line added to a session's `meta` by hand, with no digest redone, does not exempt it.
 - It is not the manager's: it gets no worktree rule (`--no-worktree`, `--here` and a plain folder work as for any
   session) and counts as no manager in the `--chrome` rules, which apply as to any `claude/personal` session.
 - Everything else, including the umask, the environment and the cap, is as for any session.
 
-## Fleet slots
+## Swarm slots
 
-`agent_start_fleet_slots` (default `0`: no separate pool) carves slots OUT of `agent_start_max_sessions` for the fleet.
-With `S` slots and a cap of `M`, a session started with `--via fleet` counts against the `S` fleet slots and only
+`agent_start_swarm_slots` (default `0`: no separate pool) carves slots OUT of `agent_start_max_sessions` for the swarm.
+With `S` slots and a cap of `M`, a session started with `--via swarm` counts against the `S` swarm slots and only
 them, and every other session (interactive, the manager's, a getty's) counts against the other `M - S`, so neither
 kind starves the other. `S` must be below `M` (the playbook refuses otherwise), so other sessions always keep a slot.
-A full pool exits 4 and the message names it ("the fleet pool is full" or "the non-fleet pool is full") with the
-setting to change. With `0`, a fleet session counts against the one cap like any other and the message is the plain
-cap message. Only a session whose state still verifies (the digest, as for the reap exemption) counts as a fleet
-session: a `via=fleet` line added to `meta` by hand leaves it in the other pool. `check` cannot see the cap in either
-form (`unchecked=cap`), so a later `run` can still exit 4. The pools share the one cap: a fleet start is also refused
-("the machine's cap is full", exit 4) when `M` sessions run in all, even with a fleet slot free, as when the slots were
+A full pool exits 4 and the message names it ("the swarm pool is full" or "the non-swarm pool is full") with the
+setting to change. With `0`, a swarm session counts against the one cap like any other and the message is the plain
+cap message. Only a session whose state still verifies (the digest, as for the reap exemption) counts as a swarm
+session: a `via=swarm` line added to `meta` by hand leaves it in the other pool. `check` cannot see the cap in either
+form (`unchecked=cap`), so a later `run` can still exit 4. The pools share the one cap: a swarm start is also refused
+("the machine's cap is full", exit 4) when `M` sessions run in all, even with a swarm slot free, as when the slots were
 raised while the other pool was full.
 
 ## Extra folders: `--add-dir`
@@ -260,7 +260,7 @@ it, unless a person is at the terminal to answer. Codex and agy show no such que
 extra folder at once; codex could not be started to see, its usage limit was reached), so nothing is granted for them.
 
 agent-start's own state, which holds every session's results and prompts, is refused like any home, and no exception is
-made for the results folder: other sessions' results live there. A fleet session that needs a results folder of its own
+made for the results folder: other sessions' results live there. A swarm session that needs a results folder of its own
 gets a separate 0700 folder of the caller's, passed with `--add-dir`.
 
 ## Posture files: `--settings`
@@ -284,9 +284,9 @@ the copy's path and its sha256 in `meta` (`settings=`, `settings_sha=`, shown by
 On the `--no-worktree` path the pin comes before the folder's trust grant, so a refusal leaves no grant behind.
 Editing or deleting `FILE` afterwards changes nothing, and launch checks the copy again from that record (its path, its
 mode, the same rules and the sha256), so a copy edited after `run` is refused. agent-start deploys no posture file: the
-owner names one, and the `agents_fleet` chunk ships this sample as the fleet's `draft-only` posture.
+owner names one, and the `agents_swarm` chunk ships this sample as the swarm's `draft-only` posture.
 
-A sample for a reviewer that may read and comment locally but must not act on GitHub or push. Outside the fleet, copy it
+A sample for a reviewer that may read and comment locally but must not act on GitHub or push. Outside the swarm, copy it
 where you keep your own, `chmod 600` it and pass it with `--settings`.
 
 ```json
@@ -337,7 +337,7 @@ commands. The strong control is a read-only GitHub token for that session (a `GH
 
 `0` done. `1` refused or failed (the default for a refusal). `2` bad usage or a guardrail (an option, mode or `--via`
 that is not allowed, a bypass for a caller that is not the manager). `3` the harness is logged out or out of quota
-(`run` ended it, so a caller can use another pair). `4` the session cap is full (`agent_start_max_sessions`; with fleet
+(`run` ended it, so a caller can use another pair). `4` the session cap is full (`agent_start_max_sessions`; with swarm
 slots, the pool the session would count against). `5` the run
 lock stayed taken for the whole wait (`AGENT_START_LOCK_WAIT`, below). Callers that retry later can tell 4 and 5, which
 clear on their own, from 1.
@@ -360,7 +360,7 @@ clear on their own, from 1.
   again at launch from the recorded state: run it from a repository `delegate group` confirms, or use another pair.
 - **Requests:** a missing `--dir`; a `--dir` inside or holding an agent home (`~/.claude*`, `~/.codex*`, `~/.gemini*`,
   each pair's configured home), `~/.config/laptop-setup` or agent-start's state, so also `$HOME` itself; a name in use
-  (running, or not yet stopped); more than `agent_start_max_sessions` (default 4) running (with fleet slots, more than a pool allows),
+  (running, or not yet stopped); more than `agent_start_max_sessions` (default 4) running (with swarm slots, more than a pool allows),
   counted under a lock so parallel runs cannot pass it together (Linux: `flock`; elsewhere a symbolic link naming the holder's pid, broken
   when that process is gone, or after 2 s when it names none); and an unknown mode. A full cap exits 4. A command waits 300 s for that lock
   (`AGENT_START_LOCK_WAIT`, in seconds, default 300, and a smaller or non-numeric value is raised to 3 or falls back to the
@@ -386,8 +386,8 @@ and gives it the task, or a session there gets a cross-session message asking it
 the environment of the session and of the tmux server, the prompt's path through argv and the log, names, worktrees
 and trust, the cap under parallel runs, tampered state, list, status, stop and reap, and the Linux and macOS start
 paths; for `check`, that it leaves nothing behind and refuses exactly what `run` refuses (same stderr and exit code, over
-a table of refusals); for `--via fleet`, the sealed meta, the reap exemption and the bypass refusal; and the exit codes 4
-and 5 and the `kept-worktree:` line; for the fleet slots, each pool's own exit 4 and message; for `--add-dir` and `--settings`, the real
+a table of refusals); for `--via swarm`, the sealed meta, the reap exemption and the bypass refusal; and the exit codes 4
+and 5 and the `kept-worktree:` line; for the swarm slots, each pool's own exit 4 and message; for `--add-dir` and `--settings`, the real
 argv of each harness (the prompt stays last), every refusal in `run`, in `check` and at launch, and that the documented sample posture
 file passes the check. Its tests are grouped in classes (one Ansible render each) that
 `scripts/run-tests.py` runs side by side; run with no arguments the script does the same, one process per class

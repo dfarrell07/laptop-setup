@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""agent-fleet: the declared agents of this machine, read-only phase (docs/agent-fleet.md in laptop-setup).
+"""agent-swarm: the declared agents of this machine, read-only phase (docs/agent-swarm.md in laptop-setup).
 
-The owner keeps a spec (fleet.yml and the prompts it names) in agent_fleet_dir, signs it with a touch key, and applies it:
+The owner keeps a spec (swarm.yml and the prompts it names) in agent_swarm_dir, signs it with a touch key, and applies it:
 the signed spec and every prompt are copied into a private snapshot that later phases launch from. This phase never starts,
 stops or schedules a session. Runs with Ansible's own python (it has PyYAML); Python 3.9 compatible.
 
-    agent-fleet validate [--spec DIR] [--syntax-only]
-    agent-fleet plan [--spec DIR]
-    agent-fleet sign --key KEYFILE [--spec DIR]
-    agent-fleet verify [--spec DIR]
-    agent-fleet apply [--spec DIR]
-    agent-fleet status [--json]
-    agent-fleet results NAME
+    agent-swarm validate [--spec DIR] [--syntax-only]
+    agent-swarm plan [--spec DIR]
+    agent-swarm sign --key KEYFILE [--spec DIR]
+    agent-swarm verify [--spec DIR]
+    agent-swarm apply [--spec DIR]
+    agent-swarm status [--json]
+    agent-swarm results NAME
 
 Exit codes: 0 done, 1 refused or invalid, 2 bad usage.
 """
@@ -38,23 +38,23 @@ import yaml
 # The settings sit next to the installed script (the role writes both); a copy with none beside it is a test's, which
 # alone may pass --config. Not HOME-relative: a caller's HOME must not pick the settings.
 CONFIG = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'settings.json')
-SPEC_FILE = 'fleet.yml'
-SIG_FILE = 'fleet.sig'
+SPEC_FILE = 'swarm.yml'
+SIG_FILE = 'swarm.sig'
 META_FILE = 'meta.json'
 MAX_FILE = 100000  # bytes per file: agent-start takes at most 100000 bytes of prompt
-HEADER_RESERVE = 4096  # bytes of a concatenated prompt kept free for the fleet's header (later phase)
-NAMESPACE = 'agent-fleet'  # ssh-keygen -Y namespace and allowed-signers principal
-DIGEST_TAG = b'agent-fleet-spec-v1'
+HEADER_RESERVE = 4096  # bytes of a concatenated prompt kept free for the swarm's header (later phase)
+NAMESPACE = 'agent-swarm'  # ssh-keygen -Y namespace and allowed-signers principal
+DIGEST_TAG = b'agent-swarm-spec-v1'
 # Signers the owner pins must be touch keys. Tests replace this tuple in-process to exercise the plumbing with a software
 # key (no hardware key can be made in a test); nothing at run time changes it.
 ALLOWED_KEY_TYPES = ('sk-ssh-ed25519@openssh.com',)
 KNOWN_PAIRS = ('claude/personal', 'claude/work', 'codex/work', 'codex/personal', 'agy/personal', 'claude/personal2',
                'codex/personal2', 'agy/personal2')  # agent-start's own list (agent-start.j2 pair_setup)
-# Version 1 runs every fleet session in mode auto: it must write its result file (codex read-only cannot) and must not
+# Version 1 runs every swarm session in mode auto: it must write its result file (codex read-only cannot) and must not
 # stall on a plan approval (claude and agy plan). Posture draft-only is a claude posture file (agent-start --settings
 # is for claude pairs only), and work agents are reviewers, which version 1 runs only on claude/work (design 11.5).
 MODES = {'claude': ('auto',), 'codex': ('auto',), 'agy': ('auto',)}
-MAX_DEPTH = 32  # nesting levels fleet.yml may use (the schema needs 6)
+MAX_DEPTH = 32  # nesting levels swarm.yml may use (the schema needs 6)
 SK_TYPE = 'sk-ssh-ed25519@openssh.com'
 SK_USER_PRESENT = 0x01  # FIDO flag: the key was touched for this signature
 NAME_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,13}\Z')
@@ -70,7 +70,7 @@ KEEP_OLD = 5  # snapshots kept besides the current one
 # sha256 of the shipped posture-draft-only.json: validate and status show a same-user edit of the deployed copy
 POSTURE_SHA256 = '354c6ac7c78efe1b0f1f5de5a5cd4af524e05d65961bfe17f76232047da66da4'
 LOCK_WAIT = 10  # seconds apply waits for another apply
-NAME_BUDGET = 40  # agent-start's --name cap; the fleet passes <agent>-<sched>-<7 base36 characters>
+NAME_BUDGET = 40  # agent-start's --name cap; the swarm passes <agent>-<sched>-<7 base36 characters>
 
 TOP_KEYS = ('version', 'serial', 'machines')
 MACHINE_KEYS = ('agents', 'partner_dirs')
@@ -97,12 +97,12 @@ CRON_FIELDS = (('minute', 0, 59, None), ('hour', 0, 23, None), ('day of month', 
 SYNTAX, FILES, HOST = 0, 1, 2  # validation depth: the spec alone, plus its prompt files, plus this machine
 
 
-class FleetError(Exception):
+class SwarmError(Exception):
     pass
 
 
-class Missing(FleetError):
-    """A file or folder that does not exist (a missing fleet.sig is a state, not an error)."""
+class Missing(SwarmError):
+    """A file or folder that does not exist (a missing swarm.sig is a state, not an error)."""
 
 
 def say(message, stream=None):
@@ -114,23 +114,23 @@ def say(message, stream=None):
 def load_settings(path):
     try:
         data = json.loads(read_file_nofollow(path, MAX_FILE).decode('utf-8'))
-    except (OSError, ValueError, RecursionError, FleetError) as exc:
-        raise FleetError('cannot read the settings %s (%s): make apply CHUNK=agents_fleet NOSUDO=1' % (path, exc))
+    except (OSError, ValueError, RecursionError, SwarmError) as exc:
+        raise SwarmError('cannot read the settings %s (%s): make apply CHUNK=agents_swarm NOSUDO=1' % (path, exc))
     if not isinstance(data, dict):
-        raise FleetError('settings %s is not a JSON object: make apply CHUNK=agents_fleet NOSUDO=1' % path)
-    want = {'spec_dir': str, 'roots': list, 'machine': str, 'fleet_slots': int, 'allowed_signers': str,
+        raise SwarmError('settings %s is not a JSON object: make apply CHUNK=agents_swarm NOSUDO=1' % path)
+    want = {'spec_dir': str, 'roots': list, 'machine': str, 'swarm_slots': int, 'allowed_signers': str,
             'agent_start': str, 'state_dir': str, 'agent_start_state': str, 'home': str, 'posture_draft_only': str}
     for key, kind in want.items():
         if not isinstance(data.get(key), kind) or isinstance(data.get(key), bool):
-            raise FleetError('settings %s: %s is missing or not a %s' % (path, key, kind.__name__))
+            raise SwarmError('settings %s: %s is missing or not a %s' % (path, key, kind.__name__))
     for key in ('spec_dir', 'allowed_signers', 'agent_start', 'state_dir', 'agent_start_state', 'home',
                 'posture_draft_only'):
         if not data[key].startswith('/'):
-            raise FleetError('settings %s: %s must be an absolute path' % (path, key))
+            raise SwarmError('settings %s: %s must be an absolute path' % (path, key))
     if not data['roots'] or not all(isinstance(r, str) and r.startswith('/') and r.rstrip('/') for r in data['roots']):
-        raise FleetError('settings %s: roots must be a non-empty list of absolute paths other than /' % path)
-    if data['fleet_slots'] < 0:
-        raise FleetError('settings %s: fleet_slots must not be negative' % path)
+        raise SwarmError('settings %s: roots must be a non-empty list of absolute paths other than /' % path)
+    if data['swarm_slots'] < 0:
+        raise SwarmError('settings %s: swarm_slots must not be negative' % path)
     return data
 
 
@@ -139,9 +139,9 @@ def load_settings(path):
 def _read_fd(fd, cap, label):
     info = os.fstat(fd)
     if not stat.S_ISREG(info.st_mode):
-        raise FleetError('%s is not a regular file' % label)
+        raise SwarmError('%s is not a regular file' % label)
     if info.st_size > cap:
-        raise FleetError('%s is %d bytes, over the %d-byte cap' % (label, info.st_size, cap))
+        raise SwarmError('%s is %d bytes, over the %d-byte cap' % (label, info.st_size, cap))
     chunks, total = [], 0
     while True:
         chunk = os.read(fd, 65536)
@@ -150,7 +150,7 @@ def _read_fd(fd, cap, label):
         chunks.append(chunk)
         total += len(chunk)
         if total > cap:
-            raise FleetError('%s grew over the %d-byte cap while read' % (label, cap))
+            raise SwarmError('%s grew over the %d-byte cap while read' % (label, cap))
     return b''.join(chunks), info
 
 
@@ -166,7 +166,7 @@ def home_anchors():
         try:
             home = pwd.getpwuid(os.geteuid()).pw_dir
         except KeyError:
-            raise FleetError('uid %d has no entry in the password database: cannot tell its home folder' % os.geteuid())
+            raise SwarmError('uid %d has no entry in the password database: cannot tell its home folder' % os.geteuid())
     anchors = set()
     if not home.startswith('/'):
         return anchors
@@ -183,14 +183,14 @@ def path_parts(path):
     it must be plain too: after a trailing /, // or . the kernel follows a link in the last component even under
     O_NOFOLLOW."""
     if not isinstance(path, str) or not path.startswith('/'):
-        raise FleetError('%s is not an absolute path' % (path,))
+        raise SwarmError('%s is not an absolute path' % (path,))
     if path == '/':
         return []
     parts = path[1:].split('/')
     if '..' in parts:
-        raise FleetError('%s has a .. component: name the folder without it' % path)
+        raise SwarmError('%s has a .. component: name the folder without it' % path)
     if '' in parts or '.' in parts:
-        raise FleetError('%s is not a plain path (no //, . or trailing /)' % path)
+        raise SwarmError('%s is not a plain path (no //, . or trailing /)' % path)
     return parts
 
 
@@ -216,11 +216,11 @@ def check_system_folder(path, folder, seen):
     except FileNotFoundError:
         raise Missing('%s: folder %s does not exist' % (path, folder))
     except OSError as exc:
-        raise FleetError('%s: %s: %s' % (path, folder, exc.strerror))
+        raise SwarmError('%s: %s: %s' % (path, folder, exc.strerror))
     if not stat.S_ISDIR(info.st_mode):
-        raise FleetError('%s: %s is not a folder' % (path, folder))
+        raise SwarmError('%s: %s is not a folder' % (path, folder))
     if own.st_uid not in (0, os.geteuid()):
-        raise FleetError('%s: %s belongs to uid %d, neither root nor you' % (path, folder, own.st_uid))
+        raise SwarmError('%s: %s belongs to uid %d, neither root nor you' % (path, folder, own.st_uid))
     real = [p for p in os.path.realpath(folder).split('/') if p]
     for i in range(len(real) + 1):
         step = '/' + '/'.join(real[:i])
@@ -229,13 +229,13 @@ def check_system_folder(path, folder, seen):
         try:
             info = os.lstat(step)
         except OSError as exc:
-            raise FleetError('%s: %s: %s' % (path, step, exc.strerror))
+            raise SwarmError('%s: %s: %s' % (path, step, exc.strerror))
         if not stat.S_ISDIR(info.st_mode):
-            raise FleetError('%s: %s is not a folder' % (path, step))
+            raise SwarmError('%s: %s is not a folder' % (path, step))
         if info.st_uid not in (0, os.geteuid()):
-            raise FleetError('%s: folder %s on the way belongs to uid %d, neither root nor you' % (path, step, info.st_uid))
+            raise SwarmError('%s: folder %s on the way belongs to uid %d, neither root nor you' % (path, step, info.st_uid))
         if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
-            raise FleetError('%s: folder %s on the way is writable by group or others' % (path, step))
+            raise SwarmError('%s: folder %s on the way is writable by group or others' % (path, step))
         seen.add(step)
 
 
@@ -244,7 +244,7 @@ def check_parents(path, create=False):
     relative paths and .. are refused). Strictly below the home folder (either spelling, home_anchors) none may be a
     symbolic link, and each must be a folder of this user's that neither group nor others can write; with create a
     missing one is made 0700, each only after the one above it passed. The home folder, the folders above it and every
-    folder of a path outside home are the system's (check_system_folder). Raises Missing for a missing folder, FleetError
+    folder of a path outside home are the system's (check_system_folder). Raises Missing for a missing folder, SwarmError
     for the rest."""
     parts = path_parts(path)
     anchors = home_anchors()
@@ -265,18 +265,18 @@ def check_parents(path, create=False):
                 pass
             info = os.lstat(folder)
         if stat.S_ISLNK(info.st_mode):
-            raise FleetError('%s passes through a symbolic link (%s)' % (path, folder))
+            raise SwarmError('%s passes through a symbolic link (%s)' % (path, folder))
         if not stat.S_ISDIR(info.st_mode):
-            raise FleetError('%s: %s is not a folder' % (path, folder))
+            raise SwarmError('%s: %s is not a folder' % (path, folder))
         owned_private(info, 'folder %s on the way to %s' % (folder, path))
 
 
 def owned_private(info, label):
-    """A file or folder this user owns that neither group nor others can write, else FleetError."""
+    """A file or folder this user owns that neither group nor others can write, else SwarmError."""
     if info.st_uid != os.geteuid():
-        raise FleetError('%s is not yours' % label)
+        raise SwarmError('%s is not yours' % label)
     if info.st_mode & 0o022:
-        raise FleetError('%s is writable by group or others (chmod go-w it)' % label)
+        raise SwarmError('%s is writable by group or others (chmod go-w it)' % label)
 
 
 def read_file_nofollow(path, cap):
@@ -287,7 +287,7 @@ def read_file_nofollow(path, cap):
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            raise FleetError('%s is a symbolic link' % path)
+            raise SwarmError('%s is a symbolic link' % path)
         raise
     try:
         data, info = _read_fd(fd, cap, path)
@@ -302,18 +302,18 @@ def open_dir_nofollow(path):
     try:
         info = os.lstat(path)
     except OSError as exc:
-        raise (Missing if exc.errno == errno.ENOENT else FleetError)('%s: %s' % (path, exc.strerror))
+        raise (Missing if exc.errno == errno.ENOENT else SwarmError)('%s: %s' % (path, exc.strerror))
     if stat.S_ISLNK(info.st_mode):
-        raise FleetError('%s is a symbolic link' % path)
+        raise SwarmError('%s is a symbolic link' % path)
     if not stat.S_ISDIR(info.st_mode):
-        raise FleetError('%s is not a folder' % path)
+        raise SwarmError('%s is not a folder' % path)
     try:
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError as exc:
-        raise FleetError('%s: %s' % (path, exc.strerror))
+        raise SwarmError('%s: %s' % (path, exc.strerror))
     try:
         owned_private(os.fstat(fd), 'folder ' + path)
-    except FleetError:
+    except SwarmError:
         os.close(fd)
         raise
     return fd
@@ -331,16 +331,16 @@ def read_in_dir(dirfd, rel, cap, label):
                 cur = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
             except OSError as exc:
                 if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-                    raise FleetError('%s: %s is a symbolic link or not a folder' % (label, part))
-                raise FleetError('%s: %s' % (label, exc.strerror))
+                    raise SwarmError('%s: %s is a symbolic link or not a folder' % (label, part))
+                raise SwarmError('%s: %s' % (label, exc.strerror))
             fds.append(cur)
             owned_private(os.fstat(cur), 'folder %s of %s' % (part, label))
         try:
             fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=cur)
         except OSError as exc:
             if exc.errno == errno.ELOOP:
-                raise FleetError('%s is a symbolic link' % label)
-            raise (Missing if exc.errno == errno.ENOENT else FleetError)('%s: %s' % (label, exc.strerror))
+                raise SwarmError('%s is a symbolic link' % label)
+            raise (Missing if exc.errno == errno.ENOENT else SwarmError)('%s: %s' % (label, exc.strerror))
         fds.append(fd)
         data, info = _read_fd(fd, cap, label)
         owned_private(info, label)
@@ -360,12 +360,12 @@ def _mapping(loader, node, deep=False):
     result = {}
     for key_node, value_node in node.value:
         if key_node.tag == 'tag:yaml.org,2002:merge':
-            raise FleetError('line %d: merge keys (<<) are not allowed' % (key_node.start_mark.line + 1))
+            raise SwarmError('line %d: merge keys (<<) are not allowed' % (key_node.start_mark.line + 1))
         key = loader.construct_object(key_node, deep=True)
         if not isinstance(key, str):
-            raise FleetError('line %d: every key must be a string' % (key_node.start_mark.line + 1))
+            raise SwarmError('line %d: every key must be a string' % (key_node.start_mark.line + 1))
         if key in result:
-            raise FleetError('line %d: duplicate key %s' % (key_node.start_mark.line + 1, key))
+            raise SwarmError('line %d: duplicate key %s' % (key_node.start_mark.line + 1, key))
         result[key] = loader.construct_object(value_node, deep=True)
     return result
 
@@ -377,7 +377,7 @@ def parse_yaml(data):
     try:
         text = data.decode('utf-8')
     except UnicodeDecodeError:
-        raise FleetError('%s is not UTF-8' % SPEC_FILE)
+        raise SwarmError('%s is not UTF-8' % SPEC_FILE)
     depth = 0
     try:
         for token in yaml.scan(text, Loader=yaml.SafeLoader):
@@ -386,27 +386,27 @@ def parse_yaml(data):
                                   yaml.FlowMappingStartToken, yaml.FlowSequenceStartToken)):
                 depth += 1
                 if depth > MAX_DEPTH:
-                    raise FleetError('%s line %d: nested more than %d levels deep' % (SPEC_FILE, line, MAX_DEPTH))
+                    raise SwarmError('%s line %d: nested more than %d levels deep' % (SPEC_FILE, line, MAX_DEPTH))
             elif isinstance(token, (yaml.BlockEndToken, yaml.FlowMappingEndToken, yaml.FlowSequenceEndToken)):
                 depth -= 1
             if isinstance(token, yaml.AnchorToken):
-                raise FleetError('%s line %d: anchors (&) are not allowed' % (SPEC_FILE, line))
+                raise SwarmError('%s line %d: anchors (&) are not allowed' % (SPEC_FILE, line))
             if isinstance(token, yaml.AliasToken):
-                raise FleetError('%s line %d: aliases (*) are not allowed (quote a cron expression that starts with *)'
+                raise SwarmError('%s line %d: aliases (*) are not allowed (quote a cron expression that starts with *)'
                                  % (SPEC_FILE, line))
             if isinstance(token, yaml.TagToken):
-                raise FleetError('%s line %d: tags (!) are not allowed' % (SPEC_FILE, line))
+                raise SwarmError('%s line %d: tags (!) are not allowed' % (SPEC_FILE, line))
             if isinstance(token, yaml.DirectiveToken):
-                raise FleetError('%s line %d: directives (%%) are not allowed' % (SPEC_FILE, line))
+                raise SwarmError('%s line %d: directives (%%) are not allowed' % (SPEC_FILE, line))
         docs = list(yaml.load_all(text, Loader=_Loader))  # noqa: S506 (a SafeLoader subclass)
     except yaml.YAMLError as exc:
-        raise FleetError('%s does not parse: %s' % (SPEC_FILE, str(exc).replace('\n', ' ')))
+        raise SwarmError('%s does not parse: %s' % (SPEC_FILE, str(exc).replace('\n', ' ')))
     except RecursionError:
-        raise FleetError('%s is nested too deeply to read' % SPEC_FILE)
+        raise SwarmError('%s is nested too deeply to read' % SPEC_FILE)
     except ValueError as exc:  # an integer past Python's digit limit, a date out of range
-        raise FleetError('%s holds a value that cannot be read: %s' % (SPEC_FILE, str(exc)[:120]))
+        raise SwarmError('%s holds a value that cannot be read: %s' % (SPEC_FILE, str(exc)[:120]))
     if len(docs) != 1 or not isinstance(docs[0], dict):
-        raise FleetError('%s must hold exactly one mapping' % SPEC_FILE)
+        raise SwarmError('%s must hold exactly one mapping' % SPEC_FILE)
     return docs[0]
 
 
@@ -510,7 +510,7 @@ def session_prefix(pair, directory):
 # ---- the spec ---------------------------------------------------------------------------------------------------------
 
 class Spec(object):
-    """A spec folder read once: fleet.yml and every prompt it names, as bytes, with the digest over them all."""
+    """A spec folder read once: swarm.yml and every prompt it names, as bytes, with the digest over them all."""
 
     def __init__(self, path, data, files, signature):
         self.path = path
@@ -521,7 +521,7 @@ class Spec(object):
 
 
 def digest(files):
-    """sha256 over every file (fleet.yml and each referenced prompt), sorted by name, each as name, length and bytes."""
+    """sha256 over every file (swarm.yml and each referenced prompt), sorted by name, each as name, length and bytes."""
     h = hashlib.sha256(DIGEST_TAG + b'\0')
     for name in sorted(files):
         body = files[name]
@@ -550,8 +550,8 @@ def prompt_refs(data):
 
 
 def load_spec(path, read_prompts=True):
-    """Read the spec folder: fleet.yml (parsed), every referenced prompt and fleet.sig if present. Refuses links,
-    non-regular files and files over the cap. Raises FleetError for anything that stops reading."""
+    """Read the spec folder: swarm.yml (parsed), every referenced prompt and swarm.sig if present. Refuses links,
+    non-regular files and files over the cap. Raises SwarmError for anything that stops reading."""
     dirfd = open_dir_nofollow(path)  # also refuses a folder that is not yours or that others can write
     try:
         raw = read_in_dir(dirfd, SPEC_FILE, MAX_FILE, posixpath.join(path, SPEC_FILE))
@@ -692,9 +692,9 @@ def check_agent(report, where, agent, home):
     if not isinstance(mode, str):
         report.error(where, 'mode must be a string')
     elif 'bypass' in mode.lower():
-        report.error(where, 'mode bypass is never allowed for a fleet agent')
+        report.error(where, 'mode bypass is never allowed for a swarm agent')
     elif harness and mode not in MODES[harness]:
-        report.error(where, 'mode for %s must be %s in version 1 (a fleet session writes its result and must not wait '
+        report.error(where, 'mode for %s must be %s in version 1 (a swarm session writes its result and must not wait '
                      'on a plan approval)' % (harness, ' or '.join(MODES[harness])))
     out['mode'] = mode
     posture = agent.get('posture', 'draft-only')
@@ -721,7 +721,7 @@ def check_agent(report, where, agent, home):
 
 def validate(spec_data, spec, settings, level, machine=None):
     """Check the spec. level SYNTAX: the YAML alone (every machine); FILES: and the prompt files read into spec; HOST: and
-    this machine (its entry, roots, folders, fleet slots, agent-start check). Returns (report, {machine: [agents]})."""
+    this machine (its entry, roots, folders, swarm slots, agent-start check). Returns (report, {machine: [agents]})."""
     report = Report()
     home = settings['home']
     data = spec_data
@@ -746,13 +746,13 @@ def validate(spec_data, spec, settings, level, machine=None):
                 kinds[fold(name)] = 'both'
     machines = data.get('machines')
     if not isinstance(machines, dict) or not machines:
-        report.error('top level', 'machines must be a mapping of machine ids (agent_fleet_machine) to their agents')
+        report.error('top level', 'machines must be a mapping of machine ids (agent_swarm_machine) to their agents')
         machines = {}
     result = {}
     for mid, entry in machines.items():
         where = 'machines.%s' % mid
         if not isinstance(mid, str) or not MACHINE_RE.match(mid):
-            report.error(where, 'machine id must be letters, digits and - (agent_fleet_machine)')
+            report.error(where, 'machine id must be letters, digits and - (agent_swarm_machine)')
         if not isinstance(entry, dict):
             report.error(where, 'must be a mapping with agents:')
             continue
@@ -831,7 +831,7 @@ def validate(spec_data, spec, settings, level, machine=None):
         result[mid] = [out for _, out in checked]
     if level >= HOST:
         if machine not in machines:
-            report.error('machines', 'this machine (%s, agent_fleet_machine) is not in the spec' % machine)
+            report.error('machines', 'this machine (%s, agent_swarm_machine) is not in the spec' % machine)
         elif report.errors:
             report.warn('machines', 'host checks skipped until the errors above are fixed')
         else:
@@ -843,16 +843,16 @@ def posture_error(settings):
     """Why the deployed draft-only posture file is not the shipped one, or None."""
     try:
         body = read_file_nofollow(settings['posture_draft_only'], 65536)
-    except (OSError, FleetError) as exc:
+    except (OSError, SwarmError) as exc:
         return 'cannot read the draft-only posture file (%s)' % exc
     if hashlib.sha256(body).hexdigest() != POSTURE_SHA256:
         return ('the draft-only posture file %s differs from the shipped one (edited after the chunk wrote it): '
-                'make apply CHUNK=agents_fleet NOSUDO=1' % settings['posture_draft_only'])
+                'make apply CHUNK=agents_swarm NOSUDO=1' % settings['posture_draft_only'])
     return None
 
 
 def host_checks(report, agents, spec, settings):
-    """This machine's facts: roots, folders on disk, the fleet's slots and agent-start's own check of each agent."""
+    """This machine's facts: roots, folders on disk, the swarm's slots and agent-start's own check of each agent."""
     if any(a['posture'] == 'draft-only' for a in agents):
         why = posture_error(settings)
         if why:
@@ -861,22 +861,22 @@ def host_checks(report, agents, spec, settings):
     for root in settings['roots']:
         try:
             if stat.S_ISLNK(os.lstat(root).st_mode):
-                report.error('roots', '%s is a symbolic link (agent_fleet_roots)' % root)
+                report.error('roots', '%s is a symbolic link (agent_swarm_roots)' % root)
                 continue
         except OSError:
             report.warn('roots', '%s does not exist' % root)
             continue
         real = os.path.realpath(root)
         if real != root.rstrip('/'):
-            report.error('roots', '%s passes through a symbolic link (agent_fleet_roots)' % root)
+            report.error('roots', '%s passes through a symbolic link (agent_swarm_roots)' % root)
             continue
         roots.append(real)
     total = sum(len(a['schedules']) for a in agents)
-    slots = settings['fleet_slots']
+    slots = settings['swarm_slots']
     if total and slots == 0:
-        report.error('machine', 'agent_start_fleet_slots is 0: give the fleet its own slots before declaring agents')
+        report.error('machine', 'agent_start_swarm_slots is 0: give the swarm its own slots before declaring agents')
     elif total > slots:
-        report.error('machine', 'up to %d fires can run at once (one per schedule), more than agent_start_fleet_slots (%d)'
+        report.error('machine', 'up to %d fires can run at once (one per schedule), more than agent_start_swarm_slots (%d)'
                      % (total, slots))
     guarded = [settings['spec_dir'], settings['state_dir']]
     for agent in agents:
@@ -896,11 +896,11 @@ def host_checks(report, agents, spec, settings):
             report.error(where, 'dir %s is not a folder' % d)
             continue
         if not any(d.startswith(r + '/') for r in roots):
-            report.error(where, 'dir %s is not strictly below a root (agent_fleet_roots: %s)'
+            report.error(where, 'dir %s is not strictly below a root (agent_swarm_roots: %s)'
                          % (d, ', '.join(settings['roots'])))
             continue
         if any(overlap(d, g) for g in guarded):
-            report.error(where, 'dir %s overlaps the fleet\'s own spec or state folder' % d)
+            report.error(where, 'dir %s overlaps the swarm\'s own spec or state folder' % d)
             continue
         agent_start_check(report, where, agent, spec, settings)
 
@@ -915,7 +915,7 @@ def agent_start_check(report, where, agent, spec, settings):
         return
     argv = [settings['agent_start'], 'check', '--pair', agent['pair'], '--group', agent['group'], '--dir', agent['dir'],
             '--name', '%s-%s-%s' % (agent['name'], sched.get('id'), 'z' * 7),
-            '--prompt-file', posixpath.join(spec.path, prompts[0]), '--mode', agent['mode'], '--via', 'fleet']
+            '--prompt-file', posixpath.join(spec.path, prompts[0]), '--mode', agent['mode'], '--via', 'swarm']
     if agent['worktree'] is False:
         argv.append('--no-worktree')
     if agent['model']:
@@ -952,38 +952,38 @@ def agent_start_check(report, where, agent, spec, settings):
 # ---- signatures -------------------------------------------------------------------------------------------------------
 
 def allowed_signers_lines(path):
-    """The pinned signer lines, each `agent-fleet namespaces="agent-fleet" TYPE KEY [comment]` with TYPE a touch key type
+    """The pinned signer lines, each `agent-swarm namespaces="agent-swarm" TYPE KEY [comment]` with TYPE a touch key type
     and no other option (no-touch-required in particular). Anything else fails closed."""
     try:
         text = read_file_nofollow(path, 65536).decode('utf-8')
     except (OSError, UnicodeDecodeError) as exc:
-        raise FleetError('cannot read the allowed signers %s (%s)' % (path, exc))
+        raise SwarmError('cannot read the allowed signers %s (%s)' % (path, exc))
     lines = []
     for number, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.lstrip().startswith('#'):
             continue
         parts = line.split()
         if len(parts) < 4 or parts[0] != NAMESPACE or parts[1] != 'namespaces="%s"' % NAMESPACE:
-            raise FleetError('%s line %d: not a pinned agent-fleet signer line' % (path, number))
+            raise SwarmError('%s line %d: not a pinned agent-swarm signer line' % (path, number))
         if parts[2] not in ALLOWED_KEY_TYPES:
-            raise FleetError('%s line %d: key type %s is not a touch key (%s)'
+            raise SwarmError('%s line %d: key type %s is not a touch key (%s)'
                              % (path, number, parts[2], ', '.join(ALLOWED_KEY_TYPES)))
         if not re.match(r'AAAA[A-Za-z0-9+/]+={0,3}\Z', parts[3]):
-            raise FleetError('%s line %d: the key is not base64' % (path, number))
+            raise SwarmError('%s line %d: the key is not base64' % (path, number))
         lines.append(line)
     if not lines:
-        raise FleetError('no signer is pinned (agent_fleet_allowed_signers is empty)')
+        raise SwarmError('no signer is pinned (agent_swarm_allowed_signers is empty)')
     return lines
 
 
 def verify_signature(spec, settings):
-    """'ok', or raises FleetError: the spec's fleet.sig must be a signature by a pinned touch key over its digest."""
+    """'ok', or raises SwarmError: the spec's swarm.sig must be a signature by a pinned touch key over its digest."""
     if spec.signature is None:
-        raise FleetError('%s has no %s: sign it (agent-fleet sign --key KEY)' % (spec.path, SIG_FILE))
+        raise SwarmError('%s has no %s: sign it (agent-swarm sign --key KEY)' % (spec.path, SIG_FILE))
     lines = allowed_signers_lines(settings['allowed_signers'])
-    with tempfile.TemporaryDirectory(prefix='agent-fleet-') as tmp:
+    with tempfile.TemporaryDirectory(prefix='agent-swarm-') as tmp:
         signers = os.path.join(tmp, 'allowed_signers')
-        sig = os.path.join(tmp, 'fleet.sig')
+        sig = os.path.join(tmp, 'swarm.sig')
         for target, body in ((signers, ('\n'.join(lines) + '\n').encode('utf-8')), (sig, spec.signature)):
             fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             with os.fdopen(fd, 'wb') as handle:
@@ -992,13 +992,13 @@ def verify_signature(spec, settings):
             run = subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', signers, '-I', NAMESPACE, '-n', NAMESPACE,
                                   '-s', sig], input=signed_message(spec.digest), capture_output=True, timeout=30)
         except (OSError, subprocess.SubprocessError) as exc:
-            raise FleetError('ssh-keygen -Y verify could not run: %s' % exc)
+            raise SwarmError('ssh-keygen -Y verify could not run: %s' % exc)
     if run.returncode != 0:
         why = (run.stderr.decode('utf-8', 'replace').strip().splitlines() or ['no reason given'])[-1][:200]
-        raise FleetError('the signature does not match this spec by a pinned key: %s' % why)
+        raise SwarmError('the signature does not match this spec by a pinned key: %s' % why)
     touch_error = signature_touch_error(spec.signature)
     if touch_error:
-        raise FleetError('the signature was not made with a touch: %s (sign again and touch the key)' % touch_error)
+        raise SwarmError('the signature was not made with a touch: %s (sign again and touch the key)' % touch_error)
     return 'ok'
 
 
@@ -1029,7 +1029,7 @@ def signature_touch_error(armored):
             return 'not an SSHSIG version 1 signature'
         (pub, ns, _reserved, _hash, sigblob), rest = _sshsig_fields(blob[10:], 5)
         if rest or ns != NAMESPACE.encode('ascii'):
-            return 'not an agent-fleet signature'
+            return 'not an agent-swarm signature'
         (key_type,), _ = _sshsig_fields(pub, 1)
         (sig_type, _sig), tail = _sshsig_fields(sigblob, 2)
     except (ValueError, UnicodeDecodeError, struct.error) as exc:
@@ -1051,7 +1051,7 @@ def signature_state(spec, settings):
     try:
         verify_signature(spec, settings)
         return 'ok', None
-    except FleetError as exc:
+    except SwarmError as exc:
         return 'bad', str(exc)
 
 
@@ -1067,10 +1067,10 @@ def private_dir(path):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError as exc:
-        raise FleetError('%s is not a folder (or is a symbolic link): %s' % (path, exc.strerror))
+        raise SwarmError('%s is not a folder (or is a symbolic link): %s' % (path, exc.strerror))
     try:
         if os.fstat(fd).st_uid != os.geteuid():
-            raise FleetError('%s is not yours' % path)
+            raise SwarmError('%s is not yours' % path)
         os.fchmod(fd, 0o700)
     finally:
         os.close(fd)
@@ -1126,9 +1126,9 @@ def read_current(settings):
     except (FileNotFoundError, Missing):
         return None
     except (OSError, UnicodeDecodeError) as exc:
-        raise FleetError('cannot read %s (%s)' % (current, exc))
+        raise SwarmError('cannot read %s (%s)' % (current, exc))
     if not SNAP_RE.match(text):
-        raise FleetError('%s does not name a snapshot' % current)
+        raise SwarmError('%s does not name a snapshot' % current)
     return text
 
 
@@ -1165,17 +1165,17 @@ FLOOR_FIX = ('fix it to "<serial> <digest>" of the newest spec applied here. Rem
 
 
 def read_floor_file(settings):
-    """(serial, digest) from the state folder's floor file, None when there is none; FleetError when it is damaged."""
+    """(serial, digest) from the state folder's floor file, None when there is none; SwarmError when it is damaged."""
     path = os.path.join(settings['state_dir'], FLOOR_FILE)
     try:
         text = read_file_nofollow(path, 256).decode('ascii')
     except (FileNotFoundError, Missing):
         return None
-    except (OSError, UnicodeDecodeError, FleetError) as exc:
-        raise FleetError('cannot read the serial floor %s (%s): %s' % (path, exc, FLOOR_FIX))
+    except (OSError, UnicodeDecodeError, SwarmError) as exc:
+        raise SwarmError('cannot read the serial floor %s (%s): %s' % (path, exc, FLOOR_FIX))
     match = FLOOR_RE.match(text)
     if not match or int(match.group(1)) > SERIAL_MAX:
-        raise FleetError('the serial floor %s does not hold "<serial> <digest>": %s' % (path, FLOOR_FIX))
+        raise SwarmError('the serial floor %s does not hold "<serial> <digest>": %s' % (path, FLOOR_FIX))
     return int(match.group(1)), match.group(2)
 
 
@@ -1189,7 +1189,7 @@ def snapshot_names(settings):
     try:
         names = os.listdir(fd)
     except OSError as exc:
-        raise FleetError('cannot list %s: %s' % (applied, exc.strerror))
+        raise SwarmError('cannot list %s: %s' % (applied, exc.strerror))
     finally:
         os.close(fd)
     found = [(SNAP_RE.match(n), n) for n in names]
@@ -1203,7 +1203,7 @@ def serial_floor(settings):
     for name in snapshot_names(settings):
         try:
             serial = serial_of(load_verified_applied(settings, name))
-        except FleetError:
+        except SwarmError:
             continue
         if serial is not None and serial > best[0]:
             best = (serial, name[:64])
@@ -1252,10 +1252,10 @@ class Lock(object):
         try:
             self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
         except OSError as exc:
-            raise FleetError('cannot open the lock %s: %s' % (self.path, exc.strerror))
+            raise SwarmError('cannot open the lock %s: %s' % (self.path, exc.strerror))
         if not stat.S_ISREG(os.fstat(self.fd).st_mode):
             os.close(self.fd)
-            raise FleetError('the lock %s is not a plain file' % self.path)
+            raise SwarmError('the lock %s is not a plain file' % self.path)
         end = time.monotonic() + LOCK_WAIT
         while True:
             try:
@@ -1264,7 +1264,7 @@ class Lock(object):
             except BlockingIOError:
                 if time.monotonic() > end:
                     os.close(self.fd)
-                    raise FleetError('another agent-fleet apply holds %s' % self.path)
+                    raise SwarmError('another agent-swarm apply holds %s' % self.path)
                 time.sleep(0.1)
 
     def __exit__(self, *exc):
@@ -1276,7 +1276,7 @@ def load_applied(settings, name):
     _, applied, _ = state_paths(settings)
     spec = load_spec(os.path.join(applied, name))
     if spec.digest != name[:64]:
-        raise FleetError('the applied snapshot %s no longer matches its digest (changed on disk)' % name[:12])
+        raise SwarmError('the applied snapshot %s no longer matches its digest (changed on disk)' % name[:12])
     return spec
 
 
@@ -1285,8 +1285,8 @@ def load_verified_applied(settings, name):
     spec = load_applied(settings, name)
     try:
         verify_signature(spec, settings)
-    except FleetError as exc:
-        raise FleetError('the applied snapshot %s: %s' % (name[:12], exc))
+    except SwarmError as exc:
+        raise SwarmError('the applied snapshot %s: %s' % (name[:12], exc))
     return spec
 
 
@@ -1295,7 +1295,7 @@ def load_current(settings, current):
     spec = load_verified_applied(settings, current)
     why = floor_error(serial_of(spec), current[:64], serial_floor(settings))
     if why:
-        raise FleetError('the applied snapshot %s is older than one applied here before (%s): the pointer was moved '
+        raise SwarmError('the applied snapshot %s is older than one applied here before (%s): the pointer was moved '
                          'back; apply the newest signed spec' % (current[:12], why))
     return spec
 
@@ -1423,7 +1423,7 @@ def cmd_plan(args, settings):
     try:
         floor = serial_floor(settings)
         why = floor_error(serial_of(spec), spec.digest, floor)
-    except FleetError as exc:  # a damaged floor file fails plan as it fails status
+    except SwarmError as exc:  # a damaged floor file fails plan as it fails status
         floor, why, code = None, None, 1
         say('error: %s' % exc, sys.stderr)
     if why:
@@ -1437,7 +1437,7 @@ def cmd_plan(args, settings):
             _, old_result = validate(old_spec.data, old_spec, settings, FILES)
             old = old_result.get(machine, [])
             applied_note = 'applied %s serial %s' % (current[:12], serial_of(old_spec))
-        except FleetError as exc:
+        except SwarmError as exc:
             old_spec, code = None, 1
             applied_note = 'applied snapshot unusable (%s): showing everything as new' % exc
             say('error: %s' % exc, sys.stderr)
@@ -1450,7 +1450,7 @@ def cmd_plan(args, settings):
     for line in lines or ['no agent changes for %s (other machines or files changed)' % machine]:
         say(line)
     if sig != 'ok':
-        say('apply needs a signature: agent-fleet sign --key KEY (one touch)')
+        say('apply needs a signature: agent-swarm sign --key KEY (one touch)')
     return code
 
 
@@ -1462,20 +1462,20 @@ def cmd_sign(args, settings):
         return print_report(report, '')
     why = floor_error(serial_of(spec), spec.digest, serial_floor(settings))
     if why:
-        raise FleetError('apply here would refuse this spec: %s' % why)
+        raise SwarmError('apply here would refuse this spec: %s' % why)
     if not os.path.isfile(args.key):
-        raise FleetError('--key %s is not a key file' % args.key)
+        raise SwarmError('--key %s is not a key file' % args.key)
     say('signing digest %s of %s (touch the key when it blinks)' % (spec.digest, path))
     try:
         run = subprocess.run(['ssh-keygen', '-Y', 'sign', '-f', args.key, '-n', NAMESPACE],
                              input=signed_message(spec.digest), stdout=subprocess.PIPE, timeout=120)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise FleetError('ssh-keygen -Y sign could not run: %s' % exc)
+        raise SwarmError('ssh-keygen -Y sign could not run: %s' % exc)
     if run.returncode != 0 or not run.stdout.startswith(b'-----BEGIN SSH SIGNATURE-----'):
-        raise FleetError('ssh-keygen -Y sign failed (exit %d)' % run.returncode)
+        raise SwarmError('ssh-keygen -Y sign failed (exit %d)' % run.returncode)
     # the spec must not have changed while the key waited for its touch
     if load_spec(path).digest != spec.digest:
-        raise FleetError('the spec changed while it was being signed: sign again')
+        raise SwarmError('the spec changed while it was being signed: sign again')
     tmp = os.path.join(path, '.%s.%d' % (SIG_FILE, os.getpid()))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
     try:
@@ -1511,21 +1511,21 @@ def cmd_apply(args, settings):
         verify_signature(spec, settings)
         serial = serial_of(spec)
         if serial is None:
-            raise FleetError('%s has no serial: add serial: N (a whole number above the applied one) and sign again'
+            raise SwarmError('%s has no serial: add serial: N (a whole number above the applied one) and sign again'
                              % SPEC_FILE)
         # the floor, not the pointer, says what may come back: a pointer moved or removed by hand does not lower it
         why = floor_error(serial, spec.digest, serial_floor(settings))
         if why:
-            raise FleetError(why)
+            raise SwarmError(why)
         try:
             current = read_current(settings)
-        except FleetError as exc:
+        except SwarmError as exc:
             say('warning: %s: replaced' % exc, sys.stderr)
             current = None
         if current and current[:64] == spec.digest:
             try:
                 load_verified_applied(settings, current)
-            except FleetError as exc:  # a broken copy of this spec: written again below
+            except SwarmError as exc:  # a broken copy of this spec: written again below
                 say('warning: %s: written again' % exc, sys.stderr)
             else:
                 write_floor(settings, serial, spec.digest)
@@ -1538,8 +1538,8 @@ def cmd_apply(args, settings):
                                          'source': path})
             staged = load_spec(stage)
             if staged.digest != spec.digest:
-                raise FleetError('the staged snapshot does not match the spec it was copied from')
-            # agent-start check reads the staged prompts, the copy the fleet would launch from
+                raise SwarmError('the staged snapshot does not match the spec it was copied from')
+            # agent-start check reads the staged prompts, the copy the swarm would launch from
             report, _ = validate(staged.data, staged, settings, HOST, settings['machine'])
             if report.errors:
                 return print_report(report, '')
@@ -1548,7 +1548,7 @@ def cmd_apply(args, settings):
             # a new folder each time, so the one current names stays whole until current names the new one
             name = '%s-%d-%d' % (spec.digest, time.time_ns(), os.getpid())
             if os.path.lexists(os.path.join(applied, name)):
-                raise FleetError('%s exists already' % os.path.join(applied, name))
+                raise SwarmError('%s exists already' % os.path.join(applied, name))
             os.rename(stage, os.path.join(applied, name))
             stage = None
             try:
@@ -1556,7 +1556,7 @@ def cmd_apply(args, settings):
             except BaseException:
                 try:
                     switched = read_current(settings) == name
-                except FleetError:
+                except SwarmError:
                     switched = None  # current unreadable: it may name the new snapshot, so keep it
                 if switched is False:  # else the rename landed and only the folder sync failed: keep what current names
                     discard_snapshot(settings, name)
@@ -1576,7 +1576,7 @@ def status_data(settings):
     try:
         floor = serial_floor(settings)
         data['floor'] = floor[0]
-    except FleetError as exc:
+    except SwarmError as exc:
         floor = None
         data['errors'].append(str(exc))
     why = posture_error(settings)
@@ -1585,7 +1585,7 @@ def status_data(settings):
         data['errors'].append(why)
     try:
         current = read_current(settings)
-    except FleetError as exc:
+    except SwarmError as exc:
         data['errors'].append(str(exc))
         current = None
     else:
@@ -1613,9 +1613,9 @@ def status_data(settings):
                 meta = json.loads(read_file_nofollow(os.path.join(state_paths(settings)[1], current, META_FILE),
                                                      MAX_FILE).decode('utf-8'))
                 data['applied_at'] = meta.get('applied_at') if isinstance(meta, dict) else None
-            except (OSError, ValueError, RecursionError, FleetError):
+            except (OSError, ValueError, RecursionError, SwarmError):
                 pass
-        except (OSError, FleetError) as exc:
+        except (OSError, SwarmError) as exc:
             data['signature'] = 'bad'
             data['errors'].append('applied snapshot: %s' % exc)
     try:
@@ -1624,7 +1624,7 @@ def status_data(settings):
         data['spec_signature'], _ = signature_state(spec, settings)
     except Missing:
         data['spec'] = 'missing'
-    except (OSError, FleetError) as exc:
+    except (OSError, SwarmError) as exc:
         data['spec'] = 'unreadable'
         data['errors'].append('spec: %s' % exc)
     return data
@@ -1649,15 +1649,15 @@ def cmd_status(args, settings):
 
 def cmd_results(args, settings):
     if not NAME_RE.match(args.name):
-        raise FleetError('NAME must be an agent name from the spec')
+        raise SwarmError('NAME must be an agent name from the spec')
     current = read_current(settings)
     if not current:
-        raise FleetError('nothing applied yet')
+        raise SwarmError('nothing applied yet')
     spec = load_current(settings, current)
     _, result = validate(spec.data, spec, settings, FILES)
     agent = next((a for a in result.get(settings['machine'], []) if a['name'] == args.name), None)
     if agent is None:
-        raise FleetError('no agent %s in the applied spec for %s' % (args.name, settings['machine']))
+        raise SwarmError('no agent %s in the applied spec for %s' % (args.name, settings['machine']))
     folder = os.path.join(settings['agent_start_state'], 'results')
     # <prefix><agent>-<id>-<7-character stamp>, then the end, a dot or a dash: another schedule's id cannot match
     pattern = re.compile('(%s)[0-9a-z]{7}([.-]|$)' % '|'.join(
@@ -1678,24 +1678,24 @@ def cmd_results(args, settings):
             if stat.S_ISREG(info.st_mode):
                 paths.append((info.st_mtime, full))
     for _, full in sorted(paths):
-        say(full)  # paths only: the fleet never reads result text back
+        say(full)  # paths only: the swarm never reads result text back
     return 0
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog='agent-fleet', description='The declared agents of this machine '
-                                     '(docs/agent-fleet.md). Read-only phase: nothing is started or scheduled.')
+    parser = argparse.ArgumentParser(prog='agent-swarm', description='The declared agents of this machine '
+                                     '(docs/agent-swarm.md). Read-only phase: nothing is started or scheduled.')
     parser.add_argument('--config', help=argparse.SUPPRESS)
     sub = parser.add_subparsers(dest='cmd')
     p = sub.add_parser('validate', help='check the spec (and, without --syntax-only, this machine\'s facts)')
     p.add_argument('--spec')
-    p.add_argument('--syntax-only', action='store_true', help='fleet.yml alone: no prompt files, no host checks')
+    p.add_argument('--syntax-only', action='store_true', help='swarm.yml alone: no prompt files, no host checks')
     p = sub.add_parser('plan', help='what applying the spec would change, compared with the applied snapshot')
     p.add_argument('--spec')
     p = sub.add_parser('sign', help='sign the spec digest with a touch key (owner only)')
     p.add_argument('--spec')
     p.add_argument('--key', required=True, help='the touch key (ssh-keygen -f)')
-    p = sub.add_parser('verify', help='check the spec\'s signature against agent_fleet_allowed_signers')
+    p = sub.add_parser('verify', help='check the spec\'s signature against agent_swarm_allowed_signers')
     p.add_argument('--spec')
     p = sub.add_parser('apply', help='verify, validate and snapshot the spec')
     p.add_argument('--spec')
@@ -1709,7 +1709,7 @@ def main(argv=None):
         return 2
     os.umask(0o077)
     if args.config and os.path.lexists(CONFIG):
-        say('agent-fleet: --config is for tests; the installed copy reads %s' % CONFIG, sys.stderr)
+        say('agent-swarm: --config is for tests; the installed copy reads %s' % CONFIG, sys.stderr)
         return 2
     if getattr(args, 'spec', None):
         args.spec = plain_path(args.spec)
@@ -1719,11 +1719,11 @@ def main(argv=None):
                 'status': cmd_status, 'results': cmd_results}[args.cmd](args, settings)
     except FileNotFoundError as exc:
         message = '%s: %s' % (exc.filename, exc.strerror)
-    except (FleetError, OSError) as exc:
+    except (SwarmError, OSError) as exc:
         message = str(exc)
     if args.cmd == 'status' and args.json:  # a caller parsing --json always gets an object
         say(json.dumps({'machine': None, 'errors': [message]}, sort_keys=True))
-    say('agent-fleet: %s' % message, sys.stderr)
+    say('agent-swarm: %s' % message, sys.stderr)
     return 1
 
 

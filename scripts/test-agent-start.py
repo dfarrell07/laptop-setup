@@ -99,8 +99,8 @@ class AgentStartBase(unittest.TestCase):
             'vars': {'claude_personal2_instance_enabled': True, 'codex_personal2_enabled': True,
                      'antigravity_personal2_enabled': True, **extra}} for dest, extra in [('agent-start', {}), ('agent-start-cap2', {'agent_start_max_sessions': 2}),
                                                ('agent-start-cap20', {'agent_start_max_sessions': 20}),
-                                               ('agent-start-slots', {'agent_start_max_sessions': 4, 'agent_start_fleet_slots': 1}),
-                                               ('agent-start-slots2', {'agent_start_max_sessions': 4, 'agent_start_fleet_slots': 2}),
+                                               ('agent-start-slots', {'agent_start_max_sessions': 4, 'agent_start_swarm_slots': 1}),
+                                               ('agent-start-slots2', {'agent_start_max_sessions': 4, 'agent_start_swarm_slots': 2}),
                                                ('agent-start-ask', {'agents_chrome_ask_first': True}),
                                                ('agent-start-junk', {'agents_chrome_ask_first': 'maybe'}),
                                                ('agent-start-p2off', {'claude_personal2_instance_enabled': False,
@@ -2137,8 +2137,8 @@ class AgentStartTrust(AgentStartBase):
 
 
 @unittest.skipUnless(TMUX, 'tmux not installed')
-class AgentStartFleet(AgentStartBase):
-    """check, --via fleet, the reap exemption, the exit codes and the kept-worktree line (what the fleet reconciler needs)."""
+class AgentStartSwarm(AgentStartBase):
+    """check, --via swarm, the reap exemption, the exit codes and the kept-worktree line (what the swarm reconciler needs)."""
 
     @classmethod
     def setUpClass(cls):  # run-tests.py keeps a class with its own setUpClass in one process
@@ -2234,8 +2234,8 @@ class AgentStartFleet(AgentStartBase):
         cases = [
             ('personal2 on a guessed group', self.run_args('claude/personal2', 'auto'), {}),
             ('personal2 on work data', self.run_args('claude/personal2', 'work'), {}),
-            ('via fleet with bypass', self.run_args(extra=['--via', 'fleet', '--mode', 'bypass']), {}),
-            ('via fleet with bypass from the manager', self.run_args(extra=['--via', 'fleet', '--mode', 'bypass']), manager),
+            ('via swarm with bypass', self.run_args(extra=['--via', 'swarm', '--mode', 'bypass']), {}),
+            ('via swarm with bypass from the manager', self.run_args(extra=['--via', 'swarm', '--mode', 'bypass']), manager),
             ('via other', self.run_args(extra=['--via', 'other']), {}),
             ('via manager', self.run_args(extra=['--via', 'manager']), {}),
             ('long name', self.run_args(name='n' * 41), {}),
@@ -2304,8 +2304,8 @@ class AgentStartFleet(AgentStartBase):
         (src / 'AGENTS.md').write_text('rules\n')
         self.assertIn('is not trusted', self.same_answer('plain folder', self.run_args()).stderr)
         self.assertIn('is not trusted', self.same_answer('repo, no worktree', self.run_args(dir=src, extra=['--no-worktree'])).stderr)
-        self.assertIn('is not trusted', self.same_answer('fleet, no worktree', self.run_args(
-            dir=src, extra=['--no-worktree', '--via', 'fleet'])).stderr)
+        self.assertIn('is not trusted', self.same_answer('swarm, no worktree', self.run_args(
+            dir=src, extra=['--no-worktree', '--via', 'swarm'])).stderr)
         # a folder with nothing to switch on is granted by run: check says ok, and makes no grant
         state = self.out / 'homes/claude/.claude.json'
         (self.dir / 'CLAUDE.md').unlink()
@@ -2467,56 +2467,64 @@ class AgentStartFleet(AgentStartBase):
         self.assertIn('run needs --pair', self.start('run').stderr)
         self.assertFalse(self.state().exists())
         usage = self.start('--help').stdout
-        for text in ('agent-start check (the same arguments as run)','[--via fleet]', 'kept-worktree: PATH', '4 the session cap (or, with fleet slots',
+        for text in ('agent-start check (the same arguments as run)','[--via swarm]', 'kept-worktree: PATH', '4 the session cap (or, with swarm slots',
                      '5 the run lock stayed taken', 'AGENT_START_LOCK_WAIT'):
             self.assertIn(text, usage)
 
-    # --- --via fleet ---
+    # --- --via swarm ---
 
-    def test_via_fleet_is_sealed_in_meta_forces_no_worktree_and_follows_no_manager_rule(self):
+    def test_via_swarm_is_sealed_in_meta_forces_no_worktree_and_follows_no_manager_rule(self):
         src = self.repo()
-        self.started(dir=src, extra=['--via', 'fleet'], name='f1')
+        self.started(dir=src, extra=['--via', 'swarm'], name='f1')
         session = 'claude-personal-src-f1'
         sdir = self.state() / session
-        self.assertIn('\nvia=fleet\n', (sdir / 'meta').read_text())
+        self.assertIn('\nvia=swarm\n', (sdir / 'meta').read_text())
         self.assertEqual((sdir / 'meta.sum').read_text(), self.digest(sdir))
         argv, _, cwd = self.call('claude')
         self.assertEqual(argv[:2], ['--permission-mode', 'auto'])  # an ordinary session
         self.assertEqual(cwd, str(self.worktree(session)))  # in the usual new worktree
         # it does not force a worktree: --no-worktree and --here keep working
-        self.started(dir=src, extra=['--via', 'fleet', '--no-worktree'], name='f2')
+        self.started(dir=src, extra=['--via', 'swarm', '--no-worktree'], name='f2')
         self.assertEqual(list((self.state() / 'worktrees').glob('claude-personal-src-f2.*')), [])
-        self.assertIn('\nvia=fleet\n', (self.state() / 'claude-personal-src-f2/meta').read_text())
-        self.started(dir=src, extra=['--via', 'fleet', '--here'], name='f3')
-        self.assertIn('\nvia=fleet\n', (self.state() / 'claude-personal-src-f3/meta').read_text())
+        self.assertIn('\nvia=swarm\n', (self.state() / 'claude-personal-src-f2/meta').read_text())
+        self.started(dir=src, extra=['--via', 'swarm', '--here'], name='f3')
+        self.assertIn('\nvia=swarm\n', (self.state() / 'claude-personal-src-f3/meta').read_text())
         # and a plain folder, no repository at all, is fine: the manager's sessions need one
-        self.started(extra=['--via', 'fleet'], name='f4')
-        self.assertIn('\nvia=fleet\n', (self.state() / 'claude-personal-my_proj-f4/meta').read_text())
+        self.started(extra=['--via', 'swarm'], name='f4')
+        self.assertIn('\nvia=swarm\n', (self.state() / 'claude-personal-my_proj-f4/meta').read_text())
         # a session without it records no via
         self.start('stop', 'claude-personal-my_proj-f4')
         self.started(name='f5')
         self.assertNotIn('via=', (self.state() / 'claude-personal-my_proj-f5/meta').read_text())
 
-    def test_via_takes_only_fleet_and_never_with_bypass(self):
-        for value in ('manager', 'other', 'Fleet', 'fleet,manager'):
-            self.refused(self.start(*self.run_args(extra=['--via', value])), '--via takes only fleet')
+    def test_via_takes_only_swarm_and_never_with_bypass(self):
+        for value in ('manager', 'other', 'Swarm', 'swarm,manager'):
+            self.refused(self.start(*self.run_args(extra=['--via', value])), '--via takes only swarm')
         self.refused(self.start(*self.run_args(extra=['--via'])), '--via')
-        self.refused(self.start(*self.run_args(extra=['--via', 'fleet', '--mode', 'bypass'])),
-                     '--via fleet cannot be combined with --mode bypass')
+        self.refused(self.start(*self.run_args(extra=['--via', 'swarm', '--mode', 'bypass'])),
+                     '--via swarm cannot be combined with --mode bypass')
         # the manager's marker does not lift that
-        self.refused(self.start(*self.run_args(extra=['--via', 'fleet', '--mode', 'bypass']),
-                                AGENT_START_CALLER='agent-manager'), '--via fleet cannot be combined with --mode bypass')
+        self.refused(self.start(*self.run_args(extra=['--via', 'swarm', '--mode', 'bypass']),
+                                AGENT_START_CALLER='agent-manager'), '--via swarm cannot be combined with --mode bypass')
+
+    def test_via_fleet_is_the_old_name_of_via_swarm(self):
+        self.refused(self.start(*self.run_args(extra=['--via', 'fleet', '--mode', 'bypass'])),
+                     '--via swarm cannot be combined with --mode bypass')
+        self.started(dir=self.repo(), extra=['--via', 'fleet'], name='f9')
+        meta = (self.state() / 'claude-personal-src-f9/meta').read_text()
+        self.assertIn('\nvia=swarm\n', meta)
+        self.assertNotIn('fleet', meta)
 
     def test_a_sessions_via_cannot_be_changed_into_a_bypass_or_anything_else_at_launch(self):
-        self.started(extra=['--via', 'fleet'])
+        self.started(extra=['--via', 'swarm'])
         sdir = self.state() / S
         # a changed meta without its digest redone
         forged = self.forge(S)
-        (forged / 'meta').write_text((forged / 'meta').read_text().replace('via=fleet', 'via=manager'))
+        (forged / 'meta').write_text((forged / 'meta').read_text().replace('via=swarm', 'via=manager'))
         result = self.start('_launch', str(forged))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('is not a state directory agent-start made', result.stderr)
-        # a digest redone: a via that is neither the manager's nor the fleet's, and fleet's with a bypass mode
+        # a digest redone: a via that is neither the manager's nor the swarm's, and swarm's with a bypass mode
         result = self.start('_launch', str(self.forge(S, via='other')))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('refused: via=other', result.stderr)
@@ -2525,19 +2533,19 @@ class AgentStartFleet(AgentStartBase):
         self.assertIn('--mode bypass is only for agent-manager', result.stderr)
         self.assertEqual((sdir / 'meta.sum').read_text(), self.digest(sdir))
 
-    def test_a_fleet_session_gets_chrome_by_the_ordinary_rules_and_the_manager_still_does_not(self):
-        self.started(extra=['--via', 'fleet', '--chrome'])
+    def test_a_swarm_session_gets_chrome_by_the_ordinary_rules_and_the_manager_still_does_not(self):
+        self.started(extra=['--via', 'swarm', '--chrome'])
         self.assertEqual(self.call('claude')[0][:3], ['--permission-mode', 'auto', '--chrome'])
-        # the usual refusals hold, and the manager's marker on a fleet run is still the manager's
-        result = self.start(*self.run_args('codex/personal', extra=['--via', 'fleet', '--chrome'], name='t2'))
+        # the usual refusals hold, and the manager's marker on a swarm run is still the manager's
+        result = self.start(*self.run_args('codex/personal', extra=['--via', 'swarm', '--chrome'], name='t2'))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('--chrome needs --pair claude/personal', result.stderr)
-        # at launch the recorded chrome is checked by the recorded via: fine for fleet, refused for the manager's
+        # at launch the recorded chrome is checked by the recorded via: fine for swarm, refused for the manager's
         result = self.start('_launch', str(self.forge(S, chrome='1')))
         self.assertNotIn('is not for agent-manager', result.stderr)
         self.assertNotIn('refused at launch', result.stderr)
         src = self.repo()  # the manager's sessions have a worktree, so the forged one needs one too
-        self.started(dir=src, name='w1', extra=['--via', 'fleet'])
+        self.started(dir=src, name='w1', extra=['--via', 'swarm'])
         result = self.start('_launch', str(self.forge('claude-personal-src-w1', via='manager', mode='bypass', chrome='1')))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('runs only in --mode auto', result.stderr)
@@ -2550,8 +2558,8 @@ class AgentStartFleet(AgentStartBase):
         result = self.start(*self.run_args(name='c'), script='agent-start-cap2')
         self.assertEqual(result.returncode, 4, result.stderr)
         self.assertIn('2 sessions run already', result.stderr)
-        self.assertIn('agent-start stop S frees a slot', result.stderr)  # reap leaves a fleet session: stop is the way
-        self.assertEqual(self.start(*self.run_args(name='c', extra=['--via', 'fleet']),
+        self.assertIn('agent-start stop S frees a slot', result.stderr)  # reap leaves a swarm session: stop is the way
+        self.assertEqual(self.start(*self.run_args(name='c', extra=['--via', 'swarm']),
                                     script='agent-start-cap2').returncode, 4)
         # a refusal that is not the cap keeps 1, and a usage error 2
         self.assertEqual(self.start(*self.run_args(name='a'), script='agent-start-cap2').returncode, 1)
@@ -2582,80 +2590,80 @@ class AgentStartFleet(AgentStartBase):
 
     # --- reap and stop ---
 
-    def test_reap_never_takes_a_fleet_session_but_stop_still_does(self):
+    def test_reap_never_takes_a_swarm_session_but_stop_still_does(self):
         self.started(name='plain')
-        self.started(name='fleet', extra=['--via', 'fleet'])
-        self.started(name='fleet2', extra=['--via', 'fleet'])
-        plain, fleet, fleet2 = (f'claude-personal-my_proj-{n}' for n in ('plain', 'fleet', 'fleet2'))
+        self.started(name='swarm', extra=['--via', 'swarm'])
+        self.started(name='swarm2', extra=['--via', 'swarm'])
+        plain, swarm, swarm2 = (f'claude-personal-my_proj-{n}' for n in ('plain', 'swarm', 'swarm2'))
         self.tmux('kill-server')  # all three have ended
-        skipped = f'skip {fleet} (via=fleet)\nskip {fleet2} (via=fleet)\n'  # said, so the owner sees why a slot stays taken
-        self.assertEqual(self.start('reap', '--dry-run').stdout, f'{skipped}would reap {plain} (ended)\n')
-        self.assertEqual(self.start('reap', '--ended-only', '--dry-run').stdout, f'{skipped}would reap {plain} (ended)\n')
+        skipped = f'skip {swarm} (via=swarm)\nskip {swarm2} (via=swarm)\n'  # said, so the owner sees why a slot stays taken
+        self.assertEqual(self.start('reap', '--dry-run').stdout, f'would reap {plain} (ended)\n{skipped}')
+        self.assertEqual(self.start('reap', '--ended-only', '--dry-run').stdout, f'would reap {plain} (ended)\n{skipped}')
         out = self.start('reap', '--ended-only').stdout
         self.assertIn(f'reaping {plain} (ended)', out)
-        self.assertNotIn('fleet', out)
+        self.assertNotIn('swarm', out)
         self.assertFalse((self.state() / plain).exists())
-        for s in (fleet, fleet2):
+        for s in (swarm, swarm2):
             self.assertTrue((self.state() / s).is_dir())
         self.assertEqual(self.start('reap').stdout, '')
         self.assertEqual(self.start('reap', '--older-than', '1s').stdout, '')
         listed = self.start('list').stdout
-        self.assertIn(fleet, listed)
-        self.assertIn(fleet2, listed)
-        # list shows which sessions are the fleet's, where it shows the pair; the layout of the others' rows is unchanged
+        self.assertIn(swarm, listed)
+        self.assertIn(swarm2, listed)
+        # list shows which sessions are the swarm's, where it shows the pair; the layout of the others' rows is unchanged
         rows = {line.split()[0]: line.split() for line in listed.splitlines()[1:]}
-        self.assertEqual(rows[fleet][6], 'claude/personal+fleet')
-        self.assertEqual(rows[fleet2][6], 'claude/personal+fleet')
+        self.assertEqual(rows[swarm][6], 'claude/personal+swarm')
+        self.assertEqual(rows[swarm2][6], 'claude/personal+swarm')
         header = listed.splitlines()[0]
         self.assertEqual(header.split(), ['SESSION', 'STATE', 'RESULT', 'STARTED', 'AGE', 'IDLE', 'PAIR', 'TITLE', 'DIR'])
-        # the marker fits the PAIR column, so TITLE and DIR line up on the fleet's rows as on the others
+        # the marker fits the PAIR column, so TITLE and DIR line up on the swarm's rows as on the others
         for row in listed.splitlines()[1:]:
             self.assertEqual(row[header.index('TITLE')], '-', row)
             self.assertEqual(row[header.index('DIR')], '/', row)
             self.assertEqual(row[header.index('TITLE') - 1], ' ', row)
-        self.assertNotIn('+fleet', self.start('list').stdout.replace('claude/personal+fleet', ''))
+        self.assertNotIn('+swarm', self.start('list').stdout.replace('claude/personal+swarm', ''))
         # stop still ends it and removes its state
-        self.assertEqual(self.start('stop', fleet).returncode, 0)
-        self.assertFalse((self.state() / fleet).exists())
-        self.assertTrue((self.state() / fleet2).is_dir())
+        self.assertEqual(self.start('stop', swarm).returncode, 0)
+        self.assertFalse((self.state() / swarm).exists())
+        self.assertTrue((self.state() / swarm2).is_dir())
 
-    def test_reap_leaves_an_idle_fleet_session_running_and_takes_an_idle_plain_one(self):
+    def test_reap_leaves_an_idle_swarm_session_running_and_takes_an_idle_plain_one(self):
         self.started(name='plain')
-        self.started(name='fleet', extra=['--via', 'fleet'])
+        self.started(name='swarm', extra=['--via', 'swarm'])
         time.sleep(2)
         self.assertRegex(self.start('reap', '--dry-run', '--older-than', '1s').stdout,
-                         r'^skip claude-personal-my_proj-fleet \(via=fleet\)\n'
-                         r'would reap claude-personal-my_proj-plain \(idle [^)]+\)\n$')
+                         r'^would reap claude-personal-my_proj-plain \(idle [^)]+\)\n'
+                         r'skip claude-personal-my_proj-swarm \(via=swarm\)\n$')
         out = self.start('reap', '--older-than', '1s').stdout
         self.assertIn('reaping claude-personal-my_proj-plain (idle', out)
-        self.assertNotIn('fleet', out)
-        self.assertEqual(self.sessions(), ['claude-personal-my_proj-fleet'])
+        self.assertNotIn('swarm', out)
+        self.assertEqual(self.sessions(), ['claude-personal-my_proj-swarm'])
         self.assertEqual(self.start('reap', '--dry-run', '--older-than', '1s').stdout,
-                         'skip claude-personal-my_proj-fleet (via=fleet)\n')
-        self.assertEqual(self.start('stop', 'claude-personal-my_proj-fleet').returncode, 0)
+                         'skip claude-personal-my_proj-swarm (via=swarm)\n')
+        self.assertEqual(self.start('stop', 'claude-personal-my_proj-swarm').returncode, 0)
         self.assertEqual(self.sessions(), [])
 
-    def test_a_session_whose_meta_was_edited_to_say_fleet_is_not_exempt(self):
+    def test_a_session_whose_meta_was_edited_to_say_swarm_is_not_exempt(self):
         self.started(name='plain')
         sdir = self.state() / 'claude-personal-my_proj-plain'
         meta = sdir / 'meta'
-        meta.write_text(meta.read_text() + 'via=fleet\n')  # the digest is not redone
+        meta.write_text(meta.read_text() + 'via=swarm\n')  # the digest is not redone
         self.tmux('kill-server')
         self.assertEqual(self.start('reap', '--dry-run').stdout, 'would reap claude-personal-my_proj-plain (ended)\n')
-        # with the digest redone the same line is a fleet session's
+        # with the digest redone the same line is a swarm session's
         (sdir / 'meta.sum').write_text(self.digest(sdir))
-        self.assertEqual(self.start('reap', '--dry-run').stdout, 'skip claude-personal-my_proj-plain (via=fleet)\n')
+        self.assertEqual(self.start('reap', '--dry-run').stdout, 'skip claude-personal-my_proj-plain (via=swarm)\n')
 
     def test_stop_prints_a_stable_kept_worktree_line_and_exits_0(self):
         src = self.repo()
-        names = ('dirty', 'detached', 'clean', 'fleet')
+        names = ('dirty', 'detached', 'clean', 'swarm')
         for n in names:
-            self.started(dir=src, name=n, extra=['--via', 'fleet'] if n == 'fleet' else [])
+            self.started(dir=src, name=n, extra=['--via', 'swarm'] if n == 'swarm' else [])
         wts = {n: self.worktree(f'claude-personal-src-{n}') for n in names}
         (wts['dirty'] / 'new').write_text('x\n')
         git('commit', '-qm', 'detached work', '--allow-empty', cwd=wts['detached'])
-        (wts['fleet'] / 'new').write_text('x\n')
-        for n in ('dirty', 'detached', 'fleet'):
+        (wts['swarm'] / 'new').write_text('x\n')
+        for n in ('dirty', 'detached', 'swarm'):
             result = self.start('stop', f'claude-personal-src-{n}')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.count('kept-worktree:'), 1, result.stdout)
@@ -2669,74 +2677,74 @@ class AgentStartFleet(AgentStartBase):
         self.assertFalse(wts['clean'].exists())
 
 
-class AgentStartFleetPools(AgentStartBase):
-    """agent_start_fleet_slots: a pool of its own for via=fleet sessions, carved out of agent_start_max_sessions."""
+class AgentStartSwarmPools(AgentStartBase):
+    """agent_start_swarm_slots: a pool of its own for via=swarm sessions, carved out of agent_start_max_sessions."""
 
     @classmethod
     def setUpClass(cls):  # run-tests.py keeps a class with its own setUpClass in one process
         super().setUpClass()
 
-    SLOTS = 'agent-start-slots'  # max 4, one fleet slot: fleet sessions 1, every other session 3
+    SLOTS = 'agent-start-slots'  # max 4, one swarm slot: swarm sessions 1, every other session 3
 
-    def run_in(self, name, fleet=False, **kw):
-        return self.start(*self.run_args(name=name, extra=['--via', 'fleet'] if fleet else (), **kw), script=self.SLOTS)
+    def run_in(self, name, swarm=False, **kw):
+        return self.start(*self.run_args(name=name, extra=['--via', 'swarm'] if swarm else (), **kw), script=self.SLOTS)
 
-    def test_fleet_sessions_count_against_the_fleet_pool_only_and_the_rest_against_the_rest(self):
-        self.assertEqual(self.run_in('f1', fleet=True).returncode, 0)
-        # the fleet pool (1 slot) is full: exit 4, and the message names the pool
-        result = self.run_in('f2', fleet=True)
+    def test_swarm_sessions_count_against_the_swarm_pool_only_and_the_rest_against_the_rest(self):
+        self.assertEqual(self.run_in('f1', swarm=True).returncode, 0)
+        # the swarm pool (1 slot) is full: exit 4, and the message names the pool
+        result = self.run_in('f2', swarm=True)
         self.assertEqual(result.returncode, 4, result.stderr)
-        self.assertIn('the fleet pool is full', result.stderr)
-        self.assertIn('agent_start_fleet_slots: 1', result.stderr)
-        # a fleet session takes nothing from the other pool: three others still start (3 = 4 - 1)
+        self.assertIn('the swarm pool is full', result.stderr)
+        self.assertIn('agent_start_swarm_slots: 1', result.stderr)
+        # a swarm session takes nothing from the other pool: three others still start (3 = 4 - 1)
         for n in ('a', 'b', 'c'):
             self.assertEqual(self.run_in(n).returncode, 0, n)
         self.assertEqual(len(self.sessions()), 4)  # the machine's whole cap is in use
         result = self.run_in('d')
         self.assertEqual(result.returncode, 4, result.stderr)
-        self.assertIn('the non-fleet pool is full', result.stderr)
-        self.assertIn('3 sessions run already outside the fleet', result.stderr)
-        self.assertIn("besides the fleet's 1 slots", result.stderr)
-        self.assertNotIn('the fleet pool is full', result.stderr)
+        self.assertIn('the non-swarm pool is full', result.stderr)
+        self.assertIn('3 sessions run already outside the swarm', result.stderr)
+        self.assertIn("besides the swarm's 1 slots", result.stderr)
+        self.assertNotIn('the swarm pool is full', result.stderr)
         # freeing one other session frees a slot of the other pool only
         self.start('stop', 'claude-personal-my_proj-a')
-        self.assertEqual(self.run_in('f2', fleet=True).returncode, 4)
+        self.assertEqual(self.run_in('f2', swarm=True).returncode, 4)
         self.assertEqual(self.run_in('d').returncode, 0)
-        # and the fleet's own stop frees the fleet's
+        # and the swarm's own stop frees the swarm's
         self.start('stop', 'claude-personal-my_proj-f1')
         self.assertEqual(self.run_in('d2').returncode, 4)  # the others are full again
-        self.assertEqual(self.run_in('f2', fleet=True).returncode, 0)
+        self.assertEqual(self.run_in('f2', swarm=True).returncode, 0)
 
     def test_raised_slots_never_take_the_machine_past_its_cap(self):
-        # started under one slot: three others and the one fleet session fill the cap of 4
+        # started under one slot: three others and the one swarm session fill the cap of 4
         for n in ('a', 'b', 'c'):
             self.assertEqual(self.run_in(n).returncode, 0, n)
-        self.assertEqual(self.run_in('f1', fleet=True).returncode, 0)
-        # the slots are raised to 2 (the fleet pool has room, 1 of 2) but the machine's 4 sessions are the cap
-        result = self.start(*self.run_args(name='f2', extra=['--via', 'fleet']), script='agent-start-slots2')
+        self.assertEqual(self.run_in('f1', swarm=True).returncode, 0)
+        # the slots are raised to 2 (the swarm pool has room, 1 of 2) but the machine's 4 sessions are the cap
+        result = self.start(*self.run_args(name='f2', extra=['--via', 'swarm']), script='agent-start-slots2')
         self.assertEqual(result.returncode, 4, result.stderr)
         self.assertIn("the machine's cap is full", result.stderr)
         self.assertIn('4 sessions run already (agent_start_max_sessions 4)', result.stderr)
-        self.assertNotIn('the fleet pool is full', result.stderr)
+        self.assertNotIn('the swarm pool is full', result.stderr)
         self.assertEqual(len(self.sessions()), 4)
-        # one session ends: the fleet's second slot is usable
+        # one session ends: the swarm's second slot is usable
         self.start('stop', 'claude-personal-my_proj-a')
-        result = self.start(*self.run_args(name='f2', extra=['--via', 'fleet']), script='agent-start-slots2')
+        result = self.start(*self.run_args(name='f2', extra=['--via', 'swarm']), script='agent-start-slots2')
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_a_via_fleet_line_without_its_digest_does_not_move_a_session_into_the_fleet_pool(self):
+    def test_a_via_swarm_line_without_its_digest_does_not_move_a_session_into_the_swarm_pool(self):
         self.assertEqual(self.run_in('a').returncode, 0)
         meta = self.state() / 'claude-personal-my_proj-a/meta'
-        meta.write_text(meta.read_text() + 'via=fleet\n')  # hand-edited: the state no longer verifies
-        # still counted as an ordinary session, so the fleet pool is free and two more others fit, not three
-        self.assertEqual(self.run_in('f1', fleet=True).returncode, 0)
+        meta.write_text(meta.read_text() + 'via=swarm\n')  # hand-edited: the state no longer verifies
+        # still counted as an ordinary session, so the swarm pool is free and two more others fit, not three
+        self.assertEqual(self.run_in('f1', swarm=True).returncode, 0)
         self.assertEqual(self.run_in('b').returncode, 0)
         self.assertEqual(self.run_in('c').returncode, 0)
         self.assertEqual(self.run_in('d').returncode, 4)
 
-    def test_without_fleet_slots_a_fleet_session_counts_as_any_and_the_message_is_the_old_one(self):
+    def test_without_swarm_slots_a_swarm_session_counts_as_any_and_the_message_is_the_old_one(self):
         for n in ('a', 'b'):
-            self.assertEqual(self.start(*self.run_args(name=n, extra=['--via', 'fleet']),
+            self.assertEqual(self.start(*self.run_args(name=n, extra=['--via', 'swarm']),
                                         script='agent-start-cap2').returncode, 0)
         result = self.start(*self.run_args(name='c'), script='agent-start-cap2')
         self.assertEqual(result.returncode, 4, result.stderr)
@@ -2744,10 +2752,10 @@ class AgentStartFleetPools(AgentStartBase):
         self.assertNotIn('pool', result.stderr)
 
     def test_check_does_not_see_the_pools_and_says_so(self):
-        self.assertEqual(self.run_in('f1', fleet=True).returncode, 0)
+        self.assertEqual(self.run_in('f1', swarm=True).returncode, 0)
         for n in ('a', 'b', 'c'):
             self.assertEqual(self.run_in(n).returncode, 0)
-        for extra in ((), ('--via', 'fleet')):
+        for extra in ((), ('--via', 'swarm')):
             result = self.start('check', *self.run_args(name='z', extra=extra)[1:], script=self.SLOTS)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('unchecked=cap,lock,name,worktree', result.stdout)
@@ -2755,20 +2763,21 @@ class AgentStartFleetPools(AgentStartBase):
     def test_the_slots_must_leave_room_for_other_sessions(self):
         tasks = yaml.safe_load((ROOT / 'roles/claude/tasks/agent_start.yml').read_text())
         wanted = [t for t in tasks if t['name'] in ('Assert agent_start_max_sessions is a small positive number',
-                                                    'Assert agent_start_fleet_slots leaves room for other sessions')]
+                                                    'Assert agent_start_swarm_slots leaves room for other sessions')]
         self.assertEqual(len(wanted), 2)
         good = [(4, 0), (4, 3), ('4', '1')]
         bad = [(4, 4), (4, 5), (1, 1), (4, -1), (4, 'x'), (4, '1.5')]
         with ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(lambda c: play(self.out, wanted, {'agent_start_max_sessions': c[0],
-                                                                      'agent_start_fleet_slots': c[1]}), good + bad))
+                                                                      'agent_start_swarm_slots': c[1]}), good + bad))
         for case, result in zip(good + bad, results):
             if case in good:
                 self.assertEqual(result.returncode, 0, (case, result.stdout[-1500:]))
             else:
                 self.assertNotEqual(result.returncode, 0, case)
-                self.assertIn('agent_start_fleet_slots must be a whole number', result.stdout, case)
-        self.assertEqual(yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())['agent_start_fleet_slots'], 0)
+                self.assertIn('agent_start_swarm_slots must be a whole number', result.stdout, case)
+        self.assertEqual(yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())['agent_start_swarm_slots'],
+                         '{{ agent_start_fleet_slots | default(0) }}')  # 0 unless the old name is set
 
 
 class AgentStartAddDirAndSettings(AgentStartBase):
