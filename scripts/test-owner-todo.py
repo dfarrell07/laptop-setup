@@ -140,6 +140,20 @@ class OwnerTodoTests(unittest.TestCase):
         self.assertEqual(self.names(build([chunk('sys_time_dns', 'DIRTY', root='owned', checks={'a': 'PASS'}, stamp=DONE)])),
                          ['sys_time_dns'])
 
+    def test_a_config_change_does_not_relist_a_chunk_whose_checks_pass(self):
+        # make usb-add writes config.yml: the ~20 chunks applied before stay done while their own live checks pass
+        self.assertEqual(build([chunk('sys_time_dns', 'DIRTY', root='config', checks={'a': 'PASS'}, stamp=DONE)])['items'], [])
+        self.assertEqual(build([chunk('sys_time_dns', 'DIRTY', root='config', checks={'a': 'PASS', 'b': 'N/A'}, stamp=DONE)])['items'], [])
+        # a failing check, no check, or a check that could not tell keeps it listed
+        for checks in ({'a': 'FAIL'}, {'a': 'PASS', 'b': 'WARN'}, {}, {'a': 'ROOT-UNKNOWN'}):
+            row = chunk('sys_time_dns', 'DIRTY', root='config', checks=checks, stamp=DONE)
+            self.assertEqual(self.names(build([row])), ['sys_time_dns'], checks)
+        # the key part follows the same rule, and a part that never ran stays listed
+        self.assertEqual(self.names(build([chunk('sys_optional', 'DIRTY', root='config', secret='never', checks={'a': 'PASS'},
+                                                 stamp=DONE)])), ['sys_optional'])
+        self.assertEqual(build([chunk('sys_optional', 'DIRTY', root='config', secret='config', checks={'a': 'PASS'},
+                                      stamp=DONE)])['items'], [])
+
     def test_checks_that_all_came_back_unknown_are_called_out(self):
         row = chunk('sys_mounts', 'UNKNOWN', checks={'a': 'UNKNOWN', 'b': 'UNKNOWN'})
         self.assertFalse(build([row])['checks_ran'])

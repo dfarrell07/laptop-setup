@@ -122,8 +122,9 @@ def chunk_items(state, catalog, enabled, rollout, covered=()):
         if rollout.checks_are_full(entry) and passing:
             continue  # the checks cover every root and key task, and they pass: done, whatever the stamp says
         root_why, key_why = chunk.get('root_why'), chunk.get('key_why')
-        if passing and root_why in (None, 'shared') and key_why in (None, 'shared'):
-            root_why = key_why = None  # only a file every chunk shares changed, and the chunk's own checks pass
+        if passing and root_why in (None, 'shared', 'config') and key_why in (None, 'shared', 'config'):
+            # only a file every chunk shares or config.yml changed (never one of the chunk's own: that is 'owned'), and the checks pass
+            root_why = key_why = None
         # make apply asks for the password on any root chunk, also when only its secret step is left
         root = root_capable and bool(root_why or key_why or bad)
         key = key_capable and bool(key_why or (bad and not root_capable))

@@ -497,8 +497,8 @@ def common_claims(catalog):
 
 def pending_part(root, config_sha, entry, stamp, field, wanted, common=frozenset()):
     """Why the root (or key) part of a chunk still needs the owner, or None when it does not: 'never' (no apply that ran it
-    succeeded: none recorded or a later one failed), 'config' (config.yml changed since), 'owned' (a file of
-    the chunk changed since) or 'shared' (only a file all chunks share
+    succeeded: none recorded or a later one failed), 'owned' (a file of the chunk changed since), 'config'
+    (config.yml changed since, and no file of the chunk) or 'shared' (only a file all chunks share
     changed: site.yml, common/, group_vars/all/*.yml, or a path most chunks list). Chunks
     nobody has applied here at all are not pending but unknown (the caller counts them apart)."""
     if not wanted or not stamp:
@@ -513,12 +513,12 @@ def pending_part(root, config_sha, entry, stamp, field, wanted, common=frozenset
         failures.append(attempt)
     if any(f and f.get('time', '') >= done.get('time', '') for f in failures):
         return 'never'  # the owner's later apply failed part-way: what it changed is unknown
-    if config_sha != done['config_sha256']:
-        return 'config'
     excluded = chunk_paths({})[len(SHARED_PATHS):]
     own = [path for path in entry.get('paths', []) if path not in common]
     if changed_since(root, done['sha'], [*own, *excluded]):
         return 'owned'  # a file the catalog gives this chunk alone or to few others (agents claims its own role files)
+    if config_sha != done['config_sha256']:
+        return 'config'  # after 'owned', so that a config change never hides a change to the chunk's own files
     return 'shared' if changed_since(root, done['sha'], [*SHARED_PATHS, *sorted(common), *excluded]) else None
 
 
