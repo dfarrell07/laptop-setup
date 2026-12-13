@@ -239,7 +239,8 @@ class OwnerTodoTests(unittest.TestCase):
                 {'name': 'acli', 'title': 'Jira', 'state': 'missing', 'fix': 'make acli-login', 'detail': 'not logged in'},
                 {'name': 'netbird', 'title': 'NetBird', 'state': 'unknown', 'fix': 'netbird-login'}]
         result = build([], rows)
-        self.assertEqual([(i['name'], i['command']) for i in result['items']], [('acli', 'make acli-login')])
+        # relogin runs the catalog's fix in a terminal and rechecks it: one short command, however long the fix is
+        self.assertEqual([(i['name'], i['command']) for i in result['items']], [('acli', 'relogin acli')])
         self.assertEqual(result['items'][0]['needs'], 'browser/SSO login')
         rows[1]['needs'] = 'YubiKey touch'  # the login catalog says what its fix asks for
         self.assertEqual(build([], rows)['items'][0]['needs'], 'YubiKey touch')

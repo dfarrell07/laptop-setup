@@ -40,6 +40,8 @@ as "the list".
   secret and root-only in a chunk that can run without sudo (the Play 2 roles), which `scripts/test-keyless.py` checks.
 - A login's step says what its fix asks for (`needs` in `group_vars/all/logins.yml`; a browser sign-in unless it says
   otherwise): `make acli-login` reads the Jira token from the vault, and `make containers` asks for the password on Linux.
+  Its command is `relogin <name>`, which runs that fix in the terminal and checks the login again, so a long fix (the
+  podman machine's registry login) is one short step.
 - Known gap: a changed vault (`make vault-merge`) does not make any chunk pending; apply the chunks that read the changed
   field by hand.
 
