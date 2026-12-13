@@ -106,6 +106,52 @@
     label: "{{ item.item }}"
   when: is_macos and not (ansible_check_mode and not item.stat.exists)  # --check creates nothing on a fresh machine
 
+# The provisioning user's own subdirectory, so nobody else can create it first and make that account's `add` refuse.
+- name: Check the todo-here subdirectory of the provisioning user (macOS)
+  ansible.builtin.stat:
+    path: "{{ todo_here_dir }}/{{ ansible_facts['user_uid'] }}"
+    follow: false
+  register: _todo_here_own_pre
+  when: is_macos
+
+- name: Refuse a todo-here account subdirectory that is a symlink or owned by another account (macOS)
+  ansible.builtin.assert:
+    that:
+      - >-
+        not _todo_here_own_pre.stat.exists or (_todo_here_own_pre.stat.isdir and not _todo_here_own_pre.stat.islnk
+        and _todo_here_own_pre.stat.uid == (ansible_facts['user_uid'] | int))
+    fail_msg: >-
+      {{ todo_here_dir }}/{{ ansible_facts['user_uid'] }} exists but is a symlink, not a directory, or owned by uid
+      {{ _todo_here_own_pre.stat.uid | default('?') }}: another account created it first. Set it aside by hand
+      (mv it to {{ todo_here_dir }}/.removed-{{ ansible_facts['user_uid'] }}); todo-here will not adopt it.
+  when: is_macos
+
+- name: Create the todo-here subdirectory of the provisioning user (macOS)
+  ansible.builtin.file:
+    path: "{{ todo_here_dir }}/{{ ansible_facts['user_uid'] }}"
+    state: directory
+    mode: "0755"
+    follow: false
+  when: is_macos
+
+- name: Check the todo-here subdirectory again after creating it (macOS)
+  ansible.builtin.stat:
+    path: "{{ todo_here_dir }}/{{ ansible_facts['user_uid'] }}"
+    follow: false
+  register: _todo_here_own_post
+  when: is_macos
+
+- name: Verify the todo-here subdirectory is a directory owned by you (macOS)
+  ansible.builtin.assert:
+    that:
+      - _todo_here_own_post.stat.exists and _todo_here_own_post.stat.isdir and not _todo_here_own_post.stat.islnk
+      - _todo_here_own_post.stat.uid == (ansible_facts['user_uid'] | int)
+      - _todo_here_own_post.stat.mode in ['0755', '0750', '0700', '0711']
+    fail_msg: >-
+      {{ todo_here_dir }}/{{ ansible_facts['user_uid'] }} is a symlink, not a directory, owned by uid
+      {{ _todo_here_own_post.stat.uid | default('?') }}, not you, or writable by others after it was created.
+  when: is_macos and not (ansible_check_mode and not _todo_here_own_post.stat.exists)  # --check creates nothing
+
 - name: Deploy the todo-here copy other accounts can run (macOS)
   ansible.builtin.copy:
     content: "{{ _todo_here_content }}"
@@ -162,6 +208,50 @@
           {{ todo_here_dir }} is a symlink, not a directory, or owned by uid {{ _todo_here_stat_linux_after.stat.uid | default('?') }},
           not you or root, after it was created: another account may have created it first. Remove it by hand.
       when: not (ansible_check_mode and not _todo_here_stat_linux_after.stat.exists)  # --check creates nothing
+
+    - name: Check the todo-here subdirectory of the provisioning user (Linux)
+      ansible.builtin.stat:
+        path: "{{ todo_here_dir }}/{{ ansible_facts['user_uid'] }}"
+        follow: false
+      register: _todo_here_own_pre_linux
+
+    - name: Refuse a todo-here account subdirectory that is a symlink or owned by another account (Linux)
+      ansible.builtin.assert:
+        that:
+          - >-
+            not _todo_here_own_pre_linux.stat.exists or (_todo_here_own_pre_linux.stat.isdir
+            and not _todo_here_own_pre_linux.stat.islnk
+            and _todo_here_own_pre_linux.stat.uid == (ansible_facts['user_uid'] | int))
+        fail_msg: >-
+          {{ todo_here_dir }}/{{ ansible_facts['user_uid'] }} exists but is a symlink, not a directory, or owned by uid
+          {{ _todo_here_own_pre_linux.stat.uid | default('?') }}: another account created it first. Set it aside by hand
+          (mv it to {{ todo_here_dir }}/.removed-{{ ansible_facts['user_uid'] }}); todo-here will not adopt it.
+
+    - name: Create the todo-here subdirectory of the provisioning user (Linux)
+      ansible.builtin.file:
+        path: "{{ todo_here_dir }}/{{ ansible_facts['user_uid'] }}"
+        state: directory
+        owner: "{{ ansible_facts['user_id'] }}"
+        mode: "0755"
+        follow: false
+
+    - name: Check the todo-here subdirectory again after creating it (Linux)
+      ansible.builtin.stat:
+        path: "{{ todo_here_dir }}/{{ ansible_facts['user_uid'] }}"
+        follow: false
+      register: _todo_here_own_post_linux
+
+    - name: Verify the todo-here subdirectory is a directory owned by you (Linux)
+      ansible.builtin.assert:
+        that:
+          - _todo_here_own_post_linux.stat.exists and _todo_here_own_post_linux.stat.isdir
+          - not _todo_here_own_post_linux.stat.islnk
+          - _todo_here_own_post_linux.stat.uid == (ansible_facts['user_uid'] | int)
+          - _todo_here_own_post_linux.stat.mode in ['0755', '0750', '0700', '0711']
+        fail_msg: >-
+          {{ todo_here_dir }}/{{ ansible_facts['user_uid'] }} is a symlink, not a directory, owned by uid
+          {{ _todo_here_own_post_linux.stat.uid | default('?') }}, not you, or writable by others after it was created.
+      when: not (ansible_check_mode and not _todo_here_own_post_linux.stat.exists)  # --check creates nothing
 
     - name: Deploy the todo-here copy other accounts can run (Linux)
       ansible.builtin.copy:

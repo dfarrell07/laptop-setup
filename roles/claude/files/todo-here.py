@@ -214,12 +214,12 @@ def validate_item(data, uid, ident):
     return item
 
 
-def read_json(directory, name, uid):
-    """Open one spool entry without following symlinks and parse it; None when it is not a regular file of at most 4 KiB
-    owned by uid, or not JSON. A hardlink is fine: it gives its creator no control over the content, and the content
-    must still validate and carry the id in the name."""
+def read_json(dfd, name, uid):
+    """Open one entry of the account directory dfd without following symlinks and parse it; None when it is not a regular
+    file of at most 4 KiB owned by uid, or not JSON. A hardlink is fine: it gives its creator no control over the content,
+    and the content must still validate and carry the id in the name."""
     try:
-        fd = os.open(os.path.join(directory, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
     except OSError:
         return None
     try:
@@ -243,36 +243,52 @@ def account_dir(directory, uid):
     return os.path.join(directory, str(uid))
 
 
-def subdir_problem(directory, uid):
-    """None when spool/<uid> is a real directory owned by that uid and not writable by group or others; else why not."""
+def open_account_dir(directory, uid):
+    """Open spool/<uid> and verify the open descriptor: (fd, None), or (None, why not). It must be a real directory (never
+    a symlink), owned by that uid and not writable by group or others. Everything after this works relative to the fd, so
+    the account cannot swap the directory for a symlink afterwards."""
     path = account_dir(directory, uid)
     label = "spool/%d" % uid
     try:
-        st = os.lstat(path)
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError as exc:
-        return "%s is unreadable: %s" % (label, exc.strerror)
-    if stat.S_ISLNK(st.st_mode):
-        return "%s is a symlink" % label
-    if not stat.S_ISDIR(st.st_mode):
-        return "%s is not a directory" % label
-    if st.st_uid != uid:
-        return "%s is not owned by that account (owner uid %d)" % (label, st.st_uid)
-    if st.st_mode & 0o022:
-        return "%s is writable by group or others" % label
-    return None
+        try:
+            mode = os.lstat(path).st_mode
+        except OSError:
+            return None, "%s is unreadable: %s" % (label, exc.strerror)
+        if stat.S_ISLNK(mode):
+            return None, "%s is a symlink" % label
+        if not stat.S_ISDIR(mode):
+            return None, "%s is not a directory" % label
+        return None, "%s is unreadable: %s" % (label, exc.strerror)
+    problem = None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISDIR(st.st_mode):
+            problem = "%s is not a directory" % label
+        elif st.st_uid != uid:
+            problem = "%s is not owned by that account (owner uid %d)" % (label, st.st_uid)
+        elif st.st_mode & 0o022:
+            problem = "%s is writable by group or others" % label
+    except OSError as exc:
+        problem = "%s is unreadable: %s" % (label, exc.strerror)
+    if problem:
+        os.close(fd)
+        return None, problem
+    return fd, None
 
 
-def candidates(path, names, uid):
-    """Group the item names (<ID>.json) inside one account's subdirectory that the uid owns (by lstat, no open) by
-    inode: {(st_dev, st_ino): [(name, ident), ...]}, names sorted. Hardlinks of one file share one inode, so one open
-    serves all of them."""
+def candidates(dfd, names, uid):
+    """Group the item names (<ID>.json) in the account directory dfd that the uid owns (by lstat, no open) by inode:
+    {(st_dev, st_ino): [(name, ident), ...]}, names sorted. Hardlinks of one file share one inode, so one open serves all
+    of them."""
     groups = {}
     for name in sorted(names):
         match = NAME.match(name)
         if not match:
             continue
         try:
-            st = os.lstat(os.path.join(path, name))
+            st = os.lstat(name, dir_fd=dfd)
         except OSError:
             continue
         if st.st_uid == uid:
@@ -280,7 +296,7 @@ def candidates(path, names, uid):
     return groups
 
 
-def valid_items(path, uid, groups):
+def valid_items(dfd, uid, groups):
     """The valid items of one account from its candidate groups: read until 20 are valid, opening at most 100 files (one
     per inode). Only the account itself can create entries in its subdirectory; the caps are defence in depth."""
     items = []
@@ -289,7 +305,7 @@ def valid_items(path, uid, groups):
         if len(items) >= MAX_PER_ACCOUNT or opens >= MAX_OPENS:
             break
         opens += 1
-        data = read_json(path, entries[0][0], uid)
+        data = read_json(dfd, entries[0][0], uid)
         if not isinstance(data, dict):
             continue
         for name, ident in entries:  # only the name that carries the id in the content can be the item
@@ -304,11 +320,12 @@ def valid_items(path, uid, groups):
 
 def load_items(directory, notes=None):
     """Return (items, ignored_count): every valid item, oldest first, as dicts with all fields plus uid and account
-    (the file's owner, never taken from the JSON). Only the subdirectories <uid>/ are entered, and only when the entry is a
-    real directory owned by that uid and not writable by group or others; anything else at the top level (files, links,
-    other names) is counted in ignored_count and never read. Inside, items are checked as in read_json and validate_item,
-    at most 20 valid per account. If a list is given as notes, one line per refused subdirectory is appended to it. A
-    missing spool gives ([], 0); an unsafe one raises SpoolError. Importable by path (scripts/owner-todo.py)."""
+    (the file's owner, never taken from the JSON). Only the subdirectories <uid>/ are entered, and only when the opened
+    directory is a real one (never a symlink) owned by that uid and not writable by group or others; anything else at the
+    top level (files, links, other names) is counted in ignored_count and never read. Inside, items are checked as in
+    read_json and validate_item, at most 20 valid per account. If a list is given as notes, one line per refused
+    subdirectory is appended to it. A missing spool gives ([], 0); an unsafe one raises SpoolError. Importable by path
+    (scripts/owner-todo.py)."""
     try:
         check_spool(directory)
     except SpoolError:
@@ -322,59 +339,60 @@ def load_items(directory, notes=None):
     items = []
     ignored = 0
     for entry in top:
-        match = UIDNAME.match(entry)
-        if not match:
+        if not UIDNAME.match(entry):
             ignored += 1
             continue
         uid = int(entry)
-        problem = subdir_problem(directory, uid)
+        dfd, problem = open_account_dir(directory, uid)
         if problem:
             ignored += 1
             if notes is not None:
                 notes.append("ignored: " + problem)
             continue
-        path = account_dir(directory, uid)
         try:
-            inner = [n for n in os.listdir(path) if not n.startswith(".tmp-")]
+            inner = [n for n in os.listdir(dfd) if not n.startswith(".tmp-")]
+            found = valid_items(dfd, uid, candidates(dfd, inner, uid))
         except OSError as exc:
             ignored += 1
             if notes is not None:
                 notes.append("ignored: spool/%d is unreadable: %s" % (uid, exc.strerror))
             continue
-        found = valid_items(path, uid, candidates(path, inner, uid))
+        finally:
+            os.close(dfd)
         items.extend(found)
         ignored += len(inner) - len(found)
     items.sort(key=lambda i: (i["added"], i["uid"], i["id"]))
     return items, ignored
 
 
-def own_names(directory, uid):
+def own_names(dfd, uid):
     """The item names that count against this uid's limit: its valid items only, as load_items would read them."""
-    path = account_dir(directory, uid)
     try:
-        inner = os.listdir(path)
+        inner = os.listdir(dfd)
     except OSError:
         return []
-    return [item["file"].split("/", 1)[1] for item in valid_items(path, uid, candidates(path, inner, uid))]
+    return [item["file"].split("/", 1)[1] for item in valid_items(dfd, uid, candidates(dfd, inner, uid))]
 
 
 def ensure_account_dir(directory, uid):
-    """Create spool/<uid> (0755, owned by the caller) on first use, or check the existing one; SpoolError when someone
-    else created it first."""
+    """Create spool/<uid> (0755, owned by the caller) on first use, or check the existing one; return its verified open
+    descriptor. SpoolError when someone else created it first."""
     path = account_dir(directory, uid)
+    created = False
     try:
         os.mkdir(path, 0o755)
+        created = True
     except FileExistsError:
         pass
     except OSError as exc:
         raise SpoolError("cannot create %s: %s" % (path, exc.strerror))
-    else:
-        os.chmod(path, 0o755)  # the umask may have narrowed it
-    problem = subdir_problem(directory, uid)
+    dfd, problem = open_account_dir(directory, uid)
     if problem:
-        raise SpoolError("%s; refusing to add (someone may have created it first: the spool's owner removes it, "
-                         "rm -r %s)" % (problem, path))
-    return path
+        raise SpoolError("%s; refusing to add (someone may have created it first: the spool's owner sets it aside with "
+                         "mv %s %s)" % (problem, path, os.path.join(directory, ".removed-%d" % uid)))
+    if created:
+        os.fchmod(dfd, 0o755)  # the umask may have narrowed it
+    return dfd
 
 
 def age_text(added, now):
@@ -386,6 +404,46 @@ def age_text(added, now):
     if seconds < 86400:
         return "%dh" % (seconds // 3600)
     return "%dd" % (seconds // 86400)
+
+
+def store_item(args, dfd, sub_path, uid, needs, fields):
+    """Write the item into the verified account directory dfd, atomically, all relative to the descriptor."""
+    final = "%s.json" % args.id
+    mine = own_names(dfd, uid)
+    if final not in mine and len(mine) >= MAX_PER_ACCOUNT:
+        raise InputError("already %d items for this account; clear some first (todo-here done ID)" % MAX_PER_ACCOUNT)
+    item = {"id": args.id, "needs": needs, "what": fields["what"], "command": fields["command"], "why": fields["why"],
+            "by": fields["by"], "added": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "host": short_host()}
+    payload = (json.dumps(item, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
+    if len(payload) > MAX_FILE:
+        raise InputError("the item is larger than %d bytes" % MAX_FILE)
+    tmp = ".tmp-" + secrets.token_hex(8)
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dfd)
+    except OSError as exc:
+        raise SpoolError("cannot write in %s: %s" % (sub_path, exc.strerror))
+    try:
+        try:
+            os.fchmod(fd, 0o644)
+            view = memoryview(payload)
+            while len(view):
+                view = view[os.write(fd, view):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.rename(tmp, final, src_dir_fd=dfd, dst_dir_fd=dfd)
+    except BaseException as exc:
+        try:
+            os.unlink(tmp, dir_fd=dfd)
+        except OSError:
+            pass
+        if not isinstance(exc, OSError):
+            raise
+        raise SpoolError("cannot store the item: %s" % exc.strerror)
+    try:  # make the rename durable; not every filesystem can fsync a directory
+        os.fsync(dfd)
+    except OSError:
+        pass
 
 
 def cmd_add(args):
@@ -406,47 +464,12 @@ def cmd_add(args):
     if warning:
         raise SpoolError(warning + "; refusing to add")
     uid = os.geteuid()
-    sub_path = ensure_account_dir(directory, uid)
-    final = os.path.join(sub_path, "%s.json" % args.id)
-    mine = own_names(directory, uid)
-    if os.path.basename(final) not in mine and len(mine) >= MAX_PER_ACCOUNT:
-        raise InputError("already %d items for this account; clear some first (todo-here done ID)" % MAX_PER_ACCOUNT)
-    item = {"id": args.id, "needs": needs, "what": fields["what"], "command": fields["command"], "why": fields["why"],
-            "by": fields["by"], "added": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "host": short_host()}
-    payload = (json.dumps(item, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
-    if len(payload) > MAX_FILE:
-        raise InputError("the item is larger than %d bytes" % MAX_FILE)
-    tmp = os.path.join(sub_path, ".tmp-" + secrets.token_hex(8))
+    sub_path = account_dir(directory, uid)
+    dfd = ensure_account_dir(directory, uid)
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
-    except OSError as exc:
-        raise SpoolError("cannot write in %s: %s" % (sub_path, exc.strerror))
-    try:
-        try:
-            os.fchmod(fd, 0o644)
-            view = memoryview(payload)
-            while len(view):
-                view = view[os.write(fd, view):]
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.rename(tmp, final)
-    except BaseException as exc:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        if not isinstance(exc, OSError):
-            raise
-        raise SpoolError("cannot store the item: %s" % exc.strerror)
-    try:  # make the rename durable; not every filesystem can fsync a directory
-        dir_fd = os.open(sub_path, os.O_RDONLY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
-    except OSError:
-        pass
+        store_item(args, dfd, sub_path, uid, needs, fields)
+    finally:
+        os.close(dfd)
     print("todo-here: added %s (%s)" % (args.id, ", ".join(needs)))
     return 0
 
@@ -473,8 +496,9 @@ def cmd_list(args):
     for item in items:
         item["age"] = age_text(item["added"], now)
     if ignored:
-        print("todo-here: ignored %d spool entries (not a per-account directory, wrong owner, not a regular file, too "
-              "large, invalid or over the %d-per-account limit)" % (ignored, MAX_PER_ACCOUNT), file=sys.stderr)
+        print("todo-here: ignored %d spool entries (a top-level file, a per-account directory refused above, or an item "
+              "that is not a regular file of its owner, too large, invalid or over the %d-per-account limit)" % (
+                  ignored, MAX_PER_ACCOUNT), file=sys.stderr)
     if args.json:
         print(json.dumps({"items": items, "ignored": ignored, "notes": notes}, ensure_ascii=False, indent=1))
         return 0
@@ -500,12 +524,18 @@ def cmd_done(args):
             target = pwd.getpwnam(args.account).pw_uid
         except KeyError:
             raise InputError("no account named %r" % args.account)
-        if target != uid and uid not in (0, st.st_uid):
-            raise InputError("only the spool's owner may clear another account's item")
+        if target != uid and not (uid == 0 or (uid == st.st_uid and st.st_uid in trusted_uids())):
+            raise InputError("only root or the provisioning user, as owner of the spool, may clear another account's item")
         uid = target
     path = os.path.join(account_dir(directory, uid), "%s.json" % args.id)
+    if not os.path.lexists(account_dir(directory, uid)):
+        print("todo-here: no item %s for %s (nothing to clear)" % (args.id, account_name(uid)))
+        return 0
+    dfd, problem = open_account_dir(directory, uid)
+    if problem:
+        raise InputError("%s; not clearing anything there" % problem)
     try:
-        os.unlink(path)
+        os.unlink("%s.json" % args.id, dir_fd=dfd)
     except FileNotFoundError:
         print("todo-here: no item %s for %s (nothing to clear)" % (args.id, account_name(uid)))
         return 0
@@ -516,6 +546,8 @@ def cmd_done(args):
                     "can set the whole directory aside: mv %s %s)" % (account_dir(directory, uid),
                                                                        os.path.join(directory, ".removed-%d" % uid)))
         raise InputError("cannot remove %s: %s%s" % (os.path.basename(path), exc.strerror, hint))
+    finally:
+        os.close(dfd)
     print("todo-here: cleared %s" % args.id)
     return 0
 

@@ -369,11 +369,11 @@ class TodoHereTests(unittest.TestCase):
         self.assertIn(f'ignored: spool/{other} is not owned by that account', self.run_it('list').stderr)
 
     def test_subdir_with_mocked_owner_is_ignored(self):
-        real_lstat = os.lstat
+        real_fstat = os.fstat
 
-        def fake(path, *args, **kwargs):  # the subdirectory looks owned by someone else
-            st = real_lstat(path, *args, **kwargs)
-            if os.path.basename(str(path)) == str(UID):
+        def fake(path, *args, **kwargs):  # the opened subdirectory looks owned by someone else
+            st = real_fstat(path, *args, **kwargs)
+            if stat.S_ISDIR(st.st_mode):
                 fields = list(st)
                 fields[4] = UID + 7
                 return os.stat_result(fields)
@@ -381,7 +381,7 @@ class TodoHereTests(unittest.TestCase):
 
         self.write_item(f'{UID}/real.json', id='real')
         notes = []
-        with mock.patch.object(os, 'lstat', fake):
+        with mock.patch.object(os, 'fstat', fake):
             items, ignored = todo_here.load_items(str(self.spool), notes)
         self.assertEqual((items, ignored), ([], 1))
         self.assertIn('is not owned by that account', notes[0])
@@ -407,11 +407,11 @@ class TodoHereTests(unittest.TestCase):
         self.assertIn('is a symlink', data['notes'][0])
 
     def test_precreated_wrong_owner_subdir_makes_add_refuse(self):
-        real_lstat = os.lstat
+        real_fstat = os.fstat
 
         def fake(path, *args, **kwargs):
-            st = real_lstat(path, *args, **kwargs)
-            if os.path.basename(str(path)) == str(UID):
+            st = real_fstat(path, *args, **kwargs)
+            if stat.S_ISDIR(st.st_mode):
                 fields = list(st)
                 fields[4] = UID + 7
                 return os.stat_result(fields)
@@ -419,16 +419,57 @@ class TodoHereTests(unittest.TestCase):
 
         self.sub()
         args = argparse.Namespace(id='mine', needs=['reboot'], what='w', command='', why='', by='')
-        with mock.patch.dict(os.environ, {'TODO_HERE_DIR': str(self.spool)}), mock.patch.object(os, 'lstat', fake):
+        with mock.patch.dict(os.environ, {'TODO_HERE_DIR': str(self.spool)}), mock.patch.object(os, 'fstat', fake):
             with self.assertRaises(todo_here.SpoolError) as ctx:
                 todo_here.cmd_add(args)
         self.assertIn(f'spool/{UID} is not owned by that account', str(ctx.exception))
         self.assertIn('refusing to add', str(ctx.exception))
+        self.assertIn(f'mv {self.spool}/{UID} {self.spool}/.removed-{UID}', str(ctx.exception))
         self.assertEqual(list(self.sub().iterdir()), [])
         os.chmod(self.sub(), 0o777)  # a writable one is refused too, from a real run
         out = self.add()
         self.assertEqual(out.returncode, 2)
         self.assertIn('writable by group or others', out.stderr)
+
+    def test_done_does_not_follow_a_swapped_in_symlink(self):
+        victim = self.base / 'victim'
+        victim.mkdir()
+        os.chmod(victim, 0o755)
+        (victim / 'x.json').write_text('keep')
+        self.write_item(f'{UID}/x.json', id='x')
+        real_open = todo_here.open_account_dir
+
+        def swap_after_check(directory, uid):
+            result = real_open(directory, uid)  # the account swaps its directory right after the check
+            os.rename(self.spool / str(UID), self.base / 'moved')
+            os.symlink(victim, self.spool / str(UID))
+            return result
+
+        args = argparse.Namespace(id='x', account=None)
+        with mock.patch.dict(os.environ, {'TODO_HERE_DIR': str(self.spool)}), \
+                mock.patch.object(todo_here, 'open_account_dir', swap_after_check), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(todo_here.cmd_done(args), 0)
+        self.assertEqual((victim / 'x.json').read_text(), 'keep')  # the symlink target is untouched
+        self.assertFalse((self.base / 'moved' / 'x.json').exists())  # the verified directory lost its item
+        os.unlink(self.spool / str(UID))
+        os.symlink(victim, self.spool / str(UID))  # and a symlink that is already there is refused outright
+        with mock.patch.dict(os.environ, {'TODO_HERE_DIR': str(self.spool)}):
+            with self.assertRaises(todo_here.InputError):
+                todo_here.cmd_done(args)
+        self.assertEqual((victim / 'x.json').read_text(), 'keep')
+
+    def test_done_account_requires_a_trusted_spool_owner(self):
+        me = pwd.getpwuid(UID).pw_name
+        self.add('mine')
+        args = argparse.Namespace(id='mine', account=me)
+        other = UID + 1 if UID != 0 else 1
+        fake_st = os.stat_result((0o41777, 1, 1, 2, other, 0, 0, 0, 0, 0))  # the spool is owned by a non-trusted uid
+        with mock.patch.dict(os.environ, {'TODO_HERE_DIR': str(self.spool)}), mock.patch.object(os, 'geteuid', lambda: other), \
+                mock.patch.object(todo_here, 'trusted_uids', lambda: {0}), \
+                mock.patch.object(todo_here, 'check_spool', lambda d: fake_st):
+            with self.assertRaises(todo_here.InputError):
+                todo_here.cmd_done(args)
+        self.assertTrue((self.sub() / 'mine.json').exists())
 
     def test_add_creates_the_subdir_0755_under_a_strict_umask(self):
         old = os.umask(0o077)
