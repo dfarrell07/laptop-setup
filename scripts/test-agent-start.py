@@ -1050,6 +1050,52 @@ class AgentStartStartedSession(AgentStartBase):
         if skipped:
             self.skipTest('; '.join(skipped))
 
+    def harness_umask(self, name, **env):
+        """The umask the harness stub ran under, started with HOME optionally overridden (a symlink to the home)."""
+        result = self.start(*self.run_args(name=name), **env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        wait_for(lambda: any((c / 'umask').exists() for c in (self.home / 'calls').glob('claude-*')))
+        (call,) = [c for c in (self.home / 'calls').glob('claude-*') if (c / 'umask').exists()]
+        umask = (call / 'umask').read_text().strip()
+        self.start('stop', f'claude-personal-my_proj-{name}')
+        shutil.rmtree(call)
+        return umask
+
+    def test_an_acl_on_the_home_keeps_077(self):
+        # a 0700 home with a named-user ACL entry (mask --x) can look private by its mode bits, but the ACL lets that user in
+        if not shutil.which('setfacl'):
+            self.skipTest('setfacl is not installed')
+        user = pwd.getpwuid(os.getuid()).pw_name  # the one case where only the ACL check keeps 077: the owner's own group
+        gids = [g for g in {os.getgid(), *os.getgroups()} if grp.getgrgid(g).gr_name == user]
+        if not gids:
+            self.skipTest('no private group to chgrp the home to without root')
+        os.chown(self.home, -1, gids[0])
+        self.home.chmod(0o700)
+        self.addCleanup(self.home.chmod, 0o755)
+        acl = subprocess.run(['setfacl', '-m', 'u:root:x', str(self.home)], capture_output=True, text=True)
+        if acl.returncode:
+            self.skipTest(f'no ACL support here: {acl.stderr.strip()}')
+        self.addCleanup(subprocess.run, ['setfacl', '-b', str(self.home)])
+        self.assertEqual(self.harness_umask('acl'), '0077')
+
+    def test_a_home_that_is_a_symlink_is_judged_by_its_target(self):
+        link = self.work / 'homelink'
+        link.symlink_to(self.home)
+        self.addCleanup(self.home.chmod, 0o755)
+        for mode, name, expected in ((0o700, 'l1', '0022'), (0o755, 'l2', '0077')):
+            self.home.chmod(mode)
+            self.assertEqual(self.harness_umask(name, HOME=str(link)), expected, f'target mode {mode:o}')
+
+    def test_the_scripts_own_session_files_stay_private_under_022(self):
+        self.home.chmod(0o700)  # so the harness runs under 022, and the script must put 077 back
+        self.addCleanup(self.home.chmod, 0o755)
+        (self.bin / 'claude').write_text(  # exits at once, so exited and screen.log exist
+            '#!/bin/bash\numask > "$HOME/seen-umask"\necho "boom: not logged in"\nexit 3\n')
+        self.start(*self.run_args(), AGENT_START_SETTLE='30')
+        self.assertEqual((self.home / 'seen-umask').read_text().strip(), '0022')
+        for name in ('exited', 'screen.log'):
+            self.assertEqual((self.state() / S / name).stat().st_mode & 0o777, 0o600, name)
+
     def test_the_tmux_server_holds_only_allowlisted_variables(self):
         # a new window (C-b c) gets the server's global environment, whichever way the server started
         for system in ('Linux', 'Darwin'):

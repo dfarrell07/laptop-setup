@@ -52,6 +52,7 @@ umask 077 # the logs can hold session URLs
 agent_umask() {
 	local perms owner group _
 	read -r perms _ owner group _ < <(ls -ldL "$HOME") || return 0
+	case $perms in *+) return 0 ;; esac # an ACL can let others in whatever the mode bits say
 	case ${perms:7:3} in ---) ;; *) return 0 ;; esac
 	case ${perms:4:3} in ---) ;; *) [ "$group" = "$owner" ] || return 0 ;; esac
 	umask 022
