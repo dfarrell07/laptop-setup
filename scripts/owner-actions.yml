@@ -40,7 +40,9 @@ owner_actions:
       OAuth client (once)" and "Accounts and credentials"), put the OAuth client ID and secret in the vault once (make vault-edit,
       vault_drive_oauth_client_id and vault_drive_oauth_client_secret), set drive_sync_accounts and a unique drive_sync_host in
       config.yml, run make apply CHUNK=drive_sync (it reads the vault, so no NOKEY=1), then run drive-sync auth <account> for the
-      browser consent; a machine whose account is already in the vault gets its token from the apply instead
+      browser consent, then make vault-drive-token ACCOUNT=<account> (one touch) so other machines get the token from their apply
+      instead of a consent of their own. A machine that does not want Drive sync sets rollout_enable in config.yml to a list
+      of chunks without drive_sync, which removes this step
     for: drive_sync
     probe: {argv: [scripts/drive-sync-setup.py], python: true}
   reboot:

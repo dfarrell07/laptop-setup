@@ -315,14 +315,15 @@ class ActionTests(unittest.TestCase):
             todo.check_names({'x': act(ask=True, **{'for': 'chromee'})}, CATALOG)
         todo.check_names({'x': act(ask=True, **{'for': 'chrome'})}, CATALOG)
 
-    def drive_step(self, config, status, chunks=(), enabled=None):
+    def drive_step(self, config, status, chunks=(), enabled=None, code=0):
         """The tracked drive-sync-setup step, probed by the real script against a config.yml text and a stub `drive-sync status`."""
         entry = todo.load_actions((todo.ACTIONS,))['drive-sync-setup']
         with tempfile.TemporaryDirectory() as directory:
             conf = Path(directory) / 'config.yml'
             conf.write_text(config)
             stub = Path(directory) / 'drive-sync'
-            stub.write_text(f"#!/bin/sh\nprintf '%s\\n' '{status}'\n")
+            # only `status --local` answers: any other call (a Drive query) exits 3 and so reads as "can't tell"
+            stub.write_text(f"#!/bin/sh\n[ \"$*\" = 'status --local' ] || exit 3\nprintf '%s\\n' '{status}'\nexit {code}\n")
             stub.chmod(0o700)
             probe = dict(entry['probe'], argv=[*entry['probe']['argv'], '--config', str(conf), '--drive-sync', str(stub)])
             real = lambda p, state: todo.run_probe(probe, state)
@@ -346,7 +347,7 @@ class ActionTests(unittest.TestCase):
 
     def test_the_drive_sync_step_is_hidden_once_status_reports_authorized(self):
         config = 'profile: personal\ndrive_sync_accounts: [owner]\ndrive_sync_host: mac\n'
-        items, result = self.drive_step(config, 'owner: Total: 15 GiB Used: 1 GiB')
+        items, result = self.drive_step(config, 'owner: token present (not checked with Drive)')
         self.assertEqual((items, result['unknown_actions']), ([], []))
 
     def test_the_drive_sync_step_is_hidden_on_a_work_profile_whatever_the_config_says(self):
@@ -365,6 +366,20 @@ class ActionTests(unittest.TestCase):
         self.assertEqual((items, [u['name'] for u in result['unknown_actions']]), ([], ['drive-sync-setup']))
         items, result = self.drive_step('profile: personal\ndrive_sync_accounts: owner\n', '')
         self.assertEqual([u['name'] for u in result['unknown_actions']], ['drive-sync-setup'])
+
+    def test_a_failing_or_unclear_status_is_cannot_tell_never_done(self):
+        config = 'profile: personal\ndrive_sync_accounts: [owner]\ndrive_sync_host: mac\n'
+        for status, code in (('', 1), ('drive-sync: rclone not found', 1), ('owner: Drive refused the token or is unreachable (drive-sync auth owner)', 0),
+                             ('', 0), ('something else entirely', 0)):
+            items, result = self.drive_step(config, status, code=code)
+            self.assertEqual((items, [u['name'] for u in result['unknown_actions']]), ([], ['drive-sync-setup']), (status, code))
+        # a not-authorized line still wins over a nonzero exit
+        self.assertEqual(len(self.drive_step(config, 'owner: not authorized (drive-sync auth owner)', code=1)[0]), 1)
+
+    def test_the_drive_sync_step_text_names_the_token_copy_and_the_order(self):
+        step = todo.load_actions((todo.ACTIONS,))['drive-sync-setup']
+        self.assertIn('make vault-drive-token ACCOUNT=<account>', step['why'])
+        self.assertLess(step['why'].index('drive-sync auth'), step['why'].index('make vault-drive-token'))
 
     def test_the_drive_sync_probe_lists_the_step_when_accounts_are_set_but_the_command_is_not_deployed_yet(self):
         script = ROOT / 'scripts' / 'drive-sync-setup.py'
