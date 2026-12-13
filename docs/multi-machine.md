@@ -48,8 +48,9 @@ teammate's information, not the owner's approval.
    for a line in its files. Hash baselines (`*.sha256`) have no owner: whoever lands second regenerates them.
 2. Before a force-push, warn the affected peers and give them one check-in period (about 10 minutes), then push with
    `--force-with-lease=<branch>:<expected-sha>` and send the new head.
-3. Rebase your own branches onto `origin/main`. Only the owner merges; take a peer's change after it merges, and
-   agree the merge order when PRs touch the same files.
+3. Rebase your own branches onto `origin/main`. Each session merges its own PRs on the owner's repos (standing
+   authority, no owner hold); a peer's PR is not yours to merge. Take a peer's change after it merges, and agree
+   the merge order when PRs touch the same files.
 4. When proposals or claims conflict, the provisioning session's wins (between provisioning sessions, the one on
    the platform the code targets, else the lowest-numbered), then the lowest-numbered provisioned one; the other
    side confirms. The owner overrides everything.
