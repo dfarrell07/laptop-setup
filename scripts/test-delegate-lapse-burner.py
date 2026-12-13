@@ -61,7 +61,16 @@ WHY_OPEN = ('shared lapse: seven_day 80% used, resets in 1d 2h: use each 5h wind
 WHY_SHARED = ['shared: no complete weekly reading', 'shared: a weekly window is about to reset',
               'shared: owner active (5h 55% used), rolls over in 2h 10m', 'shared: seven_day 80% used > 60% share so far']
 NOT_IN_A_LAPSE = f'delegate: {TARGET} not started: not in a lapse (shared: owner active (5h 55% used))'  # D/delegate-cli:1029
-LOGGED_OUT = f"delegate: {TARGET} can't run here: logged out. Run it elsewhere."  # D/delegate-cli:1032, exit 3
+# a logged-out or not-set-up shared account is a verdict of owner_ok (D/budget.py:936, 1068), refused as `not started: <why>`;
+# delegate-cli:1030-1032 (`can't run here: logged out`) skips `other` targets, so this target never gets that text
+LOGGED_OUT = f'delegate: {TARGET} not started: logged out (sign in with /login)'  # D/delegate-cli:1026-1027
+NOT_SET_UP = f'delegate: {TARGET} not started: not set up (~/.claude-per2 missing)'  # D/budget.py:936, delegate-cli:1027
+# a started run that fails for a lasting local reason comes back through `delegate wait` as `FAIL <target>: <text>`
+WAIT_LASTING = [('local install fault', 'local install fault: /x/claude: bad interpreter'),  # D/delegate.sh:78
+                ('not installed', 'claude is not installed (not on PATH)'),  # D/delegate.sh:140
+                ('quota spent', 'its monthly quota is spent: no model fit for an audit is left'),  # D/delegate.sh:156, 419
+                ('unsupported', f'unsupported: {TARGET} (~/.claude-per2 missing; log in there first)')]  # D/delegate.sh:76, 79
+WAIT_NEVER_RAN = 'run stopped before it started'  # D/delegate-cli:1576
 SPENT = (f'delegate: {TARGET} not started: its quota is spent for the month, so only a cheap model answers; '
          'an audit needs a better one. Run it elsewhere.')  # D/delegate-cli:1037, exit 3
 OWN_ACCOUNT = f"delegate: {TARGET} is this session's own account: use your built-in subagents"  # D/delegate-cli:1010: die() default, exit 2
@@ -92,6 +101,10 @@ case "$1" in
     if [ -n "$FAKE_REFUSE_AT" ]; then
       n=$(cat "$FAKE_LOG.runs" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$FAKE_LOG.runs"
       if [ "$n" -eq "$FAKE_REFUSE_AT" ]; then echo "$FAKE_REFUSE_ERR" >&2; exit "${FAKE_REFUSE_RC:-1}"; fi
+    fi
+    if [ -n "$FAKE_RUN_OUT_SEQ" ]; then
+      n=$(cat "$FAKE_LOG.seq" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$FAKE_LOG.seq"
+      [ "$(echo $FAKE_RUN_OUT_SEQ | cut -d' ' -f"$n")" = x ] && exit 0  # prints no run directory
     fi
     [ -n "$FAKE_CWD_LOG" ] && pwd >> "$FAKE_CWD_LOG"
     [ -n "$FAKE_RUN_ERR" ] && printf '%s\\n' "$FAKE_RUN_ERR" >&2
@@ -347,13 +360,13 @@ class BurnerTests(unittest.TestCase):
         self.assertEqual(self.env.index(), 1)
 
     def test_lasting_refusals_back_off_an_hour_whatever_delegate_says_outside_a_lapse(self):
-        run_refusals = [('not in a lapse', NOT_IN_A_LAPSE, '1'), ('logged out', LOGGED_OUT, '3'), ('quota spent', SPENT, '3'),
+        run_refusals = [('not in a lapse', NOT_IN_A_LAPSE, '1'), ('logged out', LOGGED_OUT, '1'), ('quota spent', SPENT, '3'),
                         ('own account, die() default', OWN_ACCOUNT, '2'), ('wrapper missing', 'delegate: not found', '127'),
                         ('usage text, other exit code', 'usage: delegate run [options]\ndelegate: error: unrecognized '
                                                         'arguments: --lapse-only', '1')]
         run_refusals += [(why, f'delegate: {TARGET} not started: {why}', '1') for why in WHY_SHARED]
         run_refusals += [('does not lapse', f'delegate: {TARGET} not started: {WHY_NOT_LAPSING}', '1'),
-                         ('not set up', f"delegate: {TARGET} can't run here: not set up. Run it elsewhere.", '3'),
+                         ('not set up', NOT_SET_UP, '1'),
                          ('an unknown not started', f'delegate: {TARGET} not started: some new reason', '1')]
         for name, err, rc in run_refusals:
             with self.subTest(name):
@@ -368,7 +381,7 @@ class BurnerTests(unittest.TestCase):
                 self.assertIn(err.split('delegate: ', 1)[-1][:25], line)
         # the same refusals when the supervisor reports them through wait (`FAIL <target>: ...`)
         wait_refusals = [f'not started: {NOT_IN_A_LAPSE.split("not started: ")[1]}', f'not started: {WHY_NOT_LAPSING}',
-                         f'not started: {WHY_SHARED[2]}']
+                         f'not started: {WHY_SHARED[2]}', 'not started: logged out (sign in with /login)']
         for why in wait_refusals:
             with self.subTest('wait: ' + why):
                 shutil.rmtree(self.env.state, ignore_errors=True)
@@ -378,6 +391,53 @@ class BurnerTests(unittest.TestCase):
                 self.assertAlmostEqual(self.env.next_at() - before, 60 * 60, delta=30)
                 self.assertEqual(len(self.env.runs()), 1)
                 self.assertEqual(self.env.index(), 0)
+
+    def test_a_started_run_that_fails_for_a_lasting_local_reason_backs_off_an_hour(self):
+        for name, why in WAIT_LASTING:
+            with self.subTest(name):
+                shutil.rmtree(self.env.state, ignore_errors=True)
+                self.env.calls.unlink(missing_ok=True)
+                before = time.time()
+                self.env.run(FAKE_WAIT_OUT=fail_line(why), FAKE_WAIT_RC='1', LAPSE_BURNER_MAX_RUNS='5')
+                self.assertAlmostEqual(self.env.next_at() - before, 60 * 60, delta=30)
+                self.assertEqual(len(self.env.runs()), 1)  # no second read of the owner's account
+                self.assertEqual(self.env.index(), 1)  # the run started, so the rotation moved on
+
+    def test_the_third_failure_in_a_row_backs_off_an_hour_and_a_finished_review_resets_the_count(self):
+        # a run that prints no run directory is a RETRY (60 to 120 s nap): three of them in a row, one process, no review between
+        before = time.time()
+        self.env.run(FAKE_RUN_OUT='', LAPSE_BURNER_MAX_RUNS='10')
+        self.assertEqual(len(self.env.runs()), 3)
+        self.assertAlmostEqual(self.env.next_at() - before, 60 * 60, delta=30)
+        lines = self.env.read('lapse-burner.log').splitlines()
+        self.assertEqual(len(lines), 3, lines)  # the failure, then why it ends (the first two were logged once)
+        self.assertIn('3 failures in a row: backing off an hour', lines[-1])
+        # run two failures, a finished review, two more: no backoff (the fake alternates through FAKE_WAIT_SEQ)
+        shutil.rmtree(self.env.state, ignore_errors=True)
+        self.env.calls.unlink(missing_ok=True)
+        self.env.calls.with_name('calls.seq').unlink(missing_ok=True)
+        self.env.run(FAKE_RUN_OUT_SEQ='x x ok x x', LAPSE_BURNER_MAX_RUNS='5')
+        self.assertEqual(len(self.env.runs()), 5)
+        self.assertFalse((self.env.state / 'lapse-burner.next').exists())
+
+    def test_busy_refusals_and_a_full_window_do_not_count_towards_the_backoff(self):
+        self.env.run(FAKE_BUSY_FIRST='6', LAPSE_BURNER_MAX_RUNS='7')
+        self.assertEqual(len(self.env.runs()), 7)
+        self.assertFalse((self.env.state / 'lapse-burner.next').exists())
+
+    def test_a_run_the_supervisor_stopped_before_it_started_gives_its_prompt_back(self):
+        self.env.run(FAKE_WAIT_OUT=fail_line(WAIT_NEVER_RAN), FAKE_WAIT_RC='1')
+        self.assertEqual(self.env.index(), 0)
+
+    def test_the_log_for_an_error_names_only_the_failing_workers_run(self):
+        module = self.load_module()
+        burner = module.Burner(str(self.env.state), str(self.env.fake), ['/p/01-a.txt'], workers=2)
+        burner.inflight = {1: ('01-a', '/r/1'), 2: ('02-b', '/r/2')}
+        os.makedirs(self.env.state, mode=0o700, exist_ok=True)
+        burner.log_inflight('error', only=2)
+        (line,) = self.env.read('lapse-burner.log').splitlines()
+        self.assertIn('w2 run 02-b', line)
+        self.assertNotIn('01-a', line)
 
     def test_only_busy_failures_and_a_full_window_retry_without_a_backoff(self):
         module = self.load_module()
