@@ -741,7 +741,8 @@ class AgentStartRefusals(AgentStartBase):
         self.assertEqual(self.sessions(), [S])  # the slug stays the session name
         lines = self.start('list').stdout.splitlines()
         self.assertEqual(lines[0].split(), ['SESSION', 'STATE', 'RESULT', 'STARTED', 'AGE', 'IDLE', 'PAIR', 'TITLE', 'DIR'])
-        self.assertIn(f'claude/personal {title[:25]}...', lines[1])  # a title of 37 characters ends in dots in the table
+        self.assertIn('claude/personal', lines[1])
+        self.assertTrue(lines[1][lines[0].index('TITLE'):].startswith(f'{title[:25]}... '), lines[1])  # 37 characters end in dots
         self.assertIn(f'title={title}\n', self.start('status', S).stdout)
         self.assertEqual(self.start('stop', S).returncode, 0)
 
@@ -2504,7 +2505,13 @@ class AgentStartFleet(AgentStartBase):
         rows = {line.split()[0]: line.split() for line in listed.splitlines()[1:]}
         self.assertEqual(rows[fleet][6], 'claude/personal+fleet')
         self.assertEqual(rows[fleet2][6], 'claude/personal+fleet')
-        self.assertEqual(listed.splitlines()[0].split(), ['SESSION', 'STATE', 'RESULT', 'STARTED', 'AGE', 'IDLE', 'PAIR', 'DIR'])
+        header = listed.splitlines()[0]
+        self.assertEqual(header.split(), ['SESSION', 'STATE', 'RESULT', 'STARTED', 'AGE', 'IDLE', 'PAIR', 'TITLE', 'DIR'])
+        # the marker fits the PAIR column, so TITLE and DIR line up on the fleet's rows as on the others
+        for row in listed.splitlines()[1:]:
+            self.assertEqual(row[header.index('TITLE')], '-', row)
+            self.assertEqual(row[header.index('DIR')], '/', row)
+            self.assertEqual(row[header.index('TITLE') - 1], ' ', row)
         self.assertNotIn('+fleet', self.start('list').stdout.replace('claude/personal+fleet', ''))
         # stop still ends it and removes its state
         self.assertEqual(self.start('stop', fleet).returncode, 0)
