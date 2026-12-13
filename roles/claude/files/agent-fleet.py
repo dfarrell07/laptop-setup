@@ -16,6 +16,7 @@ stops or schedules a session. Runs with Ansible's own python (it has PyYAML); Py
 Exit codes: 0 done, 1 refused or invalid, 2 bad usage.
 """
 import argparse
+import base64
 import errno
 import fcntl
 import hashlib
@@ -24,14 +25,18 @@ import os
 import posixpath
 import re
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 import yaml
 
-CONFIG = os.path.expanduser('~/.local/libexec/agent-fleet/settings.json')
+# The settings sit next to the installed script (the role writes both); a copy with none beside it is a test's, which
+# alone may pass --config. Not HOME-relative: a caller's HOME must not pick the settings.
+CONFIG = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'settings.json')
 SPEC_FILE = 'fleet.yml'
 SIG_FILE = 'fleet.sig'
 META_FILE = 'meta.json'
@@ -44,9 +49,13 @@ DIGEST_TAG = b'agent-fleet-spec-v1'
 ALLOWED_KEY_TYPES = ('sk-ssh-ed25519@openssh.com',)
 KNOWN_PAIRS = ('claude/personal', 'claude/work', 'codex/work', 'codex/personal', 'agy/personal', 'claude/personal2',
                'codex/personal2', 'agy/personal2')  # agent-start's own list (agent-start.j2 pair_setup)
-# Modes a fleet session may use per harness, and the ones in which it can write its result file
-MODES = {'claude': ('auto', 'plan'), 'codex': ('auto', 'read-only'), 'agy': ('auto', 'plan')}
-WRITES_RESULT = ('auto',)
+# Version 1 runs every fleet session in mode auto: it must write its result file (codex read-only cannot) and must not
+# stall on a plan approval (claude and agy plan). Posture draft-only is a claude posture file (agent-start --settings
+# is for claude pairs only), and work agents are reviewers, which version 1 runs only on claude/work (design 11.5).
+MODES = {'claude': ('auto',), 'codex': ('auto',), 'agy': ('auto',)}
+MAX_DEPTH = 32  # nesting levels fleet.yml may use (the schema needs 6)
+SK_TYPE = 'sk-ssh-ed25519@openssh.com'
+SK_USER_PRESENT = 0x01  # FIDO flag: the key was touched for this signature
 NAME_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,13}\Z')
 SCHED_RE = re.compile(r'[a-z0-9][a-z0-9-]*\Z')
 MACHINE_RE = re.compile(r'[A-Za-z0-9-]{1,63}\Z')
@@ -56,7 +65,7 @@ DIGEST_RE = re.compile(r'[0-9a-f]{64}\Z')
 LOCK_WAIT = 10  # seconds apply waits for another apply
 NAME_BUDGET = 40  # agent-start's --name cap; the fleet passes <agent>-<sched>-<7 base36 characters>
 
-TOP_KEYS = ('version', 'machines')
+TOP_KEYS = ('version', 'serial', 'machines')
 MACHINE_KEYS = ('agents', 'partner_dirs')
 AGENT_KEYS = ('name', 'pair', 'group', 'dir', 'mode', 'posture', 'memory', 'person', 'worktree', 'model', 'schedules')
 SCHED_KEYS = ('id', 'cron', 'prompts', 'pick', 'overlap', 'catchup', 'catchup_window', 'timeout')
@@ -98,14 +107,17 @@ def say(message, stream=None):
 def load_settings(path):
     try:
         data = json.loads(read_file_nofollow(path, MAX_FILE).decode('utf-8'))
-    except (OSError, ValueError, FleetError) as exc:
+    except (OSError, ValueError, RecursionError, FleetError) as exc:
         raise FleetError('cannot read the settings %s (%s): make apply CHUNK=agents_fleet NOSUDO=1' % (path, exc))
+    if not isinstance(data, dict):
+        raise FleetError('settings %s is not a JSON object: make apply CHUNK=agents_fleet NOSUDO=1' % path)
     want = {'spec_dir': str, 'roots': list, 'machine': str, 'fleet_slots': int, 'allowed_signers': str,
-            'agent_start': str, 'state_dir': str, 'agent_start_state': str, 'home': str}
+            'agent_start': str, 'state_dir': str, 'agent_start_state': str, 'home': str, 'posture_draft_only': str}
     for key, kind in want.items():
         if not isinstance(data.get(key), kind) or isinstance(data.get(key), bool):
             raise FleetError('settings %s: %s is missing or not a %s' % (path, key, kind.__name__))
-    for key in ('spec_dir', 'allowed_signers', 'agent_start', 'state_dir', 'agent_start_state', 'home'):
+    for key in ('spec_dir', 'allowed_signers', 'agent_start', 'state_dir', 'agent_start_state', 'home',
+                'posture_draft_only'):
         if not data[key].startswith('/'):
             raise FleetError('settings %s: %s must be an absolute path' % (path, key))
     if not data['roots'] or not all(isinstance(r, str) and r.startswith('/') and r.rstrip('/') for r in data['roots']):
@@ -135,7 +147,17 @@ def _read_fd(fd, cap, label):
     return b''.join(chunks), info
 
 
+def owned_private(info, label):
+    """A file or folder this user owns that neither group nor others can write, else FleetError."""
+    if info.st_uid != os.geteuid():
+        raise FleetError('%s is not yours' % label)
+    if info.st_mode & 0o022:
+        raise FleetError('%s is writable by group or others (chmod go-w it)' % label)
+
+
 def read_file_nofollow(path, cap):
+    """The bytes of a file of this user's (settings, allowed signers, the applied pointer): no link, no pipe, not
+    writable by group or others, at most cap bytes."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as exc:
@@ -143,7 +165,9 @@ def read_file_nofollow(path, cap):
             raise FleetError('%s is a symbolic link' % path)
         raise
     try:
-        return _read_fd(fd, cap, path)[0]
+        data, info = _read_fd(fd, cap, path)
+        owned_private(info, 'file ' + path)
+        return data
     finally:
         os.close(fd)
 
@@ -157,7 +181,18 @@ def open_dir_nofollow(path):
         raise FleetError('%s is a symbolic link' % path)
     if not stat.S_ISDIR(info.st_mode):
         raise FleetError('%s is not a folder' % path)
-    return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    if os.path.realpath(path) != os.path.abspath(path):
+        raise FleetError('%s passes through a symbolic link' % path)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise FleetError('%s: %s' % (path, exc.strerror))
+    try:
+        owned_private(os.fstat(fd), 'folder ' + path)
+    except FleetError:
+        os.close(fd)
+        raise
+    return fd
 
 
 def read_in_dir(dirfd, rel, cap, label):
@@ -175,6 +210,7 @@ def read_in_dir(dirfd, rel, cap, label):
                     raise FleetError('%s: %s is a symbolic link or not a folder' % (label, part))
                 raise FleetError('%s: %s' % (label, exc.strerror))
             fds.append(cur)
+            owned_private(os.fstat(cur), 'folder %s of %s' % (part, label))
         try:
             fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=cur)
         except OSError as exc:
@@ -183,10 +219,7 @@ def read_in_dir(dirfd, rel, cap, label):
             raise (Missing if exc.errno == errno.ENOENT else FleetError)('%s: %s' % (label, exc.strerror))
         fds.append(fd)
         data, info = _read_fd(fd, cap, label)
-        if info.st_uid != os.geteuid():
-            raise FleetError('%s is not yours' % label)
-        if info.st_mode & 0o022:
-            raise FleetError('%s is writable by group or others (chmod go-w it)' % label)
+        owned_private(info, label)
         return data
     finally:
         for fd in reversed(fds):
@@ -221,9 +254,17 @@ def parse_yaml(data):
         text = data.decode('utf-8')
     except UnicodeDecodeError:
         raise FleetError('%s is not UTF-8' % SPEC_FILE)
+    depth = 0
     try:
         for token in yaml.scan(text, Loader=yaml.SafeLoader):
             line = token.start_mark.line + 1
+            if isinstance(token, (yaml.BlockMappingStartToken, yaml.BlockSequenceStartToken,
+                                  yaml.FlowMappingStartToken, yaml.FlowSequenceStartToken)):
+                depth += 1
+                if depth > MAX_DEPTH:
+                    raise FleetError('%s line %d: nested more than %d levels deep' % (SPEC_FILE, line, MAX_DEPTH))
+            elif isinstance(token, (yaml.BlockEndToken, yaml.FlowMappingEndToken, yaml.FlowSequenceEndToken)):
+                depth -= 1
             if isinstance(token, yaml.AnchorToken):
                 raise FleetError('%s line %d: anchors (&) are not allowed' % (SPEC_FILE, line))
             if isinstance(token, yaml.AliasToken):
@@ -236,6 +277,8 @@ def parse_yaml(data):
         docs = list(yaml.load_all(text, Loader=_Loader))  # noqa: S506 (a SafeLoader subclass)
     except yaml.YAMLError as exc:
         raise FleetError('%s does not parse: %s' % (SPEC_FILE, str(exc).replace('\n', ' ')))
+    except RecursionError:
+        raise FleetError('%s is nested too deeply to read' % SPEC_FILE)
     if len(docs) != 1 or not isinstance(docs[0], dict):
         raise FleetError('%s must hold exactly one mapping' % SPEC_FILE)
     return docs[0]
@@ -253,12 +296,16 @@ def duration(value):
 def cron_error(expr):
     """Why a cron expression is not 5-field vixie syntax (lists, ranges, steps, month and day names), or None. Syntax only:
     the schedule engine comes in a later phase."""
-    if not isinstance(expr, str) or not expr.strip():
+    if not isinstance(expr, str) or not expr.strip(' '):
         return 'must be a string'
-    expr = expr.strip()
+    if re.search(r'[^\S ]', expr):
+        return 'may hold no tab, newline or other whitespace than single spaces'
+    expr = expr.strip(' ')
     if expr.startswith('@'):
         return None if expr in CRON_MACROS else 'only %s are supported' % ', '.join(CRON_MACROS)
-    fields = expr.split()
+    fields = expr.split(' ')
+    if '' in fields:
+        return 'fields must be separated by single spaces'
     if len(fields) != 5:
         return 'needs 5 fields (minute hour day-of-month month day-of-week), got %d' % len(fields)
     for text, (label, low, high, names) in zip(fields, CRON_FIELDS):
@@ -298,9 +345,14 @@ def prompt_path_error(rel):
     parts = rel.split('/')
     if any(part in ('', '.', '..') for part in parts):
         return 'must stay inside the spec folder (no empty, . or .. parts)'
-    if rel in (SPEC_FILE, SIG_FILE, META_FILE):
-        return 'names a file of the spec itself'
+    if fold(parts[0]) in (SPEC_FILE, SIG_FILE, META_FILE):
+        return 'names a file of the spec itself (or a folder named like one)'
     return None
+
+
+def fold(name):
+    """A name as a case-insensitive file system (macOS) sees it: one Unicode form, one case."""
+    return unicodedata.normalize('NFC', unicodedata.normalize('NFC', name).casefold())
 
 
 def expand(path, home):
@@ -374,13 +426,8 @@ def prompt_refs(data):
 def load_spec(path, read_prompts=True):
     """Read the spec folder: fleet.yml (parsed), every referenced prompt and fleet.sig if present. Refuses links,
     non-regular files and files over the cap. Raises FleetError for anything that stops reading."""
-    dirfd = open_dir_nofollow(path)
+    dirfd = open_dir_nofollow(path)  # also refuses a folder that is not yours or that others can write
     try:
-        info = os.fstat(dirfd)
-        if info.st_uid != os.geteuid():
-            raise FleetError('%s is not yours' % path)
-        if info.st_mode & 0o022:
-            raise FleetError('%s is writable by group or others (chmod go-w it)' % path)
         raw = read_in_dir(dirfd, SPEC_FILE, MAX_FILE, posixpath.join(path, SPEC_FILE))
         data = parse_yaml(raw)
         files = {SPEC_FILE: raw}
@@ -436,7 +483,7 @@ def check_schedule(report, where, sched, agent_name, spec):
     for key, default, allowed in (('pick', 'concat', ('concat',)), ('overlap', 'skip', ('skip',)),
                                   ('catchup', 'once', ('once', 'none'))):
         value = sched.get(key, default)
-        if (key, value) in CUT_VALUES:
+        if isinstance(value, str) and (key, value) in CUT_VALUES:
             report.error(where, CUT_VALUES[(key, value)])
         elif value not in allowed:
             report.error(where, '%s must be %s' % (key, ' or '.join(allowed)))
@@ -491,6 +538,9 @@ def check_agent(report, where, agent, home):
         report.error(where, '%s takes only group work' % pair)
     elif pair and pair.endswith('/personal2') and group != 'personal':
         report.error(where, '%s takes only group personal (the second person\'s own data)' % pair)
+    elif pair and group == 'work' and pair != 'claude/work':
+        report.error(where, 'group work runs only on claude/work in version 1 (work agents are reviewers; codex and agy '
+                     'reviewers are not in version 1)')
     out['group'] = group
     person = agent.get('person', 'owner')
     if person not in ('owner', 'partner'):
@@ -513,17 +563,20 @@ def check_agent(report, where, agent, home):
     out['dir'] = directory
     mode = agent.get('mode', 'auto')
     harness = pair.split('/')[0] if pair else None
-    if mode == 'bypass' or (isinstance(mode, str) and 'bypass' in mode.lower()):
+    if not isinstance(mode, str):
+        report.error(where, 'mode must be a string')
+    elif 'bypass' in mode.lower():
         report.error(where, 'mode bypass is never allowed for a fleet agent')
     elif harness and mode not in MODES[harness]:
-        report.error(where, 'mode for %s must be %s' % (harness, ' or '.join(MODES[harness])))
+        report.error(where, 'mode for %s must be %s in version 1 (a fleet session writes its result and must not wait '
+                     'on a plan approval)' % (harness, ' or '.join(MODES[harness])))
     out['mode'] = mode
     posture = agent.get('posture', 'draft-only')
     if posture not in ('draft-only', 'normal'):
         report.error(where, 'posture must be draft-only or normal')
-    elif posture == 'draft-only' and harness and mode in MODES[harness] and mode not in WRITES_RESULT:
-        report.error(where, 'posture draft-only needs a mode that can write the result file (%s); %s cannot'
-                     % (' or '.join(WRITES_RESULT), mode))
+    elif posture == 'draft-only' and harness and harness != 'claude':
+        report.error(where, 'posture draft-only runs only on claude pairs (its posture file is agent-start --settings, '
+                     'which only claude takes): set posture: normal for a %s agent' % harness)
     out['posture'] = posture
     for key, default in (('memory', False), ('worktree', True)):
         value = agent.get(key, default)
@@ -547,8 +600,17 @@ def validate(spec_data, spec, settings, level, machine=None):
     home = settings['home']
     data = spec_data
     unknown_keys(report, 'top level', data, TOP_KEYS)
-    if data.get('version') != 1 or isinstance(data.get('version'), bool):
+    if type(data.get('version')) is not int or data.get('version') != 1:
         report.error('top level', 'version must be 1')
+    if type(data.get('serial')) is not int or data.get('serial') < 1:
+        report.error('top level', 'serial must be a positive whole number, raised with every change you sign (apply '
+                     'refuses a lower one, so an old signed spec cannot be applied again)')
+    names = {}
+    for rel in prompt_refs(data):
+        other = names.setdefault(fold(rel), rel)
+        if other != rel:
+            report.error('top level', 'prompt files %s and %s differ only in case or Unicode form (one file on macOS)'
+                         % (other, rel))
     machines = data.get('machines')
     if not isinstance(machines, dict) or not machines:
         report.error('top level', 'machines must be a mapping of machine ids (agent_fleet_machine) to their agents')
@@ -556,7 +618,7 @@ def validate(spec_data, spec, settings, level, machine=None):
     result = {}
     for mid, entry in machines.items():
         where = 'machines.%s' % mid
-        if not MACHINE_RE.match(mid):
+        if not isinstance(mid, str) or not MACHINE_RE.match(mid):
             report.error(where, 'machine id must be letters, digits and - (agent_fleet_machine)')
         if not isinstance(entry, dict):
             report.error(where, 'must be a mapping with agents:')
@@ -619,10 +681,26 @@ def validate(spec_data, spec, settings, level, machine=None):
                 (wa, x), (wb, y) = checked[a], checked[b]
                 if x['dir'] and y['dir'] and (x['worktree'] is False or y['worktree'] is False) and overlap(x['dir'], y['dir']):
                     report.error(wb, 'shares its folder with %s, and one of them works without a worktree' % wa)
+        # result files are found by name: <session prefix><agent>-<id>-<stamp>; one fire's name may not begin another's
+        stems = []
+        for awhere, out in checked:
+            if out['name'] and out['pair'] and out['dir']:
+                for sched in out['schedules']:
+                    if isinstance(sched.get('id'), str) and SCHED_RE.match(sched['id']):
+                        stems.append((session_prefix(out['pair'], out['dir']) + '%s-%s-' % (out['name'], sched['id']),
+                                      '%s/%s' % (out['name'], sched['id'])))
+        for a in range(len(stems)):
+            for b in range(a + 1, len(stems)):
+                (sa, na), (sb, nb) = stems[a], stems[b]
+                if sa.startswith(sb) or sb.startswith(sa):
+                    report.error(where, 'schedules %s and %s would share result file names (same pair and folder name): '
+                                 'rename one' % (na, nb))
         result[mid] = [out for _, out in checked]
     if level >= HOST:
         if machine not in machines:
             report.error('machines', 'this machine (%s, agent_fleet_machine) is not in the spec' % machine)
+        elif report.errors:
+            report.warn('machines', 'host checks skipped until the errors above are fixed')
         else:
             host_checks(report, result.get(machine, []), spec, settings)
     return report, result
@@ -693,6 +771,8 @@ def agent_start_check(report, where, agent, spec, settings):
         argv.append('--no-worktree')
     if agent['model']:
         argv += ['--model', agent['model']]
+    if agent['posture'] == 'draft-only':
+        argv += ['--settings', settings['posture_draft_only']]
     try:
         run = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -767,7 +847,53 @@ def verify_signature(spec, settings):
     if run.returncode != 0:
         why = (run.stderr.decode('utf-8', 'replace').strip().splitlines() or ['no reason given'])[-1][:200]
         raise FleetError('the signature does not match this spec by a pinned key: %s' % why)
+    touch_error = signature_touch_error(spec.signature)
+    if touch_error:
+        raise FleetError('the signature was not made with a touch: %s (sign again and touch the key)' % touch_error)
     return 'ok'
+
+
+def _sshsig_fields(blob, count):
+    """count SSH strings (uint32 length, bytes) from blob, and what is left."""
+    out = []
+    for _ in range(count):
+        if len(blob) < 4:
+            raise ValueError('truncated')
+        size = struct.unpack('>I', blob[:4])[0]
+        if len(blob) < 4 + size:
+            raise ValueError('truncated')
+        out.append(blob[4:4 + size])
+        blob = blob[4 + size:]
+    return out, blob
+
+
+def signature_touch_error(armored):
+    """None when the SSHSIG holds a touch key's signature with the user-presence flag set, else why not.
+    ssh-keygen -Y verify accepts a security key signature made without a touch (flags 0) whatever the allowed signers
+    line says, so the flag is read here (PROTOCOL.sshsig, PROTOCOL.u2f)."""
+    try:
+        text = armored.decode('ascii').strip().splitlines()
+        if not text or text[0] != '-----BEGIN SSH SIGNATURE-----' or text[-1] != '-----END SSH SIGNATURE-----':
+            return 'not an SSH signature'
+        blob = base64.b64decode(''.join(text[1:-1]), validate=True)
+        if blob[:6] != b'SSHSIG' or struct.unpack('>I', blob[6:10])[0] != 1:
+            return 'not an SSHSIG version 1 signature'
+        (pub, ns, _reserved, _hash, sigblob), rest = _sshsig_fields(blob[10:], 5)
+        if rest or ns != NAMESPACE.encode('ascii'):
+            return 'not an agent-fleet signature'
+        (key_type,), _ = _sshsig_fields(pub, 1)
+        (sig_type, _sig), tail = _sshsig_fields(sigblob, 2)
+    except (ValueError, UnicodeDecodeError, struct.error) as exc:
+        return 'unreadable signature (%s)' % exc
+    key_type = key_type.decode('ascii', 'replace')
+    if key_type not in ALLOWED_KEY_TYPES or sig_type.decode('ascii', 'replace') != key_type:
+        return 'key type %s is not a touch key' % key_type
+    if key_type == SK_TYPE:
+        if len(tail) != 5:
+            return 'the security key fields are missing'
+        if not tail[0] & SK_USER_PRESENT:
+            return 'the key reported no user presence'
+    return None
 
 
 def signature_state(spec, settings):
@@ -788,12 +914,16 @@ def private_dir(path):
         os.mkdir(path, 0o700)
     except FileExistsError:
         pass
-    info = os.lstat(path)
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-        raise FleetError('%s is not a folder (or is a symbolic link)' % path)
-    if info.st_uid != os.geteuid():
-        raise FleetError('%s is not yours' % path)
-    os.chmod(path, 0o700)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise FleetError('%s is not a folder (or is a symbolic link): %s' % (path, exc.strerror))
+    try:
+        if os.fstat(fd).st_uid != os.geteuid():
+            raise FleetError('%s is not yours' % path)
+        os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
     return path
 
 
@@ -856,11 +986,16 @@ def switch_current(applied, hexdigest):
     tmp = os.path.join(applied, '.current-%d-%d' % (os.getpid(), time.monotonic_ns()))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
-        os.write(fd, (hexdigest + '\n').encode('ascii'))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, os.path.join(applied, 'current'))
+        try:
+            os.write(fd, (hexdigest + '\n').encode('ascii'))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, os.path.join(applied, 'current'))
+    except BaseException:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        raise
     dirfd = os.open(applied, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(dirfd)
@@ -874,7 +1009,13 @@ class Lock(object):
         self.fd = None
 
     def __enter__(self):
-        self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        except OSError as exc:
+            raise FleetError('cannot open the lock %s: %s' % (self.path, exc.strerror))
+        if not stat.S_ISREG(os.fstat(self.fd).st_mode):
+            os.close(self.fd)
+            raise FleetError('the lock %s is not a plain file' % self.path)
         end = time.monotonic() + LOCK_WAIT
         while True:
             try:
@@ -896,6 +1037,21 @@ def load_applied(settings, hexdigest):
     if spec.digest != hexdigest:
         raise FleetError('the applied snapshot %s no longer matches its digest (changed on disk)' % hexdigest[:12])
     return spec
+
+
+def load_verified_applied(settings, hexdigest):
+    """The applied snapshot, its digest and its signature checked again (a same-user process can rewrite it)."""
+    spec = load_applied(settings, hexdigest)
+    try:
+        verify_signature(spec, settings)
+    except FleetError as exc:
+        raise FleetError('the applied snapshot %s: %s' % (hexdigest[:12], exc))
+    return spec
+
+
+def serial_of(spec):
+    value = spec.data.get('serial') if isinstance(spec.data, dict) else None
+    return value if type(value) is int else None
 
 
 def remove_tree(path):
@@ -1003,15 +1159,16 @@ def cmd_plan(args, settings):
     current = read_current(settings)
     if current:
         try:
-            old_spec = load_applied(settings, current)
+            old_spec = load_verified_applied(settings, current)
             _, old_result = validate(old_spec.data, old_spec, settings, FILES)
             old = old_result.get(machine, [])
-            applied_note = 'applied %s' % current[:12]
+            applied_note = 'applied %s serial %s' % (current[:12], serial_of(old_spec))
         except FleetError as exc:
-            applied_note = 'applied snapshot unreadable (%s): showing everything as new' % exc
+            old_spec = None
+            applied_note = 'applied snapshot unusable (%s): showing everything as new' % exc
     sig, _ = signature_state(spec, settings)
-    say('spec %s digest %s, signature %s; %s' % (path, spec.digest, sig, applied_note))
-    if current == spec.digest:
+    say('spec %s digest %s serial %s, signature %s; %s' % (path, spec.digest, serial_of(spec), sig, applied_note))
+    if old_spec is not None and current == spec.digest:
         say('no changes')
         return 0
     lines = plan_lines(result[machine], spec, old, old_spec)
@@ -1044,11 +1201,16 @@ def cmd_sign(args, settings):
     tmp = os.path.join(path, '.%s.%d' % (SIG_FILE, os.getpid()))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
     try:
-        os.write(fd, run.stdout)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, os.path.join(path, SIG_FILE))
+        try:
+            os.write(fd, run.stdout)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, os.path.join(path, SIG_FILE))
+    except BaseException:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        raise
     say('wrote %s' % os.path.join(path, SIG_FILE))
     return 0
 
@@ -1069,9 +1231,23 @@ def cmd_apply(args, settings):
     with Lock(os.path.join(state, 'lock')):
         spec = load_spec(path)  # read once: everything below uses these bytes
         verify_signature(spec, settings)
+        serial = serial_of(spec)
+        if serial is None:
+            raise FleetError('%s has no serial: add serial: N (a whole number above the applied one) and sign again'
+                             % SPEC_FILE)
+        current = read_current(settings)
+        if current:
+            try:
+                old_serial = serial_of(load_verified_applied(settings, current))
+            except FleetError as exc:
+                raise FleetError('%s; apply will not replace a snapshot it cannot check: move %s aside, then apply '
+                                 'again' % (exc, applied))
+            if old_serial is None or serial < old_serial or (serial == old_serial and current != spec.digest):
+                raise FleetError('serial %d is not above the applied serial %s (an older or different spec signed with '
+                                 'the same serial): raise serial and sign again' % (serial, old_serial))
         stage = tempfile.mkdtemp(prefix='.stage-', dir=applied)
         try:
-            write_snapshot(stage, spec, {'digest': spec.digest, 'machine': settings['machine'],
+            write_snapshot(stage, spec, {'digest': spec.digest, 'machine': settings['machine'], 'serial': serial,
                                          'applied_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
                                          'source': path})
             staged = load_spec(stage)
@@ -1085,26 +1261,21 @@ def cmd_apply(args, settings):
                 say('warning: ' + line, sys.stderr)
             final = os.path.join(applied, spec.digest)
             if os.path.lexists(final):
-                try:
-                    load_applied(settings, spec.digest)
-                    remove_tree(stage)
-                except FleetError:
-                    os.rename(final, os.path.join(applied, '.%s.bad-%d' % (spec.digest, time.time_ns())))
-                    os.rename(stage, final)
-            else:
-                os.rename(stage, final)
+                # never reuse a folder this run did not write: its files could differ from what was checked
+                os.rename(final, os.path.join(applied, '.%s.old-%d' % (spec.digest, time.time_ns())))
+            os.rename(stage, final)
             stage = None
             switch_current(applied, spec.digest)
         finally:
             if stage and os.path.isdir(stage):
                 remove_tree(stage)
-    say('applied %s for %s' % (spec.digest, settings['machine']))
+    say('applied %s serial %d for %s' % (spec.digest, serial, settings['machine']))
     return 0
 
 
 def status_data(settings):
-    data = {'machine': settings['machine'], 'applied': None, 'applied_at': None, 'signature': 'none', 'spec': None,
-            'spec_signature': None, 'errors': []}
+    data = {'machine': settings['machine'], 'applied': None, 'applied_at': None, 'serial': None, 'signature': 'none',
+            'spec': None, 'spec_signature': None, 'errors': []}
     try:
         current = read_current(settings)
     except FleetError as exc:
@@ -1114,10 +1285,11 @@ def status_data(settings):
         data['applied'] = current
         try:
             spec = load_applied(settings, current)
+            data['serial'] = serial_of(spec)
             state, why = signature_state(spec, settings)
             data['signature'] = state
-            if why:
-                data['errors'].append('applied snapshot: ' + why)
+            if state != 'ok':
+                data['errors'].append('applied snapshot: ' + (why or 'it has no signature'))
             try:
                 meta = json.loads(read_file_nofollow(os.path.join(state_paths(settings)[1], current, META_FILE),
                                                      MAX_FILE).decode('utf-8'))
@@ -1146,6 +1318,7 @@ def cmd_status(args, settings):
     else:
         say('machine: %s' % data['machine'])
         say('applied: %s%s' % (data['applied'] or 'none', ' at %s' % data['applied_at'] if data['applied_at'] else ''))
+        say('serial: %s' % (data['serial'] if data['serial'] is not None else '-'))
         say('signature: %s' % data['signature'])
         say('spec: %s (signature %s)' % (data['spec'], data['spec_signature'] or '-'))
         for line in data['errors']:
@@ -1159,23 +1332,28 @@ def cmd_results(args, settings):
     current = read_current(settings)
     if not current:
         raise FleetError('nothing applied yet')
-    spec = load_applied(settings, current)
+    spec = load_verified_applied(settings, current)
     _, result = validate(spec.data, spec, settings, FILES)
     agent = next((a for a in result.get(settings['machine'], []) if a['name'] == args.name), None)
     if agent is None:
         raise FleetError('no agent %s in the applied spec for %s' % (args.name, settings['machine']))
     folder = os.path.join(settings['agent_start_state'], 'results')
-    prefixes = tuple('%s%s-%s-' % (session_prefix(agent['pair'], agent['dir']), agent['name'], s.get('id'))
-                     for s in agent['schedules'])
+    # <prefix><agent>-<id>-<7-character stamp>, then the end, a dot or a dash: another schedule's id cannot match
+    pattern = re.compile('(%s)[0-9a-z]{7}([.-]|$)' % '|'.join(
+        re.escape('%s%s-%s-' % (session_prefix(agent['pair'], agent['dir']), agent['name'], s.get('id')))
+        for s in agent['schedules']))
     try:
         names = os.listdir(folder)
     except FileNotFoundError:
         names = []
     paths = []
     for name in names:
-        if name.startswith(prefixes):
+        if agent['schedules'] and pattern.match(name):
             full = os.path.join(folder, name)
-            info = os.lstat(full)
+            try:
+                info = os.lstat(full)
+            except FileNotFoundError:
+                continue  # removed since the listing
             if stat.S_ISREG(info.st_mode):
                 paths.append((info.st_mtime, full))
     for _, full in sorted(paths):
@@ -1186,7 +1364,7 @@ def cmd_results(args, settings):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='agent-fleet', description='The declared agents of this machine '
                                      '(docs/agent-fleet.md). Read-only phase: nothing is started or scheduled.')
-    parser.add_argument('--config', default=CONFIG, help=argparse.SUPPRESS)
+    parser.add_argument('--config', help=argparse.SUPPRESS)
     sub = parser.add_subparsers(dest='cmd')
     p = sub.add_parser('validate', help='check the spec (and, without --syntax-only, this machine\'s facts)')
     p.add_argument('--spec')
@@ -1209,8 +1387,11 @@ def main(argv=None):
         parser.print_usage(sys.stderr)
         return 2
     os.umask(0o077)
+    if args.config and os.path.lexists(CONFIG):
+        say('agent-fleet: --config is for tests; the installed copy reads %s' % CONFIG, sys.stderr)
+        return 2
     try:
-        settings = load_settings(args.config)
+        settings = load_settings(args.config or CONFIG)
         return {'validate': cmd_validate, 'plan': cmd_plan, 'sign': cmd_sign, 'verify': cmd_verify, 'apply': cmd_apply,
                 'status': cmd_status, 'results': cmd_results}[args.cmd](args, settings)
     except FileNotFoundError as exc:

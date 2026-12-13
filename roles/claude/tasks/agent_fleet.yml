@@ -57,6 +57,27 @@
     label: "{{ item.item | default('') }}"
   when: _fleet_on
 
+# A path through a linked parent folder is the same risk as a link at the end (the controller is this machine)
+- name: Assert agent-fleet's folders are reached without symbolic links
+  ansible.builtin.assert:
+    that: (item | realpath) == item
+    fail_msg: "{{ item }} passes through a symbolic link: name agent_fleet_dir and agent_fleet_roots by their real path."
+    quiet: true
+  loop: "{{ [_fleet_spec] + _fleet_roots }}"
+  when: _fleet_on
+
+# Fleet sessions run in slots set aside from the session cap, so the cap must leave room for at least one other session
+- name: Assert agent_start_fleet_slots fits under the session cap
+  ansible.builtin.assert:
+    that:
+      - agent_start_fleet_slots | string is match('^[0-9]+$')
+      - agent_start_fleet_slots | int < agent_start_max_sessions | int
+    fail_msg: >-
+      agent_start_fleet_slots ({{ agent_start_fleet_slots }}) must be a whole number from 0 to one below
+      agent_start_max_sessions ({{ agent_start_max_sessions }}).
+    quiet: true
+  when: _fleet_on
+
 - name: Agent-fleet files
   when: _fleet_on
   block:
@@ -78,6 +99,7 @@
         mode: "{{ item.mode }}"
       loop:
         - {src: agent-fleet.py, dest: agent-fleet.py, mode: "0700"}
+        - {src: agent-fleet-posture-draft-only.json, dest: posture-draft-only.json, mode: "0600"}
         - {src: agent-fleet-example/fleet.yml, dest: example/fleet.yml, mode: "0600"}
         - {src: agent-fleet-example/prompts/review.md, dest: example/prompts/review.md, mode: "0600"}
 
@@ -108,6 +130,7 @@
           state_dir: "{{ ansible_facts['user_dir'] }}/.local/state/agent-fleet"
           agent_start_state: "{{ ansible_facts['user_dir'] }}/.local/state/agent-start"
           home: "{{ ansible_facts['user_dir'] }}"
+          posture_draft_only: "{{ _fleet_libexec }}/posture-draft-only.json"
 
     - name: Deploy agent-fleet
       ansible.builtin.template:
