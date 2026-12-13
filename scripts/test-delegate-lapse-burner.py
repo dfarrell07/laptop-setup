@@ -49,34 +49,37 @@ def fail_line(why):
 
 
 # The refusal texts are the ones delegate 0.38.5 prints (D = skills/delegate/scripts in claude-skills):
-# `delegate run` refuses on stderr as `delegate: <target> not started: <why>`, exit 1 (D/delegate-cli:1024-1029); the
-# supervisor refuses through `delegate wait` as `FAIL <target>: <text>` (D/delegate-cli:1553-1565).
-BUSY_RUN = f'delegate: {TARGET} not started: busy with another delegated run'  # D/delegate-cli:1024
-BUSY_WAIT = 'busy with another delegated run (run again for another account)'  # D/delegate-cli:1553 and 1565
-WHY_FULL_WINDOW = 'shared lapse: 5h 96% used, keeping 5% left'  # D/budget.py:379: clears when the window rolls over
-WHY_NOT_LAPSING = 'shared lapse: seven_day_sonnet does not lapse and is 70% used'  # D/budget.py:383: a lasting state
+# `delegate run` refuses on stderr as `delegate: <target> not started: <why>`, exit 1 (D/delegate-cli:1088-1093); the
+# supervisor refuses through `delegate wait` as `FAIL <target>: <text>` (D/delegate-cli:1619-1632).
+BUSY_RUN = f'delegate: {TARGET} not started: busy with another delegated run'  # D/delegate-cli:1088
+BUSY_WAIT = 'busy with another delegated run (run again for another account)'  # D/delegate-cli:1619 and 1632
+WHY_FULL_WINDOW = 'shared lapse: 5h 96% used, keeping 5% left'  # D/budget.py:398: clears when the window rolls over
+WHY_NOT_LAPSING = 'shared lapse: seven_day_sonnet does not lapse and is 70% used'  # D/budget.py:402: a lasting state
 # delegate 0.39.0 cuts a lapse run to the room the 5h window has above the owner's margin and refuses a start with less than
 # LAPSE_MIN_RUN (6) minutes, through `delegate wait`: a window too full for a run, which refills (a wait, not a STOP)
 WHY_ROOM = "not started: the 5h window has room for 3 min above the owner's margin, a run needs 6"  # D/delegate-cli:1643
 WHY_OPEN = ('shared lapse: seven_day 80% used, resets in 1d 2h: use each 5h window down to 5% left '
-            '[5h left 60%]')  # D/budget.py:385-387: a reading that allows a run
-# outside a lapse every blocked reading is `shared: ...` (D/budget.py:372, 374, 393, 403), then `not started: <why>`
+            '[5h left 60%]')  # D/budget.py:405-407: a reading that allows a run
+# outside a lapse every blocked reading is `shared: ...` (D/budget.py:391, 393, 412, 422), then `not started: <why>`
 WHY_SHARED = ['shared: no complete weekly reading', 'shared: a weekly window is about to reset',
               'shared: owner active (5h 55% used), rolls over in 2h 10m', 'shared: seven_day 80% used > 60% share so far']
-NOT_IN_A_LAPSE = f'delegate: {TARGET} not started: not in a lapse (shared: owner active (5h 55% used))'  # D/delegate-cli:1029
-# a logged-out or not-set-up shared account is a verdict of owner_ok (D/budget.py:936, 1068), refused as `not started: <why>`;
-# delegate-cli:1030-1032 (`can't run here: logged out`) skips `other` targets, so this target never gets that text
-LOGGED_OUT = f'delegate: {TARGET} not started: logged out (sign in with /login)'  # D/delegate-cli:1026-1027
-NOT_SET_UP = f'delegate: {TARGET} not started: not set up (~/.claude-per2 missing)'  # D/budget.py:936, delegate-cli:1027
+NOT_IN_A_LAPSE = f'delegate: {TARGET} not started: not in a lapse (shared: owner active (5h 55% used))'  # D/delegate-cli:1093
+# a logged-out or not-set-up shared account is a verdict of owner_ok (D/budget.py:596, 1093), refused as `not started: <why>`;
+# delegate-cli:1094-1096 (`can't run here: logged out`) skips `other` targets, so this target never gets that text
+LOGGED_OUT = f'delegate: {TARGET} not started: logged out (sign in with /login)'  # D/delegate-cli:1090-1091
+NOT_SET_UP = f'delegate: {TARGET} not started: not set up (~/.claude-per2 missing)'  # D/budget.py:596, delegate-cli:1091
 # a started run that fails for a lasting local reason comes back through `delegate wait` as `FAIL <target>: <text>`
 WAIT_LASTING = [('local install fault', 'local install fault: /x/claude: bad interpreter'),  # D/delegate.sh:78
-                ('not installed', 'claude is not installed (not on PATH)'),  # D/delegate.sh:140
-                ('quota spent', 'its monthly quota is spent: no model fit for an audit is left'),  # D/delegate.sh:156, 419
+                ('not installed', 'claude is not installed (not on PATH)'),  # D/delegate.sh:145
+                ('quota spent', 'its monthly quota is spent: no model fit for an audit is left'),  # D/delegate.sh:161, 424
                 ('unsupported', f'unsupported: {TARGET} (~/.claude-per2 missing; log in there first)')]  # D/delegate.sh:76, 79
-WAIT_NEVER_RAN = 'run stopped before it started'  # D/delegate-cli:1576
+# delegate 0.39.0 ends a lapse run at the 5h room with `timeout`: delegate.sh:357 writes `delegate: claude <model> exited 124` to the
+# run's stderr and the ERR trap (:165) prints `FAIL <t>: ...` plus the tail of that stderr, so a cut run comes back as
+CUT = 'FAIL ' + TARGET + ': ...Reading the repository. delegate: claude opus exited 124 '
+WAIT_NEVER_RAN = 'run stopped before it started'  # D/delegate-cli:1656
 SPENT = (f'delegate: {TARGET} not started: its quota is spent for the month, so only a cheap model answers; '
-         'an audit needs a better one. Run it elsewhere.')  # D/delegate-cli:1037, exit 3
-OWN_ACCOUNT = f"delegate: {TARGET} is this session's own account: use your built-in subagents"  # D/delegate-cli:1010: die() default, exit 2
+         'an audit needs a better one. Run it elsewhere.')  # D/delegate-cli:1101, exit 3
+OWN_ACCOUNT = f"delegate: {TARGET} is this session's own account: use your built-in subagents"  # D/delegate-cli:1074: die() default, exit 2
 
 FAKE = """#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_LOG"
@@ -120,6 +123,13 @@ case "$1" in
       i=0
       while [ "$(ls "$FAKE_BARRIER" | wc -l)" -lt "$FAKE_BARRIER_N" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
       echo "peak $(ls "$FAKE_BARRIER" | wc -l)" >> "$FAKE_LOG"
+    fi
+    if [ -n "$FAKE_WAIT_SEQ" ]; then  # one word per run: cut, fail or ok
+      n=$(cat "$FAKE_LOG.wseq" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$FAKE_LOG.wseq"
+      case "$(echo $FAKE_WAIT_SEQ | cut -d' ' -f"$n")" in
+        cut) printf '%s' "$FAKE_WAIT_CUT"; exit 1 ;;
+        fail) printf '%s' "$FAKE_WAIT_FAIL"; exit 1 ;;
+      esac
     fi
     printf '%s' "$FAKE_WAIT_OUT"
     exit "${FAKE_WAIT_RC:-0}" ;;
@@ -353,7 +363,7 @@ class BurnerTests(unittest.TestCase):
     def test_a_refused_start_does_not_advance_the_rotation_but_a_started_run_does(self):
         self.env.run(FAKE_RUN_RC='1', FAKE_RUN_OUT='', FAKE_RUN_ERR=BUSY_RUN)
         self.assertEqual(self.env.index(), 0)
-        # the supervisor's refusals come back through wait (D/delegate-cli:1553-1565): the prompt never ran, so it is next again
+        # the supervisor's refusals come back through wait (D/delegate-cli:1619-1632): the prompt never ran, so it is next again
         for why in [BUSY_WAIT, f'not started: {WHY_FULL_WINDOW}', f'not started: {WHY_SHARED[0]}', WHY_ROOM]:
             with self.subTest(why):
                 shutil.rmtree(self.env.state, ignore_errors=True)
@@ -454,6 +464,54 @@ class BurnerTests(unittest.TestCase):
         self.assertEqual(module.classify(WHY_ROOM), module.LAPSE)  # before the generic `not started:` STOP
         self.assertEqual(module.classify(f'FAIL {TARGET}: {WHY_ROOM}', 1), module.LAPSE)
         self.assertEqual(module.classify('not started: some new reason'), module.STOP)
+
+    def test_the_room_figure_may_be_zero_negative_or_minus_zero(self):
+        # (left - 5 - committed) / 1.6 is negative when other held slots may still spend more than is left (delegate-cli:198-203)
+        module = self.load_module()
+        for mins in ['3', '0', '-0', '-3', '-12']:
+            with self.subTest(mins):
+                why = f"not started: the 5h window has room for {mins} min above the owner's margin, a run needs 6"
+                self.assertEqual(module.classify(why), module.LAPSE)
+                shutil.rmtree(self.env.state, ignore_errors=True)
+                self.env.run(FAKE_WAIT_OUT=fail_line(why), FAKE_WAIT_RC='1', LAPSE_BURNER_MAX_RUNS='4')
+                self.assertFalse((self.env.state / 'lapse-burner.next').exists())
+
+    def test_a_run_cut_by_delegate_is_a_wait_that_neither_counts_as_a_failure_nor_resets_the_count(self):
+        module = self.load_module()
+        self.assertEqual(module.classify(CUT, 1), module.LAPSE)
+        seq = dict(FAKE_WAIT_CUT=CUT + '\n', FAKE_WAIT_FAIL=fail_line('...exit 1'), LAPSE_BURNER_MAX_RUNS='9')
+        counter = self.env.calls.with_name('calls.wseq')
+        # cuts alone never back off, the rotation moves on (the prompt ran) and the log says "cut"
+        self.env.run(FAKE_WAIT_SEQ='cut cut cut cut cut cut', **seq)
+        self.assertEqual(len(self.env.runs()), 9)  # six cuts, then three plain ok runs once the sequence ends
+        self.assertFalse((self.env.state / 'lapse-burner.next').exists())
+        self.assertIn('run 01-name1 cut at its time limit: ', self.env.read('lapse-burner.log'))
+        self.assertEqual(self.env.index(), 0)  # 9 runs over 3 prompts: back to the first
+        # a cut between failures neither adds to nor clears the count: the third failure still ends the process
+        shutil.rmtree(self.env.state, ignore_errors=True)
+        self.env.calls.unlink(missing_ok=True)
+        counter.unlink(missing_ok=True)
+        self.env.run(FAKE_WAIT_SEQ='fail cut fail cut fail', **seq)
+        self.assertEqual(len(self.env.runs()), 5)
+        self.assertTrue((self.env.state / 'lapse-burner.next').exists())
+
+    def test_text_the_run_itself_printed_is_never_read_as_a_refusal(self):
+        module = self.load_module()
+        echoed = ['not started: shared: owner active', 'its monthly quota is spent', 'unsupported: x (y)', 'local install fault: z',
+                  'claude is not installed (not on PATH)', 'busy with another delegated run', 'not in a lapse',
+                  "not started: the 5h window has room for 3 min above the owner's margin", 'usage: delegate run']
+        for text in echoed:
+            with self.subTest(text):
+                line = f'FAIL {TARGET}: ...{text}'
+                self.assertEqual(module.classify(line, 1), module.RETRY)
+                shutil.rmtree(self.env.state, ignore_errors=True)
+                self.env.calls.unlink(missing_ok=True)
+                self.env.run(FAKE_WAIT_OUT=fail_line('...' + text), FAKE_WAIT_RC='1', LAPSE_BURNER_MAX_RUNS='2')
+                self.assertEqual(len(self.env.runs()), 2)  # it retried
+                self.assertFalse((self.env.state / 'lapse-burner.next').exists())
+                self.assertEqual(self.env.index(), 2)  # the prompt ran, so it was not given back
+        # the same words right after the marker are delegate's own and still count
+        self.assertEqual(module.classify(f'FAIL {TARGET}: its monthly quota is spent: no model fit', 1), module.STOP)
 
     def test_a_window_without_room_for_a_run_never_backs_off_however_often_it_repeats(self):
         self.env.run(FAKE_WAIT_OUT=fail_line(WHY_ROOM), FAKE_WAIT_RC='1', LAPSE_BURNER_MAX_RUNS='6')
@@ -892,6 +950,39 @@ class WorkerTests(unittest.TestCase):
         self.assertRegex(flight, r'w1 run 01-name1 was still running when the burner ended \(error\): '
                          + re.escape(str(self.env.rundir)))
 
+    def test_with_two_workers_an_error_in_one_logs_only_its_own_run_in_flight(self):
+        module = self.load_module()
+        lock, entered, seen = threading.Lock(), threading.Event(), {'runs': 0, 'waits': 0}
+        dirs = []
+        for i in (1, 2):
+            (Path(self.env.tmp.name) / f'r{i}').mkdir()
+            dirs.append(str(Path(self.env.tmp.name) / f'r{i}'))
+
+        def fake(binary, args, timeout):
+            with lock:
+                seen['runs' if args[0] == 'run' else 'waits'] += 1
+                number = seen['runs' if args[0] == 'run' else 'waits']
+            if args[0] == 'run':
+                return 0, dirs[number - 1] + '\n', ''
+            if number == 1:  # the first wait raises once the second worker is waiting too
+                seen['failing'] = args[1]
+                entered.wait(5)
+                raise RuntimeError('boom')
+            entered.set()
+            time.sleep(0.3)
+            return 0, ok_line(args[1]), ''
+
+        env = {'HOME': str(self.env.home), 'LAPSE_BURNER_DELEGATE': str(self.env.fake), 'LAPSE_BURNER_MAX_RUNS': '2',
+               'LAPSE_BURNER_STATE': str(self.env.state), 'LAPSE_BURNER_WORKERS': '2'}
+        with unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.object(module, 'delegate', fake):
+            module.run()
+        lines = self.env.read('lapse-burner.log').splitlines()
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn('error: RuntimeError: boom', lines[0])
+        self.assertIn('was still running when the burner ended (error): ' + seen['failing'], lines[1])
+        self.assertNotIn(dirs[0] if seen['failing'] == dirs[1] else dirs[1], lines[1])
+        self.assertEqual(len(self.env.read('lapse-burner-results.log').splitlines()), 1)  # the other worker finished its run
+
     def test_a_stop_ends_a_worker_that_is_mid_run_after_its_run_and_one_that_is_napping(self):
         # worker A finishes its run (1 s wait) while worker B is refused outside a lapse: A must not start another run
         result = self.env.run(LAPSE_BURNER_WORKERS='2', LAPSE_BURNER_MAX_RUNS='50', FAKE_REFUSE_AT='2',
@@ -924,7 +1015,9 @@ class PromptTests(unittest.TestCase):
                 self.assertTrue(text.startswith(HEADER + '\n'))
                 self.assertIn('Target:', text)
                 self.assertIn('Budget: about 12 minutes', text)  # delegate 0.39.0 cuts a lapse run to the 5h room (6 to 15 min)
-                self.assertIn('a cut run returns nothing: finish by 12', text)  # D/delegate.sh:7, 160, 352: no output survives
+                # D/delegate.sh:7, 165, 357: a cut run leaves no output; D/delegate-cli:168: it may be cut after LAPSE_MIN_RUN minutes
+                self.assertIn('cut after as little as 6 minutes, and a cut run returns nothing: put the most important '
+                              'findings first and finish by 12', text)
                 self.assertIn('6 to 12', text)
                 self.assertIn('file:line', text)
                 self.assertIn('how you verified it', text)
