@@ -764,11 +764,21 @@ class WiringTests(unittest.TestCase):
 
     def test_interval_default_and_guard(self):
         self.assertEqual(DEFAULTS['_claude_lapse_burner_minutes'], 15)
-        guard = task_named('Assert the delegate lapse burner interval is whole minutes')['ansible.builtin.assert']['that'][0]
+        guard = task_named('Assert the delegate lapse burner interval and workers are whole numbers in range')['ansible.builtin.assert']['that'][0]
         pattern = re.search(r"match\('([^']+)'\)", guard).group(1).replace('\\Z', '$')
         for minutes, ok in [(5, True), (15, True), (99, True), (100, True), (120, True), (4, False), (121, False),
                             (0, False), ('15m', False), ('015', False)]:
             self.assertEqual(bool(re.match(pattern, str(minutes))), ok, minutes)
+
+    def test_workers_default_to_one_and_the_guard_accepts_one_to_three(self):
+        self.assertEqual(DEFAULTS['claude_lapse_burner_workers'], 1)
+        that = task_named('Assert the delegate lapse burner interval and workers are whole numbers in range'
+                          )['ansible.builtin.assert']['that']
+        pattern = re.search(r"match\('([^']+)'\)", that[1]).group(1).replace('\\Z', '$')
+        for workers, ok in [(1, True), (2, True), (3, True), (0, False), (4, False), ('', False), ('2x', False), ('02', False)]:
+            self.assertEqual(bool(re.match(pattern, str(workers))), ok, workers)
+        self.assertIn('claude_lapse_burner_workers', (ROOT / 'default.config.yml').read_text())
+        self.assertIn('claude_lapse_burner_workers', (ROOT / 'docs/agent-config.md').read_text())
 
     def test_launch_agent_renders_and_runs_the_script_at_the_interval(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -777,10 +787,14 @@ class WiringTests(unittest.TestCase):
                                           ansible_facts=facts).encode())
             slow = plistlib.loads(render('delegate-lapse-burner.plist.j2', tmp, ansible_managed='managed',
                                          ansible_facts=facts, _claude_lapse_burner_minutes=30).encode())
+            three = plistlib.loads(render('delegate-lapse-burner.plist.j2', tmp, ansible_managed='managed',
+                                          ansible_facts=facts, claude_lapse_burner_workers=3).encode())
         self.assertEqual(plist['Label'], 'com.laptop-setup.delegate-lapse-burner')
         self.assertEqual(plist['ProgramArguments'],
                          ['/usr/bin/env', 'python3', '-I', '/Users/u/.local/bin/delegate-lapse-burner'])
         self.assertEqual(plist['StartInterval'], 15 * 60)
+        self.assertEqual(plist['EnvironmentVariables']['LAPSE_BURNER_WORKERS'], '1')  # one worker unless the owner sets more
+        self.assertEqual(three['EnvironmentVariables']['LAPSE_BURNER_WORKERS'], '3')
         self.assertEqual(slow['StartInterval'], 30 * 60)
         self.assertTrue(plist['EnvironmentVariables']['PATH'].startswith('/Users/u/.local/bin:'))
         self.assertNotIn('RunAtLoad', plist)
