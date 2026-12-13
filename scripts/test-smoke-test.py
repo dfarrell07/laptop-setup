@@ -36,6 +36,14 @@ def resource_hard_allows(n):
 
 
 class SmokeTests(unittest.TestCase):
+    def test_a_chrome_check_that_cannot_read_the_profiles_is_a_skip_not_a_warning(self):
+        # macOS privacy (Full Disk Access) hides Chrome's data from the terminal: the check could not look, so it is
+        # SKIP (machine-state: UNKNOWN, owner-todo: can't tell), not WARN, which owner-todo reads as an apply to run
+        lines = [line for line in (ROOT / 'scripts/smoke-test.sh').read_text().splitlines() if '$_chrome_tcc"' in line]
+        self.assertGreaterEqual(len(lines), 3)
+        for line in lines:
+            self.assertRegex(line, r'record "chrome-[a-z]+" "SKIP"', line)
+
     def test_firewall_port_authorization_is_not_a_negative_answer(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
         start = source.index('    if [[ "$zone" == "drop" ]]; then\n      # Only check')
