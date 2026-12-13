@@ -241,18 +241,30 @@ see the pace over days: `~/.local/bin/delegate-budget-log`, every 3 hours (`_cla
 
 ## Delegate lapse burner
 
-macOS only (the agents chunk deploys nothing of it on Linux). When delegate reports a "shared lapse" on the shared Claude
-account `claude:personal2` (quota that resets unused), `~/.local/bin/delegate-lapse-burner` spends it on one read-only review
-per run, with no agent session involved. The LaunchAgent `com.laptop-setup.delegate-lapse-burner` starts it every 15
-minutes (`_claude_lapse_burner_minutes`; `roles/claude/tasks/delegate_lapse_burner.yml`).
+macOS only (the agents chunk deploys nothing of it on Linux). The shared Claude account `claude:personal2` has quota that
+resets unused; the goal is to keep its 5-hour window busy (at least 95%) until its week resets, not to sample it. When
+delegate reports a "shared lapse", `~/.local/bin/delegate-lapse-burner` runs read-only reviews back to back, with no agent
+session involved. The LaunchAgent `com.laptop-setup.delegate-lapse-burner` starts it every 15 minutes
+(`_claude_lapse_burner_minutes`; `roles/claude/tasks/delegate_lapse_burner.yml`); launchd starts no second instance while
+the process runs, so the interval only restarts workers that died.
 
-- Each start takes an exclusive non-blocking flock on `~/.local/state/delegate/lapse-burner.lock` and exits quietly when it is
-  held. The lock stays held for the whole run, so it is the single burner lock: a manual loop must use the same path, and an
-  agent session must not start a second loop while it is held.
-- `~/.local/state/delegate/lapse-burner.next` holds an epoch time: until then every start exits quietly. A refusal
-  (`not started: ...`, busy, or a shared lapse whose 5-hour window is full, "keeping 5% left") or any other failure writes
-  now plus 15 minutes there; any other `not started:` (such as `not in a lapse (...)`, the account is outside its lapse
-  window) and a usage error write now plus 60 minutes, to save reads of another person's account. The script has no
+- **Workers and slots.** One process runs W worker threads (`LAPSE_BURNER_WORKERS`, 1 to 3, a bad value means 1). Each
+  worker owns an exclusive non-blocking flock slot in `~/.local/state/delegate/`: `lapse-burner.lock` (worker 1),
+  `lapse-burner.2.lock`, `lapse-burner.3.lock`. A slot another burner or a manual loop holds is skipped, and a start that
+  gets no slot exits quietly. The slots stay held while the process lives, so `lapse-burner.lock` is the single burner
+  lock: a manual loop must use the same path, and an agent session must not start a second loop while it is held. A
+  manual loop on slot 1 does not stop slots 2 and 3.
+- **The loop.** A worker claims the next prompt (the rotation index `lapse-burner.index` is shared and claimed under its
+  own flock, so two workers never take the same prompt in a round; a refused start gives its prompt back), runs it,
+  waits for the result, logs it and starts the next run at once. delegate 0.38.5 lets up to three
+  `delegate run --lapse-only --target claude:personal2` go at once in a lapse (the second needs the 5-hour window at 15%
+  left or more, the third 25%, the 5% floor stays); before that the extra workers get "busy".
+- **Failures.** Busy, any other `not started:` refusal and any other failure: the worker sleeps 60 to 120 seconds
+  (random) and retries; there is no global backoff. A `shared lapse` refusal with a reason (such as a full 5-hour window,
+  "keeping 5% left"): the worker waits 5 minutes. `not started: not in a lapse (...)` (the account is outside its lapse
+  window) and a usage error (a delegate too old for `--lapse-only`) end all workers and write now plus 60 minutes to
+  `~/.local/state/delegate/lapse-burner.next`, an epoch time until which every start exits quietly, to save reads of
+  another person's account. The process ends after 6 hours so a fresh start reads everything again. The script has no
   schedule check: `--lapse-only` leaves that to delegate.
 - The run is `delegate run --group personal --kind audit --target claude:personal2 --lapse-only --prompt-file F`
   (read-only; not `--group auto`, which only guesses from the working directory, and launchd starts jobs in `/`) and
@@ -260,19 +272,21 @@ minutes (`_claude_lapse_burner_minutes`; `roles/claude/tasks/delegate_lapse_burn
   reading of the account says `shared lapse`, otherwise exits 1 with `not started: not in a lapse (...)`. The script
   never runs without it; an older delegate fails with a usage error, which is logged and backs off an hour. The run directory
   is the first line `delegate run` prints. F is the next of the `*.txt` files in `~/.local/share/delegate-lapse-prompts/`
-  (`roles/claude/files/lapse-prompts/`: recent merges, test gaps, doc drift, security claims, scripts
-  and roles of laptop-setup and claude-skills); the index is `lapse-burner.index`, it wraps, and a refusal does not advance
-  it. Before a run, at most hourly, the burner fetches `origin/main` of the two checkouts under `~/src/dfarrell07/`
-  over public HTTPS with git's config off (the run's sandbox cannot fetch, so a stale checkout would be reviewed as current;
-  a failed fetch is ignored).
+  (`roles/claude/files/lapse-prompts/`: self-contained read-only audits of laptop-setup and claude-skills, each aimed at
+  10 to 25 minutes of Opus within a 30-minute budget); it wraps, and a refusal does not advance it. Before a run, at
+  most hourly, the burner fetches `origin/main` of the two checkouts under `~/src/dfarrell07/` over public HTTPS with
+  git's config off (the run's sandbox cannot fetch, so a stale checkout would be reviewed as current; a failed fetch is
+  ignored).
 - Results stay in delegate's run directory. `~/.local/state/delegate/lapse-burner-results.log` gets one line
-  `DATE | prompt | result path` per review, `lapse-burner.log` one line per refusal or failure; each is trimmed past
-  about 100 KB. The script always exits 0 so launchd does not respawn-loop.
+  `DATE | prompt | result path` per review; `lapse-burner.log` gets one line per refusal or failure, at most one per worker
+  per 10 minutes for the same reason. Each is trimmed past about 100 KB. The script always exits 0 so launchd does not
+  respawn-loop.
 - Stop it: `launchctl bootout gui/$(id -u)/com.laptop-setup.delegate-lapse-burner` (the next `make apply CHUNK=agents`
   loads it again; to keep it off delete the plist in `~/Library/LaunchAgents`).
 - A prompt file removed from the repository is deleted from `~/.local/share/delegate-lapse-prompts/` by the next apply.
 - Tests: `scripts/test-delegate-lapse-burner.py` (a fake delegate through `LAPSE_BURNER_DELEGATE`, a temporary state
-  directory through `LAPSE_BURNER_STATE`).
+  directory through `LAPSE_BURNER_STATE`, and `LAPSE_BURNER_SLEEP_SCALE`, `LAPSE_BURNER_MAX_SECONDS`,
+  `LAPSE_BURNER_MAX_RUNS` to shorten sleeps, lifetime and run count).
 
 ## `--plugin-dir .`: what it added
 
