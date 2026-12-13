@@ -1332,7 +1332,7 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   elif ! $_ts_wanted; then  # installed or not, the role leaves the daemon alone (a hand install is not its)
     record "tailscaled-daemon" "PASS" "n/a: tailscale not in packages_brew"
   elif ! $_ts_have; then
-    record "tailscaled-daemon" "FAIL" "tailscale not installed; the apply brews it, then installs its system daemon — run: make apply CHUNK=packages (needs sudo)"
+    record "tailscaled-daemon" "FAIL" "tailscale not installed; the apply brews it, then installs its system daemon — run: make apply CHUNK=packages"
   elif launchctl print system/homebrew.mxcl.tailscale &>/dev/null; then record "tailscaled-daemon" "PASS"
   elif ! launchctl print system/com.tailscale.tailscaled &>/dev/null; then
     record "tailscaled-daemon" "FAIL" "tailscaled system daemon not installed — run: make apply CHUNK=packages (needs sudo)"
