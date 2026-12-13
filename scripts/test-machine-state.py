@@ -436,6 +436,24 @@ class StateFileTests(unittest.TestCase):
         self.commit()
         self.assertEqual(self.row()['root_why'], 'owned')
 
+    def test_a_path_most_chunks_list_is_shared_not_owned_by_each_of_them(self):
+        others = ''.join(f'  c{i}: {{desc: C, risk: low, paths: [common/x.yml, pre.yml], verify: [one]}}\n' for i in range(3))
+        self.registry.write_text('rollout_catalog:\n  demo: {desc: Demo, risk: low, paths: [owned/**, common/x.yml, pre.yml],'
+                                 ' verify: [one]}\n' + others)
+        self.stamp()
+        (self.root / 'common').mkdir()
+        (self.root / 'common/x.yml').write_text('x\n')
+        self.commit()
+        self.stamp()
+        (self.root / 'common/x.yml').write_text('y\n')
+        (self.root / 'pre.yml').write_text('y\n')
+        self.commit()
+        self.assertEqual(self.row()['root_why'], 'shared')  # four chunks list both files: neither is the demo chunk's own
+        (self.root / 'owned').mkdir()
+        (self.root / 'owned/file.yml').write_text('x\n')
+        self.commit()
+        self.assertEqual(self.row()['root_why'], 'owned')
+
     def test_a_run_of_part_of_the_chunk_does_not_clear_an_owner_failure(self):
         self.stamp()
         self.stamp(rc=1)
