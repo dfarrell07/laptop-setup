@@ -104,7 +104,7 @@
   loop: "{{ _todo_here_stat_after.results }}"
   loop_control:
     label: "{{ item.item }}"
-  when: is_macos
+  when: is_macos and not (ansible_check_mode and not item.stat.exists)  # --check creates nothing on a fresh machine
 
 - name: Deploy the todo-here copy other accounts can run (macOS)
   ansible.builtin.copy:
@@ -161,6 +161,7 @@
         fail_msg: >-
           {{ todo_here_dir }} is a symlink, not a directory, or owned by uid {{ _todo_here_stat_linux_after.stat.uid | default('?') }},
           not you or root, after it was created: another account may have created it first. Remove it by hand.
+      when: not (ansible_check_mode and not _todo_here_stat_linux_after.stat.exists)  # --check creates nothing
 
     - name: Deploy the todo-here copy other accounts can run (Linux)
       ansible.builtin.copy:
