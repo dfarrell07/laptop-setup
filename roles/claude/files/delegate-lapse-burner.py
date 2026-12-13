@@ -1,44 +1,62 @@
 #!/usr/bin/env python3
-"""delegate-lapse-burner: spend a shared account's lapsing quota on one read-only review per run (macOS LaunchAgent
+"""delegate-lapse-burner: spend a shared account's lapsing quota on read-only reviews, back to back (macOS LaunchAgent
 com.laptop-setup.delegate-lapse-burner, installed by roles/claude; docs/agent-config.md § "Delegate lapse burner").
 
-Every run (launchd StartInterval, 15 minutes by default) does at most one `delegate run`:
+The goal is to keep the shared account's 5-hour window busy until its week resets, not to sample it every 15 minutes.
+One start (launchd StartInterval, 15 minutes by default) runs W worker threads (LAPSE_BURNER_WORKERS, 1 to 3, default 1;
+the role sets it from claude_lapse_burner_workers). launchd starts no second instance while the process lives, so the
+interval only restarts workers that died.
 
-1. flock (exclusive, non-blocking) on <state>/lapse-burner.lock; held by another burner or a manual loop: exit 0, quiet.
-   The lock stays held for the whole run, so it is the one burner lock for this machine.
+1. Each worker owns a slot, a flock (exclusive, non-blocking) on <state>/lapse-burner.lock (worker 1) or
+   lapse-burner.2.lock, lapse-burner.3.lock. A slot held by another burner or by a manual loop is skipped; a start that
+   gets no slot exits quietly. The slot stays held while the process lives, so slot 1 is the one burner lock for this
+   machine.
 2. <state>/lapse-burner.next holds an epoch time (a backoff); earlier than that: exit 0, quiet.
-3. Take the next prompt file of ~/.local/share/delegate-lapse-prompts/*.txt (rotation index in lapse-burner.index) and run
-   `delegate run --group personal --kind audit --target claude:personal2 --lapse-only --prompt-file F` (no --write:
-   read-only), then `delegate wait DIR`. (`--group personal`, not auto: launchd starts jobs in /, where auto only guesses
-   and delegate refuses a shared account.) `--lapse-only` (delegate 0.38.3 or later) makes delegate start only when a fresh
-   reading of the account says `shared lapse`; otherwise it exits 1 with `not started: not in a lapse (...)`. The script
-   never runs without the flag: an older delegate answers a usage error, which is logged and backs off an hour. Any
-   refusal or failure writes a backoff (15 minutes for busy or a `shared lapse` reason such as a nearly full 5-hour
-   window; 60 for any other `not started:` or a usage error, to spare reads of another person's account) and one line
-   to lapse-burner.log.
-4. A finished review stays in delegate's run dir; one line `DATE | prompt | result path` goes to
+3. A worker loops: claim the next prompt file of ~/.local/share/delegate-lapse-prompts/*.txt (the rotation index in
+   lapse-burner.index is shared and claimed under its own flock, so two workers never take the same prompt in a round),
+   run `delegate run --group personal --kind audit --target claude:personal2 --lapse-only --prompt-file F` (no --write:
+   read-only), then `delegate wait DIR`, log the result and start the next run at once. (`--group personal`, not auto:
+   launchd starts jobs in /, where auto only guesses and delegate refuses a shared account.) `--lapse-only` (delegate
+   0.38.3 or later) makes delegate start only when a fresh reading of the account says `shared lapse`; otherwise it exits
+   1 with `not started: not in a lapse (...)`. The script never runs without the flag. delegate 0.38.5 lets up to three
+   such runs go at once; before that the extra workers get "busy".
+4. Failures: busy, any other refusal and any failure make the worker sleep 60 to 120 seconds (random) and retry, with no
+   global backoff. A `shared lapse` refusal with a reason (a full 5-hour window) waits 5 minutes. `not started: not in a
+   lapse` and a usage error (a delegate too old to know --lapse-only) end all workers and write a 60-minute backoff
+   (lapse-burner.next). The process ends after 6 hours so a fresh start reads everything again.
+5. lapse-burner.log gets one line per refusal or failure, at most one per worker per 10 minutes for the same reason; a
+   finished review stays in delegate's run dir and one line `DATE | prompt | result path` goes to
    lapse-burner-results.log.
 
 Always exits 0: launchd must not respawn-loop, and outside a lapse the run is a quiet no-op. Python standard library
-only, no shell. LAPSE_BURNER_DELEGATE (a fake delegate) and LAPSE_BURNER_STATE (the state directory) exist for the
-tests.
+only, no shell. For the tests: LAPSE_BURNER_DELEGATE (a fake delegate), LAPSE_BURNER_STATE (the state directory),
+LAPSE_BURNER_SLEEP_SCALE (multiplies every sleep), LAPSE_BURNER_MAX_SECONDS (the process lifetime) and
+LAPSE_BURNER_MAX_RUNS (stop after this many `delegate run` attempts).
 
 Before a run it refreshes origin/main of the two checkouts the prompts read (at most hourly): the run's sandbox cannot
 fetch, so a stale checkout would be reviewed as if current. Public HTTPS only, no credentials, global git config off
 (an insteadOf rule could turn it into an SSH fetch that waits for a hardware key); failures are ignored.
 """
 import fcntl
+import math
 import os
+import random
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 TARGET = 'claude:personal2'
-BACKOFF_SECONDS = 15 * 60
-LONG_BACKOFF_SECONDS = 60 * 60  # refused outside the lapse window: ask again rarely
+DEFAULT_WORKERS = 1  # the role's claude_lapse_burner_workers sets it; more than one needs delegate 0.38.5
+MAX_WORKERS = 3
+RETRY_SECONDS = (60, 120)  # busy, any other refusal, any failure
+LAPSE_WAIT_SECONDS = 5 * 60  # a shared lapse with a reason, such as a full 5-hour window
+LONG_BACKOFF_SECONDS = 60 * 60  # not in a lapse, or a delegate too old for --lapse-only: all workers stop
+MAX_LIFETIME = 6 * 60 * 60  # one process lifetime; a later start reads everything again
+LOG_QUIET_SECONDS = 10 * 60  # one log line per worker and reason in this time
 USAGE_ERROR = re.compile(r'usage:|unrecognized arguments|unknown (option|argument)|invalid choice', re.I)
 RUN_TIMEOUT = 120  # `delegate run` starts in the background and prints the run directory at once
 WAIT_SECONDS = 35 * 60  # delegate caps a run at 30 minutes
@@ -48,6 +66,8 @@ MAX_LINE = 400
 CHECKOUTS = ('laptop-setup', 'claude-skills')  # ~/src/dfarrell07/<name>, as the prompts name them
 REFRESH_SECONDS = 60 * 60
 FETCH_TIMEOUT = 120
+STOP, LAPSE, RETRY, OK = 'stop', 'lapse', 'retry', 'ok'
+LOG_LOCK = threading.Lock()
 
 
 def state_dir():
@@ -67,6 +87,23 @@ def find_delegate():
         return found
     home = os.path.join(os.path.expanduser('~'), '.local', 'bin', 'delegate')
     return home if os.access(home, os.X_OK) else None
+
+
+def worker_count():
+    """LAPSE_BURNER_WORKERS clamped to 1..MAX_WORKERS; unset or not a whole number: DEFAULT_WORKERS."""
+    try:
+        wanted = int(os.environ['LAPSE_BURNER_WORKERS'].strip())
+    except (KeyError, ValueError):
+        return DEFAULT_WORKERS
+    return max(1, min(MAX_WORKERS, wanted))
+
+
+def env_number(name, default):
+    try:
+        value = float(os.environ[name])
+    except (KeyError, ValueError):
+        return default
+    return value if math.isfinite(value) and value >= 0 else default
 
 
 def one_line(text, limit=MAX_LINE):
@@ -105,32 +142,35 @@ def trim(path):
 
 
 def append(path, line):
-    """Add one line and trim; the burner lock is held by the caller, so no second writer."""
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    with os.fdopen(fd, 'ab') as handle:
-        handle.write((one_line(line) + '\n').encode('ascii'))
-    trim(path)
+    """Add one line and trim; the workers of this process take turns on LOG_LOCK."""
+    with LOG_LOCK:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, 'ab') as handle:
+            handle.write((one_line(line) + '\n').encode('ascii'))
+        trim(path)
 
 
 def note(state, text):
     append(os.path.join(state, 'lapse-burner.log'), '%s %s' % (stamp(), text))
 
 
-def backoff_for(text, rc=None):
-    """Seconds to wait after a failure with this text: busy and a `shared lapse` reason (even one that holds the run back,
-    such as a nearly full 5-hour window) ask again in 15 minutes. Any other `not started:` (such as `not in a lapse`) and a
-    usage error (a delegate too old to know --lapse-only) ask again in an hour."""
-    if 'busy with another' in text or 'shared lapse' in text:
-        return BACKOFF_SECONDS
-    if 'not started' in text or rc == 2 or USAGE_ERROR.search(text):
-        return LONG_BACKOFF_SECONDS
-    return BACKOFF_SECONDS
+def classify(text, rc=None):
+    """What to do after a failure with this text: STOP (not in a lapse, or a delegate too old to know --lapse-only: back
+    off an hour), LAPSE (a `shared lapse` reason such as a nearly full 5-hour window: wait 5 minutes) or RETRY (busy, any
+    other `not started:`, any other failure: wait 60 to 120 seconds)."""
+    if 'not in a lapse' in text or rc == 2 or USAGE_ERROR.search(text):
+        return STOP
+    if 'busy with another' in text:
+        return RETRY
+    if 'shared lapse' in text:
+        return LAPSE
+    return RETRY
 
 
-def back_off(state, text='', rc=None):
+def back_off(state, seconds=LONG_BACKOFF_SECONDS):
     path = os.path.join(state, 'lapse-burner.next')
     with open(path, 'w') as handle:
-        handle.write('%d\n' % (time.time() + backoff_for(text, rc)))
+        handle.write('%d\n' % (time.time() + seconds))
     os.chmod(path, 0o600)
 
 
@@ -194,70 +234,180 @@ def refresh_checkouts(state):
             pass
 
 
-def burn(state, binary, files):
-    index_path = os.path.join(state, 'lapse-burner.index')
-    index = int(read_number(index_path)) % len(files)
-    prompt = files[index]
-    refresh_checkouts(state)
-    name = os.path.splitext(os.path.basename(prompt))[0]
-    rc, out, err = delegate(binary, ['run', '--group', 'personal', '--kind', 'audit', '--target', TARGET,
-                                     '--lapse-only', '--prompt-file', prompt], RUN_TIMEOUT)
-    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
-    if rc != 0 or not lines:
-        why = one_line(err or out) or ('exit %s' % rc)
-        note(state, 'run %s refused or failed (%s): %s' % (name, 'timeout' if rc is None else 'rc=%s' % rc, why))
-        back_off(state, '%s %s' % (err, out), rc)  # a refusal leaves the index alone: the same prompt is next
-        return
-    rundir = lines[0]  # followed by `  started parallel: ...`, `  note: ...` and `  next: ...` lines
-    with open(index_path, 'w') as handle:
-        handle.write('%d\n' % ((index + 1) % len(files)))
-    if not os.path.isdir(rundir):
-        note(state, 'run %s printed no run directory: %s' % (name, one_line(out)))
-        back_off(state)
-        return
-    rc, out, err = delegate(binary, ['wait', rundir, '--timeout', str(WAIT_SECONDS)], WAIT_SECONDS + 120)
-    if rc == 124:
-        note(state, 'run %s still running after %d minutes: %s' % (name, WAIT_SECONDS // 60, rundir))
-        back_off(state)
-        return
-    result = None
-    failure = None
-    for line in out.splitlines():
-        # delegate wait prints `<i> <target> ok  <path>.md <N>B <verdict>` or `<i> <target> FAIL ...` per target
-        match = re.match(r'\d+\s+\S+\s+(ok\s+)?(.*)$', line.strip())
-        if not match:
-            continue
-        found = re.search(r'(/\S+\.md)\s+\d+B\b', match.group(2))
-        if match.group(1) and found and result is None:
-            result = found.group(1)
-        elif match.group(2).startswith('FAIL') and failure is None:
-            failure = line.strip()
-    if failure or not result or rc != 0:
-        reason = failure or err or out or 'rc=%s' % rc
-        note(state, 'run %s %s' % (name, one_line(reason)))
-        back_off(state, reason)
-        return
-    append(os.path.join(state, 'lapse-burner-results.log'), '%s | %s | %s' % (stamp(), name, result))
+def index_value(raw, count):
+    try:
+        return int(float(raw.strip())) % count
+    except ValueError:
+        return 0
+
+
+def with_index(state, count, change):
+    """Run change(current_index) -> new_index_or_None under an exclusive flock on the index file; return current."""
+    fd = os.open(os.path.join(state, 'lapse-burner.index'), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        current = index_value(os.read(fd, 64).decode('ascii', 'replace'), count)
+        new = change(current)
+        if new is not None:
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.ftruncate(fd, 0)
+            os.write(fd, b'%d\n' % new)
+        return current
+    finally:
+        os.close(fd)
+
+
+class Burner:
+    """The workers of one process: shared stop flag, run counter, log dedupe and fetch guard."""
+
+    def __init__(self, state, binary, files):
+        self.state, self.binary, self.files = state, binary, files
+        self.stop = threading.Event()
+        self.guard = threading.Lock()  # attempts and the log dedupe table
+        self.fetch_guard = threading.Lock()
+        self.attempts = 0
+        self.quiet = {}
+        self.began = time.monotonic()
+        self.lifetime = env_number('LAPSE_BURNER_MAX_SECONDS', MAX_LIFETIME)
+        self.scale = env_number('LAPSE_BURNER_SLEEP_SCALE', 1.0)
+        try:
+            self.max_runs = int(os.environ['LAPSE_BURNER_MAX_RUNS'])
+        except (KeyError, ValueError):
+            self.max_runs = None
+
+    def claim(self):
+        """(index, prompt) of the next prompt for this worker, or None when the process should end."""
+        with self.guard:
+            if self.stop.is_set() or time.monotonic() - self.began >= self.lifetime:
+                return None
+            if self.max_runs is not None and self.attempts >= self.max_runs:
+                return None
+            self.attempts += 1
+        count = len(self.files)
+        index = with_index(self.state, count, lambda current: (current + 1) % count)
+        return index, self.files[index]
+
+    def unclaim(self, index):
+        """A refused start gives its prompt back unless another worker has already moved the rotation on."""
+        count = len(self.files)
+        with_index(self.state, count, lambda current: index if current == (index + 1) % count else None)
+
+    def say(self, worker, key, text):
+        """One log line per worker and reason (digits ignored) every LOG_QUIET_SECONDS."""
+        reason = (worker, re.sub(r'\d+', 'N', one_line(key, 120)))
+        with self.guard:
+            last = self.quiet.get(reason)
+            if last is not None and time.monotonic() - last < LOG_QUIET_SECONDS:
+                return
+            self.quiet[reason] = time.monotonic()
+        note(self.state, 'w%d %s' % (worker, text))
+
+    def failed(self, worker, text, detail, rc=None):
+        """Log a refusal or failure and say what the worker does next."""
+        action = classify(detail, rc)
+        if action == STOP:
+            note(self.state, 'w%d %s' % (worker, text))  # always logged: it ends the process
+            back_off(self.state)
+        else:
+            self.say(worker, detail, text)
+        return action
+
+    def nap(self, action):
+        seconds = LAPSE_WAIT_SECONDS if action == LAPSE else random.uniform(*RETRY_SECONDS)
+        left = self.lifetime - (time.monotonic() - self.began)  # the lifetime cap ends a nap too
+        self.stop.wait(max(0.0, min(seconds * self.scale, left)))
+
+    def attempt(self, worker, index, prompt):
+        """One run of one prompt; returns OK, RETRY, LAPSE or STOP."""
+        name = os.path.splitext(os.path.basename(prompt))[0]
+        with self.fetch_guard:
+            refresh_checkouts(self.state)
+        rc, out, err = delegate(self.binary, ['run', '--group', 'personal', '--kind', 'audit', '--target', TARGET,
+                                              '--lapse-only', '--prompt-file', prompt], RUN_TIMEOUT)
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        if rc != 0 or not lines:
+            why = one_line(err or out) or ('exit %s' % rc)
+            self.unclaim(index)  # a refusal leaves the rotation alone: the same prompt is next
+            return self.failed(worker, 'run %s refused or failed (%s): %s' % (name, 'timeout' if rc is None else
+                                                                             'rc=%s' % rc, why),
+                               '%s %s' % (err, out), rc)
+        rundir = lines[0]  # followed by `  started parallel: ...`, `  note: ...` and `  next: ...` lines
+        if not os.path.isdir(rundir):
+            return self.failed(worker, 'run %s printed no run directory: %s' % (name, one_line(out)), 'no run directory')
+        rc, out, err = delegate(self.binary, ['wait', rundir, '--timeout', str(WAIT_SECONDS)], WAIT_SECONDS + 120)
+        if rc == 124:
+            return self.failed(worker, 'run %s still running after %d minutes: %s' % (name, WAIT_SECONDS // 60, rundir),
+                               'still running')
+        result = None
+        failure = None
+        for line in out.splitlines():
+            # delegate wait prints `<i> <target> ok  <path>.md <N>B <verdict>` or `<i> <target> FAIL ...` per target
+            match = re.match(r'\d+\s+\S+\s+(ok\s+)?(.*)$', line.strip())
+            if not match:
+                continue
+            found = re.search(r'(/\S+\.md)\s+\d+B\b', match.group(2))
+            if match.group(1) and found and result is None:
+                result = found.group(1)
+            elif match.group(2).startswith('FAIL') and failure is None:
+                failure = line.strip()
+        if failure or not result or rc != 0:
+            reason = failure or err or out or 'rc=%s' % rc
+            return self.failed(worker, 'run %s %s' % (name, one_line(reason)), str(reason))
+        append(os.path.join(self.state, 'lapse-burner-results.log'), '%s | %s | %s' % (stamp(), name, result))
+        return OK
+
+    def work(self, worker):
+        try:
+            while True:
+                claimed = self.claim()
+                if claimed is None:
+                    return
+                action = self.attempt(worker, *claimed)
+                if action == STOP:
+                    self.stop.set()
+                    return
+                if action != OK:
+                    self.nap(action)
+        except Exception as err:  # noqa: BLE001 - one log line, then every worker ends; the next start tries again
+            self.stop.set()
+            try:
+                note(self.state, 'error: %s: %s' % (type(err).__name__, one_line(err)))
+            except Exception:  # noqa: BLE001
+                print('delegate-lapse-burner: %s' % one_line(err), file=sys.stderr)
+
+
+def slot_path(state, number):
+    return os.path.join(state, 'lapse-burner.lock' if number == 1 else 'lapse-burner.%d.lock' % number)
 
 
 def run():
     state = state_dir()
     os.makedirs(state, mode=0o700, exist_ok=True)
-    lock = os.open(os.path.join(state, 'lapse-burner.lock'), os.O_WRONLY | os.O_CREAT, 0o600)
+    held = []  # (slot number, fd): a slot another burner or a manual loop holds is skipped
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return  # another burner (or Mac Setup's manual loop) holds it
-    try:
-        if time.time() < read_number(os.path.join(state, 'lapse-burner.next')):
+        for number in range(1, worker_count() + 1):
+            fd = os.open(slot_path(state, number), os.O_WRONLY | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(fd)
+                continue
+            held.append((number, fd))
+        if not held or time.time() < read_number(os.path.join(state, 'lapse-burner.next')):
             return
         binary = find_delegate()
         files = prompts()
         if not binary or not files:
             return
-        burn(state, binary, files)
+        burner = Burner(state, binary, files)
+        threads = [threading.Thread(target=burner.work, args=(number,)) for number, _ in held]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
     finally:
-        os.close(lock)
+        for _, fd in held:
+            os.close(fd)
 
 
 def main():
