@@ -429,8 +429,11 @@ class BurnerTests(unittest.TestCase):
         self.assertIn('error:', line)
 
     def test_checkouts_are_refreshed_before_a_run_at_most_hourly_and_failures_are_ignored(self):
-        git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com']
+        git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'core.hooksPath=/dev/null']
         base = Path(self.env.tmp.name)
+        # the fixture's own commits and pushes use no global config or hooks; the burner's fetch must not read one either
+        os.environ['GIT_CONFIG_GLOBAL'] = os.devnull
+        self.addCleanup(os.environ.pop, 'GIT_CONFIG_GLOBAL', None)
         remote = base / 'remote'
         remote.mkdir()
         local = self.env.home / 'src/dfarrell07/laptop-setup'
@@ -442,9 +445,16 @@ class BurnerTests(unittest.TestCase):
         subprocess.run(git + ['-C', str(base / 'upstream'), 'commit', '-q', '--allow-empty', '-m', 'two'], check=True)
         subprocess.run(['git', '-C', str(base / 'upstream'), 'push', '-q', str(remote / 'laptop-setup.git'), 'main'], check=True)
         before = subprocess.run(['git', '-C', str(local), 'rev-parse', 'origin/main'], capture_output=True, text=True).stdout
-        self.assertEqual(self.env.run(LAPSE_BURNER_GIT_BASE=str(remote)).returncode, 0)
+        head = subprocess.run(['git', '-C', str(local), 'rev-parse', 'main'], capture_output=True, text=True).stdout
+        # an owner's global config rewriting the remote to a dead host must not reach the burner's fetch
+        hostile = base / 'hostile.gitconfig'
+        hostile.write_text('[url "http://dead.invalid/"]\n\tinsteadOf = %s/\n' % remote)
+        self.assertEqual(self.env.run(LAPSE_BURNER_GIT_BASE=str(remote), GIT_CONFIG_GLOBAL=str(hostile)).returncode, 0)
         after = subprocess.run(['git', '-C', str(local), 'rev-parse', 'origin/main'], capture_output=True, text=True).stdout
         self.assertNotEqual(before, after)  # origin/main moved; claude-skills has no checkout and is skipped
+        self.assertEqual(head, subprocess.run(['git', '-C', str(local), 'rev-parse', 'main'], capture_output=True,
+                                              text=True).stdout)  # the owner's own branch never moves
+        self.assertFalse((local / '.git' / 'FETCH_HEAD').exists())
         subprocess.run(git + ['-C', str(base / 'upstream'), 'commit', '-q', '--allow-empty', '-m', 'three'], check=True)
         subprocess.run(['git', '-C', str(base / 'upstream'), 'push', '-q', str(remote / 'laptop-setup.git'), 'main'], check=True)
         self.assertEqual(self.env.run(LAPSE_BURNER_GIT_BASE=str(remote)).returncode, 0)
@@ -453,6 +463,10 @@ class BurnerTests(unittest.TestCase):
         (self.env.state / 'lapse-burner.fetched').write_text('0\n')
         self.assertEqual(self.env.run(LAPSE_BURNER_GIT_BASE=str(base / 'nowhere')).returncode, 0)  # unreachable: ignored
         self.assertEqual(self.env.read('lapse-burner.fetched').strip() == '0', False)
+        self.assertNotIn('error:', self.env.read('lapse-burner.log'))  # the failed fetch is not an error of the run
+        (self.env.state / 'lapse-burner.fetched').write_text('99999999999\n')  # a stamp from the future does not block
+        self.assertEqual(self.env.run(LAPSE_BURNER_GIT_BASE=str(remote)).returncode, 0)
+        self.assertNotEqual(self.env.read('lapse-burner.fetched').strip(), '99999999999')
 
 
 class PromptTests(unittest.TestCase):
