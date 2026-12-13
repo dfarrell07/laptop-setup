@@ -753,10 +753,13 @@ print('pool\\tlimit name\\t25%\\t2026-01-01T00:00:00Z')
                               isolated_keyring=True)]
         result = self.run_tool(entries, '--json', env={'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/1/bus'})
         self.assertEqual([row['state'] for row in json.loads(result.stdout)['logins']], ['ok', 'ok'], result.stdout)
-        file_store = '1' if sys.platform == 'darwin' else '<unset>'
+        # macOS keeps the session bus (gper2 does too) and switches the token store; Linux nulls the bus
+        darwin = sys.platform == 'darwin'
+        bus = 'unix:path=/run/user/1/bus' if darwin else 'unix:path=/dev/null'
+        file_store = '1' if darwin else '<unset>'
         self.assertEqual(sorted(self.calls.read_text().splitlines()),
                          sorted(['unix:path=/run/user/1/bus <unset> --gemini_dir=' + str(self.home / '.gemini'),
-                                 f'unix:path=/dev/null {file_store} --gemini_dir=' + str(self.home / '.gemini-per2')]))
+                                 f'{bus} {file_store} --gemini_dir=' + str(self.home / '.gemini-per2')]))
 
     def test_duplicate_name_warns_and_preserves_the_rest_of_the_catalog(self):
         first = self.entry('command', name='first', argv=['gh', 'auth', 'status'])
