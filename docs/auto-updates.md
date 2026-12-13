@@ -61,8 +61,13 @@ The dnf update set is `system_dnf_automatic_upgrade_type` (`default`: all update
   and each apply an hour. A chunk is applied at most once per commit and `config.yml` and counts as done once its
   verify passes: a failed apply or verify (a timed-out verify too) keeps the status `failed` until either changes and
   is tried again after a day, a timed-out apply is tried again at the next run, and a chunk still due after a verified
-  apply is reported as `failed`. No apply starts that the run's 4-hour budget would not cover (the systemd unit allows
-  4 h 15 min). A stop signal ends the running step with the job. While the job holds its lock
+  apply is reported as `failed`. A verify that fails only on checks saying `(needs sudo)`, for a chunk whose root
+  tasks are still pending (`root_pending` in `make state`), is recorded as `root-pending`: the run stays `ok`, the
+  status line says `waiting for the owner's root apply: <chunk>`, and the chunk is not tried again until `main` or
+  `config.yml` changes. Any other failing check, or root checks failing with no root tasks pending, is a failure. No apply
+  starts that the
+  run's 4-hour budget would not cover (the systemd unit allows 4 h 15 min). A stop signal ends the running step with the job.
+  While the job holds its lock
   (`~/.config/laptop-setup/auto-apply/lock`), the Ansible wrapper refuses other playbook runs in the account (dry runs
   and syntax checks aside) with a message saying so. The lock counts only while the pid in it runs the job: a dead
   holder's lock, or one whose pid now runs another program, is taken over by the next run and ignored by the wrapper.
