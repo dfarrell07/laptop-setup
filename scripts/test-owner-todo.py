@@ -612,6 +612,24 @@ class EpilogueTests(unittest.TestCase):
                                  capture_output=True, text=True, timeout=120)
             self.assertEqual((out.returncode, out.stdout), (0, ''))
 
+    def test_the_apply_epilogue_caps_the_logins_wait_and_a_timeout_is_not_clean(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state, none = Path(directory) / 's.json', Path(directory) / 'none.yml'
+            state.write_text(json.dumps({'chunks': []}))
+            waits = []
+            def slow_tool(seconds=180):
+                waits.append(seconds)
+                return {'logins': [], 'failed': f'timed out after {seconds} s'}
+            for flag, cap in (('--brief', True), ('--watch', False)):
+                waits.clear()
+                out = io.StringIO()
+                with mock.patch.object(todo, 'live_logins', slow_tool), contextlib.redirect_stdout(out):
+                    todo.main([flag, '--state', str(state), '--actions', str(none)] + (['--rounds', '1'] if flag == '--watch' else []))
+                self.assertEqual(waits[0] <= 4, cap, (flag, waits))
+                self.assertNotIn('Nothing needs you', out.getvalue())
+                self.assertIn('could not be checked' if cap else "Can't tell: logins", out.getvalue())
+        self.assertLessEqual(todo.BRIEF_LOGINS_SECONDS, 4)
+
     def test_signature_changes_with_a_stamp_or_an_answer_and_not_otherwise(self):
         with tempfile.TemporaryDirectory() as directory:
             stamps, ack = Path(directory) / 'applied', Path(directory) / 'ack.json'
