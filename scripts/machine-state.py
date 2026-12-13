@@ -490,7 +490,9 @@ def common_claims(catalog):
     """Catalog `paths` entries that most chunks list (pre-flight, vars.yml, common task files): every chunk depends on
     them, so a change there is a shared change, not a change to the chunk that happens to list it."""
     counts = Counter(path for entry in catalog.values() for path in dict.fromkeys(entry.get('paths', [])))
-    return frozenset(path for path, count in counts.items() if count >= 3 and 2 * count > len(catalog))
+    # default.config.yml changes the effective config without touching config.yml's hash, so it stays the chunks' own
+    return frozenset(path for path, count in counts.items()
+                     if count >= 3 and 2 * count > len(catalog) and path != 'default.config.yml')
 
 
 def pending_part(root, config_sha, entry, stamp, field, wanted, common=frozenset()):

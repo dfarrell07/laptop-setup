@@ -39,7 +39,8 @@ as "the list".
    - `owned`: a file in the chunk's `paths` changed since;
    - `shared`: only a file every chunk shares changed (`site.yml`, `ansible.cfg`, `common/`, `group_vars/all/*.yml`,
      `collections-dist/`), or a path that most chunks list in their catalog `paths` (at least three, and more than half: the
-     pre-flight and `vars.yml` files each chunk depends on). A path only a few chunks list is theirs: a change there is
+     pre-flight and `vars.yml` files each chunk depends on; `default.config.yml` stays the chunk's own).
+     A path only a few chunks list is theirs: a change there is
      `owned`. Such a chunk is not
      listed while its own live checks pass, so one shared edit does not put every root chunk back on the list.
    The same for the key. Stamps written before the change are read as: `last_success` with `nosudo` false counts as a root
