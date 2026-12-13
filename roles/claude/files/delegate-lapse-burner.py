@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""delegate-lapse-burner: spend a shared account's lapsing quota on one read-only review per run (macOS LaunchAgent
+com.laptop-setup.delegate-lapse-burner, installed by roles/claude; docs/agent-config.md § "Delegate lapse burner").
+
+Every run (launchd StartInterval, 15 minutes by default) does at most one `delegate run`:
+
+1. flock (exclusive, non-blocking) on <state>/lapse-burner.lock; held by another burner or a manual loop: exit 0, quiet.
+   The lock stays held for the whole run, so it is the one burner lock for this machine.
+2. <state>/lapse-burner.next holds an epoch time (a backoff); earlier than that: exit 0, quiet.
+3. Take the next prompt file of ~/.local/share/delegate-lapse-prompts/*.txt (rotation index in lapse-burner.index) and run
+   `delegate run --group auto --kind audit --target claude:personal2 --prompt-file F` (no --write: read-only), then
+   `delegate wait DIR`. delegate itself refuses outside the last hours of the shared account's week and when its 5-hour
+   window is nearly full: that and any other failure write a 15-minute backoff and one line to lapse-burner.log.
+4. A finished review stays in delegate's run dir; one line `DATE | prompt | result path` goes to
+   lapse-burner-results.log.
+
+Always exits 0: launchd must not respawn-loop, and outside a lapse the run is a quiet no-op. Python standard library
+only, no shell. LAPSE_BURNER_DELEGATE (a fake delegate) and LAPSE_BURNER_STATE (the state directory) exist for the
+tests.
+"""
+import fcntl
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+TARGET = 'claude:personal2'
+BACKOFF_SECONDS = 15 * 60
+RUN_TIMEOUT = 120  # `delegate run` starts in the background and prints the run directory at once
+WAIT_SECONDS = 35 * 60  # delegate caps a run at 30 minutes
+MAX_BYTES = 100_000  # a log is trimmed once it passes this ...
+KEEP_BYTES = 60_000  # ... down to at most this many bytes of its newest lines
+MAX_LINE = 400
+
+
+def state_dir():
+    return os.environ.get('LAPSE_BURNER_STATE') or os.path.join(os.path.expanduser('~'), '.local', 'state', 'delegate')
+
+
+def prompt_dir():
+    return os.path.join(os.path.expanduser('~'), '.local', 'share', 'delegate-lapse-prompts')
+
+
+def find_delegate():
+    override = os.environ.get('LAPSE_BURNER_DELEGATE')
+    if override:
+        return override if os.access(override, os.X_OK) else None
+    found = shutil.which('delegate')
+    if found:
+        return found
+    home = os.path.join(os.path.expanduser('~'), '.local', 'bin', 'delegate')
+    return home if os.access(home, os.X_OK) else None
+
+
+def one_line(text, limit=MAX_LINE):
+    """Printable ASCII on one line, so a log line stays one line whatever delegate printed."""
+    return re.sub(r'[^\x20-\x7e]+', ' ', str(text)).strip()[:limit]
+
+
+def stamp():
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+
+
+def trim(path):
+    """Keep the newest whole lines, KEEP_BYTES at most, once the file passes MAX_BYTES."""
+    if os.path.getsize(path) <= MAX_BYTES:
+        return
+    with open(path, 'rb') as handle:
+        lines = handle.read().splitlines(keepends=True)
+    kept, size = [], 0
+    for line in reversed(lines):
+        if size + len(line) > KEEP_BYTES:
+            break
+        kept.append(line)
+        size += len(line)
+    fd, tmp = tempfile.mkstemp(prefix='.trim.', dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, 'wb') as out:
+            out.write(b''.join(reversed(kept)))
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def append(path, line):
+    """Add one line and trim; the burner lock is held by the caller, so no second writer."""
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    with os.fdopen(fd, 'ab') as handle:
+        handle.write((one_line(line) + '\n').encode('ascii'))
+    trim(path)
+
+
+def note(state, text):
+    append(os.path.join(state, 'lapse-burner.log'), '%s %s' % (stamp(), text))
+
+
+def back_off(state):
+    path = os.path.join(state, 'lapse-burner.next')
+    with open(path, 'w') as handle:
+        handle.write('%d\n' % (time.time() + BACKOFF_SECONDS))
+    os.chmod(path, 0o600)
+
+
+def read_number(path, default=0.0):
+    try:
+        with open(path) as handle:
+            return float(handle.read().strip())
+    except (OSError, ValueError):
+        return default
+
+
+def prompts():
+    directory = prompt_dir()
+    try:
+        names = sorted(n for n in os.listdir(directory) if n.endswith('.txt'))
+    except OSError:
+        return []
+    return [os.path.join(directory, n) for n in names if os.path.isfile(os.path.join(directory, n))]
+
+
+def child_env():
+    home_bin = os.path.join(os.path.expanduser('~'), '.local', 'bin')
+    return dict(os.environ, PATH=os.pathsep.join([home_bin, os.environ.get('PATH', '')]))
+
+
+def delegate(binary, args, timeout):
+    """(returncode, stdout, stderr); returncode None when it timed out or could not start."""
+    try:
+        proc = subprocess.run([binary] + args, capture_output=True, text=True, errors='replace', timeout=timeout,
+                              stdin=subprocess.DEVNULL, env=child_env())
+    except subprocess.TimeoutExpired:
+        return None, '', 'timed out after %d s' % timeout
+    except OSError as err:
+        return None, '', err.strerror or str(err)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def burn(state, binary, files):
+    index_path = os.path.join(state, 'lapse-burner.index')
+    index = int(read_number(index_path)) % len(files)
+    prompt = files[index]
+    name = os.path.splitext(os.path.basename(prompt))[0]
+    rc, out, err = delegate(binary, ['run', '--group', 'auto', '--kind', 'audit', '--target', TARGET,
+                                     '--prompt-file', prompt], RUN_TIMEOUT)
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    if rc != 0 or not lines:
+        why = one_line(err or out) or ('exit %s' % rc)
+        note(state, 'run %s refused or failed (%s): %s' % (name, 'timeout' if rc is None else 'rc=%s' % rc, why))
+        back_off(state)  # a refusal leaves the index alone: the same prompt is next
+        return
+    rundir = lines[-1]
+    with open(index_path, 'w') as handle:
+        handle.write('%d\n' % ((index + 1) % len(files)))
+    if not os.path.isdir(rundir):
+        note(state, 'run %s printed no run directory: %s' % (name, one_line(out)))
+        back_off(state)
+        return
+    rc, out, err = delegate(binary, ['wait', rundir, '--timeout', str(WAIT_SECONDS)], WAIT_SECONDS + 120)
+    if rc == 124:
+        note(state, 'run %s still running after %d minutes: %s' % (name, WAIT_SECONDS // 60, rundir))
+        back_off(state)
+        return
+    result = None
+    failure = None
+    for line in out.splitlines():
+        line = line.strip()
+        match = re.match(r'(/\S+\.md)(?:\s|$)', line)
+        if match and result is None and not line.startswith('FAIL'):
+            result = match.group(1)
+        elif line.startswith('FAIL') and failure is None:
+            failure = line
+    if failure or not result or rc != 0:
+        note(state, 'run %s %s' % (name, one_line(failure or err or out or 'rc=%s' % rc)))
+        back_off(state)
+        return
+    append(os.path.join(state, 'lapse-burner-results.log'), '%s | %s | %s' % (stamp(), name, result))
+
+
+def run():
+    state = state_dir()
+    os.makedirs(state, mode=0o700, exist_ok=True)
+    lock = os.open(os.path.join(state, 'lapse-burner.lock'), os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return  # another burner (or Mac Setup's manual loop) holds it
+    try:
+        if time.time() < read_number(os.path.join(state, 'lapse-burner.next')):
+            return
+        binary = find_delegate()
+        files = prompts()
+        if not binary or not files:
+            return
+        burn(state, binary, files)
+    finally:
+        os.close(lock)
+
+
+def main():
+    try:
+        run()
+    except Exception as err:  # noqa: BLE001 - launchd must not respawn-loop on any error
+        try:
+            note(state_dir(), 'error: %s: %s' % (type(err).__name__, one_line(err)))
+        except Exception:  # noqa: BLE001
+            print('delegate-lapse-burner: %s' % one_line(err), file=sys.stderr)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

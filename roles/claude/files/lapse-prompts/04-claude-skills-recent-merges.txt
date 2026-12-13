@@ -1,0 +1,8 @@
+Read-only review. Do not modify files. Write findings as a numbered list rated blocking/minor/note, with file:line, under one page; if you find nothing, say so.
+
+Target: the most recently merged changes of github.com/dfarrell07/claude-skills.
+
+1. Find a checkout with `git -C ~/src/dfarrell07/claude-skills rev-parse --show-toplevel` (or look for claude-skills under ~/src). If there is none, clone it read-only with `git clone --depth 100 https://github.com/dfarrell07/claude-skills.git "$TMPDIR/claude-skills"`. Never change a checkout's branch, index or working tree: read with `git log origin/main`, `git show` and `gh`.
+2. Take the last 10 commits on origin/main (`git log origin/main -10 --stat`). Pick the three that change the most script logic and read their diffs in full.
+3. For each, look for bugs introduced, edge cases the commit's own tests do not cover, and SKILL.md or README text that no longer matches the behaviour.
+4. Do not run anything that needs sudo or a hardware key, or anything that writes outside $TMPDIR.

@@ -1,0 +1,447 @@
+#!/usr/bin/env python3
+"""Delegate lapse burner (roles/claude/files/delegate-lapse-burner.py, roles/claude/tasks/delegate_lapse_burner.yml,
+roles/claude/files/lapse-prompts/, docs/agent-config.md § "Delegate lapse burner"): the real script against a fake
+`delegate`, its lock, backoff, rotation and log trimming, and the macOS-only wiring."""
+import fcntl
+import importlib.util
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import unittest.mock
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / 'roles/claude/files/delegate-lapse-burner.py'
+PROMPTS = ROOT / 'roles/claude/files/lapse-prompts'
+TASKS = ROOT / 'roles/claude/tasks/delegate_lapse_burner.yml'
+ANSIBLE = ROOT / '.venv/bin/ansible'
+DEFAULTS = yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())
+HEADER = ('Read-only review. Do not modify files. Write findings as a numbered list rated blocking/minor/note, with '
+          'file:line, under one page; if you find nothing, say so.')
+
+FAKE = """#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_LOG"
+case "$1" in
+  run)
+    [ -n "$FAKE_RUN_ERR" ] && printf '%s\\n' "$FAKE_RUN_ERR" >&2
+    printf '%s' "$FAKE_RUN_OUT"
+    exit "${FAKE_RUN_RC:-0}" ;;
+  wait)
+    printf '%s' "$FAKE_WAIT_OUT"
+    exit "${FAKE_WAIT_RC:-0}" ;;
+esac
+exit 9
+"""
+
+
+class Env:
+    """A throwaway HOME with prompts, a state directory and a fake delegate."""
+
+    def __init__(self, test, prompts=3):
+        self.tmp = tempfile.TemporaryDirectory()
+        test.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.home = base / 'home'
+        self.state = base / 'state'
+        self.rundir = base / 'run-1'
+        self.rundir.mkdir(parents=True)
+        self.calls = base / 'calls'
+        self.fake = base / 'delegate'
+        self.fake.write_text(FAKE)
+        self.fake.chmod(0o755)
+        self.prompt_dir = self.home / '.local/share/delegate-lapse-prompts'
+        self.prompt_dir.mkdir(parents=True)
+        for i in range(prompts):
+            (self.prompt_dir / f'0{i + 1}-name{i + 1}.txt').write_text(f'prompt {i + 1}\n')
+
+    def run(self, **env):
+        values = {'FAKE_LOG': str(self.calls), 'FAKE_RUN_OUT': f'{self.rundir}\n',
+                  'FAKE_WAIT_OUT': f'{self.rundir}/1.md 1234B ok\n'}
+        values.update(env)
+        full = {k: v for k, v in os.environ.items() if not k.startswith(('LAPSE_BURNER', 'FAKE_'))}
+        full.update(HOME=str(self.home), PATH='/usr/bin:/bin', LAPSE_BURNER_DELEGATE=str(self.fake),
+                    LAPSE_BURNER_STATE=str(self.state))
+        full.update(values)
+        return subprocess.run([sys.executable, '-I', str(SCRIPT)], env=full, capture_output=True, text=True,
+                              timeout=60)
+
+    def calls_made(self):
+        return self.calls.read_text().splitlines() if self.calls.exists() else []
+
+    def read(self, name):
+        path = self.state / name
+        return path.read_text() if path.exists() else ''
+
+    def index(self):
+        return int(self.read('lapse-burner.index').strip() or 0)
+
+    def next_at(self):
+        return float(self.read('lapse-burner.next').strip())
+
+
+class BurnerTests(unittest.TestCase):
+    def setUp(self):
+        self.env = Env(self)
+
+    def test_success_runs_audit_on_the_shared_account_read_only_and_logs_the_result(self):
+        result = self.env.run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout + result.stderr, '')
+        run, wait = self.env.calls_made()
+        self.assertEqual(run, f'run --group auto --kind audit --target claude:personal2 '
+                              f'--prompt-file {self.env.prompt_dir}/01-name1.txt')
+        self.assertNotIn('--write', run)
+        self.assertNotIn('--in-place', run)
+        self.assertRegex(wait, rf'^wait {re.escape(str(self.env.rundir))} --timeout 2100$')
+        (line,) = self.env.read('lapse-burner-results.log').splitlines()
+        self.assertRegex(line, rf'^\d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\dZ \| 01-name1 \| {re.escape(str(self.env.rundir))}/1\.md$')
+        self.assertFalse((self.env.state / 'lapse-burner.next').exists())  # no backoff after a success
+        self.assertEqual(self.env.read('lapse-burner.log'), '')
+
+    def test_state_is_private(self):
+        self.env.run()
+        self.assertEqual(self.env.state.stat().st_mode & 0o777, 0o700)
+        for name in ['lapse-burner-results.log', 'lapse-burner.lock', 'lapse-burner.index']:
+            self.assertTrue((self.env.state / name).exists(), name)
+        self.assertEqual((self.env.state / 'lapse-burner-results.log').stat().st_mode & 0o777, 0o600)
+
+    def test_at_most_one_delegate_run_per_invocation(self):
+        self.env.run()
+        self.assertEqual(len([c for c in self.env.calls_made() if c.startswith('run ')]), 1)
+
+    def test_refusal_writes_a_backoff_and_exits_quietly(self):
+        why = 'FAIL claude:personal2: not started: shared lapse: 5h 96% used, keeping 5% left\n'
+        for name, kwargs in [('wait refusal', dict(FAKE_WAIT_OUT=why, FAKE_WAIT_RC='1')),
+                             ('busy', dict(FAKE_WAIT_OUT='FAIL claude:personal2: busy with another delegated run '
+                                                         '(run again for another account)\n', FAKE_WAIT_RC='1')),
+                             ('run refused', dict(FAKE_RUN_RC='1', FAKE_RUN_OUT='',
+                                                  FAKE_RUN_ERR='delegate: claude:personal2 not started: busy with '
+                                                               'another delegated run'))]:
+            with self.subTest(name):
+                shutil.rmtree(self.env.state, ignore_errors=True)
+                self.env.calls.unlink(missing_ok=True)
+                before = time.time()
+                result = self.env.run(**kwargs)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.stdout + result.stderr, '')
+                self.assertAlmostEqual(self.env.next_at() - before, 15 * 60, delta=30)
+                (line,) = self.env.read('lapse-burner.log').splitlines()
+                self.assertRegex(line, r'^\d{4}-\d\d-\d\dT')
+                self.assertEqual(self.env.read('lapse-burner-results.log'), '')
+
+    def test_a_refused_start_does_not_advance_the_rotation_but_a_started_run_does(self):
+        self.env.run(FAKE_RUN_RC='1', FAKE_RUN_OUT='', FAKE_RUN_ERR='not started: busy')
+        self.assertEqual(self.env.index(), 0)
+        (self.env.state / 'lapse-burner.next').unlink()  # the refusal's backoff
+        self.env.run(FAKE_WAIT_OUT='FAIL claude:personal2: not started: shared lapse: keeping 5% left\n',
+                     FAKE_WAIT_RC='1')  # wait refused a started run: the prompt counts as tried
+        self.assertEqual(self.env.index(), 1)
+
+    def test_other_failures_are_logged_with_a_backoff_and_exit_zero(self):
+        cases = [('run exit 3', dict(FAKE_RUN_RC='3', FAKE_RUN_OUT='', FAKE_RUN_ERR='no usable target')),
+                 ('no run dir', dict(FAKE_RUN_OUT='')),
+                 ('dir missing', dict(FAKE_RUN_OUT='/nonexistent/run\n')),
+                 ('wait failed', dict(FAKE_WAIT_OUT='FAIL claude:personal2: exit 1\n', FAKE_WAIT_RC='1')),
+                 ('still running', dict(FAKE_WAIT_OUT='still running: delegate wait x\n', FAKE_WAIT_RC='124')),
+                 ('no result path', dict(FAKE_WAIT_OUT='done\n'))]
+        for name, kwargs in cases:
+            with self.subTest(name):
+                shutil.rmtree(self.env.state, ignore_errors=True)
+                result = self.env.run(**kwargs)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.stdout + result.stderr, '')
+                self.assertGreater(self.env.next_at(), time.time())
+                self.assertEqual(len(self.env.read('lapse-burner.log').splitlines()), 1)
+                self.assertEqual(self.env.read('lapse-burner-results.log'), '')
+
+    def test_log_lines_stay_one_printable_line(self):
+        self.env.run(FAKE_RUN_RC='1', FAKE_RUN_OUT='', FAKE_RUN_ERR='bad\n\x1b[31mforged 2026 line\t' + 'x' * 2000)
+        (line,) = self.env.read('lapse-burner.log').splitlines()
+        self.assertLess(len(line), 600)
+        self.assertTrue(all(32 <= ord(c) < 127 for c in line))
+
+    def test_held_lock_exits_quietly_without_calling_delegate(self):
+        self.env.state.mkdir(parents=True, mode=0o700)
+        with open(self.env.state / 'lapse-burner.lock', 'w') as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = self.env.run()
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout + result.stderr, '')
+        self.assertEqual(self.env.calls_made(), [])
+        self.assertEqual(self.env.read('lapse-burner.log'), '')
+        self.assertEqual(self.env.run().returncode, 0)  # released: it runs again
+        self.assertEqual(len(self.env.calls_made()), 2)
+
+    def test_lock_is_held_while_delegate_waits(self):
+        script = self.env.fake.parent / 'probe-delegate'
+        script.write_text(FAKE.replace('  wait)\n', '  wait)\n    python3 -I -c "import fcntl,sys;f=open(sys.argv[1]);'
+                                       'fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)" "$FAKE_LOCK" '
+                                       '&& echo LOCK-FREE >> "$FAKE_LOG"\n'))
+        script.chmod(0o755)
+        self.env.state.mkdir(parents=True, mode=0o700)
+        self.env.run(LAPSE_BURNER_DELEGATE=str(script), FAKE_LOCK=str(self.env.state / 'lapse-burner.lock'))
+        self.assertNotIn('LOCK-FREE', self.env.calls_made())
+
+    def test_rotation_advances_and_wraps(self):
+        seen = []
+        for _ in range(7):
+            self.env.calls.unlink(missing_ok=True)
+            self.env.run()
+            seen.append(re.search(r'--prompt-file \S+/(\S+)\.txt', self.env.calls_made()[0]).group(1))
+        self.assertEqual(seen, ['01-name1', '02-name2', '03-name3', '01-name1', '02-name2', '03-name3', '01-name1'])
+        self.assertEqual(self.env.index(), 1)
+
+    def test_a_stale_or_bad_index_wraps_into_range(self):
+        self.env.state.mkdir(parents=True, mode=0o700)
+        (self.env.state / 'lapse-burner.index').write_text('10\n')
+        self.env.run()
+        self.assertIn('02-name2.txt', self.env.calls_made()[0])
+        (self.env.state / 'lapse-burner.index').write_text('junk\n')
+        self.env.calls.unlink()
+        self.env.run()
+        self.assertIn('01-name1.txt', self.env.calls_made()[0])
+
+    def test_backoff_is_respected_until_it_expires(self):
+        self.env.state.mkdir(parents=True, mode=0o700)
+        nxt = self.env.state / 'lapse-burner.next'
+        nxt.write_text('%d\n' % (time.time() + 600))
+        result = self.env.run()
+        self.assertEqual((result.returncode, result.stdout + result.stderr), (0, ''))
+        self.assertEqual(self.env.calls_made(), [])
+        nxt.write_text('%d\n' % (time.time() - 5))
+        self.env.run()
+        self.assertEqual(len(self.env.calls_made()), 2)
+        nxt.write_text('garbage\n')
+        self.env.calls.unlink()
+        self.env.run()
+        self.assertEqual(len(self.env.calls_made()), 2)
+
+    def test_missing_delegate_exits_quietly(self):
+        result = self.env.run(LAPSE_BURNER_DELEGATE=str(self.env.fake.parent / 'nope'))
+        self.assertEqual((result.returncode, result.stdout + result.stderr), (0, ''))
+        self.assertEqual(self.env.read('lapse-burner.log'), '')
+
+    def test_delegate_is_found_on_path_or_in_home_local_bin(self):
+        for where in ['path', 'home']:
+            with self.subTest(where):
+                shutil.rmtree(self.env.state, ignore_errors=True)
+                self.env.calls.unlink(missing_ok=True)
+                directory = self.env.home / '.local/bin' if where == 'home' else self.env.fake.parent / 'pathbin'
+                directory.mkdir(parents=True, exist_ok=True)
+                (directory / 'delegate').write_text(FAKE)
+                (directory / 'delegate').chmod(0o755)
+                full = {k: v for k, v in os.environ.items() if not k.startswith(('LAPSE_BURNER', 'FAKE_'))}
+                full.update(HOME=str(self.env.home), LAPSE_BURNER_STATE=str(self.env.state),
+                            PATH='/usr/bin:/bin' + (f':{directory}' if where == 'path' else ''),
+                            FAKE_LOG=str(self.env.calls), FAKE_RUN_OUT=f'{self.env.rundir}\n',
+                            FAKE_WAIT_OUT=f'{self.env.rundir}/1.md 1B ok\n')
+                result = subprocess.run([sys.executable, '-I', str(SCRIPT)], env=full, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(self.env.calls_made()), 2)
+
+    def test_no_prompts_exits_quietly(self):
+        for path in self.env.prompt_dir.iterdir():
+            path.unlink()
+        result = self.env.run()
+        self.assertEqual((result.returncode, result.stdout + result.stderr), (0, ''))
+        self.assertEqual(self.env.calls_made(), [])
+
+    def load_module(self):
+        spec = importlib.util.spec_from_file_location('lapse_burner', SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_a_hung_delegate_is_stopped_by_the_timeouts_and_backs_off(self):
+        slow = self.env.fake.parent / 'slow-delegate'
+        slow.write_text('#!/bin/sh\n[ "$1" = run ] && { echo "$FAKE_RUNDIR"; exit 0; }\nexec sleep 60\n')
+        slow.chmod(0o755)
+        module = self.load_module()
+        self.assertEqual((module.RUN_TIMEOUT, module.WAIT_SECONDS), (120, 35 * 60))
+        module.WAIT_SECONDS = 1  # the wait subprocess limit is this plus 120 s: shrink both for the test
+        original = module.delegate
+
+        def quick(binary, args, timeout):
+            return original(binary, args, 1)
+
+        module.delegate = quick
+        env = {'HOME': str(self.env.home), 'LAPSE_BURNER_DELEGATE': str(slow),
+               'LAPSE_BURNER_STATE': str(self.env.state), 'FAKE_RUNDIR': str(self.env.rundir)}
+        started = time.monotonic()
+        with unittest.mock.patch.dict(os.environ, env):
+            module.run()
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertGreater(self.env.next_at(), time.time())
+        self.assertIn('timed out', self.env.read('lapse-burner.log'))
+
+    def test_every_subprocess_has_a_timeout_and_none_uses_a_shell(self):
+        text = SCRIPT.read_text()
+        self.assertEqual(len(re.findall(r'subprocess\.run\(', text)), 1)
+        self.assertIn('timeout=timeout', text)
+        self.assertNotIn('shell=True', text)
+
+    def test_results_log_is_trimmed_to_about_100_kb(self):
+        self.env.state.mkdir(parents=True, mode=0o700)
+        results = self.env.state / 'lapse-burner-results.log'
+        results.write_text(''.join('2026-01-01T00:00:00Z | old | /r/%05d.md %s\n' % (i, 'x' * 80) for i in range(1500)))
+        self.assertGreater(results.stat().st_size, 100_000)
+        self.env.run()
+        self.assertLess(results.stat().st_size, 100_000)
+        lines = results.read_text().splitlines()
+        self.assertIn('01-name1', lines[-1])
+        self.assertIn('/r/01499.md', lines[-2])  # the newest old line survives
+        self.assertNotIn('/r/00000.md', results.read_text())
+        self.assertTrue(all(line.startswith('2026-') or line.startswith('20') for line in lines))
+        self.assertEqual(sorted(p.name for p in self.env.state.iterdir()),
+                         ['lapse-burner-results.log', 'lapse-burner.index', 'lapse-burner.lock'])  # no temp file
+
+    def test_an_unexpected_error_is_one_log_line_and_exit_zero(self):
+        self.env.state.mkdir(parents=True, mode=0o700)
+        (self.env.state / 'lapse-burner-results.log').mkdir()  # appending to a directory fails
+        result = self.env.run()
+        self.assertEqual((result.returncode, result.stdout + result.stderr), (0, ''))
+        (line,) = self.env.read('lapse-burner.log').splitlines()
+        self.assertIn('error:', line)
+
+
+class PromptTests(unittest.TestCase):
+    def test_about_a_dozen_self_contained_read_only_prompts(self):
+        files = sorted(PROMPTS.glob('*.txt'))
+        self.assertGreaterEqual(len(files), 10)
+        for path in files:
+            text = path.read_text()
+            with self.subTest(path.name):
+                self.assertTrue(text.startswith(HEADER + '\n'))
+                self.assertIn('Target:', text)
+                self.assertLess(len(text), 3000)
+                self.assertNotRegex(text, r'/home/|/Users/|@[a-z0-9-]+\.[a-z]|token|password', 'no personal data')
+
+    def test_prompts_find_checkouts_without_hardcoded_paths(self):
+        for path in PROMPTS.glob('*.txt'):
+            text = path.read_text()
+            with self.subTest(path.name):
+                self.assertIn('rev-parse --show-toplevel', text)
+                self.assertIn('$TMPDIR', text)
+                self.assertRegex(text, r'~/src/dfarrell07/(laptop-setup|claude-skills)')
+
+    def test_names_sort_into_a_stable_rotation(self):
+        names = [p.name for p in sorted(PROMPTS.glob('*.txt'))]
+        self.assertEqual(names, sorted(names))
+        self.assertTrue(all(re.match(r'\d\d-[a-z0-9-]+\.txt$', n) for n in names))
+
+
+def render(template, tmp, **variables):
+    if not ANSIBLE.exists():
+        raise unittest.SkipTest('no .venv ansible')
+    vars_file = Path(tmp) / f'vars-{time.monotonic_ns()}.json'
+    vars_file.write_text(json.dumps({**DEFAULTS, **variables}))
+    out = Path(tmp) / f'out-{time.monotonic_ns()}'
+    result = subprocess.run(
+        [str(ANSIBLE), 'localhost', '-m', 'template', '-a', f'src={ROOT}/roles/claude/templates/{template} dest={out}',
+         '-e', f'@{vars_file}', '-i', 'localhost,', '-c', 'local'],
+        capture_output=True, text=True, timeout=120, cwd=tmp,
+        env={**os.environ, 'ANSIBLE_LOCAL_TEMP': tmp, 'ANSIBLE_REMOTE_TEMP': tmp, 'HOME': tmp})
+    if result.returncode:
+        raise AssertionError(result.stdout + result.stderr)
+    return out.read_text()
+
+
+def task_named(name):
+    def walk(tasks):
+        for task in tasks:
+            if task.get('name') == name:
+                return task
+            found = walk(task.get('block', []))
+            if found:
+                return found
+        return None
+    return walk(yaml.safe_load(TASKS.read_text()))
+
+
+class WiringTests(unittest.TestCase):
+    def test_role_includes_the_tasks_after_the_delegate_command(self):
+        main = yaml.safe_load((ROOT / 'roles/claude/tasks/main.yml').read_text())
+        names = [t.get('name') for t in main]
+        self.assertTrue(any(t.get('ansible.builtin.include_tasks') == 'delegate_lapse_burner.yml' for t in main))
+        self.assertLess(names.index('Deploy the delegate command'), names.index('Delegate lapse burner (macOS only)'))
+
+    def test_everything_is_deployed_on_macOS_only(self):
+        tasks = yaml.safe_load(TASKS.read_text())
+        guard, block = tasks
+        self.assertIn('assert', ''.join(guard))  # the number guard runs everywhere, untagged
+        self.assertNotIn('tags', guard)
+        self.assertEqual(block['when'], 'is_macos')
+        self.assertNotIn('tags', block)
+        deployed = [t['name'] for t in block['block']]
+        self.assertEqual(len(deployed), 5)
+        self.assertEqual(task_named('Deploy delegate-lapse-burner (macOS)')['ansible.builtin.copy'],
+                         {'src': 'delegate-lapse-burner.py', 'mode': '0755',
+                          'dest': "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-lapse-burner"})
+        prompts = task_named('Deploy the lapse burner prompts (macOS)')['ansible.builtin.copy']
+        self.assertEqual(prompts['src'], 'lapse-prompts/')
+        self.assertTrue(prompts['dest'].endswith('/.local/share/delegate-lapse-prompts/'))
+        top = [k for t in tasks for k in t if k.startswith('ansible.builtin.') and t.get('when') != 'is_macos']
+        self.assertEqual(top, ['ansible.builtin.assert'])  # nothing else outside the macOS block: Linux gets nothing
+
+    def test_interval_default_and_guard(self):
+        self.assertEqual(DEFAULTS['_claude_lapse_burner_minutes'], 15)
+        guard = task_named('Assert the delegate lapse burner interval is whole minutes')['ansible.builtin.assert']['that'][0]
+        pattern = re.search(r"match\('([^']+)'\)", guard).group(1).replace('\\Z', '$')
+        for minutes, ok in [(5, True), (15, True), (99, True), (100, True), (120, True), (4, False), (121, False),
+                            (0, False), ('15m', False), ('015', False)]:
+            self.assertEqual(bool(re.match(pattern, str(minutes))), ok, minutes)
+
+    def test_launch_agent_renders_and_runs_the_script_at_the_interval(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            facts = {'user_dir': '/Users/u', 'user_uid': 501}
+            plist = plistlib.loads(render('delegate-lapse-burner.plist.j2', tmp, ansible_managed='managed',
+                                          ansible_facts=facts).encode())
+            slow = plistlib.loads(render('delegate-lapse-burner.plist.j2', tmp, ansible_managed='managed',
+                                         ansible_facts=facts, _claude_lapse_burner_minutes=30).encode())
+        self.assertEqual(plist['Label'], 'com.laptop-setup.delegate-lapse-burner')
+        self.assertEqual(plist['ProgramArguments'],
+                         ['/usr/bin/env', 'python3', '-I', '/Users/u/.local/bin/delegate-lapse-burner'])
+        self.assertEqual(plist['StartInterval'], 15 * 60)
+        self.assertEqual(slow['StartInterval'], 30 * 60)
+        self.assertTrue(plist['EnvironmentVariables']['PATH'].startswith('/Users/u/.local/bin:'))
+        self.assertNotIn('RunAtLoad', plist)
+        loader = task_named('Load the delegate lapse burner LaunchAgent (macOS)')
+        self.assertEqual(loader['vars']['_launchd_agent_label'], 'com.laptop-setup.delegate-lapse-burner')
+
+    def test_no_systemd_unit_exists_for_it(self):
+        self.assertEqual(sorted(p.name for p in (ROOT / 'roles/claude/templates').glob('delegate-lapse-burner*')),
+                         ['delegate-lapse-burner.plist.j2'])
+
+    def test_script_is_stdlib_python_without_a_shell(self):
+        text = SCRIPT.read_text()
+        self.assertTrue(text.startswith('#!/usr/bin/env python3\n'))
+        self.assertNotIn('shell=True', text)
+        self.assertNotIn('--write', text.split('"""', 2)[2])
+        self.assertIn("'--kind', 'audit', '--target', TARGET", text)
+        self.assertEqual(re.search(r"^TARGET = '([^']+)'", text, re.M).group(1), 'claude:personal2')
+
+    def test_baseline_and_docs_name_the_lock_and_the_stop_command(self):
+        baseline = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
+        self.assertIn('shared lapse', baseline)
+        self.assertIn('~/.local/state/delegate/lapse-burner.lock', baseline)
+        docs = (ROOT / 'docs/agent-config.md').read_text()
+        section = docs.split('## Delegate lapse burner', 1)[1].split('\n## ', 1)[0]
+        for text in ['lapse-burner.lock', 'launchctl bootout gui/$(id -u)/com.laptop-setup.delegate-lapse-burner',
+                     'lapse-burner-results.log', 'macOS only']:
+            self.assertIn(text, section)
+
+    def test_test_is_registered_in_the_makefile(self):
+        self.assertIn('scripts/test-delegate-lapse-burner.py', (ROOT / 'Makefile').read_text())
+
+
+if __name__ == '__main__':
+    unittest.main()

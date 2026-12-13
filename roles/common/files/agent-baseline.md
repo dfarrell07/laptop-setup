@@ -95,6 +95,10 @@
   (shown at session start) or `delegate budget` shows your own pool behind pace, send
   panels, reviews, audits and self-contained side tasks through delegate, not built-in
   subagents, which spend your own pool.
+- When the delegate SessionStart nudge or `delegate budget` names a "shared lapse" on a shared account, using that account
+  for read-only reviews is exactly what it is for: the rule against inventing work does not apply to it. Start one run at a
+  time. On the Mac a job does this automatically; do not start a second loop while its lock is held
+  (`~/.local/state/delegate/lapse-burner.lock`).
 - To start another agent session with a task: `agent-start --help`.
 - Jira: `acli` (use `~/.local/bin/acli`); `unauthorized` is rarely an expired token and never a reason to run
   `acli ... auth login` or make a token: docs/logins.md § "Jira (`acli`) for agents".

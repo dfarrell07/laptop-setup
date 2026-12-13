@@ -75,6 +75,11 @@ _claude_agent_tmp_shared_days: 2
 # 1 to 24. Not a config.yml setting (underscore).
 _claude_delegate_budget_hours: 3
 
+# macOS only: delegate-lapse-burner starts this often (LaunchAgent StartInterval) and, when the shared Claude account's
+# week is about to lapse, runs one read-only review from ~/.local/share/delegate-lapse-prompts (docs/agent-config.md
+# § "Delegate lapse burner"). Otherwise a quiet no-op. Whole minutes, 5 to 120. Not a config.yml setting (underscore).
+_claude_lapse_burner_minutes: 15
+
 # Failing stand-ins for the commands vendor CLIs open a browser with (open on macOS, xdg-open and friends on Linux).
 # Unattended agy runs put this directory first on PATH: macOS's `open` ignores DISPLAY and BROWSER, so a signed-out agy
 # would otherwise open a sign-in tab. Not a config.yml setting (underscore).

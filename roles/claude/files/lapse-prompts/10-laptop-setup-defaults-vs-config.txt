@@ -1,0 +1,8 @@
+Read-only review. Do not modify files. Write findings as a numbered list rated blocking/minor/note, with file:line, under one page; if you find nothing, say so.
+
+Target: consistency of role defaults, `default.config.yml` and `group_vars/all/*.yml` in github.com/dfarrell07/laptop-setup.
+
+1. Find a checkout with `git -C ~/src/dfarrell07/laptop-setup rev-parse --show-toplevel` (or look for laptop-setup under ~/src). If there is none, clone it read-only with `git clone --depth 1 https://github.com/dfarrell07/laptop-setup.git "$TMPDIR/laptop-setup"`. Never change a checkout's branch, index or working tree.
+2. Take one role's `defaults/main.yml` (rotate: prefer the role changed least recently) and compare it with `default.config.yml`'s comment block, `group_vars/all/vars.yml` mirrors, and where each variable is used (`grep -rn VAR roles common site.yml`).
+3. Report variables that are documented but unused, used but undocumented, mirrored with a different default, read in another play where the role default is invisible, or whose documented range is not enforced by an assertion.
+4. Do not run `make check-vars-sync` with side effects beyond reading, `make apply`, or anything that needs sudo or a hardware key.

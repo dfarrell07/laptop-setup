@@ -1,0 +1,8 @@
+Read-only review. Do not modify files. Write findings as a numbered list rated blocking/minor/note, with file:line, under one page; if you find nothing, say so.
+
+Target: the oldest open pull request of github.com/dfarrell07/laptop-setup.
+
+1. Find a checkout with `git -C ~/src/dfarrell07/laptop-setup rev-parse --show-toplevel` (or look for laptop-setup under ~/src). If there is none, clone it read-only with `git clone --depth 100 https://github.com/dfarrell07/laptop-setup.git "$TMPDIR/laptop-setup"`. Never change a checkout's branch, index or working tree: read with `git show`, `git diff` and `gh`.
+2. List open PRs with `gh pr list --repo dfarrell07/laptop-setup --state open --json number,title,createdAt,updatedAt --limit 50`. If there are none, say so and stop. Otherwise take the one created first.
+3. Read its description and diff (`gh pr diff N --repo dfarrell07/laptop-setup`). Review for correctness bugs, missed edge cases, broken repository rules (the repository's CLAUDE.md and docs/design-principles.md), missing tests, and commit-message convention (`Scope: noun phrase`, signed off).
+4. Do not comment on the PR, push, run `make apply`, or run anything that needs sudo or a hardware key.

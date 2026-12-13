@@ -1,0 +1,8 @@
+Read-only review. Do not modify files. Write findings as a numbered list rated blocking/minor/note, with file:line, under one page; if you find nothing, say so.
+
+Target: idempotence of the Ansible task files under `roles/*/tasks` of github.com/dfarrell07/laptop-setup.
+
+1. Find a checkout with `git -C ~/src/dfarrell07/laptop-setup rev-parse --show-toplevel` (or look for laptop-setup under ~/src). If there is none, clone it read-only with `git clone --depth 1 https://github.com/dfarrell07/laptop-setup.git "$TMPDIR/laptop-setup"`. Never change a checkout's branch, index or working tree.
+2. Pick one role (rotate: the one with the most recent change under `git log --since=30.days --name-only -- roles`) and read its `tasks/*.yml`.
+3. Find tasks that would report `changed` on every run (`command`/`shell` without `creates`, `changed_when` or `when`, `lineinfile` with a regex that cannot match its own line, templates with timestamps, `get_url` without a checksum), tasks wrong in `--check` mode, handlers that never fire, `when` conditions that differ between Linux and macOS, and missing `failed_when` on probes.
+4. Do not run `ansible-playbook`, `make apply` or `make check`, or anything that needs sudo or a hardware key.
