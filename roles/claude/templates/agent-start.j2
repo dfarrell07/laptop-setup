@@ -825,7 +825,16 @@ EOF5
 		fi
 		[ -z "$TRUSTED" ] || case $'\n'$ADD_TRUSTED in *$'\n'"$TRUSTED"$'\n'*) ;; *) ADD_TRUSTED=$ADD_TRUSTED$TRUSTED$'\n' ;; esac
 		TRUSTED=$own
-		write_meta
+		write_meta || { # this grant is not on record: the caller takes back TRUSTED, this takes back the earlier ones
+			TRUST_WHY='cannot write the session record'
+			while IFS= read -r e; do
+				[ -z "$e" ] || forget_trust "$1" "$e" --revoke "$SESSION"
+			done <<EOF13
+$ADD_TRUSTED
+EOF13
+			ADD_TRUSTED=''
+			return 1
+		}
 	done <<EOF3
 $adddirs
 EOF3
@@ -966,7 +975,7 @@ write_meta() {
 		[ -z "$TRUSTED" ] || printf 'trusted=%s\n' "$TRUSTED"
 		[ -z "$ADD_TRUSTED" ] || printf '%s' "$ADD_TRUSTED" | while IFS= read -r n; do printf 'trusted_add=%s\n' "$n"; done
 		[ -z "$TRUSTED$ADD_TRUSTED" ] || printf 'trustfile=%s\n' "$TRUSTFILE"
-	} > "$sdir/meta.new"
+	} > "$sdir/meta.new" || return 1 # a short write (a full disk) is never sealed as the meta
 	seal "$sdir" meta "$sdir/meta.new" # never a meta and a sum that disagree, whatever kills this run
 }
 
@@ -1265,7 +1274,7 @@ EOF4
 		}
 		start=$wtpath/$sub
 		TRUSTED=''
-		write_meta # the worktree is on record at once: a run killed from here on leaves a session reap cleans up
+		write_meta || { abort_wt; die "cannot write the session record in $sdir"; } # on record at once: a run killed from here on leaves a session reap cleans up
 		if [ -n "$GUESSED" ]; then
 			# delegate in the session judges the worktree, whose remotes can differ from D's (submodules not checked
 			# out, another commit): it must not read as a confirmed personal there
@@ -1299,7 +1308,11 @@ EOF4
 		mkdir -m 700 "$sdir" || die "cannot create $sdir"
 		pin_settings || { prc=$?; rm -rf -- "$sdir"; exit "$prc"; }
 		seed_trust "$project" '' "$real" "$repo" || { rm -rf -- "$sdir"; die "refused: $TRUST_WHY"; }
-		write_meta # the grant is on record at once: a run killed from here on leaves a session reap takes it back from
+		write_meta || { # on record at once: a run killed from here on leaves a session reap takes it back from
+			forget_trust "$pair" "$TRUSTED" --revoke "$SESSION"
+			rm -rf -- "$sdir"
+			die "cannot write the session record in $sdir"
+		}
 		seed_add_trust "$pair" || {
 			[ -z "$TRUSTED" ] || forget_trust "$pair" "$TRUSTED" --revoke "$SESSION"
 			rm -rf -- "$sdir"
@@ -1315,7 +1328,7 @@ EOF4
 		[ ! -e "$RESULTS/$SESSION.$n" ] || mv "$RESULTS/$SESSION.$n" "$RESULTS/$SESSION-$(date +%s)-$$.$n"
 	done
 	[ -d "$sdir" ] || mkdir -m 700 "$sdir" || die "cannot create $sdir"
-	write_meta
+	write_meta || die "cannot write the session record in $sdir"
 	# The session's environment, NUL-separated, read by _exec
 	{
 		printf '%s\0' "${TENV[@]+"${TENV[@]}"}"

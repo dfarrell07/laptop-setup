@@ -3405,9 +3405,9 @@ exec {shutil.which('mv')} "$@"
                 self.tmux('kill-server')
                 self.start('reap', '--ended-only')
                 label = f'{session} killed at rename {n} of {counts[session]}'
-                if n % 3 == 0 or n > counts[session] - 3:  # the new meta is in place, or no grant is in flight any more
+                if n % 3 == 0 or n > counts[session] - 3:  # the new meta is in place, or the env seal: no grant is in flight
                     self.assertEqual(self.trusted(state), [], label)
-                else:
+                else:  # at most one grant is unrecorded, whichever write was killed (some kills follow no grant at all)
                     self.assertLessEqual(len(self.trusted(state)), 1, label)
                 if n > 2:  # before the first meta is in place there is nothing on record for reap to find
                     self.assertFalse((self.state() / session).exists(), label)
