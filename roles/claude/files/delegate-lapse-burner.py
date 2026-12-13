@@ -266,9 +266,10 @@ def back_off(state, seconds=LONG_BACKOFF_SECONDS):
 def read_number(path, default=0.0):
     try:
         with open(path) as handle:
-            return float(handle.read().strip())
+            value = float(handle.read().strip())
     except (OSError, ValueError):
         return default
+    return value if math.isfinite(value) else default
 
 
 def prompts():
@@ -326,7 +327,7 @@ def refresh_checkouts(state):
 def index_value(raw, count):
     try:
         return int(float(raw.strip())) % count
-    except ValueError:
+    except (ValueError, OverflowError):
         return 0
 
 
@@ -554,7 +555,10 @@ def run():
                 os.close(fd)
                 continue
             held.append((number, fd))
-        if not held or time.time() < read_number(os.path.join(state, 'lapse-burner.next')):
+        wait_until = read_number(os.path.join(state, 'lapse-burner.next'))
+        if wait_until > time.time() + LONG_BACKOFF_SECONDS:
+            wait_until = 0.0  # back_off never writes this far ahead: a corrupted file must not silence the burner for good
+        if not held or time.time() < wait_until:
             return
         binary = find_delegate()
         files = prompts()

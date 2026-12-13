@@ -442,6 +442,21 @@ class BurnerTests(unittest.TestCase):
         self.assertEqual(len(self.env.runs()), 5)
         self.assertFalse((self.env.state / 'lapse-burner.next').exists())
 
+    def test_a_corrupted_index_or_next_file_is_ignored(self):
+        module = self.load_module()
+        self.assertEqual(module.index_value('inf', 3), 0)
+        self.assertEqual(module.index_value('nan', 3), 0)
+        for text in ('inf', '-inf', 'nan'):
+            path = self.env.state / 'number'
+            self.env.state.mkdir(parents=True, exist_ok=True, mode=0o700)
+            path.write_text(text)
+            self.assertEqual(module.read_number(str(path), 7.0), 7.0, text)
+        for text in ('inf', '1e18'):  # unreadable or an epoch far ahead: the burner still runs
+            (self.env.state / 'lapse-burner.next').write_text(text)
+            self.env.calls.unlink(missing_ok=True)
+            self.env.run()
+            self.assertEqual(len(self.env.runs()), 1, text)
+
     def test_busy_refusals_and_a_full_window_do_not_count_towards_the_backoff(self):
         self.env.run(FAKE_BUSY_FIRST='6', LAPSE_BURNER_MAX_RUNS='7')
         self.assertEqual(len(self.env.runs()), 7)

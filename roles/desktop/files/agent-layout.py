@@ -1222,6 +1222,11 @@ class Daemon:
         return max(0.0, min([next_poll] + list(self.due.values())) - time.monotonic())
 
 
+def is_shutdown(event):
+    """The shutdown event of the IPC stream; a JSON line that is not an event object is no event at all."""
+    return isinstance(event, dict) and "container" not in event and event.get("change") in ("exit", "restart")
+
+
 def daemon(layout, replace=False):
     lock = take_lock(replace)
     if lock is None:
@@ -1254,8 +1259,8 @@ def daemon(layout, replace=False):
                 event = json.loads(line)
             except ValueError:
                 continue
-            if "container" not in event and event.get("change") in ("exit", "restart"):
-                return 0  # the shutdown event: sway/i3 starts a new daemon through exec_always
+            if is_shutdown(event):
+                return 0  # sway/i3 starts a new daemon through exec_always
             try:
                 d.event(event)
             except Exception:
