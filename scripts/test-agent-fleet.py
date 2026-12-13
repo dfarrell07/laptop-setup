@@ -72,11 +72,32 @@ def sk_sign(message, flags, namespace=b'agent-fleet'):
     return 'sk-ssh-ed25519@openssh.com ' + base64.b64encode(pub).decode(), armored.encode()
 
 
+ANCHOR = {'path': None}  # the home check_parents walks from, shared by the script and every mutant; set per test
+
+
 def load(source=SOURCE, name='agent_fleet'):
     module = types.ModuleType(name)
     module.__file__ = str(SCRIPT)
     exec(compile(source, str(SCRIPT), 'exec'), module.__dict__)  # noqa: S102 (the script under test)
+    module._HOME = ANCHOR
     return module
+
+
+NESTED = '[' * 40000 + ']' * 40000  # under the 100000-byte cap, deeper than an older json decoder recurses
+REAL_LOADS = json.loads
+
+
+def recursing_loads(text, *a, **k):
+    """json.loads as on a Python whose decoder recurses (3.13 and older): nesting past the limit raises RecursionError.
+    3.14's decoder reads NESTED without it, so the tests make the older behavior explicit."""
+    if isinstance(text, str) and text.startswith('[' * 1000):
+        raise RecursionError('maximum recursion depth exceeded')
+    return REAL_LOADS(text, *a, **k)
+
+
+# check_parents without its link rule: links below home are followed like those above it
+LINK_RULE = ("            info = os.lstat(folder)\n        except FileNotFoundError:\n            if not create:",
+             "            info = os.stat(folder)\n        except FileNotFoundError:\n            if not create:")
 
 
 FLEET = load()
@@ -144,6 +165,8 @@ class FleetBase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         os.chmod(self.tmp, 0o700)
         self.home = self.tmp / 'home'
+        ANCHOR['path'] = str(self.home)
+        self.addCleanup(ANCHOR.update, path=None)
         self.root = self.home / 'src'
         for d in ('proj', 'other', 'partner/notes'):
             (self.root / d).mkdir(parents=True)
@@ -472,6 +495,10 @@ class Validator(FleetBase):
         decomposed, composed = 'prompts/e\u0301.md', 'prompts/\u00e9.md'
         for names, expected in [(['prompts/a.md', 'prompts/A.md'], 'differ only in case or Unicode form'),
                                 ([composed, decomposed], 'differ only in case or Unicode form'),
+                                (['prompts/a.md', 'Prompts/b.md'], 'prompts differ only in case'),
+                                (['p\u00e9/a.md', 'pe\u0301/b.md'], 'differ only in case or Unicode form'),
+                                (['prompts/x.md', 'prompts/x.md/y.md'], 'prompt path prompts/x.md is used as both'),
+                                (['prompts/X.md', 'prompts/x.md/y.md'], 'is used as both a file and a folder'),
                                 (['FLEET.YML'], 'names a file of the spec itself'),
                                 (['Fleet.sig'], 'names a file of the spec itself'),
                                 (['meta.json/x.md'], 'names a file of the spec itself'),
@@ -480,8 +507,15 @@ class Validator(FleetBase):
                 self.sched()['prompts'] = names
                 report, _ = FLEET.validate(self.data, None, self.settings, FLEET.SYNTAX)
                 self.assertTrue(any(expected in e for e in report.errors), report.errors)
-        self.sched()['prompts'] = ['prompts/a.md', 'prompts/A.md']
-        mutant = mutate("report.error('top level', 'prompt files %s and %s differ only")
+        mutant = mutate("report.error('top level', 'prompt paths %s and %s differ only")
+        for names in (['prompts/a.md', 'prompts/A.md'], ['prompts/a.md', 'Prompts/b.md']):
+            self.sched()['prompts'] = names
+            self.assertEqual(mutant.validate(self.data, None, self.settings, mutant.SYNTAX)[0].errors, [])
+        # folders count: without the walk over each folder of a path, only whole paths are compared
+        mutant = mutate(("        for i in range(1, len(parts) + 1):\n", "        for i in range(len(parts), len(parts) + 1):\n"))
+        self.assertEqual(mutant.validate(self.data, None, self.settings, mutant.SYNTAX)[0].errors, [])
+        self.sched()['prompts'] = ['prompts/x.md', 'prompts/x.md/y.md']
+        mutant = mutate("report.error('top level', 'prompt path %s is used as both")
         self.assertEqual(mutant.validate(self.data, None, self.settings, mutant.SYNTAX)[0].errors, [])
         self.sched()['prompts'] = ['FLEET.YML']
         mutant = mutate(("    if fold(parts[0]) in (SPEC_FILE, SIG_FILE, META_FILE):",
@@ -533,6 +567,36 @@ class YamlGuards(FleetBase):
         # without the depth cap the parser recurses until Python stops it: still a clean refusal
         errors, _ = self.check(mutate("raise FleetError('%s line %d: nested more than"))
         self.assertIn('is nested too deeply to read', errors[0])
+
+    def test_huge_numbers_are_refusals_not_crashes(self):
+        # an integer past Python's digit limit makes the YAML loader raise ValueError
+        self.write_spec(text='version: 1\nserial: ' + '9' * 5000 + '\nmachines: {}\n')
+        errors, _ = self.check()
+        self.assertIn('holds a value that cannot be read', errors[0])
+        self.assertIn('crashed', self.check(mutate((
+            "    except ValueError as exc:  # an integer past",
+            "    except KeyError as exc:  # an integer past")))[0][0])
+        # a serial past 2**63-1 is refused, and an applied one past it counts as none
+        for serial, ok in ((2 ** 63 - 1, True), (2 ** 63, False), (0, False)):
+            with self.subTest(serial=serial):
+                self.data['serial'] = serial
+                errors, _ = self.check(data=self.data)
+                self.assertEqual(any('serial must be a positive whole number up to 2**63-1' in e for e in errors), not ok,
+                                 errors)
+        self.data['serial'] = 2 ** 63
+        mutant = mutate(("not 1 <= data.get('serial') <= SERIAL_MAX:", "data.get('serial') < 1:"))
+        self.assertEqual(self.check(mutant, data=self.data)[0], [])
+        spec = FLEET.load_spec(str(self.spec))
+        self.assertIsNone(FLEET.serial_of(spec))
+        self.assertEqual(mutate(("int and 1 <= value <= SERIAL_MAX else None", "int else None")).serial_of(spec), 2 ** 63)
+        # cron numbers are short: a long one is refused before int() reads it
+        for cron in ('1' * 5000 + ' * * * *', '*/' + '1' * 5000 + ' * * * *', '1-' + '1' * 5000 + ' * * * *',
+                     '0001 * * * *'):
+            with self.subTest(cron=cron[:12]):
+                self.assertIn('is not a value, range or step', FLEET.cron_error(cron))
+        mutant = mutate(("[0-9A-Za-z]{1,3}(?:-[0-9A-Za-z]{1,3})?)(?:/([0-9]{1,3}))?",
+                         "[0-9A-Za-z]+(?:-[0-9A-Za-z]+)?)(?:/([0-9]+))?"))
+        self.assertNotIn('is not a value', mutant.cron_error('0001 * * * *') or '')
 
     def test_not_utf8_is_refused(self):
         (self.spec / 'fleet.yml').write_bytes(b'version: 1\nname: \xff\n')
@@ -599,7 +663,7 @@ class Files(FleetBase):
             "raise FleetError('%s is a symbolic link' % path)\n    if not stat.S_ISDIR",
             ("        info = os.lstat(path)\n    except OSError as exc:\n        raise (Missing",
              "        info = os.stat(path)\n    except OSError as exc:\n        raise (Missing"),
-            "raise FleetError('%s passes through a symbolic link' % path)",
+            LINK_RULE,
             ("        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)\n    except OSError as exc:\n"
              "        raise FleetError('%s: %s'",
              "        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)\n    except OSError as exc:\n"
@@ -637,13 +701,81 @@ class Files(FleetBase):
         self.assertIn('Permission denied', errors[0])
 
     def test_a_spec_folder_reached_through_a_linked_parent_is_refused(self):
-        (self.tmp / 'hl').symlink_to(self.home)
-        self.settings['spec_dir'] = str(self.tmp / 'hl/.config/fleet')
+        (self.home / 'hl').symlink_to(self.home / '.config')
+        self.settings['spec_dir'] = str(self.home / 'hl/fleet')
         with self.assertRaises(FLEET.FleetError) as caught:
             FLEET.load_spec(self.settings['spec_dir'])
-        self.assertIn('passes through a symbolic link', str(caught.exception))
-        mutant = mutate("raise FleetError('%s passes through a symbolic link' % path)")
-        self.assertEqual(mutant.load_spec(self.settings['spec_dir']).data['serial'], 1)
+        self.assertIn('passes through a symbolic link (%s)' % (self.home / 'hl'), str(caught.exception))
+        self.assertEqual(mutate(LINK_RULE).load_spec(self.settings['spec_dir']).data['serial'], 1)
+
+
+class ParentFolders(FleetBase):
+    """check_parents: below home no links and only this user's private folders; at or above home links are followed and
+    a folder group or others can write needs the sticky bit."""
+
+    def refusal(self, module, path, create=False):
+        try:
+            module.check_parents(str(path), create)
+        except module.FleetError as exc:
+            return str(exc)
+        return None
+
+    def test_below_home_no_link_and_no_folder_others_can_write(self):
+        target = self.home / '.config/fleet/prompts/a.md'
+        self.assertIsNone(self.refusal(FLEET, target))
+        (self.home / '.config').chmod(0o775)
+        self.assertIn('folder %s on the way to' % (self.home / '.config'), self.refusal(FLEET, target))
+        self.assertIsNone(self.refusal(mutate(
+            ("        owned_private(info, 'folder %s on the way to %s' % (folder, path))\n", "")), target))
+        (self.home / '.config').chmod(0o700)
+        # a missing folder is Missing, not a crash
+        with self.assertRaises(FLEET.Missing):
+            FLEET.check_parents(str(self.home / 'none/x'))
+
+    def test_at_and_above_home_links_are_followed_and_open_folders_need_the_sticky_bit(self):
+        # home reached through a link (macOS /var, Silverblue /home) is fine
+        (self.tmp / 'homelink').symlink_to(self.home)
+        ANCHOR['path'] = str(self.tmp / 'homelink')
+        self.assertIsNone(self.refusal(FLEET, self.tmp / 'homelink/.config/fleet/fleet.yml'))
+        self.assertEqual(FLEET.load_spec(str(self.tmp / 'homelink/.config/fleet')).data['serial'], 1)
+        ANCHOR['path'] = str(self.home)
+        # a folder above home that others can write could swap home itself; with the sticky bit (/tmp) it cannot
+        self.tmp.chmod(0o777)
+        try:
+            self.assertIn('folder %s on the way is writable by group or others' % self.tmp,
+                          self.refusal(FLEET, self.spec / 'fleet.yml'))
+            self.assertIsNone(self.refusal(mutate(
+                "raise FleetError('%s: folder %s on the way is writable by group or others'"), self.spec / 'fleet.yml'))
+            self.tmp.chmod(0o1777)
+            self.assertIsNone(self.refusal(FLEET, self.spec / 'fleet.yml'))
+        finally:
+            self.tmp.chmod(0o700)
+        # a path outside home is judged like the folders above it: links followed
+        (self.tmp / 'outlink').symlink_to(self.tmp / 'home/src')
+        self.assertIsNone(self.refusal(FLEET, self.tmp / 'outlink/proj/x'))
+
+    def test_private_dir_checks_each_folder_before_it_makes_anything(self):
+        (self.home / 'open').mkdir(mode=0o777)
+        (self.home / 'open').chmod(0o777)
+        with self.assertRaises(FLEET.FleetError):
+            FLEET.private_dir(str(self.home / 'open/a/b'))
+        self.assertFalse((self.home / 'open/a').exists())
+        (self.tmp / 'away').mkdir()
+        (self.home / 'link').symlink_to(self.tmp / 'away')
+        with self.assertRaises(FLEET.FleetError):
+            FLEET.private_dir(str(self.home / 'link/a/b'))
+        self.assertEqual(list((self.tmp / 'away').iterdir()), [])
+        FLEET.private_dir(str(self.home / 'new/a/b'))
+        for path in (self.home / 'new', self.home / 'new/a', self.home / 'new/a/b'):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700, path)
+        # the earlier makedirs made every folder first and looked afterwards
+        mutant = mutate(("    check_parents(path, create=True)\n    try:",
+                         "    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)\n    try:"))
+        try:
+            mutant.private_dir(str(self.home / 'link/a/b'))
+        except mutant.FleetError:
+            pass
+        self.assertNotEqual(list((self.tmp / 'away').iterdir()), [])
 
     def test_a_missing_prompt_is_refused(self):
         self.sched()['prompts'] = ['prompts/none.md']
@@ -955,24 +1087,46 @@ class Snapshot(Signatures):
         return self.home / '.local/state/agent-fleet/applied'
 
     def apply(self, module=FLEET, expect=0):
-        code, out, err = self.cli('apply', module=module)
+        if module is not FLEET:
+            with mock.patch.object(module, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
+                code, out, err = self.cli('apply', module=module)
+        else:
+            code, out, err = self.cli('apply', module=module)
         self.assertEqual(code, expect, out + err)
         return out, err
+
+    def current(self):
+        """The snapshot folder applied/current names."""
+        return self.applied() / (self.applied() / 'current').read_text().strip()
+
+    def snapshots(self):
+        return sorted(p.name for p in self.applied().iterdir() if FLEET.SNAP_RE.match(p.name))
+
+    def floor(self):
+        return self.home / '.local/state/agent-fleet/floor'
+
+    def raw_sign(self):
+        """Sign with ssh-keygen directly: a spec agent-fleet sign refuses (below the floor) still gets a good signature."""
+        spec = FLEET.load_spec(str(self.spec))
+        sig = subprocess.run([SSH_KEYGEN, '-Y', 'sign', '-f', str(self.key), '-n', 'agent-fleet'],
+                             input=FLEET.signed_message(spec.digest), capture_output=True, check=True).stdout
+        (self.spec / 'fleet.sig').write_bytes(sig)
 
     def test_apply_snapshots_spec_and_prompts_privately_and_switches_current(self):
         self.sign()
         out, _ = self.apply()
         digest = FLEET.load_spec(str(self.spec)).digest
         self.assertIn(f'applied {digest} serial 1 for m1', out)
-        self.assertEqual(json.loads((self.applied() / digest / 'meta.json').read_text())['serial'], 1)
-        snap = self.applied() / digest
-        self.assertEqual((self.applied() / 'current').read_text(), digest + '\n')
+        snap = self.current()
+        self.assertRegex(snap.name, digest + r'-[0-9]+-[0-9]+\Z')
+        self.assertEqual(json.loads((snap / 'meta.json').read_text())['serial'], 1)
+        self.assertEqual(self.floor().read_text(), f'1 {digest}\n')
         self.assertEqual(sorted(str(p.relative_to(snap)) for p in snap.rglob('*')),
                          ['fleet.sig', 'fleet.yml', 'meta.json', 'prompts', 'prompts/a.md'])
         for path in [self.home / '.local/state/agent-fleet', self.applied(), snap, snap / 'prompts']:
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700, path)
         for path in [snap / 'fleet.yml', snap / 'prompts/a.md', snap / 'fleet.sig', snap / 'meta.json',
-                     self.applied() / 'current']:
+                     self.applied() / 'current', self.floor()]:
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600, path)
         self.assertEqual((snap / 'prompts/a.md').read_text(), (self.spec / 'prompts/a.md').read_text())
         # agent-start check read the staged copy of the prompt, not the spec folder's
@@ -990,18 +1144,20 @@ class Snapshot(Signatures):
         self.sign()
         self.apply()
         first = (self.applied() / 'current').read_text()
+        self.resign(2)
         self.settings['fleet_slots'] = 0
         self.save_settings()
         _, err = self.apply(expect=1)
         self.assertIn('agent_start_fleet_slots is 0', err)
         self.assertEqual((self.applied() / 'current').read_text(), first)
         self.assertEqual([p.name for p in self.applied().iterdir() if p.name.startswith('.')], [])
+        self.assertEqual(self.floor().read_text().split()[0], '1')
 
-    def test_a_tampered_snapshot_is_detected_and_apply_fails_closed(self):
+    def test_a_tampered_snapshot_is_detected_and_apply_writes_a_new_one(self):
         self.sign()
         self.apply()
-        digest = (self.applied() / 'current').read_text().strip()
-        (self.applied() / digest / 'prompts/a.md').write_text('rm -rf everything\n')
+        old = self.current()
+        (old / 'prompts/a.md').write_text('rm -rf everything\n')
         code, out, _ = self.cli('status')
         self.assertEqual(code, 1)
         self.assertIn('no longer matches its digest', out)
@@ -1009,45 +1165,65 @@ class Snapshot(Signatures):
         mutant = mutate("raise FleetError('the applied snapshot %s no longer matches its digest")
         with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
             self.assertNotIn('no longer matches', self.cli('status', module=mutant)[1])
-        # apply will not replace what it cannot check (its serial could be anything): the owner moves it aside
-        _, err = self.apply(expect=1)
-        self.assertIn('apply will not replace a snapshot it cannot check', err)
-        self.assertEqual((self.applied() / 'current').read_text().strip(), digest)
-        mutant = mutate(("                old_serial = serial_of(load_verified_applied(settings, current))\n",
-                         "                old_serial = 0\n"))
-        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
-            self.assertEqual(self.cli('apply', module=mutant)[0], 0)
-        self.applied().rename(self.tmp / 'applied-aside')
-        self.apply()
-        self.assertEqual((self.applied() / digest / 'prompts/a.md').read_text(), f'Review. {MARKER}\n')
+        # the same signed spec again: the broken copy is not "already applied", apply writes a whole new folder
+        _, err = self.apply()
+        self.assertIn('written again', err)
+        self.assertNotEqual(self.current(), old)
+        self.assertEqual((self.current() / 'prompts/a.md').read_text(), f'Review. {MARKER}\n')
+        self.assertEqual(self.cli('status')[0], 0)
+        # without the check of the applied copy, apply would call the tampered one applied and keep it
+        (self.current() / 'prompts/a.md').write_text('rm -rf everything\n')
+        mutant = mutate(("                load_verified_applied(settings, current)\n            except FleetError as exc:  # a broken",
+                         "                pass\n            except FleetError as exc:  # a broken"))
+        out, _ = self.apply(mutant)
+        self.assertIn('already applied', out)
+        self.assertEqual(self.cli('status')[0], 1)
+        # a pointer that names no snapshot is replaced too
+        (self.applied() / 'current').write_text('garbage\n')
+        _, err = self.apply()
+        self.assertIn('does not name a snapshot: replaced', err)
         self.assertEqual(self.cli('status')[0], 0)
 
-    def test_an_existing_snapshot_folder_is_never_reused(self):
+    def test_the_same_spec_twice_is_already_applied_and_each_apply_gets_its_own_folder(self):
         self.sign()
         self.apply()
-        digest = (self.applied() / 'current').read_text().strip()
-        # a file the digest does not cover, planted in the snapshot folder, still verifies: apply must not keep it
-        (self.applied() / digest / 'prompts/planted.md').write_text('planted\n')
-        inode = (self.applied() / digest / 'fleet.yml').stat().st_ino
+        first = self.current()
+        out, _ = self.apply()
+        self.assertIn('already applied', out)
+        self.assertEqual(self.current(), first)
+        self.assertEqual(self.snapshots(), [first.name])
+        # a folder name is new for every apply, so the folder current names is never rewritten in place
+        (first / 'prompts/a.md').write_text('tampered\n')
         self.apply()
-        self.assertNotEqual((self.applied() / digest / 'fleet.yml').stat().st_ino, inode)
-        self.assertFalse((self.applied() / digest / 'prompts/planted.md').exists())
-        self.assertEqual(len([p for p in self.applied().iterdir() if p.name.startswith(f'.{digest}.old-')]), 1)
-        # the earlier rule, reuse when it verifies, keeps the planted file
-        mutant = mutate(("            if os.path.lexists(final):\n"
-                         "                # never reuse a folder this run did not write: its files could differ from what was "
-                         "checked\n"
-                         "                os.rename(final, os.path.join(applied, '.%s.old-%d' % (spec.digest, time.time_ns())))\n"
-                         "            os.rename(stage, final)\n",
-                         "            if os.path.lexists(final):\n"
-                         "                load_applied(settings, spec.digest)\n"
-                         "                remove_tree(stage)\n"
-                         "            else:\n"
-                         "                os.rename(stage, final)\n"))
-        (self.applied() / digest / 'prompts/planted.md').write_text('planted\n')
-        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
-            self.assertEqual(self.cli('apply', module=mutant)[0], 0)
-        self.assertTrue((self.applied() / digest / 'prompts/planted.md').exists())
+        self.assertNotEqual(self.current(), first)
+        self.assertTrue(first.exists())
+        mutant = mutate(("            name = '%s-%d-%d' % (spec.digest, time.time_ns(), os.getpid())\n",
+                         "            name = '%s-0-0' % spec.digest\n"))
+        for expect in (0, 1):
+            (self.current() / 'prompts/a.md').write_text('tampered\n')
+            _, err = self.apply(mutant, expect=expect)
+        self.assertIn('exists already', err)
+
+    def test_old_snapshots_are_pruned_to_five(self):
+        self.sign()
+        self.apply()
+        for serial in range(2, 9):
+            self.resign(serial)
+            self.apply()
+        names = self.snapshots()
+        self.assertEqual(len(names), 1 + FLEET.KEEP_OLD)
+        self.assertIn(self.current().name, names)
+        serials = sorted(json.loads((self.applied() / n / 'meta.json').read_text())['serial'] for n in names)
+        self.assertEqual(serials, [3, 4, 5, 6, 7, 8])
+        self.resign(9)
+        self.apply(mutate(("        prune_snapshots(settings, name)\n", "")))
+        self.assertEqual(len(self.snapshots()), 2 + FLEET.KEEP_OLD)
+        # a prune that fails warns, the apply stands
+        self.resign(10)
+        with mock.patch.object(FLEET, 'remove_tree', side_effect=OSError('busy')):
+            out, err = self.apply()
+        self.assertIn('could not remove the old snapshot', err)
+        self.assertIn('applied', out)
 
     def resign(self, serial, text=None):
         self.data['serial'] = serial
@@ -1062,9 +1238,10 @@ class Snapshot(Signatures):
         old_yml, old_sig = (self.spec / 'fleet.yml').read_bytes(), (self.spec / 'fleet.sig').read_bytes()
         # the same spec again is fine; a different one with the same serial is not
         self.apply()
-        self.resign(1, 'other words\n')
+        (self.spec / 'prompts/a.md').write_text('other words\n')
+        self.raw_sign()
         _, err = self.apply(expect=1)
-        self.assertIn('serial 1 is not above the applied serial 1', err)
+        self.assertIn('serial 1 is not above serial 1, the highest applied here', err)
         self.resign(2)
         self.apply()
         self.assertIn('serial: 2', self.cli('status')[1])
@@ -1075,16 +1252,124 @@ class Snapshot(Signatures):
         (self.spec / 'fleet.sig').write_bytes(old_sig)
         self.assertEqual(self.cli('verify')[0], 0)
         _, err = self.apply(expect=1)
-        self.assertIn('serial 1 is not above the applied serial 2', err)
-        mutant = mutate("raise FleetError('serial %d is not above the applied serial %s")
+        self.assertIn('serial 1 is not above serial 2, the highest applied here', err)
+        self.apply(mutate(("        why = floor_error(serial, spec.digest, serial_floor(settings))\n        if why:\n"
+                           "            raise FleetError(why)\n",
+                           "")))
+
+    def test_a_pointer_moved_back_does_not_lower_the_floor(self):
+        self.sign()
+        self.apply()
+        first = self.current().name
+        old_yml, old_sig = (self.spec / 'fleet.yml').read_bytes(), (self.spec / 'fleet.sig').read_bytes()
+        self.resign(2)
+        self.apply()
+        self.assertEqual(self.floor().read_text().split()[0], '2')
+        # current pointed back at the kept serial 1 snapshot by hand: status, plan and results report it
+        (self.applied() / 'current').write_text(first + '\n')
+        code, out, _ = self.cli('status')
+        self.assertEqual(code, 1)
+        self.assertIn('serial 1 is below serial 2, the highest applied here', out)
+        code, _, err = self.cli('plan')
+        self.assertEqual(code, 1)
+        self.assertIn('the pointer was moved back', err)
+        code, _, err = self.cli('results', 'rev')
+        self.assertEqual(code, 1)
+        self.assertIn('the pointer was moved back', err)
+        # and the old spec still cannot be applied over it, with or without the pointer, the floor file, or both
+        (self.spec / 'fleet.yml').write_bytes(old_yml)
+        (self.spec / 'prompts/a.md').write_text(f'Review. {MARKER}\n')
+        (self.spec / 'fleet.sig').write_bytes(old_sig)
+        for remove in ('floor', 'current'):
+            path = self.floor() if remove == 'floor' else self.applied() / 'current'
+            path.unlink()
+            with self.subTest(removed=remove):
+                _, err = self.apply(expect=1)
+                self.assertIn('serial 1 is not above serial 2', err)
+        # the floor comes from the floor file or from any kept snapshot that still verifies; without either it is lost
+        self.apply(mutate(("        try:\n            serial = serial_of(load_verified_applied(settings, name))\n",
+                           "        try:\n            raise FleetError('skip')\n")))
+
+    def test_the_floor_file_is_read_strictly_and_raised_only(self):
+        self.sign()
+        self.apply()
+        digest = FLEET.load_spec(str(self.spec)).digest
+        for text in ('garbage\n', '0 ' + digest + '\n', '1 ' + digest[:63] + '\n', '9' * 30 + ' ' + digest + '\n'):
+            with self.subTest(text=text[:20]):
+                self.floor().write_text(text)
+                _, err = self.apply(expect=1)
+                self.assertIn('does not hold "<serial> <digest>"', err)
+                code, out, _ = self.cli('status')
+                self.assertEqual(code, 1)
+                self.assertIn('fix it, or remove it', out)
+        # a floor file above everything applied holds: the snapshots cannot lower it
+        self.floor().write_text('5 ' + 'f' * 64 + '\n')
+        self.data['serial'] = 3
+        self.write_spec()
+        self.raw_sign()
+        _, err = self.apply(expect=1)
+        self.assertIn('serial 3 is not above serial 5', err)
+        self.resign(6)
+        self.apply()
+        self.assertEqual(self.floor().read_text(), '6 %s\n' % FLEET.load_spec(str(self.spec)).digest)
+        mutant = mutate(("    if old is None or serial > old[0]:\n", "    if True:\n"))
+        self.floor().write_text('9 ' + 'f' * 64 + '\n')
+        mutant.write_floor(self.settings, 6, digest)
+        self.assertEqual(self.floor().read_text().split()[0], '6')
+        self.floor().write_text('9 ' + 'f' * 64 + '\n')
+        FLEET.write_floor(self.settings, 6, digest)
+        self.assertEqual(self.floor().read_text().split()[0], '9')
+
+    def test_a_rotated_key_can_replace_a_snapshot_it_cannot_verify(self):
+        self.sign()
+        self.apply()
+        # the owner rotates the key: the applied snapshot no longer verifies, and the floor file still says 1
+        self.key = self.make_key('new')
+        self.pin(self.key)
+        self.assertEqual(self.cli('status')[0], 1)
+        self.resign(2)
+        out, _ = self.apply()
+        self.assertIn('applied', out)
+        self.assertEqual(self.cli('status')[0], 0)
+        # serial 1 by the new key is still refused: the floor file remembers what the old key signed
+        self.data['serial'] = 1
+        self.write_spec()
+        self.raw_sign()  # sign refuses it
+        _, err = self.apply(expect=1)
+        self.assertIn('serial 1 is not above serial 2', err)
+        # a floor that cannot be read stops apply
+        self.resign(3)
+        self.floor().write_text('garbage\n')
+        _, err = self.apply(expect=1)
+        self.assertIn('serial floor', err)
+
+    def test_sign_and_plan_tell_before_the_touch_when_apply_would_refuse(self):
+        self.sign()
+        self.apply()
+        (self.spec / 'prompts/a.md').write_text('other words\n')
+        real_run = subprocess.run
+
+        def no_sign(argv, *a, **k):
+            if 'sign' in argv:
+                raise AssertionError('ssh-keygen -Y sign ran')
+            return real_run(argv, *a, **k)
+        with mock.patch.object(FLEET.subprocess, 'run', side_effect=no_sign):
+            code, _, err = self.cli('sign', '--key', str(self.key))
+        self.assertEqual(code, 1)
+        self.assertIn('apply here would refuse this spec: serial 1 is not above serial 1', err)
+        code, _, err = self.cli('plan')
+        self.assertIn('warning: apply will refuse this spec: serial 1 is not above serial 1', err)
+        mutant = mutate("raise FleetError('apply here would refuse this spec")
         with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
-            self.assertEqual(self.cli('apply', module=mutant)[0], 0)
+            self.assertEqual(self.cli('sign', '--key', str(self.key), module=mutant)[0], 0)
+        mutant = mutate(("        say('warning: apply will refuse this spec: %s' % why, sys.stderr)", "        pass"))
+        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
+            self.assertNotIn('apply will refuse', self.cli('plan', module=mutant)[2])
 
     def test_a_snapshot_without_a_good_signature_fails_status_plan_and_results(self):
         self.sign()
         self.apply()
-        digest = (self.applied() / 'current').read_text().strip()
-        (self.applied() / digest / 'fleet.sig').unlink()
+        (self.current() / 'fleet.sig').unlink()
         code, out, _ = self.cli('status')
         self.assertEqual(code, 1)
         self.assertIn('it has no signature', out)
@@ -1095,14 +1380,15 @@ class Snapshot(Signatures):
         code, _, err = self.cli('results', 'rev')
         self.assertEqual(code, 1)
         self.assertIn('has no fleet.sig', err)
-        out = self.cli('plan')[1]
+        code, out, _ = self.cli('plan')
+        self.assertEqual(code, 1)
         self.assertIn('applied snapshot unusable', out)
         self.assertNotIn('no changes', out)
         self.assertIn('+ agent rev', out)
         for old, new, command in [
-                ("    spec = load_verified_applied(settings, current)\n    _, result",
+                ("    spec = load_current(settings, current)\n    _, result",
                  "    spec = load_applied(settings, current)\n    _, result", ('results', 'rev')),
-                ("            old_spec = load_verified_applied(settings, current)\n",
+                ("            old_spec = load_current(settings, current)\n",
                  "            old_spec = load_applied(settings, current)\n", ('plan',))]:
             mutant = mutate((old, new))
             with self.subTest(command=command), mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
@@ -1124,7 +1410,7 @@ class Snapshot(Signatures):
                          "        raise FleetError('%s is not a folder",
                          "        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)\n    except OSError as exc:\n"
                          "        raise FleetError('%s is not a folder"),
-                        "raise FleetError('%s passes through a symbolic link' % path)")  # the snapshot read checks it too
+                        LINK_RULE)  # the snapshot read and the folders under it check it too
         with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES):
             code, out, err = self.cli('apply', module=mutant)
             self.assertEqual(code, 0, out + err)
@@ -1135,10 +1421,10 @@ class Snapshot(Signatures):
         FLEET.switch_current(str(applied), 'a' * 64)
         # a failure while the new pointer is written leaves the old one whole
         for module in (FLEET, mutate(("    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)\n"
-                                      "    try:\n        try:\n            os.write(fd, (hexdigest",
-                                      "    tmp = os.path.join(applied, 'current')\n"
+                                      "    try:\n        try:\n            os.write(fd, text",
+                                      "    tmp = os.path.join(folder, name)\n"
                                       "    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)\n"
-                                      "    try:\n        try:\n            os.write(fd, (hexdigest"))):
+                                      "    try:\n        try:\n            os.write(fd, text"))):
             with self.subTest(mutant=module is not FLEET):
                 with mock.patch.object(module.os, 'fsync', side_effect=OSError('disk full')):
                     with self.assertRaises(OSError):
@@ -1245,7 +1531,7 @@ class Snapshot(Signatures):
         self.write_spec()
         self.assertIn('- agent rev', self.cli('plan')[1])
         # plan never writes
-        self.assertEqual((self.applied() / 'current').read_text().strip(), json.loads(self.cli('status', '--json')[1])['applied'])
+        self.assertEqual((self.applied() / 'current').read_text()[:64], json.loads(self.cli('status', '--json')[1])['applied'])
 
     def test_plan_refuses_a_spec_without_this_machine(self):
         self.settings['machine'] = 'm9'
@@ -1289,12 +1575,44 @@ class Snapshot(Signatures):
         self.assertEqual(code, 0, err)
         self.assertEqual(len(out.splitlines()), len(mine) - 1)
 
+    def test_status_survives_a_meta_nested_past_the_recursion_limit(self):
+        self.sign()
+        self.apply()
+        (self.current() / 'meta.json').write_text(NESTED)
+        code, out, err = self.cli('status', '--json')  # the real decoder
+        self.assertEqual(code, 0, err)
+        with mock.patch.object(FLEET.json, 'loads', side_effect=recursing_loads):
+            code, out, err = self.cli('status', '--json')
+        self.assertEqual(code, 0, err)
+        self.assertIsNone(REAL_LOADS(out)['applied_at'])
+        mutant = mutate(("            except (OSError, ValueError, RecursionError, FleetError):\n                pass",
+                         "            except (OSError, ValueError, FleetError):\n                pass"))
+        with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', FLEET.ALLOWED_KEY_TYPES), \
+                mock.patch.object(FLEET.json, 'loads', side_effect=recursing_loads):
+            with self.assertRaises(RecursionError):
+                self.cli('status', module=mutant)
+
+    def test_the_posture_file_is_pinned_by_its_sha256(self):
+        shipped = (ROOT / 'roles/claude/files/agent-fleet-posture-draft-only.json').read_bytes()
+        self.assertEqual(FLEET.POSTURE_SHA256, hashlib.sha256(shipped).hexdigest())
+        self.assertEqual(json.loads(self.cli('status', '--json')[1])['posture'], 'ok')
+        self.posture.write_text(json.dumps({'permissions': {'deny': []}}))
+        code, out, _ = self.cli('status')
+        self.assertEqual(code, 1)
+        self.assertIn('differs from the shipped one', out)
+        errors, _ = self.check(level=FLEET.HOST)
+        self.assertTrue(any('differs from the shipped one' in e for e in errors), errors)
+        self.assertFalse(any('differs' in e for e in self.check(mutate("report.error('posture', why)"), FLEET.HOST)[0]))
+        # no draft-only agent: validate does not need the file
+        self.agent()['posture'] = 'normal'
+        self.assertFalse(any('differs' in e for e in self.check(level=FLEET.HOST, data=self.data)[0]))
+
     def test_status_without_anything_applied(self):
         code, out, _ = self.cli('status', '--json')
         self.assertEqual(code, 0)
         data = json.loads(out)
-        self.assertEqual((data['applied'], data['serial'], data['signature'], data['spec'], data['errors']),
-                         (None, None, 'none', 'changed', []))
+        self.assertEqual((data['applied'], data['serial'], data['signature'], data['spec'], data['errors'], data['floor']),
+                         (None, None, 'none', 'changed', [], 0))
         shutil.rmtree(self.spec)
         self.assertEqual(json.loads(self.cli('status', '--json')[1])['spec'], 'missing')
 
@@ -1310,12 +1628,17 @@ class Snapshot(Signatures):
                 self.assertEqual(code, 1)
                 self.assertIn(expected, err)
         for text, expected in [('[]', 'is not a JSON object'), ('"x"', 'is not a JSON object'),
-                               ('[' * 100000 + ']' * 100000, 'cannot read the settings')]:
-            with self.subTest(text=text[:10]):
+                               (NESTED, 'cannot read the settings')]:
+            with self.subTest(text=text[:10]), mock.patch.object(FLEET.json, 'loads', side_effect=recursing_loads):
                 self.config.write_text(text)
                 code, _, err = self.cli('status')
                 self.assertEqual(code, 1)
                 self.assertIn(expected, err)
+        self.assertEqual(self.cli('status')[0], 1)  # the real decoder: refused either way, never a crash
+        mutant = mutate(("    except (OSError, ValueError, RecursionError, FleetError) as exc:\n        raise FleetError('cannot read the settings",
+                         "    except (OSError, ValueError, FleetError) as exc:\n        raise FleetError('cannot read the settings"))
+        with mock.patch.object(FLEET.json, 'loads', side_effect=recursing_loads):
+            self.assertIn('crashed', self.crash_or(mutant))
         mutant = mutate("raise FleetError('settings %s is not a JSON object")
         self.config.write_text('[]')
         self.assertIn('crashed', self.crash_or(mutant))
