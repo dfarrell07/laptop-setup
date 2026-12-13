@@ -474,7 +474,8 @@ def render(result):
     if result.get('logins_failed'):
         lines.append(f"Can't tell: logins ({clean(result['logins_failed'])}); make logins checks them.")
     if result['unknown_chunks']:
-        lines.append(f"Can't tell (no apply recorded and no check that needs no root): {', '.join(clean(n) for n in result['unknown_chunks'])}."
+        lines.append("Can't tell (no apply recorded here, and any checks that pass cannot prove its root or key tasks): "
+                     f"{', '.join(clean(n) for n in result['unknown_chunks'])}."
                      ' make plan CHUNK=x shows changed=0 when one is applied.')
     for step in unknown_steps:
         lines.append(clean(f"Can't tell: {step['name']} ({step['evidence'] or 'its probe gave no answer'}); to do it: {step['command']}"))

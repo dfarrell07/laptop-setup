@@ -51,7 +51,8 @@ as "the list".
    success; a missing flag counts as skipped, so the part is listed, never hidden. A full apply from a dirty tree counts as done
    (the stamp cannot say which files were dirty); the path diff still catches later edits.
 3. **No evidence.** A chunk with a root or key part, no recorded apply and no failing check goes under "Can't tell", whatever
-   passing partial checks say: they cannot cover tasks nobody checks.
+   passing partial checks say: they cannot cover tasks nobody checks. The line reads "no apply recorded here, and any checks that
+   pass cannot prove its root or key tasks".
 
 Decision: any FAIL/WARN, or a pending capability, makes a `todo`. Passing checks clear a step only when the catalog marks the
 chunk `owner_checks_full: [linux, macos]` (the platforms where its checks cover every root and key task; there the chunk

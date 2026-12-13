@@ -630,6 +630,14 @@ class EpilogueTests(unittest.TestCase):
         self.assertTrue(quiet[1].startswith('- s0 '), quiet[1])
         self.assertFalse([line for line in quiet if 'could not be checked' in line])
 
+    def test_an_unknown_chunk_line_does_not_claim_there_is_no_check(self):
+        partial = build([chunk('sys_mounts', 'UNKNOWN', checks={'a': 'PASS'})])  # a passing partial check exists
+        text = todo.render(partial)
+        self.assertEqual(partial['unknown_chunks'], ['sys_mounts'])
+        self.assertNotIn('no check that needs no root', text)
+        self.assertIn('no apply recorded', text)
+        self.assertIn('checks that pass cannot prove its root or key tasks', text)
+
     def test_a_fast_read_with_no_valid_saved_checks_says_so(self):
         state = {'chunks': [chunk('sys_mounts', 'PENDING')], 'checks_cached': False}
         result = todo.build(state, {'logins': []}, CATALOG, list(CATALOG), rollout, live=False)
