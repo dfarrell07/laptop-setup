@@ -121,7 +121,7 @@ run      start the harness in detached tmux in D with the prompt file's text as 
          messages --report-to (default: the caller's $CLAUDE_CODE_BRIDGE_SESSION_ID) when done.
 check    run's validation with no side effects (no state, worktree, lock, trust or tmux): prints one line,
          ok pair=P group=G mode=M trust=T unchecked=..., and exits 0, or refuses with run's own message and exit code
-         (it cannot see the cap, the lock, a name in use or a worktree-only refusal: unchecked)
+         (it cannot see the cap, the lock, a name or title in use or a worktree-only refusal: unchecked)
 list     every session, one line each:
            SESSION  its name S (<pair>-<dir>-<name>), what status, attach and stop take
            STATE    running (its tmux pane is alive), exited:N (the harness exited with code N; 0 is a normal
@@ -130,7 +130,7 @@ list     every session, one line each:
            STARTED  start time (UTC); AGE  time since then (m, h, d)
            IDLE     time since its screen last changed (a working agent's spinner keeps it near 0m; a long
                     IDLE means it is waiting for input or stuck); - when it isn't running
-           PAIR     harness/account it runs on; TITLE  its --title (- when none; it holds spaces, so it is
+           PAIR     harness/account it runs on (+fleet after it when a fleet started it); TITLE  its --title (- when none; it holds spaces, so it is
                     not one word; longer than 28 characters it ends in ..., the whole title is in status); DIR  the folder it works in (its worktree, if it got one)
 status   one session's details: state, start time and age, then its recorded settings (pair, group: the data
          class; mode: its permission mode; dir: the folder asked for; start: the folder it works in; repo and

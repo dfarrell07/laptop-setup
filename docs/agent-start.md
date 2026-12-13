@@ -177,7 +177,7 @@ ok pair=claude/personal group=work mode=auto trust=trusted unchecked=cap,lock,na
   shows only in the worktree itself.
 - If the caller's `TMPDIR` cannot be written, `check` still asks delegate (it only loses delegate's reason on a refusal).
 - `unchecked=` names what `check` cannot predict, because it depends on the moment or on the new worktree: the session cap,
-  the run lock, a name in use, and the refusals only a new worktree shows (a guessed group read again there, folder trust
+  the run lock, a name or title in use, and the refusals only a new worktree shows (a guessed group read again there, folder trust
   with nobody at a terminal). A later `run` can still fail on any of them (exit 4 for the cap).
 
 ## Sessions the fleet owns
