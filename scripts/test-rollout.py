@@ -247,7 +247,8 @@ class TagTests(unittest.TestCase):
                 self.assertTrue(self.tagged(chunk), f'no task carries the tag {chunk}; skipping it would do nothing')
 
     def test_intra_role_features_stay_inside_their_role(self):
-        for chunk, role in {'login_shell': 'desktop', 'ssh_authorized_keys': 'ssh', 'chrome': 'desktop'}.items():
+        for chunk, role in {'login_shell': 'desktop', 'ssh_authorized_keys': 'ssh', 'chrome': 'desktop',
+                            'agents_fleet': 'claude'}.items():
             with self.subTest(chunk=chunk):
                 names = self.tagged(chunk)
                 self.assertTrue(names)

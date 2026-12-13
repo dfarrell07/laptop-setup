@@ -193,6 +193,19 @@ rollout_catalog:
     linux_only: true
     requires: [packages, desktop, dotfiles]
     verify: [login-shell-zsh]
+  agents_fleet:
+    secrets: false
+    desc: agent-fleet, the owner's signed spec of each machine's agents (validator, signer, snapshot; docs/agent-fleet.md)
+    paths: [roles/claude/tasks/main.yml, roles/claude/defaults/main.yml, roles/claude/tasks/agent_fleet.yml,
+            roles/claude/files/agent-fleet.py, roles/claude/files/agent-fleet-example/**, roles/claude/templates/agent-fleet.j2,
+            site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/csb-report.yml]
+    risk: medium  # its signers decide which agents later phases may start; this phase starts none
+    sudo: false
+    requires: [packages, agents]  # its tasks live in the claude role and carry that role's tag; agent-start checks each agent
+    verify: [agent-fleet]
   redhat:
     secrets: false
     desc: Red Hat IT tooling (VPN client; RHEL CSB also certificates, splunk shell)

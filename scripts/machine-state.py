@@ -55,7 +55,7 @@ TAG_CHUNKS = {
     'desktop': ('desktop', 'login_shell', 'chrome'),
     'ssh': ('ssh_client', 'ssh_authorized_keys'),
     'git_repos': ('repos',),
-    'notes': ('repos',), 'claude': ('agents',), 'codex': ('agents',),
+    'notes': ('repos',), 'claude': ('agents', 'agents_fleet'), 'codex': ('agents',),
 }
 SHARED_PATHS = ('common/**', 'site.yml', ':(glob)group_vars/all/*.yml', 'ansible.cfg', 'collections-dist/**')
 

@@ -564,6 +564,13 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     in agent_getty_pairs; sign in once with /login; docs/agent-manager.md)
 #   agent_manager_dir: ~/.local/share/agent-manager  (roles/claude/defaults) — the manager's folder (CLAUDE.md, permissions)
 #   agent_manager_roots: [~/src]      (roles/claude/defaults) — folders agent-manager start may start agents in
+#   agent_fleet_enabled: false        (roles/claude/defaults) — agent-fleet, the owner's signed spec of each machine's agents
+#     (chunk agents_fleet; docs/agent-fleet.md); this phase validates, signs and snapshots it, and starts nothing
+#   agent_fleet_dir: ~/.config/laptop-setup/fleet  (roles/claude/defaults) — the spec folder (fleet.yml, prompts, fleet.sig)
+#   agent_fleet_roots: [~/src]        (roles/claude/defaults) — folders a declared agent's dir must lie strictly below
+#   agent_fleet_machine: <agent_getty_host>  (roles/claude/defaults) — this machine's id under machines: in the spec
+#   agent_fleet_allowed_signers: []   (roles/claude/defaults) — touch keys ("sk-ssh-ed25519@openssh.com AAAA... comment")
+#     whose signature agent-fleet apply accepts; empty: apply refuses every spec
 #   agent_work_orgs: []               (group_vars/all/vars.yml) — remotes whose repos hold work data: each an org, a
 #     host/org, a host/group/subgroup or a bare host.tld, matched case-insensitively; the common role writes it to
 #     ~/.local/share/laptop-setup/machine.json (work_orgs) for delegate --group auto, with work_dirs: ~/src/<d> for
