@@ -242,6 +242,16 @@ refuse_homes() {
 	done
 }
 
+# Whether path $1, whose `ls -ld` mode string is $2, has an ACL: a + after the mode. On macOS an @ (extended attributes) takes
+# that place and may hide a +, so there `ls -led` is asked too and any ACL entry line (" 0: user:...") counts
+has_acl() {
+	[ "${2:10:1}" != + ] || return 0
+	[ "${2:10:1}" = @ ] && [ "$(uname -s)" = Darwin ] || return 1
+	local entries
+	entries=$(ls -led "$1" 2>/dev/null)
+	printf '%s\n' "$entries" | grep -Eq '^ +[0-9]+: '
+}
+
 # An --add-dir folder $1 is checked as --dir is (not an agent home, laptop-setup config or agent-start's state), and more:
 # an absolute path that is no symbolic link, a folder of the user's that no one else can enter (mode 0700 or stricter).
 # Every refusal exits 2. Sets ADD_REAL to the folder as the harness gets it (links in its parents resolved). Run checks it
@@ -258,17 +268,18 @@ check_add_dir() {
 	[ -O "$ADD_REAL" ] || die "refused: --add-dir $d is not yours" 2
 	read -r perms _ < <(ls -ld "$ADD_REAL") || die "refused: cannot look at --add-dir $d" 2
 	[ "${perms:4:6}" = ------ ] || die "refused: --add-dir $d must be mode 0700 or stricter (chmod 700 it)" 2
-	[ "${perms:10:1}" != + ] ||
-		die "refused: --add-dir $d has an ACL (a + after its mode), which this check cannot read, so it may let others in: remove it (setfacl -b) or use a folder without one" 2
+	! has_acl "$ADD_REAL" "$perms" ||
+		die "refused: --add-dir $d has an ACL (a + after its mode), which this check cannot read, so it may let others in: remove it (setfacl -b, chmod -N on macOS) or use a folder without one" 2
 }
 
 # A --settings posture file $1 for claude: an absolute path to a regular file of the user's, no symbolic link, that neither
 # group nor others can write, holding a JSON object with no duplicate key that sets only permissions.deny and permissions.ask,
 # lists of strings: it can add rules that refuse, never one that allows (so no allow, defaultMode, additionalDirectories, hooks, env
 # or any other key; the permission mode is --mode's). $2 = copy: the session's own pinned copy, in its 0700 folder, where an ACL
-# the folder hands down is no widening. Every refusal exits 2. Sets SETTINGS_REAL to its path with the folder resolved.
+# the folder hands down is no widening; $3 the copy to write from the one descriptor the file is read through. Every refusal exits 2. Sets SETTINGS_REAL to its path with the folder resolved.
 check_settings() {
 	local f=$1 perms _ py why rc=0
+	SETTINGS_SHA=''
 	case $f in /*) ;; *) die "refused: --settings $f is not an absolute path to a file" 2 ;; esac
 	case $f in *[[:cntrl:]]*) die "refused: --settings has control characters" 2 ;; esac
 	[ ! -L "$f" ] || die "refused: --settings $f is a symbolic link" 2
@@ -276,11 +287,14 @@ check_settings() {
 	[ -O "$f" ] || die "refused: --settings $f is not yours" 2
 	read -r perms _ < <(ls -ld "$f") || die "refused: cannot look at --settings $f" 2
 	[ "${perms:5:1}" != w ] && [ "${perms:8:1}" != w ] || die "refused: --settings $f is writable by group or others (chmod go-w it)" 2
-	[ "${perms:10:1}" != + ] || [ "${2:-}" = copy ] ||
-		die "refused: --settings $f has an ACL (a + after its mode), which this check cannot read: remove it (setfacl -b) or use a file without one" 2
+	[ "${2:-}" = copy ] || ! has_acl "$f" "$perms" ||
+		die "refused: --settings $f has an ACL (a + after its mode), which this check cannot read: remove it (setfacl -b, chmod -N on macOS) or use a file without one" 2
 	py=$(trust_py) && [ -n "$py" ] || die "python3 is not installed"
+	# The authoritative check is made on one open descriptor (no link followed, no blocking on a pipe), so a file swapped
+	# for a link or a pipe after the tests above is refused too, and what is parsed is what is copied ($3: the 0600 copy to
+	# write, its sha256 is printed)
 	why=$("$py" -I -c '
-import json, sys
+import hashlib, json, os, stat, sys
 def pairs(items):
     d = {}
     for k, v in items:
@@ -288,33 +302,62 @@ def pairs(items):
             raise ValueError("duplicate key " + k)
         d[k] = v
     return d
+def fail(msg):
+    print(msg)
+    sys.exit(1)
+path = sys.argv[1]
+dest = sys.argv[2] if len(sys.argv) > 2 else ""
+LIMIT = 65536
 try:
-    with open(sys.argv[1], encoding="utf-8") as fh:
-        data = json.load(fh, object_pairs_hook=pairs)
-except (OSError, ValueError) as e:
-    print("is not valid JSON: " + str(e)[:80])
-    sys.exit(1)
-if not isinstance(data, dict):
-    print("is not a JSON object")
-    sys.exit(1)
-for k in data:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+except OSError as e:
+    fail("cannot be opened (not through a link): " + e.strerror)
+st = os.fstat(fd)
+if not stat.S_ISREG(st.st_mode):
+    fail("is not a regular file")
+if st.st_uid != os.getuid():
+    fail("is not yours")
+if st.st_mode & 0o022:
+    fail("is writable by group or others")
+if st.st_size > LIMIT:
+    fail("is over 64 KiB")
+parent = os.stat(os.path.dirname(path))
+if parent.st_mode & 0o022 and not parent.st_mode & stat.S_ISVTX:
+    fail("lies in a folder that group or others can write (it has no sticky bit): keep it in a folder only you can write")
+data = b""
+while len(data) <= LIMIT:
+    chunk = os.read(fd, LIMIT + 1 - len(data))
+    if not chunk:
+        break
+    data += chunk
+if len(data) > LIMIT:
+    fail("is over 64 KiB")
+try:
+    data_obj = json.loads(data.decode("utf-8"), object_pairs_hook=pairs)
+except (ValueError, RecursionError) as e:
+    fail("is not valid JSON: " + str(e)[:80])
+if not isinstance(data_obj, dict):
+    fail("is not a JSON object")
+for k in data_obj:
     if k != "permissions":
-        print("has the key " + k[:40] + ", which a posture file may not set (it holds only permissions.deny and permissions.ask)")
-        sys.exit(1)
-perms = data.get("permissions", {})
+        fail("has the key " + k[:40] + ", which a posture file may not set (it holds only permissions.deny and permissions.ask)")
+perms = data_obj.get("permissions", {})
 if not isinstance(perms, dict):
-    print("has a permissions that is not an object")
-    sys.exit(1)
+    fail("has a permissions that is not an object")
 for k, v in perms.items():
     if k == "defaultMode":
-        print("sets permissions.defaultMode, which only --mode sets")
-        sys.exit(1)
+        fail("sets permissions.defaultMode, which only --mode sets")
     if k not in ("deny", "ask"):
-        print("has the key permissions." + k[:40] + ", which a posture file may not set (it holds only permissions.deny and permissions.ask)")
-        sys.exit(1)
+        fail("has the key permissions." + k[:40] + ", which a posture file may not set (it holds only permissions.deny and permissions.ask)")
     if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
-        print("has permissions." + k + " that is not a list of strings")
-        sys.exit(1)' "$f" 2>&1) || rc=$?
+        fail("has permissions." + k + " that is not a list of strings")
+if dest:
+    out = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    os.write(out, data)
+    os.fchmod(out, 0o600)
+    os.close(out)
+print(hashlib.sha256(data).hexdigest())' "$f" ${3:+"$3"} 2>&1) || rc=$?
+	[ "$rc" != 0 ] || SETTINGS_SHA=$why
 	why=$(printf '%s' "$why" | clean_line)
 	[ "$rc" = 0 ] || die "refused: --settings $f ${why:-could not be checked}" 2
 	SETTINGS_REAL=$(abspath "$(dirname "$f")")/$(basename "$f")
@@ -741,9 +784,11 @@ sha_of() {
 pin_settings() {
 	[ -n "$settings" ] || return 0
 	( # a subshell, so that a refusal's exit comes back here as a status for the caller to clean up after
-		(umask 077 && cat -- "$settings" > "$sdir/settings.json") || die "cannot copy --settings $settings into $sdir" 2
-		chmod 600 "$sdir/settings.json"
+		local want
+		check_settings "$settings" file "$sdir/settings.json" # the copy is written from what was checked
+		want=$SETTINGS_SHA
 		check_settings "$sdir/settings.json" copy
+		[ "$SETTINGS_SHA" = "$want" ] || die "refused: --settings $settings: its copy changed while it was pinned" 2
 	) || return $?
 	settings=$sdir/settings.json
 	settings_sha=$(sha_of "$settings")
@@ -1057,7 +1102,10 @@ EOF4
 		local real project repo=''
 		real=$(cd -P "$dir" && pwd) || die "refused: cannot enter $dir"
 		project=$(git -C "$real" rev-parse --show-toplevel 2>/dev/null) && repo=1 || project=$real
-		seed_trust "$project" '' "$real" "$repo" || die "refused: $TRUST_WHY"
+		# the session's folder and the pinned posture file come before the trust grant: a refusal here leaves no grant behind
+		mkdir -m 700 "$sdir" || die "cannot create $sdir"
+		pin_settings || { prc=$?; rm -rf -- "$sdir"; exit "$prc"; }
+		seed_trust "$project" '' "$real" "$repo" || { rm -rf -- "$sdir"; die "refused: $TRUST_WHY"; }
 	fi
 
 	if [ -e "$result" ]; then # an earlier session's result under this name
@@ -1068,7 +1116,6 @@ EOF4
 		[ ! -e "$RESULTS/$SESSION.$n" ] || mv "$RESULTS/$SESSION.$n" "$RESULTS/$SESSION-$(date +%s)-$$.$n"
 	done
 	[ -d "$sdir" ] || mkdir -m 700 "$sdir" || die "cannot create $sdir"
-	[ -z "$settings" ] || [ "$settings" = "$sdir/settings.json" ] || pin_settings || { prc=$?; rm -rf -- "$sdir"; exit "$prc"; }
 	write_meta
 	# The session's environment, NUL-separated, read by _exec
 	{
