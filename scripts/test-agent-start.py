@@ -2276,6 +2276,43 @@ class AgentStartFleet(AgentStartBase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('delegate group gave no answer (exit 1)', result.stderr)
 
+    def test_check_treats_a_trust_answer_it_cannot_read_as_run_does(self):
+        self.trust_state()
+        (self.dir / 'CLAUDE.md').write_text('rules\n')
+        (self.home / '.local/libexec/agent-start/agent-trust.py').write_text("print('garbage')\n")
+        self.assertIn('is not trusted', self.same_answer('unreadable answer', self.run_args()).stderr)
+
+    def test_check_resolves_a_linked_parent_of_the_missing_state_directory_as_run_does(self):
+        # ~/.local/state is a link and the state directory is not made yet: run makes it behind the link, so a --dir that holds
+        # the link's target holds it
+        shutil.rmtree(self.state(), ignore_errors=True)
+        target = self.work / 'real-state'
+        target.mkdir()
+        parent = self.home / '.local/state'
+        shutil.rmtree(parent, ignore_errors=True)
+        self.assertFalse(parent.exists())
+        parent.symlink_to(target)
+        try:
+            self.assertIn('holds an agent home or laptop-setup config', self.same_answer(
+                'linked parent', self.run_args(dir=target)).stderr)
+        finally:
+            parent.unlink()
+            parent.mkdir()
+
+    def test_run_still_shows_mktemps_own_message_when_it_cannot_make_the_group_file(self):
+        self.delegate_says('echo personal')
+        mktemp = self.bin / 'mktemp'
+        mktemp.write_text('#!/bin/sh\necho "mktemp-stub-says-no" >&2\nexit 1\n')
+        mktemp.chmod(0o755)
+        result = self.start(*self.run_args(group='auto'))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('mktemp-stub-says-no', result.stderr)
+        self.assertIn('cannot create a temporary file in', result.stderr)
+        # check makes no file in the state directory, so it goes on without delegate's reason and says nothing of mktemp
+        result = self.check_run(*self.run_args(group='auto'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('mktemp-stub-says-no', result.stderr)
+
     # --- kept-worktree lines ---
 
     def test_the_kept_worktree_line_shows_for_ignored_files_and_for_changed_state_but_only_for_the_sessions_own_path(self):
@@ -2313,6 +2350,14 @@ class AgentStartFleet(AgentStartBase):
         result = self.start('stop', 'claude-personal-src-other')
         self.assertNotIn('kept-worktree:', result.stdout)
         self.assertTrue(other.exists())
+        # a slash can hide in the random part: a ? in a case pattern matches it, and the path would lead out of worktrees/
+        self.started(dir=src, name='slash')
+        meta = self.state() / 'claude-personal-src-slash/meta'
+        sneaky = f'{self.state()}/worktrees/claude-personal-src-slash./../..'
+        meta.write_text(re.sub(r'(?m)^worktree=.*$', lambda _: f'worktree={sneaky}', meta.read_text()))
+        result = self.start('stop', 'claude-personal-src-slash')
+        self.assertIn('changed since run made it', result.stdout)
+        self.assertNotIn('kept-worktree:', result.stdout)
 
     def test_check_with_nothing_to_check_is_a_usage_error_and_the_usage_names_the_new_parts(self):
         result = self.start('check')
