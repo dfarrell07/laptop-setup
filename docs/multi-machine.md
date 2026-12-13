@@ -77,7 +77,7 @@ silent for about 45 minutes, with no pushes and no `AWAY` open, gets one ping; i
 owner. A session without a timer (Codex) reads the peers' PRs before each push and posts one comment per push; peers
 do not ping it for silence, and peers send it only `changed` check-ins, force-push warnings and blockers, as
 comments on its PR. A side with nothing left sends `DONE` with its PRs and heads and keeps answering; when every
-side has sent `DONE` and the owner has merged or taken over every PR, each stops its timer.
+side has sent `DONE` and every PR has merged or the owner has taken it over, each stops its timer.
 
 ## During provisioning
 
