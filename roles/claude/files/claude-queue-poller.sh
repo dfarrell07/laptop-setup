@@ -184,6 +184,10 @@ chmod 700 "$LOG_DIR" 2>/dev/null || true
 # Prune per-issue logs older than LOG_RETENTION_DAYS
 find "$LOG_DIR" -name "issue-*" -mtime "+${LOG_RETENTION_DAYS}" -delete 2>/dev/null || true
 
+if ! command -v flock >/dev/null 2>&1; then  # a missing flock is not "another instance running"
+  log "flock not found (macOS: brew install flock); refusing to run"
+  exit 1
+fi
 exec 200>"$LOCKFILE"
 if ! flock -n 200; then
   log "Another instance running, exiting"

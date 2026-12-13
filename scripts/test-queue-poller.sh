@@ -523,6 +523,23 @@ rm -f "$_FLOCK_PATCHED"
 assert_eq       "flock: second instance exits 0"      "0"                        "$_flock_exit"
 assert_contains "flock: logs 'Another instance'"       "Another instance running" "$_flock_out"
 
+# --- No flock installed: a clear refusal, not a silent "another instance" exit 0 ---
+_NOFLOCK_BIN=$(mktemp -d)
+_NOFLOCK_HOME=$(mktemp -d)
+mkdir -p "$_NOFLOCK_HOME/.config/claude"
+printf 'REPO_PATH[test]="/tmp/stub"\nREPO_REMOTE[test]="a/b"\n' > "$_NOFLOCK_HOME/.config/claude/queue-repos.conf"
+for _t in bash gh date mkdir chmod find tee cat sed grep tr id hostname dirname basename env mktemp rm sort head timeout gtimeout gitleaks git jq awk sleep python3 xargs wc ls uname stat; do
+  _p=$(command -v "$_t" || true)
+  [[ -z "$_p" ]] || ln -s "$_p" "$_NOFLOCK_BIN/$_t"
+done
+set +e
+_noflock_out=$(CLAUDE_QUEUE_REPO="test/q" HOME="$_NOFLOCK_HOME" PATH="$_NOFLOCK_BIN" bash "$POLLER" 2>&1)
+_noflock_exit=$?
+set -e
+rm -rf "$_NOFLOCK_BIN" "$_NOFLOCK_HOME"
+assert_eq       "no flock: exit 1"                   "1"             "$_noflock_exit"
+assert_contains "no flock: refusal names flock"      "flock not found" "$_noflock_out"
+
 # --- Empty author allowlist: the poller refuses to run (fail closed) ---
 set +e
 _empty_home=$(mktemp -d)
