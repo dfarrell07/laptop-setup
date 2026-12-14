@@ -43,11 +43,67 @@ READ = {
     'search': {'prs', 'issues', 'repos', 'code', 'commits'},
 }
 NEVER = {'auth', 'config', 'extension', 'alias', 'secret', 'ssh-key', 'gpg-key', 'codespace'}
+# Every flag of each allowed read form (from gh 2.x --help): short/long, with a trailing = when it takes a value. A flag that
+# is not listed is refused, so a form this wrapper does not positively understand never reaches gh.
+READ_FLAGS = {
+    'pr view': 'c/comments q/jq= /json= t/template= w/web /help R/repo=',
+    'pr list': (
+        '/app= a/assignee= A/author= B/base= d/draft H/head= q/jq= /json= l/label= L/limit= S/search= '
+        's/state= t/template= w/web /help R/repo='
+    ),
+    'pr diff': '/allow-escape-sequences /color= e/exclude= /name-only /patch w/web /help R/repo=',
+    'pr checks': '/fail-fast i/interval= q/jq= /json= /required t/template= /watch w/web /help R/repo=',
+    'pr status': 'c/conflict-status q/jq= /json= t/template= /help R/repo=',
+    'issue view': 'c/comments q/jq= /json= t/template= w/web /help R/repo=',
+    'issue list': (
+        '/app= a/assignee= A/author= q/jq= /json= l/label= L/limit= /mention= m/milestone= S/search= s/state= '
+        't/template= /type= w/web /help R/repo='
+    ),
+    'repo view': 'b/branch= q/jq= /json= t/template= w/web /help',
+    'repo list': (
+        '/archived /fork q/jq= /json= l/language= L/limit= /no-archived /source t/template= /topic= '
+        '/visibility= /help'
+    ),
+    'run list': (
+        'a/all b/branch= c/commit= /created= e/event= q/jq= /json= L/limit= s/status= t/template= u/user= '
+        'w/workflow= /help R/repo='
+    ),
+    'run view': (
+        'a/attempt= /exit-status j/job= q/jq= /json= /log /log-failed t/template= v/verbose w/web /help '
+        'R/repo='
+    ),
+    'release list': '/exclude-drafts /exclude-pre-releases q/jq= /json= L/limit= O/order= t/template= /help R/repo=',
+    'release view': 'q/jq= /json= t/template= w/web /help R/repo=',
+    'search prs': (
+        '/app= /archived /assignee= /author= B/base= /checks= /closed= /commenter= /comments= /created= '
+        '/draft H/head= /interactions= /involves= q/jq= /json= /label= /language= L/limit= /locked /match= '
+        '/mentions= /merged /merged-at= /milestone= /no-assignee /no-label /no-milestone /no-project /order= '
+        '/owner= /project= /reactions= R/repo= /review= /review-requested= /reviewed-by= /sort= /state= '
+        '/team-mentions= t/template= /updated= /visibility= w/web /help'
+    ),
+    'search issues': (
+        '/app= /archived /assignee= /author= /closed= /commenter= /comments= /created= /include-prs '
+        '/interactions= /involves= q/jq= /json= /label= /language= L/limit= /locked /match= /mentions= '
+        '/milestone= /no-assignee /no-label /no-milestone /no-project /order= /owner= /project= /reactions= '
+        'R/repo= /sort= /state= /team-mentions= t/template= /updated= /visibility= w/web /help'
+    ),
+    'search repos': (
+        '/archived /created= /followers= /forks= /good-first-issues= /help-wanted-issues= /include-forks= '
+        'q/jq= /json= /language= /license= L/limit= /match= /number-topics= /order= /owner= /size= /sort= '
+        '/stars= t/template= /topic= /updated= /visibility= w/web /help'
+    ),
+    'search code': (
+        '/extension= /filename= q/jq= /json= /language= L/limit= /match= /owner= R/repo= /size= t/template= '
+        'w/web /help'
+    ),
+    'search commits': (
+        '/author= /author-date= /author-email= /author-name= /committer= /committer-date= /committer-email= '
+        '/committer-name= /hash= q/jq= /json= L/limit= /merge /order= /owner= /parent= R/repo= /sort= '
+        't/template= /tree= /visibility= w/web /help'
+    ),
+}
 # gojq (gh --jq/-q) and Go templates (--template/-t) can reach the environment and the program's inputs: refuse any value
 # that names them. The token is not in the environment, so this is defence in depth.
-# Short flags that always take a value, so what follows them in a cluster (-HAccept: web) is theirs and is not scanned.
-# -R, -q and -t are handled on their own.
-SHORT_VALUE_LETTERS = 'HXfFpLSsaAlBmdU'
 BLOCKED_HEADERS = {'authorization', 'proxy-authorization', 'host', 'x-method-override'}
 JQ_FORBIDDEN = re.compile(r'\$ENV|\benv\b|\binputs?\b|\$__loc__|\$__prog_args|\bgetpath\b|\binput_filename\b', re.I)
 
@@ -91,26 +147,19 @@ def is_url(value):
     return re.match(r'^[A-Za-z][A-Za-z0-9+.-]*:(//|\\)', value) is not None
 
 
-def check_repo_value(value, strict=True):
-    """A value for -R/--repo (strict) or a positional: a URL, HOST/OWNER/REPO or OWNER/REPO. Only github.com is a host.
-    Strict also refuses anything else with three or more parts; a positional is checked only when its first part looks
-    like a host (a dot, a port or a bracket), so search terms and paths are not refused."""
+OWNER_REPO = re.compile(r'^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$')
+
+
+def check_repo_value(value):
+    """A repository: OWNER/REPO, github.com/OWNER/REPO or a github.com URL. Nothing else names a repository."""
     if is_url(value):
         check_url(value)
         return
     parts = value.split('/')
-    host_like = bool(re.search(r'[.:\[\]@]', parts[0]))
-    if len(parts) == 1:
-        if strict and host_like and value.lower() != HOST:
-            refuse(f'only {HOST} is allowed (repository host)')
-        return
-    if len(parts) == 2:
-        if strict and host_like:  # an owner name has no dot, colon, bracket or @: this is a host
-            refuse(f'only {HOST} is allowed (repository host)')
-        return
-    if strict or host_like:
-        if len(parts) != 3 or parts[0].lower() != HOST:
-            refuse(f'only {HOST} is allowed (repository host)')
+    if len(parts) == 3 and parts[0].lower() == HOST:
+        parts = parts[1:]
+    if not OWNER_REPO.match('/'.join(parts)):
+        refuse(f'only OWNER/REPO or a {HOST} URL is allowed (repository)')
 
 
 def api_args(args):
@@ -122,8 +171,7 @@ def api_args(args):
         arg = args[i]
         i += 1
         if arg == '--':
-            endpoint.extend(args[i:])
-            break
+            refuse("'--' is not allowed")
         if not arg.startswith('-') or arg == '-':
             endpoint.append(arg)
             continue
@@ -147,7 +195,9 @@ def api_args(args):
             if letter not in API_SHORT_VALUE:
                 refuse(f'gh api flag -{letter} is not allowed')
             value = cluster[position + 1:]
-            if not value:
+            if value.startswith('='):  # pflag: -H=x is the value x
+                value = value[1:]
+            elif not value:
                 if i >= len(args):
                     refuse(f'gh api flag -{letter} needs a value')
                 value = args[i]
@@ -183,6 +233,8 @@ def api_flag(name, value, fields):
         header = value.partition(':')[0].strip().lower()
         if header in BLOCKED_HEADERS or header.startswith('x-http-method'):
             refuse('that gh api header is not allowed')
+    elif name in ('jq', 'template'):
+        check_expression(value, '--' + name)
     elif name in ('field', 'raw-field'):
         key, eq, text = value.partition('=')
         if not eq:
@@ -195,66 +247,99 @@ def check_expression(value, flag):
         refuse(f'{flag} may not use env, $ENV, input, getpath or the program arguments')
 
 
-def check_flags(args):
-    """Flags that open a browser, run an expression or name a repository, wherever they stand (long, short, attached or
-    clustered). The value of any other short flag is skipped, so -HAccept: web is not a -w."""
-    run_list = args[:2] == ['run', 'list']  # there -w is --workflow, elsewhere it is --web
-    for position, arg in enumerate(args):
-        following = args[position + 1] if position + 1 < len(args) else ''
+def read_flag(name, value):
+    if name in ('web', 'verbose'):
+        refuse(f'--{name} is not allowed (a browser or debug output)')
+    if name in ('jq', 'template'):
+        check_expression(value, '--' + name)
+    if name == 'repo':
+        check_repo_value(value)
+
+
+def read_flags(command, rest):
+    """Parse the arguments after `gh PR VIEW` and the like against that form's flag table the way pflag does (long, short,
+    clustered, attached, =); return the positionals. An unknown flag or letter, or '--', is refused."""
+    table = {}
+    for token in READ_FLAGS[command].split():
+        short, _, name = token.partition('/')
+        table[name.rstrip('=')] = (short, name.endswith('='))
+    shorts = {short: name for name, (short, _) in table.items() if short}
+    positionals = []
+    i = 0
+    while i < len(rest):
+        arg = rest[i]
+        i += 1
         if arg == '--':
-            break
+            refuse("'--' is not allowed")
+        if arg == '-' or not arg.startswith('-'):
+            positionals.append(arg)
+            continue
         if arg.startswith('--'):
             name, eq, value = arg[2:].partition('=')
-            if name == 'web':
-                refuse('--web would open a browser')
-            if name in ('jq', 'template'):
-                check_expression(value if eq else following, '--' + name)
-            if name == 'repo':
-                check_repo_value(value if eq else following)
-        elif len(arg) > 1 and arg[0] == '-' and not arg[1].isdigit():
-            cluster = arg[1:]
-            for place, letter in enumerate(cluster):
-                rest = cluster[place + 1:]
-                if letter == 'R':  # -R OWNER/REPO, -ROWNER/REPO or -R=OWNER/REPO
-                    check_repo_value((rest[1:] if rest.startswith('=') else rest) or following)
-                    break
-                if letter in 'qt':
-                    check_expression(rest or following, '-' + letter)
-                    break
-                if letter in SHORT_VALUE_LETTERS:
-                    break
-                if letter == 'w' and not run_list:
-                    refuse('-w would open a browser')
+            if name not in table:
+                refuse(f'gh {command} flag --{name} is not allowed')
+            if table[name][1]:
+                if not eq:
+                    if i >= len(rest):
+                        refuse(f'gh {command} flag --{name} needs a value')
+                    value = rest[i]
+                    i += 1
+            elif eq and value not in ('true', 'false'):
+                refuse(f'gh {command} flag --{name} takes no value')
+            read_flag(name, value if table[name][1] else '')
+            continue
+        cluster = arg[1:]
+        for place, letter in enumerate(cluster):
+            if letter not in shorts:
+                refuse(f'gh {command} flag -{letter} is not allowed')
+            name = shorts[letter]
+            attached = cluster[place + 1:]
+            equals = attached.startswith('=')
+            if equals:
+                attached = attached[1:]
+            if table[name][1]:
+                if equals or attached:
+                    value = attached
+                elif i < len(rest):
+                    value = rest[i]
+                    i += 1
+                else:
+                    refuse(f'gh {command} flag -{letter} needs a value')
+                read_flag(name, value)
+                break
+            read_flag(name, '')
+            if equals:
+                if attached not in ('true', 'false'):
+                    refuse(f'gh {command} flag -{letter} takes no value')
+                break
+    return positionals
 
 
 def check_args(args):
     """Return None when args is an allowed read form of gh, else raise Refused."""
     if not args:
         refuse('no command')
-    check_flags(args)
     first = args[0]
     if first.startswith('-'):
         refuse('give a gh command first')
     if first in NEVER:
         refuse(f'gh {first} is not allowed')
-    for position, arg in enumerate(args):
-        if arg == '--verbose' or arg.startswith('--verbose='):
-            refuse('--verbose is not allowed')
-        if arg == '--hostname' and position + 1 < len(args):
-            check_host(args[position + 1], '--hostname')
-        elif arg.startswith('--hostname='):
-            check_host(arg.partition('=')[2], '--hostname')
-        elif is_url(arg):
+    for arg in args:
+        if is_url(arg):
             check_url(arg)
-        elif first != 'api' and not arg.startswith('-') and not re.search(r'\s', arg):
-            check_repo_value(arg, strict=False)
     if first == 'api':
         api_args(args[1:])
-    elif first in READ:
-        if len(args) < 2 or args[1] not in READ[first]:
-            refuse(f'gh {first} {args[1] if len(args) > 1 else ""}'.rstrip() + ' is not an allowed read form')
-    else:
+        return
+    if first not in READ:
         refuse(f'gh {first} is not an allowed read form')
+    if len(args) < 2 or args[1] not in READ[first]:
+        refuse(f'gh {first} {args[1] if len(args) > 1 else ""}'.rstrip() + ' is not an allowed read form')
+    positionals = read_flags(f'{first} {args[1]}', args[2:])
+    if first == 'repo' and args[1] == 'view':
+        if len(positionals) > 1:
+            refuse('gh repo view takes one repository')
+        for value in positionals:
+            check_repo_value(value)
 
 
 def read_token():

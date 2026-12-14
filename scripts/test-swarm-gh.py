@@ -231,6 +231,47 @@ class SwarmGh(unittest.TestCase):
             self.assertEqual(len(result.stderr.strip().splitlines()), 1, (args, result.stderr))
             self.assertIn('refused', result.stderr, args)
 
+    def test_forms_the_wrapper_does_not_positively_understand_are_refused(self):
+        # pflag takes -F=x as the value x, a bool letter in a cluster does not end it, '--' ends no earlier flag's value,
+        # and a positional is OWNER/REPO or a github.com URL, nothing else
+        self.put_token()
+        refused = [
+            ['api', 'graphql', '-f', 'query={ viewer { login } }', '-F=x=@file'], ['api', 'graphql', '-f', 'query=x', '-F=x=@-'],
+            ['api', 'graphql', '-f', 'query=x', '-f=y=@file'], ['api', '-H=Authorization: token x', 'repos/o/r'],
+            ['api', '-H=X-HTTP-Method-Override: DELETE', 'repos/o/r'], ['api', '-H=Host: evil', 'repos/o/r'],
+            ['api', '-X=POST', 'repos/o/r'], ['api', '-q=$ENV', 'repos/o/r'],
+            ['pr', 'list', '-dRhttps://127.0.0.1/o/r'], ['run', 'list', '-aRhttps://127.0.0.1/o/r'],
+            ['pr', 'list', '-dw'], ['pr', 'list', '-dq', '$ENV'], ['run', 'list', '-aq', '$ENV'], ['pr', 'list', '-dR=localhost/o/r'],
+            ['pr', 'list', '-d', '-R', 'localhost/o/r'], ['pr', 'list', '-ds', 'open', '-w'], ['pr', 'list', '-zw'], ['pr', 'list', '-d=x'],
+            ['pr', 'view', '1', '-wR', 'o/r'], ['pr', 'view', '1', '-5'], ['pr', 'view', '1', '-h'], ['pr', 'view', '1', '--no-such-flag'],
+            ['pr', 'view', '1', '--help=x'], ['run', 'view', '1', '-v'], ['run', 'view', '1', '--hostname', 'x'],
+            ['api', 'repos/o/r', '-p', '--', '-q', '$ENV'], ['api', 'repos/o/r', '--preview', '--', '--jq', '$ENV'],
+            ['pr', 'list', '-S', '--', '--repo=https://127.0.0.1/o/r'], ['pr', 'list', '-S', '--', '-Rlocalhost/o/r'],
+            ['pr', 'list', '-S', '--', '--web'], ['pr', 'list', '--'], ['api', '--', 'repos/o/r'], ['search', 'prs', '--', '-label:bug'],
+            ['search', 'prs', '-label:bug'], ['pr', 'list', '-S'], ['pr', 'list', '--state'],
+            ['repo', 'view', 'localhost/o/r'], ['repo', 'view', 'evil/o/r'], ['repo', 'view', 'git@localhost:o/r'],
+            ['repo', 'view', 'o/r', 'p/q'], ['repo', 'view', 'o'], ['repo', 'view', 'github.com/o/r/x'], ['repo', 'view', 'ssh://git@github.com/o/r'],
+            ['repo', 'view', '-R', 'o/r'], ['pr', 'view', '1', '-R', 'o'], ['pr', 'view', '1', '-R', 'github.com'],
+        ]
+        for args in refused:
+            self.record.unlink(missing_ok=True)
+            result = self.run_wrapper(*args)
+            self.assertEqual(result.returncode, 2, (args, result.stdout, result.stderr))
+            self.assertFalse(self.record.exists(), f'gh ran for {args}')
+        allowed = [
+            ['run', 'list', '-uweb'], ['run', 'list', '-u', 'web', '-R', 'o/r'], ['pr', 'list', '-dR', 'o/r'], ['pr', 'list', '-d', '-R=o/r'],
+            ['pr', 'list', '-d=false', '-R', 'o/r'], ['pr', 'list', '--draft=true', '-sopen', '-Ro/r'], ['run', 'list', '-a', '-R', 'o/r'],
+            ['api', '-X=GET', 'repos/o/r'], ['api', '-H=Accept: x', 'repos/o/r'], ['api', 'graphql', '-f', 'query=x', '-F=n=5'],
+            ['repo', 'view', 'o/r'], ['repo', 'view', 'github.com/o/r'], ['repo', 'view', 'https://github.com/o/r'], ['repo', 'view'],
+            ['repo', 'view', 'o/r.js', '-b', 'main'], ['pr', 'view', 'feature/x', '-R', 'o/r'], ['search', 'prs', 'repo:o/r', 'is:open', '-L', '5'],
+            ['issue', 'list', '-R', 'o/r', '-l', 'bug', '-L', '10', '--json', 'number'],
+        ]
+        for args in allowed:
+            self.record.unlink(missing_ok=True)
+            result = self.run_wrapper(*args)
+            self.assertEqual(result.returncode, 0, (args, result.stderr))
+            self.assertEqual(self.recorded()['argv'], args)
+
     # the token
 
     def test_the_token_reaches_gh_only_through_a_private_hosts_file(self):
@@ -526,6 +567,52 @@ class RealGhReadsTheHostsFile(unittest.TestCase):
         self.assertEqual((done.returncode, done.stdout.strip()), (0, '5000'), done.stderr)
         self.assertEqual([path for path, _ in seen], ['/api/v3/rate_limit'])
         self.assertTrue(seen[0][1].endswith(TOKEN), seen)
+
+    def real_gh(self):
+        gh = next((path for path in ('/usr/bin/gh', '/usr/local/bin/gh', '/opt/homebrew/bin/gh', '/home/linuxbrew/.linuxbrew/bin/gh') if os.access(path, os.X_OK)), None)
+        if gh is None:
+            self.skipTest('gh is not installed')
+        temp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, temp, True)
+        (temp / 'cfg').mkdir()
+        # a dead port and a fake token: nothing here can reach GitHub, and no browser can start
+        env = {'PATH': '/usr/bin:/bin', 'HOME': str(temp), 'GH_CONFIG_DIR': str(temp / 'cfg'), 'GH_HOST': '127.0.0.1:1',
+               'GH_TOKEN': 'github_pat_' + 'F' * 30, 'GH_PROMPT_DISABLED': '1', 'GH_BROWSER': '/bin/false', 'BROWSER': '/bin/false',
+               'GH_NO_UPDATE_NOTIFIER': '1', 'GH_PAGER': 'cat'}
+        return gh, env, temp
+
+    def test_the_flag_tables_match_the_real_gh(self):
+        """A value flag consumes the next argument and a bool flag does not, in the real gh as in the wrapper's tables;
+        every listed short and long flag exists. A mismatch would let the wrapper skip a flag gh reads."""
+        gh, env, temp = self.real_gh()
+        spec = importlib.util.spec_from_file_location('swarm_gh_tables', SOURCE)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        def run(command, *flags):
+            return subprocess.run([gh, *command.split(), *flags, '--help'], env=env, capture_output=True, text=True, timeout=60,
+                                  cwd=temp, check=False)
+
+        for command, tokens in module.READ_FLAGS.items():
+            for token in tokens.split():
+                short, _, name = token.partition('/')
+                takes = name.endswith('=')
+                name = name.rstrip('=')
+                for flag in ([f'-{short}'] if short else []) + [f'--{name}']:
+                    with self.subTest(command=command, flag=flag):
+                        done = run(command, flag)
+                        self.assertNotIn('unknown', done.stderr)
+                        if takes:  # the value is the next argument, here --help, so gh does not print its help
+                            self.assertNotIn('USAGE', done.stdout, 'gh did not take the next argument as the value')
+                        else:
+                            self.assertIn('USAGE', done.stdout, 'gh took the next argument as a value')
+
+    def test_gh_reads_an_equals_after_a_short_flag_as_part_of_the_value_not_the_flag(self):
+        gh, env, temp = self.real_gh()
+        done = subprocess.run([gh, 'api', 'graphql', '-f', 'query=x', '-F=x=@' + str(temp / 'missing-file')], env=env,
+                              capture_output=True, text=True, timeout=60, cwd=temp, check=False)
+        self.assertIn('missing-file', done.stderr)  # gh opened the file: the leading = was dropped, so the @ was read
+        self.assertIn('no such file', done.stderr)
 
 
 if __name__ == '__main__':

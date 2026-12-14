@@ -367,6 +367,7 @@ unset _p2_default
 _agent_sync=$(_cfg_yes_no agent_config_sync_enabled yes)
 _auto_apply=$(_cfg_yes_no auto_apply_enabled no)
 _swarm_on=$(_cfg_yes_no agent_swarm_enabled "$(_cfg_yes_no agent_fleet_enabled no)") # agent_fleet_enabled: the old name
+_swarm_gh_on=$(_cfg_yes_no swarm_gh_token_enabled "$([[ "$profile" == work ]] && echo yes || echo no)") # work on, personal off
 _browser_cli=$(_cfg_yes_no agents_browser_cli_enabled yes)
 _browser_cli_dl=$(_cfg_yes_no packages_install_binaries yes)
 _bc_home1=${_claude_home:-$HOME/.claude} _bc_home2=${_claude_home2:-$HOME/.claude-per2} _bc_home2_off=$_claude_home2_off
@@ -2442,7 +2443,11 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   elif [[ -L "$_sg_dir" ]]; then
     record "swarm-gh-token" "FAIL" "$_sg_dir is a symlink: remove it, then make apply CHUNK=agents NOSUDO=1"
   elif [[ ! -e "$_sg_file" && ! -L "$_sg_file" ]]; then
-    record "swarm-gh-token" "PASS" "pending: no token in the vault (make gh-review-token, then make apply CHUNK=agents NOSUDO=1)"
+    if [[ "$_swarm_gh_on" == no ]]; then
+      record "swarm-gh-token" "PASS" "not enabled on this profile (swarm_gh_token_enabled is off)"
+    else
+      record "swarm-gh-token" "PASS" "pending: no token in the vault (make gh-review-token, then make apply CHUNK=agents NOSUDO=1)"
+    fi
   elif [[ -L "$_sg_file" || ! -f "$_sg_file" || ! -s "$_sg_file" ]]; then
     record "swarm-gh-token" "FAIL" "$_sg_file is a symlink, not a regular file, or empty: remove it, then make apply CHUNK=agents NOSUDO=1"
   else
@@ -2476,7 +2481,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   fi
   unset _swarm_bin
 fi
-unset _swarm_on
+unset _swarm_on _swarm_gh_on
 if [[ -d "$HOME/.claude-personal" ]]; then
   record "claude-retired-home" "WARN" "$HOME/.claude-personal is no longer managed (no 0700 tmpfiles rule); review and remove it"
 fi

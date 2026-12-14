@@ -505,9 +505,14 @@ separate fine-grained token, `vault_gh_review_token`, and `~/.local/bin/swarm-gh
   `$__loc__` or `$__prog_args` (case-insensitive), any URL that is not `https://github.com` or `https://api.github.com`
   (port 443 or none, no user info; plain http would send the token in clear), and any repository host other than github.com
   in `-R`, `--repo`, a clustered `-cR` or an attached `-Rhost/o/r` (dotless hosts and ports included), with one line on
-  stderr and exit 2. `swarm-gh --check` exits 0 (token valid), 1 (missing or invalid) or 75 (network down); `make logins`
-  shows it as "GitHub (review agents, swarm-gh)" once a token has been applied, and `make verify CHUNK=agents` reports
-  `swarm-gh-token`.
+  stderr and exit 2. Fail closed: each read command has a table of the flags `gh` has for it (short and long, with which take
+  a value), and the wrapper reads the arguments the way gh's flag parser does (`-Hval`, `-H=val`, a cluster scanned letter by
+  letter, a value flag taking the next argument whatever it starts with). A flag or letter not in the table is refused, as
+  is `--` anywhere (a flag before it could still take the next word as its value), so a search query that starts with `-`
+  (a negative qualifier such as `-label:bug`) cannot be run. A positional of `repo view` must be `OWNER/REPO`,
+  `github.com/OWNER/REPO` or a github.com URL. `swarm-gh --check` exits 0 (token valid), 1 (missing or invalid) or 75
+  (network down); `make logins` shows it as "GitHub (review agents, swarm-gh)" once a token has been applied, and
+  `make verify CHUNK=agents` reports `swarm-gh-token`.
 - **How the token reaches gh:** never in an environment variable (`GH_TOKEN` and `GITHUB_TOKEN` are not set). Each call
   makes a fresh folder (0700) under `$XDG_RUNTIME_DIR`, or `~/.cache/laptop-setup/swarm-gh` where there is none (macOS),
   writes `hosts.yml` (0600: github.com, `oauth_token`, `git_protocol: https`) and a `config.yml` of `version: "1"` there

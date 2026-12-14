@@ -545,9 +545,11 @@ class SmokeTests(unittest.TestCase):
             outputs = []
 
             def run(**overrides):
-                env = {'HOME': str(home), 'PATH': str(tools), 'CONTAINER': '', 'SYSTEM_ONLY': 'false', 'EUID': str(os.getuid())}
+                env = {'HOME': str(home), 'PATH': str(tools), 'CONTAINER': '', 'SYSTEM_ONLY': 'false', 'EUID': str(os.getuid()),
+                       'profile': 'work'}
                 env.update(overrides)
-                outputs.append(subprocess.run([BASH, '-c', 'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; };\n' + source[start:end]],
+                outputs.append(subprocess.run([BASH, '-c', 'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; };\n'
+                                              '_swarm_gh_on=${SETTING:-$([[ "$profile" == work ]] && echo yes || echo no)};\n' + source[start:end]],
                                               env=env, capture_output=True, text=True, timeout=30).stdout.strip())
                 return outputs[-1]
             self.assertTrue(run().startswith('swarm-gh-token WARN'))  # not deployed
@@ -556,6 +558,10 @@ class SmokeTests(unittest.TestCase):
             wrapper.write_text('#!/bin/sh\n')
             wrapper.chmod(0o755)
             self.assertIn('swarm-gh-token PASS pending: no token in the vault', run())
+            # off (the personal default, or an explicit false): a neutral PASS, with no hint to make a token
+            self.assertEqual(run(profile='personal'), 'swarm-gh-token PASS not enabled on this profile (swarm_gh_token_enabled is off)')
+            self.assertEqual(run(SETTING='no'), 'swarm-gh-token PASS not enabled on this profile (swarm_gh_token_enabled is off)')
+            self.assertIn('pending: no token in the vault', run(profile='personal', SETTING='yes'))
             swarm.mkdir(parents=True)
             swarm.chmod(0o700)
             token.write_text('github_pat_EXAMPLE0123456789abcdefghij_KLMNOP\n')

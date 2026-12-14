@@ -1150,10 +1150,12 @@ class SharedVault(unittest.TestCase):
         self.assertIn(f"vault_gh_review_token: '{token}'", self.view('a', a))
         log = run(['git', f'--git-dir={self.remote}', 'log', '-1', '--format=%s', 'main']).stdout.strip()
         self.assertEqual(log, 'Vault: GitHub review token')
+        head = run(['git', f'--git-dir={self.remote}', 'rev-parse', 'main']).stdout.strip()
+        count = run(['git', f'--git-dir={self.remote}', 'rev-list', '--count', 'main']).stdout.strip()
         again = run(['bash', str(a / 'scripts/vault-shared.sh'), 'gh-review-token'], cwd=a, env=env, input=token + '\n')
         self.assertIn('nothing changed', again.stderr)  # the same token: no new commit
-        self.assertEqual(run(['git', f'--git-dir={self.remote}', 'log', '-1', '--format=%s', 'main']).stdout.strip(),
-                         'Vault: GitHub review token')
+        self.assertEqual(run(['git', f'--git-dir={self.remote}', 'rev-parse', 'main']).stdout.strip(), head)
+        self.assertEqual(run(['git', f'--git-dir={self.remote}', 'rev-list', '--count', 'main']).stdout.strip(), count)
 
     def test_init_refuses_a_plaintext_vault_and_changes_nothing(self):
         a = self.machine('a', None)
