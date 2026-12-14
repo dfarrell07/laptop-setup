@@ -474,13 +474,15 @@ more often.
   to the account with the most spare quota for its pace (so accounts drain evenly; every pool is account-wide), a
   panel (`--diverse 3`) takes one member per family and a family's repeats take its next model, and while the
   session's own Claude pool has spare a panel also suggests a built-in reviewer on the other Claude model (when that
-  week is nearly spent, delegate's hook refuses non-haiku built-in subagents and the delegate panel alone reviews). Machine
-  rules hold underneath: personal2 only where `machine.json` says personal, work content only on work-allowed
-  accounts (`delegate where` lists both groups). The shared `claude:personal2` also takes work content in delegate runs,
-  but only quota its own use would leave unspent: while its week is under a line that rises over the weekdays to 75%
-  (the delegate skill's `references/accounts.md` has the rules). That pacing and read-only rule are delegate's: the
-  owner waived them for agent-start and agent-manager starts on personal2 (any harness, any mode), which keep only the
-  data rule (data delegate confirms as personal; never work or a guess).
+  week is nearly spent, delegate's hook refuses non-haiku built-in subagents and the delegate panel alone reviews). Any
+  account whose home exists on the machine may serve any work (delegate ignores `--group` and the machine profile does not
+  gate accounts); the owner's data rule runs one way: personal content (personal, health) never goes to a work account
+  (`--content personal`), and internal sensitive work data (non-public Red Hat or customer material) stays off personal
+  accounts (`--content internal`); public and open-source work needs no mark. The shared `claude:personal2` also takes
+  work content in delegate runs, but only quota its own use would leave unspent: while its week is under a line that
+  rises over the weekdays to 75% (the delegate skill's `references/accounts.md` has the rules). That pacing and
+  read-only rule are delegate's: the owner waived them for agent-start and agent-manager starts on personal2 (any
+  harness, any mode), which keep only the data rule (data delegate confirms as personal; never work or a guess).
   Reviews and side work go through delegate by default (the baseline's Panels line); built-in `opus` is for a single
   quick check or when delegate has no usable target, so a spare week is used instead of lapsing (decided 2026-12-12:
   Mac sessions had sent every review to built-in Opus, and the shared account's week sat unused).
