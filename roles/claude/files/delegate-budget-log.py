@@ -142,6 +142,7 @@ def append(path, line):
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)  # appends and the rotation rewrite of concurrent runs take turns
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        os.fchmod(fd, 0o600)
         with os.fdopen(fd, 'wb') as handle:
             handle.write(data)
         rotate(path)

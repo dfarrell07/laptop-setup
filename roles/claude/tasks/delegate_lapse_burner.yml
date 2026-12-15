@@ -20,55 +20,82 @@
 - name: Run the delegate lapse burner (macOS)
   when: is_macos and not (delegate_cron_enabled | bool)
   block:
-    - name: Deploy delegate-lapse-burner (macOS)
-      ansible.builtin.copy:
-        src: delegate-lapse-burner.py
-        dest: "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-lapse-burner"
-        mode: "0755"
+    - name: Deploy the delegate lapse burner when personal2 and the toggle are enabled (macOS)
+      when:
+        - claude_personal2_instance_enabled | bool
+        - claude_lapse_burner_enabled | bool
+      block:
+        - name: Deploy delegate-lapse-burner (macOS)
+          ansible.builtin.copy:
+            src: delegate-lapse-burner.py
+            dest: "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-lapse-burner"
+            mode: "0755"
 
-    - name: Deploy the lapse burner prompts (macOS)
-      ansible.builtin.copy:
-        src: lapse-prompts/
-        dest: "{{ ansible_facts['user_dir'] }}/.local/share/delegate-lapse-prompts/"
-        mode: "0644"
-        directory_mode: "0755"
+        - name: Deploy the lapse burner prompts (macOS)
+          ansible.builtin.copy:
+            src: lapse-prompts/
+            dest: "{{ ansible_facts['user_dir'] }}/.local/share/delegate-lapse-prompts/"
+            mode: "0644"
+            directory_mode: "0755"
 
-    - name: Find deployed lapse burner prompts (macOS)
-      ansible.builtin.find:
-        paths: "{{ ansible_facts['user_dir'] }}/.local/share/delegate-lapse-prompts"
-        patterns: "*.txt"
-      register: _claude_lapse_burner_deployed
+        - name: Find deployed lapse burner prompts (macOS)
+          ansible.builtin.find:
+            paths: "{{ ansible_facts['user_dir'] }}/.local/share/delegate-lapse-prompts"
+            patterns: "*.txt"
+          register: _claude_lapse_burner_deployed
 
-    - name: Remove lapse burner prompts no longer in the role (macOS)
-      ansible.builtin.file:
-        path: "{{ item.path }}"
-        state: absent
-      loop: "{{ _claude_lapse_burner_deployed.files }}"
-      loop_control:
-        label: "{{ item.path | basename }}"
-      when: >-
-        item.path | basename not in
-        (query('ansible.builtin.fileglob', role_path ~ '/files/lapse-prompts/*.txt') | map('basename') | list)
+        - name: Remove lapse burner prompts no longer in the role (macOS)
+          ansible.builtin.file:
+            path: "{{ item.path }}"
+            state: absent
+          loop: "{{ _claude_lapse_burner_deployed.files }}"
+          loop_control:
+            label: "{{ item.path | basename }}"
+          when: >-
+            item.path | basename not in
+            (query('ansible.builtin.fileglob', role_path ~ '/files/lapse-prompts/*.txt') | map('basename') | list)
 
-    - name: Ensure the LaunchAgents directory exists for the lapse burner (macOS)
-      ansible.builtin.file:
-        path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents"
-        state: directory
-        mode: "0755"
+        - name: Ensure the LaunchAgents directory exists for the lapse burner (macOS)
+          ansible.builtin.file:
+            path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents"
+            state: directory
+            mode: "0755"
 
-    - name: Deploy the delegate lapse burner LaunchAgent (macOS)
-      ansible.builtin.template:
-        src: delegate-lapse-burner.plist.j2
-        dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-lapse-burner.plist"
-        mode: "0644"
-      register: _claude_lapse_burner_plist
+        - name: Deploy the delegate lapse burner LaunchAgent (macOS)
+          ansible.builtin.template:
+            src: delegate-lapse-burner.plist.j2
+            dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-lapse-burner.plist"
+            mode: "0644"
+          register: _claude_lapse_burner_plist
 
-    - name: Load the delegate lapse burner LaunchAgent (macOS)
-      ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
-      vars:
-        _launchd_agent_label: com.laptop-setup.delegate-lapse-burner
-        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-lapse-burner.plist"
-        _launchd_agent_changed: "{{ _claude_lapse_burner_plist is changed }}"
+        - name: Load the delegate lapse burner LaunchAgent (macOS)
+          ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
+          vars:
+            _launchd_agent_label: com.laptop-setup.delegate-lapse-burner
+            _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-lapse-burner.plist"
+            _launchd_agent_changed: "{{ _claude_lapse_burner_plist is changed }}"
+
+    - name: Remove the delegate lapse burner when personal2 or the toggle is disabled (macOS)
+      when: not (claude_personal2_instance_enabled | bool and claude_lapse_burner_enabled | bool)
+      block:
+        - name: Unload the delegate lapse burner LaunchAgent when disabled (macOS)
+          ansible.builtin.command:
+            argv:
+              - /bin/launchctl
+              - bootout
+              - "gui/{{ ansible_facts['user_uid'] }}/com.laptop-setup.delegate-lapse-burner"
+          register: _claude_lapse_burner_bootout
+          failed_when: false
+          changed_when: _claude_lapse_burner_bootout.rc == 0
+
+        - name: Remove the delegate lapse burner LaunchAgent, script and prompts when disabled (macOS)
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-lapse-burner.plist"
+            - "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-lapse-burner"
+            - "{{ ansible_facts['user_dir'] }}/.local/share/delegate-lapse-prompts"
 
 - name: Remove the delegate lapse burner while delegate-cron is on (macOS)
   when: is_macos and (delegate_cron_enabled | bool)

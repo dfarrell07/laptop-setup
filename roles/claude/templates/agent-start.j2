@@ -1637,10 +1637,17 @@ age() {
 	else echo "$((a / 86400))d"; fi
 }
 
+# --older-than's limit in seconds: a unit is required (a bare 12 would be 12 seconds and reap nearly everything), leading
+# zeros are dropped (bash reads 010 as octal and refuses 08), and at most 9 digits remain: a longer number wraps the
+# shell's arithmetic, a negative limit included, which would reap every live session
 seconds() {
-	local n=${1%[smhd]}
-	case $n in '' | *[!0-9]*) die "--older-than takes a number with s, m, h or d (e.g. 12h)" 2 ;; esac
-	case ${1#"$n"} in m) n=$((n * 60)) ;; h) n=$((n * 3600)) ;; d) n=$((n * 86400)) ;; esac
+	local n=${1%[smhd]} bad="--older-than takes a number of at most 9 digits with s, m, h or d (e.g. 12h)"
+	local unit=${1#"$n"}
+	case $n in '' | "$1" | *[!0-9]*) die "$bad" 2 ;; esac
+	n=${n#"${n%%[!0]*}"}
+	[ "${#n}" -le 9 ] || die "$bad" 2
+	n=${n:-0}
+	case $unit in m) n=$((n * 60)) ;; h) n=$((n * 3600)) ;; d) n=$((n * 86400)) ;; esac
 	echo "$n"
 }
 

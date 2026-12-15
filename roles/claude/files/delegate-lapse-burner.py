@@ -181,12 +181,18 @@ def trim(path):
 
 
 def append(path, line):
-    """Add one line and trim; the workers of this process take turns on LOG_LOCK."""
+    """Add one line and trim; serialized across threads and burner processes."""
     with LOG_LOCK:
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        with os.fdopen(fd, 'ab') as handle:
-            handle.write((one_line(line) + '\n').encode('ascii'))
-        trim(path)
+        lock = os.open(path + '.guard', os.O_WRONLY | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, 'ab') as handle:
+                handle.write((one_line(line) + '\n').encode('ascii'))
+            trim(path)
+        finally:
+            os.close(lock)
 
 
 def note(state, text):
@@ -302,8 +308,7 @@ def refresh_checkouts(state):
     stamp_path = os.path.join(state, 'lapse-burner.fetched')
     if 0 <= time.time() - read_number(stamp_path) < REFRESH_SECONDS:  # a stamp in the future (clock jump) does not block
         return
-    with open(stamp_path, 'w') as handle:  # also after a failure: do not hammer an unreachable remote
-        handle.write('%d\n' % time.time())
+    write_atomic(stamp_path, '%d\n' % time.time())  # also after a failure: do not hammer an unreachable remote
     base = os.environ.get('LAPSE_BURNER_GIT_BASE', 'https://github.com/dfarrell07')  # the tests point it at local repos
     env = {k: v for k, v in os.environ.items() if k not in ('GIT_ASKPASS', 'SSH_ASKPASS', 'GCM_INTERACTIVE')}
     env.update(GIT_TERMINAL_PROMPT='0', GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
@@ -422,8 +427,29 @@ class Burner:
                 back_off(self.state)
                 self.stop.set()
                 return STOP
+        if action == BUSY:
+            self._set_wait(BUSY)
+        elif action == LAPSE:
+            self._set_wait(LAPSE)
         self.say(worker, detail, text)
         return action
+
+    def _set_wait(self, action):
+        """Record a shared BUSY or LAPSE deadline; called from failed() while run_guard is still held on run refusals."""
+        now = time.monotonic()
+        with self.guard:
+            if action == BUSY:
+                if self.busy_until <= now:
+                    low, high = BUSY_SECONDS_MANY if self.workers > 1 else RETRY_SECONDS
+                    self.busy_until = now + random.uniform(low, high) * self.scale
+                return self.busy_until - now
+            if action == LAPSE:
+                if self.lapse_until <= now:
+                    self.lapses += 1
+                    seconds = min(LAPSE_WAIT_SECONDS * self.lapses, LAPSE_WAIT_MAX_SECONDS) * self.scale
+                    self.lapse_until = now + seconds
+                return self.lapse_until - now
+        return 0.0
 
     def nap(self, action):
         """Sleep after a failure. Busy sets one gate for all workers (a common 60 to 120 s nap, 3 to 5 minutes with more
@@ -431,42 +457,43 @@ class Burner:
         has none for any worker. A lapse wait is one such gate too, and it grows: 5 minutes, then 10, 15 and 20 for each
         further gate with no finished review between, because a full 5-hour window does not refill bit by bit, it resets at
         a fixed time, and every attempt in the meantime is a paid read of the other person's account."""
-        now = time.monotonic()
-        if action == BUSY:
-            with self.guard:
-                if self.busy_until <= now:
-                    low, high = BUSY_SECONDS_MANY if self.workers > 1 else RETRY_SECONDS
-                    self.busy_until = now + random.uniform(low, high) * self.scale
-                seconds = self.busy_until - now
-        elif action == LAPSE:
-            with self.guard:
-                if self.lapse_until <= now:
-                    self.lapses += 1
-                    seconds = min(LAPSE_WAIT_SECONDS * self.lapses, LAPSE_WAIT_MAX_SECONDS) * self.scale
-                    self.lapse_until = now + seconds
-                else:
-                    seconds = self.lapse_until - now
+        if action in (BUSY, LAPSE):
+            seconds = self._set_wait(action)
         else:
             seconds = random.uniform(*RETRY_SECONDS) * self.scale
         left = self.lifetime - (time.monotonic() - self.began)  # the lifetime cap ends a nap too
         self.stop.wait(max(0.0, min(seconds, left)))
 
+    def _shared_backoff_active(self):
+        wait_until = read_number(os.path.join(self.state, 'lapse-burner.next'))
+        return wait_until <= time.time() + LONG_BACKOFF_SECONDS and time.time() < wait_until
+
     def attempt(self, worker, index, prompt):
-        """One run of one prompt; returns OK, RETRY, LAPSE or STOP."""
+        """One run of one prompt; returns OK, RETRY, BUSY, LAPSE or STOP."""
         name = os.path.splitext(os.path.basename(prompt))[0]
         with self.fetch_guard:
             refresh_checkouts(self.state)
         with self.run_guard:
-            if self.stop.is_set():  # another worker was refused for good while this one waited its turn: no further read
+            if self.stop.is_set() or self._shared_backoff_active():
+                self.stop.set()
                 self.unclaim(index)
                 return STOP
+            now = time.monotonic()
+            with self.guard:
+                busy_left = self.busy_until - now
+                lapse_left = self.lapse_until - now
+            if busy_left > 0 or lapse_left > 0:
+                self.unclaim(index)
+                with self.guard:
+                    self.attempts = max(0, self.attempts - 1)
+                return LAPSE if lapse_left >= busy_left else BUSY
             rc, out, err = delegate(self.binary, ['run', '--group', 'personal', '--kind', 'audit', '--target', TARGET,
                                                   '--lapse-only', '--prompt-file', prompt], RUN_TIMEOUT)
             lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
             if rc != 0 or not lines:
                 why = one_line(err or out) or ('exit %s' % rc)
                 self.unclaim(index)  # a refusal leaves the rotation alone: the same prompt is next
-                # inside the guard: a STOP sets the stop flag before the next worker may read the account
+                # inside run_guard: STOP sets stop and BUSY/LAPSE sets the shared deadline before the next worker enters
                 return self.failed(worker, 'run %s refused or failed (%s): %s' % (name, 'timeout' if rc is None else
                                                                                  'rc=%s' % rc, why),
                                    '%s %s' % (err, out), rc)
