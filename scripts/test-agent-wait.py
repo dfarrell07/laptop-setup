@@ -148,6 +148,17 @@ class AgentWaitTests(unittest.TestCase):
         self.assertEqual((code, last.split()[0]), (3, 'WAIT-TIMEOUT'))
         self.assertLess(time.monotonic() - start, 10)
 
+    def test_a_signal_kills_the_test_in_flight(self):
+        marker = self.dir / 'late'
+        p = subprocess.Popen([sys.executable, '-I', str(SCRIPT), '--timeout', '1h', 'cmd', f'sleep 3; touch {marker}'],
+                             stdout=subprocess.PIPE, text=True)
+        self.procs.append(p)
+        time.sleep(1)
+        p.terminate()
+        p.communicate(timeout=10)
+        time.sleep(4)
+        self.assertFalse(marker.exists())
+
     def test_a_signal_ends_it_with_a_wait_line(self):
         p = subprocess.Popen([sys.executable, '-I', str(SCRIPT), '--timeout', '1h', 'cmd', 'false'], stdout=subprocess.PIPE,
                              text=True)

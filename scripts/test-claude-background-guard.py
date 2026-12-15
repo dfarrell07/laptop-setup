@@ -112,9 +112,26 @@ class ReviewFixes(unittest.TestCase):
 
     def test_bounded_shapes_that_were_denied_pass(self):
         for command in ('x=$((7 & 3)); make gate', 'make gate $(echo a & echo b)',
-                        'until grep -q X log; do sleep 5; [ $i -gt 9 ] && break; done',
+                        'while kill -0 $PID; do sleep 5; done',
                         'while read l; do echo "$l"; done < list; sleep 5'):
             self.assertEqual(decide(command, True), 'pass', command)
+
+    def test_break_is_not_a_deadline_and_a_deadline_must_be_in_the_loop(self):
+        self.assertEqual(decide('while true; do grep -q MARK log && break; sleep 5; done'), 'deny')
+        self.assertEqual(decide('timeout 5 true; while true; do sleep 1; done'), 'deny')
+        self.assertEqual(decide('end=$((SECONDS+60)); until [ -f x ] || [ $SECONDS -ge $end ]; do sleep 1; done'), 'pass')
+
+    def test_shell_c_script_is_masked_like_a_command(self):
+        self.assertEqual(decide('bash -c \'curl "http://x/?a=1&b=2"\'', True), 'pass')
+        self.assertEqual(decide('bash -c \'echo "until we sleep"\''), 'pass')
+        self.assertEqual(decide("bash -c 'pkill -f gmake'"), 'deny')
+
+    def test_pkill_with_a_prefix_path_or_long_flag_is_denied(self):
+        for command in ('sudo pkill -f gate', 'env X=1 pkill -f gate', '/usr/bin/pkill -f gate', 'pkill --full gate'):
+            self.assertEqual(decide(command), 'deny', command)
+
+    def test_nested_parentheses_in_arithmetic_do_not_look_like_a_detach(self):
+        self.assertEqual(decide('x=$(( (7) & 3 )); make gate', True), 'pass')
 
     def test_a_loop_with_a_file_named_done_is_still_a_loop(self):
         self.assertEqual(decide('until [ -f done ]; do sleep 2; done'), 'deny')

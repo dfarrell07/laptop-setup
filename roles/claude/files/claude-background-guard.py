@@ -12,7 +12,7 @@ shapes of command look like waiting and never wake anyone (Gym Swim idled 30 min
 2. A wait loop with no deadline, `until grep -q MARK log; do sleep 5; done`: if the marker never comes (a rerun truncated
    the log, the producer died, the pattern is wrong) it runs forever and nothing ever wakes the agent. Give the loop a
    deadline, or use `agent-wait`, which ends on a timeout and when its producer is gone. A command that uses
-   `timeout`, `SECONDS`, `date +%s`, `deadline` or `break` outside quotes counts as bounded.
+   `timeout`, `SECONDS`, `date +%s`, `deadline` or `kill -0` inside the loop counts as bounded.
 3. `pkill -f PATTERN`, which kills your own watchers and other sessions' jobs that match: stop a job with TaskStop or its pid.
 
 It only ever denies, with the rewrite to use; quoted text, comments and heredoc bodies that merely mention such a command
@@ -33,15 +33,16 @@ LOOP_REASON = ('A wait loop with no deadline can run forever and nothing would w
                '`agent-wait --timeout 45m file LOG REGEX --pid PID`, `agent-wait pid PID` or `agent-wait cmd TEST` '
                '(it ends with WAIT-DONE, WAIT-TIMEOUT or WAIT-DEAD). If you write the loop yourself, bound it: '
                '`end=$((SECONDS+2700)); until COND || [ $SECONDS -ge $end ]; do sleep 5; done`.')
-BOUNDED = re.compile(r'\btimeout\b|\bSECONDS\b|date\s+\+%s|\bdeadline\b|\bbreak\b', re.I)
-SLEEP_LOOP = re.compile(r'(?:^|[;&|(){}\n\"\'])\s*(?:until|while)\b(?:(?![;\n]\s*done\b).)*?\bsleep\b', re.S)
-SHELL_C = re.compile(r'\b(?:ba|z|da|k)?sh\s+(?:-[a-z]+\s+)*-[a-z]*c\b')
-PKILL_F = re.compile(r'(?:^|[;&|(){}\n])\s*pkill\b[^;&|\n]*\s-[a-zA-Z]*f')
+BOUNDED = re.compile(r'\btimeout\b|\bSECONDS\b|date\s+\+%s|\bdeadline\b|\bkill\s+-0\b', re.I)
+SLEEP_LOOP = re.compile(r'(?:^|[;&|(){}\n"\'])\s*((?:until|while)\b(?:(?![;\n]\s*done\b).)*?\bsleep\b(?:(?![;\n]\s*done\b).)*)',
+                        re.S)
+SHELL_C_ARG = re.compile(r'\b(?:ba|z|da|k)?sh\s+(?:-[a-z]+\s+)*-[a-z]*c\s+(?:\'([^\']*)\'|"((?:[^"\\]|\\.)*)")')
+PKILL_F = re.compile(r'(?:^|[;&|(){}\n])\s*(?:(?:sudo|env|command|exec|nice|time)\s+(?:(?:-\S+|\w+=\S*)\s+)*)*(?:\S*/)?pkill\b[^;&|\n]*'
+                     r'\s-(?:[a-zA-Z]*f\b|-full\b)')
 KILL_REASON = ('`pkill -f` matches every command line that contains the pattern: your own watchers and other sessions\' jobs '
                'too (a `pkill -f \'gmake gate\'` killed Gym Swim\'s waiter). Stop a background job you started with TaskStop, '
                'or kill the one pid you recorded (`kill PID`).')
-ARITH = re.compile(r'\$\(\([^()]*\)\)')
-SUBST = re.compile(r'\$\([^()]*\)|`[^`]*`')
+BACKTICK = re.compile(r'`[^`]*`')
 WAIT_WORD = re.compile(r'(?:^|[;&|(){}\n])\s*wait\b')
 DETACH_WORD = re.compile(r'(?:^|[;&|(){}\n])\s*(?:nohup|setsid|disown)\b')
 HEREDOC = re.compile(r'(?<!<)<<(?!<)-?\s*(?:\'([^\']+)\'|"([^"]+)"|\\?([A-Za-z_][A-Za-z0-9_]*))')
@@ -89,27 +90,48 @@ def masked(command):
     return '\n'.join(out)
 
 
+def blank_substitutions(text):
+    """$( ... ), $(( ... )) (parentheses balanced) and `...` blanked: what runs inside is not this command's own launch."""
+    out, i = [], 0
+    while i < len(text):
+        if text.startswith('$(', i):
+            depth, j = 0, i + 1
+            while j < len(text):
+                depth += (text[j] == '(') - (text[j] == ')')
+                j += 1
+                if depth == 0:
+                    break
+            out.append('_' * (j - i))
+            i = j
+        else:
+            out.append(text[i])
+            i += 1
+    return BACKTICK.sub(lambda m: '_' * len(m.group(0)), ''.join(out))
+
+
 def has_detach(shown):
     """A single & that sends a command to the background (not &&, &>, >&, <&, |&), or nohup, setsid or disown."""
-    shown = SUBST.sub(lambda m: '_' * len(m.group(0)), ARITH.sub(lambda m: '_' * len(m.group(0)), shown))
+    shown = blank_substitutions(shown)
     if DETACH_WORD.search(shown):
         return True
     return re.search(r'(?<![&>|<\\])&(?![&>])', shown) is not None
 
 
 def unbounded_loop(shown):
-    return SLEEP_LOOP.search(shown) is not None and not BOUNDED.search(shown)
+    """A loop that sleeps and has no deadline, process check or timeout of its own (one elsewhere in the command is no help)."""
+    return any(not BOUNDED.search(m.group(1)) for m in SLEEP_LOOP.finditer(shown))
 
 
 def decide(command, background):
     shown = masked(command)
-    # sh -c 'script': the script is quoted text, so judge it as written (a quoted & in a URL may then be denied: rare)
-    seen = [shown] + ([command] if SHELL_C.search(shown) else [])
-    if PKILL_F.search(shown):
+    # sh -c 'script': the script is quoted text, so judge it on its own, quote-masked like a command
+    seen = [shown] + [masked(m.group(1) or m.group(2) or '') for m in SHELL_C_ARG.finditer(command)]
+    if any(PKILL_F.search(t) for t in seen):
         return KILL_REASON
     if background and any(has_detach(t) and not WAIT_WORD.search(t) for t in seen):
         return DETACH_REASON
-    if any(unbounded_loop(t) for t in seen):
+    outer_bounded = BOUNDED.search(shown) is not None  # `timeout 30m sh -c "until ..."` bounds the script it runs
+    if unbounded_loop(shown) or (not outer_bounded and any(unbounded_loop(t) for t in seen[1:])):
         return LOOP_REASON
     return None
 
