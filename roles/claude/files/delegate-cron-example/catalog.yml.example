@@ -60,7 +60,7 @@ tasks:
   - id: agent-launchers
     cron: "0 5 * * 4"
     prompt: prompts/25-laptop-setup-agent-start-manager.txt
-    sha256: 011802fab7943d63886183233c4d05ff091991e22cc38ca509981215e71b262d
+    sha256: 8bef7ed35c9621189eebab4e8d45e173a87748d5091df2eae0a83ad2e1a36f64
     kind: review
     content: open
     expect: any
@@ -89,9 +89,9 @@ elastic_sha256:
   20-laptop-setup-molecule.txt: 6228946ae50994ea2500834a5da15a0d39bd28b21e6bca17d08855e92d1df083
   21-laptop-setup-chrome-bookmarks.txt: 869696af5f0c9c6c87beb9507fce1ec758167cd1f97b18ce49e2583d903a569d
   22-laptop-setup-macos-branches.txt: 07631d5180908f86d0f6028c9fd9a95ddb25e468181b519acae259dcbdb3520d
-  23-laptop-setup-doc-drift-agents.txt: 3a8f9a7d93121b29651d559856706a1b230b38fcd572e6d0e60a06e2ab06b06f
+  23-laptop-setup-doc-drift-agents.txt: 0613676a989ff19c4956e5498033edf2f9ece6f223675422291ccd320547658a
   24-laptop-setup-doc-drift-ops.txt: 247a379c0fc3424e7d9058af2330c36dd51ebd97a9b70a0d0d35fe5917835603
-  25-laptop-setup-agent-start-manager.txt: 011802fab7943d63886183233c4d05ff091991e22cc38ca509981215e71b262d
+  25-laptop-setup-agent-start-manager.txt: 8bef7ed35c9621189eebab4e8d45e173a87748d5091df2eae0a83ad2e1a36f64
   26-laptop-setup-delegate-configs.txt: d9551a94fa3b46e65f8c3e7f85589eac17704759189b1c1af148a955d35907dc
   27-laptop-setup-agent-state-tools.txt: 2ae37c1e6fff407cadb1ebfee7794895655d517307a665690b7c599b8ebc09aa
   28-claude-skills-accuracy-delegate-peers.txt: f53d1dde81fe1e605c75110d007282b7aa3a92e970b3fc40524d6ce7a67c563c
