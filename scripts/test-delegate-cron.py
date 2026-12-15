@@ -1987,6 +1987,41 @@ class SigningTests(Base):
         with self.assertRaises(self.env.dc.CronError):
             self.env.dc.load_catalog(self.env.settings)
 
+    def test_verify_writes_its_scratch_files_only_as_new_files_never_through_an_existing_one_or_a_link(self):
+        self.env.write_catalog()
+        cat = self.env.dc.load_catalog(self.env.settings)
+        victim = self.env.tmp / 'victim'
+
+        class Prepared(object):
+            """A scratch folder that is not empty, as a hostile one would be."""
+            def __init__(self, prepare):
+                self.path = tempfile.mkdtemp(dir=str(self.env_tmp))
+                prepare(self.path)
+
+            def __enter__(self):
+                return self.path
+
+            def __exit__(self, *exc):
+                shutil.rmtree(self.path, ignore_errors=True)
+
+        Prepared.env_tmp = self.env.tmp
+        for name in ('allowed_signers', 'catalog.sig'):
+            for kind in ('file', 'link'):
+                victim.write_text('untouched\n')
+
+                def prepare(folder, name=name, kind=kind):
+                    target = os.path.join(folder, name)
+                    if kind == 'file':
+                        Path(target).write_text('untouched\n')
+                        shutil.copy(target, str(victim))
+                    else:
+                        os.symlink(str(victim), target)
+
+                with mock.patch.object(self.env.dc.tempfile, 'TemporaryDirectory', lambda prefix=None: Prepared(prepare)):
+                    with self.assertRaises(OSError):
+                        self.env.dc.verify_signature(cat, self.env.settings)
+                self.assertEqual(victim.read_text(), 'untouched\n', (name, kind))
+
     def test_the_signed_message_binds_the_catalog_digest(self):
         dc = self.env.dc
         self.assertEqual(dc.signed_message('ab' * 32, 7), b'delegate-cron-catalog-v2 gen:7 sha256:' + b'ab' * 32 + b'\n')
