@@ -8,6 +8,8 @@
   vars:
     _launchd_agent_dom: "{{ _launchd_agent_domain | default('gui/' ~ ansible_facts['user_uid']) }}"
     _launchd_agent_bin: "{{ _launchd_agent_launchctl | default('/bin/launchctl') }}"
+    _launchd_agent_alternate_dom: >-
+      {{ ('user/' if _launchd_agent_dom is match('^gui/') else 'gui/') ~ ansible_facts['user_uid'] }}
   block:
     - name: Check for a graphical login - {{ _launchd_agent_label }}  # noqa: command-instead-of-module
       ansible.builtin.command:
@@ -22,6 +24,14 @@
       ansible.builtin.debug:
         msg: "No graphical login: {{ _launchd_agent_label }} loads at the next one"
       when: _launchd_agent_domain is not defined and _launchd_agent_gui.rc != 0
+
+    - name: Unload launchd job from the alternate domain - {{ _launchd_agent_label }}  # noqa: command-instead-of-module
+      ansible.builtin.command:
+        argv: ["{{ _launchd_agent_bin }}", bootout, "{{ _launchd_agent_alternate_dom }}/{{ _launchd_agent_label }}"]
+      register: _launchd_agent_alternate_bootout
+      changed_when: _launchd_agent_alternate_bootout.rc == 0
+      failed_when: false
+      when: _launchd_agent_domain is defined
 
     - name: Load into the login domain - {{ _launchd_agent_label }}
       when: _launchd_agent_domain is defined or _launchd_agent_gui.rc == 0

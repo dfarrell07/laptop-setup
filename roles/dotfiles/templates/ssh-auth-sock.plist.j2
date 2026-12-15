@@ -19,7 +19,7 @@
     <string>/bin/launchctl setenv SSH_AUTH_SOCK "$1" &amp;&amp; /bin/launchctl setenv PATH "${(j.:.)path:#*/libexec/gnubin}"</string>
 {% endif %}
     <string>zsh</string>
-    <string>{{ ansible_facts['user_dir'] }}/.ssh/ssh-agent.socket</string>
+    <string>{{ ansible_facts['user_dir'] | e }}/.ssh/ssh-agent.socket</string>
   </array>
   <key>RunAtLoad</key>
   <true/>

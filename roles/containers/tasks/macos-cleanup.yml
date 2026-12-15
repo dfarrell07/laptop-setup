@@ -1,0 +1,17 @@
+---
+# Remove the periodic Podman machine LaunchAgent when the feature is disabled.
+- name: Unload disabled Podman machine LaunchAgent (macOS)
+  ansible.builtin.command:
+    argv:
+      - /bin/launchctl
+      - bootout
+      # The service target unloads the job even when its plist is already gone.
+      - "gui/{{ ansible_facts['user_uid'] }}/{{ containers_macos_machine_label }}"
+  register: _containers_machine_bootout
+  changed_when: _containers_machine_bootout.rc == 0
+  failed_when: false
+
+- name: Remove disabled Podman machine LaunchAgent plist (macOS)
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/{{ containers_macos_machine_label }}.plist"
+    state: absent

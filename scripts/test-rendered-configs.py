@@ -2308,6 +2308,41 @@ class MacTaskTests(unittest.TestCase):
             claude_queue_timeout=1800, dotfiles_github_user='u', dotfiles_homebrew_prefix='/opt/homebrew')
         self.assertEqual(plistlib.loads(text.encode())['ProcessType'], 'Standard')
 
+    def test_launchd_plist_values_escape_xml_metacharacters(self):
+        """Dynamic plist strings remain valid XML when a path or label contains XML metacharacters."""
+        import plistlib
+        env = jinja2.Environment(undefined=jinja2.StrictUndefined, autoescape=False)
+        env.filters['regex_replace'] = lambda value, pattern, repl='': re.sub(pattern, repl, value)
+        env.filters['bool'] = lambda value: bool(value)
+        common = {'ansible_facts': {'user_dir': '/Users/A&B <u>'}, 'ansible_managed': 'test & <managed>'}
+        cases = {
+            'roles/claude/templates/agent-getty.plist.j2': {**common, '_launchd_label': 'getty-codex-personal',
+                'dotfiles_github_user': 'u&x'},
+            'roles/claude/templates/claude-queue.plist.j2': {**common, 'dotfiles_github_user': 'u',
+                'dotfiles_homebrew_prefix': '/opt/homebrew', 'claude_queue_poller_path': '/a&b',
+                'claude_queue_poll_interval_sec': 60, 'claude_queue_repo': 'u/tasks', 'claude_bin_path': '/claude',
+                'claude_queue_config_dir': '/config', 'claude_queue_max_turns': 5, 'claude_queue_timeout': 60,
+                'claude_queue_host_label': 'h', 'claude_queue_max_issues_per_run': 1, 'claude_log_dir': '/logs',
+                'claude_queue_allowed_authors': []},
+            'roles/containers/templates/podman-machine.plist.j2': {**common,
+                'containers_macos_machine_label': 'com.example.podman',
+                'containers_macos_machine_ensure_script': '/a&b', 'dotfiles_homebrew_prefix': '/opt/homebrew',
+                '_containers_tmpdir': {'stdout': '/tmp/a&b'}, 'containers_macos_machine_check_seconds': 60},
+            'roles/desktop/templates/macos-launch-agent.plist.j2': {**common,
+                '_desktop_agent': {'label': 'a&b', 'args': ['/a&b'], 'name': 'a&b'},
+                'dotfiles_homebrew_prefix': '/opt/homebrew'},
+            'roles/desktop/templates/sshd-launchd.plist.j2': {**common, 'desktop_macos_sshd_label': 'a&b',
+                'desktop_macos_ssh_port': 22},
+            'roles/dotfiles/templates/ssh-agent.plist.j2': {**common, 'dotfiles_ssh_agent_label': 'a&b',
+                'dotfiles_homebrew_prefix': '/opt/homebrew', 'dotfiles_ssh_agent_timeout': 60},
+            'roles/dotfiles/templates/ssh-auth-sock.plist.j2': {**common, 'dotfiles_ssh_agent_label': 'a&b',
+                'dotfiles_macos_launchd_gnu_tools': False},
+        }
+        for source, variables in cases.items():
+            with self.subTest(source=source):
+                rendered = env.from_string((ROOT / source).read_text()).render(**variables)
+                plistlib.loads(rendered.encode())
+
     def test_stale_mosh_server_entries_are_removed(self):
         """Older Cellar paths of mosh-server go; the current one and other programs stay."""
         task = production_task('roles/desktop/tasks/main.yml', 'Remove stale mosh-server entries from the macOS firewall')

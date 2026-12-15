@@ -28,8 +28,8 @@
   <key>AbandonProcessGroup</key>
   <true/>
   <key>StandardOutPath</key>
-  <string>{{ ansible_facts['user_dir'] }}/.local/state/log/podman-machine.log</string>
+  <string>{{ ansible_facts['user_dir'] | e }}/.local/state/log/podman-machine.log</string>
   <key>StandardErrorPath</key>
-  <string>{{ ansible_facts['user_dir'] }}/.local/state/log/podman-machine.log</string>
+  <string>{{ ansible_facts['user_dir'] | e }}/.local/state/log/podman-machine.log</string>
 </dict>
 </plist>
