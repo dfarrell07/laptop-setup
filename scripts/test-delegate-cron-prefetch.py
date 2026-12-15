@@ -44,6 +44,10 @@ class Fake(object):
         self.seen = []
         self.auth = []
         self.fail = {}
+        self.raw = {}  # path -> [(substring of the Accept header, bytes)]
+        self.redirects = {}  # path -> Location of a 302
+        self.blobs = {}  # path -> bytes, served as is
+        self.closed = {}  # path -> list served instead of routes when the query says state=closed
 
     def start(self):
         fake = self
@@ -52,10 +56,33 @@ class Fake(object):
             def log_message(self, *a):
                 pass
 
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get('Content-Length') or 0))
+                self.do_GET()
+
             def do_GET(self):
                 parts = urllib.parse.urlsplit(self.path)
                 fake.seen.append(parts.path)
                 fake.auth.append(self.headers.get('Authorization'))
+                for needle, data in fake.raw.get(parts.path, []):
+                    if needle in (self.headers.get('Accept') or ''):
+                        self.send_response(200)
+                        self.send_header('Content-Length', str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
+                if parts.path in fake.redirects:
+                    self.send_response(302)
+                    self.send_header('Location', fake.redirects[parts.path])
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                    return
+                if parts.path in fake.blobs:
+                    self.send_response(200)
+                    self.send_header('Content-Length', str(len(fake.blobs[parts.path])))
+                    self.end_headers()
+                    self.wfile.write(fake.blobs[parts.path])
+                    return
                 code = fake.fail.get(parts.path)
                 if code:
                     self.send_response(code[0])
@@ -66,6 +93,8 @@ class Fake(object):
                     self.wfile.write(code[2])
                     return
                 body = fake.routes.get(parts.path)
+                if parts.path in fake.closed and 'state=closed' in parts.query:
+                    body = fake.closed[parts.path]
                 if body is None:
                     self.send_response(404)
                     self.send_header('Content-Length', '0')
@@ -156,6 +185,32 @@ class Base(unittest.TestCase):
     def run_f(self, name, params):
         shutil.rmtree(self.snap, ignore_errors=True)
         return pf.run_fetcher(self.env, name, params, self.state, self.snap, 'task1')
+
+
+class ProductionTransport(Base):
+    """Production has allow_file off: the clone of our own mirror must still work, a file URL as a remote must not."""
+
+    def test_make_repo_clones_the_local_mirror_with_the_file_transport_off(self):
+        env = pf.Env(self.fake.base, self.gitbase, token=None, allow_file=False, scratch_home=self.env.scratch_home)
+        dest = os.path.join(self.tmp, 'clone')
+        pf.make_repo(env, self.remote, dest, 'https://github.com/o/r.git', 'main')
+        self.assertTrue(os.path.exists(os.path.join(dest, 'a.txt')))
+        self.assertEqual(sh('git', 'remote', 'get-url', 'origin', cwd=dest), 'https://github.com/o/r.git')
+
+    def test_a_remote_over_the_file_transport_is_still_refused(self):
+        env = pf.Env(self.fake.base, self.gitbase, token=None, allow_file=False, scratch_home=self.env.scratch_home)
+        mirror = os.path.join(self.tmp, 'm.git')
+        pf.git(env, ['init', '--bare', '-q', mirror])
+        self.assertNotEqual(pf.git(env, ['fetch', '-q', self.remote, '+refs/heads/main:refs/heads/main'], cwd=mirror,
+                                   check=False), 0)
+
+    def test_the_local_fetches_of_a_pr_use_the_mirror(self):
+        env = pf.Env(self.fake.base, self.gitbase, token=None, allow_file=False, scratch_home=self.env.scratch_home)
+        sha = self.push_pr(3, sh('git', 'rev-parse', 'main', cwd=self.work), {'b.txt': 'b\n'})
+        dest = os.path.join(self.tmp, 'clone')
+        pf.make_repo(env, self.remote, dest, 'https://github.com/o/r.git', 'main')
+        pf.git(env, ['fetch', '-q', '--no-tags', self.remote, '+refs/pull/3/head:refs/heads/pr/3'], cwd=dest, local=True)
+        self.assertEqual(sh('git', 'rev-parse', 'pr/3', cwd=dest), sha)
 
 
 class MainSince(Base):
@@ -453,7 +508,7 @@ class TickBase(tdc.Base):
         self.addCleanup(patcher.stop)
 
     def catalog(self, *tasks, **settings):
-        merged = {'max_runs': 2, 'catchup_hours': 2}
+        merged = {'max_runs': 2}
         merged.update(settings)
         self.env.write_catalog(list(tasks), settings=merged)
 
@@ -491,9 +546,12 @@ class PrefetchTicks(TickBase):
         runs = self.env.runs()
         self.assertEqual(len(runs), 1)
         body = self.snap_line(runs[0])
-        first, rest = body.split('\n', 1)
+        first, token_line, check, rest = body.split('\n', 3)
         self.assertEqual(rest, PINNED)
         self.assertTrue(first.startswith('SNAP: '))
+        token = self.env.state()['running'][0]['token']
+        self.assertEqual(token_line, 'SNAP-TOKEN: ' + token)
+        self.assertIn('[snap %s]' % token, check)
         snap = first[len('SNAP: '):]
         parts = Path(snap).relative_to(self.env.root / 'state' / 'snap').parts
         self.assertEqual((parts[0], parts[2]), ('merges', 'main'))
@@ -555,6 +613,30 @@ class PrefetchTicks(TickBase):
         self.env.tick(self.at(6, 40))
         self.assertEqual(self.env.state()['tasks']['merges']['last']['outcome'], 'no-result')
         self.assertFalse(self.state_file('prefetch/merges/main.json').exists())
+
+    def test_an_answer_that_ignores_the_snap_token_is_no_result_and_the_item_is_fetched_again(self):
+        self.catalog(self.prefetch_task())
+        self.env.cfg({'ignore_token': True})
+        self.fire()
+        self.env.finish(0)
+        self.env.tick(self.at(6, 40))
+        self.assertEqual(self.env.state()['tasks']['merges']['last']['outcome'], 'no-result')
+        self.assertFalse(self.state_file('prefetch/merges/main.json').exists())
+        self.env.cfg({'ignore_token': False})
+        self.fire(day=(2026, 12, 16))
+        self.assertEqual(len(self.env.runs()), 2)  # the cursor did not move: the same item again
+        self.env.finish(0)
+        self.env.tick(self.at(6, 50, (2026, 12, 16)))
+        self.assertEqual(self.env.state()['tasks']['merges']['last']['outcome'], 'ok')
+        self.assertEqual(json.loads(self.state_file('prefetch/merges/main.json').read_text()), {'head': self.head})
+
+    def test_the_token_must_be_on_the_first_line_and_belong_to_this_run(self):
+        dc = self.env.dc
+        ok = b'VERDICT: fine [snap 0123abcd]\n'
+        self.assertTrue(dc.result_ok('verdict', [ok], '0123abcd'))
+        self.assertFalse(dc.result_ok('verdict', [ok], '0123abce'))
+        self.assertFalse(dc.result_ok('verdict', [b'VERDICT: fine\n[snap 0123abcd]\n'], '0123abcd'))
+        self.assertTrue(dc.result_ok('verdict', [b'VERDICT: fine\n'], None))
 
     def test_a_failed_fetch_is_fetch_failed_backs_off_leaves_no_snapshot_and_recovers(self):
         self.world.fake.fail['/repos/o/r/commits/%s/status' % self.head] = (500, {}, b'oops')
@@ -692,7 +774,7 @@ class PrefetchQueue(TickBase):
     def test_an_item_that_waited_a_day_for_a_run_is_let_go_with_its_snapshot(self):
         self.world.route('/repos/o/r/pulls', [self.add_pr(1)])
         self.env.cfg({'accounts': {'agy:personal': 'blocked'}})
-        self.catalog(self.prefetch_task('prs', PRS), catchup_hours=1)
+        self.catalog(self.prefetch_task('prs', PRS))
         self.fire()
         entry = self.env.state()['tasks']['prs']['queue'][0]
         self.assertTrue(os.path.isdir(entry['snap']))
@@ -905,6 +987,500 @@ class PrefetchCommands(TickBase):
                 self.assertNotIn(word, call['argv'])
 
 
+# ---- the Submariner fetchers (prompts 01 to 04) -------------------------------------------------------------------------------
+
+import datetime
+import tarfile
+
+OPEN_REPOS = pf.SUBM_OPEN_REPOS
+SHA1 = '1' * 40
+SHA2 = '2' * 40
+
+
+def ago(hours=0, days=0):
+    when = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=hours, days=days)
+    return when.strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def make_tar(files, extra=(), top='o-r-abc123'):
+    """A gzip tarball: files {name: bytes} under one top folder, plus extra TarInfo objects (name already complete)."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode='w:gz') as tar:
+        for name, data in files.items():
+            info = tarfile.TarInfo('%s/%s' % (top, name))
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        for info in extra:
+            tar.addfile(info)
+    return buf.getvalue()
+
+
+def full_pull(number, head, user='alice', base='devel', updated=None, draft=False, state='open', body='text'):
+    return {'number': number, 'title': 'PR %d' % number, 'user': {'login': user}, 'draft': draft, 'state': state,
+            'created_at': ago(30), 'updated_at': updated or ago(2), 'labels': [{'name': 'lgtm'}],
+            'head': {'sha': head, 'repo': {'full_name': 'alice/fork'}}, 'base': {'ref': base}, 'mergeable_state': 'clean',
+            'additions': 3, 'deletions': 1, 'changed_files': 1, 'body': body, 'requested_reviewers': [{'login': 'bob'}]}
+
+
+class SubmBase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='subm-test-')
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.fake = Fake()
+        self.fake.start()
+        self.addCleanup(self.fake.stop)
+        self.snap = os.path.join(self.tmp, 'snap')
+        self.state = os.path.join(self.tmp, 'state')
+        os.makedirs(self.state)
+        self.env = pf.Env(self.fake.base, os.path.join(self.tmp, 'git'), token='tok-secret', allow_file=True,
+                          scratch_home=self.tmp)
+        self.tarball_n = 0
+
+    def route(self, path, body):
+        self.fake.routes[path] = body
+
+    def run_f(self, name, params=None):
+        shutil.rmtree(self.snap, ignore_errors=True)
+        return pf.run_fetcher(self.env, name, params or {}, self.state, self.snap, 'task1')
+
+    def read(self, *parts):
+        with open(os.path.join(self.snap, *parts)) as handle:
+            return handle.read()
+
+    def readj(self, *parts):
+        return json.loads(self.read(*parts))
+
+    def exists(self, *parts):
+        return os.path.lexists(os.path.join(self.snap, *parts))
+
+    def pr_api(self, repo, number, head, user='alice', base='devel', updated=None, reviews=(), diff=b'diff --git a/f b/f\n+x\n',
+               fail_reviews=False):
+        """The routes one PR needs (list entry not included)."""
+        r = '/repos/%s' % repo
+        self.route('%s/pulls/%d' % (r, number), full_pull(number, head, user, base, updated))
+        self.fake.raw['%s/pulls/%d' % (r, number)] = [('v3.diff', diff)]
+        self.route('%s/pulls/%d/files' % (r, number), [{'filename': 'f', 'status': 'modified', 'additions': 1, 'deletions': 0,
+                                                       'patch': 'SECRET-PATCH'}])
+        self.route('%s/pulls/%d/reviews' % (r, number), list(reviews))
+        if fail_reviews:
+            self.fake.fail['%s/pulls/%d/reviews' % (r, number)] = (500, {}, b'boom')
+        self.route('%s/issues/%d/comments' % (r, number), [{'user': {'login': 'carol'}, 'created_at': ago(1), 'body': 'x' * 5000}])
+        self.route('%s/pulls/%d/commits' % (r, number), [{'sha': head, 'commit': {'message': 'm' * 3000,
+                                                                              'committer': {'date': ago(3)}}}])
+        self.route('%s/commits/%s/check-runs' % (r, head), {'check_runs': [{'name': 'lint', 'status': 'completed',
+                                                                            'conclusion': 'success',
+                                                                            'completed_at': ago(1)}]})
+        self.route('%s/commits/%s/status' % (r, head), {'statuses': [{'context': 'prow', 'state': 'success',
+                                                                      'description': 'ok'}]})
+
+    def threads(self, nodes):
+        self.route('/graphql', {'data': {'repository': {'pullRequest': {'reviewThreads': {'nodes': nodes}}}}})
+
+    def tarball(self, repo, ref, data):
+        """Serve a tarball: the API answers 302 to a download path on the same fake (a test stand-in for codeload)."""
+        self.tarball_n += 1
+        download = '/codeload/%d' % self.tarball_n
+        self.fake.redirects['/repos/%s/tarball/%s' % (repo, ref)] = self.fake.base + download
+        self.fake.blobs[download] = data
+        return download
+
+
+class SubmOpenPrs(SubmBase):
+    def lists(self, **by_repo):
+        for name in OPEN_REPOS:
+            self.route('/repos/submariner-io/%s/pulls' % name, by_repo.get(name.replace('-', '_'), []))
+
+    def standard(self):
+        fresh = full_pull(1, SHA1)
+        stale = full_pull(2, SHA2, updated=ago(30))
+        draft = full_pull(3, '3' * 40, draft=True)
+        bot = full_pull(4, '4' * 40, user='dependabot[bot]')
+        self.lists(submariner=[fresh, stale, draft, bot], lighthouse=[full_pull(5, '5' * 40, base='release-0.20')])
+        self.pr_api('submariner-io/submariner', 1, SHA1, reviews=[
+            {'user': {'login': 'bob'}, 'state': 'COMMENTED', 'commit_id': SHA1, 'submitted_at': ago(2), 'body': 'a' * 3000},
+            {'user': {'login': 'bob'}, 'state': 'APPROVED', 'commit_id': SHA1, 'submitted_at': ago(1), 'body': 'ok'}])
+        self.pr_api('submariner-io/submariner', 4, '4' * 40, user='dependabot[bot]')
+        self.pr_api('submariner-io/lighthouse', 5, '5' * 40, base='release-0.20')
+        self.threads([{'isResolved': True, 'isOutdated': False, 'path': 'f', 'line': 3, 'comments': {'nodes': [
+            {'author': {'login': 'bob'}, 'body': 'nit', 'createdAt': ago(2)}]}}])
+        self.tarball('submariner-io/submariner', 'devel', make_tar({'README.md': b'hello\n', 'pkg/a.go': b'package a\n',
+                                                                    'vendor/x.go': b'v', '.git/config': b'c'}))
+        self.tarball('submariner-io/lighthouse', 'release-0.20', make_tar({'x.txt': b'lh\n'}))
+
+    def test_the_layout_selection_and_per_pr_files(self):
+        self.standard()
+        result = self.run_f('subm-open-prs')
+        self.assertEqual([i.name for i in result.items], ['daily'])
+        self.assertEqual(result.items[0].path, os.path.join(self.snap, 'daily'))
+        base = ('daily',)
+        manifest = self.readj(*base, 'manifest.json')
+        self.assertEqual((manifest['prompt'], manifest['window_hours'], manifest['errors'], manifest['truncated']),
+                         ('01', 24, [], []))
+        self.assertIn('submariner-io/submariner', manifest['repos'])
+        prs = sorted(os.listdir(os.path.join(self.snap, 'daily', 'prs', 'submariner')))
+        self.assertEqual(prs, ['1', '4'])  # not the stale one, not the draft
+        p1 = ('daily', 'prs', 'submariner', '1')
+        meta = self.readj(*p1, 'meta.json')
+        self.assertEqual((meta['author'], meta['base'], meta['head_sha'], meta['head_repo'], meta['review_state']),
+                         ('alice', 'devel', SHA1, 'alice/fork', 'APPROVED'))
+        self.assertEqual(meta['requested_reviewers'], ['bob'])
+        self.assertEqual(meta['files'], [{'filename': 'f', 'status': 'modified', 'additions': 1, 'deletions': 0}])
+        self.assertNotIn('SECRET-PATCH', json.dumps(meta))
+        self.assertEqual(self.read(*p1, 'diff.patch'), 'diff --git a/f b/f\n+x\n')
+        reviews = self.readj(*p1, 'reviews.json')
+        self.assertEqual(len(reviews), 2)
+        self.assertEqual(len(reviews[0]['body']), 1500 + len('...[cut]'))
+        threads = self.readj(*p1, 'threads.json')
+        self.assertEqual(threads['review_threads'][0]['comments'][0]['author'], 'bob')
+        self.assertTrue(threads['review_threads'][0]['resolved'])
+        self.assertEqual(len(threads['issue_comments'][0]['body']), 1500 + len('...[cut]'))
+        checks = self.readj(*p1, 'checks.json')
+        self.assertEqual(checks['check_runs'][0]['conclusion'], 'success')
+        self.assertEqual(checks['statuses'][0]['context'], 'prow')
+        self.assertFalse(self.exists(*p1, 'commits.json'))  # prompt 01 has no commits file
+        # a bot's PR: meta and checks only
+        p4 = ('daily', 'prs', 'submariner', '4')
+        self.assertEqual(sorted(os.listdir(os.path.join(self.snap, *p4))), ['checks.json', 'meta.json'])
+        self.assertEqual(self.readj(*p4, 'meta.json')['review_state'], 'NONE')
+        # the base branch of each kept PR, as text only
+        self.assertEqual(self.read('daily', 'repos', 'submariner', 'devel', 'README.md'), 'hello\n')
+        self.assertTrue(self.exists('daily', 'repos', 'submariner', 'devel', 'pkg', 'a.go'))
+        self.assertFalse(self.exists('daily', 'repos', 'submariner', 'devel', 'vendor'))
+        self.assertFalse(self.exists('daily', 'repos', 'submariner', 'devel', '.git'))
+        self.assertEqual(self.read('daily', 'repos', 'lighthouse', 'release-0.20', 'x.txt'), 'lh\n')
+        self.assertEqual(oct(os.stat(os.path.join(self.snap, 'daily')).st_mode & 0o777), '0o700')
+
+    def test_the_token_goes_to_the_api_and_never_to_the_download(self):
+        self.standard()
+        self.run_f('subm-open-prs')
+        for path, auth in zip(self.fake.seen, self.fake.auth):
+            if path.startswith('/codeload/'):
+                self.assertIsNone(auth, path)
+            else:
+                self.assertEqual(auth, 'Bearer tok-secret', path)
+        self.assertTrue([p for p in self.fake.seen if p.startswith('/codeload/')])
+
+    def test_nothing_changed_is_a_note_and_no_snapshot(self):
+        self.lists()
+        result = self.run_f('subm-open-prs')
+        self.assertEqual(result.items, [])
+        self.assertIn('24 hours', result.note)
+
+    def test_a_diff_over_200_kb_is_cut_at_a_line_and_marked(self):
+        self.standard()
+        big = b''.join(b'+line %06d\n' % n for n in range(30000))
+        self.pr_api('submariner-io/submariner', 1, SHA1, diff=big)
+        self.run_f('subm-open-prs')
+        text = self.read('daily', 'prs', 'submariner', '1', 'diff.patch')
+        self.assertTrue(text.endswith('\n[TRUNCATED at 204800 bytes]\n'))
+        self.assertLessEqual(len(text), 204800 + 40)
+        self.assertTrue(text[:-len('\n[TRUNCATED at 204800 bytes]\n')].endswith('\n'))
+        self.assertTrue(self.readj('daily', 'prs', 'submariner', '1', 'meta.json')['diff_truncated'])
+
+    def test_a_failed_step_is_recorded_and_the_snapshot_goes_on(self):
+        self.standard()
+        self.pr_api('submariner-io/submariner', 1, SHA1, fail_reviews=True)
+        self.run_f('subm-open-prs')
+        manifest = self.readj('daily', 'manifest.json')
+        self.assertEqual([(e['status'], 'reviews' in e['what']) for e in manifest['errors']], [(500, True)])
+        self.assertFalse(self.exists('daily', 'prs', 'submariner', '1', 'reviews.json'))
+        self.assertTrue(self.exists('daily', 'prs', 'submariner', '1', 'meta.json'))
+        self.assertTrue(self.exists('daily', 'prs', 'submariner', '1', 'diff.patch'))
+        self.assertNotIn('boom', json.dumps(manifest))
+
+    def test_a_repository_that_cannot_be_listed_is_an_error_not_a_stop_but_all_failing_is_fetch_failed(self):
+        self.standard()
+        del self.fake.routes['/repos/submariner-io/shipyard/pulls']
+        self.run_f('subm-open-prs')
+        errors = self.readj('daily', 'manifest.json')['errors']
+        self.assertEqual([(e['status'], e['what']) for e in errors], [(404, 'list submariner-io/shipyard')])
+        self.fake.routes.clear()
+        with self.assertRaises(pf.FetchError):
+            self.run_f('subm-open-prs')
+        self.assertFalse(os.path.exists(self.snap))
+
+    def test_a_rate_limit_is_not_recorded_it_makes_the_task_wait(self):
+        self.standard()
+        self.fake.fail['/repos/submariner-io/submariner/pulls/1/reviews'] = (403, {'X-RateLimit-Remaining': '0'}, b'{}')
+        with self.assertRaises(pf.RateLimited):
+            self.run_f('subm-open-prs')
+        self.assertFalse(os.path.exists(self.snap))
+
+    def test_only_25_prs_are_kept_humans_first_and_the_rest_are_noted(self):
+        pulls = [full_pull(100 + n, '%040x' % (n + 1), updated=ago(hours=1 + n * 0.01)) for n in range(23)]
+        pulls += [full_pull(200, 'a' * 40, user='renovate[bot]', updated=ago(0.1))]
+        pulls += [full_pull(300 + n, 'b%039x' % n, updated=ago(hours=3 + n * 0.01)) for n in range(4)]
+        self.lists(submariner=pulls)
+        for p in pulls:
+            self.pr_api('submariner-io/submariner', p['number'], p['head']['sha'])
+        self.threads([])
+        self.tarball('submariner-io/submariner', 'devel', make_tar({'a': b'x'}))
+        self.run_f('subm-open-prs')
+        kept = sorted(int(n) for n in os.listdir(os.path.join(self.snap, 'daily', 'prs', 'submariner')))
+        self.assertEqual(len(kept), 25)
+        self.assertNotIn(200, kept)  # the bot's PR goes last: over the cap
+        notes = self.readj('daily', 'manifest.json')['truncated']
+        self.assertEqual([n['what'] for n in notes], ['submariner-io/submariner#%d' % n for n in (302, 303, 200)])
+        self.assertTrue(all(n['reason'] == 'over the 25-PR cap' for n in notes))
+        self.assertNotIn(302, kept)
+
+    def test_hundred_page_threads_are_trimmed_under_the_400_kb_file_cap(self):
+        self.standard()
+        nodes = [{'isResolved': False, 'isOutdated': False, 'path': 'f', 'line': n,
+                  'comments': {'nodes': [{'author': {'login': 'b'}, 'body': 'z' * 2000, 'createdAt': ago(1)}] * 20}}
+                 for n in range(100)]
+        self.threads(nodes)
+        self.run_f('subm-open-prs')
+        path = os.path.join(self.snap, 'daily', 'prs', 'submariner', '1', 'threads.json')
+        self.assertLessEqual(os.path.getsize(path), 400 * 1024 + 2000)
+        self.assertTrue(any(n['reason'] == 'over the 400 KB file cap' for n in self.readj('daily', 'manifest.json')['truncated']))
+
+
+class SubmTarballs(SubmBase):
+    def snapobj(self):
+        os.makedirs(self.snap)
+        return pf.Snap(self.env, self.snap, '01', 24)
+
+    def extract(self, data, name='t'):
+        snap = self.snapobj()
+        self.tarball('o/r', 'main', data)
+        ok = pf.fetch_tree(snap, 'o/r', 'main', name)
+        return snap, ok
+
+    def test_only_plain_text_files_below_the_top_folder_are_extracted(self):
+        link = tarfile.TarInfo('o-r-abc123/link')
+        link.type, link.linkname = tarfile.SYMTYPE, '/etc/passwd'
+        hard = tarfile.TarInfo('o-r-abc123/hard')
+        hard.type, hard.linkname = tarfile.LNKTYPE, 'README'
+        evil = tarfile.TarInfo('o-r-abc123/../../escape.txt')
+        evil.size = 4
+        absolute = tarfile.TarInfo('/abs.txt')
+        absolute.size = 4
+        fifo = tarfile.TarInfo('o-r-abc123/fifo')
+        fifo.type = tarfile.FIFOTYPE
+        files = {'README': b'ok\n', 'bin': b'\x00\x01\x02' * 100, 'node_modules/x/y.js': b'n', 'a/vendor/z.go': b'z',
+                 'big.txt': b'x' * (2 * 1024 * 1024 + 1), 'ok/deep/file.txt': b'deep\n'}
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode='w:gz') as tar:
+            for name, data in files.items():
+                info = tarfile.TarInfo('o-r-abc123/' + name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+            for info in (link, hard, fifo):
+                tar.addfile(info)
+            for info in (evil, absolute):
+                tar.addfile(info, io.BytesIO(b'evil'))
+        snap, ok = self.extract(buf.getvalue())
+        self.assertTrue(ok)
+        found = sorted(os.path.relpath(os.path.join(b, f), os.path.join(self.snap, 't'))
+                       for b, _d, fs in os.walk(os.path.join(self.snap, 't')) for f in fs)
+        # a member named /abs.txt loses its first part like every top folder and stays inside the target
+        self.assertEqual(found, ['README', 'abs.txt', 'ok/deep/file.txt'])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, 'escape.txt')))
+        self.assertFalse(os.path.exists('/abs.txt'))
+        self.assertEqual([n['reason'] for n in snap.truncated], ['1 files over the size cap were left out'])
+
+    def test_a_catalog_bundle_may_be_up_to_8_mb_but_other_files_only_2_mb(self):
+        big = b'k: v\n' * (1024 * 1024)  # 5 MB
+        snap, ok = self.extract(make_tar({'catalog-4.20/bundles/b.yaml': big, 'catalog-4.20/other/b.yaml': big,
+                                          'catalog-4.20/bundles/sub.txt': big}))
+        self.assertTrue(ok)
+        self.assertTrue(os.path.exists(os.path.join(self.snap, 't', 'catalog-4.20', 'bundles', 'b.yaml')))
+        self.assertFalse(os.path.exists(os.path.join(self.snap, 't', 'catalog-4.20', 'other', 'b.yaml')))
+        self.assertFalse(os.path.exists(os.path.join(self.snap, 't', 'catalog-4.20', 'bundles', 'sub.txt')))
+
+    def test_a_tarball_over_the_cap_is_noted_and_nothing_is_extracted(self):
+        snap = self.snapobj()
+        self.tarball('o/r', 'main', make_tar({'a': b'x' * 5000}))
+        with mock.patch.object(pf, 'MAX_TARBALL', 100):
+            self.assertFalse(pf.fetch_tree(snap, 'o/r', 'main', 't'))
+        self.assertEqual(snap.truncated[0]['reason'], 'over the 100 MB cap')
+        self.assertFalse(os.path.exists(os.path.join(self.snap, 't')))
+
+    def test_a_download_from_another_host_is_refused_and_recorded(self):
+        snap = self.snapobj()
+        self.fake.redirects['/repos/o/r/tarball/main'] = 'https://evil.example/o/r.tar.gz'
+        self.assertFalse(pf.fetch_tree(snap, 'o/r', 'main', 't'))
+        self.assertEqual(snap.errors[0]['msg'], 'a download from another host was refused')
+        self.fake.redirects['/repos/o/r/tarball/main'] = 'http://127.0.0.1:1/x'  # plain http to another port: also refused
+        self.assertFalse(pf.fetch_tree(snap, 'o/r', 'main', 't'))
+        self.assertEqual(len(snap.errors), 2)
+
+    def test_the_download_host_is_never_given_a_token_even_in_production_mode(self):
+        env = pf.Env('https://api.github.com', 'https://github.com', token='tok', allow_file=False)
+        with self.assertRaises(pf.FetchError):
+            pf.download(env, 'http://127.0.0.1:%s/x' % self.fake.base.rsplit(':', 1)[1], io.BytesIO(), 10)
+        with self.assertRaises(pf.FetchError):
+            pf.download(env, 'https://codeload.github.com.evil.example/x', io.BytesIO(), 10)
+
+    def test_a_branch_name_that_is_not_a_branch_is_refused(self):
+        snap = self.snapobj()
+        for ref in ('../x', 'a b', '-rf', 'a..b', ''):
+            self.assertFalse(pf.fetch_tree(snap, 'o/r', ref, 't'), ref)
+        self.assertEqual(len(snap.errors), 5)
+        self.assertEqual(self.fake.seen, [])
+
+    def test_a_broken_tarball_is_a_recorded_error(self):
+        snap, ok = self.extract(b'this is not a gzip file')
+        self.assertFalse(ok)
+        self.assertIn('not readable', snap.errors[0]['msg'])
+
+
+class SubmReleaseHealth(SubmBase):
+    def standard(self):
+        sub = 'submariner-io/submariner'
+        names = ['devel', 'main', 'release-0.16', 'release-0.17', 'release-0.18', 'release-0.19', 'release-0.20', 'notes']
+        self.route('/repos/%s/branches' % sub, [{'name': n} for n in names])
+        for name in pf.SUBM_HEALTH_REPOS:
+            repo = 'submariner-io/' + name
+            if name != 'submariner':
+                self.route('/repos/%s/branches' % repo, [{'name': 'devel'}, {'name': 'release-0.20'}])
+            wanted = ['devel', 'release-0.20', 'release-0.19', 'release-0.18', 'release-0.17'] if name == 'submariner' else \
+                ['devel', 'release-0.20']
+            for branch in wanted:
+                self.route('/repos/%s/branches/%s' % (repo, branch), {'commit': {'sha': SHA1, 'commit': {
+                    'committer': {'date': ago(5)}}}})
+                self.route('/repos/%s/compare/devel...%s' % (repo, branch), {'ahead_by': 2, 'behind_by': 7})
+                self.route('/repos/%s/actions/runs' % repo, {'workflow_runs': [
+                    {'name': 'Tests', 'path': '.github/workflows/test.yml', 'event': 'push', 'status': 'completed',
+                     'conclusion': 'success', 'created_at': ago(hours=n), 'head_sha': SHA1, 'run_number': 100 - n}
+                    for n in range(1, 13)]})
+                if name != 'submariner-charts':
+                    self.fake.raw['/repos/%s/contents/go.mod' % repo] = [('raw', b'module x\n\ngo 1.22\n')]
+                self.route('/repos/%s/pulls' % repo, [full_pull(7, '7' * 40, base='release-0.19'),
+                                                     full_pull(8, '8' * 40, base='devel')])
+                self.fake.closed['/repos/%s/pulls' % repo] = [
+                    dict(full_pull(1, SHA1, base='release-0.20'), merged_at=ago(days=3), merge_commit_sha='9' * 40),
+                    dict(full_pull(3, '3' * 40, base='release-0.20'), merged_at=None, updated_at=ago(days=5)),
+                    dict(full_pull(2, SHA2, base='release-0.20'), merged_at=ago(days=20), updated_at=ago(days=20))]
+            self.route('/repos/%s/actions/workflows/dependent-issues.yml/runs' % repo, {'workflow_runs': [
+                {'created_at': ago(2)}]})
+            self.route('/repos/%s/tags' % repo, [{'name': 'v0.20.1', 'commit': {'sha': SHA2}}])
+            self.pr_api(repo, 7, '7' * 40, base='release-0.19')
+        self.route('/repos/submariner-io/releases/tags', [{'name': 'v0.20.0', 'commit': {'sha': SHA1}}])
+        self.route('/repos/submariner-io/releases', {'default_branch': 'devel'})
+        self.tarball('submariner-io/releases', 'devel', make_tar({'releases/v0.20.yaml': b'version: v0.20\n'}))
+
+    def test_branches_runs_merges_tags_and_the_releases_checkout(self):
+        self.standard()
+        result = self.run_f('subm-release-health')
+        self.assertEqual([i.name for i in result.items], ['health'])
+        manifest = self.readj('health', 'manifest.json')
+        self.assertEqual(manifest['active_branches'], ['release-0.20', 'release-0.19', 'release-0.18', 'release-0.17', 'devel'])
+        self.assertEqual((manifest['prompt'], manifest['errors']), ('02', []))
+        branches = self.readj('health', 'branches.json')['repos']
+        sub = branches['submariner']
+        self.assertEqual(sorted(sub['branches']), ['devel', 'release-0.17', 'release-0.18', 'release-0.19', 'release-0.20'])
+        self.assertEqual((sub['branches']['release-0.20']['ahead_by'], sub['branches']['release-0.20']['behind_by']), (2, 7))
+        self.assertEqual((sub['branches']['devel']['ahead_by'], sub['branches']['devel']['behind_by']), (0, 0))
+        self.assertEqual(len(sub['branches']['devel']['workflow_runs']), 10)  # the 10 newest of 12
+        self.assertEqual(sub['branches']['devel']['workflow_runs'][0]['run_number'], 99)
+        self.assertEqual(sorted(branches['lighthouse']['branches']), ['devel', 'release-0.20'])  # only what exists there
+        self.assertTrue(sub['dependent_issues_last_success'])
+        self.assertEqual(self.read('health', 'gomod', 'submariner', 'release-0.20', 'go.mod'), 'module x\n\ngo 1.22\n')
+        self.assertFalse(self.exists('health', 'gomod', 'submariner-charts'))  # no go.mod there: not an error
+        merged = self.readj('health', 'merged', 'submariner.json')
+        self.assertTrue(merged and all(m['number'] == 1 for m in merged))  # not the 20-day-old one, not the unmerged
+        self.assertEqual(merged[0]['merge_commit_sha'], '9' * 40)
+        self.assertEqual(self.readj('health', 'tags.json')['releases'], [{'name': 'v0.20.0', 'sha': SHA1}])
+        self.assertEqual(self.readj('health', 'tags.json')['lighthouse'], [{'name': 'v0.20.1', 'sha': SHA2}])
+        self.assertEqual(self.read('health', 'releases', 'releases', 'v0.20.yaml'), 'version: v0.20\n')
+        # the open backport PR (base release-0.19) has meta and checks only; the devel one has nothing
+        pr = os.path.join(self.snap, 'health', 'prs', 'submariner', '7')
+        self.assertEqual(sorted(os.listdir(pr)), ['checks.json', 'meta.json'])
+        self.assertFalse(self.exists('health', 'prs', 'submariner', '8'))
+
+    def test_the_list_of_release_branches_failing_is_fetch_failed(self):
+        with self.assertRaises(pf.FetchError):
+            self.run_f('subm-release-health')
+
+    def test_one_missing_branch_or_repository_is_recorded_and_the_rest_is_written(self):
+        self.standard()
+        del self.fake.routes['/repos/submariner-io/lighthouse/branches']
+        self.run_f('subm-release-health')
+        manifest = self.readj('health', 'manifest.json')
+        self.assertEqual([(e['status'], e['what']) for e in manifest['errors']], [(404, 'branches submariner-io/lighthouse')])
+        self.assertTrue(self.exists('health', 'branches.json'))
+
+
+class SubmReleaseMgmtAndFbc(SubmBase):
+    def test_release_management_prs_and_the_main_checkout(self):
+        pulls = [full_pull(10, SHA1), full_pull(11, SHA2, user='dependabot[bot]', updated=ago(1)),
+                 full_pull(12, '3' * 40, updated=ago(60))]
+        self.route('/repos/stolostron/submariner-release-management/pulls', pulls)
+        for p in pulls:
+            self.pr_api('stolostron/submariner-release-management', p['number'], p['head']['sha'], user=p['user']['login'],
+                        base='main')
+        self.threads([])
+        self.tarball('stolostron/submariner-release-management', 'main', make_tar({'releases/stage.yaml': b's\n',
+                                                                                    'scripts/x.sh': b'#!/bin/sh\n'}))
+        result = self.run_f('subm-release-mgmt')
+        self.assertEqual([i.name for i in result.items], ['srm'])
+        self.assertEqual(self.read('srm', 'srm', 'releases', 'stage.yaml'), 's\n')
+        self.assertEqual(self.read('srm', 'srm', 'scripts', 'x.sh'), '#!/bin/sh\n')
+        self.assertEqual(sorted(os.listdir(os.path.join(self.snap, 'srm', 'prs', 'srm'))), ['10', '11'])  # 12 is 60 h old
+        self.assertEqual(sorted(os.listdir(os.path.join(self.snap, 'srm', 'prs', 'srm', '10'))),
+                         ['checks.json', 'commits.json', 'diff.patch', 'meta.json', 'reviews.json', 'threads.json'])
+        self.assertEqual(len(self.readj('srm', 'prs', 'srm', '10', 'commits.json')[0]['message']), 2000 + len('...[cut]'))
+        self.assertEqual(self.readj('srm', 'manifest.json')['window_hours'], 48)
+
+    def test_no_release_management_pr_in_48_hours_is_nothing_to_do(self):
+        self.route('/repos/stolostron/submariner-release-management/pulls', [full_pull(12, '3' * 40, updated=ago(60))])
+        result = self.run_f('subm-release-mgmt')
+        self.assertEqual(result.items, [])
+        self.assertIn('48 hours', result.note)
+
+    def fbc(self, fbc_pulls=(), addon_pulls=()):
+        self.route('/repos/stolostron/submariner-operator-fbc/pulls', list(fbc_pulls))
+        self.route('/repos/stolostron/submariner-addon/pulls', list(addon_pulls))
+        for repo, pulls in (('stolostron/submariner-operator-fbc', fbc_pulls), ('stolostron/submariner-addon', addon_pulls)):
+            self.route('/repos/' + repo, {'default_branch': 'main'})
+            self.tarball(repo, 'main', make_tar({'file.yaml': b'a: 1\n', 'vendor/skip.go': b'x'}))
+            for p in pulls:
+                self.pr_api(repo, p['number'], p['head']['sha'], base='main')
+        self.route('/repos/submariner-io/releases', {'default_branch': 'devel'})
+        self.tarball('submariner-io/releases', 'devel', make_tar({'r.yaml': b'r\n'}))
+        self.threads([])
+
+    def test_the_weekly_snapshot_is_made_even_with_no_pr(self):
+        self.fbc()
+        result = self.run_f('subm-fbc-addon', {'trigger': 'weekly'})
+        self.assertEqual([i.name for i in result.items], ['fbc-addon'])
+        manifest = self.readj('fbc-addon', 'manifest.json')
+        self.assertEqual((manifest['trigger'], manifest['prompt']), ('weekly', '04'))
+        for tree in ('fbc', 'addon'):
+            self.assertEqual(self.read('fbc-addon', tree, 'file.yaml'), 'a: 1\n')
+            self.assertFalse(self.exists('fbc-addon', tree, 'vendor'))
+        self.assertEqual(self.read('fbc-addon', 'releases', 'r.yaml'), 'r\n')
+
+    def test_the_default_is_weekly_and_pr_changed_needs_a_recent_pr(self):
+        self.fbc()
+        self.assertEqual(self.run_f('subm-fbc-addon').items[0].name, 'fbc-addon')
+        result = self.run_f('subm-fbc-addon', {'trigger': 'pr-changed'})
+        self.assertEqual(result.items, [])
+        self.assertIn('48 hours', result.note)
+        self.fbc(addon_pulls=[full_pull(5, SHA1)])
+        result = self.run_f('subm-fbc-addon', {'trigger': 'pr-changed'})
+        self.assertEqual([i.name for i in result.items], ['fbc-addon'])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.snap, 'fbc-addon', 'prs', 'addon'))), ['5'])
+        self.assertIn('commits.json', os.listdir(os.path.join(self.snap, 'fbc-addon', 'prs', 'addon', '5')))
+
+    def test_at_most_ten_prs_per_repository(self):
+        pulls = [full_pull(40 + n, '%040x' % (n + 1), updated=ago(hours=1 + n * 0.01)) for n in range(12)]
+        self.fbc(addon_pulls=pulls)
+        self.run_f('subm-fbc-addon')
+        self.assertEqual(len(os.listdir(os.path.join(self.snap, 'fbc-addon', 'prs', 'addon'))), 10)
+        notes = self.readj('fbc-addon', 'manifest.json')['truncated']
+        self.assertEqual([n['reason'] for n in notes], ['over the 10-PR cap'] * 2)
+
+    def test_the_trigger_parameter_is_checked(self):
+        self.assertIsNone(pf.params_error('subm-fbc-addon', {'fetcher': 'subm-fbc-addon', 'trigger': 'weekly'}))
+        self.assertIn('must be one of', pf.params_error('subm-fbc-addon', {'fetcher': 'subm-fbc-addon', 'trigger': 'daily'}))
+        self.assertIn('unknown prefetch key', pf.params_error('subm-open-prs', {'fetcher': 'subm-open-prs', 'repo': 'o/r'}))
+        for name in ('subm-open-prs', 'subm-release-health', 'subm-release-mgmt'):
+            self.assertIsNone(pf.params_error(name, {'fetcher': name}))
+
+
 class PrefetchSource(unittest.TestCase):
     def test_the_module_names_no_account_or_agent_and_starts_only_git(self):
         text = MODULE.read_text()
@@ -918,11 +1494,11 @@ class PrefetchSource(unittest.TestCase):
     def test_the_only_hosts_in_the_module_are_github(self):
         text = MODULE.read_text()
         hosts = set(re.findall(r'https?://([A-Za-z0-9.-]*[A-Za-z0-9])', text))
-        self.assertLessEqual(hosts, {'api.github.com', 'github.com'})
+        self.assertLessEqual(hosts, {'api.github.com', 'github.com', 'codeload.github.com'})
 
     def test_the_token_is_used_in_one_place_and_never_in_a_child_process(self):
         text = MODULE.read_text()
-        self.assertEqual(len(re.findall(r'env\.token', text)), 2)  # the check and the header, both in api_get
+        self.assertEqual(len(re.findall(r'env\.token', text)), 2)  # the check and the header, both in api_request
         self.assertEqual(len(re.findall(r'Authorization', text)), 1)
         self.assertNotIn('GH_TOKEN', text)
         self.assertNotIn('GITHUB_TOKEN', text)

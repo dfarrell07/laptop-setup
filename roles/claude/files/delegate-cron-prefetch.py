@@ -10,10 +10,13 @@ import os
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 
 REPO_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z')
 BRANCH_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,99}\Z')
@@ -35,7 +38,9 @@ MAX_NAMED_EXTRA = 10
 
 
 class FetchError(Exception):
-    """A fetch that failed for a reason worth a `fetch-failed` outcome. Never carries response bodies."""
+    """A fetch that failed for a reason worth a `fetch-failed` outcome. Never carries response bodies.
+    status: the HTTP code, 'timeout', or None."""
+    status = None
 
 
 class RateLimited(FetchError):
@@ -82,27 +87,49 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
-def api_get(env, path, accept='application/vnd.github+json', want='json'):
-    """GET api_base+path. -> (parsed JSON or bytes, headers). The token goes only to api_base."""
+def api_request(env, path, accept, body=None):
+    """The request for api_base+path. The token goes only to api_base."""
     url = path if path.startswith(env.api_base + '/') else env.api_base + path
     if not url.startswith(env.api_base + '/'):
         raise FetchError('refusing a request outside the API host')
     headers = {'Accept': accept, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'delegate-cron'}
     if env.token:
         headers['Authorization'] = 'Bearer ' + env.token
-    request = urllib.request.Request(url, headers=headers)
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode('utf-8')
+        headers['Content-Type'] = 'application/json'
     env.requests += 1
+    return url, urllib.request.Request(url, data=data, headers=headers)
+
+
+def http_error(exc, url, head):
+    """RateLimited, or a FetchError that carries the status code."""
+    if exc.code == 429 or (exc.code == 403 and (head.get('x-ratelimit-remaining') == '0' or 'retry-after' in head)):
+        return RateLimited('rate limited')
+    err = FetchError('HTTP %d for %s' % (exc.code, urllib.parse.urlsplit(url).path[:80]))
+    err.status = exc.code
+    return err
+
+
+def transport_error(exc):
+    err = FetchError('request failed (%s)' % type(exc).__name__)
+    if 'timed out' in str(exc):
+        err.status = 'timeout'
+    return err
+
+
+def api_get(env, path, accept='application/vnd.github+json', want='json', body=None):
+    """GET api_base+path (POST of a JSON body when body is given). -> (parsed JSON or bytes, headers)."""
+    url, request = api_request(env, path, accept, body)
     try:
         with _OPENER.open(request, timeout=HTTP_TIMEOUT) as response:
             body = response.read(MAX_JSON + 1)
             head = dict((k.lower(), v) for k, v in response.headers.items())
     except urllib.error.HTTPError as exc:
-        head = dict((k.lower(), v) for k, v in exc.headers.items())
-        if exc.code == 429 or (exc.code == 403 and (head.get('x-ratelimit-remaining') == '0' or 'retry-after' in head)):
-            raise RateLimited('rate limited')
-        raise FetchError('HTTP %d for %s' % (exc.code, urllib.parse.urlsplit(url).path[:80]))
+        raise http_error(exc, url, dict((k.lower(), v) for k, v in exc.headers.items()))
     except (urllib.error.URLError, OSError, ValueError) as exc:
-        raise FetchError('request failed (%s)' % type(exc).__name__)
+        raise transport_error(exc)
     if len(body) > MAX_JSON:
         raise FetchError('response over %d bytes' % MAX_JSON)
     if want == 'bytes':
@@ -113,8 +140,9 @@ def api_get(env, path, accept='application/vnd.github+json', want='json'):
         raise FetchError('malformed JSON from %s' % urllib.parse.urlsplit(url).path[:80])
 
 
-def api_pages(env, path, limit=None):
-    """All items of a paginated list endpoint, following Link rel=next on the API host only."""
+def api_pages(env, path, limit=None, stop=None):
+    """All items of a paginated list endpoint, following Link rel=next on the API host only. stop(page) -> True ends the
+    paging after that page (a list sorted by time can stop once it is past the window)."""
     out = []
     url = path + ('&' if '?' in path else '?') + 'per_page=100'
     for _page in range(MAX_PAGES):
@@ -124,6 +152,8 @@ def api_pages(env, path, limit=None):
         out.extend(data)
         if limit and len(out) >= limit:
             return out[:limit]
+        if stop and stop(data):
+            return out
         match = re.search(r'<([^>]+)>;\s*rel="next"', head.get('link', ''))
         if not match:
             return out
@@ -135,9 +165,10 @@ def api_pages(env, path, limit=None):
 
 # ---- git ----------------------------------------------------------------------------------------------------------------
 
-def git(env, args, cwd=None, timeout=GIT_TIMEOUT, check=True, want_out=False):
-    """git with no user or system config, no hooks, no prompts, no submodules; only https (and file in tests)."""
-    allowed = 'always' if env.allow_file else 'never'
+def git(env, args, cwd=None, timeout=GIT_TIMEOUT, check=True, want_out=False, local=False):
+    """git with no user or system config, no hooks, no prompts, no submodules; only https for a remote. local=True: the
+    command reads our own mirror folder, so the file transport is allowed for it (and for every command in tests)."""
+    allowed = 'always' if (env.allow_file or local) else 'never'
     argv = ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
             '-c', 'protocol.file.allow=' + allowed, '-c', 'submodule.recurse=false', '-c', 'core.fsmonitor=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false',
             '-c', 'uploadpack.packObjectsHook=', '-c', 'advice.detachedHead=false'] + list(args)
@@ -194,7 +225,7 @@ def dir_size(path):
 def make_repo(env, mirror, dest, remote_url, checkout):
     """A full --no-hardlinks clone of the mirror at dest (the run's sandbox cannot read hardlinked objects), origin set to
     the GitHub URL, `checkout` (a branch name in the mirror) checked out as origin/<it>."""
-    git(env, ['clone', '-q', '--no-hardlinks', '--no-checkout', '--no-tags', mirror, dest])
+    git(env, ['clone', '-q', '--no-hardlinks', '--no-checkout', '--no-tags', mirror, dest], local=True)
     git(env, ['remote', 'set-url', 'origin', remote_url], cwd=dest)
     git(env, ['checkout', '-q', '-B', checkout, 'origin/' + checkout], cwd=dest)
     if dir_size(dest) > MAX_REPO_BYTES:
@@ -316,8 +347,11 @@ FETCHERS = {
     'github-open-prs': {'repo': 'repo', 'author_active_days': 'int', 'skip_labels': 'labels', 'skip_drafts': 'bool',
                         'max_items_per_day': 'int', 'named_extra': 'extra', 'ours_author': 'login'},
     'github-readiness': {'repo': 'repo'},
+    'subm-open-prs': {}, 'subm-release-health': {}, 'subm-release-mgmt': {}, 'subm-fbc-addon': {'trigger': 'choice'},
 }
-REQUIRED = {'git-main-since': ('repo',), 'github-open-prs': ('repo',), 'github-readiness': ('repo',)}
+REQUIRED = {'git-main-since': ('repo',), 'github-open-prs': ('repo',), 'github-readiness': ('repo',), 'subm-open-prs': (),
+            'subm-release-health': (), 'subm-release-mgmt': (), 'subm-fbc-addon': ()}
+CHOICES = {'trigger': ('weekly', 'pr-changed')}
 INT_RANGE = {'depth': (1, 100000), 'author_active_days': (1, 3650), 'max_items_per_day': (1, 20)}
 
 
@@ -356,6 +390,8 @@ def params_error(name, params):
             return '%s must be a list of up to %d OWNER/REPO#N items' % (key, MAX_NAMED_EXTRA)
         if kind == 'login' and not (isinstance(value, str) and LOGIN_RE.match(value)):
             return '%s is not a GitHub login' % key
+        if kind == 'choice' and value not in CHOICES[key]:
+            return '%s must be one of %s' % (key, ', '.join(CHOICES[key]))
     return None
 
 
@@ -505,13 +541,14 @@ def fetch_github_open_prs(env, params, state_dir, snap_root, task):
                   '+refs/heads/%s:refs/heads/%s' % (base_branch, base_branch)], cwd=mirror)
         make_repo(env, mirror, os.path.join(snap, 'repo'), '%s/%s.git' % (env.git_base, repo), base_branch)
         repo_dir = os.path.join(snap, 'repo')
-        git(env, ['fetch', '-q', '--no-tags', mirror, '+refs/pull/%d/head:refs/heads/pr/%d' % (number, number)], cwd=repo_dir)
+        git(env, ['fetch', '-q', '--no-tags', mirror, '+refs/pull/%d/head:refs/heads/pr/%d' % (number, number)], cwd=repo_dir,
+                local=True)
         prev = old.get('reviewed_head') or ''
         if not (SHA_RE.match(prev) and git(env, ['cat-file', '-e', prev + '^{commit}'], cwd=repo_dir, check=False) == 0):
             ref = git(env, ['cat-file', '-e', 'refs/delegate-cron/%s/%d^{commit}' % (task, number)], cwd=mirror, check=False)
             if SHA_RE.match(prev) and ref == 0:
                 git(env, ['fetch', '-q', '--no-tags', mirror, '+refs/delegate-cron/%s/%d:refs/heads/prev/%d' % (task, number, number)],
-                    cwd=repo_dir, check=False)
+                    cwd=repo_dir, check=False, local=True)
             if not (SHA_RE.match(prev) and git(env, ['cat-file', '-e', prev + '^{commit}'], cwd=repo_dir, check=False) == 0):
                 prev = ''
         write_file(os.path.join(snap, 'prev-head.txt'), prev + '\n' if prev else '')
@@ -575,7 +612,8 @@ def fetch_github_readiness(env, params, state_dir, snap_root, task):
         write_file(os.path.join(snap, 'comments', '%d.jsonl' % number), text)
         head = (pull.get('head') or {}).get('sha')
         if not pull.get('draft'):
-            git(env, ['fetch', '-q', '--no-tags', mirror, '+refs/pull/%d/head:refs/heads/pr/%d' % (number, number)], cwd=repo_dir)
+            git(env, ['fetch', '-q', '--no-tags', mirror, '+refs/pull/%d/head:refs/heads/pr/%d' % (number, number)], cwd=repo_dir,
+                local=True)
         listing.append({'number': number, 'title': pull.get('title'), 'author': {'login': (pull.get('user') or {}).get('login')},
                         'isDraft': bool(pull.get('draft')), 'labels': [{'name': l.get('name')} for l in pull.get('labels') or []],
                         'headRefOid': head, 'baseRefName': (pull.get('base') or {}).get('ref'),
@@ -589,8 +627,558 @@ def fetch_github_readiness(env, params, state_dir, snap_root, task):
     return Result([Item('weekly', snap)])
 
 
+# ---- Submariner snapshots (the four prompts of ~/tmp/t/cron-prompts/subm/SPEC.md) ----------------------------------------
+# One item per task, a time window measured from the fetcher's own start. A failed request is recorded in manifest.json
+# errors[] and the snapshot goes on; a rate limit is not recorded: the task waits and fetches again.
+
+SUBM_ORG = 'submariner-io'
+SUBM_OPEN_REPOS = ('submariner', 'submariner-operator', 'lighthouse', 'shipyard', 'admiral', 'subctl', 'cloud-prepare',
+                   'submariner-charts', 'submariner-bot', 'releases', 'enhancements', 'submariner-diagnostics')
+SUBM_HEALTH_REPOS = ('submariner', 'submariner-operator', 'lighthouse', 'shipyard', 'admiral', 'subctl', 'cloud-prepare',
+                     'submariner-charts')
+SRM_REPO = 'stolostron/submariner-release-management'
+FBC_REPO = 'stolostron/submariner-operator-fbc'
+ADDON_REPO = 'stolostron/submariner-addon'
+RELEASES_REPO = 'submariner-io/releases'
+BOT_AUTHORS = frozenset(['dependabot[bot]', 'renovate[bot]', 'submariner-bot'])
+RELEASE_BRANCH_RE = re.compile(r'release-0\.([0-9]{1,4})\Z')
+BUNDLE_FILE_RE = re.compile(r'catalog-[^/]+/bundles/[^/]+\.yaml\Z')
+CODELOAD = 'https://codeload.github.com/'
+SKIP_DIRS = frozenset(['vendor', '.git', 'node_modules'])
+TEXT_CAP = 4000
+REVIEW_CAP = 1500
+COMMIT_CAP = 2000
+MAX_SUBM_DIFF = 204800
+MAX_PR_FILES = 300
+MAX_PR_JSON = 400 * 1024
+MAX_TARBALL = 100 * 1024 * 1024
+MAX_SNAP = 800 * 1024 * 1024
+MAX_TREE_FILE = 2 * 1024 * 1024
+MAX_BUNDLE_FILE = 8 * 1024 * 1024
+MAX_TREE_FILES = 100000
+MAX_UNPACKED = 2 * 1024 * 1024 * 1024
+DOWNLOAD_SECONDS = 600
+MAX_NOTES = 40
+
+THREADS_QUERY = ('query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){'
+                 'reviewThreads(first:100){nodes{isResolved isOutdated path line comments(first:20){nodes{'
+                 'author{login} body createdAt}}}}}}}')
+
+
+def cut(text, limit):
+    text = text if isinstance(text, str) else ''
+    return text if len(text) <= limit else text[:limit] + '...[cut]'
+
+
+def fail(message):
+    raise FetchError(message)
+
+
+def get_data(env, path, accept='application/vnd.github+json'):
+    return api_get(env, path, accept)[0]
+
+
+class Snap(object):
+    """One snapshot folder, its manifest's errors[] and truncated[] lists and its byte count."""
+
+    def __init__(self, env, root, prompt, window_hours):
+        self.env = env
+        self.root = root
+        self.prompt = prompt
+        self.window_hours = window_hours
+        self.now = utcnow()
+        self.since = self.now - datetime.timedelta(hours=window_hours)
+        self.errors = []
+        self.truncated = []
+        self.repos = []
+        self.bytes = 0
+
+    def step(self, what, func, *args, **kwargs):
+        """func(*args), or None after recording the failure. quiet404=True: a missing thing is not an error."""
+        quiet404 = kwargs.pop('quiet404', False)
+        try:
+            return func(*args, **kwargs)
+        except RateLimited:
+            raise
+        except FetchError as exc:
+            if not (quiet404 and exc.status == 404):
+                if len(self.errors) < 200:
+                    self.errors.append({'what': what[:120], 'status': exc.status or 'error', 'msg': str(exc)[:100]})
+            return None
+
+    def note(self, what, reason):
+        if len(self.truncated) < MAX_NOTES:
+            self.truncated.append({'what': what[:120], 'reason': reason})
+
+    def put(self, rel, data):
+        if isinstance(data, str):
+            data = data.encode('utf-8')
+        if self.bytes + len(data) > MAX_SNAP:
+            self.note(rel, 'over the 800 MB snapshot cap')
+            return False
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        write_file(path, data)
+        self.bytes += len(data)
+        return True
+
+    def put_json(self, rel, obj):
+        return self.put(rel, json.dumps(obj, indent=1, sort_keys=True) + '\n')
+
+    def finish(self, extra=None):
+        manifest = {'generated_at': iso(self.now), 'prompt': self.prompt, 'window_start': iso(self.since),
+                    'window_hours': self.window_hours, 'repos': sorted(set(self.repos)), 'truncated': self.truncated,
+                    'errors': self.errors}
+        manifest.update(extra or {})
+        self.put_json('manifest.json', manifest)
+
+
+# ---- pull requests ---------------------------------------------------------------------------------------------------------
+
+def list_open_prs(env, repo, since=None):
+    """Open, non-draft PRs of repo, newest update first; with since, only those updated at or after it."""
+    stop = None
+    cutoff = iso(since) if since else None
+    if cutoff:
+        def stop(page):
+            return bool(page) and isinstance(page[-1], dict) and (page[-1].get('updated_at') or '') < cutoff
+    pulls = api_pages(env, '/repos/%s/pulls?state=open&sort=updated&direction=desc' % repo, stop=stop)
+    return [p for p in pulls if isinstance(p, dict) and type(p.get('number')) is int and not p.get('draft')
+            and (cutoff is None or (p.get('updated_at') or '') >= cutoff)]
+
+
+def pr_author(pull):
+    return (pull.get('user') or {}).get('login') or ''
+
+
+def order_prs(pulls, bots_last=True):
+    """pulls = [(name, pull)], newest first, human authors before bots."""
+    pulls = sorted(pulls, key=lambda c: c[1].get('updated_at') or '', reverse=True)
+    if bots_last:
+        pulls.sort(key=lambda c: pr_author(c[1]) in BOT_AUTHORS)
+    return pulls
+
+
+def review_state(reviews):
+    return review_decision(reviews) or 'NONE'
+
+
+def fetch_threads(env, repo, number):
+    owner, name = repo.split('/')
+    reply = api_get(env, '/graphql', 'application/json',
+                    body={'query': THREADS_QUERY, 'variables': {'o': owner, 'n': name, 'p': number}})[0]
+    try:
+        nodes = reply['data']['repository']['pullRequest']['reviewThreads']['nodes']
+    except (KeyError, TypeError):
+        raise FetchError('GraphQL gave no review threads')
+    out = []
+    for node in nodes if isinstance(nodes, list) else []:
+        comments = ((node or {}).get('comments') or {}).get('nodes') or []
+        out.append({'resolved': bool(node.get('isResolved')), 'outdated': bool(node.get('isOutdated')),
+                    'path': node.get('path'), 'line': node.get('line'),
+                    'comments': [{'author': ((c or {}).get('author') or {}).get('login'), 'created_at': (c or {}).get('createdAt'),
+                                  'body': cut((c or {}).get('body'), REVIEW_CAP)} for c in comments]})
+    return out
+
+
+def write_pr(snap, repo, dirname, pull, with_commits=False, light=False):
+    """prs/<dirname>/<n>/: meta.json, checks.json and, unless light (or a bot's PR), diff, reviews and threads."""
+    env, number = snap.env, pull['number']
+    what = '%s#%d' % (repo, number)
+    base = 'prs/%s/%d/' % (dirname, number)
+    full = snap.step(what, get_data, env, '/repos/%s/pulls/%d' % (repo, number))
+    if not isinstance(full, dict):
+        return False
+    head_sha = (full.get('head') or {}).get('sha') or ''
+    if not SHA_RE.match(head_sha):
+        snap.step(what, fail, 'no head commit')
+        return False
+    light = light or pr_author(full) in BOT_AUTHORS
+    reviews, diff_cut, files = [], False, None
+    if not light:
+        got = snap.step(what + ' reviews', api_pages, env, '/repos/%s/pulls/%d/reviews' % (repo, number))
+        if got is not None:
+            reviews = [{'user': (r.get('user') or {}).get('login'), 'state': r.get('state'), 'commit_id': r.get('commit_id'),
+                        'submitted_at': r.get('submitted_at'), 'body': cut(r.get('body'), REVIEW_CAP)}
+                       for r in got if isinstance(r, dict)]
+            snap.put_json(base + 'reviews.json', reviews)
+            reviews_raw = got
+        else:
+            reviews_raw = []
+        diff = snap.step(what + ' diff', lambda: api_get(env, '/repos/%s/pulls/%d' % (repo, number),
+                                                          'application/vnd.github.v3.diff', 'bytes')[0])
+        if diff is not None:
+            if len(diff) > MAX_SUBM_DIFF:
+                piece = diff[:MAX_SUBM_DIFF]
+                piece = piece[:piece.rfind(b'\n') + 1] if b'\n' in piece else piece
+                diff, diff_cut = piece + b'\n[TRUNCATED at 204800 bytes]\n', True
+            snap.put(base + 'diff.patch', diff)
+        got = snap.step(what + ' files', api_pages, env, '/repos/%s/pulls/%d/files' % (repo, number), MAX_PR_FILES)
+        if got is not None:
+            files = [{'filename': f.get('filename'), 'status': f.get('status'), 'additions': f.get('additions'),
+                      'deletions': f.get('deletions')} for f in got if isinstance(f, dict)][:MAX_PR_FILES]
+        threads = snap.step(what + ' threads', fetch_threads, env, repo, number)
+        comments = snap.step(what + ' comments', api_pages, env, '/repos/%s/issues/%d/comments' % (repo, number), 50)
+        if threads is not None or comments is not None:
+            issue = [{'author': (c.get('user') or {}).get('login'), 'created_at': c.get('created_at'),
+                      'body': cut(c.get('body'), REVIEW_CAP)} for c in comments or [] if isinstance(c, dict)]
+            threads = threads or []
+            while threads and len(json.dumps({'review_threads': threads, 'issue_comments': issue})) > MAX_PR_JSON:
+                threads.pop()
+                snap.note(what + ' threads', 'over the 400 KB file cap')
+            snap.put_json(base + 'threads.json', {'review_threads': threads, 'issue_comments': issue})
+    else:
+        reviews_raw = []
+    meta = {'number': number, 'title': full.get('title'), 'author': pr_author(full), 'base': (full.get('base') or {}).get('ref'),
+            'head_sha': head_sha, 'head_repo': ((full.get('head') or {}).get('repo') or {}).get('full_name'),
+            'draft': bool(full.get('draft')), 'state': full.get('state'), 'created_at': full.get('created_at'),
+            'updated_at': full.get('updated_at'), 'labels': [l.get('name') for l in full.get('labels') or [] if isinstance(l, dict)],
+            'mergeable_state': full.get('mergeable_state'), 'additions': full.get('additions'),
+            'deletions': full.get('deletions'), 'changed_files': full.get('changed_files'), 'body': cut(full.get('body'), TEXT_CAP),
+            'requested_reviewers': [r.get('login') for r in full.get('requested_reviewers') or [] if isinstance(r, dict)],
+            'diff_truncated': diff_cut, 'review_state': review_state(reviews_raw)}
+    if files is not None:
+        meta['files'] = files
+    snap.put_json(base + 'meta.json', meta)
+    runs = snap.step(what + ' check runs', get_data, env, '/repos/%s/commits/%s/check-runs?per_page=100' % (repo, head_sha))
+    status = snap.step(what + ' statuses', get_data, env, '/repos/%s/commits/%s/status' % (repo, head_sha))
+    if runs is not None or status is not None:
+        snap.put_json(base + 'checks.json', {
+            'check_runs': [{'name': r.get('name'), 'status': r.get('status'), 'conclusion': r.get('conclusion'),
+                            'completed_at': r.get('completed_at')}
+                           for r in (runs or {}).get('check_runs') or [] if isinstance(r, dict)],
+            'statuses': [{'context': s.get('context'), 'state': s.get('state'), 'description': cut(s.get('description'), 300)}
+                         for s in (status or {}).get('statuses') or [] if isinstance(s, dict)]})
+    if with_commits and not light:
+        got = snap.step(what + ' commits', api_pages, env, '/repos/%s/pulls/%d/commits' % (repo, number), 100)
+        if got is not None:
+            snap.put_json(base + 'commits.json', [
+                {'sha': c.get('sha'), 'message': cut(((c.get('commit') or {}).get('message')), COMMIT_CAP),
+                 'date': (((c.get('commit') or {}).get('committer')) or {}).get('date')} for c in got if isinstance(c, dict)])
+    return True
+
+
+# ---- checkouts: the tarball of one branch, extracted as plain text files ----------------------------------------------------
+
+def api_location(env, path):
+    """Where the API redirects path to (the token is sent to the API host only, never to the download host)."""
+    url, request = api_request(env, path, 'application/vnd.github+json')
+    try:
+        with _OPENER.open(request, timeout=HTTP_TIMEOUT):
+            raise FetchError('the tarball call gave no redirect')
+    except urllib.error.HTTPError as exc:
+        head = dict((k.lower(), v) for k, v in exc.headers.items())
+        exc.close()
+        if exc.code in (301, 302, 303, 307, 308) and head.get('location'):
+            return head['location']
+        raise http_error(exc, url, head)
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise transport_error(exc)
+
+
+def download(env, url, out, limit):
+    """Stream url into the file out, with no credentials. False when it is over limit bytes."""
+    if not (url.startswith(CODELOAD) or (env.allow_file and url.startswith(env.api_base + '/'))):
+        raise FetchError('a download from another host was refused')
+    request = urllib.request.Request(url, headers={'User-Agent': 'delegate-cron'})
+    deadline = time.monotonic() + DOWNLOAD_SECONDS
+    total = 0
+    try:
+        with _OPENER.open(request, timeout=HTTP_TIMEOUT) as response:
+            while True:
+                chunk = response.read(65536)
+                if not chunk:
+                    return True
+                total += len(chunk)
+                if total > limit:
+                    return False
+                if time.monotonic() > deadline:
+                    raise FetchError('the download took over %d seconds' % DOWNLOAD_SECONDS)
+                out.write(chunk)
+    except urllib.error.HTTPError as exc:
+        raise http_error(exc, url, {})
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise transport_error(exc)
+
+
+def extract_tree(snap, tmp, dest_rel, what):
+    """Regular text files of the tarball in tmp under snap/dest_rel, minus the top folder, vendor/, .git/ and node_modules/;
+    never a link, device or file over 2 MB (8 MB for catalog bundles) or one with a NUL byte in its first 8 KB."""
+    dest = os.path.join(snap.root, dest_rel)
+    make_dir(dest)
+    seen = count = skipped = 0
+    try:
+        with tarfile.open(fileobj=tmp, mode='r:gz') as tar:
+            for member in tar:
+                seen += max(member.size, 0)
+                if seen > MAX_UNPACKED or count >= MAX_TREE_FILES:
+                    snap.note(what, 'over the unpacked size or file count cap')
+                    break
+                if not member.isreg():
+                    continue
+                parts = member.name.split('/')[1:]
+                if (not parts or any(p in ('', '.', '..') or len(p) > 200 or '\0' in p for p in parts)
+                        or any(p in SKIP_DIRS for p in parts)):
+                    continue
+                rel = '/'.join(parts)
+                limit = MAX_BUNDLE_FILE if BUNDLE_FILE_RE.match(rel) else MAX_TREE_FILE
+                if member.size > limit:
+                    skipped += 1
+                    continue
+                if snap.bytes + member.size > MAX_SNAP:
+                    snap.note(what, 'over the 800 MB snapshot cap')
+                    break
+                source = tar.extractfile(member)
+                head = source.read(8192)
+                if b'\0' in head:
+                    continue
+                path = os.path.join(dest, rel)
+                try:
+                    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                except OSError:
+                    continue  # a name that clashes with an earlier one
+                with os.fdopen(fd, 'wb') as handle:
+                    handle.write(head)
+                    while True:
+                        chunk = source.read(65536)
+                        if not chunk:
+                            break
+                        handle.write(chunk)
+                snap.bytes += member.size
+                count += 1
+    except (tarfile.TarError, EOFError, zlib.error) as exc:
+        raise FetchError('the tarball is not readable (%s)' % type(exc).__name__)
+    if skipped:
+        snap.note(what, '%d files over the size cap were left out' % skipped)
+
+
+def fetch_tree(snap, repo, ref, dest_rel):
+    """The checkout of repo at ref under dest_rel; False when it could not be made (recorded in the manifest)."""
+    what = 'tarball %s@%s' % (repo, ref)
+    if not (isinstance(ref, str) and BRANCH_RE.match(ref) and '..' not in ref):
+        snap.step(what, fail, 'not a branch name')
+        return False
+
+    def run():
+        url = api_location(snap.env, '/repos/%s/tarball/%s' % (repo, urllib.parse.quote(ref, safe='/')))
+        with tempfile.TemporaryFile(dir=snap.root) as tmp:
+            if not download(snap.env, url, tmp, MAX_TARBALL):
+                snap.note(what, 'over the 100 MB cap')
+                return False
+            tmp.seek(0)
+            extract_tree(snap, tmp, dest_rel, what)
+        return True
+
+    return bool(snap.step(what, run))
+
+
+def default_branch(snap, repo):
+    data = snap.step('repository ' + repo, get_data, snap.env, '/repos/' + repo)
+    name = data.get('default_branch') if isinstance(data, dict) else None
+    return name if isinstance(name, str) else None
+
+
+# ---- the fetchers ------------------------------------------------------------------------------------------------------------
+
+def fetch_subm_open_prs(env, params, state_dir, snap_root, task):
+    """Prompt 01: the open PRs of twelve submariner-io repositories updated in the last 24 hours (25 at most), with the
+    base branch of each checked out."""
+    item = os.path.join(snap_root, 'daily')
+    snap = Snap(env, item, '01', 24)
+    found, listed = [], 0
+    for name in SUBM_OPEN_REPOS:
+        repo = '%s/%s' % (SUBM_ORG, name)
+        pulls = snap.step('list ' + repo, list_open_prs, env, repo, snap.since)
+        if pulls is not None:
+            listed += 1
+            snap.repos.append(repo)
+            found += [(name, p) for p in pulls]
+    if not listed:
+        raise FetchError('no repository could be listed')
+    if not found:
+        return Result(note='no open pull request changed in the last 24 hours')
+    found = order_prs(found)
+    for name, pull in found[25:]:
+        snap.note('%s/%s#%d' % (SUBM_ORG, name, pull['number']), 'over the 25-PR cap')
+    make_dir(item)
+    checkouts = []
+    for name, pull in found[:25]:
+        if write_pr(snap, '%s/%s' % (SUBM_ORG, name), name, pull):
+            base = (pull.get('base') or {}).get('ref')
+            if (name, base) not in checkouts:
+                checkouts.append((name, base))
+    for name, base in checkouts[12:]:
+        snap.note('checkout %s@%s' % (name, base), 'over the 12-checkout cap')
+    for name, base in checkouts[:12]:
+        if isinstance(base, str):
+            fetch_tree(snap, '%s/%s' % (SUBM_ORG, name), base, 'repos/%s/%s' % (name, base.replace('/', '__')))
+    snap.finish()
+    return Result([Item('daily', item)])
+
+
+def release_branches(env):
+    """The four newest release-0.N branches of submariner plus devel."""
+    names = [b.get('name') for b in api_pages(env, '/repos/%s/submariner/branches' % SUBM_ORG) if isinstance(b, dict)]
+    rel = sorted((n for n in names if isinstance(n, str) and RELEASE_BRANCH_RE.match(n)),
+                 key=lambda n: int(RELEASE_BRANCH_RE.match(n).group(1)), reverse=True)[:4]
+    return names, rel + ['devel']
+
+
+def branch_health(snap, repo, branch):
+    env = snap.env
+    quoted = urllib.parse.quote(branch, safe='')
+    info = snap.step('%s branch %s' % (repo, branch), get_data, env, '/repos/%s/branches/%s' % (repo, quoted))
+    if not isinstance(info, dict):
+        return None
+    commit = info.get('commit') or {}
+    out = {'head_sha': commit.get('sha'), 'head_commit_date': (((commit.get('commit') or {}).get('committer')) or {}).get('date'),
+           'ahead_by': 0, 'behind_by': 0, 'workflow_runs': []}
+    if branch != 'devel':
+        cmp = snap.step('%s compare %s' % (repo, branch), get_data, env, '/repos/%s/compare/devel...%s' % (repo, quoted))
+        if isinstance(cmp, dict):
+            out['ahead_by'], out['behind_by'] = cmp.get('ahead_by'), cmp.get('behind_by')
+    runs = snap.step('%s runs %s' % (repo, branch), get_data, env, '/repos/%s/actions/runs?branch=%s&per_page=100' % (repo, quoted))
+    by_path = {}
+    for run in (runs or {}).get('workflow_runs') or []:
+        if isinstance(run, dict):
+            by_path.setdefault(run.get('path') or '', []).append(run)
+    for path in sorted(by_path):
+        for run in sorted(by_path[path], key=lambda r: r.get('created_at') or '', reverse=True)[:10]:
+            out['workflow_runs'].append({'workflow': run.get('name'), 'path': run.get('path'), 'event': run.get('event'),
+                                         'status': run.get('status'), 'conclusion': run.get('conclusion'),
+                                         'created_at': run.get('created_at'), 'head_sha': run.get('head_sha'),
+                                         'run_number': run.get('run_number')})
+    gomod = snap.step('%s go.mod %s' % (repo, branch), lambda: api_get(
+        env, '/repos/%s/contents/go.mod?ref=%s' % (repo, quoted), 'application/vnd.github.raw', 'bytes')[0], quiet404=True)
+    if gomod is not None:
+        snap.put('gomod/%s/%s/go.mod' % (repo.split('/')[1], branch.replace('/', '__')), gomod[:MAX_TREE_FILE])
+    return out
+
+
+def merged_recently(snap, repo, branch, days=14):
+    cutoff = iso(snap.now - datetime.timedelta(days=days))
+
+    def stop(page):
+        return bool(page) and isinstance(page[-1], dict) and (page[-1].get('updated_at') or '') < cutoff
+
+    pulls = snap.step('%s merged %s' % (repo, branch), api_pages, snap.env,
+                      '/repos/%s/pulls?state=closed&base=%s&sort=updated&direction=desc' % (repo, urllib.parse.quote(branch, safe='')),
+                      None, stop)
+    out = []
+    for pull in pulls or []:
+        if isinstance(pull, dict) and pull.get('merged_at') and pull['merged_at'] >= cutoff:
+            out.append({'number': pull.get('number'), 'title': pull.get('title'), 'base': (pull.get('base') or {}).get('ref'),
+                        'merged_at': pull['merged_at'], 'merge_commit_sha': pull.get('merge_commit_sha'),
+                        'labels': [l.get('name') for l in pull.get('labels') or [] if isinstance(l, dict)],
+                        'author': pr_author(pull)})
+    return out[:100]
+
+
+def fetch_subm_release_health(env, params, state_dir, snap_root, task):
+    """Prompt 02: the state of the four newest release branches and devel in eight repositories, the PRs merged in 14 days,
+    open backport PRs, go.mod files, tags and the releases repository."""
+    item = os.path.join(snap_root, 'health')
+    snap = Snap(env, item, '02', 336)
+    names, active = release_branches(env)
+    make_dir(item)
+    branches, merged = {}, {}
+    for name in SUBM_HEALTH_REPOS:
+        repo = '%s/%s' % (SUBM_ORG, name)
+        snap.repos.append(repo)
+        present = set(names) if name == 'submariner' else None
+        if present is None:
+            listed = snap.step('branches ' + repo, api_pages, env, '/repos/%s/branches' % repo)
+            present = set(b.get('name') for b in listed or [] if isinstance(b, dict))
+        last = snap.step('dependent-issues ' + repo, get_data, env,
+                         '/repos/%s/actions/workflows/dependent-issues.yml/runs?status=success&per_page=1' % repo, quiet404=True)
+        runs = (last or {}).get('workflow_runs') if isinstance(last, dict) else None
+        branches[name] = {'dependent_issues_last_success': runs[0].get('created_at') if runs else None, 'branches': {}}
+        merged[name] = []
+        for branch in active:
+            if branch not in present:
+                continue
+            health = branch_health(snap, repo, branch)
+            if health is not None:
+                branches[name]['branches'][branch] = health
+            merged[name] += merged_recently(snap, repo, branch)
+        snap.put_json('merged/%s.json' % name, merged[name][:100])
+        opened = snap.step('open PRs ' + repo, api_pages, env, '/repos/%s/pulls?state=open' % repo)
+        for pull in opened or []:
+            if (isinstance(pull, dict) and type(pull.get('number')) is int and not pull.get('draft')
+                    and RELEASE_BRANCH_RE.match(((pull.get('base') or {}).get('ref')) or '')):
+                write_pr(snap, repo, name, pull, light=True)
+    snap.put_json('branches.json', {'generated_at': iso(snap.now), 'repos': branches})
+    tags = {}
+    for repo in ['%s/%s' % (SUBM_ORG, n) for n in SUBM_HEALTH_REPOS] + [RELEASES_REPO]:
+        got = snap.step('tags ' + repo, get_data, env, '/repos/%s/tags?per_page=100' % repo)
+        tags[repo.split('/')[1]] = [{'name': t.get('name'), 'sha': (t.get('commit') or {}).get('sha')}
+                                    for t in got or [] if isinstance(t, dict)]
+    snap.repos.append(RELEASES_REPO)
+    snap.put_json('tags.json', tags)
+    branch = default_branch(snap, RELEASES_REPO)
+    if branch:
+        fetch_tree(snap, RELEASES_REPO, branch, 'releases')
+    snap.finish({'active_branches': active})
+    return Result([Item('health', item)])
+
+
+def fetch_subm_release_mgmt(env, params, state_dir, snap_root, task):
+    """Prompt 03: the open PRs of submariner-release-management updated in 48 hours (15 at most) and its main branch."""
+    item = os.path.join(snap_root, 'srm')
+    snap = Snap(env, item, '03', 48)
+    pulls = list_open_prs(env, SRM_REPO, snap.since)
+    snap.repos.append(SRM_REPO)
+    if not pulls:
+        return Result(note='no open pull request changed in the last 48 hours')
+    pulls = order_prs([('srm', p) for p in pulls], bots_last=False)
+    for _name, pull in pulls[15:]:
+        snap.note('%s#%d' % (SRM_REPO, pull['number']), 'over the 15-PR cap')
+    make_dir(item)
+    fetch_tree(snap, SRM_REPO, 'main', 'srm')
+    for _name, pull in pulls[:15]:
+        write_pr(snap, SRM_REPO, 'srm', pull, with_commits=True)
+    snap.finish()
+    return Result([Item('srm', item)])
+
+
+def fetch_subm_fbc_addon(env, params, state_dir, snap_root, task):
+    """Prompt 04: the operator FBC and addon repositories and the releases repository, with their open PRs of the last 48
+    hours (10 each). trigger pr-changed makes a snapshot only when such a PR exists; weekly always does."""
+    trigger = params.get('trigger', 'weekly')
+    item = os.path.join(snap_root, 'fbc-addon')
+    snap = Snap(env, item, '04', 48)
+    found, listed = {}, 0
+    for alias, repo in (('fbc', FBC_REPO), ('addon', ADDON_REPO)):
+        pulls = snap.step('list ' + repo, list_open_prs, env, repo, snap.since)
+        if pulls is not None:
+            listed += 1
+        found[alias] = (repo, order_prs([(alias, p) for p in pulls or []], bots_last=False))
+    if not listed:
+        raise FetchError('no repository could be listed')
+    if trigger == 'pr-changed' and not any(v[1] for v in found.values()):
+        return Result(note='no fbc or addon pull request changed in the last 48 hours')
+    make_dir(item)
+    snap.repos += [FBC_REPO, ADDON_REPO, RELEASES_REPO]
+    for alias, (repo, pulls) in sorted(found.items()):
+        for _name, pull in pulls[10:]:
+            snap.note('%s#%d' % (repo, pull['number']), 'over the 10-PR cap')
+        branch = default_branch(snap, repo)
+        if branch:
+            fetch_tree(snap, repo, branch, alias)
+        for _name, pull in pulls[:10]:
+            write_pr(snap, repo, alias, pull, with_commits=True)
+    branch = default_branch(snap, RELEASES_REPO)
+    if branch:
+        fetch_tree(snap, RELEASES_REPO, branch, 'releases')
+    snap.finish({'trigger': trigger})
+    return Result([Item('fbc-addon', item)])
+
+
 FETCH_FUNCTIONS = {'git-main-since': fetch_git_main_since, 'github-open-prs': fetch_github_open_prs,
-                   'github-readiness': fetch_github_readiness}
+                   'github-readiness': fetch_github_readiness, 'subm-open-prs': fetch_subm_open_prs,
+                   'subm-release-health': fetch_subm_release_health, 'subm-release-mgmt': fetch_subm_release_mgmt,
+                   'subm-fbc-addon': fetch_subm_fbc_addon}
 
 
 def run_fetcher(env, name, params, state_dir, snap_root, task, limit=None):
