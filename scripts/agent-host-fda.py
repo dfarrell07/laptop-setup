@@ -14,6 +14,7 @@ Exit status: 0 both hosts have the grant, 1 at least one lacks it, 2 cannot tell
 no answer in time). `--open` prints the binaries to add, opens the Full Disk Access pane and shows them in Finder.
 """
 import argparse
+import contextlib
 import os
 from pathlib import Path
 import shutil
@@ -73,12 +74,12 @@ def grant_targets(paths):
     return targets
 
 
-def call(argv, deadline):
+def call(argv, deadline, env=None):
     left = min(CALL_SECONDS, deadline - time.monotonic())
     if left <= 0:
         return None
     try:
-        return subprocess.run(argv, capture_output=True, timeout=left, check=False).returncode
+        return subprocess.run(argv, capture_output=True, timeout=left, check=False, env=env).returncode
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -92,12 +93,15 @@ def probe(paths, home):
     with tempfile.TemporaryDirectory(prefix='afda-') as scratch:
         out = {name: Path(scratch) / name for name in paths}
         labels = {name: f'com.laptop-setup.fda-probe.{name}.{tag}' for name in paths}
-        socket = str(Path(scratch) / 'tmux.sock')
+        # A named socket in tmux's own folder, not the scratch folder: a tmux job that outlives the probe can still start
+        # and reach its payload, which removes the job. launchd jobs have no TMUX_TMPDIR, so kill-server drops it too.
+        socket = f'fda-probe-{tag}'
+        launchd_env = {k: v for k, v in os.environ.items() if k != 'TMUX_TMPDIR'}
         jobs = {
             'python': [python, '-I', '-c', PAYLOAD, str(out['python']), labels['python'], *folders],
             # The server tmux forks is the responsible process; the command runs in its session, without a shell. The payload
             # runs on the Python under test: TCC checks the responsible process only, so its grant does not count here.
-            'tmux': [paths['tmux'], '-S', socket, '-f', '/dev/null', 'new-session', '-d',
+            'tmux': [paths['tmux'], '-L', socket, '-f', '/dev/null', 'new-session', '-d',
                      python, '-I', '-c', PAYLOAD, str(out['tmux']), labels['tmux'], *folders],
         }
         start = time.monotonic()
@@ -111,7 +115,9 @@ def probe(paths, home):
         finally:
             for label in labels.values():  # a job that never answered is still there: submitted jobs keep alive
                 call(['launchctl', 'remove', label], cleanup)
-            call([paths['tmux'], '-S', socket, 'kill-server'], cleanup)
+            call([paths['tmux'], '-L', socket, 'kill-server'], cleanup, launchd_env)
+            with contextlib.suppress(OSError):  # tmux leaves the socket file of a server that has exited
+                os.unlink(f'/tmp/tmux-{os.getuid()}/{socket}')
         for name, path in out.items():
             try:
                 results[name] = int(path.read_text())
