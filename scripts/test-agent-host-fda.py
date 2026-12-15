@@ -11,6 +11,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+import yaml
+
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location('agent_host_fda', ROOT / 'scripts/agent-host-fda.py')
 fda = importlib.util.module_from_spec(spec)
@@ -21,20 +23,21 @@ PATHS = {'tmux': '/bin/tmux-stub', 'python': sys.executable}
 
 
 class FakeLaunchd:
-    """Runs the probe payload at submit, as the host would, unless that host does not answer."""
+    """Runs the probe payload at submit, as the host would, unless that host does not answer; `fail` makes submit raise."""
 
-    def __init__(self, silent=()):
-        self.silent, self.jobs, self.calls = set(silent), {}, []
+    def __init__(self, silent=(), fail=False):
+        self.silent, self.fail, self.jobs, self.calls = set(silent), fail, {}, []
 
     def run(self, argv, **_kwargs):
         self.calls.append(argv)
         if argv[:2] == ['launchctl', 'submit']:
+            if self.fail:
+                raise subprocess.TimeoutExpired(argv, 1)
             label, command = argv[3], argv[5:]
             self.jobs[label] = command
-            host = label.split('.')[3]
-            if host not in self.silent:
-                payload_at = command.index('-c')
-                REAL_RUN([sys.executable, '-I', *command[payload_at:]], check=True)
+            if label.split('.')[3] not in self.silent:
+                at = command.index(fda.PAYLOAD)
+                REAL_RUN([sys.executable, '-I', '-c', *command[at:]], check=True, capture_output=True)
         elif argv[:2] == ['launchctl', 'remove']:
             self.jobs.pop(argv[2], None)
         return subprocess.CompletedProcess(argv, 0, '', '')
@@ -43,25 +46,29 @@ class FakeLaunchd:
 class ProbeTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(tempfile.mkdtemp())
-        self.addCleanup(lambda: REAL_RUN(['chmod', '-R', 'u+rwx', str(self.home)], check=False))
         self.addCleanup(lambda: REAL_RUN(['rm', '-rf', str(self.home)], check=False))
+        self.addCleanup(lambda: REAL_RUN(['chmod', '-R', 'u+rwx', str(self.home)], check=False))
 
     def probe(self, launchd):
         with mock.patch.object(fda.subprocess, 'run', launchd.run), mock.patch.object(fda, 'WAIT_SECONDS', 0.5):
             return fda.probe(PATHS, self.home)
 
-    def test_a_readable_folder_is_granted_and_the_jobs_are_removed(self):
+    def test_a_readable_folder_is_granted_and_nothing_is_left_behind(self):
         (self.home / 'Library/Mail').mkdir(parents=True)
         launchd = FakeLaunchd()
         self.assertEqual(self.probe(launchd), {'tmux': 0, 'python': 0})
         self.assertEqual(launchd.jobs, {})
-        self.assertIn([PATHS['tmux'], '-L'], [call[:2] for call in launchd.calls])  # the throwaway server is killed
+        submit = next(c for c in launchd.calls if c[:2] == ['launchctl', 'submit'] and '.tmux.' in c[3])
+        tmux = submit[5:]
+        socket = tmux[2]
+        self.assertEqual(tmux[:7], [PATHS['tmux'], '-S', socket, '-f', '/dev/null', 'new-session', '-d'])
+        self.assertEqual(tmux[7:11], [os.path.realpath(sys.executable), '-I', '-c', fda.PAYLOAD])  # no shell between
+        self.assertIn([PATHS['tmux'], '-S', socket, 'kill-server'], launchd.calls)  # the same server is killed
 
     def test_a_denied_folder_is_no_grant(self):
         mail = self.home / 'Library/Mail'
         mail.mkdir(parents=True)
         mail.chmod(0)
-        self.addCleanup(mail.chmod, 0o700)
         if os.access(mail, os.R_OK):
             self.skipTest('running as root')
         self.assertEqual(self.probe(FakeLaunchd()), {'tmux': 1, 'python': 1})
@@ -77,12 +84,19 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(self.probe(launchd), {'tmux': None, 'python': 0})
         self.assertEqual(launchd.jobs, {})
 
+    def test_a_failing_submit_still_cleans_up(self):
+        launchd = FakeLaunchd(fail=True)
+        self.assertEqual(self.probe(launchd), {'tmux': None, 'python': None})
+        removed = [c[2] for c in launchd.calls if c[:2] == ['launchctl', 'remove']]
+        self.assertEqual(len(removed), 2)
+        self.assertTrue(any(c[-1] == 'kill-server' for c in launchd.calls))
+
 
 class MainTests(unittest.TestCase):
-    def main(self, results, platform='darwin', paths=PATHS):
+    def main(self, results, platform='darwin', paths=PATHS, argv=()):
         with mock.patch.object(fda.sys, 'platform', platform), mock.patch.object(fda, 'host_paths', return_value=dict(paths)), \
                 mock.patch.object(fda, 'probe', return_value=results), contextlib.redirect_stdout(io.StringIO()) as out:
-            return fda.main([]), out.getvalue()
+            return fda.main(list(argv)), out.getvalue()
 
     def test_exit_codes(self):
         self.assertEqual(self.main({'tmux': 0, 'python': 0}), (0, ''))
@@ -96,8 +110,34 @@ class MainTests(unittest.TestCase):
         self.assertEqual(self.main({'tmux': 0, 'python': 0}, platform='linux')[0], 2)
         self.assertEqual(self.main({}, paths={'tmux': None, 'python': sys.executable})[0], 2)
 
+    def test_an_unexpected_error_is_cannot_tell(self):
+        with mock.patch.object(fda.sys, 'platform', 'darwin'), mock.patch.object(fda, 'host_paths', side_effect=RuntimeError), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(fda.main([]), 2)
+
+    def test_open_names_tmux_the_launcher_and_python_app(self):
+        with tempfile.TemporaryDirectory() as directory:
+            version = Path(directory) / 'Versions/3.15'
+            (version / 'bin').mkdir(parents=True)
+            (version / 'Resources/Python.app').mkdir(parents=True)
+            launcher = version / 'bin/python3.15'
+            launcher.touch()
+            opened = []
+            with mock.patch.object(fda.subprocess, 'run', lambda argv, **_: opened.append(argv)):
+                code, out = self.main({}, paths={'tmux': '/bin/sh', 'python': str(launcher)}, argv=['--open'])
+            self.assertEqual(code, 0)
+            app = os.path.realpath(version / 'Resources/Python.app')
+            for target in (os.path.realpath('/bin/sh'), os.path.realpath(launcher), app):
+                self.assertIn(target, out)
+                self.assertIn(['open', '-R', target], opened)
+            self.assertIn(['open', fda.PANE], opened)
+
+    def test_python_is_found_on_the_launch_agents_path(self):
+        with mock.patch.object(fda.shutil, 'which', side_effect=lambda name, path=None: f'{name}:{path}') as which:
+            self.assertTrue(fda.host_paths()['python'].startswith('python3:' + os.path.expanduser('~/.local/bin')))
+        self.assertTrue(which.called)
+
     def test_the_step_is_registered_for_macos_with_this_probe(self):
-        import yaml
         entry = yaml.safe_load((ROOT / 'scripts/owner-actions.yml').read_text())['owner_actions']['agent-host-fda']
         self.assertEqual(entry['platform'], 'macos')
         self.assertEqual(entry['probe'], {'argv': ['scripts/agent-host-fda.py'], 'python': True})
