@@ -403,6 +403,10 @@ esac
             self.assertEqual(values['background'], defaults['desktop_alacritty_color_bg'])
             self.assertEqual(values['clipboard-read'], 'deny')  # Alacritty osc52 = OnlyCopy
             self.assertEqual(values['term'], 'xterm-256color')
+            # a notification from a program in the terminal makes macOS ask the owner (docs/macos-prompts.md)
+            self.assertEqual(values['desktop-notifications'], 'false')
+            self.assertIn('no-attention', values['bell-features'].split(','))  # a bell badges the Dock icon
+            self.assertNotIn('notify-on-command-finish', values)
             palette = [value for key, value in settings if key == 'palette']
             self.assertEqual([entry.split('=')[0] for entry in palette], [str(n) for n in range(16)])
             self.assertTrue(all(re.fullmatch(r'\d+=#[0-9a-f]{6}', entry) for entry in palette), palette)
