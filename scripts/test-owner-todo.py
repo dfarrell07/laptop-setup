@@ -256,6 +256,109 @@ class OwnerTodoTests(unittest.TestCase):
             self.assertEqual(json.loads(out.stdout)['items'][0]['command'], 'make apply CHUNK=sys_time_dns')
 
 
+class TodoQueueTests(unittest.TestCase):
+    """Steps other agents queued with todo-here are listed beside the chunk and login steps."""
+
+    def merged(self, rows, queue):
+        return todo.build({'chunks': []}, {'logins': rows}, CATALOG, list(CATALOG), rollout, queue=queue)
+
+    def names(self, result):
+        return [item['name'] for item in result['items']]
+
+    def test_queued_steps_are_listed_and_a_login_task_is_listed_once(self):
+        rows = [{'name': 'acli', 'title': 'Jira', 'state': 'missing'}]
+        queue = {'items': [
+            {'id': 'login-acli', 'uid': os.geteuid(), 'needs': ['browser login'], 'what': 'Jira', 'command': 'relogin acli', 'why': 'blocks agents'},
+            {'id': 'login-netbird', 'needs': ['browser login'], 'what': 'NetBird', 'command': 'netbird-login', 'why': 'blocks VPN'},
+            {'id': 'restore-slot', 'needs': ['YubiKey touch', 'in person'], 'what': 'Restore the backup slot',
+             'command': 'make setup-yubikeys', 'why': 'spare key'}]}
+        result = self.merged(rows, queue)
+        self.assertEqual(self.names(result), ['acli', 'login-netbird', 'restore-slot'])
+        self.assertEqual(result['items'][2]['needs'], 'YubiKey touch, in person')
+        self.assertEqual(result['todo_notes'], [])
+        self.assertEqual(self.names(todo.build({'chunks': []}, {'logins': []}, CATALOG, list(CATALOG), rollout)), [])
+
+    def test_a_same_named_task_with_another_command_is_not_hidden(self):
+        rows = [{'name': 'acli', 'state': 'missing'}]
+        other = {'items': [{'id': 'login-acli', 'needs': ['browser login'], 'what': 'x', 'command': 'something else', 'why': ''}]}
+        self.assertEqual(self.names(self.merged(rows, other)), ['acli', 'login-acli'])
+
+    def test_another_accounts_login_task_is_not_hidden_and_names_its_account(self):
+        rows = [{'name': 'acli', 'state': 'missing'}]
+        other = {'items': [{'id': 'login-acli', 'uid': os.geteuid() + 1, 'account': 'work', 'by': 'logins',
+                            'needs': ['browser login'], 'what': 'x', 'command': 'relogin acli', 'why': ''}]}
+        result = self.merged(rows, other)
+        self.assertEqual(self.names(result), ['acli', 'login-acli [work, logins]'])
+        self.assertIn('login-acli [work, logins]', todo.render(result))
+
+    def test_a_queued_login_task_stays_while_the_login_row_is_not_listed(self):
+        rows = [{'name': 'acli', 'state': 'ok'}]
+        queued = {'items': [{'id': 'login-acli', 'needs': ['browser login'], 'what': 'x', 'command': 'relogin acli', 'why': ''}]}
+        self.assertEqual(self.names(self.merged(rows, queued)), ['login-acli'])
+
+    def test_a_queued_name_that_matches_a_step_blocks_nothing(self):
+        queue = {'items': [{'id': 'sys_system', 'needs': ['x'], 'what': 'w', 'command': 'c', 'why': ''}]}
+        result = todo.build({'chunks': [chunk('sys_time_dns', 'DIRTY', root=True)]}, {'logins': []}, CATALOG, list(CATALOG), rollout,
+                            queue=queue)
+        self.assertEqual({i['name']: i['blocked_by'] for i in result['items']}['sys_time_dns'], [])
+
+    def test_malformed_rows_are_skipped_and_counted_without_a_crash(self):
+        queue = {'items': [None, 'x', {'id': 3}, {'id': 'nocommand', 'what': 'w', 'command': None}, {'id': 'nowhat', 'what': 7, 'command': 'c'},
+                           {'id': 'good', 'needs': [1, 'root password'], 'what': 'w', 'command': 'c', 'why': []}]}
+        result = self.merged([], queue)
+        self.assertEqual([(i['name'], i['needs'], i['why'], i['command'], i['note']) for i in result['items']],
+                         [('good', 'root password', 'w', 'c', '')])
+        self.assertEqual(result['todo_notes'], ['5 items skipped: malformed'])
+        for bad in ({'items': None}, {'items': 'oops'}, [], None):
+            self.assertEqual(self.merged([], bad)['todo_notes'] if bad is not None else todo.todo_items(bad, [])[1],
+                             ['queue unreadable: unexpected JSON'])
+
+    def test_an_unreadable_queue_is_reported_not_taken_for_nothing_to_do(self):
+        result = self.merged([], {'items': [], 'failed': 'exited 2'})
+        self.assertEqual(result['todo_notes'], ['queue unreadable: exited 2'])
+        text = todo.render(result)
+        self.assertNotIn('Nothing needs you', text)
+        self.assertIn("Can't tell: todo-here (queue unreadable: exited 2)", text)
+        self.assertEqual(todo.unknown_total(result), 1)
+
+    def test_todo_here_notes_and_ignored_entries_are_shown_not_swallowed(self):
+        result = self.merged([], {'items': [], 'ignored': 2, 'notes': ['account 1001: permission denied']})
+        self.assertEqual(result['todo_notes'], ['account 1001: permission denied', 'ignored 2 spool entries'])
+        self.assertNotIn('Nothing needs you', todo.render(result))
+        many = self.merged([], {'items': [], 'notes': [f'n{i}' for i in range(7)]})
+        self.assertEqual(many['todo_notes'][-1], '2 more notes not shown: todo-here list')
+
+    def test_live_todo_reports_a_failing_garbled_or_missing_todo_here(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(Path, 'home', return_value=Path(directory)):
+            self.assertEqual(todo.live_todo(), {'items': []})  # no todo-here on this machine: no queue, not a failure
+            tool = Path(directory) / '.local/bin/todo-here'
+            tool.parent.mkdir(parents=True)
+            for script, expect in (('echo not-json', 'no JSON answer'), ('echo \'{"items": []}\'; exit 2', 'exited 2')):
+                tool.write_text('#!/bin/sh\n' + script + '\n')
+                tool.chmod(0o700)
+                self.assertEqual(todo.live_todo()['failed'], expect)
+            tool.write_text('#!/bin/sh\necho \'{"items": []}\'\n')
+            self.assertEqual(todo.live_todo(), {'items': []})
+
+    def test_control_characters_from_other_agents_never_reach_the_terminal(self):
+        evil = {'items': [{'id': 'x\x1b[2J', 'needs': ['root\x07'], 'what': '\x1b[2Jhide', 'command': 'ls\r\u202eevil', 'why': 'a\x07b'}]}
+        text = todo.render(self.merged([], evil))
+        for char in ('\x1b', '\r', '\x07', '\u202e'):
+            self.assertNotIn(char, text)
+
+    def test_command_line_reads_a_queue_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state, logins, queue = (Path(directory) / n for n in ('s.json', 'l.json', 't.json'))
+            state.write_text(json.dumps({'chunks': []}))
+            logins.write_text(json.dumps({'logins': []}))
+            queue.write_text(json.dumps({'items': [{'id': 'restore-slot', 'needs': ['in person'], 'what': 'Restore', 'command': 'make x', 'why': 'y'}]}))
+            out = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/owner-todo.py'), '--json', '--state', str(state), '--logins',
+                                  str(logins), '--todo', str(queue), '--actions', str(Path(directory) / 'none.yml')],
+                                 capture_output=True, text=True, timeout=120)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual([i['name'] for i in json.loads(out.stdout)['items']], ['restore-slot'])
+
+
 def act(**kw):
     base = {'needs': 'x', 'command': 'do it', 'why': 'because'}
     base.update(kw)
