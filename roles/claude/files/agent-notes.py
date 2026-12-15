@@ -5,6 +5,7 @@
   agent-notes read --area A [--id ID] [--since TS] [--latest] [--include-bad]   one JSON object per line on stdout
   agent-notes check                                                exit 0 ok, 1 not configured, 2 broken
   agent-notes status [--json]                                      what is configured and how much is waiting
+  agent-notes sync [--quick]                                       spool -> checkout -> remote; exit 0, 5 remote unreachable
 
 A note is one file: a text line `agent-notes 1`, the cleartext header (JSON: version, author machine id, counter, time, area),
 an ssh signature (base64, one line) and the age ciphertext of {id, event, ref, payload}. The signature (`ssh-keygen -Y sign`,
@@ -20,7 +21,7 @@ Files (all under HOME, nothing else is read):
   ~/.local/share/agent-notes/repo/        the checkout; store.yml at its root (version, repo_id, age_recipient, areas, max_entry_bytes)
   ~/.local/state/agent-notes/             the spool/, the counter and its lock
 
-Exit codes: 0 done, 2 usage or a broken setup, 3 refused by policy (nothing written), 4 not configured or spool full (nothing written).
+Exit codes: 0 done, 5 (sync) the remote was not reached and the notes wait in the checkout, 2 usage or a broken setup, 3 refused by policy (nothing written), 4 not configured or spool full (nothing written).
 """
 import argparse
 import base64
@@ -28,7 +29,9 @@ import fcntl
 import hashlib
 import json
 import os
+import random
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -454,6 +457,7 @@ def append(area, item_id, event, ref, raw):
         os.rename(tmp_counter, p['state'] / f'counter-{area}')
         fsync_dir(p['state'])
         write_atomic(p['spool'] / relpath, blob)
+    spawn_quick_sync(p)
     return event_id
 
 
@@ -613,6 +617,254 @@ def check():
         return 2, [f'broken: {e}']
 
 
+SYNC_TRIES = 5
+GIT_SECONDS = 90
+AUTH_BACKOFF = 3600
+QUICK_DEBOUNCE = 30
+LOG_CAP = 256 * 1024
+AUTH_ERRORS = re.compile(r'permission denied|authentication failed|could not read (username|password)|host key verification failed'
+                         r'|repository not found|access denied|invalid credentials|publickey', re.I)
+RACE_ERRORS = re.compile(r'rejected|non-fast-forward|fetch first|failed to update ref|cannot lock ref', re.I)
+
+
+class SyncRefused(Exception):
+    """What came from the remote is not acceptable (rollback, a changed note or store.yml): nothing was merged (exit 2)."""
+
+
+class Offline(Exception):
+    """The remote did not answer or refused us: the notes are safe in the checkout and are pushed on a later sync (exit 5)."""
+
+    def __init__(self, kind, detail):
+        super().__init__(detail)
+        self.kind = kind
+
+
+def git_env(p, mid):
+    env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': str(home()), 'LC_ALL': 'C', 'GIT_CONFIG_GLOBAL': '/dev/null',
+           'GIT_CONFIG_SYSTEM': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_TERMINAL_PROMPT': '0', 'GIT_ASKPASS': '/bin/false',
+           'SSH_ASKPASS_REQUIRE': 'never', 'GIT_AUTHOR_NAME': 'agent-notes', 'GIT_COMMITTER_NAME': 'agent-notes',
+           'GIT_AUTHOR_EMAIL': f'{mid}@agent-notes.invalid', 'GIT_COMMITTER_EMAIL': f'{mid}@agent-notes.invalid'}
+    key = p['config'] / 'deploy_key'
+    if plain_file(key):
+        env['GIT_SSH_COMMAND'] = (f'ssh -i {shlex.quote(str(key))} -o IdentitiesOnly=yes -o BatchMode=yes '
+                                  '-o StrictHostKeyChecking=yes -o ConnectTimeout=20')
+    return env
+
+
+def git(p, mid, *args, ok=(0,), limit=1 << 20):
+    """git in the checkout with the user's and the system's config ignored, no hooks, no prompts, no signing, no terminal.
+    Returns (code, stdout bytes, stderr text); a code outside `ok` raises Broken."""
+    cmd = ['git', '-C', str(p['repo']), '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false',
+           '-c', 'pull.rebase=false', '-c', 'core.fsmonitor=false', '-c', 'core.protectNTFS=true', '-c', 'core.protectHFS=true',
+           '-c', 'fetch.fsckObjects=true', '-c', 'transfer.fsckObjects=true', '-c', 'protocol.ext.allow=never',
+           '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', *args]
+    try:
+        done = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=GIT_SECONDS, env=git_env(p, mid),
+                              start_new_session=True)
+    except FileNotFoundError:
+        raise Broken('git is not installed')
+    except subprocess.TimeoutExpired:
+        raise Offline('offline', f'git {args[0]} did not finish in {GIT_SECONDS} s')
+    err = tidy(done.stderr, 300)
+    if done.returncode not in ok:
+        raise Broken(f'git {args[0]} failed: {err}')
+    return done.returncode, done.stdout[:limit], err
+
+
+def log_line(p, text):
+    p['state'].mkdir(mode=0o700, parents=True, exist_ok=True)
+    f = p['state'] / 'sync.log'
+    try:
+        if f.stat().st_size > LOG_CAP:
+            os.replace(f, p['state'] / 'sync.log.1')
+    except OSError:
+        pass
+    with open(f, 'a') as out:
+        out.write(f'{datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")} {tidy(text, 400)}\n')
+
+
+def read_health(p):
+    try:
+        data = json.loads(read_small(p['state'] / 'remote-health.json'))
+        return data if isinstance(data, dict) else {}
+    except (Broken, ValueError, OSError):
+        return {}
+
+
+def write_health(p, state, detail='', next_try=0):
+    old = read_health(p)
+    now = int(time.time())
+    data = {'state': state, 'detail': tidy(detail, 300), 'next_try': next_try, 'last_ok': now if state == 'ok' else old.get('last_ok', 0),
+            'since': old.get('since', now) if old.get('state') == state else now}
+    tmp = p['state'] / 'remote-health.json.tmp'
+    tmp.write_text(json.dumps(data, sort_keys=True))
+    os.replace(tmp, p['state'] / 'remote-health.json')
+
+
+def move_spool(p, store, mid):
+    """Move this machine's spooled notes into the checkout and commit them as one commit. Returns (areas, left)."""
+    areas, moved, left = set(), [], 0
+    for area in sorted(store['areas']):
+        for f in entry_files(p['spool'], area):
+            name = NAME.fullmatch(f.name)
+            try:
+                blob = read_file(f, store['max_entry_bytes'])
+            except OSError:
+                blob = None
+            parsed = parse_note(blob) if blob is not None and len(blob) <= store['max_entry_bytes'] else None
+            if parsed is None or name.group(1) != mid or parsed[0]['author'] != mid or parsed[0]['area'] != area:
+                left += 1
+                continue
+            rel = f.relative_to(p['spool']).as_posix()
+            dest = p['repo'] / rel
+            if os.path.lexists(dest):
+                same = plain_file(dest) and read_file(dest, store['max_entry_bytes']) == blob
+                if not same:
+                    left += 1
+                    log_line(p, f'spool note {rel} differs from the checkout copy and stays in the spool')
+                    continue
+            else:
+                write_atomic(dest, blob)
+            os.unlink(f)
+            moved.append(rel)
+            areas.add(area)
+    if moved:
+        git(p, mid, 'add', '--', *moved)
+        git(p, mid, 'commit', '-q', '-s', '-m', 'note: ' + ', '.join(sorted(areas)))
+    return moved, left
+
+
+def upstream_ok(p, store, mid, sha):
+    """Refuse a fetched commit that rolls history back, changes store.yml or changes or removes a note already there."""
+    accepted = p['state'] / 'accepted'
+    if plain_file(accepted):
+        prev = read_small(accepted, 200).strip()
+        if re.fullmatch(r'[0-9a-f]{40,64}', prev):
+            code, _, _ = git(p, mid, 'merge-base', '--is-ancestor', prev, sha, ok=(0, 1))
+            if code != 0:
+                raise SyncRefused(f'rollback suspected: the remote main {sha[:12]} does not contain the last accepted {prev[:12]}')
+    code, out, _ = git(p, mid, 'show', f'{sha}:store.yml', ok=(0, 128), limit=65537)
+    if code != 0 or len(out) > 65536:
+        raise SyncRefused('the remote has no usable store.yml')
+    theirs = parse_store(out.decode('utf-8', errors='replace'))
+    if str(theirs.get('version')) != str(VERSION):
+        raise SyncRefused('the remote store.yml has another version: update agent-notes')
+    for need in ('repo_id', 'age_recipient'):
+        if theirs.get(need) != store[need]:
+            raise SyncRefused(f'the remote store.yml {need} differs from the one this machine pins')
+    code, base, _ = git(p, mid, 'merge-base', 'HEAD', sha, ok=(0, 1))
+    if code != 0:
+        raise SyncRefused('the remote history shares nothing with this checkout')
+    _, diff, _ = git(p, mid, 'diff', '--name-status', '-z', '--no-renames', base.decode().strip(), sha, limit=16 << 20)
+    parts = diff.decode('utf-8', errors='replace').split('\0')
+    for status_code, path in zip(parts[0::2], parts[1::2]):
+        if path.endswith('.note') and status_code != 'A':
+            raise SyncRefused(f'the remote changed or removed an existing note ({path[:80]})')
+        if path == 'store.yml' or path.lower().startswith('.git'):
+            raise SyncRefused(f'the remote changed {path[:40]}')
+
+
+def pull_and_push(p, store, mid, tries):
+    """fetch, check, merge, push; again on a push race."""
+    for attempt in range(tries):
+        try:
+            git(p, mid, 'fetch', '-q', '--no-tags', '--no-recurse-submodules', 'origin', 'refs/heads/main')
+        except Broken as e:
+            kind = 'auth' if AUTH_ERRORS.search(str(e)) else 'offline'
+            raise Offline(kind, str(e))
+        _, out, _ = git(p, mid, 'rev-parse', '--verify', 'FETCH_HEAD^{commit}')
+        sha = out.decode().strip()
+        upstream_ok(p, store, mid, sha)
+        code, _, _ = git(p, mid, 'merge-base', '--is-ancestor', sha, 'HEAD', ok=(0, 1))
+        if code != 0:
+            try:
+                git(p, mid, 'merge', '-q', '--no-edit', '--no-verify', sha)
+            except Broken as e:
+                git(p, mid, 'merge', '--abort', ok=(0, 128))
+                raise SyncRefused(f'the merge failed ({e})')
+        (p['state'] / 'accepted').write_text(sha + '\n')
+        _, ahead, _ = git(p, mid, 'rev-list', '--count', f'{sha}..HEAD')
+        if ahead.decode().strip() == '0':
+            return
+        try:
+            git(p, mid, 'push', '-q', 'origin', 'HEAD:refs/heads/main')
+            return
+        except Broken as e:
+            if AUTH_ERRORS.search(str(e)):
+                raise Offline('auth', str(e))
+            if not RACE_ERRORS.search(str(e)):
+                raise Offline('offline', str(e))
+            time.sleep(0.2 * 2 ** attempt + random.random() * 0.5)
+    raise Offline('offline', f'the push lost the race {tries} times')
+
+
+def sync(quick=False):
+    """Spool -> checkout -> remote. 0 in step, 5 when only the remote part failed (notes are safe in the checkout)."""
+    p = paths()
+    store, mid = need_setup(p, signing=False)
+    if not (p['repo'] / '.git').exists():
+        raise NotConfigured('there is no checkout yet (run the store setup: make agent-notes-init)')
+    p['state'].mkdir(mode=0o700, parents=True, exist_ok=True)
+    stamp = p['state'] / 'last-quick'
+    if quick:
+        try:
+            if time.time() - stamp.stat().st_mtime < QUICK_DEBOUNCE:
+                return 0
+        except OSError:
+            pass
+    with open(p['state'] / 'sync.lock', 'a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0
+        stamp.touch()
+        if (p['repo'] / '.git' / 'MERGE_HEAD').exists():
+            git(p, mid, 'merge', '--abort', ok=(0, 128))
+        _, branch, _ = git(p, mid, 'symbolic-ref', '--short', 'HEAD', ok=(0, 128))
+        if branch.decode().strip() != 'main':
+            raise Broken('the checkout is not on main')
+        moved, left = move_spool(p, store, mid)
+        if moved:
+            log_line(p, f'{len(moved)} note(s) moved into the checkout')
+        health = read_health(p)
+        if health.get('state') == 'auth' and time.time() < health.get('next_try', 0) and not quick:
+            print('agent-notes: the remote refused this machine; next try after ' + time.strftime(
+                '%H:%M', time.localtime(health['next_try'])), file=sys.stderr)
+            return 5
+        if health.get('state') == 'auth' and time.time() < health.get('next_try', 0):
+            return 5
+        try:
+            pull_and_push(p, store, mid, 2 if quick else SYNC_TRIES)
+        except SyncRefused as e:
+            write_health(p, 'refused', str(e))
+            log_line(p, f'refused: {e}')
+            raise Broken(str(e))
+        except Offline as e:
+            write_health(p, e.kind, str(e), int(time.time()) + AUTH_BACKOFF if e.kind == 'auth' else 0)
+            log_line(p, f'remote {e.kind}: {e}')
+            print(f'agent-notes: the remote is not reachable ({e.kind}); notes are safe in the checkout', file=sys.stderr)
+            return 5
+        write_health(p, 'ok')
+    return 0
+
+
+def spawn_quick_sync(p):
+    """A detached best-effort sync after an append: never waits, never fails the append, at most one per debounce window."""
+    if os.environ.get('AGENT_NOTES_NO_AUTOSYNC') or not (p['repo'] / '.git').exists():
+        return
+    try:
+        if time.time() - (p['state'] / 'last-quick').stat().st_mtime < QUICK_DEBOUNCE:
+            return
+    except OSError:
+        pass
+    try:
+        subprocess.Popen([sys.executable, '-I', '-B', os.path.abspath(__file__), 'sync', '--quick'], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                         env={'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': str(home())})
+    except OSError:
+        pass
+
+
 def status():
     p = paths()
     info = {'configured': False, 'machine': None, 'checkout': p['repo'].is_dir(), 'spooled': 0, 'spool_bytes': 0, 'notes': 0}
@@ -625,6 +877,10 @@ def status():
         files = [f for f in p['spool'].rglob('*.note') if f.is_file() and not f.is_symlink()]
         info['spooled'] = len(files)
         info['spool_bytes'] = sum(f.lstat().st_size for f in files)
+    health = read_health(p)
+    info['remote'] = health.get('state', 'unknown')
+    info['remote_since'] = health.get('since', 0)
+    info['last_ok'] = health.get('last_ok', 0)
     if p['repo'].is_dir():
         info['notes'] = sum(1 for d in p['repo'].iterdir() if d.is_dir() and d.name != '.git'
                             for _ in entry_files(p['repo'], d.name))
@@ -647,6 +903,8 @@ def main(argv=None):
     r.add_argument('--include-bad', action='store_true')
     r.add_argument('--json', action='store_true')
     sub.add_parser('check')
+    y = sub.add_parser('sync')
+    y.add_argument('--quick', action='store_true')
     s = sub.add_parser('status')
     s.add_argument('--json', action='store_true')
     args = ap.parse_args(argv)
@@ -655,6 +913,8 @@ def main(argv=None):
             print(append(args.area, args.id, args.event, args.ref, sys.stdin.buffer.read(CLI_CAP + 1)))
         elif args.cmd == 'read':
             read_notes(args.area, args.id, args.since, args.latest, args.include_bad)
+        elif args.cmd == 'sync':
+            return sync(args.quick)
         elif args.cmd == 'check':
             code, lines = check()
             print('\n'.join(lines))
@@ -664,6 +924,7 @@ def main(argv=None):
             if args.json:
                 print(json.dumps(info, sort_keys=True))
             else:
+                print(f'remote: {info["remote"]}')
                 print(f'configured: {"yes" if info["configured"] else "no"}, machine {info["machine"] or "-"}, '
                       f'{info["notes"]} note(s) in the checkout, {info["spooled"]} waiting in the spool ({info["spool_bytes"]} bytes)')
                 if info.get('problem'):

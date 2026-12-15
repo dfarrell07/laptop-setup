@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Sync the shared agent notes every {{ _claude_agent_notes_sync_minutes | int }} minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec={{ _claude_agent_notes_sync_minutes | int }}min
+RandomizedDelaySec=1min
+
+[Install]
+WantedBy=timers.target
