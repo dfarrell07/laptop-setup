@@ -150,6 +150,43 @@ accounts can run lives in `/Users/Shared/todo-here-bin` on macOS and `/usr/local
 clears it once the owner has done it. The list is per machine, in a sticky shared spool, and shown by `make owner-todo`.
 Commands, safety model and limits: [todo-here.md](todo-here.md). Tested in `scripts/test-todo-here.py`.
 
+## Waiting
+
+An agent that ends its turn on a background job is woken only when the harness reports a job it tracks as ended.
+Gym Swim idled 30 minutes on 2026-12-15 on both ways that fail:
+
+- **A launcher that detaches.** `( gmake gate > gate.log; echo "GATE_EXIT $?" >> gate.log ) > /dev/null 2>&1 &` inside a
+  `run_in_background` call ends at once, and the harness reports "completed, exit 0" for the launcher shell: it reads like the
+  job finishing. The real job runs on, and nothing reports its end. The call itself is the job: drop the `&`.
+- **A waiter on a marker that can never come.** `until grep -q GATE_EXIT gate.log; do sleep 5; done` waits forever when a
+  second start truncated `gate.log`, the producer died or the pattern is wrong; no notice ever arrives.
+
+Three pieces, none of which needs anything from the agent but the habit:
+
+- **`background-guard.py`** (PreToolUse hook on Bash, `roles/claude/files/claude-background-guard.py`): denies a detaching `&`,
+  `nohup`, `setsid` or `disown` in a `run_in_background` call (a command that ends in `wait` passes), and any `until`/`while` loop
+  with `sleep` and no deadline (`timeout`, `SECONDS`, `date +%s`, `deadline`). Each denial names the rewrite. A detached job in a
+  foreground call is not denied; the Stop hook covers it.
+- **`agent-wait`** (`~/.local/bin`, `roles/claude/files/agent-wait.py`):
+  `agent-wait [--timeout 45m] [--every 5s] pid P... | file PATH REGEX [--pid P] | cmd 'TEST'`, run as the background job. It always
+  ends: `WAIT-DONE`, `WAIT-TIMEOUT` (exit 3, at most 12h), or `WAIT-DEAD` (exit 4: the producer `--pid` exited without its marker).
+  A log that is truncated or replaced is read again from the start.
+- **Stop hook** (`agent-handoff stop`): for a named session, sends it back once per 15 minutes when its last message promises to
+  continue ("once the gate is green I will push", "waiting on CI") and no background task or cron is left, or when every running
+  shell task is a loop with no deadline. A promise to wait for the user does not count. A Claude Code that does not report
+  `background_tasks` and `session_crons` is never held.
+
+The guard reads command text only: a loop or detach inside a script the command runs (`./watch.sh &`) is invisible to it, and it
+also denies `pkill -f` (it kills your own watchers and other sessions' jobs; stop a job with TaskStop or its pid). `agent-wait file`
+searches the last 4 MB of a regular file on every try, so a truncated or replaced log is no problem, but an old marker in the same
+file matches at once: wait on a fresh log or give `--pid`. A tracked job that hangs has no deadline of its own: start it under
+`timeout` when it can hang.
+
+Waits cost no tokens while the job runs; the cost is the wake-up that rereads the context, so use one watcher per job. For a wait
+longer than 12 hours or a scheduled check, use `CronCreate` (30 minutes or more out) or the delegate-cron catalog. A peer's
+message wakes an idle session by itself, so no watcher is needed for one. Tests: `scripts/test-agent-wait.py`,
+`scripts/test-claude-background-guard.py`, and the idle-hold tests in `scripts/test-agent-handoff.py`.
+
 ## Questions never block
 
 Claude Code's `AskUserQuestion` opens a dialog that holds the whole session until someone picks an option: no tool runs

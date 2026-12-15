@@ -17,5 +17,10 @@
   line in your handoff; delete it when the task is done, the user stops it, or all that is left needs the user.
   Before a turn ends, take the next item or leave a watcher or timer that wakes you (a hook checks, for named
   sessions).
+- Waiting (docs/agent-config.md § "Waiting"): run the job itself with `run_in_background` and never wrap it in `&`,
+  `nohup` or `setsid` (you would get "completed" for the launcher, and a hook denies it). For what you did not start
+  (a process, a marker in a log, a PR), make `agent-wait --timeout 45m pid P | file LOG REGEX --pid P | cmd TEST` the
+  background job; a loop you write has a deadline, and a marker in a file another run may rewrite is no signal. Stop
+  a job by pid, never `pkill -f` a pattern that matches your own watcher. A peer's message arrives by itself: no watcher.
 - After a compaction or `/clear`, a hook puts your handoff (`agent-handoff`) back into the context, so
   keep it current; unrelated work starts after `/clear`.

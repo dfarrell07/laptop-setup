@@ -327,6 +327,14 @@
     dest: "{{ claude_runtime_config_dir }}/hooks/file-heredoc-guard.py"
     mode: "0644"
 
+# A wait that cannot wake the agent (a detached job inside a background call, a loop with no deadline) leaves it idle
+# for good (docs/agent-config.md § "Waiting")
+- name: Deploy the background guard hook
+  ansible.builtin.copy:
+    src: claude-background-guard.py
+    dest: "{{ claude_runtime_config_dir }}/hooks/background-guard.py"
+    mode: "0644"
+
 # A question dialog freezes an unattended session, peer messages included, until someone answers (docs/agent-config.md
 # § "Questions never block")
 - name: Deploy the ask guard hook
@@ -348,6 +356,13 @@
   ansible.builtin.copy:
     src: agent-deferred.py
     dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-deferred"
+    mode: "0755"
+
+# Wait for what you did not start, with a deadline, then exit so the harness wakes you (docs/agent-config.md § "Waiting")
+- name: Deploy agent-wait
+  ansible.builtin.copy:
+    src: agent-wait.py
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-wait"
     mode: "0755"
 
 # The owner's per-machine list of steps only he can do, writable by agents on every account (docs/todo-here.md)
