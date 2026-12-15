@@ -33,6 +33,7 @@ MAX_TIMEOUT = 12 * 3600
 MIN_EVERY = 1.0
 CMD_TRY_SECONDS = 60
 SCAN_BYTES = 4 * 1024 * 1024
+RUNNING = []  # process group of the test in flight, for the signal handler
 PID_TEXT = re.compile(r'[0-9]{1,9}')
 UNITS = {'s': 1, 'm': 60, 'h': 3600}
 
@@ -101,23 +102,34 @@ class FileWatch:
 
 def run_test(command, limit):
     """True when the test exits 0 within limit seconds; a test that overruns is killed with its children."""
+    if limit <= 0:
+        return False
     try:
         proc = subprocess.Popen(['sh', '-c', command], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError:
         return False
+    RUNNING.append(proc.pid)
     try:
         return proc.wait(timeout=max(0.05, min(CMD_TRY_SECONDS, limit))) == 0
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
+        kill_group(proc.pid)
         proc.wait()
         return False
+    finally:
+        RUNNING.clear()
+
+
+def kill_group(pgid):
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except OSError:
+        pass
 
 
 def cancelled(signum, frame):
+    for pgid in RUNNING:  # a test in flight must not outlive us
+        kill_group(pgid)
     print('WAIT-DEAD cancelled by a signal')
     sys.stdout.flush()
     os._exit(4)
