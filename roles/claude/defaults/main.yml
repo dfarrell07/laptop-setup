@@ -83,6 +83,9 @@ _claude_agent_tmp_shared_days: 2
 # 1 to 24. Not a config.yml setting (underscore).
 _claude_delegate_budget_hours: 3
 
+# macOS personal profile only: enable the delegate lapse burner LaunchAgent (requires claude_personal2_instance_enabled).
+claude_lapse_burner_enabled: true
+
 # macOS only: delegate-lapse-burner starts this often (LaunchAgent StartInterval) and, when the shared Claude account's
 # week is about to lapse, runs one read-only review from ~/.local/share/delegate-lapse-prompts (docs/agent-config.md
 # § "Delegate lapse burner"). Otherwise a quiet no-op. Whole minutes, 5 to 120. Not a config.yml setting (underscore).

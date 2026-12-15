@@ -772,8 +772,8 @@ class BurnerTests(unittest.TestCase):
         self.assertNotIn('/r/00000.md', results.read_text())
         self.assertTrue(all(line.startswith('2026-') or line.startswith('20') for line in lines))
         self.assertEqual(sorted(p.name for p in self.env.state.iterdir()),
-                         ['lapse-burner-results.log', 'lapse-burner.fetched', 'lapse-burner.index', 'lapse-burner.index.guard',
-                          'lapse-burner.lock'])  # no temp file
+                         ['lapse-burner-results.log', 'lapse-burner-results.log.guard', 'lapse-burner.fetched',
+                          'lapse-burner.index', 'lapse-burner.index.guard', 'lapse-burner.lock'])  # no temp file
 
     def test_an_unexpected_error_is_one_log_line_and_exit_zero(self):
         self.env.state.mkdir(parents=True, mode=0o700)
@@ -973,9 +973,8 @@ class WorkerTests(unittest.TestCase):
             module.run()
 
     def test_idle_workers_that_get_busy_do_not_poll_on_their_own_naps(self):
-        # three workers, an account with no room, naps drawn as 180, 240, 300 s (x 0.01): one common nap means one wave of
-        # three reads at 0 s and one at 1.8 s together (the next nap ends past the 2.5 s cap): six; three own naps of 1.8,
-        # 2.4 and 3.0 s would give five, spread over 0.6 s
+        # three workers, an account with no room, naps drawn as 180, 240, 300 s (x 0.01): one read at 0 s sets the shared
+        # 1.8 s wait under run_guard before queued workers enter; the next read is at 1.8 s (next ends past 2.5 s): two
         module = self.load_module()
         times = []
         draws = itertools.cycle([180, 240, 300])
@@ -987,9 +986,8 @@ class WorkerTests(unittest.TestCase):
         with unittest.mock.patch.object(module.random, 'uniform', lambda low, high: next(draws)):
             self.in_process(module, fake, LAPSE_BURNER_WORKERS='3', LAPSE_BURNER_MAX_SECONDS='2.5',
                             LAPSE_BURNER_SLEEP_SCALE='0.01')
-        self.assertEqual(len(times), 6, times)
-        self.assertLess(max(times[3:]) - min(times[3:]), 0.3)
-        self.assertGreater(min(times[3:]) - max(times[:3]), 1.0)
+        self.assertEqual(len(times), 2, times)
+        self.assertGreater(times[1] - times[0], 1.5)
         self.assertFalse((self.env.state / 'lapse-burner.next').exists())
 
     def test_lapse_waits_grow_to_twenty_minutes_and_a_finished_review_starts_them_over(self):
@@ -1013,6 +1011,7 @@ class WorkerTests(unittest.TestCase):
         def fake(binary, args, timeout):
             return (0, f'{self.env.rundir}\n', '') if args[0] == 'run' else (0, ok_line(self.env.rundir), '')
 
+        burner.lapse_until = burner.busy_until = 0.0  # waits ended before the next review starts
         with unittest.mock.patch.object(module, 'delegate', fake), \
                 unittest.mock.patch.object(module, 'refresh_checkouts', lambda state: None):
             self.assertEqual(burner.attempt(1, *burner.claim()), module.OK)
@@ -1032,7 +1031,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(sleeps[0], 300)
         self.assertTrue(all(b <= a for a, b in zip(sleeps, sleeps[1:])), sleeps)  # one gate, drawn once
         self.assertLess(sleeps[0] - sleeps[-1], 5)
-        # and in a run: three workers, a full window, waits of 5 then 10 minutes (x 0.002): one wave per shared wait
+        # and in a run: three workers, a full window, waits of 5 then 10 minutes (x 0.002): one read per shared wait
         times = []
 
         def fake(binary, args, timeout):
@@ -1041,9 +1040,63 @@ class WorkerTests(unittest.TestCase):
 
         self.in_process(module, fake, LAPSE_BURNER_WORKERS='3', LAPSE_BURNER_MAX_SECONDS='1.7',
                         LAPSE_BURNER_SLEEP_SCALE='0.002')  # waits of 0.6 s, then 1.2 s: reads at 0, 0.6 and 1.8 (past the cap)
-        self.assertEqual(len(times), 6, times)  # two waves of three; own waits would add reads in between
-        self.assertGreater(min(times[3:]) - max(times[:3]), 0.4)
-        self.assertLess(max(times[3:]) - min(times[3:]), 0.3)
+        self.assertEqual(len(times), 2, times)
+        self.assertGreater(times[1] - times[0], 0.5)
+
+    def test_a_worker_waits_out_a_shared_wait_and_honors_cross_process_backoff(self):
+        module = self.load_module()
+        files = [str(self.env.prompt_dir / n) for n in sorted(os.listdir(self.env.prompt_dir))]
+        self.env.state.mkdir(parents=True, exist_ok=True, mode=0o700)
+        times = []
+
+        def fake(binary, args, timeout):
+            if args[0] == 'run':
+                times.append(time.monotonic())
+                return 0, f'{self.env.rundir}\n', ''
+            return 0, ok_line(self.env.rundir), ''
+
+        with unittest.mock.patch.object(module, 'delegate', fake), \
+                unittest.mock.patch.object(module, 'refresh_checkouts', lambda state: None):
+            for gate, expected in (('busy_until', module.BUSY), ('lapse_until', module.LAPSE)):
+                with self.subTest(gate):
+                    burner = module.Burner(str(self.env.state), str(self.env.fake), files, 2)
+                    burner.max_runs = 1
+                    began = time.monotonic()
+                    setattr(burner, gate, began + 0.5)
+                    before, index = len(times), self.env.index()
+                    self.assertEqual(burner.attempt(1, *burner.claim()), expected)
+                    self.assertEqual((len(times), self.env.index(), burner.attempts), (before, index, 0))
+                    # work() sleeps out the shared wait via nap() and then runs once
+                    burner.work(1)
+                    self.assertEqual(len(times), before + 1)
+                    self.assertGreaterEqual(times[-1] - began, 0.5)
+            # a wait that outlasts the process stops without reading and returns the prompt
+            burner = module.Burner(str(self.env.state), str(self.env.fake), files, 2)
+            burner.lifetime = 0.3
+            burner.busy_until = time.monotonic() + 60
+            before, index = len(times), self.env.index()
+            burner.work(1)
+            self.assertEqual((len(times), self.env.index()), (before, index))
+            # a cross-process lapse-burner.next written by another burner stops this worker before reading
+            burner = module.Burner(str(self.env.state), str(self.env.fake), files, 2)
+            (self.env.state / 'lapse-burner.next').write_text(f'{time.time() + 1800:.0f}\n')
+            before, index = len(times), self.env.index()
+            self.assertEqual(burner.attempt(1, *burner.claim()), module.STOP)
+            self.assertEqual((len(times), self.env.index()), (before, index))
+
+    def test_fetched_stamp_and_log_modes_are_private(self):
+        module = self.load_module()
+        self.env.state.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with unittest.mock.patch.dict(os.environ, {'HOME': str(self.env.home)}):
+            module.refresh_checkouts(str(self.env.state))
+        fetched = self.env.state / 'lapse-burner.fetched'
+        self.assertEqual(fetched.stat().st_mode & 0o777, 0o600)
+        log = self.env.state / 'lapse-burner.log'
+        log.write_text('old\n')
+        log.chmod(0o644)
+        module.append(str(log), 'new')
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+        self.assertTrue((self.env.state / 'lapse-burner.log.guard').exists())
 
     def test_a_worker_past_its_claim_does_not_read_the_account_after_another_was_refused_for_good(self):
         module = self.load_module()
@@ -1092,6 +1145,7 @@ class WorkerTests(unittest.TestCase):
                 return 0, ok_line(self.env.rundir), ''
             return 0, f'{self.env.rundir}\n', ''
 
+        burner.lapse_until = burner.busy_until = 0.0  # waits ended before the next review starts
         with unittest.mock.patch.object(module, 'delegate', fake), \
                 unittest.mock.patch.object(module, 'refresh_checkouts', lambda state: None):
             self.assertEqual(burner.attempt(1, *burner.claim()), module.OK)
@@ -1208,14 +1262,15 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(len(self.env.runs()), 2)
         self.assertEqual(len(self.env.read('lapse-burner-results.log').splitlines()), 1)  # the finished run is kept
         self.assertTrue((self.env.state / 'lapse-burner.next').exists())
-        # worker A is refused as busy and naps for minutes; B's refusal outside a lapse wakes it and ends the process
+        # worker B's run is going (1 s wait); A is refused as busy and naps for minutes; B's run then fails for a lasting
+        # reason, which wakes A and ends the process (B reads no account inside A's busy wait to get there)
         shutil.rmtree(self.env.state, ignore_errors=True)
-        self.env.calls.unlink(missing_ok=True)
-        self.env.calls.with_name('calls.busy').unlink(missing_ok=True)
-        self.env.calls.with_name('calls.runs').unlink(missing_ok=True)
+        for name in ('calls', 'calls.busy', 'calls.runs', 'calls.wseq'):
+            self.env.calls.with_name(name).unlink(missing_ok=True)
         started = time.monotonic()
         result = self.env.run(LAPSE_BURNER_WORKERS='2', LAPSE_BURNER_MAX_RUNS='50', LAPSE_BURNER_SLEEP_SCALE='1',
-                              FAKE_BUSY_FIRST='1', FAKE_REFUSE_AT='1', FAKE_REFUSE_ERR=NOT_IN_A_LAPSE)
+                              FAKE_REFUSE_AT='2', FAKE_REFUSE_ERR=BUSY_RUN, FAKE_WAIT_SLEEP='1', FAKE_WAIT_SEQ='fail',
+                              FAKE_WAIT_FAIL=fail_line(WAIT_LASTING[0][1]))
         self.assertEqual((result.returncode, result.stdout + result.stderr), (0, ''))
         self.assertLess(time.monotonic() - started, 30)
         self.assertEqual(len(self.env.runs()), 2)
@@ -1321,8 +1376,9 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(cleanup['when'], 'is_macos and (delegate_cron_enabled | bool)')
         self.assertEqual(cleanup['vars']['_launchd_enabled'], False)
         self.assertNotIn('tags', block)
-        deployed = [t['name'] for t in block['block']]
-        self.assertEqual(len(deployed), 7)
+        deploy_block, cleanup_block = block['block']
+        self.assertEqual(len(deploy_block['block']), 7)
+        self.assertEqual(len(cleanup_block['block']), 2)
         self.assertEqual(task_named('Deploy delegate-lapse-burner (macOS)')['ansible.builtin.copy'],
                          {'src': 'delegate-lapse-burner.py', 'mode': '0755',
                           'dest': "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-lapse-burner"})
@@ -1407,6 +1463,18 @@ class WiringTests(unittest.TestCase):
 
     def test_test_is_registered_in_the_makefile(self):
         self.assertIn('scripts/test-delegate-lapse-burner.py', (ROOT / 'Makefile').read_text())
+
+    def test_burner_requires_personal2_and_cleans_up_when_disabled(self):
+        self.assertIs(DEFAULTS['claude_lapse_burner_enabled'], True)
+        self.assertIn('claude_lapse_burner_enabled', (ROOT / 'default.config.yml').read_text())
+        deploy = task_named('Deploy the delegate lapse burner when personal2 and the toggle are enabled (macOS)')
+        self.assertIn('claude_personal2_instance_enabled | bool', deploy['when'])
+        self.assertIn('claude_lapse_burner_enabled | bool', deploy['when'])
+        cleanup = task_named('Remove the delegate lapse burner when personal2 or the toggle is disabled (macOS)')
+        self.assertIn('claude_personal2_instance_enabled', cleanup['when'])
+        self.assertIn('claude_lapse_burner_enabled', cleanup['when'])
+        bootout = task_named('Unload the delegate lapse burner LaunchAgent when disabled (macOS)')
+        self.assertEqual(bootout['ansible.builtin.command']['argv'][:2], ['/bin/launchctl', 'bootout'])
 
 
 if __name__ == '__main__':

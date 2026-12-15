@@ -1654,6 +1654,13 @@ class AgentStartListStopReap(AgentStartBase):
         self.assertEqual(self.sessions(), ['claude-personal-my_proj-busy'])
         time.sleep(2)
         self.assertIn('--older-than takes', self.start('reap', '--older-than', '1h2').stderr)
+        for bad in ('99999999999999999999h', '5000000000000000h', '1234567890s', '12', 'h'):
+            out = self.start('reap', '--dry-run', '--older-than', bad)
+            self.assertEqual((out.returncode, out.stdout), (2, ''), bad)
+            self.assertIn('--older-than takes', out.stderr, bad)
+        for good in ('08h', '0001h', '000000000000999999999d'):
+            out = self.start('reap', '--dry-run', '--older-than', good)
+            self.assertEqual((out.returncode, out.stdout, out.stderr), (0, '', ''), good)
         self.assertEqual(self.start('reap', '--ended-only', 'x').returncode, 2)
         # the timer's reap: a session that finished and idles (it may wait for the owner's push confirmation) stays
         result = self.state() / 'results/claude-personal-my_proj-busy.md'

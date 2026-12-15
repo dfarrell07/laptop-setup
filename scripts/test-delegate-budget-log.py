@@ -101,6 +101,10 @@ class RunnerTests(unittest.TestCase):
         self.env.run()
         self.assertEqual(self.env.log.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.env.state.stat().st_mode & 0o777, 0o700)
+        self.env.log.chmod(0o644)
+        self.env.run()
+        self.assertEqual(self.env.log.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(len(self.env.lines()), 2)
 
     def test_only_known_fields_are_kept(self):
         secret = 'sk-ant-SECRET-TOKEN-0123456789'
