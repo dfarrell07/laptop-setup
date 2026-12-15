@@ -372,6 +372,24 @@ class TodoQueueTests(unittest.TestCase):
                     todo.main([flag, '--actions', str(none)] + (['--rounds', '1'] if flag == '--watch' else []))
                 live.assert_called_with(seconds)
 
+    def test_a_link_swapped_in_after_the_stat_is_not_read_through(self):
+        with tempfile.TemporaryDirectory() as directory:
+            spool, outside = Path(directory) / 'spool', Path(directory) / 'elsewhere'
+            (spool / '501').mkdir(parents=True)
+            outside.mkdir()
+            (outside / 'marker.json').write_text('{}')
+            real_open = os.open
+
+            def swap(path, flags, *args, **kwargs):
+                if kwargs.get('dir_fd') is not None and path == '501':  # between the walk's stat and its open of the folder
+                    os.rmdir(spool / '501')
+                    (spool / '501').symlink_to(outside)
+                return real_open(path, flags, *args, **kwargs)
+
+            with mock.patch.object(os, 'open', swap):
+                rows = [row[0] for row in todo.signature([], [spool])]
+            self.assertFalse([name for name in rows if 'marker.json' in name])
+
     def test_watch_redraws_when_the_queue_changes_and_nothing_else_does(self):
         with tempfile.TemporaryDirectory() as directory:
             state, logins, queue = (Path(directory) / n for n in ('s.json', 'l.json', 't.json'))
