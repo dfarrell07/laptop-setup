@@ -233,7 +233,7 @@ only the catalog folder) and to refuse a stale catalog put back (the `generation
   `missed`, `starved`, `stale-clock` (no tick for 10 minutes), `untrusted`, `paused`, and clears each when the cause is gone. It
   exists because the scheduler only notices a missing tick when it ticks; something outside it has to notice silence.
 
-## 10. Test strategy and QA findings
+## Test strategy and QA findings
 
 Written by Scheduler QA (Agent Config 5). State as of 2026-12-15, on `dffb0620` plus the open fixes the Scheduler lists.
 
@@ -241,78 +241,84 @@ Written by Scheduler QA (Agent Config 5). State as of 2026-12-15, on `dffb0620` 
 
 Three layers, each answering a different question:
 
-1. `scripts/test-delegate-cron.py` and `scripts/test-delegate-cron-prefetch.py` (the builder's suites): does each rule of the
-   scheduler hold, one rule at a time, against a fake `delegate` that logs every call.
-2. `scripts/test-delegate-cron-scenarios.py` (21 tests, mine): does the real scheduler, driven tick by tick through days of
-   simulated time with the first suite's fake `delegate`, behave sensibly as a whole, and does the real `delegate-cron-watch` read
-   its real `status --json` correctly? It loads the first suite's `Env` (a temporary HOME, a software signing key, a fake
-   `delegate` steered by `cfg.json`); `DC_TEST_FILE` overrides where that file is.
+1. `scripts/test-delegate-cron.py` and `scripts/test-delegate-cron-prefetch.py` (the builder's suites): does each rule of the scheduler
+   hold, one rule at a time, against a fake `delegate` that logs every call.
+2. `scripts/test-delegate-cron-scenarios.py` (21 tests, mine): does the real scheduler, driven tick by tick through days of simulated
+   time with the first suite's fake `delegate`, behave sensibly as a whole, and does the real `delegate-cron-watch` read its real
+   `status --json` correctly? It loads the first suite's `Env` (a temporary HOME, a software signing key, a fake `delegate` steered by
+   `cfg.json`); `DC_TEST_FILE` overrides where that file is.
 3. `scripts/test-delegate-cron-watch.py` (19 tests, mine): the watcher alone, with a fake `delegate-cron` and `todo-here`: every
    finding, its todo entry and its clearing, a dead scheduler, hostile status values.
 
-Mutation spot-checks (below) check the tests themselves: undo one fix in a scratch copy, run the suite, and a mutant that survives
-is a fix nothing guards. The script is `mutate.py` in the Scheduler QA scratchpad (it takes a `git archive` of the branch).
+Mutation spot-checks (below) check the tests themselves: undo one fix in a scratch copy, run the suite, and a mutant that survives is a
+fix nothing guards. The script is `mutate.py` in the Scheduler QA scratchpad (it takes a `git archive` of the branch).
 
-### The 21 scenario tests and why each exists
+### The 21 scenario tests and why each exists (rule: a task that fell due while the machine was off runs once when it is back, however late)
 
 Week and accounts (2): a week of ticks with 3 tasks starts each fire exactly once and never passes `--target` (the account-safety
-invariant, over time, not in one call); every account blocked for two days, then back: the blocked fires end as `missed`, the
-later ones start, the watcher says `missed` and then says nothing.
+invariant, over time, not in one call); every account blocked for two days, then back: the blocked fires stay pending, run once between
+them when an account has room, then the next day's own fire runs, and the watcher never says `missed` and ends silent.
 
-Sleep and clock (7): the machine asleep over a fire starts it once if inside the catch-up window; asleep past the window is
-`missed` and the watcher says so; asleep for days runs only the latest fire; a run finished while the machine slept is collected
-on wake; a run past its timeout plus 10 minutes is `stuck` and reported; the clock stepped back an hour does not start the same
-fire twice; two ticks in one minute start one run.
+Sleep and clock (7): the machine asleep over a fire starts it once when it is back, whether 1 or 3.5 hours late; asleep for days runs
+the task once, not once per fire; a run finished while the machine slept is collected on wake; a run past its timeout plus 10 minutes is
+`stuck` and reported; the clock stepped back an hour does not start the same fire twice; two ticks in one minute start one run.
 
-Watcher against the real status (9): a healthy day is silent before, during and after a run; a task the tool stops (delegate exit
-2 or 4) is seen at once and added to `todo-here`; repeated start failures are flagged by the time the window has passed, and
-within an hour once `fails` exists; a task waiting for an account is quiet until the window ends, then `missed`; the account
-coming back clears the finding; an edited catalog is `untrusted` (a refusing tick still counts as a tick, so no false
-`stale-clock`); a tick that never comes is `stale-clock` after 10 minutes; pause shows as `paused` and resume clears it.
+Watcher against the real status (9): a healthy day is silent before, during and after a run; a task the tool stops (delegate exit 2 or
+4) is seen at once and added to `todo-here`; repeated start failures are flagged the same morning, and within an hour once `fails`
+exists; a task waiting for an account is quiet for hours and starts the moment one has room; a weekly task that waits a day becomes
+`starved` at 24 h and not before (`pending_since`); an edited catalog is `untrusted` (a refusing tick still counts as a tick, so no
+false `stale-clock`); a tick that never comes is `stale-clock` after 10 minutes; pause shows as `paused` and resume clears it.
 
-Adversarial (3): internal work with only personal accounts never starts anywhere and ends as `missed` (it must never run on a
-personal account); a run that never ends never gets a second copy of its task and is reported as `stuck` while other tasks keep
-running; an empty catalog and empty state do not break the watcher.
+Adversarial (3): internal work with only personal accounts stays pending and never starts anywhere (it must never run on a personal
+account), with no finding before 24 h; a run that never ends never gets a second copy of its task and is reported as `stuck` while other
+tasks keep running; an empty catalog and empty state do not break the watcher.
 
 ### Findings and status
 
-| # | Finding | Found by | Status |
-| --- | --- | --- | --- |
-| 1 | `status --json` hid repeated start failures (section 6) | scenario test | fixed: `fails`, `pending_since`, watcher `failing:ID` |
-| 2 | `verify_signature` scratch-file `O_EXCL` could be undone, no test failed | mutation check | fixed: new guard test |
-| 3 | Production prefetch cannot clone its own local mirror (file transport) | round-2 panel | fixed: `git(local=True)` |
-| 4 | A crash after promotion, before the occurrence is consumed, can start a run twice | round-2 panel | fixed: same-save consume |
-| 5 | DST fall-back repeats a per-minute task (50 walls kept, 60 repeated) | round-2 panel | fixed: 130 kept, test |
-| 6 | A 1-minute backward step replays an `@hourly` run | round-2 panel | decided: steps of 60 min or less do not rescan |
-| 7 | A model that ignores `SNAP:` gives a plausible answer that advances the cursor | round-2 panel | open (D2, D3) |
-| 8 | No aggregate size bound on a snapshot or the mirror cache | round-2 panel | open (D7) |
-| 9 | Burner cleanup ignores a failed `bootout` then removes the plist | round-2 panel | open (D8) |
+- **Finding 1**: `status --json` hid repeated start failures (below) (found by: scenario test, my probe). Status: fixed: `fails`
+  and `pending_since` per task; the watcher adds `failing:ID`
+- **Finding 2**: `verify_signature` scratch-file `O_EXCL` could be undone with no test failing (found by: mutation check). Status:
+  fixed: `test_verify_writes_its_scratch_files_only_as_new_files_...`
+- **Finding 3**: Production prefetch cannot clone its own local mirror (`transport 'file' not allowed`) (found by: round-2 panel,
+  checked by me). Status: fixed: `git(local=True)` for the local mirror only
+- **Finding 4**: A crash after promotion, before the occurrence is consumed, can start a run twice (found by: round-2 panel).
+  Status: fixed: consumption in the same save, with a crash test
+- **Finding 5**: DST fall-back repeats a per-minute task (50 remembered wall minutes, 60 repeated) (found by: round-2 panel).
+  Status: fixed: 130 kept, per-minute fall-back test
+- **Finding 6**: A 1-minute backward step replays an `@hourly` run (found by: round-2 panel (the other reviewer called it by
+  design)). Status: decided: steps back of 60 minutes or less do not restart the scan
+- **Finding 7**: A model that ignores the `SNAP:` line gives a plausible answer that advances the review cursor (found by: round-2
+  panel). Status: fixed: a per-run `[snap TOKEN]` check (D2); the live smoke through `delegate run` is still to do
+- **Finding 8**: No aggregate size bound on a snapshot or the mirror cache (found by: round-2 panel). Status: fixed: 4 GB total
+  for snapshots and 6 GB for mirrors (D7)
+- **Finding 9**: Burner cleanup ignores a failed `bootout` then removes the plist (found by: round-2 panel). Status: fixed: the
+  apply stops when the agent is still loaded (D8)
 
-The repeated-failure gap (finding 1). Symptom: when `delegate run` exits 1 on every try, `delegate-cron status --json` showed the
-task as `last: null`, `pending: true`, `stopped: null`, the same as a task waiting for an account with room; the failure count was
-in `state.json` only. An operator, or the watcher, could not tell "no account has room" (nothing to do) from "every start fails"
-(broken) until the catch-up window ended (about 2 hours, as `missed`) or the watcher's own 3-hour `starved` rule fired. Repro: a
-catalog with one task `30 6 * * *`, a fake `delegate` whose `run` exits 1, ticks at 06:30, 06:36 and 06:47 (the backoff steps),
-then `delegate-cron status --json`. The scenario test `test_starts_that_keep_failing_are_flagged_within_an_hour` is that repro.
-Fix: per task `fails` (consecutive start failures) and `pending_since` (epoch of the due occurrence); the watcher flags `fails >=
-3` as `failing:ID` and uses `pending_since` for `starved`.
+The repeated-failure gap (finding 1). Symptom: when `delegate run` exits 1 on every try, `delegate-cron status --json` showed the task
+as `last: null`, `pending: true`, `stopped: null`, the same as a task waiting for an account with room; the failure count was in
+`state.json` only. An operator, or the watcher, could not tell "no account has room" (nothing to do) from "every start fails" (broken)
+for hours, until the watcher's own `starved` rule fired (3 hours then, 24 hours now that a late task runs once whenever the machine is
+back). Repro: a catalog with one task `30 6 * * *`, a fake `delegate` whose `run` exits 1, ticks at 06:30, 06:36 and 06:47 (the backoff
+steps), then `delegate-cron status --json`. The scenario test `test_starts_that_keep_failing_are_flagged_within_an_hour` is that repro.
+Fix: per task `fails` (consecutive start failures) and `pending_since` (epoch of the due occurrence); the watcher flags `fails >= 3` as
+`failing:ID` and uses `pending_since` for `starved`.
 
 ### Mutations that survived, and test gaps
 
-One of five round-1 fixes survived in my run (the `verify_signature` `O_EXCL`, now guarded). Reading the tests, the panel found
-four more that would stay green if the fix were undone:
+One of five round-1 fixes survived in my run (the `verify_signature` `O_EXCL`, now guarded). Reading the tests, the panel found four
+more that would stay green if the fix were undone:
 
 - KillMode: the test accepts the literal `KillMode=process` anywhere in the rendered text, so a commented-out `#KillMode=process`
   passes. Assert the directive on a line of its own in the `[Service]` section.
-- Hash and stage from the same bytes: the TOCTOU test swaps the prompt before `try_task` reads it, so nothing exercises the gap
-  between the hash and the staging. A change that re-reads the file when staging stays green.
+- Hash and stage from the same bytes: the TOCTOU test swaps the prompt before `try_task` reads it, so nothing exercises the gap between
+  the hash and the staging. A change that re-reads the file when staging stays green.
 - Rollout chunk: the test checks tags and defaults only, so a never-true `when:` on the role include passes.
 - Burner cleanup: the test runs the extracted cleanup task alone, not the enclosing macOS block, and its `launchctl` stub always succeeds.
 
-Not tested anywhere yet: real systemd and launchd lifetime of the detached workers (KillMode was checked once by hand with a
-transient `systemd-run --user` unit: `control-group` killed the worker when the tick exited, `process` did not; repeated starts
-under one unit name could not be tried), real `delegate run` account routing, and the live `SNAP:` smoke. The fake `delegate`
-cannot show actual account selection; the tests show only that the scheduler never asks for one.
+Not tested anywhere yet: real systemd and launchd lifetime of the detached workers (KillMode was checked once by hand with a transient
+`systemd-run --user` unit: `control-group` killed the worker when the tick exited, `process` did not; repeated starts under one unit
+name could not be tried), real `delegate run` account routing, and the live `SNAP:` smoke. The fake `delegate` cannot show actual
+account selection; the tests show only that the scheduler never asks for one.
 
 ## 11. Known limitations
 
