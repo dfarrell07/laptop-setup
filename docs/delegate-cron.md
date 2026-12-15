@@ -276,6 +276,28 @@ How it behaves:
   State and queue entries are re-checked on every tick: a snapshot path, item name or commit step outside what this script
   writes is dropped.
 
+## Watching it
+
+delegate-cron cannot report its own death, so `delegate-cron-watch` runs on a second timer (every 10 minutes; macOS LaunchAgent
+`com.laptop-setup.delegate-cron-watch`), reads `delegate-cron status --json` and lists what is wrong. It starts no run, changes no
+catalog and runs no LLM. Run it by hand: `delegate-cron-watch` (exit 0 all well, 1 findings; `--quiet` prints nothing when well).
+
+| Finding | When | Owner step in `todo-here` |
+| --- | --- | --- |
+| `unavailable` | `delegate-cron` is missing, fails or prints no status | no |
+| `untrusted` | the catalog is not trusted: nothing starts | yes (one touch to sign) |
+| `stale-clock` | no tick for 10 minutes, or never | yes (look at the timer) |
+| `stopped:ID` | delegate refused the task (exit 2 or 4) | yes (fix the catalog, sign) |
+| `failing:ID` | `delegate run` failed to start the task 3 times in a row (`fails`) | no |
+| `failed:ID` | last outcome `failed`, `no-result`, `stuck` or `lost` | no |
+| `missed:ID` | the machine slept through the whole catch-up window | no |
+| `starved:ID` | due and waiting for an account with room for 3 hours (`pending_since`) | no |
+| `paused`, `elastic-off` | someone paused it; the elastic filler stopped itself | no |
+
+Every finding appearing or clearing is one line in `~/.local/state/delegate-cron-watch/alerts.log`. While `delegate-cron` itself is
+dead the earlier findings stay and `unavailable` is added, so a dead scheduler never reads as all well. A task waiting because no
+account has room is not a finding until 3 hours; a catalog `pause` shows as `paused` on purpose.
+
 ## Failure modes
 
 - **Nothing starts and the log says `catalog not trusted`:** unsigned, edited after signing, a prompt changed or an unpinned
@@ -321,5 +343,9 @@ rendered files and the burner removal under the `delegate_cron` tag. `scripts/te
 localhost and local bare repositories; the script honors `DELEGATE_CRON_TEST_BASE` only when `state/test-marker` exists and the
 API base is `http://127.0.0.1:`): each fetcher's snapshot layout, failures, the rate limit, ticks that fetch, queue, start and
 record, expiry and pruning, hostile state, the token's whole path, the commands, and source checks that the module names no
-account or agent and starts only `git`. `scripts/gen-delegate-cron-example.py` writes the example catalog from
+account or agent and starts only `git`. `scripts/test-delegate-cron-watch.py` (a fake `delegate-cron` and `todo-here`): every finding, its todo entry and its
+clearing, a dead `delegate-cron`, hostile status values, the log's size limit. `scripts/test-delegate-cron-scenarios.py`
+(the real script and the real watcher on the first file's fake `delegate`): a simulated week, blocked accounts, a machine
+asleep over fires, the clock stepped back, a run that never ends, and what the watcher says about each.
+`scripts/gen-delegate-cron-example.py` writes the example catalog from
 `roles/claude/files/lapse-prompts`; a test fails when the committed example differs.

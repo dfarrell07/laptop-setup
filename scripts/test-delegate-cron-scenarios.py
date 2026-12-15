@@ -201,13 +201,12 @@ class WatcherAgainstTheRealStatus(Scenario):
         self.assertTrue(flagged, 'a task that never starts is flagged some time')
         self.assertLessEqual(flagged[0], 160)  # the window ends 08:30; the first tick after it records `missed`
 
-    @unittest.expectedFailure
     def test_starts_that_keep_failing_are_flagged_within_an_hour(self):
-        # status --json has no failure count or pending_since, so the watcher has only `missed` (the window) and
-        # `starved` (3 h of waiting) to go on. Wanted: a per-task streak in status --json.
+        # `fails` in status --json (three failed starts: 06:30, 06:36, 06:47) is what lets the watcher say so early
         seen = self.run_for([1] * 60, 30, 120)
         flagged = [m for m, (code, _out) in seen.items() if code == 1]
-        self.assertTrue(flagged and flagged[0] <= 90, flagged[:1])
+        self.assertTrue(flagged and flagged[0] <= 50, flagged[:1])
+        self.assertIn('failing:t1', seen[flagged[0]][1])
 
     def test_a_task_waiting_for_an_account_is_quiet_while_waiting_and_missed_when_the_window_ends(self):
         blocked = {'claude:personal': 'blocked', 'agy:personal': 'blocked', 'claude:work': 'blocked'}

@@ -11,6 +11,7 @@ Findings (id: when):
   stopped:<id>  the task was stopped by a config or catalog bug and stays stopped until the owner fixes the catalog
   failed:<id>   the task's last outcome is failed, no-result, stuck or lost
   missed:<id>   the task's last outcome is missed (the machine slept through its whole catch-up window)
+  failing:<id>  `delegate run` has failed to start the task FAIL_STREAK times in a row (status --json `fails`)
   starved:<id>  the task has been due and waiting (no account has room) for STARVED_HOURS or more
   paused        delegate-cron is paused (nothing new starts)
   elastic-off   the elastic filler stopped itself
@@ -33,6 +34,7 @@ import time
 
 STALE_MINUTES = 10
 STARVED_HOURS = 3
+FAIL_STREAK = 3
 CALL_TIMEOUT = 60
 BAD_OUTCOMES = ('failed', 'no-result', 'stuck', 'lost')
 ID_RE = re.compile(r'\A[a-z0-9-]{1,40}\Z')
@@ -118,8 +120,14 @@ def find_problems(data, why, before, pending_since):
             found['failed:' + task_id] = 'task %s last outcome %s' % (task_id, outcome)
         elif outcome == 'missed':
             found['missed:' + task_id] = 'task %s missed a fire (no start inside the catch-up window)' % task_id
+        fails = view.get('fails')
+        if isinstance(fails, int) and not isinstance(fails, bool) and fails >= FAIL_STREAK:
+            found['failing:' + task_id] = 'task %s failed to start %d times in a row' % (task_id, fails)
         if view.get('pending'):
             since = pending_since.get(task_id, now_ts)
+            reported = view.get('pending_since')  # when the task became due, from delegate-cron itself (older versions: none)
+            if isinstance(reported, (int, float)) and not isinstance(reported, bool) and 0 < reported <= now_ts:
+                since = min(since, int(reported))
             still[task_id] = since
             if now_ts - since >= STARVED_HOURS * 3600:
                 found['starved:' + task_id] = 'task %s has waited %d h for an account with room' % (

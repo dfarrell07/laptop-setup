@@ -121,6 +121,13 @@
         dest: "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-cron"
         mode: "0755"
 
+    # The watcher (docs/delegate-cron.md § "Watching it") runs on its own timer, so a dead tick or an untrusted catalog is seen
+    - name: Deploy delegate-cron-watch
+      ansible.builtin.copy:
+        src: delegate-cron-watch.py
+        dest: "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-cron-watch"
+        mode: "0755"
+
     - name: Warn that no signer is pinned
       ansible.builtin.debug:
         msg: >-
@@ -146,6 +153,15 @@
       register: _cron_units
       when: _cron_on
 
+    - name: Deploy the delegate-cron watcher units (Linux)
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/{{ item }}"
+        mode: "0644"
+      loop: [delegate-cron-watch.service, delegate-cron-watch.timer]
+      register: _cron_watch_units
+      when: _cron_on
+
     - name: Enable the delegate-cron timer (Linux)
       ansible.builtin.systemd:
         name: delegate-cron.timer
@@ -155,6 +171,16 @@
         daemon_reload: "{{ _cron_units is changed }}"
       register: _cron_timer
       ignore_errors: true  # no user manager (an SSH run without linger): the next run with one enables it
+      when: _cron_on
+
+    - name: Enable the delegate-cron watcher timer (Linux)
+      ansible.builtin.systemd:
+        name: delegate-cron-watch.timer
+        scope: user
+        enabled: true
+        state: started
+        daemon_reload: "{{ _cron_watch_units is changed }}"
+      ignore_errors: true  # no user manager: the warning below covers the tick timer, which needs the same one
       when: _cron_on
 
     - name: Warn if the delegate-cron timer could not be enabled (Linux)
@@ -175,11 +201,21 @@
       changed_when: false
       when: not _cron_on
 
+    - name: Stop and disable the delegate-cron watcher timer when it is off (Linux)
+      ansible.builtin.systemd:
+        name: delegate-cron-watch.timer
+        scope: user
+        enabled: false
+        state: stopped
+      failed_when: false  # no unit yet, or no user manager: nothing to stop
+      changed_when: false
+      when: not _cron_on
+
     - name: Remove the delegate-cron units when it is off (Linux)
       ansible.builtin.file:
         path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/{{ item }}"
         state: absent
-      loop: [delegate-cron.service, delegate-cron.timer]
+      loop: [delegate-cron.service, delegate-cron.timer, delegate-cron-watch.service, delegate-cron-watch.timer]
       when: not _cron_on
 
 - name: Run delegate-cron (macOS)
@@ -208,6 +244,22 @@
         _launchd_agent_changed: "{{ _cron_plist is changed }}"
       when: _cron_on
 
+    - name: Deploy the delegate-cron watcher LaunchAgent (macOS)
+      ansible.builtin.template:
+        src: delegate-cron-watch.plist.j2
+        dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-cron-watch.plist"
+        mode: "0644"
+      register: _cron_watch_plist
+      when: _cron_on
+
+    - name: Load the delegate-cron watcher LaunchAgent (macOS)
+      ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
+      vars:
+        _launchd_agent_label: com.laptop-setup.delegate-cron-watch
+        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-cron-watch.plist"
+        _launchd_agent_changed: "{{ _cron_watch_plist is changed }}"
+      when: _cron_on
+
     # The burner's own removal (delegate_lapse_burner.yml) is in the agents chunk's tasks, which a run of this chunk alone
     # (make apply CHUNK=delegate_cron) skips: the switch from burner to delegate-cron must not leave both running
     # Only once the catalog is verified: until then delegate-cron starts nothing and the burner is the only spender
@@ -230,6 +282,14 @@
         _launchd_enabled: false
       when: not _cron_on
 
+    - name: Remove the delegate-cron watcher LaunchAgent when it is off (macOS)
+      ansible.builtin.include_tasks: launchd_cleanup.yml
+      vars:
+        _launchd_label: com.laptop-setup.delegate-cron-watch
+        _launchd_plist_path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-cron-watch.plist"
+        _launchd_enabled: false
+      when: not _cron_on
+
 # Off: the command and its code go; the owner's catalog folder (delegate_cron_dir) and its state, log and results stay
 # (docs/rollout-recovery.md)
 - name: Remove delegate-cron when it is off
@@ -238,5 +298,6 @@
     state: absent
   loop:
     - "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-cron"
+    - "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-cron-watch"
     - "{{ _cron_libexec }}"
   when: not _cron_on

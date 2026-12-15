@@ -110,6 +110,26 @@ class Watch(unittest.TestCase):
             self.set_status(data)
             self.assertEqual(self.run_watch().returncode, 0, outcome)
 
+    def test_a_task_that_keeps_failing_to_start_is_named_from_the_third_failure(self):
+        for fails, flagged in ((0, False), (2, False), (3, True), (9, True)):
+            view = {'next': 'x', 'last': None, 'stopped': None, 'pending': True, 'fails': fails, 'pending_since': NOW - 600}
+            self.set_status(status(tasks={'merges': view}))
+            done = self.run_watch()
+            self.assertEqual('failing:merges' in done.stdout, flagged, (fails, done.stdout))
+
+    def test_fails_and_pending_since_of_a_wrong_type_are_ignored(self):
+        for fails, since in (('3', 'x'), (True, True), (-1, -5), (None, NOW + 99999), (3.5, [1])):
+            view = {'next': 'x', 'last': None, 'stopped': None, 'pending': True, 'fails': fails, 'pending_since': since}
+            self.set_status(status(tasks={'merges': view}))
+            done = self.run_watch()
+            self.assertNotIn('failing:', done.stdout, (fails, since))
+            self.assertNotIn('starved:', done.stdout, (fails, since))
+
+    def test_pending_since_from_delegate_cron_counts_even_on_the_first_look(self):
+        view = {'next': 'x', 'last': None, 'stopped': None, 'pending': True, 'fails': 0, 'pending_since': NOW - 4 * 3600}
+        self.set_status(status(tasks={'merges': view}))
+        self.assertIn('starved:merges', self.run_watch().stdout)
+
     def test_task_waiting_for_an_account_becomes_starved_after_three_hours(self):
         def at(now, pending=True):  # a live clock: the last tick is always a minute old
             data = status(last_tick=now - 60)

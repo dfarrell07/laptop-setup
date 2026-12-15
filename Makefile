@@ -696,6 +696,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-agentd.py' \
 	'.venv/bin/python3 -I scripts/test-agent-swarm.py' \
 	'.venv/bin/python3 -I scripts/test-delegate-cron.py' \
+	'.venv/bin/python3 -I scripts/test-delegate-cron-scenarios.py' \
 	'.venv/bin/python3 -I scripts/test-delegate-cron-prefetch.py' \
 	'.venv/bin/python3 -I scripts/test-chrome-bookmarks.py' \
 	'.venv/bin/python3 -I scripts/test-chrome-bookmarks-export.py' \
