@@ -138,6 +138,8 @@ elastic_sha256:                   # one entry per prompts/<folder>/*.txt
   weekly task once); several missed times of one task are one run, never a backlog. The run reviews the data of the moment it
   starts. A run that cannot start (no account has room, a failure) stays due until it does, or until a newer occurrence of the
   same task replaces it. The first trusted tick only sets the starting point, so a freshly signed catalog does not replay history.
+  Time spent paused, or with an edited catalog waiting to be signed, counts as time away: after `resume` or the new signature each
+  task with a fire in that gap runs once.
 - **Overlap.** A task with a run still going skips its next occurrence (`skipped-overlap`). `max_runs` is a cap, not a skip: a due
   task waits and starts when a slot frees.
 
@@ -164,7 +166,7 @@ the files are kept under `results/` (with `no-result` in `outcome`), and it back
 | Exit | Meaning | What delegate-cron does |
 | --- | --- | --- |
 | 0 | started; the run folder is on the `next:` line | records the run |
-| 3 | no allowed account has room | waiting, not a failure: tries again every tick inside the catch-up window |
+| 3 | no allowed account has room | waiting, not a failure: tries again every tick until an account has room |
 | 2 | usage error: a config or scheduler bug | stops that task, logs loudly, never retries |
 | 4 | content class refused: a catalog bug | stops that task, logs loudly |
 | other | a failure | backs off 5, 10, then 20 minutes |
