@@ -166,7 +166,9 @@ Three pieces, none of which needs anything from the agent but the habit:
 - **`background-guard.py`** (PreToolUse hook on Bash, `roles/claude/files/claude-background-guard.py`): denies a detaching `&`,
   `nohup`, `setsid` or `disown` in a `run_in_background` call (a command that ends in `wait` passes), and any `until`/`while` loop
   with `sleep` and no deadline (`timeout`, `SECONDS`, `date +%s`, `deadline` or `kill -0`, inside the loop itself). Each denial
-  names the rewrite. A detached job in a foreground call is not denied; the Stop hook covers it.
+  names the rewrite. A detached job in a foreground call is not denied; the Stop hook covers it. It catches an honest
+  agent's accident, not a determined bypass (`env -S 'pkill -f x'`, a loop inside `$(...)` in double quotes, and a command over
+  20,000 characters pass).
 - **`agent-wait`** (`~/.local/bin`, `roles/claude/files/agent-wait.py`):
   `agent-wait [--timeout 45m] [--every 5s] pid P... | file PATH REGEX [--pid P] | cmd 'TEST'`, run as the background job. It always
   ends: `WAIT-DONE`, `WAIT-TIMEOUT` (exit 3, at most 12h), or `WAIT-DEAD` (exit 4: the producer `--pid` exited without its marker).
