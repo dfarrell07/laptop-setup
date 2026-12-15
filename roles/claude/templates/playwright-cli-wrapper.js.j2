@@ -268,6 +268,8 @@ async function refuseRunningSession() {
 // sockets are private Unix sockets). The wrapper ends that Chrome at `close`. Files of a session live in
 // chrome/<session>/ (marker.json, config.json, data/), so session names cannot collide.
 const APP = CHROME.replace(/\/Contents\/MacOS\/[^/]+$/, '');
+if (OPEN_CHROME && APP === CHROME)
+  refuse(`Chrome at ${CHROME} is not inside an app bundle; it cannot be started through open.`);
 const profilesDir = path.join(scratch, 'profiles');
 const sessionDir = path.join(scratch, 'chrome', session);
 const markerFile = path.join(sessionDir, 'marker.json');
@@ -293,11 +295,13 @@ function chromeProcesses(dir) {
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function endChromeOn(dir) {
+// `only`: the processes this session started; another session's Chrome on the same directory is never ended.
+async function endChromeOn(dir, only) {
+  const ours = () => chromeProcesses(dir).filter(pid => only.has(pid));
   for (const signal of ['SIGTERM', 'SIGKILL']) {
-    for (const pid of chromeProcesses(dir))
+    for (const pid of ours())
       try { process.kill(pid, signal); } catch {}
-    for (let wait = 0; wait < 50 && chromeProcesses(dir).length; wait++)
+    for (let wait = 0; wait < 50 && ours().length; wait++)
       await sleep(100);
   }
 }
@@ -312,8 +316,9 @@ async function stopChrome() {
     return;
   }
   const dir = marker && marker.dir;
+  const pids = new Set(Array.isArray(marker.pids) ? marker.pids.filter(Number.isInteger) : []);
   if (dir === throwawayDir || (typeof dir === 'string' && inside(profilesDir, dir)))
-    await endChromeOn(dir);
+    await endChromeOn(dir, pids);
   if (dir === throwawayDir)
     fs.rmSync(throwawayDir, {recursive: true, force: true});
   fs.rmSync(markerFile, {force: true});
@@ -326,7 +331,7 @@ async function startChrome() {
   await stopChrome();  // what an earlier call of this session left behind
   let dir = throwawayDir;
   if (args.profile !== undefined) {
-    if (path.dirname(args.profile) !== profilesDir)
+    if (path.dirname(args.profile) !== profilesDir || !/^[A-Za-z0-9._-]+$/.test(path.basename(args.profile)))
       refuse(`--profile/--persistent: ${path.basename(args.profile)} is not a plain name in ${profilesDir}.`);
     dir = args.profile;
   }
@@ -336,31 +341,40 @@ async function startChrome() {
   if (dir === throwawayDir)
     for (const entry of fs.readdirSync(dir))
       fs.rmSync(path.join(dir, entry), {recursive: true, force: true});
-  fs.writeFileSync(markerFile, JSON.stringify({dir}), {mode: 0o600});
+  fs.rmSync(markerFile, {force: true});
+  fs.writeFileSync(markerFile, JSON.stringify({dir, pids: []}), {mode: 0o600, flag: 'wx'});
   const portFile = path.join(dir, 'DevToolsActivePort');
   fs.rmSync(portFile, {force: true});
+  const file = path.join(sessionDir, 'config.json');
   let port;
+  const before = new Set(chromeProcesses(dir));
   try {
     childProcess.execFileSync(OPEN_BIN, ['-n', '-a', APP, '--args', ...(args.headed ? [] : ['--headless=new']),
       '--remote-debugging-port=0', `--user-data-dir=${dir}`, ...CHROME_FLAGS, 'about:blank'], {stdio: 'ignore'});
     for (let wait = 0; wait < 200 && !port; wait++) {
       try {
         port = Number(fs.readFileSync(portFile, 'utf8').split('\n')[0]);
-      } catch {
+      } catch {}
+      if (!Number.isInteger(port) || port < 1) {
+        port = undefined;
         await sleep(100);
       }
     }
-    if (!Number.isInteger(port) || port < 1)
+    if (!port)
       throw new Error('Chrome did not publish a debugging port within 20 s');
+    const pids = chromeProcesses(dir).filter(pid => !before.has(pid));
+    fs.writeFileSync(markerFile, JSON.stringify({dir, pids}), {mode: 0o600});
+    const config = JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
+    config.browser.cdpEndpoint = `http://127.0.0.1:${port}`;
+    fs.rmSync(file, {force: true});
+    fs.writeFileSync(file, JSON.stringify(config), {mode: 0o600, flag: 'wx'});
   } catch (error) {
+    // Chrome may be up without its pids recorded yet: end what appeared since the launch
+    fs.writeFileSync(markerFile, JSON.stringify({dir, pids: chromeProcesses(dir).filter(pid => !before.has(pid))}),
+      {mode: 0o600});
     await stopChrome();
     throw error;
   }
-  const config = JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
-  config.browser.cdpEndpoint = `http://127.0.0.1:${port}`;
-  const file = path.join(sessionDir, 'config.json');
-  fs.rmSync(file, {force: true});
-  fs.writeFileSync(file, JSON.stringify(config), {mode: 0o600, flag: 'wx'});
   args.config = file;
   delete args.profile;
   delete args.persistent;
@@ -372,7 +386,7 @@ const embedderVersion = PIN;
 (async () => {
   if (command === 'open')
     await refuseRunningSession();
-  if (OPEN_CHROME && command === 'open')
+  if (OPEN_CHROME && command === 'open' && !args.help && !args.h && !args.version)
     await startChrome();
   try {
     await program({args, embedderVersion});

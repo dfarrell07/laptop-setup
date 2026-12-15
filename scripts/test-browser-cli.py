@@ -970,6 +970,35 @@ class OpenChromeTests(unittest.TestCase):
         self.assertEqual(self.cli('-s=other', 'close').returncode, 0)
         self.assertIsNone(bystander.poll())
 
+    def test_a_stale_marker_does_not_end_another_sessions_chrome_on_the_same_profile(self):
+        profile = self.scratch / 'profiles/stale'
+        self.opened('-s=old', 'open', '--profile=stale')
+        subprocess.run(['pkill', '-f', '--', f'--user-data-dir={profile}'])  # old's Chrome dies without a close
+        self.opened('-s=new', 'open', '--profile=stale')
+        self.assertTrue(self.alive(profile))
+        self.assertEqual(self.cli('-s=old', 'close').returncode, 0)
+        self.assertTrue(self.alive(profile))
+        self.assertEqual(self.cli('-s=new', 'close').returncode, 0)
+        self.assertFalse(self.alive(profile))
+
+    def test_open_help_starts_no_chrome(self):
+        self.cli('open', '--help')
+        self.assertFalse(self.log.exists())
+
+    def test_profile_names_with_spaces_are_refused(self):
+        result = self.cli('open', '--profile=a b')
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertFalse(self.log.exists())
+
+    def test_close_leaves_a_lookalike_directory_alone(self):
+        data = self.chrome / 'agent-abc123def456-look/data'
+        self.opened('-s=look', 'open')
+        command = f'{self.app}/Contents/MacOS/Chrome --headless=new --user-data-dir={data}2'
+        bystander = subprocess.Popen(['bash', '-c', 'exec -a "$0" sleep 300', command])
+        self.addCleanup(bystander.kill)
+        self.assertEqual(self.cli('-s=look', 'close').returncode, 0)
+        self.assertIsNone(bystander.poll())
+
 
 class CiTests(unittest.TestCase):
     def test_real_parser_tests_fail_without_node_under_ci(self):
