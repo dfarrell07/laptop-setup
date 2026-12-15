@@ -51,29 +51,56 @@ class ResolveTests(unittest.TestCase):
         records = [rec(A, name='deadbeef')]
         self.assertEqual(mod.resolve('deadbeef', records)['id'], A)
 
+    def test_an_id_prefix_and_a_title_naming_different_sessions_are_ambiguous(self):
+        records = [rec('facade00-0000-4000-8000-123456789abc', name='x'), rec(C, name='facade')]
+        with self.assertRaises(mod.Refused) as caught:
+            mod.resolve('facade', records)
+        self.assertIn('ambiguous', str(caught.exception))
+
+    def test_id_at_the_wrong_account_says_so(self):
+        with self.assertRaises(mod.Refused) as caught:
+            mod.resolve('c0ffee@.claude-per2', self.records)
+        self.assertIn('no running session with id', str(caught.exception))
+
 
 class FlagTests(unittest.TestCase):
     def test_allowlisted_flags_are_copied(self):
-        flags = mod.relaunch_flags('/usr/bin/claude --continue -n Mac --model sonnet --permission-mode=dontAsk '
-                                   '--remote-control --autocompact 100000 --no-chrome')
-        self.assertEqual(flags, ['-n', 'Mac', '--model', 'sonnet', '--permission-mode', 'dontAsk', '--remote-control',
+        flags = mod.relaunch_flags(['/usr/bin/claude', '--continue', '-n', 'Mac Setup', '--model', 'sonnet',
+                                    '--permission-mode=dontAsk', '--remote-control', '--autocompact', '100000', '--no-chrome'])
+        self.assertEqual(flags, ['-n', 'Mac Setup', '--model', 'sonnet', '--permission-mode', 'dontAsk', '--remote-control',
                                  '--autocompact', '100000', '--no-chrome'])
 
     def test_any_other_flag_or_a_prompt_refuses(self):
-        for command in ('claude --settings /x', 'claude --add-dir /y', 'claude --mcp-config a', 'claude fix the bug',
-                        'claude --model', 'claude "unbalanced', 'claude --allowedTools Bash'):
-            with self.assertRaises(mod.Refused, msg=command):
-                mod.relaunch_flags(command)
+        for args in (['--settings', '/x'], ['--add-dir', '/y'], ['--mcp-config', 'a'], ['fix', 'the', 'bug'], ['--model'],
+                     ['--allowedTools', 'Bash'], ['--'], ['-n=x'], ['--resume=abc', 'fix-the-bug'], ['--continue=x']):
+            with self.assertRaises(mod.Refused, msg=str(args)):
+                mod.relaunch_flags(['claude', *args])
+
+    def test_a_value_that_looks_like_a_flag_refuses_in_both_forms(self):
+        for args in (['--name', '--settings'], ['--name=--dangerously-skip-permissions'], ['-n', '-x']):
+            with self.assertRaises(mod.Refused, msg=str(args)):
+                mod.relaunch_flags(['claude', *args])
+
+    def test_a_value_may_contain_flag_text_and_spaces(self):
+        self.assertEqual(mod.relaunch_flags(['claude', '-n', 'a --settings /x b']), ['-n', 'a --settings /x b'])
 
     def test_resume_flags_are_not_copied(self):
-        self.assertEqual(mod.relaunch_flags('claude --resume abc --remote-control'), ['--remote-control'])
+        self.assertEqual(mod.relaunch_flags(['claude', '--resume', 'abc', '--remote-control']), ['--remote-control'])
+        self.assertEqual(mod.relaunch_flags(['claude', '--resume=abc']), [])
+
+    def test_only_claude_programs_count(self):
+        for argv in (None, [], ['python3', '-n', 'x'], ['node', 'server.js']):
+            with self.assertRaises(mod.Refused, msg=str(argv)):
+                mod.relaunch_flags(argv)
+        self.assertEqual(mod.relaunch_flags(['node', '/x/claude', '--no-chrome']), ['--no-chrome'])
+        self.assertEqual(mod.relaunch_flags(['/a b/claude/versions/2.1.0', '--no-chrome']), ['--no-chrome'])
 
 
 class PlanTests(unittest.TestCase):
     def test_busy_or_unknown_status_refuses(self):
         for status in ('busy', 'unknown'):
             with self.assertRaises(mod.Refused):
-                mod.plan(rec(A, status=status, cwd='/tmp'), ['/tmp'], cmdline='claude')
+                mod.plan(rec(A, status=status, cwd='/tmp'), ['/tmp'], argv=['claude'])
 
     def test_folder_outside_the_roots_refuses_even_through_a_link(self):
         with tempfile.TemporaryDirectory() as name:
@@ -81,20 +108,42 @@ class PlanTests(unittest.TestCase):
             root.mkdir()
             outside = Path(name) / 'out'
             outside.mkdir()
+            sibling = Path(name) / 'src2'
+            sibling.mkdir()
             (root / 'link').symlink_to(outside)
-            with self.assertRaises(mod.Refused):
-                mod.plan(rec(A, cwd=str(root / 'link')), [str(root)], cmdline='claude')
+            for cwd in (root / 'link', sibling, 'relative/path'):
+                with self.assertRaises(mod.Refused, msg=str(cwd)):
+                    mod.plan(rec(A, cwd=str(cwd)), [str(root)], argv=['claude'])
             inside = root / 'repo'
             inside.mkdir()
-            got = mod.plan(rec(A, cwd=str(inside)), [str(root)], cmdline='claude --permission-mode plan --remote-control')
+            got = mod.plan(rec(A, cwd=str(inside)), [str(root)], argv=['claude', '--permission-mode', 'plan', '--remote-control'])
             self.assertEqual((got['mode'], got['cwd']), ('plan', os.path.realpath(inside)))
+            self.assertEqual(got['flags'].count('--remote-control'), 1)
+            plain = mod.plan(rec(A, cwd=str(inside)), [str(root)], argv=['claude'])
+            self.assertEqual(plain['flags'], ['--remote-control'])  # a recovery reattaches Remote Control
 
-    def test_account_not_allowed_and_unreadable_command_refuse(self):
+    def test_account_rules_and_unreadable_arguments_refuse(self):
         with tempfile.TemporaryDirectory() as name:
             with self.assertRaises(mod.Refused):
-                mod.plan(rec(A, cwd=name), [name], cmdline='claude', caller_accounts=['.claude-per2'])
+                mod.plan(rec(A, cwd=name), [name], argv=['claude'], caller_accounts=['.claude-per2'])
+            with self.assertRaises(mod.Refused):
+                mod.plan(rec(A, cwd=name, account='.claude-work'), [name], argv=['claude'])  # Vertex: no Remote Control
             with self.assertRaises(mod.Refused):
                 mod.plan(rec(A, cwd=name, pid=2 ** 22 + 12345), [name])  # no such process: nothing is read, nothing guessed
+
+    def test_the_arguments_of_a_real_process_are_read_exactly(self):
+        import sys
+        proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)', 'a b', "c'd"])
+        self.addCleanup(proc.kill)
+        self.addCleanup(proc.wait)
+        got = None
+        for _ in range(50):
+            got = mod.argv_of(proc.pid)
+            if got and got[-2:] == ['a b', "c'd"]:
+                break
+            import time
+            time.sleep(0.1)
+        self.assertEqual(got[-2:], ['a b', "c'd"])
 
 
 class CliTests(unittest.TestCase):
