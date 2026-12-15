@@ -400,19 +400,24 @@ jobs:
           sys.exit(1 if failed else 0)
           PYEOF
 
-      - name: Script Integrity Check — Verify verify-collections.sh integrity
+      - name: Script Integrity Check — Verify tracked .sha256 baselines
         if: ${{ !cancelled() }}
         run: |
-          cd scripts
-          if ! sha256sum -c verify-collections.sh.sha256; then
-            echo "::error::verify-collections.sh integrity check failed"
-            echo "The verify-collections.sh script has been tampered with or the .sha256 file is out of sync."
-            echo "If changes to verify-collections.sh are intentional, regenerate the hash:"
-            echo "  (cd scripts && sha256sum verify-collections.sh > verify-collections.sh.sha256)"
-            echo "Then commit both files together to prevent supply chain tampering."
+          failed=0
+          for f in Makefile.sha256 .githooks/pre-commit.sha256 \
+                   scripts/verify-collections.sh.sha256 scripts/verify-collections-galaxy.sh.sha256 \
+                   scripts/vault-pass-ci.sh.sha256 scripts/verify-ansible-args.sh.sha256; do
+            if ! (cd "$(dirname "$f")" && sha256sum -c "$(basename "$f")"); then
+              echo "::error::${f} integrity check failed"
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            echo "A tracked script or Makefile is out of sync with its .sha256 baseline."
+            echo "If the change is intentional, regenerate the matching .sha256 file and commit both together."
             exit 1
           fi
-          echo "✓ verify-collections.sh integrity verified"
+          echo "✓ All tracked .sha256 baselines verified"
 
       - name: Collections Integrity Check — Verify upstream hashes and any configured collection signature
         if: ${{ !cancelled() }}
@@ -486,19 +491,27 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Signoff remains mandatory; cryptographic signing follows tracked policy.
-          gpg_policy=$(scripts/gpg-policy.sh)
-          echo "Repository GPG enforcement: $gpg_policy"
-
           # Handle both PR and push events
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             BASE_SHA="${{ github.event.pull_request.base.sha }}"
             HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+            # Read policy from the base branch so a PR cannot disable GPG checks for its own commits.
+            if git cat-file -e "$BASE_SHA:.gpg-enforcement" 2>/dev/null; then
+              gpg_policy=$(git show "$BASE_SHA:.gpg-enforcement")
+              case "$gpg_policy" in
+                enabled|disabled) ;;
+                *) echo "::error::Invalid .gpg-enforcement on base $BASE_SHA" >&2; exit 1 ;;
+              esac
+            else
+              gpg_policy=enabled
+            fi
           else
             # For push events, verify the pushed commits against the previous commit
             BASE_SHA="${{ github.event.before }}"
             HEAD_SHA="${{ github.event.after }}"
+            gpg_policy=$(scripts/gpg-policy.sh)
           fi
+          echo "Repository GPG enforcement: $gpg_policy"
           failed=0
           for commit in $(git rev-list "$BASE_SHA..$HEAD_SHA"); do
             # SECURITY: Use directory-prefix wildcard patterns (scripts/, .githooks/, collections-dist/, .github/workflows/)
