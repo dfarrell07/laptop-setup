@@ -36,7 +36,7 @@ def load_records(homes, claude="claude", home=None):
     records = []
     for config_dir in homes:
         config_dir = os.path.abspath(config_dir)
-        if not os.path.isdir(config_dir) or not (config_dir + "/").startswith(home + "/"):
+        if not os.path.isdir(config_dir) or not (os.path.realpath(config_dir) + "/").startswith(os.path.realpath(home) + "/"):
             continue
         try:
             done = subprocess.run([claude, "agents", "--json"], capture_output=True, text=True, timeout=30,
@@ -84,15 +84,18 @@ def resolve(selector, records):
     """The one record SELECTOR names, from the full records (before anything is cut or cleaned for display)."""
     if not isinstance(selector, str) or not selector or "\n" in selector or "\x00" in selector:
         raise Refused("the selector is one word: a title, an id prefix of at least %d characters, or ID@ACCOUNT" % MIN_PREFIX)
-    pick = None
+    pick = []
     if "@" in selector:
         head, _, account = selector.rpartition("@")
         if len(head) >= MIN_PREFIX and ID_CHARS.fullmatch(head):
             pick = [r for r in records if r["id"].lower().startswith(head.lower()) and r["account"] == account]
-    if pick is None and len(selector) >= MIN_PREFIX and ID_CHARS.fullmatch(selector):
-        pick = [r for r in records if r["id"].lower().startswith(selector.lower())]
+            if not pick:
+                raise Refused("no running session with id %s on account %s" % (clean(head, 40), clean(account, 40)))
     if not pick:
-        pick = [r for r in records if r["name"] == selector]
+        # an id prefix and a title can name different sessions: both count, and more than one is ambiguous
+        if len(selector) >= MIN_PREFIX and ID_CHARS.fullmatch(selector):
+            pick = [r for r in records if r["id"].lower().startswith(selector.lower())]
+        pick += [r for r in records if r["name"] == selector and r not in pick]
     if not pick:
         raise Refused("no running session matches %s" % clean(selector, 40))
     if len(pick) > 1:
@@ -101,68 +104,104 @@ def resolve(selector, records):
     return pick[0]
 
 
-def command_of(pid):
+def argv_of(pid):
+    """The exact argument list of a process (never a space-joined ps line): /proc on Linux, KERN_PROCARGS2 on macOS."""
     try:
-        done = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "command="], capture_output=True, text=True, timeout=10,
-                              stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
+        with open("/proc/%d/cmdline" % pid, "rb") as handle:
+            raw = handle.read()
+        return [os.fsdecode(w) for w in raw.split(b"\0")[:-1]] if raw.endswith(b"\0") else None
+    except OSError:
+        pass
+    if sys.platform != "darwin":
         return None
-    return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
-
-
-def relaunch_flags(command):
-    """The allowlisted flags of a running claude command line, or a refusal: never wider than the process had.
-    The words after the program are options only; a prompt (a bare word) or any other flag refuses."""
     try:
-        words = shlex.split(command)
-    except ValueError:
-        raise Refused("the process command line cannot be read")
-    # the program (claude, a path, or a versions/ binary) is the first word
-    args, flags, i = words[1:], [], 0
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        size = ctypes.c_size_t(0)
+        mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+        if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0:
+            return None
+        buf = ctypes.create_string_buffer(size.value)
+        if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
+            return None
+        raw = buf.raw[:size.value]
+        argc = int.from_bytes(raw[:4], sys.byteorder)
+        rest = raw[4:]
+        rest = rest[rest.index(b"\0"):].lstrip(b"\0")  # skip the executable path and its padding
+        words = rest.split(b"\0")
+        return [os.fsdecode(w) for w in words[:argc]] if len(words) >= argc else None
+    except (OSError, ValueError, ImportError, AttributeError):
+        return None
+
+
+def is_claude_argv(argv):
+    """The program is claude (by name, a versions/ binary) or node running a claude script."""
+    if not argv:
+        return False
+    first = os.path.basename(argv[0])
+    if first == "claude" or "/claude/versions/" in argv[0]:
+        return True
+    return first == "node" and len(argv) > 1 and os.path.basename(argv[1]) == "claude"
+
+
+def relaunch_flags(argv):
+    """The allowlisted flags of a running claude argument list, or a refusal: never wider than the process had.
+    Any other flag, a bare word (a prompt) or a value that starts with a dash refuses."""
+    if not is_claude_argv(argv):
+        raise Refused("the process is not a claude program, or its arguments cannot be read")
+    args = argv[2:] if os.path.basename(argv[0]) == "node" else argv[1:]
+    flags, i = [], 0
     while i < len(args):
         word, value = args[i], None
-        if "=" in word and word.startswith("--"):
+        if word.startswith("--") and "=" in word:
             word, _, value = word.partition("=")
         if word in BOOL_FLAGS and value is None:
             flags.append(word)
-            i += 1
         elif word in VALUE_FLAGS:
             if value is None:
                 i += 1
-                if i >= len(args) or args[i].startswith("-"):
-                    raise Refused("flag %s has no value in the process command line" % word)
-                value = args[i]
+                value = args[i] if i < len(args) else None
+            if not value or value.startswith("-"):
+                raise Refused("flag %s has no usable value in the process arguments" % word)
             flags += [word, value]
-            i += 1
-        elif word in ("--continue", "--resume", "-c", "-r"):
-            # how it was started; the relaunch always resumes by id
-            i += 2 if word in ("--resume", "-r") and i + 1 < len(args) and not args[i + 1].startswith("-") else 1
+        elif word in ("--continue", "-c") and value is None:
+            pass  # how it was started; the relaunch always resumes by id
+        elif word in ("--resume", "-r"):
+            # attached (--resume=ID) or the next word, unless that is another flag
+            if value is None and i + 1 < len(args) and not args[i + 1].startswith("-"):
+                i += 1
         else:
             raise Refused("the process has %s, which a recovery does not copy: it would start narrower or wider" % clean(word, 30))
+        i += 1
     return flags
 
 
-def plan(record, roots, cmdline=None, caller_accounts=None):
+NO_REMOTE_CONTROL = {".claude-work"}  # Vertex homes: Claude starts normally there and Remote Control stays off
+
+
+def plan(record, roots, argv=None, caller_accounts=None):
     """What a recovery would do for RECORD, or Refused (checked before anything is stopped)."""
     if record["status"] != "idle":
         raise Refused("the session is %s: a recovery stops only an idle one" % record["status"])
-    cwd = os.path.realpath(record["cwd"]) if record["cwd"] else ""
+    if not os.path.isabs(record["cwd"] or ""):
+        raise Refused("its folder is not an absolute path")
+    cwd = os.path.realpath(record["cwd"])
     if not cwd or not any((cwd + "/").startswith(os.path.realpath(r) + "/") for r in roots):
         raise Refused("its folder is outside the allowed roots")
     if caller_accounts is not None and record["account"] not in caller_accounts:
         raise Refused("the account %s is not allowed for this caller" % record["account"])
-    command = cmdline if cmdline is not None else command_of(record["pid"])
-    if not command:
-        raise Refused("the process command line cannot be read")
-    flags = relaunch_flags(command)
-    if "--model" in flags and record["account"] == ".claude-work":
-        raise Refused("a Vertex work session has no Remote Control")
+    if record["account"] in NO_REMOTE_CONTROL:
+        raise Refused("a Vertex work session has no Remote Control: there is nothing to reattach")
+    words = argv if argv is not None else argv_of(record["pid"])
+    flags = relaunch_flags(words)
+    if "--remote-control" not in flags:
+        flags.append("--remote-control")
     mode = flags[flags.index("--permission-mode") + 1] if "--permission-mode" in flags else None
     return {"id": record["id"], "account": record["account"], "config_dir": record["config_dir"], "cwd": cwd,
             "name": record["name"], "pid": record["pid"], "mode": mode, "flags": flags,
             "bridge_attached": bool(record["bridge"]),
             "steps": ["stop pid %d with SIGTERM (up to 20 s, never SIGKILL) after re-matching pid, start time and id" % record["pid"],
-                      "relaunch in place in %s: claude --resume %s %s --remote-control" % (cwd, record["id"], " ".join(flags))]}
+                      "relaunch in place in %s: claude --resume %s %s" % (cwd, record["id"], shlex.join(flags))]}
 
 
 def default_homes(home=None):
@@ -193,7 +232,8 @@ def main(argv):
             print(json.dumps({k: record[k] for k in ("id", "account", "name", "pid", "cwd", "status")}))
             return 0
         roots = [os.path.expanduser(r) for r in os.environ.get("AGENTD_ROOTS", "~/src").split(":") if r]
-        print(json.dumps(plan(record, roots), indent=2))
+        accounts = [a for a in os.environ.get("AGENTD_ACCOUNTS", "").split(":") if a] or None
+        print(json.dumps(plan(record, roots, caller_accounts=accounts), indent=2))
     except Refused as why:
         print("agentd-recover: " + str(why), file=sys.stderr)
         return 1
