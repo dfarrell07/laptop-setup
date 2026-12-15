@@ -103,6 +103,13 @@
         dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-manager"
         mode: "0755"
 
+    # Finds a session by id, id prefix or title and plans its recovery (dry run only so far)
+    - name: Deploy agentd-recover
+      ansible.builtin.copy:
+        src: agentd-recover.py
+        dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agentd-recover"
+        mode: "0755"
+
     # make verify's agent-manager check compares the folder's files with what this run wrote
     - name: Read the checksums of the machine manager's folder files
       ansible.builtin.stat:
@@ -130,6 +137,7 @@
     state: absent
   loop:
     - "{{ ansible_facts['user_dir'] }}/.local/bin/agent-manager"
+    - "{{ ansible_facts['user_dir'] }}/.local/bin/agentd-recover"
     - "{{ _manager_state }}/files.sha256"
   when: not _manager_on
 
