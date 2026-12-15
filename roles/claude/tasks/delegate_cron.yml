@@ -195,9 +195,13 @@
       ansible.builtin.debug:
         msg: >-
           WARNING: could not enable delegate-cron.timer or delegate-cron-watch.timer for the user manager
-          ({{ _cron_timer.msg | default(_cron_watch_timer.msg | default('no user manager')) }}): nothing is started on schedule,
+          ({{ _cron_timer_why }}): nothing is started on schedule,
           or nobody watches it. Run: systemctl --user daemon-reload &&
           systemctl --user enable --now delegate-cron.timer delegate-cron-watch.timer
+      vars:
+        _cron_timer_why: >-
+          {{ (_cron_timer.msg if _cron_timer.failed | default(false) else _cron_watch_timer.msg | default(''))
+          | default('no user manager', true) }}
       when: _cron_on and (_cron_timer.failed | default(false) or _cron_watch_timer.failed | default(false))
 
     # Off: the timer stops and the units go (a run already going keeps going; its results are collected by nobody until it is on)

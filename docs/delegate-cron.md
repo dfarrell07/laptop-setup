@@ -294,13 +294,18 @@ by the unit as failed; `--quiet` prints nothing when well).
 | `starved:ID` | due, or with fetched work queued, for 24 hours of watched time and not started, while ticks are fresh | no |
 | `paused`, `elastic-off` | someone paused it; the elastic filler stopped itself | no |
 
-Every finding appearing or clearing is one line in `~/.local/state/delegate-cron-watch/alerts.log`. While `delegate-cron` itself is
-dead, or the catalog untrusted (it then lists no tasks), the earlier findings and waiting times stay, so a dead scheduler never
+Every finding appearing or clearing is one line in `~/.local/state/delegate-cron-watch/alerts.log`. While `delegate-cron` itself
+is dead, or the catalog untrusted (it then lists no tasks), the earlier findings and waiting times stay, so a dead scheduler never
 reads as all well. A task that fell due while the machine was off runs once when it is back: the watcher counts only time it
-looked at the task with the machine awake and a fresh tick (looks more than 25 minutes apart add nothing), so sleep does not
-make a task starved, and a newer fire replacing the pending one hides nothing. A catalog `pause` shows as `paused` on purpose.
-An owner step that `todo-here` refused (it is deployed elsewhere, and may be missing) is tried again on each run; a step that
-cannot be closed is let go after 5 runs. The watcher refuses to run as root and keeps its state folder at mode 0700.
+looked at the task with the machine awake and a fresh tick (looks more than 25 minutes apart add nothing), so sleep does not make a task starved
+(a short suspend can still add up to 25 minutes), and a newer fire
+replacing the pending one hides nothing. A task whose fetched queue keeps starting items is making progress, so each new `started`
+outcome resets its clock. A catalog `pause` shows as `paused` on purpose. A problem that comes and goes on alternate looks is not
+shown (the second look in a row must see it too). If the watcher itself crashes (exit 3) the unit shows as failed and nothing else
+reports it: check `systemctl --user status delegate-cron-watch` (macOS: `~/Library/Logs/delegate-cron-watch.log`) when
+`delegate-cron check` is quiet. An owner step that `todo-here` refused (it is deployed elsewhere, and may be missing) is tried again on each
+run; a step that cannot be closed is let go after 5 runs. The watcher refuses to run as root and keeps its state folder at mode
+0700.
 
 ## Failure modes
 

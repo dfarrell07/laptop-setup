@@ -47,6 +47,8 @@ MAX_TASKS = 60
 MAX_STATUS_BYTES = 2000000
 MAX_STATE_BYTES = 1000000
 MAX_TODO_CALLS = 12
+TODO_BUDGET = 150  # seconds for all todo-here calls of one run: the unit's TimeoutStartSec must stay above this plus CALL_TIMEOUT
+GIVE_UP = 5
 BAD_OUTCOMES = ('failed', 'no-result', 'stuck', 'lost')
 TASK_KINDS = ('stopped', 'failed', 'failing', 'starved')
 CONFIRM_KINDS = ('stale-clock', 'unavailable')  # shown only when seen on two runs in a row
@@ -160,9 +162,14 @@ def find_problems(data, why, before, tracked):
             # keeps its own clock: the time it looked at this task waiting, with a fresh tick and no long gap before the look.
             prev = tracked.get(task_id)
             awake = prev['awake'] if prev else 0
-            if prev and 0 < now_ts - prev['seen'] <= GAP_SECONDS and 'stale-clock' not in found:
+            started = last.get('at') if last.get('outcome') == 'started' and num(last.get('at')) else None
+            if prev and started is not None and prev.get('at') != started:
+                awake = 0  # a fetched queue that keeps starting items is making progress, not starving
+            elif prev and 0 < now_ts - prev['seen'] <= GAP_SECONDS and 'stale-clock' not in found:
                 awake += now_ts - prev['seen']
             still[task_id] = {'awake': awake, 'seen': now_ts}
+            if started is not None or (prev and 'at' in prev):
+                still[task_id]['at'] = started if started is not None else prev['at']
             if awake >= STARVED_HOURS * 3600 and 'stale-clock' not in found:  # no ticks explains the wait itself
                 found['starved:' + task_id] = 'task %s has been due for %d h of watched time and has not started' % (
                     task_id, awake // 3600)
@@ -199,11 +206,13 @@ def load_state(folder):
     for k, v in section('pending').items():
         if isinstance(k, str) and ID_RE.match(k) and isinstance(v, dict) and num(v.get('awake')) and num(v.get('seen')):
             tracked[k] = {'awake': max(0, int(v['awake'])), 'seen': int(v['seen'])}
+            if num(v.get('at')):
+                tracked[k]['at'] = v['at']
     if 'todos' in raw:
         todos = {k: int(v) for k, v in section('todos').items() if isinstance(k, str) and FINDING_RE.match(k)
                  and num(v) and v >= 0}
-    else:  # an older state file: every owner finding on record had its todo added
-        todos = {k: 0 for k in findings if k.split(':')[0] in OWNER_NEEDS}
+    else:  # an older state file: every owner finding on record but `unavailable` (never a todo then) had its todo added
+        todos = {k: 0 for k in findings if k.split(':')[0] in OWNER_NEEDS and k != 'unavailable'}
     suspects = {k: int(v) for k, v in section('suspects').items() if k in CONFIRM_KINDS and num(v) and v >= 0}
     return findings, tracked, todos, suspects
 
@@ -270,6 +279,7 @@ def sync_todos(found, todos):
     """The ids whose todo is open after this run: a call that fails leaves the id as it was, to be tried on the next run."""
     todos = dict(todos)
     calls = 0
+    deadline = time.monotonic() + TODO_BUDGET
     for finding, text in sorted(found.items()):
         kind = finding.split(':')[0]
         if kind not in OWNER_NEEDS:
@@ -277,7 +287,7 @@ def sync_todos(found, todos):
         if finding in todos:
             todos[finding] = 0  # open again after a failed removal
             continue
-        if calls >= MAX_TODO_CALLS:
+        if calls >= MAX_TODO_CALLS or time.monotonic() > deadline:
             break
         calls += 1
         needs, what, command, why = OWNER_NEEDS[kind]
@@ -287,13 +297,14 @@ def sync_todos(found, todos):
     for finding in sorted(todos):
         if finding in found:
             continue
-        if calls >= MAX_TODO_CALLS:
+        if calls >= MAX_TODO_CALLS or time.monotonic() > deadline:
             break
         calls += 1
-        if todo('done', todo_id(finding)) == 0 or todos[finding] >= 5:  # a todo that cannot be closed is let go after 5 tries
+        failures = todos[finding] + 1
+        if todo('done', todo_id(finding)) == 0 or failures >= GIVE_UP:  # a todo that cannot be closed is let go after 5 failed tries
             del todos[finding]
         else:
-            todos[finding] += 1
+            todos[finding] = failures
     return todos
 
 
