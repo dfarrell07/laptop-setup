@@ -1,0 +1,71 @@
+#!/bin/bash
+# claude-marketplace-refresh HOME... (installed by roles/claude to ~/.local/bin; docs/auto-updates.md). Each HOME is a
+# Claude config directory. Per HOME with a claude-skills marketplace clone (plugins/marketplaces/claude-skills/.git):
+# Claude's marketplace update (it exits 1 silently inside a Claude session, so then a fast-forward of the clone), then
+# the installed plugin's update, which the marketplace update alone leaves behind. Other HOMEs are skipped silently.
+# Best effort: one line per HOME on stdout (HOME: refreshed or HOME: failed, the reason on stderr), a failing HOME never
+# stops the others, and the exit status is 1 only when every HOME that has a clone failed. The claude binary is
+# $CLAUDE_BIN, else claude on PATH. Run by claude-marketplace-refresh.timer (Linux) and the
+# claude-marketplace-refresh LaunchAgent (macOS), and by the apply. Reads no credential file; Claude and git use
+# their own, and git never prompts.
+set -uo pipefail
+if (( $# == 0 )); then
+  echo "usage: claude-marketplace-refresh HOME..." >&2
+  exit 2
+fi
+export GIT_TERMINAL_PROMPT=0
+bin=${CLAUDE_BIN:-}
+[[ -n $bin ]] || bin=$(command -v claude 2>/dev/null) || bin=
+
+# Two runs at once (the timer firing while an apply runs it) would fight over the clone and Claude's plugin files: the second
+# one skips. mkdir is atomic on Linux and macOS; a lock left by a killed run is taken over after 30 minutes.
+lock=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/claude-marketplace-refresh.$(id -u).lock
+if ! mkdir "$lock" 2>/dev/null; then
+  if [[ -n $(find "$lock" -maxdepth 0 -mmin +30 2>/dev/null) ]]; then
+    rmdir "$lock" 2>/dev/null && mkdir "$lock" 2>/dev/null || exit 0
+  else
+    exit 0
+  fi
+fi
+trap 'rmdir "$lock" 2>/dev/null; [[ -z ${nossh:-} ]] || rm -rf "$nossh"' EXIT
+
+# Claude probes ssh git@github.com before its HTTPS clone, and this machine's github.com key is a YubiKey that waits for a
+# touch (BatchMode does not stop that): an unattended run must never reach ssh. A failing ssh first on PATH answers the probe
+# at once, and git is held to https.
+nossh=$(mktemp -d "${TMPDIR:-/tmp}/claude-marketplace-refresh-ssh.XXXXXX") || exit 1
+printf '#!/bin/sh\nexit 255\n' > "$nossh/ssh"
+chmod 755 "$nossh/ssh"
+export PATH="$nossh:$PATH" GIT_ALLOW_PROTOCOL=https GIT_SSH_COMMAND="$nossh/ssh" SSH_AUTH_SOCK=
+
+# A hung network call must not hold the job for good (macOS ships no timeout, and launchd starts no second copy
+# of a job that is still running, so one hang would stop every later refresh)
+limit=()
+if command -v timeout >/dev/null 2>&1; then
+  limit=(timeout -k 10 60)
+elif command -v perl >/dev/null 2>&1; then
+  limit=(perl -e 'alarm shift; exec @ARGV or exit 127' 60)
+fi
+
+# Runs in a subshell (the caller captures its output), so the export stays here
+refresh_home() {
+  local home=$1 clone=$1/plugins/marketplaces/claude-skills
+  [[ -n $bin ]] || { echo "claude not found (set CLAUDE_BIN or put claude on PATH)"; return 1; }
+  export CLAUDE_CONFIG_DIR=$home
+  { "${limit[@]+"${limit[@]}"}" "$bin" plugin marketplace update claude-skills ||
+    "${limit[@]+"${limit[@]}"}" git -C "$clone" pull --ff-only -q; } &&
+    "${limit[@]+"${limit[@]}"}" "$bin" plugin update -s user claude-skills@claude-skills
+}
+
+present=0 failed=0
+for home in "$@"; do
+  [[ $home == /* && -d $home/plugins/marketplaces/claude-skills/.git ]] || continue
+  present=$((present + 1))
+  if out=$(refresh_home "$home" 2>&1); then
+    echo "$home: refreshed"
+  else
+    failed=$((failed + 1))
+    echo "$home: failed"
+    echo "$home: ${out:0:300}" >&2
+  fi
+done
+(( present == 0 || failed < present ))

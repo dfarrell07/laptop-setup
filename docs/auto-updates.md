@@ -21,7 +21,7 @@ The dnf update set is `system_dnf_automatic_upgrade_type` (`default`: all update
 | Dev container packages (distrobox) | `laptop-user-update.timer` (`distrobox upgrade`) | daily | same |
 | Agent instructions (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) | `laptop-agent-config-sync.timer` | hourly | `journalctl --user -u` same |
 | laptop-setup's low-risk chunks (opt-in) | `laptop-auto-apply.timer` | every 4 hours | `journalctl --user -u laptop-auto-apply` |
-| `claude-skills` plugin | Claude Code's marketplace auto-update (`autoUpdate`); the agents apply | each session; each apply | `/plugin` |
+| `claude-skills` plugin | `autoUpdate` plus `claude-marketplace-refresh.timer` | session start; 30 min | `/plugin`; `make state` |
 | Claude Code | its own updater (native install) | on use | `claude doctor` |
 | Antigravity `agy` | its own updater | on use | `agy --version` |
 | Browser extensions | the browser | browser's schedule | browser |
@@ -45,6 +45,11 @@ The dnf update set is `system_dnf_automatic_upgrade_type` (`default`: all update
   file ends with a "Machine state" note naming the role (`make verify CHUNK=agents`: `agent-config-sync`). Instruction
   text merged to `main` reaches every agent within the hour, so it gets the same review as code. A file applied from a
   feature branch is replaced by `main`'s. `agent_config_sync_enabled: false` turns it off.
+- `claude-skills` plugin: Claude's `autoUpdate` refreshes a Claude home only when a session starts in it, so
+  `claude-marketplace-refresh` (every 30 minutes; each agents apply runs it too) updates the marketplace clone and the
+  installed plugin in every home that has a clone. Log: `journalctl --user -u claude-marketplace-refresh` (macOS: launchd
+  agent `com.<github user>.claude-marketplace-refresh`, `~/Library/Logs/claude-marketplace-refresh.log`). `make state`
+  shows the clone's age. A second run while one is active skips. `claude_marketplace_refresh_enabled: false` removes the timer.
 - laptop-setup itself (opt-in, off by default): with `auto_apply_enabled: true` in `config.yml` and
   `make apply CHUNK=dotfiles NOSUDO=1`, a user timer (macOS: launchd agent `com.laptop-setup.auto-apply`, log
   `~/.local/state/log/laptop-auto-apply.log`) runs `~/.local/bin/laptop-auto-apply` every 4 hours (systemd adds up to
