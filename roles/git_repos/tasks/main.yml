@@ -77,6 +77,33 @@
     - git_repos_category_filter | length > 0
     - git_repos_filtered | length == 0
 
+# Git reaches a repo over ssh for ssh://, git+ssh:// and ssh+git:// URLs and for the scp-like [user@]host:path (no
+# scheme, a colon before any slash). Map each such URL to the host and port git hands ssh: "host", or "host:port" when
+# an ssh:// URL names a port; "" when the host cannot be read here for sure (brackets, %-escapes, other characters),
+# and such a repo is never cloned. The SSH host filters below all use this map. Tested in scripts/test-git-repos.py.
+- name: Parse SSH git URLs
+  vars:
+    # (patterns and replacements here, not in the {% %} blocks, where Jinja would read their backslashes)
+    _ssh_scheme: '^(ssh|git\+ssh|ssh\+git)://'
+    _ssh_url: '^(?:ssh|git\+ssh|ssh\+git)://(?:[^/:%]*@)?([A-Za-z0-9][A-Za-z0-9._-]*)(?::([0-9]*))?/.*$'
+    _ssh_url_key: '\1:\2'
+    _other_url: '^([A-Za-z][A-Za-z0-9+.-]*://|[A-Za-z0-9._~-]*::)'  # another scheme, or a remote helper
+    _scp_url: '^(?:[^/:]*@)?([A-Za-z0-9][A-Za-z0-9._-]*):.*$'
+    _scp_url_key: '\1'
+  ansible.builtin.set_fact:
+    _git_repos_ssh_urls: >-
+      {%- set out = {} -%}
+      {%- for u in git_repos_filtered | default([]) | map(attribute='url') | map('string') -%}
+      {%- if u is match(_ssh_scheme) -%}
+      {%- set _ = out.update({u: u | regex_replace(_ssh_url, _ssh_url_key) | regex_replace(':$', '')
+                                 if u is match(_ssh_url) else ''}) -%}
+      {%- elif u is not match(_other_url) and u is match('^[^/]*:') -%}
+      {%- set _ = out.update({u: u | regex_replace(_scp_url, _scp_url_key) if u is match(_scp_url) else ''}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ out }}
+  tags: [always]
+
 # Hosts other than github.com (internal ones answer only on the VPN) get a TCP probe, no ssh and so no key touch: SSH
 # hosts where `ssh -G` says ssh would connect, https:// hosts on the URL's port, else 443 (not probed when a proxy is
 # set: git would use it). Repos on a host and port that do not answer are left out of this run, so their clones and
@@ -85,10 +112,8 @@
   ansible.builtin.set_fact:
     # SSH hosts as written in the URL ("host", or "host:port" when the URL names a port); ssh -G below resolves them
     _git_repos_ssh_hosts: >-
-      {{ git_repos_filtered | map(attribute='url')
-         | map('regex_replace', '^git@([^:/]+):.*$', '\1')
-         | map('regex_replace', '^ssh://(?:[^@/]+@)?([^/:]+)(:[0-9]+)?/.*$', '\1\2')
-         | select('match', '^[A-Za-z0-9.-]+(:[0-9]+)?$') | reject('match', '^github\.com(:|$)') | unique | list }}
+      {{ git_repos_filtered | map(attribute='url') | select('in', _git_repos_ssh_urls)
+         | map('extract', _git_repos_ssh_urls) | select | reject('match', '^github\.com(:|$)') | unique | list }}
     # https hosts as host:port (not probed when a proxy is set: git would go through it)
     _git_repos_https_hosts: >-
       {{ [] if (lookup('env', 'https_proxy') or lookup('env', 'HTTPS_PROXY')) else
@@ -156,17 +181,20 @@
     _unreachable: >-
       {{ _git_repos_probed.results | default([]) | rejectattr('state', 'defined') | map(attribute='item')
          | map('regex_replace', '\|.*$', '') | list }}
+    _https_url: '^https://(?:[^@/]+@)?([^/:]+)(?::([0-9]+))?/.*$'
+    _https_url_key: '\1:\2'
     # the URLs that use one of them: an explicit port, or the scheme's default
     _unreachable_urls: >-
-      {%- set ps = [] -%}
-      {%- for hp in _unreachable -%}
-      {%- set h = hp | regex_replace(':[0-9]+$', '') | regex_escape -%}
-      {%- set port = hp | regex_replace('^.*:', '') -%}
-      {%- set _ = ps.append('^[a-z]+://([^@/]+@)?' ~ h ~ ':' ~ port ~ '/') -%}
-      {%- if port == '22' -%}{%- set _ = ps.extend(['^git@' ~ h ~ ':', '^ssh://([^@/]+@)?' ~ h ~ '/']) -%}{%- endif -%}
-      {%- if port == '443' -%}{%- set _ = ps.append('^https://([^@/]+@)?' ~ h ~ '/') -%}{%- endif -%}
+      {%- set out = [] -%}
+      {%- for u in git_repos_filtered | map(attribute='url') -%}
+      {%- set k = _git_repos_ssh_urls[u] | default('') -%}
+      {%- if k and (k if ':' in k else k ~ ':22') in _unreachable -%}{%- set _ = out.append(u) -%}
+      {%- elif u is match(_https_url)
+               and (u | regex_replace(_https_url, _https_url_key) | regex_replace(':$', ':443')) in _unreachable -%}
+      {%- set _ = out.append(u) -%}
+      {%- endif -%}
       {%- endfor -%}
-      {{ ps | join('|') }}
+      {{ out }}
   when: _unreachable | length > 0
   block:
     - name: Warn about unreachable git hosts
@@ -177,15 +205,20 @@
 
     - name: Drop repos on unreachable git hosts
       ansible.builtin.set_fact:
-        git_repos_filtered: "{{ git_repos_filtered | rejectattr('url', 'search', _unreachable_urls) | list }}"
+        git_repos_filtered: "{{ git_repos_filtered | rejectattr('url', 'in', _unreachable_urls) | list }}"
 
 # Internal hosts (dotfiles_ssh_work_hosts) take the Red Hat git key the ssh role deploys from the vault; without it
 # every clone there would fail with "Permission denied".
 - name: Set internal git hosts in use
+  vars:
+    # the hosts (no port) of the SSH URLs still in the run
+    _ssh_hosts_in_use: >-
+      {{ git_repos_filtered | map(attribute='url') | select('in', _git_repos_ssh_urls) | map('extract', _git_repos_ssh_urls)
+         | select | map('regex_replace', ':[0-9]*$', '') | list }}
   ansible.builtin.set_fact:
     _git_repos_work_hosts: >-
       {{ dotfiles_ssh_work_hosts | default([]) | map(attribute='host') | select('in', git_repos_filtered | map(attribute='url')
-         | map('regex_replace', '^(git@|[a-z]+://([^@/]+@)?)([^:/]+)[:/].*$', '\3') | list) | list }}
+         | map('regex_replace', '^(git@|[a-z]+://([^@/]+@)?)([^:/]+)[:/].*$', '\3') | list + _ssh_hosts_in_use) | list }}
 
 - name: Check for the Red Hat git key
   ansible.builtin.stat:
@@ -206,10 +239,15 @@
           CHUNK=ssh_client.
 
     - name: Drop repos on internal hosts
+      vars:
+        _work_ssh_urls: >-
+          {{ _git_repos_ssh_urls | dict2items | selectattr('value', 'match', '^(' ~ (_git_repos_work_hosts
+             | map('regex_escape') | join('|')) ~ ')(:|$)') | map(attribute='key') | list }}
       ansible.builtin.set_fact:
         git_repos_filtered: >-
           {{ git_repos_filtered | rejectattr('url', 'search',
-             '^(git@|[a-z]+://([^@/]+@)?)(' ~ (_git_repos_work_hosts | map('regex_escape') | join('|')) ~ ')[:/]') | list }}
+             '^(git@|[a-z]+://([^@/]+@)?)(' ~ (_git_repos_work_hosts | map('regex_escape') | join('|')) ~ ')[:/]')
+             | rejectattr('url', 'in', _work_ssh_urls) | list }}
 
 - name: Stat base directory without following symlinks
   ansible.builtin.stat:
@@ -243,15 +281,32 @@
 # hosts the ssh role already seeded (pinned fingerprint, TOFU keyscan or the pinned github.com key).
 # Unseeded hosts (off VPN, fingerprint not yet pinned) are deferred to a later 'make apply CHUNK=ssh_client', then
 # 'make apply CHUNK=repos', instead of failing the run.
+# Check the exact name ssh itself will look up in known_hosts: HostKeyAlias, else HostName (or [HostName]:port when
+# the port from the URL or ssh config is not 22). A key seeded for port 22 does not vouch for another port, and a
+# port-only host or HostKeyAlias does not need a bogus port-22 entry.
 - name: Check SSH git repo hosts are in known_hosts
   ansible.builtin.command:
-    cmd: >-
-      ssh-keygen -F "{{ item }}" -f "{{ ansible_facts['user_dir'] }}/.ssh/known_hosts"
+    argv:
+      - sh
+      - -c
+      - >-
+        set -eu;
+        cfg="$1/.ssh/config"; [ -f "$cfg" ] || cfg=/dev/null;
+        conf=$(ssh -G -F "$cfg" ${3:+-p "$3"} "$2");
+        name=$(printf '%s\n' "$conf" | awk '$1 == "hostkeyalias" { a = $2 } $1 == "hostname" { h = $2 }
+        $1 == "port" { p = $2 } END { if (a != "") print a; else if (p == 22) print h; else print "[" h "]:" p }');
+        test -n "$name";
+        kh="$1/.ssh/known_hosts"; missing="";
+        ssh-keygen -F "$name" -f "$kh" >/dev/null || missing="$name";
+        printf '%s\n' "$missing";
+        test -z "$missing"
+      - sh
+      - "{{ ansible_facts['user_dir'] }}"
+      - "{{ item.split(':')[0] }}"
+      - "{{ item.split(':')[1] | default('') }}"
   loop: >-
-    {{ git_repos_filtered | default([]) | map(attribute='url')
-       | select('match', '^(git@|ssh://)') | map('regex_replace', '^git@([^:]+):.*', '\1')
-       | map('regex_replace', '^ssh://(?:[^@/]+@)?([^/:]+).*', '\1')
-       | unique | list }}
+    {{ git_repos_filtered | default([]) | map(attribute='url') | select('in', _git_repos_ssh_urls)
+       | map('extract', _git_repos_ssh_urls) | select | unique | list }}
   register: _git_repos_known_hosts
   changed_when: false
   failed_when: false
@@ -263,21 +318,40 @@
     _unseeded: >-
       {{ _git_repos_known_hosts.results | default([]) | rejectattr('rc', 'equalto', 0)
          | map(attribute='item') | list }}
-  when: _unseeded | length > 0
+    # the names missing from known_hosts (the host as written when ssh could not resolve it)
+    _unseeded_names: >-
+      {%- set out = [] -%}
+      {%- for r in _git_repos_known_hosts.results | default([]) | rejectattr('rc', 'equalto', 0) -%}
+      {%- set _ = out.append(r.stdout_lines | default([]) | first | default(r.item, true)) -%}
+      {%- endfor -%}
+      {{ out }}
+    _unparsed: >-
+      {{ _git_repos_ssh_urls | dict2items | rejectattr('value') | map(attribute='key')
+         | select('in', git_repos_filtered | default([]) | map(attribute='url') | list) | list }}
+  when: _unseeded | length > 0 or _unparsed | length > 0
   tags: [always]
   block:
     - name: Warn about deferred SSH repos
       ansible.builtin.debug:
         msg: >-
-          Skipping SSH repos on {{ _unseeded | join(', ') }}: no known_hosts entry (host
+          Skipping SSH repos on {{ _unseeded_names | join(', ') }}: no known_hosts entry (host
           unreachable or its fingerprint is not pinned in ssh_work_keyscan_hosts). Pin the
           fingerprint, then run 'make apply CHUNK=ssh_client' and 'make apply CHUNK=repos' on a network that reaches the host.
+          The ssh role seeds port 22 only: for another port add the verified key as [host]:port yourself.
+      when: _unseeded | length > 0
+
+    - name: Warn about SSH repos with a host that cannot be checked
+      ansible.builtin.debug:
+        msg: >-
+          Skipping {{ _unparsed | join(', ') }}: the host key of that SSH URL cannot be checked here. Write it as
+          ssh://[user@]host[:port]/path or [user@]host:path, the host in letters, digits, '.', '_' and '-'.
+      when: _unparsed | length > 0
 
     - name: Drop SSH repos on unseeded hosts
       ansible.builtin.set_fact:
         git_repos_filtered: >-
-          {{ git_repos_filtered | rejectattr('url', 'match',
-             '^(git@|ssh://([^@/]+@)?)(' ~ (_unseeded | map('regex_escape') | join('|')) ~ ')[:/]') | list }}
+          {{ git_repos_filtered | rejectattr('url', 'in', _unparsed + (_git_repos_ssh_urls | dict2items
+             | selectattr('value', 'in', _unseeded) | map(attribute='key') | list)) | list }}
 
 - name: Display repos to clone
   ansible.builtin.debug:
@@ -360,9 +434,21 @@
   loop: "{{ _git_repos_shallow.results | default([]) | selectattr('stdout', 'defined') | selectattr('stdout', 'equalto', 'true') | list }}"
   loop_control:
     label: "{{ item.item.dest }}"
-  changed_when: true
-  ignore_errors: true  # noqa: ignore-errors — offline or auth failure must not stop the other repos
+  register: _git_repos_unshallow
+  # during per-iteration eval, _git_repos_unshallow is the current item's result
+  changed_when: _git_repos_unshallow.rc | default(1) == 0
+  ignore_errors: true  # noqa: ignore-errors — offline or auth failure must not stop the other repos; reported below
   timeout: "{{ [git_repos_clone_timeout | int, 300] | max }}"
+
+- name: Report failed full-history fetches
+  ansible.builtin.debug:
+    msg: >-
+      FAILED to fetch the full history of {{ item.item.item.dest }} (it stays a shallow clone; re-run 'make repos'
+      when its host answers): {{ (item.stderr | default('', true) or item.msg | default('unknown error'))
+      | string | trim | replace('\n', ' ') }}
+  loop: "{{ _git_repos_unshallow.results | default([]) | selectattr('failed', 'defined') | selectattr('failed') | list }}"
+  loop_control:
+    label: "{{ item.item.item.dest }}"
 
 - name: Warn when all clones failed
   ansible.builtin.debug:

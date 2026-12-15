@@ -2875,6 +2875,20 @@ class SystemSafetyTests(unittest.TestCase):
             '_system_usbguard_rules_raw': {'content': base64.b64encode(good_rendered.encode()).decode()},
         })
 
+    def test_unpinned_keyscan_host_skips_rescan_when_already_in_known_hosts(self):
+        """Genuine TOFU: unpinned hosts must check known_hosts before ssh-keyscan so a changed key is not silently overwritten."""
+        tasks = yaml.safe_load((ROOT / 'roles/ssh/tasks/keyscan_host.yml').read_text())
+        block = next(t['block'] for t in tasks if 'block' in t)
+        names = [t['name'] for t in block]
+        check_idx = next(i for i, n in enumerate(names) if 'already has an entry' in n)
+        fetch_idx = next(i for i, n in enumerate(names) if 'Fetch SSH host keys' in n)
+        seed_idx = next(i for i, n in enumerate(names) if 'Seed known_hosts' in n)
+        self.assertLess(check_idx, fetch_idx)
+        self.assertLess(fetch_idx, seed_idx)
+        self.assertEqual(block[check_idx]['ansible.builtin.command']['argv'][:2], ['ssh-keygen', '-F'])
+        self.assertIn('_ks_existing.rc', str(block[fetch_idx].get('when', '')))
+        self.assertIn('_ks_existing.rc', str(block[seed_idx].get('when', '')))
+
 
 if __name__ == '__main__':
     unittest.main()

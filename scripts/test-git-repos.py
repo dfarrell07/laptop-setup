@@ -120,11 +120,13 @@ class GitReposSkipTests(unittest.TestCase):
             result, 'no Red Hat git key (~/.ssh/id_rh): add vault_rh_git_key (make vault-edit), then make apply')
         self.assertNotIn('VPN down?', result.stdout)
 
-    def kept_by_probe(self, repos, env=None, until='Skip repos on unreachable git hosts', **extra):
-        """Run the role's tasks up to and including the task named until; return the dests it keeps."""
+    def kept_by_probe(self, repos, env=None, until='Skip repos on unreachable git hosts', only=None, **extra):
+        """Run the role's tasks up to and including the task named until (or just the tasks named in only); return the
+        dests it keeps."""
         tasks = yaml.safe_load((ROOT / 'roles/git_repos/tasks/main.yml').read_text())
         end = next(i for i, t in enumerate(tasks) if t.get('name') == until)
-        tasks = tasks[:end + 1] + [{'ansible.builtin.debug': {'msg': 'KEPT={{ git_repos_filtered | map(attribute="dest") | join(",") }}'}}]
+        tasks = [t for t in tasks if t.get('name') in only] if only else tasks[:end + 1]
+        tasks += [{'ansible.builtin.debug': {'msg': 'KEPT={{ git_repos_filtered | map(attribute="dest") | join(",") }}'}}]
         variables = {'ansible_facts': {'user_dir': str(self.home)}, 'profile': 'work', 'git_repos_list': repos,
                      'git_repos_base_dir': str(self.home / 'src'), 'git_repos_category_filter': '',
                      'git_repos_work_categories': ['t'], 'git_repos_personal_categories': ['t'],
@@ -137,6 +139,7 @@ class GitReposSkipTests(unittest.TestCase):
                                 env={**os.environ, 'HOME': str(self.home),
                                      'ANSIBLE_VAULT_PASSWORD_FILE': str(ROOT / 'scripts/vault-pass-ci.sh'), **(env or {})})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.probe_output = ' '.join(result.stdout.split())
         return re.search(r'KEPT=([a-z0-9,/]*)', result.stdout).group(1).split(',')
 
     def test_only_repos_on_the_port_that_failed_are_dropped(self):
@@ -150,7 +153,11 @@ class GitReposSkipTests(unittest.TestCase):
                  {'url': f'https://127.0.0.1:{open_port}/b.git', 'dest': 'b', 'category': 't'},
                  {'url': f'git@{UNREACHABLE}:c.git', 'dest': 'c', 'category': 't'},
                  {'url': f'https://{UNREACHABLE}/d.git', 'dest': 'd', 'category': 't'},
-                 {'url': 'https://github.com/me/e', 'dest': 'e', 'category': 't'}]
+                 {'url': 'https://github.com/me/e', 'dest': 'e', 'category': 't'},
+                 # every URL form git reaches over ssh is probed, not only git@ and ssh://
+                 {'url': f'me@{UNREACHABLE}:f.git', 'dest': 'f', 'category': 't'},
+                 {'url': f'{UNREACHABLE}:g.git', 'dest': 'g', 'category': 't'},
+                 {'url': f'git+ssh://git@127.0.0.1:{closed_port}/h.git', 'dest': 'h', 'category': 't'}]
         self.assertEqual(self.kept_by_probe(repos, {'https_proxy': '', 'HTTPS_PROXY': ''}), ['b', 'e'])
         # behind a proxy git reaches HTTPS hosts through it, so a direct probe says nothing about them
         self.assertEqual(self.kept_by_probe(repos, {'https_proxy': 'http://proxy.example.internal:3128'}),
@@ -169,15 +176,75 @@ class GitReposSkipTests(unittest.TestCase):
         self.assertEqual(self.kept_by_probe(repos), ['a', 'b'])
 
     def test_internal_repos_are_kept_when_the_red_hat_key_is_there(self):
-        repos = [{'url': 'ssh://127.0.0.1:1/r.git', 'dest': 'r', 'category': 't'}]
         until = 'Skip repos on internal hosts without the Red Hat git key'
-        work = {'dotfiles_ssh_work_hosts': [{'host': '127.0.0.1'}]}
+        work = {'dotfiles_ssh_work_hosts': [{'host': '127.0.0.1'}, {'host': 'internal-alias'}]}
         listener = socket.create_server(('127.0.0.1', 0))
         self.addCleanup(listener.close)
-        repos[0]['url'] = f'ssh://127.0.0.1:{listener.getsockname()[1]}/r.git'
+        port = listener.getsockname()[1]
+        (self.home / '.ssh/config').write_text(f'Host internal-alias\n  HostName 127.0.0.1\n  Port {port}\n')
+        repos = [{'url': f'ssh://127.0.0.1:{port}/r.git', 'dest': 'r', 'category': 't'},
+                 {'url': 'me@internal-alias:s.git', 'dest': 's', 'category': 't'}]  # scp-like, user other than git
         self.assertEqual(self.kept_by_probe(repos, until=until, **work), [''])  # no key: dropped
         (self.home / '.ssh/id_rh').write_text('placeholder')
-        self.assertEqual(self.kept_by_probe(repos, until=until, **work), ['r'])
+        self.assertEqual(self.kept_by_probe(repos, until=until, **work), ['r', 's'])
+
+    def test_known_hosts_check_looks_up_the_name_and_port_ssh_will(self):
+        hostkey = ' '.join((self.home / 'hostkey.pub').read_text().split()[:2])
+        with open(self.home / '.ssh/known_hosts', 'a') as known_hosts:
+            for name in ('seeded.example.internal', '[seeded.example.internal]:2223', '[portonly.example.internal]:29418',
+                         'cfgport.example.internal', 'keyed-alias', 'aliased.example.internal'):
+                known_hosts.write(f'{name} {hostkey}\n')
+        (self.home / '.ssh/config').write_text(
+            'Host cfgport.example.internal\n  Port 2225\n'
+            'Host keyed.example.internal\n  HostName other.example.internal\n  HostKeyAlias keyed-alias\n  Port 2226\n'
+            'Host aliased.example.internal\n  HostKeyAlias unseeded-alias\n'
+            'Host renamed.example.internal\n  HostName seeded.example.internal\n')
+        urls = {
+            'a': 'ssh://git@seeded.example.internal/a.git',
+            'b': 'ssh://git@seeded.example.internal:22/b.git',
+            'c': 'ssh://git@seeded.example.internal:2222/c.git',  # a port-22 key does not vouch for port 2222
+            'd': 'ssh://git@seeded.example.internal:2223/d.git',
+            's': 'ssh://git@portonly.example.internal:29418/s.git',  # non-default port with no port-22 entry
+            'e': 'me@seeded.example.internal:e.git',
+            'f': 'me@other.example.internal:f.git',  # scp-like with a user other than git
+            'g': 'git+ssh://other.example.internal/g.git',
+            'h': 'ssh+git://seeded.example.internal/h.git',
+            'i': 'other.example.internal:i.git',  # scp-like with no user
+            'j': 'git@cfgport.example.internal:j.git',  # the ssh config moves it to port 2225
+            'k': 'ssh://git@cfgport.example.internal:22/k.git',  # the URL's port wins over the config's
+            'l': 'git@keyed.example.internal:l.git',  # HostKeyAlias names the key (no bare host entry needed)
+            'q': 'git@aliased.example.internal:q.git',  # ssh would look up the unseeded alias, not the URL's host
+            'r': 'git@renamed.example.internal:r.git',  # HostName resolves to seeded.example.internal
+            'm': 'ssh://git@seeded%2eexample.internal/m.git',  # hosts git would decode are not guessed at
+            'n': '[seeded.example.internal:2223]:n.git',
+            'o': 'https://github.com/me/o',
+            'p': f'file://{self.bare}',
+        }
+        repos = [{'url': url, 'dest': dest, 'category': 't'} for dest, url in urls.items()]
+        only = ('Determine active categories for profile', 'Filter repos by category and enabled status',
+                'Parse SSH git URLs', 'Check SSH git repo hosts are in known_hosts',
+                'Defer SSH repos whose host key is not seeded')
+        self.assertEqual(self.kept_by_probe(repos, only=only), ['a', 'b', 'd', 's', 'e', 'h', 'k', 'l', 'r', 'o', 'p'])
+        self.assertIn('Skipping SSH repos on [seeded.example.internal]:2222, other.example.internal, '
+                      '[cfgport.example.internal]:2225, unseeded-alias: no known_hosts entry',
+                      self.probe_output)
+        self.assertIn(f"Skipping {urls['m']}, {urls['n']}: the host key of that SSH URL cannot be checked", self.probe_output)
+
+    def test_a_failed_unshallow_is_reported(self):
+        # a shallow clone whose entry dropped depth, and whose origin is gone, so its full-history fetch fails
+        gone = self.home / 'gone.git'
+        git('clone', '-q', '--bare', str(self.bare), str(gone))
+        work = self.home / 'work'
+        (work / 'f').write_text('y')
+        git('commit', '-q', '-am', 'c2', cwd=work)
+        git('push', '-q', str(gone), 'HEAD:refs/heads/main', cwd=work)
+        git('clone', '-q', '--depth', '1', f'file://{gone}', str(self.home / 'src/shallow/repo'))
+        shutil.rmtree(gone)
+        result = self.run_role([{'url': f'file://{gone}', 'dest': 'shallow/repo', 'category': 't'}], git_repos_pull=False)
+        out = ' '.join(result.stdout.split())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('FAILED to fetch the full history of shallow/repo', out)
+        self.assertIn('does not appear to be a git repository', out)  # git's own reason
 
 
 if __name__ == '__main__':

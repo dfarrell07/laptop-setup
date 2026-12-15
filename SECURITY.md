@@ -620,7 +620,10 @@ ssh_work_keyscan_hosts:
 
 `roles/ssh/tasks/keyscan_host.yml` seeds `~/.ssh/known_hosts` (work profile only). The `git_repos` role does not seed hosts: it clones SSH
 repos only from hosts already in `known_hosts` and defers the rest to `make apply CHUNK=ssh_client` then
-`make apply CHUNK=repos`. GitHub keys are seeded from a pinned key.
+`make apply CHUNK=repos`. GitHub keys are seeded from a pinned key. Every URL form git reaches over SSH is checked (`ssh://`,
+`git+ssh://`, `ssh+git://`, scp-like `[user@]host:path`), under the name ssh will look up: `[host]:port` for a port other than 22
+(from the URL or `~/.ssh/config`), or the `HostKeyAlias`. The ssh role seeds port 22 only: add a verified key for another port to
+`known_hosts` as `[host]:port` yourself. An SSH URL whose host cannot be read for sure (brackets, `%` escapes) is skipped.
 
 ## SSH Key Rotation
 

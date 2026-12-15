@@ -24,6 +24,22 @@
     _ks_host: "{{ _keyscan_host.host | default(_keyscan_host) }}"
     _ks_fingerprint: "{{ _keyscan_host.fingerprint | default('') }}"
   block:
+    # Genuine TOFU: for an unpinned host, skip scanning and seeding once known_hosts already has an entry so a
+    # subsequent provision never silently overwrites a changed host key. Pinned hosts always verify the pin.
+    - name: Check whether known_hosts already has an entry for unpinned host {{ _ks_host }}
+      ansible.builtin.command:
+        argv:
+          - ssh-keygen
+          - -F
+          - "{{ _ks_host }}"
+          - -f
+          - "{{ ansible_facts['user_dir'] }}/.ssh/known_hosts"
+      register: _ks_existing
+      check_mode: false
+      changed_when: false
+      failed_when: false
+      when: _ks_fingerprint | length == 0
+
     - name: Fetch SSH host keys for {{ _ks_host }}
       ansible.builtin.command:
         cmd: ssh-keyscan -t ed25519,ecdsa -T 5 {{ _ks_host }}
@@ -35,6 +51,7 @@
       retries: 1
       delay: 5
       until: _ssh_keyscan_result.rc == 0 and _ssh_keyscan_result.stdout | length > 0
+      when: _ks_fingerprint | length > 0 or (_ks_existing.rc | default(1)) != 0
 
     - name: Warn — TOFU key acceptance (no fingerprint configured) for {{ _ks_host }}
       ansible.builtin.debug:
@@ -43,7 +60,10 @@
           no fingerprint pin configured. To guard against MITM on first provision,
           obtain the expected SHA256 fingerprint via an out-of-band channel and set
           it in ssh_work_keyscan_hosts as: {host: {{ _ks_host }}, fingerprint: "SHA256:..."}.
-      when: _ks_fingerprint | length == 0 and _ssh_keyscan_result.rc == 0
+      when:
+        - _ks_fingerprint | length == 0
+        - (_ks_existing.rc | default(1)) != 0
+        - _ssh_keyscan_result.rc | default(1) == 0
 
     # With a pin, seed only the key whose own fingerprint is the pin: one matching key proves
     # the host, but a man-in-the-middle could replay it next to a key type of its own.
@@ -89,6 +109,7 @@
            | list }}
       loop_control:
         label: "{{ item.split()[1] | default('key') }}"
+      when: _ks_fingerprint | length > 0 or (_ks_existing.rc | default(1)) != 0
 
     - name: Warn — keyscan returned no matching lines for {{ _ks_host }}
       ansible.builtin.debug:
@@ -96,12 +117,15 @@
           WARNING: ssh-keyscan output contained no lines starting with '{{ _ks_host }}'.
           known_hosts was not pre-seeded — SSH repos on this host are skipped by git_repos until a matching key is seeded.
       when:
+        - _ks_fingerprint | length > 0 or (_ks_existing.rc | default(1)) != 0
         - _ssh_keyscan_result is succeeded  # an unreachable host is reported at the end of the block
-        - (_ssh_keyscan_result.stdout_lines | select('match', '^' + (_ks_host | regex_escape)) | list | length) == 0
+        - (_ssh_keyscan_result.stdout_lines | default([]) | select('match', '^' + (_ks_host | regex_escape)) | list | length) == 0
 
     - name: Warn — could not fetch host keys for {{ _ks_host }}
       ansible.builtin.debug:
         msg: >
           WARNING: Could not fetch {{ _ks_host }} SSH host keys
           (VPN may be required). known_hosts not pre-seeded.
-      when: _ssh_keyscan_result is failed
+      when:
+        - _ks_fingerprint | length > 0 or (_ks_existing.rc | default(1)) != 0
+        - _ssh_keyscan_result is failed
