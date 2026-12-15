@@ -54,7 +54,7 @@ AREA = re.compile(r'[a-z][a-z0-9_-]{0,31}')
 ITEM = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:+ -]{0,127}')
 MACHINE = re.compile(r'[a-z0-9]{1,16}')
 EVENT_ID = re.compile(r'[0-9a-f]{32}')
-RECIPIENT = re.compile(r'age1[a-z0-9]{58}')
+RECIPIENT = re.compile(r'age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}')
 MONTH = re.compile(r'\d{4}-(0[1-9]|1[0-2])')
 SENSITIVE_KEY = re.compile(
     r'(?i)(^|[_-])(pass(word|wd)?|token|secret|api[_-]?key|private[_-]?key|credentials?)($|[_-])')
@@ -107,17 +107,19 @@ def run(cmd, data=b''):
 def parse_store(text):
     """The few flat keys of store.yml: `key: value` lines, and `areas` as `[a, b]` or `- a` lines."""
     out, key = {}, None
-    for raw in text.splitlines():
+    for number, raw in enumerate(text.splitlines(), 1):
         line = raw.split(' #')[0].rstrip()
         if not line.strip() or line.lstrip().startswith('#'):
             continue
         item = re.match(r'^\s+-\s+(.*)$', line)
         if item and key:
-            out.setdefault(key, []).append(item.group(1).strip().strip('"\''))
+            if not isinstance(out.setdefault(key, []), list):
+                raise Broken(f'store.yml: line {number} continues a list after a single value')
+            out[key].append(item.group(1).strip().strip('"\''))
             continue
         pair = re.match(r'^([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$', line)
         if not pair:
-            raise Broken(f'store.yml: cannot read the line {raw[:60]!r}')
+            raise Broken(f'store.yml: cannot read line {number}')
         key, value = pair.group(1), pair.group(2).strip()
         if value.startswith('[') and value.endswith(']'):
             out[key] = [v.strip().strip('"\'') for v in value[1:-1].split(',') if v.strip()]
@@ -128,9 +130,23 @@ def parse_store(text):
     return out
 
 
+def plain_file(path):
+    """True for a regular file that is not a link (a link in the checkout could point at any file this user can read)."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
 def read_small(path, limit=65536):
-    """A small config file's text, never more than `limit` bytes."""
-    with open(path, 'rb') as fh:
+    """A small config file's text, never more than `limit` bytes; links and special files are refused."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise Broken(f'{path.name} cannot be opened as a plain file')
+    with os.fdopen(fd, 'rb') as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise Broken(f'{path.name} is not a plain file')
         raw = fh.read(limit + 1)
     if len(raw) > limit:
         raise Broken(f'{path.name} is over {limit} bytes')
@@ -142,11 +158,11 @@ def load_store(p):
     age_recipient, since the checkout is what a repository writer controls) or else the copy in the config directory;
     None when neither exists."""
     pins = None
-    if (p['config'] / 'pins.yml').is_file():
+    if plain_file(p['config'] / 'pins.yml'):
         pins = parse_store(read_small(p['config'] / 'pins.yml'))
-    from_checkout = (p['repo'] / 'store.yml').is_file()
+    from_checkout = os.path.lexists(p['repo'] / 'store.yml')
     where = p['repo'] / 'store.yml' if from_checkout else p['config'] / 'store.yml'
-    if not where.is_file():
+    if not os.path.lexists(where):
         return None
     store = parse_store(read_small(where))
     if str(store.get('version')) != str(VERSION):
@@ -165,7 +181,7 @@ def load_store(p):
     if not isinstance(areas, list) or not areas or not all(isinstance(a, str) and AREA.fullmatch(a) for a in areas):
         raise Broken('store.yml: areas must be a list of lowercase names')
     cap = store.get('max_entry_bytes', str(STORE_CAP))
-    if not isinstance(cap, str) or not cap.isdigit() or not 1 <= int(cap) <= STORE_CAP:
+    if not isinstance(cap, str) or not re.fullmatch(r'[0-9]{1,9}', cap) or not 1 <= int(cap) <= STORE_CAP:
         raise Broken(f'store.yml: max_entry_bytes must be a whole number from 1 to {STORE_CAP}')
     store['max_entry_bytes'] = int(cap)
     return store
@@ -277,19 +293,35 @@ def entry_files(root, area):
             yield top / m / name
 
 
-def last_counter(p, mid, area):
+def last_counter(p, mid, area, store):
     """The highest counter this machine used in `area`: the counter file, or when it is gone the names of this machine's notes
-    in the spool and the checkout."""
+    in the spool (ours) and the checkout notes that verify as this machine's (a planted name must not set the counter)."""
     try:
         return int((p['state'] / f'counter-{area}').read_text().strip() or 0)
     except (OSError, ValueError):
         pass
     best = 0
-    for root in (p['spool'], p['repo']):
-        for f in entry_files(root, area):
-            m = NAME.fullmatch(f.name)
-            if m.group(1) == mid:
-                best = max(best, int(m.group(2)))
+    for f in entry_files(p['spool'], area):
+        m = NAME.fullmatch(f.name)
+        if m.group(1) == mid:
+            best = max(best, int(m.group(2)))
+    known = signers(p)
+    for f in entry_files(p['repo'], area):
+        m = NAME.fullmatch(f.name)
+        if m.group(1) != mid or int(m.group(2)) <= best:
+            continue
+        try:
+            blob = read_file(f, store['max_entry_bytes'])
+        except OSError:
+            continue
+        parsed = parse_note(blob) if blob is not None and len(blob) <= store['max_entry_bytes'] else None
+        if parsed is None:
+            continue
+        header, header_bytes, sig, ciphertext = parsed
+        relpath = f.relative_to(p['repo']).as_posix()
+        if (header['author'] == mid and header['area'] == area and header['counter'] == int(m.group(2)) and mid in known
+                and verify(p, mid, sig, signed_bytes(store['repo_id'], relpath, header_bytes, ciphertext))):
+            best = int(m.group(2))
     return best
 
 
@@ -323,6 +355,13 @@ def secret_in(value, depth=0):
     return False
 
 
+def finite_float(text):
+    value = float(text)
+    if value in (float('inf'), float('-inf')):
+        raise ValueError(text)
+    return value
+
+
 def no_constant(name):
     raise ValueError(name)
 
@@ -340,7 +379,7 @@ def check_payload(area, item_id, event, ref, raw, store):
         raise Refused(f'the payload is over {CLI_CAP} bytes')
     try:
         text = raw.decode('utf-8')
-        payload = json.loads(text, parse_constant=no_constant)
+        payload = json.loads(text, parse_constant=no_constant, parse_float=finite_float)
         json.dumps(payload, ensure_ascii=False).encode('utf-8')
     except (ValueError, UnicodeError, RecursionError):
         raise Refused('the payload is not UTF-8 JSON')
@@ -390,7 +429,7 @@ def append(area, item_id, event, ref, raw):
     p['spool'].mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(p['state'] / 'lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        counter = last_counter(p, mid, area) + 1
+        counter = last_counter(p, mid, area, store) + 1
         if counter > MAX_COUNTER:
             raise Broken(f'the counter for area {area} is used up')
         ts = int(time.time())
@@ -412,6 +451,7 @@ def append(area, item_id, event, ref, raw):
             out.flush()
             os.fsync(out.fileno())
         os.rename(tmp_counter, p['state'] / f'counter-{area}')
+        fsync_dir(p['state'])
         write_atomic(p['spool'] / relpath, blob)
     return event_id
 
@@ -424,10 +464,12 @@ def parse_note(blob):
     if len(parts) != 3:
         return None
     header_bytes, sig, ciphertext = parts
+    if len(header_bytes) > 1024:
+        return None
     try:
         header = json.loads(header_bytes)
         sig_text = sig.decode('ascii')
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     ok = (isinstance(header, dict) and header.get('v') == VERSION and isinstance(header.get('author'), str)
           and MACHINE.fullmatch(header['author']) and type(header.get('counter')) is int and 1 <= header['counter'] <= MAX_COUNTER
@@ -488,16 +530,22 @@ def read_notes(area, item_id=None, since=None, latest=False, include_bad=False, 
             plain = decrypt(p, ciphertext)
             try:
                 inner = json.loads(plain) if plain is not None else None
-            except ValueError:
+            except (ValueError, RecursionError):
                 inner = None
             if not (isinstance(inner, dict) and isinstance(inner.get('id'), str) and ITEM.fullmatch(inner['id'])
-                    and inner.get('event') in allowed_events and (inner.get('ref') is None or (
+                    and isinstance(inner.get('event'), str) and inner['event'] in allowed_events and (inner.get('ref') is None or (
                         isinstance(inner['ref'], str) and EVENT_ID.fullmatch(inner['ref'])))
                     and isinstance(inner.get('payload'), dict)):
                 unreadable += 1
                 continue
+            record = dict(base, id=inner['id'], event=inner['event'], ref=inner.get('ref'), payload=inner['payload'], sig='ok')
+            try:
+                json.dumps(record, sort_keys=True, ensure_ascii=False).encode('utf-8')
+            except (UnicodeError, RecursionError):
+                unreadable += 1
+                continue
             seen.add(event_id)
-            records.append(dict(base, id=inner['id'], event=inner['event'], ref=inner['ref'], payload=inner['payload'], sig='ok'))
+            records.append(record)
     records.sort(key=lambda r: (r['ts'], r['author'], r['counter']))
     flag_gaps([r for r in records if r['sig'] == 'ok'], err)
     if item_id is not None:
@@ -526,10 +574,10 @@ def flag_gaps(records, err):
         by_author.setdefault(r['author'], []).append(r['counter'])
     for author, counters in sorted(by_author.items()):
         unique = set(counters)
-        missing = (max(unique) - min(unique) + 1) - len(unique)
+        missing = max(unique) - len(unique)
         if missing or len(unique) != len(counters):
             err.write(f'agent-notes: author {author}: {"repeated counters, " if len(unique) != len(counters) else ""}'
-                      f'{missing} counter(s) missing between {min(unique)} and {max(unique)}\n')
+                      f'{missing} counter(s) missing between 1 and {max(unique)}\n')
 
 
 def check():

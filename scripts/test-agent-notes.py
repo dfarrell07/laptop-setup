@@ -4,6 +4,7 @@
 Real age and ssh-keygen, two machines with their own signing keys sharing one age identity, and a local bare repository
 standing in for the shared store.
 """
+import hashlib
 import json
 import os
 import shutil
@@ -112,6 +113,23 @@ class NotesCase(unittest.TestCase):
 
     def notes(self, m):
         return sorted(m.spool.rglob('*.note'))
+
+    def planted(self, relpath, blob, machine=None):
+        m = machine or self.m2
+        dest = m.repo / relpath
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(blob)
+
+    def module(self):
+        """The tool imported in-process with HOME set to m1's."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('agent_notes_inproc', SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        old = os.environ['HOME']
+        os.environ['HOME'] = str(self.m1.home)
+        self.addCleanup(os.environ.__setitem__, 'HOME', old)
+        return mod
 
 
 class AppendAndRead(NotesCase):
@@ -339,12 +357,6 @@ class Tampering(NotesCase):
         (note,) = self.notes(self.m1)
         return note
 
-    def planted(self, relpath, blob, machine=None):
-        m = machine or self.m2
-        dest = m.repo / relpath
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(blob)
-
     def test_a_note_moved_to_another_path_or_area_is_refused(self):
         note = self.publish_one()
         rel = note.relative_to(self.m1.spool).as_posix()
@@ -421,26 +433,62 @@ class Tampering(NotesCase):
         self.assertIn('1 note(s) in review failed verification', done.stderr)
 
     def test_nothing_is_decrypted_before_the_signature_is_checked(self):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location('agent_notes_inproc', SCRIPT)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+        import io
+        mod = self.module()
         note = self.publish_one()
+        header_line, sig_line, ciphertext = note.read_bytes().split(b'\n', 3)[1:]
+        ciphertext = bytearray(ciphertext)
+        ciphertext[-3] ^= 0x01                      # the name below is right for these bytes, so only the signature can refuse it
+        header = header_line
+        eid = hashlib.sha256(header + b'\0' + bytes(ciphertext)).hexdigest()[:32]
         rel = note.relative_to(self.m1.spool).as_posix()
-        blob = bytearray(note.read_bytes())
-        blob[-3] ^= 0x01
-        self.planted(rel, bytes(blob), self.m1)
+        rel = rel.rsplit('-', 1)[0] + f'-{eid[:12]}.note'
+        self.planted(rel, b'agent-notes 1\n' + header + b'\n' + sig_line + b'\n' + bytes(ciphertext), self.m1)
         os.unlink(note)
         mod.decrypt = lambda *a: self.fail('decrypt was called')
-        old = os.environ['HOME']
-        os.environ['HOME'] = str(self.m1.home)
-        try:
-            import io
-            out, err = io.StringIO(), io.StringIO()
-            mod.read_notes('review', out=out, err=err)
-        finally:
-            os.environ['HOME'] = old
+        out, err = io.StringIO(), io.StringIO()
+        mod.read_notes('review', out=out, err=err)
         self.assertEqual(out.getvalue(), '')
+        self.assertIn('1 note(s) in review failed verification', err.getvalue())
+
+    def test_the_size_cap_is_exact(self):
+        note = self.publish_one()
+        size = len(note.read_bytes())
+        store = self.m1.repo / 'store.yml'
+        text = store.read_text()
+        for cap, expect in ((size, 1), (size - 1, 0)):
+            store.write_text(text.replace('262144', str(cap)))
+            done, rows = self.m1.read('review')
+            self.assertEqual((done.returncode, len(rows)), (0, expect), (cap, done.stderr))
+
+    def test_a_linked_or_malformed_checkout_store_yml_is_refused_without_echo(self):
+        store = self.m1.repo / 'store.yml'
+        good = store.read_text()
+        secret_file = self.base / 'private.txt'
+        secret_file.write_text('version: 1\nTOPSECRETWORD here\n')
+        os.unlink(store)
+        store.symlink_to(secret_file)
+        done = self.m1.run('check')
+        self.assertEqual(done.returncode, 2)
+        self.assertNotIn('TOPSECRETWORD', done.stdout + done.stderr)
+        os.unlink(store)
+        store.write_text('version: 1\nTOPSECRETWORD here\n')
+        done = self.m1.run('check')
+        self.assertEqual(done.returncode, 2)
+        self.assertNotIn('TOPSECRETWORD', done.stdout + done.stderr)
+        for bad in (good.replace('262144', '\u00b2'), good + '  - extra\n', good.replace('262144', '1e3')):
+            store.write_text(bad)
+            done = self.m1.run('check')
+            self.assertEqual(done.returncode, 2, bad[-30:])
+            self.assertNotIn('Traceback', done.stdout + done.stderr)
+
+    def test_infinite_floats_and_bech32_look_alikes_are_refused(self):
+        self.assertEqual(self.m1.run('append', '--area', 'review', '--id', 'i', '--event', 'item', stdin='{"x": 1e309}').returncode, 3)
+        self.assertEqual(self.m1.run('append', '--area', 'review', '--id', 'i', '--event', 'item', stdin='{"x": -1e999}').returncode, 3)
+        mod = self.module()
+        self.assertTrue(mod.RECIPIENT.fullmatch(self.recipient))
+        for bad in ('age1' + 'q' * 57 + 'b', 'age1' + 'q' * 57 + '1', 'age1' + 'q' * 57 + 'i', 'age1' + 'q' * 57 + 'o'):
+            self.assertFalse(mod.RECIPIENT.fullmatch(bad), bad)
 
     def test_the_signature_covers_the_path_on_its_own(self):
         import importlib.util
@@ -606,13 +654,63 @@ class CheckAndStatus(NotesCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         _, rows = self.m1.read('review')
         self.assertEqual([r['counter'] for r in rows], [1, 2])
-        os.unlink(self.m1.home / '.local/state/agent-notes/counter-review')       # recovery from names meets the plant: loud, no write
+        os.unlink(self.m1.home / '.local/state/agent-notes/counter-review')       # recovery ignores a name no signature backs
+        self.assertEqual(self.m1.append('review', 'c', 'item', {'n': 3}).returncode, 0)
+        _, rows = self.m1.read('review')
+        self.assertEqual([r['counter'] for r in rows], [1, 2, 3])
+
+    def test_a_lost_counter_file_recovers_from_signed_notes_in_the_checkout(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        self.m1.append('review', 'b', 'item', {'n': 2})
+        self.m1.publish_spool()
         for f in self.notes(self.m1):
             os.unlink(f)
-        done = self.m1.append('review', 'c', 'item', {'n': 3})
-        self.assertEqual(done.returncode, 2)
-        self.assertIn('used up', done.stderr)
-        self.assertEqual(self.notes(self.m1), [])
+        os.unlink(self.m1.home / '.local/state/agent-notes/counter-review')
+        self.assertEqual(self.m1.append('review', 'c', 'item', {'n': 3}).returncode, 0)
+        _, rows = self.m1.read('review')
+        self.assertEqual([r['counter'] for r in rows], [1, 2, 3])
+
+    def test_a_signed_note_with_a_bad_inner_schema_is_skipped_not_fatal(self):
+        mod = self.module()
+        p = mod.paths()
+        store = mod.load_store(p)
+        good = {'id': 'x', 'event': 'item', 'ref': None, 'payload': {}}
+        cases = [('review', dict(good, event='x')), ('review', dict(good, event=[1])), ('review', dict(good, event={'a': 1})),
+                 ('handoff', dict(good, event='drop')), ('review', dict(good, ref='zz')), ('review', dict(good, payload=[])),
+                 ('review', dict(good, id='')), ('review', [1])]
+        for n, (area, inner) in enumerate(cases, 1):
+            header = json.dumps({'v': 1, 'author': 'm1', 'counter': n, 'ts': 1797000000, 'area': area}, sort_keys=True,
+                                separators=(',', ':')).encode()
+            ct = mod.encrypt(store['age_recipient'], json.dumps(inner).encode())
+            eid = hashlib.sha256(header + b'\0' + ct).hexdigest()[:32]
+            rel = f'{area}/{time.strftime("%Y-%m", time.gmtime(1797000000))}/m1-{n:08d}-{eid[:12]}.note'
+            sig = mod.sign(p, mod.signed_bytes(store['repo_id'], rel, header, ct))
+            self.planted(rel, b'agent-notes 1\n' + header + b'\n' + sig.encode() + b'\n' + ct, self.m1)
+        for area in ('review', 'handoff'):
+            done, rows = self.m1.read(area)
+            self.assertEqual((done.returncode, rows), (0, []), done.stderr)
+            self.assertNotIn('Traceback', done.stderr)
+        self.assertIn('not readable notes', self.m1.read('review')[0].stderr)
+
+    def test_a_deeply_nested_header_is_skipped_not_fatal(self):
+        deep = b'[' * 100000 + b']' * 100000
+        self.planted('review/2026-01/m1-00000001-abcdefabcdef.note', b'agent-notes 1\n' + deep + b'\nc2ln\nct', self.m2)
+        done, rows = self.m2.read('review')
+        self.assertEqual((done.returncode, rows), (0, []), done.stderr[-200:])
+        self.assertIn('not readable notes', done.stderr)
+        self.assertNotIn('Traceback', done.stderr)
+
+    def test_read_file_refuses_links_and_fifos(self):
+        mod = self.module()
+        real = self.base / 'real'
+        real.write_bytes(b'abc')
+        (self.base / 'link').symlink_to(real)
+        os.mkfifo(self.base / 'fifo')
+        self.assertEqual(mod.read_file(real, 10), b'abc')
+        self.assertEqual(mod.read_file(real, 1), b'ab')
+        with self.assertRaises(OSError):
+            mod.read_file(self.base / 'link', 10)
+        self.assertIsNone(mod.read_file(self.base / 'fifo', 10))
 
     def test_a_failed_note_write_burns_its_counter_and_reports(self):
         self.m1.append('review', 'a', 'item', {'n': 1})
