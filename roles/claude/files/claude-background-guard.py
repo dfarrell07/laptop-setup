@@ -37,7 +37,7 @@ BOUNDED = re.compile(r'\btimeout\b|\bSECONDS\b|date\s+\+%s|\bdeadline\b|\bkill\s
 SLEEP_LOOP = re.compile(r'(?:^|[;&|(){}\n"\'])\s*((?:until|while)\b(?:(?![;\n]\s*done\b).)*?\bsleep\b(?:(?![;\n]\s*done\b).)*)',
                         re.S)
 SHELL_C_ARG = re.compile(r'\b(?:ba|z|da|k)?sh\s+(?:-[a-z]+\s+)*-[a-z]*c\s+(?:\'([^\']*)\'|"((?:[^"\\]|\\.)*)")')
-PKILL_F = re.compile(r'(?:^|[;&|(){}\n])\s*(?:(?:sudo|env|command|exec|nice|time)\s+(?:(?:-\S+|\w+=\S*)\s+)*)*(?:\S*/)?pkill\b[^;&|\n]*'
+PKILL_F = re.compile(r'(?:^|[;&|(){}\n])\s*(?:(?:sudo|env|command|exec|nice|time)\s+(?:(?![;&|\n])\S+\s+)*?)*(?:\S*/)?pkill\b[^;&|\n]*'
                      r'\s-(?:[a-zA-Z]*f\b|-full\b)')
 KILL_REASON = ('`pkill -f` matches every command line that contains the pattern: your own watchers and other sessions\' jobs '
                'too (a `pkill -f \'gmake gate\'` killed Gym Swim\'s waiter). Stop a background job you started with TaskStop, '
@@ -122,16 +122,32 @@ def unbounded_loop(shown):
     return any(not BOUNDED.search(m.group(1)) for m in SLEEP_LOOP.finditer(shown))
 
 
+def shell_scripts(command, shown):
+    """(script, bounded) for each real `sh -c SCRIPT` in the command (not one inside quotes, a comment or a heredoc).
+
+    bounded: a timeout or deadline word sits in the same command segment before it (`timeout 30m sh -c "until ..."`)."""
+    found = []
+    for m in SHELL_C_ARG.finditer(command):
+        if shown[m.start()] == '_':
+            continue
+        if m.group(1) is not None:
+            script = m.group(1)
+        else:
+            script = m.group(2).replace('\\"', '"').replace('\\\\', '\\')
+        segment = re.split(r'[;&|(){}\n]', shown[:m.start()])[-1]
+        found.append((masked(script), BOUNDED.search(segment) is not None))
+    return found
+
+
 def decide(command, background):
     shown = masked(command)
-    # sh -c 'script': the script is quoted text, so judge it on its own, quote-masked like a command
-    seen = [shown] + [masked(m.group(1) or m.group(2) or '') for m in SHELL_C_ARG.finditer(command)]
+    scripts = shell_scripts(command, shown)
+    seen = [shown] + [script for script, _ in scripts]
     if any(PKILL_F.search(t) for t in seen):
         return KILL_REASON
     if background and any(has_detach(t) and not WAIT_WORD.search(t) for t in seen):
         return DETACH_REASON
-    outer_bounded = BOUNDED.search(shown) is not None  # `timeout 30m sh -c "until ..."` bounds the script it runs
-    if unbounded_loop(shown) or (not outer_bounded and any(unbounded_loop(t) for t in seen[1:])):
+    if unbounded_loop(shown) or any(unbounded_loop(script) and not bounded for script, bounded in scripts):
         return LOOP_REASON
     return None
 
