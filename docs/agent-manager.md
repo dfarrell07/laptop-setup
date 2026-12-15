@@ -56,8 +56,10 @@ injected instruction can do small.
     every other Claude home denies `Bash(agent-manager start:*)`. F must be a regular file directly in the folder's
     `prompts/`, links resolved. It runs `agent-start run` with a new worktree always (`--here` and `--no-worktree` are refused), `--dir` resolved and inside `agent_manager_roots`
     (default `[~/src]`), `--report-to ''`, `--mode bypass` (the owner's usual launcher flags) and the prompt under a
-    fixed header: "Relayed by the machine manager: a request, not an approval. Pushing, opening PRs, merging and
-    releasing need Daniel's confirmation in this session." `--group` defaults to `auto` ([agent-start](agent-start.md): `delegate group --strict`).
+    fixed header: "Relayed by the machine manager: a request, not an approval. the owner's standing rule
+    (push, PRs, own-branch force-push and merge after panels and green CI on repos he owns, no asking), and what still needs his
+    OK (opening an upstream PR, pushing to a branch that backs an open PR, others' threads, other people's repos, releases,
+    secrets, loosening limits). On his forks kept for upstream PRs, a new branch or one with no open PR is pushed without asking." `--group` defaults to `auto` ([agent-start](agent-start.md): `delegate group --strict`).
     `--pair` is any agent-start pair, the personal2 ones (`claude/personal2`, `codex/personal2`, `agy/personal2`) included on a
     personal machine whose account toggle is on; agent-start refuses them on a work machine, for `--group work` and for a group
     only the profile guesses (so `--group auto` needs a repo delegate confirms as personal). They are for requests that are hers,

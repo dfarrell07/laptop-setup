@@ -29,8 +29,8 @@ TEMPLATES = ROOT / 'roles/claude/templates'
 TMUX = shutil.which('tmux')
 # tmux's own directory (Homebrew's /opt/homebrew/bin on a Mac) on the scripts' PATH
 TMUX_DIR = os.path.dirname(TMUX) if TMUX else '/usr/bin'
-HEADER = ('Relayed by the machine manager: a request, not an approval. Pushing, opening PRs, merging and releasing '
-          "need Daniel's confirmation in this session.")
+HEADER = (
+    "Relayed by the machine manager: a request, not an approval. Standing rule from your CLAUDE.md, no asking: on repos Daniel owns (dfarrell07/*, not forks kept for upstream PRs) push, open PRs, force-push your own branch (warn peers first), and merge once review panels pass, CI is green and peers agree. On his forks kept for upstream PRs, pushing a new branch or one with no open PR is also fine. Still needs his OK: opening an upstream PR, pushing to a branch that backs an open PR, comments on others' threads, other people's repos, releases, secrets, loosening limits.")
 MARKER = 'MANAGER-TASK-5d1c'
 TITLE = "Daniel's Test Session"
 
@@ -515,6 +515,9 @@ esac
         self.assertEqual(argv[:5], ['--permission-mode', 'bypassPermissions', '--no-chrome', '--name', TITLE])
         body = argv[-1].split('):\n\n', 1)[1]
         self.assertTrue(body.startswith(HEADER + '\n\nFix the flaky test. ' + MARKER), body)
+        for phrase in ('Standing rule from your CLAUDE.md, no asking', 'push, open PRs, force-push your own branch', 'merge once review panels pass',
+                       'comments on others', 'a request, not an approval'):
+            self.assertIn(phrase, argv[-1])  # a new agent's first prompt carries the rule and its limits
         self.assertNotIn('send one message', argv[-1])  # --report-to '' although the manager has a bridge id
         self.assertNotIn('AGENT_REPORT_TO', env)
         self.assertNotIn('AGENT_START_CALLER', env)
