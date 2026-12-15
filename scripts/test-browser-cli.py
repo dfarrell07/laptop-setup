@@ -562,6 +562,7 @@ class RealParserTests(unittest.TestCase):
             handle.write('\nprogram = %s;\n' % REPORT)
         environment = jinja2.Environment(undefined=jinja2.StrictUndefined)
         environment.filters['to_json'] = json.dumps
+        environment.filters['bool'] = bool
         template = environment.from_string((ROOT / 'roles/claude/templates/playwright-cli-wrapper.js.j2').read_text())
         cls.wrapper = cls.prefix / 'wrapper.js'
         cls.wrapper.write_text(template.render(_pwcli_prefix=str(cls.prefix), _pwcli_pin=PIN,
@@ -786,6 +787,189 @@ class RealParserTests(unittest.TestCase):
         message = self.cli('open').stderr
         self.assertLess(message.index('-s=<task>'), message.index('close'), message)
         self.assertIn('pkill -f "cliDaemon.js agent-abc123def456"', message)
+
+FAKE_OPEN = '''#!/bin/bash
+# stands in for /usr/bin/open: records the call, publishes a debugging port (unless FAKE_OPEN_NOPORT is set) and leaves
+# a "Chrome" process behind: a sleep whose command line is the app's path and the flags, as ps shows Chrome's
+printf '%s\\n' "$*" >> "$FAKE_OPEN_LOG"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -a) app="$2"; shift;;
+    --user-data-dir=*) dir="${1#--user-data-dir=}";;
+  esac
+  shift
+done
+[ -n "$FAKE_OPEN_NOPORT" ] || printf '4242\\n/devtools/browser/x\\n' > "$dir/DevToolsActivePort"
+( exec -a "$app/Contents/MacOS/Chrome --headless=new --user-data-dir=$dir --no-first-run" sleep 300 >/dev/null 2>&1 & )
+'''
+
+
+@unittest.skipUnless(shutil.which('node') or os.environ.get('CI'), 'needs node')
+class OpenChromeTests(unittest.TestCase):
+    """macOS: the wrapper starts Chrome through `open -na` and has the package attach to its debugging port."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which('node'):
+            raise AssertionError('node is missing: CI must run these tests, not skip them')
+        cls.home = Path(tempfile.mkdtemp()).resolve()
+        cls.agents = agent_parents(cls.home / 'agents')
+        cls.prefix = cls.home / '.config/laptop-setup/playwright-cli'
+        modules = cls.prefix / 'node_modules'
+        (modules / '@playwright/cli').mkdir(parents=True)
+        (modules / '@playwright/cli/package.json').write_text(json.dumps({'name': '@playwright/cli', 'version': PIN}))
+        shutil.copytree(real_package(CORE), modules / 'playwright-core')
+        program = modules / 'playwright-core/lib/tools/cli-client/program.js'
+        with program.open('a') as handle:
+            handle.write('\nprogram = %s;\n' % REPORT)
+        (cls.prefix / '.playwright').mkdir()
+        (cls.prefix / '.playwright/cli.config.json').write_text(json.dumps(
+            {'browser': {'browserName': 'chromium', 'cdpEndpoint': None, 'launchOptions': {'headless': True}}}))
+        cls.fake_open = cls.home / 'open'
+        cls.fake_open.write_text(FAKE_OPEN)
+        cls.fake_open.chmod(0o755)
+        cls.log = cls.home / 'open.log'
+        cls.app = cls.home / 'Fake Chrome.app'
+        environment = jinja2.Environment(undefined=jinja2.StrictUndefined)
+        environment.filters['to_json'] = json.dumps
+        environment.filters['bool'] = bool
+        template = environment.from_string((ROOT / 'roles/claude/templates/playwright-cli-wrapper.js.j2').read_text())
+        cls.wrapper = cls.prefix / 'wrapper.js'
+        cls.wrapper.write_text(template.render(
+            _pwcli_prefix=str(cls.prefix), _pwcli_pin=PIN, _pwcli_core_pin=CORE_LOCK['version'],
+            _pwcli_scratch=str(cls.home / '.cache/playwright-cli/agents'), _pwcli_chrome_via_open=True,
+            _pwcli_open_bin=str(cls.fake_open), _pwcli_chrome_path=str(cls.app / 'Contents/MacOS/Chrome')))
+        cls.scratch = cls.home / '.cache/playwright-cli/agents/abc123def456'
+        cls.chrome = cls.scratch / 'chrome'
+        cls.work = cls.home / 'repo'
+        cls.work.mkdir()
+
+    @classmethod
+    def tearDownClass(cls):
+        subprocess.run(['pkill', '-f', '--', str(cls.app)])
+        shutil.rmtree(cls.home)
+
+    def setUp(self):
+        self.log.unlink(missing_ok=True)
+
+    def cli(self, *args, **extra):
+        env = {'HOME': str(self.home), 'PATH': os.environ['PATH'], 'CLAUDE_CODE_SESSION_ID': 'abc-123-def-456-789',
+               'FAKE_OPEN_LOG': str(self.log), **extra}
+        return subprocess.run(under(self.agents / 'claude', ['node', self.wrapper, *args]), capture_output=True,
+                              text=True, cwd=self.work, env=env)
+
+    def alive(self, directory):
+        return subprocess.run(['pgrep', '-f', '--', f'--user-data-dir={directory}'], capture_output=True).returncode == 0
+
+    def opened(self, *args):
+        result = self.cli(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)['args']
+
+    def test_open_attaches_to_chrome_started_by_open_and_close_ends_it(self):
+        data = self.chrome / 'agent-abc123def456/data'
+        handed = self.opened('open', 'https://example.com')
+        config = json.loads(Path(handed['config']).read_text())
+        self.assertEqual(Path(handed['config']), self.chrome / 'agent-abc123def456/config.json')
+        self.assertEqual(config['browser']['cdpEndpoint'], 'http://127.0.0.1:4242')
+        self.assertEqual(config['browser']['launchOptions'], {'headless': True})
+        self.assertNotIn('profile', handed)
+        called = self.log.read_text().splitlines()
+        self.assertEqual(len(called), 1)
+        self.assertTrue(called[0].startswith(f'-n -a {self.app} --args --headless=new --remote-debugging-port=0 '),
+                        called)
+        self.assertIn(f'--user-data-dir={data} ', called[0])
+        for flag in ['--disable-extensions', '--use-mock-keychain', '--password-store=basic', '--disable-sync']:
+            self.assertIn(flag, called[0])
+        self.assertTrue(self.alive(data))
+        self.assertEqual(self.cli('close').returncode, 0)
+        self.assertFalse(self.alive(data))
+        self.assertFalse(data.exists())
+        self.assertEqual(list((self.chrome / 'agent-abc123def456').iterdir()), [])
+
+    def test_headed_leaves_out_headless(self):
+        self.opened('-s=headed', 'open', '--headed')
+        self.assertNotIn('--headless', self.log.read_text())
+        self.assertEqual(self.cli('-s=headed', 'close').returncode, 0)
+
+    def test_a_persistent_profile_keeps_its_data_and_other_commands_start_nothing(self):
+        profile = self.scratch / 'profiles/agent-abc123def456-pers'
+        self.assertEqual(self.cli('snapshot').returncode, 0)
+        self.assertFalse(self.log.exists())
+        self.assertEqual(self.cli('-s=nothing-open', 'close').returncode, 0)  # never opened: nothing to end
+        self.opened('-s=pers', 'open', '--persistent')
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
+        self.assertIn(f'--user-data-dir={profile} ', self.log.read_text())
+        self.assertTrue(self.alive(profile))
+        self.assertEqual(self.cli('-s=pers', 'close').returncode, 0)
+        self.assertFalse(self.alive(profile))
+        self.assertTrue(profile.is_dir())  # a persistent profile stays
+
+    def test_a_profile_in_use_is_refused_and_its_chrome_is_left_alone(self):
+        profile = self.scratch / 'profiles/shared'
+        self.opened('-s=a', 'open', '--profile=shared')
+        second = self.cli('-s=b', 'open', '--profile=shared')
+        self.assertEqual(second.returncode, 2, second.stdout + second.stderr)
+        self.assertIn('in use by another session', second.stderr)
+        self.assertTrue(self.alive(profile))
+        self.assertEqual(self.cli('-s=a', 'close').returncode, 0)
+        self.assertFalse(self.alive(profile))
+
+    def test_profile_names_with_separators_are_refused(self):
+        result = self.cli('open', '--profile=a/b')
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertFalse(self.log.exists())
+
+    def test_open_stops_what_an_earlier_call_of_the_session_left_behind(self):
+        data = self.chrome / 'agent-abc123def456-again/data'
+        self.opened('-s=again', 'open')
+        first = subprocess.run(['pgrep', '-f', '--', f'--user-data-dir={data}'], capture_output=True, text=True).stdout
+        self.opened('-s=again', 'open')
+        second = subprocess.run(['pgrep', '-f', '--', f'--user-data-dir={data}'], capture_output=True, text=True).stdout
+        self.assertTrue(second.strip())
+        self.assertFalse(set(first.split()) & set(second.split()))
+        self.assertEqual(self.cli('-s=again', 'close').returncode, 0)
+
+    def test_sessions_whose_names_look_alike_keep_separate_files(self):
+        self.opened('-s=a', 'open')
+        self.opened('-s=a.config', 'open')
+        self.assertEqual(self.cli('-s=a.config', 'close').returncode, 0)
+        self.assertTrue(self.alive(self.chrome / 'agent-abc123def456-a/data'))
+        self.assertEqual(self.cli('-s=a', 'close').returncode, 0)
+        self.assertFalse(self.alive(self.chrome / 'agent-abc123def456-a/data'))
+
+    def test_no_port_in_time_ends_chrome_and_removes_what_was_made(self):
+        result = self.cli('-s=noport', 'open', FAKE_OPEN_NOPORT='1')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('did not publish a debugging port', result.stderr)
+        self.assertFalse(self.alive(self.chrome / 'agent-abc123def456-noport/data'))
+        self.assertEqual(list((self.chrome / 'agent-abc123def456-noport').iterdir()), [])
+
+    def test_close_trusts_a_marker_only_for_this_sessions_own_directories(self):
+        victim = self.scratch / 'profiles/victim'
+        victim.mkdir(parents=True, exist_ok=True)
+        (victim / 'Cookies').write_text('x')
+        self.opened('-s=forged', 'open')
+        marker = self.chrome / 'agent-abc123def456-forged/marker.json'
+        marker.write_text(json.dumps({'dir': str(victim), 'ephemeral': True}))
+        self.assertEqual(self.cli('-s=forged', 'close').returncode, 0)
+        self.assertEqual((victim / 'Cookies').read_text(), 'x')
+        outside = self.home / 'outside'
+        outside.mkdir()
+        (outside / 'keep').write_text('x')
+        marker.write_text(json.dumps({'dir': str(outside)}))
+        self.assertEqual(self.cli('-s=forged', 'close').returncode, 0)
+        self.assertTrue((outside / 'keep').exists())
+        subprocess.run(['pkill', '-f', '--', f'--user-data-dir={self.chrome}/agent-abc123def456-forged'])
+
+    def test_close_leaves_unrelated_processes_that_name_the_directory(self):
+        data = self.chrome / 'agent-abc123def456-other/data'
+        self.opened('-s=other', 'open')
+        bystander = subprocess.Popen(['sh', '-c', 'sleep 300; :', 'sh', f'--user-data-dir={data}'])
+        self.addCleanup(bystander.kill)
+        self.assertEqual(self.cli('-s=other', 'close').returncode, 0)
+        self.assertIsNone(bystander.poll())
+
 
 class CiTests(unittest.TestCase):
     def test_real_parser_tests_fail_without_node_under_ci(self):
