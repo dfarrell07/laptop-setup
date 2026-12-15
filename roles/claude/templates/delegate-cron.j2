@@ -1,0 +1,16 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# delegate-cron: timer-driven `delegate run`s from the owner's signed catalog (docs/delegate-cron.md in laptop-setup). It
+# runs no LLM session; the timer calls `delegate-cron tick` once a minute. Runs with Ansible's own python3, which has
+# PyYAML. bash 3.2 compatible (macOS).
+set -u
+PY={{ ansible_facts.get('python', {}).get('executable', 'python3') | quote }}
+LIBEXEC={{ (ansible_facts['user_dir'] ~ '/.local/libexec/delegate-cron') | quote }}
+{% raw %}
+if [ "$(id -u)" = 0 ]; then
+	echo "delegate-cron: run it as yourself, not as root" >&2
+	exit 2
+fi
+[ -x "$PY" ] || PY=$(command -v python3) || { echo "delegate-cron: python3 is not installed" >&2; exit 1; }
+exec "$PY" -I "$LIBEXEC/delegate-cron.py" "$@"
+{% endraw %}
