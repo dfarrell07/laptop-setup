@@ -17,8 +17,8 @@ run out, not the first**. The goals, in priority order:
    LLM of its own and names no account. It asks `delegate` for a run and delegate picks.
 2. **Safe when nobody is watching.** The owner is sometimes away for a week with no network. A scheduled run is read-only, uses
    only prompts the owner approved with a touch key, and cannot be redirected by anything that is not already the owner's account.
-3. **Honest about what it did.** A run that gave no answer is a failure, a missed day is logged as missed, and the state can be read
-   without reading code (`status --json`, a watcher).
+3. **Honest about what it did.** A run that gave no answer is a failure, a skipped run still runs once when the machine is back,
+   and the state can be read without reading code (`status --json`, a watcher).
 4. **Boring.** One process per minute, no daemon, no network of its own, state in one JSON file. When it is wrong it should be wrong
    in the direction of doing nothing.
 
@@ -37,7 +37,7 @@ does not defend against a compromised owner account (see 8).
    2. harvest              copy finished runs' answers to results/, decide ok / failed / no-result / stuck / lost
    3. trust check          signature + generation + prompt hashes; untrusted: log once, start nothing
    4. scan_clock           turn "minutes since the last tick" into one pending occurrence per task
-   5. process_clock        start due tasks (overlap, max_runs, backoff, catch-up window)
+   5. process_clock        start due tasks (overlap, max_runs, backoff)
    6. process_queues       start queued prefetch items, one run each
    7. process_elastic      spare-quota filler runs
    8. prune, save state
@@ -80,9 +80,10 @@ refused) and a timeout. Catalog limits: at most 60 tasks, `max_runs` 1 to 4 runs
 **Occurrences, not events.** A tick does not "fire" anything. It computes which cron minutes fell between the last scan and now and
 records the newest as the task's one `pending` occurrence (older ones are logged as superseded). `process_clock` then tries to
 start the pending occurrence. If it cannot yet (no free slot, no account with room, backoff), it stays pending and is retried each
-tick until `catchup_hours` (default 2) have passed, then it is recorded `missed`.
-*Why:* a laptop sleeps. Counting events would either replay a night's worth of runs on waking or lose all of them; one pending
-occurrence with a window gives "run it once if it is not too stale".
+tick, with no time limit, until it starts or a newer occurrence of the same task replaces it.
+*Why:* the laptop is usually asleep or offline for many hours at a time. Counting events would replay a night's worth of runs on
+waking; a time limit would drop the very runs the owner wanted after a long absence. One pending occurrence per task gives "run it
+once when the machine is back, however long it has been, never a backlog".
 
 **Overlap and caps.** A task with a run still going skips its next occurrence (`skipped-overlap`); two copies of one review help
 nobody. `max_runs` is a cap on concurrent runs, not a skip: a due task waits for a slot.
@@ -156,7 +157,7 @@ scheduler outcome the owner can see (not a confused agent), and every run review
 
 | Situation | What happens | Why |
 | --- | --- | --- |
-| delegate exits 3 (no room) | pending; retried each tick until the window ends, then `missed` | normal when quota is short; not a fault |
+| delegate exits 3 (no room) | pending until it starts (a newer one replaces it) | normal when quota is short; not a fault |
 | delegate exits 2 or 4 | task `stopped`, logged loudly; `resume` or a changed signed catalog releases it | a retry cannot fix a bug in us |
 | other nonzero exit | back off 5, 10, 20 minutes; `fails` counts up | probably transient |
 | run finishes with no answer | `no-result`, a failed run, same backoff; files kept | the answer may sit in a file |
@@ -173,7 +174,7 @@ plausibly would still pass (open decision D2).
 
 **The repeated-failure status gap (found by Scheduler QA).** When `delegate run` exited 1 on every try, `status --json` showed the
 task as `last: null`, `pending: true`, `stopped: null`: identical to "waiting for an account with room", while the failure count
-sat in `state.json`. Nothing could tell "nothing to do" from "broken" until the window ended as `missed` about two hours later. The
+sat in `state.json`. Nothing could tell "nothing to do" from "broken" until the account came back, which can be days. The
 fix exposes per task `fails` (consecutive start failures) and `pending_since` (the due occurrence), and the watcher flags
 `fails >= 3` as `failing:ID` within the hour. The general lesson, now a design rule: **every state the scheduler can be stuck in
 must be distinguishable in `status --json`**, because the watcher and the owner can only act on what status shows.
@@ -197,8 +198,10 @@ each occurrence.
   - A **large step** (a wrong clock corrected, a restored image): everything from the future is untrustworthy, so the scan restarts
     from now and any pending occurrence from the future is dropped; it is due again when the real time reaches it.
   The threshold is a judgement (decision D6).
-- **Sleep.** After sleeping through fires, the latest missed occurrence runs once if it is within `catchup_hours`; older are
-  `MISSED` in the log. A scan covers at most a bounded span, so a month's sleep does not enumerate a month of minutes.
+- **Sleep and long absences.** After sleeping or being off through any number of fires, each task runs once for its latest missed
+  occurrence, however long ago (a week-long absence still runs the weekly task once). Older ones are only counted in one log line.
+  The scan walks the last 48 hours minute by minute and finds anything older with one calendar lookup per task, so a month's sleep
+  does not enumerate a month of minutes (decision D4).
 - **The first tick** after a catalog is trusted sets the starting point and replays nothing.
 - **A crafted state** with a pending occurrence in the future is dropped on load, so a bad file cannot make every task run at once.
 
@@ -322,56 +325,63 @@ cannot show actual account selection; the tests show only that the scheduler nev
 - **No aggregate size bound** on the mirror cache and a snapshot's total beyond per-operation caps.
 - **Prefetch depends on GitHub's API and tarball endpoints**; a changed redirect host makes the checkouts fail (recorded, the
   snapshot goes on).
-- **A missed day is not replayed** beyond the catch-up window; a week-long absence yields at most the latest run per task.
+- **Missed occurrences are not replayed one by one**: a week-long absence yields one run per task (the latest due), by design (D4).
+- **A late run reviews today's data, not the data of the day it was due**: prefetch fetches at start time.
 - **macOS** paths are tested with stubs, not on a Mac in CI for the burner cleanup (`bootout` failure is not handled yet).
 
-## 12. Open decisions
+## 12. Decisions
 
-Each lists the options and what choosing changes. The recommendation is the Scheduler's.
+Decided on 2026-12-15 (the Scheduler session, with the owner's change to D4). Each keeps the options and what they change, so a
+reviewer who disagrees can see what reversing one costs. Two need the owner and are marked **OWNER**.
 
-**D1. How the run learns it should read the snapshot.** Options: (a) the `SNAP:` first line (current); (b) put the path in the
-`--prompt-file` as a pinned prompt variable; (c) stdin as the original plan said. (a) works with any delegate and keeps the pinned
-bytes intact after the line; (c) was dropped because the staged file is also the adoption key. Choosing (b) would make the prompt
-bytes differ per run and break hash adoption. *Recommend (a).*
+### Decided
 
-**D2. Stopping a model that ignores the snapshot (QA finding 7).** Options: (a) accept the shallow `VERDICT:` check and rely on the
-live smoke; (b) require the snapshot's head SHA or a per-run nonce in the verdict line, so an answer that never read the snapshot
-fails as `no-result`; (c) both. (b) costs a change to every prompt and to harvest, and makes a failed run refetch (more GitHub and
-delegate spend); it buys that the review cursor only advances on evidence. *Recommend (c): smoke first, nonce for the prefetch
-tasks only.*
+**D1. How the run learns it should read the snapshot: the `SNAP:` first line.** Options: (a) that line; (b) the path as a pinned
+prompt variable; (c) stdin. (a) works with any delegate and leaves the pinned bytes intact after the line; (c) was dropped because
+the staged file is also the adoption key; (b) would make the prompt bytes differ per run and break hash adoption.
 
-**D3. Live `SNAP:` smoke on real delegate.** Blocked by delegate's pacing (`codex:work` behind pace) and by the rule against
-built-in subagents for bulk work. Options: wait for a window and run through `delegate run` (no cost to the anchor); or accept the
-risk until the first real run is read by the owner. *Recommend waiting: it is the one untested contract between the scheduler and an
-agent.*
+**D2. A model that ignores the snapshot (QA finding 7): smoke test plus a snapshot token, for prefetch tasks.** Options: (a) accept
+the shallow `VERDICT:` check; (b) require a per-snapshot token in the answer's first line, so an answer that never saw the header
+fails as `no-result` and the item is fetched again; (c) both. Chosen (c). The scheduler writes the token into the snapshot and the
+`SNAP:` header and tells the model to put it on the first line; harvest checks for it. It costs a refetch when a model skips the
+header, and buys that a review cursor only advances for an answer that at least read the header. It cannot prove the model read the
+files; that stays the live smoke's job (D3).
 
-**D4. Catch-up window (`catchup_hours`, default 2).** Options: keep 2 (a missed day is dropped, never stacked); raise to 6 to 24 for
-a week-long absence. A longer window means a run that was due at 06:30 still starts at noon (data older than the prompt assumes),
-but fewer `missed` days when every non-anchor account is out of quota overnight. *Recommend 6 for the review tasks, 2 for the
-weekly ones, set per catalog.*
+**D3. Live `SNAP:` smoke on real delegate: run it through `delegate run` when pacing allows.** It is the one contract between the
+scheduler and a real agent that no test covers. It spends no anchor quota. Until it has run, the first catalog is minimal (D11).
 
-**D5. Wildcard schedules through a fall-back.** Decided: they follow the clock (the repeated hour is a real hour). The alternative,
-deduplicating them by wall time, would skip an hour of an `@hourly` task for no benefit. Recorded here so a reviewer who disagrees
-can change it in one place (`scan_clock`).
+**D4. No catch-up window (owner's decision).** Options considered: keep 2 hours; widen to 6 to 24; none. The laptop is asleep or
+offline for many hours at a time, so any limit drops runs the owner wanted. Chosen: no limit. A task whose cron fell due while the
+machine was off runs once when it is back, however long that is; several missed times of one task are one run, never a backlog.
+`catchup_hours` is removed from the catalog (a catalog that still has it is rejected as an unknown setting). What it changes: a run
+may start many hours or days after its slot and then reviews the data of that moment (prefetch fetches at start time, so it is
+current, not stale); the `missed` outcome no longer exists, and "waiting for an account" lasts until an account has room or a newer
+occurrence replaces the old one; `status` shows `pending_since` so a long wait is visible.
 
-**D6. The small-step threshold (60 minutes).** Options: 10, 60 or 180 minutes. Smaller risks replaying a run after a larger NTP
-correction; larger risks sitting idle after a clock that was wrongly set hours ahead and then fixed (nothing scans until real time
-catches up, so a task can be late by up to the threshold). *Recommend 60.*
+**D5. Wildcard schedules through a fall-back follow the clock.** The alternative, deduplicating by wall time, would skip an hour of
+an `@hourly` task for no benefit. One place to change: `scan_clock`.
 
-**D7. Aggregate size caps for snapshots and the mirror cache (QA finding 8).** Options: a total cap per snapshot and a
-least-recently-used prune of `state/mirrors`; or leave the per-operation caps. Without it, disk use is bounded only by 7-day snapshot
-retention and the number of repositories. *Recommend the caps, as a follow-up PR.*
+**D6. Small clock steps back: 60 minutes or less leave the scan where it was.** Options: 10, 60 or 180 minutes. Smaller risks
+replaying a run after a larger correction; larger risks a task being late by up to the threshold after a clock set too far ahead.
 
-**D8. macOS burner removal when `bootout` fails (QA finding 9).** Options: fail the apply with a clear message (the owner decides);
-or leave the plist in place and warn. Removing the plist after a failed `bootout` can leave both the burner and delegate-cron running.
-*Recommend fail the apply.*
+**D7. Aggregate size caps for snapshots and the mirror cache (QA finding 8): added.** A cap on a snapshot's total size and a
+least-recently-used prune of the mirror cache, in the prefetch PR. Without them disk use is bounded only by retention and the number
+of repositories.
 
-**D9. A GitHub token for the fetchers.** Options: none (60 requests an hour, the Submariner snapshots would hit it); a fine-grained
-read-only public token in `delegate-cron token-set`. The token never leaves `api.github.com`. *Recommend a token.*
+**D8. macOS burner removal when `bootout` fails (QA finding 9): the apply fails with a clear message.** The alternative, removing
+the plist anyway, can leave both the burner and delegate-cron running. Lands in the core PR.
 
-**D10. How this lands.** Options: one PR (script, prefetch, Submariner fetchers, watcher, role, docs); or four (core; prefetch;
-Submariner; watcher). One PR is simpler to test as a whole; four are easier for the owner to review and revert. The panel has so far
-reviewed the core and prefetch. *Recommend core first, then prefetch with Submariner, then the watcher.*
+**D10. How it lands: in pieces.** (1) core: scheduler, role, rollout paths, docs; (2) prefetch with the Submariner fetchers; (3) the
+watcher (Scheduler QA's patch). Each goes through the review panel and CI before merge. The core ships with the prefetch hook but no
+module, so a catalog with a `prefetch:` block is refused until piece 2 lands.
 
-**D11. Turning it on.** The chunk is off by default and the first signed catalog needs the owner's touch. Options: sign a minimal
-catalog (one low-cost task) first and watch a few days; or sign the full Submariner set at once. *Recommend minimal first.*
+### Needs the owner
+
+**D9 (OWNER). A GitHub token for the fetchers.** Options: none (60 requests an hour; the Submariner snapshots would hit that), or a
+fine-grained token with read-only access to public repositories and no other permission. Recommended: the token. It is stored in
+`github-token` (mode 0600) beside the catalog and sent only to `api.github.com`. The exact steps are in `docs/delegate-cron.md`
+once the core PR is merged; the owner's part is to create the token and run `delegate-cron token-set`.
+
+**D11 (OWNER). Turning it on.** The chunk is off by default and the first signed catalog needs the owner's touch key. Recommended: a
+minimal catalog first (one daily read-only review, plus a prefetch task once piece 2 is in), watched for a few days, then the full
+Submariner set. The catalog and prompts are prepared and validated; the owner's part is one `delegate-cron sign` with a touch.
