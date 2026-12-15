@@ -57,6 +57,17 @@ owner_actions:
       nothing runs. Sign again after every catalog or prompt change; checking the signature needs no touch and no network
     for: delegate_cron
     probe: {argv: [scripts/delegate-cron-setup.py], python: true}
+  agent-host-fda:
+    needs: your click in System Settings
+    command: .venv/bin/python3 -I scripts/agent-host-fda.py --open, then add the two binaries it prints under Full Disk Access
+    why: >-
+      Agents search where they need to. macOS asks "tmux (or Python) would like to access files in your Downloads folder" on
+      behalf of the process that started them: the tmux server of launchd-started agent sessions, and the Homebrew Python of
+      the lapse-burner and delegate jobs. Full Disk Access for those two answers it once; without MDM only you can grant it.
+      Both are ad-hoc signed, so an upgrade of tmux or Python drops the grant and this step comes back (docs/macos-prompts.md)
+    platform: macos
+    for: agents
+    probe: {argv: [scripts/agent-host-fda.py], python: true}
   reboot:
     needs: reboot
     command: reboot when you are ready
