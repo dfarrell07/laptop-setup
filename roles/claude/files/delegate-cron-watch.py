@@ -10,9 +10,10 @@ Findings (id: when):
   stale-clock   no tick for STALE_MINUTES (the timer is not running), or none ever
   stopped:<id>  the task was stopped by a config or catalog bug and stays stopped until the owner fixes the catalog
   failed:<id>   the task's last outcome is failed, no-result, stuck or lost
-  missed:<id>   the task's last outcome is missed (the machine slept through its whole catch-up window)
   failing:<id>  `delegate run` has failed to start the task FAIL_STREAK times in a row (status --json `fails`)
-  starved:<id>  the task has been due and waiting (no account has room) for STARVED_HOURS or more
+  starved:<id>  the task has been due and not started for STARVED_HOURS or more while ticks are fresh (a task that fell due
+                while the machine was off runs once when it is back, so a wait that long means no account had room or
+                every start failed)
   paused        delegate-cron is paused (nothing new starts)
   elastic-off   the elastic filler stopped itself
 
@@ -33,7 +34,7 @@ import tempfile
 import time
 
 STALE_MINUTES = 10
-STARVED_HOURS = 3
+STARVED_HOURS = 24
 FAIL_STREAK = 3
 CALL_TIMEOUT = 60
 BAD_OUTCOMES = ('failed', 'no-result', 'stuck', 'lost')
@@ -118,8 +119,6 @@ def find_problems(data, why, before, pending_since):
         outcome = last.get('outcome')
         if outcome in BAD_OUTCOMES:
             found['failed:' + task_id] = 'task %s last outcome %s' % (task_id, outcome)
-        elif outcome == 'missed':
-            found['missed:' + task_id] = 'task %s missed a fire (no start inside the catch-up window)' % task_id
         fails = view.get('fails')
         if isinstance(fails, int) and not isinstance(fails, bool) and fails >= FAIL_STREAK:
             found['failing:' + task_id] = 'task %s failed to start %d times in a row' % (task_id, fails)
@@ -129,8 +128,8 @@ def find_problems(data, why, before, pending_since):
             if isinstance(reported, (int, float)) and not isinstance(reported, bool) and 0 < reported <= now_ts:
                 since = min(since, int(reported))
             still[task_id] = since
-            if now_ts - since >= STARVED_HOURS * 3600:
-                found['starved:' + task_id] = 'task %s has waited %d h for an account with room' % (
+            if now_ts - since >= STARVED_HOURS * 3600 and 'stale-clock' not in found:  # no ticks explains the wait itself
+                found['starved:' + task_id] = 'task %s has been due for %d h and has not started' % (
                     task_id, (now_ts - since) // 3600)
     return found, still
 
