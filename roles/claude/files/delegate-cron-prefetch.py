@@ -808,9 +808,10 @@ def write_pr(snap, repo, dirname, pull, with_commits=False, light=False):
             reviews = [{'user': (r.get('user') or {}).get('login'), 'state': r.get('state'), 'commit_id': r.get('commit_id'),
                         'submitted_at': r.get('submitted_at'), 'body': cut(r.get('body'), REVIEW_CAP)}
                        for r in got if isinstance(r, dict)]
-            while reviews and len(json.dumps(reviews, indent=1, sort_keys=True)) > MAX_PR_JSON:
+            while reviews and len(json.dumps(reviews, indent=1, sort_keys=True)) + 1 > MAX_PR_JSON:
                 reviews.pop(0)
-                snap.note(what + ' reviews', 'over the 400 KB file cap: the oldest were left out')
+                if not any(n['what'] == what + ' reviews' for n in snap.truncated):
+                    snap.note(what + ' reviews', 'over the 400 KB file cap: the oldest were left out')
             snap.put_json(base + 'reviews.json', reviews)
             reviews_raw = got
         else:
@@ -833,12 +834,12 @@ def write_pr(snap, repo, dirname, pull, with_commits=False, light=False):
             issue = [{'author': (c.get('user') or {}).get('login'), 'created_at': c.get('created_at'),
                       'body': cut(c.get('body'), REVIEW_CAP)} for c in comments or [] if isinstance(c, dict)]
             if len(issue) > 50:
-                snap.note(what + ' comments', 'only the last 50 issue comments are kept')
+                snap.note(what + ' comments', 'only 50 of the first 500 issue comments are kept (the newest of those)')
                 issue = issue[-50:]
             threads = threads or []
             # the size is measured the way the file is written; the last threads and the oldest comments go first
             while (threads or issue) and len(json.dumps({'review_threads': threads, 'issue_comments': issue},
-                                                         indent=1, sort_keys=True)) > MAX_PR_JSON:
+                                                         indent=1, sort_keys=True)) + 1 > MAX_PR_JSON:
                 if threads:
                     threads.pop()
                 else:
