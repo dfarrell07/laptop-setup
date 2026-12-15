@@ -829,9 +829,10 @@ esac
         return self.manager('list', *filters, env=dict(AGENT_MANAGER_CLAUDE=str(self.work / 'agents-claude'), **env))
 
     def test_list_adds_hand_started_sessions_from_every_home_in_use(self):
+        SID = '3fa9c1d2-0000-4000-8000-123456789abc'
         now = int(time.time() * 1000)
         entry = lambda name, pid, status='idle', kind='interactive', age=7200000: {  # noqa: E731
-            'pid': pid, 'cwd': f'/work/{name}', 'kind': kind, 'startedAt': now - age, 'sessionId': 'x', 'name': name,
+            'pid': pid, 'cwd': f'/work/{name}', 'kind': kind, 'startedAt': now - age, 'sessionId': SID, 'name': name,
             'status': status}
         self.home.mkdir(exist_ok=True)
         self.other_home('.claude', [entry('Mac Setup', 101), entry('EVPN Mac', 102, 'busy'),
@@ -841,10 +842,15 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         out = result.stdout
         self.assertIn('Other agent sessions on this machine', out)
-        for want in (r'claude +\.claude +Mac Setup +idle .* 2h +101 .*/work/Mac Setup', r'EVPN Mac +busy ',
+        for want in (r'claude +\.claude +3fa9c1d2 +Mac Setup +idle .* 2h +101 .*/work/Mac Setup', r'EVPN Mac +busy ',
                      r'claude +\.claude-other +Other home +unknown .* 1d +104 '):
             self.assertRegex(out, want)
         self.assertNotIn('server', out)  # not an interactive session
+        self.assertNotIn(SID, out)  # the table cuts the id to 8 characters
+        full = self.listing('--ids').stdout
+        self.assertRegex(full, r'claude +\.claude +' + SID + r' +Mac Setup +idle')
+        self.assertIn(' ID ', full.split('Other agent sessions')[1])
+        self.assertIn('Mac Setup', self.listing('3FA9C1').stdout)  # the filter matches the id too
 
     def test_list_skips_agent_start_sessions_already_shown_and_homes_that_do_not_belong(self):
         src = self.repo()
@@ -992,6 +998,7 @@ esac
         self.assertIn('(no agent-start session matches no-such-repo)', none)
         self.assertNotIn('EVPN Mac', none)
         self.assertEqual(self.manager('list', 'a', 'b').returncode, 2)
+        self.assertEqual(self.manager('list', '--ids', 'a', 'b').returncode, 2)
 
     def test_filter_matches_the_cut_title_and_the_help_says_so(self):
         src = self.repo()

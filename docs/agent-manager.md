@@ -67,10 +67,10 @@ injected instruction can do small.
     and tells Daniel when it reports the start; [agent-start](agent-start.md) validates it. Claude shows it in `/resume` and
     Remote Control, and every pair's tmux window carries it. `--name` stays the id for `status`, `stop` and `reap`.
   - `stop` and `reap` are agent-start's; `status` is agent-start's without the session's last screen.
-  - `list [FILTER]` is agent-start's table (with a TITLE column, which maps a title to its session name), then a second table of every other agent session on the machine, however it
+  - `list [--ids] [FILTER]` is agent-start's table (with a TITLE column, which maps a title to its session name), then a second table of every other agent session on the machine, however it
     was started (by hand, in tmux, from the app or Desktop, by Remote Control): TOOL (`claude`, `codex`, `agy`), ACCOUNT
     (the folder name of the Claude home, `CODEX_HOME` or agy `--gemini_dir`, so `.claude-per2` and `.codex-personal2`
-    tell the accounts apart), SESSION (the name; `-` for Codex and agy, which have none), STATE, STARTED, AGE, PID, REPO
+    tell the accounts apart), ID (the first 8 characters of a Claude session's id, which tells two sessions with the same name on different accounts apart; `--ids`: the full id; `-` for Codex and agy), SESSION (the name; `-` for Codex and agy, which have none), STATE, STARTED, AGE, PID, REPO
     (nearest git folder, else the folder's name) and DIR. FILTER keeps the rows whose tool, account, name, folder or repo
     contains it, ignoring case, in both tables (`agent-manager list health` answers "is a Health agent running?").
     A process in agent-start's own tmux server (a started session, titled or not) is in the first table only and is
