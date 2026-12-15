@@ -50,7 +50,10 @@ click is never a fix.
 - Start a GUI app with `open -a` (or `open -na` for a new instance), never by running the binary inside the bundle: a child
   of tmux, a terminal, `timeout` or a launchd job makes macOS charge the app's actions to that parent.
 - No test, smoke check or verify step on macOS starts a browser or any other app bundle that updates itself.
-- Agents may search the home, protected folders included; the agent hosts hold Full Disk Access for that (table above).
+- Agent searches of the home need no guard: the agent hosts hold Full Disk Access for that (table above). The Claude
+  harness deny rules on `~/Desktop`, `~/Documents`, `~/Downloads`, `~/Music`, `~/Pictures` and `~/Movies`
+  (`claude_deny_sensitive` in `roles/claude/defaults/main.yml`) still stand; dropping them loosens an agent limit, which
+  is the owner's call.
 - Listeners bind to loopback.
 - Terminals do not forward program notifications.
 - A new prompt class goes in the table above with its decision before the fix merges.
@@ -58,6 +61,6 @@ click is never a fix.
 ## Owner steps
 
 Only the steps the table gives the owner: Full Disk Access for tmux and Homebrew Python (`make owner-todo` lists it
-again after an upgrade) and Allow, once per build, if either still asks for Photos or Media, the AeroSpace Accessibility grant once, opening each new cask at its first start,
-and allowing his own apps' Local Network and his own credential helpers' keychain use when they first ask. Any macOS question
+again after an upgrade) and Allow, once per build, if either still asks for Photos or Media; the AeroSpace Accessibility
+grant once; opening each new cask at its first start; and allowing his own apps' Local Network and his own credential helpers' keychain use when they first ask. Any macOS question
 not in the table: answer **Don't Allow** and tell the session that caused it; it is a bug in this table.

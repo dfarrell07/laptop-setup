@@ -27,8 +27,9 @@ TMUX = ('/opt/homebrew/bin/tmux', '/usr/local/bin/tmux')
 # `/usr/bin/env python3` is the interpreter whose grant counts.
 AGENT_PATH = ('~/.local/bin', '~/.npm-global/bin', '~/go/bin', '~/.cargo/bin', '/opt/homebrew/bin', '/usr/local/bin')
 FOLDERS = ('Library/Mail', 'Library/Safari', 'Library/Messages')
-WAIT_SECONDS = 2
-CALL_SECONDS = 1
+WAIT_SECONDS = 1.5
+CALL_SECONDS = 0.4
+BUDGET_SECONDS = 4  # all of it, under owner-todo's 5 s probe timeout, which kills without cleanup
 PANE = 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles'
 # Run by the host under test: writes 0 listed, 1 denied, 3 no probe folder here; then takes its own launchd job out.
 PAYLOAD = '''import os, subprocess, sys
@@ -44,13 +45,15 @@ for folder in folders:
     except OSError:
         code = 1
         break
-with open(out + '.tmp', 'w') as f:
-    f.write(str(code))
-os.replace(out + '.tmp', out)
 try:
-    subprocess.run(['launchctl', 'remove', label], capture_output=True, timeout=5, check=False)
-except (OSError, subprocess.SubprocessError):
-    pass
+    with open(out + '.tmp', 'w') as f:
+        f.write(str(code))
+    os.replace(out + '.tmp', out)
+finally:
+    try:
+        subprocess.run(['launchctl', 'remove', label], capture_output=True, timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
 '''
 
 
@@ -70,9 +73,12 @@ def grant_targets(paths):
     return targets
 
 
-def call(argv):
+def call(argv, deadline):
+    left = min(CALL_SECONDS, deadline - time.monotonic())
+    if left <= 0:
+        return None
     try:
-        return subprocess.run(argv, capture_output=True, timeout=CALL_SECONDS, check=False).returncode
+        return subprocess.run(argv, capture_output=True, timeout=left, check=False).returncode
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -89,20 +95,23 @@ def probe(paths, home):
         socket = str(Path(scratch) / 'tmux.sock')
         jobs = {
             'python': [python, '-I', '-c', PAYLOAD, str(out['python']), labels['python'], *folders],
-            # The server tmux forks is the responsible process; the command runs in its session, without a shell.
+            # The server tmux forks is the responsible process; the command runs in its session, without a shell. The payload
+            # runs on the Python under test: TCC checks the responsible process only, so its grant does not count here.
             'tmux': [paths['tmux'], '-S', socket, '-f', '/dev/null', 'new-session', '-d',
                      python, '-I', '-c', PAYLOAD, str(out['tmux']), labels['tmux'], *folders],
         }
+        start = time.monotonic()
+        cleanup = start + BUDGET_SECONDS  # the cleanup calls keep the rest of the budget: 3 x CALL_SECONDS
         try:
             for name, argv in jobs.items():
-                call(['launchctl', 'submit', '-l', labels[name], '--', *argv])
-            deadline = time.monotonic() + WAIT_SECONDS
+                call(['launchctl', 'submit', '-l', labels[name], '--', *argv], cleanup - 3 * CALL_SECONDS)
+            deadline = min(time.monotonic() + WAIT_SECONDS, cleanup - 3 * CALL_SECONDS)
             while time.monotonic() < deadline and not all(path.exists() for path in out.values()):
                 time.sleep(0.05)
         finally:
             for label in labels.values():  # a job that never answered is still there: submitted jobs keep alive
-                call(['launchctl', 'remove', label])
-            call([paths['tmux'], '-S', socket, 'kill-server'])
+                call(['launchctl', 'remove', label], cleanup)
+            call([paths['tmux'], '-S', socket, 'kill-server'], cleanup)
         for name, path in out.items():
             try:
                 results[name] = int(path.read_text())
