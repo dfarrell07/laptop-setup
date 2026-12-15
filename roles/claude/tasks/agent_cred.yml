@@ -1,0 +1,10 @@
+---
+# roles/claude/tasks/agent_cred.yml
+# agent-cred: lets agents use a stored credential without printing it (docs/agent-vault.md). The tool writes no token
+# of its own: the owner stores the read token with `make agent-cred-setup`, so applying this never touches the vault.
+
+- name: Deploy agent-cred
+  ansible.builtin.copy:
+    src: agent-cred.py
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-cred"
+    mode: "0755"

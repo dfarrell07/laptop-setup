@@ -391,6 +391,10 @@
 - name: Deploy todo-here and its spool
   ansible.builtin.include_tasks: todo_here.yml
 
+# Lets agents use a stored credential without seeing it (docs/agent-vault.md); stores no token
+- name: Deploy agent-cred
+  ansible.builtin.include_tasks: agent_cred.yml
+
 - name: Agent temp root on disk, aged after a week
   ansible.builtin.include_tasks: agent_tmp.yml
 

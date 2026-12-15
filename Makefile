@@ -2,7 +2,7 @@
        dotfiles packages repos notes \
        ssh desktop system repos_dnf redhat containers claude codex container \
        container-rebuild csb-audit ssh-keys github-ssh-keys vault-init vault-import vault-edit vault-view pull vault-share-init vault-join vault-add-key \
-       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token vault-merge acli-token acli-login update hooks pw-migrate gate worktree-prep \
+       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token vault-merge acli-token acli-login update hooks pw-migrate agent-cred-setup agent-cred-add agent-cred-check gate worktree-prep \
        smoke-test-container smoke-test-user logins relogin owner-todo owner-ack \
        ci syntax-check shellcheck markdownlint commitlint check-vars-sync \
        test-scripts test-poller test-gitleaks test-% \
@@ -385,6 +385,18 @@ github-ssh-keys: guard-not-root
 pw-migrate: guard-not-root
 	@python3 -I scripts/pw-migrate.py
 
+# Agent credential vault (docs/agent-vault.md). setup: store the read-only Secrets Manager token in the OS keyring (hidden
+# prompt); add NAME=...: create one secret with hidden prompts; check: the token works. Nothing here prints a secret.
+agent-cred-setup: guard-not-root
+	@$(HOME)/.local/bin/agent-cred setup
+
+agent-cred-add: guard-not-root
+	@test -n "$(NAME)" || { echo "usage: make agent-cred-add NAME=gym" >&2; exit 2; }
+	@$(HOME)/.local/bin/agent-cred add "$(NAME)"
+
+agent-cred-check: guard-not-root
+	@$(HOME)/.local/bin/agent-cred check
+
 # With USBGuard running: allow blocked USB devices now and save their rules. Otherwise: only save
 # rules for connected devices no rule covers yet. Rules go to config.yml for the next `make apply CHUNK=sys_usbguard`.
 usb-add: guard-not-root
@@ -664,6 +676,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-agent-notes.py' \
 	'.venv/bin/python3 -I scripts/test-agentd-recover.py' \
 	'.venv/bin/python3 -I scripts/test-todo-here.py' \
+	'.venv/bin/python3 -I scripts/test-agent-cred.py' \
 	'.venv/bin/python3 -I scripts/test-agent-layout.py' \
 	'.venv/bin/python3 -I scripts/test-claude-file-heredoc-guard.py' \
 	'.venv/bin/python3 -I scripts/test-claude-ask-guard.py' \
