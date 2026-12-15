@@ -100,7 +100,7 @@ class AgentManagerTests(unittest.TestCase):
         cls.mgr_dir = out / 'manager dir'
         common = {'agent_manager_home': str(cls.mgr_home), 'agent_manager_dir': str(cls.mgr_dir),
                   'agent_manager_roots': [str(cls.roots / 'src'), str(cls.roots / 'link-root')],
-                  'agent_getty_host': 'testhost', 'dotfiles_github_user': 'someone',
+                  'agent_getty_host': 'testhost', 'agent_getty_label': 'Test Lab', 'dotfiles_github_user': 'someone',
                   '_getty_enabled': ['claude-manager'],
                   'claude_default_config_dir': str(cls.homes / 'claude'),
                   'claude_work_config_dir': str(cls.homes / 'claude-work'),
@@ -277,7 +277,7 @@ esac
         proc = self.getty()
         argv, env, cwd = self.call('claude')
         # one stable name, set with -n: a name given to --remote-control gets a random suffix at every start
-        self.assertEqual(argv, ['-n', 'testhost-manager', '--remote-control', '--permission-mode', 'dontAsk',
+        self.assertEqual(argv, ['-n', 'agentd (Test Lab)', '--remote-control', '--permission-mode', 'dontAsk',
                                 '--model', 'sonnet', '--autocompact', '100000', '--no-chrome',
                                 'Run `agent-manager list` and report the result in one line.'])  # first start
         self.assertEqual(cwd, str(self.mgr_dir))
@@ -301,7 +301,7 @@ esac
         executable(self.bin / 'agent-manager', '#!/bin/sh\necho missing\n')
         self.getty()
         argv, _, _ = self.call('claude')
-        self.assertEqual(argv[:3], ['-n', 'testhost-manager', '--remote-control'])
+        self.assertEqual(argv[:3], ['-n', 'agentd (Test Lab)', '--remote-control'])
         self.assertEqual((self.home / 'caffeinate').read_text(), '-s\n')
 
     def transcript(self):
@@ -321,7 +321,7 @@ esac
         self.transcript()
         self.getty()
         (argv,) = self.started('claude', 1)
-        self.assertEqual(argv[:4], ['--continue', '-n', 'testhost-manager', '--remote-control'])
+        self.assertEqual(argv[:4], ['--continue', '-n', 'agentd (Test Lab)', '--remote-control'])
         # the startup prompt is for a new conversation: a continued one would re-read its whole context to answer it
         self.assertFalse(any('agent-manager list' in a for a in argv), argv)
 
@@ -332,7 +332,7 @@ esac
         fresh.touch()
         self.getty()
         (argv,) = self.started('claude', 1)
-        self.assertEqual(argv[:3], ['-n', 'testhost-manager', '--remote-control'])
+        self.assertEqual(argv[:3], ['-n', 'agentd (Test Lab)', '--remote-control'])
         self.assertFalse(fresh.exists(), 'fresh-start is for one start only')
 
     def test_a_conversation_that_cannot_be_continued_gives_way_to_a_new_one(self):
@@ -342,7 +342,7 @@ esac
         self.getty()
         first, second = self.started('claude', 2)
         self.assertEqual(first[0], '--continue')
-        self.assertEqual(second[:3], ['-n', 'testhost-manager', '--remote-control'])
+        self.assertEqual(second[:3], ['-n', 'agentd (Test Lab)', '--remote-control'])
         self.assertNotIn('--continue', second)
         self.assertEqual(second[-1], 'Run `agent-manager list` and report the result in one line.')  # a new conversation
         self.assertFalse(any('agent-manager list' in a for a in first), first)

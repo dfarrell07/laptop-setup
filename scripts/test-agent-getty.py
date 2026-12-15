@@ -70,7 +70,7 @@ class AgentGettyTests(unittest.TestCase):
             'vars': extra} for src, dest, extra in renders]
         result = play(out, tasks, {
             'agent_getty_pairs': ['claude/personal', 'codex/personal', 'agy/personal'],
-            'agent_getty_dir': str(cls.home), 'agent_getty_host': 'testhost',
+            'agent_getty_dir': str(cls.home), 'agent_getty_host': 'testhost', 'agent_getty_label': 'Lab',
             '_getty_enabled': ['claude-personal', 'codex-personal', 'codex-work'],
             'codex_personal_config_dir': str(out / 'codex personal'), 'dotfiles_github_user': 'someone'})
         if result.returncode:
@@ -113,7 +113,7 @@ class AgentGettyTests(unittest.TestCase):
             def run(pairs, check=False, container=False):
                 log.unlink(missing_ok=True)
                 result = play(name, block, {'antigravity_bin_dir': name, 'system_is_container': container,
-                                              'agent_getty_pairs': pairs, 'agent_getty_host': 'testhost',
+                                              'agent_getty_pairs': pairs, 'agent_getty_host': 'testhost', 'agent_getty_label': 'Lab',
                                               '_getty_agy_marker': str(marker), '_claude_no_browser_dir': str(shims),
                                               '_claude_no_browser_commands': DEFAULTS['_claude_no_browser_commands']},
                               check=check)
@@ -172,7 +172,8 @@ class AgentGettyTests(unittest.TestCase):
 
     def test_unsafe_dir_and_host_fail(self):
         for extra in [{'agent_getty_dir': '/home/a b'}, {'agent_getty_dir': 'relative'},
-                      {'agent_getty_host': 'host;x'}]:
+                      {'agent_getty_host': 'host;x'}, {'agent_getty_label': 'bad;label'},
+                      {'agent_getty_label': ' '}, {'agent_getty_label': 'x' * 40}]:
             self.assertNotEqual(self.validate(['claude/personal'], **extra).returncode, 0, extra)
 
     def test_a_planted_drop_in_stops_the_run(self):

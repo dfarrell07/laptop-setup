@@ -279,6 +279,11 @@ claude_queue_enabled: false
 agent_getty_pairs: []
 agent_getty_dir: "{{ ansible_facts['user_dir'] }}"  # where Claude starts new sessions; its trust prompt is answered
 agent_getty_host: "{{ ansible_facts['hostname'] | regex_replace('[^A-Za-z0-9-]', '-') }}"  # prefix of daemon names
+# The machine's name in the manager session's app title, "agentd (<label>)": ThinkPad or Mac mini by the hardware, else the host
+agent_getty_label: >-
+  {{ 'Mac mini' if (ansible_facts['product_name'] | default('')) is match('(?i)mac ?mini')
+  else 'ThinkPad' if (ansible_facts['product_version'] | default('')) is match('ThinkPad')
+  else agent_getty_host }}
 # agent-start (docs/agent-start.md) has no session count and no load check.
 # The most sessions started with --via swarm (the swarm reconciler's) that run at once; other sessions are not counted.
 # 0 (default): no limit of their own.
