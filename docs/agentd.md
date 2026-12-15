@@ -8,17 +8,19 @@ manages [agent-start](agent-start.md) sessions on that machine through the `agen
 [agent-getty](agent-getty.md)'s "no always-on LLM" decision on purpose, for usability; the limits below keep what an
 injected instruction can do small.
 
-## Renamed from agentd
+## Renamed from agent-manager
 
-`agentd` is now `agentd` (the pair is `claude/agentd`, the units `agent-getty@claude-agentd` and `agentd-upkeep`, the folder
+`agent-manager` is now `agentd` (the pair is `claude/agentd`, the units `agent-getty@claude-agentd` and `agentd-upkeep`, the folder
 `~/.local/share/agentd`, the state `~/.local/state/agentd`, the variables `agentd_*` and `claude_agentd_compact_window`). The home
 stays `~/.claude-manager`: macOS keys the Claude login in the Keychain by that path, so moving it would sign the manager out.
 The next apply of the `agents` chunk migrates an existing machine (`roles/claude/tasks/agentd_migrate.yml`, idempotent): it stops the
 old pair and upkeep units (or unloads the old LaunchAgents), moves the state and folder and leaves links from the old paths (a session
-started earlier still reads `~/.local/state/agentd/prompts` until its next restart), moves the manager's conversation to the new
-folder's key so it continues, and leaves a `~/.local/bin/agentd` shim that runs `agentd` for one release. A `config.yml` that
-still sets `agentd_home`, `agentd_dir`, `agentd_roots` or `claude_agentd_compact_window` fails the run with
-the new names.
+started earlier still reads `~/.local/state/agent-manager/prompts` until its next restart), moves the manager's conversation to the new
+folder's key so it continues, and leaves a `~/.local/bin/agent-manager` shim that runs `agentd` for one release. A `config.yml` that
+still sets `agent_manager_home`, `agent_manager_dir`, `agent_manager_roots` or `claude_agent_manager_compact_window`, or still lists
+the pair `claude/manager`, fails the run with the new names, before anything moves. Both the old and the new folder existing is also
+refused. Left on purpose: the links at the old paths and, on macOS, the old logs (`agent-getty-claude-manager.log`,
+`agent-manager-upkeep.log`); remove them by hand once no session started before the rename is running.
 
 ## Shape
 

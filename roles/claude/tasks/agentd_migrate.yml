@@ -1,5 +1,6 @@
 ---
-# roles/claude/tasks/agentd_migrate.yml — one-release migration from agent-manager to agentd (docs/agentd.md § "Renamed from agent-manager").
+# roles/claude/tasks/agentd_migrate.yml — one-release migration from agent-manager to agentd
+# (docs/agentd.md § "Renamed from agent-manager").
 # Idempotent: every task is a no-op once the old names are gone. It runs before agent_getty.yml starts the renamed pair, so the old
 # session is stopped first and the new one continues the same conversation. The home `~/.claude-manager` keeps its name (macOS keys its
 # Keychain login by that path), so the sign-in is untouched.
@@ -76,18 +77,19 @@
   block:
     - name: Stop the legacy agent-manager units
       ansible.builtin.command:
-        argv: [systemctl, --user, disable, --now, agent-getty@claude-manager.service, agent-manager-upkeep.timer,
-               agent-manager-upkeep.service]
+        argv: [systemctl, --user, disable, --now, "{{ item }}"]
+      loop: [agent-getty@claude-manager.service, agent-manager-upkeep.timer, agent-manager-upkeep.service]
       register: _am_units_off
       changed_when: _am_units_off.rc == 0 and 'Removed' in _am_units_off.stderr
-      failed_when: false  # no user manager, or the units were never there
+      failed_when: false  # no user manager, or this unit was never there; each unit is tried on its own
 
     - name: Check that the legacy manager session is stopped
       ansible.builtin.command:
         argv: [systemctl, --user, is-active, agent-getty@claude-manager.service]
       register: _am_still_on
       changed_when: false
-      failed_when: _am_still_on.stdout | trim == 'active'  # inactive, unknown or no user manager all mean it is not running
+      # inactive, failed, unknown or no user manager all mean it is not running
+      failed_when: _am_still_on.stdout | trim in ['active', 'activating', 'deactivating', 'reloading']
 
     - name: Remove the legacy agent-manager unit files
       ansible.builtin.file:
@@ -134,7 +136,8 @@
       loop: *am_jobs
       register: _am_boot_check
       changed_when: false
-      failed_when: _am_boot_check.rc == 0 and _am_loaded.results | selectattr('rc', 'equalto', 0) | list | length > 0  # still loaded after bootout: stop before the plist and the folder go
+      # still loaded after bootout: stop before the plist and the folder go
+      failed_when: _am_boot_check.rc == 0 and _am_loaded.results | selectattr('rc', 'equalto', 0) | list | length > 0
 
     - name: Remove the legacy agent-manager plists
       ansible.builtin.file:
@@ -173,7 +176,17 @@
     - _am[agentd_home ~ '/projects/' ~ (_am_old_dir | regex_replace('[^A-Za-z0-9]', '-'))].exists
     - not _am[agentd_home ~ '/projects/' ~ (_am_new_dir | regex_replace('[^A-Za-z0-9]', '-'))].exists
 
-# One release: sessions and scripts that still call agent-manager reach agentd.
+- name: Warn that both conversation folders exist
+  ansible.builtin.debug:
+    msg: >-
+      Both {{ agentd_home }}/projects/{{ _am_old_dir | regex_replace('[^A-Za-z0-9]', '-') }} and the one for {{ _am_new_dir }}
+      exist: the old conversation was not moved. Merge or remove one by hand.
+  when:
+    - _am[agentd_home ~ '/projects/' ~ (_am_old_dir | regex_replace('[^A-Za-z0-9]', '-'))].exists
+    - _am[agentd_home ~ '/projects/' ~ (_am_new_dir | regex_replace('[^A-Za-z0-9]', '-'))].exists
+
+# One release: sessions and scripts that still call agent-manager reach agentd. The release that drops this file must also
+# remove the shim (state: absent here); agentd.yml removes it only where the pair is off.
 - name: Leave an agent-manager shim for one release
   ansible.builtin.copy:
     dest: "{{ _am_old_bin }}"

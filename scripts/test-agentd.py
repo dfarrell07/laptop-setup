@@ -1486,14 +1486,31 @@ class RoleAndSmokeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             home = Path(name) / 'home'
             self.old_machine(home)
-            stubs = self.stub_service_managers(name, '[ "$2" = is-active ] && echo inactive; exit 0', 'exit 1')
+            # the upkeep units were never installed here: systemctl fails for them, and must still be asked to stop the getty
+            stubs = self.stub_service_managers(
+                name, '[ "$2" = is-active ] && echo inactive; [ "$2" = disable ] && case "$4" in agent-manager-upkeep*) exit 1;; esac; exit 0',
+                'exit 1')
             result = self.run_role(home, stubs=stubs, system_is_container=False, is_linux=True, is_macos=False)
             self.assertEqual(result.returncode, 0, result.stdout[-3000:])
             log = (Path(name) / 'systemctl.log').read_text()
-            self.assertIn('--user disable --now agent-getty@claude-manager.service agent-manager-upkeep.timer', log)
+            self.assertIn('--user disable --now agent-getty@claude-manager.service', log)
+            self.assertIn('--user disable --now agent-manager-upkeep.timer', log)
             self.assertLess(log.index('disable --now'), log.index('is-active'))
             self.assertEqual((home / '.local/share/agentd/old.txt').read_text(), 'old\n')
             self.assertTrue((home / '.local/share/agent-manager').is_symlink())
+
+    def test_linux_waits_for_an_old_session_that_is_still_stopping(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            self.old_machine(home)
+            stubs = self.stub_service_managers(name, '[ "$2" = is-active ] && echo deactivating; exit 0', 'exit 1')
+            result = self.run_role(home, stubs=stubs, system_is_container=False, is_linux=True, is_macos=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((home / '.local/share/agent-manager').is_symlink())
+
+    def test_the_label_check_applies_only_where_the_agentd_pair_is_enabled(self):
+        text = (ROOT / 'roles/claude/tasks/agent_getty.yml').read_text()
+        self.assertIn("'claude/agentd' not in agent_getty_pairs or agent_getty_label", text)
 
     def test_linux_leaves_everything_in_place_while_the_old_session_still_runs(self):
         with tempfile.TemporaryDirectory() as name:

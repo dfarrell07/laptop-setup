@@ -22,7 +22,7 @@
       agentd_roots a non-empty list of plain absolute or ~/ paths below / and ~ (got {{ agentd_roots }}).
 
 # Before anything below creates the renamed paths: it moves the old ones and stops the old pair
-- name: Migrate from agentd (docs/agentd.md)
+- name: Migrate from agent-manager (docs/agentd.md)
   ansible.builtin.include_tasks: agentd_migrate.yml
 
 - name: Set whether the machine manager runs here
