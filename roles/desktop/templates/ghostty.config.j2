@@ -16,6 +16,12 @@ term = xterm-256color
 clipboard-read = deny
 clipboard-write = allow
 
+# Nothing that makes Ghostty ask macOS for notification permission (docs/macos-prompts.md): no desktop notifications from
+# programs in the terminal (OSC 9/777, which agents send), and no attention request on a bell, which badges the Dock icon.
+# The bell still marks the tab title. Command-finished notifications stay off (default).
+desktop-notifications = false
+bell-features = no-attention
+
 # Option is Alt in the shell (readline, tmux, vim), as on Linux; AeroSpace's alt bindings are global and still win.
 macos-option-as-alt = true
 confirm-close-surface = false
