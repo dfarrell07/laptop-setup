@@ -17,8 +17,10 @@ A prompt is right only when the answer belongs to the owner and cannot be a defa
 2. **Leaving the machine as the owner:** a push, PR or message to a repository or account the owner does not own, a
    purchase, a payment, terms. (His own repositories are covered by the standing rule, not asked.)
 3. **Widening what software may do to the machine:** a macOS grant for Accessibility, Full Disk Access, Automation of
-   other apps, Screen Recording, App Management, or Background Items. Agent tooling is never given these; a prompt for one is
-   answered by Don't Allow and by changing what triggered it.
+   other apps, Screen Recording, App Management, or Background Items. Agent tooling is never given these, with one exception the
+   owner decided on 12-15 and grants himself: Full Disk Access for the two agent hosts, Homebrew tmux and Python, so agents
+   can search freely ([macos-prompts.md](macos-prompts.md)). Any other prompt for one is answered by Don't Allow and by
+   changing what triggered it.
 4. **Destroying data outside agent scratch** that nothing can restore.
 
 Everything else (reading, building, testing, committing on a branch, applying a no-root chunk, deleting agent scratch,
@@ -60,7 +62,7 @@ macOS prompts from apps, terminals and background jobs, with the decision for ea
 The denial or prompt in each of these is the control, and nothing in this design routes around it: reads of keys, tokens,
 `auth.json` and credential stores (the folder denies stay, with no reader that takes a path), pushes
 to repositories the owner does not own, root-password and YubiKey steps (`make apply` of a root chunk, `sys_*`), macOS
-Accessibility, Full Disk Access, Automation and App Management grants, `crossSessionInbound: hold` on the manager, and the
+Accessibility, Full Disk Access (except the owner's grant to the two agent hosts), Automation and App Management grants, `crossSessionInbound: hold` on the manager, and the
 auto-mode classifier. `rm` stays limited to literal absolute paths in agent scratch; the sanctioned cleaner does not take
 arguments outside it.
 

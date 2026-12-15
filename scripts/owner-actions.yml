@@ -59,7 +59,7 @@ owner_actions:
     probe: {argv: [scripts/delegate-cron-setup.py], python: true}
   agent-host-fda:
     needs: your click in System Settings
-    command: .venv/bin/python3 -I scripts/agent-host-fda.py --open, then add the two binaries it prints under Full Disk Access
+    command: .venv/bin/python3 -I scripts/agent-host-fda.py --open, then add the files it prints under Full Disk Access
     why: >-
       Agents search where they need to. macOS asks "tmux (or Python) would like to access files in your Downloads folder" on
       behalf of the process that started them: the tmux server of launchd-started agent sessions, and the Homebrew Python of
