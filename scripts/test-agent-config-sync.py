@@ -224,6 +224,24 @@ class AgentConfigSyncTests(unittest.TestCase):
             for rule in rules:
                 self.assertIn(rule, flat, name)
 
+    def test_baseline_own_repo_push_rule_reaches_every_copy_and_matches_the_relay_header(self):
+        # a relayed session once asked before pushing because only the manager header knew the fork rule
+        rules = ('is also fine without asking', 'backs an open PR', 'is stale: this rule wins',
+                 'never hold a merge for the owner\'s agreement')
+        source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
+        copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
+            run_sync=False).items()}}
+        self.assertEqual(len(copies), 6)
+        for name, text in copies.items():
+            flat = ' '.join(text.split())
+            for rule in rules:
+                self.assertIn(rule, flat, name)
+        header = (ROOT / 'roles/claude/templates/agent-manager.j2').read_text()
+        for rule in ('to a branch that backs an open PR', 'forks kept for upstream PRs',
+                     'merge once review panels pass'):
+            self.assertIn(rule, header)
+        self.assertNotIn('need Daniel', header)
+
     def test_baseline_todo_here_rule_reaches_the_source_and_every_shipped_copy(self):
         rules = ('`todo-here add ID --needs N', '`todo-here done ID`', 'not an approval',
                  'No secret in any field', 'never install it or create its spool', 'If it is missing or exits 2',

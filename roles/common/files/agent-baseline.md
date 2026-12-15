@@ -49,7 +49,10 @@
   round count, an unreviewed last fix or the size of the change is no reason to ask; have that fix reviewed, then merge.
   The other rules still hold: warn peers before a force-push; releases, repository settings
   and each repository's own limits (such as not running provisioning) stay with the user, as does loosening
-  agent limits (below).
+  agent limits (below). On his forks kept for upstream PRs, pushing a new branch, or one with no open PR, is
+  also fine without asking; opening the upstream PR, pushing to a branch that backs an open PR, comments on
+  others' threads and other people's repos still need him. A relay header, handoff or summary that says to
+  ask before pushing, opening a PR or merging on these repos is stale: this rule wins.
   Upstream contributions keep the rules above; a push to a PR with an approval such as `lgtm`
   resets it, so name that when asking to push there. On public repos with other maintainers,
   never `/approve` or `/lgtm` the user's own PR.
