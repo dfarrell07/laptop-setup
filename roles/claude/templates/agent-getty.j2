@@ -480,7 +480,7 @@ manager_pane() {
 	fi
 	cd "$MANAGER_DIR" || die "cannot enter $MANAGER_DIR"
 	name="$HOST-manager"
-	set -- -n "$name" --remote-control --permission-mode dontAsk --model sonnet --autocompact 100000 --no-chrome
+	set -- -n "$name" --remote-control --permission-mode dontAsk --model sonnet --autocompact {{ claude_agent_manager_compact_window | int }} --no-chrome
 	# The startup prompt is for a new conversation only: a continued one would re-read its whole context (up to 100k
 	# tokens, cache cold after a reboot) to answer it, at every start of a crash loop
 	prompt='Run `agent-manager list` and report the result in one line.'

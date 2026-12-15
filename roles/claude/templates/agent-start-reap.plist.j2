@@ -28,6 +28,8 @@
     <key>Minute</key>
     <integer>0</integer>
   </dict>
+  <key>StandardOutPath</key>
+  <string>{{ ansible_facts['user_dir'] | e }}/Library/Logs/agent-start-reap.log</string>
   <key>StandardErrorPath</key>
   <string>{{ ansible_facts['user_dir'] | e }}/Library/Logs/agent-start-reap.log</string>
   <key>ProcessType</key>

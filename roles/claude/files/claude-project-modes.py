@@ -26,6 +26,7 @@ import plistlib
 import shlex
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 SKIP_DIRS = {"node_modules", "vendor", "venv", "__pycache__", "Library", "Applications", "snap", "go", "Downloads"}
@@ -109,14 +110,20 @@ def project_mode(checkout):
 
 def ignored(checkout, rel):
     try:
-        return subprocess.run(["git", "-C", str(checkout), "check-ignore", "-q", "--no-index", rel],
+        # Without --no-index, git check-ignore refuses tracked paths even when they match .gitignore.
+        return subprocess.run(["git", "-C", str(checkout), "check-ignore", "-q", rel],
                               capture_output=True, timeout=30, check=False).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
 
 def set_local_mode(checkout, mode):
-    path = checkout / ".claude" / "settings.local.json"
+    claude_dir = checkout / ".claude"
+    path = claude_dir / "settings.local.json"
+    if claude_dir.is_symlink() or not claude_dir.is_dir():
+        raise ValueError(f"{claude_dir} is a symlink or not a directory")
+    if path.is_symlink():
+        raise ValueError(f"{path} is a symlink")
     data = read_json(path) if path.exists() else {}
     if data is None:
         raise ValueError(f"{path} is not a JSON object")
@@ -124,10 +131,18 @@ def set_local_mode(checkout, mode):
     if not isinstance(data["permissions"], dict):
         raise ValueError(f"{path} permissions is not an object")
     data["permissions"]["defaultMode"] = mode
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(dir=claude_dir, prefix=".settings.local.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(json.dumps(data, indent=2) + "\n")
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def read_excludes(path):
@@ -210,7 +225,11 @@ def systemd_units(unit_dir):
             if key == "WorkingDirectory":
                 workdir = os.path.expanduser(value.lstrip("-").replace("%h", os.path.expanduser("~")))
             elif key == "Environment":
-                for item in shlex.split(value):
+                try:
+                    parts = shlex.split(value)
+                except ValueError:
+                    continue
+                for item in parts:
                     k, _, v = item.partition("=")
                     env[k] = v
             elif key in ("ExecStart", "ExecStartPost"):

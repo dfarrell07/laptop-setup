@@ -192,4 +192,14 @@
         path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/{{ item }}"
         state: absent
       loop: "{{ _manager_units }}"
+      register: _manager_units_removed
       when: not _manager_on
+
+    - name: Reload systemd user units after removing manager upkeep units
+      ansible.builtin.command:
+        argv: [systemctl, --user, daemon-reload]
+      changed_when: false
+      failed_when: false
+      when:
+        - not _manager_on
+        - _manager_units_removed is changed

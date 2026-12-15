@@ -250,6 +250,16 @@ class FileHeredocGuardTests(unittest.TestCase):
         for command in ["bash -c 'rm -f \\\n $x'", "bash -c 'rm -f \\\n\"$(ls)\"'", "podman run img sh -c 'ls\nrm -rf \\\n$D'"]:
             self.assertEqual(decide(command, says='literal absolute'), 'deny', command)
 
+    def test_backslash_line_continuations_do_not_bypass_heredoc_guard(self):
+        for command in ["cat \\\n> f <<'EOF'\nhello\nEOF",
+                        "cat > \\\nf <<'EOF'\nhello\nEOF",
+                        "tee \\\nout.txt <<EOF\nhello\nEOF"]:
+            with self.subTest(command=command):
+                self.assertEqual(decide(command, says='not a Bash heredoc'), 'deny')
+        # A trailing backslash inside single quotes or a comment is not a line continuation
+        self.assertEqual(decide("echo 'cat \\\n> f <<EOF'"), 'pass')
+        self.assertEqual(decide("# cat \\\necho ok"), 'pass')
+
     def test_os_prompt_commands_are_denied(self):
         cases = [('sfltool', 'sfltool dumpbtm'), ('sfltool', 'cd x && sfltool dumpbtm | head'),
                  ('sfltool', 'sudo sfltool resetbtm'),
