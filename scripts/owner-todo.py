@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
@@ -94,9 +95,13 @@ def live_todo(seconds=30):
         return {'items': [], 'failed': 'no JSON answer'}
     if out.returncode:
         return {'items': [], 'failed': f'exited {out.returncode}'}
-    warnings = [line.strip() for line in out.stderr.splitlines() if line.strip()][:3]  # e.g. a spool owned by someone unexpected
-    if warnings and isinstance(data, dict):
-        data['notes'] = (data['notes'] if isinstance(data.get('notes'), list) else []) + warnings
+    if isinstance(data, dict):  # a warning only on stderr (e.g. a spool owned by someone unexpected), not one the JSON already carries
+        notes = data['notes'] if isinstance(data.get('notes'), list) else []
+        known = [n for n in notes if isinstance(n, str)]
+        warnings = [line.strip() for line in out.stderr.splitlines() if line.strip()]
+        extra = list(dict.fromkeys(w for w in warnings if not any(w in n or n in w for n in known)))[:3]
+        if extra:
+            data['notes'] = notes + extra
     return data
 
 
@@ -539,10 +544,10 @@ def smoke_max_age_minutes():
 
 
 def next_text(item):
-    """What to run next, for a line that shows only that: a todo-here step carries its name and account, since another account
-    wrote it, and shows what it is when it has no command."""
-    if item.get('kind') == 'todo':
-        return f"{clean(item['command'] or item['why'])}   (todo-here: {clean(item['name'])})"
+    """What follows `Next` on a line that shows only that: a todo-here step carries its name and account before the command, since
+    another account wrote it, and shows what it is when it has no command."""
+    if item.get('kind') == 'todo':  # the label first: the command stays the end of the line, whole and copyable
+        return f"(todo-here item {clean(item['name'])}): {clean(item['command'] or item['why'])}"
     return clean(item['command'])
 
 
@@ -557,7 +562,7 @@ def render(result):
         first = next((i for i in items if not i.get('blocked_by')), None)
         waiting_on_unknown = any("(can't tell)" in b for i in items for b in i.get('blocked_by', []))
         if first:
-            lines.append(f"Next: {next_text(first)}")
+            lines.append(f"Next {next_text(first)}" if first.get('kind') == 'todo' else f"Next: {next_text(first)}")
         elif waiting_on_unknown and unknown_steps:
             blocker = next((u for u in unknown_steps if any(f"{u['name']} (can't tell)" in i.get('blocked_by', []) for i in items)),
                            unknown_steps[0])
@@ -649,7 +654,7 @@ def brief(result):
                 f'Nothing confirmed left for you{tail}: make owner-todo shows what.')
     first = next((i for i in items if not i.get('blocked_by')), None)
     nxt = next_text(first) if first else 'see make owner-todo'
-    return f"Left for you: {len(items)} step{'' if len(items) == 1 else 's'}{tail}. Next: {nxt}   (make owner-todo lists them)"
+    return f"Left for you: {len(items)} step{'' if len(items) == 1 else 's'}{tail}. Next{'' if nxt.startswith('(todo-here') else ':'} {nxt}   (make owner-todo lists them)"
 
 
 def signature_paths(ack_path, registries=(ACTIONS, LOCAL_ACTIONS)):
@@ -674,16 +679,34 @@ def queue_paths(todo_file=None, canned=False):
 
 
 def signature(paths):
-    """What changes when an apply, an answer or a queued step changes the list: every file's name, size and mtime under the
-    paths, one and two levels down (the spool keeps its items in one directory per account)."""
+    """What changes when an apply, an answer or a queued step changes the list: name, size, mtime, mode and owner of every file
+    under the paths, one and two levels down (the spool keeps its items in one directory per account). Links are not followed:
+    todo-here refuses them, and a mode or owner change alters what it will read."""
     seen = []
+
+    def note(file):
+        try:
+            info = file.lstat()
+        except OSError:
+            return None
+        seen.append((str(file), info.st_size, info.st_mtime_ns, info.st_mode, info.st_uid))
+        return info
+
+    def children(directory):
+        try:
+            return sorted(directory.iterdir())
+        except OSError:
+            return []
+
     for path in paths:
-        for file in ([path] if path.is_file() else sorted(path.glob('*')) + sorted(path.glob('*/*')) if path.is_dir() else []):
-            try:
-                info = file.stat()
-            except OSError:
-                continue
-            seen.append((str(file), info.st_size, info.st_mtime_ns))
+        info = note(path)
+        if info is None or not stat.S_ISDIR(info.st_mode):
+            continue
+        for child in children(path):
+            kid = note(child)
+            if kid is not None and stat.S_ISDIR(kid.st_mode):
+                for grandchild in children(child):
+                    note(grandchild)
     return seen
 
 
