@@ -37,7 +37,8 @@ class FakeLaunchd:
             self.jobs[label] = command
             if label.split('.')[3] not in self.silent:
                 at = command.index(fda.PAYLOAD)
-                REAL_RUN([sys.executable, '-I', '-c', *command[at:]], check=True, capture_output=True)
+                REAL_RUN([sys.executable, '-I', '-c', *command[at:]], check=True, capture_output=True,
+                         env={'PATH': '/nonexistent'})  # its own launchctl remove fails quietly
         elif argv[:2] == ['launchctl', 'remove']:
             self.jobs.pop(argv[2], None)
         return subprocess.CompletedProcess(argv, 0, '', '')
@@ -61,9 +62,9 @@ class ProbeTests(unittest.TestCase):
         submit = next(c for c in launchd.calls if c[:2] == ['launchctl', 'submit'] and '.tmux.' in c[3])
         tmux = submit[5:]
         socket = tmux[2]
-        self.assertEqual(tmux[:7], [PATHS['tmux'], '-S', socket, '-f', '/dev/null', 'new-session', '-d'])
+        self.assertEqual(tmux[:7], [PATHS['tmux'], '-L', socket, '-f', '/dev/null', 'new-session', '-d'])
         self.assertEqual(tmux[7:11], [os.path.realpath(sys.executable), '-I', '-c', fda.PAYLOAD])  # no shell between
-        self.assertIn([PATHS['tmux'], '-S', socket, 'kill-server'], launchd.calls)  # the same server is killed
+        self.assertIn([PATHS['tmux'], '-L', socket, 'kill-server'], launchd.calls)  # the same server is killed
 
     def test_a_denied_folder_is_no_grant(self):
         mail = self.home / 'Library/Mail'
