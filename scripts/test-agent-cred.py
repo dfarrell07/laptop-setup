@@ -41,9 +41,10 @@ esac
 FAKE_KEYRING = """#!/bin/sh
 # stands in for /usr/bin/security (mac) and secret-tool (linux)
 echo "$@" >> "$FAKE_LOG"
-[ -f "$FAKE_LOCKED" ] && [ "$1" != call ] && exit 36
+[ -f "$FAKE_LOCKED" ] && [ "$1" != --user ] && exit 36
 case "$1" in
-  call) [ -f "$FAKE_LOCKED" ] && echo "(<true>,)" || echo "(<false>,)"; exit 0 ;;
+  --user) case "$*" in *GetAll*) ;; *) exit 9 ;; esac
+    [ -f "$FAKE_LOCKED" ] && echo 'a{sv} 1 "Locked" b true' || echo 'a{sv} 1 "Locked" b false'; exit 0 ;;
   show-keychain-info) exit 0 ;;
   find-generic-password) [ -f "$FAKE_TOKEN" ] && { cat "$FAKE_TOKEN"; exit 0; }; exit 44 ;;
   lookup) [ -f "$FAKE_TOKEN" ] && { cat "$FAKE_TOKEN"; exit 0; }; exit 1 ;;
@@ -72,7 +73,7 @@ class AgentCredTests(unittest.TestCase):
         self.stdin_log = t / 'stdin'
         self.env = {
             'PATH': os.environ['PATH'], 'AGENT_CRED_TEST': '1', 'AGENT_CRED_BWS': str(t / 'bws'),
-            'AGENT_CRED_SECURITY': str(t / 'keyring'), 'AGENT_CRED_SECRET_TOOL': str(t / 'keyring'), 'AGENT_CRED_GDBUS': str(t / 'keyring'),
+            'AGENT_CRED_SECURITY': str(t / 'keyring'), 'AGENT_CRED_SECRET_TOOL': str(t / 'keyring'), 'AGENT_CRED_BUSCTL': str(t / 'keyring'),
             'FAKE_LOG': str(self.log), 'FAKE_SECRETS': str(self.secrets), 'FAKE_TOKEN': str(self.token),
             'FAKE_LOCKED': str(self.locked), 'FAKE_STDIN': str(self.stdin_log),
         }
