@@ -8,3 +8,62 @@
     src: agent-cred.py
     dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-cred"
     mode: "0755"
+
+# --- bws (pinned, user-level, no root) ---
+- name: Pick the bws release asset
+  ansible.builtin.set_fact:
+    _agent_cred_bws_asset: "{{ agent_cred_bws_assets['macos' if is_macos else ansible_facts['architecture']] | default({}) }}"
+
+- name: Assert the bws pin is complete
+  ansible.builtin.assert:
+    that:
+      - _agent_cred_bws_asset.sha256 is defined
+      - agent_cred_bws_version is match('^[0-9]+(\.[0-9]+)*\Z')
+      - _agent_cred_bws_asset.file is match('^bws-[A-Za-z0-9_.-]+\.zip\Z')
+    fail_msg: No pinned bws release for this platform (agent_cred_bws_assets in roles/claude/defaults/main.yml).
+
+- name: Read the installed bws version
+  ansible.builtin.command:
+    argv: ["{{ ansible_facts['user_dir'] }}/.local/bin/bws", --version]
+  register: _agent_cred_bws_installed
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Install bws
+  when:
+    - not ansible_check_mode
+    - agent_cred_bws_version not in (_agent_cred_bws_installed.stdout | default(''))
+  block:
+    - name: Make a scratch directory for the download
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: ansible_bws_
+      register: _agent_cred_bws_tmp
+
+    - name: Fetch the pinned bws archive
+      ansible.builtin.get_url:
+        url: "https://github.com/bitwarden/sdk-sm/releases/download/bws-v{{ agent_cred_bws_version }}/{{ _agent_cred_bws_asset.file }}"
+        dest: "{{ _agent_cred_bws_tmp.path }}/bws.zip"
+        checksum: "sha256:{{ _agent_cred_bws_asset.sha256 }}"
+        mode: "0600"
+
+    - name: Unpack bws
+      ansible.builtin.unarchive:
+        src: "{{ _agent_cred_bws_tmp.path }}/bws.zip"
+        dest: "{{ _agent_cred_bws_tmp.path }}"
+        remote_src: true
+        include: [bws]
+
+    - name: Install bws into ~/.local/bin
+      ansible.builtin.copy:
+        src: "{{ _agent_cred_bws_tmp.path }}/bws"
+        dest: "{{ ansible_facts['user_dir'] }}/.local/bin/bws"
+        mode: "0755"
+        remote_src: true
+  always:
+    - name: Remove the scratch directory
+      ansible.builtin.file:
+        path: "{{ _agent_cred_bws_tmp.path }}"
+        state: absent
+      when: _agent_cred_bws_tmp.path is defined
