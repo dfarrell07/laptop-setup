@@ -5,40 +5,53 @@ delegate-cron cannot report its own death or a catalog nobody can trust any more
 minutes), reads `delegate-cron status --json` and lists what is wrong. It starts no run, changes no catalog and runs no LLM.
 
 Findings (id: when):
-  unavailable   delegate-cron is missing, fails, times out or prints something that is not the status object
+  unavailable   delegate-cron is missing, fails, times out or prints something that is not the status object (two looks in a row)
   untrusted     the catalog is not trusted (unsigned, edited since the touch, an old generation): nothing starts
-  stale-clock   no tick for STALE_MINUTES (the timer is not running), or none ever
+  stale-clock   no tick for STALE_MINUTES (the timer is not running), or none ever (two looks in a row: a machine that has just
+                woken runs its timers in any order)
   stopped:<id>  the task was stopped by a config or catalog bug and stays stopped until the owner fixes the catalog
   failed:<id>   the task's last outcome is failed, no-result, stuck or lost
-  failing:<id>  `delegate run` has failed to start the task FAIL_STREAK times in a row (status --json `fails`)
-  starved:<id>  the task has been due and not started for STARVED_HOURS or more while ticks are fresh (a task that fell due
-                while the machine was off runs once when it is back, so a wait that long means no account had room or
-                every start failed)
+  failing:<id>  `delegate run` (or a prefetch) has failed to start the task FAIL_STREAK times in a row (status --json `fails`)
+  starved:<id>  the task has been due, or has had fetched work queued, and not started for STARVED_HOURS of watched time while
+                ticks are fresh. A task that fell due while the machine was off runs once when it is back, so only time this
+                watcher saw with the machine awake counts; a wait that long means no account had room or every start failed
   paused        delegate-cron is paused (nothing new starts)
   elastic-off   the elastic filler stopped itself
 
-A finding that needs the owner at the machine (untrusted, stopped: a new catalog needs one touch to sign; stale-clock: look at
-the timer) is also added to `todo-here` and removed when it clears. Every finding appearing or clearing is one line in the
-alerts log. The summary goes to stdout. Exit 0 when nothing is wrong, 1 when something is, 2 on bad usage.
+A finding that needs the owner at the machine (untrusted, stopped, stale-clock, unavailable) is also added to `todo-here` and
+removed when it clears; an add or a removal that fails is tried again on the next run. Every finding appearing or clearing is
+one line in the alerts log. The summary goes to stdout. Exit 0 when nothing is wrong, 1 when something is, 2 on bad usage, 3
+when the watcher itself broke (a traceback on stderr; the systemd unit counts only 0 and 1 as success).
 
 Python 3.9 standard library only. For the tests: DCW_CRON (the delegate-cron command), DCW_TODO (the todo-here command),
 DCW_STATE (the state folder), DCW_NOW (a fixed epoch time).
 """
 import argparse
 import json
+import math
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 STALE_MINUTES = 10
 STARVED_HOURS = 24
+GAP_SECONDS = 25 * 60  # looks further apart than this (a sleeping machine, a stopped timer) add nothing to a wait
 FAIL_STREAK = 3
 CALL_TIMEOUT = 60
+MAX_TASKS = 60
+MAX_STATUS_BYTES = 2000000
+MAX_STATE_BYTES = 1000000
+MAX_TODO_CALLS = 12
 BAD_OUTCOMES = ('failed', 'no-result', 'stuck', 'lost')
+TASK_KINDS = ('stopped', 'failed', 'failing', 'starved')
+CONFIRM_KINDS = ('stale-clock', 'unavailable')  # shown only when seen on two runs in a row
 ID_RE = re.compile(r'\A[a-z0-9-]{1,40}\Z')
+FINDING_RE = re.compile(r'\A(?:untrusted|unavailable|stale-clock|paused|elastic-off|(?:stopped|failed|failing|starved):[a-z0-9-]{1,40})\Z')
 LOG_LIMIT = 200000
 
 # finding kind -> what the owner has to do at the machine, or None when a log line is enough
@@ -52,6 +65,9 @@ OWNER_NEEDS = {
     'stale-clock': ('in person', 'Check the delegate-cron timer',
                     'systemctl --user status delegate-cron.timer (macOS: launchctl list | grep delegate-cron)',
                     'no tick ran, so no scheduled run starts and nothing else reports it'),
+    'unavailable': ('in person', 'Find out why delegate-cron does not answer',
+                    'delegate-cron status; delegate-cron check',
+                    'its status fails, so the watcher cannot see any scheduled run and none may be starting'),
 }
 
 
@@ -66,8 +82,16 @@ def state_dir():
 
 def clean(text, limit=120):
     """One printable line: a value from the status object is data, never layout."""
-    text = ''.join(ch if ch.isprintable() else ' ' for ch in str(text))
+    text = ''.join(ch if ch.isprintable() else ' ' for ch in str(text)[:limit * 4])
     return ' '.join(text.split())[:limit]
+
+
+def num(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def no_constant(name):
+    raise ValueError('not JSON: ' + name)  # NaN, Infinity
 
 
 def read_status():
@@ -81,36 +105,45 @@ def read_status():
         return None, 'delegate-cron status did not finish (%s)' % clean(type(exc).__name__)
     if done.returncode != 0:
         return None, 'delegate-cron status exited %d' % done.returncode
+    if len(done.stdout) > MAX_STATUS_BYTES:
+        return None, 'delegate-cron status printed more than %d bytes' % MAX_STATUS_BYTES
     try:
-        data = json.loads(done.stdout.decode('utf-8', 'replace'))
-    except ValueError:
+        data = json.loads(done.stdout.decode('utf-8', 'replace'), parse_constant=no_constant)
+    except (ValueError, RecursionError):
         return None, 'delegate-cron status printed no JSON'
     if not isinstance(data, dict) or not isinstance(data.get('tasks'), dict):
         return None, 'delegate-cron status printed an unexpected shape'
     return data, None
 
 
-def find_problems(data, why, before, pending_since):
-    """(findings, still_pending): findings is {finding id: text}; still_pending maps each waiting task to when it first waited."""
+def find_problems(data, why, before, tracked):
+    """(findings, waits): findings is {finding id: text}; waits maps each waiting task to {'awake': seconds, 'seen': epoch}."""
     found, still = {}, {}
     if data is None:  # no reading: what was found before and the waiting times carry over untouched
         found.update(before)
         found['unavailable'] = why
-        return found, pending_since
+        return found, tracked
     now_ts = now()
     if data.get('trust') != 'ok':
         found['untrusted'] = 'catalog is not trusted: %s' % clean(data.get('trust'))
+        if not data['tasks']:  # an untrusted catalog lists no tasks: that is not "every task is fine"
+            for finding, text in before.items():
+                if finding.split(':')[0] in TASK_KINDS:
+                    found[finding] = text
+            still = dict(tracked)
     last_tick = data.get('last_tick')
-    if not isinstance(last_tick, (int, float)):
+    if not num(last_tick):
         found['stale-clock'] = 'no tick has ever run'
     elif now_ts - last_tick > STALE_MINUTES * 60:
         found['stale-clock'] = 'the last tick was %d min ago' % ((now_ts - last_tick) // 60)
+    elif last_tick - now_ts > 120:
+        found['stale-clock'] = 'the last tick is %d min in the future' % ((last_tick - now_ts) // 60)
     if data.get('paused'):
         found['paused'] = 'delegate-cron is paused%s' % (' (elastic too)' if data.get('paused_elastic') else '')
     elastic = data.get('elastic')
     if isinstance(elastic, dict) and elastic.get('off'):
         found['elastic-off'] = 'the elastic filler turned itself off'
-    for task_id, view in sorted(data['tasks'].items()):
+    for task_id, view in sorted(data['tasks'].items(), key=lambda item: str(item[0]))[:MAX_TASKS]:
         if not ID_RE.match(str(task_id)) or not isinstance(view, dict):
             continue
         if view.get('stopped'):
@@ -122,50 +155,102 @@ def find_problems(data, why, before, pending_since):
         fails = view.get('fails')
         if isinstance(fails, int) and not isinstance(fails, bool) and fails >= FAIL_STREAK:
             found['failing:' + task_id] = 'task %s failed to start %d times in a row' % (task_id, fails)
-        if view.get('pending'):
-            since = pending_since.get(task_id, now_ts)
-            reported = view.get('pending_since')  # when the task became due, from delegate-cron itself (older versions: none)
-            if isinstance(reported, (int, float)) and not isinstance(reported, bool) and 0 < reported <= now_ts:
-                since = min(since, int(reported))
-            still[task_id] = since
-            if now_ts - since >= STARVED_HOURS * 3600 and 'stale-clock' not in found:  # no ticks explains the wait itself
-                found['starved:' + task_id] = 'task %s has been due for %d h and has not started' % (
-                    task_id, (now_ts - since) // 3600)
+        if view.get('pending') or view.get('queued'):
+            # The status field `pending_since` moves forward each time a newer fire replaces the pending one, so the watcher
+            # keeps its own clock: the time it looked at this task waiting, with a fresh tick and no long gap before the look.
+            prev = tracked.get(task_id)
+            awake = prev['awake'] if prev else 0
+            if prev and 0 < now_ts - prev['seen'] <= GAP_SECONDS and 'stale-clock' not in found:
+                awake += now_ts - prev['seen']
+            still[task_id] = {'awake': awake, 'seen': now_ts}
+            if awake >= STARVED_HOURS * 3600 and 'stale-clock' not in found:  # no ticks explains the wait itself
+                found['starved:' + task_id] = 'task %s has been due for %d h of watched time and has not started' % (
+                    task_id, awake // 3600)
     return found, still
+
+
+def confirm(found, before, suspects):
+    """Hold back a finding that needs two looks until the second one."""
+    suspects = dict(suspects)
+    for kind in CONFIRM_KINDS:
+        if kind in found and kind not in before:
+            suspects[kind] = suspects.get(kind, 0) + 1
+            if suspects[kind] < 2:
+                del found[kind]
+                continue
+        suspects.pop(kind, None)
+    return found, suspects
 
 
 def load_state(folder):
     try:
-        with open(os.path.join(folder, 'state.json'), encoding='utf-8') as handle:
-            raw = json.load(handle)
-    except (OSError, ValueError):
+        with open(os.path.join(folder, 'state.json'), 'rb') as handle:
+            raw = json.loads(handle.read(MAX_STATE_BYTES).decode('utf-8', 'replace'), parse_constant=no_constant)
+    except (OSError, ValueError, RecursionError):
         raw = {}
     raw = raw if isinstance(raw, dict) else {}
-    findings = raw.get('findings') if isinstance(raw.get('findings'), dict) else {}
-    pending = raw.get('pending') if isinstance(raw.get('pending'), dict) else {}
-    return ({k: v for k, v in findings.items() if isinstance(k, str) and isinstance(v, str)},
-            {k: int(v) for k, v in pending.items() if isinstance(k, str) and isinstance(v, (int, float))})
+
+    def section(name):
+        return raw.get(name) if isinstance(raw.get(name), dict) else {}
+
+    findings = {k: clean(v) for k, v in section('findings').items() if isinstance(k, str) and FINDING_RE.match(k)
+                and isinstance(v, str)}
+    tracked = {}
+    for k, v in section('pending').items():
+        if isinstance(k, str) and ID_RE.match(k) and isinstance(v, dict) and num(v.get('awake')) and num(v.get('seen')):
+            tracked[k] = {'awake': max(0, int(v['awake'])), 'seen': int(v['seen'])}
+    if 'todos' in raw:
+        todos = {k: int(v) for k, v in section('todos').items() if isinstance(k, str) and FINDING_RE.match(k)
+                 and num(v) and v >= 0}
+    else:  # an older state file: every owner finding on record had its todo added
+        todos = {k: 0 for k in findings if k.split(':')[0] in OWNER_NEEDS}
+    suspects = {k: int(v) for k, v in section('suspects').items() if k in CONFIRM_KINDS and num(v) and v >= 0}
+    return findings, tracked, todos, suspects
 
 
-def save_state(folder, findings, pending):
+def save_state(folder, findings, tracked, todos, suspects):
     fd, tmp = tempfile.mkstemp(dir=folder, prefix='.state.')
-    with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-        json.dump({'findings': findings, 'pending': pending}, handle, sort_keys=True)
-    os.replace(tmp, os.path.join(folder, 'state.json'))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            json.dump({'findings': findings, 'pending': tracked, 'todos': todos, 'suspects': suspects}, handle, sort_keys=True)
+        os.replace(tmp, os.path.join(folder, 'state.json'))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def trim_log(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as handle:
+        handle.seek(-(LOG_LIMIT // 2), os.SEEK_END)
+        tail = handle.read()
+    tail = tail[tail.find(b'\n') + 1:]
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix='.log.')
+    with os.fdopen(fd, 'wb') as handle:
+        handle.write(tail)
+    os.replace(tmp, path)
 
 
 def log_line(folder, text):
+    """Append one line; the log is a courtesy, so a failure here is a note on stderr and never ends the run."""
     path = os.path.join(folder, 'alerts.log')
+    line = '%s %s\n' % (time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(now())), text)
     try:
-        with open(path, encoding='utf-8') as handle:
-            old = handle.read()
-    except OSError:
-        old = ''
-    if len(old) > LOG_LIMIT:
-        old = old[-LOG_LIMIT // 2:]
-        old = old[old.find('\n') + 1:]
-    with open(path, 'w', encoding='utf-8') as handle:
-        handle.write(old + '%s %s\n' % (time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(now())), text))
+        if os.lstat(path).st_size > LOG_LIMIT:
+            trim_log(path)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        print('delegate-cron-watch: cannot trim %s: %s' % (path, exc), file=sys.stderr)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'ab') as handle:
+            handle.write(line.encode('utf-8'))
+    except OSError as exc:
+        print('delegate-cron-watch: cannot write %s: %s' % (path, exc), file=sys.stderr)
 
 
 def todo_id(finding):
@@ -178,36 +263,70 @@ def todo(*args):
         return subprocess.run([cmd] + list(args), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               stdin=subprocess.DEVNULL, timeout=30, check=False).returncode
     except (OSError, subprocess.TimeoutExpired):
-        return 2  # no todo-here here: the alerts log still has it
+        return 2  # no todo-here here: the alerts log still has it, and the next run tries again
 
 
-def sync_todos(found, before):
+def sync_todos(found, todos):
+    """The ids whose todo is open after this run: a call that fails leaves the id as it was, to be tried on the next run."""
+    todos = dict(todos)
+    calls = 0
     for finding, text in sorted(found.items()):
         kind = finding.split(':')[0]
-        if kind in OWNER_NEEDS and finding not in before:
-            needs, what, command, why = OWNER_NEEDS[kind]
-            todo('add', todo_id(finding), '--needs', needs, '--what', what + ' (' + text + ')', '--command', command,
-                 '--why', why, '--by', 'delegate-cron-watch')
-    for finding in sorted(before):
-        if finding not in found and finding.split(':')[0] in OWNER_NEEDS:
-            todo('done', todo_id(finding))
+        if kind not in OWNER_NEEDS:
+            continue
+        if finding in todos:
+            todos[finding] = 0  # open again after a failed removal
+            continue
+        if calls >= MAX_TODO_CALLS:
+            break
+        calls += 1
+        needs, what, command, why = OWNER_NEEDS[kind]
+        if todo('add', todo_id(finding), '--needs', needs, '--what', what + ' (' + text + ')', '--command', command,
+                '--why', why, '--by', 'delegate-cron-watch') == 0:
+            todos[finding] = 0
+    for finding in sorted(todos):
+        if finding in found:
+            continue
+        if calls >= MAX_TODO_CALLS:
+            break
+        calls += 1
+        if todo('done', todo_id(finding)) == 0 or todos[finding] >= 5:  # a todo that cannot be closed is let go after 5 tries
+            del todos[finding]
+        else:
+            todos[finding] += 1
+    return todos
 
 
-def main(argv):
+def private_folder(folder):
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    info = os.lstat(folder)
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+        raise RuntimeError('%s is not a folder of this user (a symlink, a file or another owner)' % folder)
+    if info.st_mode & 0o077:
+        os.chmod(folder, 0o700)
+
+
+def run(argv):
     parser = argparse.ArgumentParser(prog='delegate-cron-watch', description=__doc__.split('\n')[0])
     parser.add_argument('--quiet', action='store_true', help='print nothing when all is well')
     args = parser.parse_args(argv)
+    if os.geteuid() == 0:
+        print('delegate-cron-watch: run it as the user whose delegate-cron it watches, not as root', file=sys.stderr)
+        return 2
+    os.umask(0o077)
     folder = state_dir()
-    os.makedirs(folder, mode=0o700, exist_ok=True)
-    before, pending_since = load_state(folder)
+    private_folder(folder)
+    before, tracked, todos, suspects = load_state(folder)
     data, why = read_status()
-    found, pending = find_problems(data, why, before, pending_since)
+    found, waits = find_problems(data, why, before, tracked)
+    found, suspects = confirm(found, before, suspects)
     for finding in sorted(set(found) - set(before)):
         log_line(folder, 'NEW   %s: %s' % (finding, found[finding]))
     for finding in sorted(set(before) - set(found)):
         log_line(folder, 'CLEAR %s' % finding)
-    sync_todos(found, before)
-    save_state(folder, found, pending)
+    save_state(folder, found, waits, todos, suspects)  # before the todo calls: a kill in the middle repeats no log line
+    todos = sync_todos(found, todos)
+    save_state(folder, found, waits, todos, suspects)
     if not found:
         if not args.quiet:
             print('delegate-cron: all well')
@@ -215,6 +334,14 @@ def main(argv):
     for finding, text in sorted(found.items()):
         print('%s: %s' % (finding, text))
     return 1
+
+
+def main(argv):
+    try:
+        return run(argv)
+    except Exception:  # a crash must not look like "found something" (exit 1)
+        traceback.print_exc()
+        return 3
 
 
 if __name__ == '__main__':
