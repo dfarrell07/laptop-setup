@@ -514,8 +514,8 @@ lockdown activates. Both protections are needed.
 - `secrets/vault.yml` is outside inventory discovery. Play 0 loads and validates it only for selected `secret` tasks.
   `NOKEY=1` skips those tasks without a password helper; non-secret chunks run keyless automatically. Secrets still need the key.
   `make vault-edit` is unchanged.
-- Vault ships as a plaintext stub (`vault_placeholder`); `make vault-init` encrypts it with the SSH keys from `make ssh-keys`
-  (`make vault-edit` for later changes)
+- Vault ships as a plaintext stub (`vault_placeholder`); `make vault-init` adds the SSH keys from `make ssh-keys` and
+  encrypts it with the YubiKey-derived vault password (`make vault-edit` for later changes)
 - The production vault password is derived from YubiKey HMAC-SHA1 challenge-response
 - `vault-pass.sh` is gitignored; `make bootstrap` creates a stub from `vault-pass-ci.sh` (integrity-checked)
 - The pre-commit hook blocks committing unencrypted vault files that contain real variables

@@ -7,8 +7,9 @@ constraints: [design-principles.md](design-principles.md). Undo steps: [rollout-
 
 - **Chunk**: a named slice of the playbook. Its name is also its Ansible **tag**.
 - **Registry**: `group_vars/all/rollout.yml`, one ordered list (low risk first, system hardening last) with
-  `desc`, `risk`, `sudo`, `requires` and `verify` (smoke-check names). Undo notes are one heading per chunk in
-  the recovery sheet.
+  `desc`, `risk`, `sudo`, `requires`, `verify` (smoke-check names), `verify_macos` (more checks, run only on macOS)
+  and `nosudo` (default true; false when every task needs root, so `make apply CHUNK=x NOSUDO=1` refuses the chunk;
+  `sys_*` chunks are refused regardless). Undo notes are one heading per chunk in the recovery sheet.
 - **Enabled list**: `rollout_enable` in `config.yml`, `all` by default.
 - **Tag-skip**: `scripts/rollout.py skip-tags` prints only the disabled chunk names. `scripts/verify-ansible-args.sh`
   appends them as `--skip-tags` (when any are disabled) to each `ansible-playbook` run that includes `site.yml`;
@@ -84,10 +85,10 @@ is unavailable. Stamp and report files use mode 0600 and their directories use 0
 
 ## Rolling out on a CSB laptop
 
-1. Prerequisites: `make setup-yubikeys`, `make ssh-keys`, then `make vault-init` to encrypt the vault with the ed25519-sk keys,
-   then `make usb-add` with every USB device connected, hooks and scanner (`make hooks && make bootstrap-hooks`), IT's compliance job green,
-   `make backup` plus `dconf dump / > ~/dconf-before.ini`, a rehearsed break-glass (recovery sheet), and the
-   `config.yml` defaults below.
+1. Prerequisites: `make setup-yubikeys`, `make ssh-keys`, then `make vault-init` to put the ed25519-sk SSH keys in the vault
+   and encrypt it with the YubiKey-backed vault password from `make setup-yubikeys`, then `make usb-add` with every USB device
+   connected, hooks and scanner (`make hooks && make bootstrap-hooks`), IT's compliance job green, `make backup` plus
+   `dconf dump / > ~/dconf-before.ini`, a rehearsed break-glass (recovery sheet), and the `config.yml` defaults below.
 2. Per chunk: `make plan CHUNK=x`, read it, `make apply CHUNK=x`, `make verify CHUNK=x`, soak, next.
 3. System chunks only after a snapshot, a second session and the recovery sheet. Reboot checkpoints after
    `sys_baseline`, `sys_mounts`, `sys_lockdown`, `sys_usbguard`, `sys_remote_access`.
