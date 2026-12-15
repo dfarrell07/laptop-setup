@@ -82,14 +82,26 @@
       register: system_usbguard_rules_stat
       when: not ansible_check_mode
 
-    - name: Assert USBGuard rules.conf non-empty (keyboard safety)
+    - name: Read deployed USBGuard rules.conf to verify active allow rules
+      ansible.builtin.slurp:
+        src: /etc/usbguard/rules.conf
+      register: _system_usbguard_rules_raw
+      when:
+        - not ansible_check_mode
+        - system_usbguard_rules_stat.stat.exists | default(false)
+
+    - name: Assert USBGuard rules.conf has at least one allow rule (keyboard safety)
       ansible.builtin.assert:
         that:
           - system_usbguard_rules_stat.stat.exists | default(false)
           - system_usbguard_rules_stat.stat.size | default(0) > 0
+          - >-
+            ((_system_usbguard_rules_raw.content | default('') | b64decode).splitlines()
+             | select('match', '^allow\\s+') | list | length) > 0
         fail_msg: >-
-          /etc/usbguard/rules.conf is missing or empty. Starting USBGuard now would block
-          every USB device plugged in later, including a re-plugged keyboard. Fix the template and re-run before enabling.
+          /etc/usbguard/rules.conf is missing or has no allow rules (comment headers alone do not count).
+          Starting USBGuard now would block every USB device plugged in later, including a re-plugged keyboard.
+          Populate system_usbguard_whitelist or system_usbguard_extra_rules and re-run before enabling.
       when: not ansible_check_mode
 
     - name: Enforce usbguard-daemon.conf settings

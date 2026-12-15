@@ -383,26 +383,5 @@
     - not system_is_container
     - not csb_rhel  # IT owns sshd and its port; the 722 drop-in is not deployed
 
-- name: Check if provisioning session is over SSH on port 22 (connection safety check)
-  ansible.builtin.set_fact:
-    _ssh_connection_port: "{{ lookup('env', 'SSH_CONNECTION').split()[-1] | default('') }}"
-  when:
-    - ssh_port | int != 22
-    - lookup('env', 'SSH_CONNECTION') | length > 0
-
-- name: Fail if changing SSH port while connected over port 22 outside tmux (prevents connection loss)
-  ansible.builtin.fail:
-    msg: >-
-      SAFETY: Cannot change sshd to port {{ ssh_port }} while provisioning session is
-      running over bare SSH port {{ _ssh_connection_port }} (no tmux/screen detected).
-      The sshd restart will kill this connection and abort provisioning mid-run.
-      Fix: Run inside tmux (tmux new-session -s provision 'make all') or at local console.
-      See docs/first-provision.md step 4.
-  when:
-    - ssh_port | int != 22
-    - _ssh_connection_port | default('') == '22'
-    - lookup('env', 'TMUX') == ''     # tmux sets $TMUX; inside tmux = safe (survives sshd restart)
-    - lookup('env', 'STY') == ''      # GNU screen sets $STY; also safe
-
 - name: Flush sshd restart handler immediately
   ansible.builtin.meta: flush_handlers

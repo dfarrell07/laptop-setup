@@ -2800,5 +2800,46 @@ class WindowManagerConfigsManaged(unittest.TestCase):
                 self.assertIs(module.get('backup'), True)
 
 
+class SystemSafetyTests(unittest.TestCase):
+    def test_ssh_port_22_connection_guard_precedes_firewall_hardening(self):
+        """Firewall hardening switches the default zone to drop and opens only ssh_port: the bare port-22 SSH guard
+        must run before hardening_core.yml, not in sshd.yml after the firewall has already blocked port 22."""
+        main_tasks = yaml.safe_load((ROOT / 'roles/system/tasks/main.yml').read_text())
+        names = [t.get('name', '') for t in main_tasks]
+        check_idx = names.index('Check if provisioning session is over SSH on port 22 (connection safety check)')
+        fail_idx = names.index('Fail if changing SSH port while connected over port 22 outside tmux (prevents connection loss)')
+        core_idx = next(i for i, t in enumerate(main_tasks)
+                        if t.get('ansible.builtin.import_tasks') == 'hardening_core.yml')
+        self.assertLess(check_idx, fail_idx)
+        self.assertLess(fail_idx, core_idx)
+        self.assertEqual(main_tasks[check_idx].get('tags'), ['sys_remote_access'])
+        self.assertEqual(main_tasks[fail_idx].get('tags'), ['sys_remote_access'])
+        sshd_names = [t.get('name', '') for t in yaml.safe_load((ROOT / 'roles/system/tasks/sshd.yml').read_text())]
+        self.assertNotIn(names[fail_idx], sshd_names)
+
+    def test_usbguard_assertion_rejects_comment_only_rules(self):
+        """usbguard-rules.conf.j2 always renders 4 comment header lines, so stat.size > 0 never fails. The assertion
+        must verify at least one active allow rule in the deployed file."""
+        import base64
+        task = production_task('roles/system/tasks/usbguard.yml',
+                               'Assert USBGuard rules.conf has at least one allow rule (keyboard safety)')
+        template = jinja2.Environment(undefined=jinja2.StrictUndefined).from_string(
+            (ROOT / 'roles/system/templates/usbguard-rules.conf.j2').read_text())
+        empty_rendered = template.render(ansible_managed='test', system_usbguard_whitelist=[], system_usbguard_extra_rules=[])
+        self.assertGreater(len(empty_rendered), 0)
+        with self.assertRaises(AssertionError):
+            run_tasks([task], {
+                'system_usbguard_rules_stat': {'stat': {'exists': True, 'size': len(empty_rendered)}},
+                '_system_usbguard_rules_raw': {'content': base64.b64encode(empty_rendered.encode()).decode()},
+            })
+        good_rendered = template.render(ansible_managed='test',
+                                        system_usbguard_whitelist=['allow with-interface equals { 03:01:01 }'],
+                                        system_usbguard_extra_rules=[])
+        run_tasks([task], {
+            'system_usbguard_rules_stat': {'stat': {'exists': True, 'size': len(good_rendered)}},
+            '_system_usbguard_rules_raw': {'content': base64.b64encode(good_rendered.encode()).decode()},
+        })
+
+
 if __name__ == '__main__':
     unittest.main()

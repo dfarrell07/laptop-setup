@@ -244,6 +244,36 @@
     - (_dbus_unowned.stdout_lines | default([]) | difference(system_dbus_system_d_allowlist) | list) | length > 0
   tags: [always]
 
+# Run before hardening_core.yml: firewall.yml (also tagged sys_remote_access) switches the
+# default zone to drop and opens only ssh_port before sshd.yml runs. Aborting after firewall.yml
+# would leave sshd on port 22 while the firewall blocks port 22.
+- name: Check if provisioning session is over SSH on port 22 (connection safety check)
+  ansible.builtin.set_fact:
+    _ssh_connection_port: "{{ lookup('env', 'SSH_CONNECTION').split()[-1] | default('') }}"
+  when:
+    - not csb_rhel
+    - not system_is_container
+    - ssh_port | int != 22
+    - lookup('env', 'SSH_CONNECTION') | length > 0
+  tags: [sys_remote_access]
+
+- name: Fail if changing SSH port while connected over port 22 outside tmux (prevents connection loss)
+  ansible.builtin.fail:
+    msg: >-
+      SAFETY: Cannot change sshd to port {{ ssh_port }} while provisioning session is
+      running over bare SSH port {{ _ssh_connection_port }} (no tmux/screen detected).
+      The firewall and sshd port change will cut this connection and lock out reconnects.
+      Fix: Run inside tmux (tmux new-session -s provision 'make all') or at local console.
+      See docs/first-provision.md step 4.
+  when:
+    - not csb_rhel
+    - not system_is_container
+    - ssh_port | int != 22
+    - _ssh_connection_port | default('') == '22'
+    - lookup('env', 'TMUX') == ''     # tmux sets $TMUX; inside tmux = safe (survives sshd restart)
+    - lookup('env', 'STY') == ''      # GNU screen sets $STY; also safe
+  tags: [sys_remote_access]
+
 - name: "Hardening core (mounts, firewall, kernel, sysctl, coredumps, modules blacklist, kernel lockdown)"
   ansible.builtin.import_tasks: hardening_core.yml
 
