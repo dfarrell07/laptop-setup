@@ -36,6 +36,8 @@ root, in this order of preference:
 
 ## Classes and their roots
 
+macOS prompts from apps, terminals and background jobs, with the decision for each class: [macos-prompts.md](macos-prompts.md).
+
 | Class (where) | Cause | Root fix | State |
 | --- | --- | --- | --- |
 | `AskUserQuestion` dialog (both) | tool opens a dialog bypass cannot answer | hook denies with the standing-rules answer; tool removed from three homes | merged (3976d1e9, b8c78173) |
@@ -47,7 +49,7 @@ root, in this order of preference:
 | Read denied on non-secret files inside credential folders (`~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.ssh/config`) (ThinkPad) | the deny covers the whole folder, and the files are deployed copies of repository sources | read the source (`roles/common/files/agent-baseline.md`, the dotfiles templates) and check the copy with `make verify CHUNK=x`; the folder denies stay | this change (text) |
 | `sudo -n` probes, `make plan` without `NOSUDO=1` (ThinkPad) | agent tests for root | baseline names `NOSUDO=1 NOKEY=1`; the denial stays | this change (text) |
 | macOS "Background Items: sh" (Mac) | one notice per new launch agent, named after its program: a first install of a dozen labels gives a dozen notices, and a rerun that leaves unchanged plists alone is silent | expected once per new label; write a plist only when its content changes and keep program paths stable (`/bin/sh`, `/opt/homebrew/bin`, never a versioned Cellar path or a script as the program), since a changed program re-alerts; fewer labels means fewer notices | rule here; no fix needed in the repositories that already follow it |
-| macOS "gtimeout would like to modify apps" (Mac) | auto-apply's browser-cli smoke check starts Chrome under `timeout` | no browser under a timeout wrapper in unattended jobs | a separate PR on the Mac |
+| macOS "gtimeout would like to modify apps" (Mac) | auto-apply's browser-cli smoke check starts Chrome under `timeout` | no smoke check starts Chrome on macOS; agents start GUI apps with `open` ([macos-prompts.md](macos-prompts.md)) | this change |
 | macOS `sfltool` admin dialog (Mac) | an agent diagnostic: `sfltool dumpbtm` | hook denies it; use `launchctl print` and `plutil -p` | this change |
 | macOS "Terminal would like to control this Mac" (Mac) | an agent diagnostic: `osascript` telling System Events | hook denies `osascript` that names System Events or `tell application`; use `aerospace list-windows` or `launchctl print` | this change |
 | Auto-mode classifier denials in browser sessions | oversight on real accounts | none: a deliberate boundary | kept |
