@@ -39,6 +39,65 @@ class AgentWaitTests(unittest.TestCase):
         self.procs.append(p)
         return p
 
+    def fake_gh(self, payload, code=0):
+        """A gh on PATH that prints payload (a JSON string), or fails with code."""
+        bin_dir = self.dir / 'bin'
+        bin_dir.mkdir(exist_ok=True)
+        gh = bin_dir / 'gh'
+        gh.write_text(f'#!/bin/sh\ncat <<\'EOF\'\n{payload}\nEOF\n' + ('echo boom >&2\n' if code else '') + f'exit {code}\n')
+        gh.chmod(0o755)
+        return {**os.environ, 'PATH': f'{bin_dir}:{os.environ["PATH"]}'}
+
+    def wait_pr(self, payload, code=0, *extra):
+        env = self.fake_gh(payload, code)
+        out = subprocess.run([sys.executable, '-I', str(SCRIPT), '--timeout', '4s', '--every', '1s', *extra, 'pr', '7'],
+                             capture_output=True, text=True, timeout=30, env=env)
+        return out.returncode, out.stdout.strip().splitlines()[-1] if out.stdout.strip() else ''
+
+    def test_pr_done_when_every_check_passed(self):
+        code, last = self.wait_pr('{"state":"OPEN","mergeable":"MERGEABLE","statusCheckRollup":['
+                                  '{"__typename":"CheckRun","name":"a","status":"COMPLETED","conclusion":"SUCCESS"},'
+                                  '{"__typename":"CheckRun","name":"b","status":"COMPLETED","conclusion":"SKIPPED"},'
+                                  '{"__typename":"StatusContext","context":"c","state":"SUCCESS"}]}')
+        self.assertEqual(code, 0)
+        self.assertTrue(last.startswith('WAIT-DONE'), last)
+
+    def test_pr_stops_at_the_first_failed_check_while_others_run(self):
+        code, last = self.wait_pr('{"state":"OPEN","mergeable":"MERGEABLE","statusCheckRollup":['
+                                  '{"__typename":"CheckRun","name":"lint","status":"COMPLETED","conclusion":"FAILURE"},'
+                                  '{"__typename":"CheckRun","name":"slow","status":"IN_PROGRESS","conclusion":""}]}')
+        self.assertEqual(code, 4)
+        self.assertIn('check lint failed', last)
+
+    def test_pr_that_conflicts_is_dead_at_once_because_ci_never_starts(self):
+        code, last = self.wait_pr('{"state":"OPEN","mergeable":"CONFLICTING","statusCheckRollup":[]}')
+        self.assertEqual(code, 4)
+        self.assertIn('conflicts', last)
+
+    def test_pr_merged_closed_and_pending(self):
+        self.assertEqual(self.wait_pr('{"state":"MERGED","mergeable":"UNKNOWN","statusCheckRollup":[]}')[0], 0)
+        code, last = self.wait_pr('{"state":"CLOSED","mergeable":"UNKNOWN","statusCheckRollup":[]}')
+        self.assertEqual((code, 'closed' in last), (4, True))
+        code, last = self.wait_pr('{"state":"OPEN","mergeable":"MERGEABLE","statusCheckRollup":['
+                                  '{"__typename":"CheckRun","name":"a","status":"IN_PROGRESS","conclusion":""}]}')
+        self.assertEqual(code, 3)  # still running at the deadline: a hard timeout, never a hang
+        self.assertTrue(last.startswith('WAIT-TIMEOUT'), last)
+
+    def test_pr_with_no_checks_waits_then_times_out_inside_the_grace(self):
+        code, last = self.wait_pr('{"state":"OPEN","mergeable":"MERGEABLE","statusCheckRollup":[]}')
+        self.assertEqual(code, 3)
+
+    def test_pr_dead_when_gh_keeps_failing(self):
+        env = self.fake_gh('', 1)
+        out = subprocess.run([sys.executable, '-I', str(SCRIPT), '--timeout', '30s', '--every', '1s', 'pr', '7'],
+                             capture_output=True, text=True, timeout=60, env=env)
+        self.assertEqual(out.returncode, 4)
+        self.assertIn('gh failed 5 times', out.stdout)
+
+    def test_pr_usage(self):
+        self.assertEqual(wait('pr', 'x')[0], 2)
+        self.assertEqual(wait('pr', '7', '--repo', 'not a repo')[0], 2)
+
     def test_pid_done_when_the_process_ends(self):
         p = self.sleeper(1)
         code, last, _ = wait('--every', '1s', 'pid', str(p.pid))
