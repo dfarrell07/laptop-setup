@@ -418,6 +418,52 @@ class ActionTests(unittest.TestCase):
         items, result = self.drive_step('profile: personal\ndrive_sync_accounts: owner\n', '')
         self.assertEqual([u['name'] for u in result['unknown_actions']], ['drive-sync-setup'])
 
+    def cron_step(self, config, script, chunks=(), enabled=None):
+        """The tracked delegate-cron-sign step, probed by the real script against a config.yml text and a stub `delegate-cron`."""
+        entry = todo.load_actions((todo.ACTIONS,))['delegate-cron-sign']
+        with tempfile.TemporaryDirectory() as directory:
+            conf = Path(directory) / 'config.yml'
+            conf.write_text(config)
+            stub = Path(directory) / 'delegate-cron'
+            stub.write_text(f"#!/bin/sh\n[ \"$*\" = 'verify' ] || exit 3\n{script}\n")  # only `verify` answers
+            stub.chmod(0o700)
+            probe = dict(entry['probe'], argv=[*entry['probe']['argv'], '--config', str(conf), '--delegate-cron', str(stub)])
+            real = lambda p, state: todo.run_probe(probe, state)
+            result = todo.build({'chunks': list(chunks), 'host': []}, {'logins': []}, CATALOG, enabled or list(CATALOG), rollout,
+                                actions={'delegate-cron-sign': entry}, acks={}, probe=real)
+        return [i for i in result['items'] if i['name'] == 'delegate-cron-sign'], result
+
+    def test_the_delegate_cron_step_is_listed_while_verify_says_unsigned_or_stale(self):
+        for script in ('echo unsigned; exit 1', 'echo "catalog changed since the signature"; exit 1', 'exit 1'):
+            items, result = self.cron_step('delegate_cron_enabled: true\n', script)
+            self.assertEqual(len(items), 1, script)
+            self.assertEqual(items[0]['kind'], 'action')
+            self.assertIn('delegate-cron sign', items[0]['command'])
+            self.assertEqual(result['unknown_actions'], [], script)
+
+    def test_the_delegate_cron_step_is_hidden_once_signed_current_or_when_off(self):
+        items, result = self.cron_step('delegate_cron_enabled: true\n', 'echo signed; exit 0')
+        self.assertEqual((items, result['unknown_actions']), ([], []))
+        for config in ('', 'delegate_cron_enabled: false\n', 'delegate_cron_enabled: no\n'):
+            items, result = self.cron_step(config, 'exit 1')  # the stub would say todo: the probe must not even ask
+            self.assertEqual((items, result['unknown_actions']), ([], []), config)
+
+    def test_the_delegate_cron_step_is_hidden_when_the_chunk_is_off_here(self):
+        config = 'delegate_cron_enabled: true\n'
+        self.assertEqual(self.cron_step(config, 'exit 1', enabled=[n for n in CATALOG if n != 'delegate_cron'])[0], [])
+        self.assertEqual(self.cron_step(config, 'exit 1', chunks=[chunk('delegate_cron', 'OFF')])[0], [])
+
+    def test_the_delegate_cron_probe_is_cannot_tell_for_a_bad_config_a_missing_command_or_an_odd_exit(self):
+        for config, script in (('delegate_cron_enabled: [\n', 'exit 0'), ('delegate_cron_enabled: true\n', 'echo broken; exit 2'),
+                               ('delegate_cron_enabled: true\n', 'exit 127')):
+            items, result = self.cron_step(config, script)
+            self.assertEqual((items, [u['name'] for u in result['unknown_actions']]), ([], ['delegate-cron-sign']), (config, script))
+        probe = load('delegate-cron-setup')
+        with tempfile.TemporaryDirectory() as directory:
+            conf = Path(directory) / 'config.yml'
+            conf.write_text('delegate_cron_enabled: true\n')
+            self.assertEqual(probe.check(conf, Path(directory) / 'missing'), 2)
+
     def test_a_failing_or_unclear_status_is_cannot_tell_never_done(self):
         config = 'profile: personal\ndrive_sync_accounts: [owner]\ndrive_sync_host: mac\n'
         for status, code in (('', 1), ('drive-sync: rclone not found', 1), ('owner: Drive refused the token or is unreachable (drive-sync auth owner)', 0),

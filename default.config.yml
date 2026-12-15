@@ -572,6 +572,10 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   agent_swarm_machine: <agent_getty_host>  (roles/claude/defaults) — this machine's id under machines: in the spec
 #   agent_swarm_allowed_signers: []   (roles/claude/defaults) — touch keys ("sk-ssh-ed25519@openssh.com AAAA... comment")
 #     whose signature agent-swarm apply accepts; empty: apply refuses every spec
+#   delegate_cron_enabled: false      (roles/claude/defaults) — delegate-cron, timer-driven `delegate run`s from the owner's signed
+#     catalog (chunk delegate_cron; no sudo; the one owner step is signing the catalog with a touch key); on, the macOS lapse burner
+#     must not run too: delegate-cron's elastic mode replaces it (the delegate-cron change stops installing the burner)
+#   delegate_cron_dir: ~/.config/laptop-setup/delegate-cron  (roles/claude/defaults) — folder with catalog.yml and catalog.yml.sig
 #   agent_work_orgs: []               (group_vars/all/vars.yml) — remotes whose repos hold work data: each an org, a
 #     host/org, a host/group/subgroup or a bare host.tld, matched case-insensitively; the common role writes it to
 #     ~/.local/share/laptop-setup/machine.json (work_orgs) for delegate --group auto, with work_dirs: ~/src/<d> for

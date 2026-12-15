@@ -367,6 +367,7 @@ unset _p2_default
 _agent_sync=$(_cfg_yes_no agent_config_sync_enabled yes)
 _auto_apply=$(_cfg_yes_no auto_apply_enabled no)
 _swarm_on=$(_cfg_yes_no agent_swarm_enabled "$(_cfg_yes_no agent_fleet_enabled no)") # agent_fleet_enabled: the old name
+_cron_on=$(_cfg_yes_no delegate_cron_enabled no)
 _browser_cli=$(_cfg_yes_no agents_browser_cli_enabled yes)
 _browser_cli_dl=$(_cfg_yes_no packages_install_binaries yes)
 _bc_home1=${_claude_home:-$HOME/.claude} _bc_home2=${_claude_home2:-$HOME/.claude-per2} _bc_home2_off=$_claude_home2_off
@@ -2450,6 +2451,24 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   unset _swarm_bin
 fi
 unset _swarm_on
+# delegate-cron (docs/delegate-cron.md), chunk delegate_cron: with delegate_cron_enabled, deployed and runs. Only WARN; whether the
+# catalog is signed is the owner-todo step's (delegate-cron verify), not this check's.
+if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
+  _cron_bin="$HOME/.local/bin/delegate-cron"
+  if [[ "$_cron_on" != yes ]]; then
+    record "delegate-cron" "PASS" "not applicable: delegate_cron_enabled is off"
+  elif [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
+    record "delegate-cron" "SKIP" "user scope is unreachable under sudo; re-run: make smoke-test-user"
+  elif [[ ! -x "$_cron_bin" ]]; then
+    record "delegate-cron" "WARN" "$_cron_bin missing — run: make apply CHUNK=delegate_cron NOSUDO=1"
+  elif ! "$_cron_bin" --help &>/dev/null; then
+    record "delegate-cron" "WARN" "delegate-cron --help failed: re-run make apply CHUNK=delegate_cron NOSUDO=1"
+  else
+    record "delegate-cron" "PASS"
+  fi
+  unset _cron_bin
+fi
+unset _cron_on
 if [[ -d "$HOME/.claude-personal" ]]; then
   record "claude-retired-home" "WARN" "$HOME/.claude-personal is no longer managed (no 0700 tmpfiles rule); review and remove it"
 fi

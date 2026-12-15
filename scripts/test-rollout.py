@@ -248,7 +248,7 @@ class TagTests(unittest.TestCase):
 
     def test_intra_role_features_stay_inside_their_role(self):
         for chunk, role in {'login_shell': 'desktop', 'ssh_authorized_keys': 'ssh', 'chrome': 'desktop',
-                            'agents_swarm': 'claude'}.items():
+                            'agents_swarm': 'claude', 'delegate_cron': 'claude'}.items():
             with self.subTest(chunk=chunk):
                 names = self.tagged(chunk)
                 self.assertTrue(names)

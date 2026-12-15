@@ -252,6 +252,12 @@ agent_start_swarm_slots: "{{ agent_start_fleet_slots | default(0) }}"  # agent_s
 # signature apply accepts (empty: apply refuses every spec).
 # The agent_fleet_* settings (the old names, kept for a while) are still read when the new ones are not set.
 agent_swarm_enabled: "{{ agent_fleet_enabled | default(false) }}"
+# delegate-cron, chunk delegate_cron: timer-driven delegate runs from the owner's signed catalog (no LLM session, no sudo). Off by
+# default; on, the macOS lapse burner must not run too (delegate-cron's elastic mode is its filler; the delegate-cron change stops
+# installing the burner). delegate_cron_dir
+# holds catalog.yml and catalog.yml.sig (signed once with a touch key from agent_swarm_allowed_signers; delegate-cron verify).
+delegate_cron_enabled: false
+delegate_cron_dir: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/delegate-cron"
 agent_swarm_dir: "{{ agent_fleet_dir | default(ansible_facts['user_dir'] ~ '/.config/laptop-setup/swarm') }}"
 agent_swarm_roots: "{{ agent_fleet_roots | default([ansible_facts['user_dir'] ~ '/src']) }}"
 agent_swarm_machine: "{{ agent_fleet_machine | default(agent_getty_host) }}"

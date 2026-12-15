@@ -1,0 +1,12 @@
+---
+# roles/claude/tasks/delegate_cron.yml — delegate-cron (docs/delegate-cron.md), chunk delegate_cron: timer-driven `delegate run`s
+# from the owner's signed catalog. This is the chunk's wiring only; the script, units and install tasks arrive with the
+# delegate-cron change, which replaces this file. No sudo, no touch (the catalog signature is the owner's one step).
+- name: Delegate-cron settings are well formed
+  ansible.builtin.assert:
+    that:
+      - delegate_cron_enabled | string | lower in ['true', 'false', 'yes', 'no']
+      - delegate_cron_dir is string and delegate_cron_dir is match('^(/|~/)[A-Za-z0-9._/-]+\Z')
+      - "'/../' not in (delegate_cron_dir ~ '/') and '/./' not in (delegate_cron_dir ~ '/') and '//' not in delegate_cron_dir"
+    fail_msg: "delegate_cron_enabled must be a boolean and delegate_cron_dir a path starting with / or ~/ without .. or // (config.yml)"
+    quiet: true

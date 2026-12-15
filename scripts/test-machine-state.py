@@ -896,7 +896,7 @@ class StateFileTests(unittest.TestCase):
     def test_partial_runs_only_update_last_attempt(self):
         catalog, enabled = state.selection(ROOT)
         self.registry.write_text(yaml.safe_dump({'rollout_catalog': catalog, 'rollout_enable': 'all'}, sort_keys=False))
-        cases = [('claude', ['--tags', 'common,claude'], ['agents', 'agents_swarm']),
+        cases = [('claude', ['--tags', 'common,claude'], ['agents', 'agents_swarm', 'delegate_cron']),
                  ('codex', ['--tags', 'common,codex'], ['agents']),
                  ('notes', ['--tags', 'common,notes'], ['repos']),
                  ('repos', ['--tags', 'common,git_repos'], ['repos']),
@@ -1588,12 +1588,13 @@ class CatalogPathTests(unittest.TestCase):
         expected = {
             'roles/desktop/tasks/main.yml': {'desktop', 'login_shell', 'chrome'},
             'roles/desktop/tasks/chrome.yml': {'chrome'},
-            'roles/claude/tasks/main.yml': {'agents', 'agents_swarm'},
+            'roles/claude/tasks/main.yml': {'agents', 'agents_swarm', 'delegate_cron'},
             'roles/claude/tasks/agent_swarm.yml': {'agents', 'agents_swarm'},
+            'roles/claude/tasks/delegate_cron.yml': {'agents', 'delegate_cron'},
             'roles/ssh/tasks/main.yml': {'ssh_client', 'ssh_authorized_keys'},
             'roles/ssh/tasks/keyscan_host.yml': {'ssh_client'},
             'roles/common/tasks/rootless_podman.yml': {'sys_signin', 'containers'},
-            'roles/common/tasks/launchd-agent.yml': {'agents', 'containers', 'desktop', 'dotfiles', 'drive_sync', 'packages'},
+            'roles/common/tasks/launchd-agent.yml': {'agents', 'containers', 'delegate_cron', 'desktop', 'dotfiles', 'drive_sync', 'packages'},
             'roles/system/tasks/mounts.yml': {'sys_mounts'},
             'roles/system/tasks/kernel_modules_lockdown.yml': {'sys_sysctl', 'sys_optional'},
         }
