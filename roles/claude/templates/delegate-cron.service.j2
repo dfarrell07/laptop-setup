@@ -7,6 +7,10 @@ Description=delegate-cron tick
 [Service]
 Type=oneshot
 TimeoutStartSec=600
+# `delegate run` leaves its workers (a detached supervisor and the agents it supervises) in this unit's control group. With
+# the default KillMode=control-group systemd kills the group once the tick exits, which would end every run within a minute
+# of its start; `process` stops only the tick's own process and leaves the workers alone.
+KillMode=process
 Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=%h/.local/bin/delegate-cron tick
 Nice=15

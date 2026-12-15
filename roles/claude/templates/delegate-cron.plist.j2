@@ -21,6 +21,9 @@
   </dict>
   <key>StartInterval</key>
   <integer>60</integer>
+  <!-- delegate's workers are children of this job: without this launchd kills them when the tick exits -->
+  <key>AbandonProcessGroup</key>
+  <true/>
   <key>ProcessType</key>
   <string>Background</string>
   <key>Nice</key>

@@ -205,6 +205,16 @@
         _launchd_agent_changed: "{{ _cron_plist is changed }}"
       when: _cron_on
 
+    # The burner's own removal (delegate_lapse_burner.yml) is in the agents chunk's tasks, which a run of this chunk alone
+    # (make apply CHUNK=delegate_cron) skips: the switch from burner to delegate-cron must not leave both running
+    - name: Remove the delegate lapse burner LaunchAgent while delegate-cron is on (macOS)
+      ansible.builtin.include_tasks: launchd_cleanup.yml
+      vars:
+        _launchd_label: com.laptop-setup.delegate-lapse-burner
+        _launchd_plist_path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-lapse-burner.plist"
+        _launchd_enabled: false
+      when: _cron_on
+
     - name: Remove the delegate-cron LaunchAgent when it is off (macOS)
       ansible.builtin.include_tasks: launchd_cleanup.yml
       vars:
