@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 STATES = ('ok', 'missing', 'expiring', 'unknown')
 CLAUDE_CLEAR = ('CLAUDE_CODE_USE_VERTEX', 'ANTHROPIC_VERTEX_PROJECT_ID', 'CLOUD_ML_REGION',
@@ -715,14 +716,15 @@ def todo_fields(row, plain=False):
     coarse on purpose: an hourly countdown would make every run a change. plain=True is the fallback when todo-here
     refused the catalog's own text."""
     expired = row['left_seconds'] is not None and row['left_seconds'] <= 0
-    what = f"Log in to {row['title']} ({'expired' if expired else row['state']})"
+    what = f"Log in to {row['name'] if plain else row['title']} ({'expired' if expired else row['state']})"
     # a command that todo-here would refuse (400 characters) is replaced by the one that runs the same fix
     command = row['fix'] if len(row['fix']) <= 400 and not plain else 'relogin ' + row['name']
     command = command if len(command) <= 400 else 'relogin'
     why = row['blocks'] or 'Agents and tools that use this login stop working until it is done.'
     if plain:
         why = 'Agents and tools that use this login stop working until it is done.'
-    return what[:200], command, why[:400]
+    # todo-here stores NFC text; compare and send that form
+    return tuple(unicodedata.normalize('NFC', text) for text in (what[:200], command, why[:400]))
 
 
 def sync_todo(rows):
@@ -730,7 +732,9 @@ def sync_todo(rows):
 
     Idempotent: an item that already says the same is left alone, so its age stays true. An "unknown" login keeps its
     item and gets none new. todo-here is run with an argument list, never a shell; an item this tool did not add (its
-    `by` is not "logins") is never replaced or cleared."""
+    `by` is not "logins") is never replaced or cleared. The `login-` ID prefix is this tool's: ownership is read
+    from one list, so another tool writing a `login-*` item in the milliseconds between that list and the add is not
+    guarded against."""
     tool = shutil.which('todo-here') or str(Path.home() / '.local/bin/todo-here')
 
     def run(*argv):
@@ -752,8 +756,11 @@ def sync_todo(rows):
     for identifier, item in sorted(existing.items()):
         if item.get('by') == 'logins' and identifier not in wanted:
             try:
-                failed |= bool(run('done', identifier).returncode)
+                cleared = run('done', identifier).returncode == 0
             except (OSError, subprocess.SubprocessError):
+                cleared = False
+            if not cleared:
+                print(f"logins: could not clear the todo-here item {identifier}", file=sys.stderr)
                 failed = True
     for identifier, row in wanted.items():
         if row['state'] == 'unknown':
@@ -764,20 +771,23 @@ def sync_todo(rows):
             failed = True
             continue
         needs = todo_needs(row['needs'])
+        stored = False
         for plain in (False, True):
             what, command, why = todo_fields(row, plain)
             if item is not None and (item.get('needs'), item.get('what'), item.get('command'), item.get('why')) == (
                     needs, what, command, why):
+                stored = True
                 break
             # --name=value: a value that starts with "-" is still its value
             try:
                 added = run('add', identifier, '--needs', ','.join(needs), '--what=' + what, '--command=' + command,
                             '--why=' + why, '--by', 'logins')
             except (OSError, subprocess.SubprocessError):
+                break  # todo-here itself did not run: the plain text would not help
+            if added.returncode == 0:
+                stored = True
                 break
-            if not added.returncode:
-                break
-        else:
+        if not stored:
             print(f"logins: could not add the todo-here item {identifier}", file=sys.stderr)
             failed = True
     return not failed

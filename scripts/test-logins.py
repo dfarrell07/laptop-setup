@@ -1168,6 +1168,32 @@ if sys.argv[1] == 'add' and sys.argv[2] == 'login-' + os.environ.get('TODO_REFUS
         self.assertIn('not mine', result.stderr)
         self.assertEqual(json.loads(item.read_text())['by'], 'another-tool')
 
+    def test_todo_with_the_real_tool_retries_text_it_refuses_and_reports_a_failed_add(self):
+        spool = self.home / 'spool'
+        spool.mkdir()
+        spool.chmod(0o1777)
+        self.stub('todo-here', (ROOT / 'roles/claude/files/todo-here.py').read_text().split('\n', 1)[1])
+        self.stub('check', "import sys\nsys.exit(1)\n")
+        entry = self.entry('command', name='nbsp', argv=['check', 'x'])
+        entry.update(title='Caf\u00e9\u00a0VPN', blocks='-starts with a dash')
+        env = {'TODO_HERE_DIR': str(spool)}
+        result = self.run_tool([entry], '--todo', env=env)
+        item = json.loads(next(spool.glob('*/login-nbsp.json')).read_text())
+        self.assertEqual(item['what'], 'Log in to nbsp (missing)')
+        self.assertEqual(item['command'], 'relogin nbsp')
+        self.assertNotIn('could not', result.stderr)
+        # decomposed text is stored (and compared) in NFC: the second run changes nothing
+        entry.update(name='cafe', title='Cafe\u0301', blocks='b')
+        self.run_tool([entry], '--todo', env=env)
+        path = next(spool.glob('*/login-cafe.json'))
+        path.write_text(path.read_text().replace(json.loads(path.read_text())['added'], '2020-01-01T00:00:00Z'))
+        self.run_tool([entry], '--todo', env=env)
+        self.assertEqual(json.loads(path.read_text())['added'], '2020-01-01T00:00:00Z')
+        # a todo-here that fails to add is reported, not silent
+        self.stub('todo-here', "import json, sys\nif sys.argv[1] == 'list': print(json.dumps({'items': [], 'ignored': 0}))\n"
+                  "sys.exit(1 if sys.argv[1] == 'add' else 0)\n")
+        self.assertIn('could not add the todo-here item login-cafe', self.run_tool([entry], '--todo', env=env).stderr)
+
     def test_todo_never_adds_for_unknown_and_keeps_its_item_and_survives_a_missing_spool(self):
         self.stub('check', "import sys\nsys.exit(0 if sys.argv[1] == 'good' else 1)\n")
         unknown = self.entry('command', name='net', argv=['nonexistent-login-tool'])
