@@ -843,7 +843,7 @@ esac
         out = result.stdout
         self.assertIn('Other agent sessions on this machine', out)
         for want in (r'claude +\.claude +3fa9c1d2 +Mac Setup +idle .* 2h +101 .*/work/Mac Setup', r'EVPN Mac +busy ',
-                     r'claude +\.claude-other +Other home +unknown .* 1d +104 '):
+                     r'claude +\.claude-other +3fa9c1d2 +Other home +unknown .* 1d +104 '):
             self.assertRegex(out, want)
         self.assertNotIn('server', out)  # not an interactive session
         self.assertNotIn(SID, out)  # the table cuts the id to 8 characters
