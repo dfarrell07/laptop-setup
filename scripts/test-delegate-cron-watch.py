@@ -460,5 +460,38 @@ class Watch(unittest.TestCase):
         self.assertTrue(self.alerts()[0].startswith('2026-01-01'))  # cut at a line boundary
 
 
+class Units(unittest.TestCase):
+    """The watcher's unit files, read as text (the tasks render them with Ansible)."""
+    TEMPLATES = ROOT / 'roles/claude/templates'
+
+    def text(self, name):
+        return (self.TEMPLATES / name).read_text()
+
+    def test_the_service_runs_the_script_isolated_and_counts_only_0_and_1_as_success(self):
+        unit = self.text('delegate-cron-watch.service.j2')
+        self.assertIn('ExecStart=/usr/bin/env python3 -I %h/.local/bin/delegate-cron-watch --quiet\n', unit)
+        self.assertIn('SuccessExitStatus=1\n', unit)
+        self.assertIn('Type=oneshot\n', unit)
+        self.assertRegex(unit, r'TimeoutStartSec=(\d+)\n')
+        self.assertGreater(int(unit.split('TimeoutStartSec=')[1].split()[0]), 240)  # more than its calls' own limits
+
+    def test_the_timer_is_not_persistent_because_monotonic_timers_ignore_it(self):
+        timer = self.text('delegate-cron-watch.timer.j2')
+        self.assertNotIn('Persistent', timer)
+        self.assertIn('OnUnitActiveSec=10min\n', timer)
+
+    def test_the_plist_runs_python_isolated_and_keeps_stderr(self):
+        plist = self.text('delegate-cron-watch.plist.j2')
+        self.assertRegex(plist, r'<string>/usr/bin/env</string>\s*<string>python3</string>\s*<string>-I</string>\s*'
+                                r"<string>\{\{ ansible_facts\['user_dir'\] \| e \}\}/.local/bin/delegate-cron-watch</string>")
+        self.assertIn('StandardErrorPath', plist)
+        self.assertIn('<integer>600</integer>', plist)
+
+    def test_the_tasks_warn_about_both_timers(self):
+        tasks = (ROOT / 'roles/claude/tasks/delegate_cron.yml').read_text()
+        self.assertIn('systemctl --user enable --now delegate-cron.timer delegate-cron-watch.timer', tasks)
+        self.assertIn('register: _cron_watch_timer', tasks)
+
+
 if __name__ == '__main__':
     unittest.main()

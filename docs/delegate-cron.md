@@ -280,23 +280,27 @@ How it behaves:
 
 delegate-cron cannot report its own death, so `delegate-cron-watch` runs on a second timer (every 10 minutes; macOS LaunchAgent
 `com.laptop-setup.delegate-cron-watch`), reads `delegate-cron status --json` and lists what is wrong. It starts no run, changes no
-catalog and runs no LLM. Run it by hand: `delegate-cron-watch` (exit 0 all well, 1 findings; `--quiet` prints nothing when well).
+catalog and runs no LLM. Run it by hand: `delegate-cron-watch` (exit 0 all well, 1 findings, 3 a crash of the watcher itself, shown
+by the unit as failed; `--quiet` prints nothing when well).
 
 | Finding | When | Owner step in `todo-here` |
 | --- | --- | --- |
-| `unavailable` | `delegate-cron` is missing, fails or prints no status | no |
+| `unavailable` | `delegate-cron` is missing, fails or prints no status, on two looks in a row | yes (look at it) |
 | `untrusted` | the catalog is not trusted: nothing starts | yes (one touch to sign) |
-| `stale-clock` | no tick for 10 minutes, or never | yes (look at the timer) |
+| `stale-clock` | no tick for 10 minutes, or never, on two looks in a row (a machine that has just woken runs its timers in any order) | yes (look at the timer) |
 | `stopped:ID` | delegate refused the task (exit 2 or 4) | yes (fix the catalog, sign) |
-| `failing:ID` | `delegate run` failed to start the task 3 times in a row (`fails`) | no |
+| `failing:ID` | `delegate run` (or a prefetch) failed to start the task 3 times in a row (`fails`) | no |
 | `failed:ID` | last outcome `failed`, `no-result`, `stuck` or `lost` | no |
-| `starved:ID` | due for 24 hours and not started (`pending_since`), while ticks are fresh | no |
+| `starved:ID` | due, or with fetched work queued, for 24 hours of watched time and not started, while ticks are fresh | no |
 | `paused`, `elastic-off` | someone paused it; the elastic filler stopped itself | no |
 
 Every finding appearing or clearing is one line in `~/.local/state/delegate-cron-watch/alerts.log`. While `delegate-cron` itself is
-dead the earlier findings stay and `unavailable` is added, so a dead scheduler never reads as all well. A task that fell
-due while the machine was off runs once when it is back, so a long wait is not a finding until 24 hours; a catalog `pause`
-shows as `paused` on purpose.
+dead, or the catalog untrusted (it then lists no tasks), the earlier findings and waiting times stay, so a dead scheduler never
+reads as all well. A task that fell due while the machine was off runs once when it is back: the watcher counts only time it
+looked at the task with the machine awake and a fresh tick (looks more than 25 minutes apart add nothing), so sleep does not
+make a task starved, and a newer fire replacing the pending one hides nothing. A catalog `pause` shows as `paused` on purpose.
+An owner step that `todo-here` refused (it is deployed elsewhere, and may be missing) is tried again on each run; a step that
+cannot be closed is let go after 5 runs. The watcher refuses to run as root and keeps its state folder at mode 0700.
 
 ## Failure modes
 

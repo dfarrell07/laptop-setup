@@ -115,6 +115,12 @@
           home: "{{ _cron_home }}"
           delegate: "{{ ansible_facts['user_dir'] }}/.local/bin/delegate"
 
+    - name: Ensure ~/.local/bin exists for delegate-cron
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.local/bin"
+        state: directory
+        mode: "0755"
+
     - name: Deploy delegate-cron
       ansible.builtin.template:
         src: delegate-cron.j2
@@ -143,6 +149,7 @@
         path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user"
         state: directory
         mode: "0755"
+      when: _cron_on
 
     - name: Deploy the delegate-cron units (Linux)
       ansible.builtin.template:
@@ -180,15 +187,18 @@
         enabled: true
         state: started
         daemon_reload: "{{ _cron_watch_units is changed }}"
-      failed_when: false  # no user manager: the warning below covers the tick timer, which needs the same one
+      register: _cron_watch_timer
+      ignore_errors: true  # no user manager: the warning below says so
       when: _cron_on
 
     - name: Warn if the delegate-cron timer could not be enabled (Linux)
       ansible.builtin.debug:
         msg: >-
-          WARNING: could not enable delegate-cron.timer for the user manager ({{ _cron_timer.msg | default('no user manager') }}):
-          nothing is started on schedule. Run: systemctl --user daemon-reload && systemctl --user enable --now delegate-cron.timer
-      when: _cron_on and _cron_timer.failed | default(false)
+          WARNING: could not enable delegate-cron.timer or delegate-cron-watch.timer for the user manager
+          ({{ _cron_timer.msg | default(_cron_watch_timer.msg | default('no user manager')) }}): nothing is started on schedule,
+          or nobody watches it. Run: systemctl --user daemon-reload &&
+          systemctl --user enable --now delegate-cron.timer delegate-cron-watch.timer
+      when: _cron_on and (_cron_timer.failed | default(false) or _cron_watch_timer.failed | default(false))
 
     # Off: the timer stops and the units go (a run already going keeps going; its results are collected by nobody until it is on)
     - name: Stop and disable the delegate-cron timer when it is off (Linux)
@@ -216,7 +226,15 @@
         path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/{{ item }}"
         state: absent
       loop: [delegate-cron.service, delegate-cron.timer, delegate-cron-watch.service, delegate-cron-watch.timer]
+      register: _cron_units_removed
       when: not _cron_on
+
+    - name: Reload the user manager after removing the delegate-cron units (Linux)
+      ansible.builtin.systemd:
+        daemon_reload: true
+        scope: user
+      failed_when: false  # no user manager: nothing is loaded
+      when: not _cron_on and _cron_units_removed is changed
 
 - name: Run delegate-cron (macOS)
   when: is_macos

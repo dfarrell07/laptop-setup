@@ -117,6 +117,30 @@ class SleepAndClock(Scenario):
         self.assertNotIn('MISSED', self.env.log())
         self.assertEqual(self.watch(self.at(10, 10))[0], 0)
 
+    def test_a_machine_that_slept_for_days_with_a_task_waiting_is_not_starved_on_waking(self):
+        self.one_daily()
+        self.env.cfg({'run_codes': [3] * 50, 'accounts': {'claude:personal': 'blocked', 'agy:personal': 'blocked',
+                                                          'claude:work': 'blocked'}})
+        for minute in (31, 41, 51):
+            self.env.tick(self.at(6, minute))
+            self.assertEqual(self.watch(self.at(6, minute))[0], 0)
+        wake = local_ts(2026, 12, 19, 9, 0)  # three days later: the watcher's first look and the tick both come late
+        self.assertEqual(self.watch(wake)[0], 0)  # a tick not yet run is a first look only
+        for step in range(1, 4):
+            self.env.tick(wake + step * 10 * MIN - 60)
+            code, out = self.watch(wake + step * 10 * MIN)
+            self.assertNotIn('starved', out)
+        self.assertEqual(code, 0, out)
+
+    def test_a_watcher_that_looks_before_the_tick_after_a_wake_says_nothing(self):
+        self.one_daily()
+        self.env.finish(0)
+        self.env.tick(self.at(6, 31))
+        wake = local_ts(2026, 12, 15, 14, 0)
+        self.assertEqual(self.watch(wake)[0], 0)  # the last tick is hours old: a first look
+        self.env.tick(wake + 30)
+        self.assertEqual(self.watch(wake + 10 * MIN)[0], 0)
+
     def test_a_machine_asleep_for_days_runs_the_task_once_not_once_per_fire(self):
         self.one_daily()
         self.env.finish(0)
@@ -227,7 +251,7 @@ class WatcherAgainstTheRealStatus(Scenario):
                             accounts={'claude:personal': 'blocked', 'agy:personal': 'blocked', 'claude:work': 'blocked'})
         flagged = [m for m, (code, out) in seen.items() if 'starved:daily' in out]
         self.assertTrue(flagged, 'the watcher keeps its own clock: the status field moves with every replacing fire')
-        self.assertGreaterEqual(flagged[0], 24 * 60)
+        self.assertGreaterEqual(flagged[0], 24 * 60 + 30)  # a day of watched time from the first look at 06:30
         self.assertEqual(self.run_dirs(), [])
 
     def test_a_weekly_task_that_waits_a_day_for_an_account_becomes_starved(self):
@@ -237,7 +261,7 @@ class WatcherAgainstTheRealStatus(Scenario):
                             accounts={'claude:personal': 'blocked', 'agy:personal': 'blocked', 'claude:work': 'blocked'})
         flagged = [m for m, (code, out) in seen.items() if 'starved:weekly' in out]
         self.assertTrue(flagged, 'a day with no start is flagged')
-        self.assertGreaterEqual(flagged[0], 24 * 60)  # 24 h after the fire fell due (06:30, minute 30), never before
+        self.assertGreaterEqual(flagged[0], 24 * 60 + 30)  # 24 h of watched time after the first look at 06:30, never before
         self.assertEqual(self.run_dirs(), [])
 
     def test_an_edited_catalog_is_untrusted_and_the_tick_that_refuses_is_still_a_tick(self):
@@ -252,8 +276,14 @@ class WatcherAgainstTheRealStatus(Scenario):
     def test_a_tick_that_never_comes_is_stale(self):
         self.env.tick(self.at(6, 1))
         self.assertEqual(self.watch(self.at(6, 9))[0], 0)
-        code, out = self.watch(self.at(6, 12))
+        self.assertEqual(self.watch(self.at(6, 12))[0], 0)  # one look is not enough: a machine just woken runs timers in any order
+        code, out = self.watch(self.at(6, 22))
         self.assertIn('stale-clock', out)
+        self.assertEqual(code, 1)
+        self.assertIn('add delegate-cron-stale-clock --needs in person', self.todo_calls.read_text())
+        self.env.tick(self.at(6, 23))
+        self.assertEqual(self.watch(self.at(6, 24))[0], 0)
+        self.assertIn('done delegate-cron-stale-clock', self.todo_calls.read_text())
 
     def test_pause_is_seen_and_resume_clears_it(self):
         self.env.cli('pause')
