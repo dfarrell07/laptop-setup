@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""agent-wait: wait for something you did not start, with a deadline, then exit so the harness wakes you.
+
+Run it as its own background job (the Bash tool with run_in_background true, or a Monitor): when it exits, the harness
+sends one notice with its last line, and that is what wakes an idle session. It never waits forever: --timeout is
+required to stay finite (default 45m, at most 12h), and a wait that can no longer succeed says so and exits.
+
+  agent-wait [--timeout 45m] [--every 5s] pid PID [PID...]
+        done when every process is gone
+  agent-wait [--timeout 45m] [--every 5s] file PATH REGEX [--pid P]
+        done when a line of the last 4 MB of PATH matches REGEX (Python syntax, searched in each line). The file is read
+        again on every try, so a rerun that truncates or replaces the log cannot hide a marker; an OLD marker in the
+        same file does match at once, so wait on a fresh log. With --pid P, it stops when P is gone and no line
+        matched, because a producer that exited without writing its marker will never write it.
+  agent-wait [--timeout 45m] [--every 5s] cmd 'SHELL TEST'
+        done when the test (sh -c, 60 s at most per try, never past the deadline) exits 0
+
+Last line, always one of: WAIT-DONE <why> (exit 0); WAIT-TIMEOUT <how long> (exit 3); WAIT-DEAD <why> (exit 4);
+usage errors exit 2. A signal ends it with WAIT-DEAD cancelled (exit 4). Waiting on a job you start yourself needs none of this: run the job with run_in_background and the
+harness wakes you when it ends. Never wrap it in & , nohup or setsid, and never wait on a marker in a file another run
+may rewrite: wait on the process (pid, or file with --pid).
+"""
+import os
+import re
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+DEFAULT_TIMEOUT = 45 * 60
+MAX_TIMEOUT = 12 * 3600
+MIN_EVERY = 1.0
+CMD_TRY_SECONDS = 60
+SCAN_BYTES = 4 * 1024 * 1024
+PID_TEXT = re.compile(r'[0-9]{1,9}')
+UNITS = {'s': 1, 'm': 60, 'h': 3600}
+
+
+def usage(message=None):
+    if message:
+        print(f'agent-wait: {message}', file=sys.stderr)
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+def seconds(text):
+    """'90', '90s', '45m', '2h' -> seconds, or None when it is not a duration."""
+    m = re.fullmatch(r'(\d+(?:\.\d+)?)([smh]?)', text)
+    return float(m.group(1)) * UNITS[m.group(2) or 's'] if m else None
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return proc_state(pid) != 'Z'  # a zombie is gone for our purposes
+
+
+def proc_state(pid):
+    """The process state letter: /proc on Linux, ps elsewhere (macOS); '' when neither tells."""
+    try:
+        with open(f'/proc/{pid}/stat') as f:
+            stat_line = f.read()
+        return stat_line[stat_line.rfind(')') + 2:].split()[0]
+    except (OSError, IndexError):
+        pass
+    try:
+        out = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ''
+    return out.strip()[:1]
+
+
+class FileWatch:
+    """Searches the last 4 MB of a regular file on every poll: nothing to lose when the file shrinks or is replaced."""
+
+    def __init__(self, path, pattern):
+        self.path, self.pattern = path, re.compile(pattern)
+
+    def poll(self):
+        try:
+            fd = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)  # a FIFO with no writer must not block the open
+        except OSError:
+            return False
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                return False
+            os.lseek(fd, max(0, st.st_size - SCAN_BYTES), os.SEEK_SET)
+            data = os.read(fd, SCAN_BYTES + 65536)
+        except OSError:
+            return False
+        finally:
+            os.close(fd)
+        return any(self.pattern.search(line) for line in data.decode(errors='replace').split('\n'))
+
+
+def run_test(command, limit):
+    """True when the test exits 0 within limit seconds; a test that overruns is killed with its children."""
+    try:
+        proc = subprocess.Popen(['sh', '-c', command], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        return False
+    try:
+        return proc.wait(timeout=max(0.05, min(CMD_TRY_SECONDS, limit))) == 0
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.wait()
+        return False
+
+
+def cancelled(signum, frame):
+    print('WAIT-DEAD cancelled by a signal')
+    sys.stdout.flush()
+    os._exit(4)
+
+
+def main(argv):
+    timeout, every, rest = DEFAULT_TIMEOUT, 5.0, list(argv)
+    pid_guard = None
+    while rest and rest[0].startswith('--'):
+        flag = rest.pop(0)
+        if flag in ('--timeout', '--every') and rest:
+            value = seconds(rest.pop(0))
+            if value is None or value <= 0:
+                return usage(f'{flag} takes a duration such as 90s, 45m or 2h')
+            if flag == '--timeout':
+                timeout = value
+            else:
+                every = max(value, MIN_EVERY)
+        else:
+            return usage(f'unknown or incomplete option {flag}')
+    if timeout > MAX_TIMEOUT:
+        return usage('--timeout is at most 12h: a longer wait needs a CronCreate or a human')
+    if not rest:
+        return usage()
+    kind, args = rest[0], rest[1:]
+    check = None
+    start = time.monotonic()
+    signal.signal(signal.SIGTERM, cancelled)
+    signal.signal(signal.SIGINT, cancelled)
+    if kind == 'pid':
+        if not args or not all(PID_TEXT.fullmatch(a) and int(a) > 1 for a in args):
+            return usage('pid takes process numbers')
+        pids = [int(a) for a in args]
+        label = 'process ' + ' '.join(args)
+
+        def check():
+            return not any(pid_alive(p) for p in pids), None
+    elif kind == 'file':
+        if len(args) == 4 and args[2] == '--pid' and PID_TEXT.fullmatch(args[3]) and int(args[3]) > 1:
+            pid_guard = int(args[3])
+            args = args[:2]
+        if len(args) != 2:
+            return usage('file takes PATH REGEX [--pid P]')
+        try:
+            watch = FileWatch(args[0], args[1])
+        except re.error as e:
+            return usage(f'bad regex: {e}')
+        label = 'a line of ' + ' '.join(args[0].split())
+
+        def check():
+            if watch.poll():
+                return True, None
+            if pid_guard is not None and not pid_alive(pid_guard):
+                if watch.poll():  # one last read: it may have written the line as it exited
+                    return True, None
+                return False, ' '.join(f'process {pid_guard} exited and {args[0]} has no line matching {args[1]}'.split())
+            return False, None
+    elif kind == 'cmd':
+        if len(args) != 1:
+            return usage("cmd takes one quoted test: cmd 'gh pr view 5 --json state -q .state | grep -q MERGED'")
+        label = 'the test'
+
+        def check():
+            return run_test(args[0], timeout - (time.monotonic() - start)), None
+    else:
+        return usage(f'unknown condition {kind}')
+    while True:
+        done, dead = check()
+        if done:
+            print(f'WAIT-DONE {label} after {int(time.monotonic() - start)}s')
+            return 0
+        if dead:
+            print(f'WAIT-DEAD {dead}')
+            return 4
+        if time.monotonic() - start >= timeout:
+            print(f'WAIT-TIMEOUT {label} not seen in {int(timeout)}s')
+            return 3
+        time.sleep(min(every, max(0.05, timeout - (time.monotonic() - start))))
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

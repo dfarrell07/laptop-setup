@@ -32,6 +32,18 @@ HOME = Path.home()
 DIR = HOME / ".local/state/agent-handoff"
 STANDING = re.compile(r"^[ \t]*(?:[-*] )?Standing:[ \t]*\S", re.M)
 HOLD_EVERY = 600  # seconds
+WAIT_HOLD_EVERY = 900  # seconds between two "nothing will wake you" holds of one session
+REPLY_TAIL = 256 << 10  # bytes of the transcript read for the last reply
+# A closing line that promises later action: "once the gate is green I will push", "waiting on CI", "I'll rerun it when ...".
+WAIT_PROMISE = re.compile(
+    r"\b(?:once|when|after|as soon as|until)\b[^.\n]{0,80}\b(?:green|passes|passed|finish(?:es|ed)?|completes?|completed|done|"
+    r"lands?|landed|merges?|merged|ready|reports?|replies|answers?|arrives?|returns?|ends?|exits?)\b"
+    r"|\b(?:waiting|wait) (?:for|on)\b(?! (?:you|your|the user|the owner|daniel|his|a decision|an answer|a reply)\b)"
+    r"|\bI(?:'ll| will) (?:then )?(?:push|merge|continue|resume|check|report|rerun|re-run|"
+    r"proceed|apply|land|start|run|send)\b|\b(?:will|then) (?:push|merge|continue|resume|proceed)\b", re.I)
+# a shell watcher that loops on sleep with no deadline (agent-wait and the guard hook's own rule: background-guard.py)
+UNBOUNDED_WATCH = re.compile(r"\b(?:until|while)\b[\s\S]*\bsleep\b")
+BOUNDED_WATCH = re.compile(r"\btimeout\b|\bSECONDS\b|date\s+\+%s|\bdeadline\b|agent-wait", re.I)
 LIMIT = 8000  # characters injected; a handoff is a page, not a log
 SOURCES = ("compact", "clear")
 SESSION_START_SOURCES = ("startup", "resume", "clear", "compact")
@@ -417,7 +429,8 @@ def stale_settings_candidate(hook):
     if started is None or started >= applied_at:
         return None
     # Once per process, however many applies follow; a restart under the same id (--continue) can be told again.
-    marker = DIR / f"stale-settings-{hashlib.sha256(f'{session}\0{started}'.encode()).hexdigest()}.shown"
+    ident = session + "\0" + str(started)
+    marker = DIR / f"stale-settings-{hashlib.sha256(ident.encode()).hexdigest()}.shown"
     return None if marker.exists() else (text, marker)
 
 
@@ -438,9 +451,82 @@ def standing_hold(hook, p):
             "for, or CronCreate 30 minutes or more out). If the user ended the request, delete the Standing: line.")
 
 
+def last_reply(transcript):
+    """Text of the last main-thread assistant message in the transcript's end, or ''."""
+    try:
+        with open(transcript, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - REPLY_TAIL))
+            data = f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    text = ""
+    for line in data.splitlines():
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(d, dict) or d.get("isSidechain") or d.get("type") != "assistant":
+            continue
+        msg = d.get("message") if isinstance(d.get("message"), dict) else {}
+        c = msg.get("content")
+        parts = [x.get("text", "") for x in c if isinstance(x, dict) and x.get("type") == "text"] if isinstance(c, list) \
+            else [c] if isinstance(c, str) else []
+        if parts:  # a tool-only message keeps the last text before it out of the answer: only the final reply counts
+            text = "\n".join(p for p in parts if isinstance(p, str))
+        else:
+            text = ""
+    return text.strip()
+
+
+def unbounded_watchers(tasks):
+    """The running shell tasks that loop on sleep with no deadline: nothing makes them end if their marker never comes."""
+    return [t for t in tasks if isinstance(t, dict) and t.get("type") == "shell" and t.get("status") in ("running", "starting")
+            and isinstance(t.get("command"), str) and UNBOUNDED_WATCH.search(t["command"])
+            and not BOUNDED_WATCH.search(t["command"])]
+
+
+def idle_hold(hook):
+    """Why a named session must not end its turn: it promised to continue and nothing would wake it, or the only thing
+    that would is a watcher that may never end (Gym Swim idled 30 minutes on both, 2026-12-15)."""
+    tasks, crons = hook.get("background_tasks"), hook.get("session_crons")
+    if not isinstance(tasks, list) or not isinstance(crons, list) or hook.get("stop_hook_active"):
+        return None  # this Claude Code does not say, or the session was already sent back once this turn
+    session = hook.get("session_id")
+    if not named(session) or not isinstance(hook.get("transcript_path"), str):
+        return None
+    live = [t for t in tasks if not isinstance(t, dict) or t.get("status") in ("running", "starting", None)]
+    stuck = unbounded_watchers(live)
+    if live or crons:
+        if not stuck or len(stuck) != len(live) or crons:
+            return None  # something bounded will wake it
+        what = "your only watcher has no deadline and may never end"
+    else:
+        reply = last_reply(hook["transcript_path"])
+        if not reply or reply.endswith("?") or not WAIT_PROMISE.search(reply[-700:]):
+            return None
+        what = "your last message promises to continue, and nothing is running that would wake you"
+    held = DIR / f"wait-held-{hashlib.sha256(str(session).encode()).hexdigest()}"
+    try:
+        if time.time() - held.stat().st_mtime < WAIT_HOLD_EVERY:
+            return None  # asked a moment ago: never trap a session
+    except OSError:
+        pass
+    try:
+        held.parent.mkdir(parents=True, exist_ok=True)
+        held.touch()
+    except OSError:
+        return None
+    return (f"Nothing will wake you after this turn: {what}. Do one of these now: start the job itself with "
+            "run_in_background (no &, nohup or setsid around it), or wait on it with `agent-wait --timeout 45m pid P` / "
+            "`file LOG REGEX --pid P` / `cmd TEST` as a background job (it ends with WAIT-DONE, WAIT-TIMEOUT or WAIT-DEAD), "
+            "or CronCreate 30 minutes or more out; or take the next item. If you are done or only the user can act, say "
+            "that plainly and end the turn again.")
+
+
 def stop(hook):
     p = hook_path(hook)
-    reason = standing_hold(hook, p)
+    reason = standing_hold(hook, p) or idle_hold(hook)
     if reason:
         print(json.dumps({"decision": "block", "reason": reason}))
         return

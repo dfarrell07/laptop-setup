@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Claude Code PreToolUse hook: stop Bash commands that leave an agent with nothing to wake it.
+
+An agent that ends its turn on a background job is woken only by the harness's notice that a tracked job ended. Three
+shapes of command look like waiting and never wake anyone (Gym Swim idled 30 minutes on both, 2026-12-15):
+
+1. A command that detaches inside a call that is already a background job: `( gmake gate > gate.log; echo EXIT >> gate.log
+   ) > /dev/null 2>&1 &`, `nohup`, `setsid`, `disown`. The call finishes at once and the harness sends "completed, exit 0"
+   for the launcher shell, which reads like the job finishing; the real job runs on with no notice when it ends. With
+   run_in_background true the call itself is the job: drop the `&`. A `wait` in the command (parallel parts, then wait)
+   keeps it a tracked job, so it passes.
+2. A wait loop with no deadline, `until grep -q MARK log; do sleep 5; done`: if the marker never comes (a rerun truncated
+   the log, the producer died, the pattern is wrong) it runs forever and nothing ever wakes the agent. Give the loop a
+   deadline, or use `agent-wait`, which ends on a timeout and when its producer is gone. A command that uses
+   `timeout`, `SECONDS`, `date +%s`, `deadline` or `break` outside quotes counts as bounded.
+3. `pkill -f PATTERN`, which kills your own watchers and other sessions' jobs that match: stop a job with TaskStop or its pid.
+
+It only ever denies, with the rewrite to use; quoted text, comments and heredoc bodies that merely mention such a command
+pass untouched. A detached job in a foreground call is not denied here: the Stop hook (agent-handoff stop) catches a turn
+that ends with nothing to wake it.
+"""
+import json
+import re
+import sys
+
+DETACH_REASON = ('This call runs in the background, so the call itself is the job: remove the trailing `&` (and nohup, setsid, '
+                 'disown, a `( ... ) &` wrapper) and run the job directly. The harness then sends one notice when the job '
+                 'really ends, with its exit code. A wrapper that detaches makes the call end at once with a "completed '
+                 'exit 0" notice for the launcher shell while the real job runs unwatched. To run parts in parallel, '
+                 'start them with & and end the command with `wait`.')
+LOOP_REASON = ('A wait loop with no deadline can run forever and nothing would wake you (the marker may never appear: a rerun '
+               'truncated the log, the producer died, the pattern is wrong). Use `agent-wait` as the background job: '
+               '`agent-wait --timeout 45m file LOG REGEX --pid PID`, `agent-wait pid PID` or `agent-wait cmd TEST` '
+               '(it ends with WAIT-DONE, WAIT-TIMEOUT or WAIT-DEAD). If you write the loop yourself, bound it: '
+               '`end=$((SECONDS+2700)); until COND || [ $SECONDS -ge $end ]; do sleep 5; done`.')
+BOUNDED = re.compile(r'\btimeout\b|\bSECONDS\b|date\s+\+%s|\bdeadline\b|\bbreak\b', re.I)
+SLEEP_LOOP = re.compile(r'(?:^|[;&|(){}\n\"\'])\s*(?:until|while)\b(?:(?![;\n]\s*done\b).)*?\bsleep\b', re.S)
+SHELL_C = re.compile(r'\b(?:ba|z|da|k)?sh\s+(?:-[a-z]+\s+)*-[a-z]*c\b')
+PKILL_F = re.compile(r'(?:^|[;&|(){}\n])\s*pkill\b[^;&|\n]*\s-[a-zA-Z]*f')
+KILL_REASON = ('`pkill -f` matches every command line that contains the pattern: your own watchers and other sessions\' jobs '
+               'too (a `pkill -f \'gmake gate\'` killed Gym Swim\'s waiter). Stop a background job you started with TaskStop, '
+               'or kill the one pid you recorded (`kill PID`).')
+ARITH = re.compile(r'\$\(\([^()]*\)\)')
+SUBST = re.compile(r'\$\([^()]*\)|`[^`]*`')
+WAIT_WORD = re.compile(r'(?:^|[;&|(){}\n])\s*wait\b')
+DETACH_WORD = re.compile(r'(?:^|[;&|(){}\n])\s*(?:nohup|setsid|disown)\b')
+HEREDOC = re.compile(r'(?<!<)<<(?!<)-?\s*(?:\'([^\']+)\'|"([^"]+)"|\\?([A-Za-z_][A-Za-z0-9_]*))')
+
+
+def masked(command):
+    """The command with quoted text, comments and heredoc bodies blanked to '_' (same length, newlines kept)."""
+    out, quote, pending = [], '', []
+    for line in command.split('\n'):
+        if pending:
+            word, strip = pending[0]
+            out.append('_' * len(line))
+            if (line.strip() if strip else line.rstrip('\r')) == word:
+                pending.pop(0)
+            continue
+        res, i = [], 0
+        while i < len(line):
+            ch = line[i]
+            if quote:
+                if ch == '\\' and quote == '"' and i + 1 < len(line):
+                    res.append('__')
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = ''
+                res.append('_')
+            elif ch == '\\' and i + 1 < len(line):
+                res.append('__')
+                i += 2
+                continue
+            elif ch in '\'"':
+                quote = ch
+                res.append('_')
+            elif ch == '#' and (i == 0 or line[i - 1] in ' \t;&|('):
+                res.append('_' * (len(line) - i))
+                break
+            else:
+                res.append(ch)
+            i += 1
+        shown = ''.join(res)
+        for m in HEREDOC.finditer(line):
+            if shown[m.start()] == '<':
+                pending.append((m.group(1) or m.group(2) or m.group(3), '<<-' in m.group(0)))
+        out.append(shown)
+    return '\n'.join(out)
+
+
+def has_detach(shown):
+    """A single & that sends a command to the background (not &&, &>, >&, <&, |&), or nohup, setsid or disown."""
+    shown = SUBST.sub(lambda m: '_' * len(m.group(0)), ARITH.sub(lambda m: '_' * len(m.group(0)), shown))
+    if DETACH_WORD.search(shown):
+        return True
+    return re.search(r'(?<![&>|<\\])&(?![&>])', shown) is not None
+
+
+def unbounded_loop(shown):
+    return SLEEP_LOOP.search(shown) is not None and not BOUNDED.search(shown)
+
+
+def decide(command, background):
+    shown = masked(command)
+    # sh -c 'script': the script is quoted text, so judge it as written (a quoted & in a URL may then be denied: rare)
+    seen = [shown] + ([command] if SHELL_C.search(shown) else [])
+    if PKILL_F.search(shown):
+        return KILL_REASON
+    if background and any(has_detach(t) and not WAIT_WORD.search(t) for t in seen):
+        return DETACH_REASON
+    if any(unbounded_loop(t) for t in seen):
+        return LOOP_REASON
+    return None
+
+
+def main():
+    try:
+        event = json.load(sys.stdin)
+    except ValueError:
+        return 0
+    if not isinstance(event, dict) or event.get('tool_name') != 'Bash':
+        return 0
+    tool_input = event.get('tool_input')
+    if not isinstance(tool_input, dict) or not isinstance(tool_input.get('command'), str):
+        return 0
+    reason = decide(tool_input['command'], tool_input.get('run_in_background') is True)
+    if reason:
+        json.dump({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                          'permissionDecisionReason': reason}}, sys.stdout)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

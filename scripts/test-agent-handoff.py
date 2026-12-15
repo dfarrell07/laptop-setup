@@ -416,6 +416,86 @@ class AgentHandoffTests(unittest.TestCase):
         session, path = self.standing_session(name_source='auto')
         self.assertEqual(self.stop_standing(session), {})
 
+    def reply_transcript(self, text, trailing_tool=False):
+        path = self.home / 'reply.jsonl'
+        rows = [{'type': 'user', 'message': {'content': 'go'}, 'timestamp': '2026-12-15T18:00:00Z'},
+                {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': text}]}}]
+        if trailing_tool:
+            rows.append({'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'name': 'Bash'}]}})
+        path.write_text('\n'.join(json.dumps(r) for r in rows) + '\n')
+        return str(path)
+
+    def stop_waiting(self, session, text, **fields):
+        return self.stop_standing(session, transcript_path=self.reply_transcript(text), **fields)
+
+    def test_stop_holds_a_promise_to_continue_that_nothing_would_wake(self):
+        # Gym Swim, 2026-12-15: "I will push once green" with no tracked job left; idle for 30 minutes.
+        session, _ = self.standing_session('Goal: x\n')
+        held = self.stop_waiting(session, 'Gate rerun started. I will push once the gate is green.')
+        self.assertEqual(held['decision'], 'block')
+        self.assertIn('Nothing will wake you', held['reason'])
+        self.assertIn('agent-wait', held['reason'])
+        # sent back once: the next stop within the window ends the turn rather than trapping the session
+        self.assertEqual(self.stop_waiting(session, 'Still waiting on CI.'), {})
+
+    def test_stop_asks_again_after_the_window(self):
+        session, _ = self.standing_session('Goal: x\n')
+        self.stop_waiting(session, 'Waiting for CI to finish.')
+        marker = next((self.home / '.local/state/agent-handoff').glob('wait-held-*'))
+        past = marker.stat().st_mtime - 901
+        os.utime(marker, (past, past))
+        self.assertEqual(self.stop_waiting(session, 'Waiting for CI to finish.')['decision'], 'block')
+
+    def test_stop_lets_a_session_end_that_is_not_promising_anything(self):
+        session, _ = self.standing_session('Goal: x\n')
+        for text in ('Done. PR 12 merged and applied.', 'The gate passed.', 'Which option do you want? I will wait for you.',
+                     'It is blocked on your root password; nothing else to do.', ''):
+            self.assertEqual(self.stop_waiting(session, text), {}, text)
+
+    def test_stop_does_not_hold_when_a_bounded_job_or_cron_will_wake_it(self):
+        session, _ = self.standing_session('Goal: x\n')
+        text = 'I will push once the gate is green.'
+        self.assertEqual(self.stop_waiting(session, text, background_tasks=[
+            {'id': 'b1', 'type': 'shell', 'status': 'running', 'command': 'make gate'}]), {})
+        self.assertEqual(self.stop_waiting(session, text, session_crons=[{'id': 'c1'}]), {})
+        self.assertEqual(self.stop_waiting(session, text, background_tasks=[
+            {'id': 'b2', 'type': 'shell', 'status': 'running',
+             'command': 'end=$((SECONDS+600)); until [ -f d ] || [ $SECONDS -ge $end ]; do sleep 5; done'}]), {})
+        self.assertEqual(self.stop_waiting(session, text, background_tasks=[
+            {'id': 'b3', 'type': 'shell', 'status': 'running', 'command': 'agent-wait file l X --pid 5'}]), {})
+        self.assertEqual(self.stop_waiting(session, text, background_tasks=None), {})  # a Claude Code that does not say
+
+    def test_stop_holds_when_the_only_watcher_has_no_deadline(self):
+        session, _ = self.standing_session('Goal: x\n')
+        waiter = {'id': 'b1', 'type': 'shell', 'status': 'running',
+                  'command': 'until grep -q GATE_EXIT gate.log; do sleep 5; done; gmake gate > gate2.log'}
+        held = self.stop_waiting(session, 'Waiting on the rerun.', background_tasks=[waiter])
+        self.assertEqual(held['decision'], 'block')
+        self.assertIn('no deadline', held['reason'])
+
+    def test_stop_ignores_a_stuck_watcher_next_to_a_real_job(self):
+        session, _ = self.standing_session('Goal: x\n')
+        waiter = {'id': 'b1', 'type': 'shell', 'status': 'running', 'command': 'until [ -f x ]; do sleep 5; done'}
+        job = {'id': 'b2', 'type': 'shell', 'status': 'running', 'command': 'make gate'}
+        self.assertEqual(self.stop_waiting(session, 'Waiting on the gate.', background_tasks=[waiter, job]), {})
+        done = dict(waiter, status='completed')
+        self.assertEqual(self.stop_waiting(session, 'Waiting on the gate.', background_tasks=[done, job]), {})
+
+    def test_stop_does_not_count_a_finished_task_as_something_that_will_wake_it(self):
+        session, _ = self.standing_session('Goal: x\n')
+        done = {'id': 'b1', 'type': 'shell', 'status': 'completed', 'command': 'make gate'}
+        held = self.stop_waiting(session, 'I will push once the gate is green.', background_tasks=[done])
+        self.assertEqual(held['decision'], 'block')
+
+    def test_stop_idle_hold_needs_a_named_session_and_a_final_text_reply(self):
+        session, _ = self.standing_session('Goal: x\n', name_source='auto')  # headless and unnamed runs end normally
+        self.assertEqual(self.stop_waiting(session, 'I will push once the gate is green.'), {})
+        session, _ = self.standing_session('Goal: x\n')
+        out = self.stop_standing(session, transcript_path=self.reply_transcript('I will push once green.', trailing_tool=True))
+        self.assertEqual(out, {})  # the last entry is a tool call, not a reply
+        self.assertEqual(self.stop_standing(session, transcript_path=str(self.home / 'missing.jsonl')), {})
+        self.assertEqual(self.stop_standing(session), {})  # no transcript path in the payload
+
     def test_stop_reads_only_the_end_of_a_long_transcript(self):
         Path(self.run_it('path').stdout.strip()).write_text('goal\n')
         t = self.home / 'long.jsonl'
