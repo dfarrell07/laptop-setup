@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """agent-start (docs/agent-start.md): the rendered script against stub harnesses on its own tmux socket (refusals,
-the session's environment, prompt delivery, naming, worktrees and trust, the cap and its lock, tampered state,
+the session's environment, prompt delivery, naming, worktrees and trust, the run lock, tampered state,
 list/status/stop/reap, the Linux and macOS start paths), its smoke check, and the machine facts the common role writes.
 Real Ansible engine, tmux and git; no host changes."""
 from concurrent.futures import ThreadPoolExecutor
@@ -97,10 +97,8 @@ class AgentStartBase(unittest.TestCase):
         tasks = [{'name': f'render {dest}', 'ansible.builtin.template': {
             'src': str(ROOT / 'roles/claude/templates/agent-start.j2'), 'dest': str(cls.out / dest), 'mode': '0755'},
             'vars': {'claude_personal2_instance_enabled': True, 'codex_personal2_enabled': True,
-                     'antigravity_personal2_enabled': True, **extra}} for dest, extra in [('agent-start', {}), ('agent-start-cap2', {'agent_start_max_sessions': 2}),
-                                               ('agent-start-cap20', {'agent_start_max_sessions': 20}),
-                                               ('agent-start-slots', {'agent_start_max_sessions': 4, 'agent_start_swarm_slots': 1}),
-                                               ('agent-start-slots2', {'agent_start_max_sessions': 4, 'agent_start_swarm_slots': 2}),
+                     'antigravity_personal2_enabled': True, **extra}} for dest, extra in [
+                                               ('agent-start', {}),                                                ('agent-start-slots', {'agent_start_swarm_slots': 1}),
                                                ('agent-start-ask', {'agents_chrome_ask_first': True}),
                                                ('agent-start-junk', {'agents_chrome_ask_first': 'maybe'}),
                                                ('agent-start-p2off', {'claude_personal2_instance_enabled': False,
@@ -498,11 +496,11 @@ class AgentStartRefusals(AgentStartBase):
         self.assertEqual(set(re.findall(r'\b(?:claude|codex|agy)/(?:work|personal2?)\b', unknown)), listed)
         for pair in sorted(listed - {'claude/work', 'codex/work'}):  # the work pairs need a work machine
             result = self.start(*self.run_args(pair, 'personal', name='x' + pair.replace('/', '-')),
-                                script='agent-start-cap20')
+                                script='agent-start')
             self.assertEqual(result.returncode, 0, f'{pair}: {result.stdout}{result.stderr}')
         self.machine('work')
         for pair in ('claude/work', 'codex/work'):
-            result = self.start(*self.run_args(pair, name='x' + pair.replace('/', '-')), script='agent-start-cap20')
+            result = self.start(*self.run_args(pair, name='x' + pair.replace('/', '-')), script='agent-start')
             self.assertEqual(result.returncode, 0, f'{pair}: {result.stdout}{result.stderr}')
         self.assertEqual(len(self.sessions()), 8)
 
@@ -844,7 +842,7 @@ class AgentStartRefusals(AgentStartBase):
             mut = self.mutated(old, new, 'agent-start-mut2')
             result = self.start(*self.run_args(name=f'v{n}', extra=['--title', title]), script=mut)
             self.assertEqual(result.returncode, 0, title + result.stderr)
-            self.start('stop', f'claude-personal-my_proj-v{n}')  # the cap is 4 sessions
+            self.start('stop', f'claude-personal-my_proj-v{n}')
         # the name of a running session: with the slug rule removed, only this guard keeps it from being a title
         mut = self.mutated('and not re.match(r"(claude|codex|agy)-", t, re.I)', 'and True', 'agent-start-mut3')
         result = self.start(*self.run_args(name='t6', extra=['--title', S]), script=mut)
@@ -932,28 +930,23 @@ class AgentStartRefusals(AgentStartBase):
         result = self.start(*self.run_args())
         self.assertIn('was started before and not stopped', result.stderr)
 
-    def test_the_session_cap_is_enforced(self):
-        for n in ('a', 'b'):
-            self.assertEqual(self.start(*self.run_args(name=n), script='agent-start-cap2').returncode, 0)
-        result = self.start(*self.run_args(name='c'), script='agent-start-cap2')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('2 sessions run already', result.stderr)
-        # the caller's tmux and state variables cannot move the socket, and so the count, elsewhere
-        other = Path(tempfile.mkdtemp(dir='/tmp'))
-        self.addCleanup(shutil.rmtree, other, True)
-        result = self.start(*self.run_args(name='d'), script='agent-start-cap2', TMUX_TMPDIR=str(other),
-                            XDG_STATE_HOME=str(other))
-        self.assertIn('2 sessions run already', result.stderr)
+    def test_there_is_no_session_count_and_no_load_check(self):
+        for n in ('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'):
+            self.assertEqual(self.start(*self.run_args(name=n)).returncode, 0, n)
+        self.assertEqual(len(self.sessions()), 8)
+        source = (ROOT / 'roles/claude/templates/agent-start.j2').read_text()
+        for gone in ('machine_busy', 'loadavg', 'MemAvailable', 'MAX_LOAD', 'MIN_FREE_PCT', 'agent_start_max_sessions }}'):
+            self.assertNotIn(gone, source)
 
-    def test_parallel_runs_cannot_pass_the_cap_together(self):
-        procs = [subprocess.Popen(['/bin/bash', str(self.out / 'agent-start-cap2'), *self.run_args(name=f'p{i}')],
+    def test_parallel_runs_are_serialised_by_the_lock(self):
+        procs = [subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), *self.run_args(name=f'p{i}')],
                                   env=self.env(), cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   text=True) for i in range(6)]
         codes = [p.wait(timeout=60) for p in procs]
         for p in procs:
             p.communicate()
-        self.assertEqual(codes.count(0), 2, codes)
-        self.assertEqual(len(self.sessions()), 2)
+        self.assertEqual(codes, [0] * 6, codes)
+        self.assertEqual(len(self.sessions()), 6)
         self.assertFalse((self.state() / 'lock').exists())
         # the lock is released when a holder dies, and the tmux server does not keep it: the next run does not wait
         if shutil.which('flock'):  # util-linux; macOS has none, and its runs take the link lock instead
@@ -1713,7 +1706,7 @@ class AgentStartListStopReap(AgentStartBase):
         # the caller's default bridge session is no explicit request, and claude does message back
         result = self.start(*self.run_args('codex/personal', name='t2'))
         self.assertNotIn('--report-to', result.stderr)
-        self.start('stop', 'codex-personal-my_proj-t2')  # (the cap is 4 sessions)
+        self.start('stop', 'codex-personal-my_proj-t2')
         # agent-manager always passes --report-to, empty when it has no one to message: nothing is dropped then
         result = self.start(*self.run_args('codex/personal', name='t5', extra=['--report-to', '']))
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1867,7 +1860,7 @@ class AgentStartLinkLock(AgentStartBase):
 
     def test_the_link_lock_elsewhere_breaks_only_stale_locks(self):
         # macOS has no flock: a symbolic link names the holder. Several waiters break a dead holder's lock at once, with
-        # slow checks and deletes widening the races, and still at most the cap starts.
+        # slow checks and deletes widening the races, and the lock serialises them.
         (self.bin / 'uname').write_text('#!/bin/sh\necho Darwin\n')
         ps = shutil.which('ps')
         (self.bin / 'ps').write_text(f'#!/bin/bash\nsleep 0.3\nexec {ps} "$@"\n')
@@ -1889,11 +1882,11 @@ class AgentStartLinkLock(AgentStartBase):
                 shutil.rmtree(d)
             self.state().mkdir(parents=True, exist_ok=True)
             lock.symlink_to(str(dead.pid))
-            procs = [subprocess.Popen(['/bin/bash', str(self.out / 'agent-start-cap2'), *self.run_args(name=f'r{i}')],
+            procs = [subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), *self.run_args(name=f'r{i}')],
                                       env=self.env(), cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                       text=True) for i in range(8)]
             outs = [p.communicate(timeout=60) for p in procs]
-            self.assertEqual(len(self.sessions()), 2, (round, outs))
+            self.assertEqual(len(self.sessions()), 8, (round, outs))
             self.assertFalse(lock.is_symlink() or lock.exists(), round)
             self.assertEqual([p.name for p in self.state().glob('lock.*')], [])
         # a lock naming no pid (a crash while it was made, or an older version's directory) is stale after a moment
@@ -2179,7 +2172,7 @@ class AgentStartSwarm(AgentStartBase):
             mode = 'plan' if '--mode' in extra else 'auto'
             resolved = 'personal' if group == 'auto' else group
             self.assertEqual(result.stdout, f'ok pair=claude/personal group={resolved} mode={mode} trust=untrusted '
-                             'unchecked=cap,lock,name,worktree\n')
+                             'unchecked=lock,name,worktree\n')
             self.assertEqual(result.stderr, '')
         # nothing was made anywhere: no state directory or lock, no worktree, no temp file, no tmux server, no harness
         self.assertFalse(self.state().exists())
@@ -2214,13 +2207,13 @@ class AgentStartSwarm(AgentStartBase):
         out = self.check_run(*self.run_args(group='auto')).stdout
         self.assertIn('group=personal mode=auto ', out)
         self.assertIn(' guessed=1 ', out)
-        # a full cap, a name in use: none of it is seen, and the line says so
+        # a name in use: none of it is seen, and the line says so
         for n in ('a', 'b'):
-            self.assertEqual(self.start(*self.run_args(name=n), script='agent-start-cap2').returncode, 0)
-        out = self.check_run(*self.run_args(name='a'), script='agent-start-cap2')
+            self.assertEqual(self.start(*self.run_args(name=n)).returncode, 0)
+        out = self.check_run(*self.run_args(name='a'))
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertTrue(out.stdout.startswith('ok pair=claude/personal '), out.stdout)
-        self.assertTrue(out.stdout.endswith('unchecked=cap,lock,name,worktree\n'), out.stdout)
+        self.assertTrue(out.stdout.endswith('unchecked=lock,name,worktree\n'), out.stdout)
 
     def test_check_refuses_what_run_refuses_with_the_same_words_and_code(self):
         self.machine('personal')
@@ -2369,7 +2362,7 @@ class AgentStartSwarm(AgentStartBase):
             result = self.check_run(*self.run_args(group='auto'), TMPDIR=str(tmpdir))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, 'ok pair=claude/personal group=personal mode=auto trust=unknown '
-                                            'unchecked=cap,lock,name,worktree\n')
+                                            'unchecked=lock,name,worktree\n')
             self.assertEqual(result.stderr, '')
         # delegate is still asked: its refusal is a refusal, without its reason
         self.delegate_says('echo "error: nothing" >&2; exit 1')
@@ -2467,7 +2460,7 @@ class AgentStartSwarm(AgentStartBase):
         self.assertIn('run needs --pair', self.start('run').stderr)
         self.assertFalse(self.state().exists())
         usage = self.start('--help').stdout
-        for text in ('agent-start check (the same arguments as run)','[--via swarm]', 'kept-worktree: PATH', '4 the session cap (or, with swarm slots',
+        for text in ('agent-start check (the same arguments as run)','[--via swarm]', 'kept-worktree: PATH', '4 the swarm pool is full',
                      '5 the run lock stayed taken', 'AGENT_START_LOCK_WAIT'):
             self.assertIn(text, usage)
 
@@ -2552,17 +2545,11 @@ class AgentStartSwarm(AgentStartBase):
 
     # --- exit codes ---
 
-    def test_a_full_cap_exits_4_and_a_lock_that_stays_taken_exits_5(self):
+    def test_a_lock_that_stays_taken_exits_5_and_a_name_in_use_exits_1(self):
         for n in ('a', 'b'):
-            self.assertEqual(self.start(*self.run_args(name=n), script='agent-start-cap2').returncode, 0)
-        result = self.start(*self.run_args(name='c'), script='agent-start-cap2')
-        self.assertEqual(result.returncode, 4, result.stderr)
-        self.assertIn('2 sessions run already', result.stderr)
-        self.assertIn('agent-start stop S frees a slot', result.stderr)  # reap leaves a swarm session: stop is the way
-        self.assertEqual(self.start(*self.run_args(name='c', extra=['--via', 'swarm']),
-                                    script='agent-start-cap2').returncode, 4)
-        # a refusal that is not the cap keeps 1, and a usage error 2
-        self.assertEqual(self.start(*self.run_args(name='a'), script='agent-start-cap2').returncode, 1)
+            self.assertEqual(self.start(*self.run_args(name=n)).returncode, 0)
+        # a refusal keeps 1, and a usage error 2
+        self.assertEqual(self.start(*self.run_args(name='a')).returncode, 1)
         self.assertEqual(self.start(*self.run_args(name='c', dir=self.work / 'missing')).returncode, 1)
         self.assertEqual(self.start(*self.run_args(name='x y')).returncode, 2)
         for n in ('a', 'b'):
@@ -2678,106 +2665,69 @@ class AgentStartSwarm(AgentStartBase):
 
 
 class AgentStartSwarmPools(AgentStartBase):
-    """agent_start_swarm_slots: a pool of its own for via=swarm sessions, carved out of agent_start_max_sessions."""
+    """agent_start_swarm_slots: the most via=swarm sessions at once; no other session is counted against it."""
 
     @classmethod
     def setUpClass(cls):  # run-tests.py keeps a class with its own setUpClass in one process
         super().setUpClass()
 
-    SLOTS = 'agent-start-slots'  # max 4, one swarm slot: swarm sessions 1, every other session 3
+    SLOTS = 'agent-start-slots'  # one swarm slot
 
     def run_in(self, name, swarm=False, **kw):
         return self.start(*self.run_args(name=name, extra=['--via', 'swarm'] if swarm else (), **kw), script=self.SLOTS)
 
-    def test_swarm_sessions_count_against_the_swarm_pool_only_and_the_rest_against_the_rest(self):
+    def test_swarm_sessions_are_limited_by_the_slots_and_other_sessions_are_not_counted(self):
         self.assertEqual(self.run_in('f1', swarm=True).returncode, 0)
-        # the swarm pool (1 slot) is full: exit 4, and the message names the pool
+        # the swarm's slot (1) is full: exit 4, and the message names the setting
         result = self.run_in('f2', swarm=True)
         self.assertEqual(result.returncode, 4, result.stderr)
         self.assertIn('the swarm pool is full', result.stderr)
         self.assertIn('agent_start_swarm_slots: 1', result.stderr)
-        # a swarm session takes nothing from the other pool: three others still start (3 = 4 - 1)
-        for n in ('a', 'b', 'c'):
+        # a swarm session takes nothing from the others: any number of them still start
+        for n in ('a', 'b', 'c', 'd', 'e'):
             self.assertEqual(self.run_in(n).returncode, 0, n)
-        self.assertEqual(len(self.sessions()), 4)  # the machine's whole cap is in use
-        result = self.run_in('d')
-        self.assertEqual(result.returncode, 4, result.stderr)
-        self.assertIn('the non-swarm pool is full', result.stderr)
-        self.assertIn('3 sessions run already outside the swarm', result.stderr)
-        self.assertIn("besides the swarm's 1 slots", result.stderr)
-        self.assertNotIn('the swarm pool is full', result.stderr)
-        # freeing one other session frees a slot of the other pool only
-        self.start('stop', 'claude-personal-my_proj-a')
+        self.assertEqual(len(self.sessions()), 6)
         self.assertEqual(self.run_in('f2', swarm=True).returncode, 4)
-        self.assertEqual(self.run_in('d').returncode, 0)
-        # and the swarm's own stop frees the swarm's
+        # the swarm's own stop frees its slot
         self.start('stop', 'claude-personal-my_proj-f1')
-        self.assertEqual(self.run_in('d2').returncode, 4)  # the others are full again
         self.assertEqual(self.run_in('f2', swarm=True).returncode, 0)
 
-    def test_raised_slots_never_take_the_machine_past_its_cap(self):
-        # started under one slot: three others and the one swarm session fill the cap of 4
-        for n in ('a', 'b', 'c'):
-            self.assertEqual(self.run_in(n).returncode, 0, n)
-        self.assertEqual(self.run_in('f1', swarm=True).returncode, 0)
-        # the slots are raised to 2 (the swarm pool has room, 1 of 2) but the machine's 4 sessions are the cap
-        result = self.start(*self.run_args(name='f2', extra=['--via', 'swarm']), script='agent-start-slots2')
-        self.assertEqual(result.returncode, 4, result.stderr)
-        self.assertIn("the machine's cap is full", result.stderr)
-        self.assertIn('4 sessions run already (agent_start_max_sessions 4)', result.stderr)
-        self.assertNotIn('the swarm pool is full', result.stderr)
-        self.assertEqual(len(self.sessions()), 4)
-        # one session ends: the swarm's second slot is usable
-        self.start('stop', 'claude-personal-my_proj-a')
-        result = self.start(*self.run_args(name='f2', extra=['--via', 'swarm']), script='agent-start-slots2')
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_a_via_swarm_line_without_its_digest_does_not_move_a_session_into_the_swarm_pool(self):
+    def test_a_via_swarm_line_without_its_digest_does_not_count_as_a_swarm_session(self):
         self.assertEqual(self.run_in('a').returncode, 0)
         meta = self.state() / 'claude-personal-my_proj-a/meta'
         meta.write_text(meta.read_text() + 'via=swarm\n')  # hand-edited: the state no longer verifies
-        # still counted as an ordinary session, so the swarm pool is free and two more others fit, not three
+        # still an ordinary session, so the swarm's one slot is free
         self.assertEqual(self.run_in('f1', swarm=True).returncode, 0)
-        self.assertEqual(self.run_in('b').returncode, 0)
-        self.assertEqual(self.run_in('c').returncode, 0)
-        self.assertEqual(self.run_in('d').returncode, 4)
+        self.assertEqual(self.run_in('f2', swarm=True).returncode, 4)
 
-    def test_without_swarm_slots_a_swarm_session_counts_as_any_and_the_message_is_the_old_one(self):
-        for n in ('a', 'b'):
-            self.assertEqual(self.start(*self.run_args(name=n, extra=['--via', 'swarm']),
-                                        script='agent-start-cap2').returncode, 0)
-        result = self.start(*self.run_args(name='c'), script='agent-start-cap2')
-        self.assertEqual(result.returncode, 4, result.stderr)
-        self.assertIn('2 sessions run already, the most this machine allows (agent_start_max_sessions)', result.stderr)
-        self.assertNotIn('pool', result.stderr)
-
-    def test_check_does_not_see_the_pools_and_says_so(self):
-        self.assertEqual(self.run_in('f1', swarm=True).returncode, 0)
+    def test_without_swarm_slots_swarm_sessions_have_no_limit_of_their_own(self):
         for n in ('a', 'b', 'c'):
-            self.assertEqual(self.run_in(n).returncode, 0)
-        for extra in ((), ('--via', 'swarm')):
+            self.assertEqual(self.start(*self.run_args(name=n, extra=['--via', 'swarm'])).returncode, 0, n)
+        self.assertEqual(len(self.sessions()), 3)
+
+    def test_check_does_not_see_the_pool_and_says_so(self):
+        self.assertEqual(self.run_in('f1', swarm=True).returncode, 0)
+        for extra, token in (((), 'unchecked=lock,name,worktree'), (('--via', 'swarm'), 'unchecked=swarm,lock,name,worktree')):
             result = self.start('check', *self.run_args(name='z', extra=extra)[1:], script=self.SLOTS)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('unchecked=cap,lock,name,worktree', result.stdout)
+            self.assertTrue(result.stdout.endswith(token + '\n'), result.stdout)
 
-    def test_the_slots_must_leave_room_for_other_sessions(self):
+    def test_the_slot_setting_must_be_a_sane_number(self):
         tasks = yaml.safe_load((ROOT / 'roles/claude/tasks/agent_start.yml').read_text())
-        wanted = [t for t in tasks if t['name'] in ('Assert agent_start_max_sessions is a small positive number',
-                                                    'Assert agent_start_swarm_slots leaves room for other sessions')]
-        self.assertEqual(len(wanted), 2)
-        good = [(4, 0), (4, 3), ('4', '1')]
-        bad = [(4, 4), (4, 5), (1, 1), (4, -1), (4, 'x'), (4, '1.5')]
+        wanted = [t for t in tasks if t['name'] == 'Assert agent_start_swarm_slots is a whole number']
+        self.assertEqual(len(wanted), 1)
+        good = [0, 1, '1', 32]
+        bad = [-1, 'x', '1.5', 33]
         with ThreadPoolExecutor(max_workers=8) as pool:
-            results = list(pool.map(lambda c: play(self.out, wanted, {'agent_start_max_sessions': c[0],
-                                                                      'agent_start_swarm_slots': c[1]}), good + bad))
+            results = list(pool.map(lambda c: play(self.out, wanted, {'agent_start_swarm_slots': c}), good + bad))
         for case, result in zip(good + bad, results):
             if case in good:
                 self.assertEqual(result.returncode, 0, (case, result.stdout[-1500:]))
             else:
                 self.assertNotEqual(result.returncode, 0, case)
-                self.assertIn('agent_start_swarm_slots must be a whole number', result.stdout, case)
-        self.assertEqual(yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())['agent_start_swarm_slots'],
-                         '{{ agent_start_fleet_slots | default(0) }}')  # 0 unless the old name is set
+        defaults = yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())
+        self.assertNotIn('agent_start_max_sessions', defaults)
+        self.assertEqual(defaults['agent_start_swarm_slots'], '{{ agent_start_fleet_slots | default(0) }}')  # 0 unless the old name is set
 
 
 class AgentStartAddDirAndSettings(AgentStartBase):

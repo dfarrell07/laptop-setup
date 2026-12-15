@@ -16,8 +16,7 @@ CODEX_PERSONAL2={{ codex_personal2_config_dir | quote }}
 P2_CLAUDE_ON={{ 1 if claude_personal2_instance_enabled | bool else 0 }}
 P2_CODEX_ON={{ 1 if codex_personal2_enabled | bool else 0 }}
 P2_AGY_ON={{ 1 if antigravity_personal2_enabled | bool else 0 }}
-MAX={{ agent_start_max_sessions | int }}
-# Slots carved out of MAX for sessions started with --via swarm (0: no separate pool)
+# Sessions started with --via swarm are limited to this many at once (0: no limit of their own)
 SWARM_SLOTS={{ agent_start_swarm_slots | int }}
 # 0 where the agents Chrome profile may be used without asking (chrome-agents --policy); anything unclear asks first
 CHROME_ASK_FIRST={{ 0 if agents_chrome_ask_first | string | lower in ['false', 'no', '0'] else 1 }}
@@ -35,7 +34,7 @@ AGY_HOME2=$HOME/.gemini-per2 # gper2's home (personal machines)
 TRUST=$HOME/.local/libexec/agent-start/agent-trust.py
 MACHINE=$HOME/.local/share/laptop-setup/machine.json
 RUNS=$HOME/.cache/delegate/runs # delegate's run directories: a delegated child works in one
-# Fixed paths: neither XDG_STATE_HOME nor TMUX_TMPDIR can move the sessions, the cap or the socket elsewhere
+# Fixed paths: neither XDG_STATE_HOME nor TMUX_TMPDIR can move the sessions or the socket elsewhere
 STATE=$HOME/.local/state/agent-start
 SOCK=$STATE/tmux.sock
 LOCK=$STATE/lock
@@ -147,7 +146,7 @@ run      start the harness in detached tmux in D with the prompt file's text as 
          messages --report-to (default: the caller's $CLAUDE_CODE_BRIDGE_SESSION_ID) when done.
 check    run's validation with no side effects (no state, worktree, lock, trust or tmux): prints one line,
          ok pair=P group=G mode=M trust=T [add_trust=T] unchecked=..., and exits 0, or refuses with run's own message and exit code
-         (it cannot see the cap, the lock, a name or title in use or a worktree-only refusal: unchecked)
+         (it cannot see the lock, a name or title in use or a worktree-only refusal: unchecked)
 list     every session, one line each:
            SESSION  its name S (<pair>-<dir>-<name>), what status, attach and stop take
            STATE    running (its tmux pane is alive), exited:N (the harness exited with code N; 0 is a normal
@@ -171,7 +170,7 @@ reap     stop sessions that ended, wrote a result and then idled 10 minutes, or 
          stop and why ("would reap S (...)"), stop nothing. Worktrees whose session is gone are removed or kept too.
          Sessions started with --via swarm are never reaped
 Exit codes: 0 done, 1 refused or failed, 2 bad usage or a guardrail, 3 the harness is logged out or out of quota,
-4 the session cap (or, with swarm slots, the full pool's) is full, 5 the run lock stayed taken (AGENT_START_LOCK_WAIT seconds, at least 3, default 300)
+4 the swarm pool is full (agent_start_swarm_slots), 5 the run lock stayed taken (AGENT_START_LOCK_WAIT seconds, at least 3, default 300)
 EOF
 }
 
@@ -883,7 +882,7 @@ forget_trust() {
 	)
 }
 
-# One run at a time from counting sessions to creating one, so parallel runs cannot pass the cap together. Linux: flock
+# One run at a time from counting sessions to creating one, so parallel runs cannot pass the swarm pool's count together. Linux: flock
 # on a file, which the kernel releases when its holder dies. Elsewhere: a symbolic link naming the holder's pid, which
 # ln -s makes atomically. A lock whose holder is gone, or that names no pid (a crash while it was made, an older
 # version's directory) and stays so for 2 s, is broken by one waiter at a time (lock.break), and only if it still names
@@ -1115,12 +1114,13 @@ EOF6
 	ADD_TRUST_STATE=$state
 }
 
-# check's one line, after run's validation passed ($1 the pair, $2 the resolved group, $3 the resolved --dir). Not seen: the cap, the lock, a name in use, and
+# check's one line, after run's validation passed ($1 the pair, $2 the resolved group, $3 the resolved --dir). Not seen: the swarm pool (--via swarm with slots), the lock, a name in use, and
 # the refusals only a new worktree shows (a guessed group read again there, folder trust with nobody at a terminal).
 # trust= is --dir's; add_trust= (only with --add-dir on a claude pair) is the extra folders': trusted, untrusted or unknown
 check_report() {
-	printf 'ok pair=%s group=%s mode=%s trust=%s%s%s unchecked=cap,lock,name,worktree\n' "$1" "$2" "$MODE" \
-		"$(trust_state "$3")" "${ADD_TRUST_STATE:+ add_trust=$ADD_TRUST_STATE}" "${GUESSED:+ guessed=1}"
+	printf 'ok pair=%s group=%s mode=%s trust=%s%s%s unchecked=%slock,name,worktree\n' "$1" "$2" "$MODE" \
+		"$(trust_state "$3")" "${ADD_TRUST_STATE:+ add_trust=$ADD_TRUST_STATE}" "${GUESSED:+ guessed=1}" \
+		"$([ "$SWARM_SLOTS" -gt 0 ] && [ "$VIA" = swarm ] && printf 'swarm,')"
 }
 
 run() {
@@ -1256,22 +1256,11 @@ EOF4
 	alive "$SESSION" && die "refused: session $SESSION is running (agent-start stop $SESSION, or another --name)"
 	[ ! -e "$sdir" ] || die "refused: $SESSION was started before and not stopped (agent-start stop $SESSION)"
 	[ -z "$have_title" ] || ! title_taken "$title" || die "refused: --title $title is already the title or name of a running session (agent-start list); use another"
-	n=$(printf '%s' "$LIVE" | grep -c .)
-	if [ "$SWARM_SLOTS" -gt 0 ]; then
-		# two pools: the swarm's own slots (agent_start_swarm_slots) take only via=swarm sessions, the rest of the cap
-		# (agent_start_max_sessions minus the slots) every other session, so neither starves the other
+	# No session count and no load check (agent_start_max_sessions is gone): only the swarm keeps a count of its own
+	if [ "$SWARM_SLOTS" -gt 0 ] && [ "$VIA" = swarm ]; then
 		local nf=0 s
 		for s in $LIVE; do ! swarm_owned "$s" || nf=$((nf + 1)); done
-		if [ "$VIA" = swarm ]; then
-			[ "$nf" -lt "$SWARM_SLOTS" ] || die "refused: the swarm pool is full: $nf swarm sessions run already, the most it allows (agent_start_swarm_slots: $SWARM_SLOTS); agent-start stop one of them (reap leaves via=swarm sessions)" 4
-			# the pools share one cap: slots raised while the other pool was full must not take the machine past it
-			[ "$n" -lt "$MAX" ] || die "refused: the machine's cap is full: $n sessions run already (agent_start_max_sessions $MAX), so the swarm pool's free slot ($nf of $SWARM_SLOTS used) cannot be used until another session ends; agent-start reap or stop one" 4
-		else
-			n=$((n - nf))
-			[ "$n" -lt $((MAX - SWARM_SLOTS)) ] || die "refused: the non-swarm pool is full: $n sessions run already outside the swarm, the most this machine allows besides the swarm's $SWARM_SLOTS slots (agent_start_max_sessions $MAX minus agent_start_swarm_slots); agent-start reap or stop one" 4
-		fi
-	else
-		[ "$n" -lt "$MAX" ] || die "refused: $n sessions run already, the most this machine allows (agent_start_max_sessions); agent-start reap or stop one (reap leaves via=swarm sessions: agent-start stop S frees a slot)" 4
+		[ "$nf" -lt "$SWARM_SLOTS" ] || die "refused: the swarm pool is full: $nf swarm sessions run already, the most it allows (agent_start_swarm_slots: $SWARM_SLOTS); agent-start stop one of them (reap leaves via=swarm sessions)" 4
 	fi
 
 	if [ -n "$wt" ] && top_prefix=$(git -C "$dir" rev-parse --show-toplevel --show-prefix 2>/dev/null) &&
