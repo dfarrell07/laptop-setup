@@ -170,7 +170,7 @@ def git(env, args, cwd=None, timeout=GIT_TIMEOUT, check=True, want_out=False, lo
     command reads our own mirror folder, so the file transport is allowed for it (and for every command in tests)."""
     allowed = 'always' if (env.allow_file or local) else 'never'
     argv = ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
-            '-c', 'protocol.file.allow=' + allowed, '-c', 'submodule.recurse=false', '-c', 'core.fsmonitor=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false',
+            '-c', 'protocol.file.allow=' + allowed, '-c', 'submodule.recurse=false', '-c', 'core.fsmonitor=false', '-c', 'core.symlinks=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false',
             '-c', 'uploadpack.packObjectsHook=', '-c', 'advice.detachedHead=false'] + list(args)
     environment = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': env.scratch_home or tempfile.gettempdir(),
                    'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_TERMINAL_PROMPT': '0',
@@ -659,6 +659,7 @@ MAX_TREE_FILES = 100000
 MAX_UNPACKED = 2 * 1024 * 1024 * 1024
 DOWNLOAD_SECONDS = 600
 MAX_NOTES = 40
+MAX_TREE_ENTRIES = 400000  # entries inspected per tarball, whatever is kept
 
 THREADS_QUERY = ('query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){'
                  'reviewThreads(first:100){nodes{isResolved isOutdated path line comments(first:20){nodes{'
@@ -730,7 +731,11 @@ class Snap(object):
                     'window_hours': self.window_hours, 'repos': sorted(set(self.repos)), 'truncated': self.truncated,
                     'errors': self.errors}
         manifest.update(extra or {})
-        self.put_json('manifest.json', manifest)
+        # the manifest is small (errors and notes are capped) and always written, so a full snapshot still lists what it lacks
+        data = (json.dumps(manifest, indent=1, sort_keys=True) + '\n').encode('utf-8')
+        os.makedirs(self.root, mode=0o700, exist_ok=True)
+        write_file(os.path.join(self.root, 'manifest.json'), data)
+        self.bytes += len(data)
 
 
 # ---- pull requests ---------------------------------------------------------------------------------------------------------
@@ -773,6 +778,8 @@ def fetch_threads(env, repo, number):
         raise FetchError('GraphQL gave no review threads')
     out = []
     for node in nodes if isinstance(nodes, list) else []:
+        if not isinstance(node, dict):
+            continue
         comments = ((node or {}).get('comments') or {}).get('nodes') or []
         out.append({'resolved': bool(node.get('isResolved')), 'outdated': bool(node.get('isOutdated')),
                     'path': node.get('path'), 'line': node.get('line'),
@@ -801,6 +808,9 @@ def write_pr(snap, repo, dirname, pull, with_commits=False, light=False):
             reviews = [{'user': (r.get('user') or {}).get('login'), 'state': r.get('state'), 'commit_id': r.get('commit_id'),
                         'submitted_at': r.get('submitted_at'), 'body': cut(r.get('body'), REVIEW_CAP)}
                        for r in got if isinstance(r, dict)]
+            while reviews and len(json.dumps(reviews, indent=1, sort_keys=True)) > MAX_PR_JSON:
+                reviews.pop(0)
+                snap.note(what + ' reviews', 'over the 400 KB file cap: the oldest were left out')
             snap.put_json(base + 'reviews.json', reviews)
             reviews_raw = got
         else:
@@ -818,14 +828,23 @@ def write_pr(snap, repo, dirname, pull, with_commits=False, light=False):
             files = [{'filename': f.get('filename'), 'status': f.get('status'), 'additions': f.get('additions'),
                       'deletions': f.get('deletions')} for f in got if isinstance(f, dict)][:MAX_PR_FILES]
         threads = snap.step(what + ' threads', fetch_threads, env, repo, number)
-        comments = snap.step(what + ' comments', api_pages, env, '/repos/%s/issues/%d/comments' % (repo, number), 50)
+        comments = snap.step(what + ' comments', api_pages, env, '/repos/%s/issues/%d/comments' % (repo, number), 500)
         if threads is not None or comments is not None:
             issue = [{'author': (c.get('user') or {}).get('login'), 'created_at': c.get('created_at'),
                       'body': cut(c.get('body'), REVIEW_CAP)} for c in comments or [] if isinstance(c, dict)]
+            if len(issue) > 50:
+                snap.note(what + ' comments', 'only the last 50 issue comments are kept')
+                issue = issue[-50:]
             threads = threads or []
-            while threads and len(json.dumps({'review_threads': threads, 'issue_comments': issue})) > MAX_PR_JSON:
-                threads.pop()
-                snap.note(what + ' threads', 'over the 400 KB file cap')
+            # the size is measured the way the file is written; the last threads and the oldest comments go first
+            while (threads or issue) and len(json.dumps({'review_threads': threads, 'issue_comments': issue},
+                                                         indent=1, sort_keys=True)) > MAX_PR_JSON:
+                if threads:
+                    threads.pop()
+                else:
+                    issue.pop(0)
+                if not any(n['what'] == what + ' threads' for n in snap.truncated):
+                    snap.note(what + ' threads', 'over the 400 KB file cap: later threads and older comments were left out')
             snap.put_json(base + 'threads.json', {'review_threads': threads, 'issue_comments': issue})
     else:
         reviews_raw = []
@@ -842,6 +861,7 @@ def write_pr(snap, repo, dirname, pull, with_commits=False, light=False):
     snap.put_json(base + 'meta.json', meta)
     runs = snap.step(what + ' check runs', get_data, env, '/repos/%s/commits/%s/check-runs?per_page=100' % (repo, head_sha))
     status = snap.step(what + ' statuses', get_data, env, '/repos/%s/commits/%s/status' % (repo, head_sha))
+    runs, status = (x if isinstance(x, dict) else None for x in (runs, status))
     if runs is not None or status is not None:
         snap.put_json(base + 'checks.json', {
             'check_runs': [{'name': r.get('name'), 'status': r.get('status'), 'conclusion': r.get('conclusion'),
@@ -906,12 +926,14 @@ def extract_tree(snap, tmp, dest_rel, what):
     never a link, device or file over 2 MB (8 MB for catalog bundles) or one with a NUL byte in its first 8 KB."""
     dest = os.path.join(snap.root, dest_rel)
     make_dir(dest)
-    seen = count = skipped = 0
+    seen = count = skipped = entries = 0
     try:
         with tarfile.open(fileobj=tmp, mode='r:gz') as tar:
             for member in tar:
+                tar.members = []  # tarfile would keep every member's metadata in memory otherwise
+                entries += 1
                 seen += max(member.size, 0)
-                if seen > MAX_UNPACKED or count >= MAX_TREE_FILES:
+                if seen > MAX_UNPACKED or count >= MAX_TREE_FILES or entries > MAX_TREE_ENTRIES:
                     snap.note(what, 'over the unpacked size or file count cap')
                     break
                 if not member.isreg():
@@ -997,6 +1019,8 @@ def fetch_subm_open_prs(env, params, state_dir, snap_root, task):
     if not listed:
         raise FetchError('no repository could be listed')
     if not found:
+        if listed < len(SUBM_OPEN_REPOS):
+            raise FetchError('some repositories could not be listed, so "no change" is not known')
         return Result(note='no open pull request changed in the last 24 hours')
     found = order_prs(found)
     for name, pull in found[25:]:
@@ -1157,6 +1181,8 @@ def fetch_subm_fbc_addon(env, params, state_dir, snap_root, task):
     if not listed:
         raise FetchError('no repository could be listed')
     if trigger == 'pr-changed' and not any(v[1] for v in found.values()):
+        if listed < len(found):
+            raise FetchError('a repository could not be listed, so "no change" is not known')
         return Result(note='no fbc or addon pull request changed in the last 48 hours')
     make_dir(item)
     snap.repos += [FBC_REPO, ADDON_REPO, RELEASES_REPO]

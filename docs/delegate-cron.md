@@ -252,7 +252,12 @@ How it behaves:
   the catalog, and `delegate-cron check` warns while a prefetch task has none (unauthenticated calls hit the rate limit fast). It
   is sent only to `api.github.com` as a header, never put in a child process's argument or environment, never logged or stored in
   state. A token file that is a link or open to group or others is refused. The fetchers read only; they run nothing from the
-  fetched data.
+  fetched data. To make one: GitHub → Settings → Developer settings → Fine-grained personal access tokens → Generate new token,
+  resource owner your own account, repository access "Public repositories (read-only)", no other permission, an expiry you can
+  keep up with. Run `delegate-cron token-set`, paste it at the prompt, then `delegate-cron token-check`. Without a token the
+  Submariner fetchers (about 250 calls for the daily one) hit the 60-an-hour limit and the task shows `waiting` each tick.
+- **Time:** a fetch runs inside one tick and is not cut short; a slow GitHub can hold the tick lock for minutes, and the next ticks
+  skip while it does.
 - **The module** `delegate-cron-prefetch.py` sits next to the script (mode 0700, owned by you, not group- or world-writable, or it
   is not loaded) and is loaded only when a task asks for a prefetch. `validate` refuses a task whose `prefetch` is not valid.
   State and queue entries are re-checked on every tick: a snapshot path, item name or commit step outside what this script

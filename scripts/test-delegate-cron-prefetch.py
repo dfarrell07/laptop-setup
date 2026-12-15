@@ -878,14 +878,16 @@ class PrefetchState(TickBase):
     def test_a_running_entry_with_a_bad_item_or_snapshot_is_dropped(self):
         ctx = self.env.dc.Ctx(self.env.settings)
         rundir = os.path.join(ctx.runs_root, 'r1')
-        base = {'id': 'prs', 'dir': rundir, 'started': 5, 'staged': None, 'timeout_min': 30, 'elastic': False, 'prompt': 'p'}
+        base = {'id': 'prs', 'dir': rundir, 'started': 5, 'staged': None, 'timeout_min': 30, 'elastic': False, 'prompt': 'p',
+                'token': 'abcd1234'}
         good = os.path.join(ctx.snap_dir, 'prs', '20261215T063000Z', 'pr7')
         (state, dropped), _ctx = self.clean({'running': [dict(base, item='pr7', snap=good, commit=[]),
                                                           dict(base, item='pr7', snap='/etc'),
                                                           dict(base, item='x y', snap=good),
-                                                          dict(base, id='elastic-x', elastic=True, item='pr7', snap=good)]})
+                                                          dict(base, id='elastic-x', elastic=True, item='pr7', snap=good),
+                                                          dict(base, item='pr7', snap=good, token='nope')]})
         self.assertEqual([r['item'] for r in state['running']], ['pr7'])
-        self.assertEqual(dropped, 3)
+        self.assertEqual(dropped, 4)
 
     def test_the_test_base_needs_the_marker_and_a_local_api(self):
         ctx = self.env.dc.Ctx(self.env.settings)
@@ -1126,6 +1128,28 @@ class SubmOpenPrs(SubmBase):
                                                                     'vendor/x.go': b'v', '.git/config': b'c'}))
         self.tarball('submariner-io/lighthouse', 'release-0.20', make_tar({'x.txt': b'lh\n'}))
 
+    def test_a_failed_listing_is_not_taken_for_nothing_to_do(self):
+        self.lists()
+        self.fake.fail['/repos/submariner-io/lighthouse/pulls'] = (503, {}, b'down')
+        with self.assertRaises(pf.FetchError):
+            self.run_f('subm-open-prs')
+
+    def test_the_last_fifty_issue_comments_are_kept_and_the_file_stays_under_its_cap(self):
+        self.standard()
+        comments = [{'user': {'login': 'c'}, 'created_at': ago(1), 'body': 'n%03d' % n + 'é' * 3000} for n in range(120)]
+        self.route('/repos/submariner-io/submariner/issues/1/comments', comments)
+        self.run_f('subm-open-prs')
+        kept = self.readj('daily', 'prs', 'submariner', '1', 'threads.json')['issue_comments']
+        self.assertTrue(kept)
+        self.assertTrue(kept[-1]['body'].startswith('n119'))
+        self.assertLessEqual(len(self.read('daily', 'prs', 'submariner', '1', 'threads.json').encode()), pf.MAX_PR_JSON)
+
+    def test_an_odd_reply_shape_is_recorded_and_the_rest_goes_on(self):
+        self.standard()
+        self.route('/repos/submariner-io/submariner/commits/%s/check-runs' % SHA1, ['not', 'a', 'dict'])
+        self.run_f('subm-open-prs')
+        self.assertTrue(self.exists('daily', 'prs', 'submariner', '1', 'meta.json'))
+
     def test_the_layout_selection_and_per_pr_files(self):
         self.standard()
         result = self.run_f('subm-open-prs')
@@ -1252,7 +1276,7 @@ class SubmOpenPrs(SubmBase):
         self.run_f('subm-open-prs')
         path = os.path.join(self.snap, 'daily', 'prs', 'submariner', '1', 'threads.json')
         self.assertLessEqual(os.path.getsize(path), 400 * 1024 + 2000)
-        self.assertTrue(any(n['reason'] == 'over the 400 KB file cap' for n in self.readj('daily', 'manifest.json')['truncated']))
+        self.assertTrue(any(n['reason'].startswith('over the 400 KB file cap') for n in self.readj('daily', 'manifest.json')['truncated']))
 
 
 class SubmTarballs(SubmBase):
@@ -1338,6 +1362,24 @@ class SubmTarballs(SubmBase):
             self.assertFalse(pf.fetch_tree(snap, 'o/r', ref, 't'), ref)
         self.assertEqual(len(snap.errors), 5)
         self.assertEqual(self.fake.seen, [])
+
+    def test_a_tarball_of_endless_skipped_entries_is_cut_off_and_noted(self):
+        files = {'vendor/f%d' % i: b'' for i in range(6)}
+        files['keep.txt'] = b'k'
+        with mock.patch.object(pf, 'MAX_TREE_ENTRIES', 4):
+            snap, ok = self.extract(make_tar(files))
+        self.assertTrue(ok)
+        self.assertEqual([n['reason'] for n in snap.truncated], ['over the unpacked size or file count cap'])
+        self.assertFalse(os.path.exists(os.path.join(self.snap, 't', 'keep.txt')))
+
+    def test_the_manifest_is_written_even_when_the_payload_filled_the_cap(self):
+        snap = self.snapobj()
+        with mock.patch.object(pf, 'MAX_SNAP', 1000):
+            self.assertTrue(snap.put('a.txt', b'x' * 990))
+            self.assertFalse(snap.put('b.txt', b'y' * 100))
+            snap.finish()
+        manifest = json.load(open(os.path.join(self.snap, 'manifest.json')))
+        self.assertEqual(manifest['truncated'][0]['what'], 'b.txt')
 
     def test_a_broken_tarball_is_a_recorded_error(self):
         snap, ok = self.extract(b'this is not a gzip file')
@@ -1483,6 +1525,12 @@ class SubmReleaseMgmtAndFbc(SubmBase):
         self.assertEqual([i.name for i in result.items], ['fbc-addon'])
         self.assertEqual(sorted(os.listdir(os.path.join(self.snap, 'fbc-addon', 'prs', 'addon'))), ['5'])
         self.assertIn('commits.json', os.listdir(os.path.join(self.snap, 'fbc-addon', 'prs', 'addon', '5')))
+
+    def test_a_failed_listing_is_not_taken_for_nothing_to_do(self):
+        self.fbc()
+        self.fake.fail['/repos/stolostron/submariner-addon/pulls'] = (503, {}, b'down')
+        with self.assertRaises(pf.FetchError):
+            self.run_f('subm-fbc-addon', {'trigger': 'pr-changed'})
 
     def test_at_most_ten_prs_per_repository(self):
         pulls = [full_pull(40 + n, '%040x' % (n + 1), updated=ago(hours=1 + n * 0.01)) for n in range(12)]
