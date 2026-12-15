@@ -159,6 +159,11 @@ class AgentWaitTests(unittest.TestCase):
         time.sleep(4)
         self.assertFalse(marker.exists())
 
+    def test_the_test_command_does_not_inherit_blocked_signals(self):
+        out = subprocess.run([sys.executable, '-I', str(SCRIPT), '--timeout', '4s', 'cmd', 'kill -TERM $$; sleep 1; exit 0'],
+                             capture_output=True, text=True, timeout=30)
+        self.assertNotIn('WAIT-DONE', out.stdout)
+
     def test_a_signal_ends_it_with_a_wait_line(self):
         p = subprocess.Popen([sys.executable, '-I', str(SCRIPT), '--timeout', '1h', 'cmd', 'false'], stdout=subprocess.PIPE,
                              text=True)
