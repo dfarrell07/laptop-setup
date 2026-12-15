@@ -19,6 +19,7 @@ _logins_expanded: >-
   {% set _ = entries.append(dict(name='claude-dir-' ~ (directory | basename | lower | regex_replace('[^a-z0-9]+', '-')
       | regex_replace('^-|-$', '')),
       title='Claude (' ~ (directory | basename) ~ ')', kind='claude', args=dict(config_dir=directory),
+      blocks='Claude sessions and delegate runs that use ' ~ directory,
       fix='CLAUDE_CONFIG_DIR=' ~ (directory | regex_replace('^~(?=/|$)', ansible_facts['user_dir']) | quote)
           ~ ' claude auth login', lasts='until revoked (refreshes itself)', refreshable=false)) %}
   {% endif %}
@@ -29,6 +30,7 @@ _logins_expanded: >-
   {% set _ = entries.append(dict(name='drive-sync-' ~ account, title='Drive sync (' ~ account ~ ')', kind='rclone',
       args=dict(config=drive_sync_config | default(ansible_facts['user_dir'] ~ '/.config/rclone/drive-sync.conf'),
                 remote='drive-' ~ account),
+      blocks='Drive sync for ' ~ account ~ ': files stop syncing',
       fix='drive-sync auth ' ~ (account | quote), lasts='until revoked (refreshes itself)', refreshable=false,
       when=dict(os=['Linux']))) %}
   {% endfor %}
@@ -67,6 +69,7 @@ _logins_catalog:
     kind: netbird
     args: {}
     fix: netbird-login  # netbird up, one at a time, retried when the browser callback misses (roles/dotfiles/files)
+    blocks: "Corporate DNS and routes: internal hosts, Jira and gitlab/Gerrit work over the VPN, and agents that reach them"
     lasts: IT's SSO session, about a week
     refreshable: false
     when: {os: [Linux], profile: [work], var: _logins_netbird_installed}
@@ -75,6 +78,7 @@ _logins_catalog:
     kind: tailscale
     args: {}
     fix: "tailscale up{{ ' --netfilter-mode=off' if ansible_facts['system'] == 'Linux' and _logins_netbird_installed else '' }}"
+    blocks: "Inbound SSH to this machine from the others, and the manager and peer sessions on other machines"
     lasts: node key 180 days; disable key expiry for this machine in the Tailscale admin console to never expire
     refreshable: false
   - name: gh
@@ -83,6 +87,7 @@ _logins_catalog:
     kind: gh
     args: {}
     fix: gh auth login --git-protocol https --web
+    blocks: "GitHub CLI: reviews, PR work, pr-land, delegate review runs that read PRs"
     lasts: until revoked
     refreshable: false
   - name: github-ssh
@@ -90,6 +95,7 @@ _logins_catalog:
     kind: github-ssh
     args: {}
     fix: "make -C {{ playbook_dir | quote }} github-ssh-keys"
+    blocks: "git pushes over SSH to GitHub orgs you do not own, and signed commits"
     lasts: until key removed; signing needs the security key PIN and touch
     refreshable: false
   - name: jira
@@ -98,6 +104,7 @@ _logins_catalog:
     args: {site: "{{ acli_site | default('') }}"}
     fix: "make -C {{ playbook_dir | quote }} acli-login"
     needs: YubiKey touch  # the acli play reads the token from the vault
+    blocks: "acli: Jira lookups and updates by agents and the jira skill"
     lasts: >-
       Atlassian API token: up to 1 year from creation (expiry shown on id.atlassian.com); rotate with make
       acli-token, then make acli-login
@@ -110,13 +117,26 @@ _logins_catalog:
     fix: >-
       CLAUDE_CONFIG_DIR={{ claude_default_config_dir | default(ansible_facts['user_dir'] ~ '/.claude')
       | regex_replace('^~(?=/|$)', ansible_facts['user_dir']) | quote }} claude auth login
+    blocks: "Claude sessions on the personal account on this machine, and delegate runs on claude:personal"
     lasts: until revoked (refreshes itself)
     refreshable: false
+  - name: claude-work
+    title: Claude work account
+    kind: claude
+    args: {config_dir: "{{ claude_work_config_dir | default(ansible_facts['user_dir'] ~ '/.claude-work') }}"}
+    fix: >-
+      CLAUDE_CONFIG_DIR={{ claude_work_config_dir | default(ansible_facts['user_dir'] ~ '/.claude-work')
+      | regex_replace('^~(?=/|$)', ansible_facts['user_dir']) | quote }} claude auth login
+    blocks: "Claude work sessions on this machine, and delegate runs on claude:work (reviews, panels, lapse prompts)"
+    lasts: until revoked (refreshes itself)
+    refreshable: false
+    when: {profile: [work]}
   - name: claude-default-keychain
     title: Claude default macOS Keychain login
     kind: claude
     args: {}
     fix: env -u CLAUDE_CONFIG_DIR claude auth login
+    blocks: "Claude sessions started without a config dir on this Mac"
     lasts: until revoked (refreshes itself)
     refreshable: false
     when: {os: [Darwin]}
@@ -127,6 +147,7 @@ _logins_catalog:
     fix: >-
       CLAUDE_CONFIG_DIR={{ claude_personal2_config_dir | default(ansible_facts['user_dir'] ~ '/.claude-per2')
       | regex_replace('^~(?=/|$)', ansible_facts['user_dir']) | quote }} claude auth login
+    blocks: "Claude sessions and delegate runs on the second personal account (personal2)"
     lasts: until revoked (refreshes itself)
     refreshable: false
     when: {var: _logins_personal2_enabled}
@@ -140,6 +161,7 @@ _logins_catalog:
       claude auth login &&
       {{ 'launchctl kickstart -k gui/$(id -u)/com.' ~ (dotfiles_github_user | default('')) ~ '.claude-getty-claude-manager'
          if ansible_facts['system'] == 'Darwin' else 'systemctl --user restart agent-getty@claude-manager.service' }}
+    blocks: "The machine manager session: it starts and nudges the other agent sessions"
     lasts: until revoked (refreshes itself)
     refreshable: false
     when: {var: _logins_manager_enabled}
@@ -150,6 +172,7 @@ _logins_catalog:
     fix: >-
       CODEX_HOME={{ codex_personal_config_dir | default(ansible_facts['user_dir'] ~ '/.codex-personal')
       | regex_replace('^~(?=/|$)', ansible_facts['user_dir']) | quote }} codex login
+    blocks: "Codex sessions and delegate codex runs on the personal account"
     lasts: provider-managed OAuth refresh; exact lifetime not exposed
     refreshable: false
     when: {var: _logins_codex_enabled}
@@ -160,6 +183,7 @@ _logins_catalog:
     fix: >-
       CODEX_HOME={{ codex_personal2_config_dir | default(ansible_facts['user_dir'] ~ '/.codex-personal2')
       | regex_replace('^~(?=/|$)', ansible_facts['user_dir']) | quote }} codex login
+    blocks: "Codex sessions and delegate runs on the second personal account (oper2)"
     lasts: provider-managed OAuth refresh; exact lifetime not exposed
     refreshable: false
     when: {profile: [personal], var: _logins_codex_personal2_enabled}
@@ -172,6 +196,7 @@ _logins_catalog:
     fix: >-
       env -u KUBECONFIG oc login --web --kubeconfig {{ (ansible_facts['user_dir'] ~ '/.kube/config') | quote }}
       {{ dotfiles_konflux_api_url | default('') | quote }}
+    blocks: "oc and Konflux pipeline work by agents and builds that need the cluster"
     lasts: about 24 hours (cluster OAuth policy); relogin each working day
     warn_days: 0.25
     refreshable: true
@@ -181,6 +206,7 @@ _logins_catalog:
     kind: oc
     args: "{{ _logins_ci_connection | combine({'kubeconfig_env': 'CI_KUBECONFIG'}) }}"
     fix: ci-login
+    blocks: "OpenShift CI (app.ci) queries and image pulls from the CI registries"
     lasts: about 30 days (app.ci OAuth token)
     refreshable: true
     when: {var: dotfiles_ci_registry_enabled}
@@ -204,6 +230,7 @@ _logins_catalog:
       if ansible_facts['system'] == 'Linux' and (containers_registry_login_enabled | default(true) | bool)
       and 'registry.redhat.io' in containers_registry_login_hosts
       else 'registry password' }}
+    blocks: "podman pulls and builds that use registry.redhat.io images"
     lasts: registry service-account token, until revoked
     refreshable: false
     when: {profile: [work]}
@@ -225,6 +252,7 @@ _logins_catalog:
       {{ 'YubiKey touch'
       if (containers_registry_login_enabled | default(true) | bool) and 'registry.redhat.io' in containers_registry_login_hosts
       else 'registry password' }}
+    blocks: "Rootful podman pulls and builds from registry.redhat.io in the podman machine"
     lasts: registry service-account token, until revoked
     refreshable: false
     when: {os: [Darwin], var: _logins_machine_registry_enabled}
@@ -233,6 +261,7 @@ _logins_catalog:
     kind: gcloud-adc
     args: {}
     fix: gcloud auth application-default login
+    blocks: "Claude on Vertex (cwork) and anything else using Google application default credentials"
     lasts: until revoked or Google asks to reauthenticate
     refreshable: false
     when: {profile: [work]}
@@ -243,6 +272,7 @@ _logins_catalog:
     args: {config_dir: "{{ ansible_facts['user_dir'] }}/.gemini", timeout: 60}
     # gper is a zsh function. Execute its actual launcher without loading an interactive shell.
     fix: "agy {{ dotfiles_gemini_launcher_args | map('quote') | join(' ') }}"
+    blocks: "Antigravity (gper) sessions and delegate runs on agy:personal"
     lasts: until revoked
     refreshable: false
     when: {var: _logins_agy_enabled}
@@ -259,6 +289,7 @@ _logins_catalog:
       {{ 'DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null' if ansible_facts['system'] == 'Linux' else 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1' }}
       agy {{ ('--gemini_dir=' ~ ansible_facts['user_dir'] ~ '/.gemini-per2') | quote }}
       {{ dotfiles_gemini_launcher_args | map('quote') | join(' ') }}
+    blocks: "Antigravity second-account (gper2) sessions and delegate runs"
     lasts: until revoked
     refreshable: false
     when: {profile: [personal], var: _logins_agy_personal2_enabled}

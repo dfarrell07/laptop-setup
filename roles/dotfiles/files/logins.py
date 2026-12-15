@@ -546,7 +546,7 @@ def read_entries(path):
                 raise ValueError
             if any(ord(character) < 32 or ord(character) == 127 for character in entry[field]):
                 raise ValueError
-        for field in ('hint', 'needs'):
+        for field in ('hint', 'needs', 'blocks'):
             value = entry.get(field, '')
             if not isinstance(value, str) or any(ord(character) < 32 or ord(character) == 127 for character in value):
                 raise ValueError
@@ -687,7 +687,84 @@ def row_for(entry):
     state, left, detail = check(entry)
     return dict(name=entry['name'], title=entry['title'], state=state, left_seconds=left,
                 fix=entry['fix'], lasts=entry['lasts'], detail=detail,
-                needs=entry.get('needs', '').strip() or DEFAULT_NEEDS)
+                needs=entry.get('needs', '').strip() or DEFAULT_NEEDS, blocks=entry.get('blocks', '').strip())
+
+
+# todo-here takes only these (docs/todo-here.md); a catalog "needs" text maps onto them, anything else is typed in person
+TODO_NEEDS = (('root password', 'root password'), ('yubikey', 'YubiKey touch'), ('browser', 'browser login'),
+              ('sso', 'browser login'))
+TODO_PREFIX = 'login-'
+TODO_ACTIVE = ('missing', 'expiring', 'unknown')
+
+
+def todo_needs(needs):
+    lowered = needs.lower()
+    return list(dict.fromkeys(name for key, name in TODO_NEEDS if key in lowered)) or ['in person']
+
+
+def todo_id(name):
+    """todo-here IDs are at most 48 slug characters: a long login name is cut and tagged with a hash of the whole name."""
+    identifier = TODO_PREFIX + name
+    if len(identifier) > 48:
+        identifier = identifier[:41] + '-' + hashlib.sha256(name.encode()).hexdigest()[:6]
+    return identifier
+
+
+def todo_fields(row):
+    """Only catalog text and numbers go into the item: never a probe's detail, which may quote a tool's output."""
+    what = f"Log in to {row['title']} ({row['state']})"
+    if row['left_seconds'] is not None:
+        what = f"Log in to {row['title']} (expires in {max(0, row['left_seconds']) // 3600}h)"
+    # a command that todo-here would refuse (400 characters) is replaced by the one that runs the same fix
+    command = row['fix'] if len(row['fix']) <= 400 else 'relogin ' + row['name']
+    why = row['blocks'] or 'Agents and tools that use this login stop working until it is done.'
+    return what[:200], command, why[:400]
+
+
+def sync_todo(rows):
+    """Add each login that needs the owner to this machine's todo-here list, clear the ones that no longer do.
+
+    Idempotent (adding an ID again replaces the item). An "unknown" login keeps its item and gets none new. todo-here
+    is run with an argument list, never a shell, and only items this account added for a login are ever cleared."""
+    tool = shutil.which('todo-here') or str(Path.home() / '.local/bin/todo-here')
+
+    def run(*argv):
+        return subprocess.run([tool, *argv], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+
+    try:
+        listing = run('list', '--mine', '--json')
+        if listing.returncode:
+            raise OSError(listing.returncode)
+        mine = {item['id'] for item in json.loads(listing.stdout)['items']
+                if item.get('by') == 'logins' and str(item.get('id', '')).startswith(TODO_PREFIX)}
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        print('logins: todo-here is unavailable on this machine (its spool is created by the agents chunk): '
+              'no todo items written', file=sys.stderr)
+        return False
+    keep = set()
+    failed = False
+    for row in rows:
+        if row['state'] not in TODO_ACTIVE:
+            continue
+        identifier = todo_id(row['name'])
+        keep.add(identifier)
+        if row['state'] == 'unknown':
+            continue  # not knowing is not a reason to ask the owner; an item already there stays
+        what, command, why = todo_fields(row)
+        try:
+            added = run('add', identifier, '--needs', ','.join(todo_needs(row['needs'])), '--what', what,
+                        '--command', command, '--why', why, '--by', 'logins')
+        except (OSError, subprocess.SubprocessError):
+            added = None
+        if added is None or added.returncode:
+            print(f"logins: could not add the todo-here item {identifier}", file=sys.stderr)
+            failed = True
+    for identifier in sorted(mine - keep):
+        try:
+            run('done', identifier)
+        except (OSError, subprocess.SubprocessError):
+            failed = True
+    return not failed
 
 
 def report(rows):
@@ -724,6 +801,8 @@ def print_rows(rows):
         print(f"  lasts: {row['lasts']}")
         if row['state'] not in ('ok', 'n/a'):
             print(f"  fix: {row['fix']}")
+            if row['blocks']:
+                print(f"  blocks: {row['blocks']}")
 
 
 def main():
@@ -733,8 +812,10 @@ def main():
     if not relogin:
         parser.add_argument('--json', action='store_true')
         parser.add_argument('--status-file', action='store_true')
+        parser.add_argument('--todo', action='store_true',
+                            help="keep this machine's todo-here list in step: add a missing or expiring login, clear a good one")
     else:
-        parser.set_defaults(json=False, status_file=False)
+        parser.set_defaults(json=False, status_file=False, todo=False)
 
         parser.add_argument('--all', action='store_true', help='also refresh healthy, refreshable entries')
         parser.add_argument('names', nargs='*', help='explicit names force their fixes, in list order')
@@ -771,6 +852,8 @@ def main():
         except OSError:
             print('logins: could not write status file', file=sys.stderr)
             return 2
+    if options.todo:
+        sync_todo(rows)
     if options.json:
         print(json.dumps(result, indent=2))
     elif not options.status_file or relogin:

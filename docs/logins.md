@@ -6,6 +6,11 @@ when exposed, how long a fresh login lasts, and its recovery command. An absent 
 exit 1 means attention is needed; exit 2 means a configuration, invocation or status-write error.
 `make logins` calls the installed `~/.local/bin/logins`; first install it with the dotfiles role.
 
+Each entry has a `blocks` text: what stops working while that login is missing (Claude sessions, reviews and PR work,
+delegate codex runs, ...). `logins` prints it under `fix:` for a row that needs action; `--json` and the status file carry
+it on every row. Not everything an agent signs in to has a probe: the Chrome profiles (agents and work) and Bitwarden
+signed-in state live in Chrome's own account data, which `logins` does not read, so they are not rows.
+
 Run `relogin` at a terminal to repair missing and expiring logins, in catalog order (VPNs first).
 Each command runs interactively, may open its normal SSO browser, and is checked again afterward.
 The final summary and status file reflect the re-checks, including unsuccessful repairs; a last
@@ -40,6 +45,7 @@ applicable without rendering the catalog again. Missing required tools report `u
 | `github-ssh` | All | `make github-ssh-keys` in this checkout | Until key removed; signing needs PIN and touch | Public registration per machine; hardware private key stays on device |
 | `jira` | `acli_site` set (work by default) | `make acli-login` in this checkout | Atlassian API token: up to 1 year from creation (expiry shown on id.atlassian.com); rotate with `make acli-token`, then `make acli-login` | Recovered from `vault_acli_api_token` into the GNOME login keyring on Linux or Keychain on macOS |
 | `claude` | All | `CLAUDE_CONFIG_DIR=~/.claude claude auth login` | Until revoked (refreshes itself) | Per machine |
+| `claude-work` | Work; `n/a` until `~/.claude-work` exists | `CLAUDE_CONFIG_DIR=~/.claude-work claude auth login` | Until revoked (refreshes itself) | Per machine; delegate's `claude:work` account |
 | `claude-default-keychain` | macOS | `env -u CLAUDE_CONFIG_DIR claude auth login` | Until revoked (refreshes itself) | Per-machine default Keychain item, separate from `cper` |
 | `claude-personal2` | All, when enabled | `CLAUDE_CONFIG_DIR=~/.claude-per2 claude auth login` | Until revoked (refreshes itself) | Per machine |
 | `claude-dir-<basename>` | All, extra managed personal homes (basename normalized to kebab-case) | `CLAUDE_CONFIG_DIR=<home> claude auth login` | Until revoked (refreshes itself) | Per machine |
@@ -202,7 +208,7 @@ A read-only check after any fix: `acli jira workitem view KEY --fields summary`.
 
 Linux has `logins.service` and `logins.timer` in the systemd user manager: at login/startup and hourly,
 with persistent catch-up after sleep. macOS has `com.laptop-setup.logins`, a LaunchAgent that runs at
-login and every 3600 seconds. Both run `logins --status-file`, with an explicit tool PATH. Containers
+login and every 3600 seconds. Both run `logins --status-file --todo`, with an explicit tool PATH. Containers
 do not get a scheduler; the smoke `logins` check skips them. Neither scheduler opens a login browser.
 
 `logins --json` prints the same document that `logins --status-file` atomically writes, mode 0600, to
@@ -221,6 +227,7 @@ run `logins --status-file` to update it immediately.
       "state": "expiring",
       "left_seconds": 97200,
       "fix": "ci-login",
+      "blocks": "OpenShift CI (app.ci) queries and image pulls from the CI registries",
       "lasts": "about 30 days (app.ci OAuth token)",
       "detail": ""
     }
@@ -230,13 +237,29 @@ run `logins --status-file` to update it immediately.
 ```
 
 `checked_at` is an ISO 8601 UTC timestamp. Each entry always has `name`, `title`, `state`,
-`left_seconds` (integer or null) and `fix`; `lasts` and `detail` provide display text. Negative seconds
+`left_seconds` (integer or null) and `fix`; `lasts`, `detail`, `needs` and `blocks` provide display text. Negative seconds
 mean expired. Null means no known absolute expiry, including a never-expiring session. `detail`
 distinguishes known no-expiry from unknown expiry where available. Summary counts include every
 applicable entry; `n/a` rows remain in `logins` but contribute no count. Consumers should tolerate
 additional fields and use `checked_at` to detect stale data (for example after two missed hourly checks).
 Bars and agent startup hooks are separate consumers;
 this change only produces the file. Without those consumers, inspect `logins` or the status file.
+
+## Keeping todo-here in step (`logins --todo`)
+
+`logins --todo` (the hourly scheduler runs it, no LLM) mirrors the checks into this machine's `todo-here` list
+([todo-here.md](todo-here.md)), so a login that needs the owner is never a one-off message:
+
+- A `missing` or `expiring` login gets the item `login-<name>` (`--by logins`): `--what` names the login and its state,
+  `--command` is the catalog fix (`relogin NAME` when the fix is over 400 characters), `--why` is `blocks`, and `--needs`
+  comes from the entry's `needs` text (`browser login` by default; `root password` and `YubiKey touch` when the text names
+  them; anything else is `in person`). Names that would make an ID over 48 characters are cut and tagged with a hash.
+- A login that is `ok` (or `n/a`, or gone from the catalog) has its `login-*` item cleared; only items `logins` added are
+  ever cleared. An `unknown` login adds nothing and keeps an item already there: not knowing is not a reason to ask.
+- Running it again changes nothing (an ID added twice is replaced). Fields come from the catalog, never from a probe's
+  output, and todo-here is run with an argument list, never a shell. No secret goes in a field.
+- Where `todo-here` or its spool is missing (the `agents` chunk creates the spool) it prints one line on stderr, writes
+  nothing, and the exit code still reflects the logins.
 
 ## Add or customize a login
 
@@ -250,6 +273,7 @@ Add one entry to the catalog in `group_vars/all/logins.yml` (the `_logins_catalo
   args:
     argv: [example, auth, status]
   fix: example auth login
+  blocks: What stops working without it (shown with the fix and put in the todo-here item)
   lasts: until revoked
   refreshable: false
   warn_days: 5
