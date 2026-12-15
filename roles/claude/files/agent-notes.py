@@ -306,7 +306,8 @@ def last_counter(p, mid, area, store):
         if m.group(1) == mid:
             best = max(best, int(m.group(2)))
     known = signers(p)
-    for f in entry_files(p['repo'], area):
+    # newest first: once one note verifies, every older name fails the `<= best` test and costs no ssh-keygen run
+    for f in sorted(entry_files(p['repo'], area), key=lambda f: int(NAME.fullmatch(f.name).group(2)), reverse=True):
         m = NAME.fullmatch(f.name)
         if m.group(1) != mid or int(m.group(2)) <= best:
             continue
