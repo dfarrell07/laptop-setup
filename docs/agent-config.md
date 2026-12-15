@@ -170,9 +170,11 @@ Three pieces, none of which needs anything from the agent but the habit:
   agent's accident, not a determined bypass (`env -S 'pkill -f x'`, a loop inside `$(...)` in double quotes, and a command over
   20,000 characters pass).
 - **`agent-wait`** (`~/.local/bin`, `roles/claude/files/agent-wait.py`):
-  `agent-wait [--timeout 45m] [--every 5s] pid P... | file PATH REGEX [--pid P] | cmd 'TEST'`, run as the background job. It always
-  ends: `WAIT-DONE`, `WAIT-TIMEOUT` (exit 3, at most 12h), or `WAIT-DEAD` (exit 4: the producer `--pid` exited without its marker).
-  A log that is truncated or replaced is read again from the start.
+  `agent-wait [--timeout 45m] [--every 5s] pid P... | file PATH REGEX [--pid P] | cmd 'TEST' | pr N [--repo OWNER/NAME]`, run as
+  the background job. It always ends: `WAIT-DONE`, `WAIT-TIMEOUT` (exit 3, at most 12h), or `WAIT-DEAD` (exit 4: the producer
+  `--pid` exited without its marker). A log that is truncated or replaced is read again from the start. `pr` is the CI watcher:
+  done when the PR is merged or every check passed; dead at the first failed check, when the PR conflicts with its base (CI
+  never starts), when it is closed, when no check appears within 10 minutes, or when `gh` fails 5 times in a row.
 - **Stop hook** (`agent-handoff stop`): for a named session, sends it back once per 15 minutes when its last message promises to
   continue ("once the gate is green I will push", "waiting on CI") and no background task or cron is left, or when every running
   shell task is a loop with no deadline. A promise to wait for the user does not count. A Claude Code that does not report

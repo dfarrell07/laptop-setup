@@ -14,12 +14,17 @@ required to stay finite (default 45m, at most 12h), and a wait that can no longe
         matched, because a producer that exited without writing its marker will never write it.
   agent-wait [--timeout 45m] [--every 5s] cmd 'SHELL TEST'
         done when the test (sh -c, 60 s at most per try, never past the deadline) exits 0
+  agent-wait [--timeout 45m] [--every 5s] pr N [--repo OWNER/NAME]
+        done when the PR is merged or every check has passed; WAIT-DEAD at the FIRST failed check, when the PR conflicts
+        with its base (CI never starts), when it is closed, when no check has appeared after 10 minutes (draft, no
+        workflow for this change), or when gh fails 5 times in a row. Needs gh logged in; no other tool or sleep loop.
 
 Last line, always one of: WAIT-DONE <why> (exit 0); WAIT-TIMEOUT <how long> (exit 3); WAIT-DEAD <why> (exit 4);
 usage errors exit 2. A signal ends it with WAIT-DEAD cancelled (exit 4). Waiting on a job you start yourself needs none of this: run the job with run_in_background and the
 harness wakes you when it ends. Never wrap it in & , nohup or setsid, and never wait on a marker in a file another run
 may rewrite: wait on the process (pid, or file with --pid).
 """
+import json
 import os
 import re
 import signal
@@ -31,6 +36,11 @@ import time
 DEFAULT_TIMEOUT = 45 * 60
 MAX_TIMEOUT = 12 * 3600
 MIN_EVERY = 1.0
+NO_CHECKS_GRACE = 600  # seconds a PR may show no check before we call it dead
+GH_FAILURES = 5
+GH_TRY_SECONDS = 60
+BAD_CONCLUSIONS = {'FAILURE', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE'}
+OK_CONCLUSIONS = {'SUCCESS', 'NEUTRAL', 'SKIPPED'}
 CMD_TRY_SECONDS = 60
 SCAN_BYTES = 4 * 1024 * 1024
 RUNNING = []  # process group of the test in flight, for the signal handler
@@ -98,6 +108,49 @@ class FileWatch:
         finally:
             os.close(fd)
         return any(self.pattern.search(line) for line in data.decode(errors='replace').split('\n'))
+
+
+def pr_status(number, repo, waited, state):
+    """(done, dead) for a PR from one `gh pr view`; state counts consecutive gh failures and carries the last error."""
+    cmd = ['gh', 'pr', 'view', number, '--json', 'state,mergeable,statusCheckRollup']
+    if repo:
+        cmd += ['--repo', repo]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=GH_TRY_SECONDS, stdin=subprocess.DEVNULL)
+        if out.returncode != 0:
+            raise ValueError((out.stderr.strip().splitlines() or ['gh failed'])[0])
+        data = json.loads(out.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        state['failures'] = state.get('failures', 0) + 1
+        if state['failures'] >= GH_FAILURES:
+            return False, ' '.join(f'gh failed {GH_FAILURES} times in a row: {e}'.split())
+        return False, None
+    state['failures'] = 0
+    if data.get('state') == 'MERGED':
+        return True, None
+    if data.get('state') == 'CLOSED':
+        return False, f'PR {number} is closed'
+    if data.get('mergeable') == 'CONFLICTING':
+        return False, f'PR {number} conflicts with its base, so CI will not run: rebase it'
+    checks = data.get('statusCheckRollup') or []
+    pending = 0
+    for c in checks:
+        name = c.get('name') or c.get('context') or 'a check'
+        if c.get('__typename') == 'StatusContext':
+            result = {'SUCCESS': 'ok', 'FAILURE': 'bad', 'ERROR': 'bad'}.get(c.get('state'), 'pending')
+        elif c.get('status') != 'COMPLETED':
+            result = 'pending'
+        else:
+            conclusion = c.get('conclusion') or ''
+            result = 'bad' if conclusion in BAD_CONCLUSIONS else 'ok' if conclusion in OK_CONCLUSIONS else 'pending'
+        if result == 'bad':
+            return False, f'check {name} failed on PR {number}'
+        pending += result == 'pending'
+    if not checks:
+        if waited >= NO_CHECKS_GRACE:
+            return False, f'PR {number} has no check after {int(waited)}s (draft, or no workflow runs for this change)'
+        return False, None
+    return pending == 0, None
 
 
 def run_test(command, limit):
@@ -199,6 +252,18 @@ def main(argv):
 
         def check():
             return run_test(args[0], timeout - (time.monotonic() - start)), None
+    elif kind == 'pr':
+        repo = None
+        if len(args) == 3 and args[1] == '--repo' and re.fullmatch(r'[\w.-]+/[\w.-]+', args[2]):
+            repo = args[2]
+            args = args[:1]
+        if len(args) != 1 or not re.fullmatch(r'[0-9]{1,7}', args[0]):
+            return usage('pr takes a number: pr N [--repo OWNER/NAME]')
+        label = f'PR {args[0]}'
+        gh_state = {}
+
+        def check():
+            return pr_status(args[0], repo, time.monotonic() - start, gh_state)
     else:
         return usage(f'unknown condition {kind}')
     while True:

@@ -19,7 +19,7 @@
   sessions).
 - Waiting (docs/agent-config.md § "Waiting"): run the job itself with `run_in_background` and never wrap it in `&`,
   `nohup` or `setsid` (you would get "completed" for the launcher, and a hook denies it). For what you did not start
-  (a process, a marker in a log, a PR), make `agent-wait --timeout 45m pid P | file LOG REGEX --pid P | cmd TEST` the
+  (a process, a marker in a log, a PR), make `agent-wait --timeout 45m pid P | file LOG REGEX --pid P | cmd TEST | pr N` (CI) the
   background job; a loop you write has a deadline, and a marker in a file another run may rewrite is no signal. Stop
   a job by pid, never `pkill -f` a pattern that matches your own watcher. A peer's message arrives by itself: no watcher.
 - After a compaction or `/clear`, a hook puts your handoff (`agent-handoff`) back into the context, so
