@@ -36,7 +36,7 @@ LOOP_REASON = ('A wait loop with no deadline can run forever and nothing would w
 BOUNDED = re.compile(r'\btimeout\b|\bSECONDS\b|date\s+\+%s|\bdeadline\b|\bkill\s+-0\b', re.I)
 SLEEP_LOOP = re.compile(r'(?:^|[;&|(){}\n"\'])\s*((?:until|while)\b(?:(?![;\n]\s*done\b).)*?\bsleep\b(?:(?![;\n]\s*done\b).)*)',
                         re.S)
-SHELL_C_ARG = re.compile(r'\b(?:ba|z|da|k)?sh\s+(?:-[a-z]+\s+)*-[a-z]*c\s+(?:\'([^\']*)\'|"((?:[^"\\]|\\.)*)")')
+SHELL_C_ARG = re.compile(r'\b(?:ba|z|da|k)?sh\s+(?:-[a-z]+\s+)*-[a-z]*c\s+(?:\'([^\']*)\'|"((?:[^"\\]|\\[\s\S])*)")')
 WRAPPERS = {'sudo', 'env', 'command', 'exec', 'nice', 'time', 'nohup', 'setsid', 'doas', 'ionice', 'stdbuf'}
 FULL_FLAG = re.compile(r'^-(?:[a-zA-Z]*f[a-zA-Z]*|-full)$')
 KILL_REASON = ('`pkill -f` matches every command line that contains the pattern: your own watchers and other sessions\' jobs '
@@ -118,18 +118,38 @@ def has_detach(shown):
     return re.search(r'(?<![&>|<\\])&(?![&>])', shown) is not None
 
 
+ARG_FLAGS = {'-u', '-g', '-n', '-c', '-p', '-C', '-o', '-i', '-e'}  # wrapper options that take a value
+
+
+def command_word(words):
+    """Index of the executable in a segment's words, past VAR=value, wrappers (sudo, env, nice, ...), their options and
+    numbers; None when there is none. One pass."""
+    k = 0
+    while k < len(words):
+        word = words[k]
+        base = word.rsplit('/', 1)[-1]
+        if '=' in word and not word.startswith('-'):
+            k += 1
+        elif base in WRAPPERS:
+            k += 1
+            while k < len(words) and (words[k].startswith('-') or words[k].isdigit()):
+                k += 2 if words[k] in ARG_FLAGS else 1
+        else:
+            return k
+    return None
+
+
+def segment_words(segment):
+    return segment.replace('>', ' > ').replace('<', ' < ').split()
+
+
 def pkill_full(shown):
-    """`pkill -f` / `pkill --full` as a command word, alone or after a wrapper (sudo, env, nice, a path): token scan, no
-    backtracking."""
+    """`pkill -f` / `pkill --full` as the command of a segment, alone or after a wrapper: token scan, linear."""
     for segment in SEPARATORS.split(shown):
-        words = segment.split()
-        while words and '=' in words[0] and not words[0].startswith('-'):
-            words = words[1:]  # VAR=value prefixes
-        if not words or (words[0].rsplit('/', 1)[-1] not in WRAPPERS and words[0].rsplit('/', 1)[-1] != 'pkill'):
-            continue
-        for k, word in enumerate(words):
-            if word.rsplit('/', 1)[-1] == 'pkill' and any(FULL_FLAG.match(w) for w in words[k + 1:]):
-                return True
+        words = segment_words(segment)
+        k = command_word(words)
+        if k is not None and words[k].rsplit('/', 1)[-1] == 'pkill' and any(FULL_FLAG.match(w) for w in words[k + 1:]):
+            return True
     return False
 
 
@@ -149,14 +169,20 @@ def shell_scripts(command, shown):
         if m.group(1) is not None:
             script = m.group(1)
         else:
-            script = re.sub(r'\\([\\"$`])', r'\1', m.group(2))
-        before = re.sub(r'\d*[<>]&\d*-?|&>>?', ' ', shown[:m.start()])  # 2>&1 and &> are not command separators
-        words = SEPARATORS.split(before)[-1].split()
-        found.append((masked(script), any(w.rsplit('/', 1)[-1] in ('timeout', 'gtimeout') for w in words)))
+            script = re.sub(r'\\(\n|[\\"$`])', lambda e: '' if e.group(1) == '\n' else e.group(1), m.group(2))
+        before = re.sub(r'\d{0,3}[<>]&\d{0,3}-?|&>>?', ' ', shown[:m.start()])  # 2>&1 and &> are not command separators
+        words = segment_words(SEPARATORS.split(before)[-1])
+        k = command_word(words)
+        found.append((masked(script), k is not None and words[k].rsplit('/', 1)[-1] in ('timeout', 'gtimeout')))
     return found
 
 
+MAX_JUDGED = 20_000  # characters: a longer command is not judged, so the hook can never stall a tool call
+
+
 def decide(command, background):
+    if len(command) > MAX_JUDGED:
+        return None
     shown = masked(command)
     scripts = shell_scripts(command, shown)
     seen = [shown] + [script for script, _ in scripts]
