@@ -179,7 +179,7 @@ claude_cross_session_inbound: accept
 # session's --autocompact flag: compact by this window (tokens; '' leaves Claude's default, 400k on 1M models), the
 # manager by its own; subagents that name no model run on claude_subagent_model ('' inherits the session's).
 claude_auto_compact_window: 200000
-claude_agent_manager_compact_window: 100000
+claude_agentd_compact_window: 100000
 # Built-in idle compaction runs after about 54 min, before the 1 h cache expires; 100000 is its floor. Only the
 # default home needs this: the manager's 100000 window compacts sooner.
 claude_idle_compact_min_tokens: 100000
@@ -304,14 +304,14 @@ agent_swarm_dir: "{{ agent_fleet_dir | default(ansible_facts['user_dir'] ~ '/.co
 agent_swarm_roots: "{{ agent_fleet_roots | default([ansible_facts['user_dir'] ~ '/src']) }}"
 agent_swarm_machine: "{{ agent_fleet_machine | default(agent_getty_host) }}"
 agent_swarm_allowed_signers: "{{ agent_fleet_allowed_signers | default([]) }}"
-# The machine manager (docs/agent-manager.md), the claude/manager pair in agent_getty_pairs: its own account home (the
+# The machine manager (docs/agentd.md), the claude/agentd pair in agent_getty_pairs: its own account home (the
 # owner signs it in once with /login), its folder (the role writes its CLAUDE.md and permissions there), and the
-# folders it may start agents in (agent-manager start --dir must resolve inside one of them).
-agent_manager_home: "{{ ansible_facts['user_dir'] }}/.claude-manager"
-agent_manager_dir: "{{ ansible_facts['user_dir'] }}/.local/share/agent-manager"
-agent_manager_roots: ["{{ ansible_facts['user_dir'] }}/src"]
+# folders it may start agents in (agentd start --dir must resolve inside one of them).
+agentd_home: "{{ ansible_facts['user_dir'] }}/.claude-manager"
+agentd_dir: "{{ ansible_facts['user_dir'] }}/.local/share/agentd"
+agentd_roots: ["{{ ansible_facts['user_dir'] }}/src"]
 # Pairs agent-getty runs, and pairs it skips with a warning until they have a profile home or Remote Control works there
-_getty_supported: [claude/personal, claude/personal2, claude/manager, codex/work, codex/personal, agy/personal]
+_getty_supported: [claude/personal, claude/personal2, claude/agentd, codex/work, codex/personal, agy/personal]
 _getty_not_yet: [claude/work, agy/work, codex/personal2, agy/personal2]
 codex_work_config_dir: "{{ ansible_facts['user_dir'] }}/.codex"  # fallback; mirrors roles/codex/defaults
 codex_personal_config_dir: "{{ ansible_facts['user_dir'] }}/.codex-personal"  # fallback; mirrors roles/codex/defaults

@@ -492,7 +492,7 @@ default on 1M models) 22%, and adding fresh starts at task boundaries about 45%;
 more often.
 
 - **Window.** Each home's settings env sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (`claude_auto_compact_window`, 200000;
-  the manager's home `claude_agent_manager_compact_window`, 100000). The env form wins over a session's
+  the manager's home `claude_agentd_compact_window`, 100000). The env form wins over a session's
   `--autocompact` flag and the `autoCompactWindow` key. The 200k window applies only to sessions started after the apply;
   a running session keeps its old window until restarted.
 - **Idle compaction.** The default home sets `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS=100000`, Claude Code's floor;
@@ -568,7 +568,7 @@ more often.
   accounts (`delegate where` lists both groups). The shared `claude:personal2` also takes work content in delegate runs,
   but only quota its own use would leave unspent: while its week is under a line that rises over the weekdays to 75%
   (the delegate skill's `references/accounts.md` has the rules). That pacing and read-only rule are delegate's: the
-  owner waived them for agent-start and agent-manager starts on personal2 (any harness, any mode), which keep only the
+  owner waived them for agent-start and agentd starts on personal2 (any harness, any mode), which keep only the
   data rule (data delegate confirms as personal; never work or a guess).
   Reviews and side work go through delegate by default (the baseline's Panels line); built-in `opus` is for a single
   quick check or when delegate has no usable target, so a spare week is used instead of lapsing (decided 2026-12-12:

@@ -294,7 +294,7 @@ asking is the machine's rule, which `chrome-agents --policy` prints, so the base
   way in. An agent starts a session itself: `chrome-agents` opens Chrome in the profile, then `agent-start run --pair
   claude/personal --group work --chrome ...` starts Claude with `--chrome`, in auto mode, in detached tmux
   ([agent-start.md](agent-start.md)); agent-start refuses `--chrome` with any other pair, mode or group, and from
-  agent-manager. `cper` itself starts with `--chrome` there (`dotfiles_claude_chrome`; `cper --no-chrome` leaves it
+  agentd. `cper` itself starts with `--chrome` there (`dotfiles_claude_chrome`; `cper --no-chrome` leaves it
   out), so a session that turns out to need the browser already has the tools, in the launcher's permission mode.
 - **Personal machine** (`agents_chrome_ask_first: true`, the default where the context is `personal`): "personal
   profile: ask the owner before using it". The agent asks, the owner runs `cper --chrome` (or `cper2 --chrome`) and

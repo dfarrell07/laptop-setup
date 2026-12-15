@@ -437,7 +437,7 @@
           item ~ '/settings.json', '--remove-legacy', item ~ '/settings.local.json', '--defaults',
           _claude_settings_seed | to_json, '--retire', (claude_retired_deny
               + (['ReportFindings', 'ScheduleWakeup', 'AskUserQuestion'] + claude_artifact_tools
-              if item in [claude_default_config_dir, claude_work_config_dir, agent_manager_home] else [])) | to_json]
+              if item in [claude_default_config_dir, claude_work_config_dir, agentd_home] else [])) | to_json]
          + (['--check'] if ansible_check_mode else []) }}
     stdin: "{{ lookup('ansible.builtin.template', 'settings-policy.json.j2') }}"
   register: _claude_settings_merge
@@ -697,8 +697,8 @@
   tags: [delegate_cron]
 
 # Before agent-getty, which starts the pair: its home must be set up and past the first-run screens by then
-- name: Machine manager, the claude/manager pair's folder, wrapper and timers (docs/agent-manager.md)
-  ansible.builtin.include_tasks: agent_manager.yml
+- name: Machine manager, the claude/agentd pair's folder, wrapper and timers (docs/agentd.md)
+  ansible.builtin.include_tasks: agentd.yml
 
 # Before the queue's unit guard below: agent-getty writes, or removes, its own unit and agy's daemon first
 - name: Agent-getty, remote-control daemons at boot (docs/agent-getty.md)
@@ -1005,7 +1005,7 @@
   loop: "{{ _getty_all }}"
   when: is_macos
 
-# The machine manager's daily restart and agent-start's daily reap (agent_manager.yml deploys the Linux timers)
+# The machine manager's daily restart and agent-start's daily reap (agentd.yml deploys the Linux timers)
 - name: Add the machine manager upkeep jobs to the launchd agent list (macOS)
   ansible.builtin.set_fact:
     _claude_launchd_agents: >-
@@ -1013,9 +1013,9 @@
           'plist_path': ansible_facts['user_dir'] ~ '/Library/LaunchAgents/com.' ~ dotfiles_github_user ~
           '.claude-' ~ item.label ~ '.plist',
           'template': item.template,
-          'enabled': 'claude/manager' in agent_getty_pairs}] }}
+          'enabled': 'claude/agentd' in agent_getty_pairs}] }}
   loop:
-    - {label: manager-upkeep, template: agent-manager-upkeep.plist.j2}
+    - {label: agentd-upkeep, template: agentd-upkeep.plist.j2}
     - {label: agent-reap, template: agent-start-reap.plist.j2}
   loop_control:
     label: "{{ item.label }}"

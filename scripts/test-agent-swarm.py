@@ -288,7 +288,7 @@ CASES = [
     ('name length', [(A + ('name',), 'a' * 15)], 'name must be 1-14', "'name must be 1-14"),
     ('name twice', [(('machines', 'm1', 'agents', 1), dict(OTHER, name='rev'))], 'name rev is used twice',
      'is used twice on this machine'),
-    ('pair unknown', [(A + ('pair',), 'claude/manager')], 'pair must be one agent-start knows',
+    ('pair unknown', [(A + ('pair',), 'claude/agentd')], 'pair must be one agent-start knows',
      "'pair must be one agent-start knows"),
     ('group missing', [(A + ('group',), DELETE)], 'group is required', "'group is required"),
     ('group auto', [(A + ('group',), 'auto')], 'group auto is not allowed', "'group auto is not allowed"),

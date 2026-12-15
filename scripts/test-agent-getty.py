@@ -1315,7 +1315,7 @@ class AgentGettyTests(unittest.TestCase):
         (logs / 'agent-getty-claude-personal.stale').unlink()
         self.stop_server(env, 'claude-personal')
         self.assertEqual(self.stale(env), 1)
-        self.assertEqual(self.stale(env, 'claude-manager'), 2)
+        self.assertEqual(self.stale(env, 'claude-agentd'), 2)
         self.assertEqual(self.stale(env, 'codex-work'), 2)
 
     def test_a_relinked_or_touched_claude_with_the_same_target_is_not_stale(self):

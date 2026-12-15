@@ -10,13 +10,13 @@
 #                               or needs sign-in: its pane shows Claude's first-run, theme or login screen, or not connected:
 #                               a Claude daemon with a session running has shown no Connected line for 15 minutes)
 #   agent-getty needs-signin <claude pair>
-#                               exit 0 when that pair's pane shows such a screen (agent-manager upkeep asks)
+#                               exit 0 when that pair's pane shows such a screen (agentd upkeep asks)
 #   agent-getty stale <claude pair>
 #                               exit 0 when that daemon runs no session and the claude on PATH is another file than the one it
-#                               started with (at most once per 6 hours; agent-manager upkeep then restarts it, to pick up the update)
-#   agent-getty manager-pane    the claude-manager pane's own command (seeds trust, then runs Claude); not for people
-# Pairs: claude-personal, claude-personal2, codex-work, codex-personal, and claude-manager, an interactive Claude session
-# with Remote Control that starts agents for the owner (docs/agent-manager.md). Each has its own tmux server
+#                               started with (at most once per 6 hours; agentd upkeep then restarts it, to pick up the update)
+#   agent-getty manager-pane    the claude-agentd pane's own command (seeds trust, then runs Claude); not for people
+# Pairs: claude-personal, claude-personal2, codex-work, codex-personal, and claude-agentd, an interactive Claude session
+# with Remote Control that starts agents for the owner (docs/agentd.md). Each has its own tmux server
 # (tmux -L agent-getty-<pair>), so a stop or a crash takes down that pair only. bash 3.2 compatible (macOS).
 set -u
 
@@ -38,9 +38,9 @@ UNSIGNED="'commit.gpgsign=false' 'tag.gpgsign=false'"
 CLAUDE_PERSONAL={{ claude_default_config_dir | quote }}
 CLAUDE_PERSONAL2={{ claude_personal2_config_dir | quote }}
 MODE={{ claude_default_mode | quote }}
-MANAGER_HOME={{ agent_manager_home | quote }}
-MANAGER_DIR={{ agent_manager_dir | quote }}
-MANAGER_FRESH=$HOME/.local/state/agent-manager/fresh-start # agent-manager upkeep: start a new conversation once
+MANAGER_HOME={{ agentd_home | quote }}
+MANAGER_DIR={{ agentd_dir | quote }}
+MANAGER_FRESH=$HOME/.local/state/agentd/fresh-start # agentd upkeep: start a new conversation once
 TRUST_PY={{ ansible_facts.get('python', {}).get('executable', 'python3') | quote }} # Ansible's own python3
 TRUST=$HOME/.local/libexec/agent-start/agent-trust.py # deployed with agent-start
 POLL=${AGENT_GETTY_POLL:-15}
@@ -351,13 +351,13 @@ command_for() {
 	# The manager: its own account home, no claude.ai MCP servers, and no data group of its own (delegate group decides
 	# per folder); the pane runs this script's manager-pane, which seeds trust and starts Claude. TMPDIR stays as the
 	# unit set it.
-	claude-manager)
+	claude-agentd)
 		CMD=(env "${vertex[@]}" "${openai[@]}" -u AGENT_DATA_GROUP -u DELEGATE_DEPTH -u AGENT_START_DEPTH
 			CLAUDE_CODE_USE_VERTEX=0 "CLAUDE_CONFIG_DIR=$MANAGER_HOME" ENABLE_CLAUDEAI_MCP_SERVERS=false
 			/bin/bash "$SELF" manager-pane)
 		RUNDIR=$MANAGER_DIR
 		return ;;
-	*) die "unknown pair '$1' (claude-personal, claude-personal2, codex-work, codex-personal, claude-manager)" 2 ;;
+	*) die "unknown pair '$1' (claude-personal, claude-personal2, codex-work, codex-personal, claude-agentd)" 2 ;;
 	esac
 	# Sessions started from the phone run in the mode the shell launchers' sessions do (claude_default_mode).
 	CMD+=(claude remote-control --name "$HOST-$1" --permission-mode "$MODE")
@@ -428,7 +428,7 @@ pane_needs_signin() {
 	alive || return 1
 	screen=$(t capture-pane -p -t "=getty-$PAIR:" 2>/dev/null)
 	case $PAIR in
-	claude-manager) [ "$(printf '%s\n' "$screen" | rc_badge)" = ok ] && return 1 ;;
+	claude-agentd) [ "$(printf '%s\n' "$screen" | rc_badge)" = ok ] && return 1 ;;
 	claude-*) [ "$(printf '%s\n' "$screen" | daemon_status)" = connected ] && return 1 ;;
 	*) return 1 ;;
 	esac
@@ -436,28 +436,28 @@ pane_needs_signin() {
 }
 
 # The manager's readiness: its pane lives, its header shows Remote Control on, and `claude agents --json` lists its
-# session (agent-manager session-state). Nothing is answered: trust is seeded and Remote Control is a flag. Logged
+# session (agentd session-state). Nothing is answered: trust is seeded and Remote Control is a flag. Logged
 # only, for up to 10 minutes; "connecting" is normal for the first moments. A pane stuck on a first-run, theme or login
-# screen is logged loudly (needs_signin); ls and agent-manager upkeep go on reporting it.
+# screen is logged loudly (needs_signin); ls and agentd upkeep go on reporting it.
 manager_ready() {
 	local n=0 state='' badge='' warned=''
 	while [ "$n" -lt 120 ]; do
 		alive || return
 		badge=$(t capture-pane -p -t "=getty-$PAIR:" 2>/dev/null | rc_badge)
-		state=$(agent-manager session-state 2>/dev/null)
+		state=$(agentd session-state 2>/dev/null)
 		case $badge:$state in ok:idle | ok:busy)
-			echo "agent-getty: claude-manager is up (Remote Control on, $state in claude agents --json)" >&2
+			echo "agent-getty: claude-agentd is up (Remote Control on, $state in claude agents --json)" >&2
 			return ;;
 		esac
 		if [ -z "$warned" ] && pane_needs_signin; then
 			warned=1
-			echo "agent-getty: claude-manager is stuck on Claude's first-run, theme or login screen: it needs sign-in (make relogin, or agent-getty attach claude-manager)" >&2
+			echo "agent-getty: claude-agentd is stuck on Claude's first-run, theme or login screen: it needs sign-in (make relogin, or agent-getty attach claude-agentd)" >&2
 		fi
 		sleep 5
 		n=$((n + 1))
 	done
-	[ -n "$warned" ] && pane_needs_signin && echo "agent-getty: claude-manager still needs sign-in after 10 minutes (agent-manager upkeep reports it hourly)" >&2
-	echo "agent-getty: claude-manager runs, but after 10 minutes its Remote Control badge is ${badge:-none} and claude agents --json says ${state:-nothing} (agent-getty attach claude-manager)" >&2
+	[ -n "$warned" ] && pane_needs_signin && echo "agent-getty: claude-agentd still needs sign-in after 10 minutes (agentd upkeep reports it hourly)" >&2
+	echo "agent-getty: claude-agentd runs, but after 10 minutes its Remote Control badge is ${badge:-none} and claude agents --json says ${state:-nothing} (agent-getty attach claude-agentd)" >&2
 }
 
 # The manager pane: trust for its folder is seeded in its own home (Claude would otherwise ask "Quick safety check",
@@ -484,10 +484,10 @@ manager_pane() {
 	set -- -n "$name" --remote-control --permission-mode dontAsk --model sonnet --autocompact {{ claude_agent_manager_compact_window | int }} --no-chrome
 	# The startup prompt is for a new conversation only: a continued one would re-read its whole context (up to 100k
 	# tokens, cache cold after a reboot) to answer it, at every start of a crash loop
-	prompt='Run `agent-manager list` and report the result in one line.'
+	prompt='Run `agentd list` and report the result in one line.'
 	# Claude keeps a folder's conversations under its path with every other character a dash. The first start has none
 	# to continue (--continue would exit), and one that cannot be continued (claude exits within 30 s) gives way to a
-	# new conversation under the same name. agent-manager upkeep's daily restart asks for a new one (fresh-start), to
+	# new conversation under the same name. agentd upkeep's daily restart asks for a new one (fresh-start), to
 	# clear the context.
 	if [ -e "$MANAGER_FRESH" ]; then
 		rm -f "$MANAGER_FRESH"
@@ -636,15 +636,15 @@ run() {
 			{ umask "$oldmask"; die "could not start getty-$PAIR"; }
 		umask "$oldmask"
 		pipe_log
-		case $PAIR in claude-manager) ;; claude-*) note_claude ;; esac
+		case $PAIR in claude-agentd) ;; claude-*) note_claude ;; esac
 		t send-keys -t "=getty-$PAIR:" Enter
-		case $PAIR in claude-manager) manager_ready ;; claude-*) answer_prompts ;; esac
+		case $PAIR in claude-agentd) manager_ready ;; claude-*) answer_prompts ;; esac
 	fi
 	while alive; do
 		cap_log
 		[ $((SECONDS - started)) -ge "$QUICK" ] && rm -f "$(mark_file)"
 		# a Claude daemon (not the manager) that is not Connected for long: restarted or marked (health_check)
-		case $PAIR in claude-manager) ;; claude-*)
+		case $PAIR in claude-agentd) ;; claude-*)
 			if [ $((SECONDS - started)) -ge "$HEALTH_AFTER" ] && [ $((SECONDS - checked)) -ge "$HEALTH_STEP" ]; then
 				checked=$SECONDS
 				health_check
@@ -663,7 +663,7 @@ run() {
 			out=$(this_starts_output "$off" "$ino")
 			if printf '%s\n' "$out" | grep -qi 'remote control is disabled'; then
 				unavailable "the daemon says Remote Control is disabled for this account (see $(log_file))"
-			elif [ "$PAIR" != claude-manager ] && printf '%s\n' "$out" | grep -qiE 'not logged in|please run /login'; then
+			elif [ "$PAIR" != claude-agentd ] && printf '%s\n' "$out" | grep -qiE 'not logged in|please run /login'; then
 				unavailable "the daemon says it is not logged in: make relogin (see $(log_file))"
 			fi
 			sleep 0.2
@@ -687,7 +687,7 @@ needs-signin)
 stale)
 	[ $# = 2 ] || die "usage: agent-getty stale <claude pair>" 2
 	PAIR=$2
-	case $PAIR in claude-manager) die "stale is for the Claude daemon pairs, not the manager" 2 ;; claude-*) ;; *) die "stale is for the Claude daemon pairs" 2 ;; esac
+	case $PAIR in claude-agentd) die "stale is for the Claude daemon pairs, not the manager" 2 ;; claude-*) ;; *) die "stale is for the Claude daemon pairs" 2 ;; esac
 	alive && ! sessions_running && claude_newer_than_daemon ;;
 ls)
 	for PAIR in $ENABLED; do

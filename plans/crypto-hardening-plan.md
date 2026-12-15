@@ -340,7 +340,7 @@ Implement in small, independently mergeable PRs (`docs/design-principles.md` §6
   - **User systemd guards:**
     - Keep `when: is_linux and not system_is_container` on `roles/claude/tasks/main.yml:692-710` (removing only the `claude_queue_enabled` gate — warn-only when `claude_queue_enabled: false` + `claude_systemd_user_unit_allowlist_extra: []`), and include `logins.{service,timer}`, `laptop-agent-config-sync.{service,timer}`, and `agent-tmp-clean.{service,timer}`.
     - Extend drop-in scans ([roles/claude/tasks/agent_getty.yml](../roles/claude/tasks/agent_getty.yml) `:81-93`) to `claude-queue`, `laptop-agent-config-sync`, `laptop-user-update`, `ssh-agent`, and `drive-sync-push`.
-    - Add safe directives (`UMask=0077`, `LockPersonality=yes`, `RestrictRealtime=yes` — no `NoNewPrivileges`/`RestrictNamespaces`/`ProtectHome` on agent/podman units) to `agent-getty@.service.j2`, `agent-manager-upkeep.service.j2`, `agent-start-reap.service.j2`, and `logins.service.j2`.
+    - Add safe directives (`UMask=0077`, `LockPersonality=yes`, `RestrictRealtime=yes` — no `NoNewPrivileges`/`RestrictNamespaces`/`ProtectHome` on agent/podman units) to `agent-getty@.service.j2`, `agentd-upkeep.service.j2`, `agent-start-reap.service.j2`, and `logins.service.j2`.
   - **Logins & helper fixes:**
     - Allowlist-validate `logins_list_extra` in [roles/dotfiles/tasks/logins.yml](../roles/dotfiles/tasks/logins.yml) (`:17-43`) and `parse-config.py`; eliminate raw `zsh -c` ([roles/dotfiles/files/logins.py](../roles/dotfiles/files/logins.py) `:646`) and arbitrary `argv` from user-writable `logins.json`.
     - Remove `eval` (`:240`) and predictable `$file.$$` (`:86`) from [roles/desktop/templates/sketchybar-status.sh.j2](../roles/desktop/templates/sketchybar-status.sh.j2); fix predictable `.tmp` in [roles/claude/files/claude-project-modes.py](../roles/claude/files/claude-project-modes.py) (`:120-123`); hash `playwright-cli` JS files in [roles/claude/templates/playwright-cli-wrapper.js.j2](../roles/claude/templates/playwright-cli-wrapper.js.j2).
@@ -452,7 +452,7 @@ Implement in small, independently mergeable PRs (`docs/design-principles.md` §6
 
 ### P5.6 Cryptographic Privilege Separation for Autonomous AI Agents
 
-- **Control:** Run bypass-mode agents (and `agent-getty`/`remoteControlAtStartup`) under dedicated unprivileged UIDs or microVMs (`bubblewrap`/KVM) with zero access to `~/.ssh`, `$SSH_AUTH_SOCK`, `~/.gnupg`, `~/.config/gh`, `~/.kube`, `podman.sock`, `libvirt`, keyring D-Bus, or `~/.zshrc`; broker narrow credentials and anchor local integrity manifests (`agent-manager/files.sha256`, `meta.sum`, `native-messaging-hosts.json`) to root/TPM.
+- **Control:** Run bypass-mode agents (and `agent-getty`/`remoteControlAtStartup`) under dedicated unprivileged UIDs or microVMs (`bubblewrap`/KVM) with zero access to `~/.ssh`, `$SSH_AUTH_SOCK`, `~/.gnupg`, `~/.config/gh`, `~/.kube`, `podman.sock`, `libvirt`, keyring D-Bus, or `~/.zshrc`; broker narrow credentials and anchor local integrity manifests (`agentd/files.sha256`, `meta.sum`, `native-messaging-hosts.json`) to root/TPM.
 - **Threat hedged:** Prompt-injected bypass-mode agents or hijacked web sessions stealing keys or forging same-UID baselines.
 - **Trade-off:** Requires brokered git/API/container proxies.
 

@@ -549,7 +549,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     commands with no writable directory. Deny rules for the Read/Edit tools apply either way.
 #   agent_getty_pairs: []            (roles/claude/defaults) — remote-control daemons kept running from boot, one per
 #     harness/profile pair, so new sessions can be started from the phone/web (docs/agent-getty.md). Pairs: claude/personal,
-#     claude/personal2, claude/manager (docs/agent-manager.md), codex/work, codex/personal, agy/personal; a profile: work
+#     claude/personal2, claude/agentd (docs/agentd.md), codex/work, codex/personal, agy/personal; a profile: work
 #     machine never takes personal2. Linux work
 #     laptop: [claude/personal, codex/work, codex/personal, agy/personal]; Mac: [claude/personal, claude/personal2,
 #     codex/personal, agy/personal]
@@ -560,10 +560,10 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     Claude account, 1 to 3; one chains runs back to back, more need delegate 0.38.5 (docs/agent-config.md)
 #   agent_start_swarm_slots: 0        (roles/claude/defaults) — most sessions started with --via swarm at once, a full pool exits 4
 #     naming it; 0 = no limit of their own (docs/agent-start.md)
-#   agent_manager_home: ~/.claude-manager  (roles/claude/defaults) — the machine manager's account home (claude/manager pair
-#     in agent_getty_pairs; sign in once with /login; docs/agent-manager.md)
-#   agent_manager_dir: ~/.local/share/agent-manager  (roles/claude/defaults) — the manager's folder (CLAUDE.md, permissions)
-#   agent_manager_roots: [~/src]      (roles/claude/defaults) — folders agent-manager start may start agents in
+#   agentd_home: ~/.claude-manager  (roles/claude/defaults) — the machine manager's account home (claude/agentd pair
+#     in agent_getty_pairs; sign in once with /login; docs/agentd.md)
+#   agentd_dir: ~/.local/share/agentd  (roles/claude/defaults) — the manager's folder (CLAUDE.md, permissions)
+#   agentd_roots: [~/src]      (roles/claude/defaults) — folders agentd start may start agents in
 #   agent_swarm_enabled: false        (roles/claude/defaults) — agent-swarm, the owner's signed spec of each machine's agents
 #     (chunk agents_swarm; docs/agent-swarm.md); this phase validates, signs and snapshots it, and starts nothing
 #   agent_swarm_dir: ~/.config/laptop-setup/swarm  (roles/claude/defaults) — the spec folder (swarm.yml, prompts, swarm.sig)
@@ -749,7 +749,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   claude_default_mode: bypassPermissions       (roles/claude/defaults) — "default" to be asked again
 #   claude_cross_session_inbound: accept          — messages from your other sessions (accept / hold / refuse)
 #   claude_auto_compact_window: 200000            — compact sessions by this context window (tokens; docs/agent-config.md)
-#   claude_agent_manager_compact_window: 100000   — the machine manager's window
+#   claude_agentd_compact_window: 100000   — the machine manager's window
 #   claude_subagent_model: sonnet                 — model for subagents that name none ('' inherits the session's)
 #   claude_main_model: sonnet                     — the default home's main-session model (Opus by role: --model opus)
 #   claude_claudeai_connectors: false             — claude.ai connectors in Claude Code sessions (opt in per launch/folder)

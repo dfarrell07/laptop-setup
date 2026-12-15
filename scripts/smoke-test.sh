@@ -2357,33 +2357,33 @@ if (( ${#_getty_bad[@]} )); then
 elif (( ${#_getty_off[@]} )); then record "agent-getty" "PASS" "$(IFS=';'; echo "${_getty_off[*]}")"
 elif (( _getty_n )); then record "agent-getty" "PASS"
 else record "agent-getty" "PASS" "no pairs in agent_getty_pairs"; fi
-# agent-manager (docs/agent-manager.md): with claude/manager in agent_getty_pairs, its unit runs, its pane lives and
+# agentd (docs/agentd.md): with claude/agentd in agent_getty_pairs, its unit runs, its pane lives and
 # its header's Remote Control badge is on ("/rc active" for a profile's first few starts, then "/rc"; "/rc connecting…"
 # is allowed for 3 minutes after a start, never failed or reconnecting), claude agents --json listed it within the last
-# day (agent-manager's last-seen), and the manager's CLAUDE.md and permissions are what the role last wrote. Only WARN.
+# day (agentd's last-seen), and the manager's CLAUDE.md and permissions are what the role last wrote. Only WARN.
 if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   _mgr_bad=()
-  if ! grep -qxF 'claude/manager' <<< "$_getty_pairs"; then
-    record "agent-manager" "PASS" "no claude/manager pair in agent_getty_pairs"
+  if ! grep -qxF 'claude/agentd' <<< "$_getty_pairs"; then
+    record "agentd" "PASS" "no claude/agentd pair in agent_getty_pairs"
   elif [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
-    record "agent-manager" "WARN" "user scope is unreachable under sudo; re-run: make smoke-test-user"
+    record "agentd" "WARN" "user scope is unreachable under sudo; re-run: make smoke-test-user"
   else
     if $IS_LINUX; then
-      systemctl --user is-active --quiet agent-getty@claude-manager.service 2>/dev/null ||
-        _mgr_bad+=("agent-getty@claude-manager.service is not running (journalctl --user -u agent-getty@claude-manager)")
+      systemctl --user is-active --quiet agent-getty@claude-agentd.service 2>/dev/null ||
+        _mgr_bad+=("agent-getty@claude-agentd.service is not running (journalctl --user -u agent-getty@claude-agentd)")
       _mgr_tmux=(env "TMUX_TMPDIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/tmux")
     else
-      launchctl list 2>/dev/null | awk '$3 ~ /\.claude-getty-claude-manager$/ && $1 != "-" { found = 1 } END { exit !found }' ||
-        _mgr_bad+=("the claude-getty-claude-manager LaunchAgent is not running (~/Library/Logs/agent-getty-claude-manager.log)")
+      launchctl list 2>/dev/null | awk '$3 ~ /\.claude-getty-claude-agentd$/ && $1 != "-" { found = 1 } END { exit !found }' ||
+        _mgr_bad+=("the claude-getty-claude-agentd LaunchAgent is not running (~/Library/Logs/agent-getty-claude-agentd.log)")
       _mgr_tmux=(env)
     fi
     if ! command -v tmux &>/dev/null ||
-      ! "${_mgr_tmux[@]}" tmux -L agent-getty-claude-manager -f /dev/null has-session -t =getty-claude-manager 2>/dev/null; then
-      _mgr_bad+=("the manager's pane is not running (agent-getty attach claude-manager)")
+      ! "${_mgr_tmux[@]}" tmux -L agent-getty-claude-agentd -f /dev/null has-session -t =getty-claude-agentd 2>/dev/null; then
+      _mgr_bad+=("the manager's pane is not running (agent-getty attach claude-agentd)")
     else
       # The badge is in the start-up header, which scrolls off the screen once the conversation grows: no header on the
       # screen means the badge cannot be read, which is not a failure ("none" is for a header that shows no /rc).
-      _mgr_screen=$("${_mgr_tmux[@]}" tmux -L agent-getty-claude-manager -f /dev/null capture-pane -p -t =getty-claude-manager: \
+      _mgr_screen=$("${_mgr_tmux[@]}" tmux -L agent-getty-claude-agentd -f /dev/null capture-pane -p -t =getty-claude-agentd: \
         2>/dev/null || true)
       _mgr_badge=$({ grep -oE '/rc( [[:alpha:]]+)?' <<< "$_mgr_screen" || true; } | awk '
           $2 == "failed" { f = 1; next }
@@ -2393,27 +2393,27 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
       if [[ "$_mgr_badge" == none ]] && ! grep -qE 'Claude Code v[0-9]' <<< "$_mgr_screen"; then
         _mgr_badge=ok  # header scrolled off: nothing on screen says it is down
       fi
-      _mgr_born=$("${_mgr_tmux[@]}" tmux -L agent-getty-claude-manager -f /dev/null display-message -p \
-        -t =getty-claude-manager: '#{session_created}' 2>/dev/null || true)
+      _mgr_born=$("${_mgr_tmux[@]}" tmux -L agent-getty-claude-agentd -f /dev/null display-message -p \
+        -t =getty-claude-agentd: '#{session_created}' 2>/dev/null || true)
       [[ "$_mgr_born" =~ ^[0-9]+$ ]] || _mgr_born=0
       if [[ "$_mgr_badge" != ok ]] && ! [[ "$_mgr_badge" == connecting && $(( $(date +%s) - _mgr_born )) -lt 180 ]]; then
-        _mgr_bad+=("the manager's Remote Control badge is $_mgr_badge, not /rc (agent-getty attach claude-manager)")
+        _mgr_bad+=("the manager's Remote Control badge is $_mgr_badge, not /rc (agent-getty attach claude-agentd)")
       fi
     fi
-    _mgr_seen=$(cat "$HOME/.local/state/agent-manager/last-seen" 2>/dev/null || true)
+    _mgr_seen=$(cat "$HOME/.local/state/agentd/last-seen" 2>/dev/null || true)
     if ! [[ "$_mgr_seen" =~ ^[0-9]+$ ]]; then
-      _mgr_bad+=("claude agents --json has never listed the manager (agent-manager session-state)")
+      _mgr_bad+=("claude agents --json has never listed the manager (agentd session-state)")
     elif (( $(date +%s) - _mgr_seen > 86400 )); then
-      _mgr_bad+=("claude agents --json has not listed the manager for over a day (agent-manager session-state)")
+      _mgr_bad+=("claude agents --json has not listed the manager for over a day (agentd session-state)")
     fi
-    _mgr_sums="$HOME/.local/state/agent-manager/files.sha256"
+    _mgr_sums="$HOME/.local/state/agentd/files.sha256"
     if [[ ! -s "$_mgr_sums" ]]; then
       _mgr_bad+=("$_mgr_sums missing — run: make apply CHUNK=agents NOKEY=1 NOSUDO=1")
     elif ! { if command -v sha256sum &>/dev/null; then sha256sum --quiet -c "$_mgr_sums"; else shasum -a 256 -c "$_mgr_sums"; fi; } &>/dev/null; then
       _mgr_bad+=("the manager's CLAUDE.md or .claude/settings.local.json changed since provisioning (make apply CHUNK=agents NOKEY=1 NOSUDO=1 restores them)")
     fi
-    if (( ${#_mgr_bad[@]} )); then record "agent-manager" "WARN" "$(IFS=';'; echo "${_mgr_bad[*]}")"
-    else record "agent-manager" "PASS"; fi
+    if (( ${#_mgr_bad[@]} )); then record "agentd" "WARN" "$(IFS=';'; echo "${_mgr_bad[*]}")"
+    else record "agentd" "PASS"; fi
   fi
   unset _mgr_bad _mgr_tmux _mgr_sums _mgr_badge _mgr_screen _mgr_born _mgr_seen
 fi
