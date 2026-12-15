@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """delegate-cron-watch (roles/claude/files/delegate-cron-watch.py): the real script against a fake `delegate-cron status
---json` and a fake `todo-here`: each finding, the once-only alerts log, todo-here add and done, a dead delegate-cron and the
-waiting-time memory."""
+--json` and a fake `todo-here`: each finding, the once-only alerts log, todo-here add and done with their retries, a dead
+delegate-cron, the two-looks rule, the waiting-time memory (awake time only), hostile status and state files, the folder and
+log safety."""
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / 'roles/claude/files/delegate-cron-watch.py'
 NOW = 1_800_000_000
+DAY = 86400
 
 
 def status(**over):
@@ -23,6 +25,12 @@ def status(**over):
     return base
 
 
+def waiting(**over):
+    view = {'next': 'x', 'last': None, 'stopped': None, 'pending': True, 'fails': 0, 'pending_since': NOW}
+    view.update(over)
+    return view
+
+
 class Watch(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -31,27 +39,53 @@ class Watch(unittest.TestCase):
         self.cron = self.dir / 'cron'
         self.todo = self.dir / 'todo'
         self.calls = self.dir / 'todo-calls'
-        self.todo.write_text('#!/bin/sh\nprintf "%%s\\n" "$*" >> %s\n' % self.calls)
+        self.refuse = self.dir / 'todo-refuses'  # while this file exists the fake todo-here fails
+        self.todo.write_text('#!%s\nimport json, os, sys\nif os.path.exists(%r):\n    sys.exit(1)\n'
+                             'open(%r, "a").write(json.dumps(sys.argv[1:]) + "\\n")\n'
+                             % (sys.executable, str(self.refuse), str(self.calls)))
         self.todo.chmod(0o755)
+        self.state = self.dir / 'state'
         self.set_status(status())
 
     def set_status(self, data, code=0, raw=None):
         body = raw if raw is not None else json.dumps(data)
-        self.cron.write_text("#!/bin/sh\ncat <<'EOF'\n%s\nEOF\nexit %d\n" % (body, code))
+        (self.dir / 'body').write_text(body)
+        # the real command line: `delegate-cron status --json`; anything else is an error
+        self.cron.write_text('#!/bin/sh\n[ "$1" = status ] && [ "$2" = --json ] && [ "$#" = 2 ] || exit 9\ncat %s\nexit %d\n'
+                             % (self.dir / 'body', code))
         self.cron.chmod(0o755)
 
     def run_watch(self, now=NOW, *args, cron=None):
-        env = dict(os.environ, DCW_CRON=str(cron or self.cron), DCW_TODO=str(self.todo), DCW_STATE=str(self.dir / 'state'),
+        body = self.dir / 'body'
+        try:  # a live clock: unless a test sets its own last_tick, the last tick is a minute old at every look
+            data = json.loads(body.read_text())
+            if isinstance(data, dict) and data.get('last_tick') == NOW - 60:
+                data['last_tick'] = now - 60
+                body.write_text(json.dumps(data))
+        except (OSError, ValueError, RecursionError):
+            pass
+        env = dict(os.environ, DCW_CRON=str(cron or self.cron), DCW_TODO=str(self.todo), DCW_STATE=str(self.state),
                    DCW_NOW=str(now))
         return subprocess.run([sys.executable, '-I', str(SCRIPT)] + list(args), env=env, capture_output=True, text=True,
                               timeout=60)
 
+    def twice(self, now=NOW):
+        self.run_watch(now)
+        return self.run_watch(now + 600)
+
     def alerts(self):
-        path = self.dir / 'state' / 'alerts.log'
+        path = self.state / 'alerts.log'
         return path.read_text().splitlines() if path.exists() else []
 
     def todo_calls(self):
-        return self.calls.read_text().splitlines() if self.calls.exists() else []
+        return [json.loads(line) for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
+
+    def saved(self):
+        return json.loads((self.state / 'state.json').read_text())
+
+    def prime(self, **state):
+        self.state.mkdir(exist_ok=True)
+        (self.state / 'state.json').write_text(json.dumps(state))
 
     def test_all_well(self):
         done = self.run_watch()
@@ -59,37 +93,65 @@ class Watch(unittest.TestCase):
         self.assertEqual((self.alerts(), self.todo_calls()), ([], []))
         self.assertEqual(self.run_watch(NOW, '--quiet').stdout, '')
 
-    def test_untrusted_catalog_adds_one_todo_and_clears_it(self):
+    def test_untrusted_catalog_adds_one_todo_with_every_field_and_clears_it(self):
         self.set_status(status(trust='signature does not match'))
         done = self.run_watch()
         self.assertEqual(done.returncode, 1)
         self.assertIn('untrusted: catalog is not trusted: signature does not match', done.stdout)
-        self.assertEqual(len(self.todo_calls()), 1)
-        self.assertTrue(self.todo_calls()[0].startswith('add delegate-cron-untrusted --needs YubiKey touch'))
+        self.assertEqual(self.todo_calls(), [[
+            'add', 'delegate-cron-untrusted', '--needs', 'YubiKey touch', '--what',
+            'Sign the delegate-cron catalog again (catalog is not trusted: signature does not match)', '--command',
+            'delegate-cron verify; delegate-cron sign --key ~/.ssh/id_ed25519_sk --bump', '--why',
+            'scheduled runs are off until the catalog is signed and trusted', '--by', 'delegate-cron-watch']])
         self.run_watch()  # still wrong: no second log line or todo
         self.assertEqual((len(self.alerts()), len(self.todo_calls())), (1, 1))
         self.set_status(status())
         self.assertEqual(self.run_watch().returncode, 0)
-        self.assertEqual(self.todo_calls()[-1], 'done delegate-cron-untrusted')
+        self.assertEqual(self.todo_calls()[-1], ['done', 'delegate-cron-untrusted'])
         self.assertTrue(self.alerts()[-1].endswith('CLEAR untrusted'))
 
-    def test_stale_clock_and_never_ticked(self):
+    def test_stale_clock_is_said_on_the_second_look_in_a_row(self):
         self.set_status(status(last_tick=NOW - 11 * 60))
-        done = self.run_watch()
-        self.assertIn('stale-clock: the last tick was 11 min ago', done.stdout)
-        self.assertIn('add delegate-cron-stale-clock --needs in person', self.todo_calls()[0])
-        self.set_status(status(last_tick=None))
-        self.assertIn('stale-clock: no tick has ever run', self.run_watch().stdout)
-        self.set_status(status(last_tick=NOW - 9 * 60))
-        self.assertEqual(self.run_watch().returncode, 0)
+        first = self.run_watch()  # a machine that has just woken runs its timers in any order
+        self.assertEqual((first.returncode, first.stdout.strip()), (0, 'delegate-cron: all well'))
+        self.assertEqual((self.alerts(), self.todo_calls()), ([], []))
+        self.set_status(status(last_tick=NOW + 540))  # the tick came and went: the next look is clean
+        self.assertEqual(self.run_watch(NOW + 600).returncode, 0)
+        self.set_status(status(last_tick=NOW - 11 * 60))
+        self.run_watch(NOW)
+        done = self.run_watch(NOW + 600)  # now two looks in a row with no new tick
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('stale-clock: the last tick was 21 min ago', done.stdout)
+        self.assertEqual(self.todo_calls()[0][:5], ['add', 'delegate-cron-stale-clock', '--needs', 'in person', '--what'])
+        self.set_status(status(last_tick=NOW + 1170))
+        self.assertEqual(self.run_watch(NOW + 1200).returncode, 0)
+        self.assertEqual(self.todo_calls()[-1], ['done', 'delegate-cron-stale-clock'])
 
-    def test_stopped_task_needs_the_owner(self):
+    def test_the_stale_clock_edge_is_ten_minutes(self):
+        self.set_status(status(last_tick=NOW - 600))
+        self.assertEqual(self.run_watch().returncode, 0)  # exactly 10 minutes old is not stale
+        self.set_status(status(last_tick=NOW - 601))
+        self.assertEqual(self.run_watch().returncode, 0)  # first look only
+        self.assertEqual(self.run_watch(NOW + 1).returncode, 1)
+
+    def test_a_tick_that_never_came_or_a_clock_that_cannot_be_read_is_stale(self):
+        for value in (None, True, 'x', [1]):
+            self.set_status(status(last_tick=value))
+            self.assertIn('stale-clock: no tick has ever run', self.twice().stdout, value)
+            self.setUp()
+        self.set_status(status(last_tick=NOW + 3600))
+        self.assertIn('min in the future', self.twice().stdout)
+
+    def test_stopped_task_needs_the_owner_and_clears_with_a_done(self):
         data = status()
         data['tasks']['merges']['stopped'] = 'delegate refused: usage error'
         self.set_status(data)
         done = self.run_watch()
         self.assertIn('stopped:merges: task merges is stopped: delegate refused: usage error', done.stdout)
-        self.assertIn('add delegate-cron-stopped-merges --needs YubiKey touch', self.todo_calls()[0])
+        self.assertEqual(self.todo_calls()[0][:5], ['add', 'delegate-cron-stopped-merges', '--needs', 'YubiKey touch', '--what'])
+        self.set_status(status())
+        self.assertEqual(self.run_watch().returncode, 0)
+        self.assertEqual(self.todo_calls()[-1], ['done', 'delegate-cron-stopped-merges'])
 
     def test_failed_outcomes_are_logged_but_not_a_todo(self):
         for outcome in ('failed', 'no-result', 'stuck', 'lost'):
@@ -112,58 +174,91 @@ class Watch(unittest.TestCase):
 
     def test_a_task_that_keeps_failing_to_start_is_named_from_the_third_failure(self):
         for fails, flagged in ((0, False), (2, False), (3, True), (9, True)):
-            view = {'next': 'x', 'last': None, 'stopped': None, 'pending': True, 'fails': fails, 'pending_since': NOW - 600}
-            self.set_status(status(tasks={'merges': view}))
+            self.set_status(status(tasks={'merges': waiting(fails=fails)}))
             done = self.run_watch()
             self.assertEqual('failing:merges' in done.stdout, flagged, (fails, done.stdout))
 
-    def test_fails_and_pending_since_of_a_wrong_type_are_ignored(self):
-        for fails, since in (('3', 'x'), (True, True), (-1, -5), (None, NOW + 99999), (3.5, [1])):
-            view = {'next': 'x', 'last': None, 'stopped': None, 'pending': True, 'fails': fails, 'pending_since': since}
-            self.set_status(status(tasks={'merges': view}))
-            done = self.run_watch()
-            self.assertNotIn('failing:', done.stdout, (fails, since))
-            self.assertNotIn('starved:', done.stdout, (fails, since))
+    def test_fails_of_a_wrong_type_are_ignored(self):
+        for fails in ('3', True, -1, None, 3.5, [3]):
+            self.set_status(status(tasks={'merges': waiting(fails=fails)}))
+            self.assertNotIn('failing:', self.run_watch().stdout, fails)
 
-    def test_pending_since_from_delegate_cron_counts_even_on_the_first_look(self):
-        view = {'next': 'x', 'last': None, 'stopped': None, 'pending': True, 'fails': 0, 'pending_since': NOW - 30 * 3600}
-        self.set_status(status(tasks={'merges': view}))
+    # --- the waiting-time memory: awake time the watcher saw, never the status field, never a sleep ---
+
+    def test_a_task_waiting_for_a_day_of_watched_time_is_starved(self):
+        self.set_status(status(tasks={'merges': waiting()}))
+        self.prime(pending={'merges': {'awake': DAY - 601, 'seen': NOW - 600}})  # 24 h minus one second after this look
+        self.assertEqual(self.run_watch().returncode, 0)
+        self.assertEqual(self.saved()['pending']['merges'], {'awake': DAY - 1, 'seen': NOW})
+        self.prime(pending={'merges': {'awake': DAY - 600, 'seen': NOW - 600}})
+        done = self.run_watch()
+        self.assertIn('starved:merges: task merges has been due for 24 h of watched time and has not started', done.stdout)
+        self.assertEqual(self.todo_calls(), [])  # a log line, not a step for the owner
+
+    def test_a_status_field_that_moves_forward_with_each_fire_hides_nothing(self):
+        self.set_status(status(tasks={'merges': waiting(pending_since=NOW)}))  # a newer fire replaced the pending one just now
+        self.prime(pending={'merges': {'awake': DAY - 600, 'seen': NOW - 600}})
         self.assertIn('starved:merges', self.run_watch().stdout)
 
-    def test_a_task_due_and_not_started_becomes_starved_after_a_day(self):
-        def at(now, pending=True):  # a live clock: the last tick is always a minute old
-            data = status(last_tick=now - 60)
-            data['tasks']['merges']['pending'] = pending
-            self.set_status(data)
-            return self.run_watch(now)
+    def test_a_status_field_that_is_old_does_not_start_the_alarm_early(self):
+        self.set_status(status(tasks={'merges': waiting(pending_since=NOW - 30 * 3600)}))  # a machine that slept through it
+        self.assertEqual(self.run_watch().returncode, 0)
+        self.assertEqual(self.saved()['pending']['merges'], {'awake': 0, 'seen': NOW})
 
-        self.assertEqual(at(NOW).returncode, 0)
-        self.assertEqual(at(NOW + 3 * 3600).returncode, 0)  # hours of waiting (an account is full, the machine just woke) are fine
-        self.assertEqual(at(NOW + 24 * 3600 - 60).returncode, 0)
-        done = at(NOW + 24 * 3600)
-        self.assertIn('starved:merges: task merges has been due for 24 h and has not started', done.stdout)
-        self.assertEqual(at(NOW + 24 * 3600 + 120, pending=False).returncode, 0)  # it started: the clock resets
-        self.assertEqual(at(NOW + 24 * 3600 + 240).returncode, 0)
+    def test_time_the_machine_slept_does_not_count(self):
+        self.set_status(status(tasks={'merges': waiting()}))
+        self.prime(pending={'merges': {'awake': 23 * 3600, 'seen': NOW - 30 * 3600}})  # last looked at 30 hours ago
+        self.assertEqual(self.run_watch().returncode, 0)
+        self.assertEqual(self.saved()['pending']['merges'], {'awake': 23 * 3600, 'seen': NOW})
+        done = self.run_watch(NOW + 600)  # looks ten minutes apart count again
+        self.assertEqual(self.saved()['pending']['merges']['awake'], 23 * 3600 + 600)
+        self.assertEqual(done.returncode, 0)
 
-    def test_a_reported_due_time_that_keeps_moving_forward_does_not_hide_starvation(self):
-        # a daily task blocked for days: each new fire replaces the pending one, so `pending_since` is always recent
-        def at(now):
-            data = status(last_tick=now - 60)
-            data['tasks']['merges']['pending'] = True
-            data['tasks']['merges']['pending_since'] = now
-            self.set_status(data)
-            return self.run_watch(now)
+    def test_the_gap_edge_is_25_minutes(self):
+        self.set_status(status(tasks={'merges': waiting()}))
+        self.prime(pending={'merges': {'awake': 0, 'seen': NOW - 25 * 60}})
+        self.run_watch()
+        self.assertEqual(self.saved()['pending']['merges']['awake'], 25 * 60)
+        self.prime(pending={'merges': {'awake': 0, 'seen': NOW - 25 * 60 - 1}})
+        self.run_watch()
+        self.assertEqual(self.saved()['pending']['merges']['awake'], 0)
 
-        self.assertEqual(at(NOW).returncode, 0)
-        self.assertEqual(at(NOW + 24 * 3600 - 60).returncode, 0)
-        self.assertIn('starved:merges', at(NOW + 24 * 3600).stdout)
+    def test_fetched_work_waiting_in_the_queue_counts_like_a_pending_fire(self):
+        self.set_status(status(tasks={'merges': waiting(pending=False, queued=['a'])}))
+        self.prime(pending={'merges': {'awake': DAY, 'seen': NOW - 600}})
+        self.assertIn('starved:merges', self.run_watch().stdout)
+
+    def test_a_start_resets_the_clock(self):
+        self.prime(pending={'merges': {'awake': DAY - 600, 'seen': NOW - 600}})
+        self.set_status(status())  # pending false, nothing queued
+        self.assertEqual(self.run_watch().returncode, 0)
+        self.assertEqual(self.saved()['pending'], {})
 
     def test_a_wait_with_no_ticks_is_the_stale_clock_not_starvation(self):
-        view = {'next': 'x', 'last': None, 'stopped': None, 'pending': True, 'fails': 0, 'pending_since': NOW - 30 * 3600}
-        self.set_status(status(last_tick=NOW - 3600, tasks={'merges': view}))
+        self.set_status(status(last_tick=NOW - 3600, tasks={'merges': waiting()}))
+        self.prime(pending={'merges': {'awake': DAY, 'seen': NOW - 600}}, suspects={'stale-clock': 1})
         out = self.run_watch().stdout
         self.assertIn('stale-clock', out)
         self.assertNotIn('starved', out)
+        self.assertEqual(self.saved()['pending']['merges']['awake'], DAY)  # and the stalled time adds nothing
+
+    def test_an_untrusted_catalog_does_not_wipe_what_was_known(self):
+        data = status()
+        data['tasks']['merges']['stopped'] = 'refused'
+        self.set_status(data)
+        self.run_watch()
+        state = self.saved()
+        state['pending'] = {'other': {'awake': 5000, 'seen': NOW}}
+        self.prime(**state)
+        self.set_status(status(trust='edited since the touch', tasks={}))  # an untrusted catalog lists no tasks
+        done = self.run_watch(NOW + 600)
+        self.assertIn('stopped:merges', done.stdout)
+        self.assertIn('untrusted:', done.stdout)
+        self.assertEqual(self.saved()['pending']['other']['awake'], 5000)
+        self.assertNotIn(['done', 'delegate-cron-stopped-merges'], self.todo_calls())
+        self.set_status(status())  # trusted again and the task is fine: both clear
+        self.run_watch(NOW + 1200)
+        self.assertIn(['done', 'delegate-cron-stopped-merges'], self.todo_calls())
 
     def test_paused_and_elastic_off(self):
         self.set_status(status(paused=True, paused_elastic=True, elastic={'off': True}))
@@ -171,26 +266,99 @@ class Watch(unittest.TestCase):
         self.assertIn('paused: delegate-cron is paused (elastic too)', done.stdout)
         self.assertIn('elastic-off:', done.stdout)
 
-    def test_dead_delegate_cron_keeps_earlier_findings(self):
+    # --- delegate-cron itself dead ---
+
+    def test_dead_delegate_cron_is_said_on_the_second_look_and_keeps_earlier_findings(self):
         self.set_status(status(trust='unsigned'))
         self.run_watch()
         self.assertEqual(len(self.todo_calls()), 1)
         for how in (dict(code=1), dict(code=0, raw='not json'), dict(code=0, raw='[]'), dict(code=0, raw='{"tasks": 3}')):
             self.set_status(None, **how)
-            done = self.run_watch()
+            self.setUp_state_unavailable()
+            self.run_watch(NOW + 1)  # the first look: only the old finding
+            done = self.run_watch(NOW + 2)
             self.assertEqual(done.returncode, 1)
             self.assertIn('unavailable:', done.stdout)
             self.assertIn('untrusted:', done.stdout)  # not forgotten, not cleared, no todo "done"
-        self.assertEqual(len(self.todo_calls()), 1)
+        self.assertEqual({c[1] for c in self.todo_calls() if c[0] == 'add'},
+                         {'delegate-cron-untrusted', 'delegate-cron-unavailable'})
         self.assertEqual([line for line in self.alerts() if 'CLEAR' in line], [])
         self.set_status(status())  # it recovers: both clear
         self.assertEqual(self.run_watch().returncode, 0)
         self.assertEqual(sum('CLEAR' in line for line in self.alerts()), 2)
+        self.assertEqual(self.todo_calls()[-2:], [['done', 'delegate-cron-unavailable'], ['done', 'delegate-cron-untrusted']])
+
+    def setUp_state_unavailable(self):
+        state = self.saved()
+        state['findings'].pop('unavailable', None)
+        state['suspects'] = {}
+        state['todos'].pop('unavailable', None)
+        self.prime(**state)
+
+    def test_a_dead_delegate_cron_from_a_healthy_start_reaches_the_owner(self):
+        self.set_status(status())
+        self.assertEqual(self.run_watch().returncode, 0)
+        self.set_status(None, code=1)
+        self.assertEqual(self.run_watch(NOW + 600).returncode, 0)  # one look is not enough
+        done = self.run_watch(NOW + 1200)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('unavailable: delegate-cron status exited 1', done.stdout)
+        self.assertEqual(self.todo_calls()[0][:5], ['add', 'delegate-cron-unavailable', '--needs', 'in person', '--what'])
 
     def test_missing_delegate_cron(self):
-        done = self.run_watch(cron=self.dir / 'nothing-here')
+        self.run_watch(cron=self.dir / 'nothing-here')
+        done = self.run_watch(NOW + 1, cron=self.dir / 'nothing-here')
         self.assertEqual(done.returncode, 1)
         self.assertIn('unavailable: delegate-cron is not installed at', done.stdout)
+
+    def test_status_values_that_are_not_json_are_unavailable_and_never_crash(self):
+        for raw in ('{"tasks": {}, "last_tick": NaN}', '{"tasks": {}, "last_tick": -Infinity}', '[' * 200000 + ']' * 200000,
+                    '\xff\xfe{', '{"tasks": {}}' + ' ' * 3000000):
+            self.set_status(None, raw=raw)
+            self.setUp_state_unavailable_fresh()
+            self.run_watch()
+            done = self.run_watch(NOW + 1)
+            self.assertEqual(done.returncode, 1, raw[:30])
+            self.assertIn('unavailable:', done.stdout)
+            self.assertEqual(done.stderr, '')
+
+    def setUp_state_unavailable_fresh(self):
+        if self.state.exists():
+            for name in ('state.json', 'alerts.log'):
+                path = self.state / name
+                if path.exists():
+                    path.unlink()
+
+    # --- todo-here ---
+
+    def test_a_todo_that_could_not_be_added_is_added_on_a_later_run(self):
+        self.refuse.write_text('x')
+        self.set_status(status(trust='unsigned'))
+        self.assertEqual(self.run_watch().returncode, 1)
+        self.assertEqual(self.todo_calls(), [])
+        self.refuse.unlink()
+        self.run_watch(NOW + 600)
+        self.assertEqual(self.todo_calls()[0][:2], ['add', 'delegate-cron-untrusted'])
+        self.run_watch(NOW + 1200)
+        self.assertEqual(len(self.todo_calls()), 1)  # and once is enough
+        self.assertEqual(len([line for line in self.alerts() if 'NEW' in line]), 1)
+
+    def test_a_todo_that_could_not_be_closed_is_closed_on_a_later_run_and_given_up_after_five(self):
+        self.set_status(status(trust='unsigned'))
+        self.run_watch()
+        self.refuse.write_text('x')
+        self.set_status(status())
+        self.run_watch(NOW + 600)
+        self.refuse.unlink()
+        self.run_watch(NOW + 1200)
+        self.assertEqual(self.todo_calls()[-1], ['done', 'delegate-cron-untrusted'])
+        self.set_status(status(trust='unsigned'))
+        self.run_watch(NOW + 1800)
+        self.refuse.write_text('x')
+        self.set_status(status())
+        for step in range(8):
+            self.run_watch(NOW + 2400 + 600 * step)
+        self.assertEqual(self.saved()['todos'], {})
 
     def test_missing_todo_here_does_not_break_the_watch(self):
         self.todo.unlink()
@@ -198,6 +366,9 @@ class Watch(unittest.TestCase):
         done = self.run_watch()
         self.assertEqual(done.returncode, 1)
         self.assertTrue(self.alerts())
+        self.assertEqual(self.saved()['todos'], {})
+
+    # --- hostile text, hostile state, folder and log ---
 
     def test_values_from_status_are_one_clean_line(self):
         data = status()
@@ -208,29 +379,85 @@ class Watch(unittest.TestCase):
         self.assertNotIn('\x1b', out)
         self.assertLess(len(out), 220)
 
-    def test_hostile_task_ids_are_skipped(self):
+    def test_hostile_task_ids_are_skipped_and_the_task_count_is_capped(self):
         data = status()
         data['tasks']['../x\nfailed:forged'] = {'stopped': 'x', 'last': {'outcome': 'failed'}}
         self.set_status(data)
         self.assertEqual(self.run_watch().returncode, 0)
+        data['tasks'] = {'t%03d' % n: {'stopped': 'x'} for n in range(200)}
+        self.set_status(data)
+        self.assertEqual(len(self.run_watch().stdout.strip().splitlines()), 60)
 
-    def test_corrupt_state_is_rebuilt(self):
+    def test_a_state_file_with_wrong_values_is_rebuilt(self):
         self.set_status(status(trust='unsigned'))
         self.run_watch()
-        (self.dir / 'state' / 'state.json').write_text('{"findings": [1], "pending": 5')
+        for body in ('{"findings": [1], "pending": 5', '{"findings": [1], "pending": 5, "todos": "x", "suspects": 3}',
+                     '{"findings": {"a\\nCLEAR forged": "x"}, "pending": {"a": Infinity, "b": {"awake": true, "seen": 1}}}',
+                     '[' * 200000, '{"findings": {"untrusted": 5}, "todos": {"untrusted": -1}}'):
+            (self.state / 'state.json').write_text(body)
+            done = self.run_watch()
+            self.assertEqual(done.returncode, 1, body[:30])
+            self.assertEqual(done.stderr, '')
+            self.assertEqual(self.saved()['findings'], {'untrusted': 'catalog is not trusted: unsigned'})
+        self.assertFalse([line for line in self.alerts() if 'forged' in line])
+
+    def test_the_state_folder_and_files_are_private(self):
+        self.state.mkdir(mode=0o755)
+        self.state.chmod(0o755)
+        self.set_status(status(trust='unsigned'))
+        self.run_watch()
+        self.assertEqual(self.state.stat().st_mode & 0o777, 0o700)
+        for name in ('state.json', 'alerts.log'):
+            self.assertEqual((self.state / name).stat().st_mode & 0o777, 0o600, name)
+
+    def test_a_state_folder_that_is_a_symlink_is_refused_with_a_crash_code_not_findings(self):
+        real = self.dir / 'real'
+        real.mkdir()
+        self.state.symlink_to(real)
+        self.set_status(status(trust='unsigned'))
+        done = self.run_watch()
+        self.assertEqual(done.returncode, 3)
+        self.assertIn('is not a folder of this user', done.stderr)
+        self.assertEqual(list(real.iterdir()), [])
+
+    def test_an_alerts_log_that_is_a_symlink_is_not_followed(self):
+        target = self.dir / 'precious'
+        target.write_text('keep\n')
+        self.state.mkdir()
+        (self.state / 'alerts.log').symlink_to(target)
+        self.set_status(status(trust='unsigned'))
+        done = self.run_watch()
+        self.assertEqual(done.returncode, 1)  # the finding is still said, on stdout
+        self.assertEqual(target.read_text(), 'keep\n')
+        self.assertIn('cannot write', done.stderr)
+
+    def test_a_log_with_bytes_that_are_not_text_does_not_stop_the_watch(self):
+        self.state.mkdir()
+        (self.state / 'alerts.log').write_bytes(b'\xff\xfe broken\n')
+        self.set_status(status(trust='unsigned'))
         self.assertEqual(self.run_watch().returncode, 1)
+        self.assertTrue((self.state / 'alerts.log').read_bytes().endswith(b'untrusted: catalog is not trusted: unsigned\n'))
+
+    def test_a_crash_is_exit_3_not_findings(self):
+        self.state.mkdir()
+        (self.state / 'state.json').mkdir()  # cannot be replaced by a file: the save fails
+        self.set_status(status(trust='unsigned'))
+        done = self.run_watch()
+        self.assertEqual(done.returncode, 3)
+        self.assertIn('Traceback', done.stderr)
+        self.assertEqual([p.name for p in self.state.iterdir() if p.name.startswith('.state.')], [])  # no temp file is left
 
     def test_bad_usage_exits_2(self):
         self.assertEqual(self.run_watch(NOW, '--nope').returncode, 2)
 
     def test_alerts_log_is_trimmed(self):
-        folder = self.dir / 'state'
-        folder.mkdir()
-        (folder / 'alerts.log').write_text('2026-01-01 00:00:00 old line\n' * 20000)
+        self.state.mkdir()
+        (self.state / 'alerts.log').write_text('2026-01-01 00:00:00 old line\n' * 20000)
         self.set_status(status(trust='unsigned'))
         self.run_watch()
-        self.assertLess((folder / 'alerts.log').stat().st_size, 150000)
+        self.assertLess((self.state / 'alerts.log').stat().st_size, 150000)
         self.assertTrue(self.alerts()[-1].endswith('untrusted: catalog is not trusted: unsigned'))
+        self.assertTrue(self.alerts()[0].startswith('2026-01-01'))  # cut at a line boundary
 
 
 if __name__ == '__main__':
