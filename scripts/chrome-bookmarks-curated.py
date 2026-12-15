@@ -232,7 +232,7 @@ def edit(args):
             stream.write(text)
         editor = shlex.split(os.environ.get('VISUAL') or os.environ.get('EDITOR') or 'vi')
         if Path(editor[0]).name in ('vi', 'vim', 'nvim'):  # no swap, undo, backup or viminfo copy of the plaintext
-            editor += ['-n', '-i', 'NONE', '--cmd', 'set clipboard= noswapfile noundofile nobackup nowritebackup']
+            editor += ['-n', '-i', 'NONE', '-c', 'set clipboard= noswapfile noundofile nobackup nowritebackup']
         while True:
             started = time.monotonic()
             if subprocess.run(editor + [str(path)]).returncode:

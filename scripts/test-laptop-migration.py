@@ -1578,6 +1578,28 @@ print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBU
             self.assertEqual(row['remotes']['origin'], 'https://example.invalid/repo.git')
             self.assertTrue(any('probe failed' in e['error'] for e in report['errors']))
 
+    def test_odd_remote_urls_keep_the_row_and_never_leak_passwords(self):
+        with tempfile.TemporaryDirectory() as name:
+            repo = Path(name) / 'repo'
+            env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+            subprocess.run(['git', 'init', '-q', str(repo)], env=env, check=True)
+            remotes = {'badport': 'https://example.invalid:70000/repo.git',
+                       'digits': 'https://fixture-user:12/secretTail@example.invalid/repo.git',
+                       'slash': 'https://fixture-user:pa/ssTail@example.invalid/repo.git',
+                       'plain': 'https://example.invalid:8443/repo.git'}
+            for remote, url in remotes.items():
+                subprocess.run(['git', '-C', str(repo), 'remote', 'add', remote, url], env=env, check=True)
+            output = Path(name) / 'report.json'
+            subprocess.run([sys.executable, str(ROOT / 'scripts/migration-inventory.py'), str(repo),
+                            '--output', str(output)], env=env, check=True, capture_output=True)
+            report = json.loads(output.read_text())
+            self.assertEqual(len(report['repositories']), 1)
+            self.assertEqual(report['repositories'][0]['remotes'], {
+                'badport': '<unparseable url>', 'digits': '<ambiguous url>',
+                'slash': 'https://example.invalid/repo.git', 'plain': 'https://example.invalid:8443/repo.git'})
+            for secret in ['fixture-user', 'secretTail', 'ssTail']:
+                self.assertNotIn(secret, output.read_text())
+
 
 class CompatibilityLinkTests(unittest.TestCase):
     """Run the production link tasks with temporary homes; never use host clones or registry credentials."""

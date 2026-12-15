@@ -141,10 +141,31 @@ def empty_bookmarks(stamp):
 
 
 def max_id(node):
-    best = int(node['id']) if isinstance(node, dict) and str(node.get('id', '')).isdigit() else 0
-    for child in node.get('children', []) if isinstance(node, dict) and isinstance(node.get('children'), list) else []:
-        best = max(best, max_id(child))
+    best, stack = 0, [node]
+    while stack:  # no recursion: a deeply nested file must refuse cleanly, not overflow the stack
+        node = stack.pop()
+        if not isinstance(node, dict):
+            continue
+        if str(node.get('id', '')).isdigit():
+            best = max(best, int(node['id']))
+        if isinstance(node.get('children'), list):
+            stack.extend(node['children'])
     return best
+
+
+MAX_DEPTH = 200  # JSON nesting Chrome's own reader accepts; the recursive walks here stay far below Python's limit
+
+
+def too_deep(value):
+    """True when lists and dicts nest deeper than MAX_DEPTH (checked without recursion)."""
+    stack = [(value, 1)]
+    while stack:
+        value, depth = stack.pop()
+        if isinstance(value, (dict, list)):
+            if depth > MAX_DEPTH:
+                return True
+            stack.extend((v, depth + 1) for v in (value.values() if isinstance(value, dict) else value))
+    return False
 
 
 def bar_slot(children, name, is_folder, order):
@@ -234,37 +255,75 @@ def signature(data):
 
 
 def sync_on(profile_dir):
-    """Chrome Sync set up in this profile? It would merge the server's bookmarks back over a --replace."""
+    """Chrome Sync set up in this profile? It would merge the server's bookmarks back over a --replace. None when
+    Preferences is missing or unreadable: Sync may be on."""
     try:
         prefs = json.loads((profile_dir / 'Preferences').read_text(encoding='utf-8'))
-    except (OSError, UnicodeDecodeError, ValueError):
-        return False
-    sync = prefs.get('sync') if isinstance(prefs, dict) else None
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    if not isinstance(prefs, dict):
+        return None
+    sync = prefs.get('sync')
     return isinstance(sync, dict) and sync.get('has_setup_completed') is True and sync.get('requested') is not False
+
+
+def backup_suffix(profile_dir):
+    """laptop-setup-bak-<time> that no earlier backup in this profile uses: a second run within the same second gets
+    -1, -2, ... instead of overwriting the first one's backups."""
+    stamp = f'laptop-setup-bak-{datetime.now():%Y%m%d-%H%M%S}'
+    for attempt in range(100):
+        suffix = f'{stamp}-{attempt}' if attempt else stamp
+        if not any(os.path.lexists(profile_dir / f'{name}.{suffix}') for name in ('Bookmarks',) + ENCRYPTED):
+            return suffix
+    raise Failure(f'{profile_dir.name}: no free backup name for {stamp}; run again in a second')
+
+
+def keep_aside(source, target):
+    """Move source to target, never over an existing file (a hard link fails on one; os.replace would not)."""
+    try:
+        os.link(source, target)
+    except FileExistsError:
+        raise Failure(f'{source.parent.name}: {target.name} already exists; run again (nothing replaced)') from None
+    except OSError:  # a file system without hard links: check, then rename
+        if os.path.lexists(target):
+            raise Failure(f'{source.parent.name}: {target.name} already exists; run again (nothing replaced)') from None
+        os.rename(source, target)
+        return
+    os.unlink(source)
 
 
 def set_aside_encrypted(profile_dir, suffix=None):
     """Chrome (157 on Linux, EncryptBookmarks stage write_both_read_prefer_encrypted) loads its encrypted copy when there
     is one and writes it back over an edited Bookmarks; with the copy and its .bak moved aside it loads Bookmarks and
     makes a new copy. Kept, not deleted."""
-    suffix = suffix or f'laptop-setup-bak-{datetime.now():%Y%m%d-%H%M%S}'
+    suffix = suffix or backup_suffix(profile_dir)
     for name in ENCRYPTED:
         if (profile_dir / name).exists():
-            os.replace(profile_dir / name, profile_dir / f'{name}.{suffix}')
+            keep_aside(profile_dir / name, profile_dir / f'{name}.{suffix}')
 
 
 def install(data_dir, profile_dir, by_root, check, replace=False, bar_order=None):
     """bar_order: None keeps the items' own layout (raw restores: new items go last); a tuple (curated sets) places
     new top-level bar items by it and before an existing Archive folder."""
     path = profile_dir / 'Bookmarks'
-    if replace and sync_on(profile_dir):
-        raise Failure(f'{profile_dir.name}: Chrome Sync is on, and it would merge the server\'s bookmarks back: turn it '
-                      'off (Settings > You and Google) or reset it first, then run again; nothing written')
+    if replace:
+        sync = sync_on(profile_dir)
+        if sync is None:
+            raise Failure(f'{profile_dir.name}: cannot tell whether Chrome Sync is on (Preferences is missing or '
+                          'unreadable), and Sync would merge the server\'s bookmarks back: open this profile in Chrome '
+                          'once and quit Chrome so it writes Preferences, then run again; nothing written')
+        if sync:
+            raise Failure(f'{profile_dir.name}: Chrome Sync is on, and it would merge the server\'s bookmarks back: turn '
+                          'it off (Settings > You and Google) or reset it first, then run again; nothing written')
+    if too_deep(by_root):
+        raise Failure(f'the set for {profile_dir.name} nests folders deeper than Chrome reads; nothing written')
     stamp = now()
     try:
         data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else empty_bookmarks(stamp)
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
         raise Failure(f'{profile_dir.name}/Bookmarks is unreadable') from None
+    if too_deep(data):
+        raise Failure(f'{profile_dir.name}/Bookmarks nests folders deeper than Chrome reads; nothing written')
     if not isinstance(data, dict) or not isinstance(data.get('roots'), dict) or \
             not all(isinstance(data['roots'].get(k), dict) for k in KNOWN_ROOTS):
         raise Failure(f'{profile_dir.name}/Bookmarks lacks the standard roots')
@@ -291,10 +350,15 @@ def install(data_dir, profile_dir, by_root, check, replace=False, bar_order=None
         raise Failure(f'Chrome started meanwhile: quit it and run again (nothing written to {profile_dir.name}; a profile '
                       'printed above as added was written)')
     data.pop('checksum', None)  # Chrome recomputes it, and gives the new nodes GUIDs, when it loads the file
-    suffix = f'laptop-setup-bak-{datetime.now():%Y%m%d-%H%M%S}'
+    suffix = backup_suffix(profile_dir)
     if path.exists():
         kept = profile_dir / f'Bookmarks.{suffix}'
-        shutil.copyfile(path, kept)
+        try:
+            fd = os.open(kept, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # never over an earlier backup
+        except FileExistsError:
+            raise Failure(f'{profile_dir.name}: {kept.name} already exists; run again (nothing written)') from None
+        with os.fdopen(fd, 'wb') as stream, open(path, 'rb') as source:
+            shutil.copyfileobj(source, stream)
         os.chmod(kept, 0o600)
     set_aside_encrypted(profile_dir, suffix)  # first: if the write then fails, Chrome loads the Bookmarks there is
     fd, temporary = tempfile.mkstemp(dir=profile_dir, prefix='.Bookmarks.')

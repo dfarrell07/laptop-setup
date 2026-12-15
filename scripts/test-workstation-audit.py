@@ -244,7 +244,13 @@ class WorkstationAuditTests(unittest.TestCase):
             self.assertEqual(result, 'https://example.com/pkg.whl')
         self.assertEqual(audit.safe_spec('git+https://github.com/o/r.git@v1.0', Path('/home/x')),
                          'git+https://github.com/o/r.git@v1.0')
-        self.assertEqual(audit.safe_spec('https://host:8443/o/r@v1', Path('/home/x')), 'https://host:8443/o/r@v1')
+        # A password starting with digits and holding "/" parses as host:port: never report either form.
+        for spec in ['https://fixture-user:12/secretTail@example.com/o/r.git', 'https://fixture-user:/secretTail@x/y',
+                     'https://host:8443/o/r@v1']:
+            self.assertEqual(audit.safe_spec(spec, Path('/home/x')), '<ambiguous url>')
+        self.assertEqual(audit.safe_spec('pkg @ https://fixture-user:12/secretTail@example.com/p.whl', Path('/home/x')),
+                         'pkg @ <ambiguous url>')
+        self.assertEqual(audit.safe_spec('https://host:8443/o/r.whl', Path('/home/x')), 'https://host:8443/o/r.whl')
 
 
 MOCK_MODULE = '''from ansible.module_utils.basic import AnsibleModule

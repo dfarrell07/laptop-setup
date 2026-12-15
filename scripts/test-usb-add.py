@@ -275,6 +275,28 @@ class UsbAddTests(unittest.TestCase):
         self.assertEqual(len(rules), 1)
         self.assertIn('2109:0817', rules[0])
 
+    def test_config_edited_during_the_prompt_is_never_overwritten(self):
+        device = {'number': None, 'target': 'present', 'id': '2109:0817', 'name': '', 'interfaces': ''}
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'config.yml'
+            config.write_text('a: 1\n')
+
+            def edit_then_accept(_prompt):
+                config.write_text('a: 1\nedited: true\n')  # the owner saves config.yml in an editor meanwhile
+                return 'y'
+            with mock.patch.object(usb, 'usbguard_active', return_value=False), \
+                    mock.patch.object(usb, 'read_sysfs', return_value=[device]), \
+                    mock.patch('builtins.input', side_effect=edit_then_accept), \
+                    mock.patch.object(usb.sys, 'argv', ['usb-add.py', '--config', str(config)]), \
+                    mock.patch('builtins.print') as shown:
+                with self.assertRaises(SystemExit) as ctx:
+                    usb.run()
+            self.assertEqual(config.read_text(), 'a: 1\nedited: true\n')
+            self.assertEqual(sorted(p.name for p in Path(directory).iterdir()), ['config.yml'])  # no temp file left
+        self.assertIn('changed while make usb-add ran', str(ctx.exception.code))
+        printed = ' '.join(str(a) for c in shown.call_args_list for a in c.args)
+        self.assertIn("'allow id 2109:0817'", printed)  # the rule to add by hand
+
     def test_declining_writes_nothing(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / 'config.yml'

@@ -25,12 +25,24 @@ def safe_remote(url, home):
         helper = re.match(r'^([A-Za-z0-9_+.-]+::)([A-Za-z][A-Za-z0-9+.-]*://.*)$', url)
         if helper:
             prefix, uri = helper.groups()
-        parsed = urlsplit(uri)
-        hostname = parsed.hostname or ''
-        if ':' in hostname:
-            hostname = '[' + hostname + ']'
-        if parsed.port:
-            hostname += ':' + str(parsed.port)
+        # A password holding "/", "?" or "#" ends urlsplit's netloc early and would
+        # leak its tail through the path: drop everything up to the first "@".
+        scheme, _, rest = uri.partition('://')
+        first = re.split(r'[/?#]', rest, maxsplit=1)[0]
+        if '@' not in first and '@' in rest and ':' in first:
+            if re.fullmatch(r'[^:@]*:\d*', first):
+                # "host:8443/o/r@v1" and "user:12/secret@host" look alike: report neither.
+                return prefix + '<ambiguous url>'
+            uri = scheme + '://' + rest.split('@', 1)[1]
+        try:
+            parsed = urlsplit(uri)
+            hostname = parsed.hostname or ''
+            if ':' in hostname:
+                hostname = '[' + hostname + ']'
+            if parsed.port:
+                hostname += ':' + str(parsed.port)
+        except ValueError:  # malformed port or IPv6 literal: keep the row, never echo the raw value
+            return prefix + '<unparseable url>'
         # SSH login names are useful metadata; passwords are never included.
         if parsed.scheme == 'ssh' and parsed.username:
             hostname = parsed.username + '@' + hostname

@@ -22,10 +22,10 @@ SUMS="${REPO_DIR}/collections-dist/SHA256SUMS"
 [ -f "$SUMS" ] || { echo "ERROR: ${SUMS} not found" >&2; exit 1; }
 COUNT=0
 
-while read -r _ file; do
-  [ -z "$file" ] && continue
+while read -r _ file || [ -n "${file:-}" ]; do
+  [ -z "${file:-}" ] && continue
   file="${file#\*}"
-  if [[ ! "$file" =~ ^([^-]+)-(.+)-([0-9][^-]*)\.tar\.gz$ ]]; then
+  if [[ ! "$file" =~ ^([a-z0-9_]+)-([a-z0-9_]+)-([0-9][A-Za-z0-9._+-]*)\.tar\.gz$ ]]; then
     echo "ERROR: ${file} — unrecognized name in SHA256SUMS" >&2
     FAIL=1
     continue

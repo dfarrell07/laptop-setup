@@ -71,6 +71,7 @@ class CuratedTests(unittest.TestCase):
         self.chrome = self.root / 'chrome'
         for d in ('Default', 'Profile 1'):
             (self.chrome / d).mkdir(parents=True)
+            (self.chrome / d / 'Preferences').write_text('{}')  # Sync never set up
         (self.chrome / 'Local State').write_text(json.dumps({'profile': {'info_cache': {
             'Default': {'user_name': 'me@redhat.com'}, 'Profile 1': {'user_name': 'me@gmail.com'}}}}))
 

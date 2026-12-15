@@ -62,6 +62,22 @@ class VaultImportTests(unittest.TestCase):
         self.assertIn('is not an encrypted Ansible vault', result.stderr)
         self.assertFalse((self.repo / 'scripts/vault-pass.sh').exists())
 
+    def test_a_plaintext_vault_with_local_values_is_never_replaced(self):
+        self.vault.write_text('vault_placeholder: ""\nvault_fixture_token: typed-by-hand\n')
+        before = self.vault.read_bytes()
+        result = self.run_import(self.source)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('differs from the committed stub', result.stderr)
+        self.assertIn(f'git show HEAD:{self.VAULT} > {self.VAULT}', result.stderr)  # says how to keep or drop them
+        self.assertNotIn('typed-by-hand', result.stdout + result.stderr)
+        self.assertEqual(self.vault.read_bytes(), before)
+        self.assertFalse((self.repo / 'scripts/vault-pass.sh').exists())
+        subprocess.run(['git', 'show', f'HEAD:{self.VAULT}'], cwd=self.repo, env=self.env, check=True,
+                       stdout=self.vault.open('wb'))
+        result = self.run_import(self.source)  # the stub restored: the import goes ahead
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.vault.read_bytes(), VAULT_HEAD)
+
     def test_a_directory_must_hold_exactly_one_vault(self):
         source = self.repo.parent / 'backup'
         source.mkdir()
