@@ -1788,8 +1788,9 @@ class RoleTests(unittest.TestCase):
         plist = plistlib.loads((self.out / 'x.plist').read_bytes())
         self.assertEqual(plist['Label'], 'com.laptop-setup.delegate-cron')
         self.assertEqual(plist['StartInterval'], 60)
-        self.assertEqual(plist['ProgramArguments'][1:], ['tick'])
-        self.assertTrue(plist['ProgramArguments'][0].endswith('/.local/bin/delegate-cron'))
+        args = plist['ProgramArguments']
+        self.assertEqual((args[0], args[-1], len(args)), ('/usr/bin/env', 'tick', 3))  # a system program (macOS alerts otherwise)
+        self.assertTrue(args[1].endswith('/.local/bin/delegate-cron'))
         self.assertNotIn('RunAtLoad', plist)
 
     def test_the_wrapper_renders_and_passes_shellcheck(self):
