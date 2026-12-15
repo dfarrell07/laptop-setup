@@ -10,13 +10,11 @@
 
 - name: Unload disabled launchd agent (macOS) — {{ _launchd_label }}
   ansible.builtin.command:
-    cmd: >-  # yamllint disable-line rule:line-length
-      launchctl bootout gui/{{ ansible_facts['user_uid'] }}
-      {{ _launchd_plist_path }}
+    # Target the service, not the plist: path-form bootout reads the plist and cannot unload a job whose plist is gone.
+    argv: [/bin/launchctl, bootout, "gui/{{ ansible_facts['user_uid'] }}/com.{{ dotfiles_github_user }}.claude-{{ _launchd_label }}"]
   register: _launchd_bootout_result
   when:
     - not (_launchd_enabled | bool)
-    - _launchd_plist_stat.stat.exists
   changed_when: _launchd_bootout_result.rc == 0
   failed_when: false
 
@@ -51,4 +49,4 @@
     state: absent
   when:
     - not (_launchd_enabled | bool)
-    - _launchd_plist_stat.stat.exists
+    - _launchd_plist_stat.stat.exists | default(false)

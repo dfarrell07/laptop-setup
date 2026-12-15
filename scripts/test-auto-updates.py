@@ -41,6 +41,27 @@ def stub(directory, command, body):
 
 
 class AutoUpdateTests(unittest.TestCase):
+    def test_launchd_cleanup_always_boots_out_by_argv_and_only_removes_existing_plists(self):
+        tasks = yaml.safe_load((ROOT / 'roles/claude/tasks/launchd_cleanup.yml').read_text())
+        unload = next(task for task in tasks if task.get('name', '').startswith('Unload disabled'))
+        self.assertEqual(unload['ansible.builtin.command']['argv'],
+                         ['/bin/launchctl', 'bootout',
+                          "gui/{{ ansible_facts['user_uid'] }}/com.{{ dotfiles_github_user }}.claude-{{ _launchd_label }}"])
+        self.assertNotIn('_launchd_plist_stat.stat.exists', unload.get('when', []))
+        remove = next(task for task in tasks if task.get('name', '').startswith('Remove disabled'))
+        self.assertTrue(any(condition.startswith('_launchd_plist_stat.stat.exists') for condition in remove['when']))
+
+    def test_disabled_podman_machine_has_launchd_cleanup(self):
+        tasks = yaml.safe_load((ROOT / 'roles/containers/tasks/main.yml').read_text())
+        task = next(task for task in tasks if task.get('name') == 'Remove disabled Podman machine LaunchAgent (macOS)')
+        self.assertEqual(task['ansible.builtin.include_tasks'], 'macos-cleanup.yml')
+        self.assertIn('not (containers_macos_machine_enabled | bool)', task['when'])
+        cleanup = yaml.safe_load((ROOT / 'roles/containers/tasks/macos-cleanup.yml').read_text())
+        unload = next(task for task in cleanup if task.get('name', '').startswith('Unload'))
+        self.assertEqual(unload['ansible.builtin.command']['argv'],
+                         ['/bin/launchctl', 'bootout',
+                          "gui/{{ ansible_facts['user_uid'] }}/{{ containers_macos_machine_label }}"])
+
     def test_dnf_automatic_applies_all_updates_and_runs_on_csb_fedora_only_not_rhel_csb(self):
         defaults = yaml.safe_load((ROOT / 'roles/system/defaults/main.yml').read_text())
         self.assertEqual(defaults['system_dnf_automatic_upgrade_type'], 'default')
@@ -135,6 +156,9 @@ class AutoUpdateTests(unittest.TestCase):
             first = run_play(home, tasks, variables)
             self.assertNotIn('would be bootstrapped', first)  # the check-mode report stays out of a real run
             bootstrap = f'bootstrap gui/501 {name}/Library/LaunchAgents/com.laptop-setup.user-update.plist'
+            calls = log.read_text().splitlines()
+            self.assertIn('bootout user/501/com.laptop-setup.user-update', calls)
+            self.assertLess(calls.index('bootout user/501/com.laptop-setup.user-update'), calls.index(bootstrap))
             self.assertEqual(log.read_text().splitlines()[-3:], [bootstrap] * 3)  # retried until it loaded
             log.unlink()
             again = run_play(home, tasks, variables)

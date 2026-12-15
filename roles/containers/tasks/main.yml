@@ -648,6 +648,10 @@
   ansible.builtin.include_tasks: macos.yml
   when: is_macos and containers_macos_machine_enabled | bool
 
+- name: Remove disabled Podman machine LaunchAgent (macOS)
+  ansible.builtin.include_tasks: macos-cleanup.yml
+  when: is_macos and not (containers_macos_machine_enabled | bool)
+
 - name: Docker shim (macOS)
   ansible.builtin.include_tasks: macos-docker.yml
   when: is_macos
