@@ -1048,7 +1048,7 @@ if sys.argv[1:4] == ['list', '--mine', '--json']:
     if os.environ.get('TODO_SPOOL') == 'missing': sys.exit(2)
     print(json.dumps({{'items': {items!r}, 'ignored': 0}}))
 if sys.argv[1] == 'add' and sys.argv[2] == 'login-' + os.environ.get('TODO_REFUSE', '-') and not any(
-        a.startswith('--command=relogin') for a in sys.argv):
+        a.startswith('--why=Agents and tools') for a in sys.argv):
     sys.exit(1)
 ''')
 
@@ -1099,7 +1099,7 @@ if sys.argv[1] == 'add' and sys.argv[2] == 'login-' + os.environ.get('TODO_REFUS
         long_id = next(i for i in added if len(i) == 48)
         self.assertEqual(sorted(added), sorted(['login-bad', 'login-touch', 'login-typed', long_id]))
         self.assertEqual(added['login-bad'][2:], ['--needs', 'browser login', '--what=Log in to command (missing)',
-                         '--command=fix bad', '--why=sessions of bad', '--by', 'logins'])
+                         '--command=relogin bad', '--why=sessions of bad', '--by', 'logins'])
         self.assertEqual(added['login-touch'][3], 'root password,YubiKey touch')
         self.assertEqual(added['login-typed'][3], 'in person')
         self.assertTrue(re.fullmatch('login-x{35}-[0-9a-f]{6}', long_id), long_id)
@@ -1121,7 +1121,7 @@ if sys.argv[1] == 'add' and sys.argv[2] == 'login-' + os.environ.get('TODO_REFUS
         refused = self.entry('command', name='refused', argv=['check', 'x'])
         refused.update(fix='fix refused', blocks='-leading dash')
         self.todo_stub([{'id': 'login-same', 'by': 'logins', 'needs': ['browser login'],
-                         'what': 'Log in to command (missing)', 'command': 'fix same', 'why': 'sessions of same'},
+                         'what': 'Log in to command (missing)', 'command': 'relogin same', 'why': 'sessions of same'},
                         {'id': 'login-clash', 'by': 'another-tool', 'needs': ['in person'], 'what': 'x', 'command': 'y',
                          'why': 'z'}])
         result = self.run_tool([same, clash, refused], '--todo', env={'TODO_REFUSE': 'refused'})
@@ -1151,7 +1151,7 @@ if sys.argv[1] == 'add' and sys.argv[2] == 'login-' + os.environ.get('TODO_REFUS
         self.assertEqual(self.run_tool([entry], '--todo', env=env).returncode, 1)
         item = next(spool.glob('*/login-net.json'))
         first = json.loads(item.read_text())
-        self.assertEqual((first['by'], first['command'], first['needs']), ('logins', 'netbird-login', ['browser login']))
+        self.assertEqual((first['by'], first['command'], first['needs']), ('logins', 'relogin net', ['browser login']))
         item.write_text(item.read_text().replace(first['added'], '2020-01-01T00:00:00Z'))
         self.run_tool([entry], '--todo', env=env)
         self.assertEqual(json.loads(item.read_text())['added'], '2020-01-01T00:00:00Z', 'an unchanged item is not re-added')
