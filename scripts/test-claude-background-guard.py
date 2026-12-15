@@ -126,8 +126,22 @@ class ReviewFixes(unittest.TestCase):
         self.assertEqual(decide('bash -c \'echo "until we sleep"\''), 'pass')
         self.assertEqual(decide("bash -c 'pkill -f gmake'"), 'deny')
 
+    def test_quoted_comment_and_heredoc_mentions_of_sh_c_pass(self):
+        for command in ('echo "sh -c \'pkill -f gate\'"', 'echo "sh -c \'while true; do sleep 1; done\'"',
+                        "echo ok\n# example: bash -c 'pkill -f gate' is bad",
+                        'cat <<EOF\nnote: use bash -c "pkill -f gate" carefully\nEOF'):
+            self.assertEqual(decide(command), 'pass', command)
+        self.assertEqual(decide('bash -c "echo \\"a & b\\""', True), 'pass')
+
+    def test_a_deadline_elsewhere_does_not_excuse_a_shell_script_loop(self):
+        for command in ("echo deadline; sh -c 'while true; do sleep 1; done'",
+                        "timeout 5 true; sh -c 'while true; do sleep 1; done'"):
+            self.assertEqual(decide(command), 'deny', command)
+        self.assertEqual(decide("timeout 30m sh -c 'while true; do sleep 1; done'"), 'pass')
+
     def test_pkill_with_a_prefix_path_or_long_flag_is_denied(self):
-        for command in ('sudo pkill -f gate', 'env X=1 pkill -f gate', '/usr/bin/pkill -f gate', 'pkill --full gate'):
+        for command in ('sudo pkill -f gate', 'env X=1 pkill -f gate', '/usr/bin/pkill -f gate', 'pkill --full gate',
+                        'sudo -u root pkill -f gate', 'nice -n 10 pkill -f gate'):
             self.assertEqual(decide(command), 'deny', command)
 
     def test_nested_parentheses_in_arithmetic_do_not_look_like_a_detach(self):

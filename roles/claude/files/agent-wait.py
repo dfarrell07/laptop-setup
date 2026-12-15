@@ -104,12 +104,16 @@ def run_test(command, limit):
     """True when the test exits 0 within limit seconds; a test that overruns is killed with its children."""
     if limit <= 0:
         return False
-    try:
-        proc = subprocess.Popen(['sh', '-c', command], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, start_new_session=True)
-    except OSError:
-        return False
-    RUNNING.append(proc.pid)
+    blocked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
+    try:  # no signal between the spawn and the record of its group: cancelled() must find it
+        try:
+            proc = subprocess.Popen(['sh', '-c', command], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            return False
+        RUNNING.append(proc.pid)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
     try:
         return proc.wait(timeout=max(0.05, min(CMD_TRY_SECONDS, limit))) == 0
     except subprocess.TimeoutExpired:
