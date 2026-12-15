@@ -1,0 +1,15 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Refresh the owner step count for the status bar (cached checks, no root, no network login check)
+
+[Service]
+Type=oneshot
+Environment="PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+WorkingDirectory={{ _owner_count_checkout }}
+ExecStart={{ _owner_count_checkout }}/.venv/bin/python3 -I {{ _owner_count_checkout }}/scripts/owner-todo.py --count
+StandardInput=null
+StandardOutput=null
+UMask=0077
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=5min

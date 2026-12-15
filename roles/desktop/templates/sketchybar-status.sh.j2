@@ -160,10 +160,10 @@ if [[ -n $slow ]]; then
   }
   upd=$(cached upd 60 upd_probe)
   # Steps only the owner can do (root password, YubiKey touch, sign-in, reboot, a decision): every make owner-todo run writes
-  # owner-count ("N <epoch> U", U: checks that could not tell), the apply epilogue too. The bar only reads that file,
-  # so it runs no probe of its own from launchd. Owner N in yellow; Owner ? when nothing is listed but a check could
-  # not tell; dimmed after 6 h without a refresh (the auto-apply job does not write it); hidden when N and U are 0 or
-  # with no file.
+  # owner-count ("N <epoch> U", U: checks that could not tell), the apply epilogue and the owner-count LaunchAgent
+  # (every 15 minutes) too. The bar only reads that file, so it runs no probe of its own from launchd. Owner N in
+  # yellow; Owner ? when nothing is listed but a check could not tell; dimmed after 6 h without a refresh (the job
+  # stopped); hidden when N and U are 0 or with no file.
   todo_n='' todo_at='' todo_u=''
   { read -r todo_n todo_at todo_u _ <"$HOME/.cache/laptop-setup/owner-count"; } 2>/dev/null || true
   left=  # a field left of CPU is shown: CPU gets its separator
