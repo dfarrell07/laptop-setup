@@ -1081,7 +1081,8 @@ class RenderedConfigTests(unittest.TestCase):
             (work / 'title.zsh').write_text(
                 'title() { print -Pn "\\ek${1:q}\\e\\\\"; }\n' + block.group(0) + '\n'
                 'cd / && title "%15<..<%~%<<" "%~"\nprint -n ready > ready\nsleep 30\n')
-            server = ['tmux', '-L', f'test-titles-{os.getpid()}', '-f', str(work / 'tmux.conf')]
+            # a socket inside the temporary folder: tmux leaves a -L socket in /tmp/tmux-UID behind after kill-server on macOS
+            server = ['tmux', '-S', str(work / 'tmux.sock'), '-f', str(work / 'tmux.conf')]
             env = {k: v for k, v in os.environ.items() if k != 'TMUX'}
             subprocess.run(server + ['new-session', '-d', '-c', name, f'zsh -f {work / "title.zsh"}'],
                            check=True, env=env, timeout=30)
