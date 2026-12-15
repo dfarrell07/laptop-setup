@@ -4,13 +4,14 @@
 Everything an agent can do itself (a no-sudo apply, a pull, a gate) stays off the list. The chunk list comes from
 `machine-state.py report --owner --json` (fresh no-root smoke checks for the chunks that need root or the key, plus the
 capability stamps) and `rollout.py` (real chunk names, whether a chunk needs root or the key); logins come from
-`logins --json`. Design: docs/owner-todo.md. A chunk is listed when a check fails or when no apply that ran its root or secret
+`logins --json`; steps other agents queued with `todo-here add` come from `todo-here list --json` (this account's `login-NAME`
+items for a login already listed are dropped, so each login shows once). Design: docs/owner-todo.md. A chunk is listed when a check fails or when no apply that ran its root or secret
 part is current; a chunk whose `owner_checks_full` lists this platform and whose checks all pass is done.
 Chunks nothing can tell are named apart.
 
   make owner-todo [JSON=1] [FAST=1] [COUNT=1]
   make owner-ack ID=x     (--ack x: record your answer to a step that asks one)
-  scripts/owner-todo.py [--json] [--fast] [--count] [--ack ID] [--state FILE] [--logins FILE] [--actions FILE]
+  scripts/owner-todo.py [--json] [--fast] [--count] [--ack ID] [--state FILE] [--logins FILE] [--todo FILE] [--actions FILE]
   (the files stand in for the live probes and the registries, for tests)
 """
 import argparse
@@ -71,6 +72,28 @@ def live_logins(seconds=180):
         return {'logins': [], 'failed': 'no JSON answer'}
     if not isinstance(data, dict) or not isinstance(data.get('logins'), list):
         return {'logins': [], 'failed': 'unexpected answer'}
+    return data
+
+
+def live_todo(seconds=30):
+    """`todo-here list --json`, or {'items': [], 'failed': why}: an unreadable queue is not an empty one. No todo-here on this
+    machine is no queue, not a failure."""
+    tool = Path.home() / '.local/bin/todo-here'
+    if not tool.exists():
+        return {'items': []}
+    try:
+        out = subprocess.run([str(tool), 'list', '--json'], capture_output=True, text=True, errors='replace', timeout=seconds,
+                             stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return {'items': [], 'failed': f'timed out after {seconds} s'}
+    except (OSError, subprocess.SubprocessError) as error:
+        return {'items': [], 'failed': type(error).__name__}
+    try:
+        data = json.loads(out.stdout)
+    except ValueError:
+        return {'items': [], 'failed': 'no JSON answer'}
+    if out.returncode:
+        return {'items': [], 'failed': f'exited {out.returncode}'}
     return data
 
 
@@ -170,6 +193,43 @@ def login_items(logins):
                           'command': 'relogin ' + shlex.quote(row['name']), 'why': row.get('detail') or f"{row.get('title', row['name'])}: {row['state']}",
                           'note': ''})
     return items
+
+
+def todo_items(todo, logged):
+    """Steps from `todo-here list --json`, as (items, notes). `login-NAME` from this account, with the command of the listed
+    login row NAME, is that task (`logins --todo` queued it), so it shows once; another account's item, or one with another
+    command, is still shown. Notes say what could not be read: an unreadable queue is not an empty one."""
+    items, notes = [], []
+    commands = {row['name']: row['command'] for row in logged}
+    rows = todo.get('items') if isinstance(todo, dict) else None
+    if not isinstance(rows, list):
+        return items, ['queue unreadable: unexpected JSON']
+    if todo.get('failed'):
+        notes.append(f"queue unreadable: {clean(todo['failed'])[:120]}")
+    if isinstance(todo.get('notes'), list):  # an unreadable account folder or a refused spool entry: items may be missing
+        notes.extend(clean(n)[:120] for n in todo['notes'][:5])
+        if len(todo['notes']) > 5:
+            notes.append(f"{len(todo['notes']) - 5} more notes not shown: todo-here list")
+    if isinstance(todo.get('ignored'), int) and todo['ignored'] > 0:
+        notes.append(f"ignored {todo['ignored']} spool entries")
+    skipped = 0
+    for row in rows:
+        if not isinstance(row, dict) or not all(isinstance(row.get(k), str) for k in ('id', 'command', 'what')):
+            skipped += 1
+            continue
+        ident = clean(row['id'])[:60]
+        name = ident[len('login-'):] if ident.startswith('login-') else None
+        if name in commands and commands[name] == row['command'] and row.get('uid') == os.geteuid():
+            continue
+        needs = row.get('needs')
+        needs = ', '.join(clean(n)[:40] for n in needs if isinstance(n, str)) if isinstance(needs, list) else clean(needs or '')[:40]
+        account, by = clean(row.get('account') or '')[:40], clean(row.get('by') or '')[:40]
+        who = f" [{account}{', ' + by if by else ''}]" if account else ''
+        items.append({'kind': 'todo', 'name': ident + who, 'needs': needs or 'you', 'command': clean(row['command'])[:500],
+                      'why': clean(row['what'])[:500], 'note': clean(row.get('why') or '')[:500]})
+    if skipped:
+        notes.append(f'{skipped} items skipped: malformed')
+    return items, notes
 
 
 def xdg(variable, fallback):
@@ -383,7 +443,7 @@ def order_items(items, catalog, unknown=()):
             return (names.index(before) if before in names else len(names), 0)
         return (len(names) + 1, 0)
     ordered = sorted(items, key=rank)
-    listed = {i['name'] for i in ordered}
+    listed = {i['name'] for i in ordered if i['kind'] != 'todo'}  # a todo-here name is free text: no step waits on it
     # A prerequisite prints above what waits on it: a stable topological order, the rank order breaking ties. A cycle keeps the rank order.
     before_of = {}  # item name -> the actions that name it in `before`
     for o in ordered:
@@ -423,8 +483,9 @@ def checks_ran(state):
 LOGIN_CHECKS = {'registry-redhat-machine': 'podman-machine-registry-login'}
 
 
-def build(state, logins, catalog, enabled, rollout, live=True, actions=None, acks=None, probe=run_probe):
+def build(state, logins, catalog, enabled, rollout, live=True, actions=None, acks=None, probe=run_probe, queue=None):
     logged = login_items(logins)
+    queued, queue_notes = todo_items(queue if queue is not None else {'items': []}, logged)
     covered = {LOGIN_CHECKS[i['name']] for i in logged if i['name'] in LOGIN_CHECKS}
     rows = {c['name']: c for c in state.get('chunks', [])}
     def chunk_done(name):
@@ -441,9 +502,9 @@ def build(state, logins, catalog, enabled, rollout, live=True, actions=None, ack
                                           chunk_off=chunk_off)
     covered |= {c for step in steps for c in step['covers']}
     items, unknown = chunk_items(state, catalog, enabled, rollout, covered)
-    ordered = order_items(items + steps + logged, catalog, unknown_actions)
+    ordered = order_items(items + steps + logged + queued, catalog, unknown_actions)
     return {'items': ordered, 'unknown_chunks': unknown, 'unknown_actions': unknown_actions,
-            'logins_failed': logins.get('failed', ''), 'live': live,
+            'logins_failed': logins.get('failed', ''), 'todo_notes': queue_notes, 'live': live,
             'unknown_logins': [r['name'] + (f" ({r['detail']})" if r.get('detail') else '') for r in logins.get('logins', [])
                                if r.get('state') == 'unknown' and 'name' in r],
             'checks_ran': checks_ran(state) if live else bool(state.get('checks_cached', True))}
@@ -457,7 +518,7 @@ def clean(text):
 def unknown_total(result):
     """How many things could not be checked: chunks, registry steps, the logins tool, and the whole live smoke run."""
     return (len(result.get('unknown_chunks', [])) + len(result.get('unknown_actions', [])) + bool(result.get('logins_failed'))
-            + len(result.get('unknown_logins', [])) + (not result.get('checks_ran', True)))
+            + len(result.get('unknown_logins', [])) + len(result.get('todo_notes', [])) + (not result.get('checks_ran', True)))
 
 
 def smoke_max_age_minutes():
@@ -503,6 +564,8 @@ def render(result):
             lines.append(clean(f'    {detail}'))
     if result.get('unknown_logins'):
         lines.append(f"Can't tell: {', '.join(clean(n) for n in result['unknown_logins'])} (login status unknown); make logins checks them.")
+    for note in result.get('todo_notes', []):
+        lines.append(clean(f"Can't tell: todo-here ({note}); todo-here list shows what it can."))
     if result.get('logins_failed'):
         lines.append(f"Can't tell: logins ({clean(result['logins_failed'])}); make logins checks them.")
     if result['unknown_chunks']:
@@ -629,6 +692,7 @@ def main(argv=None):
     parser.add_argument('--rounds', type=int, default=None, help=argparse.SUPPRESS)
     parser.add_argument('--state')
     parser.add_argument('--logins')
+    parser.add_argument('--todo', help='read the todo-here queue from this JSON file instead of running todo-here (tests)')
     parser.add_argument('--actions', help='read the steps from this file instead of the registries (tests)')
     args = parser.parse_args(argv)
     registries = (args.actions,) if args.actions else (ACTIONS, LOCAL_ACTIONS)
@@ -659,7 +723,9 @@ def main(argv=None):
             check_names(actions, catalog)
         state = json.loads(Path(args.state).read_text()) if args.state else live_state(fast, 30 if fast else 900)
         logins = json.loads(Path(args.logins).read_text()) if args.logins else live_logins(seconds)
-        result = build(state, logins, catalog, enabled, rollout, live=not fast, actions=actions, acks=load_acks(ack_path))
+        queue = (json.loads(Path(args.todo).read_text()) if args.todo else
+                 {'items': []} if args.state else live_todo(5 if args.brief else 30))  # a canned state (tests) has no live queue
+        result = build(state, logins, catalog, enabled, rollout, live=not fast, actions=actions, acks=load_acks(ack_path), queue=queue)
         if not args.state:  # a canned state (tests, replays) is not this machine's count
             write_count(result)
         return result
