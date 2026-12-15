@@ -1,15 +1,16 @@
 # {{ ansible_managed }}
 # One look at delegate-cron's health: lists what is wrong and tells the owner (docs/delegate-cron.md § "Watching it").
 # Exit 1 means it found something; that is the answer, not a failure of this unit: SuccessExitStatus keeps the unit green.
+# A crash of the watcher itself exits 3 and shows as a failed unit.
 # Run now: systemctl --user start delegate-cron-watch; journalctl --user -u delegate-cron-watch -n 20
 [Unit]
 Description=delegate-cron watcher
 
 [Service]
 Type=oneshot
-TimeoutStartSec=120
+TimeoutStartSec=300
 SuccessExitStatus=1
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=%h/.local/bin/delegate-cron-watch
+ExecStart=/usr/bin/env python3 -I %h/.local/bin/delegate-cron-watch --quiet
 Nice=15
 IOSchedulingClass=idle
