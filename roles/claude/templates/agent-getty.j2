@@ -30,6 +30,7 @@ fi
 ENABLED={{ _getty_enabled | join(' ') | quote }}
 DIR={{ agent_getty_dir | quote }}
 HOST={{ agent_getty_host | quote }}
+LABEL={{ agent_getty_label | trim | quote }}
 CODEX_WORK={{ codex_work_config_dir | quote }}
 CODEX_PERSONAL={{ codex_personal_config_dir | quote }}
 # Codex sessions commit and tag unsigned, as Claude does from its settings (zshrc agent_unsigned)
@@ -460,7 +461,7 @@ manager_ready() {
 }
 
 # The manager pane: trust for its folder is seeded in its own home (Claude would otherwise ask "Quick safety check",
-# whose default exits), then an interactive Claude with Remote Control named <host>-manager. A restart continues the
+# whose default exits), then an interactive Claude with Remote Control named "agentd (<label>)", for example "agentd (ThinkPad)". A restart continues the
 # last conversation, so the app and peer lists keep one entry under that one name: -n sets the name exactly, where a
 # name given to --remote-control gets a new random suffix at every start. macOS: caffeinate -s keeps the Mac awake (on
 # AC) while it runs.
@@ -479,7 +480,7 @@ manager_pane() {
 		echo "agent-getty: $TRUST is missing: Claude will ask to trust $MANAGER_DIR (make apply CHUNK=agents)" >&2
 	fi
 	cd "$MANAGER_DIR" || die "cannot enter $MANAGER_DIR"
-	name="$HOST-manager"
+	name="agentd ($LABEL)"
 	set -- -n "$name" --remote-control --permission-mode dontAsk --model sonnet --autocompact {{ claude_agent_manager_compact_window | int }} --no-chrome
 	# The startup prompt is for a new conversation only: a continued one would re-read its whole context (up to 100k
 	# tokens, cache cold after a reboot) to answer it, at every start of a crash loop
