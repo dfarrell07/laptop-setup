@@ -68,10 +68,12 @@ def keyring_get():
         r = _run_quiet([sec, "find-generic-password", "-s", SERVICE, "-a", ACCOUNT, "-w"])
     else:
         # Ask the Secret Service whether the collection is locked first: a lookup on a locked one opens an unlock dialog.
-        g = _run_quiet([tool("gdbus"), "call", "--session", "--dest", "org.freedesktop.secrets", "--object-path",
-                        "/org/freedesktop/secrets/collection/login", "--method", "org.freedesktop.DBus.Properties.Get",
-                        "org.freedesktop.Secret.Collection", "Locked"])
-        if g is None or g.returncode != 0 or "false" not in g.stdout:
+        # Properties.GetAll, never Properties.Get: gnome-keyring 50 aborts on a new connection's first Get and locks the
+        # login keyring (docs/logins.md, Locked keyring after a crash).
+        g = _run_quiet([tool("busctl"), "--user", "call", "org.freedesktop.secrets",
+                        "/org/freedesktop/secrets/collection/login", "org.freedesktop.DBus.Properties", "GetAll", "s",
+                        "org.freedesktop.Secret.Collection"])
+        if g is None or g.returncode != 0 or '"Locked" b false' not in g.stdout:
             raise Fail("vault locked: the keyring is locked or has no session bus", EXIT_LOCKED)
         r = _run_quiet([tool("secret-tool"), "lookup", "service", SERVICE, "account", ACCOUNT])
     if r is None:
