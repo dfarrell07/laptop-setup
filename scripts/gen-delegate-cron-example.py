@@ -29,13 +29,14 @@ TASKS = (
 HEADER = """\
 # delegate-cron catalog (docs/delegate-cron.md). Copy this file as catalog.yml, with the prompts folder, into the catalog
 # folder (delegate_cron_dir), edit it, then: delegate-cron validate, delegate-cron plan, delegate-cron sign --key KEYFILE
-# (one touch). The signature covers this file; each prompt is pinned by its sha256 below, so a changed prompt runs nothing
+# --bump (one touch). The signature covers this file; each prompt is pinned by its sha256 below, so a changed prompt runs nothing
 # until the catalog is signed again (delegate-cron hashes prints the new values).
 # Every run is read-only and goes through `delegate run`, which picks the account. `content` says what the prompt may touch:
 # open (public work) or internal (non-public work data: only work accounts); personal is refused.
 # `expect` says what a finished run's answer must look like: verdict (the default: the first line starts with VERDICT:) or any
 # (some text; these shipped prompts answer with a findings list). An answer that fails it is recorded no-result, never ok.
 version: 1
+generation: 1   # raise it with every change you sign (sign --bump does): a machine refuses a catalog older than one it accepted
 settings:
   max_runs: 2        # at most this many runs going at once (1 to 4)
   catchup_hours: 2   # a run due while the machine slept still starts if it is at most this late (1 to 24)

@@ -13,7 +13,7 @@ that account is blocked proves it, and greps the source for the names it must ne
 ```text
 delegate-cron validate                # the catalog, its prompt files and their hashes
 delegate-cron plan                    # each task's next fire; the elastic prompts
-delegate-cron sign --key KEYFILE      # owner: one touch, writes catalog.yml.sig (refused when validate fails)
+delegate-cron sign --key KEYFILE [--bump]  # owner: one touch, writes catalog.yml.sig (refused when validate fails)
 delegate-cron verify                  # signature, validation and prompt hashes: 0 trusted, 1 not
 delegate-cron status [--json]         # trust, runs going, each task's last outcome, elastic
 delegate-cron results [ID]            # paths of a task's result folders, never their text
@@ -26,6 +26,31 @@ delegate-cron tick                    # one tick (the timer runs this)
 
 Exit codes: 0 done, 1 refused or invalid, 2 bad usage. `tick` exits 0 even when it refuses to start anything, and logs why.
 
+## What the signature protects, and what it does not
+
+The signature (a touch key, user-presence flag set) says which catalog and prompts the owner approved. It does not protect the
+account from itself: delegate-cron runs as the owner, and its settings, allowed-signers file, script, wrapper, unit files and state
+are all that user's files. A process running as the owner can edit any of them (point the settings at another catalog and
+signers file, replace the script), so a fully compromised user account bypasses the signature entirely. Do not read it as a
+boundary against that. It covers the case it is for: a catalog or prompt changed by something that cannot also rewrite the
+installed script and settings (a synced folder, a stray edit, an agent that was only given the catalog folder), and a stale
+catalog put back (below).
+
+What the script does to keep that case tight:
+
+- `ssh-keygen` is called by absolute path (`/usr/bin/ssh-keygen`, `/bin/ssh-keygen`; signing also accepts a Homebrew copy),
+  only if the file is a regular executable owned by root (for signing, or by the user) and not writable by group or others. A
+  `ssh-keygen` earlier on `PATH` is never used, and the verify call has a minimal environment.
+- State is not trusted as a path or an id: every id, run folder and staged file read back from `state.json` is checked (a task
+  id must match the id rule, a run folder must be a plain name directly under `~/.cache/delegate/runs`, a staged file must be one
+  of ours under `state/staged/`), and an entry that fails is dropped with a count logged. Pruning removes only folders named like
+  the results this script writes. The accepted generation (below) is kept in the state, so deleting or corrupting it resets that
+  protection: a limit of the same-user model, not something the script can close.
+- What delegate prints is never logged or stored. A failed call is recorded as its exit code and a fixed category (`no account
+  has room`, `usage error`, `content class refused`); the script reads only the run folder and `pick`'s JSON from stdout. Only
+  `DELEGATE_SCHEDULED=1` is passed on of the `DELEGATE_*` variables, so a knob such as `DELEGATE_WRITE`, `DELEGATE_SHARED_OK` or
+  `DELEGATE_ALLOW_SUBAGENTS` in the timer's environment cannot reach a scheduled run.
+
 ## Settings
 
 | Setting | Default | Meaning |
@@ -34,7 +59,9 @@ Exit codes: 0 done, 1 refused or invalid, 2 bad usage. `tick` exits 0 even when 
 | `delegate_cron_dir` | `~/.config/laptop-setup/delegate-cron` | the catalog folder: `catalog.yml`, `catalog.yml.sig`, `prompts/` |
 | `agent_swarm_allowed_signers` | `[]` | the touch keys whose signature a catalog needs (shared with agent-swarm) |
 
-Turning it on also stops the macOS lapse burner: the burner's LaunchAgent is not installed and one from an earlier run is removed,
+It is its own rollout chunk (`make apply CHUNK=delegate_cron NOKEY=1 NOSUDO=1`, `make verify CHUNK=delegate_cron`), apart from
+`agents`. Turning it on also stops the macOS lapse burner, including when only this chunk is applied: the burner's LaunchAgent
+is not installed and one from an earlier run is removed,
 because delegate-cron's elastic mode is its filler (`claude_lapse_burner_workers` then has no effect). The catalog folder lives
 outside the checkout. The role installs `settings.json` and an allowed-signers file next to the script (`--config` is refused while
 `settings.json` is there; the option is for tests), the example catalog and its prompts under
@@ -63,6 +90,7 @@ says why, once every ten minutes). `delegate-cron hashes` prints the new sha256 
 
 ```yaml
 version: 1
+generation: 1        # whole number, raise it with every catalog you sign (see below)
 settings:
   max_runs: 2        # at most this many runs going at once, 1 to 4
   catchup_hours: 2   # a run due while the machine slept still starts if at most this late, 1 to 24
@@ -84,11 +112,19 @@ elastic_sha256:                   # one entry per prompts/<folder>/*.txt
   01-laptop-setup-recent-merges.txt: <hash>
 ```
 
-- **The signature covers `catalog.yml` only** (the message is `delegate-cron-catalog-v1 sha256:<hash of the file>`, namespace
-  `delegate-cron`, a touch key with the user-presence flag set). Each prompt's integrity comes from the hash pinned in the signed file.
+- **The signature covers `catalog.yml` only** (the message is `delegate-cron-catalog-v2 gen:<generation> sha256:<hash of the
+  file>`, namespace `delegate-cron`, a touch key with the user-presence flag set). Each prompt's integrity comes from the hash
+  pinned in the signed file.
+- **`generation` stops an old catalog coming back.** A machine remembers the highest generation it accepted and refuses a catalog
+  with a lower one, and refuses a different catalog at the same number. Raise it with every catalog you sign:
+  `delegate-cron sign --key KEYFILE --bump` rewrites the line to one above both the catalog's and this machine's accepted
+  generation, then signs. Another machine has its own memory, so a catalog signed on one can be older than what the other
+  accepted: bump there. Deleting `state/state.json` forgets the generation (see the limits above).
 - **Every run is read-only.** The command is `delegate run --kind K --content C --prompt-file F`: no `--target`, no `--diverse`,
-  nothing that asks for write access. The verified bytes are copied to a private file under `state/staged/` and that copy is passed,
-  so a prompt edited after the check is never run.
+  nothing that asks for write access. The verified bytes are written to a new, uniquely named, read-only file under
+  `state/staged/` (created exclusively, never over an existing name or through a link) and that copy is passed. A prompt edited
+  after the check is not run, since the copy is what delegate reads. Another process of the same user could still replace the
+  staged file between the write and delegate's read; that is the same-user limit above, not something the hash check can close.
 - **`content` is required.** `open` is public work; `internal` is non-public work data, which delegate sends only to work accounts.
   `personal` never goes into a scheduled run. Elastic runs carry `settings.elastic.content` (default `open`).
 - **Cron.** Standard five-field syntax with ranges, lists and steps; names (`mon`, `jan`) and `a/n` without a range are refused.
@@ -131,11 +167,24 @@ the files are kept under `results/` (with `no-result` in `outcome`), and it back
 
 A stopped task is released by `delegate-cron resume` or by signing a changed catalog. Every call to delegate, including
 `delegate status` and `delegate pick`, runs with `DELEGATE_SCHEDULED=1` set explicitly, so delegate treats it as scheduled work
-whatever the shell had. `delegate status DIR` is read once per tick and never waits (0 ok, 1 failed, 124 running). A run that
+whatever the shell had; no other `DELEGATE_*` variable is passed.
+
+A start is written to the state (a reservation) before `delegate run` is called. If the tick dies after delegate started the run,
+or `delegate run` exits 0 with output that names no run folder, or times out, the next tick looks in `~/.cache/delegate/runs` for a
+folder started after the reservation, from the same working folder, whose `prompt.md` begins with the bytes that were staged, and
+adopts it, so a run is not started twice. A reservation with no such folder is dropped after five minutes. A run counts against
+`max_runs` from the reservation on. `delegate status DIR` is read once per tick and never waits (0 ok, 1 failed, 124 running). A run that
 outlives its `timeout_min` plus ten minutes is recorded `stuck` and let go; it is never killed.
 
 Results are copied to `results/<id>/<UTC stamp>/` (`N.md`, `N.status` and an `outcome` file), the newest 20 per task, 60 for
 elastic. The log (`log`, trimmed to stay under 100 KB) holds events, never prompt text.
+
+## Detached workers
+
+`delegate run` leaves its workers running after it returns, so the tick's own process ends long before they do. On Linux the
+service uses `KillMode=process`: without it systemd kills every process left in the unit's control group when the tick exits, and
+the workers die within a minute of starting. On macOS the LaunchAgent sets `AbandonProcessGroup` for the same reason. Both are
+checked by tests against the rendered files.
 
 ## Elastic mode
 
@@ -144,7 +193,10 @@ has quota to spare. An empty `targets` list or a `skip` action means no: elastic
 Otherwise it runs the next prompt of `prompts/<folder>/*.txt` (rotating, hash pinned in `elastic_sha256`) through
 `delegate run`, at most `workers` at a time, never takes the last free slot (a due clock task always finds one) and waits 60
 seconds after a start. A delegate without `pick` turns elastic off with one warning. An elastic run refused with exit 2 or 4 turns
-it off until a changed catalog is signed. Pause only elastic with `delegate-cron pause --elastic`.
+it off until a changed catalog is signed. The prompt is read again after `pick` returns and its hash checked against
+`elastic_sha256` before it is staged; a file that changed in between is skipped. Elastic starts nothing while a clock task is due
+and waiting. Pause only elastic with `delegate-cron pause --elastic`, and resume only it with `delegate-cron resume --elastic`
+(the clock tasks' state is left alone).
 
 ## Failure modes
 
@@ -155,7 +207,10 @@ it off until a changed catalog is signed. Pause only elastic with `delegate-cron
 - **`waiting: no account has room`:** every allowed account is at its limit. Nothing to fix; it starts when one has room or the
   window ends (`MISSED`).
 - **`task X STOPPED`:** delegate refused the call (exit 2 or 4). Read the log line, fix the catalog, sign, `resume`.
-- **A `stuck` outcome:** the run outlived its timeout. Look at `delegate status` for it; it was not killed.
+- **A `stuck` outcome:** the run outlived its timeout. Look at `delegate status` for it; it was not killed. `stuck` and `lost`
+  (the run folder is gone) back the task off like a failure.
+- **`catalog not trusted` with `generation N is older than`:** an earlier signed catalog is in place. Sign the current one with
+  `--bump`.
 - **`check` warns `the last tick was N min ago`:** the timer is not running. `systemctl --user status delegate-cron.timer`
   (macOS: `launchctl print gui/$(id -u)/com.laptop-setup.delegate-cron`).
 - **`state.json` unreadable in the log:** it was moved aside as `state.json.bad-<time>` and the scan restarted from now, so
@@ -177,6 +232,8 @@ it off until a changed catalog is signed. Pause only elastic with `delegate-cron
 `scripts/test-delegate-cron.py` (a fake `delegate` that logs every call, with `claude:personal` blocked): cron maths and daylight
 saving, catch-up, overlap and cap, the exit-code table above, backoff, harvest and pruning, elastic, pause, a held lock, corrupt
 state, log trim, every call carrying `DELEGATE_SCHEDULED=1` and `--content`, no `--target`, the catalog rules, signing and verifying
-with a real `ssh-keygen` key and crafted touch-key signatures, and the role's rendered files.
+with a real `ssh-keygen` key and crafted touch-key signatures, replay refusal, state validation, reservations and adoption, a
+sentinel that must never appear in the log, state or `status --json`, the role's rendered files and the burner removal under the
+`delegate_cron` tag.
 `scripts/gen-delegate-cron-example.py` writes the example catalog from `roles/claude/files/lapse-prompts`; a test fails when the
 committed example differs.
