@@ -4,14 +4,17 @@
 A systemd user timer (Linux) or a LaunchAgent (macOS) runs `delegate-cron tick` once a minute. The tick starts the runs that
 are due and collects the ones that finished; it never waits for a run. It runs no LLM session and starts no agent of its own:
 every run goes through `delegate run`, which picks the account, so an exhausted account never stops the schedule. The script
-names no account (delegate picks), starts no other program than delegate and ssh-keygen, uses no network and reads no
-credentials. Every run is read-only (it never asks for write access). Every delegate call carries DELEGATE_SCHEDULED=1 and
+names no account (delegate picks), starts no other program than delegate and ssh-keygen and makes no network call itself.
+Only a task that asks for a prefetch loads the sibling module delegate-cron-prefetch.py, which reads PUBLIC GitHub data
+(api.github.com and github.com only, with the owner's read-only token file when there is one) into a snapshot folder the
+run reads. Every run is read-only (it never asks for write access). Every delegate call carries DELEGATE_SCHEDULED=1 and
 every run and pick call a --content class from the catalog. Runs with Ansible's own python (it has PyYAML); Python 3.9
 compatible.
 
     delegate-cron validate | plan | verify | tick | status [--json] | check | hashes
     delegate-cron sign --key KEYFILE [--bump]
     delegate-cron run ID | results [ID] | pause [--elastic] | resume [--elastic]
+    delegate-cron token-set | token-check
 
 Exit codes: 0 done, 1 refused or invalid (verify: unsigned, stale or tampered), 2 bad usage.
 """
@@ -20,7 +23,9 @@ import base64
 import datetime
 import errno
 import fcntl
+import getpass
 import hashlib
+import importlib.util
 import json
 import os
 import pwd
@@ -60,7 +65,7 @@ TOP_KEYS = ('version', 'generation', 'settings', 'tasks', 'elastic_sha256')
 MAX_GENERATION = 10 ** 9
 SETTINGS_KEYS = ('max_runs', 'catchup_hours', 'elastic')
 ELASTIC_KEYS = ('enabled', 'workers', 'prompts', 'content')
-TASK_KEYS = ('id', 'cron', 'prompt', 'sha256', 'kind', 'content', 'timeout_min', 'expect')
+TASK_KEYS = ('id', 'cron', 'prompt', 'sha256', 'kind', 'content', 'timeout_min', 'expect', 'prefetch')
 EXPECTS = ('verdict', 'any')  # what a finished run's result must look like; catalog tasks default to verdict
 CRON_MACROS = {'@hourly': '0 * * * *', '@daily': '0 0 * * *', '@weekly': '0 0 * * 0'}
 CRON_FIELDS = (('minute', 0, 59), ('hour', 0, 23), ('day of month', 1, 31), ('month', 1, 12), ('day of week', 0, 7))
@@ -103,6 +108,15 @@ RUNDIR_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 RUN_ID_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')  # a run's id: a task id, or elastic-<prompt name>
 STAMP_RE = re.compile(r'[0-9]{8}T[0-9]{6}Z(-[0-9]{1,4})?\Z')  # a results/<id>/ folder this script made
 STAGED_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.txt\Z')
+ITEM_RE = re.compile(r'[a-z0-9-]{1,40}\Z')  # one prefetched item of a task: main, pr123, weekly
+TOKEN_FILE = 'github-token'
+TOKEN_RE = re.compile(r'[A-Za-z0-9_.-]{8,255}\Z')
+PREFETCH_FILE = 'delegate-cron-prefetch.py'
+TEST_MARKER = 'test-marker'  # a file in state/ that lets DELEGATE_CRON_TEST_BASE point the fetchers at a local fake
+SNAP_KEEP_SECONDS = 7 * 86400
+QUEUE_MAX_AGE = 24 * 3600  # a fetched item that has found no free slot for this long is let go (the next fetch makes it again)
+QUEUE_MAX = 20
+RATE_WAIT_MIN = 15
 RECENT_WALL_MIN = 360  # minutes a fired wall-clock minute is remembered (a fall-back repeats within the hour or two)
 
 
@@ -642,6 +656,40 @@ def check_keys(report, where, obj, allowed):
             report.error(where, 'unknown key %s (allowed: %s)' % (key, ', '.join(allowed)))
 
 
+_PREFETCH = {'module': None}
+
+
+def prefetch_module():
+    """The fetcher module installed next to this script, loaded once. It is the owner's own file like this script, so it is
+    checked like one: a plain file, owned by the user or root, not writable by group or others."""
+    if _PREFETCH['module'] is None:
+        path = os.path.join(os.path.dirname(os.path.realpath(__file__)), PREFETCH_FILE)
+        try:
+            info = os.lstat(path)
+        except OSError:
+            raise CronError('%s is not installed next to the script' % PREFETCH_FILE)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid not in (os.geteuid(), 0) or info.st_mode & 0o022:
+            raise CronError('%s is not a plain file of yours that only you can write' % PREFETCH_FILE)
+        spec = importlib.util.spec_from_file_location('delegate_cron_prefetch', path)
+        module = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(module)
+        except (SyntaxError, ImportError, OSError) as exc:
+            raise CronError('%s cannot be loaded: %s' % (PREFETCH_FILE, type(exc).__name__))
+        _PREFETCH['module'] = module
+    return _PREFETCH['module']
+
+
+def prefetch_error(spec):
+    """Why a task's `prefetch:` mapping is not valid, or None."""
+    if not isinstance(spec, dict) or not isinstance(spec.get('fetcher'), str):
+        return 'prefetch must be a mapping with a fetcher name'
+    try:
+        return prefetch_module().params_error(spec['fetcher'], spec)
+    except CronError as exc:
+        return str(exc)
+
+
 def validate_schema(cat, report):
     data = cat.data
     check_keys(report, 'catalog', data, TOP_KEYS)
@@ -711,6 +759,10 @@ def validate_schema(cat, report):
             report.error(where, 'expect must be one of %s' % ', '.join(EXPECTS))
         if 'timeout_min' in task and not (is_int(task['timeout_min']) and 5 <= task['timeout_min'] <= 60):
             report.error(where, 'timeout_min must be a whole number 5 to 60')
+        if 'prefetch' in task:
+            problem = prefetch_error(task['prefetch'])
+            if problem:
+                report.error(where, problem)
     sums = data.get('elastic_sha256', {})
     if not isinstance(sums, dict):
         report.error('elastic_sha256', 'must be a mapping of file name to sha256')
@@ -982,6 +1034,8 @@ def _clean_last(value):
             out[key] = value[key]
     for key in ('run', 'results'):
         out[key] = one_line(value[key], 300) if isinstance(value.get(key), str) else None
+    if isinstance(value.get('item'), str) and ITEM_RE.match(value['item']):
+        out['item'] = value['item']
     return out
 
 
@@ -990,7 +1044,7 @@ def _clean_holder(raw, ints, flags, future):
     out = {}
     for key in ints:
         if _num(raw.get(key)) is not None:
-            out[key] = min(raw[key], future) if key in ('next_try', 'cooldown_until') else raw[key]
+            out[key] = min(raw[key], future) if key in ('next_try', 'start_try', 'cooldown_until') else raw[key]
     for key in flags:
         if raw.get(key) is True:
             out[key] = True
@@ -999,7 +1053,29 @@ def _clean_holder(raw, ints, flags, future):
     return out
 
 
-def _clean_run(raw, runs_root, staged_dir, launching):
+def snap_ok(snap, snap_dir, owner, item):
+    """Is snap exactly <snap_dir>/<owner>/<a stamp this script made>/<item>?"""
+    if not (isinstance(snap, str) and snap == os.path.normpath(snap) and snap.startswith(snap_dir + os.sep)):
+        return False
+    parts = snap[len(snap_dir) + 1:].split(os.sep)
+    return len(parts) == 3 and parts[0] == owner and STAMP_RE.match(parts[1]) is not None and parts[2] == item
+
+
+def _clean_item(raw, owner, snap_dir):
+    """The item fields of a queue entry or a run (item, snap, commit) in a form safe to act on, or None."""
+    item, snap = raw.get('item'), raw.get('snap')
+    if not (isinstance(item, str) and ITEM_RE.match(item) and snap_ok(snap, snap_dir, owner, item)):
+        return None
+    try:
+        ops = prefetch_module().clean_ops(raw.get('commit', []))
+    except CronError:
+        return None
+    if ops is None:
+        return None
+    return {'item': item, 'snap': snap, 'commit': ops}
+
+
+def _clean_run(raw, runs_root, staged_dir, launching, snap_dir):
     """One running (or, launching, reserved) entry in a form that is safe to act on, or None."""
     if not isinstance(raw, dict):
         return None
@@ -1021,6 +1097,11 @@ def _clean_run(raw, runs_root, staged_dir, launching):
     out = {'id': run_id, 'elastic': elastic, 'timeout_min': timeout if is_int(timeout) and 5 <= timeout <= 60
            else DEFAULT_TIMEOUT_MIN, 'staged': staged, 'prompt': one_line(raw['prompt'], 200) if isinstance(raw.get('prompt'), str)
            else '', 'expect': raw['expect'] if raw.get('expect') in EXPECTS else ('any' if elastic else 'verdict')}
+    if raw.get('item') is not None:
+        fields = _clean_item(raw, run_id, snap_dir) if not elastic else None
+        if fields is None:
+            return None
+        out.update(fields)
     if launching:
         if not (isinstance(raw.get('nonce'), str) and re.match(r'[0-9a-f]{12}\Z', raw['nonce'])
                 and isinstance(raw.get('sha'), str) and HEX_RE.match(raw['sha']) and _num(raw.get('size')) is not None
@@ -1035,7 +1116,7 @@ def _clean_run(raw, runs_root, staged_dir, launching):
     return out
 
 
-def clean_state(state, runs_root, staged_dir):
+def clean_state(state, runs_root, staged_dir, snap_dir):
     """The loaded state with only well-formed entries, as (state, number of entries dropped). Nothing in a state file is
     trusted as a path or an identifier: a task id must match ID_RE, a run folder must sit directly in delegate's runs
     folder and a staged prompt in ours, or the entry is dropped."""
@@ -1061,7 +1142,21 @@ def clean_state(state, runs_root, staged_dir):
         if not (isinstance(task_id, str) and ID_RE.match(task_id) and isinstance(raw, dict)):
             dropped[0] += 1
             continue
-        st = _clean_holder(raw, ('pending', 'last_fired', 'fails', 'bad', 'next_try'), (), future)
+        st = _clean_holder(raw, ('pending', 'last_fired', 'fails', 'bad', 'next_try', 'start_try'), (), future)
+        queue = []
+        for entry in (raw.get('queue') if isinstance(raw.get('queue'), list) else [])[:QUEUE_MAX]:
+            fields = _clean_item(entry, task_id, snap_dir) if isinstance(entry, dict) else None
+            if fields is None or _num(entry.get('at')) is None:
+                dropped[0] += 1
+                continue
+            fields['at'] = entry['at']
+            queue.append(fields)
+        if queue:
+            st['queue'] = queue
+        day = raw.get('items_day')
+        if isinstance(day, list) and len(day) == 2 and isinstance(day[0], str) and re.match(r'[0-9]{8}\Z', day[0]) \
+                and _num(day[1], 10000) is not None:
+            st['items_day'] = [day[0], day[1]]
         if isinstance(raw.get('stopped'), str):
             st['stopped'] = one_line(raw['stopped'], 200)
         walls = raw.get('recent_walls')
@@ -1079,7 +1174,7 @@ def clean_state(state, runs_root, staged_dir):
         entries = state.get(key) if isinstance(state.get(key), list) else []
         out[key] = []
         for raw in entries:
-            entry = _clean_run(raw, runs_root, staged_dir, launching)
+            entry = _clean_run(raw, runs_root, staged_dir, launching, snap_dir)
             if entry is None:
                 dropped[0] += 1
             else:
@@ -1097,6 +1192,7 @@ class Ctx(object):
         self.results_dir = os.path.join(self.root, 'results')
         self.log_path = os.path.join(self.root, 'log')
         self.staged_dir = os.path.join(self.state_dir, 'staged')
+        self.snap_dir = os.path.join(self.state_dir, 'snap')
         # where `delegate run` makes its folders
         self.runs_root = os.path.normpath(os.path.join(settings['home'], '.cache', 'delegate', 'runs'))
         self.state = None
@@ -1106,6 +1202,27 @@ class Ctx(object):
         own_dir(self.state_dir)
         own_dir(self.results_dir)
         own_dir(self.staged_dir)
+        own_dir(self.snap_dir)
+
+    def read_token(self):
+        """The GitHub token from <catalog folder>/github-token (a private plain file), or None. Never logged or printed."""
+        try:
+            data = read_file_nofollow(os.path.join(self.root, TOKEN_FILE), 1000)
+        except Missing:
+            return None
+        text = data.decode('ascii', 'replace').strip()
+        return text if TOKEN_RE.match(text) else None
+
+    def prefetch_env(self):
+        """Where the fetchers get their data: GitHub, unless a test (marker file in state/) points both at local fakes."""
+        api, git_base, allow_file = 'https://api.github.com', 'https://github.com', False
+        override = os.environ.get('DELEGATE_CRON_TEST_BASE')
+        if override and os.path.lexists(os.path.join(self.state_dir, TEST_MARKER)):
+            parts = override.split(',')
+            if len(parts) == 2 and parts[0].startswith('http://127.0.0.1:'):
+                api, git_base, allow_file = parts[0], parts[1], True
+        home = own_dir(os.path.join(self.state_dir, 'git-home'))
+        return prefetch_module().Env(api, git_base, token=self.read_token(), allow_file=allow_file, scratch_home=home)
 
     def log(self, message):
         fd = os.open(self.log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -1151,7 +1268,7 @@ class Ctx(object):
         if state is None:
             state = {'v': 1, 'seen': None}
         elif not fresh:
-            state, dropped = clean_state(state, self.runs_root, self.staged_dir)
+            state, dropped = clean_state(state, self.runs_root, self.staged_dir, self.snap_dir)
             if dropped:
                 self.log('state.json: %d malformed entr%s dropped' % (dropped, 'y' if dropped == 1 else 'ies'))
         for key in ('tasks', 'elastic', 'logged'):
@@ -1311,7 +1428,7 @@ def drop_staged(path):
             pass
 
 
-def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic, expect='verdict', due=None):
+def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic, expect='verdict', due=None, item=None):
     """Stage the checked prompt and call `delegate run`. -> (outcome, detail): 'started', 'waiting', 'stopped', 'failed'
     or 'unconfirmed' (delegate may have started a run we could not see: the reservation stays, and reconcile_launches
     adopts it). The reservation is saved before delegate is called, so a crash between its start and ours never leads to
@@ -1321,6 +1438,8 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
     reservation = {'nonce': secrets.token_hex(6), 'id': name, 'at': int(now()), 'real': time.time(), 'staged': staged,
                    'timeout_min': timeout_min, 'elastic': elastic, 'prompt': prompt_path, 'expect': expect,
                    'size': len(body), 'sha': sha256_hex(body), 'due': due}
+    if item:
+        reservation.update(item)  # item, snap, commit
     ctx.state['launching'].append(reservation)
     ctx.save_state()
     argv = ['run', '--kind', kind, '--content', content, '--prompt-file', staged]
@@ -1354,6 +1473,9 @@ def promote_launch(ctx, reservation, rundir, started=None):
                              'staged': reservation['staged'], 'timeout_min': reservation['timeout_min'],
                              'elastic': reservation['elastic'], 'prompt': reservation['prompt'],
                              'expect': reservation['expect']})
+    for key in ('item', 'snap', 'commit'):
+        if key in reservation:
+            state['running'][-1][key] = reservation[key]
 
 
 def read_plan(path):
@@ -1438,9 +1560,11 @@ def backoff_minutes(table, fails):
     return table[min(max(fails, 1), len(table)) - 1]
 
 
-def try_task(ctx, cat, task, ts, due=None):
-    """Start one task's run. -> (outcome, detail): the outcome of start_run, or 'refused' when its prompt changed."""
+def try_task(ctx, cat, task, ts, due=None, entry=None):
+    """Start one task's run. -> (outcome, detail): the outcome of start_run, or 'refused' when its prompt changed. entry: a
+    queued prefetch item; its run gets `SNAP: <folder>` as the first line, then the pinned prompt bytes."""
     st = ctx.task_state(task['id'])
+    retry_key = 'start_try' if entry else 'next_try'  # a queued item has its own retry time
     try:
         fd = open_dir_nofollow(ctx.root)
         try:
@@ -1454,25 +1578,32 @@ def try_task(ctx, cat, task, ts, due=None):
         ctx.log_once('prompt:' + task['id'], 'task %s refused: prompt %s changed since it was signed'
                      % (task['id'], task['prompt']))
         return 'refused', 'prompt changed'
+    item = None
+    if entry:
+        body = ('SNAP: %s\n' % entry['snap']).encode('utf-8') + body
+        item = {'item': entry['item'], 'snap': entry['snap'], 'commit': entry['commit']}
     outcome, detail = start_run(ctx, task['id'], task['kind'], task['content'], task['prompt'], body,
-                                task.get('timeout_min', DEFAULT_TIMEOUT_MIN), False, task.get('expect', 'verdict'), due)
+                                task.get('timeout_min', DEFAULT_TIMEOUT_MIN), False, task.get('expect', 'verdict'), due, item)
+    label = task['id'] + (' item ' + entry['item'] if entry else '')
     if outcome == 'started':
         st['fails'] = 0
-        st['next_try'] = 0
+        st[retry_key] = 0
         st['last'] = {'outcome': 'started', 'at': int(ts), 'run': detail}
-        ctx.log('started %s: %s' % (task['id'], detail))
+        if entry:
+            st['last']['item'] = entry['item']
+        ctx.log('started %s: %s' % (label, detail))
     elif outcome == 'unconfirmed':
-        ctx.log('task %s: delegate run gave no usable run folder (%s): looking for the run next tick' % (task['id'], detail))
+        ctx.log('task %s: delegate run gave no usable run folder (%s): looking for the run next tick' % (label, detail))
     elif outcome == 'waiting':
-        ctx.log_once('wait:' + task['id'], 'task %s waiting: no account has room (%s)' % (task['id'], detail))
+        ctx.log_once('wait:' + task['id'], 'task %s waiting: no account has room (%s)' % (label, detail))
     elif outcome == 'stopped':
         st['stopped'] = detail
-        ctx.log('task %s STOPPED, not retried until resume or a new catalog: %s' % (task['id'], detail))
+        ctx.log('task %s STOPPED, not retried until resume or a new catalog: %s' % (label, detail))
     else:
         st['fails'] = st.get('fails', 0) + 1
-        st['next_try'] = int(ts + 60 * backoff_minutes(FAIL_BACKOFF_MIN, st['fails']))
+        st[retry_key] = int(ts + 60 * backoff_minutes(FAIL_BACKOFF_MIN, st['fails']))
         ctx.log('task %s start failed (%d in a row), next try in %d min: %s'
-                % (task['id'], st['fails'], backoff_minutes(FAIL_BACKOFF_MIN, st['fails']), detail))
+                % (label, st['fails'], backoff_minutes(FAIL_BACKOFF_MIN, st['fails']), detail))
     return outcome, detail
 
 
@@ -1529,6 +1660,10 @@ def copy_results(ctx, run, outcome, ts):
     if not (group == 'elastic' or ID_RE.match(group)):
         raise CronError('not a task id: %s' % one_line(group, 40))
     folder = own_dir(os.path.join(ctx.results_dir, group))
+    if run.get('item'):
+        if not ITEM_RE.match(run['item']):
+            raise CronError('not an item name: %s' % one_line(run['item'], 40))
+        folder = own_dir(os.path.join(folder, run['item']))  # results/<id>/<item>/<stamp>/
     dest = os.path.join(folder, result_stamp(folder, ts))
     os.mkdir(dest, 0o700)
     copied = 0
@@ -1568,6 +1703,8 @@ def copy_results(ctx, run, outcome, ts):
     with os.fdopen(out, 'w') as handle:
         handle.write('%s\nid %s\nrun %s\nstarted %s\nended %s\n' % (outcome, run['id'], run['dir'], stamp(run['started']),
                                                                     stamp(ts)))
+        if run.get('item'):
+            handle.write('item %s\n' % run['item'])
     prune_results(folder, KEEP_ELASTIC_RESULTS if run.get('elastic') else KEEP_RESULTS)
     return dest, outcome
 
@@ -1581,6 +1718,15 @@ def note_outcome(ctx, run, outcome):
         holder['next_try'] = max(holder.get('next_try', 0), int(now() + 60 * backoff_minutes(table, holder['bad'])))
     elif outcome == 'ok':
         holder['bad'] = 0
+
+
+def record_reviewed(ctx, run):
+    """An ok run of a prefetched item: remember what it reviewed (the head it saw), so the next fetch starts from there. A
+    run that did not end ok records nothing, and its item is fetched again."""
+    try:
+        prefetch_module().apply_commit(ctx.prefetch_env(), ctx.state_dir, run['commit'])
+    except Exception as exc:  # a fetch module bug or a full disk must not stop the harvest of the other runs
+        ctx.log('could not record what %s item %s reviewed: %s' % (run['id'], run.get('item'), type(exc).__name__))
 
 
 def harvest(ctx):
@@ -1611,14 +1757,19 @@ def harvest(ctx):
                 ctx.log('could not copy the results of %s: %s' % (run['id'], exc))
                 if outcome == 'ok':
                     outcome = 'no-result'  # an answer that could not be read is not a good one
+        if outcome == 'ok' and run.get('commit'):
+            record_reviewed(ctx, run)
         note_outcome(ctx, run, outcome)
         drop_staged(run.get('staged'))
         if not run.get('elastic'):
             ctx.task_state(run['id'])['last'] = {'outcome': outcome, 'at': int(now()), 'run': run['dir'],
                                                  'results': dest}
+            if run.get('item'):
+                ctx.task_state(run['id'])['last']['item'] = run['item']
         else:
             ctx.state['elastic']['last'] = {'outcome': outcome, 'at': int(now()), 'run': run['dir'], 'results': dest}
-        ctx.log('%s %s: %s%s' % ('elastic run' if run.get('elastic') else 'task ' + run['id'], outcome,
+        ctx.log('%s %s: %s%s' % ('elastic run' if run.get('elastic') else 'task ' + run['id']
+                                 + (' item ' + run['item'] if run.get('item') else ''), outcome,
                                  os.path.basename(run['dir']), ' -> ' + dest if dest else ''))
     ctx.state['running'] = still
 
@@ -1671,6 +1822,148 @@ def scan_clock(ctx, cat, ts):
     state['seen'] = now_min
 
 
+def snap_parent(ctx, task_id):
+    return own_dir(os.path.join(ctx.snap_dir, task_id))
+
+
+def drop_snapshot(path):
+    """Remove one snapshot folder (an item's, or a whole fetch's) that this script made."""
+    if path and real_dir(path):
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def fetch_task(ctx, task, ts):
+    """Run a task's fetcher and queue what it found. -> (outcome, detail): 'fetched' (the items are queued), 'nothing-to-do',
+    'waiting' (GitHub's rate limit: tried again later) or 'fetch-failed' (backed off like a failed start)."""
+    st = ctx.task_state(task['id'])
+    spec = dict(task['prefetch'])
+    name = spec.pop('fetcher')
+    day = time.strftime('%Y%m%d', time.gmtime(ts))
+    used = st['items_day'][1] if st.get('items_day') and st['items_day'][0] == day else 0
+    cap = spec.get('max_items_per_day')
+    limit = max(0, cap - used) if cap is not None else None
+    parent = snap_parent(ctx, task['id'])
+    snap_root = os.path.join(parent, result_stamp(parent, ts))
+    try:
+        pf = prefetch_module()
+        result = pf.run_fetcher(ctx.prefetch_env(), name, spec, ctx.state_dir, snap_root, task['id'], limit)
+    except Exception as exc:  # FetchError and RateLimited carry fixed text; anything else is reported by its type only
+        drop_snapshot(snap_root)
+        if type(exc).__name__ == 'RateLimited':
+            st['next_try'] = int(ts + 60 * RATE_WAIT_MIN)
+            st['last'] = {'outcome': 'waiting', 'at': int(ts), 'run': None}
+            ctx.log_once('rate:' + task['id'], 'task %s waiting: GitHub rate limit, next try in %d min' % (task['id'], RATE_WAIT_MIN))
+            return 'waiting', 'rate limited'
+        # CronError (no module, a token file that is not private) and FetchError carry our own fixed text
+        known = isinstance(exc, CronError) or type(exc).__name__ == 'FetchError'
+        detail = one_line(str(exc), 200) if known else type(exc).__name__
+        st['fails'] = st.get('fails', 0) + 1
+        st['next_try'] = int(ts + 60 * backoff_minutes(FAIL_BACKOFF_MIN, st['fails']))
+        st['last'] = {'outcome': 'fetch-failed', 'at': int(ts), 'run': None}
+        ctx.log('task %s fetch failed (%d in a row), next try in %d min: %s'
+                % (task['id'], st['fails'], backoff_minutes(FAIL_BACKOFF_MIN, st['fails']), detail))
+        return 'fetch-failed', detail
+    st['fails'] = 0
+    st['next_try'] = 0
+    busy = set(r.get('item') for key in ('running', 'launching') for r in ctx.state[key]
+               if r['id'] == task['id'] and r.get('item'))
+    queue = []
+    for item in result.items:
+        path = os.path.join(snap_root, item.name)
+        if not (ITEM_RE.match(item.name) and item.path == path and real_dir(path)) or item.name in busy:
+            drop_snapshot(item.path if item.path == path else None)  # an item already being reviewed is not made twice
+            continue
+        ops = prefetch_module().clean_ops(item.commit)
+        if ops is None:
+            drop_snapshot(path)
+            continue
+        queue.append({'item': item.name, 'snap': path, 'commit': ops, 'at': int(ts)})
+    queue = queue[:QUEUE_MAX]
+    if not queue:
+        drop_snapshot(snap_root)
+        st['last'] = {'outcome': 'nothing-to-do', 'at': int(ts), 'run': None}
+        ctx.log_once('nothing:' + task['id'], 'task %s: nothing to do (%s)' % (task['id'], one_line(result.note or 'no new items', 120)))
+        return 'nothing-to-do', result.note or 'no new items'
+    st['queue'] = queue
+    st['items_day'] = [day, used + len(queue)]
+    ctx.log('task %s fetched %d item(s): %s' % (task['id'], len(queue), ' '.join(q['item'] for q in queue)))
+    return 'fetched', ' '.join(q['item'] for q in queue)
+
+
+def process_queues(ctx, cat, ts, deadline):
+    """Start the queued prefetch items of each task as slots allow. An item that waited QUEUE_MAX_AGE is let go."""
+    state = ctx.state
+    for task_id, st in state['tasks'].items():
+        keep = []
+        for entry in st.get('queue', []):
+            if ts - entry['at'] > QUEUE_MAX_AGE:
+                drop_snapshot(entry['snap'])
+                ctx.log('task %s item %s waited over %d h for a run: let go (the next fetch makes it again)'
+                        % (task_id, entry['item'], QUEUE_MAX_AGE // 3600))
+            else:
+                keep.append(entry)
+        if keep:
+            st['queue'] = keep
+        else:
+            st.pop('queue', None)
+    if state.get('paused'):
+        return
+    for task in cat.tasks:
+        st = ctx.task_state(task['id'])
+        if not task.get('prefetch') or st.get('stopped') or ts < st.get('start_try', 0):
+            continue
+        for entry in list(st.get('queue', [])):
+            if running_count(state) >= cat.max_runs:
+                ctx.log_once('cap', 'waiting: %d runs going (max_runs %d)' % (running_count(state), cat.max_runs))
+                return
+            if time.monotonic() > deadline:
+                ctx.log_once('deadline', 'tick deadline reached: the rest starts next tick')
+                return
+            if any(r['id'] == task['id'] and r.get('item') == entry['item'] for key in ('running', 'launching')
+                   for r in state[key]):
+                continue  # the same item is being reviewed (a fetch made it again): this one waits for that run
+            outcome, _detail = try_task(ctx, cat, task, ts, None, entry)
+            if outcome in ('started', 'unconfirmed', 'refused'):
+                st['queue'] = [q for q in st['queue'] if q is not entry]
+                if outcome == 'refused':
+                    drop_snapshot(entry['snap'])
+            if outcome == 'waiting':
+                return  # no account has room for anyone: the other tasks would only hear the same
+            if outcome in ('stopped', 'failed'):
+                break
+        if not st.get('queue'):
+            st.pop('queue', None)
+
+
+def prune_snapshots(ctx, ts):
+    """Remove snapshot folders older than SNAP_KEEP_SECONDS that no queued item or run refers to."""
+    live = set()
+    for st in ctx.state['tasks'].values():
+        live.update(q['snap'] for q in st.get('queue', []))
+    live.update(r['snap'] for key in ('running', 'launching') for r in ctx.state[key] if r.get('snap'))
+    try:
+        owners = os.listdir(ctx.snap_dir)
+    except OSError:
+        return
+    for owner in owners:
+        folder = os.path.join(ctx.snap_dir, owner)
+        if not (ID_RE.match(owner) and real_dir(folder)):
+            continue
+        for name in os.listdir(folder):
+            path = os.path.join(folder, name)
+            if not (STAMP_RE.match(name) and real_dir(path)):
+                continue
+            if any(snap.startswith(path + os.sep) for snap in live):
+                continue
+            try:
+                old = ts - os.lstat(path).st_mtime > SNAP_KEEP_SECONDS
+            except OSError:
+                continue
+            if old:
+                shutil.rmtree(path, ignore_errors=True)
+                ctx.log('removed the snapshot %s/%s (older than %d days)' % (owner, name, SNAP_KEEP_SECONDS // 86400))
+
+
 def process_clock(ctx, cat, ts, deadline):
     state = ctx.state
     now_min = int(ts // 60)
@@ -1688,6 +1981,14 @@ def process_clock(ctx, cat, ts, deadline):
                     % (task['id'], stamp(pending * 60), cat.catchup_hours))
             continue
         if st.get('stopped'):
+            continue
+        if task.get('prefetch'):
+            if st.get('queue') or st.get('next_try', 0) > ts or time.monotonic() > deadline:
+                continue  # earlier items still wait for a slot, or a fetch failed lately
+            outcome, _detail = fetch_task(ctx, task, ts)
+            if outcome in ('fetched', 'nothing-to-do'):
+                st['last_fired'] = pending
+                st['pending'] = None
             continue
         if any(r['id'] == task['id'] and not r.get('elastic') for r in state['launching']):
             continue  # a start of this task is not confirmed yet: it is settled (adopted or let go) before another is made
@@ -1763,7 +2064,7 @@ def process_elastic(ctx, cat, ts, deadline):
         return
     if running_count(state, True) >= cfg['workers'] or running_count(state) >= cat.max_runs - 1:
         return  # the last free slot is kept for the clock tasks
-    if any(ctx.task_state(t['id']).get('pending') is not None for t in cat.tasks):
+    if any(ctx.task_state(t['id']).get('pending') is not None or ctx.task_state(t['id']).get('queue') for t in cat.tasks):
         return  # clock work is due and waits for a slot or a retry: it goes first, elastic only uses what is spare
     if ts < el.get('cooldown_until', 0) or ts < el.get('next_try', 0) or time.monotonic() > deadline:
         return
@@ -1843,7 +2144,9 @@ def tick(settings):
             if not state.get('paused'):
                 scan_clock(ctx, cat, ts)
                 process_clock(ctx, cat, ts, deadline)
+                process_queues(ctx, cat, ts, deadline)
                 process_elastic(ctx, cat, ts, deadline)
+            prune_snapshots(ctx, ts)
         state['logged'] = {k: v for k, v in state['logged'].items() if now() - v < 3600}
         state['last_tick'] = int(now())
         ctx.save_state()
@@ -1884,9 +2187,10 @@ def cmd_plan(args, settings):
     for task in cat.tasks:
         nxt = next_after(cat.crons[task['id']], today)
         prev = previous_at_or_before(cat.crons[task['id']], today)
-        say('  %-24s next %s  last due %s  %s/%s  %s' % (task['id'], local_time(nxt) if nxt else 'never',
-                                                         local_time(prev) if prev else 'never', task['kind'],
-                                                         task['content'], task['cron']))
+        say('  %-24s next %s  last due %s  %s/%s  %s%s' % (task['id'], local_time(nxt) if nxt else 'never',
+                                                           local_time(prev) if prev else 'never', task['kind'],
+                                                           task['content'], task['cron'],
+                                                           '  prefetch ' + task['prefetch']['fetcher'] if task.get('prefetch') else ''))
     if cat.elastic['enabled']:
         ctx = Ctx(settings)
         try:
@@ -2059,6 +2363,14 @@ def cmd_run(args, settings):
             raise CronError('no task %s in the catalog (ids: %s)' % (args.id, ', '.join(t['id'] for t in cat.tasks)))
         reconcile_launches(ctx)
         harvest(ctx)
+        if task.get('prefetch'):
+            outcome, detail = fetch_task(ctx, task, now())
+            if outcome == 'fetched':
+                process_queues(ctx, cat, now(), time.monotonic() + TICK_DEADLINE)
+                outcome = 'started' if not ctx.task_state(task['id']).get('queue') else 'fetched'
+            ctx.save_state()
+            say('%s: %s' % (outcome, detail))
+            return 0 if outcome in ('started', 'nothing-to-do') else 1
         if any(r['id'] == task['id'] and not r.get('elastic') for key in ('running', 'launching') for r in ctx.state[key]):
             raise CronError('task %s already has a run going' % task['id'])
         if running_count(ctx.state) >= cat.max_runs:
@@ -2085,7 +2397,10 @@ def status_data(settings):
             nxt = next_after(cat.crons[task['id']], today)
             st = state['tasks'].get(task['id'], {})
             out['tasks'][task['id']] = {'next': local_time(nxt) if nxt else None, 'last': st.get('last'),
-                                        'stopped': st.get('stopped'), 'pending': st.get('pending') is not None}
+                                        'stopped': st.get('stopped'), 'pending': st.get('pending') is not None,
+                                        'pending_since': st['pending'] * 60 if type(st.get('pending')) is int else None,
+                                        'fails': st.get('fails', 0) if type(st.get('fails')) is int else 0,
+                                        'queued': [q['item'] for q in st.get('queue', [])]}
     return out
 
 
@@ -2103,7 +2418,8 @@ def cmd_status(args, settings):
         last = view['last'] or {}
         say('  %-24s next %s  last %s%s%s' % (task_id, view['next'], last.get('outcome', '-'),
                                               ' (due, waiting)' if view['pending'] else '',
-                                              ' STOPPED: %s' % view['stopped'] if view['stopped'] else ''))
+                                              ' STOPPED: %s' % view['stopped'] if view['stopped'] else '')
+            + ('  queued: %s' % ' '.join(view['queued']) if view['queued'] else ''))
     el = data['elastic']
     if el:
         say('elastic: %s%s' % ('off (%s)' % 'no usable pick or stopped' if el.get('off') else 'on',
@@ -2122,9 +2438,63 @@ def cmd_results(args, settings):
         if args.id and not names:
             say('no results for %s' % group)
         for name in (names if args.id else names[:1]):
-            files = sorted(f for f in os.listdir(os.path.join(folder, name)) if f.endswith('.md'))
-            say('%s  %s' % (os.path.join(folder, name), ' '.join(files) or '(no result file)'))
+            path = os.path.join(folder, name)
+            if not STAMP_RE.match(name) and os.path.isdir(path):  # a prefetched task: results/<id>/<item>/<stamp>/
+                stamps = sorted((n for n in os.listdir(path) if STAMP_RE.match(n)), reverse=True)
+                for stamp_name in (stamps if args.id else stamps[:1]):
+                    files = sorted(f for f in os.listdir(os.path.join(path, stamp_name)) if f.endswith('.md'))
+                    say('%s  %s' % (os.path.join(path, stamp_name), ' '.join(files) or '(no result file)'))
+                continue
+            files = sorted(f for f in os.listdir(path) if f.endswith('.md'))
+            say('%s  %s' % (path, ' '.join(files) or '(no result file)'))
     return 0
+
+
+def cmd_token_set(args, settings):
+    """Save a read-only GitHub token (public repositories) to <catalog folder>/github-token, mode 0600. It is read from the
+    terminal without echo or from standard input, never from an argument, and never printed."""
+    if sys.stdin.isatty():
+        text = getpass.getpass('GitHub token (read-only, public repositories; not shown): ')
+    else:
+        text = sys.stdin.read(1000)
+    text = text.strip()
+    if not TOKEN_RE.match(text):
+        raise CronError('that is not a GitHub token (letters, digits, _ . - only, 8 to 255 characters)')
+    root = settings['catalog_dir']
+    check_parents(root)
+    tmp = os.path.join(root, '.%s.%d' % (TOKEN_FILE, os.getpid()))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            os.write(fd, (text + '\n').encode('ascii'))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, os.path.join(root, TOKEN_FILE))
+    except BaseException:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        raise
+    say('saved the token (%d characters) to %s' % (len(text), os.path.join(root, TOKEN_FILE)))
+    return 0
+
+
+def cmd_token_check(args, settings):
+    """Ask GitHub for the token's rate limit (the only call made; it shows no account name or token)."""
+    ctx = Ctx(settings)
+    if ctx.read_token() is None:
+        say('FAIL  no usable token file at %s (delegate-cron token-set)' % os.path.join(ctx.root, TOKEN_FILE))
+        return 1
+    ctx.prepare()
+    pf = prefetch_module()
+    try:
+        data, _headers = pf.api_get(ctx.prefetch_env(), '/rate_limit')
+        core = data['resources']['core']
+        say('ok  GitHub accepts the token: %s of %s calls left this hour' % (int(core['remaining']), int(core['limit'])))
+        return 0
+    except (pf.FetchError, KeyError, TypeError, ValueError) as exc:
+        say('FAIL  the token check did not work: %s' % one_line(str(exc) or type(exc).__name__, 120))
+        return 1
 
 
 def cmd_pause(args, settings, value):
@@ -2145,6 +2515,7 @@ def cmd_pause(args, settings, value):
                 st['fails'] = 0
                 st['bad'] = 0
                 st['next_try'] = 0
+                st['start_try'] = 0
             state['elastic'].pop('off', None)
             state['elastic']['skips'] = 0
             state['elastic']['bad'] = 0
@@ -2186,6 +2557,14 @@ def cmd_check(args, settings):
         for task in cat.tasks:
             if task['content'] == 'internal':
                 line('PASS', 'task %s is internal content (work accounts only)' % task['id'])
+        if any(task.get('prefetch') for task in cat.tasks):
+            try:
+                token = Ctx(settings).read_token()
+            except CronError as exc:
+                line('WARN', 'the GitHub token file is not usable: %s' % exc)
+            else:
+                line('PASS' if token else 'WARN', 'GitHub token %s' % ('is set' if token else
+                     'is not set: prefetch runs anonymously (60 calls an hour); `delegate-cron token-set`'))
     try:
         ctx = Ctx(settings)
         ctx.prepare()
@@ -2236,6 +2615,8 @@ def main(argv=None):
         p.add_argument('--elastic', action='store_true', help='elastic only')
     sub.add_parser('check', help='PASS/WARN health lines')
     sub.add_parser('hashes', help='sha256 of every file under prompts/ (for the catalog)')
+    sub.add_parser('token-set', help='save a read-only GitHub token for prefetch (asked for, never shown)')
+    sub.add_parser('token-check', help='ask GitHub whether the saved token works')
     args = parser.parse_args(argv)
     if not args.cmd:
         parser.print_usage(sys.stderr)
@@ -2248,6 +2629,7 @@ def main(argv=None):
         settings = load_settings(args.config or CONFIG)
         table = {'validate': cmd_validate, 'plan': cmd_plan, 'sign': cmd_sign, 'verify': cmd_verify, 'tick': cmd_tick,
                  'run': cmd_run, 'status': cmd_status, 'results': cmd_results, 'check': cmd_check, 'hashes': cmd_hashes,
+                 'token-set': cmd_token_set, 'token-check': cmd_token_check,
                  'pause': lambda a, s: cmd_pause(a, s, True), 'resume': lambda a, s: cmd_pause(a, s, False)}
         return table[args.cmd](args, settings)
     except FileNotFoundError as exc:

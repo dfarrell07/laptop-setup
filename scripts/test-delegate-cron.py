@@ -2285,6 +2285,20 @@ class CommandTests(Base):
         self.assertIn('catalog: ok', text)
         self.assertIn('running: t1', text)
 
+    def test_status_json_shows_repeated_start_failures_and_when_the_task_became_due(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        self.env.cfg({'run_codes': [1, 1, 1]})
+        for m in (30, 36, 47):  # inside each back-off the start is not tried again
+            self.env.tick(self.at(6, m))
+        task = json.loads(self.env.cli('status', '--json')[1])['tasks']['t1']
+        self.assertEqual(task['fails'], 3)
+        self.assertTrue(task['pending'])
+        self.assertEqual(task['pending_since'], int(self.at(6, 30)))
+        self.env.tick(self.at(7, 10))
+        task = json.loads(self.env.cli('status', '--json')[1])['tasks']['t1']
+        self.assertEqual((task['fails'], task['pending_since']), (0, None))
+
     def test_status_of_an_untrusted_catalog_says_why(self):
         self.env.write_catalog(sign=False)
         self.assertIn('has no catalog.yml.sig', self.env.cli('status')[1])

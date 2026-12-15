@@ -6,9 +6,10 @@ timer (systemd on Linux) or a LaunchAgent (macOS) runs `delegate-cron tick` once
 collects the ones that finished and never waits for a run.
 
 **It runs no LLM session and has no account of its own.** It starts no program but `delegate` and `ssh-keygen`, passes no
-`--target`, and uses no network. `delegate run` picks the account, so an account that has run out (the one that runs the agent
-sessions, say) stops nothing: every due task still goes to whichever allowed account has room. A test with a fake delegate in which
-that account is blocked proves it, and greps the source for the names it must never contain.
+`--target`, and makes no network call itself (only the optional prefetch module, below, reads public GitHub data). `delegate run`
+picks the account, so an account that has run out (the one that runs the agent sessions, say) stops nothing: every due task
+still goes to whichever allowed account has room. A test with a fake delegate in which that account is blocked proves it, and
+greps the source for the names it must never contain.
 
 ```text
 delegate-cron validate                # the catalog, its prompt files and their hashes
@@ -16,11 +17,13 @@ delegate-cron plan                    # each task's next fire; the elastic promp
 delegate-cron sign --key KEYFILE [--bump]  # owner: one touch, writes catalog.yml.sig (refused when validate fails)
 delegate-cron verify                  # signature, validation and prompt hashes: 0 trusted, 1 not
 delegate-cron status [--json]         # trust, runs going, each task's last outcome, elastic
-delegate-cron results [ID]            # paths of a task's result folders, never their text
+delegate-cron results [ID]            # paths of a task's result folders (per item for a prefetch task), never their text
 delegate-cron run ID                  # start one task now (trusted catalog, overlap and cap rules apply)
 delegate-cron pause | resume [--elastic]  # stop or allow new starts; results are still collected
 delegate-cron check                   # PASS/WARN lines about this machine; always exits 0
 delegate-cron hashes                  # the sha256 of every prompt, for editing the catalog
+delegate-cron token-set               # a GitHub token for the prefetch fetchers (prompted, or on stdin); prints only its length
+delegate-cron token-check             # ask GitHub how much of the token's rate limit is left (never prints the token)
 delegate-cron tick                    # one tick (the timer runs this)
 ```
 
@@ -198,6 +201,43 @@ it off until a changed catalog is signed. The prompt is read again after `pick` 
 and waiting. Pause only elastic with `delegate-cron pause --elastic`, and resume only it with `delegate-cron resume --elastic`
 (the clock tasks' state is left alone).
 
+## Prefetch: a snapshot of public GitHub data before the run
+
+A task may carry `prefetch:`, a mapping with a `fetcher` name and its parameters. Before each run the tick builds a read-only
+snapshot folder from public GitHub data, and the run's prompt starts with one line, `SNAP: <absolute path of the item's folder>`,
+followed by the pinned prompt bytes. The agent reads the folder instead of calling GitHub itself, so the run needs no token and no
+network. delegate-cron passes the prompt to `delegate run` as a staged `--prompt-file` (the same file the hash adoption already
+matches), not on stdin.
+
+- `git-main-since`: `repo`, `branch` (main), `depth`. One item, `main`: `repo/` checked out at the branch head, `last-run.txt`,
+  `merged.json`, `ci/main-status.json`.
+- `github-open-prs`: `repo`, `author_active_days` (60), `skip_labels`, `skip_drafts` (true), `max_items_per_day` (1 to 20),
+  `named_extra` (`OWNER/REPO#N`), `ours_author`. One item `pr<N>` for each open PR whose head or comment count changed since
+  its last ok review.
+- `github-readiness`: `repo`. One item, `weekly`: `prs.json`, `comments/<n>.jsonl`, `pr/<n>` refs, `main-status.json`.
+  (`repo` is `OWNER/NAME` in all three.)
+
+How it behaves:
+
+- **When it fetches.** At the task's cron fire (and for `delegate-cron run ID`). Items go into a queue and start as `max_runs`
+  allows, one run per item. A queue entry that waited 24 hours is let go with its snapshot. `max_items_per_day` caps the fetch.
+- **Nothing new** is the outcome `nothing-to-do`: no run, no snapshot. A failed fetch is `fetch-failed` (backs off 5, 10, then 20
+  minutes; the log says why, never quoting a response). A GitHub rate limit is `waiting`, tried again after 15 minutes.
+- **What counts as reviewed.** Only a run that ends `ok` records its head (`state/prefetch/<task>/<item>.json`, plus the review ref
+  in the mirror). A failed, stuck or no-result run is fetched again.
+- **Results** land in `results/<task>/<item>/<stamp>/`; `delegate-cron results ID` lists them by item. Snapshots live under
+  `state/snap/<task>/<stamp>/<item>` and are removed after 7 days unless a queue entry or a running run holds them. Clones come
+  from a mirror under `state/mirrors`.
+- **The token** is optional and read-only public-data access: `delegate-cron token-set` writes `github-token` (mode 0600) next to
+  the catalog, and `delegate-cron check` warns while a prefetch task has none (unauthenticated calls hit the rate limit fast). It
+  is sent only to `api.github.com` as a header, never put in a child process's argument or environment, never logged or stored in
+  state. A token file that is a link or open to group or others is refused. The fetchers read only; they run nothing from the
+  fetched data.
+- **The module** `delegate-cron-prefetch.py` sits next to the script (mode 0700, owned by you, not group- or world-writable, or it
+  is not loaded) and is loaded only when a task asks for a prefetch. `validate` refuses a task whose `prefetch` is not valid.
+  State and queue entries are re-checked on every tick: a snapshot path, item name or commit step outside what this script
+  writes is dropped.
+
 ## Failure modes
 
 - **Nothing starts and the log says `catalog not trusted`:** unsigned, edited after signing, a prompt changed or an unpinned
@@ -215,6 +255,8 @@ and waiting. Pause only elastic with `delegate-cron pause --elastic`, and resume
   (macOS: `launchctl print gui/$(id -u)/com.laptop-setup.delegate-cron`).
 - **`state.json` unreadable in the log:** it was moved aside as `state.json.bad-<time>` and the scan restarted from now, so
   nothing is replayed.
+- **`fetch-failed` outcome:** the log line names the cause (a rate limit shows as `waiting`). Run `delegate-cron token-check`; set a
+  token with `delegate-cron token-set` if calls are anonymous. It recovers by itself once GitHub answers.
 - **A tick finds a lock held:** another tick or command is working; it exits 0 and the next one runs.
 
 ## Before a long absence
@@ -235,5 +277,9 @@ state, log trim, every call carrying `DELEGATE_SCHEDULED=1` and `--content`, no 
 with a real `ssh-keygen` key and crafted touch-key signatures, replay refusal, state validation, reservations and adoption, a
 sentinel that must never appear in the log, state or `status --json`, the role's rendered files and the burner removal under the
 `delegate_cron` tag.
+`scripts/test-delegate-cron-prefetch.py` (a fake GitHub on localhost and local bare repositories; the script honors
+`DELEGATE_CRON_TEST_BASE` only when `state/test-marker` exists and the API base is `http://127.0.0.1:`): each fetcher's snapshot
+layout, failures, the rate limit, ticks that fetch, queue, start and record, expiry and pruning, hostile state, the token's
+whole path, the commands, and source checks that the module names no account or agent and starts only `git`.
 `scripts/gen-delegate-cron-example.py` writes the example catalog from `roles/claude/files/lapse-prompts`; a test fails when the
 committed example differs.
