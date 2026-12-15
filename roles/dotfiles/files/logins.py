@@ -717,8 +717,8 @@ def todo_fields(row, plain=False):
     refused the catalog's own text."""
     expired = row['left_seconds'] is not None and row['left_seconds'] <= 0
     what = f"Log in to {row['name'] if plain else row['title']} ({'expired' if expired else row['state']})"
-    # a command that todo-here would refuse (400 characters) is replaced by the one that runs the same fix
-    command = row['fix'] if len(row['fix']) <= 400 and not plain else 'relogin ' + row['name']
+    # the same command owner-todo shows for the row, so the two lists show each login once
+    command = 'relogin ' + shlex.quote(row['name'])
     command = command if len(command) <= 400 else 'relogin'
     why = row['blocks'] or 'Agents and tools that use this login stop working until it is done.'
     if plain:
