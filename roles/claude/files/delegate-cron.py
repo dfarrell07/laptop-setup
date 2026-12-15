@@ -1,0 +1,1837 @@
+#!/usr/bin/env python3
+"""delegate-cron: timer-driven `delegate run`s from the owner's signed catalog (docs/delegate-cron.md in laptop-setup).
+
+A systemd user timer (Linux) or a LaunchAgent (macOS) runs `delegate-cron tick` once a minute. The tick starts the runs that
+are due and collects the ones that finished; it never waits for a run. It runs no LLM session and starts no agent of its own:
+every run goes through `delegate run`, which picks the account, so an exhausted account never stops the schedule. The script
+names no account (delegate picks), starts no other program than delegate and ssh-keygen, uses no network and reads no
+credentials. Every run is read-only (it never asks for write access). Every delegate call carries DELEGATE_SCHEDULED=1 and
+every run and pick call a --content class from the catalog. Runs with Ansible's own python (it has PyYAML); Python 3.9
+compatible.
+
+    delegate-cron validate | plan | verify | tick | status [--json] | check | hashes
+    delegate-cron sign --key KEYFILE
+    delegate-cron run ID | results [ID] | pause [--elastic] | resume [--elastic]
+
+Exit codes: 0 done, 1 refused or invalid (verify: unsigned, stale or tampered), 2 bad usage.
+"""
+import argparse
+import base64
+import datetime
+import errno
+import fcntl
+import hashlib
+import json
+import os
+import pwd
+import re
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+import yaml
+
+# The settings sit next to the installed script (the role writes both); a copy with none beside it is a test's, which
+# alone may pass --config. Not HOME-relative: a caller's HOME must not pick the settings.
+CONFIG = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'settings.json')
+CATALOG_FILE = 'catalog.yml'
+SIG_FILE = 'catalog.yml.sig'
+NAMESPACE = 'delegate-cron'  # ssh-keygen -Y namespace and allowed-signers principal
+DIGEST_TAG = b'delegate-cron-catalog-v1'
+MAX_FILE = 100000
+MAX_TASKS = 60
+MAX_DEPTH = 32
+ALLOWED_KEY_TYPES = ('sk-ssh-ed25519@openssh.com',)
+SK_TYPE = 'sk-ssh-ed25519@openssh.com'
+SK_USER_PRESENT = 0x01
+KINDS = ('lookup', 'review', 'audit')
+CONTENTS = ('open', 'internal')  # `personal` never goes into a scheduled run
+ID_RE = re.compile(r'[a-z0-9-]{1,40}\Z')
+HEX_RE = re.compile(r'[0-9a-f]{64}\Z')
+PROMPT_RE = re.compile(r'prompts/[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\Z')
+FOLDER_RE = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,39}\Z')
+ELASTIC_NAME_RE = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,60}\.txt\Z')
+TOP_KEYS = ('version', 'settings', 'tasks', 'elastic_sha256')
+SETTINGS_KEYS = ('max_runs', 'catchup_hours', 'elastic')
+ELASTIC_KEYS = ('enabled', 'workers', 'prompts', 'content')
+TASK_KEYS = ('id', 'cron', 'prompt', 'sha256', 'kind', 'content', 'timeout_min', 'expect')
+EXPECTS = ('verdict', 'any')  # what a finished run's result must look like; catalog tasks default to verdict
+CRON_MACROS = {'@hourly': '0 * * * *', '@daily': '0 0 * * *', '@weekly': '0 0 * * 0'}
+CRON_FIELDS = (('minute', 0, 59), ('hour', 0, 23), ('day of month', 1, 31), ('month', 1, 12), ('day of week', 0, 7))
+DEFAULT_MAX_RUNS = 2
+DEFAULT_CATCHUP_HOURS = 2
+DEFAULT_TIMEOUT_MIN = 30
+STUCK_EXTRA_MIN = 10
+SCAN_CAP_MIN = 48 * 60  # a tick never looks further back than this
+RUN_TIMEOUT = 120  # `delegate run` starts in the background and prints the run directory at once
+CALL_TIMEOUT = 60
+TICK_DEADLINE = 240  # seconds into a tick after which no new run is started
+FAIL_BACKOFF_MIN = (5, 10, 20)
+ELASTIC_BACKOFF_MIN = (5, 10, 20, 30)
+ELASTIC_COOLDOWN = 60
+KEEP_RESULTS = 20
+KEEP_ELASTIC_RESULTS = 60
+LOG_MAX = 100000
+LOG_KEEP = 60000
+LOG_LINE = 400
+LOG_QUIET = 600  # one log line per reason in this many seconds
+MAX_RESULT_FILE = 2000000
+WALL_YEARS = 8
+ENV_KEEP = ('PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ', 'USER', 'LOGNAME')
+START_ACTIONS = ('run', 'start')
+STOP_CODES = (2, 4)  # delegate run: usage error (a config or scheduler bug), content class refused (a catalog bug)
+WAIT_CODE = 3  # delegate run: no allowed account has room: not a failure
+
+
+class CronError(Exception):
+    pass
+
+
+class Missing(CronError):
+    """A file or folder that does not exist (a missing catalog.yml.sig is a state, not an error)."""
+
+
+def say(message, stream=None):
+    print(message, file=stream or sys.stdout)
+
+
+NOW = [None]  # tests set the clock here
+
+
+def now():
+    return NOW[0] if NOW[0] is not None else time.time()
+
+
+# ---- settings ---------------------------------------------------------------------------------------------------------
+
+def load_settings(path):
+    try:
+        data = json.loads(read_file_nofollow(path, MAX_FILE).decode('utf-8'))
+    except (OSError, ValueError, RecursionError, CronError) as exc:
+        raise CronError('cannot read the settings %s (%s): make apply CHUNK=delegate_cron NOSUDO=1' % (path, exc))
+    if not isinstance(data, dict):
+        raise CronError('settings %s is not a JSON object' % path)
+    for key in ('catalog_dir', 'allowed_signers', 'home'):
+        if not isinstance(data.get(key), str) or not data[key].startswith('/'):
+            raise CronError('settings %s: %s is missing or not an absolute path' % (path, key))
+    if data.get('delegate') is not None and (not isinstance(data['delegate'], str) or not data['delegate'].startswith('/')):
+        raise CronError('settings %s: delegate must be an absolute path' % path)
+    return data
+
+
+# ---- safe file reading ------------------------------------------------------------------------------------------------
+
+def _read_fd(fd, cap, label):
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
+        raise CronError('%s is not a regular file' % label)
+    if info.st_size > cap:
+        raise CronError('%s is %d bytes, over the %d-byte cap' % (label, info.st_size, cap))
+    chunks, total = [], 0
+    while True:
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+        if total > cap:
+            raise CronError('%s grew over the %d-byte cap while read' % (label, cap))
+    return b''.join(chunks), info
+
+
+_HOME = {'path': None}  # tests point check_parents at a temporary home here; else the password database's
+
+
+def home_anchors():
+    """The effective user's home folder as the password database spells it and as its real path, never $HOME, which the
+    caller sets."""
+    home = _HOME['path']
+    if home is None:
+        try:
+            home = pwd.getpwuid(os.geteuid()).pw_dir
+        except KeyError:
+            raise CronError('uid %d has no entry in the password database: cannot tell its home folder' % os.geteuid())
+    anchors = set()
+    if not home.startswith('/'):
+        return anchors
+    for spelling in (home, os.path.realpath(home)):
+        parts = [p for p in spelling.split('/') if p not in ('', '.')]
+        if spelling.startswith('/') and parts and '..' not in parts:
+            anchors.add('/' + '/'.join(parts))
+    return anchors
+
+
+def path_parts(path):
+    if not isinstance(path, str) or not path.startswith('/'):
+        raise CronError('%s is not an absolute path' % (path,))
+    if path == '/':
+        return []
+    parts = path[1:].split('/')
+    if '..' in parts:
+        raise CronError('%s has a .. component: name the folder without it' % path)
+    if '' in parts or '.' in parts:
+        raise CronError('%s is not a plain path (no //, . or trailing /)' % path)
+    return parts
+
+
+def plain_path(path):
+    if not path.startswith('/'):
+        path = os.path.join(os.getcwd(), path)
+    parts = path.split('/')
+    if '..' in parts:
+        return path
+    return '/' + '/'.join(p for p in parts if p not in ('', '.'))
+
+
+def check_system_folder(path, folder, seen):
+    """A folder at or above home, or outside it, followed through links: it and every folder of its real path belong to
+    root or this user and none is writable by group or others (unless sticky, /tmp)."""
+    try:
+        own = os.lstat(folder)
+        info = os.stat(folder)
+    except FileNotFoundError:
+        raise Missing('%s: folder %s does not exist' % (path, folder))
+    except OSError as exc:
+        raise CronError('%s: %s: %s' % (path, folder, exc.strerror))
+    if not stat.S_ISDIR(info.st_mode):
+        raise CronError('%s: %s is not a folder' % (path, folder))
+    if own.st_uid not in (0, os.geteuid()):
+        raise CronError('%s: %s belongs to uid %d, neither root nor you' % (path, folder, own.st_uid))
+    real = [p for p in os.path.realpath(folder).split('/') if p]
+    for i in range(len(real) + 1):
+        step = '/' + '/'.join(real[:i])
+        if step in seen:
+            continue
+        try:
+            info = os.lstat(step)
+        except OSError as exc:
+            raise CronError('%s: %s: %s' % (path, step, exc.strerror))
+        if not stat.S_ISDIR(info.st_mode):
+            raise CronError('%s: %s is not a folder' % (path, step))
+        if info.st_uid not in (0, os.geteuid()):
+            raise CronError('%s: folder %s on the way belongs to uid %d, neither root nor you' % (path, step, info.st_uid))
+        if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+            raise CronError('%s: folder %s on the way is writable by group or others' % (path, step))
+        seen.add(step)
+
+
+def check_parents(path, create=False):
+    """Every folder above path, walked as the kernel will walk it. Strictly below home none may be a symbolic link and
+    each must be this user's and not writable by group or others (with create, a missing one is made 0700)."""
+    parts = path_parts(path)
+    anchors = home_anchors()
+    seen = set()
+    for i in range(len(parts)):
+        folder = '/' + '/'.join(parts[:i])
+        if not any(folder.startswith(anchor + '/') for anchor in anchors):
+            check_system_folder(path, folder, seen)
+            continue
+        try:
+            info = os.lstat(folder)
+        except FileNotFoundError:
+            if not create:
+                raise Missing('%s: folder %s does not exist' % (path, folder))
+            try:
+                os.mkdir(folder, 0o700)
+            except FileExistsError:
+                pass
+            info = os.lstat(folder)
+        if stat.S_ISLNK(info.st_mode):
+            raise CronError('%s passes through a symbolic link (%s)' % (path, folder))
+        if not stat.S_ISDIR(info.st_mode):
+            raise CronError('%s: %s is not a folder' % (path, folder))
+        owned_private(info, 'folder %s on the way to %s' % (folder, path))
+
+
+def owned_private(info, label):
+    if info.st_uid != os.geteuid():
+        raise CronError('%s is not yours' % label)
+    if info.st_mode & 0o022:
+        raise CronError('%s is writable by group or others (chmod go-w it)' % label)
+
+
+def read_file_nofollow(path, cap):
+    check_parents(path)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise CronError('%s is a symbolic link' % path)
+        if exc.errno == errno.ENOENT:
+            raise Missing('%s: %s' % (path, exc.strerror))
+        raise
+    try:
+        data, info = _read_fd(fd, cap, path)
+        owned_private(info, 'file ' + path)
+        return data
+    finally:
+        os.close(fd)
+
+
+def open_dir_nofollow(path):
+    check_parents(path)
+    try:
+        info = os.lstat(path)
+    except OSError as exc:
+        raise (Missing if exc.errno == errno.ENOENT else CronError)('%s: %s' % (path, exc.strerror))
+    if stat.S_ISLNK(info.st_mode):
+        raise CronError('%s is a symbolic link' % path)
+    if not stat.S_ISDIR(info.st_mode):
+        raise CronError('%s is not a folder' % path)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise CronError('%s: %s' % (path, exc.strerror))
+    try:
+        owned_private(os.fstat(fd), 'folder ' + path)
+    except CronError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def read_in_dir(dirfd, rel, cap, label):
+    """The bytes of rel below the open folder dirfd: no component a symbolic link, a regular file of this user's that
+    neither group nor others can write, at most cap bytes."""
+    parts = rel.split('/')
+    fds = []
+    try:
+        cur = dirfd
+        for part in parts[:-1]:
+            try:
+                cur = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise CronError('%s: %s is a symbolic link or not a folder' % (label, part))
+                raise (Missing if exc.errno == errno.ENOENT else CronError)('%s: %s' % (label, exc.strerror))
+            fds.append(cur)
+            owned_private(os.fstat(cur), 'folder %s of %s' % (part, label))
+        try:
+            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=cur)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise CronError('%s is a symbolic link' % label)
+            raise (Missing if exc.errno == errno.ENOENT else CronError)('%s: %s' % (label, exc.strerror))
+        fds.append(fd)
+        data, info = _read_fd(fd, cap, label)
+        owned_private(info, label)
+        return data
+    finally:
+        for fd in reversed(fds):
+            os.close(fd)
+
+
+def list_in_dir(dirfd, rel):
+    """The names in the folder rel below dirfd, without following a link on the way."""
+    cur, fds = dirfd, []
+    try:
+        for part in rel.split('/'):
+            try:
+                cur = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
+            except OSError as exc:
+                raise (Missing if exc.errno == errno.ENOENT else CronError)('%s: %s' % (rel, exc.strerror))
+            fds.append(cur)
+        return sorted(os.listdir(cur))
+    finally:
+        for fd in reversed(fds):
+            os.close(fd)
+
+
+def own_dir(path):
+    """A 0700 folder of this user's at path (made if missing), never a symbolic link."""
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode):
+        raise CronError('%s is not a folder (or is a symbolic link)' % path)
+    if info.st_uid != os.geteuid():
+        raise CronError('%s is not yours' % path)
+    if info.st_mode & 0o077:
+        os.chmod(path, 0o700)
+    return path
+
+
+# ---- YAML -------------------------------------------------------------------------------------------------------------
+
+class _Loader(yaml.SafeLoader):
+    pass
+
+
+def _mapping(loader, node, deep=False):
+    result = {}
+    for key_node, value_node in node.value:
+        if key_node.tag == 'tag:yaml.org,2002:merge':
+            raise CronError('line %d: merge keys (<<) are not allowed' % (key_node.start_mark.line + 1))
+        key = loader.construct_object(key_node, deep=True)
+        if not isinstance(key, str):
+            raise CronError('line %d: every key must be a string' % (key_node.start_mark.line + 1))
+        if key in result:
+            raise CronError('line %d: duplicate key %s' % (key_node.start_mark.line + 1, key))
+        result[key] = loader.construct_object(value_node, deep=True)
+    return result
+
+
+_Loader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping)
+
+
+def parse_yaml(data):
+    try:
+        text = data.decode('utf-8')
+    except UnicodeDecodeError:
+        raise CronError('%s is not UTF-8' % CATALOG_FILE)
+    depth = 0
+    try:
+        for token in yaml.scan(text, Loader=yaml.SafeLoader):
+            line = token.start_mark.line + 1
+            if isinstance(token, (yaml.BlockMappingStartToken, yaml.BlockSequenceStartToken,
+                                  yaml.FlowMappingStartToken, yaml.FlowSequenceStartToken)):
+                depth += 1
+                if depth > MAX_DEPTH:
+                    raise CronError('%s line %d: nested more than %d levels deep' % (CATALOG_FILE, line, MAX_DEPTH))
+            elif isinstance(token, (yaml.BlockEndToken, yaml.FlowMappingEndToken, yaml.FlowSequenceEndToken)):
+                depth -= 1
+            if isinstance(token, yaml.AnchorToken):
+                raise CronError('%s line %d: anchors (&) are not allowed' % (CATALOG_FILE, line))
+            if isinstance(token, yaml.AliasToken):
+                raise CronError('%s line %d: aliases (*) are not allowed (quote a cron expression that starts with *)'
+                                % (CATALOG_FILE, line))
+            if isinstance(token, yaml.TagToken):
+                raise CronError('%s line %d: tags (!) are not allowed' % (CATALOG_FILE, line))
+            if isinstance(token, yaml.DirectiveToken):
+                raise CronError('%s line %d: directives (%%) are not allowed' % (CATALOG_FILE, line))
+        docs = list(yaml.load_all(text, Loader=_Loader))  # noqa: S506 (a SafeLoader subclass)
+    except yaml.YAMLError as exc:
+        raise CronError('%s does not parse: %s' % (CATALOG_FILE, str(exc).replace('\n', ' ')))
+    except RecursionError:
+        raise CronError('%s is nested too deeply to read' % CATALOG_FILE)
+    except ValueError as exc:
+        raise CronError('%s holds a value that cannot be read: %s' % (CATALOG_FILE, str(exc)[:120]))
+    if len(docs) != 1 or not isinstance(docs[0], dict):
+        raise CronError('%s must hold exactly one mapping' % CATALOG_FILE)
+    return docs[0]
+
+
+# ---- cron -------------------------------------------------------------------------------------------------------------
+
+class Cron(object):
+    def __init__(self, minutes, hours, doms, months, dows, dom_star, dow_star):
+        self.minutes, self.hours, self.doms, self.months, self.dows = minutes, hours, doms, months, dows
+        self.dom_star, self.dow_star = dom_star, dow_star
+        self.sorted_minutes, self.sorted_hours = sorted(minutes), sorted(hours)
+
+    def day_matches(self, day):
+        """vixie rule: when both day of month and day of week are restricted either one matches; else both must."""
+        dow = (day.weekday() + 1) % 7
+        dom_ok, dow_ok = day.day in self.doms, dow in self.dows
+        if self.dom_star or self.dow_star:
+            return dom_ok and dow_ok
+        return dom_ok or dow_ok
+
+    def matches(self, dt):
+        return (dt.minute in self.minutes and dt.hour in self.hours and dt.month in self.months
+                and self.day_matches(dt))
+
+
+def parse_field(text, lo, hi, name):
+    """(set of values, starts with *). Numbers only: lists, ranges, steps and *; no names, no `a/n` without a range."""
+    values = set()
+    for item in text.split(','):
+        body, step = item, 1
+        if '/' in item:
+            body, _, step_text = item.partition('/')
+            if not re.match(r'[1-9][0-9]{0,2}\Z', step_text):
+                raise CronError('%s: bad step in %r' % (name, item))
+            step = int(step_text)
+        if body == '*':
+            first, last = lo, hi
+        elif re.match(r'[0-9]{1,2}-[0-9]{1,2}\Z', body):
+            first, last = (int(x) for x in body.split('-'))
+        elif re.match(r'[0-9]{1,2}\Z', body):
+            if '/' in item:
+                raise CronError('%s: %r needs a range before the step' % (name, item))
+            first = last = int(body)
+        else:
+            raise CronError('%s: %r is not a number, range, list or *' % (name, item))
+        if first < lo or last > hi or first > last:
+            raise CronError('%s: %r is outside %d-%d' % (name, item, lo, hi))
+        values.update(range(first, last + 1, step))
+    return values, text.startswith('*')
+
+
+def parse_cron(expr):
+    if not isinstance(expr, str):
+        raise CronError('cron must be a string')
+    fields = CRON_MACROS.get(expr, expr).split()
+    if len(fields) != 5:
+        raise CronError('cron %r needs 5 fields (minute hour day-of-month month day-of-week) or @hourly, @daily, @weekly'
+                        % expr)
+    parsed = []
+    for text, (name, lo, hi) in zip(fields, CRON_FIELDS):
+        parsed.append(parse_field(text, lo, hi, name))
+    dows = set(0 if v == 7 else v for v in parsed[4][0])
+    cron = Cron(parsed[0][0], parsed[1][0], parsed[2][0], parsed[3][0], dows, parsed[2][1], parsed[4][1])
+    if next_after(cron, datetime.datetime(2024, 1, 1)) is None:
+        raise CronError('cron %r never fires (within %d years)' % (expr, WALL_YEARS))
+    return cron
+
+
+def next_after(cron, dt):
+    """The first scheduled wall-clock minute strictly after dt (naive local), or None within WALL_YEARS years."""
+    day = dt.date()
+    for offset in range(WALL_YEARS * 366 + 1):
+        d = day + datetime.timedelta(days=offset)
+        if d.month not in cron.months or not cron.day_matches(d):
+            continue
+        for hour in cron.sorted_hours:
+            for minute in cron.sorted_minutes:
+                cand = datetime.datetime(d.year, d.month, d.day, hour, minute)
+                if cand > dt:
+                    return cand
+    return None
+
+
+def previous_at_or_before(cron, dt):
+    """The last scheduled wall-clock minute at or before dt (naive local), or None within WALL_YEARS years."""
+    day = dt.date()
+    for offset in range(WALL_YEARS * 366 + 1):
+        d = day - datetime.timedelta(days=offset)
+        if d.month not in cron.months or not cron.day_matches(d):
+            continue
+        for hour in reversed(cron.sorted_hours):
+            for minute in reversed(cron.sorted_minutes):
+                cand = datetime.datetime(d.year, d.month, d.day, hour, minute)
+                if cand <= dt:
+                    return cand
+    return None
+
+
+def wall_key(dt):
+    return [dt.year, dt.month, dt.day, dt.hour, dt.minute]
+
+
+def occurrences(cron, start_min, end_min):
+    """Scheduled occurrences in the epoch minutes (start_min, end_min], as (epoch minute, wall key), oldest first, by the
+    wall clock of the local zone. Fall-back: a repeated wall minute counts once while it follows its twin directly (a
+    fixed-time job fires once; a wildcard job follows the clock). Spring-forward: a wall minute the clock skipped fires
+    once, at the first minute after the gap."""
+    out = []
+    prev = datetime.datetime.fromtimestamp(start_min * 60)
+    last_wall = None
+    for e in range(start_min + 1, end_min + 1):
+        dt = datetime.datetime.fromtimestamp(e * 60)
+        gap = int((dt - prev).total_seconds() // 60)
+        if gap > 1:
+            for k in range(1, gap):
+                cand = prev + datetime.timedelta(minutes=k)
+                if cron.matches(cand):
+                    out.append((e, wall_key(cand)))
+                    break
+        if cron.matches(dt):
+            key = wall_key(dt)
+            if key != last_wall:
+                out.append((e, key))
+            last_wall = key
+        prev = dt
+    return out
+
+
+# ---- the catalog ------------------------------------------------------------------------------------------------------
+
+class Report(object):
+    def __init__(self):
+        self.errors, self.warnings = [], []
+
+    def error(self, where, message):
+        self.errors.append('%s: %s' % (where, message))
+
+    def warn(self, where, message):
+        self.warnings.append('%s: %s' % (where, message))
+
+
+def is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def sha256_hex(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def signed_message(hexdigest):
+    return DIGEST_TAG + b' sha256:' + hexdigest.encode('ascii') + b'\n'
+
+
+class Catalog(object):
+    def __init__(self, path, raw, data, signature):
+        self.path, self.raw, self.data, self.signature = path, raw, data, signature
+        self.digest = sha256_hex(raw)
+        settings = data.get('settings') if isinstance(data.get('settings'), dict) else {}
+        self.max_runs = settings.get('max_runs', DEFAULT_MAX_RUNS)
+        self.catchup_hours = settings.get('catchup_hours', DEFAULT_CATCHUP_HOURS)
+        elastic = settings.get('elastic') if isinstance(settings.get('elastic'), dict) else {}
+        self.elastic = {'enabled': elastic.get('enabled', False), 'workers': elastic.get('workers', 1),
+                        'prompts': elastic.get('prompts', 'elastic'), 'content': elastic.get('content', 'open')}
+        self.tasks = data.get('tasks') if isinstance(data.get('tasks'), list) else []
+        self.elastic_sha = data.get('elastic_sha256') if isinstance(data.get('elastic_sha256'), dict) else {}
+        self.crons = {}
+        for task in self.tasks:
+            if isinstance(task, dict) and isinstance(task.get('id'), str):
+                try:
+                    self.crons[task['id']] = parse_cron(task.get('cron'))
+                except CronError:
+                    pass
+
+    def task(self, task_id):
+        for task in self.tasks:
+            if isinstance(task, dict) and task.get('id') == task_id:
+                return task
+        return None
+
+    def elastic_dir(self):
+        return 'prompts/' + self.elastic['prompts']
+
+
+def load_catalog(settings, signature=True):
+    fd = open_dir_nofollow(settings['catalog_dir'])
+    try:
+        raw = read_in_dir(fd, CATALOG_FILE, MAX_FILE, CATALOG_FILE)
+        sig = None
+        if signature:
+            try:
+                sig = read_in_dir(fd, SIG_FILE, MAX_FILE, SIG_FILE)
+            except Missing:
+                sig = None
+    finally:
+        os.close(fd)
+    return Catalog(settings['catalog_dir'], raw, parse_yaml(raw), sig)
+
+
+def check_keys(report, where, obj, allowed):
+    for key in obj:
+        if key not in allowed:
+            report.error(where, 'unknown key %s (allowed: %s)' % (key, ', '.join(allowed)))
+
+
+def validate_schema(cat, report):
+    data = cat.data
+    check_keys(report, 'catalog', data, TOP_KEYS)
+    if data.get('version') != 1 or isinstance(data.get('version'), bool):
+        report.error('catalog', 'version must be 1')
+    settings = data.get('settings', {})
+    if not isinstance(settings, dict):
+        report.error('settings', 'must be a mapping')
+        settings = {}
+    check_keys(report, 'settings', settings, SETTINGS_KEYS)
+    if 'max_runs' in settings and not (is_int(settings['max_runs']) and 1 <= settings['max_runs'] <= 4):
+        report.error('settings', 'max_runs must be a whole number 1 to 4')
+    if 'catchup_hours' in settings and not (is_int(settings['catchup_hours']) and 1 <= settings['catchup_hours'] <= 24):
+        report.error('settings', 'catchup_hours must be a whole number 1 to 24')
+    elastic = settings.get('elastic', {})
+    if not isinstance(elastic, dict):
+        report.error('settings.elastic', 'must be a mapping')
+        elastic = {}
+    check_keys(report, 'settings.elastic', elastic, ELASTIC_KEYS)
+    if 'enabled' in elastic and not isinstance(elastic['enabled'], bool):
+        report.error('settings.elastic', 'enabled must be true or false')
+    if 'workers' in elastic and not (is_int(elastic['workers']) and 1 <= elastic['workers'] <= 2):
+        report.error('settings.elastic', 'workers must be 1 or 2')
+    if 'prompts' in elastic and not (isinstance(elastic['prompts'], str) and FOLDER_RE.match(elastic['prompts'])):
+        report.error('settings.elastic', 'prompts must be a folder name under prompts/')
+    if 'content' in elastic and elastic['content'] not in CONTENTS:
+        report.error('settings.elastic', 'content must be one of %s (personal is refused)' % ', '.join(CONTENTS))
+    tasks = data.get('tasks')
+    if not isinstance(tasks, list):
+        report.error('catalog', 'tasks must be a list')
+        return
+    if len(tasks) > MAX_TASKS:
+        report.error('catalog', 'at most %d tasks' % MAX_TASKS)
+    seen = set()
+    for i, task in enumerate(tasks):
+        where = 'tasks[%d]' % i
+        if not isinstance(task, dict):
+            report.error(where, 'must be a mapping')
+            continue
+        check_keys(report, where, task, TASK_KEYS)
+        task_id = task.get('id')
+        if not (isinstance(task_id, str) and ID_RE.match(task_id)):
+            report.error(where, 'id must match [a-z0-9-]{1,40}')
+        elif task_id in seen:
+            report.error(where, 'duplicate id %s' % task_id)
+        else:
+            seen.add(task_id)
+            where = 'task %s' % task_id
+        try:
+            parse_cron(task.get('cron'))
+        except CronError as exc:
+            report.error(where, str(exc))
+        if not (isinstance(task.get('prompt'), str) and PROMPT_RE.match(task['prompt'])):
+            report.error(where, 'prompt must be a plain path under prompts/')
+        if not (isinstance(task.get('sha256'), str) and HEX_RE.match(task['sha256'])):
+            report.error(where, 'sha256 must be 64 lowercase hex digits')
+        if task.get('kind') not in KINDS:
+            report.error(where, 'kind must be one of %s' % ', '.join(KINDS))
+        if 'content' not in task:
+            report.error(where, 'content is required: open or internal')
+        elif task['content'] not in CONTENTS:
+            report.error(where, 'content must be open or internal (personal is refused)')
+        if 'expect' in task and task['expect'] not in EXPECTS:
+            report.error(where, 'expect must be one of %s' % ', '.join(EXPECTS))
+        if 'timeout_min' in task and not (is_int(task['timeout_min']) and 5 <= task['timeout_min'] <= 60):
+            report.error(where, 'timeout_min must be a whole number 5 to 60')
+    sums = data.get('elastic_sha256', {})
+    if not isinstance(sums, dict):
+        report.error('elastic_sha256', 'must be a mapping of file name to sha256')
+    else:
+        for name, digest in sums.items():
+            if not ELASTIC_NAME_RE.match(name) or not (isinstance(digest, str) and HEX_RE.match(digest)):
+                report.error('elastic_sha256', '%r: want a *.txt file name and 64 lowercase hex digits' % name)
+
+
+def prompt_problems(cat, report, dirfd):
+    """Every task prompt and elastic prompt must be a plain file with the pinned hash."""
+    for task in cat.tasks:
+        if not isinstance(task, dict) or not isinstance(task.get('prompt'), str) or not PROMPT_RE.match(task['prompt']):
+            continue
+        where = 'task %s' % task.get('id')
+        try:
+            body = read_in_dir(dirfd, task['prompt'], MAX_FILE, task['prompt'])
+        except CronError as exc:
+            report.error(where, str(exc))
+            continue
+        if isinstance(task.get('sha256'), str) and sha256_hex(body) != task['sha256']:
+            report.error(where, 'prompt %s changed: sha256 is %s, the catalog pins %s'
+                         % (task['prompt'], sha256_hex(body)[:12], task['sha256'][:12]))
+    if cat.elastic['enabled']:
+        try:
+            names = [n for n in list_in_dir(dirfd, cat.elastic_dir()) if n.endswith('.txt')]
+        except CronError as exc:
+            report.error('elastic', str(exc))
+            return
+        if not names:
+            report.error('elastic', 'enabled, but %s holds no *.txt prompt' % cat.elastic_dir())
+        for name in names:
+            pinned = cat.elastic_sha.get(name)
+            if pinned is None:
+                report.error('elastic', '%s/%s has no entry in elastic_sha256' % (cat.elastic_dir(), name))
+                continue
+            try:
+                body = read_in_dir(dirfd, '%s/%s' % (cat.elastic_dir(), name), MAX_FILE, name)
+            except CronError as exc:
+                report.error('elastic', str(exc))
+                continue
+            if sha256_hex(body) != pinned:
+                report.error('elastic', '%s changed: sha256 is %s, the catalog pins %s'
+                             % (name, sha256_hex(body)[:12], pinned[:12]))
+        for name in cat.elastic_sha:
+            if name not in names:
+                report.warn('elastic', 'elastic_sha256 names %s, which is not in %s' % (name, cat.elastic_dir()))
+
+
+def validate(cat, settings, files=True):
+    report = Report()
+    validate_schema(cat, report)
+    if files:
+        try:
+            fd = open_dir_nofollow(settings['catalog_dir'])
+        except CronError as exc:
+            report.error('catalog dir', str(exc))
+        else:
+            try:
+                prompt_problems(cat, report, fd)
+            finally:
+                os.close(fd)
+    if not report.errors:
+        info = os.lstat(settings['catalog_dir'])
+        if info.st_mode & 0o077:
+            report.warn('catalog dir', 'mode is %o, not 700' % (info.st_mode & 0o777))
+    return report
+
+
+# ---- signature --------------------------------------------------------------------------------------------------------
+
+def allowed_signers_lines(path):
+    """The pinned signer lines, each `delegate-cron namespaces="delegate-cron" TYPE KEY [comment]` with TYPE a touch key
+    type and no other option. Anything else fails closed."""
+    try:
+        text = read_file_nofollow(path, 65536).decode('utf-8')
+    except (OSError, UnicodeDecodeError) as exc:
+        raise CronError('cannot read the allowed signers %s (%s)' % (path, exc))
+    lines = []
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        parts = line.split()
+        if len(parts) < 4 or parts[0] != NAMESPACE or parts[1] != 'namespaces="%s"' % NAMESPACE:
+            raise CronError('%s line %d: not a pinned delegate-cron signer line' % (path, number))
+        if parts[2] not in ALLOWED_KEY_TYPES:
+            raise CronError('%s line %d: key type %s is not a touch key (%s)'
+                            % (path, number, parts[2], ', '.join(ALLOWED_KEY_TYPES)))
+        if not re.match(r'AAAA[A-Za-z0-9+/]+={0,3}\Z', parts[3]):
+            raise CronError('%s line %d: the key is not base64' % (path, number))
+        lines.append(line)
+    if not lines:
+        raise CronError('no signer is pinned (the pinned touch keys list is empty)')
+    return lines
+
+
+def verify_signature(cat, settings):
+    """'ok', or raises CronError: catalog.yml.sig must be a signature by a pinned touch key over the catalog's digest."""
+    if cat.signature is None:
+        raise CronError('%s has no %s: sign it (delegate-cron sign --key KEY)' % (cat.path, SIG_FILE))
+    lines = allowed_signers_lines(settings['allowed_signers'])
+    with tempfile.TemporaryDirectory(prefix='delegate-cron-') as tmp:
+        signers = os.path.join(tmp, 'allowed_signers')
+        sig = os.path.join(tmp, 'catalog.sig')
+        for target, body in ((signers, ('\n'.join(lines) + '\n').encode('utf-8')), (sig, cat.signature)):
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, 'wb') as handle:
+                handle.write(body)
+        try:
+            run = subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', signers, '-I', NAMESPACE, '-n', NAMESPACE,
+                                  '-s', sig], input=signed_message(cat.digest), capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise CronError('ssh-keygen -Y verify could not run: %s' % exc)
+    if run.returncode != 0:
+        why = (run.stderr.decode('utf-8', 'replace').strip().splitlines() or ['no reason given'])[-1][:200]
+        raise CronError('the signature does not match this catalog by a pinned key (edited since it was signed, or '
+                        'another signer): %s' % why)
+    touch_error = signature_touch_error(cat.signature)
+    if touch_error:
+        raise CronError('the signature was not made with a touch: %s (sign again and touch the key)' % touch_error)
+    return 'ok'
+
+
+def _sshsig_fields(blob, count):
+    out = []
+    for _ in range(count):
+        if len(blob) < 4:
+            raise ValueError('truncated')
+        size = struct.unpack('>I', blob[:4])[0]
+        if len(blob) < 4 + size:
+            raise ValueError('truncated')
+        out.append(blob[4:4 + size])
+        blob = blob[4 + size:]
+    return out, blob
+
+
+def signature_touch_error(armored):
+    """None when the SSHSIG holds a touch key's signature with the user-presence flag set, else why not
+    (ssh-keygen -Y verify accepts a security key signature made without a touch)."""
+    try:
+        text = armored.decode('ascii').strip().splitlines()
+        if not text or text[0] != '-----BEGIN SSH SIGNATURE-----' or text[-1] != '-----END SSH SIGNATURE-----':
+            return 'not an SSH signature'
+        blob = base64.b64decode(''.join(text[1:-1]), validate=True)
+        if blob[:6] != b'SSHSIG' or struct.unpack('>I', blob[6:10])[0] != 1:
+            return 'not an SSHSIG version 1 signature'
+        (pub, ns, _reserved, _hash, sigblob), rest = _sshsig_fields(blob[10:], 5)
+        if rest or ns != NAMESPACE.encode('ascii'):
+            return 'not a delegate-cron signature'
+        (key_type,), _ = _sshsig_fields(pub, 1)
+        (sig_type, _sig), tail = _sshsig_fields(sigblob, 2)
+    except (ValueError, UnicodeDecodeError, struct.error) as exc:
+        return 'unreadable signature (%s)' % exc
+    key_type = key_type.decode('ascii', 'replace')
+    if key_type not in ALLOWED_KEY_TYPES or sig_type.decode('ascii', 'replace') != key_type:
+        return 'key type %s is not a touch key' % key_type
+    if key_type == SK_TYPE:
+        if len(tail) != 5:
+            return 'the security key fields are missing'
+        if not tail[0] & SK_USER_PRESENT:
+            return 'the key reported no user presence'
+    return None
+
+
+def trust_error(settings):
+    """None when the catalog is valid, signed by a pinned touch key and its prompts match; else the reason (one line)."""
+    try:
+        cat = load_catalog(settings)
+        verify_signature(cat, settings)
+        report = validate(cat, settings)
+    except CronError as exc:
+        return None, str(exc)
+    if report.errors:
+        return None, report.errors[0] + (' (+%d more)' % (len(report.errors) - 1) if len(report.errors) > 1 else '')
+    return cat, None
+
+
+# ---- log --------------------------------------------------------------------------------------------------------------
+
+def one_line(text, limit=LOG_LINE):
+    return re.sub(r'[^\x20-\x7e]+', ' ', str(text)).strip()[:limit]
+
+
+def stamp(ts=None):
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now() if ts is None else ts))
+
+
+def trim(path):
+    if os.path.getsize(path) <= LOG_MAX:
+        return
+    with open(path, 'rb') as handle:
+        lines = handle.read().splitlines(keepends=True)
+    kept, size = [], 0
+    for line in reversed(lines):
+        if size + len(line) > LOG_KEEP:
+            break
+        kept.append(line)
+        size += len(line)
+    fd, tmp = tempfile.mkstemp(prefix='.trim.', dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, 'wb') as out:
+            out.write(b''.join(reversed(kept)))
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+class Ctx(object):
+    """One command's view of the machine: settings, folders, the state and the log."""
+
+    def __init__(self, settings):
+        self.settings = settings
+        self.root = settings['catalog_dir']
+        self.state_dir = os.path.join(self.root, 'state')
+        self.results_dir = os.path.join(self.root, 'results')
+        self.log_path = os.path.join(self.root, 'log')
+        self.state = None
+
+    def prepare(self):
+        check_parents(self.root)
+        own_dir(self.state_dir)
+        own_dir(self.results_dir)
+        own_dir(os.path.join(self.state_dir, 'staged'))
+
+    def log(self, message):
+        fd = os.open(self.log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'ab') as handle:
+            handle.write(('%s %s\n' % (stamp(), one_line(message, LOG_LINE - 21))).encode('ascii'))
+        trim(self.log_path)
+
+    def log_once(self, reason, message):
+        """One log line per reason in LOG_QUIET seconds (each tick is a new process, so the memory is in the state)."""
+        logged = self.state.setdefault('logged', {})
+        if now() - logged.get(reason, 0) < LOG_QUIET:
+            return
+        logged[reason] = int(now())
+        self.log(message)
+
+    # -- state
+    def state_file(self):
+        return os.path.join(self.state_dir, 'state.json')
+
+    def load_state(self):
+        path = self.state_file()
+        state = None
+        try:
+            with open(path, 'rb') as handle:
+                text = handle.read(4000000).decode('utf-8')
+            state = json.loads(text)
+            if not isinstance(state, dict) or not isinstance(state.get('tasks', {}), dict) \
+                    or not isinstance(state.get('running', []), list):
+                raise ValueError('not a state object')
+        except FileNotFoundError:
+            state = None
+        except (OSError, ValueError, RecursionError, UnicodeDecodeError):
+            bad = '%s.bad-%s' % (path, time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(now())))
+            try:
+                os.replace(path, bad)
+            except OSError:
+                pass
+            state = {'v': 1, 'seen': int(now() // 60), 'recovered': True}  # no catch-up from before the damage
+            self.state = state
+            self.log('state.json was unreadable: moved to %s, catch-up starts from now' % os.path.basename(bad))
+        if state is None:
+            state = {'v': 1, 'seen': None}
+        state.setdefault('tasks', {})
+        state.setdefault('running', [])
+        state.setdefault('elastic', {})
+        state.setdefault('logged', {})
+        self.state = state
+        return state
+
+    def save_state(self):
+        path = self.state_file()
+        tmp = '%s.%d.tmp' % (path, os.getpid())
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, 'w') as handle:
+                handle.write(json.dumps(self.state, sort_keys=True))
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    def task_state(self, task_id):
+        return self.state['tasks'].setdefault(task_id, {})
+
+
+class Lock(object):
+    """A non-blocking flock on state/lock; held means another tick or command is working. wait: seconds to retry."""
+
+    def __init__(self, ctx, wait=0):
+        self.path = os.path.join(ctx.state_dir, 'lock')
+        self.wait = wait
+        self.fd = None
+
+    def __enter__(self):
+        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        end = time.monotonic() + self.wait
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.fd = fd
+                return self
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    os.close(fd)
+                    return None
+                time.sleep(0.1)
+
+    def __exit__(self, *exc):
+        if self.fd is not None:
+            os.close(self.fd)
+
+
+# ---- delegate ---------------------------------------------------------------------------------------------------------
+
+def find_delegate(settings):
+    if settings.get('delegate'):
+        return settings['delegate'] if os.access(settings['delegate'], os.X_OK) else None
+    found = shutil.which('delegate')
+    if found:
+        return found
+    home = os.path.join(settings['home'], '.local', 'bin', 'delegate')
+    return home if os.access(home, os.X_OK) else None
+
+
+def child_env(settings):
+    """An allowlist: the shell's PATH, HOME, locale and the DELEGATE_* knobs; DELEGATE_SCHEDULED=1 is always set (it is how
+    delegate knows a timer, not a person, is asking)."""
+    env = {k: os.environ[k] for k in ENV_KEEP if k in os.environ}
+    for key, value in os.environ.items():
+        if key.startswith('DELEGATE_'):
+            env[key] = value
+    local = os.path.join(settings['home'], '.local', 'bin')
+    env['PATH'] = local + (':' + env['PATH'] if env.get('PATH') else '')
+    env['HOME'] = settings['home']
+    env['DELEGATE_SCHEDULED'] = '1'
+    return env
+
+
+def delegate_call(settings, argv, timeout):
+    """(exit code, stdout, stderr); -1 when it could not run or ran out of time."""
+    exe = find_delegate(settings)
+    if exe is None:
+        return -1, '', 'delegate is not installed'
+    try:
+        run = subprocess.run([exe] + argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
+                             env=child_env(settings), cwd=settings['home'])
+    except subprocess.TimeoutExpired:
+        return -1, '', 'delegate %s timed out after %d s' % (argv[0], timeout)
+    except OSError as exc:
+        return -1, '', 'delegate could not run: %s' % exc
+    return run.returncode, run.stdout.decode('utf-8', 'replace'), run.stderr.decode('utf-8', 'replace')
+
+
+def parse_rundir(out):
+    """The run directory `delegate run` printed: the `next: delegate wait DIR` line, else its first line; it must exist."""
+    match = re.search(r'^\s*next:\s*delegate wait (\S+)', out, re.M)
+    candidates = [match.group(1)] if match else []
+    lines = [l.strip() for l in out.splitlines() if l.strip()]
+    if lines:
+        candidates.append(lines[0])
+    for cand in candidates:
+        if cand.startswith('/') and os.path.isdir(cand):
+            return cand
+    return None
+
+
+# ---- starting runs ----------------------------------------------------------------------------------------------------
+
+def running_count(state, elastic=None):
+    return len([r for r in state['running'] if elastic is None or bool(r.get('elastic')) == elastic])
+
+
+def stage_prompt(ctx, name, body):
+    folder = os.path.join(ctx.state_dir, 'staged')
+    path = os.path.join(folder, '%s-%d.txt' % (name, int(now())))
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'wb') as handle:
+        handle.write(body)
+    return path
+
+
+def drop_staged(path):
+    if path and os.path.dirname(path).endswith('/state/staged') and os.path.lexists(path):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic, expect='verdict'):
+    """Stage the verified prompt and call `delegate run`. -> (outcome, detail): 'started', 'waiting', 'stopped' or
+    'failed'. The staged copy is what delegate reads, so the bytes run are the bytes whose hash was checked."""
+    staged = stage_prompt(ctx, name, body)
+    argv = ['run', '--kind', kind, '--content', content, '--prompt-file', staged]
+    code, out, err = delegate_call(ctx.settings, argv, RUN_TIMEOUT)
+    if code == 0:
+        rundir = parse_rundir(out)
+        if rundir:
+            ctx.state['running'].append({'id': name, 'dir': rundir, 'started': int(now()), 'staged': staged,
+                                         'timeout_min': timeout_min, 'elastic': elastic, 'prompt': prompt_path,
+                                         'expect': expect})
+            return 'started', rundir
+        drop_staged(staged)
+        return 'failed', 'delegate run exited 0 but printed no run folder'
+    drop_staged(staged)
+    reason = one_line((err.strip().splitlines() or out.strip().splitlines() or ['no reason given'])[-1], 160)
+    if code == WAIT_CODE:
+        return 'waiting', reason
+    if code in STOP_CODES:
+        return 'stopped', 'exit %d: %s' % (code, reason)
+    return 'failed', 'exit %d: %s' % (code, reason)
+
+
+def backoff_minutes(table, fails):
+    return table[min(max(fails, 1), len(table)) - 1]
+
+
+def try_task(ctx, cat, task, ts):
+    """Start one task's run. -> the outcome string of start_run, or 'refused' when its prompt changed."""
+    st = ctx.task_state(task['id'])
+    try:
+        fd = open_dir_nofollow(ctx.root)
+        try:
+            body = read_in_dir(fd, task['prompt'], MAX_FILE, task['prompt'])
+        finally:
+            os.close(fd)
+    except CronError as exc:
+        ctx.log_once('prompt:' + task['id'], 'task %s refused: %s' % (task['id'], exc))
+        return 'refused', str(exc)
+    if sha256_hex(body) != task['sha256']:
+        ctx.log_once('prompt:' + task['id'], 'task %s refused: prompt %s changed since it was signed'
+                     % (task['id'], task['prompt']))
+        return 'refused', 'prompt changed'
+    outcome, detail = start_run(ctx, task['id'], task['kind'], task['content'], task['prompt'], body,
+                                task.get('timeout_min', DEFAULT_TIMEOUT_MIN), False, task.get('expect', 'verdict'))
+    if outcome == 'started':
+        st['fails'] = 0
+        st['next_try'] = 0
+        st['last'] = {'outcome': 'started', 'at': int(ts), 'run': detail}
+        ctx.log('started %s: %s' % (task['id'], detail))
+    elif outcome == 'waiting':
+        ctx.log_once('wait:' + task['id'], 'task %s waiting: no account has room (%s)' % (task['id'], detail))
+    elif outcome == 'stopped':
+        st['stopped'] = detail
+        ctx.log('task %s STOPPED, not retried until resume or a new catalog: %s' % (task['id'], detail))
+    else:
+        st['fails'] = st.get('fails', 0) + 1
+        st['next_try'] = int(ts + 60 * backoff_minutes(FAIL_BACKOFF_MIN, st['fails']))
+        ctx.log('task %s start failed (%d in a row), next try in %d min: %s'
+                % (task['id'], st['fails'], backoff_minutes(FAIL_BACKOFF_MIN, st['fails']), detail))
+    return outcome, detail
+
+
+# ---- harvest ----------------------------------------------------------------------------------------------------------
+
+RESULT_FILE_RE = re.compile(r'[0-9]{1,3}\.(md|status)\Z')
+
+
+def result_stamp(path_parent, ts):
+    base = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(ts))
+    name, n = base, 1
+    while os.path.lexists(os.path.join(path_parent, name)):
+        n += 1
+        name = '%s-%d' % (base, n)
+    return name
+
+
+def prune_results(folder, keep):
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return
+    for name in names[:-keep] if len(names) > keep else []:
+        shutil.rmtree(os.path.join(folder, name), ignore_errors=True)
+
+
+VERDICT_RE = re.compile(r'[\s#>*_`-]*VERDICT:')
+
+
+def result_ok(expect, texts):
+    """Is a finished run's result real? Every answer file (N.md) must have text; with expect 'verdict' its first non-blank
+    line must start with `VERDICT:` (markdown emphasis around it is fine). A run that wrote its findings elsewhere and
+    answered with a pointer, or nothing, is lost work: it must not be recorded ok."""
+    if not texts:
+        return False
+    for data in texts:
+        text = data.decode('utf-8', 'replace')
+        if not text.strip():
+            return False
+        if expect == 'verdict':
+            first = next(line for line in text.splitlines() if line.strip())
+            if not VERDICT_RE.match(first):
+                return False
+    return True
+
+
+def copy_results(ctx, run, outcome, ts):
+    """Copy the run's result files to results/<id>/<UTC stamp>/ and keep the newest KEEP_RESULTS of them.
+    -> (folder, outcome): an 'ok' run whose answer is empty or not what the task expects comes back 'no-result'."""
+    group = 'elastic' if run.get('elastic') else run['id']
+    folder = own_dir(os.path.join(ctx.results_dir, group))
+    dest = os.path.join(folder, result_stamp(folder, ts))
+    os.mkdir(dest, 0o700)
+    copied = 0
+    texts = []
+    try:
+        names = sorted(os.listdir(run['dir']))
+    except OSError:
+        names = []
+    for name in names:
+        if not RESULT_FILE_RE.match(name):
+            continue
+        src = os.path.join(run['dir'], name)
+        try:
+            fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            continue
+        try:
+            data, _ = _read_fd(fd, MAX_RESULT_FILE, src)
+        except CronError:
+            continue
+        finally:
+            os.close(fd)
+        out = os.open(os.path.join(dest, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(out, 'wb') as handle:
+            handle.write(data)
+        copied += 1
+        if name.endswith('.md'):
+            texts.append(data)
+    if outcome == 'ok' and not result_ok(run.get('expect') or ('any' if run.get('elastic') else 'verdict'), texts):
+        outcome = 'no-result'
+    out = os.open(os.path.join(dest, 'outcome'), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(out, 'w') as handle:
+        handle.write('%s\nid %s\nrun %s\nstarted %s\nended %s\n' % (outcome, run['id'], run['dir'], stamp(run['started']),
+                                                                    stamp(ts)))
+    prune_results(folder, KEEP_ELASTIC_RESULTS if run.get('elastic') else KEEP_RESULTS)
+    return dest, outcome
+
+
+def note_outcome(ctx, run, outcome):
+    """A failed or result-less run backs the next start off (5, 10, 20 minutes; elastic 5, 10, 20, 30); an ok run clears it."""
+    holder = ctx.state['elastic'] if run.get('elastic') else ctx.task_state(run['id'])
+    if outcome in ('failed', 'no-result'):
+        holder['bad'] = holder.get('bad', 0) + 1
+        table = ELASTIC_BACKOFF_MIN if run.get('elastic') else FAIL_BACKOFF_MIN
+        holder['next_try'] = max(holder.get('next_try', 0), int(now() + 60 * backoff_minutes(table, holder['bad'])))
+    elif outcome == 'ok':
+        holder['bad'] = 0
+
+
+def harvest(ctx):
+    """Look at every running run: `delegate status DIR` (0 ok, 1 failed, 124 running). A finished one is copied and
+    recorded; one older than its timeout plus STUCK_EXTRA_MIN is recorded stuck and let go (never killed)."""
+    still = []
+    for run in ctx.state['running']:
+        code, _out, err = delegate_call(ctx.settings, ['status', run['dir']], CALL_TIMEOUT)
+        age = now() - run['started']
+        outcome = {0: 'ok', 1: 'failed'}.get(code)
+        if outcome is None:
+            limit = 60 * (run.get('timeout_min', DEFAULT_TIMEOUT_MIN) + STUCK_EXTRA_MIN)
+            if code == 2 and not os.path.isdir(run['dir']):
+                outcome = 'lost'
+            elif age > limit:
+                outcome = 'stuck'
+            else:
+                if code not in (124,):
+                    ctx.log_once('status:' + run['dir'], 'delegate status %s gave %d: %s'
+                                 % (os.path.basename(run['dir']), code, one_line(err, 100)))
+                still.append(run)
+                continue
+        dest = None
+        if outcome in ('ok', 'failed', 'stuck'):
+            try:
+                dest, outcome = copy_results(ctx, run, outcome, now())
+            except (OSError, CronError) as exc:
+                ctx.log('could not copy the results of %s: %s' % (run['id'], exc))
+                if outcome == 'ok':
+                    outcome = 'no-result'  # an answer that could not be read is not a good one
+        note_outcome(ctx, run, outcome)
+        drop_staged(run.get('staged'))
+        if not run.get('elastic'):
+            ctx.task_state(run['id'])['last'] = {'outcome': outcome, 'at': int(now()), 'run': run['dir'],
+                                                 'results': dest}
+        else:
+            ctx.state['elastic']['last'] = {'outcome': outcome, 'at': int(now()), 'run': run['dir'], 'results': dest}
+        ctx.log('%s %s: %s%s' % ('elastic run' if run.get('elastic') else 'task ' + run['id'], outcome,
+                                 os.path.basename(run['dir']), ' -> ' + dest if dest else ''))
+    ctx.state['running'] = still
+
+
+# ---- the tick ---------------------------------------------------------------------------------------------------------
+
+def scan_clock(ctx, cat, ts):
+    """Register the scheduled occurrences since the last scan as each task's `pending` one (a newer supersedes an older)."""
+    state = ctx.state
+    now_min = int(ts // 60)
+    seen = state.get('seen')
+    if seen is None:
+        state['seen'] = now_min  # first tick ever: no history to catch up
+        return
+    start = max(seen, now_min - SCAN_CAP_MIN)
+    if now_min <= start:
+        return
+    for task in cat.tasks:
+        cron = cat.crons.get(task['id'])
+        st = ctx.task_state(task['id'])
+        if cron is None:
+            continue
+        found = occurrences(cron, start, now_min)
+        if st.get('last_wall') is not None and found and found[0][1] == st['last_wall']:
+            found = found[1:]  # the repeated wall minute of a fall-back, seen across two ticks
+        for e, key in found:
+            if st.get('pending') is not None and st['pending'] != e:
+                ctx.log('task %s: the occurrence at %s was superseded by a later one' % (task['id'], stamp(st['pending'] * 60)))
+            st['pending'] = e
+            st['pending_wall'] = key
+            st['last_wall'] = key
+    state['seen'] = now_min
+
+
+def process_clock(ctx, cat, ts, deadline):
+    state = ctx.state
+    now_min = int(ts // 60)
+    window = cat.catchup_hours * 60
+    for task in cat.tasks:
+        st = ctx.task_state(task['id'])
+        pending = st.get('pending')
+        if pending is None:
+            continue
+        if now_min - pending > window:
+            st['last'] = {'outcome': 'missed', 'at': int(ts), 'run': None, 'for': pending * 60}
+            st['last_fired'] = pending
+            st['pending'] = None
+            ctx.log('task %s MISSED the run due %s: no start inside the %d h catch-up window'
+                    % (task['id'], stamp(pending * 60), cat.catchup_hours))
+            continue
+        if st.get('stopped'):
+            continue
+        if any(r['id'] == task['id'] and not r.get('elastic') for r in state['running']):
+            st['last'] = {'outcome': 'skipped-overlap', 'at': int(ts), 'run': None, 'for': pending * 60}
+            st['last_fired'] = pending
+            st['pending'] = None
+            ctx.log('task %s skipped the run due %s: the previous run is still going' % (task['id'], stamp(pending * 60)))
+            continue
+        if running_count(state) >= cat.max_runs:
+            ctx.log_once('cap', 'waiting: %d runs going (max_runs %d)' % (running_count(state), cat.max_runs))
+            continue
+        if st.get('next_try', 0) > ts:
+            continue
+        if time.monotonic() > deadline:
+            ctx.log_once('deadline', 'tick deadline reached: the rest starts next tick')
+            break
+        outcome, _detail = try_task(ctx, cat, task, ts)
+        if outcome == 'started':
+            st['last_fired'] = pending
+            st['pending'] = None
+
+
+def elastic_prompts(ctx, cat):
+    """(sorted names of the elastic prompts whose hash matches, problems), read below the catalog folder."""
+    good, problems = [], []
+    try:
+        fd = open_dir_nofollow(ctx.root)
+    except CronError as exc:
+        return [], [str(exc)]
+    try:
+        try:
+            names = [n for n in list_in_dir(fd, cat.elastic_dir()) if n.endswith('.txt')]
+        except CronError as exc:
+            return [], [str(exc)]
+        for name in names:
+            try:
+                body = read_in_dir(fd, '%s/%s' % (cat.elastic_dir(), name), MAX_FILE, name)
+            except CronError as exc:
+                problems.append(str(exc))
+                continue
+            if sha256_hex(body) == cat.elastic_sha.get(name):
+                good.append(name)
+            else:
+                problems.append('%s does not match elastic_sha256' % name)
+    finally:
+        os.close(fd)
+    return good, problems
+
+
+def pick_says_go(obj):
+    """`delegate pick --json`: go only on action run/start; an empty `targets` list means nothing is spare."""
+    if not isinstance(obj, dict):
+        return False
+    if 'targets' in obj and not obj['targets']:
+        return False
+    if 'action' in obj:
+        return obj['action'] in START_ACTIONS
+    return bool(obj.get('targets'))
+
+
+def elastic_skip(ctx, el, ts, reason):
+    el['skips'] = el.get('skips', 0) + 1
+    wait = backoff_minutes(ELASTIC_BACKOFF_MIN, el['skips'])
+    el['next_try'] = int(ts + 60 * wait)
+    ctx.log_once('elastic-skip', 'elastic skipped, next look in %d min: %s' % (wait, reason))
+
+
+def process_elastic(ctx, cat, ts, deadline):
+    state, el = ctx.state, ctx.state['elastic']
+    cfg = cat.elastic
+    if not cfg['enabled'] or state.get('paused') or state.get('paused_elastic') or el.get('off'):
+        return
+    if running_count(state, True) >= cfg['workers'] or running_count(state) >= cat.max_runs - 1:
+        return  # the last free slot is kept for the clock tasks
+    if ts < el.get('cooldown_until', 0) or ts < el.get('next_try', 0) or time.monotonic() > deadline:
+        return
+    good, problems = elastic_prompts(ctx, cat)
+    if not good:
+        ctx.log_once('elastic-none', 'elastic has no usable prompt: %s' % (problems[0] if problems else 'none found'))
+        elastic_skip(ctx, el, ts, 'no usable prompt')
+        return
+    code, out, err = delegate_call(ctx.settings, ['pick', '--kind', 'review', '--content', cfg['content'], '--json'],
+                                   CALL_TIMEOUT)
+    if code == 2:
+        el['off'] = True
+        ctx.log('elastic OFF: this delegate has no usable `pick` (exit 2: %s)' % one_line(err or out, 120))
+        return
+    try:
+        obj = json.loads(out) if code == 0 else None
+    except ValueError:
+        obj = None
+    if not pick_says_go(obj):
+        elastic_skip(ctx, el, ts, 'nothing spare' if code == 0 else 'pick exit %d' % code)
+        return
+    index = el.get('index', 0)
+    name = good[index % len(good)]
+    fd = open_dir_nofollow(ctx.root)
+    try:
+        body = read_in_dir(fd, '%s/%s' % (cat.elastic_dir(), name), MAX_FILE, name)
+    finally:
+        os.close(fd)
+    outcome, detail = start_run(ctx, 'elastic-' + name[:-4][:30], 'review', cfg['content'],
+                                '%s/%s' % (cat.elastic_dir(), name), body, DEFAULT_TIMEOUT_MIN, True, 'any')
+    el['index'] = index + 1
+    if outcome == 'started':
+        el['skips'] = 0
+        el['cooldown_until'] = int(ts + ELASTIC_COOLDOWN)
+        ctx.log('elastic started %s: %s' % (name, detail))
+    elif outcome == 'stopped':
+        el['off'] = True
+        ctx.log('elastic STOPPED, off until resume or a new catalog: %s' % detail)
+    else:
+        el['index'] = index  # the same prompt next time
+        elastic_skip(ctx, el, ts, detail)
+
+
+def tick(settings):
+    ctx = Ctx(settings)
+    ctx.prepare()
+    with Lock(ctx) as lock:
+        if lock is None:
+            return 0  # another tick or command is working
+        ctx.load_state()
+        state = ctx.state
+        started = time.monotonic()
+        deadline = started + TICK_DEADLINE
+        ts = now()
+        harvest(ctx)
+        cat, why = trust_error(settings)
+        if cat is None:
+            ctx.log_once('untrusted', 'catalog not trusted, nothing started: %s' % why)
+        else:
+            if state.get('digest') != cat.digest:
+                state['digest'] = cat.digest
+                for task_id, st in state['tasks'].items():
+                    st.pop('stopped', None)
+                state['elastic'].pop('off', None)
+            state['logged'].pop('untrusted', None)
+            if not state.get('paused'):
+                scan_clock(ctx, cat, ts)
+                process_clock(ctx, cat, ts, deadline)
+                process_elastic(ctx, cat, ts, deadline)
+        state['logged'] = {k: v for k, v in state['logged'].items() if now() - v < 3600}
+        state['last_tick'] = int(now())
+        ctx.save_state()
+    return 0
+
+
+# ---- commands ---------------------------------------------------------------------------------------------------------
+
+def print_report(report, ok_line):
+    for line in report.warnings:
+        say('WARN  %s' % line)
+    for line in report.errors:
+        say('ERROR %s' % line)
+    if report.errors:
+        say('%d error(s)' % len(report.errors))
+        return 1
+    if ok_line:
+        say(ok_line)
+    return 0
+
+
+def cmd_validate(args, settings):
+    cat = load_catalog(settings, signature=False)
+    return print_report(validate(cat, settings), 'ok: %d task(s), catalog sha256 %s' % (len(cat.tasks), cat.digest[:12]))
+
+
+def local_time(dt):
+    return dt.strftime('%Y-%m-%d %H:%M')
+
+
+def cmd_plan(args, settings):
+    cat = load_catalog(settings, signature=False)
+    report = validate(cat, settings, files=False)
+    if report.errors:
+        return print_report(report, '')
+    today = datetime.datetime.fromtimestamp(now()).replace(second=0, microsecond=0)
+    say('catalog sha256 %s, max_runs %d, catch-up %d h' % (cat.digest[:12], cat.max_runs, cat.catchup_hours))
+    for task in cat.tasks:
+        nxt = next_after(cat.crons[task['id']], today)
+        prev = previous_at_or_before(cat.crons[task['id']], today)
+        say('  %-24s next %s  last due %s  %s/%s  %s' % (task['id'], local_time(nxt) if nxt else 'never',
+                                                         local_time(prev) if prev else 'never', task['kind'],
+                                                         task['content'], task['cron']))
+    if cat.elastic['enabled']:
+        ctx = Ctx(settings)
+        try:
+            ctx.prepare()
+            ctx.load_state()
+            index = ctx.state['elastic'].get('index', 0)
+        except (CronError, OSError):
+            index = 0
+        good, problems = elastic_prompts(ctx, cat)
+        if good:
+            say('elastic: %d prompt(s) in %s, up to %d worker(s), content %s; next in rotation: %s'
+                % (len(good), cat.elastic_dir(), cat.elastic['workers'], cat.elastic['content'], good[index % len(good)]))
+        for line in problems:
+            say('WARN  elastic: %s' % line)
+    else:
+        say('elastic: off')
+    return 0
+
+
+def cmd_hashes(args, settings):
+    """sha256 of every file under prompts/ (folders walked without following links), sorted by path."""
+    fd = open_dir_nofollow(settings['catalog_dir'])
+    lines = []
+    try:
+        stack = ['prompts']
+        while stack:
+            rel = stack.pop()
+            for name in list_in_dir(fd, rel):
+                path = rel + '/' + name
+                try:
+                    body = read_in_dir(fd, path, MAX_FILE, path)
+                except CronError:
+                    try:
+                        list_in_dir(fd, path)
+                        stack.append(path)
+                    except CronError as exc:
+                        lines.append((path, '# %s' % exc))
+                    continue
+                lines.append((path, '%s  %s' % (sha256_hex(body), path)))
+    finally:
+        os.close(fd)
+    for _path, text in sorted(lines):
+        say(text)
+    return 0
+
+
+def cmd_sign(args, settings):
+    cat = load_catalog(settings, signature=False)
+    report = validate(cat, settings)
+    if report.errors:
+        return print_report(report, '')
+    if not os.path.isfile(args.key):
+        raise CronError('--key %s is not a key file' % args.key)
+    say('signing catalog sha256 %s (touch the key when it blinks)' % cat.digest)
+    try:
+        run = subprocess.run(['ssh-keygen', '-Y', 'sign', '-f', args.key, '-n', NAMESPACE],
+                             input=signed_message(cat.digest), stdout=subprocess.PIPE, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise CronError('ssh-keygen -Y sign could not run: %s' % exc)
+    if run.returncode != 0 or not run.stdout.startswith(b'-----BEGIN SSH SIGNATURE-----'):
+        raise CronError('ssh-keygen -Y sign failed (exit %d)' % run.returncode)
+    if load_catalog(settings, signature=False).digest != cat.digest:
+        raise CronError('the catalog changed while it was being signed: sign again')
+    path = settings['catalog_dir']
+    tmp = os.path.join(path, '.%s.%d' % (SIG_FILE, os.getpid()))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    try:
+        try:
+            os.write(fd, run.stdout)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, os.path.join(path, SIG_FILE))
+    except BaseException:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        raise
+    say('wrote %s' % os.path.join(path, SIG_FILE))
+    return 0
+
+
+def cmd_verify(args, settings):
+    cat = load_catalog(settings)
+    try:
+        verify_signature(cat, settings)
+    except CronError as exc:
+        say('NOT TRUSTED: %s' % exc)
+        return 1
+    report = validate(cat, settings)
+    if report.errors:
+        for line in report.errors:
+            say('NOT TRUSTED: %s' % line)
+        return 1
+    say('ok signed catalog sha256 %s' % cat.digest)
+    return 0
+
+
+def cmd_tick(args, settings):
+    try:
+        return tick(settings)
+    except (CronError, OSError, ValueError, KeyError) as exc:
+        try:
+            ctx = Ctx(settings)
+            ctx.log('tick failed: %s: %s' % (type(exc).__name__, exc))
+        except (OSError, CronError):
+            pass
+        say('delegate-cron: tick failed: %s' % exc, sys.stderr)
+        return 0
+
+
+def cmd_run(args, settings):
+    ctx = Ctx(settings)
+    ctx.prepare()
+    cat, why = trust_error(settings)
+    if cat is None:
+        raise CronError('the catalog is not trusted, nothing started: %s' % why)
+    task = cat.task(args.id)
+    if task is None:
+        raise CronError('no task %s in the catalog (ids: %s)' % (args.id, ', '.join(t['id'] for t in cat.tasks)))
+    with Lock(ctx) as lock:
+        if lock is None:
+            raise CronError('a tick is working right now: try again in a minute')
+        ctx.load_state()
+        harvest(ctx)
+        if any(r['id'] == task['id'] and not r.get('elastic') for r in ctx.state['running']):
+            raise CronError('task %s already has a run going' % task['id'])
+        if running_count(ctx.state) >= cat.max_runs:
+            raise CronError('%d runs are going (max_runs %d)' % (running_count(ctx.state), cat.max_runs))
+        outcome, detail = try_task(ctx, cat, task, now())
+        ctx.save_state()
+    say('%s: %s' % (outcome, detail))
+    return 0 if outcome == 'started' else 1
+
+
+def status_data(settings):
+    ctx = Ctx(settings)
+    ctx.prepare()
+    state = ctx.load_state()
+    out = {'paused': bool(state.get('paused')), 'paused_elastic': bool(state.get('paused_elastic')),
+           'last_tick': state.get('last_tick'), 'running': state['running'], 'tasks': {}, 'trust': None,
+           'elastic': state['elastic']}
+    cat, why = trust_error(settings)
+    out['trust'] = 'ok' if cat else why
+    if cat:
+        today = datetime.datetime.fromtimestamp(now()).replace(second=0, microsecond=0)
+        for task in cat.tasks:
+            nxt = next_after(cat.crons[task['id']], today)
+            st = state['tasks'].get(task['id'], {})
+            out['tasks'][task['id']] = {'next': local_time(nxt) if nxt else None, 'last': st.get('last'),
+                                        'stopped': st.get('stopped'), 'pending': st.get('pending') is not None}
+    return out
+
+
+def cmd_status(args, settings):
+    data = status_data(settings)
+    if args.json:
+        say(json.dumps(data, sort_keys=True))
+        return 0
+    say('catalog: %s' % data['trust'])
+    say('paused: %s%s' % ('yes' if data['paused'] else 'no', ' (elastic only)' if data['paused_elastic'] else ''))
+    say('last tick: %s' % (stamp(data['last_tick']) if data['last_tick'] else 'never'))
+    for run in data['running']:
+        say('running: %s since %s (%s)' % (run['id'], stamp(run['started']), run['dir']))
+    for task_id, view in data['tasks'].items():
+        last = view['last'] or {}
+        say('  %-24s next %s  last %s%s%s' % (task_id, view['next'], last.get('outcome', '-'),
+                                              ' (due, waiting)' if view['pending'] else '',
+                                              ' STOPPED: %s' % view['stopped'] if view['stopped'] else ''))
+    el = data['elastic']
+    if el:
+        say('elastic: %s%s' % ('off (%s)' % 'no usable pick or stopped' if el.get('off') else 'on',
+                               ', last %s' % el['last']['outcome'] if el.get('last') else ''))
+    return 0
+
+
+def cmd_results(args, settings):
+    ctx = Ctx(settings)
+    groups = [args.id] if args.id else sorted(os.listdir(ctx.results_dir)) if os.path.isdir(ctx.results_dir) else []
+    for group in groups:
+        folder = os.path.join(ctx.results_dir, group)
+        names = sorted(os.listdir(folder), reverse=True) if os.path.isdir(folder) else []
+        if args.id and not names:
+            say('no results for %s' % group)
+        for name in (names if args.id else names[:1]):
+            files = sorted(f for f in os.listdir(os.path.join(folder, name)) if f.endswith('.md'))
+            say('%s  %s' % (os.path.join(folder, name), ' '.join(files) or '(no result file)'))
+    return 0
+
+
+def cmd_pause(args, settings, value):
+    ctx = Ctx(settings)
+    ctx.prepare()
+    with Lock(ctx, wait=10) as lock:
+        if lock is None:
+            raise CronError('a tick is working right now: try again in a minute')
+        state = ctx.load_state()
+        if args.elastic:
+            state['paused_elastic'] = value
+        else:
+            state['paused'] = value
+            state['paused_elastic'] = value
+        if not value:
+            for st in state['tasks'].values():
+                st.pop('stopped', None)
+                st['fails'] = 0
+                st['bad'] = 0
+                st['next_try'] = 0
+            state['elastic'].pop('off', None)
+            state['elastic']['skips'] = 0
+            state['elastic']['bad'] = 0
+            state['elastic']['next_try'] = 0
+        ctx.log('%s%s by hand' % ('paused' if value else 'resumed', ' (elastic only)' if args.elastic else ''))
+        ctx.save_state()
+    say(('paused' if value else 'resumed') + (' (elastic only)' if args.elastic else ''))
+    return 0
+
+
+def cmd_check(args, settings):
+    bad = [False]
+
+    def line(level, text):
+        say('%-5s %s' % (level, text))
+        if level == 'FAIL':
+            bad[0] = True
+
+    root = settings['catalog_dir']
+    try:
+        info = os.lstat(root)
+        line('PASS' if not info.st_mode & 0o077 else 'WARN', 'catalog folder %s mode %o' % (root, info.st_mode & 0o777))
+    except OSError as exc:
+        line('WARN', 'catalog folder %s: %s (copy the example, docs/delegate-cron.md)' % (root, exc.strerror))
+        return 0
+    exe = find_delegate(settings)
+    if exe is None:
+        line('WARN', 'delegate is not installed: nothing can start')
+    else:
+        line('PASS', 'delegate at %s' % exe)
+        code, out, err = delegate_call(settings, ['run', '--help'], CALL_TIMEOUT)
+        line('PASS' if '--content' in out + err else 'WARN', 'delegate run %s --content' %
+             ('has' if '--content' in out + err else 'lacks (update delegate)'))
+        code, out, err = delegate_call(settings, ['pick', '--help'], CALL_TIMEOUT)
+        line('PASS' if code == 0 else 'WARN', 'delegate pick %s' % ('available' if code == 0 else 'missing: elastic stays off'))
+    cat, why = trust_error(settings)
+    line('PASS' if cat else 'WARN', 'catalog %s' % ('is signed, valid and its prompts match' if cat else 'is not trusted: ' + why))
+    if cat is not None:
+        for task in cat.tasks:
+            if task['content'] == 'internal':
+                line('PASS', 'task %s is internal content (work accounts only)' % task['id'])
+    try:
+        ctx = Ctx(settings)
+        ctx.prepare()
+        state = ctx.load_state()
+        last = state.get('last_tick')
+        if last is None:
+            line('WARN', 'no tick has run yet')
+        elif now() - last > 600:
+            line('WARN', 'the last tick was %d min ago: is the timer running?' % ((now() - last) // 60))
+        else:
+            line('PASS', 'last tick %d s ago' % (now() - last))
+        if state.get('paused'):
+            line('WARN', 'paused: nothing starts (delegate-cron resume)')
+        stopped = [t for t, st in state['tasks'].items() if st.get('stopped')]
+        if stopped:
+            line('WARN', 'stopped tasks: %s (see the log)' % ', '.join(stopped))
+        if state['elastic'].get('off'):
+            line('WARN', 'elastic is off (no usable delegate pick, or stopped)')
+        line('PASS', '%d run(s) going' % len(state['running']))
+    except (CronError, OSError) as exc:
+        line('WARN', 'state: %s' % exc)
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='delegate-cron', description='Timer-driven delegate runs from the owner\'s signed '
+                                     'catalog (docs/delegate-cron.md). Read-only runs; no LLM session of its own.')
+    parser.add_argument('--config', help=argparse.SUPPRESS)
+    sub = parser.add_subparsers(dest='cmd')
+    sub.add_parser('validate', help='check catalog.yml and its prompts')
+    sub.add_parser('plan', help='the next fire of each task and what elastic would run')
+    p = sub.add_parser('sign', help='sign the catalog with a touch key (owner only)')
+    p.add_argument('--key', required=True, help='the touch key (ssh-keygen -f)')
+    sub.add_parser('verify', help='exit 0 when the catalog is signed, current and its prompts match; 1 when not')
+    sub.add_parser('tick', help='start what is due, collect what finished (the timer runs this every minute)')
+    p = sub.add_parser('run', help='start one task now')
+    p.add_argument('id')
+    p = sub.add_parser('status', help='trust, runs, last outcomes')
+    p.add_argument('--json', action='store_true')
+    p = sub.add_parser('results', help='paths of result folders (never their text)')
+    p.add_argument('id', nargs='?')
+    for name in ('pause', 'resume'):
+        p = sub.add_parser(name, help='%s starting runs' % name)
+        p.add_argument('--elastic', action='store_true', help='elastic only')
+    sub.add_parser('check', help='PASS/WARN health lines')
+    sub.add_parser('hashes', help='sha256 of every file under prompts/ (for the catalog)')
+    args = parser.parse_args(argv)
+    if not args.cmd:
+        parser.print_usage(sys.stderr)
+        return 2
+    os.umask(0o077)
+    if args.config and os.path.lexists(CONFIG):
+        say('delegate-cron: --config is for tests; the installed copy reads %s' % CONFIG, sys.stderr)
+        return 2
+    try:
+        settings = load_settings(args.config or CONFIG)
+        table = {'validate': cmd_validate, 'plan': cmd_plan, 'sign': cmd_sign, 'verify': cmd_verify, 'tick': cmd_tick,
+                 'run': cmd_run, 'status': cmd_status, 'results': cmd_results, 'check': cmd_check, 'hashes': cmd_hashes,
+                 'pause': lambda a, s: cmd_pause(a, s, True), 'resume': lambda a, s: cmd_pause(a, s, False)}
+        return table[args.cmd](args, settings)
+    except FileNotFoundError as exc:
+        message = '%s: %s' % (exc.filename, exc.strerror)
+    except (CronError, OSError) as exc:
+        message = str(exc)
+    say('delegate-cron: %s' % message, sys.stderr)
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

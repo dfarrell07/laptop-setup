@@ -1,0 +1,1867 @@
+#!/usr/bin/env python3
+"""delegate-cron (docs/delegate-cron.md): the cron parser and its next/previous-fire maths (steps, ranges, lists, aliases, the
+day-of-month/day-of-week rule, Feb 29, year end, DST both ways), a tick against a fake delegate (catch-up once inside the
+window and never outside it, overlap, the max_runs cap, exit codes 3 waiting / 2 and 4 stopped, backoff, harvest, pruning,
+stuck runs, elastic, pause, a held lock, a corrupt state file, log trim), the catalog rules, signing and verifying with a
+real ssh-keygen key, the role's rendered files and the invariant that matters most: with the anchor account blocked, every
+due task still runs through delegate, the script never names an account and never starts an LLM session. The signing tests
+use a software ed25519 key (a touch key needs hardware), so they widen ALLOWED_KEY_TYPES in this process only; the touch
+flag is tested with crafted security key signatures. Nothing here reaches a real delegate, account or timer."""
+import base64
+import contextlib
+import datetime
+import fcntl
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import types
+import unittest
+from unittest import mock
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / 'roles/claude/files/delegate-cron.py'
+SOURCE = SCRIPT.read_text()
+GENERATOR = ROOT / 'scripts/gen-delegate-cron-example.py'
+EXAMPLE = ROOT / 'roles/claude/files/delegate-cron-example/catalog.yml.example'
+TASKS = ROOT / 'roles/claude/tasks/delegate_cron.yml'
+ANSIBLE = ROOT / '.venv/bin/ansible-playbook'
+if not ANSIBLE.exists():
+    ANSIBLE = Path(shutil.which('ansible-playbook') or 'ansible-playbook')
+SSH_KEYGEN = shutil.which('ssh-keygen')
+MARKER = 'PROMPT-TEXT-NEVER-LOGGED-7d3a'
+SK = 'sk-ssh-ed25519@openssh.com'
+HAVE_NY = os.path.exists('/usr/share/zoneinfo/America/New_York')
+try:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+except ImportError:
+    Ed25519PrivateKey = None
+
+FAKE = '''#!%(python)s
+"""A fake delegate. cfg.json (next to it) steers it; every call is appended to calls.jsonl."""
+import json, os, sys
+HERE = os.path.dirname(os.path.abspath(__file__))
+CFG = os.path.join(HERE, 'cfg.json')
+cfg = json.load(open(CFG))
+argv = sys.argv[1:]
+with open(os.path.join(HERE, 'calls.jsonl'), 'a') as log:
+    log.write(json.dumps({'argv': argv, 'env': dict(os.environ)}) + '\\n')
+
+
+def opt(name):
+    return argv[argv.index(name) + 1] if name in argv else None
+
+
+cmd = argv[0] if argv else ''
+if cmd == 'run':
+    if '--help' in argv:
+        print('usage: delegate run [--content CLASS] ...' if cfg.get('has_content', True) else 'usage: delegate run')
+        sys.exit(0)
+    if '--target' in argv:
+        print('delegate: a named --target breaks the content rule', file=sys.stderr)
+        sys.exit(4)
+    codes = cfg.get('run_codes', [])
+    code = codes.pop(0) if codes else 0
+    json.dump(cfg, open(CFG, 'w'))
+    accounts = cfg.get('accounts', {'claude:personal': 'ok', 'agy:personal': 'ok', 'claude:work': 'ok'})
+    content = opt('--content')
+    eligible = [a for a, v in accounts.items() if v == 'ok' and (content != 'internal' or a.endswith(':work'))]
+    if code == 0 and not eligible:
+        print('delegate: no allowed account has room', file=sys.stderr)
+        sys.exit(3)
+    if code != 0:
+        print('delegate: forced exit %%d' %% code, file=sys.stderr)
+        sys.exit(code)
+    n = len(os.listdir(os.path.join(HERE, 'runs'))) + 1
+    rundir = os.path.join(HERE, 'runs', 'run%%04d' %% n)
+    os.makedirs(rundir)
+    if cfg.get('result_files', 1):
+        text = cfg.get('result_text')
+        if text is None:
+            text = 'VERDICT: ok, result of ' + os.path.basename(opt('--prompt-file')) + '\\n'
+        open(os.path.join(rundir, '1.md'), 'w').write(text)
+    open(os.path.join(rundir, '1.status'), 'w').write('ok\\n')
+    open(os.path.join(rundir, 'prompt.md'), 'w').write('not a result\\n')
+    print(rundir)
+    print('  started parallel: 1 %%s; working in /x' %% eligible[0])
+    print('  next: delegate wait ' + rundir)
+elif cmd == 'status':
+    name = os.path.basename(argv[1])
+    sys.exit(cfg.get('status', {}).get(name, cfg.get('status_default', 124)))
+elif cmd == 'pick':
+    if not cfg.get('has_pick', True):
+        print('delegate: unknown command pick', file=sys.stderr)
+        sys.exit(2)
+    print(json.dumps(cfg.get('pick', {'action': 'skip', 'targets': []})))
+else:
+    sys.exit(2)
+'''
+GO = {'action': 'run', 'targets': ['agy:personal']}
+
+
+def local_ts(y, mo, d, h=0, mi=0):
+    return datetime.datetime(y, mo, d, h, mi).timestamp()
+
+
+def load(source=SOURCE):
+    module = types.ModuleType('delegate_cron')
+    module.__file__ = str(SCRIPT)
+    exec(compile(source, str(SCRIPT), 'exec'), module.__dict__)  # noqa: S102 (the script under test)
+    return module
+
+
+def run_cli(module, argv, env=None):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.dict(os.environ, env or {}):
+        code = module.main(argv)
+    return code, out.getvalue(), err.getvalue()
+
+
+def s(blob):
+    return struct.pack('>I', len(blob)) + blob
+
+
+def sk_sign(message, flags, namespace=b'delegate-cron'):
+    """(public key line, armored SSHSIG) as a security key would make them, with the FIDO flags byte given (0x01 is the
+    touch). A fresh software key stands in for the token."""
+    key = Ed25519PrivateKey.generate()
+    raw = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    app = b'ssh:'
+    pub = s(SK.encode()) + s(raw) + s(app)
+    tbs = b'SSHSIG' + s(namespace) + s(b'') + s(b'sha512') + s(hashlib.sha512(message).digest())
+    signed = hashlib.sha256(app).digest() + bytes([flags]) + struct.pack('>I', 7) + hashlib.sha256(tbs).digest()
+    sigblob = s(SK.encode()) + s(key.sign(signed)) + bytes([flags]) + struct.pack('>I', 7)
+    blob = b'SSHSIG' + struct.pack('>I', 1) + s(pub) + s(namespace) + s(b'') + s(b'sha512') + s(sigblob)
+    text = base64.b64encode(blob).decode()
+    armored = ('-----BEGIN SSH SIGNATURE-----\n' + '\n'.join(text[i:i + 70] for i in range(0, len(text), 70)) +
+               '\n-----END SSH SIGNATURE-----\n')
+    return SK + ' ' + base64.b64encode(pub).decode(), armored.encode()
+
+
+def task(task_id='t1', cron='30 6 * * *', kind='review', content='open', text=None, **extra):
+    out = {'id': task_id, 'cron': cron, 'kind': kind, 'content': content, 'text': text or 'Review things for %s.\n' % task_id}
+    out.update(extra)
+    return out
+
+
+class Env(object):
+    """A temporary home with a catalog folder, a fake delegate, a software signing key and a fresh copy of the script."""
+
+    def __init__(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix='dc-test-'))
+        os.chmod(self.tmp, 0o700)
+        self.home = self.tmp / 'home'
+        self.home.mkdir(mode=0o700)
+        self.root = self.home / '.config' / 'laptop-setup' / 'delegate-cron'
+        self.root.mkdir(parents=True, mode=0o700)
+        self.fake = self.tmp / 'fake'
+        (self.fake / 'runs').mkdir(parents=True)
+        (self.fake / 'delegate').write_text(FAKE % {'python': sys.executable})
+        os.chmod(self.fake / 'delegate', 0o755)
+        self.cfg({})
+        self.key = self.tmp / 'key'
+        self.make_key(self.key)
+        self.signers = self.home / '.config' / 'allowed_signers'
+        self.pin(self.key)
+        self.settings_path = self.tmp / 'settings.json'
+        self.settings = {'catalog_dir': str(self.root), 'allowed_signers': str(self.signers), 'home': str(self.home),
+                         'delegate': str(self.fake / 'delegate')}
+        self.settings_path.write_text(json.dumps(self.settings))
+        self.dc = load()
+        self.dc._HOME['path'] = str(self.home)
+        self.dc.ALLOWED_KEY_TYPES = (SK, 'ssh-ed25519')
+        self.dc.NOW[0] = None
+
+    def close(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    # -- the fake delegate
+    def cfg(self, update, reset=False):
+        path = self.fake / 'cfg.json'
+        data = {} if reset or not path.exists() else json.loads(path.read_text())
+        data.update(update)
+        path.write_text(json.dumps(data))
+
+    def calls(self, cmd=None):
+        path = self.fake / 'calls.jsonl'
+        rows = [json.loads(l) for l in path.read_text().splitlines()] if path.exists() else []
+        return [r for r in rows if cmd is None or (r['argv'] and r['argv'][0] == cmd)]
+
+    def runs(self):
+        return self.calls('run')
+
+    def finish(self, status=0):
+        """Every run folder the fake made reports `status` (0 ok, 1 failed, 124 running)."""
+        self.cfg({'status_default': status})
+
+    # -- keys
+    def make_key(self, path):
+        subprocess.run([SSH_KEYGEN, '-q', '-t', 'ed25519', '-N', '', '-f', str(path)], check=True)
+
+    def pin(self, key, mode='w'):
+        pub = Path(str(key) + '.pub').read_text().split()
+        with open(self.signers, mode) as handle:
+            handle.write('delegate-cron namespaces="delegate-cron" %s %s\n' % (pub[0], pub[1]))
+        os.chmod(self.signers, 0o600)
+
+    # -- the catalog
+    def write_catalog(self, tasks=None, settings=None, elastic=None, sign=True, extra=None):
+        tasks = [task()] if tasks is None else tasks
+        (self.root / 'prompts').mkdir(exist_ok=True, mode=0o700)
+        entries = []
+        for t in tasks:
+            t = dict(t)
+            text = t.pop('text')
+            rel = t.pop('prompt', 'prompts/%s.txt' % t['id'])
+            (self.root / rel).write_text(text)
+            t.setdefault('sha256', hashlib.sha256(text.encode()).hexdigest())
+            entries.append(dict(id=t.pop('id'), cron=t.pop('cron'), prompt=rel, **t))
+        data = {'version': 1, 'settings': settings or {'max_runs': 2, 'catchup_hours': 2}, 'tasks': entries}
+        if elastic:
+            folder = settings.get('elastic', {}).get('prompts', 'elastic') if settings else 'elastic'
+            (self.root / 'prompts' / folder).mkdir(exist_ok=True, mode=0o700)
+            data['elastic_sha256'] = {}
+            for name, text in elastic.items():
+                (self.root / 'prompts' / folder / name).write_text(text)
+                data['elastic_sha256'][name] = hashlib.sha256(text.encode()).hexdigest()
+        data.update(extra or {})
+        (self.root / 'catalog.yml').write_text(yaml.safe_dump(data, sort_keys=False))
+        os.chmod(self.root / 'catalog.yml', 0o600)
+        if sign:
+            self.sign()
+
+    def sign(self, key=None):
+        code, out, err = run_cli(self.dc, ['--config', str(self.settings_path), 'sign', '--key', str(key or self.key)])
+        assert code == 0, out + err
+
+    def cli(self, *argv):
+        return run_cli(self.dc, ['--config', str(self.settings_path)] + list(argv))
+
+    def catalog_text(self):
+        return (self.root / 'catalog.yml').read_text()
+
+    # -- time
+    def tick(self, at):
+        self.dc.NOW[0] = at
+        return self.dc.tick(self.settings)
+
+    def state(self):
+        return json.loads((self.root / 'state' / 'state.json').read_text())
+
+    def log(self):
+        path = self.root / 'log'
+        return path.read_text() if path.exists() else ''
+
+
+def with_env(fn):
+    return fn
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self._tz = os.environ.get('TZ')
+        os.environ['TZ'] = 'UTC'
+        time.tzset()
+        self.env = Env()
+        self.addCleanup(self.env.close)
+        self.addCleanup(self.restore_tz)
+        self.day = (2026, 12, 15)
+
+    def restore_tz(self):
+        if self._tz is None:
+            os.environ.pop('TZ', None)
+        else:
+            os.environ['TZ'] = self._tz
+        time.tzset()
+
+    def at(self, h, mi, day=None):
+        y, mo, d = day or self.day
+        return local_ts(y, mo, d, h, mi)
+
+    def start_one(self, **kwargs):
+        """One daily 06:30 task, the first tick at 06:00 (sets the scan start), a tick at 06:30 that starts it."""
+        self.env.write_catalog([task(**kwargs)])
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(6, 30))
+
+
+# ---- cron maths ---------------------------------------------------------------------------------------------------------
+
+class CronTests(Base):
+    def test_fields_steps_ranges_lists_and_aliases(self):
+        dc = self.env.dc
+        c = dc.parse_cron('*/15 1-3,22 * * *')
+        self.assertEqual(sorted(c.minutes), [0, 15, 30, 45])
+        self.assertEqual(sorted(c.hours), [1, 2, 3, 22])
+        self.assertEqual(sorted(dc.parse_cron('0-30/10 0-23/12 * * *').minutes), [0, 10, 20, 30])
+        self.assertEqual(sorted(dc.parse_cron('0 0-23/12 * * *').hours), [0, 12])
+        self.assertEqual(sorted(dc.parse_cron('0 0 * * 7').dows), [0])
+        self.assertEqual(sorted(dc.parse_cron('0 0 * * 0,7').dows), [0])
+        self.assertEqual(sorted(dc.parse_cron('0 0 * * 1-5').dows), [1, 2, 3, 4, 5])
+        self.assertEqual(sorted(dc.parse_cron('@hourly').minutes), [0])
+        self.assertEqual(len(dc.parse_cron('@hourly').hours), 24)
+        self.assertEqual((sorted(dc.parse_cron('@daily').hours), sorted(dc.parse_cron('@daily').minutes)), ([0], [0]))
+        self.assertEqual(sorted(dc.parse_cron('@weekly').dows), [0])
+
+    def test_bad_cron_is_refused(self):
+        dc = self.env.dc
+        for bad in ('mon * * * *', '0 0 * jan *', '0 0 * * mon-fri', '5/10 * * * *', '60 * * * *', '* 24 * * *', '* * 0 * *',
+                    '* * * 13 *', '* * * * 8', '*/0 * * * *', '1-70 * * * *', '5-1 * * * *', '* * * *', '* * * * * *',
+                    '', '@monthly', '@reboot', '0 0 31 2 *', '0 0 30 2 *', '1- * * * *', ',1 * * * *', '-1 * * * *',
+                    '0 0 * * 1#2', '0 0 L * *', 1, None, '*/-1 * * * *', '0 0 * * ?'):
+            with self.assertRaises(dc.CronError, msg=repr(bad)):
+                dc.parse_cron(bad)
+
+    def nxt(self, expr, *when):
+        dc = self.env.dc
+        got = dc.next_after(dc.parse_cron(expr), datetime.datetime(*when))
+        return got and got.strftime('%Y-%m-%d %H:%M')
+
+    def prev(self, expr, *when):
+        dc = self.env.dc
+        got = dc.previous_at_or_before(dc.parse_cron(expr), datetime.datetime(*when))
+        return got and got.strftime('%Y-%m-%d %H:%M')
+
+    def test_next_fire(self):
+        self.assertEqual(self.nxt('30 6 * * *', 2026, 12, 15, 6, 29), '2026-12-15 06:30')
+        self.assertEqual(self.nxt('30 6 * * *', 2026, 12, 15, 6, 30), '2026-12-16 06:30')  # strictly after
+        self.assertEqual(self.nxt('*/20 * * * *', 2026, 12, 15, 6, 41), '2026-12-15 07:00')
+        self.assertEqual(self.nxt('0 5 * * 1', 2026, 12, 15, 4, 0), '2026-12-21 05:00')  # Tue -> next Monday
+        self.assertEqual(self.nxt('30 6 * * 1-5', 2026, 12, 18, 7, 0), '2026-12-21 06:30')  # Friday -> Monday
+        self.assertEqual(self.nxt('0 0 1 * *', 2026, 12, 15), '2027-01-01 00:00')
+        self.assertEqual(self.nxt('@weekly', 2026, 12, 15), '2026-12-20 00:00')  # Sunday
+        self.assertEqual(self.nxt('@hourly', 2026, 12, 15, 6, 30), '2026-12-15 07:00')
+        self.assertEqual(self.nxt('0 0 * * 7', 2026, 12, 15), '2026-12-20 00:00')
+
+    def test_year_end_and_leap_day(self):
+        self.assertEqual(self.nxt('59 23 31 12 *', 2026, 12, 31, 23, 58), '2026-12-31 23:59')
+        self.assertEqual(self.nxt('0 0 * * *', 2026, 12, 31, 23, 59), '2027-01-01 00:00')
+        self.assertEqual(self.nxt('30 6 29 2 *', 2026, 3, 1), '2028-02-29 06:30')
+        self.assertEqual(self.nxt('30 6 29 2 *', 2028, 2, 29, 6, 30), '2032-02-29 06:30')
+        self.assertEqual(self.prev('30 6 29 2 *', 2026, 12, 15), '2024-02-29 06:30')
+        self.assertEqual(self.nxt('0 0 * 2 *', 2027, 2, 28, 12, 0), '2028-02-01 00:00')
+
+    def test_day_of_month_and_day_of_week_rule(self):
+        # both restricted: either matches (vixie); one is *: both must
+        self.assertEqual(self.nxt('0 0 13 * 5', 2026, 12, 1), '2026-12-04 00:00')  # Friday the 4th, not the 13th
+        self.assertEqual(self.nxt('0 0 13 * 5', 2026, 12, 5), '2026-12-11 00:00')
+        self.assertEqual(self.nxt('0 0 13 * 5', 2026, 12, 12), '2026-12-13 00:00')  # a Sunday: the 13th
+        self.assertEqual(self.nxt('0 0 13 * *', 2026, 12, 1), '2026-12-13 00:00')
+        self.assertEqual(self.nxt('0 0 * * 5', 2026, 12, 1), '2026-12-04 00:00')
+        self.assertEqual(self.nxt('0 0 */2 * 1', 2026, 12, 1), '2026-12-07 00:00')  # */2 counts as a star: both must match
+
+    def test_previous_fire(self):
+        self.assertEqual(self.prev('30 6 * * *', 2026, 12, 15, 6, 30), '2026-12-15 06:30')  # at or before
+        self.assertEqual(self.prev('30 6 * * *', 2026, 12, 15, 6, 29), '2026-12-14 06:30')
+        self.assertEqual(self.prev('30 6 * * 1-5', 2026, 12, 20, 12, 0), '2026-12-18 06:30')  # Sunday -> Friday
+        self.assertEqual(self.prev('0 0 * * *', 2027, 1, 1, 0, 0), '2027-01-01 00:00')
+        self.assertEqual(self.prev('59 23 31 12 *', 2027, 1, 5), '2026-12-31 23:59')
+
+    def test_occurrences_by_the_minute(self):
+        dc = self.env.dc
+        c = dc.parse_cron('*/10 * * * *')
+        start = int(self.at(6, 0) // 60)
+        got = dc.occurrences(c, start, start + 35)
+        self.assertEqual([e - start for e, _ in got], [10, 20, 30])
+
+    @unittest.skipUnless(HAVE_NY, 'no tz database')
+    def test_spring_forward_fires_a_skipped_time_once(self):
+        os.environ['TZ'] = 'America/New_York'
+        time.tzset()
+        dc = self.env.dc
+        c = dc.parse_cron('30 2 * * *')  # 02:30 does not exist on 2026-03-08
+        start = int(local_ts(2026, 3, 8, 1, 50) // 60)
+        end = int(local_ts(2026, 3, 8, 4, 0) // 60)
+        got = dc.occurrences(c, start, end)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(datetime.datetime.fromtimestamp(got[0][0] * 60).strftime('%H:%M'), '03:00')
+        # a time after the gap is not doubled, and an ordinary day fires at its own time
+        self.assertEqual(len(dc.occurrences(dc.parse_cron('30 3 * * *'), start, end)), 1)
+        day = int(local_ts(2026, 3, 9, 0, 0) // 60)
+        self.assertEqual(len(dc.occurrences(c, day, day + 1440)), 1)
+
+    @unittest.skipUnless(HAVE_NY, 'no tz database')
+    def test_fall_back_fires_a_repeated_time_once(self):
+        os.environ['TZ'] = 'America/New_York'
+        time.tzset()
+        dc = self.env.dc
+        c = dc.parse_cron('30 1 * * *')  # 01:30 happens twice on 2026-11-01
+        start = int((datetime.datetime(2026, 11, 1, 5, 0, tzinfo=datetime.timezone.utc).timestamp()) // 60)  # 01:00 EDT
+        got = dc.occurrences(c, start, start + 240)
+        self.assertEqual(len(got), 1)
+
+    @unittest.skipUnless(HAVE_NY, 'no tz database')
+    def test_fall_back_across_ticks_fires_once(self):
+        os.environ['TZ'] = 'America/New_York'
+        time.tzset()
+        self.env.write_catalog([task(cron='30 1 * * *')])
+        self.env.finish(0)
+        utc = datetime.timezone.utc
+        base = datetime.datetime(2026, 11, 1, 5, 0, tzinfo=utc).timestamp()  # 01:00 EDT
+        for minutes in (-1 + 0, 29, 30, 31, 60 + 29, 60 + 30, 60 + 31, 130):
+            self.env.tick(base + minutes * 60)
+        self.assertEqual(len(self.env.runs()), 1)
+
+    @unittest.skipUnless(HAVE_NY, 'no tz database')
+    def test_spring_forward_across_ticks_fires_once(self):
+        os.environ['TZ'] = 'America/New_York'
+        time.tzset()
+        self.env.write_catalog([task(cron='30 2 * * *')])
+        self.env.finish(0)
+        base = local_ts(2026, 3, 8, 1, 58)
+        for minutes in (0, 1, 2, 3, 4, 60):
+            self.env.tick(base + minutes * 60)
+        self.assertEqual(len(self.env.runs()), 1)
+
+
+# ---- ticks against the fake delegate ------------------------------------------------------------------------------------
+
+class TickTests(Base):
+    def test_first_tick_starts_nothing_and_the_due_minute_starts_one_run(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 31))  # first ever tick: no history to catch up
+        self.assertEqual(self.env.runs(), [])
+        self.env.tick(self.at(7, 0))
+        self.assertEqual(self.env.runs(), [])
+        self.env.tick(self.at(6, 0, (2026, 12, 16)))
+        self.assertEqual(self.env.runs(), [])
+        self.env.tick(self.at(6, 30, (2026, 12, 16)))
+        self.assertEqual(len(self.env.runs()), 1)
+
+    def test_the_run_command_line_is_exact_and_read_only(self):
+        self.start_one(kind='audit', content='internal')
+        argv = self.env.runs()[0]['argv']
+        self.assertEqual(argv[:7], ['run', '--kind', 'audit', '--content', 'internal', '--prompt-file', argv[6]])
+        self.assertEqual(len(argv), 7)
+        self.assertNotIn('--target', argv)
+        self.assertNotIn('--diverse', argv)
+        self.assertNotIn('--write', argv)
+        self.assertNotIn('--in-place', argv)
+        staged = Path(argv[6])
+        self.assertEqual(staged.parent, self.env.root / 'state' / 'staged')
+        self.assertEqual(staged.read_text(), 'Review things for t1.\n')  # the bytes whose hash was checked
+        self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o600)
+
+    def test_a_missed_tick_catches_up_once_inside_the_window_and_never_twice(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(7, 15))  # the machine slept through 06:30
+        self.assertEqual(len(self.env.runs()), 1)
+        self.env.finish(0)
+        for h, m in ((7, 16), (7, 40), (9, 0), (23, 59)):
+            self.env.tick(self.at(h, m))
+        self.assertEqual(len(self.env.runs()), 1)
+        self.env.tick(self.at(6, 29, (2026, 12, 16)))
+        self.assertEqual(len(self.env.runs()), 1)
+        self.env.tick(self.at(6, 30, (2026, 12, 16)))
+        self.assertEqual(len(self.env.runs()), 2)
+
+    def test_outside_the_window_it_is_missed_not_run(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(9, 45))  # 3 h 15 min late, the window is 2 h
+        self.assertEqual(self.env.runs(), [])
+        self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'missed')
+        self.assertIn('MISSED', self.env.log())
+        self.env.tick(self.at(9, 50))
+        self.assertEqual(self.env.runs(), [])
+
+    def test_the_window_edge(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(8, 30))  # exactly 120 minutes after 06:30
+        self.assertEqual(len(self.env.runs()), 1)
+        env2 = Env()
+        self.addCleanup(env2.close)
+        env2.write_catalog()
+        env2.tick(self.at(6, 0))
+        env2.tick(self.at(8, 31))
+        self.assertEqual(env2.runs(), [])
+
+    def test_a_catch_up_fires_only_the_latest_of_several_missed_occurrences(self):
+        self.env.write_catalog([task(cron='*/10 * * * *')], settings={'max_runs': 2, 'catchup_hours': 2})
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(6, 55))  # 06:10 .. 06:50 were missed: one run, for 06:50
+        self.assertEqual(len(self.env.runs()), 1)
+        self.assertIn('superseded', self.env.log())
+
+    def test_exit_3_waits_and_retries_until_the_window_ends_without_backoff(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        self.env.cfg({'run_codes': [3, 3, 3]})
+        for m in (30, 31, 32):
+            self.env.tick(self.at(6, m))
+        self.assertEqual(len(self.env.runs()), 3)  # tried every tick, no backoff
+        state = self.env.state()['tasks']['t1']
+        self.assertFalse(state.get('fails'))
+        self.assertFalse(state.get('stopped'))
+        self.assertEqual(state['pending'], int(self.at(6, 30) // 60))
+        self.env.tick(self.at(6, 33))  # delegate has room again
+        self.assertEqual(len(self.env.runs()), 4)
+        self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'started')
+        self.assertEqual(self.env.log().count('waiting: no account has room'), 1)  # one line per reason per 10 minutes
+
+    def test_waiting_ends_as_missed_when_the_window_passes(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        self.env.cfg({'accounts': {'claude:personal': 'blocked'}})
+        for m in range(30, 60, 10):
+            self.env.tick(self.at(6, m))
+        self.env.tick(self.at(8, 31))
+        self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'missed')
+        self.assertIsNone(self.env.state()['tasks']['t1']['pending'])
+
+    def test_the_waiting_log_line_comes_once_per_ten_minutes(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        self.env.cfg({'accounts': {'claude:personal': 'blocked'}})
+        for m in range(30, 45):
+            self.env.tick(self.at(6, m))
+        self.assertEqual(self.env.log().count('waiting: no account has room'), 2)  # 06:30 and 06:40
+
+    def test_exit_4_stops_the_task_and_does_not_retry(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        self.env.cfg({'run_codes': [4]})
+        self.env.tick(self.at(6, 30))
+        self.assertEqual(len(self.env.runs()), 1)
+        self.assertIn('STOPPED', self.env.log())
+        for m in (31, 32, 45):
+            self.env.tick(self.at(6, m))
+        self.assertEqual(len(self.env.runs()), 1)
+        self.assertIn('exit 4', self.env.state()['tasks']['t1']['stopped'])
+        code, out, err = self.env.cli('resume')
+        self.assertEqual(code, 0)
+        self.env.tick(self.at(6, 46))
+        self.assertEqual(len(self.env.runs()), 2)
+
+    def test_exit_2_stops_the_task_too(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        self.env.cfg({'run_codes': [2]})
+        self.env.tick(self.at(6, 30))
+        self.env.tick(self.at(6, 31))
+        self.assertEqual(len(self.env.runs()), 1)
+        self.assertIn('exit 2', self.env.state()['tasks']['t1']['stopped'])
+
+    def test_a_stopped_task_is_released_by_a_new_catalog(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        self.env.cfg({'run_codes': [4]})
+        self.env.tick(self.at(6, 30))
+        self.env.write_catalog([task(text='Changed prompt.\n')])
+        self.env.tick(self.at(6, 31))
+        self.assertEqual(len(self.env.runs()), 2)
+
+    def test_other_failures_back_off_5_10_20_minutes(self):
+        self.env.write_catalog([task()], settings={'max_runs': 2, 'catchup_hours': 4})
+        self.env.tick(self.at(6, 0))
+        self.env.cfg({'run_codes': [1, 1, 1, 1, 0]})
+        self.env.tick(self.at(6, 30))
+        self.assertEqual(len(self.env.runs()), 1)
+        self.env.tick(self.at(6, 34))  # inside the 5 minutes
+        self.assertEqual(len(self.env.runs()), 1)
+        self.env.tick(self.at(6, 35))
+        self.assertEqual(len(self.env.runs()), 2)
+        self.env.tick(self.at(6, 44))  # 10 minutes
+        self.assertEqual(len(self.env.runs()), 2)
+        self.env.tick(self.at(6, 45))
+        self.assertEqual(len(self.env.runs()), 3)
+        self.env.tick(self.at(7, 4))  # 20 minutes
+        self.assertEqual(len(self.env.runs()), 3)
+        self.env.tick(self.at(7, 5))
+        self.assertEqual(len(self.env.runs()), 4)
+        self.env.tick(self.at(7, 24))  # stays at 20
+        self.assertEqual(len(self.env.runs()), 4)
+        self.env.tick(self.at(7, 25))
+        self.assertEqual(len(self.env.runs()), 5)
+        self.assertEqual(self.env.state()['tasks']['t1']['fails'], 0)
+
+    def test_exit_0_without_a_run_folder_is_a_failure(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        with mock.patch.object(self.env.dc, 'parse_rundir', return_value=None):
+            self.env.tick(self.at(6, 30))
+        self.assertEqual(self.env.state()['tasks']['t1']['fails'], 1)
+
+    def test_a_running_task_skips_its_next_occurrence_instead_of_overlapping(self):
+        self.env.write_catalog([task(cron='*/10 * * * *')])
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(6, 10))
+        self.assertEqual(len(self.env.runs()), 1)
+        self.env.tick(self.at(6, 20))  # the first run is still going
+        self.assertEqual(len(self.env.runs()), 1)
+        self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'skipped-overlap')
+
+    def test_max_runs_caps_how_many_go_at_once_and_the_rest_wait(self):
+        tasks = [task('a'), task('b'), task('c')]
+        self.env.write_catalog(tasks, settings={'max_runs': 2, 'catchup_hours': 2})
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(6, 30))
+        self.assertEqual(len(self.env.runs()), 2)
+        self.assertEqual(len(self.env.state()['running']), 2)
+        self.env.tick(self.at(6, 31))
+        self.assertEqual(len(self.env.runs()), 2)
+        self.env.cfg({'status': {'run0001': 0}})
+        self.env.tick(self.at(6, 32))  # a finished: c may go
+        self.assertEqual(len(self.env.runs()), 3)
+        self.assertEqual(sorted(r['id'] for r in self.env.state()['running']), ['b', 'c'])
+
+    def test_every_due_task_is_started_in_catalog_order(self):
+        self.env.write_catalog([task('first'), task('second')], settings={'max_runs': 2, 'catchup_hours': 2})
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(6, 30))
+        names = [Path(r['argv'][6]).name for r in self.env.runs()]
+        self.assertTrue(names[0].startswith('first-') and names[1].startswith('second-'))
+
+    def test_a_task_with_a_changed_prompt_is_refused_and_reported(self):
+        self.env.write_catalog([task('a'), task('b')])
+        (self.env.root / 'prompts' / 'a.txt').write_text('swapped\n')
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(6, 30))
+        self.assertEqual(self.env.runs(), [])  # the catalog as a whole is not trusted: nothing starts
+        self.assertIn('catalog not trusted', self.env.log())
+        self.assertIn('prompts/a.txt changed', self.env.log())
+
+    def test_a_prompt_changed_between_the_check_and_the_start_is_refused_for_that_task_alone(self):
+        self.env.write_catalog([task('a'), task('b')])
+        self.env.tick(self.at(6, 0))
+        real = self.env.dc.trust_error
+
+        def swap(settings):
+            result = real(settings)
+            (self.env.root / 'prompts' / 'a.txt').write_text('swapped after the check\n')
+            return result
+
+        with mock.patch.object(self.env.dc, 'trust_error', swap):
+            self.env.tick(self.at(6, 30))
+        self.assertEqual([Path(r['argv'][6]).name.split('-')[0] for r in self.env.runs()], ['b'])
+        self.assertIn('task a refused: prompt prompts/a.txt changed', self.env.log())
+
+    def test_unsigned_stale_and_tampered_catalogs_start_nothing_and_log_once(self):
+        self.env.write_catalog(sign=False)
+        for m in (0, 1, 2):
+            self.env.tick(self.at(6, m))
+        self.assertEqual(self.env.runs(), [])
+        self.assertEqual(self.env.log().count('catalog not trusted'), 1)
+        self.env.sign()
+        self.env.tick(self.at(6, 32))  # the first trusted tick only sets the scan start: no history is replayed
+        self.assertEqual(self.env.runs(), [])
+        self.env.tick(self.at(6, 30, (2026, 12, 16)))
+        self.assertEqual(len(self.env.runs()), 1)
+        (self.env.root / 'catalog.yml').write_text(self.env.catalog_text() + '\n# edited after signing\n')
+        self.env.finish(0)
+        self.env.tick(self.at(6, 0, (2026, 12, 17)))
+        self.env.tick(self.at(6, 30, (2026, 12, 17)))
+        self.assertEqual(len(self.env.runs()), 1)
+        self.assertGreaterEqual(self.env.log().count('catalog not trusted'), 2)  # logged again once the trust was lost anew
+
+    def test_pause_starts_nothing_but_still_collects_results(self):
+        self.start_one()
+        self.assertEqual(len(self.env.runs()), 1)
+        code, out, _ = self.env.cli('pause')
+        self.assertEqual(code, 0)
+        self.env.finish(0)
+        self.env.tick(self.at(6, 0, (2026, 12, 16)))
+        self.env.tick(self.at(6, 30, (2026, 12, 16)))
+        self.assertEqual(len(self.env.runs()), 1)
+        self.assertEqual(self.env.state()['running'], [])  # harvested while paused
+        self.assertTrue(list((self.env.root / 'results' / 't1').iterdir()))
+        self.env.cli('resume')
+        self.env.tick(self.at(6, 40, (2026, 12, 16)))  # inside the window: the paused occurrence runs
+        self.assertEqual(len(self.env.runs()), 2)
+
+    def test_a_held_lock_ends_the_tick_quietly(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        fd = os.open(str(self.env.root / 'state' / 'lock'), os.O_WRONLY | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            before = (self.env.root / 'state' / 'state.json').read_bytes()
+            self.assertEqual(self.env.tick(self.at(6, 30)), 0)
+            self.assertEqual(self.env.runs(), [])
+            self.assertEqual((self.env.root / 'state' / 'state.json').read_bytes(), before)
+            code, out, err = self.env.cli('run', 't1')
+            self.assertEqual(code, 1)
+            self.assertIn('a tick is working', err)
+        finally:
+            os.close(fd)
+        self.env.tick(self.at(6, 31))
+        self.assertEqual(len(self.env.runs()), 1)
+
+    def test_a_corrupt_state_file_is_moved_aside_and_does_not_replay_old_occurrences(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        (self.env.root / 'state' / 'state.json').write_text('{ not json')
+        self.env.tick(self.at(7, 0))  # the 06:30 occurrence is inside the window but must not fire
+        self.assertEqual(self.env.runs(), [])
+        self.assertTrue(list((self.env.root / 'state').glob('state.json.bad-*')))
+        self.assertIn('unreadable', self.env.log())
+        self.env.tick(self.at(6, 30, (2026, 12, 16)))  # the scan restarted at 07:00 the day before: this one is new
+        self.assertEqual(len(self.env.runs()), 1)
+
+    def test_a_state_file_of_the_wrong_shape_is_recovered_too(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        (self.env.root / 'state' / 'state.json').write_text('[1, 2]')
+        self.assertEqual(self.env.tick(self.at(6, 31)), 0)
+        self.assertTrue(list((self.env.root / 'state').glob('state.json.bad-*')))
+
+    def test_the_log_is_trimmed_and_its_lines_are_short(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        ctx = self.env.dc.Ctx(self.env.settings)
+        for i in range(2000):
+            ctx.log('line %d %s' % (i, 'x' * 300))
+        size = (self.env.root / 'log').stat().st_size
+        self.assertLessEqual(size, 100000)
+        ctx.log('y' * 5000)
+        lines = (self.env.root / 'log').read_text().splitlines()
+        self.assertTrue(all(len(l) <= 400 for l in lines))
+        self.assertIn('line 1999', lines[-2])
+        ctx.log('z' * 300)
+        self.assertLessEqual((self.env.root / 'log').stat().st_size, 100000)
+        self.assertLess((self.env.root / 'log').stat().st_size, 100000 - 300 + 1)
+
+    def test_the_log_drops_to_the_keep_size_when_it_passes_the_cap(self):
+        ctx = self.env.dc.Ctx(self.env.settings)
+        ctx.prepare()
+        line = 'x' * 300
+        for _ in range(400):
+            ctx.log(line)
+        size = (self.env.root / 'log').stat().st_size
+        self.assertLessEqual(size, 100000)
+        self.assertGreater(size, 0)
+        sizes = set()
+        for _ in range(300):
+            ctx.log(line)
+            sizes.add((self.env.root / 'log').stat().st_size)
+        self.assertLessEqual(max(sizes), 100000)
+        self.assertLessEqual(min(sizes), 61000)  # a trim happened: down to about the keep size
+
+    def test_prompt_text_never_reaches_the_log_or_the_state(self):
+        self.start_one(text='Review %s now.\n' % MARKER)
+        self.env.finish(0)
+        self.env.tick(self.at(6, 31))
+        self.assertNotIn(MARKER, self.env.log())
+        self.assertNotIn(MARKER, (self.env.root / 'state' / 'state.json').read_text())
+        out = self.env.cli('status')[1] + self.env.cli('plan')[1] + self.env.cli('results')[1]
+        self.assertNotIn(MARKER, out)
+
+    def test_the_child_environment_is_an_allowlist_and_always_marks_a_scheduled_call(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        leaked = {'GH_TOKEN': 'x', 'ANTHROPIC_API_KEY': 'k', 'SSH_AUTH_SOCK': '/s', 'DELEGATE_SCHEDULED': '0',
+                  'DELEGATE_KNOB': 'kept', 'AWS_SECRET_ACCESS_KEY': 'z'}
+        with mock.patch.dict(os.environ, leaked):
+            self.env.tick(self.at(6, 30))
+        env = self.env.runs()[0]['env']
+        for name in ('GH_TOKEN', 'ANTHROPIC_API_KEY', 'SSH_AUTH_SOCK', 'AWS_SECRET_ACCESS_KEY'):
+            self.assertNotIn(name, env)
+        self.assertEqual(env['DELEGATE_SCHEDULED'], '1')  # set explicitly, whatever the shell had
+        self.assertEqual(env['DELEGATE_KNOB'], 'kept')
+        self.assertTrue(env['PATH'].startswith(str(self.env.home / '.local' / 'bin')))
+        self.assertEqual(env['HOME'], str(self.env.home))
+        allowed = set(self.env.dc.ENV_KEEP) | {'DELEGATE_SCHEDULED', 'DELEGATE_KNOB'}
+        self.assertLessEqual(set(env) - {'PWD', 'SHLVL', '_', 'LC_CTYPE'}, allowed)
+
+    def test_the_tick_deadline_stops_new_starts(self):
+        self.env.write_catalog([task('a'), task('b')], settings={'max_runs': 4, 'catchup_hours': 2})
+        self.env.tick(self.at(6, 0))
+        with mock.patch.object(self.env.dc, 'TICK_DEADLINE', -1):
+            self.env.tick(self.at(6, 30))
+        self.assertEqual(self.env.runs(), [])
+        self.env.tick(self.at(6, 31))
+        self.assertEqual(len(self.env.runs()), 2)
+
+    def test_a_missing_catalog_folder_ends_the_tick_without_error(self):
+        shutil.rmtree(self.env.root)
+        code, out, err = self.env.cli('tick')
+        self.assertEqual(code, 0)
+
+
+# ---- harvest -------------------------------------------------------------------------------------------------------------
+
+class HarvestTests(Base):
+    def test_a_finished_run_is_copied_and_recorded(self):
+        self.start_one()
+        rundir = self.env.state()['running'][0]['dir']
+        self.assertEqual(len(self.env.state()['running']), 1)
+        self.env.finish(0)
+        self.env.tick(self.at(6, 31))
+        self.assertEqual(self.env.state()['running'], [])
+        last = self.env.state()['tasks']['t1']['last']
+        self.assertEqual(last['outcome'], 'ok')
+        folders = list((self.env.root / 'results' / 't1').iterdir())
+        self.assertEqual(len(folders), 1)
+        self.assertRegex(folders[0].name, r'^\d{8}T\d{6}Z$')
+        self.assertEqual(sorted(p.name for p in folders[0].iterdir()), ['1.md', '1.status', 'outcome'])  # not prompt.md
+        self.assertEqual((folders[0] / '1.md').read_text(), Path(rundir, '1.md').read_text())
+        self.assertTrue((folders[0] / 'outcome').read_text().startswith('ok\n'))
+        self.assertEqual(stat.S_IMODE((folders[0] / '1.md').stat().st_mode), 0o600)
+        self.assertEqual(list((self.env.root / 'state' / 'staged').iterdir()), [])  # staged prompt cleaned up
+
+    def test_a_failed_run_is_recorded_failed_and_its_files_kept(self):
+        self.start_one()
+        self.env.finish(1)
+        self.env.tick(self.at(6, 31))
+        self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'failed')
+        folder = next((self.env.root / 'results' / 't1').iterdir())
+        self.assertTrue((folder / 'outcome').read_text().startswith('failed\n'))
+
+    def test_results_are_pruned_to_the_newest_twenty(self):
+        folder = self.env.root / 'results' / 't1'
+        folder.mkdir(parents=True, mode=0o700)
+        for i in range(25):
+            (folder / ('2026010%dT000000Z' % 1 if False else '20260101T0000%02dZ' % i)).mkdir()
+        self.start_one()
+        self.env.finish(0)
+        self.env.tick(self.at(6, 31))
+        names = sorted(p.name for p in folder.iterdir())
+        self.assertEqual(len(names), 20)
+        self.assertEqual(names[0], '20260101T000006Z')  # the oldest went
+        self.assertTrue(names[-1].startswith('20261215'))
+
+    def test_a_stuck_run_is_recorded_and_let_go_never_killed(self):
+        self.start_one(timeout_min=10)
+        self.env.tick(self.at(6, 49))  # 19 minutes: inside timeout + 10
+        self.assertEqual(len(self.env.state()['running']), 1)
+        self.env.tick(self.at(6, 51))  # 21 minutes
+        self.assertEqual(self.env.state()['running'], [])
+        self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'stuck')
+        self.assertIn('stuck', self.env.log())
+        self.assertEqual([c['argv'][0] for c in self.env.calls() if c['argv'][0] not in ('run', 'status')], [])
+
+    def test_a_run_folder_that_vanished_is_recorded_lost(self):
+        self.start_one()
+        shutil.rmtree(self.env.state()['running'][0]['dir'])
+        self.env.cfg({'status_default': 2})
+        self.env.tick(self.at(6, 31))
+        self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'lost')
+
+    def run_with(self, text, files=1, **kwargs):
+        """One task run whose answer file holds `text` (files=0: no answer file); -> the task's state once harvested."""
+        self.env.cfg({'result_text': text, 'result_files': files})
+        self.start_one(**kwargs)
+        self.env.finish(0)
+        self.env.tick(self.at(6, 31))
+        return self.env.state()['tasks']['t1']
+
+    def outcome_of(self, text, **kwargs):
+        self.setUp()  # a fresh home for each case
+        return self.run_with(text, **kwargs)['last']['outcome']
+
+    def test_an_empty_result_is_no_result_not_ok(self):
+        st = self.run_with('')
+        self.assertEqual(st['last']['outcome'], 'no-result')
+        folder = next((self.env.root / 'results' / 't1').iterdir())
+        self.assertTrue((folder / 'outcome').read_text().startswith('no-result\n'))
+        self.assertIn('no-result', self.env.log())
+
+    def test_a_blank_result_is_no_result(self):
+        self.assertEqual(self.run_with('\n  \n')['last']['outcome'], 'no-result')
+
+    def test_a_run_with_no_answer_file_is_no_result(self):
+        self.assertEqual(self.run_with('x', files=0)['last']['outcome'], 'no-result')
+
+    def test_a_pointer_instead_of_a_verdict_is_no_result(self):
+        self.assertEqual(self.run_with('The findings are in /home/x/findings.md\n')['last']['outcome'], 'no-result')
+
+    def test_the_verdict_may_follow_blank_lines_and_wear_markdown(self):
+        for text in ('VERDICT: clean\n', '\n\n**VERDICT: blocking**\nmore\n', '# VERDICT: minor\n'):
+            self.assertEqual(self.outcome_of(text), 'ok', text)
+
+    def test_verdict_must_be_on_the_first_line_and_exact(self):
+        for text in ('Summary\nVERDICT: clean\n', 'verdict clean\n', 'See VERDICT: clean\n', 'verdict: clean\n'):
+            self.assertEqual(self.outcome_of(text), 'no-result', text)
+
+    def test_expect_any_takes_any_text_but_not_nothing(self):
+        self.assertEqual(self.outcome_of('1. a finding\n', expect='any'), 'ok')
+        self.assertEqual(self.outcome_of('', expect='any'), 'no-result')
+
+    def test_expect_is_validated(self):
+        self.env.write_catalog([task(expect='verdict'), task('t2', expect='maybe')], sign=False)
+        code, out, err = self.env.cli('validate')
+        self.assertEqual(code, 1)
+        self.assertIn('expect must be one of verdict, any', out + err)
+
+    def test_no_result_counts_toward_backoff_and_ok_clears_it(self):
+        self.env.write_catalog([task(cron='* * * * *')])
+        t = self.at(6, 0)
+        self.env.tick(t)
+        self.env.cfg({'result_text': '', 'status_default': 0})
+        self.env.tick(t + 60)  # starts one
+        self.env.tick(t + 120)  # harvests it: no-result
+        st = self.env.state()['tasks']['t1']
+        self.assertEqual((st['last']['outcome'], st['bad']), ('no-result', 1))
+        self.assertGreaterEqual(st['next_try'], t + 120 + 300)
+        starts = len(self.env.runs())
+        self.env.tick(t + 180)  # inside the 5 minute backoff: nothing starts
+        self.assertEqual(len(self.env.runs()), starts)
+        self.env.cfg({'result_text': None})
+        self.env.tick(t + 120 + 301)  # starts again
+        self.env.tick(t + 120 + 361)  # harvests: ok clears the count
+        self.assertEqual(self.env.state()['tasks']['t1']['bad'], 0)
+
+    def test_results_lists_paths_not_text(self):
+
+        self.start_one()
+        self.env.finish(0)
+        self.env.tick(self.at(6, 31))
+        code, out, err = self.env.cli('results', 't1')
+        self.assertEqual(code, 0)
+        self.assertIn(str(self.env.root / 'results' / 't1'), out)
+        self.assertIn('1.md', out)
+        self.assertNotIn('result of', out)
+        self.assertIn('no results for nothing', self.env.cli('results', 'nothing')[1])
+
+
+# ---- elastic -------------------------------------------------------------------------------------------------------------
+
+class ElasticTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.elastic = {'a.txt': 'First elastic prompt.\n', 'b.txt': 'Second elastic prompt.\n'}
+
+    def catalog(self, enabled=True, workers=1, max_runs=3, content='open', elastic=None, **kw):
+        settings = {'max_runs': max_runs, 'catchup_hours': 2,
+                    'elastic': {'enabled': enabled, 'workers': workers, 'prompts': 'elastic', 'content': content}}
+        self.env.write_catalog([task(cron='0 3 * * *')], settings=settings, elastic=elastic or self.elastic, **kw)
+
+    def names(self):
+        return [Path(r['argv'][r['argv'].index('--prompt-file') + 1]).name for r in self.env.runs()]
+
+    def test_an_elastic_run_with_an_empty_answer_is_no_result_and_backs_off(self):
+        self.catalog()
+        self.env.cfg({'pick': GO, 'result_text': ''})
+        t = self.at(10, 0)
+        self.env.tick(t)
+        self.env.finish(0)
+        self.env.tick(t + 120)
+        el = self.env.state()['elastic']
+        self.assertEqual((el['last']['outcome'], el['bad']), ('no-result', 1))
+        self.assertGreaterEqual(el['next_try'], t + 120 + 300)
+
+    def test_an_elastic_run_needs_text_but_no_verdict_line(self):
+        self.catalog()
+        self.env.cfg({'pick': GO, 'result_text': '1. blocking: x\n'})
+        t = self.at(10, 0)
+        self.env.tick(t)
+        self.env.finish(0)
+        self.env.tick(t + 120)
+        self.assertEqual(self.env.state()['elastic']['last']['outcome'], 'ok')
+
+    def test_it_rotates_through_the_prompts_and_wraps(self):
+        self.catalog()
+        self.env.cfg({'pick': GO})
+        t = self.at(10, 0)
+        self.env.tick(t)
+        self.assertEqual(len(self.env.runs()), 1)
+        self.env.finish(0)
+        self.env.tick(t + 120)  # harvests, then the next prompt
+        self.env.tick(t + 240)
+        self.env.tick(t + 360)
+        stems = [n.split('-', 1)[1].split('-')[0] for n in self.names()]
+        self.assertEqual(stems[:4], ['a', 'b', 'a', 'b'])
+
+    def test_the_pick_and_run_calls_carry_content_and_the_scheduled_mark(self):
+        self.catalog(content='internal')
+        self.env.cfg({'pick': GO})
+        self.env.tick(self.at(10, 0))
+        picks, runs = self.env.calls('pick'), self.env.runs()
+        self.assertEqual(len(picks), 1)
+        self.assertEqual(picks[0]['argv'], ['pick', '--kind', 'review', '--content', 'internal', '--json'])
+        self.assertEqual(runs[0]['argv'][:6], ['run', '--kind', 'review', '--content', 'internal', '--prompt-file'])
+        for call in picks + runs:
+            self.assertEqual(call['env']['DELEGATE_SCHEDULED'], '1')
+
+    def test_a_skip_backs_off_5_10_20_30_and_stays_at_30(self):
+        self.catalog()
+        self.env.cfg({'pick': {'action': 'skip', 'reason': 'nothing spare'}})
+        t = self.at(10, 0)
+        seen = []
+        for _ in range(7):
+            self.env.tick(t)
+            seen.append(self.env.state()['elastic']['next_try'] - int(t))
+            t = self.env.state()['elastic']['next_try']
+        self.assertEqual(seen, [300, 600, 1200, 1800, 1800, 1800, 1800])
+        self.assertEqual(len(self.env.runs()), 0)
+
+    def test_an_empty_target_list_is_a_skip(self):
+        self.catalog()
+        self.env.cfg({'pick': {'targets': []}})
+        self.env.tick(self.at(10, 0))
+        self.assertEqual(self.env.runs(), [])
+        self.assertEqual(self.env.state()['elastic']['skips'], 1)
+        self.env.cfg({'pick': {'action': 'run', 'targets': []}})
+        self.env.tick(self.at(10, 6))
+        self.assertEqual(self.env.runs(), [])
+
+    def test_inside_the_backoff_pick_is_not_called(self):
+        self.catalog()
+        self.env.cfg({'pick': {'action': 'skip'}})
+        self.env.tick(self.at(10, 0))
+        self.env.tick(self.at(10, 3))
+        self.assertEqual(len(self.env.calls('pick')), 1)
+
+    def test_a_started_run_resets_the_backoff_and_waits_out_the_cooldown(self):
+        self.catalog()
+        self.env.cfg({'pick': {'action': 'skip'}})
+        self.env.tick(self.at(10, 0))
+        self.env.cfg({'pick': GO})
+        self.env.finish(0)
+        self.env.tick(self.at(10, 5))
+        self.assertEqual(len(self.env.runs()), 1)
+        self.assertEqual(self.env.state()['elastic']['skips'], 0)
+        self.env.tick(self.at(10, 5) + 30)  # inside the 60 s cooldown (the first run also finished)
+        self.assertEqual(len(self.env.runs()), 1)
+        self.env.tick(self.at(10, 5) + 61)
+        self.assertEqual(len(self.env.runs()), 2)
+
+    def test_workers_cap_and_the_last_slot_stay_free(self):
+        self.catalog(workers=1, max_runs=3)
+        self.env.cfg({'pick': GO})
+        self.env.tick(self.at(10, 0))
+        self.env.tick(self.at(10, 3))
+        self.assertEqual(len(self.env.runs()), 1)  # one worker: the second does not start
+        self.assertEqual(len(self.env.calls('pick')), 1)  # nor is pick even asked
+        env2 = Env()
+        self.addCleanup(env2.close)
+        env2.write_catalog([task(cron='0 3 * * *')], settings={'max_runs': 3, 'catchup_hours': 2, 'elastic': {
+            'enabled': True, 'workers': 2, 'prompts': 'elastic'}}, elastic=self.elastic)
+        env2.cfg({'pick': GO})
+        for minutes in (0, 3, 6, 9):
+            env2.tick(self.at(10, 0) + minutes * 60)
+        self.assertEqual(len(env2.runs()), 2)  # two workers, the third slot (max_runs 3) stays free
+        env3 = Env()
+        self.addCleanup(env3.close)
+        env3.write_catalog([task(cron='0 3 * * *')], settings={'max_runs': 2, 'catchup_hours': 2, 'elastic': {
+            'enabled': True, 'workers': 2, 'prompts': 'elastic'}}, elastic=self.elastic)
+        env3.cfg({'pick': GO})
+        for minutes in (0, 3, 6, 9):
+            env3.tick(self.at(10, 0) + minutes * 60)
+        self.assertEqual(len(env3.runs()), 1)  # max_runs 2: elastic takes one, never the last
+
+    def test_a_clock_task_still_gets_the_last_slot_while_elastic_runs(self):
+        self.env.write_catalog([task(cron='30 6 * * *')], settings={'max_runs': 2, 'catchup_hours': 2, 'elastic': {
+            'enabled': True, 'workers': 1, 'prompts': 'elastic'}}, elastic=self.elastic)
+        self.env.cfg({'pick': GO})
+        self.env.tick(self.at(6, 0))
+        self.assertEqual(len(self.env.runs()), 1)  # elastic
+        self.env.tick(self.at(6, 30))
+        ids = [r['id'] for r in self.env.state()['running']]
+        self.assertEqual(sorted(i.split('-')[0] for i in ids), ['elastic', 't1'])
+
+    def test_a_delegate_without_pick_turns_elastic_off_with_one_warning(self):
+        self.catalog()
+        self.env.cfg({'has_pick': False})
+        self.env.tick(self.at(10, 0))
+        self.env.tick(self.at(10, 10))
+        self.env.tick(self.at(11, 0))
+        self.assertEqual(len(self.env.calls('pick')), 1)
+        self.assertEqual(self.env.log().count('elastic OFF'), 1)
+        self.assertTrue(self.env.state()['elastic']['off'])
+
+    def test_exit_4_on_an_elastic_run_turns_elastic_off_and_exit_3_is_only_a_skip(self):
+        self.catalog()
+        self.env.cfg({'pick': GO, 'run_codes': [3]})
+        self.env.tick(self.at(10, 0))
+        self.assertFalse(self.env.state()['elastic'].get('off'))
+        self.assertEqual(self.env.state()['elastic']['skips'], 1)
+        self.env.cfg({'run_codes': [4]})
+        self.env.tick(self.at(10, 6))
+        self.assertTrue(self.env.state()['elastic']['off'])
+        self.assertIn('elastic STOPPED', self.env.log())
+        self.env.tick(self.at(12, 0))
+        self.assertEqual(len(self.env.runs()), 2)
+
+    def test_a_failed_elastic_start_retries_the_same_prompt(self):
+        self.catalog()
+        self.env.cfg({'pick': GO, 'run_codes': [1]})
+        self.env.tick(self.at(10, 0))
+        self.env.tick(self.at(10, 6))
+        self.assertEqual(self.names()[0].split('-', 1)[1].split('-')[0], self.names()[1].split('-', 1)[1].split('-')[0])
+
+    def test_off_when_disabled_or_paused(self):
+        self.catalog(enabled=False)
+        self.env.cfg({'pick': GO})
+        self.env.tick(self.at(10, 0))
+        self.assertEqual(self.env.calls('pick'), [])
+        self.catalog(enabled=True)
+        self.env.cli('pause', '--elastic')
+        self.env.tick(self.at(10, 10))
+        self.assertEqual(self.env.calls('pick'), [])
+        self.assertTrue(self.env.state()['paused_elastic'])
+        self.assertFalse(self.env.state().get('paused'))
+        self.env.cli('resume', '--elastic')
+        self.env.tick(self.at(10, 11))
+        self.assertEqual(len(self.env.runs()), 1)
+
+    def test_an_elastic_prompt_whose_hash_does_not_match_is_never_run(self):
+        self.catalog()
+        (self.env.root / 'prompts' / 'elastic' / 'b.txt').write_text('swapped\n')
+        self.env.cfg({'pick': GO})
+        self.env.tick(self.at(10, 0))  # the catalog as a whole is untrusted
+        self.assertEqual(self.env.runs(), [])
+        report = self.env.dc.validate(self.env.dc.load_catalog(self.env.settings), self.env.settings)
+        self.assertTrue(any('b.txt changed' in e for e in report.errors))
+
+    def test_results_go_under_the_elastic_folder_pruned_to_sixty(self):
+        self.catalog()
+        folder = self.env.root / 'results' / 'elastic'
+        folder.mkdir(parents=True, mode=0o700)
+        for i in range(62):
+            (folder / ('20260101T0000%02dZ-%d' % (i % 60, i))).mkdir()
+        self.env.cfg({'pick': GO})
+        self.env.tick(self.at(10, 0))
+        self.env.finish(0)
+        self.env.tick(self.at(10, 2))
+        self.assertEqual(len(list(folder.iterdir())), 60)
+        self.assertFalse((self.env.root / 'results' / 'elastic-a').exists())
+
+    def test_plan_shows_the_next_prompt_in_the_rotation(self):
+        self.catalog()
+        code, out, err = self.env.cli('plan')
+        self.assertEqual(code, 0, err)
+        self.assertIn('next in rotation: a.txt', out)
+        self.assertIn('2 prompt(s)', out)
+
+
+# ---- the invariant -------------------------------------------------------------------------------------------------------
+
+class NoLlmTests(Base):
+    def test_with_the_anchor_account_blocked_every_due_task_still_runs_through_delegate(self):
+        tasks = [task('a'), task('b', content='internal', kind='audit'), task('c', kind='lookup')]
+        self.env.write_catalog(tasks, settings={'max_runs': 3, 'catchup_hours': 2})
+        self.env.cfg({'accounts': {'claude:personal': 'blocked', 'agy:personal': 'ok', 'claude:work': 'ok'}})
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(6, 30))
+        runs = self.env.runs()
+        self.assertEqual(len(runs), 3)
+        self.assertEqual(len(self.env.state()['running']), 3)
+        for call in self.env.calls():
+            self.assertNotIn('--target', call['argv'])
+            self.assertNotIn('--diverse', call['argv'])
+            self.assertNotIn('--group', call['argv'])
+        self.assertEqual([r['argv'][r['argv'].index('--content') + 1] for r in runs], ['open', 'internal', 'open'])
+
+    def test_every_run_and_pick_call_has_content_and_the_scheduled_mark(self):
+        self.env.write_catalog([task('a', content='internal')], settings={'max_runs': 4, 'catchup_hours': 2, 'elastic': {
+            'enabled': True, 'workers': 1, 'prompts': 'elastic', 'content': 'open'}}, elastic={'x.txt': 'X.\n'})
+        self.env.cfg({'pick': GO})
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(6, 30))
+        self.env.finish(0)
+        self.env.tick(self.at(6, 40))
+        calls = self.env.calls()
+        self.assertTrue(any(c['argv'][0] == 'run' for c in calls))
+        self.assertTrue(any(c['argv'][0] == 'pick' for c in calls))
+        self.assertTrue(any(c['argv'][0] == 'status' for c in calls))
+        for call in calls:
+            self.assertEqual(call['env']['DELEGATE_SCHEDULED'], '1', call['argv'])
+            if call['argv'][0] in ('run', 'pick'):
+                self.assertIn('--content', call['argv'])
+                self.assertIn(call['argv'][call['argv'].index('--content') + 1], ('open', 'internal'))
+
+    def test_all_accounts_blocked_waits_and_runs_when_one_opens(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        self.env.cfg({'accounts': {'claude:personal': 'blocked', 'agy:personal': 'blocked', 'claude:work': 'blocked'}})
+        self.env.tick(self.at(6, 30))
+        self.assertEqual(self.env.state()['running'], [])
+        self.env.cfg({'accounts': {'claude:personal': 'blocked', 'agy:personal': 'ok'}})
+        self.env.tick(self.at(6, 31))
+        self.assertEqual(len(self.env.state()['running']), 1)
+
+    def test_the_fake_refuses_a_named_target_so_the_test_would_notice(self):
+        code = subprocess.run([str(self.env.fake / 'delegate'), 'run', '--kind', 'review', '--target', 'claude:personal'],
+                              capture_output=True).returncode
+        self.assertEqual(code, 4)
+
+    def test_the_source_names_no_account_agent_or_publishing_tool(self):
+        text = SOURCE
+        for pattern in (r'claude', r'agent-start', r'agent_start', r'agent-swarm', r'agent_swarm', r'git push', r'\bgh\b',
+                        r'--target', r'--diverse', r'--write', r'--in-place', r'--group', r'anthropic', r'openai', r'codex',
+                        r'\bagy\b', r'urllib', r'socket', r'requests', r'http\.client', r'\bos\.system\b', r'shell=True'):
+            self.assertIsNone(re.search(pattern, text, re.I), pattern)
+        programs = set(re.findall(r"\[\s*'(ssh-keygen)'|\[exe\]", text))
+        self.assertTrue(programs)
+        self.assertEqual(len(re.findall(r'subprocess\.run\(', text)), 3)  # delegate, ssh-keygen verify, ssh-keygen sign
+        self.assertNotIn('vault', text.lower())
+
+    def test_it_reads_no_credential_folders(self):
+        for word in ('.ssh', '.gnupg', '.aws', 'vault-pass', '.config/gh', 'keyring'):
+            self.assertNotIn(word, SOURCE)
+
+
+# ---- the catalog rules ---------------------------------------------------------------------------------------------------
+
+class CatalogTests(Base):
+    def errors(self, tasks=None, **kw):
+        self.env.write_catalog(tasks, sign=False, **kw)
+        return self.env.dc.validate(self.env.dc.load_catalog(self.env.settings, signature=False), self.env.settings).errors
+
+    def patch(self, fn):
+        data = yaml.safe_load(self.env.catalog_text())
+        fn(data)
+        (self.env.root / 'catalog.yml').write_text(yaml.safe_dump(data, sort_keys=False))
+        cat = self.env.dc.load_catalog(self.env.settings, signature=False)
+        return self.env.dc.validate(cat, self.env.settings).errors
+
+    def test_a_good_catalog_is_valid(self):
+        self.assertEqual(self.errors(), [])
+        code, out, err = self.env.cli('validate')
+        self.assertEqual(code, 0, out)
+        self.assertIn('ok: 1 task', out)
+
+    def test_unknown_keys_are_errors_at_every_level(self):
+        self.env.write_catalog(sign=False)
+        for where, mutate in (('top', lambda d: d.update(extra=1)), ('settings', lambda d: d['settings'].update(x=1)),
+                              ('elastic', lambda d: d['settings'].update(elastic={'enabled': False, 'x': 1})),
+                              ('task', lambda d: d['tasks'][0].update(target='claude:personal'))):
+            self.env.write_catalog(sign=False)
+            errors = self.patch(mutate)
+            self.assertTrue(any('unknown key' in e for e in errors), (where, errors))
+
+    def test_content_is_required_and_personal_is_refused(self):
+        self.env.write_catalog(sign=False)
+        self.assertTrue(any('content is required' in e for e in self.patch(lambda d: d['tasks'][0].pop('content'))))
+        self.env.write_catalog(sign=False)
+        self.assertTrue(any('personal is refused' in e for e in self.patch(lambda d: d['tasks'][0].update(content='personal'))))
+        self.env.write_catalog(sign=False)
+        self.assertTrue(any('content must' in e for e in self.patch(lambda d: d['tasks'][0].update(content='secret'))))
+        self.env.write_catalog(sign=False)
+        errors = self.patch(lambda d: d['settings'].update(elastic={'enabled': False, 'content': 'personal'}))
+        self.assertTrue(any('personal is refused' in e for e in errors))
+
+    def test_field_rules(self):
+        cases = {
+            'id': lambda t: t.update(id='Bad_Id'), 'long id': lambda t: t.update(id='a' * 41), 'kind': lambda t: t.update(kind='deep'),
+            'cron': lambda t: t.update(cron='mon * * * *'), 'sha': lambda t: t.update(sha256='abc'),
+            'upper sha': lambda t: t.update(sha256='A' * 64), 'timeout low': lambda t: t.update(timeout_min=4),
+            'timeout high': lambda t: t.update(timeout_min=61), 'timeout bool': lambda t: t.update(timeout_min=True),
+            'prompt dotdot': lambda t: t.update(prompt='prompts/../catalog.yml'),
+            'prompt absolute': lambda t: t.update(prompt='/etc/passwd'),
+            'prompt outside': lambda t: t.update(prompt='other/x.txt'), 'prompt dot': lambda t: t.update(prompt='prompts/./x'),
+            'prompt trailing': lambda t: t.update(prompt='prompts/x/'),
+        }
+        for name, fn in cases.items():
+            self.env.write_catalog(sign=False)
+            errors = self.patch(lambda d: fn(d['tasks'][0]))
+            self.assertTrue(errors, name)
+
+    def test_top_level_rules(self):
+        self.env.write_catalog(sign=False)
+        self.assertTrue(self.patch(lambda d: d.update(version=2)))
+        self.env.write_catalog(sign=False)
+        self.assertTrue(self.patch(lambda d: d['settings'].update(max_runs=5)))
+        self.env.write_catalog(sign=False)
+        self.assertTrue(self.patch(lambda d: d['settings'].update(max_runs=0)))
+        self.env.write_catalog(sign=False)
+        self.assertTrue(self.patch(lambda d: d['settings'].update(catchup_hours=25)))
+        self.env.write_catalog(sign=False)
+        self.assertTrue(self.patch(lambda d: d['settings'].update(elastic={'enabled': True, 'workers': 3})))
+        self.env.write_catalog(sign=False)
+        self.assertTrue(self.patch(lambda d: d.update(tasks=[dict(t) for t in d['tasks']] + [dict(t) for t in d['tasks']])))  # duplicate id
+        self.env.write_catalog(sign=False)
+        self.assertTrue(any('at most 60' in e for e in self.patch(
+            lambda d: d.update(tasks=[dict(d['tasks'][0], id='t%d' % i) for i in range(61)]))))
+        self.env.write_catalog(sign=False)
+        self.assertTrue(self.patch(lambda d: d.update(tasks='x')))
+
+    def test_sixty_tasks_are_fine(self):
+        tasks = [task('t%d' % i) for i in range(60)]
+        self.assertEqual(self.errors(tasks), [])
+
+    def test_yaml_hazards_are_refused(self):
+        for text in ('version: 1\ntasks: &a []\n', 'version: 1\nx: *a\n', 'version: 1\nversion: 1\n', '%YAML 1.1\n---\nversion: 1\n',
+                     'version: 1\ntasks: !!python/object:os.system x\n', '---\nversion: 1\n---\nversion: 1\n', '- a\n',
+                     'version: 1\n<<: {a: 1}\n', 'version: 1\n' + 'x: ' + '[' * 40 + ']' * 40 + '\n', '\xff\xfe'):
+            self.env.write_catalog(sign=False)
+            raw = text.encode('latin-1') if text == '\xff\xfe' else text.encode()
+            (self.env.root / 'catalog.yml').write_bytes(raw)
+            with self.assertRaises(self.env.dc.CronError, msg=text):
+                self.env.dc.load_catalog(self.env.settings, signature=False)
+
+    def test_prompt_file_rules(self):
+        self.env.write_catalog(sign=False)
+        path = self.env.root / 'prompts' / 't1.txt'
+
+        def errs():
+            return self.env.dc.validate(self.env.dc.load_catalog(self.env.settings, signature=False), self.env.settings).errors
+
+        self.assertEqual(errs(), [])
+        os.chmod(path, 0o666)
+        self.assertTrue(any('writable by group or others' in e for e in errs()))
+        os.chmod(path, 0o620)
+        self.assertTrue(any('writable by group or others' in e for e in errs()))
+        os.chmod(path, 0o644)
+        self.assertEqual(errs(), [])
+        path.unlink()
+        self.assertTrue(any('t1' in e for e in errs()))
+        (self.env.root / 'elsewhere.txt').write_text('Review things for t1.\n')
+        os.symlink(str(self.env.root / 'elsewhere.txt'), str(path))
+        self.assertTrue(any('symbolic link' in e for e in errs()))
+        path.unlink()
+        path.write_text('x' * 100001)
+        self.assertTrue(any('over the 100000-byte cap' in e for e in errs()))
+        path.unlink()
+        os.mkfifo(str(path))
+        self.assertTrue(any('not a regular file' in e for e in errs()))
+        path.unlink()
+        path.mkdir()
+        self.assertTrue(errs())
+
+    def test_a_prompt_folder_that_is_a_link_is_refused(self):
+        self.env.write_catalog(sign=False)
+        real = self.env.root / 'real-prompts'
+        real.mkdir()
+        shutil.copy(self.env.root / 'prompts' / 't1.txt', real / 't1.txt')
+        shutil.rmtree(self.env.root / 'prompts')
+        os.symlink(str(real), str(self.env.root / 'prompts'))
+        report = self.env.dc.validate(self.env.dc.load_catalog(self.env.settings, signature=False), self.env.settings)
+        self.assertTrue(any('symbolic link' in e for e in report.errors))
+
+    def test_a_prompt_owned_by_another_user_is_refused(self):
+        self.env.write_catalog(sign=False)
+        real = os.geteuid
+        with mock.patch.object(self.env.dc.os, 'geteuid', lambda: real() + 1):
+            with self.assertRaises(self.env.dc.CronError):
+                self.env.dc.open_dir_nofollow(str(self.env.root))
+
+    def test_a_catalog_folder_that_is_a_link_or_writable_is_refused(self):
+        self.env.write_catalog()
+        link = self.env.home / 'link'
+        os.symlink(str(self.env.root), str(link))
+        settings = dict(self.env.settings, catalog_dir=str(link))
+        with self.assertRaises(self.env.dc.CronError):
+            self.env.dc.load_catalog(settings)
+        os.chmod(self.env.root, 0o770)
+        with self.assertRaises(self.env.dc.CronError):
+            self.env.dc.load_catalog(self.env.settings)
+        os.chmod(self.env.root, 0o700)
+        os.chmod(self.env.root.parent, 0o777)
+        with self.assertRaises(self.env.dc.CronError):
+            self.env.dc.load_catalog(self.env.settings)
+        os.chmod(self.env.root.parent, 0o755)
+
+    def test_a_symlinked_catalog_file_is_refused(self):
+        self.env.write_catalog()
+        real = self.env.root / 'real.yml'
+        shutil.copy(self.env.root / 'catalog.yml', real)
+        (self.env.root / 'catalog.yml').unlink()
+        os.symlink(str(real), str(self.env.root / 'catalog.yml'))
+        with self.assertRaises(self.env.dc.CronError):
+            self.env.dc.load_catalog(self.env.settings)
+        self.assertEqual(self.env.cli('verify')[0], 1)
+
+    def test_elastic_rules(self):
+        s = {'max_runs': 2, 'catchup_hours': 2, 'elastic': {'enabled': True, 'workers': 1, 'prompts': 'elastic'}}
+        self.env.write_catalog(settings=s, sign=False)  # enabled, no prompts
+        self.assertTrue(any('holds no *.txt prompt' in e or 'elastic' in e for e in self.env.dc.validate(
+            self.env.dc.load_catalog(self.env.settings, signature=False), self.env.settings).errors))
+        self.env.write_catalog(settings=s, elastic={'a.txt': 'A\n'}, sign=False)
+        self.assertEqual(self.env.dc.validate(self.env.dc.load_catalog(self.env.settings, signature=False),
+                                              self.env.settings).errors, [])
+        (self.env.root / 'prompts' / 'elastic' / 'extra.txt').write_text('no hash\n')
+        errors = self.env.dc.validate(self.env.dc.load_catalog(self.env.settings, signature=False), self.env.settings).errors
+        self.assertTrue(any('extra.txt has no entry in elastic_sha256' in e for e in errors))
+        (self.env.root / 'prompts' / 'elastic' / 'extra.txt').unlink()
+        (self.env.root / 'prompts' / 'elastic' / 'a.txt').write_text('changed\n')
+        errors = self.env.dc.validate(self.env.dc.load_catalog(self.env.settings, signature=False), self.env.settings).errors
+        self.assertTrue(any('a.txt changed' in e for e in errors))
+
+    def test_hashes_lists_every_prompt(self):
+        self.env.write_catalog([task('a'), task('b')], settings={'max_runs': 2, 'catchup_hours': 2}, elastic={'x.txt': 'X\n'}, sign=False)
+        code, out, err = self.env.cli('hashes')
+        self.assertEqual(code, 0, err)
+        self.assertIn('%s  prompts/a.txt' % hashlib.sha256(b'Review things for a.\n').hexdigest(), out)
+        self.assertIn('%s  prompts/elastic/x.txt' % hashlib.sha256(b'X\n').hexdigest(), out)
+
+
+# ---- signing -------------------------------------------------------------------------------------------------------------
+
+class SigningTests(Base):
+    def verify(self):
+        return self.env.cli('verify')
+
+    def test_unsigned_then_signed_then_stale_after_an_edit(self):
+        self.env.write_catalog(sign=False)
+        code, out, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn('has no catalog.yml.sig', out)
+        self.env.sign()
+        code, out, err = self.verify()
+        self.assertEqual(code, 0, out)
+        self.assertIn('ok signed catalog', out)
+        (self.env.root / 'catalog.yml').write_text(self.env.catalog_text().replace('max_runs: 2', 'max_runs: 3'))
+        code, out, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn('NOT TRUSTED', out)
+
+    def test_a_tampered_prompt_fails_verify_though_the_signature_is_intact(self):
+        self.env.write_catalog()
+        self.assertEqual(self.verify()[0], 0)
+        (self.env.root / 'prompts' / 't1.txt').write_text('now says something else\n')
+        code, out, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn('prompts/t1.txt changed', out)
+
+    def test_a_signature_by_a_key_that_is_not_pinned_fails(self):
+        other = self.env.tmp / 'other'
+        self.env.make_key(other)
+        self.env.write_catalog(sign=False)
+        self.env.sign(key=other)
+        code, out, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn('NOT TRUSTED', out)
+        self.env.pin(other, mode='a')  # now pinned too
+        self.assertEqual(self.verify()[0], 0)
+
+    def test_a_signature_in_another_namespace_fails(self):
+        self.env.write_catalog(sign=False)
+        cat = self.env.dc.load_catalog(self.env.settings, signature=False)
+        run = subprocess.run([SSH_KEYGEN, '-Y', 'sign', '-f', str(self.env.key), '-n', 'agent-swarm'],
+                             input=self.env.dc.signed_message(cat.digest), capture_output=True)
+        (self.env.root / 'catalog.yml.sig').write_bytes(run.stdout)
+        self.assertEqual(self.verify()[0], 1)
+
+    def test_sign_refuses_an_invalid_catalog_and_writes_nothing(self):
+        self.env.write_catalog(sign=False)
+        text = self.env.catalog_text().replace('content: open', 'content: personal')
+        (self.env.root / 'catalog.yml').write_text(text)
+        code, out, err = self.env.cli('sign', '--key', str(self.env.key))
+        self.assertEqual(code, 1)
+        self.assertIn('personal is refused', out)
+        self.assertFalse((self.env.root / 'catalog.yml.sig').exists())
+
+    def test_sign_refuses_a_missing_key(self):
+        self.env.write_catalog(sign=False)
+        code, out, err = self.env.cli('sign', '--key', str(self.env.tmp / 'no-key'))
+        self.assertEqual(code, 1)
+        self.assertFalse((self.env.root / 'catalog.yml.sig').exists())
+
+    def test_sign_notices_a_catalog_edited_while_the_key_waits(self):
+        self.env.write_catalog(sign=False)
+        real = subprocess.run
+
+        def edit_then_sign(*a, **k):
+            (self.env.root / 'catalog.yml').write_text(self.env.catalog_text() + '# edited during the touch\n')
+            return real(*a, **k)
+
+        with mock.patch.object(self.env.dc.subprocess, 'run', edit_then_sign):
+            code, out, err = self.env.cli('sign', '--key', str(self.env.key))
+        self.assertEqual(code, 1)
+        self.assertIn('changed while it was being signed', err)
+        self.assertFalse((self.env.root / 'catalog.yml.sig').exists())
+
+    def test_the_signature_file_is_not_world_writable_and_a_writable_one_is_refused(self):
+        self.env.write_catalog()
+        sig = self.env.root / 'catalog.yml.sig'
+        self.assertEqual(stat.S_IMODE(sig.stat().st_mode), 0o600)
+        os.chmod(sig, 0o666)
+        with self.assertRaises(self.env.dc.CronError):
+            self.env.dc.load_catalog(self.env.settings)
+
+    def test_the_signed_message_binds_the_catalog_digest(self):
+        dc = self.env.dc
+        self.assertEqual(dc.signed_message('ab' * 32), b'delegate-cron-catalog-v1 sha256:' + b'ab' * 32 + b'\n')
+
+    def test_without_the_test_widening_only_touch_keys_are_pinned(self):
+        dc = load()
+        dc._HOME['path'] = str(self.env.home)
+        self.assertEqual(dc.ALLOWED_KEY_TYPES, (SK,))
+        with self.assertRaisesRegex(dc.CronError, 'not a touch key'):
+            dc.allowed_signers_lines(str(self.env.signers))  # the software key pinned for these tests
+        for bad in ('delegate-cron namespaces="delegate-cron",no-touch-required %s AAAAC3NzaC1lZDI1NTE5AAAAIA\n' % SK,
+                    'agent-swarm namespaces="agent-swarm" %s AAAAC3NzaC1lZDI1NTE5AAAAIA\n' % SK,
+                    'delegate-cron namespaces="delegate-cron" %s notbase64\n' % SK, '# only a comment\n', ''):
+            self.env.signers.write_text(bad)
+            with self.assertRaises(dc.CronError, msg=bad):
+                dc.allowed_signers_lines(str(self.env.signers))
+        self.env.signers.write_text('delegate-cron namespaces="delegate-cron" %s AAAAC3NzaC1lZDI1NTE5AAAAIA\n' % SK)
+        self.assertEqual(len(dc.allowed_signers_lines(str(self.env.signers))), 1)
+
+    @unittest.skipIf(Ed25519PrivateKey is None, 'needs the cryptography package')
+    def test_a_security_key_signature_needs_the_touch_flag(self):
+        dc = self.env.dc
+        _, touched = sk_sign(b'm', 0x01)
+        _, untouched = sk_sign(b'm', 0x00)
+        _, foreign = sk_sign(b'm', 0x01, namespace=b'agent-swarm')
+        self.assertIsNone(dc.signature_touch_error(touched))
+        self.assertIn('no user presence', dc.signature_touch_error(untouched))
+        self.assertIn('not a delegate-cron signature', dc.signature_touch_error(foreign))
+        self.assertIn('not an SSH signature', dc.signature_touch_error(b'junk'))
+        self.assertIn('unreadable', dc.signature_touch_error(
+            b'-----BEGIN SSH SIGNATURE-----\n' + base64.b64encode(b'SSHSIG\x00\x00\x00\x01').rstrip(b'=') + b'\n-----END SSH SIGNATURE-----\n'))
+
+    def test_a_signed_catalog_is_what_tick_trusts(self):
+        self.env.write_catalog()
+        cat, why = self.env.dc.trust_error(self.env.settings)
+        self.assertIsNone(why)
+        self.assertEqual(cat.digest, hashlib.sha256(self.env.catalog_text().encode()).hexdigest())
+        os.chmod(self.env.signers, 0o666)
+        cat, why = self.env.dc.trust_error(self.env.settings)
+        self.assertIsNone(cat)
+        self.assertIn('writable by group or others', why)
+
+
+# ---- commands ------------------------------------------------------------------------------------------------------------
+
+class CommandTests(Base):
+    def test_run_starts_one_task_now_and_respects_overlap_and_the_cap(self):
+        self.env.write_catalog([task('a'), task('b'), task('c')], settings={'max_runs': 2, 'catchup_hours': 2})
+        code, out, err = self.env.cli('run', 'a')
+        self.assertEqual(code, 0, out + err)
+        self.assertIn('started', out)
+        argv = self.env.runs()[0]['argv']
+        self.assertEqual(argv[:6], ['run', '--kind', 'review', '--content', 'open', '--prompt-file'])
+        self.assertEqual(self.env.runs()[0]['env']['DELEGATE_SCHEDULED'], '1')
+        code, out, err = self.env.cli('run', 'a')
+        self.assertEqual(code, 1)
+        self.assertIn('already has a run going', err)
+        self.assertEqual(self.env.cli('run', 'b')[0], 0)
+        code, out, err = self.env.cli('run', 'c')
+        self.assertEqual(code, 1)
+        self.assertIn('max_runs 2', err)
+        code, out, err = self.env.cli('run', 'nope')
+        self.assertEqual(code, 1)
+        self.assertIn('no task nope', err)
+        self.assertEqual(len(self.env.runs()), 2)
+
+    def test_run_refuses_an_untrusted_catalog(self):
+        self.env.write_catalog(sign=False)
+        code, out, err = self.env.cli('run', 't1')
+        self.assertEqual(code, 1)
+        self.assertEqual(self.env.runs(), [])
+        self.assertIn('not trusted', err)
+
+    def test_run_reports_a_waiting_delegate(self):
+        self.env.write_catalog()
+        self.env.cfg({'accounts': {'claude:personal': 'blocked'}})
+        code, out, err = self.env.cli('run', 't1')
+        self.assertEqual(code, 1)
+        self.assertIn('waiting', out)
+
+    def test_plan_prints_the_next_fire_of_every_task(self):
+        self.env.write_catalog([task('a', cron='30 6 * * 1-5'), task('b', cron='0 5 * * 1', kind='audit')])
+        self.env.dc.NOW[0] = self.at(7, 0, (2026, 12, 18))  # a Friday
+        code, out, err = self.env.cli('plan')
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out, r'a +next 2026-12-21 06:30')
+        self.assertRegex(out, r'b +next 2026-12-21 05:00')
+        self.assertIn('elastic: off', out)
+
+    def test_plan_of_an_invalid_catalog_reports_the_errors(self):
+        self.env.write_catalog(sign=False)
+        (self.env.root / 'catalog.yml').write_text(self.env.catalog_text().replace('review', 'deep'))
+        code, out, err = self.env.cli('plan')
+        self.assertEqual(code, 1)
+        self.assertIn('kind must be one of', out)
+
+    def test_status_json_and_text(self):
+        self.start_one()
+        code, out, err = self.env.cli('status', '--json')
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data['trust'], 'ok')
+        self.assertEqual(len(data['running']), 1)
+        self.assertEqual(data['tasks']['t1']['last']['outcome'], 'started')
+        text = self.env.cli('status')[1]
+        self.assertIn('catalog: ok', text)
+        self.assertIn('running: t1', text)
+
+    def test_status_of_an_untrusted_catalog_says_why(self):
+        self.env.write_catalog(sign=False)
+        self.assertIn('has no catalog.yml.sig', self.env.cli('status')[1])
+
+    def test_pause_and_resume_are_recorded(self):
+        self.env.write_catalog()
+        self.env.cli('pause')
+        self.assertTrue(self.env.state()['paused'])
+        self.assertIn('paused: yes', self.env.cli('status')[1])
+        self.env.cli('resume')
+        self.assertFalse(self.env.state()['paused'])
+        self.assertIn('paused by hand', self.env.log())
+
+    def test_check_prints_pass_and_warn_lines(self):
+        self.env.write_catalog()
+        self.env.cfg({'pick': GO})
+        self.env.tick(self.at(6, 0))
+        self.env.dc.NOW[0] = self.at(6, 1)
+        code, out, err = self.env.cli('check')
+        self.assertEqual(code, 0)
+        for line in out.splitlines():
+            self.assertRegex(line, r'^(PASS|WARN|FAIL) ')
+        self.assertIn('PASS  catalog folder', out)
+        self.assertIn('PASS  delegate at', out)
+        self.assertIn('PASS  delegate run has --content', out)
+        self.assertIn('PASS  delegate pick available', out)
+        self.assertIn('PASS  catalog is signed, valid and its prompts match', out)
+        self.assertIn('PASS  last tick 60 s ago', out)
+
+    def test_check_warns_about_every_problem_and_still_exits_0(self):
+        self.env.write_catalog(sign=False)
+        self.env.cfg({'has_content': False, 'has_pick': False})
+        os.chmod(self.env.root, 0o750)
+        self.env.cli('pause')
+        self.env.tick(self.at(6, 0))
+        self.env.dc.NOW[0] = self.at(9, 0)
+        code, out, err = self.env.cli('check')
+        self.assertEqual(code, 0)
+        for text in ('WARN  catalog folder', 'WARN  delegate run lacks (update delegate) --content'.replace(
+                'lacks (update delegate) --content', 'lacks (update delegate)'), 'WARN  delegate pick missing', 'WARN  catalog is not trusted',
+                     'WARN  the last tick was', 'WARN  paused'):
+            self.assertIn(text, out)
+        self.assertNotIn('FAIL', out)
+
+    def test_check_without_a_catalog_folder_and_without_delegate(self):
+        shutil.rmtree(self.env.root)
+        code, out, err = self.env.cli('check')
+        self.assertEqual(code, 0)
+        self.assertIn('WARN  catalog folder', out)
+        self.env.root.mkdir(mode=0o700)
+        settings = dict(self.env.settings, delegate=str(self.env.tmp / 'missing'))
+        path = self.env.tmp / 'settings2.json'
+        path.write_text(json.dumps(settings))
+        code, out, err = run_cli(self.env.dc, ['--config', str(path), 'check'])
+        self.assertEqual(code, 0)
+        self.assertIn('WARN  delegate is not installed', out)
+
+    def test_the_script_runs_on_its_own_and_reports_usage(self):
+        run = subprocess.run([sys.executable, '-I', str(SCRIPT), '--help'], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        for word in ('validate', 'plan', 'sign', 'verify', 'tick', 'run', 'status', 'results', 'pause', 'resume', 'check'):
+            self.assertIn(word, run.stdout)
+        self.assertEqual(subprocess.run([sys.executable, '-I', str(SCRIPT)], capture_output=True).returncode, 2)
+        self.assertEqual(subprocess.run([sys.executable, '-I', str(SCRIPT), 'bogus'], capture_output=True).returncode, 2)
+        for cmd in ('tick', 'sign', 'run'):
+            sub = subprocess.run([sys.executable, '-I', str(SCRIPT), cmd, '--help'], capture_output=True, text=True)
+            self.assertEqual(sub.returncode, 0)
+
+    def test_config_is_refused_when_settings_sit_beside_the_script(self):
+        with mock.patch.object(self.env.dc.os.path, 'lexists', lambda p: True):
+            code, out, err = self.env.cli('status')
+        self.assertEqual(code, 2)
+        self.assertIn('--config is for tests', err)
+
+    def test_the_cli_in_a_subprocess_with_a_real_config(self):
+        self.env.write_catalog(sign=False)
+        run = subprocess.run([sys.executable, '-I', str(SCRIPT), '--config', str(self.env.settings_path), 'validate'],
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(stat.S_IMODE(os.stat(self.env.root / 'catalog.yml').st_mode), 0o600)
+
+    def test_settings_must_be_complete(self):
+        for bad in ('{}', '[]', 'nope', json.dumps({'catalog_dir': 'rel', 'allowed_signers': '/x', 'home': '/h'}),
+                    json.dumps({'catalog_dir': '/a', 'allowed_signers': '/x', 'home': '/h', 'delegate': 'rel'})):
+            path = self.env.tmp / 'bad.json'
+            path.write_text(bad)
+            os.chmod(path, 0o600)
+            code, out, err = run_cli(self.env.dc, ['--config', str(path), 'status'])
+            self.assertEqual(code, 1, bad)
+            self.assertIn('delegate-cron:', err)
+
+
+# ---- the example catalog and the role --------------------------------------------------------------------------------------
+
+class ExampleTests(unittest.TestCase):
+    def test_the_example_catalog_is_what_the_generator_makes_from_the_lapse_prompts(self):
+        run = subprocess.run([sys.executable, '-I', str(GENERATOR), '--stdout'], capture_output=True, text=True, cwd=str(ROOT))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout, EXAMPLE.read_text(), 'run: python3 scripts/gen-delegate-cron-example.py')
+
+    def test_the_example_catalog_validates_against_the_lapse_prompts_copied_beside_it(self):
+        tmp = Path(tempfile.mkdtemp(prefix='dc-example-'))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        os.chmod(tmp, 0o700)
+        home = tmp / 'home'
+        root = home / 'dc'
+        (root / 'prompts' / 'elastic').mkdir(parents=True, mode=0o700)
+        os.chmod(home, 0o700)
+        source = ROOT / 'roles/claude/files/lapse-prompts'
+        data = yaml.safe_load(EXAMPLE.read_text())
+        for t in data['tasks']:
+            shutil.copy(source / Path(t['prompt']).name.split('--')[-1], root / t['prompt'])
+        for p in source.glob('*.txt'):
+            shutil.copy(p, root / 'prompts' / 'elastic' / p.name)
+        shutil.copy(EXAMPLE, root / 'catalog.yml')
+        for p in root.rglob('*'):
+            os.chmod(p, 0o700 if p.is_dir() else 0o600)
+        dc = load()
+        dc._HOME['path'] = str(home)
+        settings = {'catalog_dir': str(root), 'allowed_signers': str(tmp / 'x'), 'home': str(home)}
+        report = dc.validate(dc.load_catalog(settings, signature=False), settings)
+        self.assertEqual(report.errors, [])
+        self.assertEqual(len(data['tasks']), 6)
+        self.assertEqual([t['id'] for t in data['tasks']], ['merges-laptop-setup', 'merges-claude-skills', 'security-claims',
+                                                            'vault-scripts', 'macos-branches', 'agent-launchers'])
+        self.assertTrue(all(t['content'] == 'open' for t in data['tasks']))
+        self.assertEqual(data['settings']['max_runs'], 2)
+        self.assertEqual(data['settings']['catchup_hours'], 2)
+        self.assertTrue(data['settings']['elastic']['enabled'])
+
+
+VARS_FILES = ['default.config.yml', 'group_vars/all/vars.yml', 'roles/dotfiles/defaults/main.yml',
+              'roles/claude/defaults/main.yml']
+SK_KEY = base64.b64encode(b''.join(struct.pack('>I', len(part)) + part for part in (
+    SK.encode(), bytes(range(32)), b'ssh:'))).decode()
+
+
+def play(out, tasks, vars_=None):
+    book = [{'hosts': 'localhost', 'gather_facts': True, 'gather_subset': ['min'],
+             'vars_files': [str(ROOT / p) for p in VARS_FILES], 'vars': vars_ or {}, 'tasks': tasks}]
+    path = Path(out) / ('play-%d.yml' % time.monotonic_ns())
+    path.write_text(yaml.safe_dump(book))
+    return subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(path)], cwd=str(ROOT),
+                          env=dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh'),
+                                   ANSIBLE_ROLES_PATH=str(ROOT / 'roles')),
+                          capture_output=True, text=True, timeout=300)
+
+
+class RoleTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.out = Path(tempfile.mkdtemp(prefix='dc-role-')).resolve()
+        cls.tasks = yaml.safe_load(TASKS.read_text())
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.out, ignore_errors=True)
+
+    def render(self, name, vars_=None):
+        dest = self.out / name
+        result = play(self.out, [{'ansible.builtin.template': {
+            'src': str(ROOT / 'roles/claude/templates' / name), 'dest': str(dest), 'mode': '0644'}}], vars_)
+        self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
+        return dest.read_text()
+
+    def test_the_chunk_is_wired_into_the_role_and_is_off_by_default(self):
+        main = yaml.safe_load((ROOT / 'roles/claude/tasks/main.yml').read_text())
+        hits = [t for t in main if isinstance(t.get('ansible.builtin.include_tasks'), dict)
+                and t['ansible.builtin.include_tasks'].get('file') == 'delegate_cron.yml']
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]['tags'], ['delegate_cron'])
+        self.assertEqual(hits[0]['ansible.builtin.include_tasks']['apply']['tags'], ['delegate_cron'])
+        defaults = yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())
+        self.assertIs(defaults['delegate_cron_enabled'], False)
+        self.assertIn('delegate_cron_enabled', (ROOT / 'default.config.yml').read_text())
+
+    def test_every_template_and_file_the_tasks_name_exists(self):
+        text = TASKS.read_text()
+        for name in ('delegate-cron.j2', 'delegate-cron.service', 'delegate-cron.timer', 'delegate-cron.plist.j2'):
+            self.assertIn(name, text)
+        for rel in ('templates/delegate-cron.j2', 'templates/delegate-cron.service.j2', 'templates/delegate-cron.timer.j2',
+                    'templates/delegate-cron.plist.j2', 'files/delegate-cron.py',
+                    'files/delegate-cron-example/catalog.yml.example', 'files/lapse-prompts'):
+            self.assertTrue((ROOT / 'roles/claude' / rel).exists(), rel)
+
+    def test_the_unit_files_tick_every_minute(self):
+        timer = self.render('delegate-cron.timer.j2')
+        service = self.render('delegate-cron.service.j2')
+        self.assertIn('OnUnitActiveSec=60', timer)
+        self.assertIn('OnActiveSec=30s', timer)
+        self.assertIn('Persistent=true', timer)
+        self.assertIn('WantedBy=timers.target', timer)
+        self.assertIn('Type=oneshot', service)
+        self.assertIn('ExecStart=%h/.local/bin/delegate-cron tick', service)
+        self.assertIn('TimeoutStartSec=600', service)
+        self.assertNotRegex(timer + service, r'(?i)claude|agent-start|vault')
+
+    def test_the_launch_agent_ticks_every_minute(self):
+        import plistlib
+        result = play(self.out, [{'ansible.builtin.template': {
+            'src': str(ROOT / 'roles/claude/templates/delegate-cron.plist.j2'), 'dest': str(self.out / 'x.plist'), 'mode': '0644'}}])
+        self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
+        plist = plistlib.loads((self.out / 'x.plist').read_bytes())
+        self.assertEqual(plist['Label'], 'com.laptop-setup.delegate-cron')
+        self.assertEqual(plist['StartInterval'], 60)
+        self.assertEqual(plist['ProgramArguments'][1:], ['tick'])
+        self.assertTrue(plist['ProgramArguments'][0].endswith('/.local/bin/delegate-cron'))
+        self.assertNotIn('RunAtLoad', plist)
+
+    def test_the_wrapper_renders_and_passes_shellcheck(self):
+        text = self.render('delegate-cron.j2')
+        self.assertIn('exec "$PY" -I "$LIBEXEC/delegate-cron.py" "$@"', text)
+        self.assertIn('/.local/libexec/delegate-cron', text)
+        self.assertNotIn('--config', text)
+        if shutil.which('shellcheck'):
+            check = subprocess.run(['shellcheck', '-s', 'bash', str(self.out / 'delegate-cron.j2')], capture_output=True, text=True)
+            self.assertEqual(check.returncode, 0, check.stdout)
+
+    GOOD = {'delegate_cron_enabled': True, 'delegate_cron_dir': '~/.config/laptop-setup/delegate-cron',
+            'agent_swarm_allowed_signers': ['%s %s owner@example' % (SK, SK_KEY)]}
+    BAD = [
+        ('enabled', {'delegate_cron_enabled': 'maybe'}),
+        ('dir relative', {'delegate_cron_dir': 'cron'}),
+        ('dir dotdot', {'delegate_cron_dir': '~/a/../b'}),
+        ('dir double slash', {'delegate_cron_dir': '/a//b'}),
+        ('dir space', {'delegate_cron_dir': '~/a b'}),
+        ('signer software key', {'agent_swarm_allowed_signers': ['ssh-ed25519 %s' % SK_KEY]}),
+        ('signer option', {'agent_swarm_allowed_signers': ['no-touch-required %s %s' % (SK, SK_KEY)]}),
+        ('signer newline', {'agent_swarm_allowed_signers': ['%s %s a\nx' % (SK, SK_KEY)]}),
+        ('signers string', {'agent_swarm_allowed_signers': '%s %s' % (SK, SK_KEY)}),
+    ]
+
+    def test_the_guards_refuse_each_bad_setting(self):
+        book = []
+        cases = [('good', {}, True)] + [(name, change, False) for name, change in self.BAD]
+        for i, (name, change, passes) in enumerate(cases):
+            values = dict(self.GOOD, **change)
+            book.append({'name': name, 'block': [
+                dict(self.tasks[0], vars=values), dict(self.tasks[1], vars=dict(values, **self.tasks[1].get('vars', {}))),
+                {'ansible.builtin.copy': {'content': 'x', 'mode': '0600', 'dest': str(self.out / ('passed-%d' % i))}}],
+                'rescue': [{'ansible.builtin.meta': 'clear_host_errors'}]})
+        result = play(self.out, book)
+        self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-3000:])
+        for i, (name, _change, passes) in enumerate(cases):
+            with self.subTest(case=name):
+                self.assertEqual((self.out / ('passed-%d' % i)).exists(), passes)
+
+    def test_the_tasks_write_the_signers_with_the_delegate_cron_principal_and_namespace(self):
+        text = TASKS.read_text()
+        self.assertIn('delegate-cron namespaces="delegate-cron" {{ key }}', text)
+        self.assertNotIn('agent-swarm namespaces', text)
+        settings = [t for t in self.walk(self.tasks) if t.get('name') == "Write delegate-cron's settings"][0]
+        self.assertEqual(sorted(settings['vars']['_cron_settings']), ['allowed_signers', 'catalog_dir', 'delegate', 'home'])
+        self.assertIn('.local/bin/delegate"', settings['vars']['_cron_settings']['delegate'] + '"')
+
+    def walk(self, tasks):
+        for task in tasks:
+            yield task
+            for inner in task.get('block', []):
+                yield inner
+
+    def test_nothing_in_the_chunk_needs_root_or_a_touch(self):
+        text = TASKS.read_text()
+        self.assertNotRegex(text, r'become:|sudo:|ssh-keygen|gh_review|vault_')
+
+    def test_the_example_files_are_deployed_and_the_catalog_folder_survives_removal(self):
+        text = TASKS.read_text()
+        self.assertIn('delegate-cron-example/catalog.yml.example', text)
+        self.assertIn('lapse-prompts/', text)
+        tail = text.split('- name: Remove delegate-cron when it is off', 1)[1]
+        self.assertIn('_cron_libexec', tail)
+        self.assertNotIn('_cron_catalog', tail)  # the owner's catalog, state and results are never deleted
+
+    def test_the_burner_is_not_installed_while_delegate_cron_is_on(self):
+        burner = yaml.safe_load((ROOT / 'roles/claude/tasks/delegate_lapse_burner.yml').read_text())
+        self.assertIn('not (delegate_cron_enabled | bool)', [t.get('when') for t in burner][1])
+        self.assertTrue(any(t.get('vars', {}).get('_launchd_enabled') is False and 'delegate_cron_enabled' in t.get('when', '')
+                            for t in burner))
+
+
+if __name__ == '__main__':
+    unittest.main()

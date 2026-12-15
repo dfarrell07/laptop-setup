@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Generate roles/claude/files/delegate-cron-example/catalog.yml.example from roles/claude/files/lapse-prompts.
+
+The example catalog pins each prompt's sha256 (the signed catalog is what makes a prompt trusted), so it is generated, not
+typed: edit TASKS or the prompts, run this script, commit both. test-delegate-cron.py fails when the committed example differs.
+
+    python3 scripts/gen-delegate-cron-example.py            # write the example file
+    python3 scripts/gen-delegate-cron-example.py --stdout   # print it
+"""
+import argparse
+import hashlib
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+PROMPTS = ROOT / 'roles/claude/files/lapse-prompts'
+OUT = ROOT / 'roles/claude/files/delegate-cron-example/catalog.yml.example'
+
+# (id, cron, prompt file in lapse-prompts, what it checks)
+TASKS = (
+    ('merges-laptop-setup', '30 6 * * 1-5', '01-laptop-setup-recent-merges.txt', 'Weekday mornings: review the last merges.'),
+    ('merges-claude-skills', '45 6 * * 1-5', '02-claude-skills-recent-merges.txt', 'Weekday mornings, after the one above.'),
+    ('security-claims', '0 5 * * 1', '18-laptop-setup-security-claims.txt', 'Mondays: check the security claims in the docs.'),
+    ('vault-scripts', '0 5 * * 3', '17-laptop-setup-vault-scripts.txt', 'Wednesdays: audit the vault scripts.'),
+    ('macos-branches', '0 5 * * 1', '22-laptop-setup-macos-branches.txt', 'Mondays: the macOS-only branches.'),
+    ('agent-launchers', '0 5 * * 4', '25-laptop-setup-agent-start-manager.txt', 'Thursdays: the agent launchers.'),
+)
+
+HEADER = """\
+# delegate-cron catalog (docs/delegate-cron.md). Copy this file as catalog.yml, with the prompts folder, into the catalog
+# folder (delegate_cron_dir), edit it, then: delegate-cron validate, delegate-cron plan, delegate-cron sign --key KEYFILE
+# (one touch). The signature covers this file; each prompt is pinned by its sha256 below, so a changed prompt runs nothing
+# until the catalog is signed again (delegate-cron hashes prints the new values).
+# Every run is read-only and goes through `delegate run`, which picks the account. `content` says what the prompt may touch:
+# open (public work) or internal (non-public work data: only work accounts); personal is refused.
+# `expect` says what a finished run's answer must look like: verdict (the default: the first line starts with VERDICT:) or any
+# (some text; these shipped prompts answer with a findings list). An answer that fails it is recorded no-result, never ok.
+version: 1
+settings:
+  max_runs: 2        # at most this many runs going at once (1 to 4)
+  catchup_hours: 2   # a run due while the machine slept still starts if it is at most this late (1 to 24)
+  elastic:           # filler: while an account has quota to spare, run the prompts in prompts/elastic in turn
+    enabled: true
+    workers: 1       # 1 or 2; never takes the last free slot
+    prompts: elastic
+    content: open
+tasks:
+"""
+
+
+def digest(name):
+    return hashlib.sha256((PROMPTS / name).read_bytes()).hexdigest()
+
+
+def render():
+    lines = [HEADER.rstrip('\n')]
+    for task_id, cron, name, note in TASKS:
+        lines += [
+            '  # %s' % note,
+            '  - id: %s' % task_id,
+            '    cron: "%s"' % cron,
+            '    prompt: prompts/%s' % name,
+            '    sha256: %s' % digest(name),
+            '    kind: review',
+            '    content: open',
+            '    expect: any',
+        ]
+    lines += ['', '# The elastic prompts (prompts/elastic/*.txt), pinned the same way.', 'elastic_sha256:']
+    for path in sorted(PROMPTS.glob('*.txt')):
+        lines.append('  %s: %s' % (path.name, digest(path.name)))
+    return '\n'.join(lines) + '\n'
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    parser.add_argument('--stdout', action='store_true', help='print the example instead of writing it')
+    args = parser.parse_args(argv)
+    text = render()
+    if args.stdout:
+        sys.stdout.write(text)
+    else:
+        OUT.parent.mkdir(parents=True, exist_ok=True)
+        OUT.write_text(text)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
