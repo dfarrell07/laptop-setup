@@ -67,8 +67,10 @@ exit 1  # rpm -q: nothing else installed, no gpg-pubkey imported
 echo "cmp: command not found" >&2
 exit 127
 """,
+    # TEST_REPOQUERY: "name repo" lines for installed packages; TEST_REPOQUERY_RC: a failing query
     'dnf': """#!/bin/sh
 [ "$1 $2" = "versionlock list" ] && printf '%s\\n' "${TEST_VERSIONLOCK:-}"
+[ "$1" = repoquery ] && printf '%s\\n' "${TEST_REPOQUERY:-}" && exit "${TEST_REPOQUERY_RC:-0}"
 exit 0
 """,
     # TEST_GPG_HIDE_SECRET models a gpg that does not report secret packets, to exercise the gpg/rpm cross-check
@@ -614,6 +616,51 @@ class AcliTests(Harness):
         removed = {repo['name'] for repo in self.calls('ansible.builtin.yum_repository') if repo.get('state') == 'absent'}
         self.assertNotIn('fedora', removed)
         self.assertIn('tailscale-stable', removed)
+
+    RELEASES = {'rpmfusion-free-release': [{'version': '43'}], 'rpmfusion-nonfree-release': [{'version': '43'}]}
+    RELEASE_LINES = ('rpmfusion-free-release rpmfusion-free-updates\nrpmfusion-nonfree-release @commandline\n'
+                     'rpmfusion-free-appstream-data rpmfusion-free\nbash updates')
+
+    def rpmfusion(self, repoquery='', packages=None, defaults=None, rc=0):
+        """Run the role with both RPM Fusion toggles off; return the release packages dnf was asked to remove."""
+        result = self.play('repos_dnf', tasks_named(REPOS_DNF / 'tasks/main.yml'),
+                           dict(self.REPOS_OFF, _test_packages=packages or self.RELEASES, **(defaults or {})), config={},
+                           env={'TEST_REPOQUERY': self.RELEASE_LINES + '\n' + repoquery, 'TEST_REPOQUERY_RC': str(rc)})
+        self.assertEqual(result.returncode, 0, result.output)
+        self.output = result.output
+        return [name for call in self.calls('ansible.builtin.dnf') if call.get('state') == 'absent'
+                for name in call['name']]
+
+    def test_rpmfusion_release_packages_removed_when_their_toggles_are_off(self):
+        self.assertEqual(self.rpmfusion(), ['rpmfusion-nonfree-release', 'rpmfusion-free-release'])  # nonfree first
+
+    def test_rpmfusion_release_kept_while_a_package_from_its_repos_is_installed(self):
+        self.assertEqual(self.rpmfusion('ffmpeg-libs rpmfusion-free-updates'), ['rpmfusion-nonfree-release'])
+        self.assertIn('Keeping RPM Fusion', self.output)
+        self.setUp()
+        # nonfree requires free: a nonfree package in use keeps both
+        self.assertEqual(self.rpmfusion('akmod-nvidia rpmfusion-nonfree-updates'), [])
+        self.setUp()
+        self.assertEqual(self.rpmfusion(rc=1), [])  # no answer from dnf: nothing removed
+        self.assertIn('Keeping RPM Fusion', self.output)
+
+    def test_rpmfusion_release_left_alone_off_fedora(self):
+        self.assertEqual(self.rpmfusion(defaults={'is_fedora': False}), [])  # not added there: not the role's
+
+    def removed(self):
+        return {repo['name'] for repo in self.calls('ansible.builtin.yum_repository') if repo.get('state') == 'absent'}
+
+    def test_mullvad_repo_removed_off_the_personal_profile_unless_its_package_is_installed(self):
+        """The role adds the Mullvad repo on the personal profile only: a machine moved to work loses it."""
+        result = self.repos_dnf({'repo_mullvad': True})  # REPOS_OFF: profile work
+        self.assertEqual(result.returncode, 0, result.output)
+        self.assertIn('mullvad', self.removed())
+        self.setUp()
+        result = self.play('repos_dnf', tasks_named(REPOS_DNF / 'tasks/main.yml'),
+                           dict(self.REPOS_OFF, _test_packages={'mullvad-vpn': [{'version': '1'}]}),
+                           config={'repo_mullvad': True})
+        self.assertEqual(result.returncode, 0, result.output)
+        self.assertNotIn('mullvad', self.removed())  # would stop the installed client's updates
 
     def acli(self, served, pinned):
         if platform.machine() != 'x86_64':

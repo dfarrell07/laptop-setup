@@ -201,33 +201,56 @@
       when: dotfiles_forgit_result.failed | default(false)
 
     # Custom plugins/themes under ~/.oh-my-zsh/custom are user content: keep the legacy
-    # directory (and say so) instead of deleting it with them.
+    # directory (and say so) instead of deleting it with them. Check hidden files and symlinks too.
     - name: Check for a legacy ~/.oh-my-zsh/custom directory
       ansible.builtin.stat:
         path: "{{ ansible_facts['user_dir'] }}/.oh-my-zsh/custom"
+        follow: false
       register: _dotfiles_legacy_omz_custom_dir
 
-    - name: Find user content in legacy ~/.oh-my-zsh/custom
-      when: _dotfiles_legacy_omz_custom_dir.stat.isdir | default(false)
+    - name: Find user files in legacy ~/.oh-my-zsh/custom
+      when:
+        - _dotfiles_legacy_omz_custom_dir.stat.isdir | default(false)
+        - not (_dotfiles_legacy_omz_custom_dir.stat.islnk | default(false))
       ansible.builtin.find:
         paths: "{{ ansible_facts['user_dir'] }}/.oh-my-zsh/custom"
         recurse: true
         file_type: file  # stock custom/ holds only example files under plugins/ and themes/
+        hidden: true
         excludes: ['example*']
       register: _dotfiles_legacy_omz_custom
+
+    - name: Find user symlinks in legacy ~/.oh-my-zsh/custom
+      when:
+        - _dotfiles_legacy_omz_custom_dir.stat.isdir | default(false)
+        - not (_dotfiles_legacy_omz_custom_dir.stat.islnk | default(false))
+      ansible.builtin.find:
+        paths: "{{ ansible_facts['user_dir'] }}/.oh-my-zsh/custom"
+        recurse: true
+        file_type: link
+        hidden: true
+        excludes: ['example*']
+      register: _dotfiles_legacy_omz_custom_links
 
     - name: Remove legacy ~/.oh-my-zsh (migrated to XDG path)
       ansible.builtin.file:
         path: "{{ ansible_facts['user_dir'] }}/.oh-my-zsh"
         state: absent
-      when: _dotfiles_legacy_omz_custom.matched | default(0) == 0
+      when:
+        - not (_dotfiles_legacy_omz_custom_dir.stat.islnk | default(false))
+        - _dotfiles_legacy_omz_custom.matched | default(0) == 0
+        - _dotfiles_legacy_omz_custom_links.matched | default(0) == 0
 
     - name: Warn that legacy ~/.oh-my-zsh was kept for its custom content
       ansible.builtin.debug:
         msg: >-
-          NOTE: ~/.oh-my-zsh/custom holds {{ _dotfiles_legacy_omz_custom.matched }} entries; the legacy
+          NOTE: ~/.oh-my-zsh/custom holds user content ({{ (_dotfiles_legacy_omz_custom.matched | default(0))
+          + (_dotfiles_legacy_omz_custom_links.matched | default(0)) }} entries{{ ', symlinked custom/'
+          if (_dotfiles_legacy_omz_custom_dir.stat.islnk | default(false)) else '' }}); the legacy
           directory was not removed. Move them to ~/.local/share/oh-my-zsh/custom, then delete ~/.oh-my-zsh.
-      when: _dotfiles_legacy_omz_custom.matched | default(0) > 0
+      when: >-
+        (_dotfiles_legacy_omz_custom_dir.stat.islnk | default(false))
+        or ((_dotfiles_legacy_omz_custom.matched | default(0)) + (_dotfiles_legacy_omz_custom_links.matched | default(0))) > 0
 
 - name: Ensure macOS SSH sockets directory exists
   ansible.builtin.file:
@@ -472,6 +495,7 @@
     src: "{{ item }}.j2"
     dest: "{{ ansible_facts['user_dir'] }}/.config/git/{{ item }}"
     mode: "0644"
+    backup: true
   loop:
     - config-work
     - config-personal
@@ -481,6 +505,7 @@
     src: gitignore_global
     dest: "{{ ansible_facts['user_dir'] }}/.config/git/ignore"
     mode: "0644"
+    backup: true
 - name: Deploy ripgreprc
   ansible.builtin.copy:
     src: ripgreprc
@@ -854,6 +879,7 @@
     src: direnv.toml.j2
     dest: "{{ ansible_facts['user_dir'] }}/.config/direnv/direnv.toml"
     mode: "0644"
+    backup: true
 - name: Deploy direnv user stdlib (direnvrc with layout_go)
   ansible.builtin.copy:
     src: direnvrc

@@ -2,7 +2,9 @@
 """Check runtime option compatibility against real Podman without creating containers."""
 from pathlib import Path
 import configparser
+import json
 import os
+import re
 import runpy
 import shlex
 import shutil
@@ -108,6 +110,79 @@ class SubordinateIdTests(unittest.TestCase):
             fresh = d / 'fresh'
             self.run_play(d, 'newuser', [fresh])
             self.assertEqual(fresh.read_text(), 'newuser:165536:65536\n')
+
+
+@unittest.skipUnless(ANSIBLE.exists(), 'needs ansible-playbook')
+class RoleGateTests(unittest.TestCase):
+    """Evaluate the production `when:` (and debug messages) of selected distrobox tasks without running their bodies."""
+
+    def gates(self, filename, select, variables):
+        tasks = yaml.safe_load((ROOT / filename).read_text())
+        probes = []
+        for index, task in enumerate(tasks):
+            if not select(task):
+                continue
+            message = (task.get('ansible.builtin.debug') or {}).get('msg', 'ran')
+            probe = {'name': task['name'], 'ansible.builtin.debug': {'msg': 'GATE %d: %s' % (index, message)},
+                     'when': task['when']}
+            if 'vars' in task:
+                probe['vars'] = task['vars']
+            probes.append(probe)
+        self.assertTrue(probes)
+        with tempfile.TemporaryDirectory() as directory:
+            playbook = Path(directory) / 'gates.yml'
+            playbook.write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': False, 'vars': variables,
+                                                 'tasks': probes}]))
+            result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(playbook)],
+                                    capture_output=True, text=True, cwd=directory,
+                                    timeout=int(os.environ.get('LAPTOP_SETUP_TEST_TIMEOUT', '300')),
+                                    env={**os.environ, 'ANSIBLE_LOCAL_TEMP': str(Path(directory) / 'tmp'),
+                                         'ANSIBLE_STDOUT_CALLBACK': 'ansible.builtin.default',
+                                         'ANSIBLE_CALLBACK_RESULT_FORMAT': 'json',
+                                         'ANSIBLE_VAULT_PASSWORD_FILE': str(ROOT / 'scripts/vault-pass-ci.sh')})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        messages = [json.loads(text) for text in re.findall(r'"msg": ("GATE (?:[^"\\]|\\.)*")', result.stdout)]
+        return {tasks[int(index)]['name']: message
+                for index, message in (text[len('GATE '):].split(': ', 1) for text in messages)}
+
+    def test_fapolicyd_enforcing_given_as_a_string_gates_like_the_boolean(self):
+        """-e fapolicyd_enforcing=false arrives as a string; every gate must read it as the boolean it names."""
+        def uses_fapolicyd(task):
+            return 'fapolicyd_enforcing' in yaml.safe_dump(task)
+        for exists_rc in [0, 1]:
+            base = {'distrobox_tool': 'distrobox', 'distrobox_use_distrobox': True, 'distrobox_use_toolbox': True,
+                    'distrobox_check': {'rc': 0}, 'distrobox_toolbox_check': {'rc': 1},
+                    'distrobox_container_exists': {'rc': exists_rc}, 'distrobox_container_replace': True,
+                    'distrobox_container_name': 'fixture', 'packages_install_binaries': True,
+                    '_distrobox_ini_changed': {'changed': True}}
+            for boolean, text in [(False, 'false'), (True, 'true')]:
+                with self.subTest(exists_rc=exists_rc, enforcing=text):
+                    expected = self.gates('roles/distrobox/tasks/main.yml', uses_fapolicyd,
+                                          dict(base, fapolicyd_enforcing=boolean))
+                    self.assertTrue(expected)
+                    self.assertEqual(self.gates('roles/distrobox/tasks/main.yml', uses_fapolicyd,
+                                                dict(base, fapolicyd_enforcing=text)), expected)
+
+    def test_offline_skips_the_container_downloads(self):
+        """make offline (-e packages_install_binaries=false) downloads no binaries in Play 3 either."""
+        downloads = {'Download and install oc + kubectl', 'Install golangci-lint via go install',
+                     'Build and install the subctl CLI with its pinned version'}
+        missing = 'Record that oc is missing while binary installs are disabled'
+        base = {'container_oc_check': {'rc': 1, 'stdout': ''}, 'container_golangci_lint_check': {'rc': 1, 'stdout': ''},
+                'container_subctl_check': {'rc': 1, 'stdout': ''}, 'distrobox_oc_version': '4.22.8',
+                'distrobox_golangci_lint_version': 'v2.12.2', 'distrobox_subctl_version': 'v0.24.0'}
+        for setting, ran in [({}, downloads), ({'packages_install_binaries': True}, downloads),
+                             ({'packages_install_binaries': 'true'}, downloads),
+                             ({'packages_install_binaries': False}, {missing}),
+                             ({'packages_install_binaries': 'false'}, {missing})]:
+            with self.subTest(setting=setting):
+                result = self.gates('roles/distrobox/tasks/container-provision.yml',
+                                    lambda task: task.get('name') in downloads | {missing}, dict(base, **setting))
+                self.assertEqual(set(result), ran)
+        # oc already present: nothing to record, and the export of the existing oc still runs
+        result = self.gates('roles/distrobox/tasks/container-provision.yml', lambda task: task.get('name') == missing,
+                            dict(base, packages_install_binaries=False, container_oc_check={'rc': 0, 'stdout': ''}))
+        self.assertEqual(result, {})
 
 
 if __name__ == '__main__':

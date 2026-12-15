@@ -30,11 +30,18 @@ def main(argv):
     del settings['model']
     if not check:
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix='.settings-')
-        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-            json.dump(settings, handle, indent=2)
-            handle.write('\n')
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                json.dump(settings, handle, indent=2)
+                handle.write('\n')
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
     print('changed')
 
 

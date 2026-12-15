@@ -159,13 +159,13 @@
     distrobox_use_toolbox: false
   when:
     - distrobox_tool != 'none'
-    - (not (packages_install_binaries | bool)) or fapolicyd_enforcing
+    - (not (packages_install_binaries | bool)) or (fapolicyd_enforcing | bool)
     - distrobox_container_exists.rc != 0
 
 - name: Warn container setup disabled (offline or fapolicyd)
   ansible.builtin.debug:
     msg: >-
-      Container setup skipped: {{ "fapolicyd enforcement active" if fapolicyd_enforcing else "binary installs disabled" }}
+      Container setup skipped: {{ "fapolicyd enforcement active" if fapolicyd_enforcing | bool else "binary installs disabled" }}
       and container does not exist.
   when:
     - distrobox_tool == 'none'
@@ -175,13 +175,14 @@
   ansible.builtin.debug:
     msg: >-
       container_replace=true was requested but
-      {{ 'fapolicyd enforcement is active' if fapolicyd_enforcing else 'binary installs are disabled (packages_install_binaries=false)' }}
+      {{ 'fapolicyd enforcement is active' if fapolicyd_enforcing | bool
+         else 'binary installs are disabled (packages_install_binaries=false)' }}
       — container '{{ distrobox_container_name }}' will NOT be replaced. Remove container_replace from
       config.yml or lift the restriction before re-running.
   when:
     - distrobox_tool != 'none'
     - distrobox_container_replace | bool
-    - fapolicyd_enforcing or not (packages_install_binaries | bool)
+    - (fapolicyd_enforcing | bool) or not (packages_install_binaries | bool)
 
 # --- Distrobox path ---
 - name: Ensure distrobox config directory
@@ -191,7 +192,7 @@
     mode: "0755"
   when:
     - distrobox_use_distrobox | bool
-    - not (fapolicyd_enforcing)
+    - not (fapolicyd_enforcing | bool)
 
 - name: Deploy distrobox.ini
   ansible.builtin.template:
@@ -201,7 +202,7 @@
   register: _distrobox_ini_changed
   when:
     - distrobox_use_distrobox | bool
-    - not (fapolicyd_enforcing)
+    - not (fapolicyd_enforcing | bool)
 
 # uses distrobox_check.rc directly (not distrobox_use_distrobox) — the ini should persist when
 # distrobox is installed but temporarily disabled (offline/fapolicyd); only remove when the binary is gone
@@ -254,7 +255,7 @@
 - name: Create container via Distrobox
   when:
     - distrobox_use_distrobox | bool
-    - not (fapolicyd_enforcing)
+    - not (fapolicyd_enforcing | bool)
     - packages_install_binaries | bool
     - distrobox_container_exists.rc != 0 or distrobox_container_replace | bool
   block:
@@ -318,7 +319,7 @@
       distrobox.ini changed — run make container-rebuild to apply changes to the existing container
   when:
     - distrobox_use_distrobox | bool
-    - not (fapolicyd_enforcing)
+    - not (fapolicyd_enforcing | bool)
     - _distrobox_ini_changed.changed | default(false)
     - distrobox_container_exists.rc == 0
     - not (distrobox_container_replace | bool)
@@ -327,7 +328,7 @@
 - name: Create container via Toolbx
   when:
     - distrobox_use_toolbox | bool
-    - not (fapolicyd_enforcing)
+    - not (fapolicyd_enforcing | bool)
     - packages_install_binaries | bool
     - distrobox_container_exists.rc != 0 or distrobox_container_replace | bool
   block:

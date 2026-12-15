@@ -12,6 +12,7 @@ import sys
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -670,6 +671,31 @@ class RoleTests(unittest.TestCase):
             result = self.run_role(home, profile='work', drive_sync_accounts=[])  # accounts removed: passes
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('still has', result.stdout)
+
+    @unittest.skipUnless(Path(f'/run/user/{os.getuid()}/systemd/private').exists(), 'needs a systemd user manager')
+    def test_oauth_off_or_client_removed_stops_the_linux_timer(self):
+        for case, variables in (('oauth off', {'drive_sync_oauth_enabled': False}),
+                                ('no client', {'drive_sync_client_id': '', 'drive_sync_client_secret': ''})):
+            with self.subTest(case), tempfile.TemporaryDirectory() as name:
+                home, stubs = Path(name) / 'home', Path(name) / 'stubs'
+                log = Path(name) / 'systemctl.log'
+                stubs.mkdir()
+                # Stub systemctl (never the real user manager) reporting an enabled, running timer; rclone present
+                (stubs / 'systemctl').write_text(
+                    f'#!/bin/sh\necho "$*" >> {log}\ncase "$*" in *show*) printf "Id=drive-sync-push.timer\\n'
+                    'LoadState=loaded\\nActiveState=active\\nSubState=waiting\\nUnitFileState=enabled\\n";; esac\n')
+                (stubs / 'rclone').write_text('#!/bin/sh\nexit 0\n')
+                for stub in stubs.iterdir():
+                    stub.chmod(0o755)
+                nowhere = {'PATH': f'{stubs}:{os.environ["PATH"]}', 'XDG_RUNTIME_DIR': str(Path(name) / 'no-runtime'),
+                           'DBUS_SESSION_BUS_ADDRESS': 'unix:path=' + str(Path(name) / 'no-bus')}
+                facts = {'user_dir': str(home), 'user_uid': str(os.getuid()), 'system': 'Linux'}
+                with mock.patch.dict(os.environ, nowhere):
+                    result = self.run_role(home, ansible_facts=facts, **variables)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                calls = log.read_text() if log.exists() else ''
+                self.assertIn('stop drive-sync-push.timer', calls)
+                self.assertIn('disable drive-sync-push.timer', calls)
 
     def test_work_mac_removes_the_launch_agent_then_refuses_accounts(self):
         with tempfile.TemporaryDirectory() as name:

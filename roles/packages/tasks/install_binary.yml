@@ -22,7 +22,7 @@
         cmd: "timeout {{ version_check_timeout | default(10) }} {{ version_check_cmd }}"
       register: _install_binary_check
       changed_when: false
-      failed_when: _install_binary_check.rc not in [0, 1, 127]
+      failed_when: false  # any non-zero exit (missing, truncated, wrong-arch, timeout) triggers a fresh download
       check_mode: false
 
     - name: Fetch and SHA256-verify binary — {{ binary_name }}
@@ -46,6 +46,11 @@
       until: _install_binary_download is succeeded
 
   rescue:
+    - name: "SECURITY: Fail on checksum mismatch — {{ binary_name }}"
+      ansible.builtin.fail:
+        msg: "SECURITY: SHA256 checksum mismatch downloading {{ binary_name }}: {{ ansible_failed_result.msg | default('') }}"
+      when: "'checksum' in (ansible_failed_result.msg | default('') | lower)"
+
     - name: "CSB failure record: {{ binary_name }}"
       ansible.builtin.include_tasks: "{{ common_project_root }}/common/tasks/csb-failure-handler.yml"
       vars:

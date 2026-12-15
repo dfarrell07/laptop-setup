@@ -2889,6 +2889,32 @@ class SystemSafetyTests(unittest.TestCase):
         self.assertIn('_ks_existing.rc', str(block[fetch_idx].get('when', '')))
         self.assertIn('_ks_existing.rc', str(block[seed_idx].get('when', '')))
 
+    def test_legacy_oh_my_zsh_cleanup_checks_hidden_files_and_symlinks(self):
+        tasks = yaml.safe_load((ROOT / 'roles/dotfiles/tasks/main.yml').read_text())
+        stat_task = production_task('roles/dotfiles/tasks/main.yml', 'Check for a legacy ~/.oh-my-zsh/custom directory')
+        self.assertIs(stat_task['ansible.builtin.stat'].get('follow'), False)
+        files_task = production_task('roles/dotfiles/tasks/main.yml', 'Find user files in legacy ~/.oh-my-zsh/custom')
+        self.assertIs(files_task['ansible.builtin.find'].get('hidden'), True)
+        links_task = production_task('roles/dotfiles/tasks/main.yml', 'Find user symlinks in legacy ~/.oh-my-zsh/custom')
+        self.assertEqual(links_task['ansible.builtin.find'].get('file_type'), 'link')
+        self.assertIs(links_task['ansible.builtin.find'].get('hidden'), True)
+        rm_task = production_task('roles/dotfiles/tasks/main.yml', 'Remove legacy ~/.oh-my-zsh (migrated to XDG path)')
+        when = ' '.join(rm_task['when'])
+        self.assertIn('_dotfiles_legacy_omz_custom_links.matched', when)
+        self.assertIn('islnk', when)
+
+    def test_package_download_rescues_refail_on_checksum_mismatch(self):
+        for rel in ('roles/packages/tasks/install_binary.yml', 'roles/packages/tasks/install_tarball.yml',
+                    'roles/packages/tasks/install_oc_opm.yml', 'roles/packages/tasks/install_kubectl_upstream.yml',
+                    'roles/packages/tasks/install_krew.yml'):
+            tasks = yaml.safe_load((ROOT / rel).read_text())
+            rescues = [t['rescue'] for t in tasks if 'rescue' in t]
+            self.assertTrue(rescues, rel)
+            for rescue in rescues:
+                first = rescue[0]
+                self.assertIn('ansible.builtin.fail', first, rel)
+                self.assertIn('checksum', str(first.get('when', '')).lower(), rel)
+
 
 if __name__ == '__main__':
     unittest.main()

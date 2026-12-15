@@ -57,6 +57,11 @@
       tags: [become]
 
   rescue:
+    - name: "SECURITY: Fail on kubectl checksum mismatch"
+      ansible.builtin.fail:
+        msg: "SECURITY: SHA256 checksum mismatch downloading kubectl: {{ ansible_failed_result.msg | default('') }}"
+      when: "'checksum' in (ansible_failed_result.msg | default('') | lower)"
+
     - name: Record kubectl download failure (CSB)
       ansible.builtin.include_tasks: "{{ common_project_root }}/common/tasks/csb-failure-handler.yml"
       vars:
