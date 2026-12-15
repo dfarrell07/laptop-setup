@@ -1526,7 +1526,7 @@ class RenderingTests(unittest.TestCase):
                                  claude_extra_config_dirs=['~/.claude-third', '~/.claude-third', '~/.claude-per2',
                                                            '~/.claude-personal2'],
                                  drive_sync_accounts=['personal'], drive_sync_config='~/.config/rclone/custom.conf',
-                                 agent_getty_pairs=['claude/manager'] if profile == 'personal' else ['claude/personal'],
+                                 agent_getty_pairs=['claude/agentd'] if profile == 'personal' else ['claude/personal'],
                                  dotfiles_github_user='someone')
                 tasks.append({'name': 'Render ' + system + profile, 'vars': variables, 'ansible.builtin.template': {
                     'src': str(ROOT / 'roles/dotfiles/templates/logins.json.j2'),
@@ -1559,12 +1559,12 @@ class RenderingTests(unittest.TestCase):
                     drive = next(row for row in rows if row['name'] == 'drive-sync-personal')
                     self.assertEqual(drive['args']['config'], directory + '/.config/rclone/custom.conf')
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-                self.assertEqual('claude-manager' in names, profile == 'personal')  # only where the pair is enabled
-                if 'claude-manager' in names:
-                    manager = next(row for row in rows if row['name'] == 'claude-manager')
+                self.assertEqual('claude-agentd' in names, profile == 'personal')  # only where the pair is enabled
+                if 'claude-agentd' in names:
+                    manager = next(row for row in rows if row['name'] == 'claude-agentd')
                     self.assertEqual(manager['args']['config_dir'], directory + '/.claude-manager')
-                    restart = ('launchctl kickstart -k gui/$(id -u)/com.someone.claude-getty-claude-manager'
-                               if system == 'Darwin' else 'systemctl --user restart agent-getty@claude-manager.service')
+                    restart = ('launchctl kickstart -k gui/$(id -u)/com.someone.claude-getty-claude-agentd'
+                               if system == 'Darwin' else 'systemctl --user restart agent-getty@claude-agentd.service')
                     self.assertEqual(manager['fix'], 'CLAUDE_CONFIG_DIR=' + directory
                                      + '/.claude-manager claude auth login && ' + restart)
                 claude = next(row for row in rows if row['name'] == 'claude-dir-claude-third')
