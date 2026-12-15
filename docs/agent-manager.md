@@ -60,10 +60,13 @@ injected instruction can do small.
     (push, PRs, own-branch force-push and merge after panels and green CI on repos he owns, no asking), and what still needs his
     OK (opening an upstream PR, pushing to a branch that backs an open PR, others' threads, other people's repos, releases,
     secrets, loosening limits). On his forks kept for upstream PRs, a new branch or one with no open PR is pushed without asking." `--group` defaults to `auto` ([agent-start](agent-start.md): `delegate group --strict`).
-    `--pair` is any agent-start pair, the personal2 ones (`claude/personal2`, `codex/personal2`, `agy/personal2`) included on a
-    personal machine whose account toggle is on; agent-start refuses them on a work machine, for `--group work` and for a group
-    only the profile guesses (so `--group auto` needs a repo delegate confirms as personal). They are for requests that are hers,
-    never a fallback when `claude:personal` is held. The manager's own account stays `claude/manager`.
+    `--kind` is required with no default: `interactive` (steerable, shows in the app, can message peers) or `headless` (a one-off
+    with a defined output, which goes through delegate and is refused by `start`). An interactive agent runs on the manager's own
+    family only: `--pair` is one of `claude/personal` and, where `claude_personal2_instance_enabled` is on, `claude/personal2`
+    (rendered into the script, not derived from the request or the home); agy, codex and `claude/work` are refused, because they do not
+    show in the app and cannot message peers (a review started on `agy/personal` stalled 44 minutes unseen). personal2 is hers, never a
+    fallback when `claude:personal` is held; agent-start still refuses it on a work machine, for `--group work` and for a group
+    only the profile guesses. The manager's own account stays `claude/manager`.
     `--title` is required (exit 2 without it): the session's readable name, which the manager composes from the request
     ("Daniel's Health", "Sam's Health", "Laptop Setup Review": whose work and the subject, Title Case, at most 4 words, no dates or ids)
     and tells Daniel when it reports the start; [agent-start](agent-start.md) validates it. Claude shows it in `/resume` and
