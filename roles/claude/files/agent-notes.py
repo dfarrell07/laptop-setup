@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -42,16 +43,22 @@ VERSION = 1
 CLI_CAP = 64 * 1024              # one payload on stdin
 STORE_CAP = 256 * 1024           # an entry file, whatever store.yml says
 SPOOL_CAP = 500 * 1024 * 1024
+MAX_COUNTER = 99999999
+MAX_TS = 4102444800            # 2100-01-01
 SKEW = 300                       # seconds `--since` looks further back
 TOOL_SECONDS = 20
 
 EVENTS = {'review': {'item', 'update', 'verify', 'answer', 'intent', 'resolve', 'drop'}, 'handoff': {'item', 'update'}}
 DEFAULT_EVENTS = {'item', 'update'}
-AREA = re.compile(r'^[a-z][a-z0-9_-]{0,31}$')
-ITEM = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._:+ -]{0,127}$')
-MACHINE = re.compile(r'^[a-z0-9]{1,16}$')
-EVENT_ID = re.compile(r'^[0-9a-f]{32}$')
-NAME = re.compile(r'^([a-z0-9]{1,16})-(\d{8})-([0-9a-f]{12})\.note$')
+AREA = re.compile(r'[a-z][a-z0-9_-]{0,31}')
+ITEM = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:+ -]{0,127}')
+MACHINE = re.compile(r'[a-z0-9]{1,16}')
+EVENT_ID = re.compile(r'[0-9a-f]{32}')
+RECIPIENT = re.compile(r'age1[a-z0-9]{58}')
+MONTH = re.compile(r'\d{4}-(0[1-9]|1[0-2])')
+SENSITIVE_KEY = re.compile(
+    r'(?i)(^|[_-])(pass(word|wd)?|token|secret|api[_-]?key|private[_-]?key|credentials?)($|[_-])')
+NAME = re.compile(r'([a-z0-9]{1,16})-(\d{8})-([0-9a-f]{12})\.note')
 SECRET = re.compile(r'(-----BEGIN [A-Z ]*PRIVATE KEY-----|AGE-SECRET-KEY-|\bgh[pousr]_[A-Za-z0-9]{20,}|\bAKIA[0-9A-Z]{16}\b'
                     r'|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9]{20,}|\bglpat-[A-Za-z0-9_-]{20,}'
                     r'|(?i:password|token|secret)\s*[:=]\s*\S{8,})')
@@ -79,9 +86,17 @@ def paths():
             'state': h / '.local/state/agent-notes', 'spool': h / '.local/state/agent-notes/spool'}
 
 
-def run(cmd, data=b'', env=None):
+def tidy(raw, limit=200):
+    """Tool output for a message: printable characters only, so a hostile file cannot inject terminal codes."""
+    text = raw.decode(errors='replace') if isinstance(raw, bytes) else str(raw)
+    return ''.join(c if c.isprintable() else '?' for c in text.strip())[:limit]
+
+
+def run(cmd, data=b''):
+    """A tool with its own session (no controlling terminal to prompt on) and no askpass."""
+    env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': str(home()), 'SSH_ASKPASS_REQUIRE': 'never', 'LC_ALL': 'C'}
     try:
-        done = subprocess.run(cmd, input=data, capture_output=True, timeout=TOOL_SECONDS, env=env)
+        done = subprocess.run(cmd, input=data, capture_output=True, timeout=TOOL_SECONDS, env=env, start_new_session=True)
     except FileNotFoundError:
         raise Broken(f'{cmd[0]} is not installed')
     except subprocess.TimeoutExpired:
@@ -113,26 +128,66 @@ def parse_store(text):
     return out
 
 
+def read_small(path, limit=65536):
+    """A small config file's text, never more than `limit` bytes."""
+    with open(path, 'rb') as fh:
+        raw = fh.read(limit + 1)
+    if len(raw) > limit:
+        raise Broken(f'{path.name} is over {limit} bytes')
+    return raw.decode('utf-8', errors='replace')
+
+
 def load_store(p):
-    """store.yml from the checkout, else the copy in the config directory; None when neither exists."""
-    for where in (p['repo'] / 'store.yml', p['config'] / 'store.yml'):
-        if where.is_file():
-            store = parse_store(where.read_text(encoding='utf-8', errors='replace'))
-            break
-    else:
+    """store.yml, checked: from the checkout (then ~/.config/agent-notes/pins.yml must hold the same repo_id and
+    age_recipient, since the checkout is what a repository writer controls) or else the copy in the config directory;
+    None when neither exists."""
+    pins = None
+    if (p['config'] / 'pins.yml').is_file():
+        pins = parse_store(read_small(p['config'] / 'pins.yml'))
+    from_checkout = (p['repo'] / 'store.yml').is_file()
+    where = p['repo'] / 'store.yml' if from_checkout else p['config'] / 'store.yml'
+    if not where.is_file():
         return None
+    store = parse_store(read_small(where))
     if str(store.get('version')) != str(VERSION):
-        raise Broken(f"store.yml: version {store.get('version')!r} is not supported (this tool reads version {VERSION})")
+        raise Broken(f'store.yml: version is not supported (this tool reads version {VERSION})')
     for need in ('repo_id', 'age_recipient'):
-        if not isinstance(store.get(need), str) or not store[need] or '\n' in store[need] or '\0' in store[need]:
-            raise Broken(f'store.yml: {need} is missing')
-    if not isinstance(store.get('areas'), list) or not store['areas']:
-        raise Broken('store.yml: areas is missing')
-    try:
-        store['max_entry_bytes'] = min(int(store.get('max_entry_bytes', STORE_CAP)), STORE_CAP)
-    except ValueError:
-        raise Broken('store.yml: max_entry_bytes is not a number')
+        if not isinstance(store.get(need), str) or not store[need] or len(store[need]) > 200 or not store[need].isprintable():
+            raise Broken(f'store.yml: {need} is missing or malformed')
+    if not RECIPIENT.fullmatch(store['age_recipient']):
+        raise Broken('store.yml: age_recipient must be a native age1... public key')
+    if from_checkout and pins is None:
+        raise Broken('pins.yml is missing in ~/.config/agent-notes: it must hold the repo_id and age_recipient this machine trusts')
+    for need in ('repo_id', 'age_recipient'):
+        if pins is not None and pins.get(need) != store[need]:
+            raise Broken(f'store.yml: {need} differs from the one pinned in pins.yml (the checkout was changed?)')
+    areas = store.get('areas')
+    if not isinstance(areas, list) or not areas or not all(isinstance(a, str) and AREA.fullmatch(a) for a in areas):
+        raise Broken('store.yml: areas must be a list of lowercase names')
+    cap = store.get('max_entry_bytes', str(STORE_CAP))
+    if not isinstance(cap, str) or not cap.isdigit() or not 1 <= int(cap) <= STORE_CAP:
+        raise Broken(f'store.yml: max_entry_bytes must be a whole number from 1 to {STORE_CAP}')
+    store['max_entry_bytes'] = int(cap)
     return store
+
+
+def signers(p):
+    """allowed_signers as {machine id: key}: one literal id per line, the agent-notes namespace only, one key per machine."""
+    found, keys = {}, set()
+    for raw in read_small(p['config'] / 'allowed_signers').splitlines():
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        m = re.fullmatch(r'([a-z0-9]{1,16}) namespaces="agent-notes" (ssh-ed25519|sk-ssh-ed25519@openssh\.com) '
+                         r'([A-Za-z0-9+/=]+)(?: \S.*)?', line)
+        if not m:
+            raise Broken('allowed_signers: each line must be `ID namespaces="agent-notes" ssh-ed25519 KEY` (no patterns, '
+                         'options or certificate authorities)')
+        if m.group(1) in found or m.group(3) in keys:
+            raise Broken('allowed_signers: an id or a key is listed twice')
+        found[m.group(1)] = m.group(3)
+        keys.add(m.group(3))
+    return found
 
 
 def machine_id(p):
@@ -140,7 +195,7 @@ def machine_id(p):
     if not f.is_file():
         return None
     mid = f.read_text().strip()
-    if not MACHINE.match(mid):
+    if not MACHINE.fullmatch(mid):
         raise Broken('machine: the id must be 1-16 characters of a-z and 0-9')
     return mid
 
@@ -169,7 +224,7 @@ def sign(p, data):
     key = p['config'] / 'signer_ed25519'
     done = run(['ssh-keygen', '-q', '-Y', 'sign', '-f', str(key), '-n', NAMESPACE], data)
     if done.returncode != 0 or b'BEGIN SSH SIGNATURE' not in done.stdout:
-        raise Broken('ssh-keygen could not sign: ' + done.stderr.decode(errors='replace').strip()[:200])
+        raise Broken('ssh-keygen could not sign: ' + tidy(done.stderr))
     return base64.b64encode(done.stdout).decode()
 
 
@@ -189,7 +244,7 @@ def verify(p, author, sig_b64, data):
 def encrypt(recipient, data):
     done = run(['age', '-r', recipient], data)
     if done.returncode != 0:
-        raise Broken('age could not encrypt: ' + done.stderr.decode(errors='replace').strip()[:200])
+        raise Broken('age could not encrypt: ' + tidy(done.stderr))
     return done.stdout
 
 
@@ -198,30 +253,43 @@ def decrypt(p, data):
     return done.stdout if done.returncode == 0 else None
 
 
+def month_dirs(top):
+    """The `YYYY-MM` directories of an area directory, never following links."""
+    try:
+        with os.scandir(top) as it:
+            return sorted(e.name for e in it if MONTH.fullmatch(e.name) and e.is_dir(follow_symlinks=False))
+    except OSError:
+        return []
+
+
 def entry_files(root, area):
-    """Regular `.note` files under root/area, never following links."""
+    """`.note` files at exactly root/area/YYYY-MM/NAME.note, never following links."""
     top = root / area
-    if not top.is_dir() or top.is_symlink():
+    if top.is_symlink():
         return
-    for dirpath, dirs, files in os.walk(top, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if not (Path(dirpath) / d).is_symlink())
-        for name in sorted(files):
-            f = Path(dirpath) / name
-            if name.endswith('.note') and f.is_file() and not f.is_symlink():
-                yield f
-
-
-def last_counter(p, mid):
-    best = 0
-    for root in (p['repo'], p['spool']):
-        if not root.is_dir():
+    for m in month_dirs(top):
+        try:
+            with os.scandir(top / m) as it:
+                names = sorted(e.name for e in it if NAME.fullmatch(e.name) and e.is_file(follow_symlinks=False))
+        except OSError:
             continue
-        for dirpath, dirs, files in os.walk(root, followlinks=False):
-            dirs[:] = [d for d in dirs if d != '.git' and not (Path(dirpath) / d).is_symlink()]
-            for name in files:
-                m = NAME.match(name)
-                if m and m.group(1) == mid:
-                    best = max(best, int(m.group(2)))
+        for name in names:
+            yield top / m / name
+
+
+def last_counter(p, mid, area):
+    """The highest counter this machine used in `area`: the counter file, or when it is gone the names of this machine's notes
+    in the spool and the checkout."""
+    try:
+        return int((p['state'] / f'counter-{area}').read_text().strip() or 0)
+    except (OSError, ValueError):
+        pass
+    best = 0
+    for root in (p['spool'], p['repo']):
+        for f in entry_files(root, area):
+            m = NAME.fullmatch(f.name)
+            if m.group(1) == mid:
+                best = max(best, int(m.group(2)))
     return best
 
 
@@ -236,29 +304,80 @@ def spool_bytes(spool):
     return total
 
 
+def secret_in(value, depth=0):
+    """A decoded JSON value that holds something secret-looking, or a string under a secret-sounding key."""
+    if depth > 20:
+        return True
+    if isinstance(value, str):
+        return bool(SECRET.search(value))
+    if isinstance(value, list):
+        return any(secret_in(v, depth + 1) for v in value)
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if SECRET.search(k) or secret_in(k, depth + 1):
+                return True
+            if SENSITIVE_KEY.search(k) and isinstance(v, str) and len(v) >= 8:
+                return True
+            if secret_in(v, depth + 1):
+                return True
+    return False
+
+
+def no_constant(name):
+    raise ValueError(name)
+
+
 def check_payload(area, item_id, event, ref, raw, store):
-    if area not in store['areas'] or not AREA.match(area):
-        raise Refused(f'unknown area {area!r}')
+    if area not in store['areas']:
+        raise Refused('unknown area')
     if event not in EVENTS.get(area, DEFAULT_EVENTS):
-        raise Refused(f'event {event!r} is not allowed in area {area!r}')
-    if not ITEM.match(item_id):
+        raise Refused('that event is not allowed in this area')
+    if not ITEM.fullmatch(item_id):
         raise Refused('the id must be 1-128 characters of letters, digits and . _ : + space -')
-    if ref is not None and not EVENT_ID.match(ref):
+    if ref is not None and not EVENT_ID.fullmatch(ref):
         raise Refused('--ref must be an event id (32 hex characters)')
     if len(raw) > CLI_CAP:
         raise Refused(f'the payload is over {CLI_CAP} bytes')
     try:
         text = raw.decode('utf-8')
-        payload = json.loads(text)
-    except ValueError:
+        payload = json.loads(text, parse_constant=no_constant)
+        json.dumps(payload, ensure_ascii=False).encode('utf-8')
+    except (ValueError, UnicodeError, RecursionError):
         raise Refused('the payload is not UTF-8 JSON')
     if not isinstance(payload, dict):
         raise Refused('the payload must be one JSON object')
     if '\0' in text or '\\u0000' in text.lower():
         raise Refused('the payload holds a NUL character')
-    if SECRET.search(text) or SECRET.search(item_id):
+    if SECRET.search(text) or SECRET.search(item_id) or secret_in(payload):
         raise Refused('the payload looks like it holds a secret')
     return payload
+
+
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write_atomic(dest, blob):
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = dest.with_name('.' + dest.name + '.tmp')
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, 'wb') as out:
+            out.write(blob)
+            out.flush()
+            os.fsync(out.fileno())
+        os.rename(tmp, dest)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    fsync_dir(dest.parent)
 
 
 def append(area, item_id, event, ref, raw):
@@ -271,12 +390,9 @@ def append(area, item_id, event, ref, raw):
     p['spool'].mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(p['state'] / 'lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        counter_file = p['state'] / 'counter'
-        try:
-            seen = int(counter_file.read_text().strip() or 0)
-        except (OSError, ValueError):
-            seen = 0
-        counter = max(seen, last_counter(p, mid)) + 1
+        counter = last_counter(p, mid, area) + 1
+        if counter > MAX_COUNTER:
+            raise Broken(f'the counter for area {area} is used up')
         ts = int(time.time())
         header = json.dumps({'v': VERSION, 'author': mid, 'counter': counter, 'ts': ts, 'area': area}, sort_keys=True,
                             separators=(',', ':')).encode()
@@ -286,28 +402,17 @@ def append(area, item_id, event, ref, raw):
         sig = sign(p, signed_bytes(store['repo_id'], relpath, header, ciphertext))
         blob = MAGIC + header + b'\n' + sig.encode() + b'\n' + ciphertext
         if len(blob) > store['max_entry_bytes']:
-            raise Refused(f'the note would be over {store["max_entry_bytes"]} bytes')
+            raise Refused('the note would be over the store size cap')
         if spool_bytes(p['spool']) + len(blob) > SPOOL_CAP:
             raise NotConfigured(f'the spool is over {SPOOL_CAP // (1024 * 1024)} MB: run sync or free it')
-        dest = p['spool'] / relpath
-        dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        tmp = dest.with_name('.' + dest.name + '.tmp')
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            with os.fdopen(fd, 'wb') as out:
-                out.write(blob)
-                out.flush()
-                os.fsync(out.fileno())
-            os.rename(tmp, dest)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
-        tmp_counter = counter_file.with_name('counter.tmp')
-        tmp_counter.write_text(f'{counter}\n')
-        os.rename(tmp_counter, counter_file)
+        # the counter is reserved first: a failure after this leaves a gap that `read` reports, never two notes with one number
+        tmp_counter = p['state'] / f'counter-{area}.tmp'
+        with open(tmp_counter, 'w') as out:
+            out.write(f'{counter}\n')
+            out.flush()
+            os.fsync(out.fileno())
+        os.rename(tmp_counter, p['state'] / f'counter-{area}')
+        write_atomic(p['spool'] / relpath, blob)
     return event_id
 
 
@@ -315,8 +420,7 @@ def parse_note(blob):
     """(header dict, header bytes, signature text, ciphertext) or None for a file that is not a note."""
     if not blob.startswith(MAGIC):
         return None
-    rest = blob[len(MAGIC):]
-    parts = rest.split(b'\n', 2)
+    parts = blob[len(MAGIC):].split(b'\n', 2)
     if len(parts) != 3:
         return None
     header_bytes, sig, ciphertext = parts
@@ -326,9 +430,22 @@ def parse_note(blob):
     except ValueError:
         return None
     ok = (isinstance(header, dict) and header.get('v') == VERSION and isinstance(header.get('author'), str)
-          and MACHINE.match(header['author']) and isinstance(header.get('counter'), int) and isinstance(header.get('ts'), int)
-          and isinstance(header.get('area'), str) and AREA.match(header['area']))
+          and MACHINE.fullmatch(header['author']) and type(header.get('counter')) is int and 1 <= header['counter'] <= MAX_COUNTER
+          and type(header.get('ts')) is int and 0 <= header['ts'] <= MAX_TS
+          and isinstance(header.get('area'), str) and AREA.fullmatch(header['area']))
     return (header, header_bytes, sig_text, ciphertext) if ok else None
+
+
+def read_file(path, cap):
+    """The bytes of a regular file (at most cap + 1 of them), opened without following a link and without blocking."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, 'rb', closefd=False) as fh:
+            return fh.read(cap + 1)
+    finally:
+        os.close(fd)
 
 
 def read_notes(area, item_id=None, since=None, latest=False, include_bad=False, out=None, err=None):
@@ -336,19 +453,20 @@ def read_notes(area, item_id=None, since=None, latest=False, include_bad=False, 
     p = paths()
     store, _mid = need_setup(p, signing=False)
     if area not in store['areas']:
-        raise Refused(f'unknown area {area!r}')
-    cap = store['max_entry_bytes'] + 4096
+        raise Refused('unknown area')
+    known = signers(p)
+    cap = store['max_entry_bytes']
     seen, records, bad, unreadable = set(), [], 0, 0
+    allowed_events = EVENTS.get(area, DEFAULT_EVENTS)
     for root in (p['repo'], p['spool']):
         for f in entry_files(root, area):
             relpath = f.relative_to(root).as_posix()
             try:
-                with open(f, 'rb') as fh:
-                    blob = fh.read(cap + 1)
+                blob = read_file(f, cap)
             except OSError:
                 unreadable += 1
                 continue
-            parsed = parse_note(blob) if len(blob) <= cap else None
+            parsed = parse_note(blob) if blob is not None and len(blob) <= cap else None
             if parsed is None:
                 unreadable += 1
                 continue
@@ -356,32 +474,34 @@ def read_notes(area, item_id=None, since=None, latest=False, include_bad=False, 
             event_id = hashlib.sha256(header_bytes + b'\0' + ciphertext).hexdigest()[:32]
             if event_id in seen:
                 continue
-            name = NAME.match(f.name)
-            placed = (name and header['area'] == area and relpath.split('/')[0] == area and name.group(1) == header['author']
-                      and int(name.group(2)) == header['counter'] and name.group(3) == event_id[:12]
-                      and relpath.split('/')[1] == month(header['ts']))
-            good = bool(placed) and verify(p, header['author'], sig, signed_bytes(store['repo_id'], relpath, header_bytes, ciphertext))
+            name = NAME.fullmatch(f.name)
+            placed = (header['area'] == area and name.group(1) == header['author'] and int(name.group(2)) == header['counter']
+                      and name.group(3) == event_id[:12] and relpath.split('/')[1] == month(header['ts']))
+            good = (placed and header['author'] in known
+                    and verify(p, header['author'], sig, signed_bytes(store['repo_id'], relpath, header_bytes, ciphertext)))
             base = {'event_id': event_id, 'author': header['author'], 'counter': header['counter'], 'ts': header['ts'], 'area': area}
             if not good:
                 bad += 1
                 if include_bad:
-                    records.append(dict(base, sig='bad'))
+                    records.append(dict(base, id=None, sig='bad'))
                 continue
             plain = decrypt(p, ciphertext)
             try:
                 inner = json.loads(plain) if plain is not None else None
             except ValueError:
                 inner = None
-            if not isinstance(inner, dict) or not isinstance(inner.get('id'), str):
+            if not (isinstance(inner, dict) and isinstance(inner.get('id'), str) and ITEM.fullmatch(inner['id'])
+                    and inner.get('event') in allowed_events and (inner.get('ref') is None or (
+                        isinstance(inner['ref'], str) and EVENT_ID.fullmatch(inner['ref'])))
+                    and isinstance(inner.get('payload'), dict)):
                 unreadable += 1
                 continue
             seen.add(event_id)
-            records.append(dict(base, id=inner['id'], event=inner.get('event'), ref=inner.get('ref'),
-                                payload=inner.get('payload'), sig='ok'))
+            records.append(dict(base, id=inner['id'], event=inner['event'], ref=inner['ref'], payload=inner['payload'], sig='ok'))
     records.sort(key=lambda r: (r['ts'], r['author'], r['counter']))
     flag_gaps([r for r in records if r['sig'] == 'ok'], err)
     if item_id is not None:
-        records = [r for r in records if r.get('id') == item_id]
+        records = [r for r in records if r['id'] == item_id]
     if since is not None:
         records = [r for r in records if r['ts'] >= since - SKEW]
     if latest:
@@ -393,22 +513,23 @@ def read_notes(area, item_id=None, since=None, latest=False, include_bad=False, 
     for r in records:
         out.write(json.dumps(r, sort_keys=True, ensure_ascii=False) + '\n')
     if bad:
-        err.write(f'agent-notes: {bad} note(s) in {area} failed verification and were {"shown" if include_bad else "left out"}\n')
+        listed = sum(1 for r in records if r['sig'] == 'bad')
+        err.write(f'agent-notes: {bad} note(s) in {area} failed verification ({listed} listed, the rest left out)\n')
     if unreadable:
         err.write(f'agent-notes: {unreadable} file(s) in {area} were not readable notes and were skipped\n')
 
 
 def flag_gaps(records, err):
+    """Counters run 1, 2, 3 ... per author and area; report a hole or a repeat, never fail on one."""
     by_author = {}
     for r in records:
         by_author.setdefault(r['author'], []).append(r['counter'])
     for author, counters in sorted(by_author.items()):
-        ordered = sorted(counters)
-        dup = len(ordered) != len(set(ordered))
-        missing = [n for n in range(ordered[0], ordered[-1] + 1) if n not in set(ordered)] if len(ordered) > 1 else []
-        if missing or dup:
-            err.write(f'agent-notes: author {author}: {"duplicate counters, " if dup else ""}'
-                      f'{len(missing)} counter(s) missing between {ordered[0]} and {ordered[-1]}\n')
+        unique = set(counters)
+        missing = (max(unique) - min(unique) + 1) - len(unique)
+        if missing or len(unique) != len(counters):
+            err.write(f'agent-notes: author {author}: {"repeated counters, " if len(unique) != len(counters) else ""}'
+                      f'{missing} counter(s) missing between {min(unique)} and {max(unique)}\n')
 
 
 def check():
@@ -426,6 +547,8 @@ def check():
                 return 2, [f'broken: {name} is missing in {p["config"]}']
         if (p['config'] / 'signer_ed25519').stat().st_mode & 0o077:
             return 2, ['broken: signer_ed25519 must not be readable by others (chmod 600)']
+        if mid not in signers(p):
+            return 2, [f'broken: allowed_signers has no entry for this machine ({mid})']
         probe = b'agent-notes check probe'
         sig = sign(p, signed_bytes(store['repo_id'], 'check/probe', b'{}', probe))
         if not verify(p, mid, sig, signed_bytes(store['repo_id'], 'check/probe', b'{}', probe)):
@@ -504,6 +627,9 @@ def main(argv=None):
         return 4
     except Broken as e:
         print(f'agent-notes: broken: {e}', file=sys.stderr)
+        return 2
+    except OSError as e:
+        print(f'agent-notes: broken: {tidy(str(e))}', file=sys.stderr)
         return 2
     return 0
 

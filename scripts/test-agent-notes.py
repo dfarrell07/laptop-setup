@@ -34,6 +34,7 @@ class Machine:
                     'GIT_CONFIG_NOSYSTEM': '1', 'GIT_AUTHOR_NAME': 'n', 'GIT_AUTHOR_EMAIL': 'n@example.invalid',
                     'GIT_COMMITTER_NAME': 'n', 'GIT_COMMITTER_EMAIL': 'n@example.invalid'}
         (self.config / 'machine').write_text(name + '\n')
+        (self.config / 'pins.yml').write_text(f'repo_id: test-store\nage_recipient: {recipient}\n')
         shutil.copy(identity, self.config / 'identity.age')
         os.chmod(self.config / 'identity.age', 0o600)
         sh(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', name, '-f', str(self.config / 'signer_ed25519')])
@@ -83,6 +84,7 @@ class NotesCase(unittest.TestCase):
         self.identity = self.base / 'identity'
         out = sh(['age-keygen', '-o', str(self.identity)])
         recipient = (out.stderr + out.stdout).decode().split('Public key:')[1].split()[0]
+        self.recipient = recipient
         self.bare = self.base / 'store.git'
         sh(['git', 'init', '-q', '--bare', '-b', 'main', str(self.bare)])
         seed = self.base / 'seed'
@@ -188,7 +190,7 @@ class AppendAndRead(NotesCase):
     def test_counters_rise_and_survive_a_lost_counter_file(self):
         for n in range(3):
             self.m1.append('review', 'item-1', 'update', {'n': n})
-        os.unlink(self.m1.home / '.local/state/agent-notes/counter')
+        os.unlink(self.m1.home / '.local/state/agent-notes/counter-review')
         self.m1.append('review', 'item-1', 'update', {'n': 3})
         _, rows = self.m1.read('review')
         self.assertEqual([r['counter'] for r in rows], [1, 2, 3, 4])
@@ -220,17 +222,26 @@ class AppendAndRead(NotesCase):
         self.assertEqual([r['counter'] for r in rows], [1, 3])
         self.assertIn('author m1: 1 counter(s) missing between 1 and 3', done.stderr)
 
-    def test_links_in_the_tree_are_not_followed(self):
+    def test_links_and_odd_files_in_the_tree_are_not_followed(self):
         self.m1.append('review', 'item-1', 'item', {'title': 'x'})
         (note,) = self.notes(self.m1)
+        month = note.parent.name
         outside = self.base / 'outside'
         outside.mkdir()
         shutil.copy(note, outside / note.name)
-        area = self.m1.repo / 'review'
+        area = self.m2.repo / 'review'
         area.mkdir()
-        (area / 'linked').symlink_to(outside)
-        (area / 'file.note').symlink_to(outside / note.name)
-        _, rows = self.m1.read('review')
+        (area / month).symlink_to(outside)             # a linked month directory holding a valid note
+        other = self.m2.repo / 'handoff' / month
+        other.mkdir(parents=True)
+        (other / note.name).symlink_to(outside / note.name)
+        os.mkfifo(other / 'm1-00000002-abcdefabcdef.note')     # would block a plain open
+        for where in (self.m2.repo / 'review', self.m2.repo / 'handoff'):
+            done, rows = self.m2.read(where.name)
+            self.assertEqual((done.returncode, rows), (0, []), done.stderr)
+        os.unlink(area / month)
+        shutil.copytree(outside, area / month)         # the same note as a real file is read
+        _, rows = self.m2.read('review')
         self.assertEqual(len(rows), 1)
 
 
@@ -271,8 +282,27 @@ class Policy(NotesCase):
     def test_the_store_size_cap_applies(self):
         text = (self.m1.repo / 'store.yml').read_text().replace('262144', '600')
         (self.m1.repo / 'store.yml').write_text(text)
-        self.assertIn('would be over 600', self.refused('--area', 'review', '--id', 'i', '--event', 'item',
+        self.assertIn('store size cap', self.refused('--area', 'review', '--id', 'i', '--event', 'item',
                                                          payload={'x': 'y' * 400}))
+
+    def test_structured_and_escaped_secrets_are_refused_and_not_echoed(self):
+        value = 'x' * 4 + 'y' * 8                 # built at run time: a literal here looks like a real key to the secret scanner
+        for payload in ({'tok' + 'en': value}, {'nested': [{'api' + '_key': value}]}, {'pass' + 'word': value}):
+            self.assertIn('secret', self.refused('--area', 'review', '--id', 'i', '--event', 'item', payload=payload))
+        self.assertIn('secret', self.refused('--area', 'review', '--id', 'i', '--event', 'item',
+                                             stdin='{"x": "\\u0041GE-SECRET-KEY-1ABCDEFGH"}'))
+        err = self.refused('--area', 'topsecretarea', '--id', 'i', '--event', 'item')
+        self.assertNotIn('topsecretarea', err)
+        err = self.refused('--area', 'review', '--id', 'i', '--event', 'eventsecretname')
+        self.assertNotIn('eventsecretname', err)
+        self.assertEqual(self.m1.append('review', 'i', 'item', {'passed': 'yes it did', 'token_count': 12}).returncode, 0)
+
+    def test_not_a_number_trailing_newline_and_lone_surrogates_are_refused(self):
+        self.refused('--area', 'review', '--id', 'i', '--event', 'item', stdin='{"x": NaN}')
+        self.refused('--area', 'review', '--id', 'i', '--event', 'item', stdin='{"x": Infinity}')
+        self.refused('--area', 'review', '--id', 'i', '--event', 'item', stdin='{"x": "\\ud800"}')
+        self.refused('--area', 'review', '--id', 'i\n', '--event', 'item')
+        self.refused('--area', 'review', '--id', 'i', '--event', 'verify', '--ref', 'a' * 32 + '\n', stdin='{"a": 1}')
 
     def test_handoff_area_takes_item_and_update(self):
         for event in ('item', 'update'):
@@ -378,7 +408,69 @@ class Tampering(NotesCase):
         self.planted(rel.replace('review/', 'handoff/'), note.read_bytes())
         done, rows = self.m2.read('handoff', '--include-bad')
         self.assertEqual([(r['sig'], 'payload' in r) for r in rows], [('bad', False)])
-        self.assertIn('shown', done.stderr)
+        self.assertIn('1 listed', done.stderr)
+
+    def test_a_properly_framed_note_signed_by_another_machines_key_is_refused_by_the_signature_alone(self):
+        (self.m2.config / 'machine').write_text('m1\n')           # m2's key now signs as author m1: framing is perfect
+        self.m2.append('review', 'item-2', 'item', {'title': 'forged'})
+        (forged,) = self.notes(self.m2)
+        self.assertTrue(forged.name.startswith('m1-'))
+        self.planted(forged.relative_to(self.m2.spool).as_posix(), forged.read_bytes(), self.m1)
+        done, rows = self.m1.read('review')
+        self.assertEqual(rows, [])
+        self.assertIn('1 note(s) in review failed verification', done.stderr)
+
+    def test_nothing_is_decrypted_before_the_signature_is_checked(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('agent_notes_inproc', SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        note = self.publish_one()
+        rel = note.relative_to(self.m1.spool).as_posix()
+        blob = bytearray(note.read_bytes())
+        blob[-3] ^= 0x01
+        self.planted(rel, bytes(blob), self.m1)
+        os.unlink(note)
+        mod.decrypt = lambda *a: self.fail('decrypt was called')
+        old = os.environ['HOME']
+        os.environ['HOME'] = str(self.m1.home)
+        try:
+            import io
+            out, err = io.StringIO(), io.StringIO()
+            mod.read_notes('review', out=out, err=err)
+        finally:
+            os.environ['HOME'] = old
+        self.assertEqual(out.getvalue(), '')
+
+    def test_the_signature_covers_the_path_on_its_own(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('agent_notes_sig', SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        old = os.environ['HOME']
+        os.environ['HOME'] = str(self.m1.home)
+        try:
+            p = mod.paths()
+            sig = mod.sign(p, mod.signed_bytes('test-store', 'review/2026-01/a.note', b'{}', b'ct'))
+            self.assertTrue(mod.verify(p, 'm1', sig, mod.signed_bytes('test-store', 'review/2026-01/a.note', b'{}', b'ct')))
+            for other in (('other-store', 'review/2026-01/a.note', b'{}', b'ct'), ('test-store', 'handoff/2026-01/a.note', b'{}', b'ct'),
+                          ('test-store', 'review/2026-01/a.note', b'{ }', b'ct'), ('test-store', 'review/2026-01/a.note', b'{}', b'cu')):
+                self.assertFalse(mod.verify(p, 'm1', sig, mod.signed_bytes(*other)), other)
+            self.assertFalse(mod.verify(p, 'm2', sig, mod.signed_bytes('test-store', 'review/2026-01/a.note', b'{}', b'ct')))
+        finally:
+            os.environ['HOME'] = old
+
+    def test_an_absurd_timestamp_or_counter_in_a_header_is_skipped_not_fatal(self):
+        note = self.publish_one()
+        lines = note.read_bytes().split(b'\n', 3)
+        for key, value in (('ts', 10 ** 15), ('counter', 10 ** 12), ('ts', -1), ('counter', True)):
+            header = json.loads(lines[1])
+            header[key] = value
+            blob = b'\n'.join([lines[0], json.dumps(header, sort_keys=True, separators=(',', ':')).encode(), lines[2], lines[3]])
+            self.planted('review/2026-01/m1-00000001-abcdefabcdef.note', blob)
+            done, rows = self.m2.read('review')
+            self.assertEqual((done.returncode, rows), (0, []), (key, value, done.stderr))
+            self.assertIn('not readable notes', done.stderr)
 
     def test_garbage_and_oversize_files_are_skipped_not_fatal(self):
         note = self.publish_one()
@@ -452,6 +544,90 @@ class CheckAndStatus(NotesCase):
         self.assertEqual(self.m1.run('check').returncode, 0)
         self.assertEqual(self.m1.append('handoff', 'm1 s', 'item', {'a': 1}).returncode, 0)
         self.assertEqual(self.m1.append('runs', 'm1 s', 'item', {'a': 1}).returncode, 3)
+
+    def test_a_changed_store_yml_in_the_checkout_is_refused_against_the_pins(self):
+        path = self.m1.repo / 'store.yml'
+        good = path.read_text()
+        other = self.base / 'attacker'
+        out = sh(['age-keygen', '-o', str(other)])
+        stolen = (out.stderr + out.stdout).decode().split('Public key:')[1].split()[0]
+        for bad in (good.replace(self.recipient, stolen), good.replace('repo_id: test-store', 'repo_id: other-store'),
+                    good.replace(self.recipient, 'age1' + 'q' * 58), good.replace(self.recipient, 'age1plugin1foo')):
+            path.write_text(bad)
+            done = self.m1.append('review', 'i', 'item', {'a': 1})
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertEqual(self.notes(self.m1), [])
+        path.write_text(good)
+        self.assertEqual(self.m1.append('review', 'i', 'item', {'a': 1}).returncode, 0)
+
+    def test_a_checkout_store_yml_without_pins_is_refused(self):
+        os.unlink(self.m1.config / 'pins.yml')
+        done = self.m1.append('review', 'i', 'item', {'a': 1})
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('pins.yml is missing', done.stderr)
+        self.assertEqual(self.m1.run('check').returncode, 2)
+
+    def test_store_yml_limits_that_would_fail_open_are_refused(self):
+        path = self.m1.repo / 'store.yml'
+        good = path.read_text()
+        for bad in (good.replace('262144', '-5'), good.replace('262144', '[1, 2]'), good.replace('262144', '0'),
+                    good.replace('262144', '99999999999'), good.replace('[review, handoff, runs]', '[../etc]'),
+                    good.replace('[review, handoff, runs]', '[/abs]'), good + 'x' * 70000):
+            path.write_text(bad)
+            done = self.m1.run('check')
+            self.assertEqual(done.returncode, 2, (bad[-40:], done.stdout, done.stderr))
+            self.assertNotIn('Traceback', done.stdout + done.stderr)
+
+    def test_allowed_signers_must_be_literal_one_key_per_machine(self):
+        line = (self.m1.config / 'allowed_signers').read_text().splitlines()[0]
+        key = line.split()[-1]
+        for text in (f'* namespaces="agent-notes" ssh-ed25519 {key}\n', f'm1 namespaces="*" ssh-ed25519 {key}\n',
+                     f'm1,m2 namespaces="agent-notes" ssh-ed25519 {key}\n', f'{line}\nm2 namespaces="agent-notes" ssh-ed25519 {key}\n',
+                     f'@cert-authority m1 ssh-ed25519 {key}\n', f'm1 cert-authority,namespaces="agent-notes" ssh-ed25519 {key}\n'):
+            (self.m1.config / 'allowed_signers').write_text(text)
+            done = self.m1.run('check')
+            self.assertEqual(done.returncode, 2, (text, done.stdout))
+            self.assertEqual(self.m1.read('review')[0].returncode, 2)
+
+    def test_counters_are_kept_per_area_so_no_false_gaps(self):
+        for area, item in (('review', 'a'), ('handoff', 'm1 s'), ('review', 'b'), ('handoff', 'm1 s'), ('review', 'c')):
+            self.assertEqual(self.m1.append(area, item, 'item' if area == 'review' else 'update', {'n': 1}).returncode, 0)
+        done, rows = self.m1.read('review')
+        self.assertEqual(([r['counter'] for r in rows], done.stderr), ([1, 2, 3], ''))
+        done, rows = self.m1.read('handoff')
+        self.assertEqual(([r['counter'] for r in rows], done.stderr), ([1, 2], ''))
+
+    def test_a_planted_high_counter_filename_cannot_poison_the_writer(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        planted = self.m1.repo / 'review/2026-01/m1-99999999-abcdefabcdef.note'
+        planted.parent.mkdir(parents=True)
+        planted.write_bytes(b'x')
+        done = self.m1.append('review', 'b', 'item', {'n': 2})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        _, rows = self.m1.read('review')
+        self.assertEqual([r['counter'] for r in rows], [1, 2])
+        os.unlink(self.m1.home / '.local/state/agent-notes/counter-review')       # recovery from names meets the plant: loud, no write
+        for f in self.notes(self.m1):
+            os.unlink(f)
+        done = self.m1.append('review', 'c', 'item', {'n': 3})
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('used up', done.stderr)
+        self.assertEqual(self.notes(self.m1), [])
+
+    def test_a_failed_note_write_burns_its_counter_and_reports(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        month_dir = self.notes(self.m1)[0].parent
+        os.chmod(month_dir, 0o500)
+        try:
+            done = self.m1.append('review', 'b', 'item', {'n': 2})
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertNotIn('Traceback', done.stderr)
+        finally:
+            os.chmod(month_dir, 0o700)
+        self.assertEqual(self.m1.append('review', 'c', 'item', {'n': 3}).returncode, 0)
+        done, rows = self.m1.read('review')
+        self.assertEqual([r['counter'] for r in rows], [1, 3])
+        self.assertIn('1 counter(s) missing between 1 and 3', done.stderr)
 
     def test_status_counts_the_spool_and_the_checkout(self):
         self.m1.append('review', 'item-1', 'item', {'a': 1})
