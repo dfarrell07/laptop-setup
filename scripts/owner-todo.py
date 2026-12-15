@@ -94,6 +94,9 @@ def live_todo(seconds=30):
         return {'items': [], 'failed': 'no JSON answer'}
     if out.returncode:
         return {'items': [], 'failed': f'exited {out.returncode}'}
+    warnings = [line.strip() for line in out.stderr.splitlines() if line.strip()][:3]  # e.g. a spool owned by someone unexpected
+    if warnings and isinstance(data, dict):
+        data['notes'] = (data['notes'] if isinstance(data.get('notes'), list) else []) + warnings
     return data
 
 
@@ -245,10 +248,11 @@ def state_dir():
 ACTIONS = ROOT / 'scripts/owner-actions.yml'
 LOCAL_ACTIONS = state_dir() / 'owner-actions.yml'
 ACK_FILE = state_dir() / 'owner-ack.json'
-CONTROL = re.compile(r'[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]')  # text fields: a newline or tab is allowed (folded YAML)
+CONTROL = re.compile(r'[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff\ud800-\udfff]')  # text fields: a newline or tab is allowed (folded YAML)
 LINE_BREAK = re.compile(r'[\t\n\r]')
 ID_RE = re.compile(r'^[a-z][a-z0-9-]{0,40}$')
 PROBE_SECONDS = 5
+BRIEF_TODO_SECONDS = 2  # todo-here list reads local files: if it stalls, say so rather than hold the apply epilogue
 BRIEF_LOGINS_SECONDS = 4  # the apply epilogue must not stall the end of an apply on a locked keyring
 DEFAULT_ACK_DAYS = 90
 ACTION_KEYS = {'needs', 'command', 'why', 'platform', 'before', 'after', 'until', 'for', 'keep_na', 'covers', 'probe', 'ask', 'expires_days'}
@@ -443,7 +447,7 @@ def order_items(items, catalog, unknown=()):
             return (names.index(before) if before in names else len(names), 0)
         return (len(names) + 1, 0)
     ordered = sorted(items, key=rank)
-    listed = {i['name'] for i in ordered if i['kind'] != 'todo'}  # a todo-here name is free text: no step waits on it
+    listed = {i['name'] for i in ordered}
     # A prerequisite prints above what waits on it: a stable topological order, the rank order breaking ties. A cycle keeps the rank order.
     before_of = {}  # item name -> the actions that name it in `before`
     for o in ordered:
@@ -483,9 +487,12 @@ def checks_ran(state):
 LOGIN_CHECKS = {'registry-redhat-machine': 'podman-machine-registry-login'}
 
 
-def build(state, logins, catalog, enabled, rollout, live=True, actions=None, acks=None, probe=run_probe, queue=None):
+NO_QUEUE = {'items': []}  # no todo-here here; an explicit None is a queue that read as JSON null
+
+
+def build(state, logins, catalog, enabled, rollout, live=True, actions=None, acks=None, probe=run_probe, queue=NO_QUEUE):
     logged = login_items(logins)
-    queued, queue_notes = todo_items(queue if queue is not None else {'items': []}, logged)
+    queued, queue_notes = todo_items(queue, logged)
     covered = {LOGIN_CHECKS[i['name']] for i in logged if i['name'] in LOGIN_CHECKS}
     rows = {c['name']: c for c in state.get('chunks', [])}
     def chunk_done(name):
@@ -502,7 +509,8 @@ def build(state, logins, catalog, enabled, rollout, live=True, actions=None, ack
                                           chunk_off=chunk_off)
     covered |= {c for step in steps for c in step['covers']}
     items, unknown = chunk_items(state, catalog, enabled, rollout, covered)
-    ordered = order_items(items + steps + logged + queued, catalog, unknown_actions)
+    ordered = order_items(items + steps + logged, catalog, unknown_actions)
+    ordered += [dict(row, blocked_by=[]) for row in queued]  # free text names: no step waits on one, and one waits on nothing
     return {'items': ordered, 'unknown_chunks': unknown, 'unknown_actions': unknown_actions,
             'logins_failed': logins.get('failed', ''), 'todo_notes': queue_notes, 'live': live,
             'unknown_logins': [r['name'] + (f" ({r['detail']})" if r.get('detail') else '') for r in logins.get('logins', [])
@@ -530,6 +538,14 @@ def smoke_max_age_minutes():
     return minutes if minutes == minutes and minutes != float('inf') else 30.0  # nan and inf say nothing
 
 
+def next_text(item):
+    """What to run next, for a line that shows only that: a todo-here step carries its name and account, since another account
+    wrote it, and shows what it is when it has no command."""
+    if item.get('kind') == 'todo':
+        return f"{clean(item['command'] or item['why'])}   (todo-here: {clean(item['name'])})"
+    return clean(item['command'])
+
+
 def render(result):
     lines = []
     items = result['items']
@@ -541,7 +557,7 @@ def render(result):
         first = next((i for i in items if not i.get('blocked_by')), None)
         waiting_on_unknown = any("(can't tell)" in b for i in items for b in i.get('blocked_by', []))
         if first:
-            lines.append(f"Next: {clean(first['command'])}")
+            lines.append(f"Next: {next_text(first)}")
         elif waiting_on_unknown and unknown_steps:
             blocker = next((u for u in unknown_steps if any(f"{u['name']} (can't tell)" in i.get('blocked_by', []) for i in items)),
                            unknown_steps[0])
@@ -632,7 +648,7 @@ def brief(result):
         return ('Nothing left for you: make owner-todo checks it again.' if not unknown else
                 f'Nothing confirmed left for you{tail}: make owner-todo shows what.')
     first = next((i for i in items if not i.get('blocked_by')), None)
-    nxt = clean(first['command']) if first else 'see make owner-todo'
+    nxt = next_text(first) if first else 'see make owner-todo'
     return f"Left for you: {len(items)} step{'' if len(items) == 1 else 's'}{tail}. Next: {nxt}   (make owner-todo lists them)"
 
 
@@ -642,11 +658,27 @@ def signature_paths(ack_path, registries=(ACTIONS, LOCAL_ACTIONS)):
             *map(Path, registries)]
 
 
+def queue_paths(todo_file=None, canned=False):
+    """What a change to the todo-here queue touches: the --todo file, else the spool directory `todo-here path` names."""
+    if todo_file:
+        return [Path(todo_file)]
+    tool = Path.home() / '.local/bin/todo-here'
+    if canned or not tool.exists():
+        return []
+    try:
+        out = subprocess.run([str(tool), 'path'], capture_output=True, text=True, errors='replace', timeout=5, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    where = Path(out.stdout.strip()) if out.returncode == 0 and out.stdout.strip() else None
+    return [where] if where and where.is_absolute() else []
+
+
 def signature(paths):
-    """What changes when an apply or an answer changes the list: every file's name, size and mtime under the paths."""
+    """What changes when an apply, an answer or a queued step changes the list: every file's name, size and mtime under the
+    paths, one and two levels down (the spool keeps its items in one directory per account)."""
     seen = []
     for path in paths:
-        for file in ([path] if path.is_file() else sorted(path.glob('*')) if path.is_dir() else []):
+        for file in ([path] if path.is_file() else sorted(path.glob('*')) + sorted(path.glob('*/*')) if path.is_dir() else []):
             try:
                 info = file.stat()
             except OSError:
@@ -724,14 +756,15 @@ def main(argv=None):
         state = json.loads(Path(args.state).read_text()) if args.state else live_state(fast, 30 if fast else 900)
         logins = json.loads(Path(args.logins).read_text()) if args.logins else live_logins(seconds)
         queue = (json.loads(Path(args.todo).read_text()) if args.todo else
-                 {'items': []} if args.state else live_todo(5 if args.brief else 30))  # a canned state (tests) has no live queue
+                 {'items': []} if args.state else live_todo(BRIEF_TODO_SECONDS if args.brief else 10 if args.watch else 30))  # a canned state (tests) has no live queue
         result = build(state, logins, catalog, enabled, rollout, live=not fast, actions=actions, acks=load_acks(ack_path), queue=queue)
         if not args.state:  # a canned state (tests, replays) is not this machine's count
             write_count(result)
         return result
 
     if args.watch:
-        return watch(lambda: render(compute()), signature_paths(ack_path, registries), interval=args.interval, rounds=args.rounds)
+        return watch(lambda: render(compute()), signature_paths(ack_path, registries) + queue_paths(args.todo, bool(args.state)),
+                     interval=args.interval, rounds=args.rounds)
     if args.brief:
         try:
             print(brief(compute()))
