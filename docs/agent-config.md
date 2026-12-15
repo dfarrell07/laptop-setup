@@ -516,11 +516,15 @@ more often.
   compact window (140k of 200k; 70k of the manager's 100k), or that is over 6 hours old with at least 60k tokens, is
   asked once for its handoff (at most 3 asks, 10 minutes apart). Once the file changed and the Stop payload shows no
   background task or cron, the hook writes `~/.local/state/agent-handoff/restart-ready/<hash>.json` (`v`, `session_id`,
-  `session_name`, `pid`, `cwd`, `handoff`, `rev` = sha256 of the handoff, `at`, `reason`, `tokens`), the contract for an
-  executor (`agentd restart`, planned) that restarts the session fresh under the same `-n` title and checks `rev` and
-  `pid` first. For 15 minutes after the marker the Stop holds for standing work stand down, so the session idles and
-  the handoff stays current; with no executor it then works again, and the hook tells the person `/clear` does the
-  same. Auto-compact stays on as the net: disabling it makes a session fail at the model limit.
+  `session_name`, `pid`, `cwd` = the folder the session started in (what its handoff is keyed by), `current_cwd`,
+  `transcript`, `handoff`, `rev` = sha256 of the handoff, `at`, `reason`, `tokens`; mode 0600 in a 0700 folder), the
+  contract for an executor (`agentd restart`, planned) that restarts the session fresh under the same `-n` title and,
+  before it stops anything, checks that `pid` is still that session, `rev` still matches, the marker is under 1 hour old,
+  the transcript has not been written since `at` and Claude reports the session idle, and caps restarts at 3 per hour.
+  For 15 minutes after the marker the Stop holds for standing work stand down, so the session idles and the handoff
+  stays current; with no executor it then works again (the hook deletes the marker as it sends it back), and the hook
+  tells the person `/clear` does the same. The monitor asks only when the Stop payload carries `background_tasks` and
+  `session_crons` and the run is not headless. Auto-compact stays on as the net: disabling it makes a session fail at the model limit.
   Scheduled and `delegate` runs are one-shot and never reach it.
 - **Machine state.** In a laptop-setup checkout, every SessionStart source prints the saved `state.json` summary, age and
   checked HEAD; it reads that file directly and runs no checkout code. State older than 1 hour or for a different HEAD is

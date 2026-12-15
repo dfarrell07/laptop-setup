@@ -26,6 +26,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -557,29 +558,55 @@ def restart_reason(context, hook):
     return None
 
 
-def restart_marker(hook, owner, p, reason, context):
-    """Write the marker an executor (agentd restart) acts on: this session's handoff is saved and it is idle."""
+def claude_pid():
+    """The pid of the Claude Code process running this hook, or None."""
     fake = os.environ.get("LAPTOP_SETUP_TEST_CLAUDE_PID")  # test seam
     if fake:
-        pid = int(fake)
-    else:
-        found = claude_process(linux_process if sys.platform.startswith("linux") else ps_processes().get)
-        pid = found[0] if found else None
-    if pid is None:
-        return False
+        return int(fake)
+    found = claude_process(linux_process if sys.platform.startswith("linux") else ps_processes().get)
+    return found[0] if found else None
+
+
+def restart_marker(hook, owner, p, reason, context, pid):
+    """Write the marker an executor (agentd restart) acts on: this session's handoff is saved and it is idle.
+    cwd is the folder the named session started in (what its handoff is keyed by), current_cwd where it is now."""
     session = hook["session_id"]
     marker = restart_marker_path(session)
-    body = {"v": 1, "session_id": session, "session_name": owner[0], "pid": pid, "cwd": hook.get("cwd") or os.getcwd(),
+    body = {"v": 1, "session_id": session, "session_name": owner[0], "pid": pid, "cwd": owner[1],
+            "current_cwd": hook.get("cwd") or os.getcwd(), "transcript": hook.get("transcript_path"),
             "handoff": str(p), "rev": hashlib.sha256(p.read_bytes()).hexdigest(), "at": int(time.time()),
             "reason": reason, "tokens": context}
-    MARKERS.mkdir(parents=True, exist_ok=True)
-    tmp = marker.with_suffix(".tmp")
-    tmp.write_text(json.dumps(body))
-    os.replace(tmp, marker)
-    for old in MARKERS.glob("*.json"):  # an executor deletes its own; a session that died leaves one behind
-        if old.stat().st_mtime < time.time() - 2 * 86400:
-            old.unlink()
+    MARKERS.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(MARKERS, 0o700)
+    fd, tmp = tempfile.mkstemp(dir=MARKERS, suffix=".tmp")  # mode 0600, a name no other writer shares
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(body))
+        os.replace(tmp, marker)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return False
+    try:
+        for old in MARKERS.glob("*.json"):  # an executor deletes its own; a session that died leaves one behind
+            if old.stat().st_mtime < time.time() - 2 * 86400:
+                old.unlink()
+    except OSError:
+        pass
     return True
+
+
+def restart_cancel(session):
+    """The session works again: its marker and state go, so a later restart starts from a fresh ask."""
+    if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
+        return
+    for f in (restart_marker_path(session), DIR / f"restart-{hashlib.sha256(session.encode()).hexdigest()}.json"):
+        try:
+            f.unlink()
+        except OSError:
+            pass
 
 
 def restart_marker_path(session):
@@ -607,6 +634,10 @@ def restart_monitor(hook, p):
     owner = named(session)
     if not owner or not p or not isinstance(tp, str) or not SESSION_ID.fullmatch(session):
         return None
+    if not isinstance(hook.get("background_tasks"), list) or not isinstance(hook.get("session_crons"), list):
+        return None  # this Claude Code cannot tell us the session is idle: never ask for a handoff nothing will act on
+    if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk"):
+        return None  # a headless run is one-shot: it never needs a restart
     try:
         if os.stat(tp).st_size < MIN_RESTART_TRANSCRIPT:
             return None
@@ -623,13 +654,16 @@ def restart_monitor(hook, p):
         state = {}
     if not isinstance(state, dict) or state.get("done"):
         return None
+    pid = claude_pid()
+    if pid is None:
+        return None
     asks, now = int(state.get("asks") or 0), time.time()
     mtime = p.stat().st_mtime if p.is_file() else 0
     state_file.parent.mkdir(parents=True, exist_ok=True)
     if asks and mtime > state.get("handoff_mtime", 0):  # saved since we asked
         if hook.get("background_tasks") != [] or hook.get("session_crons") != []:
             return None  # work is running (or this Claude Code does not say): its end wakes the session, then we look again
-        if not restart_marker(hook, owner, p, reason, context):
+        if not restart_marker(hook, owner, p, reason, context, pid):
             return None
         state["done"] = True
         state_file.write_text(json.dumps(state))
@@ -654,6 +688,7 @@ def stop(hook):
         return
     reason = None if restart_pending(hook) else standing_hold(hook, p) or idle_hold(hook)
     if reason:
+        restart_cancel(hook.get("session_id"))  # sent back to work: the saved handoff and marker are stale
         print(json.dumps({"decision": "block", "reason": reason}))
         return
     stale = stale_settings_candidate(hook)
