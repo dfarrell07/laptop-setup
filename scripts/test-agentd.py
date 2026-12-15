@@ -37,7 +37,7 @@ MARKER = 'MANAGER-TASK-5d1c'
 TITLE = "Daniel's Test Session"
 
 
-def play(out, tasks, extra=None, args=()):
+def play(out, tasks, extra=None, args=(), stubs=None):
     book = [{'hosts': 'localhost', 'gather_facts': True, 'gather_subset': ['min'],
              'vars_files': [str(ROOT / p) for p in VARS_FILES], 'tasks': tasks}]
     path = Path(out) / f'play-{time.monotonic_ns()}.yml'
@@ -45,7 +45,8 @@ def play(out, tasks, extra=None, args=()):
     extra_file = path.with_suffix('.json')
     extra_file.write_text(json.dumps(extra or {}))
     return subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', '-e', f'@{extra_file}', *args, str(path)], cwd=ROOT,
-                          env=dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')),
+                          env=dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh'),
+                                   **({'PATH': f"{stubs}:{os.environ['PATH']}"} if stubs else {})),
                           capture_output=True, text=True, timeout=300)
 
 
@@ -1325,8 +1326,8 @@ esac
 class RoleAndSmokeTests(unittest.TestCase):
     """agentd.yml run against a scratch home (Linux units skipped), and the agentd smoke check."""
 
-    def run_role(self, home, check=False, **extra):
-        facts = {'user_dir': str(home), 'python': {'executable': shutil.which('python3')}}
+    def run_role(self, home, check=False, stubs=None, **extra):
+        facts = {'user_dir': str(home), 'user_uid': 4242, 'python': {'executable': shutil.which('python3')}}
         variables = {'ansible_facts': facts, 'agent_getty_pairs': ['claude/agentd'], 'system_is_container': True,
                      'agentd_home': f'{home}/.claude-manager',
                      'agentd_dir': f'{home}/.local/share/agentd',
@@ -1336,7 +1337,7 @@ class RoleAndSmokeTests(unittest.TestCase):
                      'claude_runtime_config_dir': f'{home}/.config/claude', 'dotfiles_github_user': 'someone'}
         variables.update(extra)
         role = {'ansible.builtin.include_role': {'name': str(ROOT / 'roles/claude'), 'tasks_from': 'agentd'}}
-        return play(home.parent, [role], variables, ['--check'] if check else [])
+        return play(home.parent, [role], variables, ['--check'] if check else [], stubs)
 
     def test_the_role_writes_the_folder_settings_and_checksums_then_validates_inputs(self):
         with tempfile.TemporaryDirectory() as name:
@@ -1467,6 +1468,77 @@ class RoleAndSmokeTests(unittest.TestCase):
             result = self.run_role(home, agentd_dir=f'{home}/mgr')
             self.assertEqual(result.returncode, 0, result.stdout[-3000:])
             self.assertEqual((home / 'mgr/old.txt').read_text(), 'old\n')
+
+    def stub_service_managers(self, base, systemctl, launchctl):
+        bin_dir = Path(base) / 'stubs'
+        bin_dir.mkdir()
+        executable(bin_dir / 'systemctl', f'#!/bin/sh\necho "$*" >> "{base}/systemctl.log"\n{systemctl}\n')
+        executable(bin_dir / 'launchctl', f'#!/bin/sh\necho "$*" >> "{base}/launchctl.log"\n{launchctl}\n')
+        return bin_dir
+
+    def old_machine(self, home):
+        (home / '.local/share/agent-manager').mkdir(parents=True)
+        (home / '.local/share/agent-manager/old.txt').write_text('old\n')
+        (home / '.local/bin').mkdir(parents=True)
+        (home / '.config/systemd/user').mkdir(parents=True)
+
+    def test_linux_stops_the_old_pair_even_without_its_upkeep_timer_then_moves(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            self.old_machine(home)
+            stubs = self.stub_service_managers(name, '[ "$2" = is-active ] && echo inactive; exit 0', 'exit 1')
+            result = self.run_role(home, stubs=stubs, system_is_container=False, is_linux=True, is_macos=False)
+            self.assertEqual(result.returncode, 0, result.stdout[-3000:])
+            log = (Path(name) / 'systemctl.log').read_text()
+            self.assertIn('--user disable --now agent-getty@claude-manager.service agent-manager-upkeep.timer', log)
+            self.assertLess(log.index('disable --now'), log.index('is-active'))
+            self.assertEqual((home / '.local/share/agentd/old.txt').read_text(), 'old\n')
+            self.assertTrue((home / '.local/share/agent-manager').is_symlink())
+
+    def test_linux_leaves_everything_in_place_while_the_old_session_still_runs(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            self.old_machine(home)
+            stubs = self.stub_service_managers(name, '[ "$2" = is-active ] && echo active; exit 0', 'exit 1')
+            result = self.run_role(home, stubs=stubs, system_is_container=False, is_linux=True, is_macos=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue((home / '.local/share/agent-manager/old.txt').exists())
+            self.assertFalse((home / '.local/share/agent-manager').is_symlink())
+            self.assertFalse((home / '.local/share/agentd').exists())
+
+    def test_macos_unloads_the_old_jobs_and_stops_when_one_stays_loaded(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            self.old_machine(home)
+            agents = home / 'Library/LaunchAgents'
+            agents.mkdir(parents=True)
+            plist = agents / 'com.someone.claude-getty-claude-manager.plist'
+            plist.write_text('x')
+            # print always succeeds: the job never unloads, so nothing may move or be removed
+            stubs = self.stub_service_managers(name, 'exit 0', 'exit 0')
+            result = self.run_role(home, stubs=stubs, system_is_container=False, is_linux=False, is_macos=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('bootout gui/4242/com.someone.claude-getty-claude-manager', (Path(name) / 'launchctl.log').read_text())
+            self.assertTrue(plist.exists())
+            self.assertTrue((home / '.local/share/agent-manager/old.txt').exists())
+
+    def test_macos_removes_the_old_plists_once_the_jobs_are_gone(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            self.old_machine(home)
+            agents = home / 'Library/LaunchAgents'
+            agents.mkdir(parents=True)
+            plist = agents / 'com.someone.claude-getty-claude-manager.plist'
+            plist.write_text('x')
+            # loaded until bootout runs, then gone
+            state = Path(name) / 'loaded'
+            state.write_text('1')
+            script = (f'case "$1" in bootout) rm -f "{state}"; exit 0;; print) [ -e "{state}" ] && exit 0; exit 1;; esac; exit 0')
+            stubs = self.stub_service_managers(name, 'exit 0', script)
+            result = self.run_role(home, stubs=stubs, system_is_container=False, is_linux=False, is_macos=True)
+            self.assertEqual(result.returncode, 0, result.stdout[-3000:])
+            self.assertFalse(plist.exists())
+            self.assertEqual((home / '.local/share/agentd/old.txt').read_text(), 'old\n')
 
     def test_the_manager_home_is_prepared_before_its_pair_starts(self):
         main = (ROOT / 'roles/claude/tasks/main.yml').read_text()
