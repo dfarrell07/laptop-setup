@@ -365,6 +365,14 @@
     dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-wait"
     mode: "0755"
 
+# The writer and reader of the shared, signed and encrypted notes store (docs/agent-notes.md); needs no setup to deploy,
+# it says "not configured" until the store's keys and checkout are on the machine
+- name: Deploy agent-notes
+  ansible.builtin.copy:
+    src: agent-notes.py
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-notes"
+    mode: "0755"
+
 # The owner's per-machine list of steps only he can do, writable by agents on every account (docs/todo-here.md)
 - name: Deploy todo-here and its spool
   ansible.builtin.include_tasks: todo_here.yml

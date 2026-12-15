@@ -189,6 +189,11 @@ longer than 12 hours or a scheduled check, use `CronCreate` (30 minutes or more 
 message wakes an idle session by itself, so no watcher is needed for one. Tests: `scripts/test-agent-wait.py`,
 `scripts/test-claude-background-guard.py`, and the idle-hold tests in `scripts/test-agent-handoff.py`.
 
+## Shared notes
+
+`agent-notes` writes and reads the signed, encrypted notes shared between machines (review items, session handoffs); deployed by the
+claude role beside `agent-handoff`. Commands, note format and limits: [agent-notes.md](agent-notes.md).
+
 ## Questions never block
 
 Claude Code's `AskUserQuestion` opens a dialog that holds the whole session until someone picks an option: no tool runs

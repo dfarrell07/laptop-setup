@@ -661,6 +661,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-agent-config-sync.py' \
 	'.venv/bin/python3 -I scripts/test-agent-handoff.py' \
 	'.venv/bin/python3 -I scripts/test-agent-deferred.py' \
+	'.venv/bin/python3 -I scripts/test-agent-notes.py' \
 	'.venv/bin/python3 -I scripts/test-agentd-recover.py' \
 	'.venv/bin/python3 -I scripts/test-todo-here.py' \
 	'.venv/bin/python3 -I scripts/test-agent-layout.py' \
