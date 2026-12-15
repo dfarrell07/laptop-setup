@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """agent-handoff: one handoff file per checkout, reinjected by the SessionStart hook after a compaction or /clear."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -506,6 +507,83 @@ class AgentHandoffTests(unittest.TestCase):
         self.run_it('done')
         out = self.stop(str(t))
         self.assertIn('250k', json.loads(out)['systemMessage'])
+
+    def restart_stop(self, session, context, **fields):
+        self.env['LAPTOP_SETUP_TEST_CLAUDE_PID'] = '4242'
+        self.env['LAPTOP_SETUP_TEST_CLAUDE_START_TIME'] = fields.pop('started', '2099-01-01T00:00:00Z')
+        return self.stop_standing(session, transcript_path=self.transcript(context, '2000-01-01T00:00:00Z'), **fields)
+
+    def markers(self):
+        return sorted((self.home / '.local/state/agent-handoff/restart-ready').glob('*.json'))
+
+    def test_restart_asks_for_the_handoff_at_70_percent_of_the_window(self):
+        session, path = self.standing_session(text='Goal: x\n')
+        self.assertEqual(self.restart_stop(session, 130_000), {})  # below 140k of the 200k default window
+        asked = self.restart_stop(session, 141_000)
+        self.assertEqual(asked['decision'], 'block')
+        self.assertIn(str(path), asked['reason'])
+        self.assertEqual(self.markers(), [])  # asked, not saved yet
+        self.assertEqual(self.restart_stop(session, 141_000), {})  # a moment ago: never trap a session
+
+    def test_restart_threshold_follows_the_configured_window(self):
+        session, _ = self.standing_session(text='Goal: x\n')
+        self.env['CLAUDE_CODE_AUTO_COMPACT_WINDOW'] = '100000'
+        self.assertEqual(self.restart_stop(session, 71_000)['decision'], 'block')
+
+    def test_restart_writes_the_marker_once_the_handoff_is_saved_and_nothing_runs(self):
+        session, path = self.standing_session(text='Goal: x\n')
+        self.restart_stop(session, 150_000)
+        busy = [{'id': 'b1', 'type': 'shell', 'status': 'running', 'command': 'make gate'}]
+        self.assertEqual(self.restart_stop(session, 150_000, background_tasks=busy), {})
+        path.write_text('Goal: x\nDone: y\nStanding: keep going\n')
+        later = path.stat().st_mtime + 5
+        os.utime(path, (later, later))
+        self.assertEqual(self.restart_stop(session, 150_000, background_tasks=busy), {})  # work running: wait
+        self.assertEqual(self.markers(), [])
+        done = self.restart_stop(session, 150_000)
+        self.assertIn('fresh session', done['systemMessage'])
+        (marker,) = self.markers()
+        body = json.loads(marker.read_text())
+        self.assertEqual((body['v'], body['session_id'], body['session_name'], body['pid'], body['reason']),
+                         (1, session, 'Reviews', 4242, 'context'))
+        self.assertEqual((body['handoff'], body['tokens']), (str(path), 150_010))
+        self.assertEqual(body['rev'], hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertEqual(self.restart_stop(session, 150_000), {})  # once, and the standing hold waits for the executor
+        past = marker.stat().st_mtime - 901
+        os.utime(marker, (past, past))
+        self.assertEqual(self.restart_stop(session, 150_000)['decision'], 'block')  # no executor came: back to work
+
+    def test_restart_gives_up_after_three_asks_and_never_marks_an_unsaved_handoff(self):
+        session, _ = self.standing_session(text='Goal: x\n')
+        state = self.home / '.local/state/agent-handoff'
+        for _ in range(3):
+            self.assertEqual(self.restart_stop(session, 150_000)['decision'], 'block')
+            (ask,) = state.glob('restart-*.json')
+            data = json.loads(ask.read_text())
+            data['asked_at'] -= 601
+            ask.write_text(json.dumps(data))
+        self.assertEqual(self.restart_stop(session, 150_000), {})
+        self.assertEqual(self.markers(), [])
+
+    def test_restart_by_age_needs_a_big_context(self):
+        session, _ = self.standing_session(text='Goal: x\n')
+        old = '2000-01-01T00:00:00Z'
+        self.assertEqual(self.restart_stop(session, 40_000, started=old), {})  # a fresh start would not save much
+        self.assertEqual(self.restart_stop(session, 80_000, started='2099-01-01T00:00:00Z'), {})  # young
+        asked = self.restart_stop(session, 80_000, started=old)
+        self.assertEqual(asked['decision'], 'block')
+        self.assertIn('(age)', asked['reason'])
+
+    def test_restart_needs_a_named_session_and_a_stop_payload_that_reports_background_work(self):
+        session, path = self.standing_session(text='Goal: x\n', name_source='auto')
+        self.assertEqual(self.restart_stop(session, 150_000), {})  # unnamed: no title to restart under
+        session, path = self.standing_session(text='Goal: x\n')
+        self.restart_stop(session, 150_000)
+        later = path.stat().st_mtime + 5
+        path.write_text('Goal: x\nDone: y\n')
+        os.utime(path, (later, later))
+        self.restart_stop(session, 150_000, background_tasks=None)  # this Claude Code does not say
+        self.assertEqual(self.markers(), [])
 
     def test_hook_caps_size_and_never_fails(self):
         Path(self.run_it('path').stdout.strip()).write_text('x' * 20000)

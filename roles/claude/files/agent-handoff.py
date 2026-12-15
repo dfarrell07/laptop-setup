@@ -13,7 +13,9 @@
   agent-handoff stop          Claude Code Stop hook: once a task is marked done in a large context, tell the person
                               /clear would start the next one fresh (the manager clears tmux sessions itself).
                               A named session whose handoff has a "Standing: ..." line is sent back to work when it
-                              ends a turn with no background task or timer to wake it, at most once in 10 minutes
+                              ends a turn with no background task or timer to wake it, at most once in 10 minutes.
+                              A named session near its compact window is asked to save its handoff, then gets a
+                              restart-ready marker (docs/agent-config.md § "Restart before compaction")
 
 Files live outside the repository, in ~/.local/state/agent-handoff/: a worktree per task gives a file per task.
 Agents write them with their normal file tools.
@@ -50,6 +52,15 @@ SESSION_START_SOURCES = ("startup", "resume", "clear", "compact")
 NUDGE_AT = 100_000  # context tokens above which a finished task is worth a fresh start
 TAIL = 4 << 20  # bytes of the transcript the Stop hook reads: its end holds the last reply
 MIN_TRANSCRIPT = 100_000  # bytes: a shorter transcript is too short to hold NUDGE_AT tokens of context, so the hook does not parse it
+DEFAULT_WINDOW = 200_000  # auto-compact window (tokens) when the settings env does not say
+RESTART_FRACTION = 0.70  # of the window: 140k of 200k, 70k of the manager's 100k
+RESTART_AGE = 6 * 3600  # seconds a session may live before a fresh start pays, when it is also big
+RESTART_AGE_MIN_TOKENS = 60_000  # below this a restart gains nothing: a fresh session starts near 38k
+RESTART_GRACE = 900  # seconds a session with a restart-ready marker waits for its executor before it works again
+RESTART_ASKS = 3  # times a session is asked for its handoff before we give up
+RESTART_ASK_EVERY = 600  # seconds between two asks
+MIN_RESTART_TRANSCRIPT = 30_000  # bytes: a shorter transcript cannot be near any restart threshold
+MARKERS = DIR / "restart-ready"
 SESSION_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 APPLIED_STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
@@ -524,9 +535,124 @@ def idle_hold(hook):
             "that plainly and end the turn again.")
 
 
+def compact_window():
+    """The auto-compact window this session runs with (settings env), else Claude's 200k default for this fleet."""
+    try:
+        window = int(os.environ.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW") or 0)
+    except ValueError:
+        window = 0
+    return window if window >= 20_000 else DEFAULT_WINDOW
+
+
+def restart_reason(context, hook):
+    """Why this session should hand off and restart now: its context reached RESTART_FRACTION of the compact window
+    (auto-compact fires about 33k tokens below the window, so the handoff comes first), or it is old and big enough
+    that a fresh start pays; else None."""
+    if context >= RESTART_FRACTION * compact_window():
+        return "context"
+    if context >= RESTART_AGE_MIN_TOKENS:
+        started = claude_start_time(hook.get("session_id"))
+        if started is not None and time.time() - started >= RESTART_AGE:
+            return "age"
+    return None
+
+
+def restart_marker(hook, owner, p, reason, context):
+    """Write the marker an executor (agentd restart) acts on: this session's handoff is saved and it is idle."""
+    fake = os.environ.get("LAPTOP_SETUP_TEST_CLAUDE_PID")  # test seam
+    if fake:
+        pid = int(fake)
+    else:
+        found = claude_process(linux_process if sys.platform.startswith("linux") else ps_processes().get)
+        pid = found[0] if found else None
+    if pid is None:
+        return False
+    session = hook["session_id"]
+    marker = restart_marker_path(session)
+    body = {"v": 1, "session_id": session, "session_name": owner[0], "pid": pid, "cwd": hook.get("cwd") or os.getcwd(),
+            "handoff": str(p), "rev": hashlib.sha256(p.read_bytes()).hexdigest(), "at": int(time.time()),
+            "reason": reason, "tokens": context}
+    MARKERS.mkdir(parents=True, exist_ok=True)
+    tmp = marker.with_suffix(".tmp")
+    tmp.write_text(json.dumps(body))
+    os.replace(tmp, marker)
+    for old in MARKERS.glob("*.json"):  # an executor deletes its own; a session that died leaves one behind
+        if old.stat().st_mtime < time.time() - 2 * 86400:
+            old.unlink()
+    return True
+
+
+def restart_marker_path(session):
+    return MARKERS / f"{hashlib.sha256(session.encode()).hexdigest()[:16]}.json"
+
+
+def restart_pending(hook):
+    """A restart-ready marker written in the last RESTART_GRACE seconds: the session waits for its restart instead of
+    being sent back to work (which would make the saved handoff stale). With no executor it works again after the grace."""
+    session = hook.get("session_id")
+    if not isinstance(session, str):
+        return False
+    try:
+        return time.time() - restart_marker_path(session).stat().st_mtime < RESTART_GRACE
+    except OSError:
+        return False
+
+
+def restart_monitor(hook, p):
+    """A named session near its compact window (or old) saves its handoff and says it is ready to be restarted fresh,
+    so a clean restart comes before auto-compaction. Asks (a block) for the handoff at most RESTART_ASKS times, 10
+    minutes apart; once the handoff changed and nothing runs in the background, writes the restart-ready marker.
+    Returns the hook output to print, or None."""
+    session, tp = hook.get("session_id"), hook.get("transcript_path")
+    owner = named(session)
+    if not owner or not p or not isinstance(tp, str) or not SESSION_ID.fullmatch(session):
+        return None
+    try:
+        if os.stat(tp).st_size < MIN_RESTART_TRANSCRIPT:
+            return None
+        context, _ = last_turns(tp)
+    except OSError:
+        return None
+    reason = restart_reason(context, hook)
+    if reason is None:
+        return None
+    state_file = DIR / f"restart-{hashlib.sha256(session.encode()).hexdigest()}.json"
+    try:
+        state = json.loads(state_file.read_text())
+    except (OSError, ValueError):
+        state = {}
+    if not isinstance(state, dict) or state.get("done"):
+        return None
+    asks, now = int(state.get("asks") or 0), time.time()
+    mtime = p.stat().st_mtime if p.is_file() else 0
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    if asks and mtime > state.get("handoff_mtime", 0):  # saved since we asked
+        if hook.get("background_tasks") != [] or hook.get("session_crons") != []:
+            return None  # work is running (or this Claude Code does not say): its end wakes the session, then we look again
+        if not restart_marker(hook, owner, p, reason, context):
+            return None
+        state["done"] = True
+        state_file.write_text(json.dumps(state))
+        return {"systemMessage": f"Handoff saved at {context // 1000}k tokens ({reason}): a fresh session takes over at the next "
+                                 f"safe point. Without a supervisor, /clear starts it from the handoff."}
+    if hook.get("stop_hook_active") or asks >= RESTART_ASKS or now - float(state.get("asked_at") or 0) < RESTART_ASK_EVERY:
+        return None
+    state.update(asks=asks + 1, asked_at=now, handoff_mtime=mtime)
+    state_file.write_text(json.dumps(state))
+    return {"decision": "block", "reason": (
+        f"This session has reached {context // 1000}k tokens of context ({reason}); a clean restart beats auto-compaction. "
+        f"Save your handoff now at {p}: goal, decisions and why, done, next, branches/PRs/paths, held items, what waits on "
+        "the owner, peers, and the Standing: line if it applies; under a page. Start no new long task, then end your turn: "
+        "a fresh session continues from the file once nothing is running.")}
+
+
 def stop(hook):
     p = hook_path(hook)
-    reason = standing_hold(hook, p) or idle_hold(hook)
+    out = restart_monitor(hook, p)
+    if out:
+        print(json.dumps(out))
+        return
+    reason = None if restart_pending(hook) else standing_hold(hook, p) or idle_hold(hook)
     if reason:
         print(json.dumps({"decision": "block", "reason": reason}))
         return
