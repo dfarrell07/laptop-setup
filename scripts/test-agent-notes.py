@@ -677,7 +677,9 @@ class CheckAndStatus(NotesCase):
         good = {'id': 'x', 'event': 'item', 'ref': None, 'payload': {}}
         cases = [('review', dict(good, event='x')), ('review', dict(good, event=[1])), ('review', dict(good, event={'a': 1})),
                  ('handoff', dict(good, event='drop')), ('review', dict(good, ref='zz')), ('review', dict(good, payload=[])),
-                 ('review', dict(good, id='')), ('review', [1])]
+                 ('review', dict(good, id='')), ('review', [1]),
+                 ('review', dict(good, payload={'x': '\ud800'}))]
+        cases.append(('review', {k: v for k, v in good.items() if k != 'ref'}))
         for n, (area, inner) in enumerate(cases, 1):
             header = json.dumps({'v': 1, 'author': 'm1', 'counter': n, 'ts': 1797000000, 'area': area}, sort_keys=True,
                                 separators=(',', ':')).encode()
@@ -686,18 +688,19 @@ class CheckAndStatus(NotesCase):
             rel = f'{area}/{time.strftime("%Y-%m", time.gmtime(1797000000))}/m1-{n:08d}-{eid[:12]}.note'
             sig = mod.sign(p, mod.signed_bytes(store['repo_id'], rel, header, ct))
             self.planted(rel, b'agent-notes 1\n' + header + b'\n' + sig.encode() + b'\n' + ct, self.m1)
-        for area in ('review', 'handoff'):
-            done, rows = self.m1.read(area)
-            self.assertEqual((done.returncode, rows), (0, []), done.stderr)
-            self.assertNotIn('Traceback', done.stderr)
+        done, rows = self.m1.read('handoff')
+        self.assertEqual((done.returncode, rows), (0, []), done.stderr)
+        done, rows = self.m1.read('review')       # only the note without a `ref` key is readable, with ref null
+        self.assertEqual((done.returncode, [r['ref'] for r in rows], [r['counter'] for r in rows]), (0, [None], [len(cases)]), done.stderr)
+        self.assertNotIn('Traceback', done.stderr)
         self.assertIn('not readable notes', self.m1.read('review')[0].stderr)
 
     def test_a_deeply_nested_header_is_skipped_not_fatal(self):
-        deep = b'[' * 100000 + b']' * 100000
-        self.planted('review/2026-01/m1-00000001-abcdefabcdef.note', b'agent-notes 1\n' + deep + b'\nc2ln\nct', self.m2)
+        for n, deep in enumerate((b'[' * 100000 + b']' * 100000, b'[' * 1020 + b']' * 1020), 1):    # over the 1 KB cap; under it
+            self.planted(f'review/2026-01/m1-0000000{n}-abcdefabcdef.note', b'agent-notes 1\n' + deep + b'\nc2ln\nct', self.m2)
         done, rows = self.m2.read('review')
         self.assertEqual((done.returncode, rows), (0, []), done.stderr[-200:])
-        self.assertIn('not readable notes', done.stderr)
+        self.assertIn('2 file(s) in review were not readable notes', done.stderr)
         self.assertNotIn('Traceback', done.stderr)
 
     def test_read_file_refuses_links_and_fifos(self):
