@@ -38,6 +38,14 @@ claude_extra_config_dirs: []
 todo_here_dir: "{{ '/Users/Shared/todo-here' if is_macos else '/var/lib/todo-here' }}"
 todo_here_shared_bin: "{{ '/Users/Shared/todo-here-bin/todo-here' if is_macos else '/usr/local/bin/todo-here' }}"
 
+# bws, the Bitwarden Secrets Manager CLI that agent-cred calls (tasks/agent_cred.yml, docs/agent-vault.md). Installed for the
+# provisioning user in ~/.local/bin, no root. SHA256 pins are from the release's bws-sha256-checksums file.
+agent_cred_bws_version: "2.1.0"
+agent_cred_bws_assets:
+  macos: {file: "bws-macos-universal-2.1.0.zip", sha256: "286159545c7c834d93785c5a86e91d51026a5cc9858713936f391beb1ead2524"}
+  x86_64: {file: "bws-x86_64-unknown-linux-gnu-2.1.0.zip", sha256: "ba8233c3a4aee5d43e3c73bbd04d99e9bc5aba13bbbfd06d89b073abe732b860"}
+  aarch64: {file: "bws-aarch64-unknown-linux-gnu-2.1.0.zip", sha256: "18253757286e119d450133a87eb463bf8c1ce418ce24c834f4f250d60cba6f9e"}
+
 # playwright-cli, the default browser tool for Claude, Codex and agy (tasks/browser.yml, docs/chrome.md): the pinned
 # npm @playwright/cli in a private prefix behind a policy wrapper, driving the installed Chrome headless, for public
 # pages, localhost and test accounts. Off removes the wrapper and the install (not the agents' scratch directories).
