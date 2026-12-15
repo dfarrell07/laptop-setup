@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -143,6 +144,25 @@ class ReviewFixes(unittest.TestCase):
         for command in ('sudo pkill -f gate', 'env X=1 pkill -f gate', '/usr/bin/pkill -f gate', 'pkill --full gate',
                         'sudo -u root pkill -f gate', 'nice -n 10 pkill -f gate'):
             self.assertEqual(decide(command), 'deny', command)
+
+    def test_only_a_real_timeout_excuses_a_shell_script_loop(self):
+        loop = "sh -c 'while true; do sleep 1; done'"
+        self.assertEqual(decide('deadline=30 ' + loop), 'deny')
+        self.assertEqual(decide('timeout 30s ' + loop), 'pass')
+        self.assertEqual(decide('/usr/bin/timeout 30s ' + loop), 'pass')
+        self.assertEqual(decide('timeout 30s 2>&1 ' + loop), 'pass')
+
+    def test_pkill_check_is_linear_and_wrapper_aware(self):
+        start = time.time()
+        self.assertEqual(decide('command ' * 200 + 'true'), 'pass')
+        self.assertEqual(decide('sudo ' * 100 + 'pkill -f gate'), 'deny')
+        self.assertEqual(decide('FOO=1 BAR=2 pkill -9 -f gate'), 'deny')
+        self.assertEqual(decide('pkill gate'), 'pass')
+        self.assertEqual(decide('echo pkill -f gate'), 'pass')
+        self.assertLess(time.time() - start, 3)
+
+    def test_a_dollar_escape_in_a_double_quoted_script_is_undone(self):
+        self.assertEqual(decide('bash -c "while (( \\$SECONDS < 2 )); do sleep 1; done"'), 'pass')
 
     def test_nested_parentheses_in_arithmetic_do_not_look_like_a_detach(self):
         self.assertEqual(decide('x=$(( (7) & 3 )); make gate', True), 'pass')

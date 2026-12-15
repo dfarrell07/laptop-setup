@@ -108,7 +108,8 @@ def run_test(command, limit):
     try:  # no signal between the spawn and the record of its group: cancelled() must find it
         try:
             proc = subprocess.Popen(['sh', '-c', command], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, start_new_session=True)
+                                    stderr=subprocess.DEVNULL, start_new_session=True,
+                                    preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, blocked))
         except OSError:
             return False
         RUNNING.append(proc.pid)
