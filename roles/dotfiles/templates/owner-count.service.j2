@@ -5,8 +5,8 @@ Description=Refresh the owner step count for the status bar (cached checks, no r
 [Service]
 Type=oneshot
 Environment="PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
-WorkingDirectory={{ _owner_count_checkout }}
-ExecStart={{ _owner_count_checkout }}/.venv/bin/python3 -I {{ _owner_count_checkout }}/scripts/owner-todo.py --count
+WorkingDirectory={{ _owner_count_checkout | replace('%', '%%') }}
+ExecStart="{{ _owner_count_checkout | replace('%', '%%') }}/.venv/bin/python3" -I "{{ _owner_count_checkout | replace('%', '%%') }}/scripts/owner-todo.py" --count --cached-logins-only
 StandardInput=null
 StandardOutput=null
 UMask=0077
