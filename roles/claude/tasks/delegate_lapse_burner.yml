@@ -15,8 +15,10 @@
       _claude_lapse_burner_minutes ({{ _claude_lapse_burner_minutes }}) must be a whole number of minutes, 5 to 120, and
       claude_lapse_burner_workers ({{ claude_lapse_burner_workers }}) a whole number from 1 to 3.
 
+# With delegate_cron_enabled the burner is not installed and a LaunchAgent from an earlier run is removed: delegate-cron's
+# elastic mode is its filler (docs/delegate-cron.md); claude_lapse_burner_workers then has no effect.
 - name: Run the delegate lapse burner (macOS)
-  when: is_macos
+  when: is_macos and not (delegate_cron_enabled | bool)
   block:
     - name: Deploy delegate-lapse-burner (macOS)
       ansible.builtin.copy:
@@ -67,3 +69,11 @@
         _launchd_agent_label: com.laptop-setup.delegate-lapse-burner
         _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-lapse-burner.plist"
         _launchd_agent_changed: "{{ _claude_lapse_burner_plist is changed }}"
+
+- name: Remove the delegate lapse burner while delegate-cron is on (macOS)
+  when: is_macos and (delegate_cron_enabled | bool)
+  ansible.builtin.include_tasks: launchd_cleanup.yml
+  vars:
+    _launchd_label: com.laptop-setup.delegate-lapse-burner
+    _launchd_plist_path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-lapse-burner.plist"
+    _launchd_enabled: false

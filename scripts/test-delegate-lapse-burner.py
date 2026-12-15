@@ -1314,10 +1314,12 @@ class WiringTests(unittest.TestCase):
 
     def test_everything_is_deployed_on_macOS_only(self):
         tasks = yaml.safe_load(TASKS.read_text())
-        guard, block = tasks
+        guard, block, cleanup = tasks
         self.assertIn('assert', ''.join(guard))  # the number guard runs everywhere, untagged
         self.assertNotIn('tags', guard)
-        self.assertEqual(block['when'], 'is_macos')
+        self.assertEqual(block['when'], 'is_macos and not (delegate_cron_enabled | bool)')  # delegate-cron's elastic mode replaces it
+        self.assertEqual(cleanup['when'], 'is_macos and (delegate_cron_enabled | bool)')
+        self.assertEqual(cleanup['vars']['_launchd_enabled'], False)
         self.assertNotIn('tags', block)
         deployed = [t['name'] for t in block['block']]
         self.assertEqual(len(deployed), 7)
@@ -1327,7 +1329,7 @@ class WiringTests(unittest.TestCase):
         prompts = task_named('Deploy the lapse burner prompts (macOS)')['ansible.builtin.copy']
         self.assertEqual(prompts['src'], 'lapse-prompts/')
         self.assertTrue(prompts['dest'].endswith('/.local/share/delegate-lapse-prompts/'))
-        top = [k for t in tasks for k in t if k.startswith('ansible.builtin.') and t.get('when') != 'is_macos']
+        top = [k for t in tasks for k in t if k.startswith('ansible.builtin.') and not t.get('when', '').startswith('is_macos')]
         self.assertEqual(top, ['ansible.builtin.assert'])  # nothing else outside the macOS block: Linux gets nothing
 
     def test_prompts_removed_from_the_role_are_removed_from_the_mac(self):

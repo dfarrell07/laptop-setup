@@ -1,7 +1,10 @@
 ---
 # roles/claude/tasks/delegate_cron.yml — delegate-cron (docs/delegate-cron.md), chunk delegate_cron: timer-driven `delegate run`s
-# from the owner's signed catalog. This is the chunk's wiring only; the script, units and install tasks arrive with the
-# delegate-cron change, which replaces this file. No sudo, no touch (the catalog signature is the owner's one step).
+# from the owner's signed catalog. It runs no LLM session and no sudo. The script, its settings and the allowed signers go to
+# ~/.local/libexec/delegate-cron, the command to ~/.local/bin/delegate-cron; a user timer (systemd, Linux) or a LaunchAgent
+# (macOS) runs `delegate-cron tick` once a minute. With delegate_cron_enabled the macOS lapse burner is not installed
+# (delegate_lapse_burner.yml): elastic mode is its filler. No touch to apply; the one owner step is signing the catalog.
+
 - name: Delegate-cron settings are well formed
   ansible.builtin.assert:
     that:
@@ -10,3 +13,213 @@
       - "'/../' not in (delegate_cron_dir ~ '/') and '/./' not in (delegate_cron_dir ~ '/') and '//' not in delegate_cron_dir"
     fail_msg: "delegate_cron_enabled must be a boolean and delegate_cron_dir a path starting with / or ~/ without .. or // (config.yml)"
     quiet: true
+
+# Only touch keys can sign a catalog tick accepts, the same keys as agent-swarm's
+- name: Assert the delegate-cron signers are touch-key public keys
+  ansible.builtin.assert:
+    that:
+      - agent_swarm_allowed_signers is sequence and agent_swarm_allowed_signers is not string
+      - agent_swarm_allowed_signers | reject('string') | list | length == 0
+      - agent_swarm_allowed_signers | reject('match', _cron_signer_re) | list | length == 0
+    fail_msg: >-
+      agent_swarm_allowed_signers must be a list of touch-key public key lines (sk-ssh-ed25519@openssh.com AAAA... [comment]):
+      delegate-cron accepts a catalog signed by one of them.
+    quiet: true
+  vars:
+    _cron_signer_re: '^sk-ssh-ed25519@openssh\.com AAAA[A-Za-z0-9+/]+={0,3}( [ -~]{1,100})?\Z'
+  when: delegate_cron_enabled | bool
+
+- name: Set delegate-cron's paths
+  ansible.builtin.set_fact:
+    _cron_on: "{{ delegate_cron_enabled | bool }}"
+    _cron_libexec: "{{ ansible_facts['user_dir'] }}/.local/libexec/delegate-cron"
+    # ~ by the home folder's real path: a linked home (Silverblue, macOS) is not a linked parent
+    _cron_home: "{{ ansible_facts['user_dir'] | realpath }}"
+    _cron_catalog: "{{ delegate_cron_dir | regex_replace('^~', ansible_facts['user_dir'] | realpath) | regex_replace('/+$', '') }}"
+
+# A link would let whoever controls its target decide where the catalog is read from
+- name: Check delegate-cron's catalog folder for a symbolic link
+  ansible.builtin.stat:
+    path: "{{ _cron_catalog }}"
+    follow: false
+    get_checksum: false
+  register: _cron_link
+  when: _cron_on
+
+- name: Assert delegate-cron's catalog folder is not a symbolic link
+  ansible.builtin.assert:
+    that: not (_cron_link.stat.islnk | default(false))
+    fail_msg: "{{ _cron_catalog }} is a symbolic link: delegate_cron_dir must be a real folder."
+    quiet: true
+  when: _cron_on
+
+- name: Delegate-cron files
+  when: _cron_on
+  block:
+    - name: Create delegate-cron's folders
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - "{{ _cron_libexec }}"
+        - "{{ _cron_libexec }}/example"
+        - "{{ _cron_libexec }}/example/prompts"
+        - "{{ _cron_libexec }}/example/prompts/elastic"
+        - "{{ _cron_catalog }}"
+
+    - name: Deploy delegate-cron's script and the example catalog
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ _cron_libexec }}/{{ item.dest }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - {src: delegate-cron.py, dest: delegate-cron.py, mode: "0700"}
+        - {src: delegate-cron-example/catalog.yml.example, dest: example/catalog.yml.example, mode: "0600"}
+
+    # The example's tasks and its elastic prompts are the lapse burner's prompts; the example catalog pins their hashes
+    - name: Deploy the example prompts
+      ansible.builtin.copy:
+        src: lapse-prompts/
+        dest: "{{ item }}/"
+        mode: "0600"
+        directory_mode: "0700"
+      loop:
+        - "{{ _cron_libexec }}/example/prompts"
+        - "{{ _cron_libexec }}/example/prompts/elastic"
+
+    # Only the touch keys pinned here can sign a catalog tick accepts; the namespace keeps an ssh login or an agent-swarm
+    # signature out
+    - name: Write delegate-cron's allowed signers
+      ansible.builtin.copy:
+        content: |
+          # {{ ansible_managed }}: agent_swarm_allowed_signers
+          {% for key in agent_swarm_allowed_signers %}
+          delegate-cron namespaces="delegate-cron" {{ key }}
+          {% endfor %}
+        dest: "{{ _cron_libexec }}/allowed_signers"
+        mode: "0600"
+
+    - name: Write delegate-cron's settings
+      ansible.builtin.copy:
+        content: "{{ _cron_settings | to_nice_json }}\n"
+        dest: "{{ _cron_libexec }}/settings.json"
+        mode: "0600"
+      vars:
+        _cron_settings:
+          catalog_dir: "{{ _cron_catalog }}"
+          allowed_signers: "{{ _cron_libexec }}/allowed_signers"
+          home: "{{ _cron_home }}"
+          delegate: "{{ ansible_facts['user_dir'] }}/.local/bin/delegate"
+
+    - name: Deploy delegate-cron
+      ansible.builtin.template:
+        src: delegate-cron.j2
+        dest: "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-cron"
+        mode: "0755"
+
+    - name: Warn that no signer is pinned
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: agent_swarm_allowed_signers is empty, so delegate-cron accepts no catalog and starts nothing. Add the
+          touch-key public key (config.yml), apply this chunk again, then sign the catalog: delegate-cron sign --key KEYFILE.
+      when: agent_swarm_allowed_signers | length == 0
+
+- name: Run delegate-cron (Linux)
+  when: is_linux and not system_is_container
+  block:
+    - name: Ensure the systemd user unit directory exists for delegate-cron (Linux)
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user"
+        state: directory
+        mode: "0755"
+
+    - name: Deploy the delegate-cron units (Linux)
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/{{ item }}"
+        mode: "0644"
+      loop: [delegate-cron.service, delegate-cron.timer]
+      register: _cron_units
+      when: _cron_on
+
+    - name: Enable the delegate-cron timer (Linux)
+      ansible.builtin.systemd:
+        name: delegate-cron.timer
+        scope: user
+        enabled: true
+        state: started
+        daemon_reload: "{{ _cron_units is changed }}"
+      register: _cron_timer
+      ignore_errors: true  # no user manager (an SSH run without linger): the next run with one enables it
+      when: _cron_on
+
+    - name: Warn if the delegate-cron timer could not be enabled (Linux)
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: could not enable delegate-cron.timer for the user manager ({{ _cron_timer.msg | default('no user manager') }}):
+          nothing is started on schedule. Run: systemctl --user daemon-reload && systemctl --user enable --now delegate-cron.timer
+      when: _cron_on and _cron_timer.failed | default(false)
+
+    # Off: the timer stops and the units go (a run already going keeps going; its results are collected by nobody until it is on)
+    - name: Stop and disable the delegate-cron timer when it is off (Linux)
+      ansible.builtin.systemd:
+        name: delegate-cron.timer
+        scope: user
+        enabled: false
+        state: stopped
+      failed_when: false  # no unit yet, or no user manager: nothing to stop
+      changed_when: false
+      when: not _cron_on
+
+    - name: Remove the delegate-cron units when it is off (Linux)
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/{{ item }}"
+        state: absent
+      loop: [delegate-cron.service, delegate-cron.timer]
+      when: not _cron_on
+
+- name: Run delegate-cron (macOS)
+  when: is_macos
+  block:
+    - name: Ensure the LaunchAgents directory exists for delegate-cron (macOS)
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents"
+        state: directory
+        mode: "0755"
+      when: _cron_on
+
+    - name: Deploy the delegate-cron LaunchAgent (macOS)
+      ansible.builtin.template:
+        src: delegate-cron.plist.j2
+        dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-cron.plist"
+        mode: "0644"
+      register: _cron_plist
+      when: _cron_on
+
+    - name: Load the delegate-cron LaunchAgent (macOS)
+      ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
+      vars:
+        _launchd_agent_label: com.laptop-setup.delegate-cron
+        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-cron.plist"
+        _launchd_agent_changed: "{{ _cron_plist is changed }}"
+      when: _cron_on
+
+    - name: Remove the delegate-cron LaunchAgent when it is off (macOS)
+      ansible.builtin.include_tasks: launchd_cleanup.yml
+      vars:
+        _launchd_label: com.laptop-setup.delegate-cron
+        _launchd_plist_path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-cron.plist"
+        _launchd_enabled: false
+      when: not _cron_on
+
+# Off: the command and its code go; the owner's catalog folder (delegate_cron_dir) and its state, log and results stay
+# (docs/rollout-recovery.md)
+- name: Remove delegate-cron when it is off
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-cron"
+    - "{{ _cron_libexec }}"
+  when: not _cron_on
