@@ -145,9 +145,8 @@ def find_problems(data, why, before, tracked):
     elastic = data.get('elastic')
     if isinstance(elastic, dict) and elastic.get('off'):
         found['elastic-off'] = 'the elastic filler turned itself off'
-    for task_id, view in sorted(data['tasks'].items(), key=lambda item: str(item[0]))[:MAX_TASKS]:
-        if not ID_RE.match(str(task_id)) or not isinstance(view, dict):
-            continue
+    valid = sorted((str(k), v) for k, v in data['tasks'].items() if ID_RE.match(str(k)) and isinstance(v, dict))
+    for task_id, view in valid[:MAX_TASKS]:
         if view.get('stopped'):
             found['stopped:' + task_id] = 'task %s is stopped: %s' % (task_id, clean(view['stopped']))
         last = view.get('last') if isinstance(view.get('last'), dict) else {}
@@ -184,6 +183,10 @@ def confirm(found, before, suspects):
             suspects[kind] = suspects.get(kind, 0) + 1
             if suspects[kind] < 2:
                 del found[kind]
+                if kind == 'stale-clock':  # its look held back the starved check: what was said before stays said
+                    for finding, text in before.items():
+                        if finding.startswith('starved:'):
+                            found.setdefault(finding, text)
                 continue
         suspects.pop(kind, None)
     return found, suspects

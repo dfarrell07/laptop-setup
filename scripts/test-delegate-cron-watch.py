@@ -253,6 +253,23 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.run_watch().returncode, 0)
         self.assertEqual(self.saved()['pending'], {})
 
+    def test_a_first_look_at_a_stale_tick_does_not_clear_a_starved_finding(self):
+        self.set_status(status(tasks={'merges': waiting()}))
+        self.prime(pending={'merges': {'awake': DAY, 'seen': NOW - 600}})
+        self.assertIn('starved:merges', self.run_watch().stdout)
+        self.set_status(status(last_tick=NOW + 600 - 601, tasks={'merges': waiting()}))
+        done = self.run_watch(NOW + 600)  # the tick is 601 s old: only a first look at a stale clock
+        self.assertIn('starved:merges', done.stdout)
+        self.assertNotIn('stale-clock', done.stdout)
+        self.assertEqual([line for line in self.alerts() if 'CLEAR' in line], [])
+
+    def test_sixty_hostile_task_ids_do_not_crowd_out_a_real_task(self):
+        data = status()
+        data['tasks'] = {'!!%02d' % n: {'stopped': 'x'} for n in range(60)}
+        data['tasks']['merges'] = {'stopped': 'real'}
+        self.set_status(data)
+        self.assertEqual(self.run_watch().stdout.strip(), 'stopped:merges: task merges is stopped: real')
+
     def test_a_wait_with_no_ticks_is_the_stale_clock_not_starvation(self):
         self.set_status(status(last_tick=NOW - 3600, tasks={'merges': waiting()}))
         self.prime(pending={'merges': {'awake': DAY, 'seen': NOW - 600}}, suspects={'stale-clock': 1})
