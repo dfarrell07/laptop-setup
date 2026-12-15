@@ -27,7 +27,7 @@ Exit codes: 0 done, 1 refused or invalid (every error on its own line), 2 bad us
 | `agent_swarm_roots` | `[~/src]` | an agent's `dir` must lie strictly below one of these |
 | `agent_swarm_machine` | `agent_getty_host` | this machine's key under `machines:` |
 | `agent_swarm_allowed_signers` | `[]` | `sk-ssh-ed25519@openssh.com AAAA... comment` lines: the keys apply accepts |
-| `agent_start_swarm_slots` | `0` | agent-start slots for swarm sessions; one per schedule, below the session cap |
+| `agent_start_swarm_slots` | `0` | agent-start slots for swarm sessions; one per schedule, 0 to 32 |
 
 The spec folder lives outside the checkout, so its project paths and prompts never reach the public repository. The
 role checks the paths (absolute or `~/`, no `.` or `..`, never `/` or the home folder, no symbolic link at or on the

@@ -167,7 +167,7 @@ question `--group auto` and `--group personal` ask: `delegate group --strict` ca
 cache, as it does in `run`. It prints one line and exits 0:
 
 ```text
-ok pair=claude/personal group=work mode=auto trust=trusted unchecked=cap,lock,name,worktree
+ok pair=claude/personal group=work mode=auto trust=trusted unchecked=lock,name,worktree
 ```
 
 With `--add-dir` on a claude pair the line also has `add_trust=` after `trust=`.
@@ -183,9 +183,10 @@ With `--add-dir` on a claude pair the line also has `add_trust=` after `trust=`.
   refusal for an untrusted folder with files that matter when nobody is at a terminal. For a new worktree that refusal
   shows only in the worktree itself.
 - If the caller's `TMPDIR` cannot be written, `check` still asks delegate (it only loses delegate's reason on a refusal).
-- `unchecked=` names what `check` cannot predict, because it depends on the moment or on the new worktree: the session cap,
-  the run lock, a name or title in use, and the refusals only a new worktree shows (a guessed group read again there, folder trust
-  with nobody at a terminal). A later `run` can still fail on any of them (exit 4 for the cap).
+- `unchecked=` names what `check` cannot predict, because it depends on the moment or on the new worktree: the swarm pool
+  (listed as `swarm` for a `--via swarm` start when slots are set), the run lock, a name or title in use, and the refusals only
+  a new worktree shows (a guessed group read again there, folder trust with nobody at a terminal).
+  A later `run` can still fail on any of them (exit 4 for the swarm pool).
 
 ## Sessions the swarm owns
 
@@ -197,26 +198,24 @@ via. It changes three things only:
 
 - `reap` skips the session (all modes). Only `stop` (which works on it as on any session) or the reconciler ends it:
   not the 12 h idle rule, not `--ended-only` or the daily timer, so a swarm session whose tmux has died keeps its state
-  directory and kept worktree until one of them runs, and a full cap can only be freed with `stop S`. Where this
-  shows: `reap --dry-run` prints `skip S (via=swarm)`, `list` writes `+swarm` after the pair, and the cap refusal (exit
+  directory and kept worktree until one of them runs, and a full swarm pool can only be freed with `stop S`. Where this
+  shows: `reap --dry-run` prints `skip S (via=swarm)`, `list` writes `+swarm` after the pair, and the swarm pool refusal (exit
   4) names `stop`. A `via=swarm` line added to a session's `meta` by hand, with no digest redone, does not exempt it.
 - It is not the manager's: it gets no worktree rule (`--no-worktree`, `--here` and a plain folder work as for any
   session) and counts as no manager in the `--chrome` rules, which apply as to any `claude/personal` session.
-- Everything else, including the umask, the environment and the cap, is as for any session.
+- Everything else, including the umask and the environment, is as for any session.
+
+## No session count, no load check
+
+agent-start has no machine-wide session count and no load check; the one count is the optional swarm pool below. Starting
+an agent costs almost nothing, and the load comes from tests and builds.
 
 ## Swarm slots
 
-`agent_start_swarm_slots` (default `0`: no separate pool) carves slots OUT of `agent_start_max_sessions` for the swarm.
-With `S` slots and a cap of `M`, a session started with `--via swarm` counts against the `S` swarm slots and only
-them, and every other session (interactive, the manager's, a getty's) counts against the other `M - S`, so neither
-kind starves the other. `S` must be below `M` (the playbook refuses otherwise), so other sessions always keep a slot.
-A full pool exits 4 and the message names it ("the swarm pool is full" or "the non-swarm pool is full") with the
-setting to change. With `0`, a swarm session counts against the one cap like any other and the message is the plain
-cap message. Only a session whose state still verifies (the digest, as for the reap exemption) counts as a swarm
-session: a `via=swarm` line added to `meta` by hand leaves it in the other pool. `check` cannot see the cap in either
-form (`unchecked=cap`), so a later `run` can still exit 4. The pools share the one cap: a swarm start is also refused
-("the machine's cap is full", exit 4) when `M` sessions run in all, even with a swarm slot free, as when the slots were
-raised while the other pool was full.
+`agent_start_swarm_slots` (default `0`: no limit of its own) limits how many sessions started with `--via swarm` run at
+once. Other sessions are not counted against it. A full pool exits 4 ("the swarm pool is full"). Only a session whose
+state still verifies (the digest, as for the reap exemption) counts as a swarm session: a `via=swarm` line added to
+`meta` by hand does not count.
 
 ## Extra folders: `--add-dir`
 
@@ -337,8 +336,7 @@ commands. The strong control is a read-only GitHub token for that session (a `GH
 
 `0` done. `1` refused or failed (the default for a refusal). `2` bad usage or a guardrail (an option, mode or `--via`
 that is not allowed, a bypass for a caller that is not the manager). `3` the harness is logged out or out of quota
-(`run` ended it, so a caller can use another pair). `4` the session cap is full (`agent_start_max_sessions`; with swarm
-slots, the pool the session would count against). `5` the run
+(`run` ended it, so a caller can use another pair). `4` the swarm pool is full (`agent_start_swarm_slots`). `5` the run
 lock stayed taken for the whole wait (`AGENT_START_LOCK_WAIT`, below). Callers that retry later can tell 4 and 5, which
 clear on their own, from 1.
 
@@ -360,9 +358,8 @@ clear on their own, from 1.
   again at launch from the recorded state: run it from a repository `delegate group` confirms, or use another pair.
 - **Requests:** a missing `--dir`; a `--dir` inside or holding an agent home (`~/.claude*`, `~/.codex*`, `~/.gemini*`,
   each pair's configured home), `~/.config/laptop-setup` or agent-start's state, so also `$HOME` itself; a name in use
-  (running, or not yet stopped); more than `agent_start_max_sessions` (default 4) running (with swarm slots, more than a pool allows),
-  counted under a lock so parallel runs cannot pass it together (Linux: `flock`; elsewhere a symbolic link naming the holder's pid, broken
-  when that process is gone, or after 2 s when it names none); and an unknown mode. A full cap exits 4. A command waits 300 s for that lock
+  (running, or not yet stopped); parallel runs are serialised by a lock (Linux: `flock`; elsewhere a symbolic link naming the
+  holder's pid, broken when that process is gone, or after 2 s when it names none); and an unknown mode. A command waits 300 s for that lock
   (`AGENT_START_LOCK_WAIT`, in seconds, default 300, and a smaller or non-numeric value is raised to 3 or falls back to the
   default; a wait that runs out exits 5), since a run holds it across `git worktree add` and the trust
   checks; `stop`, `reap` and the cleanup after a failed or stuck start wait 30 s at most (a start that cannot get it
@@ -384,7 +381,7 @@ and gives it the task, or a session there gets a cross-session message asking it
 
 `scripts/test-agent-start.py` runs the rendered script against stub harnesses on its own tmux socket: every refusal,
 the environment of the session and of the tmux server, the prompt's path through argv and the log, names, worktrees
-and trust, the cap under parallel runs, tampered state, list, status, stop and reap, and the Linux and macOS start
+and trust, the swarm pool under parallel runs, tampered state, list, status, stop and reap, and the Linux and macOS start
 paths; for `check`, that it leaves nothing behind and refuses exactly what `run` refuses (same stderr and exit code, over
 a table of refusals); for `--via swarm`, the sealed meta, the reap exemption and the bypass refusal; and the exit codes 4
 and 5 and the `kept-worktree:` line; for the swarm slots, each pool's own exit 4 and message; for `--add-dir` and `--settings`, the real

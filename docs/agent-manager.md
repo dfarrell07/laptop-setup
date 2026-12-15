@@ -153,9 +153,9 @@ user can set the variables, fake the parent (`exec -a`), copy the script or reco
 - **What it relays:** every prompt starts with the fixed header, so the started agent asks the owner before pushing,
   opening PRs, merging or releasing.
 - **Where:** only repositories under `agent_manager_roots`, links resolved, each in a new worktree. agent-start's own
-  refusals (agent homes, the session cap, duplicate names) still apply; a duplicate name makes a retried request safe.
+  refusals (agent homes, duplicate names) still apply; a duplicate name makes a retried request safe.
 - **Blast radius:** the threat model is the start itself. `agent-manager start` gives a bypass agent any task, so an
-  instruction that gets past all of this can do, through up to `agent_start_max_sessions` such agents, whatever the
+  instruction that gets past all of this can do, through any number of such agents, whatever the
   owner's accounts can do in the owner's repositories; the header asking them to confirm before anything leaves the machine
   is a request, not a control. The manager's own denies limit its cost and what it reads, not that reach. It cannot
   read credentials through its own tools or change its own rules (the smoke check warns if they change); stopping

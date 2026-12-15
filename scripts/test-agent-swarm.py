@@ -155,7 +155,7 @@ def play(out, tasks, extra=None, vars_=None):
 # a stand-in agent-start: records its arguments, prints $AF_OUT and exits $AF_RC
 STUB_AGENT_START = '''#!/bin/bash
 printf '%s\\n' "$@" > "$AF_ARGV"
-printf '%s\\n' "${AF_OUT:-ok pair=claude/personal group=personal mode=auto trust=trusted unchecked=cap,lock,name,worktree}"
+printf '%s\\n' "${AF_OUT:-ok pair=claude/personal group=personal mode=auto trust=trusted unchecked=lock,name,worktree}"
 exit "${AF_RC:-0}"
 '''
 
@@ -2007,7 +2007,7 @@ class RealAgentStart(SwarmBase):
             'src': str(ROOT / 'roles/claude/templates/agent-start.j2'), 'dest': str(cls.out / 'agent-start'),
             'mode': '0755'}}], {
             'claude_personal2_instance_enabled': True, 'codex_personal2_enabled': True,
-            'antigravity_personal2_enabled': True, 'agent_start_swarm_slots': 2, 'agent_start_max_sessions': 4,
+            'antigravity_personal2_enabled': True, 'agent_start_swarm_slots': 2, 
             'claude_default_config_dir': str(cls.homes / 'claude'), 'claude_work_config_dir': str(cls.homes / 'claude-work'),
             'claude_runtime_config_dir': str(cls.homes / 'runtime'), 'codex_work_config_dir': str(cls.homes / 'codex'),
             'codex_personal_config_dir': str(cls.homes / 'codex-personal'),
@@ -2319,7 +2319,7 @@ class Role(unittest.TestCase):
         tasks = copy.deepcopy(self.tasks)
         names = [t.get('name', '') for t in tasks]
         realpath = tasks[names.index("Assert agent-swarm's folders are reached without symbolic links")]
-        slots = tasks[names.index('Assert agent_start_swarm_slots fits under the session cap')]
+        slots = tasks[names.index('Assert agent_start_swarm_slots is a whole number')]
         cases = [('linked parent', realpath, {'agent_swarm_dir': str(link / 'spec')}, False),
                  # a home reached through a link (Silverblue /home, macOS /var) is fine: ~ and the state folder are
                  # named by its real path
@@ -2331,10 +2331,10 @@ class Role(unittest.TestCase):
                                           'agent_swarm_roots': ['~/spec']}, True),
                  ('linked parent root', realpath, {'agent_swarm_roots': [str(link)]}, False),
                  ('real path', realpath, {'agent_swarm_dir': str(target / 'spec')}, True),
-                 ('slots at the cap', slots, {'agent_start_swarm_slots': 4, 'agent_start_max_sessions': 4}, False),
-                 ('slots negative', slots, {'agent_start_swarm_slots': -1, 'agent_start_max_sessions': 4}, False),
-                 ('slots text', slots, {'agent_start_swarm_slots': 'two', 'agent_start_max_sessions': 4}, False),
-                 ('slots fit', slots, {'agent_start_swarm_slots': 3, 'agent_start_max_sessions': 4}, True)]
+                 ('slots too many', slots, {'agent_start_swarm_slots': 33}, False),
+                 ('slots negative', slots, {'agent_start_swarm_slots': -1}, False),
+                 ('slots text', slots, {'agent_start_swarm_slots': 'two'}, False),
+                 ('slots fit', slots, {'agent_start_swarm_slots': 3}, True)]
         book = []
         for i, (case, task, change, _) in enumerate(cases):
             values = {**self.GOOD, **change}
