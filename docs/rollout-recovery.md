@@ -437,6 +437,21 @@ open until you are done. To undo:
   `~/.local/libexec/agent-swarm` (script, settings, allowed signers, example). The owner's spec folder (`agent_swarm_dir`)
   and the applied snapshots in `~/.local/state/agent-swarm` stay; delete them by hand if wanted.
 
+## delegate_cron
+
+- **Why:** `delegate-cron` (`docs/delegate-cron.md`, written with the script): a user timer (systemd on Linux, a LaunchAgent on macOS)
+  that runs `delegate run` for the tasks in the owner's signed catalog, with no LLM session of its own. Off by default
+  (`delegate_cron_enabled: false`). Needs no sudo and no touch to apply; the one owner step is signing the catalog
+  (`delegate-cron sign --key ~/.ssh/id_ed25519_sk`, listed by `make owner-todo`).
+- **Breaks if wrong:** it spends other accounts' quota on schedule. Runs are read-only and capped by the signed catalog; an unsigned
+  or changed catalog runs nothing. Never run it together with the macOS lapse burner (delegate-cron's elastic mode replaces it; the delegate-cron change stops
+  installing the burner when it is on).
+- **Verify:** `make verify CHUNK=delegate_cron` (`delegate-cron`: deployed and `--help` runs; PASS when off), then
+  `delegate-cron verify` (exit 0: signed and current) and `delegate-cron status`.
+- **Undo:** `delegate-cron pause` stops runs at once with no change to the checkout. To remove it, set
+  `delegate_cron_enabled: false` and apply the chunk again: the timer and command go; the catalog folder (`delegate_cron_dir`) and the
+  per-task logs stay, delete them by hand if wanted.
+
 ## redhat
 
 - **Why:** Red Hat IT tooling: VPN client (RHEL CSB also: certificates, splunk shell).

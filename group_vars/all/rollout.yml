@@ -209,6 +209,19 @@ rollout_catalog:
     sudo: false
     requires: [packages, agents]  # its tasks live in the claude role and carry that role's tag; agent-start checks each agent
     verify: [agent-swarm]
+  delegate_cron:
+    secrets: false
+    desc: delegate-cron, timer-driven delegate runs from the owner's signed catalog (no LLM session; docs/delegate-cron.md)
+    paths: [roles/claude/tasks/main.yml, roles/claude/defaults/main.yml, roles/claude/tasks/delegate_cron.yml,
+            roles/claude/tasks/delegate_lapse_burner.yml, roles/common/tasks/launchd-agent.yml,
+            site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
+            common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
+            common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
+            common/tasks/csb-report.yml]
+    risk: medium  # spends other accounts' quota on a timer: read-only runs of what the signed catalog lists (unsigned or stale: none)
+    sudo: false
+    requires: [packages, agents]  # its tasks live in the claude role and carry that role's tag
+    verify: [delegate-cron]
   redhat:
     secrets: false
     desc: Red Hat IT tooling (VPN client; RHEL CSB also certificates, splunk shell)

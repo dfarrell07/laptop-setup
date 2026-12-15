@@ -624,6 +624,14 @@
       tags: [agents_swarm]
   tags: [agents_swarm]
 
+# Its own chunk (delegate_cron), inside the claude role: make apply CHUNK=agents skips it
+- name: Delegate-cron, timer-driven delegate runs from the owner's signed catalog (docs/delegate-cron.md)
+  ansible.builtin.include_tasks:
+    file: delegate_cron.yml
+    apply:
+      tags: [delegate_cron]
+  tags: [delegate_cron]
+
 # Before agent-getty, which starts the pair: its home must be set up and past the first-run screens by then
 - name: Machine manager, the claude/manager pair's folder, wrapper and timers (docs/agent-manager.md)
   ansible.builtin.include_tasks: agent_manager.yml
