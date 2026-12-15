@@ -173,6 +173,15 @@ class ReviewFixes(unittest.TestCase):
     def test_an_escaped_newline_in_a_double_quoted_script_is_joined(self):
         self.assertEqual(decide('bash -c "while true; do \\\nsleep 1; done"'), 'deny')
 
+    def test_wrapper_options_are_read_per_wrapper_and_redirections_skipped(self):
+        loop = "sh -c 'while true; do sleep 1; done'"
+        self.assertEqual(decide('env -i pkill -f gate'), 'deny')
+        self.assertEqual(decide('sudo -n pkill -f gate'), 'deny')
+        self.assertEqual(decide('exec -a timeout ' + loop), 'deny')
+        self.assertEqual(decide('pkill gate >-f'), 'pass')
+        self.assertEqual(decide('</dev/null timeout 1s ' + loop), 'pass')
+        self.assertEqual(decide('2>/dev/null pkill -f gate'), 'deny')
+
     def test_the_executable_decides_not_a_word_in_the_segment(self):
         loop = "sh -c 'while true; do sleep 1; done'"
         self.assertEqual(decide('env -u timeout ' + loop), 'deny')

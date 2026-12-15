@@ -118,7 +118,9 @@ def has_detach(shown):
     return re.search(r'(?<![&>|<\\])&(?![&>])', shown) is not None
 
 
-ARG_FLAGS = {'-u', '-g', '-n', '-c', '-p', '-C', '-o', '-i', '-e'}  # wrapper options that take a value
+ARG_FLAGS = {  # options that take a separate value, per wrapper
+    'sudo': {'-u', '-g', '-h', '-p', '-C', '-r', '-t', '-T', '-U'}, 'doas': {'-u', '-C'}, 'env': {'-u', '-C', '-S'},
+    'nice': {'-n'}, 'ionice': {'-c', '-n', '-p'}, 'exec': {'-a'}, 'stdbuf': {'-i', '-o', '-e'}}
 
 
 def command_word(words):
@@ -133,14 +135,29 @@ def command_word(words):
         elif base in WRAPPERS:
             k += 1
             while k < len(words) and (words[k].startswith('-') or words[k].isdigit()):
-                k += 2 if words[k] in ARG_FLAGS else 1
+                k += 2 if words[k] in ARG_FLAGS.get(base, ()) else 1
         else:
             return k
     return None
 
 
 def segment_words(segment):
-    return segment.replace('>', ' > ').replace('<', ' < ').split()
+    """The words of one command segment without redirections (`>f`, `2>&1`, `<in`, `>>f`) and their operands."""
+    words = []
+    raw = segment.replace('>', ' > ').replace('<', ' < ').split()
+    k = 0
+    while k < len(raw):
+        if raw[k] in ('>', '<'):
+            if words and words[-1].isdigit():
+                words.pop()  # the descriptor in `2>f`
+            k += 1
+            while k < len(raw) and raw[k] in ('>', '<'):
+                k += 1  # `>>` and `<<`
+            k += 1  # the operand
+        else:
+            words.append(raw[k])
+            k += 1
+    return words
 
 
 def pkill_full(shown):
