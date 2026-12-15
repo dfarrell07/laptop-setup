@@ -136,6 +136,12 @@ class AgentManagerTests(unittest.TestCase):
                       dict(common, agent_manager_roots=['~/src', '/opt/x~']))
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
+        # a machine without the personal2 account: the allowed pairs lose claude/personal2
+        result = play(out, [{'ansible.builtin.template': {'src': str(TEMPLATES / 'agent-manager.j2'),
+                                                          'dest': str(out / 'agent-manager-nop2')}}],
+                      dict(common, claude_personal2_instance_enabled=False))
+        if result.returncode:
+            raise AssertionError(result.stdout + result.stderr)
 
     @classmethod
     def tearDownClass(cls):
@@ -207,6 +213,9 @@ esac
     def manager(self, *args, **kw):
         # as the manager's Bash tool runs it: through its shebang, found on PATH, in its folder with its home
         env = self.env(**kw.pop('env', {}))
+        if args[:1] == ('start',) and '--kind' not in args and kw.pop('nokind', None) is None:
+            # start refuses a run without a kind: tests that are not about it say interactive
+            args = ('start', '--kind', 'interactive', *args[1:])
         if args[:1] == ('start',) and '--title' not in args and kw.pop('untitled', None) is None:
             # start refuses a run without one, and a title a running session holds: tests that are not about it add a
             # title of their own per --name (t1 keeps TITLE)
@@ -440,7 +449,7 @@ esac
         template = (TEMPLATES / 'agent-manager-CLAUDE.md.j2').read_text()
         long = re.sub(r'\{\{.*?\}\}', '/Users/someone/' + 'x' * 65, template)
         self.assertLess(len(long) / 4, 960)
-        for needed in ('agent-manager start --pair P --dir D --name N --title T --prompt-file F [--group work|personal|auto]',
+        for needed in ('agent-manager start --kind interactive --pair P --dir D --name N --title T --prompt-file F [--group work|personal|auto]',
                        '`--title` (required)', "Daniel's Health", "the person's first name", 'Title Case', 'Tell Daniel the title',
                        "`SendMessage` it by the title in `list`'s TITLE column", 'unique among running ones',
                        'A personal pair with `--group work` is fine', 'Leave `--group` out (auto',
@@ -561,20 +570,13 @@ esac
         shutil.rmtree(self.home / 'calls')
         self.assertEqual(self.manager(*args, '--name', 't2', '--title', "Sam's Health").returncode, 0)
 
-    def test_a_title_names_the_session_in_claude_and_in_the_tmux_window_of_the_others(self):
+    def test_a_title_names_the_session_in_claude(self):
         src = self.repo()
         self.assertEqual(self.manager('start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1', '--group', 'work',
                                       '--prompt-file', str(self.prompt), '--title', "Sam's Health").returncode, 0)
         argv, _, _ = self.call('claude')
         self.assertEqual(argv[3:5], ['--name', "Sam's Health"])
         self.assertIn("title=Sam's Health\n", self.manager('status', 'claude-personal-proj-t1').stdout)
-        result = self.manager('start', '--pair', 'codex/personal', '--dir', str(src), '--name', 'cx', '--group', 'personal',
-                              '--prompt-file', str(self.prompt), '--title', 'Laptop Setup Review')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.call('codex')
-        windows = subprocess.run([TMUX, '-S', str(self.home / '.local/state/agent-start/tmux.sock'), 'list-windows', '-t',
-                                  '=codex-personal-proj-cx', '-F', '#{window_name}'], capture_output=True, text=True)
-        self.assertEqual(windows.stdout, 'Laptop Setup Review\n')
 
     def test_list_pairs_a_claude_entry_named_by_its_title_with_the_started_session(self):
         src = self.repo()
@@ -612,22 +614,44 @@ esac
         second = self.listing().stdout.partition('Other agent sessions')[2]
         self.assertRegex(second, r"Daniel's Health +idle ")  # a live session by hand, not the ended one
 
-    def test_codex_and_agy_get_the_owners_launcher_flags_through_the_manager(self):
+    def test_start_needs_a_kind_and_only_interactive_starts(self):
         src = self.repo()
-        for pair, harness, flags in (('codex/personal', 'codex', ['--ask-for-approval=never', '--sandbox=danger-full-access']),
-                                     ('agy/personal', 'agy', ['--mode=accept-edits', '--dangerously-skip-permissions'])):
-            result = self.manager('start', '--pair', pair, '--dir', str(src), '--name', harness, '--group',
-                                  'personal', '--prompt-file', str(self.prompt))
-            self.assertEqual(result.returncode, 0, result.stderr)
-            argv, _, _ = self.call(harness)
-            self.assertEqual(argv[:2], flags)
+        base = ('start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1', '--group', 'work',
+                '--prompt-file', str(self.prompt))
+        # no default: the gate must not silently die if someone adds one
+        result = self.manager(*base, nokind=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('start needs --kind interactive|headless', result.stderr)
+        result = self.manager(*base, '--kind', 'headless')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('--kind headless is not a start', result.stderr)
+        result = self.manager(*base, '--kind', 'both')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('--kind must be interactive or headless', result.stderr)
+        self.assertTrue(self.no_calls())
+        self.assertEqual(self.manager(*base).returncode, 0)  # the helper adds --kind interactive
+
+    def test_an_interactive_agent_never_runs_on_another_family_or_work_account(self):
+        src = self.repo()
+        for pair in ('codex/personal', 'codex/work', 'agy/personal', 'agy/work', 'claude/work', 'claude/manager',
+                     'codex/personal2', 'agy/personal2', 'claude/personal ', 'claude/personal2x', 'x'):
+            result = self.manager('start', '--pair', pair, '--dir', str(src), '--name', 'cx', '--group', 'personal',
+                                  '--prompt-file', str(self.prompt))
+            self.assertEqual(result.returncode, 2, pair)
+            self.assertIn("the manager's own family (claude)", result.stderr, pair)
+            self.assertIn('--pair one of: claude/personal claude/personal2', result.stderr, pair)
+            self.assertTrue(self.no_calls(), pair)
+
+    def test_a_machine_without_the_personal2_account_allows_only_claude_personal(self):
+        text = (self.out / 'agent-manager-nop2').read_text()
+        self.assertIn("\nMANAGER_ALLOWED_PAIRS=claude/personal\n", text)
+        self.assertNotIn('claude/personal2', text.split('MANAGER_ALLOWED_PAIRS=')[1].splitlines()[0])
+        with_p2 = (self.out / 'agent-manager').read_text()
+        self.assertIn("MANAGER_ALLOWED_PAIRS='claude/personal claude/personal2'", with_p2)
 
     def test_the_manager_starts_personal2_pairs_on_a_personal_machine_only(self):
         src = self.repo()
-        for pair, harness, flags in (('claude/personal2', 'claude', ['--permission-mode', 'bypassPermissions']),
-                                     ('codex/personal2', 'codex', ['--ask-for-approval=never', '--sandbox=danger-full-access']),
-                                     ('agy/personal2', 'agy', [f'--gemini_dir={self.home}/.gemini-per2',
-                                                               '--mode=accept-edits', '--dangerously-skip-permissions'])):
+        for pair, harness, flags in (('claude/personal2', 'claude', ['--permission-mode', 'bypassPermissions']),):
             args = ('start', '--pair', pair, '--dir', str(src), '--name', harness, '--group', 'personal',
                     '--prompt-file', str(self.prompt))
             # no machine facts mean a work machine, which has no personal2 account
@@ -664,7 +688,7 @@ esac
         # through a copy of agent-manager somewhere else
         copy = self.work / 'agent-manager'
         shutil.copy(self.home / '.local/bin/agent-manager', copy)
-        result = self.run_script('', 'start', '--title', TITLE, '--pair', 'claude/personal', '--dir', str(src), '--name', 't1',
+        result = self.run_script('', 'start', '--kind', 'interactive', '--title', TITLE, '--pair', 'claude/personal', '--dir', str(src), '--name', 't1',
                                  '--group', 'work', '--prompt-file', str(self.prompt), script=copy, cwd=self.mgr_dir)
         self.assertIn('--mode bypass is only for agent-manager', result.stderr)
         self.assertTrue(self.no_calls())
