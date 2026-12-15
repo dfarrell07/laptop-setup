@@ -256,6 +256,12 @@ class OwnerTodoTests(unittest.TestCase):
             self.assertEqual(json.loads(out.stdout)['items'][0]['command'], 'make apply CHUNK=sys_time_dns')
 
 
+def act(**kw):
+    base = {'needs': 'x', 'command': 'do it', 'why': 'because'}
+    base.update(kw)
+    return base
+
+
 class TodoQueueTests(unittest.TestCase):
     """Steps other agents queued with todo-here are listed beside the chunk and login steps."""
 
@@ -296,11 +302,87 @@ class TodoQueueTests(unittest.TestCase):
         queued = {'items': [{'id': 'login-acli', 'needs': ['browser login'], 'what': 'x', 'command': 'relogin acli', 'why': ''}]}
         self.assertEqual(self.names(self.merged(rows, queued)), ['login-acli'])
 
-    def test_a_queued_name_that_matches_a_step_blocks_nothing(self):
-        queue = {'items': [{'id': 'sys_system', 'needs': ['x'], 'what': 'w', 'command': 'c', 'why': ''}]}
-        result = todo.build({'chunks': [chunk('sys_time_dns', 'DIRTY', root=True)]}, {'logins': []}, CATALOG, list(CATALOG), rollout,
-                            queue=queue)
-        self.assertEqual({i['name']: i['blocked_by'] for i in result['items']}['sys_time_dns'], [])
+    def test_a_queued_name_that_matches_a_step_neither_blocks_nor_waits(self):
+        queue = {'items': [{'id': 'reboot', 'needs': ['x'], 'what': 'w', 'command': 'c', 'why': ''},
+                           {'id': 'sys_time_dns', 'needs': ['x'], 'what': 'w', 'command': 'c', 'why': ''}]}
+        actions = {'prep': act(before='sys_time_dns', probe={'argv': ['p']}, command='do prep'),
+                   'reboot': act(after=['prep'], probe={'argv': ['r']}, command='reboot now')}
+        probe = lambda p, state: ('todo', '')
+        with mock.patch.object(rollout, 'host_is_linux', return_value=True):
+            result = todo.build({'chunks': [chunk('sys_time_dns', 'DIRTY', root=True)]}, {'logins': []}, CATALOG, list(CATALOG), rollout,
+                                actions=actions, acks={}, probe=probe, queue=queue)
+        blocked = {(i['kind'], i['name']): i['blocked_by'] for i in result['items']}
+        self.assertEqual(blocked[('chunk', 'sys_time_dns')], ['prep'])  # only the real step blocks it, not the queued item of that name
+        self.assertEqual(blocked[('action', 'reboot')], ['prep'])
+        self.assertEqual([i['blocked_by'] for i in result['items'] if i['kind'] == 'todo'], [[], []])
+
+    def test_next_and_brief_name_the_account_of_a_queued_step_and_fall_back_to_what(self):
+        queue = {'items': [{'id': 'restore', 'uid': os.geteuid() + 1, 'account': 'work', 'by': 'health', 'needs': ['in person'],
+                            'what': 'Restore the slot', 'command': '', 'why': ''}]}
+        result = self.merged([], queue)
+        self.assertIn('Next: Restore the slot   (todo-here: restore [work, health])', todo.render(result))
+        self.assertIn('Next: Restore the slot   (todo-here: restore [work, health])', todo.brief(result))
+        queue['items'][0]['command'] = 'make x'
+        self.assertIn('Next: make x   (todo-here: restore [work, health])', todo.brief(self.merged([], queue)))
+
+    def test_a_lone_surrogate_in_a_queued_step_cannot_crash_output(self):
+        queue = json.loads('{"items": [{"id": "x\\ud800", "needs": ["a\\udfff"], "what": "w\\ud83d", "command": "c\\ud800", "why": "y"}]}')
+        result = self.merged([], queue)
+        for text in (todo.render(result), todo.steps_text(result), todo.brief(result)):
+            text.encode('utf-8')
+
+    def test_stderr_warnings_from_todo_here_become_notes(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(Path, 'home', return_value=Path(directory)):
+            tool = Path(directory) / '.local/bin/todo-here'
+            tool.parent.mkdir(parents=True)
+            tool.write_text('#!/bin/sh\necho "warning: spool is owned by 1234" >&2\necho \'{"items": []}\'\n')
+            tool.chmod(0o700)
+            result = self.merged([], todo.live_todo())
+            self.assertEqual(result['todo_notes'], ['warning: spool is owned by 1234'])
+
+    def test_a_stalled_todo_here_times_out_and_counts_as_unchecked(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(Path, 'home', return_value=Path(directory)):
+            tool = Path(directory) / '.local/bin/todo-here'
+            tool.parent.mkdir(parents=True)
+            tool.write_text('#!/bin/sh\nexec sleep 30\n')
+            tool.chmod(0o700)
+            answer = todo.live_todo(1)
+            self.assertEqual(answer['failed'], 'timed out after 1 s')
+            self.assertEqual(todo.unknown_total(self.merged([], answer)), 1)
+
+    def test_watch_redraws_when_the_queue_changes_and_nothing_else_does(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state, logins, queue = (Path(directory) / n for n in ('s.json', 'l.json', 't.json'))
+            state.write_text(json.dumps({'chunks': []}))
+            logins.write_text('{"logins": []}')
+            queue.write_text('{"items": []}')
+            none = write_registry(directory, 'owner_actions: {}\n')
+            row = {'id': 'restore-slot', 'needs': ['in person'], 'what': 'Restore', 'command': 'make x', 'why': 'y'}
+            steps = iter([{'items': [row]}, {'items': []}])
+            def edit(_):
+                queue.write_text(json.dumps(next(steps)))
+            out = io.StringIO()
+            with mock.patch('time.sleep', edit), contextlib.redirect_stdout(out), mock.patch.object(sys.stdout, 'isatty', create=True, return_value=False):
+                todo.main(['--watch', '--rounds', '3', '--state', str(state), '--logins', str(logins), '--todo', str(queue), '--actions', str(none)])
+            text = out.getvalue()
+            self.assertEqual(text.count('Nothing needs you'), 2)
+            self.assertEqual(text.count('Next: make x   (todo-here: restore-slot)'), 1)
+
+    def test_the_spool_signature_sees_an_item_added_in_an_account_folder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            spool = Path(directory)
+            (spool / '501').mkdir()
+            before = todo.signature([spool])
+            (spool / '501' / 'restore-slot.json').write_text('{}')
+            self.assertNotEqual(todo.signature([spool]), before)
+            tool = Path(directory) / '.local/bin/todo-here'
+            tool.parent.mkdir(parents=True)
+            tool.write_text(f'#!/bin/sh\necho {spool}\n')
+            tool.chmod(0o700)
+            with mock.patch.object(Path, 'home', return_value=Path(directory)):
+                self.assertEqual(todo.queue_paths(), [spool])
+                self.assertEqual(todo.queue_paths(canned=True), [])
+            self.assertEqual(todo.queue_paths('/x/q.json'), [Path('/x/q.json')])
 
     def test_malformed_rows_are_skipped_and_counted_without_a_crash(self):
         queue = {'items': [None, 'x', {'id': 3}, {'id': 'nocommand', 'what': 'w', 'command': None}, {'id': 'nowhat', 'what': 7, 'command': 'c'},
@@ -309,9 +391,10 @@ class TodoQueueTests(unittest.TestCase):
         self.assertEqual([(i['name'], i['needs'], i['why'], i['command'], i['note']) for i in result['items']],
                          [('good', 'root password', 'w', 'c', '')])
         self.assertEqual(result['todo_notes'], ['5 items skipped: malformed'])
-        for bad in ({'items': None}, {'items': 'oops'}, [], None):
-            self.assertEqual(self.merged([], bad)['todo_notes'] if bad is not None else todo.todo_items(bad, [])[1],
-                             ['queue unreadable: unexpected JSON'])
+        for bad in ({'items': None}, {'items': 'oops'}, [], None):  # None is a queue that read as JSON null
+            result = self.merged([], bad)
+            self.assertEqual(result['todo_notes'], ['queue unreadable: unexpected JSON'])
+            self.assertNotIn('Nothing needs you', todo.render(result))
 
     def test_an_unreadable_queue_is_reported_not_taken_for_nothing_to_do(self):
         result = self.merged([], {'items': [], 'failed': 'exited 2'})
@@ -357,12 +440,6 @@ class TodoQueueTests(unittest.TestCase):
                                  capture_output=True, text=True, timeout=120)
             self.assertEqual(out.returncode, 0, out.stderr)
             self.assertEqual([i['name'] for i in json.loads(out.stdout)['items']], ['restore-slot'])
-
-
-def act(**kw):
-    base = {'needs': 'x', 'command': 'do it', 'why': 'because'}
-    base.update(kw)
-    return base
 
 
 def write_registry(directory, text, name='actions.yml'):
