@@ -511,6 +511,17 @@ more often.
   continues from it, and a PreCompact hook (`agent-handoff pre-compact`) has the compaction summary written as a handoff
   that keeps what the file lacks. Both were tested live (December 2026): after `/clear` and after `/compact` a session
   answered from the reinjected file.
+- **Restart before compaction.** A clean restart from the handoff beats auto-compaction (a fresh start is about 38k
+  tokens, a compaction leaves about 68k and loses detail). At Stop, a named session whose context reaches 70% of its
+  compact window (140k of 200k; 70k of the manager's 100k), or that is over 6 hours old with at least 60k tokens, is
+  asked once for its handoff (at most 3 asks, 10 minutes apart). Once the file changed and the Stop payload shows no
+  background task or cron, the hook writes `~/.local/state/agent-handoff/restart-ready/<hash>.json` (`v`, `session_id`,
+  `session_name`, `pid`, `cwd`, `handoff`, `rev` = sha256 of the handoff, `at`, `reason`, `tokens`), the contract for an
+  executor (`agentd restart`, planned) that restarts the session fresh under the same `-n` title and checks `rev` and
+  `pid` first. For 15 minutes after the marker the Stop holds for standing work stand down, so the session idles and
+  the handoff stays current; with no executor it then works again, and the hook tells the person `/clear` does the
+  same. Auto-compact stays on as the net: disabling it makes a session fail at the model limit.
+  Scheduled and `delegate` runs are one-shot and never reach it.
 - **Machine state.** In a laptop-setup checkout, every SessionStart source prints the saved `state.json` summary, age and
   checked HEAD; it reads that file directly and runs no checkout code. State older than 1 hour or for a different HEAD is
   marked stale and includes `make state QUICK=1` as the refresh command.
