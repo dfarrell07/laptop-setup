@@ -7,13 +7,16 @@ owner starts from the phone; `delegate` covers short side runs that return a fil
 
 ```text
 agent-start run --pair claude/personal --group work|personal|auto --dir ~/src/x --name fix-ci --prompt-file /path/task.md [--title "CI Fixes"]
+                [--mode M] [--model M] [--here | --no-worktree] [--report-to ADDR] [--chrome] [--via swarm] [--add-dir D]... [--settings FILE]
 agent-start check ARGS            # the same arguments as run: validates, prints one line, creates nothing
-agent-start list | status S | attach S | stop S | reap [--older-than 12h | --ended-only]
+agent-start list | status S | attach S | stop S | reap [--older-than 12h | --ended-only] [--dry-run]
 ```
 
-`run` also takes `--via swarm`, which only the swarm reconciler passes ([Sessions the swarm owns](#sessions-the-swarm-owns),
-[Swarm slots](#swarm-slots)), `--add-dir D` (repeatable: [Extra folders](#extra-folders---add-dir)) and, for claude pairs,
-`--settings FILE` ([Posture files](#posture-files---settings)).
+`run` also takes `--mode M` (default `auto`), `--model M` (claude pairs), `--here` or `--no-worktree` (where it works),
+`--report-to ADDR` (who a Claude session messages when done) and `--chrome` (claude/personal only), all under
+[What a session gets](#what-a-session-gets); `--via swarm`, which only the swarm reconciler passes
+([Sessions the swarm owns](#sessions-the-swarm-owns), [Swarm slots](#swarm-slots)); `--add-dir D` (repeatable:
+[Extra folders](#extra-folders---add-dir)) and, for claude pairs, `--settings FILE` ([Posture files](#posture-files---settings)).
 
 ## What a session gets
 

@@ -518,7 +518,7 @@ def main():
     mode.add_argument('--verify-only', action='store_true')
     mode.add_argument('--extract', type=Path, metavar='DIR')
     parser.add_argument('--replace', action='store_true',
-                        help='curated: make each profile exactly its set, removing other links (kept in the raw backups)')
+                        help='curated: make each profile exactly its set, removing other links (make a raw backup first: removed links are not kept otherwise)')
     parser.add_argument('--curated', action='store_true', help='install the curated sets (default when no archive is named)')
     parser.add_argument('--store', type=Path, default=STORE, help=argparse.SUPPRESS)
     parser.add_argument('--config', type=Path, default=ROOT / 'config.yml', help=argparse.SUPPRESS)

@@ -103,7 +103,8 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
 - **Breaks if wrong:** the role removes ALL `github.com` `known_hosts` entries and re-adds only the pinned ED25519 key
   (`roles/ssh/defaults/main.yml`) and leaves a `known_hosts.old` copy beside it. The plan shows no diff for the removal. Never repair with
   `ssh-keyscan` (it trusts whatever answers).
-- **Verify:** `make verify CHUNK=ssh_client` (`known-hosts-github`: no RSA/ECDSA github.com key remains in `known_hosts`).
+- **Verify:** `make verify CHUNK=ssh_client` (`known-hosts-github`: no RSA/ECDSA github.com key remains in `known_hosts`;
+  `ssh-auth-key-file`: the vault's auth key handle is at `~/.ssh/id_ed25519_sk`, mode 600, with an ed25519/sk `.pub` when present).
 - **Undo:** run `make backup` BEFORE the chunk (the role overwrites key files without a copy), then restore `~/.ssh` files from
   that directory (`~/laptop-setup-backup-<timestamp>`), or re-run `make apply CHUNK=ssh_client` to
   re-seed `known_hosts` (not `make ssh`: it also rewrites `~/.ssh/authorized_keys`). Stop commit signing (on when the vault holds a signing
@@ -116,8 +117,9 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
   requirement).
 - **Breaks if wrong:** a bad `~/.zshrc`/`~/.bashrc`/`~/.config/git/config` affects every new shell and commit; a bad `~/.ssh/config` affects
   every SSH connection.
-- **Verify:** `make verify CHUNK=dotfiles` (`dotfile-gitconfig`, `git-hooks-path`, `ssh-config-hash-known-hosts`,
-  `ssh-config-github-strict`; on macOS also `macos-zshenv-path`, `macos-launchd-ssh-auth-sock` and `macos-git-difftool`).
+- **Verify:** `make verify CHUNK=dotfiles` (`dotfile-gitconfig`, `git-token-guard`, `git-hooks-path`, `git-fsync`,
+  `ssh-config-hash-known-hosts`, `ssh-config-github-strict`; on macOS also `macos-zshenv-path`, `macos-launchd-ssh-auth-sock`,
+  `macos-launchd-path` and `macos-git-difftool`).
   `make plan` shows only the creation of the quarantine directories; the moves of unmanaged `environment.d` files (with a
   SECURITY WARNING) and git template hooks (task output only) happen only in the real run.
 - **Unattended applies** (opt-in `auto_apply_enabled`, [auto-updates.md](auto-updates.md); its `auto-apply` check is in
@@ -344,7 +346,8 @@ open until you are done. To undo:
   least 165536); an existing range is never changed. It also writes kind's kernel modules (iptables, `br_netfilter`, `nf_conntrack`,
   `overlay`) to `/etc/modules-load.d` (the same files as `sys_sysctl`) and loads them; a load refused by `sys_optional`'s module lock
   happens at the next boot. With `NOSUDO=1` those root steps are skipped.
-- **Verify:** `make verify CHUNK=containers` (`fqin-enforcement`, `containers-policy`). With the stock Fedora
+- **Verify:** `make verify CHUNK=containers` (`fqin-enforcement`, `containers-policy`; on macOS also `podman-machine`,
+  `docker-shim` and `podman-machine-registry-login`). With the stock Fedora
   `/etc/containers/registries.conf` (it lists unqualified search registries) and `containers_enforce_fqin_override: false` (the default),
   the drop-in is skipped and `fqin-enforcement` passes with a "not enforced" note. Set the override to `true` to enforce.
 - **macOS:** the chunk creates the podman machine VM (`containers_macos_machine_*`), starts it and loads
