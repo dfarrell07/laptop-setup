@@ -42,7 +42,7 @@ FULL_FLAG = re.compile(r'^-(?:[a-zA-Z]*f[a-zA-Z]*|-full)$')
 KILL_REASON = ('`pkill -f` matches every command line that contains the pattern: your own watchers and other sessions\' jobs '
                'too (a `pkill -f \'gmake gate\'` killed Gym Swim\'s waiter). Stop a background job you started with TaskStop, '
                'or kill the one pid you recorded (`kill PID`).')
-SEPARATORS = re.compile(r'[;&|(){}\n]')
+SEPARATORS = re.compile(r'[;|(){}\n]|(?<![<>])&(?!>)')  # not the & of 2>&1, >&2 or &>file
 BACKTICK = re.compile(r'`[^`]*`')
 WAIT_WORD = re.compile(r'(?:^|[;&|(){}\n])\s*wait\b')
 DETACH_WORD = re.compile(r'(?:^|[;&|(){}\n])\s*(?:nohup|setsid|disown)\b')
@@ -119,7 +119,7 @@ def has_detach(shown):
 
 
 ARG_FLAGS = {  # options that take a separate value, per wrapper
-    'sudo': {'-u', '-g', '-h', '-p', '-C', '-r', '-t', '-T', '-U'}, 'doas': {'-u', '-C'}, 'env': {'-u', '-C', '-S'},
+    'sudo': {'-u', '-g', '-h', '-p', '-C', '-r', '-t', '-T', '-U'}, 'doas': {'-u', '-C'}, 'env': {'-u', '-C'},
     'nice': {'-n'}, 'ionice': {'-c', '-n', '-p'}, 'exec': {'-a'}, 'stdbuf': {'-i', '-o', '-e'}}
 
 
@@ -144,7 +144,7 @@ def command_word(words):
 def segment_words(segment):
     """The words of one command segment without redirections (`>f`, `2>&1`, `<in`, `>>f`) and their operands."""
     words = []
-    raw = segment.replace('>', ' > ').replace('<', ' < ').split()
+    raw = segment.replace('&>', '>').replace('>&', '>').replace('<&', '<').replace('>', ' > ').replace('<', ' < ').split()
     k = 0
     while k < len(raw):
         if raw[k] in ('>', '<'):

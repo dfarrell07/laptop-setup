@@ -182,6 +182,13 @@ class ReviewFixes(unittest.TestCase):
         self.assertEqual(decide('</dev/null timeout 1s ' + loop), 'pass')
         self.assertEqual(decide('2>/dev/null pkill -f gate'), 'deny')
 
+    def test_ampersand_redirections_are_not_separators(self):
+        self.assertEqual(decide("printf '%s\\n' &>log pkill -f gate"), 'pass')
+        self.assertEqual(decide('pkill &>/dev/null -f gate'), 'deny')
+        self.assertEqual(decide('pkill -f gate 2>&1'), 'deny')
+        self.assertEqual(decide('env -S pkill -f gate'), 'deny')
+        self.assertEqual(decide('true && pkill -f gate'), 'deny')
+
     def test_the_executable_decides_not_a_word_in_the_segment(self):
         loop = "sh -c 'while true; do sleep 1; done'"
         self.assertEqual(decide('env -u timeout ' + loop), 'deny')
