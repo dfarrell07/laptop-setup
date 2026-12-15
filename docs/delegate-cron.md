@@ -346,19 +346,3 @@ clearing, a dead `delegate-cron`, hostile status values, the log's size limit. `
 asleep over fires, the clock stepped back, a run that never ends, and what the watcher says about each.
 `scripts/gen-delegate-cron-example.py` writes the example catalog from
 `roles/claude/files/lapse-prompts`; a test fails when the committed example differs.
-||||||| parent of 7a27cb7f (Docs: wrap the delegate-cron tests paragraph)
-`scripts/test-delegate-cron.py` (a fake `delegate` that logs every call, with `claude:personal` blocked): cron maths and daylight
-saving, catch-up, overlap and cap, the exit-code table above, backoff, harvest and pruning, elastic, pause, a held lock, corrupt
-state, log trim, every call carrying `DELEGATE_SCHEDULED=1` and `--content`, no `--target`, the catalog rules, signing and verifying
-with a real `ssh-keygen` key and crafted touch-key signatures, replay refusal, state validation, reservations and adoption, a
-sentinel that must never appear in the log, state or `status --json`, the role's rendered files and the burner removal under the
-`delegate_cron` tag.
-`scripts/test-delegate-cron-prefetch.py` (a fake GitHub on localhost and local bare repositories; the script honors
-`DELEGATE_CRON_TEST_BASE` only when `state/test-marker` exists and the API base is `http://127.0.0.1:`): each fetcher's snapshot
-layout, failures, the rate limit, ticks that fetch, queue, start and record, expiry and pruning, hostile state, the token's
-whole path, the commands, and source checks that the module names no account or agent and starts only `git`.
-`scripts/test-delegate-cron-watch.py` (a fake `delegate-cron` and `todo-here`): every finding, its todo entry and its clearing, a dead
-`delegate-cron`, hostile status values, the log's size limit. `scripts/test-delegate-cron-scenarios.py` (the real script and the real
-watcher on the first file's fake `delegate`): a simulated week, blocked accounts, a machine asleep over fires, the clock stepped back,
-a run that never ends, and what the watcher says about each. `scripts/gen-delegate-cron-example.py` writes the example catalog from `roles/claude/files/lapse-prompts`; a test fails when the
-committed example differs.
