@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parent.parent
 fixture_vault = runpy.run_path(str(ROOT / 'scripts/vault-test-fixture.py'))['fixture_vault']
 ANSIBLE = ROOT / '.venv/bin/ansible-playbook'
 if not ANSIBLE.exists():
-    ANSIBLE = Path(shutil.which('ansible-playbook'))
+    _found = shutil.which('ansible-playbook')
+    ANSIBLE = Path(_found) if _found else None
 
 # Stub rclone: logs every call; behaviour comes from STUB_* variables.
 RCLONE = r'''#!/bin/bash
@@ -387,6 +388,8 @@ class DriveSyncTests(unittest.TestCase):
                 if self.calls('sync'):
                     break
                 subprocess.run(['sleep', '0.1'], check=True)
+            else:
+                self.fail('first push never reached sync')
             self.assertEqual(self.calls('copy'), [])
             self.run_sync('pull', 'owner', 'lap2/proj')
             first.poll()
@@ -411,6 +414,8 @@ class DriveSyncTests(unittest.TestCase):
                 if self.calls('sync'):
                     break
                 subprocess.run(['sleep', '0.1'], check=True)
+            else:
+                self.fail('first push never reached sync')
             result = self.run_sync('push', '--timer')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('already running', result.stdout)
