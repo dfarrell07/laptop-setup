@@ -75,7 +75,6 @@
         mode: "{{ item.mode }}"
       loop:
         - {src: delegate-cron.py, dest: delegate-cron.py, mode: "0700"}
-        - {src: delegate-cron-prefetch.py, dest: delegate-cron-prefetch.py, mode: "0700"}
         - {src: delegate-cron-example/catalog.yml.example, dest: example/catalog.yml.example, mode: "0600"}
 
     # The example's tasks and its elastic prompts are the lapse burner's prompts; the example catalog pins their hashes
