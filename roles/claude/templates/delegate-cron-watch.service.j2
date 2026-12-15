@@ -8,7 +8,7 @@ Description=delegate-cron watcher
 
 [Service]
 Type=oneshot
-TimeoutStartSec=300
+TimeoutStartSec=450
 SuccessExitStatus=1
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/usr/bin/env python3 -I %h/.local/bin/delegate-cron-watch --quiet

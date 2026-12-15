@@ -195,6 +195,25 @@ class Watch(unittest.TestCase):
         self.assertIn('starved:merges: task merges has been due for 24 h of watched time and has not started', done.stdout)
         self.assertEqual(self.todo_calls(), [])  # a log line, not a step for the owner
 
+    def test_a_queue_that_keeps_starting_items_is_progress_not_starvation(self):
+        def at(now, started):
+            view = waiting(pending=False, queued=['a'], last={'outcome': 'started', 'at': started})
+            self.set_status(status(tasks={'merges': view}))
+            return self.run_watch(now)
+
+        self.prime(pending={'merges': {'awake': DAY - 600, 'seen': NOW - 600, 'at': NOW - 3000}})
+        self.assertEqual(at(NOW, NOW - 3000).returncode, 1)  # no new start since the last look: starved
+        self.prime(pending={'merges': {'awake': DAY - 600, 'seen': NOW - 600, 'at': NOW - 3000}})
+        self.assertEqual(at(NOW, NOW - 100).returncode, 0)  # a new item started: the clock restarts
+        self.assertEqual(self.saved()['pending']['merges'], {'awake': 0, 'seen': NOW, 'at': NOW - 100})
+
+    def test_an_old_state_file_still_gets_the_unavailable_todo(self):
+        self.prime(findings={'unavailable': 'x', 'untrusted': 'y'})
+        self.set_status(None, code=1)
+        self.run_watch()
+        self.assertEqual(self.saved()['todos'], {'untrusted': 0, 'unavailable': 0})
+        self.assertEqual([c[1] for c in self.todo_calls()], ['delegate-cron-unavailable'])  # added now; untrusted had its todo
+
     def test_a_status_field_that_moves_forward_with_each_fire_hides_nothing(self):
         self.set_status(status(tasks={'merges': waiting(pending_since=NOW)}))  # a newer fire replaced the pending one just now
         self.prime(pending={'merges': {'awake': DAY - 600, 'seen': NOW - 600}})
@@ -356,8 +375,10 @@ class Watch(unittest.TestCase):
         self.run_watch(NOW + 1800)
         self.refuse.write_text('x')
         self.set_status(status())
-        for step in range(8):
+        for step in range(4):  # four failed tries: still held, and counted
             self.run_watch(NOW + 2400 + 600 * step)
+            self.assertEqual(self.saved()['todos'], {'untrusted': step + 1})
+        self.run_watch(NOW + 2400 + 600 * 4)  # the fifth failure lets it go
         self.assertEqual(self.saved()['todos'], {})
 
     def test_missing_todo_here_does_not_break_the_watch(self):
@@ -473,7 +494,7 @@ class Units(unittest.TestCase):
         self.assertIn('SuccessExitStatus=1\n', unit)
         self.assertIn('Type=oneshot\n', unit)
         self.assertRegex(unit, r'TimeoutStartSec=(\d+)\n')
-        self.assertGreater(int(unit.split('TimeoutStartSec=')[1].split()[0]), 240)  # more than its calls' own limits
+        self.assertGreaterEqual(int(unit.split('TimeoutStartSec=')[1].split()[0]), 450)  # status 60 s + todo calls 150 s + slack
 
     def test_the_timer_is_not_persistent_because_monotonic_timers_ignore_it(self):
         timer = self.text('delegate-cron-watch.timer.j2')
