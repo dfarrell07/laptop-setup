@@ -937,8 +937,8 @@ esac
         agy = self.tty_session('agy', '--gemini_dir=' + str(self.home / '.gemini-per2'), '--prompt=SECRET-PROMPT-TEXT',
                                folder=repo)
         out = self.listing().stdout
-        self.assertRegex(out, rf'codex +\.codex-personal2 +- +idle .* {codex} +health +{re.escape(str(repo / "src"))}')
-        self.assertRegex(out, rf'agy +\.gemini-per2 +- +idle .* {agy} +health +{re.escape(str(repo))}')
+        self.assertRegex(out, rf'codex +\.codex-personal2 +- +- +idle .* {codex} +health +{re.escape(str(repo / "src"))}')
+        self.assertRegex(out, rf'agy +\.gemini-per2 +- +- +idle .* {agy} +health +{re.escape(str(repo))}')
         self.assertIn('STATE is a one-second CPU sample', out)
         self.assertNotIn('SECRET-PROMPT-TEXT', out)
 
