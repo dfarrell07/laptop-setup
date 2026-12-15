@@ -42,7 +42,8 @@
     - not (_launchd_enabled | bool)
     - _launchd_plist_stat.stat.exists
     - _launchd_bootout_result.rc != 0
-    - _launchd_still_loaded.rc == 0
+    # launchctl print exits 113 for "no such service": any other failure (no GUI session, say) cannot show it is gone
+    - _launchd_still_loaded.rc | default(113) != 113
 
 - name: Remove disabled launchd plist (macOS) — {{ _launchd_label }}
   ansible.builtin.file:

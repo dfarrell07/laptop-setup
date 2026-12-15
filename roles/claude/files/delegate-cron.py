@@ -1103,8 +1103,9 @@ def _clean_run(raw, runs_root, staged_dir, launching, snap_dir):
         if fields is None:
             return None
         out.update(fields)
-        if isinstance(raw.get('token'), str) and TOKEN8_RE.match(raw['token']):
-            out['token'] = raw['token']
+        if not (isinstance(raw.get('token'), str) and TOKEN8_RE.match(raw['token'])):
+            return None  # a run of a fetched item always has its check token: without one it cannot be told from a stray answer
+        out['token'] = raw['token']
     if launching:
         if not (isinstance(raw.get('nonce'), str) and re.match(r'[0-9a-f]{12}\Z', raw['nonce'])
                 and isinstance(raw.get('sha'), str) and HEX_RE.match(raw['sha']) and _num(raw.get('size')) is not None
@@ -1138,7 +1139,7 @@ def clean_state(state, runs_root, staged_dir, snap_dir):
         if isinstance(state.get(key), str) and HEX_RE.match(state[key]):
             out[key] = state[key]
     logged = state.get('logged') if isinstance(state.get('logged'), dict) else {}
-    out['logged'] = {one_line(k, 80): v for k, v in logged.items() if isinstance(k, str) and _num(v) is not None}
+    out['logged'] = {one_line(k, 80): min(v, future) for k, v in logged.items() if isinstance(k, str) and _num(v) is not None}
     out['tasks'] = {}
     tasks = state.get('tasks') if isinstance(state.get('tasks'), dict) else {}
     for task_id, raw in tasks.items():
@@ -1828,9 +1829,10 @@ def scan_clock(ctx, cat, ts):
         state['seen'] = now_min
         for task in cat.tasks:
             st = ctx.task_state(task['id'])
+            # a wall minute from the future was fired by a clock that was wrong: it must not hide the real one
+            st['recent_walls'] = [w for w in st.get('recent_walls', []) if w[1] <= now_min]
             if st.get('pending') is not None and st['pending'] > now_min:
-                # it never ran: it is due again when the clock gets there, so its wall minute is not "already fired" either
-                st['recent_walls'] = [w for w in st.get('recent_walls', []) if w[1] != st['pending']]
+                # it never ran: it is due again when the clock gets there
                 st['pending'] = None
                 st.pop('pending_wall', None)
         ctx.log_once('clock-back', 'the clock went back %d min: the scan restarts from now' % (seen - now_min))
@@ -1999,7 +2001,11 @@ def prune_snapshots(ctx, ts):
         folder = os.path.join(ctx.snap_dir, owner)
         if not (ID_RE.match(owner) and real_dir(folder)):
             continue
-        for name in os.listdir(folder):
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        for name in names:
             path = os.path.join(folder, name)
             if not (STAMP_RE.match(name) and real_dir(path)):
                 continue
@@ -2045,7 +2051,11 @@ def prune_caches(ctx, ts):
         parent = os.path.join(ctx.snap_dir, owner)
         if not (ID_RE.match(owner) and real_dir(parent)):
             continue
-        for name in os.listdir(parent):
+        try:
+            names = os.listdir(parent)
+        except OSError:
+            continue
+        for name in names:
             path = os.path.join(parent, name)
             if STAMP_RE.match(name) and real_dir(path):
                 try:

@@ -622,20 +622,21 @@ class TickTests(Base):
         self.assertEqual(left, ['20261215T020000Z-1', '20261215T030000Z-1'])
         self.assertIn('all snapshots were over', self.env.log())
 
-    def test_a_snapshot_a_run_uses_is_never_removed_for_the_cap(self):
-        self.env.write_catalog()
+    def test_a_snapshot_a_run_or_a_queue_entry_uses_is_never_removed_for_the_cap(self):
         at = self.at(6, 0)
-        self.env.tick(at)
-        snaps = self.env.root / 'state' / 'snap' / 't1'
-        self.fill(snaps / '20261215T010000Z-1' / 'main', 400, 3000, at)
-        self.fill(snaps / '20261215T020000Z-1' / 'main', 400, 2000, at)
-        self.edit_state(lambda d: d['running'].append({
-            'id': 't1', 'dir': str(self.env.home / '.cache' / 'delegate' / 'runs' / '20261215T060000-000001'), 'started': int(at),
-            'timeout_min': 30, 'elastic': False, 'staged': None, 'prompt': 'p', 'expect': 'verdict', 'item': 'main',
-            'snap': str(snaps / '20261215T010000Z-1' / 'main'), 'commit': []}))
+        snaps = self.env.root / 'state' / 'snap'
+        used = ('20261215T010000Z-1', '20261215T020000Z-1')
+        for owner, stamp_ in (('t1', used[0]), ('t2', used[1]), ('t1', '20261215T030000Z-1')):
+            self.fill(snaps / owner / stamp_ / 'main', 400, 3000, at)
+        logged = []
+        ctx = types.SimpleNamespace(
+            snap_dir=str(snaps), state_dir=str(self.env.root / 'state'), log=logged.append,
+            state={'logged': {}, 'running': [{'snap': str(snaps / 't1' / used[0] / 'main')}], 'launching': [],
+                   'tasks': {'t2': {'queue': [{'snap': str(snaps / 't2' / used[1] / 'main')}]}}})
         with mock.patch.object(self.env.dc, 'SNAP_TOTAL_MAX', 500):
-            self.env.tick(self.at(6, 40))
-        self.assertIn('20261215T010000Z-1', os.listdir(snaps))
+            self.env.dc.prune_caches(ctx, at)
+        self.assertEqual(os.listdir(snaps / 't1'), [used[0]])
+        self.assertEqual(os.listdir(snaps / 't2'), [used[1]])
 
     def test_mirrors_over_the_cap_lose_the_least_recently_fetched_but_not_a_fresh_one(self):
         self.env.write_catalog()
@@ -1288,6 +1289,25 @@ class TickTests(Base):
         self.assertEqual(len(self.env.calls('run')), 2)  # and it fires once the clock reaches it
         self.assertEqual(self.env.log().count('the clock went back'), 1)
 
+
+    def test_a_big_step_back_forgets_a_fire_a_wrong_clock_made_so_the_real_time_runs(self):
+        self.env.write_catalog([task(cron='0 12 * * *')])
+        self.env.finish(0)
+        self.env.tick(self.at(11, 0))
+        self.env.tick(self.at(12, 0))  # the clock was two hours fast: this is really 10:00
+        self.env.tick(self.at(12, 1))
+        self.assertEqual(len(self.env.calls('run')), 1)
+        self.env.tick(self.at(10, 2))  # the clock is corrected
+        self.env.tick(self.at(11, 59))
+        self.env.tick(self.at(12, 0))  # the real 12:00 is not hidden by the wrong one
+        self.assertEqual(len(self.env.calls('run')), 2)
+
+    def test_a_logged_time_from_a_wrong_clock_does_not_silence_the_caps_check(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        self.env.edit_state(lambda d: d['logged'].update({'caps-checked': int(self.at(6, 0)) + 10 * 86400}))
+        self.env.tick(self.at(6, 1))
+        self.assertLessEqual(self.env.state()['logged']['caps-checked'], int(self.at(6, 1)) + 3600)
 
     def test_a_small_step_back_does_not_repeat_an_hourly_or_a_pending_occurrence(self):
         self.env.write_catalog([task(cron='0 * * * *')])
@@ -2852,6 +2872,13 @@ class RoleTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('is still loaded', result.stdout)
         self.assertTrue(burner.exists())
+
+    def test_a_burner_whose_loaded_state_cannot_be_read_stops_the_apply_and_keeps_the_plist(self):
+        result, burner, keep, log = self.burner_removal('case "$1" in bootout) exit 5;; print) exit 1;; esac\n')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('is still loaded', result.stdout)
+        self.assertTrue(burner.exists())
+
 
 if __name__ == '__main__':
     unittest.main()
