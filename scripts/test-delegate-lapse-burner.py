@@ -998,7 +998,7 @@ class WorkerTests(unittest.TestCase):
         for _ in range(6):
             burner.lapse_until = 0.0  # the wait before is over
             burner.nap(module.LAPSE)
-        self.assertEqual(sleeps, [300, 600, 900, 1200, 1200, 1200])
+        self.assertEqual([round(s, 3) for s in sleeps], [300, 600, 900, 1200, 1200, 1200])  # deadline arithmetic is float
         # busy and retry naps neither grow nor reset them
         burner.nap(module.BUSY)
         burner.nap(module.RETRY)
