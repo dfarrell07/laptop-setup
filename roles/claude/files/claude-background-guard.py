@@ -42,6 +42,7 @@ FULL_FLAG = re.compile(r'^-(?:[a-zA-Z]*f[a-zA-Z]*|-full)$')
 KILL_REASON = ('`pkill -f` matches every command line that contains the pattern: your own watchers and other sessions\' jobs '
                'too (a `pkill -f \'gmake gate\'` killed Gym Swim\'s waiter). Stop a background job you started with TaskStop, '
                'or kill the one pid you recorded (`kill PID`).')
+ENV_SPLIT = re.compile(r'\benv\s+(?:-\S*S|--split-string)')
 SEPARATORS = re.compile(r'[;|(){}\n]|(?<![<>])&(?!>)')  # not the & of 2>&1, >&2 or &>file
 BACKTICK = re.compile(r'`[^`]*`')
 WAIT_WORD = re.compile(r'(?:^|[;&|(){}\n])\s*wait\b')
@@ -203,6 +204,8 @@ def decide(command, background):
     shown = masked(command)
     scripts = shell_scripts(command, shown)
     seen = [shown] + [script for script, _ in scripts]
+    if ENV_SPLIT.search(command) and pkill_full(re.sub(r'[\'"]', ' ', command)):
+        return KILL_REASON  # `env -S 'pkill -f x'` runs its quoted operand as a command line
     if any(pkill_full(t) for t in seen):
         return KILL_REASON
     if background and any(has_detach(t) and not WAIT_WORD.search(t) for t in seen):
