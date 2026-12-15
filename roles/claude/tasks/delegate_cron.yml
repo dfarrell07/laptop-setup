@@ -180,7 +180,7 @@
         enabled: true
         state: started
         daemon_reload: "{{ _cron_watch_units is changed }}"
-      ignore_errors: true  # no user manager: the warning below covers the tick timer, which needs the same one
+      failed_when: false  # no user manager: the warning below covers the tick timer, which needs the same one
       when: _cron_on
 
     - name: Warn if the delegate-cron timer could not be enabled (Linux)
