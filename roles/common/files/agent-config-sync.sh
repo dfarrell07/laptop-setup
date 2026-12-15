@@ -52,12 +52,38 @@ printf '%s' "$url" | grep -Eq '^(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_
 printf '%s' "$branch" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_./-]*$' || die "sync.conf branch is not a plain branch name"
 printf '%s' "$header" | grep -Eq '^[^#].*$' || die "sync.conf header is empty"
 
+# The lock is a directory holding this run's token (lock/owner); only the run whose token is there removes it.
 lock="$base/lock"
-if ! mkdir "$lock" 2>/dev/null; then
-  # A lock older than an hour is from a run that died
-  if [ -n "$(find "$lock" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then rmdir "$lock" && mkdir "$lock"; else log "another run holds $lock"; exit 0; fi
-fi
-trap 'rmdir "$lock" 2>/dev/null || true' EXIT
+token="$$.${RANDOM}${RANDOM}.$(date +%s)"
+older_than() { [ -n "$(find "$1" -maxdepth 0 -mmin "+$2" 2>/dev/null)" ]; } # path minutes
+take_lock() {
+  if mkdir "$lock" 2>/dev/null; then printf '%s\n' "$token" > "$lock/owner"; return 0; fi
+  older_than "$lock" 60 || return 1
+  # A lock older than an hour is from a run that died. One run at a time takes it over, under lock.takeover, and only
+  # while it is still that stale lock; a takeover lock left by a run that died within those milliseconds is cleared.
+  if ! mkdir "$lock.takeover" 2>/dev/null; then
+    if older_than "$lock.takeover" 1; then rmdir "$lock.takeover" 2>/dev/null || true; fi
+    return 1
+  fi
+  local won=1
+  if older_than "$lock" 60; then
+    rm -f "$lock/owner"
+    if ! rmdir "$lock" 2>/dev/null; then
+      rmdir "$lock.takeover" 2>/dev/null || true
+      die "cannot take over the stale lock $lock (it holds other files): look inside, remove it (rm -r $lock), then run laptop-agent-config-sync again"
+    fi
+    if mkdir "$lock" 2>/dev/null; then printf '%s\n' "$token" > "$lock/owner"; won=0; fi
+  fi
+  rmdir "$lock.takeover" 2>/dev/null || true
+  return "$won"
+}
+release_lock() {
+  [ "$(cat "$lock/owner" 2>/dev/null)" = "$token" ] || return 0 # taken over meanwhile: that run's lock stays
+  rm -f "$lock/owner"
+  rmdir "$lock" 2>/dev/null || true
+}
+take_lock || { log "another run holds $lock"; exit 0; }
+trap release_lock EXIT
 trap 'exit 1' INT TERM HUP
 
 # A blobless bare clone of the one branch: trees for the fingerprints, blobs only for the files rendered

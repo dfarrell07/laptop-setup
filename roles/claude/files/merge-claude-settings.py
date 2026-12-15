@@ -124,6 +124,52 @@ def is_legacy_policy_file(data):
             and set(perms) <= {'deny'})
 
 
+def read_text(path):
+    """The file's text, or None when it does not exist."""
+    try:
+        with open(path, encoding='utf-8') as handle:
+            return handle.read()
+    except FileNotFoundError:
+        return None
+
+
+def write_settings(path, old_text, new_text):
+    """Replace path with new_text unless it no longer holds old_text (then False: merge again). The previous text is
+    kept in a unique .bak file; no temporary file is left behind on any failure."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or '.', prefix='.settings-')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            handle.write(new_text)
+        os.chmod(tmp, 0o600)
+        backup = None
+        if old_text is not None:
+            stamp = time.strftime('%Y%m%dT%H%M%S')
+            for attempt in range(100):
+                backup = '%s.bak-%s%s' % (path, stamp, '-%d' % attempt if attempt else '')
+                try:
+                    bfd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    break
+                except FileExistsError:
+                    continue
+            else:
+                fail('could not create a unique backup name for ' + path)
+            with os.fdopen(bfd, 'w', encoding='utf-8') as handle:
+                handle.write(old_text)
+        if read_text(path) != old_text:  # changed since it was read: this backup and text are stale
+            if backup:
+                os.unlink(backup)
+            os.unlink(tmp)
+            return False
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:  # already replaced into place or removed above
+            pass
+        raise
+    return True
+
+
 def main(argv):
     args = argv[1:]
     check = '--check' in args
@@ -149,34 +195,18 @@ def main(argv):
     # Write through a symlinked settings.json instead of replacing the link.
     path = os.path.realpath(args[0])
     policy = load_object(sys.stdin.read(), 'policy')
-    existing = {}
-    old_text = None
-    if os.path.exists(path):
-        with open(path, encoding='utf-8') as handle:
-            old_text = handle.read()
+    # Claude Code writes settings.json too: merge again when it changed after the read, so no edit is lost.
+    for _ in range(5):
+        old_text = read_text(path)
         existing = load_object(old_text, path) if old_text else {}
-    new_text = json.dumps(fill_missing(merge(existing, policy, retire), defaults), indent=2) + '\n'
-    changed = old_text is None or existing != json.loads(new_text) or \
-        (os.stat(path).st_mode & 0o777) != 0o600
-    if changed and not check:
-        if old_text is not None:
-            stamp = time.strftime('%Y%m%dT%H%M%S')
-            for attempt in range(100):
-                backup = '%s.bak-%s%s' % (path, stamp, '-%d' % attempt if attempt else '')
-                try:
-                    fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                    break
-                except FileExistsError:
-                    continue
-            else:
-                fail('could not create a unique backup name for ' + path)
-            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-                handle.write(old_text)
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or '.', prefix='.settings-')
-        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-            handle.write(new_text)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        new_text = json.dumps(fill_missing(merge(existing, policy, retire), defaults), indent=2) + '\n'
+        changed = old_text is None or existing != json.loads(new_text) or \
+            (os.stat(path).st_mode & 0o777) != 0o600
+        if not changed or check or write_settings(path, old_text, new_text):
+            break
+    else:
+        fail(path + ' kept changing while the policy was merged into it; nothing written: run the same make apply '
+             'again')
     if legacy and os.path.exists(legacy):
         try:
             with open(legacy, encoding='utf-8') as handle:

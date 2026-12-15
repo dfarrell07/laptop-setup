@@ -8,7 +8,8 @@
 #
 # Steps: write the standard scripts/vault-pass.sh (no secret in it), fetch the vault to a temp file, check it is an
 # Ansible vault, prove a YubiKey opens it (touch the key; the plaintext goes to /dev/null), install it 0600 and mark it
-# skip-worktree (make vault-init). Nothing replaces the local vault until the key has opened the new one.
+# skip-worktree (make vault-init). Nothing replaces the local vault until the key has opened the new one, and a local
+# vault that is encrypted, or plaintext other than the committed stub, is never replaced.
 set -euo pipefail
 # SECURITY: ansible-vault runs vault-pass.sh, which prints the vault password; never trace it.
 { set +x; } 2>/dev/null
@@ -30,6 +31,13 @@ FROM=${1:-}
 if is_vault "$VAULT"; then
   die "$VAULT is already encrypted here: nothing to import (view it with make vault-view)"
 fi
+# A plaintext vault other than the committed stub holds values typed in by hand: never replace it unasked.
+if [[ -s $VAULT ]] && ! cmp -s -- "$VAULT" <(git show "HEAD:$VAULT" 2>/dev/null); then
+  die "$VAULT is a plaintext vault that differs from the committed stub, and importing would replace it (nothing was \
+changed). To keep its values: move it out of the checkout (mv $VAULT ~/vault-before-import.yml), restore the stub \
+(git show HEAD:$VAULT > $VAULT), run make vault-import again, copy the values you need in with make vault-edit, then \
+delete ~/vault-before-import.yml. To drop them: restore the stub and run make vault-import again."
+fi
 
 # Until the import is committed, any exit (an error, Ctrl-C at the touch prompt) puts the previous helper and its
 # baseline back, or removes the new ones when there were none: with the YubiKey helper in place and no vault it opens,
@@ -39,27 +47,28 @@ fi
 secret_tmp=/run/user/$(id -u)
 [[ -d $secret_tmp && -O $secret_tmp ]] || secret_tmp=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null) || secret_tmp=/tmp
 vault_cleanup_temps "$VAULT" import || die "cannot remove abandoned vault-import temp"
-tmp=$(mktemp "${VAULT}.import.XXXXXX") prev=$(mktemp "${secret_tmp%/}/vault-import.XXXXXX")
-prev_sha=$(mktemp "${secret_tmp%/}/vault-import.XXXXXX")
+tmp='' prev='' prev_sha=''
 wrote=false committed=false had_prev=false had_sha=false stub=true
 restore() {
-  if $had_prev; then cp -p "$prev" "$PASS_SH"; else rm -f "$PASS_SH"; fi
-  if $had_sha; then cp -p "$prev_sha" scripts/vault-pass.sh.sha256; else rm -f scripts/vault-pass.sh.sha256; fi
+  if $had_prev; then cp "$prev" "$PASS_SH" && chmod 700 "$PASS_SH"; else rm -f "$PASS_SH"; fi
+  if $had_sha; then cp "$prev_sha" scripts/vault-pass.sh.sha256 && chmod 644 scripts/vault-pass.sh.sha256; else rm -f scripts/vault-pass.sh.sha256; fi
 }
 cleanup() {
   local rc=$?
   if $wrote && ! $committed; then restore; fi
-  rm -f "$tmp" "$prev" "$prev_sha"
+  rm -f ${tmp:+"$tmp"} ${prev:+"$prev"} ${prev_sha:+"$prev_sha"}
   exit "$rc"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
-chmod 600 "$tmp"
+tmp=$(mktemp "${VAULT}.import.XXXXXX") prev=$(mktemp "${secret_tmp%/}/vault-import.XXXXXX")
+prev_sha=$(mktemp "${secret_tmp%/}/vault-import.XXXXXX")
+chmod 600 "$tmp" "$prev" "$prev_sha"
 if [[ -f $PASS_SH ]]; then
-  cp -p "$PASS_SH" "$prev" && had_prev=true
+  cp "$PASS_SH" "$prev" && chmod 600 "$prev" && had_prev=true
   grep -qE "^pass=['\"]CHANGE_ME['\"]|ci-dummy-vault-password" "$PASS_SH" || stub=false
 fi
-if [[ -f scripts/vault-pass.sh.sha256 ]]; then cp -p scripts/vault-pass.sh.sha256 "$prev_sha" && had_sha=true; fi
+if [[ -f scripts/vault-pass.sh.sha256 ]]; then cp scripts/vault-pass.sh.sha256 "$prev_sha" && had_sha=true; fi
 
 # Fetch. A local path wins over HOST:PATH, so a file name with a colon still works.
 FROM=${FROM%/}

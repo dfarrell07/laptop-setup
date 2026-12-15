@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for chrome-bookmarks-backup.py and chrome-bookmarks-install.py: fixtures, throwaway age keys, real Chrome."""
 from collections import Counter
+from datetime import datetime
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -368,6 +370,75 @@ class BackupInstallTests(unittest.TestCase):
         data = json.loads((real / 'Default/Bookmarks').read_text())
         self.assertIn('checksum', data)  # Chrome loaded the restored file and rewrote it
         self.assertIn(((), TOKEN), urls_of(data['roots']['bookmark_bar']))
+
+
+class InstallSafetyTests(unittest.TestCase):
+    """install() in-process on fixture profiles: refusals and backups, no age or Chrome needed."""
+    ITEMS = {'bookmark_bar': [{'name': 'New', 'url': 'https://new.example/'}]}
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location('chrome_bookmarks_install', INSTALL)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data_dir = Path(self.tmp.name)
+        self.profile = self.data_dir / 'Default'
+        self.profile.mkdir()
+        (self.profile / 'Preferences').write_text(json.dumps({'sync': {}}))
+        (self.profile / 'Bookmarks').write_text(json.dumps(bookmarks([url('Old', 'https://old.example/')])))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def install(self, replace=True, by_root=None):
+        return self.mod.install(self.data_dir, self.profile, by_root or self.ITEMS, False, replace, ())
+
+    def test_replace_refuses_when_sync_state_is_unknown(self):
+        before = (self.profile / 'Bookmarks').read_bytes()
+        for prefs in [None, b'{not json', b'[]', b'\xff\xfe']:
+            with self.subTest(prefs=prefs):
+                (self.profile / 'Preferences').unlink(missing_ok=True)
+                if prefs is not None:
+                    (self.profile / 'Preferences').write_bytes(prefs)
+                with self.assertRaisesRegex(self.mod.Failure, 'cannot tell whether Chrome Sync is on'):
+                    self.install()
+                self.assertEqual((self.profile / 'Bookmarks').read_bytes(), before)
+                self.assertFalse(list(self.profile.glob('Bookmarks.laptop-setup-bak-*')))
+        self.assertEqual(self.install(replace=False)['added'], 1)  # a plain install only adds: Sync cannot undo it
+
+    def test_deep_nesting_is_a_clean_refusal(self):
+        for levels in (150, 3000):  # past Chrome's reader; past Python's recursion limit
+            with self.subTest(levels=levels):
+                node = url('Deep', 'https://deep.example/')
+                for _ in range(levels):
+                    node = folder('f', [node])
+                (self.profile / 'Bookmarks').write_text(json.dumps(bookmarks([node])))
+                with self.assertRaisesRegex(self.mod.Failure, 'deeper than Chrome reads|unreadable'):
+                    self.install()
+        (self.profile / 'Bookmarks').write_text(json.dumps(bookmarks([])))
+        deep = [{'name': 'x', 'url': 'https://x.example/'}]
+        for _ in range(150):
+            deep = [{'folder': 'f', 'items': deep}]
+        with self.assertRaisesRegex(self.mod.Failure, 'deeper than Chrome reads'):
+            self.install(by_root={'bookmark_bar': deep})
+
+    def test_backups_from_runs_in_the_same_second_are_all_kept(self):
+        (self.profile / 'EncryptedBookmarks2').write_bytes(b'enc-1')
+        frozen = staticmethod(lambda tz=None: datetime(2026, 1, 2, 3, 4, 5, tzinfo=tz))
+        self.mod.datetime = type('Frozen', (), {'now': frozen})  # every run lands in the same second
+        originals = []
+        for n in range(3):
+            originals.append((self.profile / 'Bookmarks').read_bytes())
+            self.install(by_root={'bookmark_bar': [{'name': f'N{n}', 'url': f'https://n{n}.example/'}]})
+            (self.profile / 'EncryptedBookmarks2').write_bytes(f'enc-{n + 2}'.encode())
+        kept = sorted(self.profile.glob('Bookmarks.laptop-setup-bak-*'))
+        self.assertEqual([p.name for p in kept], ['Bookmarks.laptop-setup-bak-20260102-030405',
+                                                  'Bookmarks.laptop-setup-bak-20260102-030405-1',
+                                                  'Bookmarks.laptop-setup-bak-20260102-030405-2'])
+        self.assertEqual([p.read_bytes() for p in kept], originals)
+        self.assertEqual(sorted(p.read_bytes() for p in self.profile.glob('EncryptedBookmarks2.laptop-setup-bak-*')),
+                         [b'enc-1', b'enc-2', b'enc-3'])
+        self.assertTrue(all(p.stat().st_mode & 0o777 == 0o600 for p in kept))
 
 
 if __name__ == '__main__':

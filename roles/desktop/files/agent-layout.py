@@ -507,15 +507,18 @@ class IPC:
 
 
 def log(message):
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    path = STATE_DIR / "agent-layout.log"
     try:
-        if path.stat().st_size > 1 << 20:
-            path.replace(path.with_suffix(".log.1"))
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        path = STATE_DIR / "agent-layout.log"
+        try:
+            if path.stat().st_size > 1 << 20:
+                path.replace(path.with_suffix(".log.1"))
+        except OSError:
+            pass
+        with path.open("a") as f:
+            f.write(time.strftime("%F %T ") + message.rstrip() + "\n")
     except OSError:
         pass
-    with path.open("a") as f:
-        f.write(time.strftime("%F %T ") + message.rstrip() + "\n")
 
 
 _CHILDREN = []
@@ -1018,7 +1021,10 @@ def load_seen(name="viewers.json"):
     as <name>.corrupt (its keys stay readable) and logged, not silently overwritten."""
     path = STATE_DIR / name
     try:
-        return set(json.loads(path.read_text()))
+        data = json.loads(path.read_text())
+        if not isinstance(data, list) or not all(isinstance(x, str) for x in data):
+            raise ValueError("expected a JSON list of strings")
+        return set(data)
     except OSError:
         return set()
     except (ValueError, TypeError):

@@ -299,12 +299,13 @@ def collect(data_dir, hosts):
             entry['files'][fname] = {'sha256': sha(data), 'bytes': len(data)}
             try:
                 parsed = json.loads(data.decode('utf-8'))
-            except (UnicodeDecodeError, ValueError) as error:
+                roots = roots_of(parsed)
+                found = sum(1 for items in roots.values() for _ in links(items))
+                total_urls = url_fields(parsed)
+            except (UnicodeDecodeError, ValueError, RecursionError) as error:
                 raise Refused(f'{directory.name}/{fname} is unreadable ({type(error).__name__})') from None
-            roots = roots_of(parsed)
-            found = sum(1 for items in roots.values() for _ in links(items))
-            if found != url_fields(parsed):
-                raise Refused(f'{directory.name}/{fname}: {url_fields(parsed)} url fields but {found} links read')
+            if found != total_urls:
+                raise Refused(f'{directory.name}/{fname}: {total_urls} url fields but {found} links read')
             for key, items in roots.items():
                 by_root.setdefault(key, []).extend(items)
         urls = set_links(by_root)

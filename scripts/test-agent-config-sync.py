@@ -384,5 +384,75 @@ class AgentConfigSyncTests(unittest.TestCase):
         self.assertIn((ROOT / PARTS[0]).read_text().strip(), (self.home / '.codex/AGENTS.md').read_text())
 
 
+class AgentConfigSyncLockTests(unittest.TestCase):
+    """The run lock alone: the run stops at a clone of a missing repository, so a status file means it went past it."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.base = self.dir / 'agent-sync'
+        self.base.mkdir()
+        (self.base / 'sync.conf').write_text(f'url=file://{self.dir}/missing.git\nbranch=main\nheader=fixture\n')
+        self.lock = self.base / 'lock'
+        self.bin = self.dir / 'bin'
+        self.bin.mkdir()
+
+    def run_sync(self, git_shim=None):
+        path = os.environ['PATH']
+        if git_shim:
+            (self.bin / 'git').write_text('#!/bin/sh\n' + git_shim + 'exit 1\n')
+            (self.bin / 'git').chmod(0o700)
+            path = f'{self.bin}:{path}'
+        env = {'HOME': str(self.dir), 'PATH': path, 'LAPTOP_AGENT_SYNC_DIR': str(self.base)}
+        return subprocess.run(['bash', str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
+
+    def held(self, token, stale=False, extra=None):
+        self.lock.mkdir()
+        (self.lock / 'owner').write_text(token + '\n')
+        if extra:
+            (self.lock / extra).write_text('x')
+        if stale:
+            os.utime(self.lock, (0, 0))
+
+    def test_a_live_lock_is_left_alone(self):
+        self.held('other')
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0)
+        self.assertIn('another run holds', result.stderr)
+        self.assertEqual((self.lock / 'owner').read_text(), 'other\n')
+        self.assertFalse((self.base / 'status').exists())
+
+    def test_a_stale_lock_is_taken_over_and_released(self):
+        self.held('dead', stale=True)
+        result = self.run_sync()
+        self.assertIn('cannot clone', result.stderr)  # ran past the lock
+        self.assertFalse(self.lock.exists())
+        self.assertFalse((self.base / 'lock.takeover').exists())
+
+    def test_only_one_run_takes_over_a_stale_lock(self):
+        self.held('dead', stale=True)
+        (self.base / 'lock.takeover').mkdir()  # another run is taking it over right now
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0)
+        self.assertIn('another run holds', result.stderr)
+        self.assertEqual((self.lock / 'owner').read_text(), 'dead\n')
+        self.assertFalse((self.base / 'status').exists())
+
+    def test_a_stale_lock_that_cannot_be_removed_stops_the_run(self):
+        self.held('dead', stale=True, extra='junk')
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f'remove it (rm -r {self.lock})', result.stderr)
+        self.assertNotIn('cannot clone', result.stderr)
+        self.assertTrue((self.lock / 'junk').exists())
+
+    def test_a_lock_taken_over_during_the_run_is_not_removed_at_exit(self):
+        # While this run clones, another run takes the lock over (its owner file not written yet).
+        result = self.run_sync(git_shim=f'rm -f "{self.lock}/owner"; rmdir "{self.lock}"; mkdir "{self.lock}"\n')
+        self.assertIn('cannot clone', result.stderr)
+        self.assertTrue(self.lock.is_dir())
+
+
 if __name__ == '__main__':
     unittest.main()

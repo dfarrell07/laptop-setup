@@ -82,7 +82,10 @@ def safe_spec(value, home):
         # leak its tail through the path: drop everything up to the first "@".
         scheme, _, rest = uri.partition('://')
         first = re.split(r'[/?#]', rest, maxsplit=1)[0]
-        if '@' not in first and '@' in rest and ':' in first and not re.fullmatch(r'[^:@]*:\d*', first):
+        if '@' not in first and '@' in rest and ':' in first:
+            if re.fullmatch(r'[^:@]*:\d*', first):
+                # "host:8443/o/r@v1" and "user:12/secret@host" look alike: report neither.
+                return prefix + '<ambiguous url>'
             uri = scheme + '://' + rest.split('@', 1)[1]
         try:
             parsed = urlsplit(uri)

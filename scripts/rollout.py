@@ -85,7 +85,13 @@ def load_catalog(registry=REGISTRY, parser=None):
     return catalog, data.get('rollout_enable', 'all')
 
 
+RENAMED_CHUNKS = {'agents_fleet': 'agents_swarm'}
+
+
 def suggest(name, known):
+    renamed = RENAMED_CHUNKS.get(name)
+    if renamed and renamed in known:
+        return f" (renamed to '{renamed}')"
     close = difflib.get_close_matches(name, known, n=1)
     return f" (did you mean '{close[0]}'?)" if close else ''
 
@@ -463,8 +469,13 @@ def main(argv=None):
         print(json.dumps(SECRET_SETTINGS))
         return 0
     try:
-        if args.command == 'secret-fields' and args.request:
-            request = json.loads(args.request)
+        if args.command == 'secret-fields' and args.request is not None:
+            try:
+                request = json.loads(args.request)
+            except ValueError as error:
+                raise RolloutError(f'--request is not valid JSON ({error})') from None
+            if not isinstance(request, dict):
+                raise RolloutError(f'--request must be a JSON object, not {type(request).__name__}')
             catalog, default = load_catalog()
             enabled = enabled_chunks(catalog, request.pop('enabled', default))
         else:
@@ -475,7 +486,7 @@ def main(argv=None):
     off = skip_tags(catalog, enabled)
     if args.command == 'secret-fields':
         try:
-            if args.request:
+            if args.request is not None:
                 fields = secret_fields(catalog, enabled, **request)
             else:
                 fields = fields_from_cli(catalog, enabled, args.ansible_args or [], args.config)

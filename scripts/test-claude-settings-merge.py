@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Unit tests for roles/claude/files/merge-claude-settings.py (temp dirs only)."""
+import importlib.util
+import io
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 HELPER = ROOT / 'roles/claude/files/merge-claude-settings.py'
@@ -204,6 +207,67 @@ class MergeTests(unittest.TestCase):
         self.assertNotEqual(run(self.path, POLICY, '--defaults', '[]').returncode, 0)
         self.assertNotEqual(run(self.path, POLICY, '--defaults').returncode, 0)
         self.assertFalse(self.path.exists())
+
+
+class ConcurrentWriteTests(unittest.TestCase):
+    """The helper in-process, with a write by another program (Claude Code) landing mid-merge."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location('merge_claude_settings', HELPER)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.path = self.dir / 'settings.json'
+        self.path.write_text(json.dumps({'theme': 'dark'}))
+        self.edits = 0
+        real = self.mod.tempfile.mkstemp
+
+        def mkstemp_after_an_edit(*args, **kwargs):  # the edit lands after the read, before the replace
+            if self.edits:
+                self.edits -= 1
+                data = json.loads(self.path.read_text())
+                data['userKey'] = data.get('userKey', 0) + 1
+                self.path.write_text(json.dumps(data))
+            return real(*args, **kwargs)
+        patcher = mock.patch.object(self.mod.tempfile, 'mkstemp', side_effect=mkstemp_after_an_edit)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def main(self):
+        with mock.patch.object(self.mod.sys, 'stdin', io.StringIO(json.dumps(POLICY))), \
+                mock.patch('builtins.print'):
+            self.mod.main(['merge', str(self.path)])
+
+    def leftovers(self):
+        return sorted(p.name for p in self.dir.iterdir() if p.name.startswith('.settings-'))
+
+    def test_an_edit_made_during_the_merge_is_kept(self):
+        self.edits = 1
+        self.main()
+        data = json.loads(self.path.read_text())
+        self.assertEqual((data['userKey'], data['theme'], data['cleanupPeriodDays']), (1, 'dark', 30))
+        backups = list(self.dir.glob('settings.json.bak-*'))
+        self.assertEqual([json.loads(b.read_text()) for b in backups], [{'theme': 'dark', 'userKey': 1}])
+        self.assertEqual(self.leftovers(), [])
+
+    def test_a_file_that_keeps_changing_is_left_alone(self):
+        self.edits = 100
+        with self.assertRaises(SystemExit) as ctx, mock.patch.object(self.mod.sys, 'stderr', io.StringIO()):
+            self.main()
+        self.assertNotEqual(ctx.exception.code, 0)
+        self.assertNotIn('cleanupPeriodDays', json.loads(self.path.read_text()))
+        self.assertEqual(list(self.dir.glob('settings.json.bak-*')), [])
+        self.assertEqual(self.leftovers(), [])
+
+    def test_a_failed_replace_leaves_no_temporary_file(self):
+        before = self.path.read_text()
+        with mock.patch.object(self.mod.os, 'replace', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                self.main()
+        self.assertEqual(self.path.read_text(), before)
+        self.assertEqual(self.leftovers(), [])
 
 
 if __name__ == '__main__':

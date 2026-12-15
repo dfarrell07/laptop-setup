@@ -169,6 +169,14 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.stderr.count('ERROR'), 1)
         self.assertIn("did you mean 'packages'", result.stderr)
 
+    def test_bad_secret_fields_request_exits_2_with_one_message(self):
+        for request in ['{not json', '[]', '"all"', 'null']:
+            result = subprocess.run([sys.executable, str(ROOT / 'scripts/rollout.py'), 'secret-fields', '--request',
+                                     request], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2, request)
+            self.assertEqual(result.stderr.count('ERROR'), 1, request)
+            self.assertNotIn('Traceback', result.stderr, request)
+
     def test_status_lists_every_chunk(self):
         result = self.run_cli('status', 'rollout_enable: [packages]\n')
         self.assertEqual(result.returncode, 0)
@@ -448,6 +456,13 @@ class VerifyAndDocsTests(unittest.TestCase):
         for name in CATALOG:
             with self.subTest(chunk=name):
                 self.assertRegex(text, r'(?m)^## ' + re.escape(name) + r'$')
+
+    def test_renamed_chunk_and_empty_request_hint(self):
+        self.assertIn("renamed to 'agents_swarm'", rollout.suggest('agents_fleet', list(CATALOG)))
+        res = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/rollout.py'), 'secret-fields', '--request', ''],
+                             capture_output=True, text=True)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn('not valid JSON', res.stderr)
 
 
 

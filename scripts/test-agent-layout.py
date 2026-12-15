@@ -1515,5 +1515,25 @@ class HeadlessSwayTests(unittest.TestCase):
         return False
 
 
+class StateSafetyTests(unittest.TestCase):
+    def test_load_seen_rejects_non_list_and_log_tolerates_oserror(self):
+        with tempfile.TemporaryDirectory() as td:
+            old_dir = al.STATE_DIR
+            try:
+                al.STATE_DIR = Path(td)
+                for bad in ('"string"', '{"a": 1}', '[1, 2]'):
+                    p = al.STATE_DIR / "viewers.json"
+                    p.write_text(bad)
+                    self.assertEqual(al.load_seen(), set(), bad)
+                    self.assertTrue((al.STATE_DIR / "viewers.json.corrupt").exists(), bad)
+                    (al.STATE_DIR / "viewers.json.corrupt").unlink()
+                blocker = Path(td) / "not-a-dir"
+                blocker.write_text("x")
+                al.STATE_DIR = blocker / "sub"
+                al.log("must not raise")
+            finally:
+                al.STATE_DIR = old_dir
+
+
 if __name__ == "__main__":
     unittest.main()

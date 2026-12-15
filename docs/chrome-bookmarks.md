@@ -42,7 +42,8 @@ Each Chrome profile (work, personal) gets its own deliberate bookmark set, kept 
   set (every root emptied, then filled; titles and folders as curated), so links not curated are removed from it.
   They stay in the raw backups, and the previous file is kept as `Bookmarks.laptop-setup-bak-<time>`. A second run
   changes nothing. It refuses a profile with Chrome Sync on, which would merge the server's bookmarks back: turn Sync
-  off or reset it first. Without `REPLACE=1` the install only adds.
+  off or reset it first. It also refuses one whose `Preferences` it cannot read, since Sync may then be on: open that
+  profile in Chrome once and quit Chrome. Without `REPLACE=1` the install only adds.
 - **Bar order**: an optional top-level key next to `chrome_bookmarks:`, `chrome_bookmarks_bar_order: [Start, Code,
   AI, Money]`, lists top-level bar names (folders or links) in the order the bar shows them: unique, non-empty, never
   `Archive`. Merged sets follow it; unlisted items come after, in merge order; names a profile's sets lack are skipped.

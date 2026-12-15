@@ -322,7 +322,8 @@ def add_rules_to_config(text, entries):
     return ''.join(lines)
 
 
-def write_config(path, new_text, expected):
+def write_config(path, new_text, expected, original):
+    """Replace path with new_text, an edit of original; refuse when the file no longer holds original."""
     rules = load_yaml(new_text).get(KEY) or []
     if list(rules) != expected:
         raise ValueError('config.yml edit did not produce the expected rule list; nothing written')
@@ -333,6 +334,9 @@ def write_config(path, new_text, expected):
         with os.fdopen(fd, 'w') as handle:
             handle.write(new_text)
         os.chmod(tmp, mode)
+        if path.read_text() != original:  # edited while the prompts were open: never write over that edit
+            raise ValueError('%s changed while make usb-add ran, so nothing was written over that edit: add the '
+                             'listed rules to it by hand' % path.name)
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -454,7 +458,7 @@ def main(argv=None):
     allowed_numbers = set()  # live devices already allowed in this run
     capped = finalizing = declined = False
     def save():
-        write_config(args.config, add_rules_to_config(text, added), existing + [r for r, _ in added])
+        write_config(args.config, add_rules_to_config(text, added), existing + [r for r, _ in added], text)
 
     try:
         for _ in range(5):  # allowing a hub can reveal blocked devices behind it
