@@ -1,0 +1,467 @@
+#!/usr/bin/env python3
+"""agent-notes: signed, encrypted notes in a spool and a git checkout (roles/claude/files/agent-notes.py).
+
+Real age and ssh-keygen, two machines with their own signing keys sharing one age identity, and a local bare repository
+standing in for the shared store.
+"""
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / 'roles/claude/files/agent-notes.py'
+
+
+def sh(cmd, **kw):
+    return subprocess.run(cmd, check=True, capture_output=True, **kw)
+
+
+class Machine:
+    """One machine's HOME with its own signing key, the shared identity and a clone of the bare store."""
+
+    def __init__(self, base, name, identity, recipient, bare):
+        self.name = name
+        self.home = base / f'home-{name}'
+        self.config = self.home / '.config/agent-notes'
+        self.config.mkdir(parents=True, mode=0o700)
+        self.env = {'HOME': str(self.home), 'PATH': os.environ['PATH'], 'GIT_CONFIG_GLOBAL': '/dev/null',
+                    'GIT_CONFIG_NOSYSTEM': '1', 'GIT_AUTHOR_NAME': 'n', 'GIT_AUTHOR_EMAIL': 'n@example.invalid',
+                    'GIT_COMMITTER_NAME': 'n', 'GIT_COMMITTER_EMAIL': 'n@example.invalid'}
+        (self.config / 'machine').write_text(name + '\n')
+        shutil.copy(identity, self.config / 'identity.age')
+        os.chmod(self.config / 'identity.age', 0o600)
+        sh(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', name, '-f', str(self.config / 'signer_ed25519')])
+        self.pub = (self.config / 'signer_ed25519.pub').read_text().split()
+        self.repo = self.home / '.local/share/agent-notes/repo'
+        self.repo.parent.mkdir(parents=True)
+        sh(['git', 'clone', '-q', str(bare), str(self.repo)], env=self.env)
+        self.spool = self.home / '.local/state/agent-notes/spool'
+
+    def run(self, *args, stdin=''):
+        return subprocess.run(['python3', '-BI', str(SCRIPT), *args], input=stdin, capture_output=True, text=True,
+                              env=self.env, timeout=120)
+
+    def append(self, area, item, event, payload, *extra):
+        return self.run('append', '--area', area, '--id', item, '--event', event, *extra, stdin=json.dumps(payload))
+
+    def read(self, area, *extra):
+        done = self.run('read', '--area', area, '--json', *extra)
+        rows = [json.loads(line) for line in done.stdout.splitlines()]
+        return done, rows
+
+    def git(self, *args):
+        return sh(['git', '-C', str(self.repo), *args], env=self.env)
+
+    def publish_spool(self):
+        """What sync does: move spool files into the tree, commit, push."""
+        for f in sorted(self.spool.rglob('*.note')):
+            dest = self.repo / f.relative_to(self.spool)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(f), dest)
+        self.git('add', '-A')
+        self.git('commit', '-q', '-m', 'note')
+        self.git('pull', '-q', '--no-rebase', '--no-edit', 'origin', 'main')
+        self.git('push', '-q', 'origin', 'HEAD:main')
+
+
+class NotesCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        for tool in ('age', 'age-keygen', 'ssh-keygen', 'git'):
+            if not shutil.which(tool):
+                raise unittest.SkipTest(f'{tool} is not installed')
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.identity = self.base / 'identity'
+        out = sh(['age-keygen', '-o', str(self.identity)])
+        recipient = (out.stderr + out.stdout).decode().split('Public key:')[1].split()[0]
+        self.bare = self.base / 'store.git'
+        sh(['git', 'init', '-q', '--bare', '-b', 'main', str(self.bare)])
+        seed = self.base / 'seed'
+        sh(['git', 'clone', '-q', str(self.bare), str(seed)])
+        (seed / 'store.yml').write_text(f'version: 1\nrepo_id: test-store\nage_recipient: {recipient}\n'
+                                        'areas: [review, handoff, runs]\nmax_entry_bytes: 262144\n')
+        env = {'HOME': str(self.base), 'PATH': os.environ['PATH'], 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1',
+               'GIT_AUTHOR_NAME': 'n', 'GIT_AUTHOR_EMAIL': 'n@example.invalid', 'GIT_COMMITTER_NAME': 'n',
+               'GIT_COMMITTER_EMAIL': 'n@example.invalid'}
+        sh(['git', '-C', str(seed), 'checkout', '-q', '-b', 'main'], env=env)
+        sh(['git', '-C', str(seed), 'add', 'store.yml'], env=env)
+        sh(['git', '-C', str(seed), 'commit', '-q', '-m', 'store'], env=env)
+        sh(['git', '-C', str(seed), 'push', '-q', 'origin', 'main'], env=env)
+        self.m1 = Machine(self.base, 'm1', self.identity, recipient, self.bare)
+        self.m2 = Machine(self.base, 'm2', self.identity, recipient, self.bare)
+        self.trust(self.m1, self.m2)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def trust(self, *machines):
+        lines = ''.join(f'{m.name} namespaces="agent-notes" {m.pub[0]} {m.pub[1]}\n' for m in machines)
+        for m in (self.m1, self.m2):
+            (m.config / 'allowed_signers').write_text(lines)
+
+    def notes(self, m):
+        return sorted(m.spool.rglob('*.note'))
+
+
+class AppendAndRead(NotesCase):
+    def test_round_trip_through_the_spool(self):
+        done = self.m1.append('review', 'item-1', 'item', {'title': 'Ask', 'n': 3})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        event_id = done.stdout.strip()
+        self.assertRegex(event_id, r'^[0-9a-f]{32}$')
+        read, rows = self.m1.read('review')
+        self.assertEqual(read.returncode, 0, read.stderr)
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual((row['event_id'], row['author'], row['counter'], row['area'], row['id'], row['event'], row['ref'],
+                          row['payload'], row['sig']), (event_id, 'm1', 1, 'review', 'item-1', 'item', None,
+                                                        {'title': 'Ask', 'n': 3}, 'ok'))
+        self.assertAlmostEqual(row['ts'], time.time(), delta=60)
+
+    def test_the_note_is_an_encrypted_private_file_with_a_signed_path(self):
+        self.m1.append('review', 'item-1', 'item', {'title': 'plain words here'})
+        (note,) = self.notes(self.m1)
+        rel = note.relative_to(self.m1.spool).as_posix()
+        self.assertRegex(rel, r'^review/\d{4}-\d{2}/m1-00000001-[0-9a-f]{12}\.note$')
+        self.assertEqual(note.stat().st_mode & 0o777, 0o600)
+        blob = note.read_bytes()
+        self.assertTrue(blob.startswith(b'agent-notes 1\n'))
+        for secret in (b'plain words here', b'item-1'):
+            self.assertNotIn(secret, blob)
+        self.assertEqual([p.name for p in self.m1.spool.rglob('*') if p.name.startswith('.')], [])
+
+    def test_a_second_machine_reads_what_the_first_published_with_no_network(self):
+        self.m1.append('review', 'item-1', 'item', {'title': 'from m1'})
+        self.m1.publish_spool()
+        self.m2.git('pull', '-q', 'origin', 'main')
+        _, rows = self.m2.read('review')
+        self.assertEqual([(r['author'], r['payload']['title'], r['sig']) for r in rows], [('m1', 'from m1', 'ok')])
+
+    def test_reading_needs_no_signing_key(self):
+        self.m1.append('review', 'item-1', 'item', {'title': 'x'})
+        os.unlink(self.m1.config / 'signer_ed25519')
+        _, rows = self.m1.read('review')
+        self.assertEqual(len(rows), 1)
+
+    def test_a_note_in_both_spool_and_checkout_is_read_once(self):
+        self.m1.append('review', 'item-1', 'item', {'title': 'x'})
+        (note,) = self.notes(self.m1)
+        dest = self.m1.repo / note.relative_to(self.m1.spool)
+        dest.parent.mkdir(parents=True)
+        shutil.copy(note, dest)
+        _, rows = self.m1.read('review')
+        self.assertEqual(len(rows), 1)
+
+    def test_filters_id_latest_and_since(self):
+        self.m1.append('handoff', 'm1 sess one', 'item', {'text': 'a'})
+        self.m1.append('handoff', 'm1 sess one', 'update', {'text': 'b'})
+        self.m1.append('handoff', 'm1 sess two', 'item', {'text': 'c'})
+        _, rows = self.m1.read('handoff', '--id', 'm1 sess one')
+        self.assertEqual([r['payload']['text'] for r in rows], ['a', 'b'])
+        _, rows = self.m1.read('handoff', '--latest')
+        self.assertEqual(sorted(r['payload']['text'] for r in rows), ['b', 'c'])
+        _, rows = self.m1.read('handoff', '--latest', '--id', 'm1 sess one')
+        self.assertEqual([r['payload']['text'] for r in rows], ['b'])
+        _, rows = self.m1.read('handoff', '--since', str(int(time.time()) + 3600))
+        self.assertEqual(rows, [])
+        _, rows = self.m1.read('handoff', '--since', str(int(time.time()) - 5))
+        self.assertEqual(len(rows), 3)
+
+    def test_ref_links_an_event_and_must_be_an_event_id(self):
+        first = self.m1.append('review', 'item-1', 'item', {'title': 'x'}).stdout.strip()
+        done = self.m1.append('review', 'item-1', 'verify', {'status': 'current'}, '--ref', first)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        _, rows = self.m1.read('review', '--id', 'item-1')
+        self.assertEqual([r['ref'] for r in rows], [None, first])
+        done = self.m1.append('review', 'item-1', 'verify', {'status': 'current'}, '--ref', 'nothash')
+        self.assertEqual(done.returncode, 3)
+
+    def test_counters_rise_and_survive_a_lost_counter_file(self):
+        for n in range(3):
+            self.m1.append('review', 'item-1', 'update', {'n': n})
+        os.unlink(self.m1.home / '.local/state/agent-notes/counter')
+        self.m1.append('review', 'item-1', 'update', {'n': 3})
+        _, rows = self.m1.read('review')
+        self.assertEqual([r['counter'] for r in rows], [1, 2, 3, 4])
+
+    def test_concurrent_appends_get_distinct_counters(self):
+        errors = []
+
+        def work(n):
+            done = self.m1.append('review', f'item-{n}', 'item', {'n': n})
+            if done.returncode != 0:
+                errors.append(done.stderr)
+
+        threads = [threading.Thread(target=work, args=(n,)) for n in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        done, rows = self.m1.read('review')
+        self.assertEqual(sorted(r['counter'] for r in rows), list(range(1, 9)))
+        self.assertEqual(done.stderr, '')
+
+    def test_a_counter_gap_is_reported_but_not_fatal(self):
+        for n in range(3):
+            self.m1.append('review', 'item-1', 'update', {'n': n})
+        middle = [f for f in self.notes(self.m1) if '-00000002-' in f.name][0]
+        os.unlink(middle)
+        done, rows = self.m1.read('review')
+        self.assertEqual([r['counter'] for r in rows], [1, 3])
+        self.assertIn('author m1: 1 counter(s) missing between 1 and 3', done.stderr)
+
+    def test_links_in_the_tree_are_not_followed(self):
+        self.m1.append('review', 'item-1', 'item', {'title': 'x'})
+        (note,) = self.notes(self.m1)
+        outside = self.base / 'outside'
+        outside.mkdir()
+        shutil.copy(note, outside / note.name)
+        area = self.m1.repo / 'review'
+        area.mkdir()
+        (area / 'linked').symlink_to(outside)
+        (area / 'file.note').symlink_to(outside / note.name)
+        _, rows = self.m1.read('review')
+        self.assertEqual(len(rows), 1)
+
+
+class Policy(NotesCase):
+    def refused(self, *args, payload=None, stdin=None):
+        before = self.notes(self.m1)
+        done = self.m1.run('append', *args, stdin=stdin if stdin is not None else json.dumps(payload or {'a': 1}))
+        self.assertEqual(done.returncode, 3, (done.stdout, done.stderr))
+        self.assertEqual(self.notes(self.m1), before)
+        self.assertFalse(list(self.m1.spool.rglob('*')) and any(p.is_file() for p in self.m1.spool.rglob('*')))
+        return done.stderr
+
+    def test_secrets_are_refused_with_nothing_written(self):
+        for text in ('-----BEGIN OPENSSH PRIVATE KEY-----', 'ghp_' + 'a' * 30, 'AKIA' + 'A' * 16, 'password: hunter2hunter2',
+                     'AGE-SECRET-KEY-1ABCDEF'):
+            err = self.refused('--area', 'review', '--id', 'i', '--event', 'item', payload={'x': text})
+            self.assertIn('secret', err)
+            self.assertNotIn(text, err)
+
+    def test_unknown_area_event_and_id_are_refused(self):
+        self.assertIn('unknown area', self.refused('--area', 'nope', '--id', 'i', '--event', 'item'))
+        self.assertIn('not allowed', self.refused('--area', 'handoff', '--id', 'i', '--event', 'verify'))
+        self.assertIn('not allowed', self.refused('--area', 'review', '--id', 'i', '--event', 'bogus'))
+        self.refused('--area', 'review', '--id', '../x', '--event', 'item')
+        self.refused('--area', 'review', '--id', 'x' * 129, '--event', 'item')
+        self.refused('--area', '../review', '--id', 'i', '--event', 'item')
+
+    def test_payload_must_be_one_small_utf8_json_object(self):
+        self.refused('--area', 'review', '--id', 'i', '--event', 'item', stdin='[1, 2]')
+        self.refused('--area', 'review', '--id', 'i', '--event', 'item', stdin='not json')
+        self.refused('--area', 'review', '--id', 'i', '--event', 'item', stdin='')
+        self.refused('--area', 'review', '--id', 'i', '--event', 'item', payload={'big': 'x' * 70000})
+        self.refused('--area', 'review', '--id', 'i', '--event', 'item', payload={'nul': 'a\u0000b'})
+        done = subprocess.run(['python3', '-BI', str(SCRIPT), 'append', '--area', 'review', '--id', 'i', '--event', 'item'],
+                              input=b'\xff\xfe{}', capture_output=True, env=self.m1.env)
+        self.assertEqual(done.returncode, 3)
+
+    def test_the_store_size_cap_applies(self):
+        text = (self.m1.repo / 'store.yml').read_text().replace('262144', '600')
+        (self.m1.repo / 'store.yml').write_text(text)
+        self.assertIn('would be over 600', self.refused('--area', 'review', '--id', 'i', '--event', 'item',
+                                                         payload={'x': 'y' * 400}))
+
+    def test_handoff_area_takes_item_and_update(self):
+        for event in ('item', 'update'):
+            self.assertEqual(self.m1.append('handoff', 'm1 notes', event, {'text': 'page'}).returncode, 0)
+
+    def test_an_unconfigured_machine_writes_nothing_and_says_so(self):
+        shutil.rmtree(self.m1.repo)
+        done = self.m1.append('review', 'i', 'item', {'a': 1})
+        self.assertEqual(done.returncode, 4)
+        self.assertIn('not set up', done.stderr)
+        self.assertEqual(self.notes(self.m1), [])
+        self.assertEqual(self.m1.run('read', '--area', 'review').returncode, 4)
+
+    def test_a_full_spool_refuses_loudly_and_writes_nothing(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('agent_notes', SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        old_home = os.environ.get('HOME')
+        os.environ['HOME'] = str(self.m1.home)
+        try:
+            mod.SPOOL_CAP = 100
+            with self.assertRaises(mod.NotConfigured) as caught:
+                mod.append('review', 'i', 'item', None, b'{"a": 1}')
+            self.assertIn('spool is over', str(caught.exception))
+        finally:
+            os.environ['HOME'] = old_home
+        self.assertEqual(self.notes(self.m1), [])
+
+
+class Tampering(NotesCase):
+    def publish_one(self):
+        self.m1.append('review', 'item-1', 'item', {'title': 'real'})
+        (note,) = self.notes(self.m1)
+        return note
+
+    def planted(self, relpath, blob, machine=None):
+        m = machine or self.m2
+        dest = m.repo / relpath
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(blob)
+
+    def test_a_note_moved_to_another_path_or_area_is_refused(self):
+        note = self.publish_one()
+        rel = note.relative_to(self.m1.spool).as_posix()
+        blob = note.read_bytes()
+        self.planted(rel.replace('review/', 'handoff/'), blob)
+        self.planted(rel.replace('00000001', '00000009'), blob)
+        self.planted(rel.replace('review/20', 'review/19'), blob)
+        done, rows = self.m2.read('review')
+        self.assertEqual(rows, [])
+        self.assertIn('failed verification', done.stderr)
+        done, rows = self.m2.read('handoff')
+        self.assertEqual(rows, [])
+        self.assertIn('failed verification', done.stderr)
+
+    def test_a_changed_header_or_ciphertext_is_refused(self):
+        note = self.publish_one()
+        rel = note.relative_to(self.m1.spool).as_posix()
+        blob = note.read_bytes()
+        lines = blob.split(b'\n', 3)
+        header = json.loads(lines[1])
+        header['ts'] += 1
+        forged = b'\n'.join([lines[0], json.dumps(header, sort_keys=True, separators=(',', ':')).encode(), lines[2], lines[3]])
+        self.planted(rel, forged)
+        _, rows = self.m2.read('review')
+        self.assertEqual(rows, [])
+        flipped = bytearray(blob)
+        flipped[-5] ^= 0xFF
+        self.planted(rel, bytes(flipped))
+        done, rows = self.m2.read('review')
+        self.assertEqual(rows, [])
+        self.assertIn('failed verification', done.stderr)
+
+    def test_a_note_from_an_unknown_signer_is_refused(self):
+        self.publish_one()
+        self.m1.publish_spool()
+        self.trust(self.m1)                        # m2 is no longer trusted
+        self.m2.append('review', 'item-2', 'item', {'title': 'from the untrusted'})
+        self.m2.publish_spool()
+        self.m1.git('pull', '-q', '--no-rebase', '--no-edit', 'origin', 'main')
+        done, rows = self.m1.read('review')
+        self.assertEqual([r['id'] for r in rows], ['item-1'])
+        self.assertIn('1 note(s) in review failed verification', done.stderr)
+
+    def test_a_note_signed_by_one_machine_under_anothers_name_is_refused(self):
+        self.m2.append('review', 'item-2', 'item', {'title': 'forged'})
+        (theirs,) = self.notes(self.m2)
+        lines = theirs.read_bytes().split(b'\n', 3)
+        header = json.loads(lines[1])
+        header['author'] = 'm1'
+        forged_header = json.dumps(header, sort_keys=True, separators=(',', ':')).encode()
+        name = theirs.name.replace('m2-', 'm1-')
+        self.planted(theirs.parent.relative_to(self.m2.spool).as_posix() + '/' + name,
+                     b'\n'.join([lines[0], forged_header, lines[2], lines[3]]), self.m1)
+        done, rows = self.m1.read('review')
+        self.assertEqual(rows, [])
+        self.assertIn('failed verification', done.stderr)
+
+    def test_include_bad_shows_a_marker_and_no_payload(self):
+        note = self.publish_one()
+        rel = note.relative_to(self.m1.spool).as_posix()
+        self.planted(rel.replace('review/', 'handoff/'), note.read_bytes())
+        done, rows = self.m2.read('handoff', '--include-bad')
+        self.assertEqual([(r['sig'], 'payload' in r) for r in rows], [('bad', False)])
+        self.assertIn('shown', done.stderr)
+
+    def test_garbage_and_oversize_files_are_skipped_not_fatal(self):
+        note = self.publish_one()
+        self.planted('review/2026-01/m1-00000007-abcdefabcdef.note', b'not a note at all')
+        self.planted('review/2026-01/m1-00000008-abcdefabcdef.note', b'agent-notes 1\n' + b'x' * 400000)
+        self.planted('review/2026-01/m1-00000009-abcdefabcdef.note', b'agent-notes 1\n{"v":1}\nsig\nct')
+        self.planted(note.relative_to(self.m1.spool).as_posix(), note.read_bytes())
+        done, rows = self.m2.read('review')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(rows), 1)
+        self.assertIn('3 file(s) in review were not readable notes', done.stderr)
+
+    def test_an_undecryptable_note_with_a_valid_signature_is_skipped(self):
+        self.publish_one()
+        other = self.base / 'other-identity'
+        sh(['age-keygen', '-o', str(other)])
+        shutil.copy(other, self.m2.config / 'identity.age')
+        os.chmod(self.m2.config / 'identity.age', 0o600)
+        self.m1.publish_spool()
+        self.m2.git('pull', '-q', 'origin', 'main')
+        done, rows = self.m2.read('review')
+        self.assertEqual((done.returncode, rows), (0, []))
+        self.assertIn('not readable notes', done.stderr)
+
+
+class CheckAndStatus(NotesCase):
+    def test_check_is_ok_for_a_working_setup(self):
+        done = self.m1.run('check')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('ok (machine m1)', done.stdout)
+
+    def test_check_says_not_configured_with_nothing_set_up(self):
+        shutil.rmtree(self.m1.config)
+        shutil.rmtree(self.m1.repo)
+        self.assertEqual(self.m1.run('check').returncode, 1)
+
+    def test_check_says_not_configured_without_a_store(self):
+        shutil.rmtree(self.m1.repo)
+        done = self.m1.run('check')
+        self.assertEqual(done.returncode, 1, done.stdout)
+
+    def test_check_notices_each_breakage(self):
+        cases = []
+        os.chmod(self.m1.config / 'signer_ed25519', 0o644)
+        cases.append(('mode', self.m1.run('check')))
+        os.chmod(self.m1.config / 'signer_ed25519', 0o600)
+        (self.m1.config / 'allowed_signers').write_text('')
+        cases.append(('unknown signer', self.m1.run('check')))
+        self.trust(self.m1, self.m2)
+        other = self.base / 'other'
+        sh(['age-keygen', '-o', str(other)])
+        shutil.copy(other, self.m1.config / 'identity.age')
+        cases.append(('wrong identity', self.m1.run('check')))
+        os.unlink(self.m1.config / 'identity.age')
+        cases.append(('no identity', self.m1.run('check')))
+        for name, done in cases:
+            self.assertEqual(done.returncode, 2, (name, done.stdout, done.stderr))
+            self.assertIn('broken', done.stdout, name)
+
+    def test_check_refuses_an_unknown_store_version(self):
+        path = self.m1.repo / 'store.yml'
+        path.write_text(path.read_text().replace('version: 1', 'version: 2'))
+        done = self.m1.run('check')
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('version', done.stdout)
+
+    def test_store_yml_takes_dash_lists_and_the_config_copy(self):
+        recipient = [l for l in (self.m1.repo / 'store.yml').read_text().splitlines() if l.startswith('age_recipient')][0]
+        shutil.rmtree(self.m1.repo)
+        (self.m1.config / 'store.yml').write_text(f'# store\nversion: 1\nrepo_id: "test-store"\n{recipient}\nareas:\n  - review\n  - handoff\n')
+        self.assertEqual(self.m1.run('check').returncode, 0)
+        self.assertEqual(self.m1.append('handoff', 'm1 s', 'item', {'a': 1}).returncode, 0)
+        self.assertEqual(self.m1.append('runs', 'm1 s', 'item', {'a': 1}).returncode, 3)
+
+    def test_status_counts_the_spool_and_the_checkout(self):
+        self.m1.append('review', 'item-1', 'item', {'a': 1})
+        info = json.loads(self.m1.run('status', '--json').stdout)
+        self.assertEqual((info['configured'], info['machine'], info['spooled'], info['notes']), (True, 'm1', 1, 0))
+        self.m1.publish_spool()
+        info = json.loads(self.m1.run('status', '--json').stdout)
+        self.assertEqual((info['spooled'], info['notes']), (0, 1))
+        self.assertIn('1 note(s) in the checkout', self.m1.run('status').stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()

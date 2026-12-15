@@ -1,0 +1,89 @@
+# agent-notes
+
+`agent-notes` is how agents keep notes that outlive a session and are shared between machines: review items, session handoffs.
+The notes live in a private Git repository, encrypted and signed, and every machine reads and writes them through one command.
+This page covers the writer and reader (`roles/claude/files/agent-notes.py`, on PATH as `agent-notes`); moving notes between the
+machine and the repository (`sync`) is a separate piece. Tested in `scripts/test-agent-notes.py`.
+
+## Commands
+
+```text
+agent-notes append --area A --id ID --event E [--ref EVENT_ID]   one JSON object on stdin (at most 64 KB); prints the event id
+agent-notes read --area A [--id ID] [--since TS] [--latest] [--include-bad] [--json]   one JSON object per line
+agent-notes check                      exit 0 ok, 1 not configured, 2 broken
+agent-notes status [--json]            configured or not, notes in the checkout, notes waiting in the spool
+```
+
+Exit codes of `append` and `read`: 0 done, 2 usage or a broken setup, 3 refused by policy (nothing written), 4 not configured on
+this machine or the spool is full (nothing written). A caller that only mirrors something (the handoff copy) ignores a non-zero
+exit; a caller that must not lose data reads the code.
+
+`read` prints `{event_id, author, counter, ts, area, id, event, ref, payload, sig}` per note, oldest first. `--latest` keeps the
+newest note per id. `--since TS` is Unix seconds and looks back a further 5 minutes for clock skew. A note that fails verification
+is left out and counted on stderr; `--include-bad` lists it with `sig: "bad"` and no payload. A counter gap or a repeated counter
+for an author is reported on stderr and is never fatal.
+
+## Areas and events
+
+| Area | Events | Use |
+| --- | --- | --- |
+| `review` | `item update verify answer intent resolve drop` | the owner's review list (`agent-review`) |
+| `handoff` | `item update` | session handoffs: id = machine and session name, the newest note is current |
+| others in `store.yml` | `item update` | whatever the store lists |
+
+An `id` is 1-128 characters of letters, digits and `. _ : + space -`. `--ref` links an event to an earlier one by its event id.
+
+## What `append` refuses
+
+It refuses, writes nothing and exits 3 for: an area that `store.yml` does not list, an event the area does not allow, a bad id or
+ref, a payload that is not UTF-8 JSON, is not one object, holds a NUL or is over 64 KB, and a payload that looks like it holds a
+secret (private keys, age secret keys, GitHub, AWS, Slack and GitLab tokens, `password:`/`token:`/`secret:` values). There is no
+override: a caller that has such text must not send it. The message names the reason and never repeats the content. Missing
+setup, or a full spool (500 MB), exits 4 and also writes nothing.
+
+## The note file
+
+One file per event, `AREA/YYYY-MM/MACHINE-COUNTER-EVENTID12.note`:
+
+```text
+agent-notes 1
+{"area":"review","author":"m1","counter":7,"ts":1797000000,"v":1}
+<ssh signature, base64, one line>
+<age ciphertext of {"id","event","ref","payload"}>
+```
+
+- The header is cleartext: author (an opaque machine id such as `m1`), a per-author counter, the time and the area. Item ids,
+  events and payloads are inside the ciphertext.
+- The signature (`ssh-keygen -Y sign`, namespace `agent-notes`) covers `repo_id NUL relpath NUL header NUL ciphertext`. A note
+  copied to another path, area or month, or with an edited header, fails, and the signature is checked before anything is
+  decrypted. The signer is looked up by the header's `author` in `allowed_signers`, so a machine cannot sign as another.
+- The event id is the first 32 hex characters of `sha256(header NUL ciphertext)`.
+- Timestamps order notes for display and are never used to decide trust.
+- The counter is kept under `flock` and starts again above the highest counter found in the spool and the checkout if its file
+  is lost. A gap is reported, not fatal.
+
+## Files
+
+| Path | Holds |
+| --- | --- |
+| `~/.config/agent-notes/machine` | this machine's id, 1-16 characters of `a-z0-9` |
+| `~/.config/agent-notes/identity.age` | the age identity (secret key file) the machines share; a plain file, so reading needs no touch |
+| `~/.config/agent-notes/signer_ed25519` | the ssh key (no passphrase, mode 600) that signs this machine's notes |
+| `~/.config/agent-notes/allowed_signers` | `ID namespaces="agent-notes" ssh-ed25519 KEY` for each machine |
+| `~/.local/share/agent-notes/repo/` | the checkout; `store.yml` at its root: `version: 1`, `repo_id`, `age_recipient`, `areas`, size cap |
+| `~/.local/state/agent-notes/` | `spool/` (notes not yet in the checkout), `counter`, `lock` |
+
+`store.yml` falls back to `~/.config/agent-notes/store.yml` when the checkout is missing. `append` never uses the network or
+Git: it validates, encrypts, signs and writes one file into the spool through a temporary file and a rename, and `read` merges
+the spool with the checkout (a note in both shows once). Symlinks in the tree are never followed and a file over the store's
+size cap is skipped.
+
+## What it does not do
+
+- It does not set up keys or the repository (`make agent-notes-init`), and it does not move notes between the spool, the
+  checkout and the remote (`sync`).
+- Key isolation is honest, not strong: any agent running as the same user can read the keys. The store is for content the owner
+  accepts as that open; secrets are refused at `append`, not protected.
+- It does not decide what is current. `--latest` and the review fold do.
+
+`agent-notes check` signs, verifies, encrypts and decrypts a probe with the machine's own keys, so exit 0 means the setup works.
