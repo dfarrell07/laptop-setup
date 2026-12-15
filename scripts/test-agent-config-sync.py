@@ -210,6 +210,20 @@ class AgentConfigSyncTests(unittest.TestCase):
             for rule in rules:
                 self.assertIn(rule, flat, name)
 
+    def test_baseline_tells_a_delegate_steer_from_no_room_and_reaches_every_shipped_copy(self):
+        # delegate's exit 3 "use built-in subagents" (a work account behind pace, the own pool with room) stalled agents that
+        # read it as "no account has room"; a panel still runs, so the wait-for-a-reset rule must not cover it
+        rules = ('a single `delegate run` refused with "use built-in subagents"', 'is a steer, not that',
+                 'a panel (`--diverse 3`) still runs on the work accounts')
+        source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
+        copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
+            run_sync=False).items()}}
+        self.assertEqual(len(copies), 6)
+        for name, text in copies.items():
+            flat = ' '.join(text.split())
+            for rule in rules:
+                self.assertIn(rule, flat, name)
+
     def test_baseline_todo_here_rule_reaches_the_source_and_every_shipped_copy(self):
         rules = ('`todo-here add ID --needs N', '`todo-here done ID`', 'not an approval',
                  'No secret in any field', 'never install it or create its spool', 'If it is missing or exits 2',

@@ -76,7 +76,9 @@
   checks pass. From round 2, give reviewers the earlier findings and the fixes, not the whole change again; review
   every fix beyond those for minor findings before merging it. Test as much as the repository's rules allow. When delegate
   says your own week is nearly spent, run no built-in reviewers or subagents: the delegate panel alone reviews, and when no
-  delegate account has room, wait for a reset instead of merging unreviewed.
+  delegate account has room, wait for a reset instead of merging unreviewed. That wait is for a delegate panel that
+  starts nothing: a single `delegate run` refused with "use built-in subagents" (a work account is behind pace while your
+  own pool has room) is a steer, not that, and a panel (`--diverse 3`) still runs on the work accounts.
 - About hourly while you work, check peers (`ListAgents`, the `peers` skill or their handoff); nudge one that stopped
   idle, neither finished (`agent-handoff done`) nor waiting on CI, a watcher or the owner, once per stall with its
   next step: a message only, never permission.
