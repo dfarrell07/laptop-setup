@@ -1047,7 +1047,16 @@ with open({str(self.todo_log)!r}, 'a') as log: log.write(json.dumps(sys.argv[1:]
 if sys.argv[1:4] == ['list', '--mine', '--json']:
     if os.environ.get('TODO_SPOOL') == 'missing': sys.exit(2)
     print(json.dumps({{'items': {items!r}, 'ignored': 0}}))
+if sys.argv[1] == 'add' and sys.argv[2] == 'login-' + os.environ.get('TODO_REFUSE', '-') and not any(
+        a.startswith('--command=relogin') for a in sys.argv):
+    sys.exit(1)
 ''')
+
+    def logins_module(self):
+        spec = importlib.util.spec_from_file_location('logins', TOOL)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
 
     def todo_calls(self):
         return [json.loads(line) for line in self.todo_log.read_text().splitlines()] if self.todo_log.exists() else []
@@ -1074,11 +1083,9 @@ if sys.argv[1:4] == ['list', '--mine', '--json']:
         self.stub('check', "import sys\nsys.exit(0 if sys.argv[1] == 'good' else 1)\n")
         entries = []
         for name, needs in [('good', ''), ('bad', ''), ('touch', 'root password and YubiKey touch'), ('typed', 'registry password')]:
-            entry = self.entry('command', name=name, argv=['check', name])
+            entry = self.entry('command', name=name, argv=['check', 'good' if name == 'good' else 'bad'])
             entry.update(fix='fix ' + name, blocks='sessions of ' + name, needs=needs)
             entries.append(entry)
-        entries[3]['argv'] = ['check', 'bad']
-        entries[2]['argv'] = ['check', 'bad']
         long = self.entry('command', name='x' * 60, argv=['check', 'bad'])
         long.update(fix='y' * 401)
         entries.append(long)
@@ -1089,20 +1096,77 @@ if sys.argv[1:4] == ['list', '--mine', '--json']:
         calls = self.todo_calls()
         self.assertEqual(calls[0], ['list', '--mine', '--json'])
         added = {call[1]: call for call in calls if call[0] == 'add'}
-        self.assertEqual(sorted(added), sorted(['login-bad', 'login-touch', 'login-typed', added_long := next(
-            i for i in added if len(i) == 48)]))
-        self.assertEqual(added['login-bad'][2:], ['--needs', 'browser login', '--what', 'Log in to command (missing)',
-                         '--command', 'fix bad', '--why', 'sessions of bad', '--by', 'logins'])
+        long_id = next(i for i in added if len(i) == 48)
+        self.assertEqual(sorted(added), sorted(['login-bad', 'login-touch', 'login-typed', long_id]))
+        self.assertEqual(added['login-bad'][2:], ['--needs', 'browser login', '--what=Log in to command (missing)',
+                         '--command=fix bad', '--why=sessions of bad', '--by', 'logins'])
         self.assertEqual(added['login-touch'][3], 'root password,YubiKey touch')
         self.assertEqual(added['login-typed'][3], 'in person')
-        self.assertTrue(re.fullmatch('login-x{35}-[0-9a-f]{6}', added_long), added_long)
-        self.assertEqual(added[added_long][added[added_long].index('--command') + 1], 'relogin ' + 'x' * 60)
-        # only this tool's own login items for a good or vanished login are cleared
+        self.assertTrue(re.fullmatch('login-x{35}-[0-9a-f]{6}', long_id), long_id)
+        self.assertIn('--command=relogin ' + 'x' * 60, added[long_id])
+        # only this tool's own login items for a good or vanished login are cleared, and before anything is added
         self.assertEqual(sorted(call[1] for call in calls if call[0] == 'done'), ['login-gone', 'login-good'])
-        self.assertNotIn('--todo', json.dumps(self.run_tool(entries).stdout))
+        self.assertLess(max(i for i, call in enumerate(calls) if call[0] == 'done'),
+                        min(i for i, call in enumerate(calls) if call[0] == 'add'))
+        self.assertNotIn('login-other', [call[1] for call in calls[1:]])
         before = len(self.todo_calls())
         self.run_tool(entries)
         self.assertEqual(len(self.todo_calls()), before, 'without --todo todo-here is never run')
+
+    def test_todo_leaves_an_unchanged_item_and_a_foreign_one_alone_and_retries_refused_text(self):
+        self.stub('check', "import sys\nsys.exit(1)\n")
+        same = self.entry('command', name='same', argv=['check', 'x'])
+        same.update(fix='fix same', blocks='sessions of same')
+        clash = self.entry('command', name='clash', argv=['check', 'x'])
+        refused = self.entry('command', name='refused', argv=['check', 'x'])
+        refused.update(fix='fix refused', blocks='-leading dash')
+        self.todo_stub([{'id': 'login-same', 'by': 'logins', 'needs': ['browser login'],
+                         'what': 'Log in to command (missing)', 'command': 'fix same', 'why': 'sessions of same'},
+                        {'id': 'login-clash', 'by': 'another-tool', 'needs': ['in person'], 'what': 'x', 'command': 'y',
+                         'why': 'z'}])
+        result = self.run_tool([same, clash, refused], '--todo', env={'TODO_REFUSE': 'refused'})
+        calls = self.todo_calls()
+        # unchanged: no add, so the item keeps its age; foreign: neither replaced nor cleared; refused text: tried plain
+        self.assertEqual([c[1] for c in calls if c[0] == 'add'], ['login-refused', 'login-refused'])
+        self.assertEqual([c for c in calls if c[0] == 'done'], [])
+        self.assertIn('--command=relogin refused', calls[-1])
+        self.assertIn('--why=Agents and tools that use this login stop working until it is done.', calls[-1])
+        self.assertIn('login-clash is not mine', result.stderr)
+        # expired: the text is stable, not an hourly countdown
+        for row, text in [({'left_seconds': -5, 'state': 'expiring'}, '(expired)'), ({'left_seconds': 3600, 'state': 'expiring'},
+                                                                                     '(expiring)')]:
+            row.update(title='T', fix='f', name='n', blocks='')
+            self.assertTrue(self.logins_module().todo_fields(row)[0].endswith(text))
+
+    def test_todo_with_the_real_tool_is_idempotent_and_never_overwrites_another_item(self):
+        spool = self.home / 'spool'
+        spool.mkdir()
+        spool.chmod(0o1777)
+        # the tool as deployed, run by this interpreter (the test PATH has no env python3)
+        self.stub('todo-here', (ROOT / 'roles/claude/files/todo-here.py').read_text().split('\n', 1)[1])
+        self.stub('check', "import os, sys\nsys.exit(0 if os.path.exists(os.environ['HOME'] + '/ok') else 1)\n")
+        entry = self.entry('command', name='net', argv=['check', 'x'])
+        entry.update(fix='netbird-login', blocks='Corporate DNS and routes: internal hosts')
+        env = {'TODO_HERE_DIR': str(spool)}
+        self.assertEqual(self.run_tool([entry], '--todo', env=env).returncode, 1)
+        item = next(spool.glob('*/login-net.json'))
+        first = json.loads(item.read_text())
+        self.assertEqual((first['by'], first['command'], first['needs']), ('logins', 'netbird-login', ['browser login']))
+        item.write_text(item.read_text().replace(first['added'], '2020-01-01T00:00:00Z'))
+        self.run_tool([entry], '--todo', env=env)
+        self.assertEqual(json.loads(item.read_text())['added'], '2020-01-01T00:00:00Z', 'an unchanged item is not re-added')
+        (self.home / 'ok').write_text('')
+        self.assertEqual(self.run_tool([entry], '--todo', env=env).returncode, 0)
+        self.assertFalse(item.exists(), 'a good login clears its item')
+        # another tool's item with the same ID is neither replaced nor cleared
+        subprocess.run([str(self.bin / 'todo-here'), 'add', 'login-net', '--needs', 'in person', '--what', 'other',
+                        '--by', 'another-tool'], env=dict(self.env, **env), check=True, capture_output=True)
+        self.assertEqual(self.run_tool([entry], '--todo', env=env).returncode, 0)
+        self.assertEqual(json.loads(item.read_text())['by'], 'another-tool')
+        (self.home / 'ok').unlink()
+        result = self.run_tool([entry], '--todo', env=env)
+        self.assertIn('not mine', result.stderr)
+        self.assertEqual(json.loads(item.read_text())['by'], 'another-tool')
 
     def test_todo_never_adds_for_unknown_and_keeps_its_item_and_survives_a_missing_spool(self):
         self.stub('check', "import sys\nsys.exit(0 if sys.argv[1] == 'good' else 1)\n")

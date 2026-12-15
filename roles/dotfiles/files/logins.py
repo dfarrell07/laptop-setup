@@ -710,22 +710,27 @@ def todo_id(name):
     return identifier
 
 
-def todo_fields(row):
-    """Only catalog text and numbers go into the item: never a probe's detail, which may quote a tool's output."""
-    what = f"Log in to {row['title']} ({row['state']})"
-    if row['left_seconds'] is not None:
-        what = f"Log in to {row['title']} (expires in {max(0, row['left_seconds']) // 3600}h)"
+def todo_fields(row, plain=False):
+    """Only catalog text goes into the item, never a probe's detail (which may quote a tool's output). The state text is
+    coarse on purpose: an hourly countdown would make every run a change. plain=True is the fallback when todo-here
+    refused the catalog's own text."""
+    expired = row['left_seconds'] is not None and row['left_seconds'] <= 0
+    what = f"Log in to {row['title']} ({'expired' if expired else row['state']})"
     # a command that todo-here would refuse (400 characters) is replaced by the one that runs the same fix
-    command = row['fix'] if len(row['fix']) <= 400 else 'relogin ' + row['name']
+    command = row['fix'] if len(row['fix']) <= 400 and not plain else 'relogin ' + row['name']
+    command = command if len(command) <= 400 else 'relogin'
     why = row['blocks'] or 'Agents and tools that use this login stop working until it is done.'
+    if plain:
+        why = 'Agents and tools that use this login stop working until it is done.'
     return what[:200], command, why[:400]
 
 
 def sync_todo(rows):
     """Add each login that needs the owner to this machine's todo-here list, clear the ones that no longer do.
 
-    Idempotent (adding an ID again replaces the item). An "unknown" login keeps its item and gets none new. todo-here
-    is run with an argument list, never a shell, and only items this account added for a login are ever cleared."""
+    Idempotent: an item that already says the same is left alone, so its age stays true. An "unknown" login keeps its
+    item and gets none new. todo-here is run with an argument list, never a shell; an item this tool did not add (its
+    `by` is not "logins") is never replaced or cleared."""
     tool = shutil.which('todo-here') or str(Path.home() / '.local/bin/todo-here')
 
     def run(*argv):
@@ -735,34 +740,45 @@ def sync_todo(rows):
         listing = run('list', '--mine', '--json')
         if listing.returncode:
             raise OSError(listing.returncode)
-        mine = {item['id'] for item in json.loads(listing.stdout)['items']
-                if item.get('by') == 'logins' and str(item.get('id', '')).startswith(TODO_PREFIX)}
+        existing = {item['id']: item for item in json.loads(listing.stdout)['items']
+                    if str(item.get('id', '')).startswith(TODO_PREFIX)}
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         print('logins: todo-here is unavailable on this machine (its spool is created by the agents chunk): '
               'no todo items written', file=sys.stderr)
         return False
-    keep = set()
+    wanted = {todo_id(row['name']): row for row in rows if row['state'] in TODO_ACTIVE}
     failed = False
-    for row in rows:
-        if row['state'] not in TODO_ACTIVE:
-            continue
-        identifier = todo_id(row['name'])
-        keep.add(identifier)
+    # clear first: an item that is no longer needed frees one of the 20 places for a new one
+    for identifier, item in sorted(existing.items()):
+        if item.get('by') == 'logins' and identifier not in wanted:
+            try:
+                failed |= bool(run('done', identifier).returncode)
+            except (OSError, subprocess.SubprocessError):
+                failed = True
+    for identifier, row in wanted.items():
         if row['state'] == 'unknown':
             continue  # not knowing is not a reason to ask the owner; an item already there stays
-        what, command, why = todo_fields(row)
-        try:
-            added = run('add', identifier, '--needs', ','.join(todo_needs(row['needs'])), '--what', what,
-                        '--command', command, '--why', why, '--by', 'logins')
-        except (OSError, subprocess.SubprocessError):
-            added = None
-        if added is None or added.returncode:
-            print(f"logins: could not add the todo-here item {identifier}", file=sys.stderr)
+        item = existing.get(identifier)
+        if item is not None and item.get('by') != 'logins':
+            print(f"logins: the todo-here item {identifier} is not mine: left alone", file=sys.stderr)
             failed = True
-    for identifier in sorted(mine - keep):
-        try:
-            run('done', identifier)
-        except (OSError, subprocess.SubprocessError):
+            continue
+        needs = todo_needs(row['needs'])
+        for plain in (False, True):
+            what, command, why = todo_fields(row, plain)
+            if item is not None and (item.get('needs'), item.get('what'), item.get('command'), item.get('why')) == (
+                    needs, what, command, why):
+                break
+            # --name=value: a value that starts with "-" is still its value
+            try:
+                added = run('add', identifier, '--needs', ','.join(needs), '--what=' + what, '--command=' + command,
+                            '--why=' + why, '--by', 'logins')
+            except (OSError, subprocess.SubprocessError):
+                break
+            if not added.returncode:
+                break
+        else:
+            print(f"logins: could not add the todo-here item {identifier}", file=sys.stderr)
             failed = True
     return not failed
 

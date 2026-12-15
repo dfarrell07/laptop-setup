@@ -120,17 +120,6 @@ _logins_catalog:
     blocks: "Claude sessions on the personal account on this machine, and delegate runs on claude:personal"
     lasts: until revoked (refreshes itself)
     refreshable: false
-  - name: claude-work
-    title: Claude work account
-    kind: claude
-    args: {config_dir: "{{ claude_work_config_dir | default(ansible_facts['user_dir'] ~ '/.claude-work') }}"}
-    fix: >-
-      CLAUDE_CONFIG_DIR={{ claude_work_config_dir | default(ansible_facts['user_dir'] ~ '/.claude-work')
-      | regex_replace('^~(?=/|$)', ansible_facts['user_dir']) | quote }} claude auth login
-    blocks: "Claude work sessions on this machine, and delegate runs on claude:work (reviews, panels, lapse prompts)"
-    lasts: until revoked (refreshes itself)
-    refreshable: false
-    when: {profile: [work]}
   - name: claude-default-keychain
     title: Claude default macOS Keychain login
     kind: claude
@@ -261,7 +250,7 @@ _logins_catalog:
     kind: gcloud-adc
     args: {}
     fix: gcloud auth application-default login
-    blocks: "Claude on Vertex (cwork) and anything else using Google application default credentials"
+    blocks: "Claude work sessions (cwork, on Vertex) and delegate runs on claude:work, and anything using Google ADC"
     lasts: until revoked or Google asks to reauthenticate
     refreshable: false
     when: {profile: [work]}

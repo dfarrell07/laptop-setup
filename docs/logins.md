@@ -9,7 +9,8 @@ exit 1 means attention is needed; exit 2 means a configuration, invocation or st
 Each entry has a `blocks` text: what stops working while that login is missing (Claude sessions, reviews and PR work,
 delegate codex runs, ...). `logins` prints it under `fix:` for a row that needs action; `--json` and the status file carry
 it on every row. Not everything an agent signs in to has a probe: the Chrome profiles (agents and work) and Bitwarden
-signed-in state live in Chrome's own account data, which `logins` does not read, so they are not rows.
+signed-in state live in Chrome's own account data, which `logins` does not read, so they are not rows. Work Claude
+(`cwork`, delegate's `claude:work`) runs on Vertex, so the `gcloud-adc` row is its login; Gemini is the `agy` rows.
 
 Run `relogin` at a terminal to repair missing and expiring logins, in catalog order (VPNs first).
 Each command runs interactively, may open its normal SSO browser, and is checked again afterward.
@@ -45,7 +46,6 @@ applicable without rendering the catalog again. Missing required tools report `u
 | `github-ssh` | All | `make github-ssh-keys` in this checkout | Until key removed; signing needs PIN and touch | Public registration per machine; hardware private key stays on device |
 | `jira` | `acli_site` set (work by default) | `make acli-login` in this checkout | Atlassian API token: up to 1 year from creation (expiry shown on id.atlassian.com); rotate with `make acli-token`, then `make acli-login` | Recovered from `vault_acli_api_token` into the GNOME login keyring on Linux or Keychain on macOS |
 | `claude` | All | `CLAUDE_CONFIG_DIR=~/.claude claude auth login` | Until revoked (refreshes itself) | Per machine |
-| `claude-work` | Work; `n/a` until `~/.claude-work` exists | `CLAUDE_CONFIG_DIR=~/.claude-work claude auth login` | Until revoked (refreshes itself) | Per machine; delegate's `claude:work` account |
 | `claude-default-keychain` | macOS | `env -u CLAUDE_CONFIG_DIR claude auth login` | Until revoked (refreshes itself) | Per-machine default Keychain item, separate from `cper` |
 | `claude-personal2` | All, when enabled | `CLAUDE_CONFIG_DIR=~/.claude-per2 claude auth login` | Until revoked (refreshes itself) | Per machine |
 | `claude-dir-<basename>` | All, extra managed personal homes (basename normalized to kebab-case) | `CLAUDE_CONFIG_DIR=<home> claude auth login` | Until revoked (refreshes itself) | Per machine |
@@ -254,9 +254,11 @@ this change only produces the file. Without those consumers, inspect `logins` or
   `--command` is the catalog fix (`relogin NAME` when the fix is over 400 characters), `--why` is `blocks`, and `--needs`
   comes from the entry's `needs` text (`browser login` by default; `root password` and `YubiKey touch` when the text names
   them; anything else is `in person`). Names that would make an ID over 48 characters are cut and tagged with a hash.
-- A login that is `ok` (or `n/a`, or gone from the catalog) has its `login-*` item cleared; only items `logins` added are
-  ever cleared. An `unknown` login adds nothing and keeps an item already there: not knowing is not a reason to ask.
-- Running it again changes nothing (an ID added twice is replaced). Fields come from the catalog, never from a probe's
+- A login that is `ok` (or `n/a`, or gone from the catalog) has its `login-*` item cleared first, so a full list has room
+  for the new ones; only items `logins` added (`by` is `logins`) are ever cleared or replaced. An `unknown` login adds
+  nothing and keeps an item already there: not knowing is not a reason to ask.
+- Running it again changes nothing: an item that already says the same is left alone, so its age stays true. If todo-here
+  refuses a field's text, the item is added again with the generic reason and `relogin NAME`. Fields come from the catalog, never from a probe's
   output, and todo-here is run with an argument list, never a shell. No secret goes in a field.
 - Where `todo-here` or its spool is missing (the `agents` chunk creates the spool) it prints one line on stderr, writes
   nothing, and the exit code still reflects the logins.
