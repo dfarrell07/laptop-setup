@@ -45,8 +45,7 @@ class AutoUpdateTests(unittest.TestCase):
         tasks = yaml.safe_load((ROOT / 'roles/claude/tasks/launchd_cleanup.yml').read_text())
         unload = next(task for task in tasks if task.get('name', '').startswith('Unload disabled'))
         self.assertEqual(unload['ansible.builtin.command']['argv'],
-                         ['/bin/launchctl', 'bootout',
-                          "gui/{{ ansible_facts['user_uid'] }}/com.{{ dotfiles_github_user }}.claude-{{ _launchd_label }}"])
+                         ['launchctl', 'bootout', "gui/{{ ansible_facts['user_uid'] }}/{{ _launchd_service }}"])
         self.assertNotIn('_launchd_plist_stat.stat.exists', unload.get('when', []))
         remove = next(task for task in tasks if task.get('name', '').startswith('Remove disabled'))
         self.assertTrue(any(condition.startswith('_launchd_plist_stat.stat.exists') for condition in remove['when']))
