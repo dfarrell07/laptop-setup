@@ -1737,6 +1737,35 @@ class RenderingTests(unittest.TestCase):
                     self.run_play(home, tasks=tasks, variables=variables)
                 self.assertFalse((home / '.config/laptop-setup').exists())
 
+    def test_owner_count_job_renders_the_main_checkouts_quick_count(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home, checkout = Path(directory), '/home/u/laptop-setup'
+            variables = dict(self.variables, ansible_facts={'user_dir': directory, 'system': 'Darwin'},
+                             dotfiles_homebrew_prefix='/opt/homebrew', _owner_count_checkout=checkout)
+            tasks = [{'name': 'Render ' + name, 'ansible.builtin.template': {
+                'src': str(ROOT / 'roles/dotfiles/templates' / (name + '.j2')), 'dest': str(home / name)}}
+                for name in ['owner-count.service', 'owner-count.timer', 'owner-count.plist']]
+            self.run_play(home, variables=variables, tasks=tasks)
+            service = (home / 'owner-count.service').read_text()
+            self.assertIn(f'ExecStart={checkout}/.venv/bin/python3 -I {checkout}/scripts/owner-todo.py --count\n', service)
+            self.assertIn(f'WorkingDirectory={checkout}\n', service)
+            self.assertIn('Nice=15', service)
+            self.assertIn('OnUnitActiveSec=15min', (home / 'owner-count.timer').read_text())
+            plist = plistlib.loads((home / 'owner-count.plist').read_bytes())
+            # an Apple program first, as for the logins job: no "Background Items Added" alert after each edit
+            self.assertEqual(plist['ProgramArguments'], ['/usr/bin/env', checkout + '/.venv/bin/python3', '-I',
+                                                         checkout + '/scripts/owner-todo.py', '--count'])
+            self.assertEqual(plist['WorkingDirectory'], checkout)
+            self.assertEqual(plist['StartInterval'], 900)
+            self.assertEqual((plist['Nice'], plist['LowPriorityIO'], plist['ProcessType']), (15, True, 'Background'))
+            self.assertEqual(plist['StandardInPath'], '/dev/null')
+            if shutil.which('systemd-analyze'):
+                result = subprocess.run(['systemd-analyze', '--user', 'verify', str(home / 'owner-count.service'),
+                                         str(home / 'owner-count.timer')], capture_output=True, text=True)
+                errors = [line for line in result.stderr.splitlines()
+                          if 'is not executable: No such file' not in line and 'WorkingDirectory' not in line]
+                self.assertEqual(errors, [])
+
     def test_scheduler_rendering_and_brew_gate(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)

@@ -62,3 +62,65 @@
     _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.logins.plist"
     _launchd_agent_changed: "{{ _logins_plist is changed }}"
   when: is_macos
+
+# The bar's Owner item reads ~/.cache/laptop-setup/owner-count; without this only make owner-todo and an apply's epilogue
+# wrote it, so it went stale between applies. Every 15 minutes the main checkout recounts from cached checks and the logins
+# job's status file (a few seconds, no root, no network login check). The main worktree, also when this apply runs from a
+# linked one, so the count never follows a feature branch.
+- name: Find the main laptop-setup checkout for the owner count
+  ansible.builtin.command:
+    argv: [git, -C, "{{ playbook_dir }}", rev-parse, --path-format=absolute, --git-common-dir]
+  register: _owner_count_common_dir
+  changed_when: false
+  failed_when: false  # not a git checkout (an unpacked copy): no scheduled count, as before
+  check_mode: false  # read-only
+
+- name: Refresh the owner step count every 15 minutes
+  when: _owner_count_common_dir.rc == 0
+  vars:
+    _owner_count_checkout: "{{ _owner_count_common_dir.stdout | trim | regex_replace('/\\.git/?$', '') }}"
+  block:
+    - name: Deploy the owner count service and timer
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/{{ item }}"
+        mode: "0644"
+      loop: [owner-count.service, owner-count.timer]
+      register: _owner_count_units
+      when: is_linux
+
+    - name: Enable the owner count timer
+      ansible.builtin.systemd_service:
+        name: owner-count.timer
+        scope: user
+        enabled: true
+        state: started
+        daemon_reload: "{{ _owner_count_units is changed }}"
+      when:
+        - is_linux
+        - _logins_user_manager.stat.exists
+        - not (ansible_check_mode and _owner_count_units is changed)
+
+    - name: Link the owner count timer without a user manager
+      ansible.builtin.file:
+        src: ../owner-count.timer
+        dest: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/timers.target.wants/owner-count.timer"
+        state: link
+        force: true
+      when: is_linux and not _logins_user_manager.stat.exists and not ansible_check_mode
+
+    - name: Deploy the owner count LaunchAgent
+      ansible.builtin.template:
+        src: owner-count.plist.j2
+        dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.owner-count.plist"
+        mode: "0644"
+      register: _owner_count_plist
+      when: is_macos
+
+    - name: Load the owner count LaunchAgent
+      ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
+      vars:
+        _launchd_agent_label: com.laptop-setup.owner-count
+        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.owner-count.plist"
+        _launchd_agent_changed: "{{ _owner_count_plist is changed }}"
+      when: is_macos

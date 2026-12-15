@@ -4,7 +4,7 @@
 Everything an agent can do itself (a no-sudo apply, a pull, a gate) stays off the list. The chunk list comes from
 `machine-state.py report --owner --json` (fresh no-root smoke checks for the chunks that need root or the key, plus the
 capability stamps) and `rollout.py` (real chunk names, whether a chunk needs root or the key); logins come from
-`logins --json`; steps other agents queued with `todo-here add` come from `todo-here list --json` (this account's `login-NAME`
+`logins --json` (--count and --fast take the hourly logins job's status file instead while it is under 2 h old); steps other agents queued with `todo-here add` come from `todo-here list --json` (this account's `login-NAME`
 items for a login already listed are dropped, so each login shows once). Design: docs/owner-todo.md. A chunk is listed when a check fails or when no apply that ran its root or secret
 part is current; a chunk whose `owner_checks_full` lists this platform and whose checks all pass is done.
 Chunks nothing can tell are named apart.
@@ -74,6 +74,23 @@ def live_logins(seconds=180):
     if not isinstance(data, dict) or not isinstance(data.get('logins'), list):
         return {'logins': [], 'failed': 'unexpected answer'}
     return data
+
+
+# The logins job (logins --status-file, hourly) writes what `logins --json` prints; a quick count trusts it this long
+LOGINS_STATUS_MAX_AGE = 2 * 3600
+
+
+def cached_logins(path=None, max_age=LOGINS_STATUS_MAX_AGE, now=None):
+    """The logins job's last answer (logins-status.json) when it is younger than max_age, else None: a quick count (the
+    scheduled owner-count refresh, --fast) then checks no login over the network itself."""
+    path = Path(path) if path else xdg('XDG_CACHE_HOME', '.cache') / 'laptop-setup/logins-status.json'
+    try:
+        if (now if now is not None else time.time()) - path.stat().st_mtime > max_age:
+            return None
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and isinstance(data.get('logins'), list) else None
 
 
 def live_todo(seconds=30):
@@ -797,7 +814,8 @@ def main(argv=None):
             actions = load_actions(registries)
             check_names(actions, catalog)
         state = json.loads(Path(args.state).read_text()) if args.state else live_state(fast, 30 if fast else 900)
-        logins = json.loads(Path(args.logins).read_text()) if args.logins else live_logins(seconds)
+        logins = (json.loads(Path(args.logins).read_text()) if args.logins else
+                  (args.count or args.fast) and not args.state and cached_logins() or live_logins(seconds))
         queue = (json.loads(Path(args.todo).read_text()) if args.todo else
                  {'items': []} if args.state else live_todo(BRIEF_TODO_SECONDS if args.brief else 10 if args.watch else 30))  # a canned state (tests) has no live queue
         result = build(state, logins, catalog, enabled, rollout, live=not fast, actions=actions, acks=load_acks(ack_path), queue=queue)

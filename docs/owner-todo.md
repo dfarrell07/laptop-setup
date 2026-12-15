@@ -167,14 +167,17 @@ figure includes it. A plain `make owner-todo` runs the checks, but reuses its ow
   "Can't tell", never as clean. Each registry probe has its own 5 s limit.
 - `owner-todo --count` prints the number of `todo` steps for status bars (sketchybar on macOS, the sway bar on Linux). It and
   the apply epilogue read the cached smoke results and the stamps (the `--fast` path); neither starts a smoke run, but `--count`
-  still runs the step probes and the logins tool (a few seconds).
+  still runs the step probes and, without a fresh logins status file, the logins tool (a few seconds).
 - Every run that reads the live state (`make owner-todo` in any form, `--brief`, `--watch`, so the apply epilogue too) leaves
   `~/.cache/laptop-setup/owner-count` holding `N <epoch> U`: the number of steps left, when it was counted, and how many
   things could not be checked (U).
   The first two fields are the ones to rely on; more may be added after them. A status bar
   reads that file and never runs a probe itself; treat a file older than a few hours as stale. Any run of `owner-todo`
-  refreshes it, an agent's included; the auto-apply does not run it, so a bar item shows the last count until the owner or an
-  agent runs it again.
+  refreshes it, an agent's included, and the dotfiles chunk schedules one: the owner-count job (a LaunchAgent on macOS, a
+  systemd user timer on Linux; `roles/dotfiles/tasks/logins_scheduler.yml`) runs the main checkout's `owner-todo.py --count`
+  every 15 minutes and at login, so the count never waits for someone to run it. In `--count` and `--fast` the logins come
+  from the hourly logins job's status file (`~/.cache/laptop-setup/logins-status.json`) while it is under 2 hours old, so the
+  scheduled count checks no login over the network.
   Both bars show it as the first field: `Owner N` in yellow (`Owner ?` when nothing is listed but U checks could not tell),
   dimmed once the time written in the file is 6 hours old, absent at 0 or with no file. The sway bar gets it from `i3status-bar.sh.j2` in the
   desktop role; GNOME has no item for it (no extension is built), so there use `make owner-todo COUNT=1`.

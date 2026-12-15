@@ -142,11 +142,11 @@ updates_failed() {
     systemctl --user is-failed --quiet "${user_update_units[@]}" 2>/dev/null
 }
 
-# Steps only the owner can do (root password, YubiKey touch, sign-in, reboot, a decision): every make owner-todo run writes
-# ~/.cache/laptop-setup/owner-count ("N <epoch> U", U: checks that could not tell). The bar only reads that file and
-# runs no probe. Owner N in yellow; Owner ? when nothing is listed but a check could not tell; dimmed after 6 h
-# without a refresh (the auto-apply job does not write it); no field when N and U are 0 or there is no file. Prints
-# the field with its trailing comma. GNOME shows nothing: this bar is sway's.
+# Steps only the owner can do (root password, YubiKey touch, sign-in, reboot, a decision): every make owner-todo run, and
+# the owner-count timer every 15 minutes, writes ~/.cache/laptop-setup/owner-count ("N <epoch> U", U: checks that could
+# not tell). The bar only reads that file and runs no probe. Owner N in yellow; Owner ? when nothing is listed but a
+# check could not tell; dimmed after 6 h without a refresh (the timer stopped); no field when N and U are 0 or there is
+# no file. Prints the field with its trailing comma. GNOME shows nothing: this bar is sway's.
 owner_field() {
   local n= at= u= now text color file="${BAR_OWNER_COUNT:-$HOME/.cache/laptop-setup/owner-count}"
   [[ -f $file ]] || return 0 # a FIFO or a device there would block the whole bar in read
