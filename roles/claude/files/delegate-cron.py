@@ -10,7 +10,7 @@ every run and pick call a --content class from the catalog. Runs with Ansible's 
 compatible.
 
     delegate-cron validate | plan | verify | tick | status [--json] | check | hashes
-    delegate-cron sign --key KEYFILE
+    delegate-cron sign --key KEYFILE [--bump]
     delegate-cron run ID | results [ID] | pause [--elastic] | resume [--elastic]
 
 Exit codes: 0 done, 1 refused or invalid (verify: unsigned, stale or tampered), 2 bad usage.
@@ -25,6 +25,7 @@ import json
 import os
 import pwd
 import re
+import secrets
 import shutil
 import stat
 import struct
@@ -41,7 +42,7 @@ CONFIG = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'settings.jso
 CATALOG_FILE = 'catalog.yml'
 SIG_FILE = 'catalog.yml.sig'
 NAMESPACE = 'delegate-cron'  # ssh-keygen -Y namespace and allowed-signers principal
-DIGEST_TAG = b'delegate-cron-catalog-v1'
+DIGEST_TAG = b'delegate-cron-catalog-v2'  # v2 binds the catalog's generation into what is signed
 MAX_FILE = 100000
 MAX_TASKS = 60
 MAX_DEPTH = 32
@@ -55,7 +56,8 @@ HEX_RE = re.compile(r'[0-9a-f]{64}\Z')
 PROMPT_RE = re.compile(r'prompts/[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\Z')
 FOLDER_RE = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,39}\Z')
 ELASTIC_NAME_RE = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,60}\.txt\Z')
-TOP_KEYS = ('version', 'settings', 'tasks', 'elastic_sha256')
+TOP_KEYS = ('version', 'generation', 'settings', 'tasks', 'elastic_sha256')
+MAX_GENERATION = 10 ** 9
 SETTINGS_KEYS = ('max_runs', 'catchup_hours', 'elastic')
 ELASTIC_KEYS = ('enabled', 'workers', 'prompts', 'content')
 TASK_KEYS = ('id', 'cron', 'prompt', 'sha256', 'kind', 'content', 'timeout_min', 'expect')
@@ -82,9 +84,26 @@ LOG_QUIET = 600  # one log line per reason in this many seconds
 MAX_RESULT_FILE = 2000000
 WALL_YEARS = 8
 ENV_KEEP = ('PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ', 'USER', 'LOGNAME')
+# The only DELEGATE_* names a child gets besides DELEGATE_SCHEDULED=1, which is always set. A knob such as DELEGATE_WRITE,
+# DELEGATE_SHARED_OK or DELEGATE_ALLOW_SUBAGENTS in the timer's environment must not reach a scheduled run: add a name here
+# only after reviewing what it changes.
+DELEGATE_ENV_KEEP = ()
+# ssh-keygen is called by absolute path, never found through PATH: the system copies (owned by root, not group or world
+# writable) check a signature; signing may also use a package manager's copy (owned by root or the user), as a touch key's
+# helper may live there.
+SSH_KEYGEN_PATHS = ('/usr/bin/ssh-keygen', '/bin/ssh-keygen')
+SSH_KEYGEN_SIGN_EXTRA = ('/opt/homebrew/bin/ssh-keygen', '/usr/local/bin/ssh-keygen')
+TRUSTED_UIDS = (0,)
 START_ACTIONS = ('run', 'start')
 STOP_CODES = (2, 4)  # delegate run: usage error (a config or scheduler bug), content class refused (a catalog bug)
 WAIT_CODE = 3  # delegate run: no allowed account has room: not a failure
+EXIT_CATEGORIES = {2: 'usage error', 3: 'no account has room', 4: 'content class refused'}  # never delegate's own words
+LAUNCH_GRACE = 300  # seconds a launch that may have started is searched for before it is let go
+RUNDIR_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
+RUN_ID_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')  # a run's id: a task id, or elastic-<prompt name>
+STAMP_RE = re.compile(r'[0-9]{8}T[0-9]{6}Z(-[0-9]{1,4})?\Z')  # a results/<id>/ folder this script made
+STAGED_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.txt\Z')
+RECENT_WALL_MIN = 360  # minutes a fired wall-clock minute is remembered (a fall-back repeats within the hour or two)
 
 
 class CronError(Exception):
@@ -420,9 +439,10 @@ def parse_yaml(data):
 # ---- cron -------------------------------------------------------------------------------------------------------------
 
 class Cron(object):
-    def __init__(self, minutes, hours, doms, months, dows, dom_star, dow_star):
+    def __init__(self, minutes, hours, doms, months, dows, dom_star, dow_star, clock=False):
         self.minutes, self.hours, self.doms, self.months, self.dows = minutes, hours, doms, months, dows
         self.dom_star, self.dow_star = dom_star, dow_star
+        self.clock = clock  # a wildcard minute or hour: follows the clock through a fall-back instead of firing once
         self.sorted_minutes, self.sorted_hours = sorted(minutes), sorted(hours)
 
     def day_matches(self, day):
@@ -475,7 +495,8 @@ def parse_cron(expr):
     for text, (name, lo, hi) in zip(fields, CRON_FIELDS):
         parsed.append(parse_field(text, lo, hi, name))
     dows = set(0 if v == 7 else v for v in parsed[4][0])
-    cron = Cron(parsed[0][0], parsed[1][0], parsed[2][0], parsed[3][0], dows, parsed[2][1], parsed[4][1])
+    cron = Cron(parsed[0][0], parsed[1][0], parsed[2][0], parsed[3][0], dows, parsed[2][1], parsed[4][1],
+                clock=parsed[0][1] or parsed[1][1])
     if next_after(cron, datetime.datetime(2024, 1, 1)) is None:
         raise CronError('cron %r never fires (within %d years)' % (expr, WALL_YEARS))
     return cron
@@ -517,12 +538,12 @@ def wall_key(dt):
 
 def occurrences(cron, start_min, end_min):
     """Scheduled occurrences in the epoch minutes (start_min, end_min], as (epoch minute, wall key), oldest first, by the
-    wall clock of the local zone. Fall-back: a repeated wall minute counts once while it follows its twin directly (a
-    fixed-time job fires once; a wildcard job follows the clock). Spring-forward: a wall minute the clock skipped fires
-    once, at the first minute after the gap."""
+    wall clock of the local zone. Fall-back: a fixed-time job (no wildcard minute or hour) fires once for a wall minute the
+    clock shows twice, however many other minutes of that hour it also matches; a wildcard job follows the clock.
+    Spring-forward: a wall minute the clock skipped fires once, at the first minute after the gap."""
     out = []
     prev = datetime.datetime.fromtimestamp(start_min * 60)
-    last_wall = None
+    done = set()
     for e in range(start_min + 1, end_min + 1):
         dt = datetime.datetime.fromtimestamp(e * 60)
         gap = int((dt - prev).total_seconds() // 60)
@@ -534,9 +555,9 @@ def occurrences(cron, start_min, end_min):
                     break
         if cron.matches(dt):
             key = wall_key(dt)
-            if key != last_wall:
+            if cron.clock or tuple(key) not in done:
                 out.append((e, key))
-            last_wall = key
+            done.add(tuple(key))
         prev = dt
     return out
 
@@ -562,14 +583,18 @@ def sha256_hex(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def signed_message(hexdigest):
-    return DIGEST_TAG + b' sha256:' + hexdigest.encode('ascii') + b'\n'
+def signed_message(hexdigest, generation):
+    """What the touch key signs: the catalog's digest and its generation (the catalog also holds the generation, so the
+    digest covers it too: a signature for one generation never verifies as another)."""
+    return DIGEST_TAG + b' gen:%d sha256:' % generation + hexdigest.encode('ascii') + b'\n'
 
 
 class Catalog(object):
     def __init__(self, path, raw, data, signature):
         self.path, self.raw, self.data, self.signature = path, raw, data, signature
         self.digest = sha256_hex(raw)
+        generation = data.get('generation')
+        self.generation = generation if is_int(generation) and 1 <= generation <= MAX_GENERATION else None
         settings = data.get('settings') if isinstance(data.get('settings'), dict) else {}
         self.max_runs = settings.get('max_runs', DEFAULT_MAX_RUNS)
         self.catchup_hours = settings.get('catchup_hours', DEFAULT_CATCHUP_HOURS)
@@ -622,6 +647,9 @@ def validate_schema(cat, report):
     check_keys(report, 'catalog', data, TOP_KEYS)
     if data.get('version') != 1 or isinstance(data.get('version'), bool):
         report.error('catalog', 'version must be 1')
+    if cat.generation is None:
+        report.error('catalog', 'generation must be a whole number 1 to %d (raise it with every change you sign)'
+                     % MAX_GENERATION)
     settings = data.get('settings', {})
     if not isinstance(settings, dict):
         report.error('settings', 'must be a mapping')
@@ -779,11 +807,30 @@ def allowed_signers_lines(path):
     return lines
 
 
+def trusted_ssh_keygen(sign=False):
+    """The absolute path of a system ssh-keygen (never one found through PATH, which the caller's environment decides):
+    a regular executable owned by root, or for signing also by the user, that no group or other can write."""
+    allowed = TRUSTED_UIDS + ((os.getuid(),) if sign else ())
+    for path in SSH_KEYGEN_PATHS + (SSH_KEYGEN_SIGN_EXTRA if sign else ()):
+        try:
+            info = os.stat(path)
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode) and info.st_uid in allowed and not info.st_mode & 0o022 and os.access(path, os.X_OK):
+            return path
+    raise CronError('no trusted ssh-keygen (a system copy owned by root, not writable by others: %s)'
+                    % ', '.join(SSH_KEYGEN_PATHS + (SSH_KEYGEN_SIGN_EXTRA if sign else ())))
+
+
 def verify_signature(cat, settings):
-    """'ok', or raises CronError: catalog.yml.sig must be a signature by a pinned touch key over the catalog's digest."""
+    """'ok', or raises CronError: catalog.yml.sig must be a signature by a pinned touch key over the catalog's digest and
+    generation."""
     if cat.signature is None:
         raise CronError('%s has no %s: sign it (delegate-cron sign --key KEY)' % (cat.path, SIG_FILE))
+    if cat.generation is None:
+        raise CronError('the catalog has no valid generation: add `generation: N` and sign it (delegate-cron sign --bump)')
     lines = allowed_signers_lines(settings['allowed_signers'])
+    keygen = trusted_ssh_keygen()
     with tempfile.TemporaryDirectory(prefix='delegate-cron-') as tmp:
         signers = os.path.join(tmp, 'allowed_signers')
         sig = os.path.join(tmp, 'catalog.sig')
@@ -792,14 +839,14 @@ def verify_signature(cat, settings):
             with os.fdopen(fd, 'wb') as handle:
                 handle.write(body)
         try:
-            run = subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', signers, '-I', NAMESPACE, '-n', NAMESPACE,
-                                  '-s', sig], input=signed_message(cat.digest), capture_output=True, timeout=30)
+            run = subprocess.run([keygen, '-Y', 'verify', '-f', signers, '-I', NAMESPACE, '-n', NAMESPACE, '-s', sig],
+                                 input=signed_message(cat.digest, cat.generation), capture_output=True, timeout=30,
+                                 env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
         except (OSError, subprocess.SubprocessError) as exc:
             raise CronError('ssh-keygen -Y verify could not run: %s' % exc)
     if run.returncode != 0:
-        why = (run.stderr.decode('utf-8', 'replace').strip().splitlines() or ['no reason given'])[-1][:200]
-        raise CronError('the signature does not match this catalog by a pinned key (edited since it was signed, or '
-                        'another signer): %s' % why)
+        raise CronError('the signature does not match this catalog and generation by a pinned key (edited since it was '
+                        'signed, or another signer; ssh-keygen exit %d)' % run.returncode)
     touch_error = signature_touch_error(cat.signature)
     if touch_error:
         raise CronError('the signature was not made with a touch: %s (sign again and touch the key)' % touch_error)
@@ -847,8 +894,23 @@ def signature_touch_error(armored):
     return None
 
 
-def trust_error(settings):
-    """None when the catalog is valid, signed by a pinned touch key and its prompts match; else the reason (one line)."""
+def check_generation(state, cat):
+    """None, or why the catalog is refused: a signed catalog older than the highest generation accepted before (an earlier
+    owner-signed copy put back), or a different catalog at the generation already in use."""
+    seen = state.get('generation')
+    if not is_int(seen):
+        return None
+    if cat.generation < seen:
+        return ('generation %d is older than the %d accepted before: an earlier signed catalog was put back '
+                '(sign the current one with a higher generation)' % (cat.generation, seen))
+    if cat.generation == seen and state.get('gen_digest') not in (None, cat.digest):
+        return 'generation %d is already used by another catalog: raise generation and sign again' % seen
+    return None
+
+
+def trust_error(settings, state=None):
+    """None when the catalog is valid, signed by a pinned touch key and its prompts match; else the reason (one line).
+    With the state given, also refuses a replayed older generation and records the one accepted (the caller saves)."""
     try:
         cat = load_catalog(settings)
         verify_signature(cat, settings)
@@ -857,6 +919,11 @@ def trust_error(settings):
         return None, str(exc)
     if report.errors:
         return None, report.errors[0] + (' (+%d more)' % (len(report.errors) - 1) if len(report.errors) > 1 else '')
+    if state is not None:
+        why = check_generation(state, cat)
+        if why:
+            return None, why
+        state['generation'], state['gen_digest'] = cat.generation, cat.digest
     return cat, None
 
 
@@ -895,6 +962,131 @@ def trim(path):
         raise
 
 
+def valid_rundir(runs_root, path):
+    """Is path a run folder of delegate's: a plain name directly under its runs folder (by name; nothing is touched)?"""
+    return (isinstance(path, str) and os.path.dirname(path) == runs_root and RUNDIR_RE.match(os.path.basename(path)) is not None)
+
+
+def _num(value, hi=4 * 10 ** 9):
+    return value if is_int(value) and 0 <= value <= hi else None
+
+
+def _clean_last(value):
+    if not isinstance(value, dict):
+        return None
+    out = {}
+    if isinstance(value.get('outcome'), str):
+        out['outcome'] = one_line(value['outcome'], 24)
+    for key in ('at', 'for'):
+        if _num(value.get(key)) is not None:
+            out[key] = value[key]
+    for key in ('run', 'results'):
+        out[key] = one_line(value[key], 300) if isinstance(value.get(key), str) else None
+    return out
+
+
+def _clean_holder(raw, ints, flags, future):
+    """The known counters, flags and `last` of a task's or the elastic state; the rest is dropped."""
+    out = {}
+    for key in ints:
+        if _num(raw.get(key)) is not None:
+            out[key] = min(raw[key], future) if key in ('next_try', 'cooldown_until') else raw[key]
+    for key in flags:
+        if raw.get(key) is True:
+            out[key] = True
+    if _clean_last(raw.get('last')) is not None:
+        out['last'] = _clean_last(raw['last'])
+    return out
+
+
+def _clean_run(raw, runs_root, staged_dir, launching):
+    """One running (or, launching, reserved) entry in a form that is safe to act on, or None."""
+    if not isinstance(raw, dict):
+        return None
+    elastic = raw.get('elastic') is True
+    run_id = raw.get('id')
+    if not isinstance(run_id, str):
+        return None
+    if elastic and not (run_id.startswith('elastic-') and RUN_ID_RE.match(run_id)):
+        return None
+    if not elastic and not ID_RE.match(run_id):
+        return None
+    started = _num(raw.get('at' if launching else 'started'))
+    if started is None:
+        return None
+    timeout = raw.get('timeout_min')
+    staged = raw.get('staged')
+    if not (isinstance(staged, str) and os.path.dirname(staged) == staged_dir and STAGED_RE.match(os.path.basename(staged))):
+        staged = None
+    out = {'id': run_id, 'elastic': elastic, 'timeout_min': timeout if is_int(timeout) and 5 <= timeout <= 60
+           else DEFAULT_TIMEOUT_MIN, 'staged': staged, 'prompt': one_line(raw['prompt'], 200) if isinstance(raw.get('prompt'), str)
+           else '', 'expect': raw['expect'] if raw.get('expect') in EXPECTS else ('any' if elastic else 'verdict')}
+    if launching:
+        if not (isinstance(raw.get('nonce'), str) and re.match(r'[0-9a-f]{12}\Z', raw['nonce'])
+                and isinstance(raw.get('sha'), str) and HEX_RE.match(raw['sha']) and _num(raw.get('size')) is not None
+                and isinstance(raw.get('real'), (int, float)) and not isinstance(raw['real'], bool)):
+            return None
+        out.update(at=started, nonce=raw['nonce'], sha=raw['sha'], size=raw['size'], real=float(raw['real']),
+                   due=_num(raw.get('due')))
+        return out
+    if not valid_rundir(runs_root, raw.get('dir')):
+        return None
+    out.update(dir=raw['dir'], started=started)
+    return out
+
+
+def clean_state(state, runs_root, staged_dir):
+    """The loaded state with only well-formed entries, as (state, number of entries dropped). Nothing in a state file is
+    trusted as a path or an identifier: a task id must match ID_RE, a run folder must sit directly in delegate's runs
+    folder and a staged prompt in ours, or the entry is dropped."""
+    dropped = [0]
+    future = int(now()) + 3600
+    out = {'v': 1, 'seen': None}
+    if _num(state.get('seen')) is not None:
+        out['seen'] = state['seen']
+    for key in ('last_tick', 'generation'):
+        if _num(state.get(key)) is not None:
+            out[key] = state[key]
+    for key in ('paused', 'paused_elastic'):
+        if state.get(key) is True:
+            out[key] = True
+    for key in ('digest', 'gen_digest'):
+        if isinstance(state.get(key), str) and HEX_RE.match(state[key]):
+            out[key] = state[key]
+    logged = state.get('logged') if isinstance(state.get('logged'), dict) else {}
+    out['logged'] = {one_line(k, 80): v for k, v in logged.items() if isinstance(k, str) and _num(v) is not None}
+    out['tasks'] = {}
+    tasks = state.get('tasks') if isinstance(state.get('tasks'), dict) else {}
+    for task_id, raw in tasks.items():
+        if not (isinstance(task_id, str) and ID_RE.match(task_id) and isinstance(raw, dict)):
+            dropped[0] += 1
+            continue
+        st = _clean_holder(raw, ('pending', 'last_fired', 'fails', 'bad', 'next_try'), (), future)
+        if isinstance(raw.get('stopped'), str):
+            st['stopped'] = one_line(raw['stopped'], 200)
+        walls = raw.get('recent_walls')
+        if isinstance(walls, list):
+            st['recent_walls'] = [[w[0], w[1]] for w in walls if isinstance(w, list) and len(w) == 2
+                                  and isinstance(w[0], list) and len(w[0]) == 5 and all(is_int(x) for x in w[0])
+                                  and _num(w[1]) is not None][-50:]
+        if isinstance(raw.get('pending_wall'), list) and len(raw['pending_wall']) == 5 \
+                and all(is_int(x) for x in raw['pending_wall']):
+            st['pending_wall'] = raw['pending_wall']
+        out['tasks'][task_id] = st
+    elastic = state.get('elastic') if isinstance(state.get('elastic'), dict) else {}
+    out['elastic'] = _clean_holder(elastic, ('skips', 'bad', 'index', 'next_try', 'cooldown_until'), ('off',), future)
+    for key, launching in (('running', False), ('launching', True)):
+        entries = state.get(key) if isinstance(state.get(key), list) else []
+        out[key] = []
+        for raw in entries:
+            entry = _clean_run(raw, runs_root, staged_dir, launching)
+            if entry is None:
+                dropped[0] += 1
+            else:
+                out[key].append(entry)
+    return out, dropped[0]
+
+
 class Ctx(object):
     """One command's view of the machine: settings, folders, the state and the log."""
 
@@ -904,13 +1096,16 @@ class Ctx(object):
         self.state_dir = os.path.join(self.root, 'state')
         self.results_dir = os.path.join(self.root, 'results')
         self.log_path = os.path.join(self.root, 'log')
+        self.staged_dir = os.path.join(self.state_dir, 'staged')
+        # where `delegate run` makes its folders
+        self.runs_root = os.path.normpath(os.path.join(settings['home'], '.cache', 'delegate', 'runs'))
         self.state = None
 
     def prepare(self):
         check_parents(self.root)
         own_dir(self.state_dir)
         own_dir(self.results_dir)
-        own_dir(os.path.join(self.state_dir, 'staged'))
+        own_dir(self.staged_dir)
 
     def log(self, message):
         fd = os.open(self.log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -933,6 +1128,7 @@ class Ctx(object):
     def load_state(self):
         path = self.state_file()
         state = None
+        fresh = False
         try:
             with open(path, 'rb') as handle:
                 text = handle.read(4000000).decode('utf-8')
@@ -948,15 +1144,20 @@ class Ctx(object):
                 os.replace(path, bad)
             except OSError:
                 pass
-            state = {'v': 1, 'seen': int(now() // 60), 'recovered': True}  # no catch-up from before the damage
+            state = {'v': 1, 'seen': int(now() // 60)}  # no catch-up from before the damage
             self.state = state
             self.log('state.json was unreadable: moved to %s, catch-up starts from now' % os.path.basename(bad))
+            fresh = True
         if state is None:
             state = {'v': 1, 'seen': None}
-        state.setdefault('tasks', {})
-        state.setdefault('running', [])
-        state.setdefault('elastic', {})
-        state.setdefault('logged', {})
+        elif not fresh:
+            state, dropped = clean_state(state, self.runs_root, self.staged_dir)
+            if dropped:
+                self.log('state.json: %d malformed entr%s dropped' % (dropped, 'y' if dropped == 1 else 'ies'))
+        for key in ('tasks', 'elastic', 'logged'):
+            state.setdefault(key, {})
+        for key in ('running', 'launching'):
+            state.setdefault(key, [])
         self.state = state
         return state
 
@@ -1021,12 +1222,9 @@ def find_delegate(settings):
 
 
 def child_env(settings):
-    """An allowlist: the shell's PATH, HOME, locale and the DELEGATE_* knobs; DELEGATE_SCHEDULED=1 is always set (it is how
-    delegate knows a timer, not a person, is asking)."""
-    env = {k: os.environ[k] for k in ENV_KEEP if k in os.environ}
-    for key, value in os.environ.items():
-        if key.startswith('DELEGATE_'):
-            env[key] = value
+    """An allowlist: the shell's PATH, HOME, locale and the DELEGATE_* names in DELEGATE_ENV_KEEP (none today);
+    DELEGATE_SCHEDULED=1 is always set (it is how delegate knows a timer, not a person, is asking)."""
+    env = {k: os.environ[k] for k in ENV_KEEP + DELEGATE_ENV_KEEP if k in os.environ}
     local = os.path.join(settings['home'], '.local', 'bin')
     env['PATH'] = local + (':' + env['PATH'] if env.get('PATH') else '')
     env['HOME'] = settings['home']
@@ -1035,86 +1233,213 @@ def child_env(settings):
 
 
 def delegate_call(settings, argv, timeout):
-    """(exit code, stdout, stderr); -1 when it could not run or ran out of time."""
+    """(exit code, stdout, why); -1 when it could not run or ran out of time. Only stdout is ever read (for the run folder
+    and `pick`'s JSON); what delegate writes is never logged or stored, so the third value is one of our own words
+    ('', 'not installed', 'timed out', 'could not run')."""
     exe = find_delegate(settings)
     if exe is None:
-        return -1, '', 'delegate is not installed'
+        return -1, '', 'not installed'
     try:
-        run = subprocess.run([exe] + argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
-                             env=child_env(settings), cwd=settings['home'])
+        run = subprocess.run([exe] + argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             timeout=timeout, env=child_env(settings), cwd=settings['home'])
     except subprocess.TimeoutExpired:
-        return -1, '', 'delegate %s timed out after %d s' % (argv[0], timeout)
-    except OSError as exc:
-        return -1, '', 'delegate could not run: %s' % exc
-    return run.returncode, run.stdout.decode('utf-8', 'replace'), run.stderr.decode('utf-8', 'replace')
+        return -1, '', 'timed out'
+    except OSError:
+        return -1, '', 'could not run'
+    return run.returncode, run.stdout.decode('utf-8', 'replace'), ''
 
 
-def parse_rundir(out):
-    """The run directory `delegate run` printed: the `next: delegate wait DIR` line, else its first line; it must exist."""
-    match = re.search(r'^\s*next:\s*delegate wait (\S+)', out, re.M)
-    candidates = [match.group(1)] if match else []
+def parse_rundir(ctx, out):
+    """The run folder `delegate run` printed: its first line, and the `next: delegate wait DIR` line. Each must be a plain
+    name directly under delegate's runs folder and a real directory (not a link); when both are there they must agree.
+    None otherwise (the start is then looked for by reconcile_launches)."""
+    found = []
+    match = re.search(r'^\s*next:\s*delegate wait (\S+)\s*$', out, re.M)
+    if match:
+        found.append(match.group(1))
     lines = [l.strip() for l in out.splitlines() if l.strip()]
-    if lines:
-        candidates.append(lines[0])
-    for cand in candidates:
-        if cand.startswith('/') and os.path.isdir(cand):
-            return cand
-    return None
+    if lines and not lines[0].startswith('next:'):
+        found.append(lines[0])
+    found = [path for path in found if valid_rundir(ctx.runs_root, path) and real_dir(path)]
+    return found[0] if found and len(set(found)) == 1 else None
+
+
+def real_dir(path):
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
 
 
 # ---- starting runs ----------------------------------------------------------------------------------------------------
 
 def running_count(state, elastic=None):
-    return len([r for r in state['running'] if elastic is None or bool(r.get('elastic')) == elastic])
+    """Runs going, counting those being started (a reservation may be a run that already started)."""
+    return len([r for key in ('running', 'launching') for r in state[key]
+                if elastic is None or bool(r.get('elastic')) == elastic])
 
 
 def stage_prompt(ctx, name, body):
-    folder = os.path.join(ctx.state_dir, 'staged')
-    path = os.path.join(folder, '%s-%d.txt' % (name, int(now())))
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, 'wb') as handle:
-        handle.write(body)
-    return path
+    """Write the prompt to a new, uniquely named file in state/staged/ (created exclusively, never over an existing name
+    or through a link, relative to the folder's own descriptor) and make it read-only. -> its path."""
+    dirfd = os.open(ctx.staged_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for _attempt in range(8):
+            fname = '%s-%d-%s.txt' % (name, int(now()), secrets.token_hex(6))
+            try:
+                fd = os.open(fname, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dirfd)
+            except FileExistsError:
+                continue
+            try:
+                view = memoryview(body)
+                while view:
+                    view = view[os.write(fd, view):]
+                os.fchmod(fd, 0o400)
+            finally:
+                os.close(fd)
+            return os.path.join(ctx.staged_dir, fname)
+    finally:
+        os.close(dirfd)
+    raise CronError('could not make a new file in %s' % ctx.staged_dir)
 
 
 def drop_staged(path):
-    if path and os.path.dirname(path).endswith('/state/staged') and os.path.lexists(path):
+    if path and os.path.basename(os.path.dirname(path)) == 'staged' and STAGED_RE.match(os.path.basename(path)):
         try:
             os.unlink(path)
         except OSError:
             pass
 
 
-def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic, expect='verdict'):
-    """Stage the verified prompt and call `delegate run`. -> (outcome, detail): 'started', 'waiting', 'stopped' or
-    'failed'. The staged copy is what delegate reads, so the bytes run are the bytes whose hash was checked."""
+def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic, expect='verdict', due=None):
+    """Stage the checked prompt and call `delegate run`. -> (outcome, detail): 'started', 'waiting', 'stopped', 'failed'
+    or 'unconfirmed' (delegate may have started a run we could not see: the reservation stays, and reconcile_launches
+    adopts it). The reservation is saved before delegate is called, so a crash between its start and ours never leads to
+    a second run. The staged file is a copy of the checked bytes; delegate reads it by name, so what a same-user process
+    could do between the check and the read is not prevented (see docs/delegate-cron.md)."""
     staged = stage_prompt(ctx, name, body)
+    reservation = {'nonce': secrets.token_hex(6), 'id': name, 'at': int(now()), 'real': time.time(), 'staged': staged,
+                   'timeout_min': timeout_min, 'elastic': elastic, 'prompt': prompt_path, 'expect': expect,
+                   'size': len(body), 'sha': sha256_hex(body), 'due': due}
+    ctx.state['launching'].append(reservation)
+    ctx.save_state()
     argv = ['run', '--kind', kind, '--content', content, '--prompt-file', staged]
-    code, out, err = delegate_call(ctx.settings, argv, RUN_TIMEOUT)
-    if code == 0:
-        rundir = parse_rundir(out)
+    code, out, why = delegate_call(ctx.settings, argv, RUN_TIMEOUT)
+    if code == 0 or (code == -1 and why == 'timed out'):
+        rundir = parse_rundir(ctx, out) if code == 0 else None
         if rundir:
-            ctx.state['running'].append({'id': name, 'dir': rundir, 'started': int(now()), 'staged': staged,
-                                         'timeout_min': timeout_min, 'elastic': elastic, 'prompt': prompt_path,
-                                         'expect': expect})
+            promote_launch(ctx, reservation, rundir)
+            ctx.save_state()
             return 'started', rundir
-        drop_staged(staged)
-        return 'failed', 'delegate run exited 0 but printed no run folder'
+        return 'unconfirmed', 'exit 0 without a usable run folder' if code == 0 else 'timed out'
+    ctx.state['launching'].remove(reservation)
     drop_staged(staged)
-    reason = one_line((err.strip().splitlines() or out.strip().splitlines() or ['no reason given'])[-1], 160)
+    ctx.save_state()
+    if code == -1:
+        return 'failed', why
+    category = EXIT_CATEGORIES.get(code, 'failed')
     if code == WAIT_CODE:
-        return 'waiting', reason
+        return 'waiting', category
     if code in STOP_CODES:
-        return 'stopped', 'exit %d: %s' % (code, reason)
-    return 'failed', 'exit %d: %s' % (code, reason)
+        return 'stopped', 'exit %d (%s)' % (code, category)
+    return 'failed', 'exit %d (%s)' % (code, category)
+
+
+def promote_launch(ctx, reservation, rundir, started=None):
+    """A reserved launch is now a known run: move it from `launching` to `running`."""
+    state = ctx.state
+    if reservation in state['launching']:
+        state['launching'].remove(reservation)
+    state['running'].append({'id': reservation['id'], 'dir': rundir, 'started': int(started if started else now()),
+                             'staged': reservation['staged'], 'timeout_min': reservation['timeout_min'],
+                             'elastic': reservation['elastic'], 'prompt': reservation['prompt'],
+                             'expect': reservation['expect']})
+
+
+def read_plan(path):
+    """A run folder's plan.json as a dict, or None (unreadable, a link, too big or not an object)."""
+    try:
+        fd = os.open(os.path.join(path, 'plan.json'), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        data, _ = _read_fd(fd, MAX_FILE, 'plan.json')
+        plan = json.loads(data.decode('utf-8'))
+    except (CronError, OSError, ValueError, RecursionError, UnicodeDecodeError):
+        return None
+    finally:
+        os.close(fd)
+    return plan if isinstance(plan, dict) else None
+
+
+def find_launched(ctx, reservation, known):
+    """The run folder a reserved launch made, or None: a new folder in delegate's runs folder started just after the
+    reservation, from our working folder, whose prompt.md starts with the very bytes staged for it."""
+    try:
+        names = sorted(os.listdir(ctx.runs_root))
+    except OSError:
+        return None
+    home = ctx.settings['home']
+    for name in names:
+        path = os.path.join(ctx.runs_root, name)
+        if path in known or not RUNDIR_RE.match(name) or not real_dir(path):
+            continue
+        plan = read_plan(path)
+        started = plan.get('started') if plan else None
+        if not isinstance(started, (int, float)) or isinstance(started, bool) or started < reservation['real'] - 2:
+            continue
+        if plan.get('from') not in (home, os.path.realpath(home)):
+            continue
+        try:
+            fd = os.open(os.path.join(path, 'prompt.md'), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            continue
+        try:
+            data, _ = _read_fd(fd, MAX_FILE, 'prompt.md')
+        except CronError:
+            continue
+        finally:
+            os.close(fd)
+        if sha256_hex(data[:reservation['size']]) == reservation['sha'] and len(data) >= reservation['size']:
+            return path, started
+    return None
+
+
+def reconcile_launches(ctx):
+    """Settle the launches that were reserved but not confirmed (a crash, a timeout, an unreadable answer): adopt the run
+    folder delegate made, or let the reservation go after LAUNCH_GRACE seconds with no sign of one."""
+    state = ctx.state
+    if not state['launching']:
+        return
+    known = set(r['dir'] for r in state['running'])
+    keep = []
+    for res in list(state['launching']):
+        found = find_launched(ctx, res, known)
+        if found:
+            rundir, started = found
+            known.add(rundir)
+            promote_launch(ctx, res, rundir, started)
+            if not res['elastic']:
+                st = ctx.task_state(res['id'])
+                if res.get('due') is not None and st.get('pending') == res['due']:
+                    st['last_fired'] = res['due']
+                    st['pending'] = None
+                st['last'] = {'outcome': 'started', 'at': int(now()), 'run': rundir}
+            ctx.log('adopted the run %s of %s (its start was not confirmed)' % (os.path.basename(rundir), res['id']))
+        elif time.time() - res['real'] > LAUNCH_GRACE:
+            drop_staged(res['staged'])
+            ctx.log('no run found for the unconfirmed start of %s: let go' % res['id'])
+        else:
+            keep.append(res)
+    state['launching'] = keep
 
 
 def backoff_minutes(table, fails):
     return table[min(max(fails, 1), len(table)) - 1]
 
 
-def try_task(ctx, cat, task, ts):
-    """Start one task's run. -> the outcome string of start_run, or 'refused' when its prompt changed."""
+def try_task(ctx, cat, task, ts, due=None):
+    """Start one task's run. -> (outcome, detail): the outcome of start_run, or 'refused' when its prompt changed."""
     st = ctx.task_state(task['id'])
     try:
         fd = open_dir_nofollow(ctx.root)
@@ -1130,12 +1455,14 @@ def try_task(ctx, cat, task, ts):
                      % (task['id'], task['prompt']))
         return 'refused', 'prompt changed'
     outcome, detail = start_run(ctx, task['id'], task['kind'], task['content'], task['prompt'], body,
-                                task.get('timeout_min', DEFAULT_TIMEOUT_MIN), False, task.get('expect', 'verdict'))
+                                task.get('timeout_min', DEFAULT_TIMEOUT_MIN), False, task.get('expect', 'verdict'), due)
     if outcome == 'started':
         st['fails'] = 0
         st['next_try'] = 0
         st['last'] = {'outcome': 'started', 'at': int(ts), 'run': detail}
         ctx.log('started %s: %s' % (task['id'], detail))
+    elif outcome == 'unconfirmed':
+        ctx.log('task %s: delegate run gave no usable run folder (%s): looking for the run next tick' % (task['id'], detail))
     elif outcome == 'waiting':
         ctx.log_once('wait:' + task['id'], 'task %s waiting: no account has room (%s)' % (task['id'], detail))
     elif outcome == 'stopped':
@@ -1168,8 +1495,11 @@ def prune_results(folder, keep):
         names = sorted(os.listdir(folder))
     except OSError:
         return
+    names = [n for n in names if STAMP_RE.match(n)]  # only the folders this script made
     for name in names[:-keep] if len(names) > keep else []:
-        shutil.rmtree(os.path.join(folder, name), ignore_errors=True)
+        path = os.path.join(folder, name)
+        if real_dir(path):
+            shutil.rmtree(path, ignore_errors=True)
 
 
 VERDICT_RE = re.compile(r'[\s#>*_`-]*VERDICT:')
@@ -1196,11 +1526,14 @@ def copy_results(ctx, run, outcome, ts):
     """Copy the run's result files to results/<id>/<UTC stamp>/ and keep the newest KEEP_RESULTS of them.
     -> (folder, outcome): an 'ok' run whose answer is empty or not what the task expects comes back 'no-result'."""
     group = 'elastic' if run.get('elastic') else run['id']
+    if not (group == 'elastic' or ID_RE.match(group)):
+        raise CronError('not a task id: %s' % one_line(group, 40))
     folder = own_dir(os.path.join(ctx.results_dir, group))
     dest = os.path.join(folder, result_stamp(folder, ts))
     os.mkdir(dest, 0o700)
     copied = 0
     texts = []
+    wanted, got = set(), set()  # the answer files (N.md) that a finished run should have, and those read
     try:
         names = sorted(os.listdir(run['dir']))
     except OSError:
@@ -1209,6 +1542,7 @@ def copy_results(ctx, run, outcome, ts):
         if not RESULT_FILE_RE.match(name):
             continue
         src = os.path.join(run['dir'], name)
+        wanted.add(name[:name.index('.')])
         try:
             fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except OSError:
@@ -1225,6 +1559,9 @@ def copy_results(ctx, run, outcome, ts):
         copied += 1
         if name.endswith('.md'):
             texts.append(data)
+            got.add(name[:name.index('.')])
+    if outcome == 'ok' and wanted - got:
+        outcome = 'no-result'  # an answer file that is missing or could not be read is not hidden by another that is fine
     if outcome == 'ok' and not result_ok(run.get('expect') or ('any' if run.get('elastic') else 'verdict'), texts):
         outcome = 'no-result'
     out = os.open(os.path.join(dest, 'outcome'), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -1238,7 +1575,7 @@ def copy_results(ctx, run, outcome, ts):
 def note_outcome(ctx, run, outcome):
     """A failed or result-less run backs the next start off (5, 10, 20 minutes; elastic 5, 10, 20, 30); an ok run clears it."""
     holder = ctx.state['elastic'] if run.get('elastic') else ctx.task_state(run['id'])
-    if outcome in ('failed', 'no-result'):
+    if outcome in ('failed', 'no-result', 'stuck', 'lost'):
         holder['bad'] = holder.get('bad', 0) + 1
         table = ELASTIC_BACKOFF_MIN if run.get('elastic') else FAIL_BACKOFF_MIN
         holder['next_try'] = max(holder.get('next_try', 0), int(now() + 60 * backoff_minutes(table, holder['bad'])))
@@ -1251,7 +1588,7 @@ def harvest(ctx):
     recorded; one older than its timeout plus STUCK_EXTRA_MIN is recorded stuck and let go (never killed)."""
     still = []
     for run in ctx.state['running']:
-        code, _out, err = delegate_call(ctx.settings, ['status', run['dir']], CALL_TIMEOUT)
+        code, _out, _why = delegate_call(ctx.settings, ['status', run['dir']], CALL_TIMEOUT)
         age = now() - run['started']
         outcome = {0: 'ok', 1: 'failed'}.get(code)
         if outcome is None:
@@ -1262,8 +1599,8 @@ def harvest(ctx):
                 outcome = 'stuck'
             else:
                 if code not in (124,):
-                    ctx.log_once('status:' + run['dir'], 'delegate status %s gave %d: %s'
-                                 % (os.path.basename(run['dir']), code, one_line(err, 100)))
+                    ctx.log_once('status:' + run['dir'], 'delegate status %s gave exit %d'
+                                 % (os.path.basename(run['dir']), code))
                 still.append(run)
                 continue
         dest = None
@@ -1296,6 +1633,19 @@ def scan_clock(ctx, cat, ts):
     if seen is None:
         state['seen'] = now_min  # first tick ever: no history to catch up
         return
+    if seen > now_min:
+        # The clock went back (a correction, a bad battery or an NTP step). Scanning from a `seen` in the future would find
+        # nothing until the clock caught up, and a `pending` from that future would run at once: start again from here.
+        state['seen'] = now_min
+        for task in cat.tasks:
+            st = ctx.task_state(task['id'])
+            if st.get('pending') is not None and st['pending'] > now_min:
+                # it never ran: it is due again when the clock gets there, so its wall minute is not "already fired" either
+                st['recent_walls'] = [w for w in st.get('recent_walls', []) if w[1] != st['pending']]
+                st['pending'] = None
+                st.pop('pending_wall', None)
+        ctx.log_once('clock-back', 'the clock went back %d min: the scan restarts from now' % (seen - now_min))
+        return
     start = max(seen, now_min - SCAN_CAP_MIN)
     if now_min <= start:
         return
@@ -1305,14 +1655,19 @@ def scan_clock(ctx, cat, ts):
         if cron is None:
             continue
         found = occurrences(cron, start, now_min)
-        if st.get('last_wall') is not None and found and found[0][1] == st['last_wall']:
-            found = found[1:]  # the repeated wall minute of a fall-back, seen across two ticks
+        recent = [w for w in st.get('recent_walls', []) if now_min - w[1] <= RECENT_WALL_MIN]
+        if not cron.clock:
+            # a wall minute that already fired is not a second occurrence when a fall-back shows it again, even in a later
+            # tick (a wildcard minute or hour follows the clock instead, so those repeat)
+            seen_walls = set(tuple(w[0]) for w in recent)
+            found = [(e, key) for e, key in found if tuple(key) not in seen_walls]
         for e, key in found:
+            recent.append([key, e])
             if st.get('pending') is not None and st['pending'] != e:
                 ctx.log('task %s: the occurrence at %s was superseded by a later one' % (task['id'], stamp(st['pending'] * 60)))
             st['pending'] = e
             st['pending_wall'] = key
-            st['last_wall'] = key
+        st['recent_walls'] = recent[-50:]
     state['seen'] = now_min
 
 
@@ -1334,6 +1689,8 @@ def process_clock(ctx, cat, ts, deadline):
             continue
         if st.get('stopped'):
             continue
+        if any(r['id'] == task['id'] and not r.get('elastic') for r in state['launching']):
+            continue  # a start of this task is not confirmed yet: it is settled (adopted or let go) before another is made
         if any(r['id'] == task['id'] and not r.get('elastic') for r in state['running']):
             st['last'] = {'outcome': 'skipped-overlap', 'at': int(ts), 'run': None, 'for': pending * 60}
             st['last_fired'] = pending
@@ -1348,7 +1705,7 @@ def process_clock(ctx, cat, ts, deadline):
         if time.monotonic() > deadline:
             ctx.log_once('deadline', 'tick deadline reached: the rest starts next tick')
             break
-        outcome, _detail = try_task(ctx, cat, task, ts)
+        outcome, _detail = try_task(ctx, cat, task, ts, pending)
         if outcome == 'started':
             st['last_fired'] = pending
             st['pending'] = None
@@ -1406,6 +1763,8 @@ def process_elastic(ctx, cat, ts, deadline):
         return
     if running_count(state, True) >= cfg['workers'] or running_count(state) >= cat.max_runs - 1:
         return  # the last free slot is kept for the clock tasks
+    if any(ctx.task_state(t['id']).get('pending') is not None for t in cat.tasks):
+        return  # clock work is due and waits for a slot or a retry: it goes first, elastic only uses what is spare
     if ts < el.get('cooldown_until', 0) or ts < el.get('next_try', 0) or time.monotonic() > deadline:
         return
     good, problems = elastic_prompts(ctx, cat)
@@ -1413,11 +1772,11 @@ def process_elastic(ctx, cat, ts, deadline):
         ctx.log_once('elastic-none', 'elastic has no usable prompt: %s' % (problems[0] if problems else 'none found'))
         elastic_skip(ctx, el, ts, 'no usable prompt')
         return
-    code, out, err = delegate_call(ctx.settings, ['pick', '--kind', 'review', '--content', cfg['content'], '--json'],
+    code, out, _why = delegate_call(ctx.settings, ['pick', '--kind', 'review', '--content', cfg['content'], '--json'],
                                    CALL_TIMEOUT)
     if code == 2:
         el['off'] = True
-        ctx.log('elastic OFF: this delegate has no usable `pick` (exit 2: %s)' % one_line(err or out, 120))
+        ctx.log('elastic OFF: this delegate has no usable `pick` (exit 2)')
         return
     try:
         obj = json.loads(out) if code == 0 else None
@@ -1428,15 +1787,25 @@ def process_elastic(ctx, cat, ts, deadline):
         return
     index = el.get('index', 0)
     name = good[index % len(good)]
-    fd = open_dir_nofollow(ctx.root)
     try:
-        body = read_in_dir(fd, '%s/%s' % (cat.elastic_dir(), name), MAX_FILE, name)
-    finally:
-        os.close(fd)
+        fd = open_dir_nofollow(ctx.root)
+        try:
+            body = read_in_dir(fd, '%s/%s' % (cat.elastic_dir(), name), MAX_FILE, name)
+        finally:
+            os.close(fd)
+    except CronError:
+        body = None
+    if body is None or sha256_hex(body) != cat.elastic_sha.get(name):
+        # `pick` takes a moment and the prompt is read again after it: what is run is checked against the signed hash
+        # at the moment it is staged, not at the moment the list was made
+        elastic_skip(ctx, el, ts, '%s changed since it was checked' % name)
+        return
     outcome, detail = start_run(ctx, 'elastic-' + name[:-4][:30], 'review', cfg['content'],
                                 '%s/%s' % (cat.elastic_dir(), name), body, DEFAULT_TIMEOUT_MIN, True, 'any')
     el['index'] = index + 1
-    if outcome == 'started':
+    if outcome == 'unconfirmed':
+        ctx.log('elastic: delegate run gave no usable run folder (%s): looking for the run next tick' % detail)
+    elif outcome == 'started':
         el['skips'] = 0
         el['cooldown_until'] = int(ts + ELASTIC_COOLDOWN)
         ctx.log('elastic started %s: %s' % (name, detail))
@@ -1459,8 +1828,9 @@ def tick(settings):
         started = time.monotonic()
         deadline = started + TICK_DEADLINE
         ts = now()
+        reconcile_launches(ctx)
         harvest(ctx)
-        cat, why = trust_error(settings)
+        cat, why = trust_error(settings, state)
         if cat is None:
             ctx.log_once('untrusted', 'catalog not trusted, nothing started: %s' % why)
         else:
@@ -1563,19 +1933,66 @@ def cmd_hashes(args, settings):
     return 0
 
 
+GENERATION_LINE_RE = re.compile(rb'^generation:[ \t]*[0-9]+[ \t]*(#[^\n]*)?$', re.M)
+
+
+def accepted_generation(settings):
+    """The highest generation this machine accepted (read from its state without touching it), or None."""
+    try:
+        data = json.loads(read_file_nofollow(os.path.join(settings['catalog_dir'], 'state', 'state.json'), 4000000))
+    except (OSError, ValueError, RecursionError, CronError, UnicodeDecodeError):
+        return None
+    value = data.get('generation') if isinstance(data, dict) else None
+    return value if is_int(value) and value >= 0 else None
+
+
+def bump_generation(settings, cat):
+    """Rewrite the `generation:` line of catalog.yml to one more than the catalog's and the machine's accepted one."""
+    new = max(cat.generation or 0, accepted_generation(settings) or 0) + 1
+    if new > MAX_GENERATION:
+        raise CronError('generation would pass %d' % MAX_GENERATION)
+    if len(GENERATION_LINE_RE.findall(cat.raw)) != 1:
+        raise CronError('--bump needs exactly one top-level `generation: N` line in catalog.yml')
+    raw = GENERATION_LINE_RE.sub(b'generation: %d' % new, cat.raw)
+    path = os.path.join(settings['catalog_dir'], CATALOG_FILE)
+    mode = stat.S_IMODE(os.lstat(path).st_mode)
+    tmp = os.path.join(settings['catalog_dir'], '.%s.%d' % (CATALOG_FILE, os.getpid()))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    try:
+        try:
+            os.write(fd, raw)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        raise
+    say('generation is now %d' % new)
+    return load_catalog(settings, signature=False)
+
+
 def cmd_sign(args, settings):
     cat = load_catalog(settings, signature=False)
+    if args.bump:
+        cat = bump_generation(settings, cat)
     report = validate(cat, settings)
     if report.errors:
         return print_report(report, '')
     if not os.path.isfile(args.key):
         raise CronError('--key %s is not a key file' % args.key)
-    say('signing catalog sha256 %s (touch the key when it blinks)' % cat.digest)
+    seen = accepted_generation(settings)
+    if seen is not None and cat.generation < seen:
+        say('WARN  generation %d is below the %d this machine accepted: it will refuse this catalog (use --bump)'
+            % (cat.generation, seen), sys.stderr)
+    keygen = trusted_ssh_keygen(sign=True)
+    say('signing catalog generation %d, sha256 %s (touch the key when it blinks)' % (cat.generation, cat.digest))
     try:
-        run = subprocess.run(['ssh-keygen', '-Y', 'sign', '-f', args.key, '-n', NAMESPACE],
-                             input=signed_message(cat.digest), stdout=subprocess.PIPE, timeout=120)
+        run = subprocess.run([keygen, '-Y', 'sign', '-f', args.key, '-n', NAMESPACE],
+                             input=signed_message(cat.digest, cat.generation), stdout=subprocess.PIPE, timeout=120)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise CronError('ssh-keygen -Y sign could not run: %s' % exc)
+        raise CronError('ssh-keygen -Y sign could not run: %s' % type(exc).__name__)
     if run.returncode != 0 or not run.stdout.startswith(b'-----BEGIN SSH SIGNATURE-----'):
         raise CronError('ssh-keygen -Y sign failed (exit %d)' % run.returncode)
     if load_catalog(settings, signature=False).digest != cat.digest:
@@ -1630,18 +2047,19 @@ def cmd_tick(args, settings):
 def cmd_run(args, settings):
     ctx = Ctx(settings)
     ctx.prepare()
-    cat, why = trust_error(settings)
-    if cat is None:
-        raise CronError('the catalog is not trusted, nothing started: %s' % why)
-    task = cat.task(args.id)
-    if task is None:
-        raise CronError('no task %s in the catalog (ids: %s)' % (args.id, ', '.join(t['id'] for t in cat.tasks)))
     with Lock(ctx) as lock:
         if lock is None:
             raise CronError('a tick is working right now: try again in a minute')
         ctx.load_state()
+        cat, why = trust_error(settings, ctx.state)
+        if cat is None:
+            raise CronError('the catalog is not trusted, nothing started: %s' % why)
+        task = cat.task(args.id)
+        if task is None:
+            raise CronError('no task %s in the catalog (ids: %s)' % (args.id, ', '.join(t['id'] for t in cat.tasks)))
+        reconcile_launches(ctx)
         harvest(ctx)
-        if any(r['id'] == task['id'] and not r.get('elastic') for r in ctx.state['running']):
+        if any(r['id'] == task['id'] and not r.get('elastic') for key in ('running', 'launching') for r in ctx.state[key]):
             raise CronError('task %s already has a run going' % task['id'])
         if running_count(ctx.state) >= cat.max_runs:
             raise CronError('%d runs are going (max_runs %d)' % (running_count(ctx.state), cat.max_runs))
@@ -1656,9 +2074,10 @@ def status_data(settings):
     ctx.prepare()
     state = ctx.load_state()
     out = {'paused': bool(state.get('paused')), 'paused_elastic': bool(state.get('paused_elastic')),
-           'last_tick': state.get('last_tick'), 'running': state['running'], 'tasks': {}, 'trust': None,
+           'last_tick': state.get('last_tick'), 'running': state['running'], 'launching': len(state['launching']),
+           'tasks': {}, 'trust': None,
            'elastic': state['elastic']}
-    cat, why = trust_error(settings)
+    cat, why = trust_error(settings, dict(state))  # a copy: looking never records a generation
     out['trust'] = 'ok' if cat else why
     if cat:
         today = datetime.datetime.fromtimestamp(now()).replace(second=0, microsecond=0)
@@ -1694,6 +2113,8 @@ def cmd_status(args, settings):
 
 def cmd_results(args, settings):
     ctx = Ctx(settings)
+    if args.id and not (args.id == 'elastic' or ID_RE.match(args.id)):
+        raise CronError('%s is not a task id' % one_line(args.id, 40))
     groups = [args.id] if args.id else sorted(os.listdir(ctx.results_dir)) if os.path.isdir(ctx.results_dir) else []
     for group in groups:
         folder = os.path.join(ctx.results_dir, group)
@@ -1719,7 +2140,7 @@ def cmd_pause(args, settings, value):
             state['paused'] = value
             state['paused_elastic'] = value
         if not value:
-            for st in state['tasks'].values():
+            for st in ([] if args.elastic else state['tasks'].values()):  # --elastic: the clock tasks keep their state
                 st.pop('stopped', None)
                 st['fails'] = 0
                 st['bad'] = 0
@@ -1754,10 +2175,10 @@ def cmd_check(args, settings):
         line('WARN', 'delegate is not installed: nothing can start')
     else:
         line('PASS', 'delegate at %s' % exe)
-        code, out, err = delegate_call(settings, ['run', '--help'], CALL_TIMEOUT)
-        line('PASS' if '--content' in out + err else 'WARN', 'delegate run %s --content' %
-             ('has' if '--content' in out + err else 'lacks (update delegate)'))
-        code, out, err = delegate_call(settings, ['pick', '--help'], CALL_TIMEOUT)
+        code, out, _why = delegate_call(settings, ['run', '--help'], CALL_TIMEOUT)
+        line('PASS' if '--content' in out else 'WARN', 'delegate run %s --content' %
+             ('has' if '--content' in out else 'lacks (update delegate)'))
+        code, out, _why = delegate_call(settings, ['pick', '--help'], CALL_TIMEOUT)
         line('PASS' if code == 0 else 'WARN', 'delegate pick %s' % ('available' if code == 0 else 'missing: elastic stays off'))
     cat, why = trust_error(settings)
     line('PASS' if cat else 'WARN', 'catalog %s' % ('is signed, valid and its prompts match' if cat else 'is not trusted: ' + why))
@@ -1776,6 +2197,9 @@ def cmd_check(args, settings):
             line('WARN', 'the last tick was %d min ago: is the timer running?' % ((now() - last) // 60))
         else:
             line('PASS', 'last tick %d s ago' % (now() - last))
+        replay = check_generation(state, cat) if cat is not None else None
+        if replay:
+            line('WARN', 'catalog refused: %s' % replay)
         if state.get('paused'):
             line('WARN', 'paused: nothing starts (delegate-cron resume)')
         stopped = [t for t, st in state['tasks'].items() if st.get('stopped')]
@@ -1783,7 +2207,7 @@ def cmd_check(args, settings):
             line('WARN', 'stopped tasks: %s (see the log)' % ', '.join(stopped))
         if state['elastic'].get('off'):
             line('WARN', 'elastic is off (no usable delegate pick, or stopped)')
-        line('PASS', '%d run(s) going' % len(state['running']))
+        line('PASS', '%d run(s) going' % running_count(state))
     except (CronError, OSError) as exc:
         line('WARN', 'state: %s' % exc)
     return 0
@@ -1798,6 +2222,7 @@ def main(argv=None):
     sub.add_parser('plan', help='the next fire of each task and what elastic would run')
     p = sub.add_parser('sign', help='sign the catalog with a touch key (owner only)')
     p.add_argument('--key', required=True, help='the touch key (ssh-keygen -f)')
+    p.add_argument('--bump', action='store_true', help='raise `generation:` above the catalog\'s and this machine\'s first')
     sub.add_parser('verify', help='exit 0 when the catalog is signed, current and its prompts match; 1 when not')
     sub.add_parser('tick', help='start what is due, collect what finished (the timer runs this every minute)')
     p = sub.add_parser('run', help='start one task now')
