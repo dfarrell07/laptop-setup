@@ -84,7 +84,7 @@
   register: _swarm_old
   when: _swarm_on
   vars:
-    _swarm_old_dir: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/fleet"
+    _swarm_old_dir: "{{ _swarm_home | default(ansible_facts['user_dir']) }}/.config/laptop-setup/fleet"
     _swarm_old_paths: >-
       {{ ([_swarm_old_dir] | reject('equalto', _swarm_spec) | list)
          + [_swarm_spec ~ '/fleet.yml', _swarm_spec ~ '/fleet.sig', _swarm_state | regex_replace('agent-swarm$', 'agent-fleet')] }}

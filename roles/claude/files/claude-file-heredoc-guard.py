@@ -193,15 +193,49 @@ def heredocs(line, shown):
     return found
 
 
+def _line_continuation(line, quote):
+    """Return (continued, next_quote) for whether line ends with an unescaped backslash outside single quotes/comments."""
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if quote:
+            if ch == '\\' and quote == '"':
+                if i + 1 == len(line):
+                    return True, quote
+                i += 2
+                continue
+            if ch == quote:
+                quote = ''
+        elif ch == '\\':
+            if i + 1 == len(line):
+                return True, quote
+            i += 2
+            continue
+        elif ch in '\'"':
+            quote = ch
+        elif ch == '#' and (i == 0 or line[i - 1] in ' \t;&|('):
+            return False, quote
+        i += 1
+    return False, quote
+
+
 def code_lines(command):
     """(line, its masked form, its heredoc operators) for every line that is not a heredoc body."""
     pending, quote = [], ''  # heredocs whose bodies follow (delimiter, strip tabs); a quote left open by a line
+    buf, cont_quote = '', ''
     for line in command.split('\n'):  # bash ends lines at \n only, not at \r or \f
         if pending:
             delimiter, strip = pending[0]
             if (line.lstrip('\t') if strip else line) == delimiter:
                 pending.pop(0)
             continue
+        continued, cont_quote = _line_continuation(line, cont_quote if buf else quote)
+        if continued:
+            buf += line[:-1]
+            continue
+        if buf:
+            line = buf + line
+            buf = ''
         shown, quote = mask(line, quote)
         found = heredocs(line, shown)
         ops = [m for m in found if shown[m.start()] == '<']  # outside quotes and comments
@@ -210,6 +244,11 @@ def code_lines(command):
                        if shown[m.start()] == '_' and '$(' in line[line.rfind('"', 0, m.start()):m.start()])
         pending.extend((end_word(m), m.group(1) == '-') for m in ops)
         yield line, shown, ops
+    if buf:
+        shown, quote = mask(buf, quote)
+        found = heredocs(buf, shown)
+        ops = [m for m in found if shown[m.start()] == '<']
+        yield buf, shown, ops
 
 
 def glob_before_dotdot(command):

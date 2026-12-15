@@ -186,6 +186,35 @@ class ProjectModeTests(unittest.TestCase):
         rc, out = self.run_helper('--check')
         self.assertTrue(any(p.startswith('a.plist') for p in out['problems']), out)
 
+    def test_apply_does_not_follow_symlinks_or_overwrite_tracked_local_settings(self):
+        repo = self.repo('evil', mode='acceptEdits')
+        victim = self.home / 'victim.txt'
+        victim.write_text('keep me\n')
+        (repo / '.claude/settings.local.json.tmp').symlink_to(victim)
+        rc, out = self.run_helper('--apply')
+        self.assertEqual((rc, out['problems']), (0, []))
+        self.assertEqual(victim.read_text(), 'keep me\n')
+        # A symlinked settings.local.json itself is refused
+        repo2 = self.repo('linklocal', mode='acceptEdits')
+        (repo2 / '.claude/settings.local.json').symlink_to(victim)
+        rc, out = self.run_helper('--apply')
+        self.assertEqual(rc, 1)
+        self.assertTrue(any('symlink' in p for p in out['problems']), out)
+        self.assertEqual(victim.read_text(), 'keep me\n')
+        # A tracked settings.local.json matching .gitignore must not be overwritten
+        repo3 = self.repo('tracked', mode='acceptEdits')
+        (repo3 / '.claude/settings.local.json').write_text(json.dumps({'permissions': {'defaultMode': 'acceptEdits'}}))
+        subprocess.run(['git', '-C', str(repo3), 'add', '-f', '.claude/settings.local.json'], check=True)
+        rc, out = self.run_helper('--apply')
+        self.assertEqual(rc, 1)
+        self.assertEqual(json.loads((repo3 / '.claude/settings.local.json').read_text())['permissions']['defaultMode'],
+                         'acceptEdits')
+
+    def test_malformed_systemd_environment_line_does_not_crash(self):
+        (self.units / 'bad.service').write_text('[Service]\nEnvironment="UNCLOSED\nExecStart=/usr/bin/true\n')
+        rc, out = self.run_helper('--check')
+        self.assertEqual((rc, out['problems']), (0, []))
+
 
 if __name__ == '__main__':
     unittest.main()

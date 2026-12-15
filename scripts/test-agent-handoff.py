@@ -597,5 +597,16 @@ class ProcessStartTests(unittest.TestCase):
         self.assertLess(abs(float(out) - now), 5)
 
 
+    def test_parses_under_python_3_9_syntax(self):
+        """macOS /usr/bin/python3 is 3.9 and README supports 3.10+: avoid Python 3.12+ f-string syntax (PEP 701)."""
+        import ast
+        ast.parse(SCRIPT.read_text(encoding='utf-8'), filename=str(SCRIPT), feature_version=(3, 9))
+        if Path('/usr/bin/python3').exists():
+            res = subprocess.run(['/usr/bin/python3', '-I', '-c',
+                                  'import ast, sys; ast.parse(open(sys.argv[1]).read())', str(SCRIPT)],
+                                 capture_output=True, text=True, timeout=15)
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()
