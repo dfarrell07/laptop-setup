@@ -96,7 +96,6 @@ version: 1
 generation: 1        # whole number, raise it with every catalog you sign (see below)
 settings:
   max_runs: 2        # at most this many runs going at once, 1 to 4
-  catchup_hours: 2   # a run due while the machine slept still starts if at most this late, 1 to 24
   elastic:           # optional filler, see below
     enabled: true
     workers: 1       # 1 or 2
@@ -134,11 +133,13 @@ elastic_sha256:                   # one entry per prompts/<folder>/*.txt
   When both day-of-month and day-of-week are restricted, either matching fires (as in vixie cron). A cron that never fires within
   eight years (`0 0 30 2 *`) is refused. Times are the machine's local time; in a daylight-saving change a skipped time fires
   once at the first minute after the gap and a repeated time fires once.
-- **Catch-up.** A tick registers the occurrences since the last one. If the machine slept through a fire, the latest missed
-  occurrence still starts when it is at most `catchup_hours` late, once; older ones are logged `MISSED`. The first trusted tick
-  only sets the starting point, so a freshly signed catalog does not replay history.
+- **Catch-up has no time limit.** A tick registers the occurrences since the last one. If the machine was asleep or off through
+  one or more fires of a task, that task runs once when the machine is back, however long it was away (a week off still runs a
+  weekly task once); several missed times of one task are one run, never a backlog. The run reviews the data of the moment it
+  starts. A run that cannot start (no account has room, a failure) stays due until it does, or until a newer occurrence of the
+  same task replaces it. The first trusted tick only sets the starting point, so a freshly signed catalog does not replay history.
 - **Overlap.** A task with a run still going skips its next occurrence (`skipped-overlap`). `max_runs` is a cap, not a skip: a due
-  task waits and starts when a slot frees, as long as it is inside its window.
+  task waits and starts when a slot frees.
 
 ## A run with no answer
 
@@ -204,10 +205,12 @@ and waiting. Pause only elastic with `delegate-cron pause --elastic`, and resume
 ## Prefetch: a snapshot of public GitHub data before the run
 
 A task may carry `prefetch:`, a mapping with a `fetcher` name and its parameters. Before each run the tick builds a read-only
-snapshot folder from public GitHub data, and the run's prompt starts with one line, `SNAP: <absolute path of the item's folder>`,
-followed by the pinned prompt bytes. The agent reads the folder instead of calling GitHub itself, so the run needs no token and no
-network. delegate-cron passes the prompt to `delegate run` as a staged `--prompt-file` (the same file the hash adoption already
-matches), not on stdin.
+snapshot folder from public GitHub data, and the run's prompt starts with three lines, followed by the pinned prompt bytes:
+`SNAP: <absolute path of the item's folder>`, `SNAP-TOKEN: <token>` (new for every run) and a request to end the answer's first
+line with `[snap <token>]`. An answer without that token is recorded `no-result` and the item is fetched again, so a model that
+never saw the header cannot advance the review cursor. The agent reads the folder instead of calling GitHub itself, so the run
+needs no token and no network. delegate-cron passes the prompt to `delegate run` as a staged `--prompt-file` (the same file the
+hash adoption already matches), not on stdin.
 
 - `git-main-since`: `repo`, `branch` (main), `depth`. One item, `main`: `repo/` checked out at the branch head, `last-run.txt`,
   `merged.json`, `ci/main-status.json`.
@@ -215,7 +218,20 @@ matches), not on stdin.
   `named_extra` (`OWNER/REPO#N`), `ours_author`. One item `pr<N>` for each open PR whose head or comment count changed since
   its last ok review.
 - `github-readiness`: `repo`. One item, `weekly`: `prs.json`, `comments/<n>.jsonl`, `pr/<n>` refs, `main-status.json`.
-  (`repo` is `OWNER/NAME` in all three.)
+  (`repo` is `OWNER/NAME` in these three.)
+- The Submariner fetchers take no `repo`; each makes one item with a `manifest.json` (`prompt`, `window_start`, `repos`,
+  `truncated`, `errors`). A failed step is recorded in `errors` and the snapshot goes on (a rate limit is not: the task waits).
+  Per-PR files are in `prs/<repo>/<n>/`: `meta.json`, `checks.json` and, except for dependabot, renovate and submariner-bot PRs,
+  `diff.patch` (cut at 200 KB), `reviews.json`, `threads.json`. Checkouts are text files only, from the branch tarball (no
+  `vendor`, `.git` or `node_modules`, none over 2 MB, none with NUL bytes), fetched from `codeload.github.com` without the token.
+  - `subm-open-prs`: item `daily`, the open PRs of 12 `submariner-io` repositories updated in 24 hours (25 at most, people before
+    bots), with the base branch of up to 12 of them under `repos/<repo>/<base>/`.
+  - `subm-release-health`: item `health`, the four newest `release-0.N` branches and `devel` of 8 repositories:
+    `branches.json`, `gomod/`, `merged/<repo>.json` (14 days), `tags.json`, open backport PRs, and `releases/`.
+  - `subm-release-mgmt`: item `srm`, open PRs of `stolostron/submariner-release-management` updated in 48 hours (15 at most, with
+    `commits.json`) and its `main` branch under `srm/`.
+  - `subm-fbc-addon`: item `fbc-addon`, `submariner-operator-fbc`, `submariner-addon` and `releases` plus their PRs of 48 hours
+    (10 each). `trigger: weekly` (default) always makes the snapshot; `trigger: pr-changed` only when such a PR exists.
 
 How it behaves:
 
@@ -227,7 +243,9 @@ How it behaves:
   in the mirror). A failed, stuck or no-result run is fetched again.
 - **Results** land in `results/<task>/<item>/<stamp>/`; `delegate-cron results ID` lists them by item. Snapshots live under
   `state/snap/<task>/<stamp>/<item>` and are removed after 7 days unless a queue entry or a running run holds them. Clones come
-  from a mirror under `state/mirrors`.
+  from a mirror under `state/mirrors`. Two total caps keep the disk bounded, checked every 30 minutes: past 4 GB of snapshots the
+  oldest unused ones go first, and past 6 GB of mirrors the least recently fetched go first (a mirror is only a cache; the next
+  fetch rebuilds it).
 - **The token** is optional and read-only public-data access: `delegate-cron token-set` writes `github-token` (mode 0600) next to
   the catalog, and `delegate-cron check` warns while a prefetch task has none (unauthenticated calls hit the rate limit fast). It
   is sent only to `api.github.com` as a header, never put in a child process's argument or environment, never logged or stored in
@@ -244,8 +262,8 @@ How it behaves:
   signer. `delegate-cron verify`, then sign again.
 - **A `no-result` outcome:** the run finished but its answer was empty or lacked the `VERDICT:` line. Open the files under
   `delegate-cron results ID`; fix the prompt, or set `expect: any` where a verdict line makes no sense.
-- **`waiting: no account has room`:** every allowed account is at its limit. Nothing to fix; it starts when one has room or the
-  window ends (`MISSED`).
+- **`waiting: no account has room`:** every allowed account is at its limit. Nothing to fix; it starts when one has room. `status`
+  shows how long the run has been due (`pending_since`).
 - **`task X STOPPED`:** delegate refused the call (exit 2 or 4). Read the log line, fix the catalog, sign, `resume`.
 - **A `stuck` outcome:** the run outlived its timeout. Look at `delegate status` for it; it was not killed. `stuck` and `lost`
   (the run folder is gone) back the task off like a failure.
@@ -262,8 +280,8 @@ How it behaves:
 ## Before a long absence
 
 1. `delegate-cron verify` exits 0 and `delegate-cron check` shows no WARN.
-2. `delegate-cron plan` lists the fires you expect; `max_runs` and `catchup_hours` are what you want while no one is at the
-   machine (a short window means a missed day is dropped, not stacked).
+2. `delegate-cron plan` lists the fires you expect, and `max_runs` is what you want while no one is at the machine. A task that
+   fell due while the machine is off runs once on return, not once per missed day.
 3. `delegate-cron status` shows the last tick under two minutes ago and no task stopped.
 4. Nothing needs a touch or a password while you are away: the catalog is signed once, ticks need no key. Edits wait for you.
 5. To stop it at once with no change to the checkout: `delegate-cron pause`. To remove it: set `delegate_cron_enabled: false` and
@@ -271,15 +289,14 @@ How it behaves:
 
 ## Tests
 
-`scripts/test-delegate-cron.py` (a fake `delegate` that logs every call, with `claude:personal` blocked): cron maths and daylight
-saving, catch-up, overlap and cap, the exit-code table above, backoff, harvest and pruning, elastic, pause, a held lock, corrupt
-state, log trim, every call carrying `DELEGATE_SCHEDULED=1` and `--content`, no `--target`, the catalog rules, signing and verifying
-with a real `ssh-keygen` key and crafted touch-key signatures, replay refusal, state validation, reservations and adoption, a
-sentinel that must never appear in the log, state or `status --json`, the role's rendered files and the burner removal under the
-`delegate_cron` tag.
-`scripts/test-delegate-cron-prefetch.py` (a fake GitHub on localhost and local bare repositories; the script honors
-`DELEGATE_CRON_TEST_BASE` only when `state/test-marker` exists and the API base is `http://127.0.0.1:`): each fetcher's snapshot
-layout, failures, the rate limit, ticks that fetch, queue, start and record, expiry and pruning, hostile state, the token's
-whole path, the commands, and source checks that the module names no account or agent and starts only `git`.
-`scripts/gen-delegate-cron-example.py` writes the example catalog from `roles/claude/files/lapse-prompts`; a test fails when the
-committed example differs.
+`scripts/test-delegate-cron.py` (a fake `delegate` that logs every call, with `claude:personal` blocked): cron maths and
+daylight saving, catch-up with no time limit, overlap and cap, the exit-code table above, backoff, harvest and pruning, elastic,
+pause, a held lock, corrupt state, log trim, every call carrying `DELEGATE_SCHEDULED=1` and `--content`, no `--target`, the
+catalog rules, signing and verifying with a real `ssh-keygen` key and crafted touch-key signatures, replay refusal, state
+validation, reservations and adoption, a sentinel that must never appear in the log, state or `status --json`, the role's
+rendered files and the burner removal under the `delegate_cron` tag. `scripts/test-delegate-cron-prefetch.py` (a fake GitHub on
+localhost and local bare repositories; the script honors `DELEGATE_CRON_TEST_BASE` only when `state/test-marker` exists and the
+API base is `http://127.0.0.1:`): each fetcher's snapshot layout, failures, the rate limit, ticks that fetch, queue, start and
+record, expiry and pruning, hostile state, the token's whole path, the commands, and source checks that the module names no
+account or agent and starts only `git`. `scripts/gen-delegate-cron-example.py` writes the example catalog from
+`roles/claude/files/lapse-prompts`; a test fails when the committed example differs.

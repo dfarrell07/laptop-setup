@@ -63,14 +63,13 @@ FOLDER_RE = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,39}\Z')
 ELASTIC_NAME_RE = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,60}\.txt\Z')
 TOP_KEYS = ('version', 'generation', 'settings', 'tasks', 'elastic_sha256')
 MAX_GENERATION = 10 ** 9
-SETTINGS_KEYS = ('max_runs', 'catchup_hours', 'elastic')
+SETTINGS_KEYS = ('max_runs', 'elastic')
 ELASTIC_KEYS = ('enabled', 'workers', 'prompts', 'content')
 TASK_KEYS = ('id', 'cron', 'prompt', 'sha256', 'kind', 'content', 'timeout_min', 'expect', 'prefetch')
 EXPECTS = ('verdict', 'any')  # what a finished run's result must look like; catalog tasks default to verdict
 CRON_MACROS = {'@hourly': '0 * * * *', '@daily': '0 0 * * *', '@weekly': '0 0 * * 0'}
 CRON_FIELDS = (('minute', 0, 59), ('hour', 0, 23), ('day of month', 1, 31), ('month', 1, 12), ('day of week', 0, 7))
 DEFAULT_MAX_RUNS = 2
-DEFAULT_CATCHUP_HOURS = 2
 DEFAULT_TIMEOUT_MIN = 30
 STUCK_EXTRA_MIN = 10
 SCAN_CAP_MIN = 48 * 60  # a tick never looks further back than this
@@ -114,10 +113,15 @@ TOKEN_RE = re.compile(r'[A-Za-z0-9_.-]{8,255}\Z')
 PREFETCH_FILE = 'delegate-cron-prefetch.py'
 TEST_MARKER = 'test-marker'  # a file in state/ that lets DELEGATE_CRON_TEST_BASE point the fetchers at a local fake
 SNAP_KEEP_SECONDS = 7 * 86400
+SNAP_TOTAL_MAX = 4 * 1024 ** 3  # all snapshots together; the oldest not in use go first
+MIRRORS_MAX = 6 * 1024 ** 3  # all cached mirrors together; the least recently fetched go first
+CAP_CHECK_SECONDS = 1800  # sizes are measured this often, not every tick
 QUEUE_MAX_AGE = 24 * 3600  # a fetched item that has found no free slot for this long is let go (the next fetch makes it again)
 QUEUE_MAX = 20
 RATE_WAIT_MIN = 15
 RECENT_WALL_MIN = 360  # minutes a fired wall-clock minute is remembered (a fall-back repeats within the hour or two)
+CLOCK_STEP_MIN = 60  # a step back of at most this many minutes does not make the scan start again
+RECENT_WALL_KEEP = 130  # how many are kept: a per-minute cron fires 60 times in the hour a fall-back repeats
 
 
 class CronError(Exception):
@@ -611,7 +615,6 @@ class Catalog(object):
         self.generation = generation if is_int(generation) and 1 <= generation <= MAX_GENERATION else None
         settings = data.get('settings') if isinstance(data.get('settings'), dict) else {}
         self.max_runs = settings.get('max_runs', DEFAULT_MAX_RUNS)
-        self.catchup_hours = settings.get('catchup_hours', DEFAULT_CATCHUP_HOURS)
         elastic = settings.get('elastic') if isinstance(settings.get('elastic'), dict) else {}
         self.elastic = {'enabled': elastic.get('enabled', False), 'workers': elastic.get('workers', 1),
                         'prompts': elastic.get('prompts', 'elastic'), 'content': elastic.get('content', 'open')}
@@ -705,8 +708,6 @@ def validate_schema(cat, report):
     check_keys(report, 'settings', settings, SETTINGS_KEYS)
     if 'max_runs' in settings and not (is_int(settings['max_runs']) and 1 <= settings['max_runs'] <= 4):
         report.error('settings', 'max_runs must be a whole number 1 to 4')
-    if 'catchup_hours' in settings and not (is_int(settings['catchup_hours']) and 1 <= settings['catchup_hours'] <= 24):
-        report.error('settings', 'catchup_hours must be a whole number 1 to 24')
     elastic = settings.get('elastic', {})
     if not isinstance(elastic, dict):
         report.error('settings.elastic', 'must be a mapping')
@@ -1102,6 +1103,8 @@ def _clean_run(raw, runs_root, staged_dir, launching, snap_dir):
         if fields is None:
             return None
         out.update(fields)
+        if isinstance(raw.get('token'), str) and TOKEN8_RE.match(raw['token']):
+            out['token'] = raw['token']
     if launching:
         if not (isinstance(raw.get('nonce'), str) and re.match(r'[0-9a-f]{12}\Z', raw['nonce'])
                 and isinstance(raw.get('sha'), str) and HEX_RE.match(raw['sha']) and _num(raw.get('size')) is not None
@@ -1163,10 +1166,16 @@ def clean_state(state, runs_root, staged_dir, snap_dir):
         if isinstance(walls, list):
             st['recent_walls'] = [[w[0], w[1]] for w in walls if isinstance(w, list) and len(w) == 2
                                   and isinstance(w[0], list) and len(w[0]) == 5 and all(is_int(x) for x in w[0])
-                                  and _num(w[1]) is not None][-50:]
+                                  and _num(w[1]) is not None][-RECENT_WALL_KEEP:]
         if isinstance(raw.get('pending_wall'), list) and len(raw['pending_wall']) == 5 \
                 and all(is_int(x) for x in raw['pending_wall']):
             st['pending_wall'] = raw['pending_wall']
+        if st.get('pending', 0) > future // 60:
+            # an occurrence is never far in the future: a crafted state must not make a task run at once, and the wall
+            # minutes of such occurrences were never really fired
+            del st['pending']
+            st.pop('pending_wall', None)
+            st['recent_walls'] = [w for w in st.get('recent_walls', []) if w[1] <= future // 60]
         out['tasks'][task_id] = st
     elastic = state.get('elastic') if isinstance(state.get('elastic'), dict) else {}
     out['elastic'] = _clean_holder(elastic, ('skips', 'bad', 'index', 'next_try', 'cooldown_until'), ('off',), future)
@@ -1448,6 +1457,7 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
         rundir = parse_rundir(ctx, out) if code == 0 else None
         if rundir:
             promote_launch(ctx, reservation, rundir)
+            consume_launch(ctx, reservation)  # in this very save: a crash now never leaves the occurrence due again
             ctx.save_state()
             return 'started', rundir
         return 'unconfirmed', 'exit 0 without a usable run folder' if code == 0 else 'timed out'
@@ -1473,9 +1483,25 @@ def promote_launch(ctx, reservation, rundir, started=None):
                              'staged': reservation['staged'], 'timeout_min': reservation['timeout_min'],
                              'elastic': reservation['elastic'], 'prompt': reservation['prompt'],
                              'expect': reservation['expect']})
-    for key in ('item', 'snap', 'commit'):
+    for key in ('item', 'snap', 'commit', 'token'):
         if key in reservation:
             state['running'][-1][key] = reservation[key]
+
+
+def consume_launch(ctx, res):
+    """The occurrence or queued item a launch was made for is used up, in the same save that makes the run known."""
+    if res.get('elastic'):
+        return
+    st = ctx.task_state(res['id'])
+    if res.get('due') is not None and st.get('pending') == res['due']:
+        st['last_fired'] = res['due']
+        st['pending'] = None
+    if res.get('item') and st.get('queue'):
+        left = [q for q in st['queue'] if not (q.get('item') == res.get('item') and q.get('snap') == res.get('snap'))]
+        if left:
+            st['queue'] = left
+        else:
+            st.pop('queue', None)
 
 
 def read_plan(path):
@@ -1543,9 +1569,7 @@ def reconcile_launches(ctx):
             promote_launch(ctx, res, rundir, started)
             if not res['elastic']:
                 st = ctx.task_state(res['id'])
-                if res.get('due') is not None and st.get('pending') == res['due']:
-                    st['last_fired'] = res['due']
-                    st['pending'] = None
+                consume_launch(ctx, res)
                 st['last'] = {'outcome': 'started', 'at': int(now()), 'run': rundir}
             ctx.log('adopted the run %s of %s (its start was not confirmed)' % (os.path.basename(rundir), res['id']))
         elif time.time() - res['real'] > LAUNCH_GRACE:
@@ -1580,8 +1604,9 @@ def try_task(ctx, cat, task, ts, due=None, entry=None):
         return 'refused', 'prompt changed'
     item = None
     if entry:
-        body = ('SNAP: %s\n' % entry['snap']).encode('utf-8') + body
-        item = {'item': entry['item'], 'snap': entry['snap'], 'commit': entry['commit']}
+        token = secrets.token_hex(4)
+        body = (SNAP_HEADER % (entry['snap'], token, token)).encode('utf-8') + body
+        item = {'item': entry['item'], 'snap': entry['snap'], 'commit': entry['commit'], 'token': token}
     outcome, detail = start_run(ctx, task['id'], task['kind'], task['content'], task['prompt'], body,
                                 task.get('timeout_min', DEFAULT_TIMEOUT_MIN), False, task.get('expect', 'verdict'), due, item)
     label = task['id'] + (' item ' + entry['item'] if entry else '')
@@ -1634,22 +1659,29 @@ def prune_results(folder, keep):
 
 
 VERDICT_RE = re.compile(r'[\s#>*_`-]*VERDICT:')
+TOKEN8_RE = re.compile(r'[0-9a-f]{8}\Z')
+# What a prefetch run's prompt starts with: where the snapshot is, and a per-run token the answer must carry, so that an answer
+# from a model that never saw this header cannot count as a review.
+SNAP_HEADER = ('SNAP: %s\nSNAP-TOKEN: %s\n'
+               'Scheduler check: put "[snap %s]" at the end of the first line of your answer, or the answer is recorded as no-result.\n')
 
 
-def result_ok(expect, texts):
+def result_ok(expect, texts, token=None):
     """Is a finished run's result real? Every answer file (N.md) must have text; with expect 'verdict' its first non-blank
     line must start with `VERDICT:` (markdown emphasis around it is fine). A run that wrote its findings elsewhere and
-    answered with a pointer, or nothing, is lost work: it must not be recorded ok."""
+    answered with a pointer, or nothing, is lost work: it must not be recorded ok. With a token (a prefetch run) the answer's
+    first line must carry `[snap <token>]`."""
     if not texts:
         return False
     for data in texts:
         text = data.decode('utf-8', 'replace')
         if not text.strip():
             return False
-        if expect == 'verdict':
-            first = next(line for line in text.splitlines() if line.strip())
-            if not VERDICT_RE.match(first):
-                return False
+        first = next(line for line in text.splitlines() if line.strip())
+        if expect == 'verdict' and not VERDICT_RE.match(first):
+            return False
+        if token and ('[snap %s]' % token) not in first:
+            return False
     return True
 
 
@@ -1697,7 +1729,7 @@ def copy_results(ctx, run, outcome, ts):
             got.add(name[:name.index('.')])
     if outcome == 'ok' and wanted - got:
         outcome = 'no-result'  # an answer file that is missing or could not be read is not hidden by another that is fine
-    if outcome == 'ok' and not result_ok(run.get('expect') or ('any' if run.get('elastic') else 'verdict'), texts):
+    if outcome == 'ok' and not result_ok(run.get('expect') or ('any' if run.get('elastic') else 'verdict'), texts, run.get('token')):
         outcome = 'no-result'
     out = os.open(os.path.join(dest, 'outcome'), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(out, 'w') as handle:
@@ -1784,6 +1816,12 @@ def scan_clock(ctx, cat, ts):
     if seen is None:
         state['seen'] = now_min  # first tick ever: no history to catch up
         return
+    if 0 < seen - now_min <= CLOCK_STEP_MIN:
+        # A small step back (an NTP correction): everything up to `seen` was already registered, so nothing is scanned
+        # again until the clock gets past it, and an occurrence not run yet still runs.
+        ctx.log_once('clock-step', 'the clock stepped back %d min: the occurrences up to the old time are not repeated'
+                     % (seen - now_min))
+        return
     if seen > now_min:
         # The clock went back (a correction, a bad battery or an NTP step). Scanning from a `seen` in the future would find
         # nothing until the clock caught up, and a `pending` from that future would run at once: start again from here.
@@ -1806,19 +1844,31 @@ def scan_clock(ctx, cat, ts):
         if cron is None:
             continue
         found = occurrences(cron, start, now_min)
+        if start > seen and not found:
+            # a long absence: the minute scan covers only the last SCAN_CAP_MIN, and this task did not fire inside it; the
+            # latest occurrence before that still counts (the task runs once, however long the machine was off)
+            older = previous_at_or_before(cron, datetime.datetime.fromtimestamp(start * 60))
+            if older is not None:
+                e = int(time.mktime(older.timetuple()) // 60)
+                if e > seen:
+                    found = [(e, wall_key(older))]
         recent = [w for w in st.get('recent_walls', []) if now_min - w[1] <= RECENT_WALL_MIN]
         if not cron.clock:
             # a wall minute that already fired is not a second occurrence when a fall-back shows it again, even in a later
             # tick (a wildcard minute or hour follows the clock instead, so those repeat)
             seen_walls = set(tuple(w[0]) for w in recent)
             found = [(e, key) for e, key in found if tuple(key) not in seen_walls]
+        superseded = []
         for e, key in found:
             recent.append([key, e])
             if st.get('pending') is not None and st['pending'] != e:
-                ctx.log('task %s: the occurrence at %s was superseded by a later one' % (task['id'], stamp(st['pending'] * 60)))
+                superseded.append(st['pending'])
             st['pending'] = e
             st['pending_wall'] = key
-        st['recent_walls'] = recent[-50:]
+        if superseded:
+            ctx.log('task %s: %d earlier occurrences (from %s) were superseded by a later one'
+                    % (task['id'], len(superseded), stamp(superseded[0] * 60)))
+        st['recent_walls'] = recent[-RECENT_WALL_KEEP:]
     state['seen'] = now_min
 
 
@@ -1924,11 +1974,11 @@ def process_queues(ctx, cat, ts, deadline):
                 continue  # the same item is being reviewed (a fetch made it again): this one waits for that run
             outcome, _detail = try_task(ctx, cat, task, ts, None, entry)
             if outcome in ('started', 'unconfirmed', 'refused'):
-                st['queue'] = [q for q in st['queue'] if q is not entry]
+                st['queue'] = [q for q in st.get('queue', []) if q is not entry]
                 if outcome == 'refused':
                     drop_snapshot(entry['snap'])
             if outcome == 'waiting':
-                return  # no account has room for anyone: the other tasks would only hear the same
+                break  # no account has room for this task's kind: its other items would hear the same, other tasks may not
             if outcome in ('stopped', 'failed'):
                 break
         if not st.get('queue'):
@@ -1964,22 +2014,87 @@ def prune_snapshots(ctx, ts):
                 ctx.log('removed the snapshot %s/%s (older than %d days)' % (owner, name, SNAP_KEEP_SECONDS // 86400))
 
 
+def tree_bytes(path):
+    total = 0
+    for base, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(base, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def prune_caches(ctx, ts):
+    """Keep snapshots and mirrors under their total caps: past the cap, remove the oldest snapshot folders no queued item or
+    run uses, then the least recently fetched mirrors (a mirror is only a cache: the next fetch rebuilds it, and a lost review
+    ref just means a full diff next time). Measured every CAP_CHECK_SECONDS."""
+    if now() - ctx.state['logged'].get('caps-checked', 0) < CAP_CHECK_SECONDS:
+        return
+    ctx.state['logged']['caps-checked'] = int(now())
+    live = set()
+    for st in ctx.state['tasks'].values():
+        live.update(q['snap'] for q in st.get('queue', []))
+    live.update(r['snap'] for key in ('running', 'launching') for r in ctx.state[key] if r.get('snap'))
+    folders = []
+    try:
+        owners = os.listdir(ctx.snap_dir)
+    except OSError:
+        owners = []
+    for owner in owners:
+        parent = os.path.join(ctx.snap_dir, owner)
+        if not (ID_RE.match(owner) and real_dir(parent)):
+            continue
+        for name in os.listdir(parent):
+            path = os.path.join(parent, name)
+            if STAMP_RE.match(name) and real_dir(path):
+                try:
+                    folders.append((os.lstat(path).st_mtime, path, tree_bytes(path)))
+                except OSError:
+                    pass
+    total = sum(f[2] for f in folders)
+    for _mtime, path, size in sorted(folders):
+        if total <= SNAP_TOTAL_MAX:
+            break
+        if any(s.startswith(path + os.sep) for s in live):
+            continue
+        shutil.rmtree(path, ignore_errors=True)
+        total -= size
+        ctx.log('removed the snapshot %s (all snapshots were over %d MB)' % (os.path.relpath(path, ctx.snap_dir), SNAP_TOTAL_MAX >> 20))
+    root = os.path.join(ctx.state_dir, 'mirrors')
+    mirrors = []
+    try:
+        names = os.listdir(root)
+    except OSError:
+        names = []
+    for name in names:
+        path = os.path.join(root, name)
+        if name.endswith('.git') and real_dir(path):
+            try:
+                fetched = os.lstat(os.path.join(path, 'FETCH_HEAD')).st_mtime if os.path.lexists(os.path.join(path, 'FETCH_HEAD')) \
+                    else os.lstat(path).st_mtime
+                mirrors.append((fetched, path, tree_bytes(path)))
+            except OSError:
+                pass
+    total = sum(m[2] for m in mirrors)
+    for mtime, path, size in sorted(mirrors):
+        if total <= MIRRORS_MAX:
+            break
+        if ts - mtime < 3600:
+            continue  # fetched within the hour: a fetch may be using it
+        shutil.rmtree(path, ignore_errors=True)
+        total -= size
+        ctx.log('removed the mirror %s (all mirrors were over %d MB)' % (os.path.basename(path), MIRRORS_MAX >> 20))
+
+
 def process_clock(ctx, cat, ts, deadline):
     state = ctx.state
-    now_min = int(ts // 60)
-    window = cat.catchup_hours * 60
     for task in cat.tasks:
         st = ctx.task_state(task['id'])
         pending = st.get('pending')
         if pending is None:
             continue
-        if now_min - pending > window:
-            st['last'] = {'outcome': 'missed', 'at': int(ts), 'run': None, 'for': pending * 60}
-            st['last_fired'] = pending
-            st['pending'] = None
-            ctx.log('task %s MISSED the run due %s: no start inside the %d h catch-up window'
-                    % (task['id'], stamp(pending * 60), cat.catchup_hours))
-            continue
+        # No time limit: a run that fell due while the machine was off still starts when it is back, once.
         if st.get('stopped'):
             continue
         if task.get('prefetch'):
@@ -2147,6 +2262,7 @@ def tick(settings):
                 process_queues(ctx, cat, ts, deadline)
                 process_elastic(ctx, cat, ts, deadline)
             prune_snapshots(ctx, ts)
+            prune_caches(ctx, ts)
         state['logged'] = {k: v for k, v in state['logged'].items() if now() - v < 3600}
         state['last_tick'] = int(now())
         ctx.save_state()
@@ -2183,7 +2299,7 @@ def cmd_plan(args, settings):
     if report.errors:
         return print_report(report, '')
     today = datetime.datetime.fromtimestamp(now()).replace(second=0, microsecond=0)
-    say('catalog sha256 %s, max_runs %d, catch-up %d h' % (cat.digest[:12], cat.max_runs, cat.catchup_hours))
+    say('catalog sha256 %s, max_runs %d' % (cat.digest[:12], cat.max_runs))
     for task in cat.tasks:
         nxt = next_after(cat.crons[task['id']], today)
         prev = previous_at_or_before(cat.crons[task['id']], today)
