@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import plistlib
 import pty
+import re
 import select
 import shlex
 import shutil
@@ -1037,6 +1038,88 @@ lock.rmdir()
         self.assertEqual(status.stat().st_mode & 0o777, 0o600)
         self.assertEqual([p.name for p in status.parent.iterdir()], ['logins-status.json'])
 
+    def todo_stub(self, items):
+        """A todo-here that logs each call as one JSON argv line and lists the given items."""
+        self.todo_log = self.home / 'todo-calls'
+        self.stub('todo-here', f'''
+import json, os, sys
+with open({str(self.todo_log)!r}, 'a') as log: log.write(json.dumps(sys.argv[1:]) + '\\n')
+if sys.argv[1:4] == ['list', '--mine', '--json']:
+    if os.environ.get('TODO_SPOOL') == 'missing': sys.exit(2)
+    print(json.dumps({{'items': {items!r}, 'ignored': 0}}))
+''')
+
+    def todo_calls(self):
+        return [json.loads(line) for line in self.todo_log.read_text().splitlines()] if self.todo_log.exists() else []
+
+    def test_blocks_show_next_to_the_fix_only_for_rows_needing_action(self):
+        self.stub('check', "import sys\nsys.exit(0 if sys.argv[1] == 'good' else 1)\n")
+        entries = []
+        for name in ['good', 'bad']:
+            entry = self.entry('command', name=name, argv=['check', name])
+            entry.update(fix='fix ' + name, blocks='sessions of ' + name)
+            entries.append(entry)
+        entries.append(self.entry('command', name='plain', argv=['check', 'plain']))
+        result = self.run_tool(entries)
+        self.assertIn('  blocks: sessions of bad', result.stdout)
+        self.assertNotIn('sessions of good', result.stdout)
+        rows = {row['name']: row for row in json.loads(self.run_tool(entries, '--json').stdout)['logins']}
+        self.assertEqual([rows[n]['blocks'] for n in ('good', 'bad', 'plain')], ['sessions of good', 'sessions of bad', ''])
+        bad = self.entry('command', argv=['check', 'x'])
+        for value in (5, 'two\nlines'):
+            bad['blocks'] = value
+            self.assertEqual(self.run_tool([bad]).returncode, 2)
+
+    def test_todo_adds_what_needs_the_owner_and_clears_what_is_good(self):
+        self.stub('check', "import sys\nsys.exit(0 if sys.argv[1] == 'good' else 1)\n")
+        entries = []
+        for name, needs in [('good', ''), ('bad', ''), ('touch', 'root password and YubiKey touch'), ('typed', 'registry password')]:
+            entry = self.entry('command', name=name, argv=['check', name])
+            entry.update(fix='fix ' + name, blocks='sessions of ' + name, needs=needs)
+            entries.append(entry)
+        entries[3]['argv'] = ['check', 'bad']
+        entries[2]['argv'] = ['check', 'bad']
+        long = self.entry('command', name='x' * 60, argv=['check', 'bad'])
+        long.update(fix='y' * 401)
+        entries.append(long)
+        self.todo_stub([{'id': 'login-good', 'by': 'logins'}, {'id': 'login-gone', 'by': 'logins'},
+                        {'id': 'login-other', 'by': 'someone-else'}, {'id': 'unrelated', 'by': 'logins'}])
+        result = self.run_tool(entries, '--todo')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        calls = self.todo_calls()
+        self.assertEqual(calls[0], ['list', '--mine', '--json'])
+        added = {call[1]: call for call in calls if call[0] == 'add'}
+        self.assertEqual(sorted(added), sorted(['login-bad', 'login-touch', 'login-typed', added_long := next(
+            i for i in added if len(i) == 48)]))
+        self.assertEqual(added['login-bad'][2:], ['--needs', 'browser login', '--what', 'Log in to command (missing)',
+                         '--command', 'fix bad', '--why', 'sessions of bad', '--by', 'logins'])
+        self.assertEqual(added['login-touch'][3], 'root password,YubiKey touch')
+        self.assertEqual(added['login-typed'][3], 'in person')
+        self.assertTrue(re.fullmatch('login-x{35}-[0-9a-f]{6}', added_long), added_long)
+        self.assertEqual(added[added_long][added[added_long].index('--command') + 1], 'relogin ' + 'x' * 60)
+        # only this tool's own login items for a good or vanished login are cleared
+        self.assertEqual(sorted(call[1] for call in calls if call[0] == 'done'), ['login-gone', 'login-good'])
+        self.assertNotIn('--todo', json.dumps(self.run_tool(entries).stdout))
+        before = len(self.todo_calls())
+        self.run_tool(entries)
+        self.assertEqual(len(self.todo_calls()), before, 'without --todo todo-here is never run')
+
+    def test_todo_never_adds_for_unknown_and_keeps_its_item_and_survives_a_missing_spool(self):
+        self.stub('check', "import sys\nsys.exit(0 if sys.argv[1] == 'good' else 1)\n")
+        unknown = self.entry('command', name='net', argv=['nonexistent-login-tool'])
+        self.todo_stub([{'id': 'login-net', 'by': 'logins'}])
+        self.run_tool([unknown], '--todo')
+        self.assertEqual([call[0] for call in self.todo_calls()], ['list'])
+        self.todo_log.unlink()
+        result = self.run_tool([self.entry('command', name='bad', argv=['check', 'bad'])], '--todo', env={'TODO_SPOOL': 'missing'})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('todo-here is unavailable', result.stderr)
+        self.assertEqual([call[0] for call in self.todo_calls()], ['list'])
+        (self.bin / 'todo-here').unlink()
+        result = self.run_tool([self.entry('command', name='good', argv=[sys.executable, '-c', 'pass'])], '--todo')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('todo-here is unavailable', result.stderr)
+
     def test_only_rows_needing_action_print_a_fix_and_hints_wait_for_the_fix(self):
         self.stub('check', "import sys\nsys.exit(0 if sys.argv[1] == 'good' else 1)\n")
         self.stub('fix', "pass\n")
@@ -1575,7 +1658,7 @@ class RenderingTests(unittest.TestCase):
             self.run_play(home, variables=variables, tasks=tasks)
             service = (home / 'logins.service').read_text()
             timer = (home / 'logins.timer').read_text()
-            self.assertIn('ExecStart=%h/.local/bin/logins --status-file', service)
+            self.assertIn('ExecStart=%h/.local/bin/logins --status-file --todo', service)
             self.assertIn('StandardInput=null', service)
             self.assertIn('SuccessExitStatus=1', service)
             self.assertIn('OnCalendar=hourly', timer)
@@ -1583,7 +1666,7 @@ class RenderingTests(unittest.TestCase):
             self.assertIn('Persistent=true', timer)
             plist = plistlib.loads((home / 'logins.plist').read_bytes())
             self.assertEqual(plist['ProgramArguments'], ['/usr/bin/env', 'python3', '-I', directory + '/.local/bin/logins',
-                                                         '--status-file'])
+                                                         '--status-file', '--todo'])
             self.assertEqual(plist['StartInterval'], 3600)
             self.assertTrue(plist['RunAtLoad'])
             self.assertIn('/opt/homebrew/bin', plist['EnvironmentVariables']['PATH'])
