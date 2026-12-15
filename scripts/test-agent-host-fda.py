@@ -137,6 +137,12 @@ class MainTests(unittest.TestCase):
             self.assertTrue(fda.host_paths()['python'].startswith('python3:' + os.path.expanduser('~/.local/bin')))
         self.assertTrue(which.called)
 
+    def test_the_probe_fits_owner_todos_timeout(self):
+        text = (ROOT / 'scripts/owner-todo.py').read_text()
+        limit = float(text.split('\nPROBE_SECONDS = ', 1)[1].split()[0])
+        self.assertLess(fda.BUDGET_SECONDS + 0.5, limit)  # interpreter start-up and the result reads
+        self.assertLessEqual(fda.WAIT_SECONDS + 5 * fda.CALL_SECONDS, fda.BUDGET_SECONDS)
+
     def test_the_step_is_registered_for_macos_with_this_probe(self):
         entry = yaml.safe_load((ROOT / 'scripts/owner-actions.yml').read_text())['owner_actions']['agent-host-fda']
         self.assertEqual(entry['platform'], 'macos')

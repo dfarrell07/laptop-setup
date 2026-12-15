@@ -62,8 +62,8 @@ macOS prompts from apps, terminals and background jobs, with the decision for ea
 The denial or prompt in each of these is the control, and nothing in this design routes around it: reads of keys, tokens,
 `auth.json` and credential stores (the folder denies stay, with no reader that takes a path), pushes
 to repositories the owner does not own, root-password and YubiKey steps (`make apply` of a root chunk, `sys_*`), macOS
-Accessibility, Full Disk Access (except the owner's grant to the two agent hosts), Automation and App Management grants, `crossSessionInbound: hold` on the manager, and the
-auto-mode classifier. `rm` stays limited to literal absolute paths in agent scratch; the sanctioned cleaner does not take
+Accessibility, Full Disk Access (except the owner's grant to the two agent hosts), Automation and App Management grants,
+`crossSessionInbound: hold` on the manager, and the auto-mode classifier. `rm` stays limited to literal absolute paths in agent scratch; the sanctioned cleaner does not take
 arguments outside it.
 
 ## Owner steps (one click each, only these)
