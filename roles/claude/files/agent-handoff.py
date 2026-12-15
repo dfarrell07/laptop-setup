@@ -246,7 +246,7 @@ def done_path(handoff):
 
 
 def mark_done(p, cwd):
-    """<handoff>.done: {"done_at": epoch, "cwd": checkout}, written atomically (agent-manager reads it)."""
+    """<handoff>.done: {"done_at": epoch, "cwd": checkout}, written atomically (agentd reads it)."""
     DIR.mkdir(parents=True, exist_ok=True)
     tmp = done_path(p).with_suffix(".done.tmp")
     tmp.write_text(json.dumps({"done_at": time.time(), "cwd": str(top_level(cwd) or Path(cwd).resolve())}))

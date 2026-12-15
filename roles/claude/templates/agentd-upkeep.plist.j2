@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- {{ ansible_managed }} -->
-<!-- The machine manager's daily restart, the macOS counterpart of agent-manager-upkeep.timer: from 04:00, each
-     hourly run restarts the claude-manager getty once the manager shows idle (docs/agent-manager.md). -->
+<!-- The machine manager's daily restart, the macOS counterpart of agentd-upkeep.timer: from 04:00, each
+     hourly run restarts the claude-agentd getty once the manager shows idle (docs/agentd.md). -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.{{ dotfiles_github_user | e }}.claude-manager-upkeep</string>
+  <string>com.{{ dotfiles_github_user | e }}.claude-agentd-upkeep</string>
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
-    <string>{{ ansible_facts['user_dir'] | e }}/.local/bin/agent-manager</string>
+    <string>{{ ansible_facts['user_dir'] | e }}/.local/bin/agentd</string>
     <string>upkeep</string>
   </array>
   <key>EnvironmentVariables</key>
@@ -28,7 +28,7 @@
   <key>StandardOutPath</key>
   <string>{{ ansible_facts['user_dir'] | e }}/Library/Logs/agent-manager-upkeep.log</string>
   <key>StandardErrorPath</key>
-  <string>{{ ansible_facts['user_dir'] | e }}/Library/Logs/agent-manager-upkeep.log</string>
+  <string>{{ ansible_facts['user_dir'] | e }}/Library/Logs/agentd-upkeep.log</string>
   <key>ProcessType</key>
   <string>Background</string>
 </dict>

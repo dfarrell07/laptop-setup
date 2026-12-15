@@ -337,7 +337,7 @@ class ClaudePrivacyTests(unittest.TestCase):
         defaults = yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())
         removable = set(defaults['claude_unused_tools']) | set(defaults['claude_artifact_tools'])
         main = yaml.safe_load((ROOT / 'roles/claude/tasks/main.yml').read_text())
-        manager = yaml.safe_load((ROOT / 'roles/claude/tasks/agent_manager.yml').read_text())
+        manager = yaml.safe_load((ROOT / 'roles/claude/tasks/agentd.yml').read_text())
 
         def walk(tasks):
             for task in tasks:
@@ -357,7 +357,7 @@ class ClaudePrivacyTests(unittest.TestCase):
                     ansible_facts={}, lookup=lambda *_: '', role_path='', item=home, ansible_check_mode=False,
                     _claude_settings_seed={}, claude_retired_deny=defaults['claude_retired_deny'],
                     claude_artifact_tools=defaults['claude_artifact_tools'], claude_default_config_dir='.claude',
-                    claude_work_config_dir='.claude-work', agent_manager_home='.claude-manager')
+                    claude_work_config_dir='.claude-work', agentd_home='.claude-manager')
                 retire = words[words.index('--retire') + 1]
                 with tempfile.TemporaryDirectory() as tmp:
                     settings = Path(tmp) / 'settings.json'

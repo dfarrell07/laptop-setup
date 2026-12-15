@@ -1307,7 +1307,7 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(len(set(targets)), len(targets))
         joined = '\n'.join(texts.values())
         for needle in ['roles/system', 'roles/packages', 'scripts/', 'docs/agent-', 'prompt-free-agents', 'agent-start',
-                       'agent-manager', 'agent-getty', 'delegate', 'SKILL.md', 'hooks', 'Run each twice']:
+                       'agentd', 'agent-getty', 'delegate', 'SKILL.md', 'hooks', 'Run each twice']:
             self.assertIn(needle, joined)
         for repo in ['laptop-setup', 'claude-skills']:
             self.assertGreaterEqual(sum(1 for n in texts if f'-{repo}-' in f'-{n[3:]}'), 5, repo)

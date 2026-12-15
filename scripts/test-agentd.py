@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The machine manager (docs/agent-manager.md): agent-getty's claude/manager pane (its command, account, trust and no
-prompt answering), the role's folder and permissions, the agent-manager wrapper (refusals, the relayed header, bypass
+"""The machine manager (docs/agentd.md): agent-getty's claude/agentd pane (its command, account, trust and no
+prompt answering), the role's folder and permissions, the agentd wrapper (refusals, the relayed header, bypass
 only through it, --group auto with a stub delegate, the idle-only daily restart), the upkeep units and plists on both
 systems, and the smoke check. Stub claude, delegate, systemctl and launchctl; real Ansible engine, tmux and git; no
 host changes. Each guard is also mutated to prove its test fails without it."""
@@ -98,10 +98,10 @@ class AgentManagerTests(unittest.TestCase):
         cls.roots = out / 'roots'
         cls.mgr_home = out / 'mgr-home' / '.claude-manager'
         cls.mgr_dir = out / 'manager dir'
-        common = {'agent_manager_home': str(cls.mgr_home), 'agent_manager_dir': str(cls.mgr_dir),
-                  'agent_manager_roots': [str(cls.roots / 'src'), str(cls.roots / 'link-root')],
+        common = {'agentd_home': str(cls.mgr_home), 'agentd_dir': str(cls.mgr_dir),
+                  'agentd_roots': [str(cls.roots / 'src'), str(cls.roots / 'link-root')],
                   'agent_getty_host': 'testhost', 'agent_getty_label': 'Test Lab', 'dotfiles_github_user': 'someone',
-                  '_getty_enabled': ['claude-manager'],
+                  '_getty_enabled': ['claude-agentd'],
                   'claude_default_config_dir': str(cls.homes / 'claude'),
                   'claude_work_config_dir': str(cls.homes / 'claude-work'),
                   'claude_runtime_config_dir': str(cls.homes / 'runtime'),
@@ -117,12 +117,12 @@ class AgentManagerTests(unittest.TestCase):
             (out / 'no-browser' / name).write_text('#!/bin/sh\nexit 1\n')
             (out / 'no-browser' / name).chmod(0o755)
         renders = [('agent-getty.j2', 'agent-getty', {}), ('agent-start.j2', 'agent-start', {}),
-                   ('agent-manager.j2', 'agent-manager', {}),
-                   ('agent-manager-CLAUDE.md.j2', 'CLAUDE.md', {}),
-                   ('agent-manager-settings.local.json.j2', 'settings.local.json', {}),
-                   ('agent-getty.plist.j2', 'getty.plist', {'_launchd_label': 'getty-claude-manager'})]
-        for unit in ('agent-manager-upkeep.service', 'agent-manager-upkeep.timer', 'agent-start-reap.service',
-                     'agent-start-reap.timer', 'agent-manager-upkeep.plist', 'agent-start-reap.plist'):
+                   ('agentd.j2', 'agentd', {}),
+                   ('agentd-CLAUDE.md.j2', 'CLAUDE.md', {}),
+                   ('agentd-settings.local.json.j2', 'settings.local.json', {}),
+                   ('agent-getty.plist.j2', 'getty.plist', {'_launchd_label': 'getty-claude-agentd'})]
+        for unit in ('agentd-upkeep.service', 'agentd-upkeep.timer', 'agent-start-reap.service',
+                     'agent-start-reap.timer', 'agentd-upkeep.plist', 'agent-start-reap.plist'):
             renders.append((f'{unit}.j2', unit, {}))
         tasks = [{'name': f'render {dest}', 'ansible.builtin.template': {
             'src': str(TEMPLATES / src), 'dest': str(out / dest), 'mode': '0755'}, 'vars': extra}
@@ -131,14 +131,14 @@ class AgentManagerTests(unittest.TestCase):
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
         # extra vars outrank task vars: a second render for ~ in the roots
-        result = play(out, [{'ansible.builtin.template': {'src': str(TEMPLATES / 'agent-manager.j2'),
-                                                          'dest': str(out / 'agent-manager-tilde')}}],
-                      dict(common, agent_manager_roots=['~/src', '/opt/x~']))
+        result = play(out, [{'ansible.builtin.template': {'src': str(TEMPLATES / 'agentd.j2'),
+                                                          'dest': str(out / 'agentd-tilde')}}],
+                      dict(common, agentd_roots=['~/src', '/opt/x~']))
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
         # a machine without the personal2 account: the allowed pairs lose claude/personal2
-        result = play(out, [{'ansible.builtin.template': {'src': str(TEMPLATES / 'agent-manager.j2'),
-                                                          'dest': str(out / 'agent-manager-nop2')}}],
+        result = play(out, [{'ansible.builtin.template': {'src': str(TEMPLATES / 'agentd.j2'),
+                                                          'dest': str(out / 'agentd-nop2')}}],
                       dict(common, claude_personal2_instance_enabled=False))
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
@@ -164,7 +164,7 @@ class AgentManagerTests(unittest.TestCase):
         (self.home / '.gemini-per2').mkdir()
         bindir = self.home / '.local/bin'
         bindir.mkdir(parents=True)
-        for name in ('agent-start', 'agent-manager', 'agent-getty'):
+        for name in ('agent-start', 'agentd', 'agent-getty'):
             shutil.copy(self.out / name, bindir / name)
         helper = self.home / '.local/libexec/agent-start/agent-trust.py'
         helper.parent.mkdir(parents=True)
@@ -221,7 +221,7 @@ esac
             # title of their own per --name (t1 keeps TITLE)
             name = args[args.index('--name') + 1] if '--name' in args else 't1'
             args = ('start', '--title', TITLE if name == 't1' else f'{TITLE} {name}', *args[1:])
-        return subprocess.run(['agent-manager', *args], env=env, capture_output=True, text=True,
+        return subprocess.run(['agentd', *args], env=env, capture_output=True, text=True,
                               cwd=kw.pop('cwd', self.mgr_dir), timeout=60)
 
     def repo(self, name='proj', under=None):
@@ -267,12 +267,12 @@ esac
     # --- getty: the manager pane ---
 
     def getty(self, **env):
-        if not (self.bin / 'agent-manager').exists():  # the real one would run the stub claude for agents --json
-            executable(self.bin / 'agent-manager', '#!/bin/sh\necho missing\n')
-        proc = subprocess.Popen(['/bin/bash', str(self.home / '.local/bin/agent-getty'), 'run', 'claude-manager'],
+        if not (self.bin / 'agentd').exists():  # the real one would run the stub claude for agents --json
+            executable(self.bin / 'agentd', '#!/bin/sh\necho missing\n')
+        proc = subprocess.Popen(['/bin/bash', str(self.home / '.local/bin/agent-getty'), 'run', 'claude-agentd'],
                                 env=self.env(**env), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
-        self.addCleanup(subprocess.run, [TMUX, '-L', 'agent-getty-claude-manager', 'kill-server'],
+        self.addCleanup(subprocess.run, [TMUX, '-L', 'agent-getty-claude-agentd', 'kill-server'],
                         env=self.env(), capture_output=True)
         return proc
 
@@ -282,13 +282,13 @@ esac
             'echo "Quick safety check: trust this folder? [y/N]"\n'
             'echo "  Claude Code \302\267 /rc active"\n'
             'if read -r -t 6 a; then echo "answered $a" > "$HOME/answered"; fi')))
-        executable(self.bin / 'agent-manager', '#!/bin/sh\n[ "$1" = session-state ] && echo idle\n')
+        executable(self.bin / 'agentd', '#!/bin/sh\n[ "$1" = session-state ] && echo idle\n')
         proc = self.getty()
         argv, env, cwd = self.call('claude')
         # one stable name, set with -n: a name given to --remote-control gets a random suffix at every start
         self.assertEqual(argv, ['-n', 'agentd (Test Lab)', '--remote-control', '--permission-mode', 'dontAsk',
                                 '--model', 'sonnet', '--autocompact', '100000', '--no-chrome',
-                                'Run `agent-manager list` and report the result in one line.'])  # first start
+                                'Run `agentd list` and report the result in one line.'])  # first start
         self.assertEqual(cwd, str(self.mgr_dir))
         self.assertEqual(env['CLAUDE_CONFIG_DIR'], str(self.mgr_home))
         self.assertEqual(env['ENABLE_CLAUDEAI_MCP_SERVERS'], 'false')
@@ -302,12 +302,12 @@ esac
         self.assertFalse((self.home / 'answered').exists(), 'a prompt was answered with send-keys')
         proc.terminate()
         _, err = proc.communicate(timeout=20)
-        self.assertIn('claude-manager is up (Remote Control on, idle in claude agents --json)', err)
+        self.assertIn('claude-agentd is up (Remote Control on, idle in claude agents --json)', err)
 
     def test_on_macos_the_pane_runs_under_caffeinate(self):
         executable(self.bin / 'uname', '#!/bin/sh\necho Darwin\n')
         executable(self.bin / 'caffeinate', '#!/bin/bash\necho "$1" > "$HOME/caffeinate"\nshift\nexec "$@"\n')
-        executable(self.bin / 'agent-manager', '#!/bin/sh\necho missing\n')
+        executable(self.bin / 'agentd', '#!/bin/sh\necho missing\n')
         self.getty()
         argv, _, _ = self.call('claude')
         self.assertEqual(argv[:3], ['-n', 'agentd (Test Lab)', '--remote-control'])
@@ -332,11 +332,11 @@ esac
         (argv,) = self.started('claude', 1)
         self.assertEqual(argv[:4], ['--continue', '-n', 'agentd (Test Lab)', '--remote-control'])
         # the startup prompt is for a new conversation: a continued one would re-read its whole context to answer it
-        self.assertFalse(any('agent-manager list' in a for a in argv), argv)
+        self.assertFalse(any('agentd list' in a for a in argv), argv)
 
     def test_the_daily_restart_starts_a_new_conversation_once(self):
         self.transcript()
-        fresh = self.home / '.local/state/agent-manager/fresh-start'
+        fresh = self.home / '.local/state/agentd/fresh-start'
         fresh.parent.mkdir(parents=True, exist_ok=True)
         fresh.touch()
         self.getty()
@@ -353,8 +353,8 @@ esac
         self.assertEqual(first[0], '--continue')
         self.assertEqual(second[:3], ['-n', 'agentd (Test Lab)', '--remote-control'])
         self.assertNotIn('--continue', second)
-        self.assertEqual(second[-1], 'Run `agent-manager list` and report the result in one line.')  # a new conversation
-        self.assertFalse(any('agent-manager list' in a for a in first), first)
+        self.assertEqual(second[-1], 'Run `agentd list` and report the result in one line.')  # a new conversation
+        self.assertFalse(any('agentd list' in a for a in first), first)
 
     FIRST_RUN = ('if [ "$1 $2" = "agents --json" ]; then echo "[]"; exit 0; fi\n'
                  'echo "Let\'s get started."; echo "Choose the text style that looks best with your terminal"\n')
@@ -366,17 +366,17 @@ esac
         proc = self.getty()
         self.started('claude', 1)
         listing = lambda: self.run_script('agent-getty', 'ls', AGENT_GETTY_POLL='1').stdout  # noqa: E731
-        self.assertTrue(wait_for(lambda: 'claude-manager running (needs sign-in)' in listing()), listing())
-        stuck = self.run_script('agent-manager', 'upkeep', cwd=self.mgr_dir)
+        self.assertTrue(wait_for(lambda: 'claude-agentd running (needs sign-in)' in listing()), listing())
+        stuck = self.run_script('agentd', 'upkeep', cwd=self.mgr_dir)
         self.assertEqual(stuck.returncode, 1, stuck.stdout + stuck.stderr)
         self.assertIn('manager stuck: needs sign-in', stuck.stderr)
         self.assertNotIn('not restarted', stuck.stdout)
         self.assertEqual(self.restarts(), [])
-        self.assertTrue(wait_for(lambda: self.run_script('agent-getty', 'needs-signin', 'claude-manager').returncode == 0))
+        self.assertTrue(wait_for(lambda: self.run_script('agent-getty', 'needs-signin', 'claude-agentd').returncode == 0))
         time.sleep(6)  # manager_ready looks every 5 s
         proc.terminate()
         _, err = proc.communicate(timeout=20)
-        self.assertIn('claude-manager is stuck on Claude', err)
+        self.assertIn('claude-agentd is stuck on Claude', err)
         self.assertIn('needs sign-in', err)
 
     def test_conversation_text_does_not_make_a_manager_stuck(self):
@@ -390,13 +390,13 @@ esac
         self.started('claude', 1)
 
         def drawn():
-            pane = subprocess.run([TMUX, '-L', 'agent-getty-claude-manager', 'capture-pane', '-p', '-t',
-                                   '=getty-claude-manager:'], env=self.env(), capture_output=True, text=True)
+            pane = subprocess.run([TMUX, '-L', 'agent-getty-claude-agentd', 'capture-pane', '-p', '-t',
+                                   '=getty-claude-agentd:'], env=self.env(), capture_output=True, text=True)
             return 'Please run /login' in pane.stdout
         self.assertTrue(wait_for(drawn), 'the pane never showed the conversation')
-        self.assertEqual(self.run_script('agent-getty', 'needs-signin', 'claude-manager').returncode, 1)
-        self.assertIn('claude-manager running\n', self.run_script('agent-getty', 'ls').stdout + '\n')
-        result = self.run_script('agent-manager', 'upkeep', cwd=self.mgr_dir)
+        self.assertEqual(self.run_script('agent-getty', 'needs-signin', 'claude-agentd').returncode, 1)
+        self.assertIn('claude-agentd running\n', self.run_script('agent-getty', 'ls').stdout + '\n')
+        result = self.run_script('agentd', 'upkeep', cwd=self.mgr_dir)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_a_manager_whose_log_says_not_logged_in_is_not_backed_off(self):
@@ -405,7 +405,7 @@ esac
         proc = self.getty(AGENT_GETTY_RECHECK='2')
         _, err = proc.communicate(timeout=30)
         self.assertEqual(proc.returncode, 1, err)
-        self.assertIn('getty-claude-manager ended', err)
+        self.assertIn('getty-claude-agentd ended', err)
         self.assertNotIn('not available', err)
 
     def test_a_manager_that_is_simply_missing_still_just_waits(self):
@@ -414,7 +414,7 @@ esac
             'if [ "$1 $2" = "agents --json" ]; then echo "[]"; exit 0; fi\necho "Quick safety check: trust this folder? [y/N]"')))
         self.getty()
         self.started('claude', 1)
-        result = self.run_script('agent-manager', 'upkeep', cwd=self.mgr_dir)
+        result = self.run_script('agentd', 'upkeep', cwd=self.mgr_dir)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('manager is missing: not restarted', result.stdout)
 
@@ -446,10 +446,10 @@ esac
         self.assertLess(len(text.replace(str(self.out), '/tmp/tmpXXXXXXXX')) / 4, 920)
         # a real render has the machine's own folders where the fixture has short ones: the template with every Jinja
         # expression made a long path must stay under the limit too
-        template = (TEMPLATES / 'agent-manager-CLAUDE.md.j2').read_text()
+        template = (TEMPLATES / 'agentd-CLAUDE.md.j2').read_text()
         long = re.sub(r'\{\{.*?\}\}', '/Users/someone/' + 'x' * 65, template)
         self.assertLess(len(long) / 4, 960)
-        for needed in ('agent-manager start --kind interactive --pair P --dir D --name N --title T --prompt-file F [--group work|personal|auto]',
+        for needed in ('agentd start --kind interactive --pair P --dir D --name N --title T --prompt-file F [--group work|personal|auto]',
                        '`--title` (required)', "Daniel's Health", "the person's first name", 'Title Case', 'Tell Daniel the title',
                        "`SendMessage` it by the title in `list`'s TITLE column", 'unique among running ones',
                        'A personal pair with `--group work` is fine', 'Leave `--group` out (auto',
@@ -463,16 +463,16 @@ esac
         self.assertEqual(set(settings), {'permissions'})
         self.assertNotIn('defaultMode', settings['permissions'])
         self.assertEqual(settings['permissions']['allow'], [
-            'Bash(agent-manager --help)', 'Bash(agent-manager help)', 'Bash(delegate --help)',
-            'Bash(agent-manager start:*)', 'Bash(agent-manager list:*)', 'Bash(agent-manager status:*)',
-            'Bash(agent-manager stop:*)', 'Bash(agent-manager reap:*)', 'Bash(agentd-recover:*)', 'Bash(agent-manager repos:*)',
-            'Bash(agent-manager session-state:*)', 'Bash(delegate budget:*)', 'Bash(delegate where:*)', 'Bash(delegate models:*)',
+            'Bash(agentd --help)', 'Bash(agentd help)', 'Bash(delegate --help)',
+            'Bash(agentd start:*)', 'Bash(agentd list:*)', 'Bash(agentd status:*)',
+            'Bash(agentd stop:*)', 'Bash(agentd reap:*)', 'Bash(agentd-recover:*)', 'Bash(agentd repos:*)',
+            'Bash(agentd session-state:*)', 'Bash(delegate budget:*)', 'Bash(delegate where:*)', 'Bash(delegate models:*)',
             'Bash(token-stats:*)', 'Bash(tk:*)', 'Bash(delegate tokens:*)', 'SendMessage',
             f'Edit(/{self.mgr_dir}/prompts/*)'])
         # Claude Code matches Write and every other file tool by Edit rules: a Write(...) rule never matches
         self.assertFalse([r for p in settings['permissions'].values() for r in p if r.startswith('Write(')])
         deny = settings['permissions']['deny']
-        for rule in ('Bash(delegate run:*)', 'Bash(agent-manager upkeep:*)', 'Bash(git:*)', 'mcp__*', 'WebFetch', 'WebSearch',
+        for rule in ('Bash(delegate run:*)', 'Bash(agentd upkeep:*)', 'Bash(git:*)', 'mcp__*', 'WebFetch', 'WebSearch',
                      f'Edit(/{self.mgr_dir}/CLAUDE.md)', f'Edit(/{self.mgr_dir}/.claude/**)',
                      'Read(~/.claude*/**)', 'Edit(~/.claude*/**)', 'Read(~/.codex*/**)',
                      'Read(~/.ssh/**)', 'Read(~/.local/state/agent-start/**)'):
@@ -504,13 +504,13 @@ esac
         (self.roots / 'link-root').symlink_to(self.outside)
         self.assertEqual(self.manager('start', '--dir', str(self.roots / 'link-root/elsewhere'), *args).returncode, 0)
         # mutation: without the roots check the escape is no longer refused
-        self.mutated('agent-manager', '[ -n "$ok" ] ||', 'true ||')
+        self.mutated('agentd', '[ -n "$ok" ] ||', 'true ||')
         self.assertNotIn('is not inside', self.manager('start', '--dir', str(outside), '--pair', 'claude/personal',
                                                        '--name', 't2', '--group', 'work', '--prompt-file',
                                                        str(self.prompt)).stderr)
 
     def test_tilde_roots_are_expanded(self):
-        text = (self.out / 'agent-manager-tilde').read_text()
+        text = (self.out / 'agentd-tilde').read_text()
         line = next(x for x in text.splitlines() if x.startswith('ROOTS='))
         words = subprocess.run(['bash', '-c', line + '\neval "set -- $ROOTS"; printf "%s\\n" "$@"'],
                                capture_output=True, text=True).stdout.splitlines()
@@ -535,7 +535,7 @@ esac
         self.assertEqual(env['AGENT_DATA_GROUP'], 'work')
         self.assertTrue(cwd.startswith(str(self.home / '.local/state/agent-start/worktrees/')), cwd)
         # its relayed copy of the prompt is gone once start returns; the manager's own file is left to it
-        self.assertEqual(list((self.home / '.local/state/agent-manager/prompts').iterdir()), [])
+        self.assertEqual(list((self.home / '.local/state/agentd/prompts').iterdir()), [])
         self.assertTrue(self.prompt.exists())
         meta = (self.home / '.local/state/agent-start/claude-personal-proj-t1/meta').read_text()
         self.assertIn('mode=bypass\n', meta)
@@ -599,7 +599,7 @@ esac
         # the title also finds it by FILTER
         self.assertIn(s, self.listing('daniel').stdout)
         # mutation: without the process match it appears twice
-        self.mutated('agent-manager', ' or under_pane(str(entry["pid"])):', ':')
+        self.mutated('agentd', ' or under_pane(str(entry["pid"])):', ':')
         self.assertIn("Daniel's Health", self.listing().stdout.partition('Other agent sessions')[2])
 
     def test_a_hand_named_entry_equal_to_an_ended_sessions_title_is_still_listed(self):
@@ -633,7 +633,7 @@ esac
 
     def test_an_interactive_agent_never_runs_on_another_family_or_work_account(self):
         src = self.repo()
-        for pair in ('codex/personal', 'codex/work', 'agy/personal', 'agy/work', 'claude/work', 'claude/manager',
+        for pair in ('codex/personal', 'codex/work', 'agy/personal', 'agy/work', 'claude/work', 'claude/agentd',
                      'codex/personal2', 'agy/personal2', 'claude/personal ', 'claude/personal2x', 'x'):
             result = self.manager('start', '--pair', pair, '--dir', str(src), '--name', 'cx', '--group', 'personal',
                                   '--prompt-file', str(self.prompt))
@@ -643,10 +643,10 @@ esac
             self.assertTrue(self.no_calls(), pair)
 
     def test_a_machine_without_the_personal2_account_allows_only_claude_personal(self):
-        text = (self.out / 'agent-manager-nop2').read_text()
+        text = (self.out / 'agentd-nop2').read_text()
         self.assertIn("\nMANAGER_ALLOWED_PAIRS=claude/personal\n", text)
         self.assertNotIn('claude/personal2', text.split('MANAGER_ALLOWED_PAIRS=')[1].splitlines()[0])
-        with_p2 = (self.out / 'agent-manager').read_text()
+        with_p2 = (self.out / 'agentd').read_text()
         self.assertIn("MANAGER_ALLOWED_PAIRS='claude/personal claude/personal2'", with_p2)
 
     def test_the_manager_starts_personal2_pairs_on_a_personal_machine_only(self):
@@ -682,19 +682,19 @@ esac
         run = ['run', '--pair', 'claude/personal', '--group', 'work', '--dir', str(src), '--name', 't1',
                '--prompt-file', str(self.prompt), '--mode', 'bypass']
         # directly, with or without the marker variable
-        for marker in (None, 'agent-manager'):
+        for marker in (None, 'agentd'):
             result = self.run_script('agent-start', *run, AGENT_START_CALLER=marker)
-            self.assertIn('--mode bypass is only for agent-manager', result.stderr)
-        # through a copy of agent-manager somewhere else
-        copy = self.work / 'agent-manager'
-        shutil.copy(self.home / '.local/bin/agent-manager', copy)
+            self.assertIn('--mode bypass is only for agentd', result.stderr)
+        # through a copy of agentd somewhere else
+        copy = self.work / 'agentd'
+        shutil.copy(self.home / '.local/bin/agentd', copy)
         result = self.run_script('', 'start', '--kind', 'interactive', '--title', TITLE, '--pair', 'claude/personal', '--dir', str(src), '--name', 't1',
                                  '--group', 'work', '--prompt-file', str(self.prompt), script=copy, cwd=self.mgr_dir)
-        self.assertIn('--mode bypass is only for agent-manager', result.stderr)
+        self.assertIn('--mode bypass is only for agentd', result.stderr)
         self.assertTrue(self.no_calls())
         # mutation: without the parent check, a direct caller with the variable gets bypass
         self.mutated('agent-start', '\tmanager_caller || die', '\ttrue || die')
-        result = self.run_script('agent-start', *run, AGENT_START_CALLER='agent-manager')
+        result = self.run_script('agent-start', *run, AGENT_START_CALLER='agentd')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.call('claude')[0][:2], ['--permission-mode', 'bypassPermissions'])
 
@@ -719,7 +719,7 @@ esac
             self.assertIn('is for the machine manager only', result.stderr, (cwd, env))
         self.assertTrue(self.no_calls())
         # mutation: without the check, another session in another folder starts one
-        self.mutated('agent-manager', '[ "${CLAUDE_CONFIG_DIR:-}" = "$MANAGER_HOME" ] && [ "$here" = "$mdir" ] ||',
+        self.mutated('agentd', '[ "${CLAUDE_CONFIG_DIR:-}" = "$MANAGER_HOME" ] && [ "$here" = "$mdir" ] ||',
                      'true ||')
         result = self.manager(*args, cwd=self.work, env={'CLAUDE_CONFIG_DIR': str(self.homes / 'claude')})
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -749,26 +749,26 @@ esac
                                       '--group', 'work', '--prompt-file',
                                       str(self.mgr_dir / 'prompts/same.md')).returncode, 0)
         # mutation: without the folder check, a file from anywhere is relayed
-        self.mutated('agent-manager', '[ "$(dirname "$rp")" = "$mdir/prompts" ] ||', 'true ||')
+        self.mutated('agentd', '[ "$(dirname "$rp")" = "$mdir/prompts" ] ||', 'true ||')
         self.assertEqual(self.manager('start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't2',
                                       '--group', 'work', '--prompt-file', str(outside)).returncode, 0)
 
     def test_a_faked_parent_passes_the_process_check_but_never_skips_the_worktree(self):
-        # exec -a makes any shell look like agent-manager in ps: the parent check is a guardrail, the manager-only
-        # check in agent-manager start is the gate, and agent-start still refuses --here and --no-worktree
+        # exec -a makes any shell look like agentd in ps: the parent check is a guardrail, the manager-only
+        # check in agentd start is the gate, and agent-start still refuses --here and --no-worktree
         src = self.repo()
-        manager = self.home / '.local/bin/agent-manager'
+        manager = self.home / '.local/bin/agentd'
 
         def faked(*extra):
             run = shlex.join([str(self.home / '.local/bin/agent-start'), 'run', '--pair', 'claude/personal', '--group',
                               'work', '--dir', str(src), '--name', 't1', '--prompt-file', str(self.prompt), '--mode',
                               'bypass', *extra])
             return subprocess.run(['bash', '-c', f'exec -a {shlex.quote(f"/bin/bash {manager} start")} bash -c '
-                                   + shlex.quote(run + '; true')], env=self.env(AGENT_START_CALLER='agent-manager'),
+                                   + shlex.quote(run + '; true')], env=self.env(AGENT_START_CALLER='agentd'),
                                   capture_output=True, text=True, cwd=self.work, timeout=60)
         for flag in ('--here', '--no-worktree'):
             result = faked(flag)
-            self.assertIn('agent-manager sessions always get a new worktree', result.stderr, flag)
+            self.assertIn('agentd sessions always get a new worktree', result.stderr, flag)
         self.assertTrue(self.no_calls())
         # mutation: without agent-start's own worktree check, the faked parent gets bypass in the checkout's HEAD
         self.mutated('agent-start', '\t\t[ -n "$wt" ] && [ -z "$here" ] ||', '\t\ttrue ||')
@@ -855,7 +855,7 @@ esac
     def listing(self, *filters, **env):
         executable(self.work / 'agents-claude', '#!/bin/sh\n[ "$1 $2" = "agents --json" ] || exit 2\n'
                    'cat "$CLAUDE_CONFIG_DIR/agents.json"\n')
-        return self.manager('list', *filters, env=dict(AGENT_MANAGER_CLAUDE=str(self.work / 'agents-claude'), **env))
+        return self.manager('list', *filters, env=dict(AGENTD_CLAUDE=str(self.work / 'agents-claude'), **env))
 
     def test_list_adds_hand_started_sessions_from_every_home_in_use(self):
         SID = '3fa9c1d2-0000-4000-8000-123456789abc'
@@ -1064,7 +1064,7 @@ esac
         other = self.work / 'xdg'
         out = self.listing(XDG_STATE_HOME=str(other)).stdout  # agent-start ignores it too, so its panes are still skipped
         self.assertIn('(none)', out)
-        self.mutated('agent-manager', 'os.path.join(home, ".local/state/agent-start/tmux.sock")',
+        self.mutated('agentd', 'os.path.join(home, ".local/state/agent-start/tmux.sock")',
                      'os.path.join(os.environ.get("XDG_STATE_HOME", home + "/.local/state"), "agent-start/tmux.sock")')
         self.assertNotIn('(none)', self.listing(XDG_STATE_HOME=str(other)).stdout)
 
@@ -1121,7 +1121,7 @@ esac
                                         'echo "$CLAUDE_CONFIG_DIR" > "$HOME/agents-home"\n'
                                         f"cat <<'EOF'\n{json.dumps(list(entries))}\nEOF\n")
         executable(self.bin / 'systemctl', '#!/bin/sh\necho "$*" >> "$HOME/systemctl.log"\n')
-        executable(self.bin / 'launchctl', '#!/bin/sh\necho "$*" >> "$HOME/launchctl.log"\n')
+        executable(self.bin / 'launchctl', '#!/bin/sh\n[ "$1" = print ] && exit 1\necho "$*" >> "$HOME/launchctl.log"\n')
 
     def restarts(self, name='systemctl'):
         log = self.home / f'{name}.log'
@@ -1131,19 +1131,19 @@ esac
         self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
         executable(self.bin / 'systemctl', '#!/bin/sh\nexit 1\n')
         self.assertNotEqual(self.manager('upkeep').returncode, 0)
-        self.assertFalse((self.home / '.local/state/agent-manager/fresh-start').exists(),
+        self.assertFalse((self.home / '.local/state/agentd/fresh-start').exists(),
                          'a later crash or reboot must still continue the conversation')
 
     def test_upkeep_restarts_only_an_idle_manager_once_a_day(self):
         other = {'cwd': str(self.work), 'status': 'idle', 'kind': 'interactive'}
-        self.assertFalse((self.home / '.local/state/agent-manager/last-seen').exists())
+        self.assertFalse((self.home / '.local/state/agentd/last-seen').exists())
         self.agents_json(other, {'cwd': str(self.mgr_dir), 'status': 'busy', 'kind': 'interactive'})
         self.assertEqual(self.manager('session-state').stdout, 'busy\n')
         self.assertEqual((self.home / 'agents-home').read_text().strip(), str(self.mgr_home))
         result = self.manager('upkeep')
         self.assertIn('manager is busy: not restarted', result.stdout)
         self.assertEqual(self.restarts(), [])
-        seen = self.home / '.local/state/agent-manager/last-seen'
+        seen = self.home / '.local/state/agentd/last-seen'
         self.assertTrue(seen.exists())  # recorded for make verify
         seen.unlink()
         # anything but the documented shape and statuses is unknown, and never restarts
@@ -1155,7 +1155,7 @@ esac
             self.manager('upkeep')
         executable(self.bin / 'claude', '#!/bin/sh\necho \'{"sessions": []}\'\n')
         self.assertEqual(self.manager('session-state').stdout, 'unknown\n')
-        (self.home / '.local/state/agent-manager/missed').unlink(missing_ok=True)  # the earlier runs' misses
+        (self.home / '.local/state/agentd/missed').unlink(missing_ok=True)  # the earlier runs' misses
         self.agents_json(other)  # not running at all
         self.assertIn('manager is missing', self.manager('upkeep').stdout)
         self.assertEqual(self.restarts(), [])
@@ -1166,8 +1166,8 @@ esac
         self.assertEqual(self.manager('session-state').stdout, 'busy\n')
         self.agents_json(other, {'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
         self.assertIn('manager restarted', self.manager('upkeep').stdout)
-        self.assertEqual(self.restarts(), ['--user restart agent-getty@claude-manager.service'])
-        self.assertTrue((self.home / '.local/state/agent-manager/fresh-start').exists(),
+        self.assertEqual(self.restarts(), ['--user restart agent-getty@claude-agentd.service'])
+        self.assertTrue((self.home / '.local/state/agentd/fresh-start').exists(),
                         'the daily restart asks agent-getty for a new conversation')
         # the next hourly runs the same day leave it alone
         self.assertIn('restarted already today', self.manager('upkeep').stdout)
@@ -1177,25 +1177,25 @@ esac
         due = time.mktime(time.localtime(now)[:3] + (4, 0, 0, 0, 0, -1))
         if due > now:
             due -= 86400
-        (self.home / '.local/state/agent-manager/last-restart').write_text(f'{int(due) - 60}\n')
+        (self.home / '.local/state/agentd/last-restart').write_text(f'{int(due) - 60}\n')
         self.assertIn('manager restarted', self.manager('upkeep').stdout)
         # macOS: the getty's LaunchAgent is kicked
-        (self.home / '.local/state/agent-manager/last-restart').unlink()
+        (self.home / '.local/state/agentd/last-restart').unlink()
         executable(self.bin / 'uname', '#!/bin/sh\necho Darwin\n')
         self.manager('upkeep')
         self.assertEqual(len(self.restarts('launchctl')), 1)
-        self.assertRegex(self.restarts('launchctl')[0], r'^kickstart -k gui/\d+/com\.someone\.claude-getty-claude-manager$')
+        self.assertRegex(self.restarts('launchctl')[0], r'^kickstart -k gui/\d+/com\.someone\.claude-getty-claude-agentd$')
         # mutation: without the idle check a busy manager is restarted
-        (self.home / '.local/state/agent-manager/last-restart').unlink()
+        (self.home / '.local/state/agentd/last-restart').unlink()
         self.agents_json({'cwd': str(self.mgr_dir), 'status': 'busy', 'kind': 'interactive'})
-        self.mutated('agent-manager', 'if [ "$state" != idle ]; then', 'if false; then')
+        self.mutated('agentd', 'if [ "$state" != idle ]; then', 'if false; then')
         self.assertIn('manager restarted', self.manager('upkeep').stdout)
 
     def test_a_manager_not_seen_for_three_hourly_runs_fails_the_unit(self):
         # a wedged pane (not a sign-in screen) listed nowhere: the journal's "missing" line alone hid it for a day
         other = {'cwd': str(self.work), 'status': 'idle', 'kind': 'interactive'}
         self.agents_json(other)
-        missed = self.home / '.local/state/agent-manager/missed'
+        missed = self.home / '.local/state/agentd/missed'
         for run in (1, 2):
             result = self.manager('upkeep')
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -1210,7 +1210,7 @@ esac
         self.assertFalse(missed.exists())
 
     def test_a_manager_waiting_on_a_question_is_not_counted_as_missing(self):
-        missed = self.home / '.local/state/agent-manager/missed'
+        missed = self.home / '.local/state/agentd/missed'
         self.agents_json({'cwd': str(self.mgr_dir), 'status': 'waiting', 'kind': 'interactive'})
         for _ in range(4):
             result = self.manager('upkeep')
@@ -1234,7 +1234,7 @@ esac
         # agent-getty's own `stale` decides (idle and out of date); upkeep restarts the pairs it names, never the manager
         stub = self.home / '.local/bin/agent-getty'
         executable(stub, '#!/bin/sh\ncase $1 in\nls) printf "%s\\n" "claude-personal running" "claude-personal2 running" '
-                         '"claude-personal3 running (not connected)" "claude-personal4 running (needs sign-in)" "claude-manager running" "codex-work stopped" "claude-x unavailable: no";;\n'
+                         '"claude-personal3 running (not connected)" "claude-personal4 running (needs sign-in)" "claude-agentd running" "codex-work stopped" "claude-x unavailable: no";;\n'
                          'stale) echo "$2" >> "$HOME/stale.log"; [ "$2" = claude-personal ] || [ "$2" = claude-personal2 ] && '
                          '[ "$2" != "$NOT_STALE" ];;\nesac\n')
         self.agents_json({'cwd': str(self.mgr_dir), 'status': 'busy', 'kind': 'interactive'})
@@ -1281,15 +1281,15 @@ esac
     # --- units and plists ---
 
     def test_linux_units_run_the_upkeep_hourly_and_reap_daily(self):
-        upkeep = (self.out / 'agent-manager-upkeep.service').read_text()
-        self.assertIn('ExecStart=/bin/bash %h/.local/bin/agent-manager upkeep\n', upkeep)
-        self.assertIn('OnCalendar=*-*-* *:00:00\n', (self.out / 'agent-manager-upkeep.timer').read_text())
+        upkeep = (self.out / 'agentd-upkeep.service').read_text()
+        self.assertIn('ExecStart=/bin/bash %h/.local/bin/agentd upkeep\n', upkeep)
+        self.assertIn('OnCalendar=*-*-* *:00:00\n', (self.out / 'agentd-upkeep.timer').read_text())
         reap = (self.out / 'agent-start-reap.service').read_text()
         self.assertIn('ExecStart=/bin/bash %h/.local/bin/agent-start reap --ended-only\n', reap)
         self.assertIn('OnCalendar=*-*-* 05:00:00\n', (self.out / 'agent-start-reap.timer').read_text())
         verify = shutil.which('systemd-analyze')
         if verify:
-            for name in ('agent-manager-upkeep', 'agent-start-reap'):
+            for name in ('agentd-upkeep', 'agent-start-reap'):
                 for kind in ('service', 'timer'):
                     path = self.work / f'{name}.{kind}'
                     path.write_text((self.out / f'{name}.{kind}').read_text())
@@ -1299,9 +1299,9 @@ esac
                 self.assertNotIn('Failed to parse', result.stderr)
 
     def test_macos_plists_run_the_same_jobs(self):
-        upkeep = plistlib.loads((self.out / 'agent-manager-upkeep.plist').read_bytes())
-        self.assertEqual(upkeep['Label'], 'com.someone.claude-manager-upkeep')
-        self.assertEqual(upkeep['ProgramArguments'][1:], [f'{Path.home()}/.local/bin/agent-manager', 'upkeep'])
+        upkeep = plistlib.loads((self.out / 'agentd-upkeep.plist').read_bytes())
+        self.assertEqual(upkeep['Label'], 'com.someone.claude-agentd-upkeep')
+        self.assertEqual(upkeep['ProgramArguments'][1:], [f'{Path.home()}/.local/bin/agentd', 'upkeep'])
         self.assertEqual(upkeep['StartCalendarInterval'], {'Minute': 0})
         reap = plistlib.loads((self.out / 'agent-start-reap.plist').read_bytes())
         self.assertEqual(reap['Label'], 'com.someone.claude-agent-reap')
@@ -1311,31 +1311,31 @@ esac
         for plist in (upkeep, reap):
             self.assertIn('/opt/homebrew/bin', plist['EnvironmentVariables']['PATH'])
         getty = plistlib.loads((self.out / 'getty.plist').read_bytes())
-        self.assertEqual(getty['Label'], 'com.someone.claude-getty-claude-manager')
-        self.assertEqual(getty['ProgramArguments'][2:], ['run', 'claude-manager'])
+        self.assertEqual(getty['Label'], 'com.someone.claude-getty-claude-agentd')
+        self.assertEqual(getty['ProgramArguments'][2:], ['run', 'claude-agentd'])
 
     @unittest.skipUnless(shutil.which('shellcheck'), 'shellcheck not installed')
     def test_rendered_scripts_pass_shellcheck(self):
-        for name in ('agent-manager', 'agent-getty', 'agent-start'):
+        for name in ('agentd', 'agent-getty', 'agent-start'):
             result = subprocess.run(['shellcheck', '-S', 'warning', str(self.out / name)], capture_output=True,
                                     text=True)
             self.assertEqual(result.returncode, 0, result.stdout)
 
 
 class RoleAndSmokeTests(unittest.TestCase):
-    """agent_manager.yml run against a scratch home (Linux units skipped), and the agent-manager smoke check."""
+    """agentd.yml run against a scratch home (Linux units skipped), and the agentd smoke check."""
 
     def run_role(self, home, check=False, **extra):
         facts = {'user_dir': str(home), 'python': {'executable': shutil.which('python3')}}
-        variables = {'ansible_facts': facts, 'agent_getty_pairs': ['claude/manager'], 'system_is_container': True,
-                     'agent_manager_home': f'{home}/.claude-manager',
-                     'agent_manager_dir': f'{home}/.local/share/agent-manager',
-                     'agent_manager_roots': [f'{home}/src', '~/work'],
+        variables = {'ansible_facts': facts, 'agent_getty_pairs': ['claude/agentd'], 'system_is_container': True,
+                     'agentd_home': f'{home}/.claude-manager',
+                     'agentd_dir': f'{home}/.local/share/agentd',
+                     'agentd_roots': [f'{home}/src', '~/work'],
                      '_claude_instances': [f'{home}/.claude'], 'claude_default_config_dir': f'{home}/.claude',
                      'claude_personal2_config_dir': f'{home}/.claude-per2',
                      'claude_runtime_config_dir': f'{home}/.config/claude', 'dotfiles_github_user': 'someone'}
         variables.update(extra)
-        role = {'ansible.builtin.include_role': {'name': str(ROOT / 'roles/claude'), 'tasks_from': 'agent_manager'}}
+        role = {'ansible.builtin.include_role': {'name': str(ROOT / 'roles/claude'), 'tasks_from': 'agentd'}}
         return play(home.parent, [role], variables, ['--check'] if check else [])
 
     def test_the_role_writes_the_folder_settings_and_checksums_then_validates_inputs(self):
@@ -1344,10 +1344,10 @@ class RoleAndSmokeTests(unittest.TestCase):
             (home / '.local/bin').mkdir(parents=True)
             result = self.run_role(home, check=True)  # make plan before the first apply: no folder files to sum yet
             self.assertEqual(result.returncode, 0, result.stdout[-3000:])
-            self.assertFalse((home / '.local/state/agent-manager/files.sha256').exists())
+            self.assertFalse((home / '.local/state/agentd/files.sha256').exists())
             result = self.run_role(home)
             self.assertEqual(result.returncode, 0, result.stdout[-3000:])
-            mgr = home / '.local/share/agent-manager'
+            mgr = home / '.local/share/agentd'
             self.assertTrue((mgr / 'CLAUDE.md').exists())
             self.assertEqual((mgr / 'prompts').stat().st_mode & 0o777, 0o700)
             local = json.loads((mgr / '.claude/settings.local.json').read_text())
@@ -1363,7 +1363,7 @@ class RoleAndSmokeTests(unittest.TestCase):
             # no AI-attribution trailers or links in commits and PRs (an upstream maintainer asked)
             self.assertEqual(settings['attribution'], {'commit': '', 'pr': '', 'sessionUrl': False})
             self.assertIs(settings['isolatePeerMachines'], False)
-            self.assertNotIn('Bash(agent-manager start:*)', settings['permissions']['deny'])
+            self.assertNotIn('Bash(agentd start:*)', settings['permissions']['deny'])
             self.assertIn('Read(~/.claude/**)', settings['permissions']['deny'])  # the owner's home
             # no first-run screens: the unattended pane would sit on the theme picker
             state = home / '.claude-manager/.claude.json'
@@ -1374,26 +1374,103 @@ class RoleAndSmokeTests(unittest.TestCase):
             self.assertEqual(self.run_role(home).returncode, 0)
             self.assertEqual(json.loads(state.read_text()),
                              {'theme': 'dark', 'projects': {}, 'hasCompletedOnboarding': True})
-            sums = (home / '.local/state/agent-manager/files.sha256').read_text().splitlines()
+            sums = (home / '.local/state/agentd/files.sha256').read_text().splitlines()
             self.assertEqual([line.split('  ', 1)[1] for line in sums],
                              [str(mgr / 'CLAUDE.md'), str(mgr / '.claude/settings.local.json')])
-            self.assertTrue(os.access(home / '.local/bin/agent-manager', os.X_OK))
-            for bad in ({'agent_manager_roots': ['/']}, {'agent_manager_roots': ['~']}, {'agent_manager_roots': []},
-                        {'agent_manager_roots': '~/src'}, {'agent_manager_roots': ['~/src/../..']},
-                        {'agent_manager_roots': ['src']}, {'agent_manager_dir': 'rel'},
-                        {'agent_manager_dir': str(home)}, {'agent_manager_home': f'{home}/.claude'},
-                        {'agent_manager_home': f'{home}/manager'}):
+            self.assertTrue(os.access(home / '.local/bin/agentd', os.X_OK))
+            for bad in ({'agentd_roots': ['/']}, {'agentd_roots': ['~']}, {'agentd_roots': []},
+                        {'agentd_roots': '~/src'}, {'agentd_roots': ['~/src/../..']},
+                        {'agentd_roots': ['src']}, {'agentd_dir': 'rel'},
+                        {'agentd_dir': str(home)}, {'agentd_home': f'{home}/.claude'},
+                        {'agentd_home': f'{home}/manager'}):
                 result = self.run_role(home, **bad)
                 self.assertNotEqual(result.returncode, 0, bad)
-                self.assertIn('agent_manager_dir must be a plain absolute path', result.stdout, bad)
+                self.assertIn('agentd_dir must be a plain absolute path', result.stdout, bad)
             # the pair removed: the wrapper and the checksums go, the signed-in home stays
             self.assertEqual(self.run_role(home, agent_getty_pairs=[]).returncode, 0)
-            self.assertFalse((home / '.local/bin/agent-manager').exists())
+            self.assertFalse((home / '.local/bin/agentd').exists())
             self.assertTrue((home / '.claude-manager/settings.json').exists())
+
+    def test_an_existing_agent_manager_machine_is_migrated_in_place(self):
+        """Old state dir, folder, wrapper and conversation move to the agentd names; a running session's old paths keep working."""
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            old_state, old_dir = home / '.local/state/agent-manager', home / '.local/share/agent-manager'
+            (old_state).mkdir(parents=True)
+            (old_state / 'last-seen').write_text('1\n')
+            (old_dir / 'prompts').mkdir(parents=True)
+            (old_dir / 'prompts/p1.txt').write_text('prompt\n')
+            (home / '.local/bin').mkdir(parents=True)
+            (home / '.local/bin/agent-manager').write_text('#!/bin/sh\necho old\n')
+            key = lambda path: re.sub('[^A-Za-z0-9]', '-', str(path))
+            conversation = home / '.claude-manager/projects' / key(old_dir)
+            conversation.mkdir(parents=True)
+            (conversation / 'session.jsonl').write_text('{}\n')
+            for _ in range(2):  # the second run changes nothing
+                result = self.run_role(home)
+                self.assertEqual(result.returncode, 0, result.stdout[-3000:])
+            new_state, new_dir = home / '.local/state/agentd', home / '.local/share/agentd'
+            self.assertEqual((new_state / 'last-seen').read_text(), '1\n')
+            self.assertTrue((new_dir / 'CLAUDE.md').exists())
+            # a session started before the rename still reads its prompts through the old path
+            self.assertTrue(old_state.is_symlink() and old_dir.is_symlink())
+            self.assertEqual((old_dir / 'prompts/p1.txt').read_text(), 'prompt\n')
+            self.assertEqual((new_dir / 'prompts/p1.txt').read_text(), 'prompt\n')
+            # the conversation follows the folder; the home and its sign-in stay where they are
+            moved = home / '.claude-manager/projects' / key(new_dir)
+            self.assertTrue((moved / 'session.jsonl').exists())
+            self.assertFalse((home / '.claude-manager/projects' / key(old_dir)).exists())
+            shim = home / '.local/bin/agent-manager'
+            self.assertIn('exec "$HOME/.local/bin/agentd"', shim.read_text())
+            self.assertTrue(os.access(shim, os.X_OK))
+            # the pair removed: the shim goes with the wrapper
+            self.assertEqual(self.run_role(home, agent_getty_pairs=[]).returncode, 0)
+            self.assertFalse(shim.exists())
+
+    def test_legacy_agent_manager_variables_are_refused(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            home.mkdir()
+            for legacy in ('agent_manager_home', 'agent_manager_dir', 'agent_manager_roots',
+                           'claude_agent_manager_compact_window'):
+                result = self.run_role(home, **{legacy: 'x'})
+                self.assertNotEqual(result.returncode, 0, legacy)
+                self.assertIn('were renamed to', result.stdout, legacy)
+
+    def test_the_legacy_pair_is_refused_before_anything_moves(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            (home / '.local/share/agent-manager').mkdir(parents=True)
+            result = self.run_role(home, agent_getty_pairs=['claude/manager'])
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('claude/agentd', result.stdout)
+            self.assertTrue((home / '.local/share/agent-manager').is_dir())
+            self.assertFalse((home / '.local/share/agent-manager').is_symlink())
+
+    def test_old_and_new_folders_both_present_are_refused_untouched(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            (home / '.local/share/agent-manager').mkdir(parents=True)
+            (home / '.local/share/agent-manager/old.txt').write_text('old\n')
+            (home / '.local/share/agentd').mkdir(parents=True)
+            result = self.run_role(home)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Both', result.stdout)
+            self.assertEqual((home / '.local/share/agent-manager/old.txt').read_text(), 'old\n')
+
+    def test_the_new_folder_is_the_configured_one(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            (home / '.local/share/agent-manager').mkdir(parents=True)
+            (home / '.local/share/agent-manager/old.txt').write_text('old\n')
+            (home / '.local/bin').mkdir(parents=True)
+            result = self.run_role(home, agentd_dir=f'{home}/mgr')
+            self.assertEqual(result.returncode, 0, result.stdout[-3000:])
+            self.assertEqual((home / 'mgr/old.txt').read_text(), 'old\n')
 
     def test_the_manager_home_is_prepared_before_its_pair_starts(self):
         main = (ROOT / 'roles/claude/tasks/main.yml').read_text()
-        self.assertLess(main.index('include_tasks: agent_manager.yml'), main.index('include_tasks: agent_getty.yml'))
+        self.assertLess(main.index('include_tasks: agentd.yml'), main.index('include_tasks: agent_getty.yml'))
 
     def test_the_owners_instances_deny_the_manager_home(self):
         with tempfile.TemporaryDirectory() as name:
@@ -1410,22 +1487,22 @@ class RoleAndSmokeTests(unittest.TestCase):
             self.assertIn('Read(~/.claude-manager/**)', deny)
             self.assertIn('Edit(~/.claude-manager/**)', deny)
             # only the manager starts bypass agents through its wrapper
-            self.assertIn('Bash(agent-manager start:*)', deny)
+            self.assertIn('Bash(agentd start:*)', deny)
             manager_deny = json.loads((out / 'manager.json').read_text())['permissions']['deny']
-            self.assertNotIn('Bash(agent-manager start:*)', manager_deny)
+            self.assertNotIn('Bash(agentd start:*)', manager_deny)
             self.assertIn('Read(~/.claude/**)', manager_deny)
 
     def test_getty_accepts_the_manager_pair(self):
         tasks = yaml.safe_load((ROOT / 'roles/claude/tasks/agent_getty.yml').read_text())[:3]
         tasks.append({'ansible.builtin.debug': {'msg': 'ENABLED={{ _getty_enabled | join(",") }}'}})
         with tempfile.TemporaryDirectory() as name:
-            result = play(name, tasks, {'agent_getty_pairs': ['claude/personal', 'claude/manager'], 'profile': 'work'})
+            result = play(name, tasks, {'agent_getty_pairs': ['claude/personal', 'claude/agentd'], 'profile': 'work'})
         self.assertEqual(result.returncode, 0, result.stdout[-2000:])
-        self.assertRegex(result.stdout, r'ENABLED=claude-personal,claude-manager')
+        self.assertRegex(result.stdout, r'ENABLED=claude-personal,claude-agentd')
 
     def smoke(self, home, pairs, path):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
-        start = source.index('# agent-manager (docs/agent-manager.md)')
+        start = source.index('# agentd (docs/agentd.md)')
         end = source.index('unset _getty_bad _getty_n', start)
         script = ('record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\nSYSTEM_ONLY=false CONTAINER= IS_LINUX=true\n'
                   f'_getty_pairs={pairs!r}\n' + source[start:end])
@@ -1444,20 +1521,20 @@ class RoleAndSmokeTests(unittest.TestCase):
             (home / 'born').write_text(f'{now - 600}\n')
             (home / 'screen').write_text('  Claude Code \u00b7 /rc active\n')
             self.assertEqual(self.smoke(home, 'claude/personal', stubs),
-                             'agent-manager PASS no claude/manager pair in agent_getty_pairs')
+                             'agentd PASS no claude/agentd pair in agent_getty_pairs')
             claude_md = home / 'mgr/CLAUDE.md'
             claude_md.parent.mkdir()
             claude_md.write_text('rules\n')
-            self.assertIn('files.sha256 missing', self.smoke(home, 'claude/manager', stubs))
-            state = home / '.local/state/agent-manager'
+            self.assertIn('files.sha256 missing', self.smoke(home, 'claude/agentd', stubs))
+            state = home / '.local/state/agentd'
             state.mkdir(parents=True)
             digest = f'{hashlib.sha256(claude_md.read_bytes()).hexdigest()}  {claude_md}\n'  # no sha256sum on a stock Mac
             (state / 'files.sha256').write_text(digest)
-            self.assertIn('has never listed the manager', self.smoke(home, 'claude/manager', stubs))
+            self.assertIn('has never listed the manager', self.smoke(home, 'claude/agentd', stubs))
             (state / 'last-seen').write_text(f'{now - 90000}\n')
-            self.assertIn('not listed the manager for over a day', self.smoke(home, 'claude/manager', stubs))
+            self.assertIn('not listed the manager for over a day', self.smoke(home, 'claude/agentd', stubs))
             (state / 'last-seen').write_text(f'{now - 3600}\n')
-            self.assertEqual(self.smoke(home, 'claude/manager', stubs), 'agent-manager PASS')
+            self.assertEqual(self.smoke(home, 'claude/agentd', stubs), 'agentd PASS')
             # the badge: "/rc active" for the first few starts, then "/rc"; connecting only just after a start
             for screen, born, ok in (('Claude Code \u00b7 /rc', now - 600, True),
                                      ('Claude Code \u00b7 /rc \u00b7 Opus', now - 600, True),
@@ -1471,27 +1548,27 @@ class RoleAndSmokeTests(unittest.TestCase):
                                      ('Worked for 41s', now - 600, True)):
                 (home / 'screen').write_text(f'  {screen}\n')
                 (home / 'born').write_text(f'{born}\n')
-                out = self.smoke(home, 'claude/manager', stubs)
+                out = self.smoke(home, 'claude/agentd', stubs)
                 if ok:
-                    self.assertEqual(out, 'agent-manager PASS', screen)
+                    self.assertEqual(out, 'agentd PASS', screen)
                 else:
-                    self.assertTrue(out.startswith('agent-manager WARN'), (screen, out))
+                    self.assertTrue(out.startswith('agentd WARN'), (screen, out))
                     self.assertIn('Remote Control badge is', out, screen)
             (home / 'screen').write_text('  Claude Code \u00b7 /rc active\n')
             claude_md.write_text('rules, edited by the manager\n')
-            self.assertIn('changed since provisioning', self.smoke(home, 'claude/manager', stubs))
+            self.assertIn('changed since provisioning', self.smoke(home, 'claude/agentd', stubs))
             claude_md.write_text('rules\n')
             for flag, why in (('unit-down', 'is not running'), ('pane-down', "pane is not running")):
                 (home / flag).touch()
-                out = self.smoke(home, 'claude/manager', stubs)
-                self.assertTrue(out.startswith('agent-manager WARN'), out)
+                out = self.smoke(home, 'claude/agentd', stubs)
+                self.assertTrue(out.startswith('agentd WARN'), out)
                 self.assertIn(why, out)
                 (home / flag).unlink()
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
-        section = source[source.index('# agent-manager (docs/agent-manager.md)'):source.index('unset _getty_bad _getty_n')]
+        section = source[source.index('# agentd (docs/agentd.md)'):source.index('unset _getty_bad _getty_n')]
         self.assertNotIn('FAIL', section)
         self.assertNotIn('SKIP', section)
-        self.assertIn('agent-manager', yaml.safe_load((ROOT / 'group_vars/all/rollout.yml').read_text())
+        self.assertIn('agentd', yaml.safe_load((ROOT / 'group_vars/all/rollout.yml').read_text())
                       ['rollout_catalog']['agents']['verify'])
 
 

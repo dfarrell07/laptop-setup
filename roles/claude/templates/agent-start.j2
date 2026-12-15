@@ -125,13 +125,13 @@ run      start the harness in detached tmux in D with the prompt file's text as 
                      personal, and a profile-only personal is not exported (personal: only for your own repos)
          --mode      claude: default|acceptEdits|plan|auto|dontAsk; codex: read-only|auto;
                      agy: accept-edits|auto|plan. Default auto. Skipping every check is for the owner's
-                     launchers and agent-manager only.
+                     launchers and agentd only.
          --model     claude pairs: the model (sonnet, opus, haiku or a full model name); default: the home's
                      setting. Sonnet for execution work, opus where judgment is the work
                      (docs/agent-config.md § "Context").
          --chrome    start Claude with --chrome (Claude in Chrome, in the agents Chrome profile; open it with
                      chrome-agents): claude/personal only (not personal2), --mode auto and the profile's --group only (auto resolved
-                     first; never a group only the machine's profile guessed), never for agent-manager, and
+                     first; never a group only the machine's profile guessed), never for agentd, and
                      refused where chrome-agents --policy says ask first.
                      Without it Claude gets --no-chrome.
          --via swarm marks the session as the swarm reconciler's (docs/agent-start.md): reap never stops it, it may
@@ -458,7 +458,7 @@ pair_env() {
 
 # MODEARGS: the explicit permission flags for HARNESS and MODE. Mode bypass, the owner's own launcher flags
 # (dotfiles_claude_launcher_args, dotfiles_codex_launcher_args, dotfiles_gemini_launcher_args), is accepted only on
-# the manager path: from agent-manager (manager_caller) in run, and from a state directory run recorded as the
+# the manager path: from agentd (manager_caller) in run, and from a state directory run recorded as the
 # manager's (via=manager) in _launch. Every other caller gets "unknown --mode".
 mode_args() {
 	case $HARNESS:$MODE:${VIA:-} in
@@ -469,18 +469,18 @@ mode_args() {
 	claude:bypass:manager) MODEARGS='--permission-mode bypassPermissions' ;;
 	codex:bypass:manager) MODEARGS='--ask-for-approval=never --sandbox=danger-full-access' ;;
 	agy:bypass:manager) MODEARGS='--mode=accept-edits --dangerously-skip-permissions' ;;
-	*:bypass:*) die "refused: --mode bypass is only for agent-manager (docs/agent-manager.md)" 2 ;;
+	*:bypass:*) die "refused: --mode bypass is only for agentd (docs/agentd.md)" 2 ;;
 	*) die "unknown --mode '$MODE' for $HARNESS (see agent-start --help)" 2 ;;
 	esac
 }
 
-# Whether agent-manager called this run: its marker variable, and the parent process is the deployed agent-manager
+# Whether agentd called this run: its marker variable, and the parent process is the deployed agentd
 # script itself. A guardrail against a plain agent passing --mode bypass by accident or on a relayed instruction, not a
-# security boundary: the same user can set the variable and run the script through a copy of agent-manager.
-MANAGER=$HOME/.local/bin/agent-manager
+# security boundary: the same user can set the variable and run the script through a copy of agentd.
+MANAGER=$HOME/.local/bin/agentd
 manager_caller() {
 	local args
-	[ "${AGENT_START_CALLER:-}" = agent-manager ] || return 1
+	[ "${AGENT_START_CALLER:-}" = agentd ] || return 1
 	args=$(ps -o args= -p "$PPID" 2>/dev/null) || return 1
 	args=${args#"${args%%[! ]*}"}
 	case $args in "/bin/bash $MANAGER start "* | "bash $MANAGER start "*) return 0 ;; esac
@@ -520,12 +520,12 @@ auto_group() {
 
 # Why --chrome is refused for this request, or nothing. Claude in Chrome acts in the owner's real accounts, so only:
 # the personal Claude account the extension is signed in to, auto mode (which stops for sends, payments, terms and
-# signatures; never dontAsk or a bypass), not from agent-manager, on data of the agents profile's own group, and where
+# signatures; never dontAsk or a bypass), not from agentd, on data of the agents profile's own group, and where
 # chrome-agents --policy allows it. Checked in run and again in _launch from the recorded state.
 chrome_refusal() { # pair group mode via
 	if [ "$1" != claude/personal ]; then echo "--chrome needs --pair claude/personal"
 	elif [ "$3" != auto ]; then echo "--chrome runs only in --mode auto"
-	elif [ -n "$4" ]; then echo "--chrome is not for agent-manager sessions"
+	elif [ -n "$4" ]; then echo "--chrome is not for agentd sessions"
 	elif [ "$2" != "$CHROME_CONTEXT" ]; then echo "--chrome needs --group $CHROME_CONTEXT (the agents Chrome profile's)"
 	elif [ "$CHROME_ASK_FIRST" != 0 ]; then echo "--chrome here needs the owner's go-ahead (chrome-agents --policy)"
 	fi
@@ -1091,7 +1091,7 @@ check_where() {
 		resolve_base "$top" "$1" "$3"
 		return 0
 	fi
-	[ "$VIA" != manager ] || die "refused: agent-manager sessions need a git repository with origin/HEAD, origin/main or origin/master (got $1)"
+	[ "$VIA" != manager ] || die "refused: agentd sessions need a git repository with origin/HEAD, origin/main or origin/master (got $1)"
 	real=$(cd -P "$1" && pwd) || die "refused: cannot enter $1"
 	project=$(git -C "$real" rev-parse --show-toplevel 2>/dev/null) || project=$real
 	[ "$(trust_state "$real")" = untrusted ] || return 0
@@ -1166,10 +1166,10 @@ run() {
 	case $via in '') ;; swarm | fleet) VIA=swarm ;; *) die "refused: --via takes only swarm" 2 ;; esac # fleet: the old name
 	[ -z "$VIA" ] || [ "$MODE" != bypass ] || die "refused: --via swarm cannot be combined with --mode bypass" 2
 	if [ "$MODE" = bypass ]; then
-		manager_caller || die "refused: --mode bypass is only for agent-manager (docs/agent-manager.md)" 2
+		manager_caller || die "refused: --mode bypass is only for agentd (docs/agentd.md)" 2
 		VIA=manager
 		# the manager path always works in a fresh worktree
-		[ -n "$wt" ] && [ -z "$here" ] || die "refused: agent-manager sessions always get a new worktree" 2
+		[ -n "$wt" ] && [ -z "$here" ] || die "refused: agentd sessions always get a new worktree" 2
 	fi
 	case $name in *[!A-Za-z0-9_-]* | '') die "--name may hold only letters, digits, _ and - (a readable name with spaces goes in --title)" 2 ;; esac
 	[ ${#name} -le 40 ] || die "--name is longer than 40 characters" 2
@@ -1208,7 +1208,7 @@ EOF2
 	[ -z "$chrome" ] || [ -z "$GUESSED" ] ||
 		die "refused: --chrome needs a group delegate confirms, and only the machine's profile says personal: run it from a repo of yours, or without --chrome" 2
 	if [ -n "$chrome" ]; then
-		# after --group auto is resolved; VIA (bypass) or AGENT_START_CALLER (any run agent-manager starts) mark the
+		# after --group auto is resolved; VIA (bypass) or AGENT_START_CALLER (any run agentd starts) mark the
 		# manager path
 		[ "$VIA" != manager ] || mgr=manager # a swarm session is not the manager's
 		n=$(chrome_refusal "$pair" "$group" "$MODE" "${mgr:-${AGENT_START_CALLER:-}}")
@@ -1312,7 +1312,7 @@ EOF4
 			die "refused: $TRUST_WHY"
 		}
 	else
-		[ "$VIA" != manager ] || die "refused: agent-manager sessions need a git repository with origin/HEAD, origin/main or origin/master (got $dir)"
+		[ "$VIA" != manager ] || die "refused: agentd sessions need a git repository with origin/HEAD, origin/main or origin/master (got $dir)"
 		top=''
 		local real project repo=''
 		real=$(cd -P "$dir" && pwd) || die "refused: cannot enter $dir"

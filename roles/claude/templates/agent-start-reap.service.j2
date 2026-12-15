@@ -1,6 +1,6 @@
 # {{ ansible_managed }}
 # Stops agent-start sessions that ended or whose pane is dead, never a finished one that may wait for the owner's
-# confirmation (docs/agent-start.md, docs/agent-manager.md).
+# confirmation (docs/agent-start.md, docs/agentd.md).
 # Run now: systemctl --user start agent-start-reap
 [Unit]
 Description=Reap ended agent-start sessions

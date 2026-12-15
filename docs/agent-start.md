@@ -63,7 +63,7 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
 - **Mode:** an explicit flag, default `auto`: Claude `--permission-mode auto`; Codex `--approve-for-me` (its reviewer
   answers approval requests, in the `workspace-write` sandbox, which has no network by default), or `read-only`
   (`--sandbox read-only --ask-for-approval never`); agy `--mode=auto`. `--mode bypass` (the owner's launcher flags)
-  is accepted only from [agent-manager](agent-manager.md), the machine manager's wrapper; every other caller is refused,
+  is accepted only from [agentd](agentd.md), the machine manager's wrapper; every other caller is refused,
   and `bypassPermissions`, `danger-full-access` and `--dangerously-skip-permissions` are unknown modes.
 - **Directory:** in a git repository, a new worktree at a random path under `~/.local/state/agent-start/worktrees/`,
   detached at `origin/HEAD` (else `origin/main` or `origin/master`; fetch first if it may be stale), or at the current `HEAD` with
@@ -124,7 +124,7 @@ agent-start list | status S | attach S | stop S | reap [--older-than 12h | --end
   `--pair claude/personal` (the extension is signed in to the personal Claude account; never personal2), `--mode auto` (which stops for
   sends, payments, terms and signatures; never `dontAsk` or a bypass), `--group`
   equal to the profile's context (`agents_chrome_context`: `--group work` on a work machine;
-  `--group auto` counts as what `delegate group` resolves it to), and not from agent-manager (`AGENT_START_CALLER`
+  `--group auto` counts as what `delegate group` resolves it to), and not from agentd (`AGENT_START_CALLER`
   set, or a manager session's recorded `via=manager`; a `--via swarm` session is not the manager). Refused where
   `chrome-agents --policy` says to ask first (`agents_chrome_ask_first`, true on personal machines by default). `run` and
   the session's launch both check this, except the caller variable, which only `run` sees. Every other Claude session,
@@ -153,7 +153,7 @@ worktree (not at all under `--dry-run`) and looks at the sessions again once it 
 still starting. `reap` stops sessions that ended (the harness exited) or whose pane is dead, ones that wrote a result and then idled 10
 minutes, and ones idle longer than `--older-than` (default 12 h); `--ended-only` stops only the first two kinds, so
 a finished session waiting for the owner's confirmation stays. Neither a result file nor an `exited` file ends a live
-session. With the machine manager on, a daily timer runs `reap --ended-only` ([agent-manager](agent-manager.md));
+session. With the machine manager on, a daily timer runs `reap --ended-only` ([agentd](agentd.md));
 otherwise nothing runs it on a timer. A tmux server that cannot be reached is an error, never "ended". `reap` in every
 form (`--dry-run`, `--ended-only`, `--older-than`, and the manager's passthrough) skips a session that is the swarm's
 ([below](#sessions-the-swarm-owns)); `reap --dry-run` says `skip S (via=swarm)` for each, and `list` marks its pair

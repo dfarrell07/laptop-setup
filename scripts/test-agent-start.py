@@ -517,12 +517,12 @@ class AgentStartRefusals(AgentStartBase):
         for pair, mode in (('claude/personal', 'bypassPermissions'), ('codex/personal', 'danger-full-access'),
                            ('agy/personal', 'dangerously-skip-permissions'), ('claude/personal', 'yolo')):
             self.refused(self.start(*self.run_args(pair, extra=['--mode', mode])), f"unknown --mode '{mode}'")
-        # bypass is the manager's alone (scripts/test-agent-manager.py): a caller that is not agent-manager is refused,
+        # bypass is the manager's alone (scripts/test-agentd.py): a caller that is not agentd is refused,
         # with or without the manager's marker variable
         for pair in ('claude/personal', 'codex/personal', 'agy/personal'):
-            self.refused(self.start(*self.run_args(pair, extra=['--mode', 'bypass'])), 'only for agent-manager')
-            self.refused(self.start(*self.run_args(pair, extra=['--mode', 'bypass']), AGENT_START_CALLER='agent-manager'),
-                         'only for agent-manager')
+            self.refused(self.start(*self.run_args(pair, extra=['--mode', 'bypass'])), 'only for agentd')
+            self.refused(self.start(*self.run_args(pair, extra=['--mode', 'bypass']), AGENT_START_CALLER='agentd'),
+                         'only for agentd')
         self.refused(self.start(*self.run_args(extra=['--allow-bypass'])), "unknown option '--allow-bypass'")
         self.prompt.write_text('x' * 100001)
         self.refused(self.start(*self.run_args()), 'pass paths to read, not content')
@@ -556,14 +556,14 @@ class AgentStartRefusals(AgentStartBase):
         for mode in ('dontAsk', 'default', 'acceptEdits', 'plan', 'bypassPermissions'):
             self.refused(self.start(*self.run_args(extra=['--mode', mode, '--chrome'])),
                          'refused: --chrome runs only in --mode auto')
-        # bypass outside agent-manager stops earlier; through it, test_the_managers_bypass_never_gets_chrome
+        # bypass outside agentd stops earlier; through it, test_the_managers_bypass_never_gets_chrome
         self.refused(self.start(*self.run_args(extra=['--mode', 'bypass', '--chrome'])),
-                     'refused: --mode bypass is only for agent-manager')
+                     'refused: --mode bypass is only for agentd')
         # the agents profile on this (work) machine is a work profile
         self.refused(self.start(*self.run_args(group='personal', extra=['--chrome'])),
                      "refused: --chrome needs --group work (the agents Chrome profile's)")
-        self.refused(self.start(*self.run_args(extra=['--chrome']), AGENT_START_CALLER='agent-manager'),
-                     'refused: --chrome is not for agent-manager sessions')
+        self.refused(self.start(*self.run_args(extra=['--chrome']), AGENT_START_CALLER='agentd'),
+                     'refused: --chrome is not for agentd sessions')
 
     def test_a_profile_only_personal_from_auto_is_not_exported(self):
         # exported, a guess would read as confirmed to the session's own delegate, which would then offer personal2
@@ -697,19 +697,19 @@ class AgentStartRefusals(AgentStartBase):
         self.assertEqual(env['AGENT_DATA_GROUP'], 'work')
 
     def test_the_managers_bypass_never_gets_chrome(self):
-        manager = self.home / '.local/bin/agent-manager'
+        manager = self.home / '.local/bin/agentd'
         run = shlex.join(['/bin/bash', str(self.out / 'agent-start'),
                           *self.run_args(dir=self.repo(), extra=['--mode', 'bypass', '--chrome'])])
-        # exec -a makes the parent look like agent-manager start, as scripts/test-agent-manager.py does
+        # exec -a makes the parent look like agentd start, as scripts/test-agentd.py does
         result = subprocess.run(['bash', '-c', f'exec -a {shlex.quote(f"/bin/bash {manager} start")} bash -c '
-                                 + shlex.quote(run + '; true')], env=self.env(AGENT_START_CALLER='agent-manager'),
+                                 + shlex.quote(run + '; true')], env=self.env(AGENT_START_CALLER='agentd'),
                                 capture_output=True, text=True, cwd=self.work, timeout=60)
         self.assertIn('refused: --chrome runs only in --mode auto', result.stderr)
         self.assertFalse((self.home / 'calls').exists())
         # the same request without --chrome is the manager's bypass session (the faked parent passes)
         result = subprocess.run(['bash', '-c', f'exec -a {shlex.quote(f"/bin/bash {manager} start")} bash -c '
                                  + shlex.quote(run.replace(' --chrome', '') + '; true')],
-                                env=self.env(AGENT_START_CALLER='agent-manager'),
+                                env=self.env(AGENT_START_CALLER='agentd'),
                                 capture_output=True, text=True, cwd=self.work, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         argv = self.call('claude')[0]
@@ -721,7 +721,7 @@ class AgentStartRefusals(AgentStartBase):
         cases = [({'chrome': '1'}, 'agent-start-ask', "--chrome here needs the owner's go-ahead"),
                  ({'chrome': '1', 'mode': 'dontAsk'}, 'agent-start', '--chrome runs only in --mode auto'),
                  ({'chrome': '1', 'group': 'personal'}, 'agent-start', '--chrome needs --group work'),
-                 ({'chrome': '1', 'via': 'manager'}, 'agent-start', '--chrome is not for agent-manager sessions'),
+                 ({'chrome': '1', 'via': 'manager'}, 'agent-start', '--chrome is not for agentd sessions'),
                  ({'chrome': 'yes'}, 'agent-start', 'chrome=yes in')]
         for changes, script, text in cases:
             with self.subTest(changes=changes):
@@ -1355,7 +1355,7 @@ class AgentStartStartPaths(AgentStartBase):
                             meta.replace('mode=auto', 'mode=bypass') + 'via=manager\n'):
             (forged / 'meta').write_text(forged_meta)
             (forged / 'meta.sum').write_text(self.digest(forged))
-            self.assertIn('--mode bypass is only for agent-manager', launch(forged).stderr)
+            self.assertIn('--mode bypass is only for agentd', launch(forged).stderr)
             (forged / 'error').unlink()
         (forged / 'meta').write_text(meta)
         (forged / 'meta.sum').write_text(self.digest(forged))
@@ -1714,7 +1714,7 @@ class AgentStartListStopReap(AgentStartBase):
         result = self.start(*self.run_args('codex/personal', name='t2'))
         self.assertNotIn('--report-to', result.stderr)
         self.start('stop', 'codex-personal-my_proj-t2')
-        # agent-manager always passes --report-to, empty when it has no one to message: nothing is dropped then
+        # agentd always passes --report-to, empty when it has no one to message: nothing is dropped then
         result = self.start(*self.run_args('codex/personal', name='t5', extra=['--report-to', '']))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn('--report-to', result.stderr)
@@ -2230,7 +2230,7 @@ class AgentStartSwarm(AgentStartBase):
         dangling.symlink_to(self.work / 'nowhere.md')
         base = self.run_args()
         with_prompt = lambda path: [*base[:-3], '--prompt-file', str(path)]  # noqa: E731
-        manager = {'AGENT_START_CALLER': 'agent-manager'}
+        manager = {'AGENT_START_CALLER': 'agentd'}
         cases = [
             ('personal2 on a guessed group', self.run_args('claude/personal2', 'auto'), {}),
             ('personal2 on work data', self.run_args('claude/personal2', 'work'), {}),
@@ -2282,11 +2282,11 @@ class AgentStartSwarm(AgentStartBase):
         self.assertFalse((self.home / 'calls').exists())
 
     def as_manager(self, *args, **env):
-        """Run agent-start with a parent that looks like `agent-manager start`, as test_the_managers_bypass_never_gets_chrome."""
-        manager = self.home / '.local/bin/agent-manager'
+        """Run agent-start with a parent that looks like `agentd start`, as test_the_managers_bypass_never_gets_chrome."""
+        manager = self.home / '.local/bin/agentd'
         cmd = shlex.join(['/bin/bash', str(self.out / 'agent-start'), *args]) + '; rc=$?; exit $rc'
         return subprocess.run(['bash', '-c', f'exec -a {shlex.quote(f"/bin/bash {manager} start")} bash -c ' + shlex.quote(cmd)],
-                              env=self.env(AGENT_START_CALLER='agent-manager', **env), capture_output=True, text=True,
+                              env=self.env(AGENT_START_CALLER='agentd', **env), capture_output=True, text=True,
                               cwd=self.work, timeout=60)
 
     def same_answer(self, what, args, **env):
@@ -2327,7 +2327,7 @@ class AgentStartSwarm(AgentStartBase):
         self.assertFalse(self.state().exists())
         ran = self.as_manager(*self.run_args(extra=['--mode', 'bypass']))
         checked = self.as_manager('check', *self.run_args(extra=['--mode', 'bypass'])[1:])
-        self.assertIn('agent-manager sessions need a git repository', ran.stderr)
+        self.assertIn('agentd sessions need a git repository', ran.stderr)
         self.assertEqual((checked.returncode, checked.stderr, checked.stdout), (ran.returncode, ran.stderr, ran.stdout))
         self.assertEqual(ran.returncode, 1)
         shutil.rmtree(self.state(), ignore_errors=True)
@@ -2505,7 +2505,7 @@ class AgentStartSwarm(AgentStartBase):
                      '--via swarm cannot be combined with --mode bypass')
         # the manager's marker does not lift that
         self.refused(self.start(*self.run_args(extra=['--via', 'swarm', '--mode', 'bypass']),
-                                AGENT_START_CALLER='agent-manager'), '--via swarm cannot be combined with --mode bypass')
+                                AGENT_START_CALLER='agentd'), '--via swarm cannot be combined with --mode bypass')
 
     def test_via_fleet_is_the_old_name_of_via_swarm(self):
         self.refused(self.start(*self.run_args(extra=['--via', 'fleet', '--mode', 'bypass'])),
@@ -2530,7 +2530,7 @@ class AgentStartSwarm(AgentStartBase):
         self.assertIn('refused: via=other', result.stderr)
         result = self.start('_launch', str(self.forge(S, mode='bypass')))
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('--mode bypass is only for agent-manager', result.stderr)
+        self.assertIn('--mode bypass is only for agentd', result.stderr)
         self.assertEqual((sdir / 'meta.sum').read_text(), self.digest(sdir))
 
     def test_a_swarm_session_gets_chrome_by_the_ordinary_rules_and_the_manager_still_does_not(self):
@@ -2542,7 +2542,7 @@ class AgentStartSwarm(AgentStartBase):
         self.assertIn('--chrome needs --pair claude/personal', result.stderr)
         # at launch the recorded chrome is checked by the recorded via: fine for swarm, refused for the manager's
         result = self.start('_launch', str(self.forge(S, chrome='1')))
-        self.assertNotIn('is not for agent-manager', result.stderr)
+        self.assertNotIn('is not for agentd', result.stderr)
         self.assertNotIn('refused at launch', result.stderr)
         src = self.repo()  # the manager's sessions have a worktree, so the forged one needs one too
         self.started(dir=src, name='w1', extra=['--via', 'swarm'])

@@ -1,26 +1,26 @@
-{# The manager's permissions (docs/agent-manager.md). It runs with --permission-mode dontAsk on its command line, so
+{# The manager's permissions (docs/agentd.md). It runs with --permission-mode dontAsk on its command line, so
    anything not allowed here is denied without a prompt; the deny list repeats the dangerous cases explicitly. No
    defaultMode: the mode is the pane command's flag only. Absolute paths take Claude's // prefix. #}
-{% set _dir = '/' ~ agent_manager_dir %}
+{% set _dir = '/' ~ agentd_dir %}
 {% set _deny_paths = ['~/.claude*/**', '~/.codex*/**', '~/.gemini*/**', '~/.ssh/**', '~/.gnupg/**', '~/.config/gh/**',
                       '~/.config/claude/**', '~/.config/claude-code-vertex/**', '~/.config/gcloud/**', '~/.aws/**',
                       '~/.netrc', '~/.local/share/keyrings/**', '~/.config/google-chrome/**', '~/.config/chromium/**',
                       '~/Library/Application Support/Google/Chrome/**', '~/Library/Keychains/**',
-                      '~/.local/state/agent-start/**', '~/.local/state/agent-manager/**'] %}
+                      '~/.local/state/agent-start/**', '~/.local/state/agentd/**'] %}
 {
   "permissions": {
     "allow": [
-      "Bash(agent-manager --help)",
-      "Bash(agent-manager help)",
+      "Bash(agentd --help)",
+      "Bash(agentd help)",
       "Bash(delegate --help)",
-      "Bash(agent-manager start:*)",
-      "Bash(agent-manager list:*)",
-      "Bash(agent-manager status:*)",
-      "Bash(agent-manager stop:*)",
-      "Bash(agent-manager reap:*)",
+      "Bash(agentd start:*)",
+      "Bash(agentd list:*)",
+      "Bash(agentd status:*)",
+      "Bash(agentd stop:*)",
+      "Bash(agentd reap:*)",
       "Bash(agentd-recover:*)",
-      "Bash(agent-manager repos:*)",
-      "Bash(agent-manager session-state:*)",
+      "Bash(agentd repos:*)",
+      "Bash(agentd session-state:*)",
       "Bash(delegate budget:*)",
       "Bash(delegate where:*)",
       "Bash(delegate models:*)",
@@ -32,7 +32,7 @@
     ],
     "deny": [
       "Bash(delegate run:*)",
-      "Bash(agent-manager upkeep:*)",
+      "Bash(agentd upkeep:*)",
       "Bash(git:*)",
       "mcp__*",
       "WebFetch",

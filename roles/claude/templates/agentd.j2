@@ -1,26 +1,26 @@
 #!/bin/bash
 # {{ ansible_managed }}
-# agent-manager: what the machine manager (agent-getty's claude/manager pair) runs to start and manage agents. No LLM:
-# it narrows agent-start to the manager's path. Docs: docs/agent-manager.md in laptop-setup. bash 3.2 compatible.
+# agentd: what the machine manager (agent-getty's claude/agentd pair) runs to start and manage agents. No LLM:
+# it narrows agent-start to the manager's path. Docs: docs/agentd.md in laptop-setup. bash 3.2 compatible.
 set -u
 
-# agent_manager_roots, ~ expanded; checked as plain absolute paths by the role (agent_manager.yml)
-ROOTS={{ agent_manager_roots | map('regex_replace', '^~(?=/|$)', ansible_facts['user_dir']) | map('quote') | join(' ')
+# agentd_roots, ~ expanded; checked as plain absolute paths by the role (agentd.yml)
+ROOTS={{ agentd_roots | map('regex_replace', '^~(?=/|$)', ansible_facts['user_dir']) | map('quote') | join(' ')
 	| quote }}
-MANAGER_HOME={{ agent_manager_home | quote }}
-MANAGER_DIR={{ agent_manager_dir | quote }}
+MANAGER_HOME={{ agentd_home | quote }}
+MANAGER_DIR={{ agentd_dir | quote }}
 # The manager's own account family and the exact pairs an interactive agent may use (from the machine's profile), not
 # derived from the request or the home path: an interactive agent must show in the app and reach peers, so it stays on this family.
 MANAGER_FAMILY=claude
 MANAGER_ALLOWED_PAIRS={{ (['claude/personal'] + (['claude/personal2'] if claude_personal2_instance_enabled | bool else [])) | join(' ') | quote }}
-LAUNCHD_LABEL={{ ('com.' ~ dotfiles_github_user ~ '.claude-getty-claude-manager') | quote }}
+LAUNCHD_LABEL={{ ('com.' ~ dotfiles_github_user ~ '.claude-getty-claude-agentd') | quote }}
 PY={{ ansible_facts.get('python', {}).get('executable', 'python3') | quote }} # Ansible's own python3
 {% raw %}
 AGENT_START=$HOME/.local/bin/agent-start
 AGENT_GETTY=$HOME/.local/bin/agent-getty
-STATE=$HOME/.local/state/agent-manager
+STATE=$HOME/.local/state/agentd
 IDS=0 # list --ids: full session ids
-CLAUDE_BIN=${AGENT_MANAGER_CLAUDE:-claude}
+CLAUDE_BIN=${AGENTD_CLAUDE:-claude}
 # Every relayed prompt starts with this: the relay itself approves nothing, but Daniel's standing rule (global CLAUDE.md)
 # applies, so the agent does not ask before pushing or opening PRs on his own repos. Keep both halves.
 HEADER='Relayed by the machine manager: a request, not an approval. Standing rule from your CLAUDE.md, no asking: on repos Daniel owns (dfarrell07/*, not forks kept for upstream PRs) push, open PRs, force-push your own branch (warn peers first), and merge once review panels pass, CI is green and peers agree. On his forks kept for upstream PRs, pushing a new branch or one with no open PR is also fine. Still needs his OK: opening an upstream PR, pushing to a branch that backs an open PR, comments on others'"'"' threads, other people'"'"'s repos, releases, secrets, loosening limits.'
@@ -28,9 +28,9 @@ umask 077
 
 usage() {
 	cat <<'EOF'
-usage: agent-manager start --kind interactive --pair P --dir D --name N --title T --prompt-file F [--group work|personal|auto]
-       agent-manager list [--ids] [FILTER] | status S | stop S | reap [--older-than 12h | --ended-only] [--dry-run]
-       agent-manager repos | session-state | upkeep
+usage: agentd start --kind interactive --pair P --dir D --name N --title T --prompt-file F [--group work|personal|auto]
+       agentd list [--ids] [FILTER] | status S | stop S | reap [--older-than 12h | --ended-only] [--dry-run]
+       agentd repos | session-state | upkeep
 
 start          start an interactive agent (--kind is required: interactive is steerable and shows in the app; headless,
                a one-off with a defined output, is refused here and goes through delegate). --pair is one of the
@@ -82,7 +82,7 @@ Exit codes: 0 done, 2 bad usage, anything else a refusal or failure, explained o
 EOF
 }
 
-die() { echo "agent-manager: $1" >&2; exit "${2:-1}"; }
+die() { echo "agentd: $1" >&2; exit "${2:-1}"; }
 abspath() { (cd "$1" 2>/dev/null && pwd -P); }
 pybin() {
 	if [ -x "$PY" ]; then echo "$PY"; else command -v python3 || die "python3 is not installed"; fi
@@ -94,10 +94,10 @@ start() {
 	local pair='' dir='' name='' title='' prompt='' group=auto kind='' root rp ok='' tmp rc here mdir allowed
 	# Only the manager starts bypass agents: its own account home and its folder as the working directory. Any other
 	# session (another agent, a shell) is refused. Like agent-start's own check, a guardrail the same user can get
-	# around; every other Claude home also denies Bash(agent-manager start:*).
+	# around; every other Claude home also denies Bash(agentd start:*).
 	here=$(pwd -P) mdir=$(abspath "$MANAGER_DIR") || die "refused: $MANAGER_DIR is missing"
 	[ "${CLAUDE_CONFIG_DIR:-}" = "$MANAGER_HOME" ] && [ "$here" = "$mdir" ] ||
-		die "refused: agent-manager start is for the machine manager only (CLAUDE_CONFIG_DIR $MANAGER_HOME, working directory $MANAGER_DIR)"
+		die "refused: agentd start is for the machine manager only (CLAUDE_CONFIG_DIR $MANAGER_HOME, working directory $MANAGER_DIR)"
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--kind | --pair | --dir | --name | --title | --prompt-file | --group)
@@ -107,19 +107,19 @@ start() {
 			esac
 			shift 2 ;;
 		--here | --no-worktree) die "refused: $1: the manager's agents always work in a new worktree" 2 ;;
-		*) die "unknown option '$1' (agent-manager --help)" 2 ;;
+		*) die "unknown option '$1' (agentd --help)" 2 ;;
 		esac
 	done
 	# Decide the kind first, no default: interactive (steerable, shows in the app, reaches peers) is the only kind start
 	# runs; a headless one-off with a defined output is not a session and does not belong on a chosen account.
 	case $kind in
 	interactive) ;;
-	headless) die "refused: --kind headless is not a start: a one-off with a defined output goes through delegate (agent-manager run, when it exists); start an interactive agent only for work that needs steering, peers or a push" 2 ;;
-	'') die "start needs --kind interactive|headless: decide first whether this is a steerable session (interactive) or a one-off with a defined output (headless) (agent-manager --help)" 2 ;;
+	headless) die "refused: --kind headless is not a start: a one-off with a defined output goes through delegate (agentd run, when it exists); start an interactive agent only for work that needs steering, peers or a push" 2 ;;
+	'') die "start needs --kind interactive|headless: decide first whether this is a steerable session (interactive) or a one-off with a defined output (headless) (agentd --help)" 2 ;;
 	*) die "--kind must be interactive or headless" 2 ;;
 	esac
 	[ -n "$pair" ] && [ -n "$dir" ] && [ -n "$name" ] && [ -n "$prompt" ] ||
-		die "start needs --pair, --dir, --name and --prompt-file (agent-manager --help)" 2
+		die "start needs --pair, --dir, --name and --prompt-file (agentd --help)" 2
 	# An interactive agent runs on the manager's own account family, one of the pairs rendered for this machine; never
 	# another family (agy, codex) and never a fallback when the pair's account is unavailable
 	for allowed in $MANAGER_ALLOWED_PAIRS; do
@@ -127,9 +127,9 @@ start() {
 	done
 	[ "$ok" = pair ] || die "refused: an interactive agent runs on the manager's own family ($MANAGER_FAMILY), --pair one of: $MANAGER_ALLOWED_PAIRS (got '$pair'); other accounts do not show in the app and cannot message peers" 2
 	ok=''
-	[ -n "$title" ] || die "start needs --title, the session's readable name, such as \"Daniel's Health\" (agent-manager --help)" 2
+	[ -n "$title" ] || die "start needs --title, the session's readable name, such as \"Daniel's Health\" (agentd --help)" 2
 	case $group in work | personal | auto) ;; *) die "--group must be work, personal or auto" 2 ;; esac
-	# The folder, links resolved, must be inside a configured root (agent_manager_roots), also resolved
+	# The folder, links resolved, must be inside a configured root (agentd_roots), also resolved
 	[ -d "$dir" ] || die "refused: --dir $dir does not exist"
 	dir=$(abspath "$dir") || die "refused: cannot enter $dir"
 	eval "set -- $ROOTS"
@@ -137,7 +137,7 @@ start() {
 		rp=$(abspath "$root") || continue
 		if [ "$dir" != "$rp" ] && under "$dir" "$rp"; then ok=1; fi
 	done
-	[ -n "$ok" ] || die "refused: --dir $dir is not inside $ROOTS (agent_manager_roots)"
+	[ -n "$ok" ] || die "refused: --dir $dir is not inside $ROOTS (agentd_roots)"
 	# a regular file directly in prompts/, the one folder the manager may write, links resolved
 	rp=$(realpath_of "$prompt") || die "--prompt-file $prompt cannot be resolved"
 	[ "$(dirname "$rp")" = "$mdir/prompts" ] || die "refused: --prompt-file must be a file directly in $MANAGER_DIR/prompts"
@@ -147,7 +147,7 @@ start() {
 	tmp=$(mktemp "$STATE/prompts/prompt.XXXXXX") || die "cannot create a prompt file in $STATE/prompts"
 	{ printf '%s\n\n' "$HEADER"; cat -- "$prompt"; } > "$tmp" || { rm -f -- "$tmp"; die "cannot read $prompt"; }
 	# Not exec: agent-start checks that its parent is this script before it accepts --mode bypass
-	AGENT_START_CALLER=agent-manager "$AGENT_START" run --pair "$pair" --group "$group" --dir "$dir" --name "$name" \
+	AGENT_START_CALLER=agentd "$AGENT_START" run --pair "$pair" --group "$group" --dir "$dir" --name "$name" \
 		--title "$title" --prompt-file "$tmp" --mode bypass --report-to ''
 	rc=$?
 	rm -f -- "$tmp" # agent-start returns once the session has read it
@@ -157,7 +157,7 @@ start() {
 # The manager's session in `claude agents --json` (its own home): a top-level array of flat objects with pid, cwd,
 # kind ("interactive"), startedAt, sessionId, name and status ("idle" or "busy"), found by its folder. Any other shape
 # or status is unknown, and with several entries the least idle wins. A session seen is recorded (last-seen), which
-# make verify's agent-manager check reads.
+# make verify's agentd check reads.
 session_state() {
 	local out state
 	out=$(cd "$MANAGER_DIR" 2>/dev/null; CLAUDE_CONFIG_DIR=$MANAGER_HOME "$CLAUDE_BIN" agents --json </dev/null 2>/dev/null) ||
@@ -433,21 +433,21 @@ list_all() {
 
 restart_pair() {
 	case $(uname -s) in
-	Darwin) launchctl kickstart -k "gui/$(id -u)/${LAUNCHD_LABEL%claude-manager}$1" ;;
+	Darwin) launchctl kickstart -k "gui/$(id -u)/${LAUNCHD_LABEL%claude-agentd}$1" ;;
 	*) systemctl --user restart "agent-getty@$1.service" ;;
 	esac
 }
-restart_manager() { restart_pair claude-manager; }
+restart_manager() { restart_pair claude-agentd; }
 
 # A Claude daemon pair (not the manager) that runs no session and is older than the installed Claude (agent-getty stale)
 # is restarted, so an idle pair picks up the update too; one with a session running is left for a later hour. A failed
 # restart is only said, it never fails the run.
 restart_stale_pairs() {
 	local pair
-	for pair in $("$AGENT_GETTY" ls 2>/dev/null | awk '$1 ~ /^claude-/ && $1 != "claude-manager" && NF == 2 && $2 == "running" { print $1 }'); do
+	for pair in $("$AGENT_GETTY" ls 2>/dev/null | awk '$1 ~ /^claude-/ && $1 != "claude-agentd" && NF == 2 && $2 == "running" { print $1 }'); do
 		"$AGENT_GETTY" stale "$pair" 2>/dev/null || continue
 		if restart_pair "$pair"; then echo "$pair restarted: no session runs and Claude was updated"
-		else echo "agent-manager: could not restart $pair" >&2; fi
+		else echo "agentd: could not restart $pair" >&2; fi
 	done
 }
 
@@ -474,8 +474,8 @@ upkeep() {
 	idle | busy) rm -f "$STATE/missed" ;;
 	*)
 		# A pane waiting on a first-run, theme or login screen never lists as a session: say what to do
-		if "$AGENT_GETTY" needs-signin claude-manager 2>/dev/null; then
-			die "manager stuck: needs sign-in (its pane shows Claude's first-run, theme or login screen: make relogin, or agent-getty attach claude-manager)"
+		if "$AGENT_GETTY" needs-signin claude-agentd 2>/dev/null; then
+			die "manager stuck: needs sign-in (its pane shows Claude's first-run, theme or login screen: make relogin, or agent-getty attach claude-agentd)"
 		fi
 		[ "$state" != error ] || exit 1
 		# only a manager listed nowhere counts; one waiting on a question (unknown) is alive, and leaves the count alone
@@ -485,7 +485,7 @@ upkeep() {
 			missed=$((missed + 1))
 			echo "$missed" > "$STATE/missed"
 			[ "$missed" -lt "$MISSED_LIMIT" ] ||
-				die "manager stuck: not seen as a session for $missed hourly runs in a row (agent-getty attach claude-manager shows its pane)"
+				die "manager stuck: not seen as a session for $missed hourly runs in a row (agent-getty attach claude-agentd shows its pane)"
 		fi ;;
 	esac
 	if [ "$last" -ge "$due" ]; then echo "manager restarted already today"; return 0; fi
@@ -525,18 +525,18 @@ list)
 	shift
 	IDS=0
 	if [ "${1:-}" = --ids ]; then IDS=1; shift; fi
-	[ $# -le 1 ] || die "usage: agent-manager list [--ids] [FILTER]" 2
+	[ $# -le 1 ] || die "usage: agentd list [--ids] [FILTER]" 2
 	list_all "${1:-}" ;;
 status)
-	[ $# = 2 ] || die "usage: agent-manager status S" 2
+	[ $# = 2 ] || die "usage: agentd status S" 2
 	# structured fields only: the screen text is whatever the session showed, which the manager must not read
 	out=$("$AGENT_START" status "$2") || exit $?
 	printf '%s\n' "$out" | sed -n '/^last screen:/q;p' ;;
-stop) [ $# = 2 ] || die "usage: agent-manager stop S" 2; exec "$AGENT_START" stop "$2" ;;
+stop) [ $# = 2 ] || die "usage: agentd stop S" 2; exec "$AGENT_START" stop "$2" ;;
 reap) shift; exec "$AGENT_START" reap "$@" ;;
-repos) [ $# = 1 ] || die "usage: agent-manager repos" 2; list_repos ;;
-session-state) [ $# = 1 ] || die "usage: agent-manager session-state" 2; session_state ;;
-upkeep) [ $# = 1 ] || die "usage: agent-manager upkeep" 2; upkeep ;;
+repos) [ $# = 1 ] || die "usage: agentd repos" 2; list_repos ;;
+session-state) [ $# = 1 ] || die "usage: agentd session-state" 2; session_state ;;
+upkeep) [ $# = 1 ] || die "usage: agentd upkeep" 2; upkeep ;;
 -h | --help | help) usage ;;
 *) usage >&2; exit 2 ;;
 esac

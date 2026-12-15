@@ -1,0 +1,187 @@
+---
+# roles/claude/tasks/agentd_migrate.yml — one-release migration from agent-manager to agentd (docs/agentd.md § "Renamed from agent-manager").
+# Idempotent: every task is a no-op once the old names are gone. It runs before agent_getty.yml starts the renamed pair, so the old
+# session is stopped first and the new one continues the same conversation. The home `~/.claude-manager` keeps its name (macOS keys its
+# Keychain login by that path), so the sign-in is untouched.
+
+# Untagged on purpose: a config.yml that still sets an old name would silently fall back to the new default.
+- name: Refuse legacy agent-manager variable names
+  ansible.builtin.assert:
+    that:
+      - agent_manager_home is not defined
+      - agent_manager_dir is not defined
+      - agent_manager_roots is not defined
+      - claude_agent_manager_compact_window is not defined
+    fail_msg: >-
+      agent_manager_home, agent_manager_dir, agent_manager_roots and claude_agent_manager_compact_window were renamed to
+      agentd_home, agentd_dir, agentd_roots and claude_agentd_compact_window: rename them in config.yml.
+
+- name: Refuse the legacy claude/manager pair before anything is moved
+  ansible.builtin.assert:
+    that:
+      - "'claude/manager' not in (agent_getty_pairs | default([]))"
+    fail_msg: >-
+      agent_getty_pairs still lists claude/manager, which was renamed to claude/agentd: change it in config.yml before applying
+      (nothing has been changed on this machine yet).
+
+- name: Set the legacy agent-manager paths
+  ansible.builtin.set_fact:
+    _am_old_state: "{{ ansible_facts['user_dir'] }}/.local/state/agent-manager"
+    _am_old_dir: "{{ ansible_facts['user_dir'] }}/.local/share/agent-manager"
+    _am_old_bin: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-manager"
+    _am_new_state: "{{ ansible_facts['user_dir'] }}/.local/state/agentd"
+    _am_new_dir: "{{ agentd_dir }}"
+    _am_units_dir: "{{ ansible_facts['user_dir'] }}/.config/systemd/user"
+    _am_agents_dir: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents"
+
+- name: Look for legacy agent-manager files
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  loop:
+    - "{{ _am_old_state }}"
+    - "{{ _am_new_state }}"
+    - "{{ _am_old_dir }}"
+    - "{{ _am_new_dir }}"
+    - "{{ _am_old_bin }}"
+    - "{{ _am_units_dir }}/agent-manager-upkeep.timer"
+    - "{{ _am_units_dir }}/agent-manager-upkeep.service"
+    - "{{ _am_agents_dir }}/com.{{ dotfiles_github_user }}.claude-getty-claude-manager.plist"
+    - "{{ _am_agents_dir }}/com.{{ dotfiles_github_user }}.claude-manager-upkeep.plist"
+    - "{{ agentd_home }}/projects/{{ _am_old_dir | regex_replace('[^A-Za-z0-9]', '-') }}"
+    - "{{ agentd_home }}/projects/{{ _am_new_dir | regex_replace('[^A-Za-z0-9]', '-') }}"
+  register: _am_found
+
+- name: Index the legacy file results
+  ansible.builtin.set_fact:
+    _am: "{{ dict(_am_found.results | map(attribute='item') | zip(_am_found.results | map(attribute='stat'))) }}"
+
+- name: Refuse a conflict between the old and the new folders
+  ansible.builtin.assert:
+    that:
+      - not (_am[item.old].exists and not _am[item.old].islnk and _am[item.new].exists)
+    fail_msg: >-
+      Both {{ item.old }} and {{ item.new }} exist: merge or remove one by hand before applying (nothing has been changed yet).
+  loop:
+    - {old: "{{ _am_old_state }}", new: "{{ _am_new_state }}"}
+    - {old: "{{ _am_old_dir }}", new: "{{ _am_new_dir }}"}
+  loop_control:
+    label: "{{ item.old | basename }}"
+
+# Linux: stop the old pair and upkeep before anything moves, so the session is not running on a half-moved folder.
+- name: Stop and remove the legacy agent-manager units (Linux)
+  when:
+    - is_linux
+    - not system_is_container
+  block:
+    - name: Stop the legacy agent-manager units
+      ansible.builtin.command:
+        argv: [systemctl, --user, disable, --now, agent-getty@claude-manager.service, agent-manager-upkeep.timer,
+               agent-manager-upkeep.service]
+      register: _am_units_off
+      changed_when: _am_units_off.rc == 0 and 'Removed' in _am_units_off.stderr
+      failed_when: false  # no user manager, or the units were never there
+
+    - name: Check that the legacy manager session is stopped
+      ansible.builtin.command:
+        argv: [systemctl, --user, is-active, agent-getty@claude-manager.service]
+      register: _am_still_on
+      changed_when: false
+      failed_when: _am_still_on.stdout | trim == 'active'  # inactive, unknown or no user manager all mean it is not running
+
+    - name: Remove the legacy agent-manager unit files
+      ansible.builtin.file:
+        path: "{{ _am_units_dir }}/{{ item }}"
+        state: absent
+      loop: [agent-manager-upkeep.timer, agent-manager-upkeep.service]
+      register: _am_units_gone
+
+    - name: Reload systemd after removing the legacy units  # noqa: no-handler
+      ansible.builtin.systemd:
+        scope: user
+        daemon_reload: true
+      register: _am_reload
+      ignore_errors: true  # no user manager (an SSH run without linger): the next run with one reloads
+      when: _am_units_gone is changed
+
+# macOS: unload and remove the old LaunchAgents (the renamed ones come from main.yml's launchd list).
+- name: Unload and remove the legacy agent-manager LaunchAgents (macOS)
+  when: is_macos
+  block:
+    - name: Look for the legacy jobs loaded in launchd
+      ansible.builtin.command:
+        argv: [launchctl, print, "gui/{{ ansible_facts['user_uid'] }}/{{ item }}"]
+      loop: &am_jobs
+        - "com.{{ dotfiles_github_user }}.claude-getty-claude-manager"
+        - "com.{{ dotfiles_github_user }}.claude-manager-upkeep"
+      register: _am_loaded
+      changed_when: false
+      failed_when: false  # rc 0: loaded; anything else: not loaded
+
+    - name: Unload the legacy agent-manager LaunchAgents
+      ansible.builtin.command:
+        argv: [launchctl, bootout, "gui/{{ ansible_facts['user_uid'] }}/{{ item.item }}"]
+      loop: "{{ _am_loaded.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      register: _am_boot_out
+      changed_when: true
+      when: item.rc == 0
+
+    - name: Check that the legacy jobs are gone
+      ansible.builtin.command:
+        argv: [launchctl, print, "gui/{{ ansible_facts['user_uid'] }}/{{ item }}"]
+      loop: *am_jobs
+      register: _am_boot_check
+      changed_when: false
+      failed_when: _am_boot_check.rc == 0 and _am_loaded.results | selectattr('rc', 'equalto', 0) | list | length > 0  # still loaded after bootout: stop before the plist and the folder go
+
+    - name: Remove the legacy agent-manager plists
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ _am_agents_dir }}/com.{{ dotfiles_github_user }}.claude-getty-claude-manager.plist"
+        - "{{ _am_agents_dir }}/com.{{ dotfiles_github_user }}.claude-manager-upkeep.plist"
+
+# Move, then leave a link at the old path: a session started before the rename still reads
+# ~/.local/state/agent-manager/prompts and runs in ~/.local/share/agent-manager until its next restart.
+- name: Move the legacy agent-manager state and folder, leaving a link at the old name
+  ansible.builtin.command:
+    argv: [sh, -c, 'mv "$1" "$2" && ln -s "$2" "$1"', sh, "{{ item.old }}", "{{ item.new }}"]
+  changed_when: true  # runs only when the old folder is still there
+  loop:
+    - {old: "{{ _am_old_state }}", new: "{{ _am_new_state }}"}
+    - {old: "{{ _am_old_dir }}", new: "{{ _am_new_dir }}"}
+  loop_control:
+    label: "{{ item.old | basename }}"
+  when:
+    - _am[item.old].exists
+    - not _am[item.old].islnk
+    - _am[item.old].isdir
+    - not _am[item.new].exists
+
+# Claude keys a conversation by the folder it ran in: the folder moved, so move its conversation to the new key.
+- name: Move the manager's conversation to the renamed folder's key
+  ansible.builtin.command:
+    argv:
+      - mv
+      - "{{ agentd_home }}/projects/{{ _am_old_dir | regex_replace('[^A-Za-z0-9]', '-') }}"
+      - "{{ agentd_home }}/projects/{{ _am_new_dir | regex_replace('[^A-Za-z0-9]', '-') }}"
+  changed_when: true  # runs only when the old conversation folder is still there
+  when:
+    - _am[agentd_home ~ '/projects/' ~ (_am_old_dir | regex_replace('[^A-Za-z0-9]', '-'))].exists
+    - not _am[agentd_home ~ '/projects/' ~ (_am_new_dir | regex_replace('[^A-Za-z0-9]', '-'))].exists
+
+# One release: sessions and scripts that still call agent-manager reach agentd.
+- name: Leave an agent-manager shim for one release
+  ansible.builtin.copy:
+    dest: "{{ _am_old_bin }}"
+    content: |
+      #!/bin/sh
+      # Renamed to agentd; this shim is removed in the next release.
+      exec "$HOME/.local/bin/agentd" "$@"
+    mode: "0755"
+  when:
+    - "'claude/agentd' in agent_getty_pairs"
+    - _am[_am_old_bin].exists

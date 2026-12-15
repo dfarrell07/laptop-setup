@@ -84,7 +84,7 @@ manager.
   6 hours (a Claude whose screen is no longer read would otherwise restart every 15 minutes); with a session running it is
   only marked, and `ls` says `running (not connected)`. Time the machine spends suspended does not count (a gap far over
   the step starts the clock again). A pane on a sign-in screen is left to the owner. Codex and agy daemons
-  have no screen the same program can read, so they are not checked; the manager's own check is `agent-manager upkeep`.
+  have no screen the same program can read, so they are not checked; the manager's own check is `agentd upkeep`.
 - **Start order.** Before a start (not an adoption) `run` waits up to 120 s (`AGENT_GETTY_NET_WAIT`) for DNS to answer for the
   harness's API host (`getent hosts`, or `dscacheutil` on macOS; no tool, no wait), then starts anyway: at boot, with linger,
   the unit can come up before the network. The lookup runs in the background, so a resolver that hangs does not outlast
@@ -102,8 +102,8 @@ manager.
   stop, also a timed-out or killed one: it lives in a scope outside the unit's cgroup, and the next start would adopt it with
   the old build. launchd has no such hook; the script's own stop trap does it there.
 - Replaces `claude_orchestrator_*` and `claude-orchestrator.service` (default off): the role removes the old unit.
-- `claude/manager` is a pair of its own kind: an interactive Claude session with Remote Control, in its own account
-  home and folder, that starts agents for the owner. It answers no prompts. See [agent-manager](agent-manager.md).
+- `claude/agentd` is a pair of its own kind: an interactive Claude session with Remote Control, in its own account
+  home and folder, that starts agents for the owner. It answers no prompts. See [agentd](agentd.md).
 
 ## Not possible yet
 
