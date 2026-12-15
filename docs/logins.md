@@ -251,15 +251,15 @@ this change only produces the file. Without those consumers, inspect `logins` or
 ([todo-here.md](todo-here.md)), so a login that needs the owner is never a one-off message:
 
 - A `missing` or `expiring` login gets the item `login-<name>` (`--by logins`): `--what` names the login and its state,
-  `--command` is `relogin NAME` (the command `make owner-todo` shows for the login, so the two lists show it once), `--why` is `blocks`, and `--needs`
-  comes from the entry's `needs` text (`browser login` by default; `root password` and `YubiKey touch` when the text names
+  `--command` is `relogin NAME` (the command `make owner-todo` shows for the login, so the two lists show it once),
+  `--why` is `blocks`, and `--needs` comes from the entry's `needs` text (`browser login` by default; `root password` and `YubiKey touch` when the text names
   them; anything else is `in person`). Names that would make an ID over 48 characters are cut and tagged with a hash.
 - A login that is `ok` (or `n/a`, or gone from the catalog) has its `login-*` item cleared first, so a full list has room
   for the new ones; only items `logins` added (`by` is `logins`) are ever cleared or replaced. An `unknown` login adds
   nothing and keeps an item already there: not knowing is not a reason to ask.
 - Running it again changes nothing: an item that already says the same is left alone, so its age stays true. If todo-here
-  refuses a field's text, the item is added again with the generic reason and the login's name in place of its title. Fields come from the catalog, never from a probe's
-  output, and todo-here is run with an argument list, never a shell. No secret goes in a field.
+  refuses a field's text, the item is added again with the generic reason and the login's name in place of its title.
+  Fields come from the catalog, never from a probe's output, and todo-here is run with an argument list, never a shell. No secret goes in a field.
 - Where `todo-here` or its spool is missing (the `agents` chunk creates the spool) it prints one line on stderr, writes
   nothing, and the exit code still reflects the logins.
 
