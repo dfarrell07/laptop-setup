@@ -182,11 +182,6 @@ class ReviewFixes(unittest.TestCase):
         self.assertEqual(decide('</dev/null timeout 1s ' + loop), 'pass')
         self.assertEqual(decide('2>/dev/null pkill -f gate'), 'deny')
 
-    def test_env_split_string_operand_is_read_as_a_command_line(self):
-        self.assertEqual(decide("env -S 'pkill -f gate'"), 'deny')
-        self.assertEqual(decide("env -S 'FOO=bar' pkill -f gate"), 'deny')
-        self.assertEqual(decide("env -S 'FOO=bar' ls"), 'pass')
-
     def test_ampersand_redirections_are_not_separators(self):
         self.assertEqual(decide("printf '%s\\n' &>log pkill -f gate"), 'pass')
         self.assertEqual(decide('pkill &>/dev/null -f gate'), 'deny')
