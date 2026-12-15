@@ -2538,7 +2538,7 @@ unset _auto_apply
 # Browser control by agents (roles/claude/tasks/browser.yml, docs/chrome.md). User scope only, like agent-config-sync:
 # not in containers or under sudo.
 #   browser-cli                 the managed playwright-cli wrapper opens about:blank headless in a session of its own
-#                               (not from the macOS auto-apply job: Chrome's bundle check names gtimeout in App Management)
+#                               (Linux only: on macOS a Chrome started as a child makes App Management blame its parent)
 #   claude-in-chrome-default    no claude.ai home turned Claude in Chrome on for every session
 #   chrome-native-hosts         no native messaging host new since the last apply, and no recorded one changed
 #   chrome-debug-port           no Chromium-family browser listens on a TCP port (remote debugging)
@@ -2568,10 +2568,11 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
       else _bc_status=$_bc_fail _bc_detail="not installed — run: make apply CHUNK=agents NOKEY=1 NOSUDO=1"; fi
     elif [[ "$_bc_bin" != "$HOME/.local/bin/playwright-cli" ]]; then
       _bc_status=WARN _bc_detail="playwright-cli on PATH is $_bc_bin, not the managed wrapper ~/.local/bin/playwright-cli"
-    elif ! $IS_LINUX && [[ "${LAPTOP_AUTO_APPLY_RUNNING:-}" == 1 ]]; then
-      # Chrome checks its own app bundle at launch; started from the launchd job, macOS blames the job's process
-      # (gtimeout) and shows an App Management notice every run. The wrapper is checked above; a terminal opens it.
-      _bc_detail="headless open not run from the auto-apply job (macOS App Management notice): run make verify CHUNK=agents in a terminal"
+    elif ! $IS_LINUX; then
+      # Chrome touches its own app bundle at launch, and macOS charges that to the process that started it (gtimeout
+      # in the auto-apply job, tmux or the terminal otherwise): an App Management notice on every run, from anywhere
+      # (docs/macos-prompts.md). The wrapper is checked above.
+      _bc_detail="headless open not run on macOS: a Chrome started as a child raises an App Management notice (docs/macos-prompts.md)"
     elif [[ -z "$_bc_to" ]]; then
       _bc_status=WARN _bc_detail="timeout not available (install coreutils on macOS) — skipping the headless open"
     else

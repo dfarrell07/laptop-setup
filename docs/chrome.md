@@ -264,7 +264,8 @@ dedicated test or low-value accounts, never the owner's real accounts.
   persistent profiles store cookies with `--password-store=basic` (Linux) or a mock keychain (macOS): effectively
   plaintext. Saved state is plain JSON. Hence test accounts only. The wrapper guards against mistakes and planted
   configuration; any process can still run the private copy directly.
-- `browser-cli` runs a headless open and close of `about:blank` through the wrapper, in a session of its own.
+- `browser-cli` runs a headless open and close of `about:blank` through the wrapper, in a session of its own (Linux; on
+  macOS it checks the wrapper only, since a Chrome started as a child raises an App Management notice: [macos-prompts.md](macos-prompts.md)).
 
 ### Claude in Chrome: the owner's real accounts, by machine
 
