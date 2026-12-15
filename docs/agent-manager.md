@@ -71,7 +71,7 @@ injected instruction can do small.
     was started (by hand, in tmux, from the app or Desktop, by Remote Control): TOOL (`claude`, `codex`, `agy`), ACCOUNT
     (the folder name of the Claude home, `CODEX_HOME` or agy `--gemini_dir`, so `.claude-per2` and `.codex-personal2`
     tell the accounts apart), ID (the first 8 characters of a Claude session's id, which tells two sessions with the same name on different accounts apart; `--ids`: the full id; `-` for Codex and agy), SESSION (the name; `-` for Codex and agy, which have none), STATE, STARTED, AGE, PID, REPO
-    (nearest git folder, else the folder's name) and DIR. FILTER keeps the rows whose tool, account, name, folder or repo
+    (nearest git folder, else the folder's name) and DIR. FILTER keeps the rows whose tool, account, name, folder, repo or shown id
     contains it, ignoring case, in both tables (`agent-manager list health` answers "is a Health agent running?").
     A process in agent-start's own tmux server (a started session, titled or not) is in the first table only and is
     not listed again. Claude knows a titled session by its title, so the manager `SendMessage`s it by the TITLE column;
