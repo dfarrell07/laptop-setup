@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- {{ ansible_managed }} -->
-<!-- Every 15 minutes: make owner-todo COUNT=1 rewrites ~/.cache/laptop-setup/owner-count for the bar's Owner item. Cached checks
-     and the logins job's status file only: a few seconds, no network login check, no root. -->
+<!-- Every 15 minutes: the quick count of owner-todo.py (make owner-todo COUNT=1) rewrites ~/.cache/laptop-setup/owner-count for the bar's
+     Owner item. Cached checks and the logins job's status file only: a few seconds, no network login check, no root. -->
 <plist version="1.0">
 <dict>
   <key>Label</key><string>com.laptop-setup.owner-count</string>
@@ -14,6 +14,7 @@
     <string>-I</string>
     <string>{{ _owner_count_checkout | e }}/scripts/owner-todo.py</string>
     <string>--count</string>
+    <string>--cached-logins-only</string>
   </array>
   <key>WorkingDirectory</key><string>{{ _owner_count_checkout | e }}</string>
   <key>RunAtLoad</key><true/>

@@ -177,7 +177,8 @@ figure includes it. A plain `make owner-todo` runs the checks, but reuses its ow
   systemd user timer on Linux; `roles/dotfiles/tasks/logins_scheduler.yml`) runs the main checkout's `owner-todo.py --count`
   every 15 minutes and at login, so the count never waits for someone to run it. In `--count` and `--fast` the logins come
   from the hourly logins job's status file (`~/.cache/laptop-setup/logins-status.json`) while it is under 2 hours old, so the
-  scheduled count checks no login over the network.
+  scheduled count checks no login over the network; it passes `--cached-logins-only`, so with no fresh file the logins count
+  as could not check instead of being checked live.
   Both bars show it as the first field: `Owner N` in yellow (`Owner ?` when nothing is listed but U checks could not tell),
   dimmed once the time written in the file is 6 hours old, absent at 0 or with no file. The sway bar gets it from `i3status-bar.sh.j2` in the
   desktop role; GNOME has no item for it (no extension is built), so there use `make owner-todo COUNT=1`.

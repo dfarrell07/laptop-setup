@@ -75,8 +75,19 @@
   failed_when: false  # not a git checkout (an unpacked copy): no scheduled count, as before
   check_mode: false  # read-only
 
-- name: Refresh the owner step count every 15 minutes
+- name: Look for the main checkout's virtualenv for the owner count
+  ansible.builtin.stat:
+    path: "{{ _owner_count_common_dir.stdout | trim | regex_replace('/\\.git/?$', '') }}/.venv/bin/python3"
+  register: _owner_count_venv
   when: _owner_count_common_dir.rc == 0
+
+# No venv yet (make bootstrap builds it) or a checkout in a macOS protected folder (a background job reading it would raise a
+# privacy prompt, docs/macos-prompts.md): no scheduled count; make owner-todo and the apply epilogue still write it.
+- name: Refresh the owner step count every 15 minutes
+  when:
+    - _owner_count_common_dir.rc == 0
+    - _owner_count_venv.stat.exists | default(false)
+    - not (is_macos and _owner_count_checkout is match(ansible_facts['user_dir'] | regex_escape ~ '/(Desktop|Documents|Downloads)(/|$)'))
   vars:
     _owner_count_checkout: "{{ _owner_count_common_dir.stdout | trim | regex_replace('/\\.git/?$', '') }}"
   block:

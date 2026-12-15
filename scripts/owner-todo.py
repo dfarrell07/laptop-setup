@@ -11,7 +11,7 @@ Chunks nothing can tell are named apart.
 
   make owner-todo [JSON=1] [FAST=1] [COUNT=1]
   make owner-ack ID=x     (--ack x: record your answer to a step that asks one)
-  scripts/owner-todo.py [--json] [--fast] [--count] [--ack ID] [--state FILE] [--logins FILE] [--todo FILE] [--actions FILE]
+  scripts/owner-todo.py [--json] [--fast] [--count [--cached-logins-only]] [--ack ID] [--state FILE] [--logins FILE] [--todo FILE] [--actions FILE]
   (the files stand in for the live probes and the registries, for tests)
 """
 import argparse
@@ -85,7 +85,8 @@ def cached_logins(path=None, max_age=LOGINS_STATUS_MAX_AGE, now=None):
     scheduled owner-count refresh, --fast) then checks no login over the network itself."""
     path = Path(path) if path else xdg('XDG_CACHE_HOME', '.cache') / 'laptop-setup/logins-status.json'
     try:
-        if (now if now is not None else time.time()) - path.stat().st_mtime > max_age:
+        age = (now if now is not None else time.time()) - path.stat().st_mtime
+        if not -300 <= age <= max_age:  # stale, or from a clock far ahead: never trusted for good
             return None
         data = json.loads(path.read_text())
     except (OSError, ValueError):
@@ -780,6 +781,8 @@ def main(argv=None):
     parser.add_argument('--ack', metavar='ID', help='record your answer to a step that asks a question')
     parser.add_argument('--brief', action='store_true', help='one or two lines for the end of an apply; prints nothing when it cannot tell')
     parser.add_argument('--watch', action='store_true', help='show the list again whenever an apply or an answer changes it (Ctrl-C ends)')
+    parser.add_argument('--cached-logins-only', action='store_true',
+                        help='with --count: never run the logins tool; no fresh status file counts as could not check (the scheduled job)')
     parser.add_argument('--interval', type=float, default=5.0, help=argparse.SUPPRESS)
     parser.add_argument('--rounds', type=int, default=None, help=argparse.SUPPRESS)
     parser.add_argument('--state')
@@ -814,8 +817,13 @@ def main(argv=None):
             actions = load_actions(registries)
             check_names(actions, catalog)
         state = json.loads(Path(args.state).read_text()) if args.state else live_state(fast, 30 if fast else 900)
-        logins = (json.loads(Path(args.logins).read_text()) if args.logins else
-                  (args.count or args.fast) and not args.state and cached_logins() or live_logins(seconds))
+        if args.logins:
+            logins = json.loads(Path(args.logins).read_text())
+        else:
+            logins = (args.count or args.fast) and not args.state and cached_logins() or None
+            if logins is None:
+                logins = ({'logins': [], 'failed': 'no logins status file under 2 h old (the logins job writes it hourly)'}
+                          if args.cached_logins_only else live_logins(seconds))
         queue = (json.loads(Path(args.todo).read_text()) if args.todo else
                  {'items': []} if args.state else live_todo(BRIEF_TODO_SECONDS if args.brief else 10 if args.watch else 30))  # a canned state (tests) has no live queue
         result = build(state, logins, catalog, enabled, rollout, live=not fast, actions=actions, acks=load_acks(ack_path), queue=queue)

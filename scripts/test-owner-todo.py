@@ -1065,6 +1065,7 @@ class EpilogueTests(unittest.TestCase):
             now = status.stat().st_mtime
             self.assertEqual(todo.cached_logins(status, now=now + 60)['logins'][0]['name'], 'gh')
             self.assertIsNone(todo.cached_logins(status, now=now + todo.LOGINS_STATUS_MAX_AGE + 1))
+            self.assertIsNone(todo.cached_logins(status, now=now - 3600))  # written by a clock far ahead
             for body in ('not json', '[1]', '{"logins": 3}', '{}'):
                 status.write_text(body)
                 with self.subTest(body=body):
@@ -1077,7 +1078,8 @@ class EpilogueTests(unittest.TestCase):
             (cache / 'logins-status.json').write_text('{"logins": []}')
             none = write_registry(directory, 'owner_actions: {}\n')
             for flags, cached, live_called in ((['--count'], True, False), (['--fast'], True, False), ([], True, True),
-                                               (['--count'], False, True)):
+                                               (['--brief'], True, True), (['--count'], False, True),
+                                               (['--count', '--cached-logins-only'], False, False)):
                 if not cached:
                     old = time.time() - todo.LOGINS_STATUS_MAX_AGE - 60
                     os.utime(cache / 'logins-status.json', (old, old))
@@ -1088,6 +1090,15 @@ class EpilogueTests(unittest.TestCase):
                         contextlib.redirect_stdout(io.StringIO()):
                     todo.main(flags + ['--actions', str(none)])
                 self.assertEqual(live.called, live_called)
+        with tempfile.TemporaryDirectory() as directory:  # the scheduled job with no fresh file: could not check, not 0 due
+            none = write_registry(directory, 'owner_actions: {}\n')
+            with mock.patch.dict(os.environ, {'XDG_CACHE_HOME': directory}), \
+                    mock.patch.object(todo, 'live_todo', return_value={'items': []}), \
+                    mock.patch.object(todo, 'live_state', return_value={'chunks': []}), \
+                    mock.patch.object(todo, 'live_logins') as live, contextlib.redirect_stdout(io.StringIO()):
+                todo.main(['--count', '--cached-logins-only', '--actions', str(none)])
+            live.assert_not_called()
+            self.assertRegex((Path(directory) / 'laptop-setup/owner-count').read_text(), r'^0 \d+ [1-9]')
 
     def test_an_unchecked_after_dependency_blocks_and_next_names_the_step_that_blocks(self):
         chunk_item = {'kind': 'chunk', 'name': 'sys_usbguard', 'needs': 'root', 'command': 'c', 'why': '', 'note': '', 'after': ['gate']}
