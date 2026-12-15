@@ -1,5 +1,7 @@
 # House and the shared project foundation
 
+<!-- markdownlint-disable MD013 -->
+
 Status: draft 1, 2026-12-15. This page starts in laptop-setup because the `house` repository did not exist yet; it moves to
 `dfarrell07/house` (`docs/foundation.md`) once that repository does, and this file then becomes a pointer.
 
@@ -26,7 +28,9 @@ Lessons this is built from (evidence: health repository, 1332 commits since 2026
   guard "catches accidents, not a determined agent". Design for accidents; do not claim more.
 - **Guards by command-word matching cost the most.** Commit history shows many rounds of guard fixes (brace
   expansion, `make` overrides, redirects; "Guard: ..." commits). The foundation guard stays small: block by tool
-  class and path policy, deny by default for network (a deliberate change from health's open WebFetch, decision 2026-11-04; house lookups get an allowlist), and rely on the agent sandbox rather than parsing shell. Hooks prevent accidents; they are not a sandbox, and health's standing sessions run in bypass mode, so no guard claim here is stronger than "accident prevention".
+  class and path policy, deny by default for network (a deliberate change from health's open WebFetch, decision 2026-11-04; house
+  lookups get an allowlist), and rely on the agent sandbox rather than parsing shell. Hooks prevent accidents; they are not a
+  sandbox, and health's standing sessions run in bypass mode, so no guard claim here is stronger than "accident prevention".
 - **Review rounds found real bugs but also churn.** health's history has "Review round 13" style commits on prose
   skills. Gate: panel on code and policy changes; docs get one editor pass.
 - **Concurrent writers need compare-and-swap, not locks.** health decision 2026-11-15/21: `make save` pushes only
@@ -79,7 +83,8 @@ Options considered:
 So: `dfarrell07/repo-foundation` is a **copier template** whose payload includes the **engine vendored into each repo**
 (`tools/check/`, `.githooks/`, workflows, Makefile core, doc skeletons). Each project owns `policy.toml`,
 `AGENTS.md` project rules, and its own `tools/<project>/`. Drift is visible: `make foundation-status` compares the
-vendored engine's hash with the template commit; `copier update` brings changes as a reviewable diff. The template is our own (`_tasks` run code: never `--trust` another); updates need a clean tree, tagged template
+vendored engine's hash with the template commit; `copier update` brings changes as a reviewable diff. The template is our own
+(`_tasks` run code: never `--trust` another); updates need a clean tree, tagged template
 versions and `--conflict inline`, then the gate; `foundation-status` compares a manifest of file hashes. The engine has
 its own tests, and the template CI instantiates a throwaway project and runs its gate.
 
@@ -90,7 +95,7 @@ house shows which parts are really generic.
 
 ## 3. Repository layout (house)
 
-```
+```text
 house/
   AGENTS.md  CLAUDE.md  README.md  policy.toml  Makefile
   .copier-answers.yml           # template commit
@@ -135,21 +140,28 @@ tracked-file policy (health's `[files] allow/deny`) rejects address-like and cod
 (fields marked `sealed: true` in the schema may not appear in plain files).
 
 **Mechanism: age, no custom crypto.** Same as health and laptop-secrets: `age` with `age-plugin-yubikey`, one
-recipient line per key in a tracked per-bundle `sealed/<bundle>.recipients` file, so keys are added or dropped independently. Sealing needs no
+recipient line per key in a tracked per-bundle `sealed/<bundle>.recipients` file, so keys are added or dropped independently.
+Sealing needs no
 secret; opening needs a YubiKey (PIN and touch).
 
 **Key management and recovery (designed for loss):**
 
 1. Enrolled recipients: Daniel's primary and spare YubiKey, Ewelina's primary and spare (her choice whether she
    holds a key; open question, section 8), plus one **recovery recipient**: a plain age identity generated once on
-   an offline machine, passphrase-encrypted (`age -p -a`) and printed on paper; the passphrase is memorized or kept apart from it, never in the manager. `agent.age` deliberately has no recovery recipient (rebuilt from `human.age`). It is never stored in any password-manager
-   tier, so a manager breach cannot open `human.age` (the agent key, which sits in the manager, opens only `agent.age`). Keep copies in two places away from the house (a bank box, a
+   an offline machine, passphrase-encrypted (`age -p -a`) and printed on paper; the passphrase is memorized or kept apart from it,
+   never in the manager. `agent.age` deliberately has no recovery recipient (rebuilt from `human.age`). It is never stored in any
+   password-manager
+   tier, so a manager breach cannot open `human.age` (the agent key, which sits in the manager, opens only `agent.age`). Keep
+   copies in two places away from the house (a bank box, a
    relative), and test a restore yearly, offline. No single lost key locks anyone out.
    PIN and touch are properties of each key's age slot: `make add-yubikey` sets PIN once and touch always explicitly.
    A key added to `recipients` is approved per computer (health's `make lock` refuses it until `FORCE=1`, with a
-   fingerprint comparison); the approval list is kept outside the repository's tracked files and outside agent write access (deny rule), and author names are never the trust anchor. Removing a key needs no force switch; accepting an added key names its fingerprint.
+   fingerprint comparison); the approval list is kept outside the repository's tracked files and outside agent write access (deny
+   rule), and author names are never the trust anchor. Removing a key needs no force switch; accepting an added key names its
+   fingerprint.
 2. Add a key: plug in, `make add-yubikey`, `make lock` (health's `docs/upkeep.md` Keys). Lose one: delete its line,
-   `make lock` (removal never accepts an unapproved addition). Old ciphertext in git history still opens with the lost key, so a lost key also means rotating
+   `make lock` (removal never accepts an unapproved addition). Old ciphertext in git history still opens with the lost key, so a
+   lost key also means rotating
    whatever secrets the bundle held (door codes), not only re-sealing.
 3. Owner-only steps (enrollment, recovery generation, key removal) are never agent steps; they are written for Daniel as
    `make` targets plus `todo-here` entries.
@@ -158,9 +170,11 @@ secret; opening needs a YubiKey (PIN and touch).
 
 - Default: agents see T0 only, in every checkout and on hosted sessions.
 - Agents that need sealed data run on a records machine where a human unlocked **only `agent.age`** into ignored working
-  copies (health model, sealed on commit). `human.age` is unlocked only while no agent session runs, enforced on the records machine by `make unlock-human`
+  copies (health model, sealed on commit). `human.age` is unlocked only while no agent session runs, enforced on the records
+  machine by `make unlock-human`
   refusing while agent processes exist, autostarted sessions held back until `make lock-down` has run, and a deny rule
-  on the plaintext paths. Agents run as the same user, so this is accident prevention, not isolation. Session logs keep plaintext, so `docs/security.md` carries health's "session logs" caveat
+  on the plaintext paths. Agents run as the same user, so this is accident prevention, not isolation. Session logs keep plaintext,
+  so `docs/security.md` carries health's "session logs" caveat
   (`cleanupPeriodDays` 14 or less), and `make backup`/`restore` for `private/` originals are ported from health.
 - **Agent bundle** (may be empty): only data an agent needs lives in `sealed/agent.age`, readable by an **agent age key**
   that sits in the agent tier (`agent-cred`, Bitwarden Secrets Manager project `agents` per the Gym Swim design). The key reaches disk,
@@ -185,7 +199,8 @@ Chosen: **text YAML files, SI units written explicitly, stable ids, validated by
   schema: unit-suffixed keys (`width_mm: 914`); chosen against because mixed units per field are legitimate.
   Files are YAML 1.2 loaded with `safe_load`, with the schema forbidding bare `no`/`on`/sexagesimal-looking scalars.
 - **Stable ids.** `<kind>-<slug>` (`rm-kitchen`, `wall-n-01`, `cir-07`, `fx-sink-kitchen`), unique per house, never
-  reused or changed. Cross-references use ids only. IFC GlobalIds are derived (UUIDv5 of the house's fixed `uuid` in `house.yml` + element id, so renaming the slug changes nothing), so
+  reused or changed. Cross-references use ids only. IFC GlobalIds are derived (UUIDv5 of the house's fixed `uuid` in `house.yml` +
+  element id, so renaming the slug changes nothing), so
   re-exports and re-imports keep identity. Rejected: UUIDs everywhere (unreadable diffs).
 - **Also modelled from the start** (exporters later): levels, slabs, roofs, stairs, ceilings and sloped heights,
   foundations, sill and head heights, door swing and handing, explicit room outlines, materials and appearance
@@ -193,7 +208,8 @@ Chosen: **text YAML files, SI units written explicitly, stable ids, validated by
 - **Geometry** is parametric and relative: a local origin, project north and relative elevations per site and per level
   (the transform to real-world coordinates is sealed; `site.yml` in plain `spec/` holds only local frames),
   walls as centerline polylines with thickness and height, openings placed by offset along a wall, rooms by bounding
-  walls. Enough for generated plans, IFC and glTF/USD solids without storing meshes. Meshes and scans are originals in `private/`, referenced by id and hash.
+  walls. Enough for generated plans, IFC and glTF/USD solids without storing meshes. Meshes and scans are originals in `private/`,
+  referenced by id and hash.
 - **Systems as graphs**: electrical (service, panel, breaker, circuit, device, load in W) and water (supply, valve,
   pipe with diameter and material, fixture, drain, fall) as nodes and edges, so checks are graph checks.
 - **Contents** are items with id, kind, dimensions, a `place:` (room + local coordinates or a surface id) and a
@@ -221,7 +237,8 @@ Chosen: **text YAML files, SI units written explicitly, stable ids, validated by
 - Gates: `make gate` = lint + tests + policy check, the same in hooks and CI; CI uses SHA-pinned actions and hash-locked dev
   requirements (health `lint.yml`).
 - Review: delegate panel (`--diverse 3`) and an opus reviewer on code/policy changes; panels receive structure and code,
-  never sealed or private data and never real house geometry (a fixture-only worktree or export, not a path filter); findings are leads to verify.
+  never sealed or private data and never real house geometry (a fixture-only worktree or export, not a path filter); findings are
+  leads to verify.
 - Branch protection on `main`; merge after panel and green CI; linear history.
 - Handoff via `agent-handoff`; durable decisions in `docs/decisions.md` with a date and owner.
 
