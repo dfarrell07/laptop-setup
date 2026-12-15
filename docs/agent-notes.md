@@ -20,8 +20,8 @@ exit; a caller that must not lose data reads the code.
 
 `read` prints `{event_id, author, counter, ts, area, id, event, ref, payload, sig}` per note, oldest first. `--latest` keeps the
 newest note per id. `--since TS` is Unix seconds and looks back a further 5 minutes for clock skew. A note that fails verification
-is left out and counted on stderr; `--include-bad` lists it with `sig: "bad"` and no payload. A counter gap or a repeated counter
-for an author is reported on stderr and is never fatal.
+is left out and counted on stderr; `--include-bad` lists it with `sig: "bad"`, no id and no payload (`--id` and `--latest`
+drop those markers). A counter gap or a repeat for an author is reported on stderr and is never fatal.
 
 ## Areas and events
 
@@ -36,10 +36,12 @@ An `id` is 1-128 characters of letters, digits and `. _ : + space -`. `--ref` li
 ## What `append` refuses
 
 It refuses, writes nothing and exits 3 for: an area that `store.yml` does not list, an event the area does not allow, a bad id or
-ref, a payload that is not UTF-8 JSON, is not one object, holds a NUL or is over 64 KB, and a payload that looks like it holds a
-secret (private keys, age secret keys, GitHub, AWS, Slack and GitLab tokens, `password:`/`token:`/`secret:` values). There is no
-override: a caller that has such text must not send it. The message names the reason and never repeats the content. Missing
-setup, or a full spool (500 MB), exits 4 and also writes nothing.
+ref, a payload that is not UTF-8 JSON (NaN, Infinity and lone surrogates are not), is not one object, holds a NUL or is over
+64 KB, and a payload that looks like it holds a secret: private keys, age secret keys, GitHub, AWS, Slack and GitLab tokens,
+`password:`/`token:`/`secret:` values, and a string of 8 or more characters under a key named like `token`, `password`,
+`secret`, `api_key` or `credentials` (checked on the decoded JSON, so escapes do not hide it). There is no override: a caller
+that has such text must not send it. The message names the reason and never repeats the content. Missing setup, or a full spool
+(500 MB), exits 4. A refusal publishes no note. A setup that is there but wrong (pins, keys, tools, a write error) exits 2.
 
 ## The note file
 
@@ -59,8 +61,11 @@ agent-notes 1
   decrypted. The signer is looked up by the header's `author` in `allowed_signers`, so a machine cannot sign as another.
 - The event id is the first 32 hex characters of `sha256(header NUL ciphertext)`.
 - Timestamps order notes for display and are never used to decide trust.
-- The counter is kept under `flock` and starts again above the highest counter found in the spool and the checkout if its file
-  is lost. A gap is reported, not fatal.
+- The counter is per author and area, kept under `flock` and reserved (fsynced) before the note is written, so a failure
+  between the two leaves a gap that `read` reports, never two notes with one number. If its file is lost it restarts above the
+  highest counter in the names of this machine's notes in that area; a counter over 99,999,999 is refused as used up.
+- Only notes at exactly `AREA/YYYY-MM/NAME.note` are read; links, FIFOs, other names, files over the store's size cap and
+  headers with an impossible time or counter are skipped and counted on stderr.
 
 ## Files
 
@@ -69,11 +74,16 @@ agent-notes 1
 | `~/.config/agent-notes/machine` | this machine's id, 1-16 characters of `a-z0-9` |
 | `~/.config/agent-notes/identity.age` | the age identity (secret key file) the machines share; a plain file, so reading needs no touch |
 | `~/.config/agent-notes/signer_ed25519` | the ssh key (no passphrase, mode 600) that signs this machine's notes |
-| `~/.config/agent-notes/allowed_signers` | `ID namespaces="agent-notes" ssh-ed25519 KEY` for each machine |
+| `~/.config/agent-notes/allowed_signers` | `ID namespaces="agent-notes" ssh-ed25519 KEY`, one literal id and one key per machine |
+| `~/.config/agent-notes/pins.yml` | the `repo_id` and `age_recipient` this machine trusts (what `store.yml` in the checkout must match) |
 | `~/.local/share/agent-notes/repo/` | the checkout; `store.yml` at its root: `version: 1`, `repo_id`, `age_recipient`, `areas`, size cap |
-| `~/.local/state/agent-notes/` | `spool/` (notes not yet in the checkout), `counter`, `lock` |
+| `~/.local/state/agent-notes/` | `spool/` (notes not yet in the checkout), `counter-AREA`, `lock` |
 
-`store.yml` falls back to `~/.config/agent-notes/store.yml` when the checkout is missing. `append` never uses the network or
+The checkout is whatever its writers put there, so it never decides who may read a note or whose key signs: `store.yml` in it is
+used only if `pins.yml` holds the same `repo_id` and `age_recipient` (a native `age1...` key; plugin recipients are refused), the
+signers come from the local `allowed_signers` (no patterns, options or certificate authorities; a key listed twice is refused),
+and `store.yml` is read as plain data with its limits checked (`max_entry_bytes` a whole number up to 256 KB, areas lowercase
+names). `store.yml` falls back to `~/.config/agent-notes/store.yml` when the checkout is missing. `append` never uses the network or
 Git: it validates, encrypts, signs and writes one file into the spool through a temporary file and a rename, and `read` merges
 the spool with the checkout (a note in both shows once). Symlinks in the tree are never followed and a file over the store's
 size cap is skipped.
