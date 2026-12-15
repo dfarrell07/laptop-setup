@@ -1,0 +1,78 @@
+---
+# roles/claude/tasks/marketplace_refresh.yml
+# Periodic claude-skills marketplace and plugin refresh in every Claude home (docs/auto-updates.md). Claude's autoUpdate
+# refreshes a home only when a session starts in it, so this script runs every 30 minutes from claude-marketplace-refresh.timer
+# (Linux, below) or its LaunchAgent (macOS, main.yml's launchd agent list), and once from main.yml at each apply.
+# claude_marketplace_refresh_enabled: false removes the timer and the LaunchAgent; the apply still runs the script.
+
+- name: Deploy claude-marketplace-refresh
+  ansible.builtin.copy:
+    src: claude-marketplace-refresh
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/claude-marketplace-refresh"
+    mode: "0755"
+
+- name: Refresh the claude-skills marketplace on a timer (Linux)
+  when: is_linux and not system_is_container
+  block:
+    - name: Ensure the systemd user unit directory exists for the marketplace refresh (Linux)
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user"
+        state: directory
+        mode: "0755"
+
+    - name: Deploy the marketplace refresh units (Linux)
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/{{ item }}"
+        mode: "0644"
+      loop: [claude-marketplace-refresh.service, claude-marketplace-refresh.timer]
+      register: _claude_marketplace_units
+      when: claude_marketplace_refresh_enabled | bool
+
+    - name: Enable the marketplace refresh timer (Linux)
+      ansible.builtin.systemd:
+        name: claude-marketplace-refresh.timer
+        scope: user
+        enabled: true
+        state: started
+        daemon_reload: "{{ _claude_marketplace_units is changed }}"
+      register: _claude_marketplace_timer
+      ignore_errors: true  # no user manager (an SSH run without linger): the next run with one enables it
+      when:
+        - claude_marketplace_refresh_enabled | bool
+        - not (ansible_check_mode and _claude_marketplace_units is changed)
+
+    - name: Warn if the marketplace refresh timer could not be enabled (Linux)
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: could not enable claude-marketplace-refresh.timer for the user manager
+          ({{ _claude_marketplace_timer.msg | default('no user manager') }}): the claude-skills plugin is then
+          refreshed only when a session starts and at each apply. Run: systemctl --user daemon-reload &&
+          systemctl --user enable --now claude-marketplace-refresh.timer
+      when: _claude_marketplace_timer.failed | default(false)
+
+    - name: Stop the marketplace refresh timer (disabled)
+      ansible.builtin.command:
+        argv: [systemctl, --user, disable, --now, claude-marketplace-refresh.timer]
+      register: _claude_marketplace_timer_off
+      changed_when: _claude_marketplace_timer_off.rc == 0 and 'Removed' in _claude_marketplace_timer_off.stderr
+      failed_when: false
+      when: not (claude_marketplace_refresh_enabled | bool)
+
+    - name: Remove the marketplace refresh units (disabled)
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/{{ item }}"
+        state: absent
+      loop: [claude-marketplace-refresh.service, claude-marketplace-refresh.timer]
+      register: _claude_marketplace_units_removed
+      when: not (claude_marketplace_refresh_enabled | bool)
+
+    - name: Reload the systemd user daemon after removing the marketplace refresh units (Linux)
+      ansible.builtin.command:
+        argv: [systemctl, --user, daemon-reload]
+      changed_when: true
+      failed_when: false  # no user manager: nothing is loaded either
+      when:
+        - not (claude_marketplace_refresh_enabled | bool)
+        - _claude_marketplace_units_removed is changed
+        - not ansible_check_mode

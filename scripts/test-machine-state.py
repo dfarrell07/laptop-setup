@@ -1064,6 +1064,41 @@ class StateFileTests(unittest.TestCase):
             (sync / 'targets.d/claude').write_text('#watch=roles/claude\n#applied=dirty\n')
             self.assertIn('recorded dirty for claude', self.report()['chunks'][0]['evidence'])
 
+    def test_agents_reports_the_marketplace_clone_age_without_making_the_chunk_pending(self):
+        self.registry.write_text('rollout_catalog:\n  agents: {desc: Agents, risk: low, verify: [agent-config-sync]}\n'
+                                 '  demo: {desc: Demo, risk: low, paths: [owned/**], verify: [one]}\n')
+        home = self.root.parent / 'home'
+        git_dir = home / '.claude/plugins/marketplaces/claude-skills/.git'
+        now = '2026-01-01T12:00:00Z'
+        epoch = state.datetime.fromisoformat(now.replace('Z', '+00:00')).timestamp()
+
+        def rows():
+            with mock.patch.dict(os.environ, HOME=str(home)), mock.patch.object(state, 'utc_now', return_value=now):
+                return {row['name']: row for row in self.report(False, {'agent-config-sync': 'PASS', 'one': 'PASS'})['chunks']}
+        agents = rows()['agents']  # no clone: nothing said
+        self.assertNotIn('claude-skills clone', agents['evidence'])
+        base_state = agents['state']
+        git_dir.mkdir(parents=True)
+        (git_dir / 'HEAD').write_text('ref: refs/heads/main\n')
+        os.utime(git_dir / 'HEAD', (epoch - 7200, epoch - 7200))  # a checkout long ago, no fetch yet
+        self.assertIn('claude-skills clone last fetched 2h ago', rows()['agents']['evidence'])
+        self.assertNotIn('stale', rows()['agents']['evidence'])  # exactly 2 hours is not older than 2 hours
+        (git_dir / 'FETCH_HEAD').write_text('')
+        os.utime(git_dir / 'FETCH_HEAD', (epoch - 720, epoch - 720))  # the newer of the two counts
+        agents = rows()['agents']
+        self.assertIn('claude-skills clone last fetched 12m ago', agents['evidence'])
+        self.assertNotIn('stale', agents['evidence'])
+        os.utime(git_dir / 'FETCH_HEAD', (epoch - 3 * 3600, epoch - 3 * 3600))
+        os.utime(git_dir / 'HEAD', (epoch - 5 * 3600, epoch - 5 * 3600))
+        agents = rows()['agents']
+        self.assertIn('claude-skills clone last fetched 3h ago (stale: the 30-minute claude-marketplace-refresh', agents['evidence'])
+        self.assertEqual(agents['state'], base_state)  # informational only: never pending or dirty for it
+        self.assertNotIn('claude-skills clone', rows()['demo']['evidence'])  # only the agents chunk says it
+        # a clone in the future (clock skew) reads as fresh, not as a negative age
+        os.utime(git_dir / 'FETCH_HEAD', (epoch + 600, epoch + 600))
+        os.utime(git_dir / 'HEAD', (epoch + 600, epoch + 600))
+        self.assertIn('claude-skills clone last fetched 0s ago', rows()['agents']['evidence'])
+
     def test_commit_and_config_drift(self):
         self.stamp()
         (self.root / 'unrelated').touch()

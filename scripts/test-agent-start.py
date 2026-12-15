@@ -3789,10 +3789,9 @@ class SmokeAndFactsTests(unittest.TestCase):
     def test_apply_refreshes_the_claude_skills_plugin_in_every_home_with_a_clone(self):
         tasks = yaml.safe_load((ROOT / 'roles/claude/tasks/main.yml').read_text())
         wanted = [t for t in tasks if t.get('name') in (
-            'Find the claude-skills marketplace clone in each Claude home',
             'Refresh the claude-skills marketplace and installed plugin in each Claude home',
             'Warn when a claude-skills refresh failed')]
-        self.assertEqual(len(wanted), 3)
+        self.assertEqual(len(wanted), 2)
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
             homes = [base / name for name in ('a', 'b', 'c')]
@@ -3800,18 +3799,25 @@ class SmokeAndFactsTests(unittest.TestCase):
                 home.mkdir()
             for home in (homes[0], homes[2]):
                 (home / 'plugins/marketplaces/claude-skills/.git').mkdir(parents=True)
+            # the apply runs the deployed script (marketplace_refresh.yml copies it): here the real one, in the fixture home
+            tool = base / '.local/bin/claude-marketplace-refresh'
+            tool.parent.mkdir(parents=True)
+            shutil.copy(ROOT / 'roles/claude/files/claude-marketplace-refresh', tool)
+            tool.chmod(0o755)
             log, stub = base / 'log', base / 'claude'
             # home c: the marketplace update fails (the git fallback runs) and the plugin update fails
             stub.write_text(f'#!/bin/sh\necho "${{CLAUDE_CONFIG_DIR##*/}} $*" >> {log}\n'
                             'case "$CLAUDE_CONFIG_DIR" in */c) echo "c failed" >&2; exit 1;; esac\n')
             stub.chmod(0o755)
-            result = play(directory, wanted, {'_claude_instances': [str(h) for h in homes], 'claude_bin_path': str(stub)})
+            result = play(directory, wanted, {'_claude_instances': [str(h) for h in homes], 'claude_bin_path': str(stub),
+                                              'ansible_facts': {'user_dir': directory}})
             self.assertEqual(result.returncode, 0, result.stdout[-2000:])
             self.assertEqual(log.read_text().splitlines(), [
                 'a plugin marketplace update claude-skills', 'a plugin update -s user claude-skills@claude-skills',
                 'c plugin marketplace update claude-skills'])
-            self.assertIn(f'The claude-skills refresh in {homes[2]} failed', result.stdout)
-            self.assertNotIn(f'refresh in {homes[0]} failed', result.stdout)
+            self.assertIn('The claude-skills refresh failed (a home that failed keeps its current copy)', result.stdout)
+            self.assertIn(f'{homes[2]}: ', result.stdout)
+            self.assertNotIn(f'{homes[0]}: failed', result.stdout)
 
     def test_machine_facts_carry_the_owner_lists(self):
         tasks = yaml.safe_load((ROOT / 'roles/common/tasks/main.yml').read_text())

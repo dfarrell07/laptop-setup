@@ -1,0 +1,15 @@
+# {{ ansible_managed }}
+# Refreshes the claude-skills marketplace clone and the installed plugin in each Claude home (docs/auto-updates.md).
+# Run now: systemctl --user start claude-marketplace-refresh
+[Unit]
+Description=Refresh the claude-skills marketplace and plugin in each Claude home
+
+[Service]
+Type=oneshot
+TimeoutStartSec=10min
+Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+Environment=CLAUDE_BIN={{ claude_bin_path }}
+WorkingDirectory=%h
+ExecStart=/bin/bash %h/.local/bin/claude-marketplace-refresh {{ _claude_instances | join(' ') }}
+Nice=19
+IOSchedulingClass=idle

@@ -263,7 +263,12 @@ open until you are done. To undo:
   the whole `~/.local/state/delegate` directory, lock file included (macOS: `launchctl bootout gui/$(id -u)/com.laptop-setup.delegate-budget-log` and
   delete its plist in `~/Library/LaunchAgents`). Delegate lapse burner (macOS, docs/agent-config.md § "Delegate lapse burner"):
   `launchctl bootout gui/$(id -u)/com.laptop-setup.delegate-lapse-burner`, delete its plist, `~/.local/bin/delegate-lapse-burner` and
-  `~/.local/share/delegate-lapse-prompts`. Jira:
+  `~/.local/share/delegate-lapse-prompts`. claude-skills refresh (docs/auto-updates.md):
+  `systemctl --user disable --now claude-marketplace-refresh.timer`, delete
+  `~/.config/systemd/user/claude-marketplace-refresh.{service,timer}` (then `systemctl --user daemon-reload`) and
+  `~/.local/bin/claude-marketplace-refresh` (macOS:
+  `launchctl bootout gui/$(id -u)/com.<github user>.claude-marketplace-refresh` and delete its plist in `~/Library/LaunchAgents`;
+  or set `claude_marketplace_refresh_enabled: false` and apply). Jira:
   `acli jira auth logout` and delete `~/.config/laptop-setup/acli-token.sha256` and `acli-token-configured` there. If `claude_queue_enabled` was on:
   `systemctl --user disable --now claude-queue.timer`, delete
   `~/.config/systemd/user/claude-queue.{service,timer}` and `~/.local/bin/claude-queue-poller.sh`, `systemctl --user daemon-reload`, and

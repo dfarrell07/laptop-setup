@@ -847,6 +847,31 @@ def agents_fingerprint_drift():
     return []
 
 
+MARKETPLACE_STALE_SECONDS = 2 * 3600
+
+
+def marketplace_clone_note(now):
+    """How long ago the default Claude home's claude-skills marketplace clone was last fetched (the newer mtime of
+    .git/FETCH_HEAD and .git/HEAD; read-only, no network, no git), for the agents chunk's detail. Informational:
+    claude-marketplace-refresh.timer keeps it under 30 minutes, so more than 2 hours reads as stale, and it never makes
+    the chunk pending. None when the home has no clone."""
+    git_dir = Path.home() / '.claude/plugins/marketplaces/claude-skills/.git'
+    stamps = []
+    for name in ('FETCH_HEAD', 'HEAD'):
+        try:
+            stamps.append((git_dir / name).stat().st_mtime)
+        except OSError:
+            pass
+    if not stamps:
+        return None
+    then = datetime.fromtimestamp(max(stamps), timezone.utc).isoformat()
+    age = max(0, age_seconds(then, now))
+    note = f'claude-skills clone last fetched {age_text(age)} ago'
+    if age > MARKETPLACE_STALE_SECONDS:
+        note += ' (stale: the 30-minute claude-marketplace-refresh should keep it under 30m)'
+    return note
+
+
 def classify(name, stamp, checks, changes, quick, needs_sudo=True):
     """State, evidence, and the command that can settle an unresolved state."""
     plan = 'make plan CHUNK=' + name
@@ -949,6 +974,9 @@ def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick,
             changes = drift(root, repo_head, digest, entry, stamp)
             if name == 'agents':
                 changes += agents_fingerprint_drift()
+                clone_note = marketplace_clone_note(now)
+                if clone_note:
+                    notes.append(clone_note)
             state, evidence, command = classify(name, stamp, checks, changes, cache is None, rollout.needs_sudo(entry, linux))
             if notes:
                 evidence = '. '.join([evidence, *notes])

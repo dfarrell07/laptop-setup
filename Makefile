@@ -605,7 +605,7 @@ syntax-check: .venv
 	$(VERIFY_AND_RUN) .venv/bin/ansible-playbook site.yml --syntax-check
 
 shellcheck:
-	shellcheck -S warning roles/dotfiles/files/gh-keyring-guard roles/dotfiles/files/acli-session-guard roles/dotfiles/files/keyring-ctl roles/dotfiles/files/*.sh scripts/*.sh roles/claude/files/*.sh roles/common/files/*.sh roles/packages/files/*.sh roles/repos_dnf/files/*.sh .githooks/pre-commit .githooks/commit-msg .githooks/prepare-commit-msg .githooks/pre-push roles/dotfiles/files/git-template-* roles/dotfiles/files/vpn-stranded
+	shellcheck -S warning roles/dotfiles/files/gh-keyring-guard roles/dotfiles/files/acli-session-guard roles/dotfiles/files/keyring-ctl roles/dotfiles/files/*.sh scripts/*.sh roles/claude/files/*.sh roles/common/files/*.sh roles/packages/files/*.sh roles/repos_dnf/files/*.sh .githooks/pre-commit .githooks/commit-msg .githooks/prepare-commit-msg .githooks/pre-push roles/dotfiles/files/git-template-* roles/dotfiles/files/vpn-stranded roles/claude/files/claude-marketplace-refresh
 
 markdownlint:
 	@if [ -d node_modules ]; then npm run lint:markdown; \
@@ -698,6 +698,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-claude-privacy.py' \
 	'.venv/bin/python3 -I scripts/test-agent-tmp.py' \
 	'.venv/bin/python3 -I scripts/test-delegate-budget-log.py' \
+	'.venv/bin/python3 -I scripts/test-claude-marketplace-refresh.py' \
 	'.venv/bin/python3 -I scripts/test-delegate-lapse-burner.py' \
 	'.venv/bin/python3 -I scripts/test-ansible-input-guards.py' \
 	'.venv/bin/python3 -I scripts/test-usb-add.py' \
