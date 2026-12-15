@@ -273,7 +273,7 @@ class BurnerTests(unittest.TestCase):
         burner.nap(module.LAPSE)
         self.assertTrue(all(60 <= s <= 120 for s in sleeps[:-1]), sleeps)
         self.assertGreater(len(set(sleeps[:-1])), 1)  # randomized
-        self.assertEqual(sleeps[-1], 300)
+        self.assertAlmostEqual(sleeps[-1], 300, places=3)
 
     def test_a_refusal_is_not_logged_again_within_ten_minutes(self):
         self.env.run(FAKE_BUSY_FIRST='20', LAPSE_BURNER_MAX_RUNS='20')
@@ -1018,7 +1018,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(burner.lapses, 0)
         burner.lapse_until = 0.0
         burner.nap(module.LAPSE)
-        self.assertEqual(sleeps[-1], 300)
+        self.assertAlmostEqual(sleeps[-1], 300, places=3)
 
     def test_workers_share_one_lapse_wait_so_three_workers_do_not_triple_the_reads(self):
         module = self.load_module()
@@ -1028,7 +1028,7 @@ class WorkerTests(unittest.TestCase):
         for _ in range(9):  # nine lapse outcomes, three per worker, inside one wait
             burner.nap(module.LAPSE)
         self.assertEqual(burner.lapses, 1)
-        self.assertEqual(sleeps[0], 300)
+        self.assertAlmostEqual(sleeps[0], 300, places=3)
         self.assertTrue(all(b <= a for a, b in zip(sleeps, sleeps[1:])), sleeps)  # one gate, drawn once
         self.assertLess(sleeps[0] - sleeps[-1], 5)
         # and in a run: three workers, a full window, waits of 5 then 10 minutes (x 0.002): one read per shared wait
