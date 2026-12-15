@@ -61,7 +61,7 @@ class Scenario(Base):
 class WeekSoak(Scenario):
     def test_a_week_of_ticks_starts_each_task_once_a_day_and_never_names_an_account(self):
         self.env.write_catalog([task('morning', '30 6 * * *'), task('weekdays', '0 9 * * 1-5'), task('monday', '0 5 * * 1')],
-                               settings={'max_runs': 2, 'catchup_hours': 2})
+                               settings={'max_runs': 2})
         self.env.finish(0)  # every run is finished by the next tick
         start = local_ts(2026, 12, 14, 0, 0)  # a Monday
         self.tick_every(start, start + 7 * DAY - MIN)
@@ -73,8 +73,8 @@ class WeekSoak(Scenario):
         code, out = self.watch(start + 7 * DAY)
         self.assertEqual((code, out.strip()), (0, 'delegate-cron: all well'), out)
 
-    def test_the_week_with_every_account_blocked_for_two_days_misses_and_recovers(self):
-        self.env.write_catalog([task('morning', '30 6 * * *')], settings={'max_runs': 2, 'catchup_hours': 2})
+    def test_the_week_with_every_account_blocked_for_two_days_runs_the_blocked_fires_once_when_they_return(self):
+        self.env.write_catalog([task('morning', '30 6 * * *')], settings={'max_runs': 2})
         self.env.finish(0)
         start = local_ts(2026, 12, 14, 0, 0)
         blocked = {'claude:personal': 'blocked', 'agy:personal': 'blocked', 'claude:work': 'blocked'}
@@ -86,17 +86,16 @@ class WeekSoak(Scenario):
         self.tick_every(start, start + 2 * DAY + 12 * HOUR, hook=hook)  # to the middle of day 3
         self.assertEqual(len(self.run_dirs()), 1)  # Monday's; Tuesday's and Wednesday's 06:30 found no account with room
         code, out = self.watch(start + 2 * DAY + 12 * HOUR)
-        self.assertEqual(code, 1)
-        self.assertIn('missed:morning', out)
-        self.tick_every(start + 2 * DAY + 12 * HOUR + 5 * MIN, start + 4 * DAY, hook=hook)  # accounts back since day 3
-        self.assertEqual(len(self.run_dirs()), 2)  # Thursday's 06:30 ran (Wednesday's window had long ended)
+        self.assertNotIn('missed', out)  # waiting is not a miss: the fire stays pending until it starts
+        self.tick_every(start + 2 * DAY + 12 * HOUR + 5 * MIN, start + 4 * DAY, hook=hook)  # accounts back from day 4 00:00
+        self.assertEqual(len(self.run_dirs()), 3)  # the two blocked fires ran once between them, then Thursday's own 06:30
         code, out = self.watch(start + 4 * DAY)
         self.assertEqual((code, out.strip()), (0, 'delegate-cron: all well'), out)
 
 
 class SleepAndClock(Scenario):
     def one_daily(self, **extra):
-        self.env.write_catalog([task('t1', '30 6 * * *', **extra)], settings={'max_runs': 2, 'catchup_hours': 2})
+        self.env.write_catalog([task('t1', '30 6 * * *', **extra)], settings={'max_runs': 2})
         self.env.tick(self.at(6, 0))  # the first trusted tick only sets the starting point
 
     def test_a_machine_asleep_over_a_fire_starts_it_once_when_inside_the_window(self):
@@ -108,21 +107,22 @@ class SleepAndClock(Scenario):
         self.assertEqual(len(self.run_dirs()), 1)
         self.assertEqual(self.watch(self.at(7, 50))[0], 0)
 
-    def test_a_machine_asleep_past_the_window_misses_the_fire_and_the_watcher_says_so(self):
-        self.one_daily()
-        self.env.tick(self.at(10, 0))
-        self.assertEqual(self.run_dirs(), [])
-        self.assertIn('MISSED', self.env.log())
-        code, out = self.watch(self.at(10, 0))
-        self.assertEqual(code, 1)
-        self.assertIn('missed:t1', out)
-
-    def test_a_machine_asleep_for_days_runs_only_the_latest_fire_and_only_inside_its_window(self):
+    def test_a_machine_asleep_for_hours_still_starts_the_fire_once_when_it_is_back(self):
         self.one_daily()
         self.env.finish(0)
-        self.env.tick(local_ts(2026, 12, 18, 6, 45))  # three days later, 15 minutes after the 06:30 fire
+        self.env.tick(self.at(10, 0))  # three and a half hours late
         self.assertEqual(len(self.run_dirs()), 1)
-        self.assertEqual(self.env.log().count('MISSED'), 3 if 'MISSED' in self.env.log() else 0)
+        self.env.tick(self.at(10, 10))
+        self.assertEqual(len(self.run_dirs()), 1)
+        self.assertNotIn('MISSED', self.env.log())
+        self.assertEqual(self.watch(self.at(10, 10))[0], 0)
+
+    def test_a_machine_asleep_for_days_runs_the_task_once_not_once_per_fire(self):
+        self.one_daily()
+        self.env.finish(0)
+        self.env.tick(local_ts(2026, 12, 18, 6, 45))  # three fires later, 15 minutes after the last
+        self.assertEqual(len(self.run_dirs()), 1)
+        self.assertNotIn('MISSED', self.env.log())
 
     def test_a_run_finished_while_the_machine_slept_is_collected_on_wake(self):
         self.one_daily()
@@ -166,7 +166,7 @@ class SleepAndClock(Scenario):
 class WatcherAgainstTheRealStatus(Scenario):
     def setUp(self):
         super().setUp()
-        self.env.write_catalog([task('t1', '30 6 * * *')], settings={'max_runs': 2, 'catchup_hours': 2})
+        self.env.write_catalog([task('t1', '30 6 * * *')], settings={'max_runs': 2})
         self.env.tick(self.at(6, 0))
 
     def test_a_healthy_day_is_silent_before_during_and_after_a_run(self):
@@ -195,11 +195,11 @@ class WatcherAgainstTheRealStatus(Scenario):
             self.assertIn('stopped:t1', seen[30][1])
             self.assertTrue(self.todo_calls.exists(), 'a stopped task is a step for the owner')
 
-    def test_starts_that_keep_failing_are_flagged_by_the_time_the_window_has_passed(self):
+    def test_starts_that_keep_failing_are_flagged_the_same_morning(self):
         seen = self.run_for([1] * 60, 30, 240)
         flagged = [m for m, (code, _out) in seen.items() if code == 1]
         self.assertTrue(flagged, 'a task that never starts is flagged some time')
-        self.assertLessEqual(flagged[0], 160)  # the window ends 08:30; the first tick after it records `missed`
+        self.assertLessEqual(flagged[0], 160)
 
     def test_starts_that_keep_failing_are_flagged_within_an_hour(self):
         # `fails` in status --json (three failed starts: 06:30, 06:36, 06:47) is what lets the watcher say so early
@@ -208,23 +208,27 @@ class WatcherAgainstTheRealStatus(Scenario):
         self.assertTrue(flagged and flagged[0] <= 50, flagged[:1])
         self.assertIn('failing:t1', seen[flagged[0]][1])
 
-    def test_a_task_waiting_for_an_account_is_quiet_while_waiting_and_missed_when_the_window_ends(self):
+    def test_a_task_waiting_for_an_account_is_quiet_for_hours_and_starts_when_one_has_room(self):
         blocked = {'claude:personal': 'blocked', 'agy:personal': 'blocked', 'claude:work': 'blocked'}
         seen = self.run_for([3] * 60, 30, 190, accounts=blocked)
-        self.assertEqual(seen[110][0], 0, seen[110])  # 07:50: still inside the 2 h window
-        flagged = [m for m, (code, out) in seen.items() if code == 1 and 'missed:t1' in out]
-        self.assertTrue(flagged, 'the window ended with no start')
-        self.assertLessEqual(flagged[0], 170)
-
-    def test_the_account_coming_back_after_the_miss_clears_the_finding(self):
-        blocked = {'claude:personal': 'blocked', 'agy:personal': 'blocked', 'claude:work': 'blocked'}
-        self.run_for([3] * 60, 30, 190, accounts=blocked)
+        self.assertTrue(all(code == 0 and 'missed' not in out for code, out in seen.values()), seen)  # no window ends it
+        self.assertEqual(self.run_dirs(), [])
         self.env.cfg({'accounts': {'claude:personal': 'ok', 'agy:personal': 'ok', 'claude:work': 'ok'}, 'run_codes': []})
         self.env.finish(0)
         self.env.tick(self.at(6, 0) + 200 * MIN)
-        self.env.tick(self.at(6, 0) + 24 * HOUR + 30 * MIN)  # next day's fire
-        self.env.tick(self.at(6, 0) + 24 * HOUR + 40 * MIN)
-        self.assertEqual(self.watch(self.at(6, 0) + 24 * HOUR + 41 * MIN)[0], 0)
+        self.assertEqual(len(self.run_dirs()), 1)  # started as soon as an account had room, however late
+        self.env.tick(self.at(6, 0) + 210 * MIN)
+        self.assertEqual(self.watch(self.at(6, 0) + 211 * MIN)[0], 0)
+
+    def test_a_weekly_task_that_waits_a_day_for_an_account_becomes_starved(self):
+        self.env.write_catalog([task('weekly', '30 6 * * 2')], settings={'max_runs': 2})  # the 15th is a Tuesday
+        self.env.tick(self.at(6, 0))
+        seen = self.run_for([3] * 400, 30, 24 * 60 + 150,
+                            accounts={'claude:personal': 'blocked', 'agy:personal': 'blocked', 'claude:work': 'blocked'})
+        flagged = [m for m, (code, out) in seen.items() if 'starved:weekly' in out]
+        self.assertTrue(flagged, 'a day with no start is flagged')
+        self.assertGreaterEqual(flagged[0], 24 * 60)  # 24 h after the fire fell due (06:30, minute 30), never before
+        self.assertEqual(self.run_dirs(), [])
 
     def test_an_edited_catalog_is_untrusted_and_the_tick_that_refuses_is_still_a_tick(self):
         text = self.env.catalog_text()
@@ -251,20 +255,20 @@ class WatcherAgainstTheRealStatus(Scenario):
 
 
 class Adversarial(Scenario):
-    def test_internal_work_with_only_personal_accounts_never_starts_and_ends_as_missed(self):
-        self.env.write_catalog([task('int', '30 6 * * *', content='internal')], settings={'max_runs': 2, 'catchup_hours': 2})
+    def test_internal_work_with_only_personal_accounts_stays_pending_and_never_starts_anywhere(self):
+        self.env.write_catalog([task('int', '30 6 * * *', content='internal')], settings={'max_runs': 2})
         self.env.tick(self.at(6, 0))
         self.env.cfg({'accounts': {'claude:personal': 'ok', 'agy:personal': 'ok'}, 'run_codes': [3] * 40})
         for minute in range(30, 190, 10):
             self.env.tick(self.at(6, 0) + minute * MIN)
         self.assertEqual(self.run_dirs(), [])  # nothing was started on a personal account
         code, out = self.watch(self.at(9, 10))
-        self.assertEqual(code, 1)
-        self.assertIn('missed:int', out)
+        self.assertNotIn('missed', out)
+        self.assertEqual(code, 0)  # pending for three hours is not yet a finding; starved:int comes at 24 h
 
     def test_a_run_that_never_ends_never_gets_a_second_copy_and_is_called_stuck(self):
         self.env.write_catalog([task('slow', '*/10 * * * *', timeout_min=20), task('other', '5 * * * *')],
-                               settings={'max_runs': 3, 'catchup_hours': 1})
+                               settings={'max_runs': 3})
         self.env.tick(self.at(5, 55))
         self.env.cfg({'status_default': 124})  # nothing ever finishes
         seen = []
@@ -276,7 +280,7 @@ class Adversarial(Scenario):
         self.assertTrue(any('stuck' in out for _code, out in seen), 'a run past its timeout is reported')
 
     def test_the_watcher_survives_a_catalog_with_no_tasks_and_an_empty_state(self):
-        self.env.write_catalog([], settings={'max_runs': 2, 'catchup_hours': 2})
+        self.env.write_catalog([], settings={'max_runs': 2})
         self.env.tick(self.at(6, 0))
         self.assertEqual(self.watch(self.at(6, 1))[0], 0)
 

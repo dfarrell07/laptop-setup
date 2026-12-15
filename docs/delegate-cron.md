@@ -287,13 +287,13 @@ catalog and runs no LLM. Run it by hand: `delegate-cron-watch` (exit 0 all well,
 | `stopped:ID` | delegate refused the task (exit 2 or 4) | yes (fix the catalog, sign) |
 | `failing:ID` | `delegate run` failed to start the task 3 times in a row (`fails`) | no |
 | `failed:ID` | last outcome `failed`, `no-result`, `stuck` or `lost` | no |
-| `missed:ID` | the machine slept through the whole catch-up window | no |
-| `starved:ID` | due and waiting for an account with room for 3 hours (`pending_since`) | no |
+| `starved:ID` | due for 24 hours and not started (`pending_since`), while ticks are fresh | no |
 | `paused`, `elastic-off` | someone paused it; the elastic filler stopped itself | no |
 
 Every finding appearing or clearing is one line in `~/.local/state/delegate-cron-watch/alerts.log`. While `delegate-cron` itself is
-dead the earlier findings stay and `unavailable` is added, so a dead scheduler never reads as all well. A task waiting because no
-account has room is not a finding until 3 hours; a catalog `pause` shows as `paused` on purpose.
+dead the earlier findings stay and `unavailable` is added, so a dead scheduler never reads as all well. A task that fell
+due while the machine was off runs once when it is back, so a long wait is not a finding until 24 hours; a catalog `pause`
+shows as `paused` on purpose.
 
 ## Failure modes
 

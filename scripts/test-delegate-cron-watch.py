@@ -98,9 +98,9 @@ class Watch(unittest.TestCase):
             self.set_status(data)
             done = self.run_watch()
             self.assertIn('failed:merges: task merges last outcome %s' % outcome, done.stdout)
-        data['tasks']['merges']['last'] = {'outcome': 'missed'}
+        data['tasks']['merges']['last'] = {'outcome': 'missed'}  # an outcome of an older delegate-cron: not a finding any more
         self.set_status(data)
-        self.assertIn('missed:merges', self.run_watch().stdout)
+        self.assertNotIn('missed', self.run_watch().stdout)
         self.assertEqual(self.todo_calls(), [])
 
     def test_ok_started_and_skipped_overlap_are_quiet(self):
@@ -126,11 +126,11 @@ class Watch(unittest.TestCase):
             self.assertNotIn('starved:', done.stdout, (fails, since))
 
     def test_pending_since_from_delegate_cron_counts_even_on_the_first_look(self):
-        view = {'next': 'x', 'last': None, 'stopped': None, 'pending': True, 'fails': 0, 'pending_since': NOW - 4 * 3600}
+        view = {'next': 'x', 'last': None, 'stopped': None, 'pending': True, 'fails': 0, 'pending_since': NOW - 30 * 3600}
         self.set_status(status(tasks={'merges': view}))
         self.assertIn('starved:merges', self.run_watch().stdout)
 
-    def test_task_waiting_for_an_account_becomes_starved_after_three_hours(self):
+    def test_a_task_due_and_not_started_becomes_starved_after_a_day(self):
         def at(now, pending=True):  # a live clock: the last tick is always a minute old
             data = status(last_tick=now - 60)
             data['tasks']['merges']['pending'] = pending
@@ -138,11 +138,19 @@ class Watch(unittest.TestCase):
             return self.run_watch(now)
 
         self.assertEqual(at(NOW).returncode, 0)
-        self.assertEqual(at(NOW + 3 * 3600 - 60).returncode, 0)
-        done = at(NOW + 3 * 3600)
-        self.assertIn('starved:merges: task merges has waited 3 h for an account with room', done.stdout)
-        self.assertEqual(at(NOW + 3 * 3600 + 120, pending=False).returncode, 0)  # it started: the clock resets
-        self.assertEqual(at(NOW + 3 * 3600 + 240).returncode, 0)
+        self.assertEqual(at(NOW + 3 * 3600).returncode, 0)  # hours of waiting (an account is full, the machine just woke) are fine
+        self.assertEqual(at(NOW + 24 * 3600 - 60).returncode, 0)
+        done = at(NOW + 24 * 3600)
+        self.assertIn('starved:merges: task merges has been due for 24 h and has not started', done.stdout)
+        self.assertEqual(at(NOW + 24 * 3600 + 120, pending=False).returncode, 0)  # it started: the clock resets
+        self.assertEqual(at(NOW + 24 * 3600 + 240).returncode, 0)
+
+    def test_a_wait_with_no_ticks_is_the_stale_clock_not_starvation(self):
+        view = {'next': 'x', 'last': None, 'stopped': None, 'pending': True, 'fails': 0, 'pending_since': NOW - 30 * 3600}
+        self.set_status(status(last_tick=NOW - 3600, tasks={'merges': view}))
+        out = self.run_watch().stdout
+        self.assertIn('stale-clock', out)
+        self.assertNotIn('starved', out)
 
     def test_paused_and_elastic_off(self):
         self.set_status(status(paused=True, paused_elastic=True, elastic={'off': True}))
