@@ -251,6 +251,8 @@ dedicated test or low-value accounts, never the owner's real accounts.
     (`pkill -f cliDaemon.js`) stays until then. The port is loopback TCP: any local process or user can reach it,
     unauthenticated, while the session is open, which the package's own private Unix sockets do not allow; use test
     accounts only, as above. `attach` stays refused.
+    The package's one-hour idle close does not apply to a Chrome it only attached to, so on macOS always `close`
+    the session; a forgotten one stays until the next `open` or `close` of that session name.
   - It drops every `PLAYWRIGHT_*` and `PW*` variable (they override every config file; `PLAYWRIGHT_MCP_CDP_ENDPOINT`
     would attach to any browser; `PLAYWRIGHT_CLI_SESSION` is kept only as a session name, below) and `NODE_OPTIONS`;
     sets `NO_UPDATE_NOTIFIER=1` (otherwise it runs `npm view` daily) and umask 077.
