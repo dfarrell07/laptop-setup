@@ -294,6 +294,14 @@ claude_queue_host_label: ""   # optional human-readable label posted in issue co
 claude_queue_config_dir: "{{ claude_work_config_dir if profile == 'work' else claude_default_config_dir }}"  # config dir for queue daemon
 
 claude_deny_sensitive:
+  # macOS protected folders: a read by an agent's process makes tccd show a Files and Folders pop-up charged to the
+  # launching program (delegate's launchd Python job); deny Read (Glob and Grep follow it) and Edit instead
+  - "~/Desktop/**"
+  - "~/Documents/**"
+  - "~/Downloads/**"
+  - "~/Music/**"
+  - "~/Pictures/**"
+  - "~/Movies/**"
   - "~/.claude.json"  # default instance's account state and MCP servers (other instances keep it in their dir)
   - "~/.codex/**"
   - "~/.codex-personal/**"
