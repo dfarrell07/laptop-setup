@@ -2604,16 +2604,17 @@ class BrowserCheckTests(unittest.TestCase):
         self.assertIn('chrome crashed', detail)
         self.assertEqual(self.run_block(molecule='/m')['browser-cli'][0], 'WARN')
 
-    def test_browser_cli_launches_no_chrome_from_the_macos_auto_apply_job(self):
-        # Chrome started from the launchd job raises an App Management notice blaming gtimeout every run
+    def test_browser_cli_launches_no_chrome_on_macos(self):
+        # a Chrome started as a child makes App Management blame its parent (gtimeout, tmux, the terminal) every run
         self.wrapper()
-        status, detail = self.run_block(linux=False, extra_env={'LAPTOP_AUTO_APPLY_RUNNING': '1'})['browser-cli']
-        self.assertEqual(status, 'PASS')
-        self.assertIn('not run from the auto-apply job', detail)
-        self.assertFalse(self.log.exists())  # the wrapper was never called
-        self.wrapper(open_ok=False)  # the job on Linux, and macOS in a terminal, still open it
+        for env in ({'LAPTOP_AUTO_APPLY_RUNNING': '1'}, {}):
+            status, detail = self.run_block(linux=False, extra_env=env)['browser-cli']
+            self.assertEqual(status, 'PASS')
+            self.assertIn('not run on macOS', detail)
+            self.assertFalse(self.log.exists())  # the wrapper was never called
+        self.wrapper(open_ok=False)  # Linux, the auto-apply job included, still opens it
         self.assertEqual(self.run_block(extra_env={'LAPTOP_AUTO_APPLY_RUNNING': '1'})['browser-cli'][0], 'FAIL')
-        self.assertEqual(self.run_block(linux=False)['browser-cli'][0], 'FAIL')
+        self.assertEqual(self.run_block()['browser-cli'][0], 'FAIL')
 
     def test_claude_in_chrome_homes_include_the_home_root_state(self):
         key = 'claudeInChromeDefaultEnabled'
