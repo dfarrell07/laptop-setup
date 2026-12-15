@@ -726,7 +726,8 @@
           key fingerprint mismatch (possible tampering; check repos_dnf_tailscale_gpg_fingerprint).
           Continuing playbook execution.
 
-# Cleanup: remove stale .repo files for repos whose boolean was flipped to false.
+# Cleanup: remove stale .repo files for repos whose boolean was flipped to false (Mullvad also off the personal
+# profile, where it is never added). A machine turning CSB removes nothing: IT may own a repo file there.
 # yum_repository state: absent deletes /etc/yum.repos.d/<name>.repo idempotently.
 # A repo whose package is installed is kept: removing it silently stops that package's
 # security updates (e.g. a browser installed outside this playbook). A kept file this role wrote stays pinned; one the
@@ -745,14 +746,14 @@
       # tailscale is not noticed: it may come from the base repos. The removal task below still keeps its repo file.
       ansible.builtin.debug:
         msg: >-
-          Keeping the {{ item.repo }} repo although {{ item.toggle }} is false: {{ item.pkg }} is
-          installed and would stop receiving updates. Set {{ item.toggle }}: true in config.yml to
-          silence this, or remove the package first.
+          Keeping the {{ item.repo }} repo although {{ item.toggle }} is not enabled for this host: {{ item.pkg }} is
+          installed and would stop receiving updates. Set {{ item.toggle }}: true in config.yml (if supported on this
+          profile) to silence this, or remove the package first.
       loop:
         - {repo: gh-cli, pkg: gh, toggle: repo_gh_cli, enabled: "{{ repo_gh_cli }}"}
         - {repo: google-chrome, pkg: google-chrome-stable, toggle: repo_google_chrome, enabled: "{{ repo_google_chrome }}"}
         - {repo: google-cloud-cli, pkg: google-cloud-cli, toggle: repo_google_cloud_sdk, enabled: "{{ repo_google_cloud_sdk }}"}
-        - {repo: mullvad, pkg: mullvad-vpn, toggle: repo_mullvad, enabled: "{{ repo_mullvad }}"}
+        - {repo: mullvad, pkg: mullvad-vpn, toggle: repo_mullvad, enabled: "{{ repo_mullvad | bool and profile == 'personal' }}"}
       loop_control:
         label: "{{ item.repo }}"
       when:
@@ -768,7 +769,8 @@
         - {repo: gh-cli, pkg: gh, toggle: repo_gh_cli, enabled: "{{ repo_gh_cli }}"}
         - {repo: google-chrome, pkg: google-chrome-stable, toggle: repo_google_chrome, enabled: "{{ repo_google_chrome }}"}
         - {repo: google-cloud-cli, pkg: google-cloud-cli, toggle: repo_google_cloud_sdk, enabled: "{{ repo_google_cloud_sdk }}"}
-        - {repo: mullvad, pkg: mullvad-vpn, toggle: repo_mullvad, enabled: "{{ repo_mullvad }}"}
+        # the personal profile only, as the repo is added: a machine moved to the work profile loses it
+        - {repo: mullvad, pkg: mullvad-vpn, toggle: repo_mullvad, enabled: "{{ repo_mullvad | bool and profile == 'personal' }}"}
         - {repo: tailscale-stable, pkg: tailscale, toggle: repo_tailscale, enabled: "{{ repo_tailscale }}"}
       loop_control:
         label: "{{ item.repo }}"
@@ -776,6 +778,64 @@
         - not (item.enabled | bool)
         - item.pkg not in ansible_facts.packages
         - not (csb_detected and item.repo in ['google-chrome', 'google-cloud-cli'])  # IT-managed repo files
+
+# RPM Fusion's repos come from its release packages, not repo files: with a toggle off, remove the release package (on
+# Fedora, as it is added; never on RHEL CSB). A release is kept while any installed package came from its repos (they
+# would stop receiving updates) or the query fails; free is kept while nonfree, which requires it, stays.
+- name: RPM Fusion cleanup for disabled toggles
+  when:
+    - is_fedora
+    - not csb_rhel
+    - >-
+      (not (repo_rpmfusion_free | bool) and 'rpmfusion-free-release' in ansible_facts.packages)
+      or (not (repo_rpmfusion_nonfree | bool) and 'rpmfusion-nonfree-release' in ansible_facts.packages)
+  block:
+    - name: List the repos installed packages came from  # noqa: command-instead-of-module
+      ansible.builtin.command:
+        argv: [dnf, repoquery, --installed, --queryformat, '%{name} %{from_repo}\n']
+      register: _repos_dnf_from_repo
+      changed_when: false
+      failed_when: false
+      check_mode: false  # read-only
+
+    # Facts, not task vars, so config.yml values (set as facts, they outrank task vars) cannot decide what is removed.
+    # A line per installed package: "name repo"; the release and appstream-data packages themselves do not count.
+    - name: Decide whether RPM Fusion nonfree release goes
+      ansible.builtin.set_fact:
+        _repos_dnf_rpmfusion_nonfree_off: >-
+          {{ not (repo_rpmfusion_nonfree | bool) and 'rpmfusion-nonfree-release' in ansible_facts.packages
+             and _repos_dnf_from_repo.rc == 0
+             and _repos_dnf_from_repo.stdout_lines | select('search', '^\s*\S+\s+rpmfusion-nonfree')
+             | reject('search', '^\s*rpmfusion-(free|nonfree)-(release|appstream-data)\s') | list | length == 0 }}
+
+    - name: Decide whether RPM Fusion free release goes
+      ansible.builtin.set_fact:
+        _repos_dnf_rpmfusion_free_off: >-
+          {{ not (repo_rpmfusion_free | bool) and 'rpmfusion-free-release' in ansible_facts.packages
+             and _repos_dnf_from_repo.rc == 0
+             and _repos_dnf_from_repo.stdout_lines | select('search', '^\s*\S+\s+rpmfusion-free')
+             | reject('search', '^\s*rpmfusion-(free|nonfree)-(release|appstream-data)\s') | list | length == 0
+             and (_repos_dnf_rpmfusion_nonfree_off | bool or 'rpmfusion-nonfree-release' not in ansible_facts.packages) }}
+
+    - name: Remove disabled RPM Fusion release packages
+      ansible.builtin.dnf:
+        name: >-
+          {{ (['rpmfusion-nonfree-release'] if _repos_dnf_rpmfusion_nonfree_off | bool else [])
+             + (['rpmfusion-free-release'] if _repos_dnf_rpmfusion_free_off | bool else []) }}
+        state: absent
+      when: _repos_dnf_rpmfusion_nonfree_off | bool or _repos_dnf_rpmfusion_free_off | bool
+
+    - name: Keep disabled RPM Fusion release packages still in use
+      ansible.builtin.debug:
+        msg: >-
+          Keeping RPM Fusion although its toggle (repo_rpmfusion_free / repo_rpmfusion_nonfree) is false: installed
+          packages came from its repos and would stop receiving updates, or dnf repoquery failed. Remove those packages
+          first, or set the toggle to true in config.yml to silence this.
+      when: >-
+        (not (repo_rpmfusion_free | bool) and 'rpmfusion-free-release' in ansible_facts.packages
+        and not (_repos_dnf_rpmfusion_free_off | bool))
+        or (not (repo_rpmfusion_nonfree | bool) and 'rpmfusion-nonfree-release' in ansible_facts.packages
+        and not (_repos_dnf_rpmfusion_nonfree_off | bool))
 
 - name: Remove redhat-internal repo when disabled
   ansible.builtin.yum_repository:

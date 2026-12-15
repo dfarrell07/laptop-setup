@@ -30,10 +30,15 @@
   failed_when: false
   check_mode: false  # read-only probe — must run in check mode
 
+# packages_install_binaries=false (make offline) skips the oc, golangci-lint and subctl downloads here too. This
+# host reads it from group_vars, config.yml or -e: pre-flight's fapolicyd container-tier override is a localhost
+# fact, so it does not stop the downloads into the container that the tier relies on.
 - name: Download and install oc + kubectl
-  when: >-
-    container_oc_check.rc != 0 or
-    (container_oc_check.stdout | regex_findall('Client Version: (\S+)') | first | default('')) != distrobox_oc_version
+  when:
+    - packages_install_binaries | default(true) | bool
+    - >-
+      container_oc_check.rc != 0 or
+      (container_oc_check.stdout | regex_findall('Client Version: (\S+)') | first | default('')) != distrobox_oc_version
   become: "{{ ansible_facts['user_id'] != 'root' }}"
   block:
     - name: Fetch OpenShift client SHA256 checksums
@@ -129,6 +134,14 @@
       when: container_oc_tempdir is defined
       failed_when: false
 
+# Otherwise the export and the wrapper assert below would expect an oc that was never downloaded.
+- name: Record that oc is missing while binary installs are disabled
+  ansible.builtin.set_fact:
+    container_oc_installed: false
+  when:
+    - not (packages_install_binaries | default(true) | bool)
+    - container_oc_check.rc != 0
+
 # --- Go tools (not in Fedora repos) ---
 - name: Check golangci-lint version
   ansible.builtin.command:
@@ -162,9 +175,11 @@
   changed_when: container_golangci_lint_result.rc == 0
   timeout: 300
   failed_when: false
-  when: >-
-    container_golangci_lint_check.rc != 0 or
-    (distrobox_golangci_lint_version | regex_replace('^v', '')) not in container_golangci_lint_check.stdout
+  when:
+    - packages_install_binaries | default(true) | bool
+    - >-
+      container_golangci_lint_check.rc != 0 or
+      (distrobox_golangci_lint_version | regex_replace('^v', '')) not in container_golangci_lint_check.stdout
 
 - name: Check subctl version
   ansible.builtin.command:
@@ -194,9 +209,11 @@
     _container_subctl_version_re: 'subctl version: v?(\S+)'
     _container_subctl_installed: >-
       {{ container_subctl_check.stdout | regex_findall(_container_subctl_version_re) | first | default('') }}
-  when: >-
-    container_subctl_check.rc != 0 or
-    _container_subctl_installed != (distrobox_subctl_version | regex_replace('^v', ''))
+  when:
+    - packages_install_binaries | default(true) | bool
+    - >-
+      container_subctl_check.rc != 0 or
+      _container_subctl_installed != (distrobox_subctl_version | regex_replace('^v', ''))
   block:
     - name: Create private subctl build directory in the container
       ansible.builtin.tempfile:
@@ -402,9 +419,9 @@
       === Container Provisioning Summary ===
       packages     : {{ 'skipped (no packages)' if container_dnf_result.skipped | default(false) else ('OK' if container_dnf_result.rc | default(-1) == 0 else 'FAILED (rc=' + (container_dnf_result.rc | default(-1) | string) + ')') }}
       oc client    : {{ container_oc_version.stdout | default('not installed') | trim }}
-      oc host wrap : {{ '~/.local/bin/oc present' if container_oc_export_stat.stat.exists | default(false) else ('N/A (oc download failed)' if not (container_oc_installed | default(true)) else ('N/A (Toolbx)' if not container_host_exec.stat.exists else 'N/A (host provides oc)')) }}
-      golangci-lint: {{ 'OK' if container_golangci_lint_result.rc | default(-1) == 0 else ('already installed' if container_golangci_lint_result.skipped | default(false) else 'FAILED (rc=' + (container_golangci_lint_result.rc | default(-1) | string) + ')') }}
-      subctl       : {{ 'OK' if container_subctl_result.rc | default(-1) == 0 else ('already installed' if container_subctl_result.skipped | default(false) else 'FAILED (rc=' + (container_subctl_result.rc | default(-1) | string) + ')') }}
+      oc host wrap : {{ '~/.local/bin/oc present' if container_oc_export_stat.stat.exists | default(false) else ('N/A (oc not installed)' if not (container_oc_installed | default(true)) else ('N/A (Toolbx)' if not container_host_exec.stat.exists else 'N/A (host provides oc)')) }}
+      golangci-lint: {{ 'OK' if container_golangci_lint_result.rc | default(-1) == 0 else (('skipped (binary installs off)' if not (packages_install_binaries | default(true) | bool) else 'already installed') if container_golangci_lint_result.skipped | default(false) else 'FAILED (rc=' + (container_golangci_lint_result.rc | default(-1) | string) + ')') }}
+      subctl       : {{ 'OK' if container_subctl_result.rc | default(-1) == 0 else (('skipped (binary installs off)' if not (packages_install_binaries | default(true) | bool) else 'already installed') if container_subctl_result.skipped | default(false) else 'FAILED (rc=' + (container_subctl_result.rc | default(-1) | string) + ')') }}
       Host podman  : {{ container_host_podman.stdout | default('not available') | trim }}
       ======================================
 # yamllint enable rule:line-length

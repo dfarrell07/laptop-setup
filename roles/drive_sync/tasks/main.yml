@@ -243,6 +243,24 @@
         - not (ansible_check_mode and _drive_sync_units is changed)
         - _drive_sync_rclone.rc != 0
 
+    # The OAuth flag turned off or the client removed from the vault: a timer from an earlier run would keep pushing.
+    # Tagged secret like the enable task, so a keyless run (no vault loaded) leaves the timer as it is.
+    - name: Stop the push timer while the OAuth client is missing
+      tags: [secret]
+      ansible.builtin.systemd:
+        name: drive-sync-push.timer
+        scope: user
+        enabled: false
+        state: stopped
+      when:
+        - is_linux
+        - _drive_sync_user_manager.stat.exists
+        - not (ansible_check_mode and _drive_sync_units is changed)
+        - >-
+          not (drive_sync_oauth_enabled | bool
+          and _secrets.vault_drive_oauth_client_id | default('') | length > 0
+          and _secrets.vault_drive_oauth_client_secret | default('') | length > 0)
+
     # macOS: a LaunchAgent every 30 minutes, in the GUI login domain or the user domain when no one is logged in at the
     # console (an SSH-only session), as the user update agent does.
     - name: Push agent (macOS)

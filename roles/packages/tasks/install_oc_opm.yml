@@ -84,14 +84,32 @@
             _oc_binaries_to_extract: >-
               {{ ['oc'] + (['kubectl'] if packages_kubectl_source == 'ocp' else []) }}
 
-        - name: Extract oc and kubectl
+        - name: Create staging extract directory for oc and kubectl
+          ansible.builtin.file:
+            path: "{{ packages_oc_tempdir.path }}/extract"
+            state: directory
+            mode: "0700"
+          become: true
+          tags: [become]
+
+        - name: Extract oc and kubectl to staging directory
           # When packages_kubectl_source == 'upstream', only oc is extracted; kubectl
           # is installed separately from dl.k8s.io via install_kubectl_upstream.yml.
           ansible.builtin.unarchive:
             src: "{{ packages_oc_download.dest }}"
-            dest: /usr/local/bin
+            dest: "{{ packages_oc_tempdir.path }}/extract"
             remote_src: true
             extra_opts: "{{ ['--no-same-owner'] + _oc_binaries_to_extract }}"
+          become: true
+          tags: [become]
+
+        - name: Install oc and kubectl atomically to /usr/local/bin
+          ansible.builtin.copy:
+            src: "{{ packages_oc_tempdir.path }}/extract/{{ item }}"
+            dest: "/usr/local/bin/{{ item }}"
+            remote_src: true
+            mode: "0755"
+          loop: "{{ _oc_binaries_to_extract }}"
           become: true
           tags: [become]
 
@@ -147,6 +165,11 @@
         (item == 'kubectl' and packages_kubectl_stat_post.stat.exists)
 
   rescue:
+    - name: "SECURITY: Fail on oc/kubectl checksum mismatch"
+      ansible.builtin.fail:
+        msg: "SECURITY: SHA256 checksum mismatch downloading oc/kubectl: {{ ansible_failed_result.msg | default('') }}"
+      when: "'checksum' in (ansible_failed_result.msg | default('') | lower)"
+
     - name: Record oc/kubectl download failure (CSB)
       ansible.builtin.include_tasks: "{{ common_project_root }}/common/tasks/csb-failure-handler.yml"
       vars:
@@ -290,6 +313,11 @@
           tags: [become]
 
   rescue:
+    - name: "SECURITY: Fail on opm checksum mismatch"
+      ansible.builtin.fail:
+        msg: "SECURITY: SHA256 checksum mismatch downloading opm: {{ ansible_failed_result.msg | default('') }}"
+      when: "'checksum' in (ansible_failed_result.msg | default('') | lower)"
+
     - name: Record opm download failure (CSB)
       ansible.builtin.include_tasks: "{{ common_project_root }}/common/tasks/csb-failure-handler.yml"
       vars:
