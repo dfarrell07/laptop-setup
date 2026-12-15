@@ -2,6 +2,11 @@
 # roles/claude/tasks/launchd_cleanup.yml
 # Unload and remove a launchd agent when it is disabled (macOS only).
 # Vars: _launchd_label, _launchd_plist_path, _launchd_enabled
+# The launchd label is the plist's file name (all templates follow that), whatever short name the caller passes as _launchd_label.
+- name: Name the launchd service to unload (macOS) — {{ _launchd_label }}
+  ansible.builtin.set_fact:
+    _launchd_service: "{{ _launchd_plist_path | basename | regex_replace('[.]plist$', '') }}"
+
 - name: Check launchd plist exists (macOS) — {{ _launchd_label }}
   ansible.builtin.stat:
     path: "{{ _launchd_plist_path }}"
@@ -11,7 +16,7 @@
 - name: Unload disabled launchd agent (macOS) — {{ _launchd_label }}
   ansible.builtin.command:
     # Target the service, not the plist: path-form bootout reads the plist and cannot unload a job whose plist is gone.
-    argv: [/bin/launchctl, bootout, "gui/{{ ansible_facts['user_uid'] }}/com.{{ dotfiles_github_user }}.claude-{{ _launchd_label }}"]
+    argv: [launchctl, bootout, "gui/{{ ansible_facts['user_uid'] }}/{{ _launchd_service }}"]
   register: _launchd_bootout_result
   when:
     - not (_launchd_enabled | bool)
@@ -22,7 +27,7 @@
 # would leave it running with nothing to stop it by, so stop here and let the owner unload it.
 - name: Check a failed unload left the launchd agent loaded (macOS) — {{ _launchd_label }}
   ansible.builtin.command:
-    cmd: "launchctl print gui/{{ ansible_facts['user_uid'] }}/{{ _launchd_label }}"
+    cmd: "launchctl print gui/{{ ansible_facts['user_uid'] }}/{{ _launchd_service }}"
   register: _launchd_still_loaded
   when:
     - not (_launchd_enabled | bool)
@@ -34,8 +39,8 @@
 - name: Stop when a disabled launchd agent could not be unloaded (macOS) — {{ _launchd_label }}
   ansible.builtin.fail:
     msg: >-
-      launchctl bootout failed (exit {{ _launchd_bootout_result.rc }}) and {{ _launchd_label }} is still loaded, so its
-      plist was kept. Run: launchctl bootout gui/{{ ansible_facts['user_uid'] }}/{{ _launchd_label }}  then apply again.
+      launchctl bootout failed (exit {{ _launchd_bootout_result.rc }}) and {{ _launchd_service }} is still loaded, so its
+      plist was kept. Run: launchctl bootout gui/{{ ansible_facts['user_uid'] }}/{{ _launchd_service }}  then apply again.
   when:
     - not (_launchd_enabled | bool)
     - _launchd_plist_stat.stat.exists

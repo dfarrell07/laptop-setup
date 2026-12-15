@@ -2859,7 +2859,7 @@ class RoleTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
         self.assertFalse(burner.exists())
         self.assertTrue(keep.exists())
-        self.assertIn('bootout gui/501 %s' % burner, log.read_text())
+        self.assertIn('bootout gui/501/com.laptop-setup.delegate-lapse-burner', log.read_text())
         self.assertNotIn('delegate-cron.plist', log.read_text())
 
     def test_a_burner_that_was_never_loaded_is_still_removed_when_bootout_fails(self):
