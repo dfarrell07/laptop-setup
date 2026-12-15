@@ -284,7 +284,7 @@ by the unit as failed; `--quiet` prints nothing when well).
 | --- | --- | --- |
 | `unavailable` | `delegate-cron` is missing, fails or prints no status, on two looks in a row | yes (look at it) |
 | `untrusted` | the catalog is not trusted: nothing starts | yes (one touch to sign) |
-| `stale-clock` | no tick for 10 minutes, or never, on two looks in a row (a machine that has just woken runs its timers in any order) | yes (look at the timer) |
+| `stale-clock` | no tick for 10 minutes, or never, on two looks in a row (a machine just woken runs its timers in any order) | yes |
 | `stopped:ID` | delegate refused the task (exit 2 or 4) | yes (fix the catalog, sign) |
 | `failing:ID` | `delegate run` (or a prefetch) failed to start the task 3 times in a row (`fails`) | no |
 | `failed:ID` | last outcome `failed`, `no-result`, `stuck` or `lost` | no |
@@ -344,9 +344,10 @@ rendered files and the burner removal under the `delegate_cron` tag. `scripts/te
 localhost and local bare repositories; the script honors `DELEGATE_CRON_TEST_BASE` only when `state/test-marker` exists and the
 API base is `http://127.0.0.1:`): each fetcher's snapshot layout, failures, the rate limit, ticks that fetch, queue, start and
 record, expiry and pruning, hostile state, the token's whole path, the commands, and source checks that the module names no
-account or agent and starts only `git`. `scripts/test-delegate-cron-watch.py` (a fake `delegate-cron` and `todo-here`): every finding, its todo entry and its
-clearing, a dead `delegate-cron`, hostile status values, the log's size limit. `scripts/test-delegate-cron-scenarios.py`
-(the real script and the real watcher on the first file's fake `delegate`): a simulated week, blocked accounts, a machine
-asleep over fires, the clock stepped back, a run that never ends, and what the watcher says about each.
+account or agent and starts only `git`. `scripts/test-delegate-cron-watch.py` (a fake `delegate-cron` and `todo-here`): every
+finding, its todo entry, retry and clearing, the two-looks rule, awake-time starvation, a dead `delegate-cron`, hostile status and
+state files, the folder and log safety, the unit files. `scripts/test-delegate-cron-scenarios.py` (the real script and the real
+watcher on the first file's fake `delegate`): a simulated week, blocked accounts, a machine asleep over fires, the clock stepped
+back, a run that never ends, and what the watcher says about each.
 `scripts/gen-delegate-cron-example.py` writes the example catalog from
 `roles/claude/files/lapse-prompts`; a test fails when the committed example differs.
