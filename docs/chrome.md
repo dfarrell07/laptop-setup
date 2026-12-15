@@ -211,7 +211,8 @@ Two tools, split by whose accounts are involved. `make verify CHUNK=agents` chec
 
 Every agent (Claude, Codex, agy) gets `playwright-cli` (npm `@playwright/cli`, Apache-2.0) from the agents chunk
 (`roles/claude/tasks/browser.yml`, `agents_browser_cli_enabled`). It drives the installed Google Chrome headless, a
-fresh in-memory profile per session, and never downloads a browser. Use it only for public pages, local servers and
+fresh profile per session (in memory; on macOS a throwaway folder removed at `close`), and never downloads a
+browser. Use it only for public pages, local servers and
 dedicated test or low-value accounts, never the owner's real accounts.
 
 - **Install**: the pin in `roles/claude/files/browser-cli/` goes into a private prefix,
@@ -230,12 +231,26 @@ dedicated test or low-value accounts, never the owner's real accounts.
     only the `@playwright/cli` and `playwright-core` versions of the reviewed lock and refuses any other copy
     (Codex and agy sessions can write the private prefix).
   - It pins the configuration: `PWTEST_CLI_GLOBAL_CONFIG` points at the prefix, so `~/.playwright/cli.config.json` is
-    never read, and `open` always gets `--config` for the same file, so a repository's `.playwright/cli.config.json` is
+    never read, and `open` always gets `--config` for the same file (on macOS a per-session copy that differs only in
+    `cdpEndpoint`, below), so a repository's `.playwright/cli.config.json` is
     not either; it refuses to run at all below a directory holding `.playwright/cli.config.json`. The managed file
     sets the keys that would reach another browser explicitly: Chrome by its installed path, headless, the Chromium
     sandbox on, and `null` (which overrides; only an absent key does not) for `userDataDir`, `cdpEndpoint`,
     `remoteEndpoint`, `initScript` and `initPage`. `executablePath` cannot be `null` (validation rejects it), so it names
     the installed Chrome.
+  - macOS: Chrome the package starts would be a child of the agent's tmux, and tccd then charges tmux for Chrome
+    touching its app bundle (an App Management pop-up, "tmux was prevented from modifying apps"). So on `open` the
+    wrapper starts Chrome through `open -na` (its own responsible process, as `chrome-agents` does) with
+    `--remote-debugging-port=0`, the flags the package's launcher would add (no extensions, mock keychain, no sync or
+    background traffic; headless unless `--headed`) and a user data dir under the agent's scratch directory
+    (`chrome/<session>/data`, removed at `close`; `--persistent` and `--profile` use their profile directory and keep
+    it, and a profile another session has open is refused). It reads the port Chrome writes to `DevToolsActivePort`
+    and hands the package `chrome/<session>/config.json`, a copy of the managed config whose only difference is
+    `cdpEndpoint`. `close`, `delete-data`, a failed `open` and the next `open` of the session end that Chrome (only
+    processes of the installed Chrome on that directory; SIGTERM, then SIGKILL). Chrome that outlives a killed daemon
+    (`pkill -f cliDaemon.js`) stays until then. The port is loopback TCP: any local process or user can reach it,
+    unauthenticated, while the session is open, which the package's own private Unix sockets do not allow; use test
+    accounts only, as above. `attach` stays refused.
   - It drops every `PLAYWRIGHT_*` and `PW*` variable (they override every config file; `PLAYWRIGHT_MCP_CDP_ENDPOINT`
     would attach to any browser; `PLAYWRIGHT_CLI_SESSION` is kept only as a session name, below) and `NODE_OPTIONS`;
     sets `NO_UPDATE_NOTIFIER=1` (otherwise it runs `npm view` daily) and umask 077.

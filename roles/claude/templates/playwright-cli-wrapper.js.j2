@@ -19,6 +19,9 @@ const path = require('path');
 const PACKAGE = {{ (_pwcli_prefix ~ '/node_modules/@playwright/cli') | to_json }};
 const GLOBAL_DIR = {{ _pwcli_prefix | to_json }};  // holds .playwright/cli.config.json, the user-wide layer
 const CONFIG = {{ (_pwcli_prefix ~ '/.playwright/cli.config.json') | to_json }};
+const OPEN_CHROME = {{ (_pwcli_chrome_via_open | default(false)) | bool | to_json }};  // macOS: see startChrome
+const OPEN_BIN = {{ _pwcli_open_bin | default('/usr/bin/open') | to_json }};
+const CHROME = {{ _pwcli_chrome_path | default('') | to_json }};
 const SCRATCH_BASE = {{ _pwcli_scratch | to_json }};
 // the reviewed versions (files/browser-cli/package-lock.json): this wrapper calls the package's internals
 const PIN = {{ _pwcli_pin | to_json }};
@@ -258,12 +261,129 @@ async function refuseRunningSession() {
       `pkill -f "cliDaemon.js ${session}".`);
 }
 
+// macOS: Chrome started by the package is a child of the agent's tmux, so tccd charges tmux for Chrome touching its app
+// bundle and shows an App Management pop-up. Instead Chrome is started through `open -na` (its own responsible process,
+// as chrome-agents does) on a debugging port the kernel picks, and the package attaches to that port. That port is
+// loopback TCP: any local process or user can reach it, unauthenticated, while the session is open (the package's own
+// sockets are private Unix sockets). The wrapper ends that Chrome at `close`. Files of a session live in
+// chrome/<session>/ (marker.json, config.json, data/), so session names cannot collide.
+const APP = CHROME.replace(/\/Contents\/MacOS\/[^/]+$/, '');
+const profilesDir = path.join(scratch, 'profiles');
+const sessionDir = path.join(scratch, 'chrome', session);
+const markerFile = path.join(sessionDir, 'marker.json');
+const throwawayDir = path.join(sessionDir, 'data');
+// What Chrome adds to its own flags under the package's launcher (Playwright's defaults, minus the ones that would stop
+// automation): no extensions, no keychain or sync prompts, no background traffic or updates.
+const CHROME_FLAGS = ['--disable-extensions', '--use-mock-keychain', '--password-store=basic', '--disable-sync',
+  '--disable-background-networking', '--disable-component-update', '--no-service-autorun', '--no-first-run',
+  '--no-default-browser-check'];
+
+// Processes of the installed Chrome started on `dir`, and no others (a pgrep or an editor may name the directory too).
+function chromeProcesses(dir) {
+  const out = childProcess.execFileSync('ps', ['-A', '-o', 'pid=,command='], {encoding: 'utf8'});
+  const pids = [];
+  for (const line of out.split('\n')) {
+    const match = line.match(/^\s*(\d+)\s+(.*)$/);
+    if (match && match[2].startsWith(`${APP}/Contents/`) &&
+        match[2].split(' --').some(part => part === `user-data-dir=${dir}` || part.startsWith(`user-data-dir=${dir} `)))
+      pids.push(Number(match[1]));
+  }
+  return pids;
+}
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function endChromeOn(dir) {
+  for (const signal of ['SIGTERM', 'SIGKILL']) {
+    for (const pid of chromeProcesses(dir))
+      try { process.kill(pid, signal); } catch {}
+    for (let wait = 0; wait < 50 && chromeProcesses(dir).length; wait++)
+      await sleep(100);
+  }
+}
+
+// Ends the Chrome this session started and removes what it left. The marker is trusted only for a directory that is
+// this session's throwaway one or a profile of this agent's own.
+async function stopChrome() {
+  let marker;
+  try {
+    marker = JSON.parse(fs.readFileSync(markerFile, 'utf8'));
+  } catch {
+    return;
+  }
+  const dir = marker && marker.dir;
+  if (dir === throwawayDir || (typeof dir === 'string' && inside(profilesDir, dir)))
+    await endChromeOn(dir);
+  if (dir === throwawayDir)
+    fs.rmSync(throwawayDir, {recursive: true, force: true});
+  fs.rmSync(markerFile, {force: true});
+  fs.rmSync(path.join(sessionDir, 'config.json'), {force: true});
+}
+
+async function startChrome() {
+  ensureDir(path.dirname(sessionDir));
+  ensureDir(sessionDir);
+  await stopChrome();  // what an earlier call of this session left behind
+  let dir = throwawayDir;
+  if (args.profile !== undefined) {
+    if (path.dirname(args.profile) !== profilesDir)
+      refuse(`--profile/--persistent: ${path.basename(args.profile)} is not a plain name in ${profilesDir}.`);
+    dir = args.profile;
+  }
+  ensureDir(dir);
+  if (dir !== throwawayDir && chromeProcesses(dir).length)
+    refuse(`profile ${path.basename(dir)} is in use by another session; close that one first.`);
+  if (dir === throwawayDir)
+    for (const entry of fs.readdirSync(dir))
+      fs.rmSync(path.join(dir, entry), {recursive: true, force: true});
+  fs.writeFileSync(markerFile, JSON.stringify({dir}), {mode: 0o600});
+  const portFile = path.join(dir, 'DevToolsActivePort');
+  fs.rmSync(portFile, {force: true});
+  let port;
+  try {
+    childProcess.execFileSync(OPEN_BIN, ['-n', '-a', APP, '--args', ...(args.headed ? [] : ['--headless=new']),
+      '--remote-debugging-port=0', `--user-data-dir=${dir}`, ...CHROME_FLAGS, 'about:blank'], {stdio: 'ignore'});
+    for (let wait = 0; wait < 200 && !port; wait++) {
+      try {
+        port = Number(fs.readFileSync(portFile, 'utf8').split('\n')[0]);
+      } catch {
+        await sleep(100);
+      }
+    }
+    if (!Number.isInteger(port) || port < 1)
+      throw new Error('Chrome did not publish a debugging port within 20 s');
+  } catch (error) {
+    await stopChrome();
+    throw error;
+  }
+  const config = JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
+  config.browser.cdpEndpoint = `http://127.0.0.1:${port}`;
+  const file = path.join(sessionDir, 'config.json');
+  fs.rmSync(file, {force: true});
+  fs.writeFileSync(file, JSON.stringify(config), {mode: 0o600, flag: 'wx'});
+  args.config = file;
+  delete args.profile;
+  delete args.persistent;
+  delete args.headed;
+}
+
 const json = !!args.json;
 const embedderVersion = PIN;
 (async () => {
   if (command === 'open')
     await refuseRunningSession();
-  await program({args, embedderVersion});
+  if (OPEN_CHROME && command === 'open')
+    await startChrome();
+  try {
+    await program({args, embedderVersion});
+  } catch (error) {
+    if (OPEN_CHROME && command === 'open')
+      await stopChrome();
+    throw error;
+  } finally {
+    if (OPEN_CHROME && (command === 'close' || command === 'delete-data'))
+      await stopChrome();
+  }
 })().catch(error => {
   // as playwright-cli.js reports a failure
   const message = error instanceof Error ? error.message : String(error);
