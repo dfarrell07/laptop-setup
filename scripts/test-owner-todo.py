@@ -320,10 +320,11 @@ class TodoQueueTests(unittest.TestCase):
         queue = {'items': [{'id': 'restore', 'uid': os.geteuid() + 1, 'account': 'work', 'by': 'health', 'needs': ['in person'],
                             'what': 'Restore the slot', 'command': '', 'why': ''}]}
         result = self.merged([], queue)
-        self.assertIn('Next: Restore the slot   (todo-here: restore [work, health])', todo.render(result))
-        self.assertIn('Next: Restore the slot   (todo-here: restore [work, health])', todo.brief(result))
-        queue['items'][0]['command'] = 'make x'
-        self.assertIn('Next: make x   (todo-here: restore [work, health])', todo.brief(self.merged([], queue)))
+        label = 'Next (todo-here item restore [work, health]): '
+        self.assertIn(label + 'Restore the slot', todo.render(result))
+        self.assertIn(label + 'Restore the slot', todo.brief(result))
+        queue['items'][0]['command'] = 'make x' * 60  # a long command: the label is before it, so the command is the whole end of the line
+        self.assertTrue(todo.render(self.merged([], queue)).split('\n')[0].endswith(': ' + 'make x' * 60))
 
     def test_a_lone_surrogate_in_a_queued_step_cannot_crash_output(self):
         queue = json.loads('{"items": [{"id": "x\\ud800", "needs": ["a\\udfff"], "what": "w\\ud83d", "command": "c\\ud800", "why": "y"}]}')
@@ -339,6 +340,9 @@ class TodoQueueTests(unittest.TestCase):
             tool.chmod(0o700)
             result = self.merged([], todo.live_todo())
             self.assertEqual(result['todo_notes'], ['warning: spool is owned by 1234'])
+            tool.write_text('#!/bin/sh\necho "ignored: spool/501 is not owned by that account" >&2\n'
+                            'echo \'{"items": [], "ignored": 1, "notes": ["ignored: spool/501 is not owned by that account"]}\'\n')
+            self.assertEqual(todo.live_todo()['notes'], ['ignored: spool/501 is not owned by that account'])  # not counted twice
 
     def test_a_stalled_todo_here_times_out_and_counts_as_unchecked(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(Path, 'home', return_value=Path(directory)):
@@ -349,6 +353,19 @@ class TodoQueueTests(unittest.TestCase):
             answer = todo.live_todo(1)
             self.assertEqual(answer['failed'], 'timed out after 1 s')
             self.assertEqual(todo.unknown_total(self.merged([], answer)), 1)
+
+    def test_the_brief_and_watch_runs_give_todo_here_short_budgets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state, logins = Path(directory) / 's.json', Path(directory) / 'l.json'
+            state.write_text(json.dumps({'chunks': []}))
+            logins.write_text('{"logins": []}')
+            none = write_registry(directory, 'owner_actions: {}\n')
+            for flag, seconds in (('--brief', todo.BRIEF_TODO_SECONDS), ('--watch', 10), ('--count', 30)):
+                with mock.patch.object(todo, 'live_todo', return_value={'items': []}) as live, \
+                        mock.patch.object(todo, 'live_state', return_value={'chunks': []}), mock.patch.object(todo, 'write_count'), \
+                        mock.patch.object(todo, 'live_logins', return_value={'logins': []}), contextlib.redirect_stdout(io.StringIO()):
+                    todo.main([flag, '--actions', str(none)] + (['--rounds', '1'] if flag == '--watch' else []))
+                live.assert_called_with(seconds)
 
     def test_watch_redraws_when_the_queue_changes_and_nothing_else_does(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -366,15 +383,28 @@ class TodoQueueTests(unittest.TestCase):
                 todo.main(['--watch', '--rounds', '3', '--state', str(state), '--logins', str(logins), '--todo', str(queue), '--actions', str(none)])
             text = out.getvalue()
             self.assertEqual(text.count('Nothing needs you'), 2)
-            self.assertEqual(text.count('Next: make x   (todo-here: restore-slot)'), 1)
+            self.assertEqual(text.count('Next (todo-here item restore-slot): make x'), 1)
 
     def test_the_spool_signature_sees_an_item_added_in_an_account_folder(self):
         with tempfile.TemporaryDirectory() as directory:
-            spool = Path(directory)
-            (spool / '501').mkdir()
+            spool = Path(directory) / 'spool'
+            (spool / '501').mkdir(parents=True)
+            item = spool / '501' / 'restore-slot.json'
+            item.write_text('{}')
             before = todo.signature([spool])
-            (spool / '501' / 'restore-slot.json').write_text('{}')
-            self.assertNotEqual(todo.signature([spool]), before)
+            for change in (lambda: item.write_text('{"a": 1}'), lambda: os.chmod(spool / '501', 0o777)):  # the folder's own mtime kept
+                folder = (spool / '501').stat()
+                change()
+                os.utime(spool / '501', ns=(folder.st_atime_ns, folder.st_mtime_ns))
+                self.assertNotEqual(todo.signature([spool]), before)
+                before = todo.signature([spool])
+            outside = Path(directory) / 'elsewhere'
+            outside.mkdir()
+            (outside / 'x.json').write_text('{}')
+            (spool / '502').symlink_to(outside)  # a linked account folder is not followed
+            linked = todo.signature([spool])
+            (outside / 'x.json').write_text('{"changed": true}')
+            self.assertEqual(todo.signature([spool]), linked)
             tool = Path(directory) / '.local/bin/todo-here'
             tool.parent.mkdir(parents=True)
             tool.write_text(f'#!/bin/sh\necho {spool}\n')
