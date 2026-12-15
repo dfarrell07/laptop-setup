@@ -39,7 +39,6 @@ version: 1
 generation: 1   # raise it with every change you sign (sign --bump does): a machine refuses a catalog older than one it accepted
 settings:
   max_runs: 2        # at most this many runs going at once (1 to 4)
-  catchup_hours: 2   # a run due while the machine slept still starts if it is at most this late (1 to 24)
   elastic:           # filler: while an account has quota to spare, run the prompts in prompts/elastic in turn
     enabled: true
     workers: 1       # 1 or 2; never takes the last free slot

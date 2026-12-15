@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """delegate-cron (docs/delegate-cron.md): the cron parser and its next/previous-fire maths (steps, ranges, lists, aliases, the
-day-of-month/day-of-week rule, Feb 29, year end, DST both ways), a tick against a fake delegate (catch-up once inside the
-window and never outside it, overlap, the max_runs cap, exit codes 3 waiting / 2 and 4 stopped, backoff, harvest, pruning,
+day-of-month/day-of-week rule, Feb 29, year end, DST both ways), a tick against a fake delegate (catch-up once whatever the delay,
+overlap, the max_runs cap, exit codes 3 waiting / 2 and 4 stopped, backoff, harvest, pruning,
 stuck runs, elastic, pause, a held lock, a corrupt state file, log trim), the catalog rules, signing and verifying with a
 real ssh-keygen key, the role's rendered files and the invariant that matters most: with the anchor account blocked, every
 due task still runs through delegate, the script never names an account and never starts an LLM session. The signing tests
@@ -97,6 +97,9 @@ if cmd == 'run':
         text = cfg.get('result_text')
         if text is None:
             text = 'VERDICT: ok, result of ' + os.path.basename(opt('--prompt-file')) + '\\n'
+            tokens = [l.split()[1] for l in open(opt('--prompt-file')).read().splitlines()[:3] if l.startswith('SNAP-TOKEN: ')]
+            if tokens and not cfg.get('ignore_token'):  # a model that follows the header
+                text = text.rstrip('\\n') + ' [snap ' + tokens[0] + ']\\n'
         open(os.path.join(rundir, '1.md'), 'w').write(text)
     open(os.path.join(rundir, '1.status'), 'w').write('ok\\n')
     # what the real one keeps: the prompt it read, and a plan with its start time and where it was called from
@@ -247,7 +250,7 @@ class Env(object):
             t.setdefault('sha256', hashlib.sha256(text.encode()).hexdigest())
             entries.append(dict(id=t.pop('id'), cron=t.pop('cron'), prompt=rel, **t))
         self.generation += 1  # every catalog written is newer than the one before, as an owner's signing would make it
-        data = {'version': 1, 'generation': self.generation, 'settings': settings or {'max_runs': 2, 'catchup_hours': 2},
+        data = {'version': 1, 'generation': self.generation, 'settings': settings or {'max_runs': 2},
                 'tasks': entries}
         if elastic:
             folder = settings.get('elastic', {}).get('prompts', 'elastic') if settings else 'elastic'
@@ -514,7 +517,7 @@ class TickTests(Base):
         self.assertEqual(staged.read_text(), 'Review things for t1.\n')  # the bytes whose hash was checked
         self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o400)
 
-    def test_a_missed_tick_catches_up_once_inside_the_window_and_never_twice(self):
+    def test_a_missed_tick_catches_up_once_and_never_twice(self):
         self.env.write_catalog()
         self.env.tick(self.at(6, 0))
         self.env.tick(self.at(7, 15))  # the machine slept through 06:30
@@ -528,30 +531,38 @@ class TickTests(Base):
         self.env.tick(self.at(6, 30, (2026, 12, 16)))
         self.assertEqual(len(self.env.runs()), 2)
 
-    def test_outside_the_window_it_is_missed_not_run(self):
+    def test_a_run_missed_by_hours_still_runs_once_when_the_machine_is_back(self):
         self.env.write_catalog()
         self.env.tick(self.at(6, 0))
-        self.env.tick(self.at(9, 45))  # 3 h 15 min late, the window is 2 h
-        self.assertEqual(self.env.runs(), [])
-        self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'missed')
-        self.assertIn('MISSED', self.env.log())
-        self.env.tick(self.at(9, 50))
-        self.assertEqual(self.env.runs(), [])
-
-    def test_the_window_edge(self):
-        self.env.write_catalog()
-        self.env.tick(self.at(6, 0))
-        self.env.tick(self.at(8, 30))  # exactly 120 minutes after 06:30
+        self.env.tick(self.at(9, 45))  # 3 h 15 min late: there is no catch-up window
         self.assertEqual(len(self.env.runs()), 1)
-        env2 = Env()
-        self.addCleanup(env2.close)
-        env2.write_catalog()
-        env2.tick(self.at(6, 0))
-        env2.tick(self.at(8, 31))
-        self.assertEqual(env2.runs(), [])
+        self.env.finish(0)
+        self.env.tick(self.at(9, 50))
+        self.assertEqual(len(self.env.runs()), 1)
+
+    def test_days_off_run_a_daily_task_once_not_once_per_day(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(12, 0, (2026, 12, 25)))  # ten days later
+        self.assertEqual(len(self.env.runs()), 1)
+        self.env.finish(0)
+        self.env.tick(self.at(12, 1, (2026, 12, 25)))
+        self.assertEqual(len(self.env.runs()), 1)
+        self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'ok')
+
+    def test_weeks_off_still_run_a_weekly_task_once_though_its_fire_is_older_than_the_scan(self):
+        self.env.write_catalog([task(cron='30 6 * * 1')])  # Mondays; 2026-12-14 is a Monday
+        self.env.tick(self.at(6, 0, (2026, 12, 14)))
+        self.env.tick(self.at(12, 0, (2027, 1, 6)))  # a Wednesday; the last Monday fire (01-04) is 56 hours back
+        self.assertEqual(len(self.env.runs()), 1)
+        self.env.finish(0)
+        self.env.tick(self.at(12, 5, (2027, 1, 6)))
+        self.assertEqual(len(self.env.runs()), 1)
+        self.env.tick(self.at(6, 30, (2027, 1, 11)))  # and the next Monday runs again
+        self.assertEqual(len(self.env.runs()), 2)
 
     def test_a_catch_up_fires_only_the_latest_of_several_missed_occurrences(self):
-        self.env.write_catalog([task(cron='*/10 * * * *')], settings={'max_runs': 2, 'catchup_hours': 2})
+        self.env.write_catalog([task(cron='*/10 * * * *')], settings={'max_runs': 2})
         self.env.tick(self.at(6, 0))
         self.env.tick(self.at(6, 55))  # 06:10 .. 06:50 were missed: one run, for 06:50
         self.assertEqual(len(self.env.runs()), 1)
@@ -573,15 +584,83 @@ class TickTests(Base):
         self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'started')
         self.assertEqual(self.env.log().count('waiting: no account has room'), 1)  # one line per reason per 10 minutes
 
-    def test_waiting_ends_as_missed_when_the_window_passes(self):
+    def test_waiting_has_no_time_limit_and_runs_once_when_an_account_has_room(self):
         self.env.write_catalog()
         self.env.tick(self.at(6, 0))
         self.env.cfg({'accounts': {'claude:personal': 'blocked'}})
         for m in range(30, 60, 10):
             self.env.tick(self.at(6, m))
         self.env.tick(self.at(8, 31))
-        self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'missed')
+        self.env.tick(self.at(18, 31))  # twelve hours on
+        self.assertIsNotNone(self.env.state()['tasks']['t1']['pending'])
+        self.assertNotEqual((self.env.state()['tasks']['t1'].get('last') or {}).get('outcome'), 'missed')
+        refused = len(self.env.runs())  # each refused try is a call that made no run
+        self.env.cfg({'accounts': {'claude:personal': 'ok'}})
+        self.env.tick(self.at(18, 32))
+        self.assertEqual(len(self.env.runs()), refused + 1)
+        self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'started')
         self.assertIsNone(self.env.state()['tasks']['t1']['pending'])
+
+    def fill(self, path, size, age_s, at):
+        path.mkdir(parents=True)
+        (path / 'f').write_bytes(b'x' * size)
+        stamp_ = at - age_s
+        for each in (path / 'f', path, path.parent):
+            os.utime(each, (stamp_, stamp_))
+
+    def test_snapshots_over_the_total_cap_lose_the_oldest_unused_ones_first(self):
+        self.env.write_catalog()
+        at = self.at(6, 0)
+        self.env.tick(at)
+        snaps = self.env.root / 'state' / 'snap' / 't1'
+        for i, (stamp_, age) in enumerate((('20261215T010000Z-1', 3000), ('20261215T020000Z-1', 2000),
+                                           ('20261215T030000Z-1', 1000))):
+            self.fill(snaps / stamp_ / 'main', 400, age, at)
+        with mock.patch.object(self.env.dc, 'SNAP_TOTAL_MAX', 900):
+            self.env.tick(self.at(6, 40))
+        left = sorted(os.listdir(snaps))
+        self.assertEqual(left, ['20261215T020000Z-1', '20261215T030000Z-1'])
+        self.assertIn('all snapshots were over', self.env.log())
+
+    def test_a_snapshot_a_run_uses_is_never_removed_for_the_cap(self):
+        self.env.write_catalog()
+        at = self.at(6, 0)
+        self.env.tick(at)
+        snaps = self.env.root / 'state' / 'snap' / 't1'
+        self.fill(snaps / '20261215T010000Z-1' / 'main', 400, 3000, at)
+        self.fill(snaps / '20261215T020000Z-1' / 'main', 400, 2000, at)
+        self.edit_state(lambda d: d['running'].append({
+            'id': 't1', 'dir': str(self.env.home / '.cache' / 'delegate' / 'runs' / '20261215T060000-000001'), 'started': int(at),
+            'timeout_min': 30, 'elastic': False, 'staged': None, 'prompt': 'p', 'expect': 'verdict', 'item': 'main',
+            'snap': str(snaps / '20261215T010000Z-1' / 'main'), 'commit': []}))
+        with mock.patch.object(self.env.dc, 'SNAP_TOTAL_MAX', 500):
+            self.env.tick(self.at(6, 40))
+        self.assertIn('20261215T010000Z-1', os.listdir(snaps))
+
+    def test_mirrors_over_the_cap_lose_the_least_recently_fetched_but_not_a_fresh_one(self):
+        self.env.write_catalog()
+        at = self.at(6, 0)
+        self.env.tick(at)
+        mirrors = self.env.root / 'state' / 'mirrors'
+        self.fill(mirrors / 'a__old.git', 400, 90000, at)
+        self.fill(mirrors / 'b__mid.git', 400, 50000, at)
+        self.fill(mirrors / 'c__fresh.git', 400, 100, at)
+        with mock.patch.object(self.env.dc, 'MIRRORS_MAX', 500):
+            self.env.tick(self.at(6, 40))
+        self.assertEqual(sorted(os.listdir(mirrors)), ['c__fresh.git'])
+
+    def test_the_caps_are_measured_every_half_hour_not_every_tick(self):
+        self.env.write_catalog()
+        at = self.at(6, 0)
+        self.env.tick(at)
+        mirrors = self.env.root / 'state' / 'mirrors'
+        self.env.tick(self.at(6, 1))
+        self.fill(mirrors / 'a__old.git', 400, 90000, at)
+        with mock.patch.object(self.env.dc, 'MIRRORS_MAX', 100):
+            self.env.tick(self.at(6, 2))
+            self.assertTrue((mirrors / 'a__old.git').exists())  # checked a minute ago
+            self.env.tick(self.at(6, 40))
+        self.assertFalse((mirrors / 'a__old.git').exists())
 
     def test_the_waiting_log_line_comes_once_per_ten_minutes(self):
         self.env.write_catalog()
@@ -626,7 +705,7 @@ class TickTests(Base):
         self.assertEqual(len(self.env.runs()), 2)
 
     def test_other_failures_back_off_5_10_20_minutes(self):
-        self.env.write_catalog([task()], settings={'max_runs': 2, 'catchup_hours': 4})
+        self.env.write_catalog([task()], settings={'max_runs': 2})
         self.env.tick(self.at(6, 0))
         self.env.cfg({'run_codes': [1, 1, 1, 1, 0]})
         self.env.tick(self.at(6, 30))
@@ -660,7 +739,7 @@ class TickTests(Base):
 
     def test_max_runs_caps_how_many_go_at_once_and_the_rest_wait(self):
         tasks = [task('a'), task('b'), task('c')]
-        self.env.write_catalog(tasks, settings={'max_runs': 2, 'catchup_hours': 2})
+        self.env.write_catalog(tasks, settings={'max_runs': 2})
         self.env.tick(self.at(6, 0))
         self.env.tick(self.at(6, 30))
         self.assertEqual(len(self.env.runs()), 2)
@@ -673,7 +752,7 @@ class TickTests(Base):
         self.assertEqual(sorted(r['id'] for r in self.env.state()['running']), ['b', 'c'])
 
     def test_every_due_task_is_started_in_catalog_order(self):
-        self.env.write_catalog([task('first'), task('second')], settings={'max_runs': 2, 'catchup_hours': 2})
+        self.env.write_catalog([task('first'), task('second')], settings={'max_runs': 2})
         self.env.tick(self.at(6, 0))
         self.env.tick(self.at(6, 30))
         names = [Path(r['argv'][6]).name for r in self.env.runs()]
@@ -831,7 +910,7 @@ class TickTests(Base):
         self.assertLessEqual(set(env) - {'PWD', 'SHLVL', '_', 'LC_CTYPE'}, allowed)
 
     def test_the_tick_deadline_stops_new_starts(self):
-        self.env.write_catalog([task('a'), task('b')], settings={'max_runs': 4, 'catchup_hours': 2})
+        self.env.write_catalog([task('a'), task('b')], settings={'max_runs': 4})
         self.env.tick(self.at(6, 0))
         with mock.patch.object(self.env.dc, 'TICK_DEADLINE', -1):
             self.env.tick(self.at(6, 30))
@@ -962,6 +1041,27 @@ class TickTests(Base):
         self.assertIsNone(state['tasks']['t1'].get('pending'))
         self.assertIn('adopted the run', self.env.log())
         self.assertEqual(state['tasks']['t1']['last']['outcome'], 'started')
+
+    def test_a_crash_after_the_start_was_saved_does_not_leave_the_occurrence_due_again(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        dc = self.env.dc
+        real = dc.try_task
+
+        def crash(*args, **kwargs):
+            out = real(*args, **kwargs)
+            raise RuntimeError('the tick died after the start was saved')
+        with mock.patch.object(dc, 'try_task', crash):
+            with self.assertRaises(RuntimeError):
+                self.env.tick(self.at(6, 30))
+        state = self.env.state()
+        self.assertEqual((len(state['running']), state['launching']), (1, []))
+        self.assertIsNone(state['tasks']['t1'].get('pending'))  # used up in the save that made the run known
+        self.assertEqual(state['tasks']['t1']['last_fired'], int(self.at(6, 30) // 60))
+        self.env.finish(0)
+        self.env.tick(self.at(6, 31))  # the run is harvested first
+        self.env.tick(self.at(6, 32))
+        self.assertEqual(len(self.env.runs()), 1)
 
     def test_exit_0_with_output_that_names_no_folder_is_adopted_not_failed_or_repeated(self):
         self.env.write_catalog()
@@ -1189,6 +1289,66 @@ class TickTests(Base):
         self.assertEqual(self.env.log().count('the clock went back'), 1)
 
 
+    def test_a_small_step_back_does_not_repeat_an_hourly_or_a_pending_occurrence(self):
+        self.env.write_catalog([task(cron='0 * * * *')])
+        self.env.finish(0)
+        self.env.tick(self.at(5, 30))
+        self.env.tick(self.at(6, 0, ))
+        self.assertEqual(len(self.env.runs()), 1)
+        self.env.tick(self.at(5, 59))  # an NTP step back by one minute
+        self.assertIn('the clock stepped back 1 min', self.env.log())
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(6, 1))
+        self.assertEqual(len(self.env.runs()), 1)  # 06:00 is not run a second time
+        self.env.tick(self.at(7, 0))
+        self.assertEqual(len(self.env.runs()), 2)  # and the clock goes on as before
+
+    def test_a_small_step_back_keeps_an_occurrence_that_has_not_run_yet(self):
+        self.env.write_catalog()
+        self.env.cfg({'run_codes': [3]})
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(6, 30))
+        self.assertIsNotNone(self.env.state()['tasks']['t1']['pending'])
+        self.env.cfg({'run_codes': []})
+        self.env.tick(self.at(6, 20))  # ten minutes back: the 06:30 occurrence is kept, and runs now
+        self.assertEqual(len(self.env.runs()), 2)
+        self.assertIsNone(self.env.state()['tasks']['t1']['pending'])
+        self.env.tick(self.at(6, 21))
+        self.env.tick(self.at(6, 31))
+        self.assertEqual(len(self.env.runs()), 2)
+
+    def test_a_long_sleep_on_a_wildcard_cron_logs_one_line_for_the_superseded(self):
+        self.env.write_catalog([task(cron='* * * * *')], settings={'max_runs': 2})
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(7, 30))
+        self.assertEqual(self.env.log().count('superseded'), 1)
+        self.assertIn('earlier occurrences', self.env.log())
+
+    def test_a_pending_occurrence_in_the_future_is_dropped_from_a_crafted_state(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+
+        def craft(data):
+            data['tasks']['t1']['pending'] = int(self.at(6, 0) // 60) + 5000
+        self.env.edit_state(craft)
+        self.env.tick(self.at(6, 1))
+        self.assertEqual(self.env.runs(), [])
+        self.assertIsNone(self.env.state()['tasks']['t1'].get('pending'))
+
+    @unittest.skipUnless(HAVE_NY, 'no tz database')
+    def test_a_per_minute_cron_in_the_repeated_hour_of_a_fall_back_fires_each_wall_minute_once(self):
+        os.environ['TZ'] = 'America/New_York'
+        time.tzset()
+        self.env.write_catalog([task(cron='0-59 1 * * *')], settings={'max_runs': 2})
+        self.env.finish(0)
+        base = datetime.datetime(2026, 11, 1, 4, 50, tzinfo=datetime.timezone.utc).timestamp()  # 00:50 EDT
+        for step in range(0, 19):  # every ten minutes to 07:50 UTC (02:50 EST)
+            self.env.tick(base + step * 600)
+        # wall hour 01: the first pass (05:00 to 05:59 UTC) and the repeat (06:00 to 06:59 UTC): the 10-minute ticks that see
+        # a new wall minute run; the repeat sees only wall minutes already fired, so it adds nothing
+        self.assertEqual(len(self.env.runs()), 7)
+
+
 # ---- harvest -------------------------------------------------------------------------------------------------------------
 
 class HarvestTests(Base):
@@ -1404,7 +1564,7 @@ class ElasticTests(Base):
         self.elastic = {'a.txt': 'First elastic prompt.\n', 'b.txt': 'Second elastic prompt.\n'}
 
     def catalog(self, enabled=True, workers=1, max_runs=3, content='open', elastic=None, **kw):
-        settings = {'max_runs': max_runs, 'catchup_hours': 2,
+        settings = {'max_runs': max_runs,
                     'elastic': {'enabled': enabled, 'workers': workers, 'prompts': 'elastic', 'content': content}}
         self.env.write_catalog([task(cron='0 3 * * *')], settings=settings, elastic=elastic or self.elastic, **kw)
 
@@ -1507,7 +1667,7 @@ class ElasticTests(Base):
         self.assertEqual(len(self.env.calls('pick')), 1)  # nor is pick even asked
         env2 = Env()
         self.addCleanup(env2.close)
-        env2.write_catalog([task(cron='0 3 * * *')], settings={'max_runs': 3, 'catchup_hours': 2, 'elastic': {
+        env2.write_catalog([task(cron='0 3 * * *')], settings={'max_runs': 3, 'elastic': {
             'enabled': True, 'workers': 2, 'prompts': 'elastic'}}, elastic=self.elastic)
         env2.cfg({'pick': GO})
         for minutes in (0, 3, 6, 9):
@@ -1515,7 +1675,7 @@ class ElasticTests(Base):
         self.assertEqual(len(env2.runs()), 2)  # two workers, the third slot (max_runs 3) stays free
         env3 = Env()
         self.addCleanup(env3.close)
-        env3.write_catalog([task(cron='0 3 * * *')], settings={'max_runs': 2, 'catchup_hours': 2, 'elastic': {
+        env3.write_catalog([task(cron='0 3 * * *')], settings={'max_runs': 2, 'elastic': {
             'enabled': True, 'workers': 2, 'prompts': 'elastic'}}, elastic=self.elastic)
         env3.cfg({'pick': GO})
         for minutes in (0, 3, 6, 9):
@@ -1523,7 +1683,7 @@ class ElasticTests(Base):
         self.assertEqual(len(env3.runs()), 1)  # max_runs 2: elastic takes one, never the last
 
     def test_a_clock_task_still_gets_the_last_slot_while_elastic_runs(self):
-        self.env.write_catalog([task(cron='30 6 * * *')], settings={'max_runs': 2, 'catchup_hours': 2, 'elastic': {
+        self.env.write_catalog([task(cron='30 6 * * *')], settings={'max_runs': 2, 'elastic': {
             'enabled': True, 'workers': 1, 'prompts': 'elastic'}}, elastic=self.elastic)
         self.env.cfg({'pick': GO})
         self.env.tick(self.at(6, 0))
@@ -1620,7 +1780,7 @@ class ElasticTests(Base):
 
     def test_elastic_does_not_start_while_clock_work_is_pending(self):
         self.env.write_catalog([task(cron='30 6 * * *')], settings={
-            'max_runs': 3, 'catchup_hours': 2, 'elastic': {'enabled': True, 'workers': 1, 'prompts': 'elastic', 'content': 'open'}},
+            'max_runs': 3, 'elastic': {'enabled': True, 'workers': 1, 'prompts': 'elastic', 'content': 'open'}},
             elastic=self.elastic)
         self.env.cfg({'run_codes': [3]})  # no account has room for the clock task: it stays pending
         self.env.tick(self.at(6, 0))
@@ -1656,7 +1816,7 @@ class ElasticTests(Base):
 class NoLlmTests(Base):
     def test_with_the_anchor_account_blocked_every_due_task_still_runs_through_delegate(self):
         tasks = [task('a'), task('b', content='internal', kind='audit'), task('c', kind='lookup')]
-        self.env.write_catalog(tasks, settings={'max_runs': 3, 'catchup_hours': 2})
+        self.env.write_catalog(tasks, settings={'max_runs': 3})
         self.env.cfg({'accounts': {'claude:personal': 'blocked', 'agy:personal': 'ok', 'claude:work': 'ok'}})
         self.env.tick(self.at(6, 0))
         self.env.tick(self.at(6, 30))
@@ -1670,7 +1830,7 @@ class NoLlmTests(Base):
         self.assertEqual([r['argv'][r['argv'].index('--content') + 1] for r in runs], ['open', 'internal', 'open'])
 
     def test_every_run_and_pick_call_has_content_and_the_scheduled_mark(self):
-        self.env.write_catalog([task('a', content='internal')], settings={'max_runs': 4, 'catchup_hours': 2, 'elastic': {
+        self.env.write_catalog([task('a', content='internal')], settings={'max_runs': 4, 'elastic': {
             'enabled': True, 'workers': 1, 'prompts': 'elastic', 'content': 'open'}}, elastic={'x.txt': 'X.\n'})
         self.env.cfg({'pick': GO})
         self.env.tick(self.at(6, 0))
@@ -1782,7 +1942,7 @@ class CatalogTests(Base):
         self.env.write_catalog(sign=False)
         self.assertTrue(self.patch(lambda d: d['settings'].update(max_runs=0)))
         self.env.write_catalog(sign=False)
-        self.assertTrue(self.patch(lambda d: d['settings'].update(catchup_hours=25)))
+        self.assertTrue(self.patch(lambda d: d['settings'].update(catchup_hours=2)))  # gone: an unknown setting
         self.env.write_catalog(sign=False)
         self.assertTrue(self.patch(lambda d: d['settings'].update(elastic={'enabled': True, 'workers': 3})))
         self.env.write_catalog(sign=False)
@@ -1880,7 +2040,7 @@ class CatalogTests(Base):
         self.assertEqual(self.env.cli('verify')[0], 1)
 
     def test_elastic_rules(self):
-        s = {'max_runs': 2, 'catchup_hours': 2, 'elastic': {'enabled': True, 'workers': 1, 'prompts': 'elastic'}}
+        s = {'max_runs': 2, 'elastic': {'enabled': True, 'workers': 1, 'prompts': 'elastic'}}
         self.env.write_catalog(settings=s, sign=False)  # enabled, no prompts
         self.assertTrue(any('holds no *.txt prompt' in e or 'elastic' in e for e in self.env.dc.validate(
             self.env.dc.load_catalog(self.env.settings, signature=False), self.env.settings).errors))
@@ -1896,7 +2056,7 @@ class CatalogTests(Base):
         self.assertTrue(any('a.txt changed' in e for e in errors))
 
     def test_hashes_lists_every_prompt(self):
-        self.env.write_catalog([task('a'), task('b')], settings={'max_runs': 2, 'catchup_hours': 2}, elastic={'x.txt': 'X\n'}, sign=False)
+        self.env.write_catalog([task('a'), task('b')], settings={'max_runs': 2}, elastic={'x.txt': 'X\n'}, sign=False)
         code, out, err = self.env.cli('hashes')
         self.assertEqual(code, 0, err)
         self.assertIn('%s  prompts/a.txt' % hashlib.sha256(b'Review things for a.\n').hexdigest(), out)
@@ -2259,7 +2419,7 @@ class TrustTests(Base):
 
 class CommandTests(Base):
     def test_run_starts_one_task_now_and_respects_overlap_and_the_cap(self):
-        self.env.write_catalog([task('a'), task('b'), task('c')], settings={'max_runs': 2, 'catchup_hours': 2})
+        self.env.write_catalog([task('a'), task('b'), task('c')], settings={'max_runs': 2})
         code, out, err = self.env.cli('run', 'a')
         self.assertEqual(code, 0, out + err)
         self.assertIn('started', out)
@@ -2462,7 +2622,7 @@ class ExampleTests(unittest.TestCase):
                                                             'vault-scripts', 'macos-branches', 'agent-launchers'])
         self.assertTrue(all(t['content'] == 'open' for t in data['tasks']))
         self.assertEqual(data['settings']['max_runs'], 2)
-        self.assertEqual(data['settings']['catchup_hours'], 2)
+        self.assertNotIn('catchup_hours', data['settings'])
         self.assertTrue(data['settings']['elastic']['enabled'])
 
 
@@ -2640,7 +2800,8 @@ class RoleTests(unittest.TestCase):
         self.assertIs(chunk['secrets'], False)
         self.assertEqual(chunk['requires'], ['packages', 'agents'])
 
-    def test_the_macos_burner_is_removed_under_the_chunks_own_tag(self):
+    def burner_removal(self, stub_body):
+        """Run the chunk's burner-removal task with a launchctl stub; -> (ansible result, burner plist, other plist, call log)."""
         wrapper = [t for t in self.tasks if t.get('name') == 'Run delegate-cron (macOS)'][0]
         self.assertEqual(wrapper['when'], 'is_macos')
         removal = [t for t in wrapper['block'] if t.get('name', '').startswith('Remove the delegate lapse burner')]
@@ -2657,7 +2818,7 @@ class RoleTests(unittest.TestCase):
         stubs = home / 'stubs'
         stubs.mkdir()
         log = home / 'launchctl.log'
-        (stubs / 'launchctl').write_text('#!/bin/sh\necho "$*" >> %s\n' % log)
+        (stubs / 'launchctl').write_text('#!/bin/sh\necho "$*" >> %s\n%s' % (log, stub_body))
         os.chmod(stubs / 'launchctl', 0o755)
         include = task_.pop('ansible.builtin.include_tasks')
         self.assertEqual(include, 'launchd_cleanup.yml')
@@ -2671,11 +2832,26 @@ class RoleTests(unittest.TestCase):
                    ANSIBLE_ROLES_PATH=str(ROOT / 'roles'), ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh'))
         result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', '--tags', 'delegate_cron', str(home / 'play.yml')],
                                 cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=180)
+        return result, burner, keep, log
+
+    def test_the_macos_burner_is_removed_under_the_chunks_own_tag(self):
+        result, burner, keep, log = self.burner_removal('')
         self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
         self.assertFalse(burner.exists())
         self.assertTrue(keep.exists())
         self.assertIn('bootout gui/501 %s' % burner, log.read_text())
         self.assertNotIn('delegate-cron.plist', log.read_text())
+
+    def test_a_burner_that_was_never_loaded_is_still_removed_when_bootout_fails(self):
+        result, burner, keep, log = self.burner_removal('case "$1" in bootout) exit 3;; print) exit 113;; esac\n')
+        self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
+        self.assertFalse(burner.exists())
+
+    def test_a_burner_that_is_loaded_and_will_not_unload_stops_the_apply_and_keeps_the_plist(self):
+        result, burner, keep, log = self.burner_removal('case "$1" in bootout) exit 5;; esac\n')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('is still loaded', result.stdout)
+        self.assertTrue(burner.exists())
 
 if __name__ == '__main__':
     unittest.main()

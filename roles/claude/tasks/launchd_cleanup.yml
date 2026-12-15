@@ -20,6 +20,30 @@
   changed_when: _launchd_bootout_result.rc == 0
   failed_when: false
 
+# A failed bootout is normal when the agent was never loaded. When it failed and the agent is still loaded, removing the plist
+# would leave it running with nothing to stop it by, so stop here and let the owner unload it.
+- name: Check a failed unload left the launchd agent loaded (macOS) — {{ _launchd_label }}
+  ansible.builtin.command:
+    cmd: "launchctl print gui/{{ ansible_facts['user_uid'] }}/{{ _launchd_label }}"
+  register: _launchd_still_loaded
+  when:
+    - not (_launchd_enabled | bool)
+    - _launchd_plist_stat.stat.exists
+    - _launchd_bootout_result.rc != 0
+  changed_when: false
+  failed_when: false
+
+- name: Stop when a disabled launchd agent could not be unloaded (macOS) — {{ _launchd_label }}
+  ansible.builtin.fail:
+    msg: >-
+      launchctl bootout failed (exit {{ _launchd_bootout_result.rc }}) and {{ _launchd_label }} is still loaded, so its
+      plist was kept. Run: launchctl bootout gui/{{ ansible_facts['user_uid'] }}/{{ _launchd_label }}  then apply again.
+  when:
+    - not (_launchd_enabled | bool)
+    - _launchd_plist_stat.stat.exists
+    - _launchd_bootout_result.rc != 0
+    - _launchd_still_loaded.rc == 0
+
 - name: Remove disabled launchd plist (macOS) — {{ _launchd_label }}
   ansible.builtin.file:
     path: "{{ _launchd_plist_path }}"
