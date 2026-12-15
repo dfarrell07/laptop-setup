@@ -8,7 +8,7 @@
       - profile | default('work') != 'work' or agent_getty_pairs | select('search', '/personal2$') | list | length == 0
       - agent_getty_dir is match('^/[A-Za-z0-9._/-]+$')
       - agent_getty_host is match('^[A-Za-z0-9-]+$')
-      - agent_getty_label | trim is match('^[A-Za-z0-9][A-Za-z0-9 ._-]{0,30}$')
+      - "'claude/agentd' not in agent_getty_pairs or agent_getty_label | trim is match('^[A-Za-z0-9][A-Za-z0-9 ._-]{0,30}$')"
     fail_msg: >-
       agent_getty_pairs must list pairs from {{ (_getty_supported + _getty_not_yet) | join(', ') }}
       (got {{ agent_getty_pairs | difference(_getty_supported + _getty_not_yet) | join(', ') | default('a non-list', true) }}).
