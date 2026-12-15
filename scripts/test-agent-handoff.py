@@ -552,6 +552,7 @@ class AgentHandoffTests(unittest.TestCase):
         past = marker.stat().st_mtime - 901
         os.utime(marker, (past, past))
         self.assertEqual(self.restart_stop(session, 150_000)['decision'], 'block')  # no executor came: back to work
+        self.assertEqual(self.markers(), [])  # and the marker went with it: the saved handoff is stale now
 
     def test_restart_gives_up_after_three_asks_and_never_marks_an_unsaved_handoff(self):
         session, _ = self.standing_session(text='Goal: x\n')
@@ -584,6 +585,32 @@ class AgentHandoffTests(unittest.TestCase):
         os.utime(path, (later, later))
         self.restart_stop(session, 150_000, background_tasks=None)  # this Claude Code does not say
         self.assertEqual(self.markers(), [])
+
+    def test_restart_asks_only_when_the_payload_can_show_the_session_is_idle(self):
+        session, _ = self.standing_session(text='Goal: x\n')
+        self.assertEqual(self.restart_stop(session, 150_000, background_tasks=None), {})  # nothing could ever mark it
+        self.assertEqual(self.restart_stop(session, 150_000, session_crons=None), {})
+        self.env['CLAUDE_CODE_ENTRYPOINT'] = 'sdk-cli'
+        self.assertEqual(self.restart_stop(session, 150_000), {})  # a headless run is one-shot
+        del self.env['CLAUDE_CODE_ENTRYPOINT']
+        self.assertEqual(self.restart_stop(session, 150_000)['decision'], 'block')
+
+    def test_restart_marker_carries_the_launch_folder_and_is_private(self):
+        session, path = self.standing_session(text='Goal: x\n')
+        elsewhere = self.home / 'elsewhere'
+        elsewhere.mkdir()
+        self.restart_stop(session, 150_000, cwd=str(elsewhere))
+        later = path.stat().st_mtime + 5
+        path.write_text('Goal: x\nDone: y\n')
+        os.utime(path, (later, later))
+        self.restart_stop(session, 150_000, cwd=str(elsewhere))
+        (marker,) = self.markers()
+        body = json.loads(marker.read_text())
+        self.assertEqual(body['current_cwd'], str(elsewhere))
+        self.assertNotEqual(body['cwd'], str(elsewhere))  # the folder the session started in: its handoff's key
+        self.assertTrue(body['transcript'].endswith('.jsonl'))
+        self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(marker.parent.stat().st_mode & 0o777, 0o700)
 
     def test_hook_caps_size_and_never_fails(self):
         Path(self.run_it('path').stdout.strip()).write_text('x' * 20000)
