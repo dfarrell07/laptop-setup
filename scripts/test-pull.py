@@ -16,7 +16,9 @@ PULL = ROOT / 'scripts/pull.sh'
 VAULT = 'group_vars/all/vault.yml'
 NEW_VAULT = 'secrets/vault.yml'
 CIPHER = b'$ANSIBLE_VAULT;1.1;AES256\n616263646566\n'
-ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', GIT_AUTHOR_NAME='t',
+ENV = {k: v for k, v in os.environ.items()
+       if k not in ('GIT_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE', 'GIT_COMMON_DIR')}
+ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', GIT_AUTHOR_NAME='t',
            GIT_AUTHOR_EMAIL='t@example.com', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@example.com')
 
 

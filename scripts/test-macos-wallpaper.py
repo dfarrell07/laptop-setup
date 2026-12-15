@@ -100,7 +100,7 @@ class WallpaperTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as caught:
                 wallpaper.main(['#1e1e2e', str(Path(tmp) / 'w.png')])
             self.assertIn('cannot set', str(caught.exception))
-            self.assertEqual(list(Path(tmp).iterdir())[0].name, 'w-1e1e2e.png')  # written; no temp file left
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], ['w-1e1e2e.png'])  # written; no temp file left
 
     def test_no_appleevents_to_other_apps(self):
         """Setting the picture through Finder or System Events would raise an Automation prompt."""

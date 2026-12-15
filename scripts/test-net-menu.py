@@ -118,7 +118,19 @@ class NetMenuTests(unittest.TestCase):
                 env={'PATH': f'{stubs}:/usr/bin:/bin', 'HOME': name, 'XDG_RUNTIME_DIR': name, 'CALLS': str(calls),
                      'SHOWN': str(shown), 'PICK': pick, **extra})
             self.assertEqual(result.returncode, 0, result.stderr)
-            time.sleep(0.2)  # detached programs (terminal, editor) record themselves
+            if pick:
+                # detached programs (terminal, editor) record themselves asynchronously after the menu exits
+                deadline = time.monotonic() + 2.0
+                last_len = len(calls.read_text())
+                stable = 0
+                while time.monotonic() < deadline and stable < 4:
+                    time.sleep(0.05)
+                    cur_len = len(calls.read_text())
+                    if cur_len != last_len:
+                        last_len = cur_len
+                        stable = 0
+                    else:
+                        stable += 1
             return shown.read_text().splitlines(), calls.read_text().splitlines()
 
     def changes(self, calls):

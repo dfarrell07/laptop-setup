@@ -16,7 +16,8 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 ANSIBLE = ROOT / '.venv/bin/ansible-playbook'
 if not ANSIBLE.exists():
-    ANSIBLE = Path(shutil.which('ansible-playbook'))
+    _found = shutil.which('ansible-playbook')
+    ANSIBLE = Path(_found) if _found else None
 TEST_TIMEOUT = int(os.environ.get('LAPTOP_SETUP_TEST_TIMEOUT', '0'))
 
 

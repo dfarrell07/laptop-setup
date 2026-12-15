@@ -708,6 +708,10 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-vault-acli-token.py' \
 	'.venv/bin/python3 -I scripts/test-vault-merge.py' \
 	'.venv/bin/python3 -I scripts/test-repos-dnf.py' \
+	'.venv/bin/python3 -I scripts/test-setuid-scan.py' \
+	'.venv/bin/python3 -I scripts/test-setup-yubikeys.py' \
+	'.venv/bin/python3 -I scripts/test-ssh-keys.py' \
+	'.venv/bin/python3 -I scripts/test-verify-collections-galaxy.py' \
 	'.venv/bin/python3 -I scripts/test-collection-source-verifier.py' \
 	'.venv/bin/python3 -I scripts/test-machine-state.py' \
 	'.venv/bin/python3 -I scripts/test-keyless.py' \
