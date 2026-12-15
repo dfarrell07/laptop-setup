@@ -145,6 +145,19 @@ class Watch(unittest.TestCase):
         self.assertEqual(at(NOW + 24 * 3600 + 120, pending=False).returncode, 0)  # it started: the clock resets
         self.assertEqual(at(NOW + 24 * 3600 + 240).returncode, 0)
 
+    def test_a_reported_due_time_that_keeps_moving_forward_does_not_hide_starvation(self):
+        # a daily task blocked for days: each new fire replaces the pending one, so `pending_since` is always recent
+        def at(now):
+            data = status(last_tick=now - 60)
+            data['tasks']['merges']['pending'] = True
+            data['tasks']['merges']['pending_since'] = now
+            self.set_status(data)
+            return self.run_watch(now)
+
+        self.assertEqual(at(NOW).returncode, 0)
+        self.assertEqual(at(NOW + 24 * 3600 - 60).returncode, 0)
+        self.assertIn('starved:merges', at(NOW + 24 * 3600).stdout)
+
     def test_a_wait_with_no_ticks_is_the_stale_clock_not_starvation(self):
         view = {'next': 'x', 'last': None, 'stopped': None, 'pending': True, 'fails': 0, 'pending_since': NOW - 30 * 3600}
         self.set_status(status(last_tick=NOW - 3600, tasks={'merges': view}))

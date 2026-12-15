@@ -220,6 +220,16 @@ class WatcherAgainstTheRealStatus(Scenario):
         self.env.tick(self.at(6, 0) + 210 * MIN)
         self.assertEqual(self.watch(self.at(6, 0) + 211 * MIN)[0], 0)
 
+    def test_a_daily_task_blocked_for_a_day_becomes_starved_although_each_fire_replaces_the_last(self):
+        self.env.write_catalog([task('daily', '30 6,18 * * *')], settings={'max_runs': 2})  # a fire every 12 h
+        self.env.tick(self.at(6, 0))
+        seen = self.run_for([3] * 400, 30, 24 * 60 + 150,
+                            accounts={'claude:personal': 'blocked', 'agy:personal': 'blocked', 'claude:work': 'blocked'})
+        flagged = [m for m, (code, out) in seen.items() if 'starved:daily' in out]
+        self.assertTrue(flagged, 'the watcher keeps its own clock: the status field moves with every replacing fire')
+        self.assertGreaterEqual(flagged[0], 24 * 60)
+        self.assertEqual(self.run_dirs(), [])
+
     def test_a_weekly_task_that_waits_a_day_for_an_account_becomes_starved(self):
         self.env.write_catalog([task('weekly', '30 6 * * 2')], settings={'max_runs': 2})  # the 15th is a Tuesday
         self.env.tick(self.at(6, 0))
