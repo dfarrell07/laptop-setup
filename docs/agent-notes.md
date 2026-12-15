@@ -63,7 +63,8 @@ agent-notes 1
 - Timestamps order notes for display and are never used to decide trust.
 - The counter is per author and area, kept under `flock` and reserved (fsynced) before the note is written, so a failure
   between the two leaves a gap that `read` reports, never two notes with one number. If its file is lost it restarts above the
-  highest counter in the names of this machine's notes in that area; a counter over 99,999,999 is refused as used up.
+  highest counter among this machine's notes in the spool and the checkout notes whose signature verifies (a name alone counts
+  for nothing, so a planted file cannot move the counter); a counter over 99,999,999 is refused as used up.
 - Only notes at exactly `AREA/YYYY-MM/NAME.note` are read; links, FIFOs, other names, files over the store's size cap and
   headers with an impossible time or counter are skipped and counted on stderr.
 
@@ -82,11 +83,11 @@ agent-notes 1
 The checkout is whatever its writers put there, so it never decides who may read a note or whose key signs: `store.yml` in it is
 used only if `pins.yml` holds the same `repo_id` and `age_recipient` (a native `age1...` key; plugin recipients are refused), the
 signers come from the local `allowed_signers` (no patterns, options or certificate authorities; a key listed twice is refused),
-and `store.yml` is read as plain data with its limits checked (`max_entry_bytes` a whole number up to 256 KB, areas lowercase
-names). `store.yml` falls back to `~/.config/agent-notes/store.yml` when the checkout is missing. `append` never uses the network or
-Git: it validates, encrypts, signs and writes one file into the spool through a temporary file and a rename, and `read` merges
-the spool with the checkout (a note in both shows once). Symlinks in the tree are never followed and a file over the store's
-size cap is skipped.
+and `store.yml` and `pins.yml` are read as plain files (a link is refused) and as plain data with its limits checked
+(`max_entry_bytes` a whole number up to 256 KB, areas lowercase names). `store.yml` falls back to
+`~/.config/agent-notes/store.yml` when the checkout is missing. `append` never uses the network or Git: it validates, encrypts,
+signs and writes one file into the spool through a temporary file and a rename, and `read` merges the spool with the checkout (a
+note in both shows once). Symlinks in the tree are never followed and a file over the store's size cap is skipped.
 
 ## What it does not do
 
