@@ -3,7 +3,7 @@
 `agent-notes` is how agents keep notes that outlive a session and are shared between machines: review items, session handoffs.
 The notes live in a private Git repository, encrypted and signed, and every machine reads and writes them through one command.
 This page covers the writer and reader (`roles/claude/files/agent-notes.py`, on PATH as `agent-notes`); moving notes between the
-machine and the repository (`sync`) is a separate piece. Tested in `scripts/test-agent-notes.py`.
+machine and the repository is `sync`, run by a timer. Tested in `scripts/test-agent-notes.py`.
 
 ## Commands
 
@@ -11,7 +11,8 @@ machine and the repository (`sync`) is a separate piece. Tested in `scripts/test
 agent-notes append --area A --id ID --event E [--ref EVENT_ID]   one JSON object on stdin (at most 64 KB); prints the event id
 agent-notes read --area A [--id ID] [--since TS] [--latest] [--include-bad] [--json]   one JSON object per line
 agent-notes check                      exit 0 ok, 1 not configured, 2 broken
-agent-notes status [--json]            configured or not, notes in the checkout, notes waiting in the spool
+agent-notes status [--json]            configured or not, notes in the checkout and the spool, remote health
+agent-notes sync [--quick]             spool -> checkout -> remote (see "Sync and timer")
 ```
 
 Exit codes of `append` and `read`: 0 done, 2 usage or a broken setup, 3 refused by policy (nothing written), 4 not configured on
@@ -78,7 +79,8 @@ agent-notes 1
 | `~/.config/agent-notes/allowed_signers` | `ID namespaces="agent-notes" ssh-ed25519 KEY`, one literal id and one key per machine |
 | `~/.config/agent-notes/pins.yml` | the `repo_id` and `age_recipient` this machine trusts (what `store.yml` in the checkout must match) |
 | `~/.local/share/agent-notes/repo/` | the checkout; `store.yml` at its root: `version: 1`, `repo_id`, `age_recipient`, `areas`, size cap |
-| `~/.local/state/agent-notes/` | `spool/` (notes not yet in the checkout), `counter-AREA`, `lock` |
+| `~/.config/agent-notes/deploy_key` | optional ssh key used for the remote only (written by the setup) |
+| `~/.local/state/agent-notes/` | `spool/` (not yet in the checkout), `counter-AREA`, `lock`, `sync.*`, `accepted`, `remote-health.json` |
 
 The checkout is whatever its writers put there, so it never decides who may read a note or whose key signs: `store.yml` in it is
 used only if `pins.yml` holds the same `repo_id` and `age_recipient` (a native `age1...` key; plugin recipients are refused), the
@@ -89,10 +91,38 @@ and `store.yml` and `pins.yml` are read as plain files (a link is refused) and a
 signs and writes one file into the spool through a temporary file and a rename, and `read` merges the spool with the checkout (a
 note in both shows once). Symlinks in the tree are never followed and a file over the store's size cap is skipped.
 
+## Sync and timer
+
+`sync` is the only command that touches the network. It takes a lock (`state/sync.lock`; a second sync that finds it held exits 0),
+then, in order:
+
+1. moves this machine's spooled notes into the checkout (a temporary file, a rename, then the spool copy is removed; a spool
+   file that differs from an existing checkout file stays in the spool) and makes one signed-off commit `note: AREAS`;
+2. fetches `main` and refuses the result, merging nothing, when it is not a descendant of the last accepted commit (`rollback
+   suspected`), when its `store.yml` is missing or differs from `pins.yml`, or when it modifies or removes an existing `.note`
+   file, `store.yml` or any `.git*` path (only new notes may arrive);
+3. merges it (a fast-forward or a merge commit of two sets of new files, which cannot conflict), records the commit as
+   accepted and pushes `HEAD:main`; a push that loses a race fetches and tries again, up to 5 times with a jittered pause.
+
+Git runs with the user's and the system's configuration ignored (no hooks, no signing, no prompts, no terminal, fixed identity,
+fsck on transfer). If `~/.config/agent-notes/deploy_key` exists, ssh uses only that key (`IdentitiesOnly`, `BatchMode`).
+
+Exit codes: 0 in step, 5 the remote was not reached (the notes are safe in the checkout and go out on a later sync), 4 no
+checkout (`make agent-notes-init`), 2 refused or broken (the reason is on stderr and in `~/.local/state/agent-notes/sync.log`).
+A refusal is also shown by `status` as `remote: refused` until the next good sync. A login the remote rejects (`remote: auth`)
+backs the remote steps off to once an hour; moving notes into the checkout still happens every time. A network error
+(`remote: offline`) is retried on the next run.
+
+`append` starts a detached `sync --quick` (one fetch and push, no retries) unless one started in the last 30 seconds, so a note
+usually reaches the remote within seconds without `append` ever waiting for the network or failing on it. Set
+`AGENT_NOTES_NO_AUTOSYNC=1` to turn that off. The timer (`agent-notes-sync.timer`, every `_claude_agent_notes_sync_minutes`, 10 by
+default; a LaunchAgent on macOS; `roles/claude/tasks/agent_notes_sync.yml`) covers a quick sync that failed, a machine that was
+off and the pull of other machines' notes.
+
 ## What it does not do
 
 - It does not set up keys or the repository (`make agent-notes-init`), and it does not move notes between the spool, the
-  checkout and the remote (`sync`).
+  checkout and the remote on its own (`sync` does, from the timer).
 - Key isolation is honest, not strong: any agent running as the same user can read the keys. The store is for content the owner
   accepts as that open; secrets are refused at `append`, not protected.
 - It does not decide what is current. `--latest` and the review fold do.

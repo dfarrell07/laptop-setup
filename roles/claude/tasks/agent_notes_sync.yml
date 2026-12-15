@@ -1,0 +1,71 @@
+---
+# roles/claude/tasks/agent_notes_sync.yml
+# Periodic `agent-notes sync` (docs/agent-notes.md § "Sync and timer"): moves spooled notes into the checkout, merges the
+# remote and pushes. Runs from the user manager (systemd user timer on Linux, LaunchAgent on macOS); a machine without the
+# store set up exits 4 and a remote that cannot be reached exits 5, both treated as success by the unit.
+
+# Untagged on purpose (like the role's other input guards): the number goes into a systemd unit and a plist.
+- name: Assert the agent-notes sync interval is whole minutes
+  ansible.builtin.assert:
+    that:
+      - _claude_agent_notes_sync_minutes | string is match('^([5-9]|[1-5][0-9]|60)\Z')
+    fail_msg: >-
+      _claude_agent_notes_sync_minutes ({{ _claude_agent_notes_sync_minutes }}) must be a whole number of minutes, 5 to 60.
+
+- name: Sync agent-notes (Linux)
+  when: is_linux and not system_is_container
+  block:
+    - name: Ensure the systemd user unit directory exists for the agent-notes sync (Linux)
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user"
+        state: directory
+        mode: "0755"
+
+    - name: Deploy the agent-notes sync units (Linux)
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/{{ item }}"
+        mode: "0644"
+      loop: [agent-notes-sync.service, agent-notes-sync.timer]
+      register: _claude_agent_notes_sync_units
+
+    - name: Enable the agent-notes sync timer (Linux)
+      ansible.builtin.systemd:
+        name: agent-notes-sync.timer
+        scope: user
+        enabled: true
+        state: started
+        daemon_reload: "{{ _claude_agent_notes_sync_units is changed }}"
+      register: _claude_agent_notes_sync_timer
+      ignore_errors: true  # no user manager (an SSH run without linger): the next run with one enables it
+
+    - name: Warn if the agent-notes sync timer could not be enabled (Linux)
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: could not enable agent-notes-sync.timer for the user manager
+          ({{ _claude_agent_notes_sync_timer.msg | default('no user manager') }}): notes then reach the remote only after an
+          append's own quick sync. Run: systemctl --user daemon-reload && systemctl --user enable --now agent-notes-sync.timer
+      when: _claude_agent_notes_sync_timer.failed | default(false)
+
+- name: Sync agent-notes (macOS)
+  when: is_macos
+  block:
+    - name: Ensure the LaunchAgents directory exists for the agent-notes sync (macOS)
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents"
+        state: directory
+        mode: "0755"
+
+    - name: Deploy the agent-notes sync LaunchAgent (macOS)
+      ansible.builtin.template:
+        src: agent-notes-sync.plist.j2
+        dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.agent-notes-sync.plist"
+        mode: "0644"
+      register: _claude_agent_notes_sync_plist
+
+    - name: Load the agent-notes sync LaunchAgent (macOS)
+      ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
+      vars:
+        _launchd_agent_label: com.laptop-setup.agent-notes-sync
+        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.agent-notes-sync.plist"
+        _launchd_agent_changed: "{{ _claude_agent_notes_sync_plist is changed }}"

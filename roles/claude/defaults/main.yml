@@ -83,6 +83,10 @@ _claude_agent_tmp_shared_days: 2
 # 1 to 24. Not a config.yml setting (underscore).
 _claude_delegate_budget_hours: 3
 
+# agent-notes sync (spool -> checkout -> remote) runs from a user timer every this many minutes (docs/agent-notes.md § "Sync and
+# timer"). Whole minutes, 5 to 60. Not a config.yml setting (underscore).
+_claude_agent_notes_sync_minutes: 10
+
 # macOS personal profile only: enable the delegate lapse burner LaunchAgent (requires claude_personal2_instance_enabled).
 claude_lapse_burner_enabled: true
 

@@ -387,6 +387,10 @@
     mode: "0644"
     directory_mode: "0755"
 
+# After the deploy above; a machine without the store set up exits 4, which the unit counts as success
+- name: Sync the agent notes every few minutes
+  ansible.builtin.include_tasks: agent_notes_sync.yml
+
 # The owner's per-machine list of steps only he can do, writable by agents on every account (docs/todo-here.md)
 - name: Deploy todo-here and its spool
   ansible.builtin.include_tasks: todo_here.yml

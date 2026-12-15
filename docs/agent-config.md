@@ -197,7 +197,8 @@ message wakes an idle session by itself, so no watcher is needed for one. Tests:
 ## Shared notes
 
 `agent-notes` writes and reads the signed, encrypted notes shared between machines (review items, session handoffs); deployed by the
-claude role beside `agent-handoff`. Commands, note format and limits: [agent-notes.md](agent-notes.md).
+claude role beside `agent-handoff`. Commands, note format and limits: [agent-notes.md](agent-notes.md). `agent-notes sync` runs
+from a user timer (`agent-notes-sync.timer`, every 10 minutes) and after an `append`.
 
 ## Job guides
 

@@ -1,0 +1,15 @@
+# {{ ansible_managed }}
+# Moves spooled agent notes into the checkout, merges the remote and pushes (docs/agent-notes.md § "Sync and timer").
+# Run now: systemctl --user start agent-notes-sync; log: ~/.local/state/agent-notes/sync.log
+[Unit]
+Description=Sync the shared agent notes
+
+[Service]
+Type=oneshot
+TimeoutStartSec=10min
+# 4: the store is not set up on this machine; 5: the remote was not reached (the notes wait in the checkout)
+SuccessExitStatus=4 5
+Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env python3 -I %h/.local/bin/agent-notes sync
+Nice=19
+IOSchedulingClass=idle

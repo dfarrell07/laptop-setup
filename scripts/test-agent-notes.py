@@ -32,6 +32,7 @@ class Machine:
         self.config = self.home / '.config/agent-notes'
         self.config.mkdir(parents=True, mode=0o700)
         self.env = {'HOME': str(self.home), 'PATH': os.environ['PATH'], 'GIT_CONFIG_GLOBAL': '/dev/null',
+                    'AGENT_NOTES_NO_AUTOSYNC': '1',
                     'GIT_CONFIG_NOSYSTEM': '1', 'GIT_AUTHOR_NAME': 'n', 'GIT_AUTHOR_EMAIL': 'n@example.invalid',
                     'GIT_COMMITTER_NAME': 'n', 'GIT_COMMITTER_EMAIL': 'n@example.invalid'}
         (self.config / 'machine').write_text(name + '\n')
@@ -738,6 +739,191 @@ class CheckAndStatus(NotesCase):
         info = json.loads(self.m1.run('status', '--json').stdout)
         self.assertEqual((info['spooled'], info['notes']), (0, 1))
         self.assertIn('1 note(s) in the checkout', self.m1.run('status').stdout)
+
+
+class Sync(NotesCase):
+    def head(self, repo):
+        return sh(['git', '--git-dir' if repo == self.bare else '-C', str(repo), 'rev-parse', 'main']).stdout.decode().strip()
+
+    def sync(self, m, *extra):
+        return m.run('sync', *extra)
+
+    def test_a_note_travels_from_one_machine_to_the_other(self):
+        self.m1.append('review', 'item-1', 'item', {'title': 'hello'})
+        done = self.sync(self.m1)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.notes(self.m1), [])
+        self.assertEqual(self.head(self.bare), self.head(self.m1.repo))
+        self.assertEqual(self.sync(self.m2).returncode, 0)
+        _, rows = self.m2.read('review')
+        self.assertEqual([r['payload'] for r in rows], [{'title': 'hello'}])
+        log = sh(['git', '--git-dir', str(self.bare), 'log', '-1', '--format=%s%n%b', 'main']).stdout.decode()
+        self.assertTrue(log.startswith('note: review'), log)
+        self.assertIn('Signed-off-by:', log)
+
+    def test_both_machines_write_and_converge(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        self.m2.append('review', 'b', 'item', {'n': 2})
+        self.m2.append('handoff', 'm2 s', 'item', {'n': 3})
+        for m in (self.m1, self.m2, self.m1):
+            self.assertEqual(self.sync(m).returncode, 0)
+        for m in (self.m1, self.m2):
+            _, rows = m.read('review')
+            self.assertEqual(sorted(r['id'] for r in rows), ['a', 'b'])
+            self.assertEqual(len(m.read('handoff')[1]), 1)
+        self.assertEqual(self.head(self.m1.repo), self.head(self.m2.repo))
+
+    def test_a_push_that_loses_the_race_is_fetched_and_tried_again(self):
+        hook = self.bare / 'hooks' / 'pre-receive'
+        flag = self.base / 'rejected-once'
+        hook.write_text(f'#!/bin/sh\nif [ ! -e {flag} ]; then : > {flag}; echo "rejected: fetch first" >&2; exit 1; fi\nexit 0\n')
+        os.chmod(hook, 0o755)
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        done = self.sync(self.m1)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(flag.exists())
+        self.assertEqual(self.head(self.bare), self.head(self.m1.repo))
+
+    def test_two_syncs_at_once_do_not_clash(self):
+        for n in range(3):
+            self.m1.append('review', f'a{n}', 'item', {'n': n})
+        procs = [subprocess.Popen(['python3', '-BI', str(SCRIPT), 'sync'], env=self.m1.env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) for _ in range(2)]
+        for proc in procs:
+            _, err = proc.communicate(timeout=120)
+            self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual(self.sync(self.m2).returncode, 0)
+        self.assertEqual(len(self.m2.read('review')[1]), 3)
+        self.assertEqual(self.m1.read('review')[0].stderr, '')
+
+    def test_a_rolled_back_remote_is_refused_and_nothing_is_lost(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        self.sync(self.m1)
+        old = self.head(self.bare)
+        self.m2.append('review', 'b', 'item', {'n': 2})
+        self.sync(self.m2)
+        self.assertEqual(self.sync(self.m1).returncode, 0)          # m1 accepts the newer commit
+        sh(['git', '--git-dir', str(self.bare), 'update-ref', 'refs/heads/main', old])
+        self.m1.append('review', 'c', 'item', {'n': 3})
+        done = self.sync(self.m1)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn('rollback suspected', done.stderr)
+        self.assertEqual(sorted(r['id'] for r in self.m1.read('review')[1]), ['a', 'b', 'c'])
+        self.assertIn('refused', self.m1.run('status', '--json').stdout)
+        self.assertEqual(self.head(self.bare), old)
+
+    def test_a_changed_store_yml_upstream_is_refused(self):
+        self.sync(self.m1)
+        store = self.m2.repo / 'store.yml'
+        store.write_text(store.read_text().replace(self.recipient, 'age1' + 'q' * 58))
+        self.m2.git('commit', '-q', '-a', '-m', 'swap the key')
+        self.m2.git('push', '-q', 'origin', 'HEAD:main')
+        done = self.sync(self.m1)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn('differs', done.stderr)
+        self.assertIn(self.recipient, (self.m1.repo / 'store.yml').read_text())
+
+    def test_a_note_changed_or_removed_upstream_is_refused(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        self.sync(self.m1)
+        self.sync(self.m2)
+        (note,) = list((self.m2.repo / 'review').rglob('*.note'))
+        note.write_bytes(note.read_bytes() + b'x')
+        self.m2.git('commit', '-q', '-a', '-m', 'edit')
+        self.m2.git('push', '-q', 'origin', 'HEAD:main')
+        done = self.sync(self.m1)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn('changed or removed an existing note', done.stderr)
+        self.assertEqual(self.m1.read('review')[1][0]['payload'], {'n': 1})
+
+    def test_attribute_and_module_files_from_the_remote_are_refused(self):
+        self.sync(self.m1)
+        (self.m2.repo / '.gitattributes').write_text('* filter=x\n')
+        self.m2.git('add', '.gitattributes')
+        self.m2.git('commit', '-q', '-m', 'attrs')
+        self.m2.git('push', '-q', 'origin', 'HEAD:main')
+        done = self.sync(self.m1)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertFalse((self.m1.repo / '.gitattributes').exists())
+
+    def fake_ssh(self, message):
+        bindir = self.base / 'bin'
+        bindir.mkdir(exist_ok=True)
+        calls = self.base / 'ssh-calls'
+        script = bindir / 'ssh'
+        script.write_text(f'#!/bin/sh\necho x >> {calls}\necho "{message}" >&2\nexit 255\n')
+        os.chmod(script, 0o755)
+        self.m1.env['PATH'] = f'{bindir}:{self.m1.env["PATH"]}'
+        self.m1.git('remote', 'set-url', 'origin', 'ssh://git@example.invalid/store.git')
+        return calls
+
+    def test_a_refused_login_keeps_the_notes_and_backs_off(self):
+        calls = self.fake_ssh('git@example.invalid: Permission denied (publickey).')
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        done = self.sync(self.m1)
+        self.assertEqual(done.returncode, 5, done.stderr)
+        self.assertEqual(self.notes(self.m1), [])                               # the note is in the checkout, committed
+        self.assertEqual(len(self.m1.read('review')[1]), 1)
+        status = json.loads(self.m1.run('status', '--json').stdout)
+        self.assertEqual(status['remote'], 'auth')
+        tried = calls.read_text().count('x')
+        done = self.sync(self.m1)
+        self.assertEqual(done.returncode, 5)
+        self.assertEqual(calls.read_text().count('x'), tried, 'the hourly back-off must not call the remote again')
+
+    def test_an_unreachable_remote_is_offline_and_retried_next_time(self):
+        calls = self.fake_ssh('ssh: Could not resolve hostname example.invalid')
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        self.assertEqual(self.sync(self.m1).returncode, 5)
+        self.assertEqual(json.loads(self.m1.run('status', '--json').stdout)['remote'], 'offline')
+        tried = calls.read_text().count('x')
+        self.assertEqual(self.sync(self.m1).returncode, 5)
+        self.assertGreater(calls.read_text().count('x'), tried)
+        self.m1.git('remote', 'set-url', 'origin', str(self.bare))                 # back online: the pending note goes out
+        self.assertEqual(self.sync(self.m1).returncode, 0)
+        self.assertEqual(self.head(self.bare), self.head(self.m1.repo))
+        self.assertEqual(json.loads(self.m1.run('status', '--json').stdout)['remote'], 'ok')
+
+    def test_no_checkout_is_not_configured(self):
+        shutil.rmtree(self.m1.repo / '.git')
+        done = self.sync(self.m1)
+        self.assertEqual(done.returncode, 4)
+        self.assertIn('no checkout', done.stderr)
+
+    def test_other_authors_spool_files_stay_and_users_git_config_and_hooks_are_ignored(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        self.m2.append('review', 'b', 'item', {'n': 2})
+        (other,) = self.notes(self.m2)
+        stray = self.m1.spool / other.relative_to(self.m2.spool)
+        stray.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(other, stray)
+        marker = self.base / 'hook-ran'
+        hook = self.m1.repo / '.git' / 'hooks' / 'pre-commit'
+        hook.write_text(f'#!/bin/sh\n: > {marker}\nexit 1\n')
+        os.chmod(hook, 0o755)
+        (self.m1.home / '.gitconfig').write_text('[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /bin/false\n')
+        done = self.sync(self.m1)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(marker.exists())
+        self.assertEqual([f for f in self.notes(self.m1)], [stray])
+
+    def test_an_append_starts_one_quick_sync_and_a_second_inside_the_window_waits(self):
+        env = dict(self.m1.env)
+        del env['AGENT_NOTES_NO_AUTOSYNC']
+        self.m1.env = env
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        end = time.time() + 60
+        while time.time() < end and self.head(self.bare) == self.head(self.m2.repo):
+            time.sleep(0.5)
+        self.assertNotEqual(self.head(self.bare), self.head(self.m2.repo))
+        self.assertEqual(self.notes(self.m1), [])
+        self.m1.append('review', 'b', 'item', {'n': 2})
+        time.sleep(2)
+        self.assertEqual(len(self.notes(self.m1)), 1, 'inside the debounce window the note waits for the timer')
+        self.assertEqual(self.sync(self.m1, '--quick').returncode, 0)
+        self.assertEqual(len(self.notes(self.m1)), 1)
+        self.assertEqual(self.sync(self.m1).returncode, 0)
+        self.assertEqual(self.notes(self.m1), [])
 
 
 if __name__ == '__main__':
