@@ -98,7 +98,9 @@ def live_todo(seconds=30):
     if isinstance(data, dict):  # a warning only on stderr (e.g. a spool owned by someone unexpected), not one the JSON already carries
         notes = data['notes'] if isinstance(data.get('notes'), list) else []
         known = [n for n in notes if isinstance(n, str)]
-        warnings = [line.strip() for line in out.stderr.splitlines() if line.strip()]
+        warnings = [line.strip().removeprefix('todo-here: ') for line in out.stderr.splitlines() if line.strip()]
+        if isinstance(data.get('ignored'), int):  # the JSON has the count (and the reasons); stderr only repeats it
+            warnings = [w for w in warnings if not w.startswith('ignored ')]
         extra = list(dict.fromkeys(w for w in warnings if not any(w in n or n in w for n in known)))[:3]
         if extra:
             data['notes'] = notes + extra
@@ -653,8 +655,10 @@ def brief(result):
         return ('Nothing left for you: make owner-todo checks it again.' if not unknown else
                 f'Nothing confirmed left for you{tail}: make owner-todo shows what.')
     first = next((i for i in items if not i.get('blocked_by')), None)
-    nxt = next_text(first) if first else 'see make owner-todo'
-    return f"Left for you: {len(items)} step{'' if len(items) == 1 else 's'}{tail}. Next{'' if nxt.startswith('(todo-here') else ':'} {nxt}   (make owner-todo lists them)"
+    count = f"Left for you: {len(items)} step{'' if len(items) == 1 else 's'}{tail}"
+    if first and first.get('kind') == 'todo':  # the hint first, then the label, then the command last: it stays whole and copyable
+        return f'{count} (make owner-todo lists them). Next {next_text(first)}'
+    return f"{count}. Next: {next_text(first) if first else 'see make owner-todo'}   (make owner-todo lists them)"
 
 
 def signature_paths(ack_path, registries=(ACTIONS, LOCAL_ACTIONS)):
@@ -664,53 +668,69 @@ def signature_paths(ack_path, registries=(ACTIONS, LOCAL_ACTIONS)):
 
 
 def queue_paths(todo_file=None, canned=False):
-    """What a change to the todo-here queue touches: the --todo file, else the spool directory `todo-here path` names."""
+    """(files, spool directories) a change to the todo-here queue touches: the --todo file, else the spool `todo-here path` names."""
     if todo_file:
-        return [Path(todo_file)]
+        return [Path(todo_file)], []
     tool = Path.home() / '.local/bin/todo-here'
     if canned or not tool.exists():
-        return []
+        return [], []
     try:
         out = subprocess.run([str(tool), 'path'], capture_output=True, text=True, errors='replace', timeout=5, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
-        return []
+        return [], []
     where = Path(out.stdout.strip()) if out.returncode == 0 and out.stdout.strip() else None
-    return [where] if where and where.is_absolute() else []
+    return [], [where] if where and where.is_absolute() else []
 
 
-def signature(paths):
-    """What changes when an apply, an answer or a queued step changes the list: name, size, mtime, mode and owner of every file
-    under the paths, one and two levels down (the spool keeps its items in one directory per account). Links are not followed:
-    todo-here refuses them, and a mode or owner change alters what it will read."""
+def signature(paths, spool=()):
+    """What changes when an apply, an answer or a queued step changes the list: every file's name, size and mtime under the paths
+    (links followed, as the readers follow them). A spool directory is walked without following links, as todo-here reads it, and
+    adds mode and owner: a mode or owner change alters what it will read. The spool keeps its items one directory down per account."""
     seen = []
-
-    def note(file):
-        try:
-            info = file.lstat()
-        except OSError:
-            return None
-        seen.append((str(file), info.st_size, info.st_mtime_ns, info.st_mode, info.st_uid))
-        return info
-
-    def children(directory):
-        try:
-            return sorted(directory.iterdir())
-        except OSError:
-            return []
-
     for path in paths:
-        info = note(path)
-        if info is None or not stat.S_ISDIR(info.st_mode):
+        for file in ([path] if path.is_file() else sorted(path.glob('*')) if path.is_dir() else []):
+            try:
+                info = file.stat()
+            except OSError:
+                continue
+            seen.append((str(file), info.st_size, info.st_mtime_ns))
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+    def walk(fd, name, depth):
+        try:
+            seen.append((name, *(lambda i: (i.st_size, i.st_mtime_ns, i.st_mode, i.st_uid))(os.fstat(fd))))
+            entries = sorted(os.scandir(fd), key=lambda e: e.name)
+        except OSError:
+            return
+        for entry in entries:
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            seen.append((f'{name}/{entry.name}', info.st_size, info.st_mtime_ns, info.st_mode, info.st_uid))
+            if depth and stat.S_ISDIR(info.st_mode):
+                try:
+                    child = os.open(entry.name, flags, dir_fd=fd)  # refuses a link swapped in since the stat
+                except OSError:
+                    continue
+                try:
+                    walk(child, f'{name}/{entry.name}', depth - 1)
+                finally:
+                    os.close(child)
+
+    for directory in spool:
+        try:
+            fd = os.open(directory, flags)
+        except OSError:
             continue
-        for child in children(path):
-            kid = note(child)
-            if kid is not None and stat.S_ISDIR(kid.st_mode):
-                for grandchild in children(child):
-                    note(grandchild)
+        try:
+            walk(fd, str(directory), 1)
+        finally:
+            os.close(fd)
     return seen
 
 
-def watch(render_once, paths, interval=5.0, rounds=None, clear=None, sleep=None):
+def watch(render_once, paths, interval=5.0, rounds=None, clear=None, sleep=None, spool=()):
     """Print the list now and again whenever a stamp or answer changes. `rounds` bounds the loop for tests."""
     import time
     sleep = sleep or time.sleep
@@ -718,7 +738,7 @@ def watch(render_once, paths, interval=5.0, rounds=None, clear=None, sleep=None)
     last, count = None, 0
     try:
         while rounds is None or count < rounds:
-            now = signature(paths)
+            now = signature(paths, spool)
             if now != last:
                 last = now
                 try:
@@ -786,8 +806,9 @@ def main(argv=None):
         return result
 
     if args.watch:
-        return watch(lambda: render(compute()), signature_paths(ack_path, registries) + queue_paths(args.todo, bool(args.state)),
-                     interval=args.interval, rounds=args.rounds)
+        queue_files, spool = queue_paths(args.todo, bool(args.state))
+        return watch(lambda: render(compute()), signature_paths(ack_path, registries) + queue_files, interval=args.interval,
+                     rounds=args.rounds, spool=spool)
     if args.brief:
         try:
             print(brief(compute()))

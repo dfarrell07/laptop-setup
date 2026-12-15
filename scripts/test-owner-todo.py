@@ -322,7 +322,7 @@ class TodoQueueTests(unittest.TestCase):
         result = self.merged([], queue)
         label = 'Next (todo-here item restore [work, health]): '
         self.assertIn(label + 'Restore the slot', todo.render(result))
-        self.assertIn(label + 'Restore the slot', todo.brief(result))
+        self.assertTrue(todo.brief(result).endswith(label + 'Restore the slot'))
         queue['items'][0]['command'] = 'make x' * 60  # a long command: the label is before it, so the command is the whole end of the line
         self.assertTrue(todo.render(self.merged([], queue)).split('\n')[0].endswith(': ' + 'make x' * 60))
 
@@ -343,6 +343,11 @@ class TodoQueueTests(unittest.TestCase):
             tool.write_text('#!/bin/sh\necho "ignored: spool/501 is not owned by that account" >&2\n'
                             'echo \'{"items": [], "ignored": 1, "notes": ["ignored: spool/501 is not owned by that account"]}\'\n')
             self.assertEqual(todo.live_todo()['notes'], ['ignored: spool/501 is not owned by that account'])  # not counted twice
+            tool.write_text('#!/bin/sh\necho "todo-here: ignored: spool/501 is not owned by that account" >&2\n'
+                            'echo "todo-here: ignored 1 spool entries (a top-level file, ...)" >&2\n'
+                            'echo "todo-here: warning: spool is owned by 1234" >&2\n'
+                            'echo \'{"items": [], "ignored": 1, "notes": ["ignored: spool/501 is not owned by that account"]}\'\n')
+            self.assertEqual(todo.live_todo()['notes'], ['ignored: spool/501 is not owned by that account', 'warning: spool is owned by 1234'])
 
     def test_a_stalled_todo_here_times_out_and_counts_as_unchecked(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(Path, 'home', return_value=Path(directory)):
@@ -391,28 +396,38 @@ class TodoQueueTests(unittest.TestCase):
             (spool / '501').mkdir(parents=True)
             item = spool / '501' / 'restore-slot.json'
             item.write_text('{}')
-            before = todo.signature([spool])
+            before = todo.signature([], [spool])
             for change in (lambda: item.write_text('{"a": 1}'), lambda: os.chmod(spool / '501', 0o777)):  # the folder's own mtime kept
                 folder = (spool / '501').stat()
                 change()
                 os.utime(spool / '501', ns=(folder.st_atime_ns, folder.st_mtime_ns))
-                self.assertNotEqual(todo.signature([spool]), before)
-                before = todo.signature([spool])
+                self.assertNotEqual(todo.signature([], [spool]), before)
+                before = todo.signature([], [spool])
             outside = Path(directory) / 'elsewhere'
             outside.mkdir()
             (outside / 'x.json').write_text('{}')
             (spool / '502').symlink_to(outside)  # a linked account folder is not followed
-            linked = todo.signature([spool])
+            linked = todo.signature([], [spool])
             (outside / 'x.json').write_text('{"changed": true}')
-            self.assertEqual(todo.signature([spool]), linked)
+            self.assertEqual(todo.signature([], [spool]), linked)
+            (spool / '501').rename(spool / '501-real')  # the account folder swapped for a link: not read through
+            (spool / '501').symlink_to(outside)
+            self.assertNotIn(str(spool / '501' / 'x.json'), [row[0] for row in todo.signature([], [spool])])
+            # ordinary watched inputs are followed through a link: editing the registry behind it is a change
+            target, link = Path(directory) / 'real.yml', Path(directory) / 'link.yml'
+            target.write_text('a')
+            link.symlink_to(target)
+            plain = todo.signature([link])
+            target.write_text('bb')
+            self.assertNotEqual(todo.signature([link]), plain)
             tool = Path(directory) / '.local/bin/todo-here'
             tool.parent.mkdir(parents=True)
             tool.write_text(f'#!/bin/sh\necho {spool}\n')
             tool.chmod(0o700)
             with mock.patch.object(Path, 'home', return_value=Path(directory)):
-                self.assertEqual(todo.queue_paths(), [spool])
-                self.assertEqual(todo.queue_paths(canned=True), [])
-            self.assertEqual(todo.queue_paths('/x/q.json'), [Path('/x/q.json')])
+                self.assertEqual(todo.queue_paths(), ([], [spool]))
+                self.assertEqual(todo.queue_paths(canned=True), ([], []))
+            self.assertEqual(todo.queue_paths('/x/q.json'), ([Path('/x/q.json')], []))
 
     def test_malformed_rows_are_skipped_and_counted_without_a_crash(self):
         queue = {'items': [None, 'x', {'id': 3}, {'id': 'nocommand', 'what': 'w', 'command': None}, {'id': 'nowhat', 'what': 7, 'command': 'c'},
