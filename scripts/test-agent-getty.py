@@ -172,9 +172,13 @@ class AgentGettyTests(unittest.TestCase):
 
     def test_unsafe_dir_and_host_fail(self):
         for extra in [{'agent_getty_dir': '/home/a b'}, {'agent_getty_dir': 'relative'},
-                      {'agent_getty_host': 'host;x'}, {'agent_getty_label': 'bad;label'},
-                      {'agent_getty_label': ' '}, {'agent_getty_label': 'x' * 40}]:
+                      {'agent_getty_host': 'host;x'}]:
             self.assertNotEqual(self.validate(['claude/personal'], **extra).returncode, 0, extra)
+        # The label only reaches a session title for the agentd pair, so only that pair checks it.
+        for extra in [{'agent_getty_label': 'bad;label'}, {'agent_getty_label': ' '},
+                      {'agent_getty_label': 'x' * 40}]:
+            self.assertNotEqual(self.validate(['claude/agentd'], **extra).returncode, 0, extra)
+            self.assertEqual(self.validate(['claude/personal'], **extra).returncode, 0, extra)
 
     def test_a_planted_drop_in_stops_the_run(self):
         linux = next(t for t in yaml.safe_load(TASKS.read_text()) if t.get('name') == 'Agent-getty units (Linux)')
