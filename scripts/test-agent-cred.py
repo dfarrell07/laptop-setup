@@ -243,6 +243,13 @@ class AgentCredTests(unittest.TestCase):
         p.stdout.close()
         self.assertIsNotNone(p.wait(timeout=30))
 
+    def test_endless_child_stops_when_reader_leaves(self):
+        p = subprocess.Popen([sys.executable, '-I', str(SCRIPT), 'run', '--env', 'GYM_PASS=gym', '--', 'yes'],
+                             env=dict(self.env), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        p.stdout.read(10)
+        p.stdout.close()
+        self.assertNotEqual(p.wait(timeout=30), 0)
+
     def test_signal_exit_code(self):
         self.assertEqual(self.child('import os,signal; os.kill(os.getpid(), signal.SIGTERM)').returncode, 143)
 

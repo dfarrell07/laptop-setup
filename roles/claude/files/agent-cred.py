@@ -185,24 +185,21 @@ class Redactor:
 
 
 def pump(src, dst, red):
-    """Copy src to dst through the redactor; if dst goes away keep draining so the child never blocks."""
-    alive = True
-
+    """Copy src to dst through the redactor. If dst goes away, close src so the child gets EPIPE like in a pipeline."""
     def emit(data):
-        nonlocal alive
-        if alive and data:
-            try:
-                dst.write(data)
-                dst.flush()
-            except (OSError, ValueError):
-                alive = False
+        if data:
+            dst.write(data)
+            dst.flush()
 
-    while True:
-        chunk = os.read(src.fileno(), 4096)
-        if not chunk:
-            break
-        emit(red.feed(chunk))
-    emit(red.finish())
+    try:
+        while True:
+            chunk = os.read(src.fileno(), 4096)
+            if not chunk:
+                break
+            emit(red.feed(chunk))
+        emit(red.finish())
+    except (OSError, ValueError):
+        src.close()
 
 
 # --- commands ---
@@ -242,10 +239,10 @@ def cmd_run(args):
         p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError as e:
         raise Fail(f"cannot run {cmd[0]}: {type(e).__name__}", 127)
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(sig, lambda n, _f: p.send_signal(n))
-    threads = [threading.Thread(target=pump, args=(p.stdout, sys.stdout.buffer, Redactor(redact))),
-               threading.Thread(target=pump, args=(p.stderr, sys.stderr.buffer, Redactor(redact)))]
+    # A terminal's Ctrl-C and hangup reach the child through the process group; only SIGTERM needs forwarding.
+    signal.signal(signal.SIGTERM, lambda n, _f: p.send_signal(n))
+    threads = [threading.Thread(target=pump, args=(p.stdout, sys.stdout.buffer, Redactor(redact)), daemon=True),
+               threading.Thread(target=pump, args=(p.stderr, sys.stderr.buffer, Redactor(redact)), daemon=True)]
     for t in threads:
         t.start()
     rc = p.wait()
@@ -324,4 +321,9 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    code = main(sys.argv)
+    try:
+        sys.stdout.flush()
+    except OSError:  # the reader went away: do not let the exit flush replace the child's exit code
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+    sys.exit(code)
