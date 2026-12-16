@@ -173,8 +173,8 @@ elastic_sha256:                   # one entry per prompts/<folder>/*.txt
   an account whose tool cannot do that (agy) is not used. Filler runs are always web off. It does not limit which files a run
   can read.
 - **`guard: DIR`** passes `--guard DIR`: a Claude run also runs that repository's `PreToolUse` and `UserPromptSubmit` hooks and
-  deny rules; other tools need `web: false`. A guard that cannot be applied refuses the run and stops the task. `personal`
-  content with `web: true` needs a guard.
+  deny rules. Codex and Antigravity cannot, so a guarded task needs an eligible Claude account whatever `web` says. A guard
+  that cannot be applied refuses the run and stops the task. `personal` content with `web: true` needs a guard.
 - **Cron.** Standard five-field syntax with ranges, lists and steps; names (`mon`, `jan`) and `a/n` without a range are refused.
   When both day-of-month and day-of-week are restricted, either matching fires (as in vixie cron). A cron that never fires within
   eight years (`0 0 30 2 *`) is refused. Times are the machine's local time; in a daylight-saving change a skipped time fires

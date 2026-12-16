@@ -60,7 +60,7 @@ ID_RE = re.compile(r'[a-z0-9-]{1,40}\Z')
 HEX_RE = re.compile(r'[0-9a-f]{64}\Z')
 PROMPT_RE = re.compile(r'prompts/[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\Z')
 FOLDER_RE = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,39}\Z')
-GUARD_RE = re.compile(r'(~/|/)[A-Za-z0-9_][A-Za-z0-9._/-]{0,200}\Z')  # a repository whose hooks guard the run
+GUARD_RE = re.compile(r'(~/|/)\.?[A-Za-z0-9_][A-Za-z0-9._/-]{0,200}\Z')  # a repository whose hooks guard the run
 TARGET_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,30}:[a-z0-9][a-z0-9-]{0,30}\Z')  # an account as `pick` names it
 ELASTIC_NAME_RE = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,60}\.txt\Z')
 TOP_KEYS = ('version', 'generation', 'settings', 'tasks', 'elastic_sha256')
@@ -732,7 +732,8 @@ def settle_artifacts(ctx, entry, finished):
         run = os.path.join(ctx.settings['catalog_dir'], ARTIFACTS_BASES[meta['kind']], meta['name'], 'staging',
                            meta['class'], meta['run'])
         if finished:
-            art.finish(run)  # first: publishing is retried later even if the folders cannot be used now
+            if not art.finish(run):  # first: publishing is retried later even if the folders cannot be used now
+                ctx.log('%s: %s is reached through a symbolic link and is not published' % (entry['id'], run))
             artifacts_folders(ctx, meta['kind'], meta['name'], meta['class'])
         elif not art.drop_empty(run):
             ctx.log('%s: what the run wrote stays in %s (its writer may still run)' % (entry['id'], run))
@@ -1507,9 +1508,12 @@ def delegate_call(settings, argv, timeout, usage=False, run_limit=None):
     return run.returncode, run.stdout.decode('utf-8', 'replace'), ''
 
 
-def lacking_flags(ctx, argv):
-    """The flags of argv that a newer delegate brought and the installed `delegate run` does not list."""
-    usage = delegate_call(ctx.settings, ['run', '--help'], CALL_TIMEOUT, usage=True)[1]
+def lacking_flags(ctx, argv, command='run'):
+    """The flags of argv that a newer delegate brought and the installed `delegate <command>` does not list. A delegate with
+    no such command lacks no flag of it."""
+    usage = delegate_call(ctx.settings, [command, '--help'], CALL_TIMEOUT, usage=True)[1]
+    if "invalid choice: '%s'" % command in usage:
+        return []
     return [flag for flag in ('--content', '--web', '--guard') if flag in argv and flag not in usage]
 
 
@@ -2383,7 +2387,7 @@ def process_elastic(ctx, cat, ts, deadline):
         return
     code, out, _why = delegate_call(ctx.settings, ['pick', '--kind', 'review', '--content', cfg['content'], '--json',
                                                    '--web', 'off'], CALL_TIMEOUT)
-    if code == 2 and lacking_flags(ctx, ['--content', '--web']):
+    if code == 2 and lacking_flags(ctx, ['--content', '--web'], 'pick'):
         elastic_skip(ctx, el, ts, 'delegate lacks --web or --content (update delegate)')
         return
     if code == 2:

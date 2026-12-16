@@ -172,20 +172,26 @@ def drop_empty(run):
 
 
 def _linked_above(staging):
-    """True when a symbolic link stands for the staging folder of a class, `staging` or the job's folder: what is below
-    would be another tree."""
-    return any(os.path.islink(path) for path in (staging, os.path.dirname(staging), os.path.dirname(os.path.dirname(staging))))
+    """True when a symbolic link stands for the staging folder of a class or one of the three above it (`staging`, the job's
+    folder, the folder of all jobs): what is below would be another tree."""
+    for _ in range(4):
+        if os.path.islink(staging):
+            return True
+        staging = os.path.dirname(staging)
+    return False
 
 
 def finish(run):
-    """Mark a run's folder done. Only when its writer has stopped. A folder already marked or gone is left alone."""
+    """Mark a run's folder done. Only when its writer has stopped. A folder already marked or gone is left alone. -> False
+    when it was left unmarked because it is reached through a symbolic link."""
     if _linked_above(os.path.dirname(run)):
-        return
+        return False
     try:
         if stat.S_ISDIR(os.lstat(run).st_mode):
             os.rename(run, run + DONE)
     except FileNotFoundError:
         pass
+    return True
 
 
 def _raise(exc):

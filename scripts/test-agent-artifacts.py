@@ -123,6 +123,17 @@ class RunTests(Base):
         self.assertIn('symbolic link', self.done(kept, staging)[0])
         self.assertEqual(os.listdir(kept), [])
 
+    def test_a_folder_of_all_jobs_that_became_a_link_is_not_followed(self):
+        base = self.path('jobs')
+        kept, staging, _ = art.folders(base, 'jobs', 'job', 'personal')
+        run = art.new_run(staging)
+        self.put(run, 'a')
+        os.rename(base, self.path('moved-jobs'))
+        os.symlink(self.path('moved-jobs'), base)
+        self.assertFalse(art.finish(run))
+        self.assertTrue(os.path.isdir(run))  # not marked
+        self.assertIn('symbolic link', art.publish(staging, kept)[0])
+
     def test_a_folder_is_inside_another_however_it_is_spelled(self):
         os.symlink(self.drive, self.path('other-spelling'))
         self.assertTrue(art._inside(self.path('other-spelling', 'owner'), self.drive))
