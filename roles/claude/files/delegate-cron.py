@@ -1582,8 +1582,13 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
     folders = artifacts_folders(ctx, kind_name[0], kind_name[1], content)
     run_dir = None
     if folders:
-        run_dir = artifacts_module().new_run(folders[1])
-        body += artifacts_module().run_block(folders[0], run_dir).encode('utf-8', 'surrogateescape')
+        try:
+            run_dir = artifacts_module().new_run(folders[1])
+        except OSError as exc:  # a full or broken disk costs the run its folder, never the run or the tick
+            ctx.log('%s gets no artifacts folder: %s' % (name, one_line(str(exc), 300)))
+            folders = None
+        else:
+            body += artifacts_module().run_block(folders[0], run_dir).encode('utf-8', 'surrogateescape')
     staged = stage_prompt(ctx, name, body)
     reservation = {'nonce': secrets.token_hex(6), 'id': name, 'at': int(now()), 'real': time.time(), 'staged': staged,
                    'timeout_min': timeout_min, 'elastic': elastic, 'prompt': prompt_path, 'expect': expect,

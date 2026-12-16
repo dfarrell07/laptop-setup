@@ -533,6 +533,15 @@ class ArtifactsTests(Base):
         self.assertEqual(len(list(kept.glob('*/a'))), 1)
         self.assertEqual((job / 'artifacts' / 'personal').resolve(), kept.resolve())
 
+    def test_a_run_folder_that_cannot_be_made_does_not_stop_the_run(self):
+        def full(staging):
+            raise OSError(28, 'No space left on device')
+        with mock.patch.object(self.env.dc.artifacts_module(), 'new_run', full):
+            self.start_one()
+        argv = self.env.runs()[0]['argv']
+        self.assertEqual(Path(argv[argv.index('--prompt-file') + 1]).read_text(), 'Review things for t1.\n')
+        self.assertNotIn('artifacts', self.env.state()['running'][0])
+
     def test_a_refused_start_leaves_no_run_folder(self):
         self.env.cfg({'run_codes': [3]})
         self.env.write_catalog()
