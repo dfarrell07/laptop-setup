@@ -815,7 +815,7 @@ esac
         home.mkdir(parents=True, exist_ok=True)
         (home / 'agents.json').write_text(entries if isinstance(entries, str) else json.dumps(entries))
         if running:
-            proc = subprocess.Popen(['/bin/bash', '-c', 'exec -a claude sleep 120'],
+            proc = subprocess.Popen(['/bin/bash', '-c', 'exec -a claude "$@"', 'bash', *self.sleeper()],
                                     env=dict(os.environ, CLAUDE_CONFIG_DIR=str(home)), stdout=subprocess.DEVNULL)
             self.addCleanup(proc.kill)
             self.addCleanup(proc.wait)
@@ -907,12 +907,15 @@ esac
 
     def sleeper(self):
         """The argv that idles for two minutes. macOS hides the environment of an Apple platform binary such as
-        /bin/sleep from `ps -E` and sysctl, and the manager reads CODEX_HOME there, so a signed non-Apple program stands in."""
+        /bin/sleep from `ps -E` and sysctl, and the manager reads CODEX_HOME there. A copy outside /System is no
+        platform binary (the same trick as debugging a system tool), and unlike an interpreter it keeps the fake argv[0]."""
         if sys.platform != 'darwin':
             return ['sleep', '120']
-        script = self.work / 'sleeper.py'
-        script.write_text('import time\ntime.sleep(120)\n')
-        return [sys.executable, str(script)]
+        copy = self.work / 'idle-sleep'
+        if not copy.exists():
+            shutil.copy('/bin/sleep', copy)
+            subprocess.run(['codesign', '-f', '-s', '-', str(copy)], capture_output=True)  # a copy may need a fresh signature
+        return [str(copy), '120']
 
     def tty_session(self, program, *args, folder=None, wrapper=False, **env):
         """A process whose program name is `program`, on a terminal of its own, as a person's codex or agy would be."""
