@@ -958,6 +958,56 @@ class AgentHandoffTests(unittest.TestCase):
         time.sleep(0.5)
         self.assertEqual(log.read_text().count('append --area handoff'), 2)  # session 3 once; session 2 not again
 
+    def test_stop_failure_mirrors_an_ongoing_error_once_an_hour_with_a_current_time(self):
+        log = self.home / 'notes.log'
+        tool = self.home / '.local/bin/agent-notes'
+        tool.parent.mkdir(parents=True)
+        tool.write_text(f'#!/bin/sh\nif [ "$1" = status ]; then echo \'{{"configured": true, "machine": "m1"}}\'; exit 0; fi\n'
+                        f'echo "$*" >> {log}\ncat >> {log}\n')
+        tool.chmod(0o755)
+
+        def mirrors():
+            time.sleep(0.8)
+            return log.read_text().count('append --area handoff') if log.exists() else 0
+
+        self.stop_failure(error='rate_limit')
+        self.assertEqual(mirrors(), 1)
+        (record,) = self.failures()
+        first = json.loads(record.read_text())
+        # 30 minutes later: not mirrored again, `at` is current and `mirrored_at` carried forward
+        body = dict(first, at=first['at'] - 1800, mirrored_at=first['at'] - 1800)
+        record.write_text(json.dumps(body))
+        self.stop_failure(error='rate_limit')
+        self.assertEqual(mirrors(), 1)
+        now = json.loads(record.read_text())
+        self.assertGreaterEqual(now['at'], first['at'])
+        self.assertEqual(now['mirrored_at'], body['mirrored_at'])
+        # 61 minutes after the last mirror: mirrored again, with a new `mirrored_at`
+        record.write_text(json.dumps(dict(body, at=first['at'] - 60, mirrored_at=first['at'] - 3660)))
+        self.stop_failure(error='rate_limit')
+        self.assertEqual(mirrors(), 2)
+        self.assertGreaterEqual(json.loads(record.read_text())['mirrored_at'], first['at'])
+        # another error kind is mirrored at once
+        self.stop_failure(error='billing_error')
+        self.assertEqual(mirrors(), 3)
+
+    def test_mirror_failure_refuses_a_symlink(self):
+        log = self.home / 'notes.log'
+        tool = self.home / '.local/bin/agent-notes'
+        tool.parent.mkdir(parents=True)
+        tool.write_text(f'#!/bin/sh\nif [ "$1" = status ]; then echo \'{{"configured": true, "machine": "m1"}}\'; exit 0; fi\n'
+                        f'echo "$*" >> {log}\ncat >> {log}\n')
+        tool.chmod(0o755)
+        self.stop_failure(error='rate_limit')
+        time.sleep(0.8)
+        log.unlink()
+        (record,) = self.failures()
+        link = record.parent / '0123456789abcdef.json'
+        link.symlink_to(record)
+        self.run_it('mirror', 'failure', str(link))
+        time.sleep(0.8)
+        self.assertFalse(log.exists())
+
     def test_hook_caps_size_and_never_fails(self):
         Path(self.run_it('path').stdout.strip()).write_text('x' * 20000)
         out = self.hook('compact', self.repo)
