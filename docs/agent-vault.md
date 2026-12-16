@@ -128,8 +128,14 @@ Declared and applied by the playbook, idempotently; nothing is set up by hand on
 
 ## Decisions for the owner
 
-1. Option A, or B (broker) from the start, or another.
-2. Accept that the agent tier has no audit trail on the free plan, or pay for Teams.
-3. The agent-tier rules above, and creating the gym login for agents separately where the site allows it.
-4. Premium for the personal tier ($19.80/year), yes or no.
-5. Who recovers the shared organization if its owner loses access (suggestion: a recovery code in the personal vault).
+Taken as the working default, so the build does not wait (reversible until a credential moves):
+
+1. Option A: Secrets Manager with a read-only token in the OS keyring.
+2. The agent tier has no audit trail on the free plan; Teams is not bought.
+3. The agent-tier rules above, with the gym login created for agents separately where the site allows it.
+
+Still the owner's, together with creating the `agents` project and the `agents-read` machine account and running
+`make agent-cred-setup` (one `todo-here` item, `agent-vault-owner`):
+
+- Decision 4: Premium for the personal tier ($19.80/year), yes or no.
+- Decision 5: who recovers the shared organization if its owner loses access (suggestion: a recovery code in the personal vault).
