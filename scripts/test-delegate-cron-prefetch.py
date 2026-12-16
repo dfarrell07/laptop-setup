@@ -699,7 +699,7 @@ class PrefetchTicks(TickBase):
         self.world.fake.fail['/repos/o/r/pulls'] = (403, {'X-RateLimit-Remaining': '0'}, b'{}')
         self.catalog(self.prefetch_task())
         self.env.tick(self.at(6, 29))
-        with mock.patch.object(self.env.dc.Ctx, 'log_once', side_effect=SystemExit(1)):  # the tick dies at its first log line
+        with mock.patch.object(self.env.dc, 'prune_snapshots', side_effect=SystemExit(1)):  # the tick dies after the fetch
             with self.assertRaises(SystemExit):
                 self.env.tick(self.at(6, 30))
         st = self.env.state()['tasks']['merges']
