@@ -392,8 +392,8 @@ agent-cred-setup: guard-not-root
 	@$(HOME)/.local/bin/agent-cred setup
 
 agent-cred-add: guard-not-root
-	@test -n "$(NAME)" || { echo "usage: make agent-cred-add NAME=gym" >&2; exit 2; }
-	@$(HOME)/.local/bin/agent-cred add "$(NAME)"
+	@test -n "$$NAME" || { echo "usage: make agent-cred-add NAME=gym" >&2; exit 2; }
+	@$(HOME)/.local/bin/agent-cred add "$$NAME"
 
 agent-cred-check: guard-not-root
 	@$(HOME)/.local/bin/agent-cred check

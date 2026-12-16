@@ -19,6 +19,7 @@ import getpass
 import html
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -290,9 +291,11 @@ def cmd_setup(_args):
 def cmd_add(args):
     if len(args) != 1 or not args[0] or args[0].startswith("-"):
         raise Fail("usage: agent-cred add NAME", 2)
+    name = args[0]
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
+        raise Fail("NAME may use letters, digits, dot, dash and underscore only (at most 64)", 2)
     if not sys.stdin.isatty():
         raise Fail("add is for the owner at a terminal", 2)
-    name = args[0]
     write_token = getpass.getpass("Write access token (hidden, not stored): ").strip()
     project = input("Project id: ").strip()
     url = input("Site URL: ").strip()

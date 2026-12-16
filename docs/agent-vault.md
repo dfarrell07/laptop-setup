@@ -103,10 +103,11 @@ organization, $0 (2 users, 2 collections); if a third collection or a third user
 
 Declared and applied by the playbook, idempotently; nothing is set up by hand on one machine.
 
-1. **packages**: `bws` as a SHA256-pinned release binary (extractor in `roles/packages/tasks/install_*.yml`), and
-   `bitwarden-cli` from Homebrew for `pw-migrate`.
-2. **claude role, chunk `agents`**: deploy `agent-cred` (files added to the chunk's `paths` in `rollout.yml`). It
-   writes no token; the owner enters tokens.
+1. **claude role, chunk `agents`**: `bws` as a SHA256-pinned user-level release binary in `~/.local/bin`
+   (`roles/claude/tasks/agent_cred.yml`, pins in the role defaults; no root, so `make apply CHUNK=agents NOKEY=1
+   NOSUDO=1` applies it). `bitwarden-cli` for `pw-migrate` stays in packages.
+2. **claude role, chunk `agents`**: deploy `agent-cred` (files under `roles/claude/**`, already in the chunk's
+   `paths` in `rollout.yml`). It writes no token; the owner enters tokens.
 3. **Make targets**: `make agent-cred-setup` (owner: stores the read token from a hidden prompt), `make
    agent-cred-add NAME=gym`, `make agent-cred-check`. The smoke check in `scripts/smoke-test.sh` reports SKIP until
    the owner has stored the token.
