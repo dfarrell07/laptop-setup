@@ -59,6 +59,11 @@ def _try(func, *args):
         return False
 
 
+def line_written(path):
+    # a shell's redirect creates the file before the line is in it: existing is not enough
+    return path.exists() and path.read_text().endswith('\n')
+
+
 def wait_for(check, timeout=15):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -1192,12 +1197,12 @@ esac
         result = self.manager('fg', s, '--window', env={'DISPLAY': ':0', 'PATH': self.without_terminals()})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f'asked gnome-terminal to open a window on {s}', result.stdout)  # ghostty absent: the next in the order
-        self.assertTrue(wait_for(lambda: log.exists()))
+        self.assertTrue(wait_for(lambda: line_written(log)))
         self.assertEqual(log.read_text(), f'{self.bin}/gnome-terminal [--] [{start}] [attach] [{s}]\n')
         log.unlink()
         self.terminal_stub('ghostty', log)
         self.assertEqual(self.manager('fg', '--window', s, env={'DISPLAY': ':0', 'PATH': self.without_terminals()}).returncode, 0)
-        self.assertTrue(wait_for(lambda: log.exists()))
+        self.assertTrue(wait_for(lambda: line_written(log)))
         self.assertEqual(log.read_text(), f'{self.bin}/ghostty [-e] [{start}] [attach] [{s}]\n')
 
     def test_fg_window_uses_the_configured_terminal_and_says_when_it_cannot(self):
@@ -1208,7 +1213,7 @@ esac
         self.terminal_stub('foot', log)
         executable(self.home / '.local/bin/agentd', (self.out / 'agentd-foot').read_text())
         self.assertEqual(self.manager('fg', s, '--window', env={'WAYLAND_DISPLAY': 'wayland-0', 'PATH': self.without_terminals()}).returncode, 0)
-        self.assertTrue(wait_for(lambda: log.exists()))
+        self.assertTrue(wait_for(lambda: line_written(log)))
         self.assertEqual(log.read_text(), f'{self.bin}/foot [{start}] [attach] [{s}]\n')  # foot, though alacritty is installed
         (self.bin / 'foot').unlink()
         result = self.manager('fg', s, '--window', env={'WAYLAND_DISPLAY': 'wayland-0', 'PATH': self.without_terminals()})
@@ -1229,7 +1234,7 @@ esac
         self.terminal_stub('alacritty', log)
         env = {'DISPLAY': ':0', 'WAYLAND_DISPLAY': None, 'PATH': self.without_terminals()}
         self.assertEqual(self.manager('fg', s, '--window', env=env).returncode, 0)
-        self.assertTrue(wait_for(lambda: log.exists()))
+        self.assertTrue(wait_for(lambda: line_written(log)))
         self.assertEqual(log.read_text(), f'{self.bin}/alacritty [-e] [{start}] [attach] [{s}]\n')  # not foot, which needs Wayland
         executable(self.home / '.local/bin/agentd', (self.out / 'agentd-foot').read_text())
         result = self.manager('fg', s, '--window', env=env)
