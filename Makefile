@@ -730,6 +730,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-fleet-sign.py' \
 	'.venv/bin/python3 -I scripts/test-yubikey-check.py' \
 	'.venv/bin/python3 -I scripts/test-schedule-review.py' \
+	'.venv/bin/python3 -I scripts/test-agent-artifacts.py' \
 	'.venv/bin/python3 -I scripts/test-delegate-cron.py' \
 	'.venv/bin/python3 -I scripts/test-delegate-cron-scenarios.py' \
 	'.venv/bin/python3 -I scripts/test-delegate-cron-prefetch.py' \
