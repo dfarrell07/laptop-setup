@@ -218,6 +218,19 @@ class RestartTests(unittest.TestCase):
             self.assertEqual(self.left(), ['.json'], text)
         self.assertEqual(self.calls(), [])
 
+    def test_the_timer_says_why_a_marker_is_left_only_once(self):
+        other = self.session(name='By hand')
+        self.listed(other)
+        theirs = self.handoff_of(other['name'])
+        theirs.write_text(self.handoff.read_text())
+        self.marker(handoff=str(theirs))
+        self.assertIn('not restarted', self.run_it().stdout)
+        self.assertEqual(self.run_it().stdout, '')
+        self.assertIn('not restarted', self.run_it('--dry-run').stdout)
+        self.assertIn('not restarted', self.run_it(OLD).stdout)
+        self.listed(self.session(name='By hand', status='busy'))  # another reason is said again
+        self.assertIn('the session is busy', self.run_it().stdout)
+
     def test_a_marker_others_can_write_is_ignored(self):
         self.marker().chmod(0o622)
         self.assertIn('not a plain file', self.run_it().stdout)
