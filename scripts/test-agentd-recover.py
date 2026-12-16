@@ -2,8 +2,10 @@
 """agentd-recover: selectors, refusals and the dry-run plan, with a fake `claude agents --json`."""
 import importlib.util
 import json
+from unittest import mock
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -278,11 +280,33 @@ class RecoverTests(unittest.TestCase):
         env = {'PATH': os.environ['PATH'], 'HOME': str(self.home), 'AGENTD_CLAUDE': str(claude),
                'AGENTD_AGENT_START': str(starter), 'AGENTD_AGENT_START_STATE': str(self.state),
                'AGENTD_ROOTS': str(self.home / 'src')}
-        out = subprocess.run(['python3', '-I', str(SCRIPT), 'recover', 'claude-personal-proj-t1', '--run'], env=env,
+        out = subprocess.run([sys.executable, '-I', str(SCRIPT), 'recover', 'claude-personal-proj-t1', '--run'], env=env,
                              capture_output=True, text=True, timeout=120)
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertTrue(json.loads(out.stdout)['conversation_resumed'])
 
+
+    def test_dry_run_matches_run_for_an_agent_start_session(self):
+        self.session()
+        _, claude, _ = self.fakes()
+        env = {'PATH': os.environ['PATH'], 'HOME': str(self.home), 'AGENTD_CLAUDE': str(claude),
+               'AGENTD_AGENT_START_STATE': str(self.state), 'AGENTD_ROOTS': str(self.home / 'src')}
+        out = subprocess.run([sys.executable, '-I', str(SCRIPT), 'recover', 'claude-personal-proj-t1', '--dry-run'], env=env,
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn('agent-start resume claude-personal-proj-t1', json.loads(out.stdout)['steps'][0])
+
+    def test_a_slow_agent_start_is_terminated_and_reported_unknown(self):
+        self.session()
+        _, claude, _ = self.fakes()
+        slow = self.home / 'slow'
+        slow.write_text('#!/bin/sh\nsleep 30\n')
+        slow.chmod(0o755)
+        with mock.patch.object(mod.subprocess, 'Popen', wraps=mod.subprocess.Popen), \
+                self.assertRaises(mod.Refused) as caught:
+            mod.recover(self.record(pid=1), str(self.state), str(slow), str(claude), [str(self.home / '.claude')],
+                        wait=-59, home=str(self.home))
+        self.assertIn('outcome unknown', str(caught.exception))
 
     def test_a_session_agent_start_did_not_start_never_reaches_agent_start(self):
         starter, claude, calls = self.fakes()
@@ -304,14 +328,14 @@ class CliTests(unittest.TestCase):
             fake.chmod(0o755)
             (home / '.claude/sessions/4242.json').write_text(json.dumps({'sessionId': A, 'bridgeSessionId': 'session_x'}))
             env = {'PATH': os.environ['PATH'], 'HOME': name, 'AGENTD_CLAUDE': str(fake)}
-            out = subprocess.run(['python3', '-I', str(SCRIPT), 'resolve', '3fa9c1'], env=env, capture_output=True, text=True,
+            out = subprocess.run([sys.executable, '-I', str(SCRIPT), 'resolve', '3fa9c1'], env=env, capture_output=True, text=True,
                                  timeout=30)
             self.assertEqual(out.returncode, 0, out.stderr)
             self.assertEqual(json.loads(out.stdout)['id'], A)
-            out = subprocess.run(['python3', '-I', str(SCRIPT), 'resolve', 'nope-nope'], env=env, capture_output=True, text=True,
+            out = subprocess.run([sys.executable, '-I', str(SCRIPT), 'resolve', 'nope-nope'], env=env, capture_output=True, text=True,
                                  timeout=30)
             self.assertEqual(out.returncode, 1)
-            out = subprocess.run(['python3', '-I', str(SCRIPT), 'recover', '3fa9c1', '--force'], env=env, capture_output=True,
+            out = subprocess.run([sys.executable, '-I', str(SCRIPT), 'recover', '3fa9c1', '--force'], env=env, capture_output=True,
                                  text=True, timeout=30)
             self.assertEqual(out.returncode, 2)
             records = mod.load_records([str(home / '.claude')], str(fake), home=name)

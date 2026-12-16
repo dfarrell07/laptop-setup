@@ -1846,7 +1846,7 @@ case ${1:-} in
 run) shift; run "$@" ;;
 check) shift; CHECK=1; run "$@" ;;
 resume)
-	{ [ $# = 4 ] || { [ $# = 6 ] && [ "$5" = --pid ]; }; } && [ "$3" = --session-id ] || die "usage: agent-start resume S --session-id UUID [--pid P]" 2
+	{ [ $# = 4 ] || { [ $# = 6 ] && [ "$5" = --pid ] && [ -n "$6" ]; }; } && [ "$3" = --session-id ] || die "usage: agent-start resume S --session-id UUID [--pid P]" 2
 	resume_session "$2" "$4" "${6:-}" ;;
 _exec) [ $# = 2 ] || exit 2; exec_session "$2" ;;
 _launch) [ $# = 2 ] || exit 2; launch "$2" ;;

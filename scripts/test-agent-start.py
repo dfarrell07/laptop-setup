@@ -3914,6 +3914,22 @@ class AgentStartResume(AgentStartBase):
         self.assertIn(f'process {bystander.pid} is still running', result.stderr)
         self.assertEqual(self.sessions(), [])
 
+    def test_bad_pid_arguments_are_usage_errors(self):
+        self.started()
+        for bad in (['--pid', 'abc'], ['--pid', ''], ['--pid']):
+            result = self.start('resume', S, '--session-id', self.ID, *bad)
+            self.assertEqual(result.returncode, 2, bad)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_a_dead_session_resumes_when_the_named_process_is_gone_too(self):
+        self.started()
+        self.calls()
+        self.tmux('kill-session', '-t', f'={S}')
+        gone = subprocess.Popen(['true'])
+        gone.wait()
+        result = self.start('resume', S, '--session-id', self.ID, '--pid', str(gone.pid))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_an_add_dir_session_resumes_with_the_list_ended_by_resume(self):
         extra = self.work / 'extra'
         extra.mkdir(mode=0o700)
