@@ -21,6 +21,12 @@ rc = 0
 if args[:2] == ['pr', 'view']:
     views = data['views']
     print(json.dumps(views.pop(0) if len(views) > 1 else views[0]))
+elif args[:1] == ['api']:
+    if 'required' in data:
+        print('\\n'.join(data['required']))
+    else:
+        print('Branch not protected', file=sys.stderr)
+        rc = 1
 elif args[:2] == ['pr', 'merge']:
     rc = data.get('merge_rc', 0)
     if data.get('policy_refusals', 0) > 0:
@@ -149,14 +155,31 @@ class PrLandTests(unittest.TestCase):
         done, calls = self.land([pr(rollup=[]), pr(rollup=[run_check('a')]), pr(state='MERGED', sha='s3')])
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertNotIn('pr merge', ' '.join(calls[:1]))
-        self.assertEqual(calls.count('pr view 7 --json state,mergeable,headRefOid,statusCheckRollup,mergeCommit --repo o/r'), 3)
+        self.assertEqual(calls.count('pr view 7 --json state,mergeable,headRefOid,baseRefName,statusCheckRollup,mergeCommit --repo o/r'), 3)
+
+    def test_a_required_check_not_yet_registered_is_waited_for(self):
+        # right after a push only the link check has registered; the main workflow is still queued
+        done, calls = self.land([pr(rollup=[run_check('Check Markdown Links')]),
+                                 pr(rollup=[run_check('Check Markdown Links'), run_check('All Checks Pass')]),
+                                 pr(state='MERGED', sha='s5')], required=['All Checks Pass', 'Check Markdown Links'])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        merge = next(i for i, call in enumerate(calls) if call.startswith('pr merge'))
+        self.assertEqual(sum(call.startswith('pr view') for call in calls[:merge]), 2)
+        self.assertEqual(sum(call.startswith('api ') for call in calls), 1)  # asked once per run
+
+    def test_a_required_check_that_never_shows_times_out(self):
+        done, calls = self.land([pr(rollup=[run_check('a')])], '--timeout', '0', required=['All Checks Pass'])
+        self.assertEqual(done.returncode, 3)
+        self.assertIn('All Checks Pass', done.stdout)
+        self.assertFalse(self.merged(calls))
 
     def test_unknown_mergeability_waits(self):
         done, calls = self.land([pr(mergeable='UNKNOWN', rollup=[run_check('a')]), pr(rollup=[run_check('a')]),
                                  pr(state='MERGED', sha='s4')])
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(calls[0].split()[1], 'view')
-        self.assertEqual(calls[1].split()[1], 'view')
+        views = [call for call in calls if not call.startswith('api ')]
+        self.assertEqual(views[0].split()[1], 'view')
+        self.assertEqual(views[1].split()[1], 'view')
 
     def test_a_stale_failure_after_a_rerun_does_not_use_up_the_reruns(self):
         bad = pr(rollup=[run_check('Repository Guards', conclusion='FAILURE', run='5')])
