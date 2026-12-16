@@ -185,8 +185,9 @@ resume   continue conversation UUID of a claude session this script started (a s
 stop     end it and remove its worktree when nothing would be lost (kept, and said, otherwise: also as a line
          "kept-worktree: PATH"). --if-detached: refused while a terminal is attached to it. --if-swarm PAIR DIR: refused
          unless the swarm started S, on PAIR with --dir DIR. --if-dead: refused while S runs
-stalled  the running sessions that look stuck, one tab-separated line each: session, pair, kind and detail. Kind login
-         or limit: the bottom of its screen has shown a sign-in or usage-limit phrase, unchanged for 5 minutes. Kind
+stalled  the running sessions that look stuck, one tab-separated line each: session, pair, kind and detail. Kind
+         login, error, unchecked or limit: a sign-in or usage-limit phrase at the bottom of its screen, unchanged for 5
+         minutes (login only when the account says it is signed out). Kind
          hung: claude calls it busy but its screen is unchanged for 30 minutes. Nothing printed: none
 reap     stop sessions that ended, wrote a result and then idled 10 minutes, or idled longer than --older-than
          (s, m, h or d); --ended-only: only those that ended or whose pane is dead; --dry-run: print which it would
