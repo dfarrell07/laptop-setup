@@ -41,7 +41,8 @@ catalog put back (below).
 
 What the script does to keep that case tight:
 
-- `ssh-keygen` is called by absolute path (`/usr/bin/ssh-keygen`, `/bin/ssh-keygen`; signing also accepts a Homebrew copy),
+- `ssh-keygen` is called by absolute path (`/usr/bin/ssh-keygen`, `/bin/ssh-keygen`; signing also accepts a Homebrew copy,
+  and on macOS tries it first, since Apple's cannot use a security key),
   only if the file is a regular executable owned by root (for signing, or by the user) and not writable by group or others. A
   `ssh-keygen` earlier on `PATH` is never used, and the verify call has a minimal environment.
 - State is not trusted as a path or an id: every id, run folder and staged file read back from `state.json` is checked (a task
