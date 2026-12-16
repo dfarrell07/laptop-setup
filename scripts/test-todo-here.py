@@ -144,13 +144,13 @@ class TodoHereTests(unittest.TestCase):
 
     # limits and validation
     def test_per_uid_limit_blocks_new_ids_but_not_replacement(self):
-        for i in range(20):
+        for i in range(40):
             self.assertEqual(self.add(f'item-{i}').returncode, 0)
-        out = self.add('item-20')
+        out = self.add('item-40')
         self.assertEqual(out.returncode, 1)
-        self.assertIn('20 items', out.stderr)
+        self.assertIn('40 items', out.stderr)
         self.assertEqual(self.add('item-3').returncode, 0)
-        self.assertEqual(len(self.listed()['items']), 20)
+        self.assertEqual(len(self.listed()['items']), 40)
 
     def test_rejected_inputs(self):
         cases = {
@@ -325,12 +325,12 @@ class TodoHereTests(unittest.TestCase):
         self.assertEqual(ignored, 150)
 
     def test_junk_owner_files_cannot_crowd_out_valid_items(self):
-        for i in range(90):  # owned by this uid, named right, invalid, and sorted before the real items
+        for i in range(190):  # owned by this uid, named right, invalid, and sorted before the real items
             (self.sub() / f'a{i:03d}.json').write_text('not json')
         for i in range(25):
             self.write_item(f'{UID}/z{i:02d}.json', id=f'z{i:02d}')
         items, ignored = todo_here.load_items(str(self.spool))
-        self.assertEqual((len(items), ignored), (10, 105))  # 90 junk opens, then the 10 that fit in the 100-open cap
+        self.assertEqual((len(items), ignored), (10, 205))  # 190 junk opens, then the 10 that fit in the 200-open cap
 
     def test_junk_cannot_block_add(self):
         for i in range(30):
@@ -340,11 +340,11 @@ class TodoHereTests(unittest.TestCase):
         self.assertEqual([i['id'] for i in self.listed()['items']], ['fresh'])
 
     def test_add_limit_counts_only_valid_items(self):
-        for i in range(20):
+        for i in range(40):
             self.write_item(f'{UID}/v{i:02d}.json', id=f'v{i:02d}')
         out = self.add('one-too-many')
         self.assertEqual(out.returncode, 1)
-        self.assertIn('already 20', out.stderr)
+        self.assertIn('already 40', out.stderr)
         self.assertEqual(self.add('v03').returncode, 0)  # replacing an existing one is fine
 
     def test_names_with_leading_zeros_are_ignored(self):
@@ -576,11 +576,11 @@ class TodoHereTests(unittest.TestCase):
         self.assertEqual((data['items'], data['ignored']), ([], 1))
 
     def test_entry_limit(self):
-        # 25 valid items of one account: the per-account cap, not validity, drops the last five
-        for i in range(25):
+        # 45 valid items of one account: the per-account cap, not validity, drops the last five
+        for i in range(45):
             self.write_item(f'{UID}/n{i:03d}.json', id=f'n{i:03d}')
         items, ignored = todo_here.load_items(str(self.spool))
-        self.assertEqual((len(items), ignored), (20, 5))
+        self.assertEqual((len(items), ignored), (40, 5))
         self.assertEqual(items[0]['id'], 'n000')
 
     def test_planted_top_level_files_are_ignored(self):

@@ -38,8 +38,8 @@ SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}\Z")
 UIDNAME = re.compile(r"^(0|[1-9][0-9]*)\Z")  # a per-account subdirectory of the spool
 NAME = re.compile(r"^([a-z0-9][a-z0-9-]{0,47})\.json\Z")  # an item inside it
 LIMITS = {"what": 200, "command": 400, "why": 400, "by": 60, "host": 64}
-MAX_PER_ACCOUNT = 20  # valid items added and read per account (uid)
-MAX_OPENS = 100  # files opened per account (uid) while looking for those items
+MAX_PER_ACCOUNT = 40  # valid items added and read per account (uid)
+MAX_OPENS = 200  # files opened per account (uid) while looking for those items
 MAX_FILE = 4096
 ADDED = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z")  # exactly 20 characters
 # Allowlist of Unicode categories: letters, numbers, punctuation, symbols and the ASCII space. Everything else is refused
@@ -327,7 +327,7 @@ def candidates(dfd, names, uid):
 
 
 def valid_items(dfd, uid, groups):
-    """The valid items of one account from its candidate groups: read until 20 are valid, opening at most 100 files (one
+    """The valid items of one account from its candidate groups: read until 40 are valid, opening at most 200 files (one
     per inode). Only the account itself can create entries in its subdirectory; the caps are defence in depth."""
     items = []
     opens = 0
@@ -353,7 +353,7 @@ def load_items(directory, notes=None):
     (the file's owner, never taken from the JSON). Only the subdirectories <uid>/ are entered, and only when the opened
     directory is a real one (never a symlink) owned by that uid and not writable by group or others; anything else at the
     top level (files, links, other names) is counted in ignored_count and never read. Inside, items are checked as in
-    read_json and validate_item, at most 20 valid per account. If a list is given as notes, one line per refused
+    read_json and validate_item, at most 40 valid per account. If a list is given as notes, one line per refused
     subdirectory is appended to it. A missing spool gives ([], 0); an unsafe one raises SpoolError. Importable by path
     (scripts/owner-todo.py)."""
     try:
