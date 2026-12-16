@@ -204,7 +204,7 @@ claude role beside `agent-handoff`. Commands, note format and limits: [agent-not
 The owner's standing guidance for one kind of job lives in one short file per job in `roles/claude/files/agent-guides/`
 (`review-comments` first), deployed to `~/.local/share/agent-guides/` by `make apply CHUNK=agents`. `agent-guide list` names
 them and `agent-guide show NAME` prints one. The baseline tells every agent to read the guide before such a job; scheduled
-and started agents put `agent-guide show NAME` first in their prompt, so a correction reaches every later run.
+and started agents should put `agent-guide show NAME` first in their prompt, so a correction reaches every later run.
 
 - **Capture.** When the owner says how a job should be done, the agent adds it to that job's guide in a pull request: dated,
   his words kept, one rule per item. It does not go into the baseline, which every agent rereads on every turn.
