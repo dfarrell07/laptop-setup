@@ -2681,9 +2681,12 @@ class RealAgentStart(SwarmBase):
         bin_.mkdir()
         for name in ('claude', 'codex', 'agy', *(() if shutil.which('tmux', path='/usr/local/bin:/usr/bin:/bin') else ('tmux',))):  # agent-start check wants tmux
             (bin_ / name).write_text('#!/bin/sh\nexit 0\n')
-        (bin_ / 'delegate').write_text('#!/bin/sh\necho "${DELEGATE_SAYS:-personal}"\n')
         for f in bin_.iterdir():
             f.chmod(0o755)
+        data_group = self.home / '.local/libexec/agent-start/data-group'
+        data_group.parent.mkdir(parents=True, exist_ok=True)
+        data_group.write_text('#!/bin/sh\necho "${DATA_GROUP_SAYS:-personal}"\n')
+        data_group.chmod(0o755)
         self.settings['agent_start'] = str(self.out / 'agent-start')
         self.machine('personal')
         self.env = {'HOME': str(self.home), 'PATH': f'{bin_}:/usr/local/bin:/usr/bin:/bin', 'LANG': 'C.UTF-8',
@@ -2712,11 +2715,11 @@ class RealAgentStart(SwarmBase):
         self.machine('work')
         errors, _ = self.check(level=SWARM.HOST)
         self.assertTrue(any('agent-start check refused' in e and REFUSED_PARTNER in e for e in errors), errors)
-        # where delegate says the folder holds work data, a personal agent is refused
+        # where data-group says the folder holds work data, a personal agent is refused
         self.machine('personal')
         self.agent().update(pair='claude/personal', person='owner', dir='~/src/proj')
         self.write_spec()
-        self.env['DELEGATE_SAYS'] = 'work'
+        self.env['DATA_GROUP_SAYS'] = 'work'
         errors, _ = self.check(level=SWARM.HOST)
         self.assertTrue(any('agent-start check refused' in e and REFUSED_WORK_DATA in e for e in errors), errors)
 

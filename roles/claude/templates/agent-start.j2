@@ -30,6 +30,7 @@ TRUST_PY={{ ansible_facts.get('python', {}).get('executable', 'python3') | quote
 AGY_HOME=$HOME/.gemini # gper's home
 AGY_HOME2=$HOME/.gemini-per2 # gper2's home (personal machines)
 TRUST=$HOME/.local/libexec/agent-start/agent-trust.py
+DATA_GROUP=$HOME/.local/libexec/agent-start/data-group # work or personal, by folder (docs/agent-start.md)
 MACHINE=$HOME/.local/share/laptop-setup/machine.json
 RUNS=$HOME/.cache/delegate/runs # delegate's run directories: a delegated child works in one
 # Fixed paths: neither XDG_STATE_HOME nor TMUX_TMPDIR can move the sessions or the socket elsewhere
@@ -118,15 +119,15 @@ run      start the harness in detached tmux in D with the prompt file's text as 
          the session name S (<pair>-<dir>-<name>). Pairs: claude/personal, claude/work, codex/work,
          codex/personal, agy/personal, and on a personal machine claude/personal2, codex/personal2 and
          agy/personal2 (the second person's own accounts). A personal2 pair
-         takes only a group delegate confirms as personal: not --group work, not a guess from the profile.
+         takes only a group data-group confirms as personal: not --group work, not a guess from the profile.
          --title     the session's readable name, such as "Daniel's Health": at most 4 words, 1-60 characters, ASCII
                      letters, digits, space and ' - _ . , & ( ) : only, with at least one letter or digit, not
                      starting with - or a space and not ending in a space, never a slug (claude-, codex-, agy-). It
                      must differ (ignoring case, extra spaces and trailing punctuation) from every running session's
                      title and name: the manager addresses a session by its title. Claude shows it (/resume, Remote Control); every pair's tmux window
                      carries it. S stays the name every other command takes
-         --group     the data class, exported as AGENT_DATA_GROUP (delegate picks targets by it). auto and
-                     personal ask delegate group --strict --dir D: personal is refused unless it answers
+         --group     the data class, exported as AGENT_DATA_GROUP. auto and personal ask data-group (this
+                     role's folder check) about D: personal is refused unless it answers
                      personal, and a profile-only personal is not exported (personal: only for your own repos)
          --mode      claude: default|acceptEdits|plan|auto|dontAsk; codex: read-only|auto;
                      agy: accept-edits|auto|plan. Default auto. Skipping every check is for the owner's
@@ -419,12 +420,12 @@ personal2_here() {
 	[ "$3" = 1 ] || die "refused: $1 is switched off here ($2: false)"
 }
 
-# A personal2 session takes only data delegate confirms as personal: never work data (--group work, or delegate's
+# A personal2 session takes only data data-group confirms as personal: never work data (--group work, or its
 # answer) or an unset or odd group in a state directory and never a guess from the machine's profile alone. $1 the pair, $2 the resolved group, $3 set when guessed
 personal2_data() {
 	case $1 in */personal2) ;; *) return 0 ;; esac
-	[ "$2" = personal ] || die "refused: $1 takes only data delegate confirms as the owner's personal data, not --group ${2:-unset}: run it from a repo delegate group confirms, or use another pair" 2
-	[ -z "$3" ] || die "refused: $1 takes only data delegate confirms as the owner's personal data, and only the machine's profile says this is personal: run it from a repo delegate group confirms, or use another pair" 2
+	[ "$2" = personal ] || die "refused: $1 takes only data data-group confirms as the owner's personal data, not --group ${2:-unset}: run it from a repo data-group confirms, or use another pair" 2
+	[ -z "$3" ] || die "refused: $1 takes only data data-group confirms as the owner's personal data, and only the machine's profile says this is personal: run it from a repo data-group confirms, or use another pair" 2
 }
 
 # The pair's harness, home and trust file (the shell launchers' cper, cper2, cwork, owork, oper, oper2, gper and gper2).
@@ -503,34 +504,32 @@ manager_caller() {
 	return 1
 }
 
-# --group auto: delegate group decides from the folder (work_orgs and work_dirs in machine.json). It
-# prints work or personal and exits 0, or exits non-zero with its reason on stderr; anything else is a refusal.
-# --strict exits 4 when only the machine's profile says personal: that guess stays a guess (GUESSED=1, no
-# AGENT_DATA_GROUP), so the session's own delegate guesses again and keeps personal2 off unconfirmed data (a personal2 pair itself
-# refuses a guess or work: personal2_data). An older
-# delegate without --strict exits 2: a refusal. An explicit --group personal asks the same and must hear personal.
-# The caller's AGENT_DATA_GROUP is dropped: delegate's auto would answer with it instead of the folder.
+# --group auto: data-group (roles/claude/files/agent-data-group.py) decides from the folder (work_orgs, work_dirs
+# and personal_owners in machine.json). It prints work or personal and exits 0, exits 4 when only the machine's
+# profile says personal, or exits non-zero with its reason on stderr; anything else is a refusal. A guess stays a
+# guess (GUESSED=1, no AGENT_DATA_GROUP), so nothing reads it as confirmed, and a personal2 pair refuses it
+# (personal2_data). An explicit --group personal asks the same and must hear personal.
 auto_group() {
 	local out err rc tmpdir=$STATE
 	GUESSED=''
-	command -v delegate >/dev/null || die "delegate group not available: pass --group work"
+	[ -x "$DATA_GROUP" ] || die "data-group not available ($DATA_GROUP: make apply CHUNK=agents): pass --group work"
 	[ -z "$CHECK" ] || tmpdir=${TMPDIR:-/tmp} # check leaves nothing in the state directory
 	if [ -z "$CHECK" ]; then
 		err=$(mktemp "$tmpdir/group.XXXXXX") || die "cannot create a temporary file in $tmpdir"
 	else
-		# run writes in its state directory, so check must not refuse where run would not: it only loses delegate's reason
+		# run writes in its state directory, so check must not refuse where run would not: it only loses data-group's reason
 		err=$(mktemp "$tmpdir/group.XXXXXX" 2>/dev/null) || err=/dev/null
 	fi
-	out=$(env -u AGENT_DATA_GROUP delegate group --strict --dir "$1" 2>"$err")
+	out=$(env -u AGENT_DATA_GROUP "$DATA_GROUP" --dir "$1" 2>"$err")
 	rc=$?
 	local why
 	why=$({ grep -m 1 'error:' "$err" || head -n 1 "$err"; } | tr -d '[:cntrl:]' | cut -c 1-200)
 	[ "$err" = /dev/null ] || rm -f -- "$err"
 	if [ "$rc" -eq 4 ]; then GROUP=personal GUESSED=1; return; fi
-	if [ "$rc" -ne 0 ]; then die "refused: delegate group gave no answer (exit $rc${why:+: $why}): pass --group work"; fi
+	if [ "$rc" -ne 0 ]; then die "refused: data-group gave no answer (exit $rc${why:+: $why}): pass --group work"; fi
 	case $out in
 	work | personal) GROUP=$out ;;
-	*) die "refused: delegate group printed no work or personal${why:+ ($why)}: pass --group work" ;;
+	*) die "refused: data-group printed no work or personal${why:+ ($why)}: pass --group work" ;;
 	esac
 }
 
@@ -1244,19 +1243,19 @@ run() {
 $addraw
 EOF2
 	if [ "$group" != work ]; then
-		# auto and an explicit personal both take delegate's answer: an explicit personal never lowers what delegate
-		# knows is work, and is exported only where delegate confirms it; a profile-only personal (exit 4) stays a
-		# guess. A submodule's worktree cannot see its superproject, so delegate there could answer differently.
+		# auto and an explicit personal both take data-group's answer: an explicit personal never lowers what it
+		# knows is work, and is exported only where it confirms it; a profile-only personal (exit 4) stays a
+		# guess. A submodule's worktree cannot see its superproject, so data-group there could answer differently.
 		[ -z "$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM \
 			git -C "$dir" rev-parse --show-superproject-working-tree 2>/dev/null)" ] ||
-			die "refused: --dir is inside a submodule, which delegate cannot judge from its worktree: pass --group work"
+			die "refused: --dir is inside a submodule, which data-group cannot judge from its worktree: pass --group work"
 		auto_group "$dir"
 		[ "$group" = auto ] || [ "$GROUP" = personal ] ||
-			die "refused: delegate group says $dir holds work data: pass --group work (a personal pair on work data is fine)"
+			die "refused: data-group says $dir holds work data: pass --group work (a personal pair on work data is fine)"
 		group=$GROUP
 	fi
 	[ -z "$chrome" ] || [ -z "$GUESSED" ] ||
-		die "refused: --chrome needs a group delegate confirms, and only the machine's profile says personal: run it from a repo of yours, or without --chrome" 2
+		die "refused: --chrome needs a group data-group confirms, and only the machine's profile says personal: run it from a repo of yours, or without --chrome" 2
 	if [ -n "$chrome" ]; then
 		# after --group auto is resolved; VIA (bypass) or AGENT_START_CALLER (any run agentd starts) mark the
 		# manager path
@@ -1266,8 +1265,9 @@ EOF2
 	fi
 	pair_setup "$pair"
 	personal2_data "$pair" "$group" "$GUESSED"
-	[ "$pair:$group" != claude/work:personal ] ||
-		die "refused: claude/work (Vertex, work account) does not take --group personal"
+	case $pair:$group in claude/work:personal | codex/work:personal)
+		die "refused: $pair (a work account) does not take --group personal" ;;
+	esac
 	[ -d "$HOMEDIR" ] || die "refused: $pair is not configured here ($HOMEDIR missing)"
 	command -v "$HARNESS" >/dev/null || die "refused: $pair is not configured here ($HARNESS not on PATH)"
 	mode_args
@@ -1341,14 +1341,14 @@ EOF4
 		TRUSTED=''
 		write_meta || { abort_wt; die "cannot write the session record in $sdir"; } # on record at once: a run killed from here on leaves a session reap cleans up
 		if [ -n "$GUESSED" ]; then
-			# delegate in the session judges the worktree, whose remotes can differ from D's (submodules not checked
-			# out, another commit): it must not read as a confirmed personal there
+			# The worktree's remotes can differ from D's (submodules not checked out, another commit): it must not
+			# be work data that starts as a guess of personal
 			local again rc=0
 			[ -d "$start" ] || {
 				abort_wt
 				die "refused: ${sub%/} does not exist at $base, so its worktree cannot be judged: pass --group work"
 			}
-			again=$(env -u AGENT_DATA_GROUP delegate group --strict --dir "$start" 2>/dev/null) || rc=$?
+			again=$(env -u AGENT_DATA_GROUP "$DATA_GROUP" --dir "$start" 2>/dev/null) || rc=$?
 			if [ "$rc" != 4 ] && { [ "$rc" != 0 ] || [ "$again" != work ]; }; then
 				abort_wt
 				die "refused: only the machine's profile says $dir is personal, but its new worktree reads differently: pass --group work"

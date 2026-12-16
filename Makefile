@@ -714,6 +714,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-agent-guide.py' \
 	'.venv/bin/python3 -I scripts/test-claude-project-modes.py' \
 	'.venv/bin/python3 -I scripts/test-agent-trust.py' \
+	'.venv/bin/python3 -I scripts/test-data-group.py' \
 	'.venv/bin/python3 -I scripts/test-browser-cli.py' \
 	'.venv/bin/python3 -I scripts/test-agents-chrome-profile.py' \
 	'.venv/bin/python3 -I scripts/test-chrome-agents-setup.py' \

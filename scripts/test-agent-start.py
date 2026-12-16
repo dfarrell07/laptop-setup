@@ -150,8 +150,11 @@ class AgentStartBase(unittest.TestCase):
         self.bin.mkdir()
         for name in ('claude', 'codex', 'agy'):
             (self.bin / name).write_text(STUB.format(name=name))
-        # an explicit --group personal asks delegate: by default it confirms
-        (self.bin / 'delegate').write_text('#!/bin/sh\necho personal\n')
+        # an explicit --group personal asks data-group: by default it confirms
+        self.data_group = self.home / '.local/libexec/agent-start/data-group'
+        self.data_group.parent.mkdir(parents=True, exist_ok=True)
+        self.data_group.write_text('#!/bin/sh\necho personal\n')
+        self.data_group.chmod(0o755)
         # tmux and systemd-run record how they are called; the real tmux does the work, unless told to fail
         (self.bin / 'tmux').write_text(
             '#!/bin/bash\nprintf "%s\\0" "$@" >> "$HOME/tmux-argv"\n'
@@ -384,7 +387,9 @@ class AgentStartRefusals(AgentStartBase):
 
     def test_pairs_not_possible_here_are_refused(self):
         self.refused(self.start(*self.run_args('claude/team')), "unknown pair 'claude/team'")
-        self.refused(self.start(*self.run_args('claude/work', 'personal')), 'does not take --group personal')
+        # a work account never takes personal data
+        for pair in ('claude/work', 'codex/work'):
+            self.refused(self.start(*self.run_args(pair, 'personal')), f'{pair} (a work account) does not take --group personal')
         (self.out / 'homes/runtime/work-env').unlink()
         self.refused(self.start(*self.run_args('claude/work')), 'claude/work is not set up here')
         self.machine('personal')
@@ -434,10 +439,10 @@ class AgentStartRefusals(AgentStartBase):
 
     def test_personal2_pairs_refuse_work_and_guessed_data(self):
         self.machine('personal')
-        guess = self.bin / 'delegate'
+        guess = self.data_group
         for pair in ('claude/personal2', 'codex/personal2', 'agy/personal2'):
-            # --group work, and a delegate answer of work, are the owner's work data
-            self.refused(self.start(*self.run_args(pair, 'work')), 'takes only data delegate confirms as the owner')
+            # --group work, and a data-group answer of work, are the owner's work data
+            self.refused(self.start(*self.run_args(pair, 'work')), 'takes only data data-group confirms as the owner')
             self.refused(self.start(*self.run_args(pair, 'work')), 'or use another pair')
             old = guess.read_text()
             guess.write_text('#!/bin/sh\necho work\n')
@@ -460,11 +465,11 @@ class AgentStartRefusals(AgentStartBase):
             self.assertIn('\ngroup=personal\n', (self.state() / sess / 'meta').read_text())
             result = self.start('_launch', str(self.forge(sess, group='work')))
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn('takes only data delegate confirms as the owner', result.stderr)
+            self.assertIn('takes only data data-group confirms as the owner', result.stderr)
             for odd in ('', 'auto', 'anything'):  # only a recorded personal passes, not an unset or odd group
                 result = self.start('_launch', str(self.forge(sess, group=odd)))
                 self.assertNotEqual(result.returncode, 0, odd)
-                self.assertIn('takes only data delegate confirms as the owner', result.stderr)
+                self.assertIn('takes only data data-group confirms as the owner', result.stderr)
             meta = self.state() / sess / 'meta'
             meta.write_text(meta.read_text() + 'group_guessed=1\n')
             (self.state() / sess / 'meta.sum').write_text(self.digest(self.state() / sess))
@@ -572,15 +577,14 @@ class AgentStartRefusals(AgentStartBase):
                      'refused: --chrome is not for agentd sessions')
 
     def test_a_profile_only_personal_from_auto_is_not_exported(self):
-        # exported, a guess would read as confirmed to the session's own delegate, which would then offer personal2
-        delegate = self.bin / 'delegate'
-        # an older delegate without --strict: a refusal
-        delegate.write_text('#!/bin/sh\n[ "$2" = "--strict" ] && { echo "usage: delegate group [--dir DIR]" >&2; '
-                            'echo "delegate: error: unrecognized arguments: --strict" >&2; exit 2; }\necho personal\n')
-        delegate.chmod(0o755)
+        # exported, a guess would read as confirmed
+        helper = self.data_group
+        # a helper that fails is a refusal that names its reason, whatever it printed
+        helper.write_text('#!/bin/sh\necho personal\necho "data-group: error: --dir: no such thing" >&2; exit 2\n')
+        helper.chmod(0o755)
         self.refused(self.start(*self.run_args(group='auto')),
-                     'delegate group gave no answer (exit 2: delegate: error: unrecognized arguments: --strict')
-        delegate.write_text('#!/bin/sh\n[ "$1 $2 $3" = "group --strict --dir" ] || exit 2\nexit 4\n')
+                     'data-group gave no answer (exit 2: data-group: error: --dir: no such thing')
+        helper.write_text('#!/bin/sh\n[ "$1" = --dir ] || exit 2\nexit 4\n')
         self.started(group='auto')
         _, env, _ = self.call('claude')
         self.assertNotIn('AGENT_DATA_GROUP', env)
@@ -588,7 +592,7 @@ class AgentStartRefusals(AgentStartBase):
         self.assertIn('\ngroup=personal\n', meta)
         self.assertIn('\ngroup_guessed=1\n', meta)
         # a confirmed answer is exported as before
-        delegate.write_text('#!/bin/sh\n[ "$1 $2 $3" = "group --strict --dir" ] || exit 2\necho personal\n')
+        helper.write_text('#!/bin/sh\n[ "$1" = --dir ] || exit 2\necho personal\n')
         self.started(group='auto', name='t2')
         (call,) = [c for c in (self.home / 'calls').glob('claude-*') if 'AGENT_START_SESSION=claude-personal-my_proj-t2'
                    in (c / 'env').read_text()]
@@ -596,13 +600,13 @@ class AgentStartRefusals(AgentStartBase):
         self.assertNotIn('group_guessed', (self.state() / 'claude-personal-my_proj-t2' / 'meta').read_text())
 
     def test_a_guessed_group_never_gets_chrome(self):
-        delegate = self.bin / 'delegate'
-        delegate.write_text('#!/bin/sh\nexit 4\n')
-        delegate.chmod(0o755)
+        helper = self.data_group
+        helper.write_text('#!/bin/sh\nexit 4\n')
+        helper.chmod(0o755)
         self.refused(self.start(*self.run_args(group='auto', extra=['--chrome']), script='agent-start-personal'),
-                     "refused: --chrome needs a group delegate confirms, and only the machine's profile says personal")
+                     "refused: --chrome needs a group data-group confirms, and only the machine's profile says personal")
         # and at launch, from the recorded state (started confirmed, the state then edited)
-        delegate.write_text('#!/bin/sh\necho personal\n')
+        helper.write_text('#!/bin/sh\necho personal\n')
         result = self.start(*self.run_args(group='personal', name='t2', extra=['--chrome']),
                             script='agent-start-personal')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -616,10 +620,10 @@ class AgentStartRefusals(AgentStartBase):
 
     def test_a_guess_must_stay_a_guess_in_the_new_worktree(self):
         src = self.repo()
-        delegate = self.bin / 'delegate'
+        helper = self.data_group
         # D only guessed; the worktree (its remotes differ, say) reads as a confirmed personal
-        delegate.write_text('#!/bin/sh\ncase $4 in */worktrees/*) echo personal ;; *) exit 4 ;; esac\n')
-        delegate.chmod(0o755)
+        helper.write_text('#!/bin/sh\ncase $2 in */worktrees/*) echo personal ;; *) exit 4 ;; esac\n')
+        helper.chmod(0o755)
         self.refused(self.start(*self.run_args(group='auto', dir=src)), 'its new worktree reads differently')
         # a folder origin/HEAD does not have: its own reason, and no worktree left either
         (src / 'local-only').mkdir()
@@ -629,17 +633,17 @@ class AgentStartRefusals(AgentStartBase):
         self.assertEqual(list((self.state() / 'worktrees').iterdir()), [])
         self.assertNotIn('worktrees', subprocess.run(['git', '-C', str(src), 'worktree', 'list'], capture_output=True,
                                                      text=True).stdout)
-        # still a guess there, or work: started, unexported; the caller's AGENT_DATA_GROUP never reaches delegate
-        delegate.write_text('#!/bin/sh\n[ -z "${AGENT_DATA_GROUP+x}" ] || exit 9\n'
-                            'case $4 in */worktrees/*) echo work ;; *) exit 4 ;; esac\n')
+        # still a guess there, or work: started, unexported; the caller's AGENT_DATA_GROUP never matters
+        helper.write_text('#!/bin/sh\n[ -z "${AGENT_DATA_GROUP+x}" ] || exit 9\n'
+                            'case $2 in */worktrees/*) echo work ;; *) exit 4 ;; esac\n')
         result = self.start(*self.run_args(group='auto', dir=src), AGENT_DATA_GROUP='work')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn('AGENT_DATA_GROUP', self.call('claude')[1])
 
     def test_auto_refuses_a_submodule(self):
-        delegate = self.bin / 'delegate'
-        delegate.write_text('#!/bin/sh\necho personal\n')
-        delegate.chmod(0o755)
+        helper = self.data_group
+        helper.write_text('#!/bin/sh\necho personal\n')
+        helper.chmod(0o755)
         inner = self.work / 'inner'
         git('init', '-q', '-b', 'main', str(inner), cwd=self.work)
         git('commit', '-qm', 'one', '--allow-empty', cwd=inner)
@@ -648,35 +652,35 @@ class AgentStartRefusals(AgentStartBase):
         git('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', str(inner), 'mod', cwd=outer)
         (outer / 'mod/deeper').mkdir()
         self.refused(self.start(*self.run_args(group='auto', dir=outer / 'mod')), '--dir is inside a submodule')
-        # a subdirectory, and the caller's GIT_* variables (which delegate drops) cannot hide it
+        # a subdirectory, and the caller's GIT_* variables (which agent-start drops) cannot hide it
         self.refused(self.start(*self.run_args(group='auto', dir=outer / 'mod/deeper'),
                                 GIT_CEILING_DIRECTORIES=str(outer / 'mod'), GIT_DIR=str(inner / '.git')),
                      '--dir is inside a submodule')
 
     def test_an_explicit_personal_group_is_refused_where_delegate_says_work(self):
-        delegate = self.bin / 'delegate'
-        delegate.write_text('#!/bin/sh\n[ "$1 $2 $3" = "group --strict --dir" ] && echo work\n')
-        delegate.chmod(0o755)
-        self.refused(self.start(*self.run_args(group='personal')), 'delegate group says')
+        helper = self.data_group
+        helper.write_text('#!/bin/sh\n[ "$1" = --dir ] && echo work\n')
+        helper.chmod(0o755)
+        self.refused(self.start(*self.run_args(group='personal')), 'data-group says')
         # no answer (too old, in conflict) or nothing to ask: refused, never the caller's word alone
         for body in ('exit 2\n', 'exit 3\n', 'echo maybe\n'):
-            delegate.write_text('#!/bin/sh\n' + body)
+            helper.write_text('#!/bin/sh\n' + body)
             self.refused(self.start(*self.run_args(group='personal')), 'pass --group work')
-        delegate.unlink()
-        self.refused(self.start(*self.run_args(group='personal')), 'delegate group not available')
+        helper.unlink()
+        self.refused(self.start(*self.run_args(group='personal')), 'data-group not available')
         # confirmed: exported; the caller's own AGENT_DATA_GROUP never reaches delegate
-        delegate.write_text('#!/bin/sh\n[ -z "${AGENT_DATA_GROUP+x}" ] || exit 9\necho personal\n')
-        delegate.chmod(0o755)
+        helper.write_text('#!/bin/sh\n[ -z "${AGENT_DATA_GROUP+x}" ] || exit 9\necho personal\n')
+        helper.chmod(0o755)
         result = self.start(*self.run_args(group='personal'), AGENT_DATA_GROUP='personal')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.call('claude')[1]['AGENT_DATA_GROUP'], 'personal')
 
     def test_an_explicit_personal_the_profile_only_guesses_stays_a_guess(self):
-        delegate = self.bin / 'delegate'
-        delegate.write_text('#!/bin/sh\nexit 4\n')
-        delegate.chmod(0o755)
+        helper = self.data_group
+        helper.write_text('#!/bin/sh\nexit 4\n')
+        helper.chmod(0o755)
         self.refused(self.start(*self.run_args(group='personal', extra=['--chrome']), script='agent-start-personal'),
-                     '--chrome needs a group delegate confirms')
+                     '--chrome needs a group data-group confirms')
         self.started(group='personal')
         self.assertNotIn('AGENT_DATA_GROUP', self.call('claude')[1])
         self.assertIn('\ngroup_guessed=1\n', (self.state() / S / 'meta').read_text())
@@ -689,14 +693,14 @@ class AgentStartRefusals(AgentStartBase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('--chrome', self.call('claude')[0])
         self.start('stop', S)
-        # --group auto: delegate's answer is the group the check sees
-        delegate = self.bin / 'delegate'
-        delegate.write_text('#!/bin/sh\necho personal\n')
-        delegate.chmod(0o755)
+        # --group auto: data-group's answer is the group the check sees
+        helper = self.data_group
+        helper.write_text('#!/bin/sh\necho personal\n')
+        helper.chmod(0o755)
         shutil.rmtree(self.home / 'calls', ignore_errors=True)
         self.refused(self.start(*self.run_args(group='auto', extra=['--chrome'])),
                      "refused: --chrome needs --group work (the agents Chrome profile's)")
-        delegate.write_text('#!/bin/sh\necho work\n')
+        helper.write_text('#!/bin/sh\necho work\n')
         self.started(group='auto', extra=['--chrome'])
         argv, env, _ = self.call('claude')
         self.assertIn('--chrome', argv)
@@ -1153,7 +1157,7 @@ class AgentStartStartedSession(AgentStartBase):
     def test_a_personal_account_on_work_data_is_a_plain_start(self):
         # the usual case: a personal-account Claude in a work repo; the group only sets its delegates' floor
         helper = self.home / '.local/libexec/agent-start/agent-trust.py'
-        helper.parent.mkdir(parents=True)
+        helper.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / 'roles/common/files/agent-trust.py', helper)
         src = self.repo()
         (self.out / 'homes/claude/.claude.json').write_text(
@@ -2200,10 +2204,10 @@ class AgentStartSwarm(AgentStartBase):
         assert args[0] == 'run', args
         return self.start('check', *args[1:], **kw)
 
-    def delegate_says(self, body):
-        delegate = self.bin / 'delegate'
-        delegate.write_text(f'#!/bin/sh\n[ "$1 $2 $3" = "group --strict --dir" ] || exit 2\n{body}\n')
-        delegate.chmod(0o755)
+    def data_group_says(self, body):
+        helper = self.data_group
+        helper.write_text(f'#!/bin/sh\n[ "$1" = --dir ] || exit 2\n{body}\n')
+        helper.chmod(0o755)
 
     # --- check ---
 
@@ -2213,7 +2217,7 @@ class AgentStartSwarm(AgentStartBase):
         scratch.mkdir()
         state = self.trust_state()
         trust_before = state.read_text()
-        self.delegate_says('echo personal')
+        self.data_group_says('echo personal')
         agent_tmp = self.out / 'agent tmp'
         shutil.rmtree(agent_tmp, ignore_errors=True)
         for group, extra, where in (('work', [], self.dir), ('auto', [], self.dir), ('work', [], src),
@@ -2255,7 +2259,7 @@ class AgentStartSwarm(AgentStartBase):
         self.assertIn(' trust=trusted ', self.check_run(*self.run_args(dir=self.dir / 'below')).stdout)
         self.assertEqual(json.loads(state.read_text()), trusted)
         # a group that only the machine's profile says is personal is flagged
-        self.delegate_says('exit 4')
+        self.data_group_says('exit 4')
         out = self.check_run(*self.run_args(group='auto')).stdout
         self.assertIn('group=personal mode=auto ', out)
         self.assertIn(' guessed=1 ', out)
@@ -2300,7 +2304,7 @@ class AgentStartSwarm(AgentStartBase):
             ('long prompt', with_prompt(long_prompt), {}),
             ('dangling prompt', with_prompt(dangling), {}),
         ]
-        self.delegate_says('exit 4')
+        self.data_group_says('exit 4')
         checked = [self.start('check', *args[1:], **env) for _, args, env in cases]
         # check made nothing, where a run that refuses late (after it has made the state directory) does
         self.assertFalse(self.state().exists())
@@ -2312,17 +2316,17 @@ class AgentStartSwarm(AgentStartBase):
             # the same words, except that each names its own command (a missing option: "check needs", "run needs")
             self.assertEqual((check.returncode, check.stderr.replace('agent-start: check needs', 'agent-start: run needs'),
                               check.stdout), (ran.returncode, ran.stderr, ran.stdout), what)
-        # delegate saying the folder holds work data, for an explicit personal group
-        self.delegate_says('echo work')
+        # data-group saying the folder holds work data, for an explicit personal group
+        self.data_group_says('echo work')
         args = self.run_args(group='personal')
         ran, checked = self.start(*args), self.start('check', *args[1:])
-        self.assertIn('delegate group says', ran.stderr)
+        self.assertIn('data-group says', ran.stderr)
         self.assertEqual((checked.returncode, checked.stderr), (ran.returncode, ran.stderr))
         # no answer at all
-        (self.bin / 'delegate').unlink()
+        self.data_group.unlink()
         args = self.run_args(group='auto')
         ran, checked = self.start(*args), self.start('check', *args[1:])
-        self.assertIn('delegate group not available', ran.stderr)
+        self.assertIn('data-group not available', ran.stderr)
         self.assertEqual((checked.returncode, checked.stderr), (ran.returncode, ran.stderr))
         self.assertFalse((self.home / 'calls').exists())
 
@@ -2408,7 +2412,7 @@ class AgentStartSwarm(AgentStartBase):
             self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_check_does_not_refuse_when_the_callers_tmpdir_cannot_be_written(self):
-        self.delegate_says('echo personal')
+        self.data_group_says('echo personal')
         shutil.rmtree(self.out / 'agent tmp', ignore_errors=True)  # no root: check keeps the caller's TMPDIR
         for tmpdir in (self.work / 'no' / 'such' / 'dir', '/proc/nowhere'):
             result = self.check_run(*self.run_args(group='auto'), TMPDIR=str(tmpdir))
@@ -2416,11 +2420,11 @@ class AgentStartSwarm(AgentStartBase):
             self.assertEqual(result.stdout, 'ok pair=claude/personal group=personal mode=auto trust=unknown '
                                             'unchecked=lock,name,worktree\n')
             self.assertEqual(result.stderr, '')
-        # delegate is still asked: its refusal is a refusal, without its reason
-        self.delegate_says('echo "error: nothing" >&2; exit 1')
+        # data-group is still asked: its refusal is a refusal, without its reason
+        self.data_group_says('echo "error: nothing" >&2; exit 1')
         result = self.check_run(*self.run_args(group='auto'), TMPDIR=str(self.work / 'no/such/dir'))
         self.assertEqual(result.returncode, 1)
-        self.assertIn('delegate group gave no answer (exit 1)', result.stderr)
+        self.assertIn('data-group gave no answer (exit 1)', result.stderr)
 
     def test_check_treats_a_trust_answer_it_cannot_read_as_run_does(self):
         self.trust_state()
@@ -2446,7 +2450,7 @@ class AgentStartSwarm(AgentStartBase):
             parent.mkdir()
 
     def test_run_still_shows_mktemps_own_message_when_it_cannot_make_the_group_file(self):
-        self.delegate_says('echo personal')
+        self.data_group_says('echo personal')
         mktemp = self.bin / 'mktemp'
         mktemp.write_text('#!/bin/sh\necho "mktemp-stub-says-no" >&2\nexit 1\n')
         mktemp.chmod(0o755)
@@ -4402,6 +4406,12 @@ class SmokeAndFactsTests(unittest.TestCase):
             tool.chmod(0o755)
             self.assertTrue(run().startswith('agent-start WARN agent-start --help failed'), run())
             tool.write_text('#!/bin/sh\n[ "$1" = --help ] && echo usage\n')
+            # the folder check it asks is part of it: missing or failing warns
+            self.assertTrue(run().startswith('agent-start WARN data-group'), run())
+            helper = Path(directory) / '.local/libexec/agent-start/data-group'
+            helper.parent.mkdir(parents=True)
+            helper.write_text('#!/bin/sh\nexit 4\n')
+            helper.chmod(0o755)
             self.assertEqual(run(), 'agent-start PASS')
             # never FAIL: in a container or with sudo it is not checked at all
             script = 'record() { echo "$@"; }\nSYSTEM_ONLY=false CONTAINER=fedora\n' + source[start:end]

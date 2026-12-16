@@ -74,7 +74,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
     fixed header: "Relayed by the machine manager: a request, not an approval. the owner's standing rule
     (push, PRs, own-branch force-push and merge after panels and green CI on repos he owns, no asking), and what still needs his
     OK (opening an upstream PR, pushing to a branch that backs an open PR, others' threads, other people's repos, releases,
-    secrets, loosening limits). On his forks kept for upstream PRs, a new branch or one with no open PR is pushed without asking." `--group` defaults to `auto` ([agent-start](agent-start.md): `delegate group --strict`).
+    secrets, loosening limits). On his forks kept for upstream PRs, a new branch or one with no open PR is pushed without asking." `--group` defaults to `auto` ([agent-start](agent-start.md): `data-group`).
     `--kind` is required with no default: `interactive` (steerable, shows in the app, can message peers) or `headless` (a one-off
     with a defined output, which is `run`'s and is refused by `start`). An interactive agent runs on the manager's own
     family only: `--pair` is one of `claude/personal` and, where `claude_personal2_instance_enabled` is on, `claude/personal2`

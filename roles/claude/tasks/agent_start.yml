@@ -13,6 +13,13 @@
     dest: "{{ ansible_facts['user_dir'] }}/.local/libexec/agent-start/agent-trust.py"
     mode: "0700"
 
+# agent-start's --group auto and personal: work or personal, by the folder's remotes and machine.json
+- name: Deploy agent-start's data-group helper
+  ansible.builtin.copy:
+    src: agent-data-group.py
+    dest: "{{ ansible_facts['user_dir'] }}/.local/libexec/agent-start/data-group"
+    mode: "0700"
+
 - name: Deploy agent-start
   ansible.builtin.template:
     src: agent-start.j2

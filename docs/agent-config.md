@@ -50,7 +50,7 @@ three homes and their `.unused` copies (a symlink loses the link only), stopping
 the owner's data (conversations, history, own skills, commands or agents) until `personal2_remove_with_data: true`
 ([rollout-recovery](rollout-recovery.md): no undo). A work machine's agent-start
 refuses a personal2 pair, as does a personal machine whose account toggle is off, and a personal2 start takes only
-data delegate confirms as personal ([agent-start](agent-start.md) § "Refusals"). The Claude settings policy of every
+data `data-group` confirms as personal ([agent-start](agent-start.md) § "Refusals"). The Claude settings policy of every
 other Claude account keeps denying the three paths everywhere, so those sessions' tools never read them; a
 `claude/personal2` session has its own home's policy, which denies the other homes but not its own, and Codex and agy
 sessions have no deny list at all (their baseline instructions are guidance only).
@@ -616,7 +616,7 @@ more often.
   but only quota its own use would leave unspent: while its week is under a line that rises over the weekdays to 75%
   (the delegate skill's `references/accounts.md` has the rules). That pacing and read-only rule are delegate's: the
   owner waived them for agent-start and agentd starts on personal2 (any harness, any mode), which keep only the
-  data rule (data delegate confirms as personal; never work or a guess).
+  data rule (data `data-group` confirms as personal; never work or a guess).
   Reviews and side work go through delegate by default (the baseline's Panels line); built-in `opus` is for a single
   quick check or when delegate has no usable target, so a spare week is used instead of lapsing (decided 2026-12-12:
   Mac sessions had sent every review to built-in Opus, and the shared account's week sat unused).
