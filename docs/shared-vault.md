@@ -73,6 +73,8 @@ macOS use a plain fragment. The same works with a per-machine vault:
 make vault-merge FILE=rh-git-key-vault-fragment.yaml.age
 ```
 
+Keeping two keys equivalent (same vault recipients, SSH keys and signer lists): `make yubikey-check`, see [yubikeys.md](yubikeys.md).
+
 ## Losing a key
 
 `make vault-remove-key RECIPIENT=age1yubikey1...` drops it and rotates: a new random password sealed to the remaining
