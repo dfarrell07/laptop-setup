@@ -67,6 +67,16 @@ owner_actions:
     platform: linux
     for: agents
     probe: {argv: [test, -d, /var/lib/todo-here]}
+  agent-notes-init:
+    needs: YubiKey touch (opens the shared vault; a second signs its commit the first time ever)
+    command: make agent-notes-init
+    why: >-
+      agent-notes keeps the signed, encrypted notes the agent sessions share between machines. The touch opens the shared
+      vault for the store's keys (made there on the first machine), then the machine sets itself up: the private GitHub
+      repository, its files, a first sync and a check. Once per machine; needs make vault-join first and the agents chunk
+      applied (docs/agent-notes-setup.md)
+    for: agents
+    probe: {argv: [scripts/agent-notes-init.py, check], python: true}
   agent-host-fda:
     needs: your click in System Settings
     command: .venv/bin/python3 -I scripts/agent-host-fda.py --open, then add the files it prints under Full Disk Access
