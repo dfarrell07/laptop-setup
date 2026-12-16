@@ -159,8 +159,8 @@ branch, the files are gone) is removed by a later sweep. `reap` takes the run lo
 worktree (not at all under `--dry-run`) and looks at the sessions again once it has it, so it never stops a session that is
 still starting. `reap` stops sessions that ended (the harness exited) or whose pane is dead, ones that wrote a result and then idled 10
 minutes, and ones idle longer than `--older-than` (default 12 h); `--ended-only` stops only the first two kinds, so
-a finished session waiting for the owner's confirmation stays. Idle means no output on its screen for that long. Neither a result file nor an `exited` file ends a live
-session. With the machine manager on, a daily timer runs `reap --ended-only` ([agentd](agentd.md));
+a finished session waiting for the owner's confirmation stays. Idle means no output on its screen for that long.
+Neither a result file nor an `exited` file ends a live session. With the machine manager on, a daily timer runs `reap --ended-only` ([agentd](agentd.md));
 otherwise nothing runs it on a timer. A tmux server that cannot be reached is an error, never "ended". `reap` in every
 form (`--dry-run`, `--ended-only`, `--older-than`, and the manager's passthrough) skips a session that is the swarm's
 ([below](#sessions-the-swarm-owns)); `reap --dry-run` says `skip S (via=swarm)` for each, and `list` marks its pair
@@ -171,9 +171,12 @@ form (`--dry-run`, `--ended-only`, `--older-than`, and the manager's passthrough
 Names the running sessions that look stuck, one tab-separated line each (session, pair, kind, detail); nothing when none
 does. It changes nothing and prints no screen text. A session counts only once its screen has not changed for 5 minutes:
 
-- `login` or `limit`: the bottom of its screen shows one of the sign-in or usage-limit phrases `run` looks for at the
-  start, unless the phrase is in the session's own prompt file.
-- `hung`: claude lists the session in that folder as busy, yet its screen has not changed for 30 minutes. Claude only.
+- `login`, `error`, `unchecked` or `limit`: the bottom of its screen shows one of the sign-in or usage-limit phrases
+  `run` looks for at the start, unless the phrase is in the session's own prompt file (agentd deletes its copy).
+  A sign-in phrase alone proves nothing, so the account is asked (`claude auth status`, `codex login status`, at most 20
+  seconds): `login` when it says it is signed out; `error` when it is signed in or cannot be asked (agy, `claude/work`);
+  `unchecked` when it gives no answer.
+- `hung`: claude calls the session's own process busy, yet its screen has not changed for 30 minutes. Claude only.
 
 `agentd list` and the manager's upkeep read it ([agentd](agentd.md)).
 
@@ -390,9 +393,9 @@ commands. The strong control is a read-only GitHub token for that session (a `GH
 
 `0` done. `1` refused or failed (the default for a refusal). `2` bad usage or a guardrail (an option, mode or `--via`
 that is not allowed, a bypass for a caller that is not the manager). `3` the harness is logged out or out of quota
-(`run` ended it, so a caller can use another pair; the last line of its message ends `[login]` or `[limit]`). `4` the swarm pool is full (`agent_start_swarm_slots`). `5` the run
-lock stayed taken for the whole wait (`AGENT_START_LOCK_WAIT`, below). Callers that retry later can tell 4 and 5, which
-clear on their own, from 1.
+(`run` ended it, so a caller can use another pair; the last line of its message ends `[login]` or `[limit]`). `4` the
+swarm pool is full (`agent_start_swarm_slots`). `5` the run lock stayed taken for the whole wait
+(`AGENT_START_LOCK_WAIT`, below). Callers that retry later can tell 4 and 5, which clear on their own, from 1.
 
 ## Refusals
 

@@ -2683,35 +2683,85 @@ class AgentStartSwarm(AgentStartBase):
 
     def test_stalled_names_a_session_on_a_sign_in_or_limit_screen_and_a_busy_one_that_froze(self):
         self.assertEqual(self.start('stalled').stdout, '')  # no session
-        # a harness that shows $HOME/screen once the start check is over, then nothing more; `agents` lists $HOME/agents.json
-        (self.bin / 'claude').write_text('#!/bin/bash\nif [ "$1" = agents ]; then cat "$HOME/agents.json"; exit 0; fi\n'
-                                         'sleep 5\ncat "$HOME/screen"\nexec sleep 300\n')
-        (self.home / 'agents.json').write_text('[]')
+        # a harness that shows $HOME/screen once the start check is over, then nothing more; `auth status` answers
+        # $HOME/auth and `agents` lists $HOME/agents.json
+        (self.bin / 'claude').write_text('#!/bin/bash\n'
+                                         'if [ "$1" = auth ]; then eval "$(cat "$HOME/auth")"; exit 0; fi\n'
+                                         'if [ "$1" = agents ]; then eval "$(cat "$HOME/listing")"; exit 0; fi\n'
+                                         'echo $$ > "$HOME/harness.pid"; sleep 5\ncat "$HOME/screen"\nexec sleep 300\n')
+        signed = lambda answer: (self.home / 'auth').write_text(answer + '\n')
+        listing = lambda *entries: ((self.home / 'agents.json').write_text(json.dumps(list(entries))),
+                                    (self.home / 'listing').write_text('cat "$HOME/agents.json"\n'))
+        signed('echo \'{"loggedIn": false}\'')
+        listing()
         (self.home / 'screen').write_text('Please run /login - API Error: 401\n')
         self.started(extra=['--no-worktree'])
         time.sleep(8)
         run = lambda **env: self.start('stalled', AGENT_START_STALL_SCREEN='1', AGENT_START_STALL_BUSY='1', **env)
+        row = lambda kind: f'{S}\tclaude/personal\t{kind}\tPlease run /login\n'
         out = run()
-        self.assertEqual((out.returncode, out.stdout), (0, f'{S}\tclaude/personal\tlogin\tPlease run /login\n'), out.stderr)
+        self.assertEqual((out.returncode, out.stdout), (0, row('login')), out.stderr)
         self.assertEqual(self.start('stalled').stdout, '')  # not unchanged for long enough
-        # the phrase is in the session's own task: not a sign-in screen
-        task = self.prompt.read_text()
+        # only an account that says it is signed out is a sign-in to make
+        signed('echo \'{"loggedIn": true}\'')
+        self.assertEqual(run().stdout, row('error'))
+        signed('echo garbled')
+        self.assertEqual(run().stdout, row('unchecked'))
+        signed('sleep 60')
+        began = time.time()
+        self.assertEqual(run(AGENT_START_PROBE_SECS='2').stdout, row('unchecked'))
+        self.assertLess(time.time() - began, 30)
+        signed('echo \'{"loggedIn": false}\'')
+        # the phrase is in the session's own prompt file: it is the task, not an error
         self.prompt.write_text('fix the "Please run /login" message\n')
         self.assertEqual(run().stdout, '')
-        self.prompt.write_text(task)
-        self.assertEqual(run().stdout.split('\t')[2], 'login')
-        # hung: claude calls the session busy and its screen is frozen; an idle one, or another folder's, is not
-        self.prompt.write_text('about "Please run /login"\n')
-        entry = {'kind': 'interactive', 'status': 'busy', 'cwd': str(self.dir)}
-        (self.home / 'agents.json').write_text(json.dumps([entry]))
+        # hung: claude calls the session's own process busy and its screen is frozen
+        entry = {'kind': 'interactive', 'status': 'busy', 'cwd': str(self.dir),
+                 'pid': int((self.home / 'harness.pid').read_text())}
+        listing(entry)
         out = run()
         self.assertEqual(out.stdout, f'{S}\tclaude/personal\thung\tbusy, but its screen is unchanged for 0m\n', out.stderr)
-        for other in (dict(entry, status='idle'), dict(entry, cwd=str(self.home)), dict(entry, kind='background')):
-            (self.home / 'agents.json').write_text(json.dumps([other]))
+        for other in (dict(entry, status='idle'), dict(entry, cwd=str(self.home)), dict(entry, kind='background'),
+                      dict(entry, pid=os.getpid()), {k: v for k, v in entry.items() if k != 'pid'}):
+            listing(other)
             self.assertEqual(run().stdout, '', other)
-        (self.home / 'agents.json').write_text('not json')
+        (self.home / 'listing').write_text('echo not json\n')
         self.assertEqual((run().returncode, run().stdout), (0, ''))
+        (self.home / 'listing').write_text('sleep 60\n')
+        began = time.time()
+        self.assertEqual(run(AGENT_START_PROBE_SECS='2').stdout, '')
+        self.assertLess(time.time() - began, 30)
+        self.assertEqual(list((self.state()).glob('.stalled.*')), [])
         self.assertEqual(self.start('stalled', 'x').returncode, 2)
+
+    def test_stalled_asks_each_harness_whether_its_account_is_signed_out(self):
+        script = (self.out / 'agent-start').read_text()
+        code = script[script.index("PROBE='"):script.index('# Whether claude, for the account of pair $1, calls')]
+        for name, var in (('claude', 'CLAUDE_CONFIG_DIR'), ('codex', 'CODEX_HOME')):
+            (self.bin / name).write_text(f'#!/bin/bash\necho "$*|${var}" > "$HOME/asked"\ncat "$HOME/answer" >&$FD\n')
+            (self.bin / name).chmod(0o755)
+        preamble = ('PROBE_SECS=10; CLAUDE_PERSONAL=/c1 CLAUDE_PERSONAL2=/c2 CODEX_WORK=/x1 CODEX_PERSONAL=/x2 CODEX_PERSONAL2=/x3\n'
+                    'TENV=("HOME=$HOME" "PATH=$PATH" "FD=$FD")\ntrust_py() { command -v python3; }\n')
+
+        def ask(pair, answer, fd):
+            (self.home / 'answer').write_text(answer)
+            (self.home / 'asked').unlink(missing_ok=True)
+            env = {'HOME': str(self.home), 'PATH': f'{self.bin}:/usr/bin:/bin', 'FD': str(fd)}
+            done = subprocess.run(['/bin/bash', '-c', preamble + code + '\nsigned_out "$1"', 'x', pair], env=env,
+                                  capture_output=True, text=True, timeout=30)
+            asked = (self.home / 'asked').read_text().strip() if (self.home / 'asked').exists() else ''
+            return done.returncode, asked
+
+        for pair, home in (('claude/personal', '/c1'), ('claude/personal2', '/c2')):
+            self.assertEqual(ask(pair, '{\n  "loggedIn": false\n}\n', 1), (0, f'auth status|{home}'))
+            self.assertEqual(ask(pair, '{\n  "loggedIn": true\n}\n', 1)[0], 1)
+            self.assertEqual(ask(pair, '', 1)[0], 2)
+        for pair, home in (('codex/work', '/x1'), ('codex/personal', '/x2'), ('codex/personal2', '/x3')):
+            self.assertEqual(ask(pair, 'Not logged in\n', 2), (0, f'login status|{home}'))
+            self.assertEqual(ask(pair, 'Logged in using ChatGPT\n', 2)[0], 1)
+            self.assertEqual(ask(pair, 'error: no network\n', 2)[0], 2)
+        for pair in ('agy/personal', 'claude/work'):  # no way to ask: nothing is run
+            self.assertEqual(ask(pair, 'Not logged in\n', 1), (1, ''))
 
     def test_stalled_reads_a_usage_limit_as_a_limit(self):
         (self.bin / 'claude').write_text('#!/bin/bash\nsleep 5\necho "Claude usage limit reached"\nexec sleep 300\n')

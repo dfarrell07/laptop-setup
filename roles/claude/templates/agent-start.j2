@@ -47,6 +47,7 @@ RESULT_IDLE=${AGENT_START_RESULT_IDLE:-600} # seconds reap waits after a session
 # harness calls busy counts as hung
 STALL_SCREEN=${AGENT_START_STALL_SCREEN:-300}
 STALL_BUSY=${AGENT_START_STALL_BUSY:-1800}
+PROBE_SECS=${AGENT_START_PROBE_SECS:-20} # a harness's own status command that hangs would hang list and the upkeep
 RESUME_WAIT=${AGENT_START_RESUME_WAIT:-20} # seconds resume waits for a harness to end after SIGTERM
 case $RESUME_WAIT in '' | *[!0-9]* | ???*) RESUME_WAIT=20 ;; esac # at most 99: the run lock is held meanwhile
 [ "$RESUME_WAIT" -le 25 ] || RESUME_WAIT=25 # under the 30 s a stop or reap waits for the lock
@@ -1827,37 +1828,95 @@ EOF
 # What a STUCK_SCREENS phrase means: a usage limit passes by itself, anything else needs a sign-in
 stuck_kind() { case $1 in *limit* | *xhausted* | *EXHAUSTED*) echo limit ;; *) echo login ;; esac; }
 
-# Whether claude, for the account of pair $1, lists a busy interactive session in folder $2
-claude_busy_in() {
-	local home out py
+# Runs a harness's own status command for an account with a deadline: $@ is VAR=VALUE for the account's home, then the
+# command, in a session's environment. Prints its output; its status, 124 past the deadline
+PROBE='import os, signal, subprocess, sys
+p = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+try:
+    out = p.communicate(timeout=float(sys.argv[1]))[0]
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid, signal.SIGKILL)
+    p.communicate()
+    sys.exit(124)
+sys.stdout.buffer.write(out)
+sys.exit(p.returncode if p.returncode >= 0 else 1)'
+probe() {
+	local py
+	py=$(trust_py) && [ -n "$py" ] || return 125
+	"$py" -I -c "$PROBE" "$PROBE_SECS" env -i "${TENV[@]+"${TENV[@]}"}" "$@" </dev/null
+}
+
+# Whether the account of pair $1 is signed out, as its harness says: 0 signed out; 1 signed in, or a harness that cannot
+# be asked (agy, claude/work has no login of its own); 2 no answer
+signed_out() {
+	local out
+	case $1 in
+	claude/personal) out=$(probe CLAUDE_CONFIG_DIR="$CLAUDE_PERSONAL" claude auth status) ;;
+	claude/personal2) out=$(probe CLAUDE_CONFIG_DIR="$CLAUDE_PERSONAL2" claude auth status) ;;
+	codex/work) out=$(probe CODEX_HOME="$CODEX_WORK" sh -c 'exec codex login status 2>&1') ;;
+	codex/personal) out=$(probe CODEX_HOME="$CODEX_PERSONAL" sh -c 'exec codex login status 2>&1') ;;
+	codex/personal2) out=$(probe CODEX_HOME="$CODEX_PERSONAL2" sh -c 'exec codex login status 2>&1') ;;
+	*) return 1 ;;
+	esac
+	if printf '%s\n' "$out" | grep -Eq '"loggedIn": *false|^Not logged in'; then return 0; fi
+	if printf '%s\n' "$out" | grep -Eq '"loggedIn": *true|^Logged in'; then return 1; fi
+	return 2
+}
+
+# Whether claude, for the account of pair $1, calls a session in folder $2 busy, one whose process is $3 (the pane's) or
+# runs under it: another session in the same folder is not this one. $4 keeps the account's listing for the next ask
+claude_busy() {
+	local home py
 	case $1 in
 	claude/personal) home=$CLAUDE_PERSONAL ;;
 	claude/personal2) home=$CLAUDE_PERSONAL2 ;;
 	claude/work) home=$CLAUDE_WORK ;;
 	*) return 1 ;;
 	esac
-	out=$(cd "$2" 2>/dev/null && env -i "${TENV[@]+"${TENV[@]}"}" CLAUDE_CONFIG_DIR="$home" claude agents --json </dev/null 2>/dev/null) || return 1
+	case $3 in '' | *[!0-9]*) return 1 ;; esac
+	[ -f "$4" ] || (cd "$2" 2>/dev/null && probe CLAUDE_CONFIG_DIR="$home" claude agents --json) > "$4"
 	py=$(trust_py) && [ -n "$py" ] || return 1
-	printf '%s' "$out" | "$py" -I -c '
-import json, os, sys
+	"$py" -I -c '
+import json, os, subprocess, sys
 try:
-    data = json.load(sys.stdin)
+    with open(sys.argv[1]) as handle:
+        data = json.load(handle)
 except ValueError:
     sys.exit(1)
-want = os.path.realpath(sys.argv[1])
+want, pane = os.path.realpath(sys.argv[2]), int(sys.argv[3])
+parent = {}
+for line in subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True).stdout.splitlines():
+    pid, ppid = line.split()
+    parent[int(pid)] = int(ppid)
+
+
+def under(pid):
+    for _ in range(64):
+        if pid == pane:
+            return True
+        if pid not in parent:
+            return False
+        pid = parent[pid]
+    return False
+
+
 sys.exit(0 if isinstance(data, list) and any(
     isinstance(e, dict) and e.get("kind") == "interactive" and e.get("status") == "busy" and isinstance(e.get("cwd"), str)
-    and os.path.realpath(e["cwd"]) == want for e in data) else 1)
-' "$2"
+    and os.path.realpath(e["cwd"]) == want and isinstance(e.get("pid"), int) and under(e["pid"]) for e in data) else 1)
+' "$4" "$2" "$3"
 }
 
-# Running sessions that look stuck, one line each: SESSION, PAIR, KIND (login, limit or hung) and a detail, separated by
-# tabs. Read-only, and never screen text: the detail is one of this script's own phrases or a duration.
+# Running sessions that look stuck, one line each: SESSION, PAIR, KIND and a detail, separated by tabs. KIND: login (a
+# sign-in phrase on screen and the harness says the account is signed out), error (such a phrase, but the account is
+# signed in or cannot be asked: an error the session stopped on, or one it only quotes), unchecked (such a phrase, and no
+# answer about the account), limit, or hung. Read-only, and never screen text: the detail is one of this script's own
+# phrases or a duration.
 stalled() {
-	local s now act idle pair why screen
+	local s now act idle pair why tmp kind pane seen=' ' rc
 	load_live
 	[ -n "$(sessions)" ] || return 0
-	screen=$(mktemp "$STATE/.stalled.XXXXXX") || die "cannot write in $STATE"
+	tmp=$(mktemp -d "$STATE/.stalled.XXXXXX") || die "cannot write in $STATE"
 	now=$(date +%s)
 	for s in $(sessions); do
 		alive "$s" || continue
@@ -1866,14 +1925,25 @@ stalled() {
 		[ "$idle" -ge "$STALL_SCREEN" ] || continue
 		pair=$(meta_get "$STATE/$s" pair)
 		# only the bottom of the screen: a login menu or a limit notice sits there, older conversation text does not
-		t capture-pane -p -t "=$s:" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 15 | cut -c 1-300 > "$screen"
-		if why=$(stuck_screen "${pair%%/*}" "$screen" "$(meta_get "$STATE/$s" prompt)"); then
-			printf '%s\t%s\t%s\t%s\n' "$s" "$pair" "$(stuck_kind "$why")" "$why"
-		elif [ "$idle" -ge "$STALL_BUSY" ] && claude_busy_in "$pair" "$(meta_get "$STATE/$s" start)"; then
-			printf '%s\t%s\thung\t%s\n' "$s" "$pair" "busy, but its screen is unchanged for $((idle / 60))m"
+		t capture-pane -p -t "=$s:" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 15 | cut -c 1-300 > "$tmp/screen"
+		if why=$(stuck_screen "${pair%%/*}" "$tmp/screen" "$(meta_get "$STATE/$s" prompt)"); then
+			kind=$(stuck_kind "$why")
+			if [ "$kind" = login ]; then
+				# asked once an account
+				case $seen in
+				*" $pair="*) rc=${seen##*" $pair="} rc=${rc%% *} ;;
+				*) signed_out "$pair"; rc=$?; seen="$seen$pair=$rc " ;;
+				esac
+				case $rc in 0) ;; 1) kind=error ;; *) kind=unchecked ;; esac
+			fi
+			printf '%s\t%s\t%s\t%s\n' "$s" "$pair" "$kind" "$why"
+		elif [ "$idle" -ge "$STALL_BUSY" ]; then
+			pane=$(t display-message -p -t "=$s:" '#{pane_pid}' 2>/dev/null)
+			claude_busy "$pair" "$(meta_get "$STATE/$s" start)" "$pane" "$tmp/agents-${pair//\//-}-$(meta_get "$STATE/$s" start | cksum | cut -d ' ' -f 1)" &&
+				printf '%s\t%s\thung\t%s\n' "$s" "$pair" "busy, but its screen is unchanged for $((idle / 60))m"
 		fi
 	done
-	rm -f -- "$screen"
+	rm -rf -- "$tmp"
 }
 
 known() {

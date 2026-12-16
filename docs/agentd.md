@@ -141,12 +141,12 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   its run folder (no commit, PR, notes or push: work that needs those, a steer or peers is `start`). Manager only, like
   `start`, with the same prompts folder, and no other delegate flag: `--target` would pick the account, `--in-place` and
   `--write` would let it change files. `--content` is delegate's (personal never on a work account, internal only on one,
-  open by default). D, a git repository that lies, with its top folder, inside `agentd_roots`, is what the run reads, as
-  delegate's throwaway snapshot; without it the run starts in the empty `~/.local/state/agentd/headless-work`, never in the
-  manager's folder. delegate runs without the manager's `CLAUDE*` and `ANTHROPIC*` variables, so it is not run or measured
+  delegate's default without it: open, or `$DELEGATE_CONTENT`). D, a git repository that lies, with its top folder, inside `agentd_roots`, is what the run reads, as
+  delegate's throwaway snapshot; without it the run starts in `~/.local/state/agentd/headless-work`, an empty repository of
+  its own (so a home kept in git is not what delegate snapshots), never in the manager's folder. delegate runs without the manager's `CLAUDE*` and `ANTHROPIC*` variables, so it is not run or measured
   as the manager's account. When delegate starts nothing (no account has room, the content rule), `run` says so, exits with
   its code and tries nothing else. Each run is recorded in `~/.local/state/agentd/headless/`, and `agentd list` ends with a
-  table of the last 7 days' (ID, AGE, STATE `running`, `ok`, `failed` or `gone`, RESULT folder; `stalled: no result` after
+  table of the last 7 days' (ID, AGE, STATE `running`, `ok`, `failed`, `gone` or `unknown`, RESULT folder; `stalled: no result` after
   2 hours). The manager's own permissions do not include `run`: that allow rule is the owner's decision.
 - **Upkeep:** `agentd-upkeep.timer` runs every 15 minutes (macOS: `com.<user>.claude-agentd-upkeep`). Each
   run records when `claude agents --json` last listed the manager (`~/.local/state/agentd/last-seen`). From
@@ -166,10 +166,12 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   --ended-only` at 05:00 (macOS: `com.<user>.claude-agent-reap`): only sessions whose harness ended or whose pane is
   dead, never a finished one that may be waiting for the owner to confirm a push.
 - **Stalled sessions:** `agentd list` ends the row of a session that looks stuck with `stalled: KIND (detail)`
-  (`agent-start stalled`, [agent-start](agent-start.md): a sign-in or usage-limit screen unchanged for 5 minutes, or a
-  Claude session busy with a screen unchanged for 30). Upkeep says each one in its journal, and for a sign-in screen puts
+  (`agent-start stalled`, [agent-start](agent-start.md): a sign-in or usage-limit phrase on a screen unchanged for 5
+  minutes, or a Claude session busy with a screen unchanged for 30). Upkeep says each one in its journal, and for a sign-in
+  phrase whose account says it is signed out (`login`; `error` when it is signed in or cannot be asked) puts
   `relogin NAME` on the owner's list ([todo-here](todo-here.md), id `agentd-stalled-NAME`, one an account) unless it or the
-  logins check's `login-NAME` is there; the item is cleared once no session of that account shows such a screen. A usage
+  logins check's `login-NAME` is there; the item is cleared once no session of that account is one (kept while the account
+  gives no answer, `unchecked`). A usage
   limit and a hung session queue nothing. A `claude/work` session has no login of its own, so it is only said.
 - **Check:** `make verify CHUNK=agents` runs `agentd`: the unit runs, the pane lives and shows the `/rc` badge
   (`connecting` allowed for 3 minutes after a start; once the start-up header has scrolled off the screen the badge cannot be
