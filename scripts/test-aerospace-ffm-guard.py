@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """aerospace-ffm-guard: leaves native fullscreen only for a floating window that stays focused and off screen."""
 import importlib.util
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -95,9 +96,23 @@ class GuardTests(unittest.TestCase):
                 self.assertEqual(ffm.main(['--aerospace', AS], fake, lambda: set(), lambda s: None, lock), 0)
                 self.assertEqual(fake.calls, [])
 
-    def test_on_screen_ids_returns_numeric_ids_or_none(self):
+    def test_main_checks_a_window_focused_while_the_first_was_settling(self):
+        # 7 is focused, then 9 takes focus during 7's settle (its own instance found the lock held and exited)
+        fake = Fake(['7|floating|Chrome', '7|floating|Chrome', '9|floating|Safari', '9|floating|Safari',
+                     '9|floating|Safari', '9|floating|Safari'])
+        with tempfile.TemporaryDirectory() as name:
+            self.assertEqual(ffm.main(['--aerospace', AS], fake, lambda: set(), lambda s: None, Path(name) / 'lock'), 0)
+        self.assertEqual([c[3] for c in fake.fullscreen_calls()], ['9'])
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'CoreGraphics is macOS only')
+    def test_on_screen_ids_lists_numeric_window_ids_on_macos(self):
         ids = ffm.on_screen_ids()
-        self.assertTrue(ids is None or all(i.isdigit() for i in ids))
+        self.assertIsNotNone(ids)
+        self.assertTrue(ids and all(i.isdigit() and i != '0' for i in ids))
+
+    @unittest.skipIf(sys.platform == 'darwin', 'checks the fallback off macOS')
+    def test_on_screen_ids_is_none_without_coregraphics(self):
+        self.assertIsNone(ffm.on_screen_ids())
 
 
 if __name__ == '__main__':
