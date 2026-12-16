@@ -217,6 +217,41 @@ class FleetSign(Case):
         self.assertEqual(self.go(), 0, self.text())
         self.assertIn(f'argv0={self.home}/.local/bin/delegate-cron', self.calls())
 
+    def test_a_link_appearing_during_a_signature_removes_that_signature(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        folder = self.home / '.config/laptop-setup/swarm'
+        (self.home / '.local/bin/agent-swarm').write_text(
+            f'#!/bin/sh\necho "agent-swarm $*" >> "$FLEET_LOG"\nif [ "$1" = sign ]; then echo sig > {folder}/swarm.sig; '
+            f'ln -s /etc {folder}/prompts/l; fi\nexit 0\n')
+        self.assertEqual(self.go(), 1)
+        self.assertFalse((folder / 'swarm.sig').exists())
+
+    def test_both_trees_changed_during_a_signature_lose_their_signatures(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        base = self.home / '.config/laptop-setup'
+        (self.home / '.local/bin/agent-swarm').write_text(
+            f'#!/bin/sh\necho "agent-swarm $*" >> "$FLEET_LOG"\nif [ "$1" = sign ]; then echo sig > {base}/swarm/swarm.sig; '
+            f'echo sig > {base}/delegate-cron/catalog.yml.sig; echo x > {base}/swarm/prompts/n.md; '
+            f'echo x > {base}/delegate-cron/prompts/n.md; fi\nexit 0\n')
+        self.assertEqual(self.go(), 1)
+        self.assertFalse((base / 'swarm/swarm.sig').exists())
+        self.assertFalse((base / 'delegate-cron/catalog.yml.sig').exists())
+
+    def test_a_linked_prompts_folder_refuses_before_the_yes(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        folder = self.home / '.config/laptop-setup/delegate-cron'
+        folder.mkdir(parents=True)
+        (folder / 'prompts').symlink_to(self.tmp)
+        self.assertEqual(self.go(), 2, self.text())
+        self.assertEqual(self.calls(), [])
+
+    def test_a_non_utf8_name_in_an_error_message_does_not_crash(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        prompts = self.home / '.config/laptop-setup/swarm/prompts'
+        prompts.mkdir(parents=True)
+        os.symlink('/etc', os.path.join(os.fsencode(prompts), b'bad\xff'))
+        self.assertEqual(self.go(), 2, self.text())
+
     def test_a_link_in_the_schedulers_own_results_does_not_block(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         results = self.home / '.config/laptop-setup/delegate-cron/results'

@@ -62,9 +62,9 @@ class StepFailed(Exception):
 class TreeChanged(StepFailed):
     """The installed files of one tree differ from what was shown: a signature made meanwhile cannot be trusted."""
 
-    def __init__(self, message, name):
+    def __init__(self, message, names):
         super().__init__(message)
-        self.name = name
+        self.names = names
 
 
 def read_key(arg):
@@ -188,8 +188,6 @@ def bump_generation(home, staged):
     if not now_:
         return None  # `delegate-cron validate` reports a catalog without a generation
     floor, why = accepted_floor(home, old)
-    if old == catalog and why.startswith('the installed'):
-        return None  # the very catalog that is installed: nothing new to accept
     if floor is None or int(now_.group(1)) > floor or (old == catalog and int(now_.group(1)) == floor):
         return None
     new = floor + 1
@@ -220,6 +218,9 @@ def installed_tree(home, name):
         raise StepFailed(f'{folder} is a symbolic link')
     if not folder.is_dir():
         return found
+    if (folder / 'prompts').is_symlink():
+        raise StepFailed(f'{folder / "prompts"} is a symbolic link')
+
     def walk(top):
         def fail(err):
             raise err
@@ -251,6 +252,11 @@ def stale_files(home, staged):
         except (StepFailed, OSError) as err:
             raise Refusal(f'cannot list the installed {name} files, so the removals cannot be shown: {err}') from None
     return out
+
+
+def safe(value):
+    """A message that may hold a file name: printable on any terminal, never a traceback."""
+    return esc(os.fsencode(str(value)))
 
 
 def esc(data):
@@ -420,13 +426,18 @@ def install(home, staged, stale):
 
 def verify_installed(home, staged):
     """The installed trees are exactly what the owner was shown."""
+    bad, why = [], []
     for name, files in staged.items():
         try:
             same = installed_tree(home, name) == files
-        except OSError as err:
-            raise TreeChanged(f'cannot read the installed {name} files: {err}', name) from None
+            problem = f'the installed {name} files differ from what was shown (changed by another process?): run again'
+        except (OSError, StepFailed) as err:
+            same, problem = False, f'cannot read the installed {name} files: {err}'
         if not same:
-            raise TreeChanged(f'the installed {name} files differ from what was shown (changed by another process?): run again', name)
+            bad.append(name)
+            why.append(problem)
+    if bad:  # every changed tree is named, so each one's signature can go
+        raise TreeChanged('; '.join(why), bad)
 
 
 def run(step, argv, log, env, cwd=None, interactive=False):
@@ -485,10 +496,10 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
             return 2
         write_config(root / 'config.yml', config_text, signer)
     except Refusal as err:
-        out(f'fleet-sign: refused, nothing changed: {err}')
+        out(f'fleet-sign: refused, nothing changed: {safe(err)}')
         return 2
     except OSError as err:
-        out(f'fleet-sign: nothing changed: {err}')
+        out(f'fleet-sign: nothing changed: {safe(err)}')
         return 2
     logdir = home / '.cache/laptop-setup/logs'
     logdir.mkdir(parents=True, exist_ok=True)
@@ -527,16 +538,16 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
     except StepFailed as err:
         removed = []
         # a signature over files that are not the shown ones must not stay; only the failing tree's own signature goes
-        bad = err.name if isinstance(err, TreeChanged) else next((n for t, n in (('delegate-cron', 'delegate-cron'), ('agent-swarm', 'swarm')) if step.startswith(t) and 'verify' in step), None)
-        if bad:
-            rel = f'{bad}/{SIGS[bad]}'
+        bad = err.names if isinstance(err, TreeChanged) else [n for t, n in (('delegate-cron', 'delegate-cron'), ('agent-swarm', 'swarm'))
+                                                              if step.startswith(t) and 'verify' in step]
+        for tree in bad:
             try:
-                os.unlink(installed_path(home, bad) / SIGS[bad])
-                removed.append(rel)
+                os.unlink(installed_path(home, tree) / SIGS[tree])
+                removed.append(f'{tree}/{SIGS[tree]}')
             except OSError:
                 pass
         note = f'; removed {", ".join(removed)}' if removed else ''
-        out(f'fleet-sign: FAILED at {step}: {err}{note}; output in {logpath}; config.yml is already updated, run again after fixing it')
+        out(f'fleet-sign: FAILED at {step}: {safe(err)}{note}; output in {logpath}; config.yml is already updated, run again after fixing it')
         return 1
     digests = ', '.join(f'{name} {sha(files[main])[:12]}' for (name, files), main in zip(staged.items(), DIRS.values()))
     out(f'fleet-sign: OK {socket_name()}: delegate-cron and swarm signed and verified ({digests}); delegate-cron status shows tasks')
