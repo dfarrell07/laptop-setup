@@ -22,12 +22,13 @@
   needing neither a touch nor a root password yourself and never add one you can do: an entry never replaces doing the work.
 - Keep the user's to-do lists current: `todo-here` and the `make owner-todo` list, which shows `todo-here` items beside the machine's
   pending steps. An item belongs there only if it truly needs him (root password, YubiKey touch, browser or SSO login, reboot, in
-  person, a decision about his own data) and no agent can do it. When your work finishes, changes or stales an item, or you spot one that
-  is wrong, run `todo-here list` and take it off with `todo-here done ID` after checking the effect: done, stale, a duplicate, doable by
-  an agent or not his. Add what is missing. An item another session owns (its `--by`) comes off only once you have verified it, and you say
-  so in the reply and handoff. An `owner-todo` step clears when its cause is fixed: do the work you can, and report a wrong or stale one
-  to the session that owns owner-todo. Leave both lists accurate before your session ends. Subagents and delegate runs report what should
-  change in their result instead.
+  person) and no agent can do it; a decision about his own data goes on `owner-todo` as an `ask` step. When your work finishes,
+  changes or stales an item, or you spot a wrong one, run `todo-here list` and, after checking the effect, take it off with
+  `todo-here done ID` if it is done, stale, a duplicate or not his; one an agent can do, do first, then clear. Add what is missing.
+  An item another session owns (its `--by`) comes off only once you have verified it, and you say so in the reply and handoff.
+  An `owner-todo` step clears when its cause is fixed: do the work you can, never `make owner-ack` (only he answers), and report a
+  wrong or stale step to the Agent Config session. Leave both lists accurate before your session ends. Subagents and delegate runs
+  report what should change in their result instead.
 - Be concise; lead with the outcome and state material limitations.
 - Verify plans against current code and primary sources.
 - Keep diffs to the task: no drive-by refactors or reformatting. Mention unrelated problems
