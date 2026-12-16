@@ -49,12 +49,14 @@ owner_actions:
     keep_na: true
     probe: {argv: [scripts/drive-sync-setup.py], python: true}
   delegate-cron-sign:
-    needs: one YubiKey touch
-    command: delegate-cron sign --key ~/.ssh/id_ed25519_sk
+    needs: two YubiKey touches
+    command: make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub
     why: >-
       delegate-cron runs delegate tasks on a timer, only from the catalog you reviewed and signed (catalog.yml and its prompt
       files, hashed in the one signature, next to it in delegate_cron_dir). Unsigned, or changed since the last signature, means
-      nothing runs. Sign again after every catalog or prompt change; checking the signature needs no touch and no network
+      nothing runs. fleet-sign shows the staged files and their hashes, installs and signs them (and the agent-swarm spec, the
+      second touch); run it again after every catalog or prompt change (or only `delegate-cron sign --key ~/.ssh/id_ed25519_sk`
+      for a catalog edit); checking the signature needs no touch and no network
     for: delegate_cron
     probe: {argv: [scripts/delegate-cron-setup.py], python: true}
   todo-here-spool:

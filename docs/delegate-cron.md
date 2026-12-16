@@ -76,6 +76,14 @@ outside the checkout. The role installs `settings.json` and an allowed-signers f
 
 ## Setting it up
 
+Fastest route, once per machine, when agents have staged the catalog and the swarm spec in
+`~/.local/state/fleet-staging/{delegate-cron,swarm}/`: `make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub`. It lists every staged file
+with its sha256 and whether it is new or changed, waits for a typed `yes`, then trusts the key, enables both, applies the
+chunks (no sudo), installs exactly the bytes it showed and signs both with two touches. Staging is writable by any process of your
+user, so read what it prints (or `cat` the files) before you type `yes`. An `@LIVE_PROOF@` cron placeholder in this machine's
+catalog is filled with a time 40 minutes ahead (each machine has its own catalog); any other `@NAME@` left is refused.
+The steps below are what it does by hand.
+
 1. Put the touch key's public key line (`sk-ssh-ed25519@openssh.com AAAA...`) in `agent_swarm_allowed_signers`, set
    `delegate_cron_enabled: true` in `config.yml`, and apply: `make apply CHUNK=delegate_cron NOKEY=1 NOSUDO=1`. No root and no
    touch.
