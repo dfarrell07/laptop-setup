@@ -571,6 +571,17 @@ class AgentHandoffTests(unittest.TestCase):
         self.start('resume', session)
         self.assertEqual(self.stop_standing(session), {})
 
+    def test_a_resume_that_cannot_remove_the_ack_state_empties_it(self):
+        session, _ = self.standing_session(text='Goal: x\n')
+        self.shown(session)
+        ack = next((self.home / '.local/state/agent-handoff').glob('ack-*.json'))
+        ack.parent.chmod(0o500)
+        try:
+            self.start('resume', session)
+            self.assertEqual(ack.read_text(), '{}')
+        finally:
+            ack.parent.chmod(0o700)
+
     def test_an_ack_state_that_cannot_be_kept_holds_nothing(self):
         session, _ = self.standing_session()
         self.shown(session)
