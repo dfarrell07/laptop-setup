@@ -278,7 +278,11 @@ const throwawayDir = path.join(sessionDir, 'data');
 // automation): no extensions, no keychain or sync prompts, no background traffic or updates.
 const CHROME_FLAGS = ['--disable-extensions', '--use-mock-keychain', '--password-store=basic', '--disable-sync',
   '--disable-background-networking', '--disable-component-update', '--no-service-autorun', '--no-first-run',
-  '--no-default-browser-check'];
+  '--no-default-browser-check',
+  // macOS Chrome copies itself into a code_sign_clone dir at launch, and one ended by a signal (TERM or KILL) leaves
+  // that copy behind: about 1.5 GB of disk per Chrome version. Off for the throwaway browsers here. Chrome keeps only
+  // the last --disable-features: add any other feature to this one flag.
+  '--disable-features=MacAppCodeSignClone'];
 
 // Processes of the installed Chrome started on `dir`, and no others (a pgrep or an editor may name the directory too).
 function chromeProcesses(dir) {
