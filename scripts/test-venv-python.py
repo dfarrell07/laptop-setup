@@ -22,7 +22,7 @@ FAKE = textwrap.dedent('''\
     VERSION={version}
     case "$*" in
       *version_info*) [ "$VERSION" -le 314 ]; exit $? ;;
-      *ensurepip*) exit 0 ;;
+      *ensurepip*) exit {ensurepip} ;;
       *"-m venv"*) for last; do :; done; mkdir -p "$last/bin"; cp "$0" "$last/bin/python"
         printf '#!/bin/sh\\nexit 0\\n' > "$last/bin/pip"; chmod +x "$last/bin/pip"; exit 0 ;;
     esac
@@ -66,9 +66,9 @@ class VenvPythonTests(unittest.TestCase):
         old = time.time() - 3600
         os.utime(lock, (old, old))
 
-    def fake(self, path, version):
+    def fake(self, path, version, ensurepip=True):
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(FAKE.format(version=version))
+        path.write_text(FAKE.format(version=version, ensurepip=0 if ensurepip else 1))
         path.chmod(0o755)
 
     def make(self):
@@ -117,6 +117,23 @@ class VenvPythonTests(unittest.TestCase):
         result = self.make()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.venv_version(), '313')
+
+    def test_a_python314_without_ensurepip_falls_back_to_an_older_python3(self):
+        self.fake(self.bin / 'python3', 313)
+        self.fake(self.bin / 'python3.14', 314, ensurepip=False)
+        result = self.make()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.venv_version(), '313')
+
+    def test_a_venv_still_being_built_is_not_removed(self):
+        # another make is inside `python -m venv`: .venv exists, bin/python does not yet
+        (self.dir / '.venv/bin').mkdir(parents=True)
+        (self.dir / '.venv/marker').write_text('')
+        self.fake(self.bin / 'python3.14', 314)
+        result = self.make()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('Rebuilding', result.stdout)
+        self.assertTrue((self.dir / '.venv/marker').exists())
 
 
 if __name__ == '__main__':
