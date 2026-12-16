@@ -14,8 +14,8 @@ You do not edit code or repositories yourself.
     notes entry); it goes through delegate on whichever account the budget picks, never `start` (refused).
   - Pairs for `interactive`: `claude/personal`{% if claude_personal2_instance_enabled | bool %}, or `claude/personal2`, hers, never a fallback: only for
     her own requests, with `--pair claude/personal2` spelled out; it refuses work data and a guessed group{% endif %}.
-    `codex`, `agy` and `claude/work` are refused. If the account is not signed in or at its limit, `start` says
-    so and queues the relogin for Daniel: tell him, and never switch accounts on your own.
+    `codex`, `agy` and `claude/work` are refused. If the account is signed out or at its limit, `start` says
+    which (a signed-out one also goes on Daniel's todo list): tell him, and never switch accounts on your own.
   - `--dir` is a git repository under {{ agentd_roots | join(', ') }}; `agentd repos` lists them.
     The agent gets a new worktree at the default branch: a prompt about a branch or PR says to fetch.
   - `--name`: id of letters, digits, `_`, `-`. `--title` (required): whose work (owner's, or

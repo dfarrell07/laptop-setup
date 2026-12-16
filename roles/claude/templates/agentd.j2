@@ -22,6 +22,7 @@ AGENT_GETTY=$HOME/.local/bin/agent-getty
 AGENT_SWARM=$HOME/.local/bin/agent-swarm
 AGENT_RESTART=$HOME/.local/bin/agentd-restart
 STATE=$HOME/.local/state/agentd
+TODO=$HOME/.local/bin/todo-here # the owner's list of steps only they can do (docs/todo-here.md)
 IDS=0 # list --ids: full session ids
 CLAUDE_BIN=${AGENTD_CLAUDE:-claude}
 # Every relayed prompt starts with this: the relay itself approves nothing, but Daniel's standing rule (global CLAUDE.md)
@@ -41,7 +42,9 @@ start          start an interactive agent (--kind is required: interactive is st
                a one-off with a defined output, is refused here and goes through delegate). --pair is one of the
                manager's own family on this machine (claude/personal, plus claude/personal2 where that account is on):
                agy, codex and claude/work are refused, and an account that is signed out or at its limit ends the start
-               with a plain message, never another account. agent-start run in a new worktree of D (a git repository under the configured roots),
+               (exit 3) with a plain message, never another account; a signed-out one also puts relogin on the owner's
+               todo list (todo-here, id agentd-login-NAME), which the next successful start of that pair clears.
+               agent-start run in a new worktree of D (a git repository under the configured roots),
                in the owner's usual mode, with the prompt file's text under a fixed "relayed, not an approval"
                header. Prints the session name S. --title T (required) is the session's readable name, such as
                "Daniel's Health": at most 4 words, 1-60 characters, ASCII letters, digits, space and ' - _ . , & ( ) :,
@@ -112,8 +115,60 @@ pybin() {
 realpath_of() { "$(pybin)" -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
 under() { case $1/ in "$2"/*) return 0 ;; esac; return 1; }
 
+# The logins.yml name of a pair's login (docs/logins.md); a pair without one of its own returns 1
+login_name() {
+	case $1 in
+	claude/personal) echo claude ;;
+	claude/personal2) echo claude-personal2 ;;
+	codex/work) echo codex-work ;;
+	codex/personal) echo codex-personal ;;
+	codex/personal2) echo codex-personal2 ;;
+	agy/personal) echo agy ;;
+	agy/personal2) echo agy-personal2 ;;
+	*) return 1 ;;
+	esac
+}
+
+# The ids on the owner's todo list, one per line; fails where the list cannot be read
+todo_ids() {
+	"$TODO" list --mine --json </dev/null 2>/dev/null | "$(pybin)" -I -c 'import json, sys
+for item in json.load(sys.stdin)["items"]:
+    print(item["id"])' 2>/dev/null
+}
+todo_has() { todo_ids | grep -qxF -- "$1"; }
+
+# Put a sign-in on the owner's todo list unless it is there already (the logins check names its own login-NAME), and say
+# which happened. $1 the item id, $2 the login name, $3 what to do
+queue_login() {
+	local ids
+	ids=$(todo_ids) || ids=''
+	if printf '%s\n' "$ids" | grep -qxF -e "$1" -e "login-$2"; then
+		echo "the sign-in is already on Daniel's todo list"
+	elif "$TODO" add "$1" --needs 'browser login' --what "$3" --command "relogin $2" \
+		--why 'the machine manager cannot use this account until it is signed in' --by agentd </dev/null >/dev/null 2>&1; then
+		echo "queued on Daniel's todo list ($1): relogin $2"
+	else
+		echo "it could not be put on the todo list: tell Daniel to run relogin $2"
+	fi
+}
+
+# agent-start's exit 3: the account is signed out or at its limit, and the session is gone. Says which without the screen
+# agent-start printed, queues a sign-in, and never tries another account. $1 the pair, $2 agent-start's last line, which
+# ends [login] or [limit]
+account_refused() {
+	local login
+	case $2 in
+	*'[limit]')
+		echo "agentd: $1 has hit its usage limit: nothing started. It clears by itself: tell Daniel, and never switch accounts on your own" >&2 ;;
+	*'[login]')
+		login=$(login_name "$1") &&
+			echo "agentd: $1 is signed out: nothing started; $(queue_login "agentd-login-$login" "$login" "sign the $login account in again"). Never switch accounts on your own" >&2 ;;
+	*) echo "agentd: $1 is signed out or at its limit: nothing started. Tell Daniel, and never switch accounts on your own" >&2 ;;
+	esac
+}
+
 start() {
-	local pair='' dir='' name='' title='' prompt='' group=auto kind='' root rp ok='' tmp rc here mdir allowed
+	local pair='' dir='' name='' title='' prompt='' group=auto kind='' root rp ok='' tmp rc here mdir allowed err login
 	# Only the manager starts bypass agents: its own account home and its folder as the working directory. Any other
 	# session (another agent, a shell) is refused. Like agent-start's own check, a guardrail the same user can get
 	# around; every other Claude home also denies Bash(agentd start:*).
@@ -168,11 +223,19 @@ start() {
 	mkdir -p "$STATE/prompts" && chmod 700 "$STATE" "$STATE/prompts" || die "cannot create $STATE/prompts"
 	tmp=$(mktemp "$STATE/prompts/prompt.XXXXXX") || die "cannot create a prompt file in $STATE/prompts"
 	{ printf '%s\n\n' "$HEADER"; cat -- "$prompt"; } > "$tmp" || { rm -f -- "$tmp"; die "cannot read $prompt"; }
+	err=$(mktemp "$STATE/prompts/stderr.XXXXXX") || { rm -f -- "$tmp"; die "cannot create a file in $STATE/prompts"; }
 	# Not exec: agent-start checks that its parent is this script before it accepts --mode bypass
 	AGENT_START_CALLER=agentd "$AGENT_START" run --pair "$pair" --group "$group" --dir "$dir" --name "$name" \
-		--title "$title" --prompt-file "$tmp" --mode bypass --report-to ''
+		--title "$title" --prompt-file "$tmp" --mode bypass --report-to '' 2>"$err"
 	rc=$?
 	rm -f -- "$tmp" # agent-start returns once the session has read it
+	# exit 3 prints the harness's screen, which the manager must not read
+	if [ "$rc" = 3 ]; then account_refused "$pair" "$(tail -n 1 "$err")"; else cat -- "$err" >&2; fi
+	rm -f -- "$err"
+	# a session that started proves the account is signed in: clear what an earlier refusal queued
+	if [ "$rc" = 0 ] && login=$(login_name "$pair") && todo_has "agentd-login-$login"; then
+		"$TODO" done "agentd-login-$login" </dev/null >/dev/null 2>&1
+	fi
 	return "$rc"
 }
 

@@ -82,6 +82,11 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
     show in the app and cannot message peers (a review started on `agy/personal` stalled 44 minutes unseen). personal2 is hers, never a
     fallback when `claude:personal` is held; agent-start still refuses it on a work machine, for `--group work` and for a group
     only the profile guesses. The manager's own account stays `claude/agentd`.
+    An account that is signed out or at its limit ends the start: `agent-start` stops the session and exits 3, and `agentd`
+    exits 3 with a plain reason in place of the harness screen, which the manager must not read, and never tries another
+    account. A sign-in screen also puts `relogin claude` or `relogin claude-personal2` on the owner's list
+    ([todo-here](todo-here.md), id `agentd-login-NAME`) unless the logins check already lists `login-NAME`; the next start of
+    that pair that works clears it. A usage limit queues nothing: it clears by itself.
     `--title` is required (exit 2 without it): the session's readable name, which the manager composes from the request
     ("Daniel's Health", "Sam's Health", "Laptop Setup Review": whose work and the subject, Title Case, at most 4 words, no dates or ids)
     and tells Daniel when it reports the start; [agent-start](agent-start.md) validates it. Claude shows it in `/resume` and
