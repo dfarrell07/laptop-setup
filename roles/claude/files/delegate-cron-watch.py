@@ -27,6 +27,7 @@ Python 3.9 standard library only. For the tests: DCW_CRON (the delegate-cron com
 DCW_STATE (the state folder), DCW_NOW (a fixed epoch time).
 """
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -161,7 +162,12 @@ def find_problems(data, why, before, tracked):
             # keeps its own clock: the time it looked at this task waiting, with a fresh tick and no long gap before the look.
             prev = tracked.get(task_id)
             awake = prev['awake'] if prev else 0
-            started = last.get('at') if last.get('outcome') == 'started' and num(last.get('at')) else None
+            # `last_started_at` (the scheduler's own record of the latest start, when its status has one) survives the harvest that
+            # replaces last=started with the run's result; without it, a `started` outcome seen at a look is the only sign.
+            if num(view.get('last_started_at')):
+                started = view['last_started_at']
+            else:
+                started = last.get('at') if last.get('outcome') == 'started' and num(last.get('at')) else None
             if prev and started is not None and prev.get('at') != started:
                 awake = 0  # a fetched queue that keeps starting items is making progress, not starving
             elif prev and 0 < now_ts - prev['seen'] <= GAP_SECONDS and 'stale-clock' not in found:
@@ -265,8 +271,17 @@ def log_line(folder, text):
         print('delegate-cron-watch: cannot write %s: %s' % (path, exc), file=sys.stderr)
 
 
+TODO_ID_MAX = 48  # todo-here's slug: [a-z0-9][a-z0-9-]{0,47}
+
+
 def todo_id(finding):
-    return 'delegate-cron-' + finding.replace(':', '-')
+    """A todo-here id for a finding: 'delegate-cron-' + finding, and a stable shortened form with a hash when a long task id
+    would make it over todo-here's 48 characters (a 40-character task id gives 62)."""
+    full = 'delegate-cron-' + finding.replace(':', '-')
+    if len(full) <= TODO_ID_MAX:
+        return full
+    digest = hashlib.sha256(finding.encode('utf-8')).hexdigest()[:8]
+    return full[:TODO_ID_MAX - 9].rstrip('-') + '-' + digest
 
 
 def todo(*args):
@@ -283,6 +298,19 @@ def sync_todos(found, todos):
     todos = dict(todos)
     calls = 0
     deadline = time.monotonic() + TODO_BUDGET
+    # Removals first: an account full of old todos refuses every add, so the adds of a run must never use up the calls that
+    # would free room.
+    for finding in sorted(todos):
+        if finding in found:
+            continue
+        if calls >= MAX_TODO_CALLS or time.monotonic() > deadline:
+            break
+        calls += 1
+        failures = todos[finding] + 1
+        if todo('done', todo_id(finding)) == 0 or failures >= GIVE_UP:  # a todo that cannot be closed is let go after 5 failed tries
+            del todos[finding]
+        else:
+            todos[finding] = failures
     for finding, text in sorted(found.items()):
         kind = finding.split(':')[0]
         if kind not in OWNER_NEEDS:
@@ -297,18 +325,24 @@ def sync_todos(found, todos):
         if todo('add', todo_id(finding), '--needs', needs, '--what', what + ' (' + text + ')', '--command', command,
                 '--why', why, '--by', 'delegate-cron-watch') == 0:
             todos[finding] = 0
-    for finding in sorted(todos):
-        if finding in found:
-            continue
-        if calls >= MAX_TODO_CALLS or time.monotonic() > deadline:
-            break
-        calls += 1
-        failures = todos[finding] + 1
-        if todo('done', todo_id(finding)) == 0 or failures >= GIVE_UP:  # a todo that cannot be closed is let go after 5 failed tries
-            del todos[finding]
-        else:
-            todos[finding] = failures
     return todos
+
+
+def close_todos(folder):
+    """--close-todos: close every todo this watcher has open (what the role runs before it removes the watcher), and forget
+    them. A todo that todo-here refuses to close stays recorded and the exit status is 1."""
+    if not os.path.isdir(folder):
+        return 0
+    before, tracked, todos, suspects = load_state(folder)
+    left = {}
+    for finding, failures in sorted(todos.items()):
+        if todo('done', todo_id(finding)) != 0:
+            left[finding] = failures + 1
+    if todos:
+        save_state(folder, before, tracked, left, suspects)
+    for finding in sorted(set(todos) - set(left)):
+        log_line(folder, 'CLOSE %s (the watcher is being removed)' % finding)
+    return 1 if left else 0
 
 
 def private_folder(folder):
@@ -323,12 +357,16 @@ def private_folder(folder):
 def run(argv):
     parser = argparse.ArgumentParser(prog='delegate-cron-watch', description=__doc__.split('\n')[0])
     parser.add_argument('--quiet', action='store_true', help='print nothing when all is well')
+    parser.add_argument('--close-todos', action='store_true',
+                        help='close the todo-here steps this watcher has open and exit (run before the watcher is removed)')
     args = parser.parse_args(argv)
     if os.geteuid() == 0:
         print('delegate-cron-watch: run it as the user whose delegate-cron it watches, not as root', file=sys.stderr)
         return 2
     os.umask(0o077)
     folder = state_dir()
+    if args.close_todos:
+        return close_todos(folder)
     private_folder(folder)
     before, tracked, todos, suspects = load_state(folder)
     data, why = read_status()
@@ -350,7 +388,24 @@ def run(argv):
     return 1
 
 
+def trim_stderr_log():
+    """The macOS LaunchAgent writes the watcher's stderr to one file; a crash every ten minutes would grow it for ever, so each
+    start cuts it to its newest half once it passes the limit. DCW_STDERR_LOG names the file (tests; it is the LaunchAgent's
+    StandardErrorPath on macOS, and nothing elsewhere: systemd's journal is bounded by itself)."""
+    path = os.environ.get('DCW_STDERR_LOG')
+    if not path and sys.platform == 'darwin':
+        path = os.path.join(os.path.expanduser('~'), 'Library', 'Logs', 'delegate-cron-watch.log')
+    if not path:
+        return
+    try:
+        if os.lstat(path).st_size > LOG_LIMIT:
+            trim_log(path)
+    except OSError:
+        pass  # no file yet, or one that cannot be cut: the run itself goes on
+
+
 def main(argv):
+    trim_stderr_log()
     try:
         return run(argv)
     except Exception:  # a crash must not look like "found something" (exit 1)

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / 'roles/claude/files/delegate-cron-watch.py'
@@ -206,6 +207,99 @@ class Watch(unittest.TestCase):
         self.prime(pending={'merges': {'awake': DAY - 600, 'seen': NOW - 600, 'at': NOW - 3000}})
         self.assertEqual(at(NOW, NOW - 100).returncode, 0)  # a new item started: the clock restarts
         self.assertEqual(self.saved()['pending']['merges'], {'awake': 0, 'seen': NOW, 'at': NOW - 100})
+
+    def test_a_start_the_scheduler_recorded_between_looks_is_progress(self):
+        """`last_started_at` outlives the harvest that turns last=started into the run's result, so a start and its finish
+        between two looks still restart the clock."""
+        self.prime(pending={'merges': {'awake': DAY - 600, 'seen': NOW - 600, 'at': NOW - 3000}})
+        view = waiting(pending=False, queued=['a'], last={'outcome': 'ok', 'at': NOW - 50}, last_started_at=NOW - 400)
+        self.set_status(status(tasks={'merges': view}))
+        self.assertEqual(self.run_watch(NOW).returncode, 0)
+        self.assertEqual(self.saved()['pending']['merges'], {'awake': 0, 'seen': NOW, 'at': NOW - 400})
+        self.set_status(status(tasks={'merges': dict(view, last_started_at=NOW - 400)}))  # the same start again: no progress
+        self.prime(pending={'merges': {'awake': DAY - 600, 'seen': NOW - 600, 'at': NOW - 400}})
+        self.assertEqual(self.run_watch(NOW).returncode, 1)
+
+    def test_a_long_task_id_gets_a_todo_id_todo_here_accepts(self):
+        """A 40-character task id (the longest allowed) must not make an id over todo-here's 48 characters."""
+        a = 'a' * 40
+        b = 'a' * 39 + 'b'
+        self.set_status(status(tasks={a: dict(waiting(pending=False), stopped='by the owner'),
+                                      b: dict(waiting(pending=False), stopped='by the owner')}))
+        self.twice()
+        added = [c[1] for c in self.todo_calls() if c[0] == 'add']
+        self.assertEqual(len(added), 2)
+        for todo_id in added:
+            self.assertLessEqual(len(todo_id), 48)
+            self.assertRegex(todo_id, r'^[a-z0-9][a-z0-9-]{0,47}\Z')
+        self.assertEqual(len(set(added)), 2)  # two long ids that start alike stay apart
+        self.set_status(status())
+        self.run_watch(NOW + 1200)
+        self.assertEqual(sorted(c[1] for c in self.todo_calls() if c[0] == 'done'), sorted(added))  # the same ids close
+
+    def test_a_long_task_id_works_against_the_real_todo_here(self):
+        spool = self.dir / 'spool'
+        spool.mkdir(mode=0o755)
+        wrapper = self.dir / 'real-todo'
+        wrapper.write_text('#!/bin/sh\nTODO_HERE_DIR=%s exec %s -I %s "$@"\n'
+                           % (spool, sys.executable, ROOT / 'roles/claude/files/todo-here.py'))
+        wrapper.chmod(0o755)
+        self.todo = wrapper
+        long_id = 'x' * 40
+        self.set_status(status(tasks={long_id: dict(waiting(pending=False), stopped='by the owner')}))
+        self.twice()
+        self.assertEqual(self.saved()['todos'], {'stopped:' + long_id: 0})  # the real add took it
+        listing = subprocess.run([str(wrapper), 'list'], capture_output=True, text=True, timeout=30).stdout
+        self.assertIn('delegate-cron-stopped-', listing)
+        self.set_status(status())
+        self.run_watch(NOW + 1200)
+        self.assertEqual(self.saved()['todos'], {})  # and the real done closed it
+        self.assertNotIn('delegate-cron-stopped-', subprocess.run([str(wrapper), 'list'], capture_output=True, text=True,
+                                                                  timeout=30).stdout)
+
+    def test_removals_run_before_adds_so_a_full_account_can_recover(self):
+        """With the account full, every add is refused; the removals that would make room must not wait behind them."""
+        log = self.dir / 'all-calls'
+        self.todo.write_text('#!%s\nimport json, sys\nopen(%r, "a").write(json.dumps(sys.argv[1:]) + "\\n")\n'
+                             'sys.exit(1 if sys.argv[1] == "add" else 0)\n' % (sys.executable, str(log)))
+        old = {'stopped:old%d' % i: 0 for i in range(5)}
+        self.prime(findings={k: 'x' for k in old}, todos=old)
+        self.set_status(status(tasks={'new%d' % i: dict(waiting(pending=False), stopped='by the owner') for i in range(12)}))
+        self.run_watch()
+        calls = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertEqual([c[0] for c in calls[:5]], ['done'] * 5)  # all five removals first
+        self.assertEqual(len(calls), 12)  # the 12-call budget is spent: 5 removals and 7 refused adds
+        self.assertEqual(self.saved()['todos'], {})
+
+    def test_close_todos_closes_what_is_open_and_forgets_it(self):
+        self.prime(findings={'untrusted': 'x'}, todos={'untrusted': 0, 'stopped:merges': 0})
+        done = self.run_watch(NOW, '--close-todos')
+        self.assertEqual((done.returncode, done.stdout), (0, ''))
+        self.assertEqual(sorted(c[1] for c in self.todo_calls() if c[0] == 'done'),
+                         ['delegate-cron-stopped-merges', 'delegate-cron-untrusted'])
+        self.assertEqual(self.saved()['todos'], {})
+        self.assertEqual(sum('CLOSE' in line for line in self.alerts()), 2)
+
+    def test_close_todos_keeps_a_todo_todo_here_refuses_to_close(self):
+        self.prime(findings={'untrusted': 'x'}, todos={'untrusted': 0})
+        self.refuse.write_text('')
+        self.assertEqual(self.run_watch(NOW, '--close-todos').returncode, 1)
+        self.assertEqual(self.saved()['todos'], {'untrusted': 1})
+
+    def test_close_todos_with_no_state_folder_does_nothing(self):
+        self.assertEqual(self.run_watch(NOW, '--close-todos').returncode, 0)
+        self.assertEqual((self.todo_calls(), self.state.exists()), ([], False))
+
+    def test_the_macos_stderr_log_is_cut_when_it_passes_the_limit(self):
+        log = self.dir / 'stderr.log'
+        log.write_text(''.join('traceback line %06d\n' % i for i in range(20000)))  # about 440 kB
+        with unittest.mock.patch.dict(os.environ, {'DCW_STDERR_LOG': str(log)}):
+            self.assertEqual(self.run_watch().returncode, 0)
+        size = log.stat().st_size
+        self.assertLess(size, 150000)
+        self.assertGreater(size, 50000)
+        self.assertTrue(log.read_text().endswith('traceback line 019999\n'))  # the newest lines stay
+        self.assertTrue(log.read_text().startswith('traceback line '))  # and the cut is on a line
 
     def test_an_old_state_file_still_gets_the_unavailable_todo(self):
         self.prime(findings={'unavailable': 'x', 'untrusted': 'y'})
@@ -529,6 +623,16 @@ class Units(unittest.TestCase):
         tasks = (ROOT / 'roles/claude/tasks/delegate_cron.yml').read_text()
         self.assertIn('systemctl --user enable --now delegate-cron.timer delegate-cron-watch.timer', tasks)
         self.assertIn('register: _cron_watch_timer', tasks)
+
+    def test_turning_it_off_closes_the_owner_todos_before_the_watcher_is_removed(self):
+        tasks = (ROOT / 'roles/claude/tasks/delegate_cron.yml').read_text()
+        close = tasks.index("- name: Close the delegate-cron watcher's owner todos when it is off")
+        remove = tasks.index('- name: Remove delegate-cron when it is off')
+        self.assertLess(close, remove)
+        step = tasks[close:remove]
+        self.assertIn('delegate-cron-watch --close-todos', step)
+        self.assertIn('when: not _cron_on and not ansible_check_mode', step)  # a dry run closes nothing
+        self.assertIn('failed_when: false', step)  # no watcher or no todo-here: nothing to close, not an error
 
 
 if __name__ == '__main__':
