@@ -280,6 +280,9 @@ class OwnLatest(NotesCase):
         for number in range(3):
             self.assertEqual(self.m1.append('handoff', 'm1', 'update', {'n': number}).returncode, 0)
         self.assertEqual(self.m1.append('handoff', 'another item', 'update', {'n': 9}).returncode, 0)
+        self.assertEqual(self.m1.append('handoff', 'm1', 'item', {'n': 'not an update'}).returncode, 0)
+        newest = min(self.m1.spool.rglob('m1-00000003-*.note'))
+        newest.with_name(newest.name.replace('-00000003-', '-00000099-')).write_bytes(newest.read_bytes())
         oldest = min(self.m1.spool.rglob('m1-00000001-*.note'))
         oldest.write_bytes(oldest.read_bytes() + b'x')
         everything, _ = self.m1.read('handoff')
@@ -287,7 +290,7 @@ class OwnLatest(NotesCase):
         done, rows = self.m1.read('handoff', '--own-latest')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual([(row['author'], row['id'], row['payload']) for row in rows], [('m1', 'm1', {'n': 2})])
-        self.assertEqual(done.stderr, '')
+        self.assertIn('1 note(s) in handoff failed verification', done.stderr)  # the planted name, not the old note
 
 
 class Policy(NotesCase):

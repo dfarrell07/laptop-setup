@@ -502,9 +502,9 @@ def read_notes(area, item_id=None, since=None, latest=False, include_bad=False, 
     allowed_events = EVENTS.get(area, DEFAULT_EVENTS)
     files = ((root, f) for root in (p['repo'], p['spool']) for f in entry_files(root, area))
     if own_latest:
-        # Highest counter first, by name: below an author's own note nothing needs a signature check or a decryption.
+        # Highest counter first, by name: below an author's own update nothing needs a signature check or a decryption.
         files = sorted(files, key=lambda item: int(NAME.fullmatch(item[1].name).group(2)), reverse=True)
-    own = {}  # author -> (counter, ts) and record of its newest note about itself
+    own = {}  # author -> (counter, ts) and record of its newest `update` about itself
     for root, f in files:
         relpath = f.relative_to(root).as_posix()
         if own_latest:
@@ -554,7 +554,7 @@ def read_notes(area, item_id=None, since=None, latest=False, include_bad=False, 
             continue
         seen.add(event_id)
         records.append(record)
-        if own_latest and record['id'] == record['author']:
+        if own_latest and record['id'] == record['author'] and record['event'] == 'update':
             order = (record['counter'], record['ts'])
             if record['author'] not in own or order > own[record['author']][0]:
                 own[record['author']] = (order, record)

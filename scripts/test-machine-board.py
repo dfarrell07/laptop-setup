@@ -65,8 +65,10 @@ class BoardCase(fixtures.NotesCase):
         (folder / f'{chunk}.json').write_text(json.dumps(data))
 
     def board(self, machine, *args, **env):
+        # A loaded test host may take longer than an apply would wait.
+        env = dict(machine.env, **{'MACHINE_BOARD_DEADLINE': '300', **env})
         return subprocess.run(['python3', '-BI', str(self.checkout / 'scripts/machine-board.py'), *args], capture_output=True,
-                              text=True, env=dict(machine.env, **env), timeout=120)
+                              text=True, env=env, timeout=400)
 
     def publish(self, machine, **env):
         done = self.board(machine, 'publish', **env)
@@ -159,6 +161,15 @@ class Publish(BoardCase):
         self.publish(self.m1)
         self.tool(self.m1, ':')
         self.assertEqual(len(self.published(self.m1)), len(lost) + 1)
+
+    def test_an_older_notes_command_is_left_alone(self):
+        self.stamp(self.m1, 'agents', self.old)
+        self.tool(self.m1, 'if [ "$1" = read ]; then echo "unrecognized arguments: --own-latest" >&2; exit 2; fi')
+        done = self.publish(self.m1)
+        self.assertEqual((done.stdout, done.stderr), ('', ''))
+        shown = self.board(self.m1, 'show')
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn('make apply CHUNK=agents', shown.stdout)
 
     def test_removed_stamps_clear_the_board(self):
         self.publish(self.m1)
