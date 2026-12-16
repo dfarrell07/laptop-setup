@@ -4413,6 +4413,8 @@ class SmokeAndFactsTests(unittest.TestCase):
             helper.write_text('#!/bin/sh\nexit 0\n')  # answers nothing: not a working folder check
             helper.chmod(0o755)
             self.assertIn('does not read a work repository as work', run())
+            helper.write_text('#!/bin/sh\necho personal\n')  # what the stubbed delegate group did
+            self.assertIn('does not read a work repository as work', run())
             helper.write_text('#!/bin/sh\ncase $2 in */repo) echo work ;; *) exit 4 ;; esac\n')
             self.assertEqual(run(), 'agent-start PASS')
             helper.write_text((ROOT / 'roles/claude/files/agent-data-group.py').read_text())
