@@ -1293,6 +1293,9 @@ class AgentStartStartedSession(AgentStartBase):
             self.assertEqual(result.returncode, 3, (pair, screen, result.stdout + result.stderr))
             self.assertIn('logged out or out of quota', result.stderr)
             self.assertIn(screen, result.stderr)  # the screen is shown
+            # the last line names the kind, which agentd reads: a limit passes, anything else needs a sign-in
+            kind = 'limit' if 'limit' in screen else 'login'
+            self.assertTrue(result.stderr.rstrip().endswith(f'use another pair [{kind}]'), result.stderr)
             if where == src:
                 self.assertIn('removed worktree', result.stderr)  # what cleanup says is not lost
             self.assertNotIn('session:', result.stdout)
@@ -2666,6 +2669,45 @@ class AgentStartSwarm(AgentStartBase):
         self.started(extra=['--no-worktree'])
         time.sleep(6)
         self.assertEqual(self.start('reap', '--dry-run', '--older-than', '4s').stdout, '')
+
+    def test_stalled_names_a_session_on_a_sign_in_or_limit_screen_and_a_busy_one_that_froze(self):
+        self.assertEqual(self.start('stalled').stdout, '')  # no session
+        # a harness that shows $HOME/screen once the start check is over, then nothing more; `agents` lists $HOME/agents.json
+        (self.bin / 'claude').write_text('#!/bin/bash\nif [ "$1" = agents ]; then cat "$HOME/agents.json"; exit 0; fi\n'
+                                         'sleep 5\ncat "$HOME/screen"\nexec sleep 300\n')
+        (self.home / 'agents.json').write_text('[]')
+        (self.home / 'screen').write_text('Please run /login - API Error: 401\n')
+        self.started(extra=['--no-worktree'])
+        time.sleep(8)
+        run = lambda **env: self.start('stalled', AGENT_START_STALL_SCREEN='1', AGENT_START_STALL_BUSY='1', **env)
+        out = run()
+        self.assertEqual((out.returncode, out.stdout), (0, f'{S}\tclaude/personal\tlogin\tPlease run /login\n'), out.stderr)
+        self.assertEqual(self.start('stalled').stdout, '')  # not unchanged for long enough
+        # the phrase is in the session's own task: not a sign-in screen
+        task = self.prompt.read_text()
+        self.prompt.write_text('fix the "Please run /login" message\n')
+        self.assertEqual(run().stdout, '')
+        self.prompt.write_text(task)
+        self.assertEqual(run().stdout.split('\t')[2], 'login')
+        # hung: claude calls the session busy and its screen is frozen; an idle one, or another folder's, is not
+        self.prompt.write_text('about "Please run /login"\n')
+        entry = {'kind': 'interactive', 'status': 'busy', 'cwd': str(self.dir)}
+        (self.home / 'agents.json').write_text(json.dumps([entry]))
+        out = run()
+        self.assertEqual(out.stdout, f'{S}\tclaude/personal\thung\tbusy, but its screen is unchanged for 0m\n', out.stderr)
+        for other in (dict(entry, status='idle'), dict(entry, cwd=str(self.home)), dict(entry, kind='background')):
+            (self.home / 'agents.json').write_text(json.dumps([other]))
+            self.assertEqual(run().stdout, '', other)
+        (self.home / 'agents.json').write_text('not json')
+        self.assertEqual((run().returncode, run().stdout), (0, ''))
+        self.assertEqual(self.start('stalled', 'x').returncode, 2)
+
+    def test_stalled_reads_a_usage_limit_as_a_limit(self):
+        (self.bin / 'claude').write_text('#!/bin/bash\nsleep 5\necho "Claude usage limit reached"\nexec sleep 300\n')
+        self.started(extra=['--no-worktree'])
+        time.sleep(8)
+        self.assertEqual(self.start('stalled', AGENT_START_STALL_SCREEN='1').stdout.split('\t')[2:],
+                         ['limit', 'Claude usage limit reached\n'])
 
     def test_reap_leaves_an_idle_swarm_session_running_and_takes_an_idle_plain_one(self):
         self.started(name='plain')

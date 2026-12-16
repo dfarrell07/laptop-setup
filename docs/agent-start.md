@@ -12,7 +12,7 @@ agent-start check ARGS            # the same arguments as run: validates, prints
 agent-start resume S --session-id UUID [--pid P]   # continue a claude session this script started
 agent-start restart S --handoff FILE [--pid P]     # a fresh conversation for it, from its handoff
 #   [--transcript T --size N]                      # refuse if the transcript is no longer N bytes (needs --pid)
-agent-start list | status S | attach S | stop [--if-detached] [--if-dead] [--if-swarm PAIR DIR] S | reap [--older-than 12h | --ended-only] [--dry-run]
+agent-start list | stalled | status S | attach S | stop [--if-detached] [--if-dead] [--if-swarm PAIR DIR] S | reap [--older-than 12h | --ended-only] [--dry-run]
 ```
 
 `run` also takes `--mode M` (default `auto`), `--model M` (claude pairs), `--here` or `--no-worktree` (where it works),
@@ -159,12 +159,23 @@ branch, the files are gone) is removed by a later sweep. `reap` takes the run lo
 worktree (not at all under `--dry-run`) and looks at the sessions again once it has it, so it never stops a session that is
 still starting. `reap` stops sessions that ended (the harness exited) or whose pane is dead, ones that wrote a result and then idled 10
 minutes, and ones idle longer than `--older-than` (default 12 h); `--ended-only` stops only the first two kinds, so
-a finished session waiting for the owner's confirmation stays. Neither a result file nor an `exited` file ends a live
+a finished session waiting for the owner's confirmation stays. Idle means no output on its screen for that long. Neither a result file nor an `exited` file ends a live
 session. With the machine manager on, a daily timer runs `reap --ended-only` ([agentd](agentd.md));
 otherwise nothing runs it on a timer. A tmux server that cannot be reached is an error, never "ended". `reap` in every
 form (`--dry-run`, `--ended-only`, `--older-than`, and the manager's passthrough) skips a session that is the swarm's
 ([below](#sessions-the-swarm-owns)); `reap --dry-run` says `skip S (via=swarm)` for each, and `list` marks its pair
 `+swarm`.
+
+## `stalled`
+
+Names the running sessions that look stuck, one tab-separated line each (session, pair, kind, detail); nothing when none
+does. It changes nothing and prints no screen text. A session counts only once its screen has not changed for 5 minutes:
+
+- `login` or `limit`: the bottom of its screen shows one of the sign-in or usage-limit phrases `run` looks for at the
+  start, unless the phrase is in the session's own prompt file.
+- `hung`: claude lists the session in that folder as busy, yet its screen has not changed for 30 minutes. Claude only.
+
+`agentd list` and the manager's upkeep read it ([agentd](agentd.md)).
 
 ## `resume`
 
@@ -379,7 +390,7 @@ commands. The strong control is a read-only GitHub token for that session (a `GH
 
 `0` done. `1` refused or failed (the default for a refusal). `2` bad usage or a guardrail (an option, mode or `--via`
 that is not allowed, a bypass for a caller that is not the manager). `3` the harness is logged out or out of quota
-(`run` ended it, so a caller can use another pair). `4` the swarm pool is full (`agent_start_swarm_slots`). `5` the run
+(`run` ended it, so a caller can use another pair; the last line of its message ends `[login]` or `[limit]`). `4` the swarm pool is full (`agent_start_swarm_slots`). `5` the run
 lock stayed taken for the whole wait (`AGENT_START_LOCK_WAIT`, below). Callers that retry later can tell 4 and 5, which
 clear on their own, from 1.
 
