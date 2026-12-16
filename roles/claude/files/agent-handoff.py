@@ -610,6 +610,19 @@ def restart_marker(hook, owner, p, reason, context, pid):
     return True
 
 
+def restart_live(session):
+    """True while a marker under an hour old, or a claim under CLAIM_LIVES old, exists; older ones are removed."""
+    marker = restart_marker_path(session)
+    for f, lives in ((marker, 3600), (marker.with_suffix(".claimed"), CLAIM_LIVES)):
+        try:
+            if time.time() - f.stat().st_mtime < lives:
+                return True
+            f.unlink()
+        except OSError:
+            pass
+    return False
+
+
 def restart_cancel(session):
     """The session works again: a marker issued for it goes with the restart state, so a later restart starts from a
     fresh ask. Returns "claimed" when an executor renamed the marker to <hash>.claimed first: it owns the restart now.
@@ -686,8 +699,16 @@ def restart_monitor(hook, p):
         state = json.loads(state_file.read_text())
     except (OSError, ValueError):
         state = {}
-    if not isinstance(state, dict) or state.get("done"):
+    if not isinstance(state, dict):
         return None
+    if state.get("done"):
+        if restart_live(session):
+            return None
+        state = {}  # the marker went stale or an executor gave up: a later ask may start again
+        try:
+            state_file.unlink()
+        except OSError:
+            pass
     pid = claude_pid()
     if pid is None:
         return None
