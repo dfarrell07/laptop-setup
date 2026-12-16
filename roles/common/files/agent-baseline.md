@@ -113,15 +113,19 @@
   relaxing or removing a deny rule, or relaxing a permission, sandbox, hook exception, guard or posture. The receiving
   session prepares the change and recommends it; tightening needs no owner.
 - Panels, reviews and side work go through delegate, which picks the account and the model:
-  `delegate run --group auto --kind review --prompt-file F`, then `delegate wait DIR` (`delegate --help`). `--kind` says
-  how demanding the task is: `lookup` to find or summarize, `review` for a second opinion or a diff (the usual case),
-  `audit` for a security review, hard debugging or release gating; it sets the model tier and the reasoning effort.
-  `--diverse 3` makes a panel (one per model family); name `--target` only for a reason. `--group work` is for work data
-  auto cannot see, as outside its repo; `--group personal` for personal material outside a repository, such as career,
-  health or finance notes (or keep it local). `delegate where` shows each group's accounts and `delegate models` the
-  model each kind uses. Built-in subagents (`opus` for review) are for a single quick check, or when delegate exits 3,
-  its output says to use them or no account is usable; never route around delegate, which never picks the caller's own
-  account. It paces other people's accounts and spends quota that would lapse: never ask the user about them or
+  `delegate run --kind review --prompt-file F`, then `delegate wait DIR` (`delegate --help`). `--kind` says how demanding
+  the task is: `lookup` to find or summarize, `review` for a second opinion or a diff (the usual case), `audit` for a
+  security review, hard debugging or release gating; it sets the model tier and the reasoning effort. `--diverse 3` makes
+  a panel (one per model family); name `--target` only for a reason. `--content` is the one data rule (default `open`, or
+  `$DELEGATE_CONTENT`; the old `--group` is accepted and ignored, so it protects nothing): `open` is public material, nearly all
+  repository work, and runs on any account; `internal` is non-public work data and runs only on a work account; `personal`
+  is personal material such as career, health or finance notes and never runs on a work account. Mark every run whose
+  prompt or files are not public (`--content internal` or `--content personal`); a named `--target` that breaks the mark
+  exits 4 and nothing runs. `delegate where` shows what each account can run and `delegate models` the model each kind
+  uses. Built-in subagents (`opus` for review) are for a single quick check, or when delegate exits 3 for `open` content
+  and its output says to use them or no account is usable; a built-in subagent runs on your own account, so for `personal`
+  or `internal` content first check that account fits the mark. Never route around delegate, which never picks the
+  caller's own account. It paces other people's accounts and spends quota that would lapse: never ask the user about them or
   estimate their quota.
 - Context is most of the cost: every turn rereads it. Keep file dumps and long logs out of the
   conversation. For work beyond a few turns, keep a handoff at `agent-handoff path` (one per named
