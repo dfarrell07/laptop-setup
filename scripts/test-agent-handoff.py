@@ -56,6 +56,30 @@ class AgentHandoffTests(unittest.TestCase):
         path.write_text(json.dumps({'generated_at': generated or datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
                                     'repo': {'head': head}, 'summary': summary}))
 
+    def test_clear_records_the_new_conversation_of_a_kept_session(self):
+        target = self.home / '.local/state/agent-start/s1/conversation'
+        target.parent.mkdir(parents=True)
+        target.write_text('old\n')
+        elsewhere = self.home / 'conversation'
+        elsewhere.write_text('old\n')
+        new = '0b7c1f52-93aa-4c1e-8d5e-2f4a6b7c8d9e'
+
+        def start(source, path):
+            self.env['AGENT_START_CONVERSATION'] = str(path)
+            out = self.run_it('session-start', cwd=self.home,
+                              stdin=json.dumps({'source': source, 'cwd': str(self.repo), 'session_id': new}))
+            self.assertEqual(out.returncode, 0, out.stderr)
+
+        for source in ('startup', 'resume', 'compact'):  # a claude nested in the session starts so
+            start(source, target)
+        start('clear', elsewhere)
+        self.assertEqual((target.read_text(), elsewhere.read_text()), ('old\n', 'old\n'))
+        start('clear', target)
+        self.assertEqual(target.read_text(), new + '\n')
+        out = self.run_it('session-start', cwd=self.home,
+                          stdin=json.dumps({'source': 'resume', 'cwd': str(self.repo), 'session_id': new}))
+        self.assertIn('refresh its state', out.stdout)
+
     def test_session_start_machine_state_is_fresh_for_matching_head(self):
         head, path = self.laptop_checkout()
         self.write_machine_state(path, head=head, summary='laptop-setup: 3 applied\n1 pending')

@@ -129,7 +129,8 @@ class AgentManagerTests(unittest.TestCase):
                    ('agentd-settings.local.json.j2', 'settings.local.json', {}),
                    ('agent-getty.plist.j2', 'getty.plist', {'_launchd_label': 'getty-claude-agentd'})]
         for unit in ('agentd-upkeep.service', 'agentd-upkeep.timer', 'agent-start-reap.service',
-                     'agent-start-reap.timer', 'agentd-upkeep.plist', 'agent-start-reap.plist'):
+                     'agent-start-reap.timer', 'agentd-upkeep.plist', 'agent-start-reap.plist',
+                     'agent-start-revive.service', 'agent-start-revive.plist'):
             renders.append((f'{unit}.j2', unit, {}))
         tasks = [{'name': f'render {dest}', 'ansible.builtin.template': {
             'src': str(TEMPLATES / src), 'dest': str(out / dest), 'mode': '0755'}, 'vars': extra}
@@ -2115,6 +2116,19 @@ esac
                                         capture_output=True, text=True)
                 self.assertNotIn('Unknown key', result.stderr)
                 self.assertNotIn('Failed to parse', result.stderr)
+
+    def test_login_units_revive_kept_sessions_and_leave_tmux_running(self):
+        service = (self.out / 'agent-start-revive.service').read_text()
+        self.assertIn('ExecStart=/bin/bash %h/.local/bin/agent-start revive\n', service)
+        self.assertIn('\nKillMode=process\n', service)
+        self.assertIn('WantedBy=default.target\n', service)
+        plist = plistlib.loads((self.out / 'agent-start-revive.plist').read_bytes())
+        self.assertEqual(plist['Label'], 'com.someone.claude-agent-revive')
+        self.assertEqual(plist['ProgramArguments'][1:], [f'{Path.home()}/.local/bin/agent-start', 'revive'])
+        self.assertTrue(plist['RunAtLoad'])
+        self.assertTrue(plist['AbandonProcessGroup'])
+        self.assertEqual(plist['ProcessType'], 'Standard')  # Background would throttle every session in its tmux server
+        self.assertNotIn('StartCalendarInterval', plist)
 
     def test_macos_plists_run_the_same_jobs(self):
         upkeep = plistlib.loads((self.out / 'agentd-upkeep.plist').read_bytes())
