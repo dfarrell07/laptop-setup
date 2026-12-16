@@ -606,7 +606,10 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
     def test_upkeep_starts_a_queued_developer_in_auto_mode_with_its_posture_and_keeps_it(self):
         repo, ident = self.issue_setup()
         self.assertEqual(self.request('--repo', 'proj', ident).returncode, 0)
-        self.mutated('agentd', ' --keep --report-to', ' --report-to')  # TEMPORARY until agent-start has --keep
+        # TEMPORARY until agent-start has --keep (agents/dev-session-persist): then drop `keeps` and both uses
+        keeps = '--keep)' in (ROOT / 'roles/claude/templates/agent-start.j2').read_text()
+        if not keeps:
+            self.mutated('agentd', ' --keep --report-to', ' --report-to')
         done = self.manager('upkeep')
         self.assertEqual(done.returncode, 0, done.stderr)
         argv, env, cwd = self.call('claude')
@@ -616,9 +619,11 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.assertEqual(argv[argv.index('--permission-mode') + 1], 'auto')
         self.assertIn('Bash(gh pr merge:*)', Path(argv[argv.index('--settings') + 1]).read_text())
         self.assertIn('never merge', argv[-1])
-        self.assertIn('The check is broken.', argv[-1])
+        self.assertIn(ident, argv[-1])  # it reads the issue itself: the prompt holds ids, never the text
+        self.assertNotIn('The check is broken.', argv[-1])
         self.assertNotIn('merge once review panels pass', argv[-1])
-        self.assertNotIn('the session is ended for you', argv[-1])
+        if keeps:
+            self.assertNotIn('the session is ended for you', argv[-1])
         self.assertTrue(cwd.endswith(claim['session']) or str(repo) in cwd or 'worktrees' in cwd, cwd)
 
     def test_talk_resumes_and_attaches_the_claims_developer_and_upkeep_releases_a_closed_one(self):
@@ -626,7 +631,7 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         tool = [sys.executable, '-I', str(self.home / '.local/bin/agent-issue')]
         self.assertEqual(self.request('--repo', 'proj', ident).returncode, 0)
         claim = self.claims()[0]['id']
-        for args in (['started', claim, 'dev-1', str(self.work / 'tree')],):
+        for args in (['take'], ['started', claim, 'dev-1', str(self.work / 'tree')]):
             done = subprocess.run([*tool, *args], env=self.env(AGENT_ISSUE_CALLER='agentd'), capture_output=True,
                                   text=True, timeout=60)
             self.assertEqual(done.returncode, 0, done.stderr)
@@ -639,6 +644,10 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         closed = subprocess.run([*tool, 'close', claim], env=self.env(), capture_output=True, text=True, timeout=60)
         self.assertEqual(closed.returncode, 0, closed.stderr)
         (self.home / 'start.log').unlink()
+        self.manager('upkeep')  # closed just now: its session stays a day for a last question
+        record = self.home / f'.local/state/agent-issue/claims/{claim}.json'
+        self.assertNotIn('stop ', (self.home / 'start.log').read_text() if (self.home / 'start.log').exists() else '')
+        record.write_text(json.dumps(dict(json.loads(record.read_text()), closed=1)))
         self.manager('upkeep')
         self.manager('upkeep')
         stops = [c for c in (self.home / 'start.log').read_text().splitlines() if c.startswith('stop ')]
@@ -2372,6 +2381,9 @@ class AgentManagerRestartTests(AgentManagerFixture, unittest.TestCase):
         self.assertEqual(reap['ProgramArguments'][1:], [f'{Path.home()}/.local/bin/agent-start', 'reap',
                                                         '--ended-only'])
         self.assertEqual(reap['StartCalendarInterval'], {'Hour': 5, 'Minute': 0})
+        # upkeep starts developers: launchd must leave their tmux server running when it ends, unthrottled
+        self.assertEqual((upkeep['AbandonProcessGroup'], upkeep['ProcessType']), (True, 'Standard'))
+        self.assertIn('LANG', upkeep['EnvironmentVariables'])
         for plist in (upkeep, reap):
             self.assertIn('/opt/homebrew/bin', plist['EnvironmentVariables']['PATH'])
         getty = plistlib.loads((self.out / 'getty.plist').read_bytes())

@@ -454,6 +454,24 @@ class RenderedConfigTests(unittest.TestCase):
                 self.assertEqual(push(url), 1, url)
             self.assertEqual(push(f'https://github.com/{user}/r.git', os.devnull), 1)  # no github.user: refuse
 
+    def test_global_pre_push_holds_a_developer_agent_to_its_claims_branch(self):
+        hook = ROOT / 'roles/dotfiles/files/git-template-pre-push'
+        with tempfile.TemporaryDirectory() as name:
+            env = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1', HOME=name)
+            subprocess.run(['git', 'init', '-q', name], check=True, env=env)
+
+            def push(ref, session='claude-personal-proj-fix-0123456789'):
+                line = f'{ref} {"1" * 40} {ref} {"0" * 40}\n'
+                return subprocess.run(['sh', str(hook), 'origin', '/srv/r.git'], cwd=name, input=line, text=True,
+                                      env=dict(env, AGENT_START_SESSION=session), capture_output=True,
+                                      check=False).returncode
+            for ref in ('refs/heads/fix/issue-0123456789', 'refs/heads/fix/issue-0123456789-2'):
+                self.assertEqual(push(ref), 0, ref)
+            for ref in ('refs/heads/main', 'refs/heads/fix/issue-9999999999', 'refs/heads/topic', 'refs/tags/v1'):
+                self.assertEqual(push(ref), 1, ref)
+            for session in ('', 'claude-personal-proj-t1', 'claude-personal-proj-fix-typos'):
+                self.assertEqual(push('refs/heads/main', session), 0, session)
+
     def test_credential_helper_gives_the_token_only_to_own_and_allowlisted_repos(self):
         user = re.search(r'insteadOf = git@github.com:([^/]+)/', self.read('gitconfig')).group(1)
         with tempfile.TemporaryDirectory() as name:

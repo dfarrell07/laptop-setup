@@ -235,15 +235,16 @@ issue() { AGENT_ISSUE_CALLER=agentd "$(pybin)" -I "$ISSUE" "$@" </dev/null; }
 talk() {
 	local s
 	s=$(issue session "$1") || exit 1
-	"$AGENT_START" revive "$s" || die "cannot resume $s (agent-issue status $1)"
+	"$AGENT_START" revive "$s" ||
+		die "cannot resume $s: agent-issue status $1 shows its pull request; agent-start status $s shows its folder"
 	exec "$AGENT_START" attach "$s"
 }
 
 # Upkeep's step: start the developer of each queued claim, then list the pull requests that are ready. Never fails the run
 dispatch() {
-	local claims id dir prompt out err rc session
+	local claims id dir prompt out err rc session name
 	[ -x "$ISSUE" ] || return 0
-	claims=$(issue queued) || return 0
+	claims=$(issue take) || return 0
 	mkdir -p "$STATE/prompts" && chmod 700 "$STATE" "$STATE/prompts" || return 0
 	while IFS=$'\t' read -r id dir <&3; do
 		[ -n "$id" ] || continue
@@ -251,20 +252,30 @@ dispatch() {
 			{ echo "agentd: claim $id: its repository folder is missing or outside agentd_roots" >&2; issue failed "$id"; continue; }
 		prompt=$(mktemp "$STATE/prompts/issue.XXXXXX") && err=$(mktemp "$STATE/prompts/stderr.XXXXXX") || return 0
 		rc=1
+		# the name agent-start gives it, to end what a failed start may have left
+		name=$(printf 'claude-personal-%s-fix-%s' "$(basename "$dir")" "$id" | tr -c 'A-Za-z0-9_-' '_')
 		if issue prompt "$id" > "$prompt"; then
 			out=$(AGENT_START_CALLER=agentd "$AGENT_START" run --pair claude/personal --group auto --dir "$dir" \
-				--name "fix-$id" --title "Fix issues ${id:0:4}" --prompt-file "$prompt" --mode auto \
+				--name "fix-$id" --title "Fix issues $id" --prompt-file "$prompt" --mode auto \
 				--settings "$ISSUE_POSTURE" --keep --report-to '' </dev/null 2>"$err")
 			rc=$?
 		fi
-		if [ "$rc" = 0 ]; then
+		case $rc in
+		0)
 			session=$(printf '%s\n' "$out" | sed -n 's/^session: //p' | head -n 1)
 			dir=$(printf '%s\n' "$out" | sed -n 's/^dir: //p' | head -n 1)
-			issue started "$id" "$session" "$dir" && echo "claim $id: developer $session started"
-		else
-			if [ "$rc" = 3 ]; then account_refused claude/personal "$(tail -n 1 "$err")"; else cat -- "$err" >&2; fi
-			issue failed "$id"
-		fi
+			if issue started "$id" "$session" "$dir"; then
+				echo "claim $id: developer $session started"
+			else # closed or queued again meanwhile: nothing tracks this session
+				"$AGENT_START" stop "${session:-$name}" </dev/null >/dev/null 2>&1
+			fi ;;
+		3) account_refused claude/personal "$(tail -n 1 "$err")"; issue requeue "$id" ;;
+		5) echo "agentd: claim $id: agent-start was busy: tried again next run" >&2; issue requeue "$id" ;;
+		*)
+			cat -- "$err" >&2
+			"$AGENT_START" stop "$name" </dev/null >/dev/null 2>&1
+			issue failed "$id" ;;
+		esac
 		rm -f -- "$prompt" "$err"
 	done 3<<< "$claims"
 	issue tick || true
@@ -272,7 +283,10 @@ dispatch() {
 	claims=$(issue releasable) || return 0
 	while IFS=$'\t' read -r id dir <&3; do # dir: the session name here
 		[ -n "$id" ] || continue
-		if "$AGENT_START" stop --if-detached "$dir" </dev/null >/dev/null 2>&1; then issue released "$id"; fi
+		if "$AGENT_START" stop --if-detached "$dir" </dev/null >/dev/null 2>&1 ||
+			! "$AGENT_START" status "$dir" </dev/null >/dev/null 2>&1; then # ended, or gone already
+			issue released "$id"
+		fi
 	done 3<<< "$claims"
 	return 0
 }

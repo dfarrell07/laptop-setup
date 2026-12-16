@@ -71,7 +71,9 @@
       , {"type": "command", "timeout": 10, "command": {{ ('/bin/sh -c ' ~ (('exec 2>/dev/null; ' ~ (ansible_facts['user_dir'] ~ '/.local/bin/delegate') | quote ~ ' nudge || true') | quote) ~ ' delegate-nudge') | to_json }}}
       , {"type": "command", "timeout": 10, "command": {{ ('/bin/sh -c ' ~ (('exec 2>/dev/null; ' ~ (ansible_facts['user_dir'] ~ '/.local/bin/agent-review') | quote ~ ' nudge || true') | quote) ~ ' agent-review') | to_json }}}
 {% endif %}
-    ]}]
+    ]}{% if item == claude_default_config_dir %}
+      , {"matcher": "resume", "hooks": [{"type": "command", "timeout": 10, "command": {{ ('/bin/sh -c ' ~ (('exec 2>/dev/null; ' ~ (ansible_facts['user_dir'] ~ '/.local/bin/agent-issue') | quote ~ ' resumed || true') | quote) ~ ' agent-issue') | to_json }}}]}
+{%- endif %}]
     , "PreCompact": [{"hooks": [{"type": "command", "timeout": 10, "command": {{ ('/bin/sh -c ' ~ (('exec 2>/dev/null; ' ~ (ansible_facts['user_dir'] ~ '/.local/bin/agent-handoff') | quote ~ ' pre-compact || true') | quote) ~ ' agent-handoff') | to_json }}}]}]
     , "Stop": [{"hooks": [{"type": "command", "timeout": 10, "command": {{ ('/bin/sh -c ' ~ (('exec 2>/dev/null; ' ~ (ansible_facts['user_dir'] ~ '/.local/bin/agent-handoff') | quote ~ ' stop || true') | quote) ~ ' agent-handoff') | to_json }}}]}]
     , "StopFailure": [{"hooks": [{"type": "command", "timeout": 10, "command": {{ ('/bin/sh -c ' ~ (('exec 2>/dev/null; ' ~ (ansible_facts['user_dir'] ~ '/.local/bin/agent-handoff') | quote ~ ' stop-failure || true') | quote) ~ ' agent-handoff') | to_json }}}]}]

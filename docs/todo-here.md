@@ -34,7 +34,8 @@ todo-here path                         # print the spool directory
 - **ID**: a slug, `[a-z0-9][a-z0-9-]{0,47}`. Adding the same ID again from the same account replaces the item, so an
   agent can re-add safely.
 - **Needs** (`--needs`, repeatable or a comma list): `root password`, `YubiKey touch`, `browser login`, `in person`,
-  `reboot`.
+  `reboot`, and `review` (a pull request waiting for the owner, or a developer that is stuck: agentd adds these for
+  [developer agents](agent-issue.md)).
 - **Text fields**: `--what` (required, 200 characters), `--command` (400), `--why` (400), `--by` (60, who is asking).
   The tool adds the time and the short hostname. At most 40 items per account (counted from the files that account
   really owns), 4 KiB per item.
