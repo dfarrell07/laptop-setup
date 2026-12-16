@@ -143,8 +143,9 @@
         _launchd_agent_changed: "{{ _owner_count_plist is changed }}"
       when: is_macos
 
+# Only on an answer: a failed git lookup (git missing, a dubious-ownership refusal) leaves an installed job alone.
 - name: Remove the owner count job when it no longer applies
-  when: not (_owner_count_wanted | bool)
+  when: _owner_count_common_dir.rc == 0 and not (_owner_count_wanted | bool)
   block:
     - name: Check for an installed owner count timer
       ansible.builtin.stat:
