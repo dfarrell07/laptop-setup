@@ -1963,8 +1963,10 @@ class AgentStartLinkLock(AgentStartBase):
         self.started(name='waited')
         self.assertGreater(time.monotonic() - began, 1.4)
         # a dead holder's lock that a live one takes while this run becomes the breaker is left to the live one
-        holder = subprocess.Popen(['sleep', '60'])
+        holder = subprocess.Popen(['sleep', '600'])
         self.addCleanup(holder.kill)
+        for tool in ('ps', 'readlink'):  # the slow ones would stretch the lock wait, which counts polls, not seconds
+            (self.bin / tool).unlink()
         ln, rm = (shutil.which(tool, path=SYSTEM_PATH) for tool in ('ln', 'rm'))
         taken = shlex.quote(str(self.work / 'taken'))
         (self.bin / 'ln').write_text(
