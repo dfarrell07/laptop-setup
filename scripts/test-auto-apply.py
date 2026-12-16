@@ -438,7 +438,8 @@ class AutoApplyTests(unittest.TestCase):
 
     def test_an_unchecked_check_beside_a_warning_keeps_a_later_run_failing(self):
         self.warned_state('changed since apply: f')
-        self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=self.WARN_ONLY)
+        result = self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=self.WARN_ONLY)
+        self.assertEqual(result.returncode, 0, result.stdout + self.status())
         for status in ('UNKNOWN', 'ROOT-UNKNOWN'):
             with self.subTest(status=status):
                 row = chunk('desktop', 'DIRTY', 0, verify_checks=4)
@@ -447,6 +448,7 @@ class AutoApplyTests(unittest.TestCase):
                 self.write_state([row])
                 result = self.run_job()
                 self.assertEqual(result.returncode, 1, result.stdout + self.status())
+                self.assertIn('still due after a verified apply at this commit: desktop', self.status())
 
     def test_warnings_in_a_cut_short_verify_are_a_failure(self):
         self.assert_verify_failed('PASS  a\\nWARN  w — d\\n')
