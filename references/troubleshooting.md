@@ -239,9 +239,13 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
 
 - **Fields, left to right:** alerts ("Restart to update" in yellow on both; "Update failed" and CSB FAIL in red on
   Linux; "Update available" on macOS for a waiting update that needs no restart), CPU, LOAD, temperature (Linux), RAM,
-  disks, BAT, VOL, MIC, CTR, AI, VPNs, NET, ETH, WIFI, then the clocks at
-  the right edge. Both update every 2 s; on macOS the slower probes (disks, battery, sound, containers, agents, VPNs,
-  links) every 10 s, and the Wi-Fi signal once a minute.
+  disks, BAT, VOL, MIC, CTR, VM, AI, VPNs, NET, ETH, WIFI, then the clocks at
+  the right edge. Both update every 2 s; on macOS the slower probes (disks, battery, sound, containers, VMs, agents,
+  VPNs, links) every 10 s, and the Wi-Fi signal once a minute.
+- **VM N:** running virtual machines, shown only above zero and checked every 30 s (`desktop_status_vm: false` drops it).
+  Linux counts libvirt guests from `virsh -r` on `qemu:///session` and `qemu:///system` (a URI that errors or takes over
+  5 s counts nothing); macOS counts running podman machines (Lima, UTM and Tart are not provisioned here, so not counted).
+  Neither bar has a click action for it, as for CTR.
 - **RAM in yellow or red:** RAM shows used/total GiB, but its color is the kernel's memory pressure, not the fraction:
   macOS's own level (warn yellow, critical red), or on Linux the share of the last 10 s that tasks waited on memory
   (5% yellow, 20% red). Yellow means the machine is compressing and swapping, which slows everything; red means apps

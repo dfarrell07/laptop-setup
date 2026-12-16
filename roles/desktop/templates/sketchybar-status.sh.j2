@@ -3,9 +3,9 @@
 # SketchyBar status driver (sketchybarrc.j2): the fields i3status and i3status-bar.sh.j2 show on Linux, read from
 # macOS tools and set in one sketchybar call. Runs every 2 s like i3status, at once on volume and power events, and
 # from plugins/click.sh. The 2 s run reads only CPU, load, memory, the network rate and the clocks; the rest (disks,
-# battery, sound, containers, agents, VPNs, links, updates) every 10 s, as forks cost more here than in i3status.
+# battery, sound, containers, VMs, agents, VPNs, links, updates) every 10 s, as forks cost more here than in i3status.
 # /bin/bash is 3.2 here: no namerefs, associative arrays or GNU timeout. Slow probes are cached in
-# ~/.cache/sketchybar: containers 30 s, VPNs 15 s, updates 60 s, Wi-Fi signal 60 s (read in the background).
+# ~/.cache/sketchybar: containers and VMs 30 s, VPNs 15 s, updates 60 s, Wi-Fi signal 60 s (read in the background).
 {% macro sb(hex) %}0xff{{ (hex | regex_replace('[^0-9a-fA-F]', ''))[-6:] | lower }}{% endmacro %}
 set -u
 # podman, tailscale (Homebrew); VPN CLIs that apps install in /usr/local/bin (Mullvad); route, networksetup (sbin)
@@ -25,6 +25,7 @@ tz_labels=({% for z in desktop_i3status_timezones %}{{ z.label | regex_replace('
 tz_zones=({% for z in desktop_i3status_timezones %}{{ z.timezone | regex_replace('[^A-Za-z0-9/_+-]', '') | quote }} {% endfor %})
 {% set _vpns = desktop_i3status_vpns if desktop_i3status_vpn | bool else [] %}
 show_vpn={{ desktop_i3status_vpn | bool | ternary('1', '0') }}
+show_vm={{ desktop_status_vm | bool | ternary('1', '0') }}
 vpn_names=({% for v in _vpns %}{{ v.name | quote }} {% endfor %})
 vpn_connected=({% for v in _vpns %}{{ v.connected | quote }} {% endfor %})
 {% for v in _vpns %}
@@ -248,6 +249,21 @@ if [[ -n $slow ]]; then
   }
   ctr=$(cached ctr 30 ctr_probe)
   if [[ -n $ctr ]]; then set_field ctr "CTR $ctr"; else hide ctr; fi
+
+  # VM: running podman machines, the only VM tool the repo provisions on a Mac (a Lima, colima, UTM or Tart guest is not
+  # counted). One bounded call, cached 30 s like CTR; `machine list` reads the machine records and never starts or wakes
+  # a machine, but lists only the default provider (podman 5 needs --all-providers for the others). No field at zero, without podman or when it fails; one that answers in none keeps the last count.
+  vm_probe() {
+    local out rc
+    command -v podman >/dev/null || return
+    out=$(limit_seconds=3 limit podman machine list --format '{{.Running}}' </dev/null)
+    rc=$?
+    if ((rc == 124)); then cat "$cache/vm" 2>/dev/null; return; fi
+    ((rc == 0)) && printf '%s\n' "$out" | grep -c '^true$'
+  }
+  vm=
+  ((show_vm)) && vm=$(cached vm 30 vm_probe)
+  if [[ -n $vm && $vm != 0 ]]; then set_field vm "VM $vm"; else hide vm; fi
 
   # AI: terminals running a claude, codex or agy process, each terminal once (ps shows no terminal as ??)
   ai=$(ps -eo tty=,comm= 2>/dev/null | awk '{n = split($2, p, "/")} $1 != "??" && p[n] ~ /^(claude|codex|agy)$/ && !seen[$1]++ {c++} END {print c + 0}')

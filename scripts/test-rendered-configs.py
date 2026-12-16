@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import tempfile
 import time
@@ -84,6 +85,7 @@ CASES = {
         'desktop_i3status_cpu_temp_path': '/sys/devices/x/hwmon/hwmon8/temp1_input',
         'desktop_bar_time_format': '%Y-%m-%d "%H:%M:%S"\\'}),
     'bar_status': ('roles/desktop/templates/i3status-bar.sh.j2', {}),
+    'bar_status_vm_off': ('roles/desktop/templates/i3status-bar.sh.j2', {'desktop_status_vm': False}),
     # macOS SketchyBar (desktop_macos_bar): a second VPN that is not installed, and / as the one disk
     'sketchybarrc': ('roles/desktop/templates/sketchybarrc.j2', {
         '_desktop_macos_bar_disks': MACOS_BAR_DISKS, 'desktop_i3status_disks': ['/', '/tmp', '/Volumes/My Disk/'],
@@ -93,6 +95,8 @@ CASES = {
         '_desktop_macos_bar_disks': MACOS_BAR_DISKS, 'desktop_i3status_disks': ['/', '/tmp', '/Volumes/My Disk/'],
         'desktop_i3status_timezones': TEAM_CLOCKS,
         'desktop_i3status_vpns_extra': [{'name': 'Mullvad', 'command': ['mullvad-missing', 'status'], 'connected': '^Connected'}]}),
+    'sketchybar_status_vm_off': ('roles/desktop/templates/sketchybar-status.sh.j2', {
+        '_desktop_macos_bar_disks': MACOS_BAR_DISKS, 'desktop_status_vm': False}),
     # an accented volume typed in NFC (macOS stores and df prints it in NFD), and a name with a control character
     'sketchybar_status_unicode': ('roles/desktop/templates/sketchybar-status.sh.j2', {
         '_desktop_macos_bar_disks': MACOS_BAR_DISKS,
@@ -605,7 +609,7 @@ class RenderedConfigTests(unittest.TestCase):
             stub('podman', 'printf "a1\\nb2\\n"')
             stub('ps', 'printf "pts/0    claude\\n?        codex\\n?        codex\\npts/3    codex\\n'
                        '?        agy\\npts/4    node\\npts/5    zsh\\npts/3    codex\\npts/0    agy\\n"')
-            for quiet in ['nmcli', 'tailscale', 'rpm']:
+            for quiet in ['nmcli', 'tailscale', 'rpm', 'virsh']:
                 stub(quiet, 'exit 1')
             script = stubs / 'bar-status'
             script.write_text(self.read('bar_status'))
@@ -615,6 +619,96 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertIn('"full_text":"CTR 2"', update)
             # pts/0 and pts/3: a second agent process on a terminal is the same session
             self.assertIn('"full_text":"AI 2"', update)
+
+    def run_linux_bar(self, stubs, name='bar_status', timeout=30, sockets=('virtqemud-sock',), system_active=True):
+        """Run the rendered sway/i3 bar wrapper once with stub commands first on PATH; returns its last update line.
+        sockets: libvirt sockets that exist in the stub XDG_RUNTIME_DIR; system_active: what the systemctl stub says of
+        virtqemud/libvirtd. Every virsh call is logged ("AUTOSTART args") and left in self.virsh_calls."""
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp, 'run')
+            (run / 'libvirt').mkdir(parents=True)
+            servers = []
+            for sock in sockets:
+                server = socket.socket(socket.AF_UNIX)
+                server.bind(str(run / 'libvirt' / sock))
+                servers.append(server)
+            logged = {}
+            if 'virsh' in stubs:  # the stub's own body runs after the call is logged
+                logged['virsh'] = 'echo "${LIBVIRT_AUTOSTART-unset} $*" >> "$(dirname "$0")/virsh.calls"\n' + stubs['virsh']
+            try:
+                for command, body in {'i3status': 'printf \'{"version":1}\\n[\\n[{"name":"wireless","full_text":"WIFI"}]\\n\'',
+                                      'podman': 'exit 1', 'ps': 'exit 1', 'nmcli': 'exit 1', 'tailscale': 'exit 1',
+                                      'rpm': 'exit 1',
+                                      'systemctl': 'case "$*" in "is-active --quiet virtqemud.service libvirtd.service") exit '
+                                                   + ('0' if system_active else '3') + ';; *) exit 3;; esac',
+                                      **{**stubs, **logged}}.items():
+                    (Path(tmp) / command).write_text('#!/bin/sh\n' + body + '\n')
+                    (Path(tmp) / command).chmod(0o755)
+                script = Path(tmp) / 'bar-status'
+                script.write_text(self.read(name))
+                result = subprocess.run(['bash', str(script)], capture_output=True, text=True, timeout=timeout,
+                                        env=dict(os.environ, PATH=f'{tmp}:/usr/bin:/bin', HOME=tmp, XDG_RUNTIME_DIR=str(run),
+                                                 LIBVIRT_DEFAULT_URI='x:///y'))
+            finally:
+                for server in servers:
+                    server.close()
+            calls = Path(tmp, 'virsh.calls')
+            self.virsh_calls = calls.read_text().splitlines() if calls.exists() else []
+            return result.stdout.splitlines()[-1]
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
+    def test_bar_counts_running_libvirt_guests_without_starting_anything(self):
+        """VM N from virsh, observing only: the session URI is asked only when its socket exists (LIBVIRT_AUTOSTART=0), the
+        system one only while systemctl says virtqemud/libvirtd is active; each guest of each URI counts (separate
+        daemons); a failing or hung virsh counts nothing; desktop_status_vm: false asks nothing."""
+        by_uri = lambda session, system: ('case "$*" in "-r -c qemu:///session list --state-running --name") ' + session +
+                                          ';; "-r -c qemu:///system list --state-running --name") ' + system +
+                                          ';; *) exit 2;; esac')
+        field = '"full_text":"VM '
+        session, system = '-r -c qemu:///session list --state-running --name', '-r -c qemu:///system list --state-running --name'
+        self.assertNotIn(field, self.run_linux_bar({'virsh': by_uri('printf "\\n"', 'printf "\\n"')}))  # zero
+        self.assertIn(field + '1"', self.run_linux_bar({'virsh': by_uri('printf "a\\n\\n"', 'exit 1')}))
+        self.assertIn(field + '1"', self.run_linux_bar({'virsh': by_uri('exit 1', 'printf "web server\\n\\n"')}))
+        if not shutil.which('virsh', path='/usr/bin:/bin'):  # never run a real one
+            self.assertNotIn(field, self.run_linux_bar({}))  # no virsh on PATH at all
+        # both present: counted, each call read-only and with autostart off
+        update = self.run_linux_bar({'virsh': by_uri('printf "a\\nb\\n\\n"', 'printf "c\\n\\n"')})
+        self.assertIn(field + '3"', update)
+        self.assertCountEqual(self.virsh_calls, [f'0 {session}', f'0 {system}'])
+        # a guest of the same name in each URI is two guests
+        self.assertIn(field + '3"', self.run_linux_bar({'virsh': by_uri('printf "a\\nb\\n"', 'printf "b\\n"')}))
+        # the other socket name counts as well
+        self.assertIn(field + '1"', self.run_linux_bar({'virsh': by_uri('printf "a\\n"', 'exit 1')}, sockets=('libvirt-sock',)))
+        # no session socket: the session URI is never asked (that would start the user's daemon)
+        update = self.run_linux_bar({'virsh': by_uri('printf "a\\n"', 'printf "c\\n"')}, sockets=())
+        self.assertIn(field + '1"', update)
+        self.assertEqual(self.virsh_calls, [f'0 {system}'])
+        # systemd says the system daemon is not active: the system URI is never asked (that would socket-activate it)
+        update = self.run_linux_bar({'virsh': by_uri('printf "a\\n"', 'printf "c\\n"')}, system_active=False)
+        self.assertIn(field + '1"', update)
+        self.assertEqual(self.virsh_calls, [f'0 {session}'])
+        # neither: no call at all, no field
+        self.assertNotIn(field, self.run_linux_bar({'virsh': 'printf "a\\n"'}, sockets=(), system_active=False))
+        self.assertEqual(self.virsh_calls, [])
+        # no terminal is read
+        update = self.run_linux_bar({'virsh': '[ -t 0 ] && exit 4; printf "a\\n"'})
+        self.assertIn(field + '2"', update)
+        # a failure that still printed names counts nothing
+        self.assertNotIn(field, self.run_linux_bar({'virsh': 'printf "a\\nb\\n"; exit 1'}))
+        # a hang (one that ignores TERM too) is cut off at 2 s: the other URI still counts
+        hang = 'exec perl -e \'$SIG{TERM} = "IGNORE"; sleep 30\''
+        start = time.monotonic()
+        update = self.run_linux_bar({'virsh': by_uri(hang, 'printf "a\\n"')})
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertIn(field + '1"', update)
+        self.assertNotIn(field, self.run_linux_bar({'virsh': hang}))
+        # the toggle off asks nothing
+        update = self.run_linux_bar({'virsh': by_uri('printf "a\\n"', 'printf "b\\n"')}, name='bar_status_vm_off')
+        self.assertNotIn(field, update)
+        self.assertEqual(self.virsh_calls, [])
+        # it sits beside CTR, before AI
+        update = self.run_linux_bar({'virsh': 'printf "a\\n"', 'podman': 'printf "c1\\n"'})
+        self.assertRegex(update, r'"full_text":"CTR 1".*"full_text":"VM 2".*"full_text":"AI 0".*"name":"wireless"')
 
     def test_bar_net_rates_are_four_characters(self):
         rate = re.search(r'^rate\(\) \{.*?^\}$', self.read('bar_status'), re.M | re.S).group(0)
@@ -636,7 +730,7 @@ class RenderedConfigTests(unittest.TestCase):
                 (stubs / command).chmod(0o755)
             update = '[{"name":"wireless","full_text":"WIFI"}]'
             stub('i3status', f"printf '{{\"version\":1}}\\n[\\n{update}\\n'; sleep 1; printf ',{update}\\n'")
-            for quiet in ['nmcli', 'tailscale', 'rpm', 'podman', 'ps', 'wpctl']:
+            for quiet in ['nmcli', 'tailscale', 'rpm', 'virsh', 'podman', 'ps', 'wpctl']:
                 stub(quiet, 'exit 1')
             script = stubs / 'bar-status'
             script.write_text(self.read('bar_status'))
@@ -942,6 +1036,71 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(items['ctr']['label'], 'CTR 1')
             self.assertEqual(items['vpn.0']['label'], 'Tailscale up')
 
+    def test_sketchybar_vm_field_counts_running_podman_machines(self):
+        """VM N from `podman machine list`: shown only above zero, hidden without podman or when it fails, the last count
+        kept when it hangs; only podman machines count (the repo provisions no other VM tool on a Mac); the toggle drops it."""
+        quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'df', 'pmset', 'osascript', 'ps', 'scutil',
+                                       'route', 'ipconfig', 'networksetup', 'netstat', 'defaults',
+                                       'system_profiler', 'ioreg', 'podman')}
+
+        def machines(lines):  # the stub answers `machine list --format {{.Running}}` only, and logs each call
+            return ('echo "$@" >> "$(dirname "$0")/podman.calls"; [ "$*" = "machine list --format {{.Running}}" ] &&'
+                    f' printf "{lines}"; exit 0')
+
+        def vm(podman, script='sketchybar_status', cache=None, **extra):
+            with tempfile.TemporaryDirectory() as name:
+                if cache is not None:
+                    Path(name, '.cache/sketchybar').mkdir(parents=True)
+                    Path(name, '.cache/sketchybar/vm').write_text(cache)
+                    os.utime(Path(name, '.cache/sketchybar/vm'), (time.time() - 60, time.time() - 60))
+                stubs = {'__dir': name, **quiet, **extra}
+                if podman is not None:
+                    stubs['podman'] = podman
+                else:
+                    del stubs['podman']
+                items = self.run_sketchybar_script(script, stubs)
+                calls = Path(name, 'podman.calls')
+                return items['vm'], (calls.read_text().splitlines() if calls.exists() else [])
+        self.assertEqual(vm(machines('false\\n'))[0], {'drawing': 'off'})  # zero
+        self.assertEqual(vm(machines(''))[0], {'drawing': 'off'})  # no machine at all
+        item, calls = vm(machines('true\\n'))
+        self.assertEqual((item['label'], item['drawing']), ('VM 1', 'on'))  # a podman machine alone counts 1
+        self.assertEqual(calls.count('machine list --format {{.Running}}'), 1)  # one call per refresh
+        self.assertEqual(vm(machines('true\\ntrue\\nfalse\\n'))[0]['label'], 'VM 2')
+        self.assertEqual(vm('exit 1')[0], {'drawing': 'off'})  # failing, also with output
+        self.assertEqual(vm('printf "true\\n"; exit 1')[0], {'drawing': 'off'})
+        self.assertEqual(vm('kill -SEGV $$')[0], {'drawing': 'off'})
+        # no podman on PATH: only where no real one is on the PATH the script itself builds (Homebrew, /usr/local/bin, ~/.local/bin)
+        script_path = re.search(r'^PATH=(.*)$', self.read('sketchybar_status'), re.M).group(1)
+        script_path = script_path.replace('${PATH:-/usr/bin:/bin}', '/usr/bin:/bin')
+        if not shutil.which('podman', path=script_path):  # never run a real one
+            self.assertEqual(vm(None)[0], {'drawing': 'off'})
+        # a hang is cut off and keeps the last count, or hides without one
+        hang = 'exec perl -e \'$SIG{ALRM} = "IGNORE"; sleep 20\''
+        start = time.monotonic()
+        self.assertEqual(vm(hang, cache='3\n')[0]['label'], 'VM 3')
+        self.assertEqual(vm(hang)[0], {'drawing': 'off'})
+        self.assertLess(time.monotonic() - start, 30)
+        # a fresh cache answers without asking again
+        with tempfile.TemporaryDirectory() as name:
+            Path(name, '.cache/sketchybar').mkdir(parents=True)
+            Path(name, '.cache/sketchybar/vm').write_text('4\n')
+            items = self.run_sketchybar_script('sketchybar_status', {'__dir': name, **quiet, 'podman': machines('true\\n')})
+            self.assertEqual(items['vm']['label'], 'VM 4')
+        # the toggle off: hidden and never asked (podman here only logs a call)
+        item, calls = vm(machines('true\\n'), script='sketchybar_status_vm_off')
+        self.assertEqual(item, {'drawing': 'off'})
+        self.assertNotIn('machine list --format {{.Running}}', calls)
+
+    def test_vm_field_is_in_the_bar_item_lists_and_off_with_its_toggle(self):
+        rc = self.read('sketchybarrc')
+        self.assertRegex(rc, r'(?m)^  ai vm ctr mic vol bat$')  # right to left: CTR, VM, AI left to right
+        self.assertIn('--set vm drawing=off', rc)
+        self.assertIn('show_vm=1', self.read('bar_status'))
+        self.assertIn('show_vm=0', self.read('bar_status_vm_off'))
+        self.assertIn('show_vm=1', self.read('sketchybar_status'))
+        self.assertIn('show_vm=0', self.read('sketchybar_status_vm_off'))
+
     def test_sketchybar_status_killed_mid_probe_leaves_no_process(self):
         # The bar stopping a run (TERM to its process group) must not leave a limited command running past its bound
         quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'df', 'pmset', 'osascript', 'ps', 'scutil',
@@ -1060,7 +1219,7 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertIn('--subscribe todo mouse.entered mouse.exited mouse.exited.global', log.read_text())
             # added right to left, so reversed they read left to right as on Linux
             self.assertEqual(right[::-1], ['status', 'todo', 'upd', 'cpu', 'load', 'ram', 'disk.0', 'disk.1', 'disk.2',
-                                           'bat', 'vol', 'mic', 'ctr', 'ai', 'vpn.0', 'vpn.1', 'vpn.nc', 'net', 'eth',
+                                           'bat', 'vol', 'mic', 'ctr', 'vm', 'ai', 'vpn.0', 'vpn.1', 'vpn.nc', 'net', 'eth',
                                            'wifi', 'time', 'tz.0', 'tz.1'])
             self.assertEqual(re.findall(r'--add item (ws\.\S+) left', log.read_text()),
                              [f'ws.{w}' for w in [*range(1, 11), 'S']])
@@ -1153,7 +1312,7 @@ class RenderedConfigTests(unittest.TestCase):
                     (stubs / command).chmod(0o755)
                 stub('i3status', 'printf \'{"version":1}\\n[\\n[{"name":"memory","markup":"none","full_text":"RAM 13.9 GiB/61.4 GiB"},'
                                  '{"name":"wireless","full_text":"WIFI"}]\\n\'')
-                for quiet in ['nmcli', 'tailscale', 'rpm', 'podman', 'ps', 'wpctl']:
+                for quiet in ['nmcli', 'tailscale', 'rpm', 'virsh', 'podman', 'ps', 'wpctl']:
                     stub(quiet, 'exit 1')
                 psi = stubs / 'psi'
                 psi.write_text(f'some avg10={avg10} avg60=1.00 avg300=0.50 total=1\nfull avg10=0.00 avg60=0 avg300=0 total=0\n')
@@ -1181,7 +1340,7 @@ class RenderedConfigTests(unittest.TestCase):
                                  '{"name":"wireless","full_text":"WIFI"}]\\n\'')
                 stub('wpctl', f'echo "{wpctl}"' if wpctl else 'exit 1')  # exit 1: no input device
                 stub('timeout', 'shift; exec "$@"')  # GNU timeout is not in macOS /usr/bin
-                for quiet in ['nmcli', 'tailscale', 'rpm', 'podman', 'ps']:
+                for quiet in ['nmcli', 'tailscale', 'rpm', 'virsh', 'podman', 'ps']:
                     stub(quiet, 'exit 1')
                 script = stubs / 'bar-status'
                 script.write_text(self.read('bar_status'))
@@ -1209,7 +1368,7 @@ class RenderedConfigTests(unittest.TestCase):
                 (stubs / command).chmod(0o755)
             stub('i3status', 'printf \'{"version":1}\\n[\\n[{"name":"volume","full_text":"VOL 40%%"},'
                              '{"name":"wireless","full_text":"WIFI"}]\\n\'')
-            for quiet in ['nmcli', 'tailscale', 'rpm', 'podman', 'ps', 'wpctl']:
+            for quiet in ['nmcli', 'tailscale', 'rpm', 'virsh', 'podman', 'ps', 'wpctl']:
                 stub(quiet, 'exit 1')
             script = stubs / 'bar-status'
             script.write_text(self.read('bar_status'))
@@ -1278,7 +1437,7 @@ class RenderedConfigTests(unittest.TestCase):
             term = re.search(r'^term=(\S+)$', self.read('bar_status'), re.M).group(1).strip("'")
             stub(term, f'echo "{term} $*" >> {log}')
             # systemctl too: the real one reports this host's failed update units as an extra "updates" field
-            for quiet in ['nmcli', 'tailscale', 'rpm', 'podman', 'ps', 'systemctl']:
+            for quiet in ['nmcli', 'tailscale', 'rpm', 'virsh', 'podman', 'ps', 'systemctl']:
                 stub(quiet, 'exit 1')
             script = stubs / 'bar-status'
             script.write_text(self.read('bar_status'))
