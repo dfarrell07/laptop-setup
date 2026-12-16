@@ -28,6 +28,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 NESTED = 'LAPTOP_SETUP_HEAVY_JOB'
@@ -151,22 +152,40 @@ def admit(name):
     return True
 
 
-def scoped(cmd, name):
-    """CMD in its own systemd user scope with memory caps; as it is where there is none (macOS, most containers)."""
+def scope(name):
+    """The systemd-run prefix for a memory-capped user scope, or None where there is none (macOS, most containers)."""
     tool = shutil.which('systemd-run')
     if tool:
         caps = [part for unit, variable, value in CAPS
                 for part in ('-p', '%s=%s' % (unit, os.environ.get(variable) or value))]
         for extra in (['--expand-environment=no'], []):  # systemd 252 (RHEL 9) has no such option and expands nothing
-            prefix = [tool, '--user', '--scope', '--quiet', '--collect', *extra, *caps, '--']
+            prefix = [tool, '--user', '--scope', '--quiet', '--collect', *extra, *caps]
             try:
-                if subprocess.run(prefix + ['true'], capture_output=True, timeout=30).returncode == 0:
-                    return prefix + cmd
+                if subprocess.run(prefix + ['--', 'true'], capture_output=True, timeout=30).returncode == 0:
+                    # a name of its own: by default it follows the process, which the job keeps, so that a job
+                    # running systemd-run --scope itself would ask for the same one
+                    return prefix + ['--unit=heavy-%s-%d-%d' % (name, os.getpid(), time.time_ns()), '--']
             except (OSError, subprocess.TimeoutExpired):
                 break
-    if sys.platform.startswith('linux'):
+    return None
+
+
+def run_capped(cmd, name):
+    """CMD in a scope of its own; uncapped, and saying so, where that cannot be had."""
+    prefix = scope(name)
+    if prefix:
+        with tempfile.TemporaryDirectory() as scratch:
+            began = os.path.join(scratch, 'began')  # written inside the scope: without it the job never started
+            code = run(prefix + ['sh', '-c', ': >"$1" && shift && exec "$@"', 'machine-lock', began, *cmd])
+            if code == 128 + signal.SIGKILL:
+                print('%s: the job was killed: over its memory cap? (the journal names the heavy-%s scope)' % (name, name),
+                      file=sys.stderr, flush=True)
+            if code == 0 or code > 128 or os.path.exists(began):
+                return code
+        print('%s: the memory-capped scope did not start, so no memory cap' % name, file=sys.stderr, flush=True)
+    elif sys.platform.startswith('linux'):
         print('%s: no user scope here, so no memory cap' % name, file=sys.stderr, flush=True)
-    return cmd
+    return run(cmd)
 
 
 def start(cmd, name):
@@ -177,7 +196,7 @@ def start(cmd, name):
     except KeyboardInterrupt:
         return 130
     os.environ[NESTED] = str(os.getpid())  # the job's parent: a daemon the job leaves behind is no longer under it
-    return run(scoped(cmd, name))
+    return run_capped(cmd, name)
 
 
 def run(cmd):

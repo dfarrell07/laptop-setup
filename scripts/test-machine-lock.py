@@ -264,14 +264,15 @@ class MachineLockTests(unittest.TestCase):
         self.assertEqual((result.stdout, result.returncode), ('ran\n', 0), result.stderr)
         job = self.calls.read_text().splitlines()[-1]
         self.assertTrue(job.startswith('--user --scope --quiet --collect '), job)
-        for part in ('-p MemoryHigh=35% ', '-p MemoryMax=45% ', '-p MemorySwapMax=2G ', ' -- echo ran'):
+        for part in ('-p MemoryHigh=35% ', '-p MemoryMax=45% ', '-p MemorySwapMax=2G '):
             self.assertIn(part, job)
+        self.assertTrue(job.endswith(' echo ran'), job)
 
     def test_the_caps_can_be_set(self):
         self.systemd()
-        self.env.update(MACHINE_GUARD_MEMORY_HIGH='18G', MACHINE_GUARD_MEMORY_MAX='20G')
+        self.env.update(MACHINE_GUARD_MEMORY_HIGH='18G', MACHINE_GUARD_MEMORY_MAX='20G', MACHINE_GUARD_SWAP_MAX='0')
         self.run_lock('true', shared=True)
-        self.assertIn('-p MemoryHigh=18G -p MemoryMax=20G ', self.calls.read_text())
+        self.assertIn('-p MemoryHigh=18G -p MemoryMax=20G -p MemorySwapMax=0 ', self.calls.read_text())
 
     def test_a_jobs_own_jobs_stay_in_its_scope(self):
         self.systemd()
@@ -281,13 +282,42 @@ class MachineLockTests(unittest.TestCase):
     def test_an_old_systemd_run_without_expand_environment_still_caps(self):
         self.systemd('case "$*" in *--expand-environment*) exit 1;; esac')
         self.assertEqual(self.run_lock('echo', 'ran').stdout, 'ran\n')
-        self.assertIn(' -- echo ran', self.calls.read_text().splitlines()[-1])
+        self.assertTrue(self.calls.read_text().splitlines()[-1].endswith(' echo ran'))
 
     def test_without_a_user_manager_the_job_runs_uncapped_and_says_so(self):
         result = self.run_lock('echo', 'ran')
         self.assertEqual((result.stdout, result.returncode), ('ran\n', 0))
         self.assertIn('gate: no user scope here, so no memory cap', result.stderr)
-        self.assertNotIn(' -- echo ran', self.calls.read_text())
+        self.assertNotIn(' echo ran', self.calls.read_text())
+
+    def test_a_scope_that_does_not_start_after_all_leaves_the_job_uncapped(self):
+        self.systemd('case "$*" in *" -- true") ;; *) exit 1;; esac')  # the probe works, the job's launch fails
+        result = self.run_lock('echo', 'ran')
+        self.assertEqual((result.stdout, result.returncode), ('ran\n', 0), result.stderr)
+        self.assertIn('gate: the memory-capped scope did not start, so no memory cap', result.stderr)
+
+    def test_a_job_that_fails_in_its_scope_is_not_run_again(self):
+        self.systemd()
+        ran = self.home / 'ran'
+        result = self.run_lock('sh', '-c', 'echo once >> "$0"; exit 1', str(ran))
+        self.assertEqual((result.returncode, ran.read_text()), (1, 'once\n'), result.stderr)
+
+    def test_a_killed_job_says_the_cap_may_be_why(self):
+        self.systemd()
+        result = self.run_lock('sh', '-c', 'kill -9 $$')
+        self.assertEqual(result.returncode, 137)
+        self.assertIn('over its memory cap?', result.stderr)
+
+    def test_each_scope_has_a_name_of_its_own(self):
+        # systemd-run execs the job in place and names a scope after that process: a job that is itself a
+        # systemd-run --scope would ask for its parent's name and fail
+        self.systemd()
+        self.run_lock('echo', 'one')
+        self.run_lock('echo', 'two')
+        units = [word for line in self.calls.read_text().splitlines() for word in line.split()
+                 if word.startswith('--unit=')]
+        self.assertEqual(len(set(units)), 2, units)
+        self.assertTrue(all(unit.startswith('--unit=heavy-gate-') for unit in units), units)
 
     def test_the_heavy_make_targets_come_through_here(self):
         recipes = {}
