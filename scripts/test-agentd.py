@@ -69,7 +69,7 @@ def wait_for(check, timeout=15):
 
 
 def git(*args, cwd):
-    subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', *args], cwd=cwd, check=True,
+    return subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', *args], cwd=cwd, check=True,
                    capture_output=True, env=dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1'))
 
 
@@ -280,8 +280,15 @@ esac
     def harness(self, screen, after=0):
         """A claude that shows screen and waits, as one at a sign-in or limit screen does; after: seconds into the session."""
         (self.home / 'screen').write_text(screen + '\n')
+        self.account('false')
         executable(self.bin / 'claude', '#!/bin/bash\n[ "$1" != agents ] || { echo "[]"; exit 0; }\n'
+                                        '[ "$1" != auth ] || { cat "$HOME/auth"; exit 0; }\n'
+                                        'echo "$CLAUDE_CONFIG_DIR" >> "$HOME/launches"\n'
                                         f'sleep {after}\ncat "$HOME/screen"\nexec sleep 300\n')
+
+    def account(self, signed_in):
+        """What the stub claude's auth status answers: 'true', 'false' or nothing readable."""
+        (self.home / 'auth').write_text(f'{{"loggedIn": {signed_in}}}\n' if signed_in else '')
 
     def mutated(self, name, old, new):
         """Replace the deployed script with a copy whose guard is removed."""
@@ -312,6 +319,7 @@ esac
         item = self.todo()['agentd-login-claude']
         self.assertEqual((item['needs'], item['command'], item['by']), (['browser login'], 'relogin claude', 'agentd'))
         self.assertEqual(list((self.home / '.local/state/agentd/prompts').iterdir()), [])
+        self.assertEqual(len((self.home / 'launches').read_text().split()), 1)  # one try, on the pair asked for
         # a second refusal adds nothing
         result = self.refused_start()
         self.assertEqual(result.returncode, 3)
@@ -368,6 +376,16 @@ esac
         self.assertEqual((item['command'], item['by']), ('relogin claude', 'agentd'))
         self.assertIn(session, item['what'])
         self.assertIn("already on Daniel's todo list", self.manager('upkeep', env=stall).stdout)
+        # no answer about the account keeps the item; signed in, the phrase is no sign-in to make and the item goes
+        self.account('')
+        self.assertIn(f'{session} stalled: unchecked', self.manager('upkeep', env=stall).stdout)
+        self.assertEqual(list(self.todo()), ['agentd-stalled-claude'])
+        self.account('true')
+        self.assertIn(f'{session} stalled: error', self.manager('upkeep', env=stall).stdout)
+        self.assertEqual(self.todo(), {})
+        self.account('false')
+        self.manager('upkeep', env=stall)
+        self.assertEqual(list(self.todo()), ['agentd-stalled-claude'])
         # a look that fails clears nothing
         real = (self.home / '.local/bin/agent-start').read_text()
         executable(self.home / '.local/bin/agent-start', '#!/bin/sh\nexit 1\n')
@@ -387,6 +405,8 @@ esac
                    'if [ "$1" = status ]; then exit "$(cat "$2/rc" 2>/dev/null || echo 124)"; fi\n'
                    'echo call >> "$HOME/delegate.calls"; printf "%s\\n" "$@" > "$HOME/delegate.argv"\n'
                    'pwd -P > "$HOME/delegate.cwd"; env > "$HOME/delegate.env"\n'
+                   # as delegate looks for the repository to snapshot: without GIT_*
+                   'env -u GIT_CEILING_DIRECTORIES git rev-parse --show-toplevel > "$HOME/delegate.top" 2>/dev/null\n'
                    f'[ {rc} = 0 ] || {{ echo "delegate: no account has room" >&2; exit {rc}; }}\n'
                    'run=$HOME/.cache/delegate/runs/20990101T000000-abc123; mkdir -p "$run"\n'
                    'echo "$run"; echo "  started parallel: stub"; echo "  next: delegate wait $run"\n')
@@ -420,7 +440,7 @@ esac
             return rows[0].split() if rows else []
 
         self.assertEqual(row()[1:4], ['0m', 'running', str(run)])
-        for rc, state in (('0', 'ok'), ('1', 'failed')):
+        for rc, state in (('0', 'ok'), ('1', 'failed'), ('127', 'unknown')):
             (run / 'rc').write_text(rc)
             self.assertEqual(row()[2], state)
         self.assertEqual(row('ABC123')[0], run.name)
@@ -442,11 +462,15 @@ esac
 
     def test_run_without_a_folder_starts_in_an_empty_one_and_passes_no_content(self):
         self.fake_delegate()
+        git('init', '-q', str(self.home), cwd=self.work)  # a home kept in git is not what the run reads
         result = self.run_one_off()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         work = self.home / '.local/state/agentd/headless-work'
         self.assertEqual(self.delegated('cwd'), [str(work.resolve())])
-        self.assertEqual(list(work.iterdir()), [])
+        self.assertEqual([p.name for p in work.iterdir()], ['.git'])
+        self.assertEqual(self.delegated('top'), [str(work.resolve())])
+        self.assertEqual(git('ls-tree', '-r', 'HEAD', cwd=work).stdout, b'')
+        self.assertEqual(self.run_one_off().returncode, 0)  # and again in the folder as it is now
         self.assertEqual(self.delegated('argv'), ['run', '--kind', 'review', '--prompt-file', str(self.prompt.resolve())])
 
     def test_run_takes_no_other_flag_folder_or_caller(self):
@@ -1687,6 +1711,14 @@ esac
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn('manager stuck: not seen as a session for 3h, 4 runs in a row', result.stderr)
         self.assertEqual(self.restarts(), [])
+        # seen again waiting on a question: the count stays, the 3 hours start over
+        self.agents_json({'cwd': str(self.mgr_dir), 'status': 'waiting', 'kind': 'interactive'})
+        missed.write_text(f'3 {first - 10800}\n')
+        self.assertEqual(self.manager('upkeep').returncode, 0)
+        self.assertEqual(missed.read_text().split(), ['3'])
+        self.agents_json(other)
+        self.assertEqual(self.manager('upkeep').returncode, 0)  # the fourth miss, the clock just begun
+        self.assertEqual(missed.read_text().split()[0], '4')
         # a long gap with few runs (a suspended laptop), and a count the hourly version left, are not yet stuck
         for left in (f'1 {first - 86400}', '2'):
             missed.write_text(left + '\n')

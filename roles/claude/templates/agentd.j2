@@ -220,6 +220,20 @@ delegate_clean() {
 	"$DELEGATE" "$@" </dev/null
 }
 
+# The folder a run without --dir starts in, made a repository of its own with one empty commit: delegate snapshots the
+# repository around its folder (and drops GIT_CEILING_DIRECTORIES), which a home kept in git would be
+empty_repo() {
+	local d=$1 tree commit
+	mkdir -p "$d" || return 1
+	if ! git -C "$d" rev-parse -q --verify HEAD >/dev/null 2>&1 || [ ! -d "$d/.git" ]; then
+		git init -q "$d" && tree=$(git -C "$d" hash-object -w -t tree /dev/null) &&
+			commit=$(GIT_AUTHOR_NAME=agentd GIT_AUTHOR_EMAIL=agentd@localhost GIT_COMMITTER_NAME=agentd \
+				GIT_COMMITTER_EMAIL=agentd@localhost git -C "$d" commit-tree -m empty "$tree") &&
+			git -C "$d" update-ref HEAD "$commit" || return 1
+	fi
+	[ "$(git -C "$d" rev-parse --show-toplevel 2>/dev/null)" = "$(abspath "$d")" ]
+}
+
 # A one-off: report only, through delegate, with these flags and no others (--target, --in-place and --write would pick
 # the account or let it write)
 headless_run() {
@@ -251,8 +265,9 @@ headless_run() {
 	else
 		work=$STATE/headless-work
 	fi
-	mkdir -p "$STATE/headless" "$STATE/headless-work" && chmod 700 "$STATE" "$STATE/headless" || die "cannot create $STATE/headless"
-	out=$(cd "$work" && GIT_CEILING_DIRECTORIES=$STATE delegate_clean run --kind "$effort" --prompt-file "$prompt" \
+	mkdir -p "$STATE/headless" && chmod 700 "$STATE" "$STATE/headless" || die "cannot create $STATE/headless"
+	[ -n "$dir" ] || empty_repo "$work" || die "cannot prepare the empty folder $work"
+	out=$(cd "$work" && delegate_clean run --kind "$effort" --prompt-file "$prompt" \
 		${content:+--content "$content"})
 	rc=$?
 	if [ "$rc" != 0 ]; then
@@ -281,7 +296,7 @@ headless_list() {
 			state=gone
 		else
 			delegate_clean status "$run" >/dev/null 2>&1
-			case $? in 0) state=ok ;; 124) state=running ;; *) state=failed ;; esac
+			case $? in 0) state=ok ;; 1) state=failed ;; 124) state=running ;; *) state=unknown ;; esac
 		fi
 		if [ "$age" -ge 86400 ]; then row=$((age / 86400))d
 		elif [ "$age" -ge 3600 ]; then row=$((age / 3600))h
@@ -315,7 +330,7 @@ start() {
 	# runs; a headless one-off with a defined output is not a session and does not belong on a chosen account.
 	case $kind in
 	interactive) ;;
-	headless) die "refused: --kind headless is not a start: a one-off with a defined output is agentd run; start an interactive agent only for work that needs steering, peers or a push" 2 ;;
+	headless) die "refused: --kind headless is not a start: a one-off with a defined output is agentd run (not in your permissions until Daniel allows it: tell him); start an interactive agent only for work that needs steering, peers or a push" 2 ;;
 	'') die "start needs --kind interactive|headless: decide first whether this is a steerable session (interactive) or a one-off with a defined output (headless) (agentd --help)" 2 ;;
 	*) die "--kind must be interactive or headless" 2 ;;
 	esac
@@ -349,7 +364,7 @@ start() {
 	rm -f -- "$err"
 	# a session that started proves the account is signed in: clear what an earlier refusal queued
 	if [ "$rc" = 0 ] && login=$(login_name "$pair") && todo_has "agentd-login-$login"; then
-		"$TODO" done "agentd-login-$login" </dev/null >/dev/null 2>&1
+		"$TODO" 'done' "agentd-login-$login" </dev/null >/dev/null 2>&1
 	fi
 	return "$rc"
 }
@@ -714,20 +729,23 @@ restart_stale_pairs() {
 # Sessions waiting on a sign-in screen (agent-start stalled) go on the owner's todo list, one item an account, cleared once
 # none of that account's sessions shows one. Other stalls are only said. Never fails the run.
 check_stalls() {
-	local out s pair kind detail login id keep=' '
+	local out s pair kind detail login id keep=' ' added=' '
 	out=$("$AGENT_START" stalled) || return 0
 	while IFS=$'\t' read -r s pair kind detail; do
 		[ -n "$s" ] || continue
 		echo "$s stalled: $kind ($detail)"
-		[ "$kind" = login ] || continue
+		case $kind in login | unchecked) ;; *) continue ;; esac
 		login=$(login_name "$pair") || continue
 		id=agentd-stalled-$login
-		case $keep in *" $id "*) continue ;; esac
+		# no answer about the account: keep an item from an earlier run, add none
+		if [ "$kind" = unchecked ]; then keep="$keep$id "; continue; fi
+		case $added in *" $id "*) continue ;; esac
+		added="$added$id "
 		keep="$keep$id "
 		echo "$s: $(queue_login "$id" "$login" "sign the $login account in again: session $s waits on it")"
 	done <<< "$out"
 	for id in $(todo_ids | grep '^agentd-stalled-'); do
-		case $keep in *" $id "*) ;; *) "$TODO" done "$id" </dev/null >/dev/null 2>&1 ;; esac
+		case $keep in *" $id "*) ;; *) "$TODO" 'done' "$id" </dev/null >/dev/null 2>&1 ;; esac
 	done
 	return 0
 }
@@ -763,7 +781,11 @@ upkeep() {
 			die "manager stuck: needs sign-in (its pane shows Claude's first-run, theme or login screen: make relogin, or agent-getty attach claude-agentd)"
 		fi
 		[ "$state" != error ] || exit 1
-		# only a manager listed nowhere counts; one waiting on a question (unknown) is alive, and leaves the count alone
+		# only a manager listed nowhere counts; one waiting on a question (unknown) is alive: it leaves the count alone,
+		# and the 3 hours start again at the next run that misses it
+		if [ "$state" = unknown ] && missed=$(cat "$STATE/missed" 2>/dev/null); then
+			echo "${missed%% *}" > "$STATE/missed"
+		fi
 		if [ "$state" = missing ]; then
 			# the count of runs and the time of the first: "N EPOCH"
 			missed=$(cat "$STATE/missed" 2>/dev/null) || missed=''
