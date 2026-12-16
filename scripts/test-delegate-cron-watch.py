@@ -286,7 +286,7 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.run_watch(NOW, '--close-todos').returncode, 1)
         self.assertEqual(self.saved()['todos'], {'untrusted': 1})
 
-    def test_close_todos_with_no_state_folder_does_nothing(self):
+    def test_close_todos_with_no_state_folder_only_leaves_its_guard(self):
         self.assertEqual(self.run_watch(NOW, '--close-todos').returncode, 0)
         self.assertEqual(self.todo_calls(), [])
         self.assertEqual(sorted(p.name for p in self.state.iterdir()), ['closed', 'lock'])  # the guard for a run in flight

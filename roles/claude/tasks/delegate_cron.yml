@@ -338,7 +338,7 @@
   ansible.builtin.debug:
     msg: >-
       delegate-cron-watch --close-todos exited {{ _cron_watch_close.rc | default('without a result') }} (1: todo-here refused to
-      close an owner step or a run still holds the lock; 3: a crash or a state folder it refuses). The watcher stays installed
+      close an owner step, a run still holds the lock, a stop signal arrived or the marker could not be written; 3: a crash or a state folder it refuses). The watcher stays installed
       to retry on the next apply with delegate_cron off, and lets a step go after 5 tries. {{ _cron_watch_close.stderr | default('') }}
   when: not _cron_on and _cron_watch_close is not skipped and (_cron_watch_close.rc | default(1)) != 0
 
