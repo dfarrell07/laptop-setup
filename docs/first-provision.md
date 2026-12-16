@@ -44,4 +44,5 @@ The owner's console walkthrough. Agents run none of the steps that need a root p
      upstream repos), then `make packages repos` (while gh is logged out, the first run reports failed private clones, then
      continues). The notes repo is opt-in: set `notes_enabled: true` in `config.yml` first, then `make notes`.
    - Work profile with `oc`: `podman login registry.redhat.io` unless vault `registry_tokens` automates it.
-   - Log out and back in for libvirt/kvm group changes; on CSB/hybrid machines run `make container` (it creates none while fapolicyd enforces); re-run `make smoke-test`.
+   - Log out and back in for libvirt/kvm group changes; on CSB/hybrid machines where fapolicyd does not
+     enforce, run `make container` (none is created while it does); re-run `make smoke-test`.
