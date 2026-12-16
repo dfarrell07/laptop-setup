@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
+# AeroSpace's launchd PATH resolves python3 to /usr/bin/python3, the Command Line Tools shim: without them installed every
+# focus change would raise the install dialog. The desktop role's other scripts make the same assumption.
 """Leave macOS native fullscreen for a focused window that is not on screen (AeroSpace focus-follows-mouse guard).
 
 A window in native fullscreen lives on its own macOS Space, but AeroSpace lists it as a floating window covering the
 whole screen. Floating windows are hit-tested first, so with focus-follows-mouse every mouse move over the tiled
 windows focuses that invisible window. AeroSpace's on-focus-changed runs this script (exec-and-forget): when the
-focused window is floating and stays focused and off screen for a second, it leaves native fullscreen.
+focused window is floating and stays focused and off screen for two seconds, it leaves native fullscreen.
 
 Usage: aerospace-ffm-guard --aerospace PATH. Never fails loudly: it runs on every focus change.
 """
@@ -17,7 +19,8 @@ import sys
 import time
 from pathlib import Path
 
-SETTLE_SECONDS = 1.0
+SETTLE_SECONDS = 2.0  # a held trackpad swipe or Mission Control can keep a fullscreen app's Space off screen for a while
+MAX_ROUNDS = 3
 FORMAT = '%{window-id}|%{window-layout}|%{app-name}'
 LOG = Path.home() / 'Library/Logs/aerospace-ffm-guard.log'
 
@@ -54,6 +57,7 @@ def on_screen_ids():
         cf.CFArrayGetValueAtIndex.restype = ctypes.c_void_p
         cf.CFArrayGetValueAtIndex.argtypes = [ctypes.c_void_p, ctypes.c_long]
         cf.CFRelease.argtypes = [ctypes.c_void_p]
+        cf.CFRelease.restype = None
         array = cg.CGWindowListCreate(1, 0)  # kCGWindowListOptionOnScreenOnly, kCGNullWindowID
         if not array:
             return None
@@ -112,7 +116,15 @@ def main(argv, runner=run, on_screen=on_screen_ids, sleep=time.sleep, lock=None)
             handle.close()
             return 0  # another instance is already waiting
         try:
-            guard(args[1], runner, on_screen, sleep, append_log)
+            # Focus events that arrive while this instance holds the lock are dropped, so look again afterwards: a
+            # second off-screen floating window focused meanwhile is checked too (bounded, each window once)
+            checked = set()
+            for _ in range(MAX_ROUNDS):
+                current = focused(args[1], runner)
+                if current is None or current[1] != 'floating' or current[0] in checked:
+                    break
+                checked.add(current[0])
+                guard(args[1], runner, on_screen, sleep, append_log)
         finally:
             handle.close()
     except Exception:  # runs on every focus change: never raise
