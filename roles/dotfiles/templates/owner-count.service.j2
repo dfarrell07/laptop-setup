@@ -2,6 +2,7 @@
 [Unit]
 Description=Refresh the owner step count for the status bar (cached checks, no root, no network login check)
 
+# A run that exits 1 (machine-state failed) marks this unit failed by design; the next timer run retries.
 [Service]
 Type=oneshot
 Environment="PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
