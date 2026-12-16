@@ -437,6 +437,9 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     machines, Tailscale, then desktop_i3status_vpns_extra, plus active NetworkManager VPNs. Add one with
 #     desktop_i3status_vpns_extra: [{name: Mullvad, command: [mullvad, status], connected: '^Connected'}]
 #     (read-only status commands only: tailscale/mullvad/netbird status, wg show [iface], nmcli connection show --active, ...)
+#   desktop_status_vm: true  (roles/desktop/defaults) — "VM N" in the Linux and macOS bars, beside CTR and AI: running libvirt
+#     guests (virsh, read-only: the user session and, when it answers without a prompt, the system one) on Linux, running
+#     podman machines on macOS; no field at zero, without the tool or when it does not answer; false drops the field
 #   desktop_i3status_disks: [/, /tmp]  (roles/desktop/defaults) — status-bar free-space fields (mounted paths only)
 #   desktop_i3status_timezones: []  (roles/desktop/defaults) — extra clocks after local time, as a {label, timezone}
 #     list, e.g. [{label: IN, timezone: Asia/Kolkata}]

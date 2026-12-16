@@ -63,6 +63,9 @@ desktop_i3status_cpu_temp_max: 90
 # green, "Tailscale down", "<name> missing" in yellow when its command is not installed), plus active NetworkManager
 # VPN/WireGuard connections by name
 desktop_i3status_vpn: true
+# "VM N" in the bar, beside CTR and AI: running virtual machines (libvirt guests of the user and system sessions on
+# Linux, podman machines on macOS), checked at most every 30 s. No field at zero or without the tool.
+desktop_status_vm: true
 # A VPN is up when `command` (an argv list, run with a 2 s timeout) prints a line matching the extended regex
 # `connected`. NetBird (IT's VPN, CSB machines only) counts as up while its management connection is: peers or Signal
 # can still be down. Add a VPN in config.yml with desktop_i3status_vpns_extra, e.g.

@@ -39,7 +39,7 @@ plugins={{ ansible_facts['user_dir'] }}/.config/sketchybar/plugins
 
 # Status fields, added right to left so they read in the Linux bar's order, after [Owner] (steps left in
 # make owner-todo): [updates] CPU LOAD RAM disks [BAT]
-# VOL [MIC] [CTR] AI VPNs NET [ETH] [WIFI] time team-clocks. A field in brackets shows only when it has something to
+# VOL [MIC] [CTR] [VM] AI VPNs NET [ETH] [WIFI] time team-clocks. A field in brackets shows only when it has something to
 # say. The │ before each field is the i3bar separator; the first field shown has none (status.sh moves it).
 _status=(
 {% for z in desktop_i3status_timezones | reverse %}
@@ -52,7 +52,7 @@ _status=(
 {% for v in (desktop_i3status_vpns if desktop_i3status_vpn | bool else []) | reverse %}
   vpn.{{ loop.revindex0 }}
 {% endfor %}
-  ai ctr mic vol bat
+  ai vm ctr mic vol bat
 {% for d in _desktop_macos_bar_disks | reverse %}
   disk.{{ loop.revindex0 }}
 {% endfor %}
@@ -66,7 +66,7 @@ done
 "$sketchybar" --set todo icon.drawing=off
 # Optional fields start hidden; status.sh shows them
 "$sketchybar" --set todo drawing=off --set upd drawing=off --set bat drawing=off --set mic drawing=off \
-  --set ctr drawing=off --set eth drawing=off --set wifi drawing=off{% if desktop_i3status_vpn | bool %} --set vpn.nc drawing=off{% endif %}{% for d in _desktop_macos_bar_disks %} --set disk.{{ loop.index0 }} drawing=off{% endfor %}
+  --set ctr drawing=off --set vm drawing=off --set eth drawing=off --set wifi drawing=off{% if desktop_i3status_vpn | bool %} --set vpn.nc drawing=off{% endif %}{% for d in _desktop_macos_bar_disks %} --set disk.{{ loop.index0 }} drawing=off{% endfor %}
 
 
 # Clicks, as on Linux: VOL mutes (scroll: volume), MIC mutes, CPU/LOAD/RAM open Activity Monitor, a disk opens

@@ -4,13 +4,14 @@
 # (893.1G), adds watts to the battery while discharging, and adds fields i3status cannot produce: "Restart to
 # update" (a core package is newer than the boot), "Update failed" (an automatic update job failed), CSB FAIL (IT's last compliance run failed),
 # Owner (first in the bar: steps left for make owner-todo, from its count file), the RAM field's color (memory pressure), MIC (the default microphone: muted, or on in yellow), CTR (running rootless Podman
-# containers), AI (interactive agent sessions), with desktop_i3status_vpn one block per configured VPN (up, down or
+# containers), VM (running libvirt guests, with desktop_status_vm), AI (interactive agent sessions), with desktop_i3status_vpn one block per configured VPN (up, down or
 # missing) plus active NetworkManager VPNs, and NET (download and upload rate of the default-route network card).
 # It also takes the bar's clicks (i3bar click_events): VOL mutes, scrolls the volume and right-click opens pavucontrol;
 # MIC mutes; CPU, LOAD, temperature and RAM open htop; the network and VPN fields open net-menu (Wi-Fi and VPNs)
 # on sway, else nmtui or nm-connection-editor; right-click on a network field opens nm-connection-editor.
 set -u
 show_vpn={{ desktop_i3status_vpn | bool | ternary('1', '0') }}
+show_vm={{ desktop_status_vm | bool | ternary('1', '0') }}
 # VPNs (NetBird on CSB, Tailscale, desktop_i3status_vpns_extra): names, status commands, the regex that means connected
 {% set _vpns = desktop_i3status_vpns if desktop_i3status_vpn | bool else [] %}
 vpn_names=({% for v in _vpns %}{{ v.name | quote }} {% endfor %})
@@ -215,8 +216,34 @@ disk_re='\{"name":"disk_info"[^}]*\}'
 bat_re='\{"name":"battery"[^}]*"full_text":"([^"]*)"[^}]*\}'
 vol_re='\{"name":"volume"[^}]*\}'
 
+# Running libvirt guests, observed only: nothing here may start a daemon (virsh would autostart the per-user virtqemud,
+# and a connect to an idle system socket would socket-activate the root one, and a poll every 30 s keeps them alive).
+# The user session is asked only when its socket already exists, with LIBVIRT_AUTOSTART=0, and the system one only
+# while systemctl says virtqemud or libvirtd is active. Both are asked read-only (-r, the read-only socket, which needs
+# no authentication under libvirt's default polkit policy: a custom policy could make a graphical agent prompt), with
+# stdin from /dev/null, in parallel, each cut off after 2 s: a hang costs about 3 s per 30 s (about 6 s if systemctl
+# itself hangs). A URI that fails or times out counts nothing; a guest in each URI is a separate guest, so the counts add.
+vm_count() {
+  local rt=${XDG_RUNTIME_DIR-}
+  {
+    if [[ -n $rt && ( -S $rt/libvirt/virtqemud-sock || -S $rt/libvirt/libvirt-sock ) ]]; then
+      vm_names qemu:///session &
+    fi
+    if timeout -k 1 2 systemctl is-active --quiet virtqemud.service libvirtd.service </dev/null >/dev/null 2>&1; then
+      vm_names qemu:///system &
+    fi
+  } | grep -c . || true
+}
+vm_names() { # URI: its running guests, one name per line; nothing when virsh fails
+  local out
+  out=$(LIBVIRT_AUTOSTART=0 timeout -k 1 2 virsh -r -c "$1" list --state-running --name </dev/null 2>/dev/null) &&
+    printf '%s\n' "$out" | awk 'NF'
+}
+
 containers=
 containers_at=-100
+vms=
+vms_at=-100
 reboot=
 upd_failed=
 slow_at=-100
@@ -236,6 +263,12 @@ i3status --config "$HOME/.config/i3status/config" </dev/null | {
     if ((SECONDS - containers_at >= 30)) && command -v podman >/dev/null; then
       containers=$(($(podman ps -q 2>/dev/null | wc -l)))  # arithmetic drops BSD wc padding
       containers_at=$SECONDS
+    fi
+    if ((show_vm)) && ((SECONDS - vms_at >= 30)) && command -v virsh >/dev/null; then
+      vms=$(vm_count)
+      vms_at=$SECONDS
+    elif ((show_vm)); then
+      vms=  # virsh is gone: no stale count
     fi
     if ((SECONDS - slow_at >= 60)); then
       reboot=
@@ -298,10 +331,11 @@ i3status --config "$HOME/.config/i3status/config" </dev/null | {
       fi
     fi
 
-    # CTR, AI, VPN and NET go before the first network field (Ethernet, then Wi-Fi), else before the clocks, else at
-    # the end
+    # CTR, VM, AI, VPN and NET go before the first network field (Ethernet, then Wi-Fi), else before the clocks, else at
+    # the end. VM only with a running guest
     tail_fields=
     [[ -n $containers ]] && tail_fields+="$(field containers "CTR $containers"),"
+    ((${vms:-0} > 0)) && tail_fields+="$(field vms "VM $vms"),"
     tail_fields+="$(field agents "AI $(agent_sessions)"),"
     if ((show_vpn)); then vpn_fields; tail_fields+=$vpn_cache; fi
     net_update
