@@ -64,6 +64,7 @@ What the script does to keep that case tight:
 | `delegate_cron_enabled` | `false` | install the command and the timer (off: the chunk removes them; the catalog folder stays) |
 | `delegate_cron_dir` | `~/.config/laptop-setup/delegate-cron` | the catalog folder: `catalog.yml`, `catalog.yml.sig`, `prompts/` |
 | `agent_swarm_allowed_signers` | `[]` | the touch keys whose signature a catalog needs (shared with agent-swarm) |
+| `agent_artifacts_drive_account` | `owner` | the drive-sync account that backs up personal-content artifacts ([agent-artifacts.md](agent-artifacts.md)) |
 
 It is its own rollout chunk (`make apply CHUNK=delegate_cron NOKEY=1 NOSUDO=1`, `make verify CHUNK=delegate_cron`), apart from
 `agents`. Turning it on also stops the macOS lapse burner, but only once `delegate-cron verify` exits 0 (the catalog is signed and current),
