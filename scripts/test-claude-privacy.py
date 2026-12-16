@@ -148,10 +148,12 @@ class ClaudePrivacyTests(unittest.TestCase):
                 # The personal2 home is denied even when it is not an instance (a work machine that kept it).
                 self.assertIn('Read(~/.claude-per2/**)', rendered['permissions']['deny'])
                 self.assertIn('Edit(~/.claude-per2/**)', rendered['permissions']['deny'])
-                # macOS protected folders: reading one makes tccd show a Files and Folders pop-up.
+                # macOS protected folders: agents search them (the agent hosts hold Full Disk Access), and the old
+                # denies are retired from existing settings.
                 for folder in ('Desktop', 'Documents', 'Downloads', 'Music', 'Pictures', 'Movies'):
                     for tool in ('Read', 'Edit'):
-                        self.assertIn(f'{tool}(~/{folder}/**)', rendered['permissions']['deny'])
+                        self.assertNotIn(f'{tool}(~/{folder}/**)', rendered['permissions']['deny'])
+                        self.assertIn(f'{tool}(~/{folder}/**)', defaults['claude_retired_deny'])
                 self.assertIs(sandbox['enableWeakerNestedSandbox'], expected, (in_container, tier))
                 self.assertEqual({k: v for k, v in sandbox.items() if k != 'enableWeakerNestedSandbox'},
                                  {'enabled': False, 'allowUnsandboxedCommands': False, 'failIfUnavailable': True})
