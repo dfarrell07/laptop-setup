@@ -64,8 +64,21 @@ The run starts in an empty folder. Its tools read the system (`/usr`, `/etc`, `/
 and, for a prefetch task, that item's snapshot: not the home, `/tmp`, `/run`, mounts or credential paths. The one folder of
 ours it writes is its own run folder under `staging/`; when the artifacts folders cannot be set up, the run gets neither. Its
 shell has no network and no `gh`. A task with `web: true` keeps the web tools, so it can send out what it reads. `agy`
-accounts are never picked, and macOS runs no confined `codex`. A task whose prompt names files elsewhere finds them missing:
-put what a run needs into its artifacts or a prefetch.
+accounts are never picked, and macOS runs no confined `codex`.
+
+A run that works on a local repository gets a copy of it, declared in the signed catalog:
+
+```yaml
+settings:
+  checkouts:
+    laptop-setup: ~/laptop-setup     # NAME: the checkout on this machine
+```
+
+Before a run the script copies each checkout's `origin/main`, and nothing else of the folder (no local config, no untracked or
+ignored file, no unpushed branch), into `state/checkouts/`, lets the run read it and names it at the top of the prompt as
+`CHECKOUT laptop-setup: PATH`. A prompt says "the `CHECKOUT laptop-setup:` line" and never a path in the home: `validate`
+refuses a catalog whose prompt names one, or a checkout that is not declared. A checkout without `origin/main` fails the
+start, which is tried again. The copy is as current as the checkout's last fetch.
 
 This needs a delegate that has `--confine` (`delegate-cron check` says); an older one refuses every run, which counts as a
 failure and is tried again, never run unconfined.
@@ -182,7 +195,7 @@ elastic_sha256:                   # one entry per prompts/<folder>/*.txt
 - **`content` is required.** `open` is public work; `internal` is non-public work data, which delegate sends only to work accounts.
   `personal` is personal or health data, which delegate never sends to a work account. Elastic runs carry
   `settings.elastic.content` (default `open`). Choose it for everything the run can see: the prompt and any folder you open to
-  it (`--allow-read` or `--allow-write`: here its kept artifacts, prefetch snapshot and run folder). The strictest class present
+  it (`--allow-read` or `--allow-write`: here its checkouts, kept artifacts, prefetch snapshot and run folder). The strictest class present
   wins; `personal` mixed with `internal` stays local, so no task mixes them.
 - **Web is off unless a task says `web: true`.** `--web off` is delegate's: no web search or fetch, no shell network, no `gh`;
   an account whose tool cannot do that (agy) is not used. Filler runs are always web off. It does not limit which files a run

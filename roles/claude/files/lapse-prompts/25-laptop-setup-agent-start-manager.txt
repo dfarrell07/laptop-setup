@@ -5,10 +5,10 @@ Target: the personal agent launchers of laptop-setup (agent-start, agentd, agent
 Budget: about 12 minutes. A thorough run takes 6 to 12 of them: read whole files, not excerpts, and follow each claim to the code that backs it before you report it. It may be cut after as little as 6 minutes, and a cut run returns nothing: finish by 12.
 
 Method:
-1. Find the checkout: `git -C ~/src/dfarrell07/laptop-setup rev-parse --show-toplevel` (or look for laptop-setup under ~/src). If there is none, say so and stop. No network is needed and none is allowed.
+1. Find the checkout: the path on the `CHECKOUT laptop-setup:` line at the top of this prompt; if there is no such line, the laptop-setup checkout below the `src` folder of your home directory. If there is none, say so and stop. No network is needed and none is allowed.
 2. Work on a snapshot so the checkout stays untouched: `mkdir -p "$TMPDIR/snap" && git -C <checkout> archive origin/main | tar -x -C "$TMPDIR/snap"` (HEAD if origin/main is missing). Read and run only from the snapshot; scratch files go only under $TMPDIR.
 3. Read roles/claude/templates/agent-start.j2, agentd.j2, agent-getty.j2, the agent-start-reap, agentd-upkeep and agent-getty plist and systemd templates, the matching tasks files, and docs/agent-start.md, agentd.md, agent-getty.md. Read test-agent-start.py, test-agentd.py, test-agent-getty.py.
 4. Check: argument parsing and quoting of every flag; session naming and tmux handling when a name exists, is empty or has odd characters; reap rules that could kill a live session; launchd versus systemd behaviour parity; modes and locations of state; what happens when a dependency (tmux, claude, a profile directory) is missing. Run the three suites.
 Report: findings ordered by severity, each with file:line in the snapshot, what is wrong or untrue, and how you verified it (the lines read, or the command run and its output). Drop any finding that has no file:line evidence. Close with one line on what you covered and what you skipped.
 
-Read only: change nothing in ~/src or anywhere outside $TMPDIR. No network, no sudo, no hardware key, no installs, no `make apply`, no paid model calls.
+Read only: change nothing outside $TMPDIR. No network, no sudo, no hardware key, no installs, no `make apply`, no paid model calls.

@@ -1719,6 +1719,86 @@ class HarvestTests(Base):
             self.assertNotIn('secret', out)
 
 
+# ---- checkouts -----------------------------------------------------------------------------------------------------------
+
+class CheckoutTests(Base):
+    SETTINGS = {'max_runs': 2, 'checkouts': {'repo': '~/repo'}}
+    PROMPT = 'Review the checkout on the `CHECKOUT repo:` line.\n'
+
+    def git(self, *args):
+        env = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1', GIT_AUTHOR_NAME='a',
+                   GIT_AUTHOR_EMAIL='a@example.invalid', GIT_COMMITTER_NAME='a', GIT_COMMITTER_EMAIL='a@example.invalid')
+        return subprocess.run(['git', '-C', str(self.src)] + list(args), env=env, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def commit(self, name):
+        (self.src / name).write_text(name)
+        self.git('add', name)
+        self.git('commit', '-qm', name)
+
+    def setUp(self):
+        super().setUp()
+        self.src = self.env.home / 'repo'
+        self.src.mkdir()
+        self.git('init', '-q', '-b', 'work')
+        self.commit('pushed')
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.commit('unpushed')
+        (self.src / 'config.yml').write_text('private')  # untracked
+
+    def start(self, tasks=None, settings=None):
+        self.env.write_catalog(tasks or [task(text=self.PROMPT)], settings=settings or self.SETTINGS)
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(6, 30))
+
+    def copy_of(self, argv):
+        prompt = Path(argv[argv.index('--prompt-file') + 1]).read_text()
+        first = prompt.splitlines()[0]
+        self.assertTrue(first.startswith('CHECKOUT repo: '), first)
+        path = Path(first.split()[2])
+        self.assertIn(str(path), [argv[i + 1] for i, a in enumerate(argv) if a == '--allow-read'])
+        return path
+
+    def test_a_run_reads_a_copy_of_origin_main_and_nothing_else_of_the_folder(self):
+        self.start()
+        copy = self.copy_of(self.env.runs()[0]['argv'])
+        self.assertEqual(sorted(p.name for p in copy.iterdir()), ['.git', 'pushed'])
+        self.src, src = copy, self.src
+        self.assertEqual(self.git('log', 'origin/main', '--format=%s'), 'pushed')
+        self.assertNotIn('unpushed', self.git('log', '--all', '--format=%s'))
+        self.src = src
+
+    def test_a_missing_checkout_fails_the_start_and_is_tried_again(self):
+        self.start(settings={'max_runs': 2, 'checkouts': {'repo': '~/absent'}})
+        self.assertEqual(self.env.runs(), [])
+        self.assertIn('checkout repo: not a git checkout', self.env.log())
+        self.assertFalse(self.env.state()['tasks']['t1'].get('stopped'))
+        self.assertEqual(self.env.state()['tasks']['t1']['fails'], 1)
+
+    def test_a_copy_no_run_used_for_a_week_is_removed(self):
+        self.start()
+        copy = self.copy_of(self.env.runs()[0]['argv'])
+        old = self.at(6, 30) - 8 * 86400
+        os.utime(copy, (old, old))
+        self.env.finish(0)
+        self.env.tick(self.at(6, 31))
+        self.assertFalse(copy.exists())
+
+    def test_validate_refuses_a_path_in_the_home_and_an_undeclared_checkout(self):
+        for text, want in (('Find the checkout: `~/repo`.\n', 'the prompt names ~/repo'),
+                           ('Read $HOME/repo.\n', 'the prompt names $HOME/repo'),
+                           ('Read /home/someone/repo.\n', 'cannot see the home'),
+                           ('See the `CHECKOUT other:` line.\n', 'does not declare')):
+            self.env.write_catalog([task(text=text)], settings=self.SETTINGS, sign=False)
+            code, out, err = self.env.cli('validate')
+            self.assertEqual(code, 1, text)
+            self.assertIn(want, out + err)
+        self.env.write_catalog([task(text=self.PROMPT)], settings=self.SETTINGS, sign=False)
+        self.assertEqual(self.env.cli('validate')[0], 0)
+        self.env.write_catalog(settings={'max_runs': 2, 'checkouts': {'repo': '~/a/../b'}}, sign=False)
+        self.assertEqual(self.env.cli('validate')[0], 1)
+
+
 # ---- elastic -------------------------------------------------------------------------------------------------------------
 
 class ElasticTests(Base):

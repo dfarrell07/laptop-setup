@@ -5,10 +5,10 @@ Target: macOS-only code paths in laptop-setup (is_macos tasks, launchd templates
 Budget: about 12 minutes. A thorough run takes 6 to 12 of them: read whole files, not excerpts, and follow each claim to the code that backs it before you report it. It may be cut after as little as 6 minutes, and a cut run returns nothing: finish by 12.
 
 Method:
-1. Find the checkout: `git -C ~/src/dfarrell07/laptop-setup rev-parse --show-toplevel` (or look for laptop-setup under ~/src). If there is none, say so and stop. No network is needed and none is allowed.
+1. Find the checkout: the path on the `CHECKOUT laptop-setup:` line at the top of this prompt; if there is no such line, the laptop-setup checkout below the `src` folder of your home directory. If there is none, say so and stop. No network is needed and none is allowed.
 2. Work on a snapshot so the checkout stays untouched: `mkdir -p "$TMPDIR/snap" && git -C <checkout> archive origin/main | tar -x -C "$TMPDIR/snap"` (HEAD if origin/main is missing). Read and run only from the snapshot; scratch files go only under $TMPDIR.
 3. Grep for `is_macos`, `launchd`, `.plist.j2`, `brew` and read every hit in context, including common/tasks/launchd-agent.yml.
 4. Check: each plist renders valid XML for every default (escaping), uses absolute paths, sets a PATH that includes the tools it calls, and has a systemd twin on Linux with the same schedule and command; load and unload tasks run on change; cleanup tasks remove jobs when a toggle turns off; commands used exist on macOS (no GNU-only flags).
 Report: findings ordered by severity, each with file:line in the snapshot, what is wrong or untrue, and how you verified it (the lines read, or the command run and its output). Drop any finding that has no file:line evidence. Close with one line on what you covered and what you skipped.
 
-Read only: change nothing in ~/src or anywhere outside $TMPDIR. No network, no sudo, no hardware key, no installs, no `make apply`, no paid model calls.
+Read only: change nothing outside $TMPDIR. No network, no sudo, no hardware key, no installs, no `make apply`, no paid model calls.
