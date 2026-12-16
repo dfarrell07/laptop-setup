@@ -197,10 +197,13 @@ def swarm_state():
     signature, errors = data.get('signature'), data.get('errors')
     if signature is None:
         return 'unknown'
-    # A `spec: ` line is about the draft in the spec folder, not about the applied snapshot.
+    # agent-swarm's own verdict; an installed one from before it is judged by signature and errors, where a `spec: ` line
+    # is about the draft in the spec folder, not about the applied snapshot.
+    if data.get('verified') is True:
+        return 'ok'
     if isinstance(errors, list):
         errors = [line for line in errors if not str(line).startswith('spec: ')]
-    if signature == 'ok' and not errors:
+    if signature == 'ok' and not errors and 'verified' not in data:
         return 'ok'
     return 'none' if signature == 'none' and not data.get('applied') and not errors else 'bad'
 

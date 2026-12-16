@@ -332,6 +332,14 @@ class Fleet(BoardCase):
         out = self.board(self.m1, 'show').stdout
         self.assertIn('swarm snapshot bad; catalog untrusted, NOT ticking, paused; no ensure run', out)
 
+    def test_the_swarms_own_verdict_decides_and_its_agent_list_stays_here(self):
+        module = load('machine-board')
+        for data, state in (({'signature': 'ok', 'verified': True, 'errors': ['spec: x'], 'agents': [self.PRIVATE]}, 'ok'),
+                            ({'signature': 'ok', 'verified': False, 'errors': []}, 'bad'),
+                            ({'signature': 'none', 'verified': False, 'applied': None, 'errors': []}, 'none')):
+            module.tool_status = lambda name, data=data: data
+            self.assertEqual(module.swarm_state(), state, data)
+
     def test_a_draft_spec_does_not_spoil_the_applied_snapshot(self):
         self.fake('agent-swarm', {'signature': 'ok', 'applied': 'a' * 64, 'errors': ['spec: ' + self.PRIVATE]})
         self.fake('delegate-cron', {'trust': 'ok', 'last_tick': int(time.time()) + 7200,
