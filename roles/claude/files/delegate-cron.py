@@ -1249,7 +1249,7 @@ class Ctx(object):
         except OSError:
             try:
                 sys.stderr.write('delegate-cron: cannot write the log: ' + line)
-            except (OSError, ValueError):  # stderr is gone too: the line is lost, the tick is not
+            except Exception:  # stderr is gone too (closed, broken, or None): the line is lost, the tick is not
                 pass
 
     def log_once(self, reason, message):
