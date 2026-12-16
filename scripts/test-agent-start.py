@@ -4173,7 +4173,7 @@ class AgentStartResume(AgentStartBase):
         _, sid = self.kept()
         self.assertEqual(self.start('revive', S).stdout, f'running: {S}\n')
         self.finish()
-        result = self.start('reap', '--ended-only', AGENT_START_RESULT_IDLE='0')
+        result = self.start('reap', '--ended-only', AGENT_START_KEEP_IDLE='0')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f'parked {S}', result.stdout)
         self.assertEqual(self.sessions(), [])
@@ -4189,10 +4189,17 @@ class AgentStartResume(AgentStartBase):
     def test_stop_if_detached_releases_a_parked_session(self):
         self.kept()
         self.finish()
-        self.assertIn(f'parked {S}', self.start('reap', '--ended-only', AGENT_START_RESULT_IDLE='0').stdout)
+        self.assertIn(f'parked {S}', self.start('reap', '--ended-only', AGENT_START_KEEP_IDLE='0').stdout)
         result = self.start('stop', '--if-detached', S)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse((self.state() / S).exists())
+
+    def test_reap_leaves_a_kept_session_that_was_in_use_today(self):
+        self.kept()
+        self.finish()
+        result = self.start('reap', '--ended-only', AGENT_START_RESULT_IDLE='0')
+        self.assertNotIn('parked', result.stdout)
+        self.assertFalse((self.state() / S / 'parked').exists())
 
     def test_revive_by_name_refuses_a_session_without_keep(self):
         self.started()

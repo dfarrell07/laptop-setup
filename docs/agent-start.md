@@ -177,7 +177,7 @@ A `--keep` session is skipped too.
 
 `run --keep` (claude pairs, not with `--via swarm`) is for a session the owner comes back to, such as a developer's
 draft fix. It need not keep running. The first message tells it to stay after writing its result; `reap` never removes
-it, and `list` marks its pair `+keep`. Once it has a result, has idled 10 minutes and no terminal is attached, `reap`
+it, and `list` marks its pair `+keep`. Once it has a result, has idled 12 hours and no terminal is attached, `reap`
 (the daily one too) parks it: the process ends, the record and worktree stay. Only `stop S` releases it.
 
 The launch names the conversation itself (`--session-id`) in `conversation` in the session's state directory, and
