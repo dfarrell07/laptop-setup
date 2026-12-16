@@ -619,13 +619,28 @@ class AgentHandoffTests(unittest.TestCase):
         os.utime(claim, (past, past))
         self.assertEqual(self.restart_stop(session, 150_000)['decision'], 'block')
         self.assertFalse(claim.exists())
-        self.assertEqual(list((self.home / '.local/state/agent-handoff').glob('restart-*.json')), [])
+        (state,) = (self.home / '.local/state/agent-handoff').glob('restart-*.json')
+        self.assertFalse(json.loads(state.read_text()).get('done'))  # a fresh ask, not stuck on done
+
+    def test_restart_after_a_given_up_claim_without_any_hold_the_next_stop_asks_again(self):
+        session, path = self.standing_session(text='Goal: x\n')  # no Standing line: nothing sends it back to work
+        self.restart_stop(session, 150_000)
+        later = path.stat().st_mtime + 5
+        path.write_text('Goal: x\nDone: y\n')
+        os.utime(path, (later, later))
+        self.restart_stop(session, 150_000)
+        (marker,) = self.markers()
+        marker.unlink()  # claimed and deleted again: the executor gave up
+        asked = self.restart_stop(session, 150_000)
+        self.assertEqual(asked['decision'], 'block')
+        self.assertIn('tokens of context', asked['reason'])
 
     def test_restart_an_executor_that_gives_up_leaves_a_session_that_can_restart_later(self):
         session, marker = self.issued_marker()
         marker.unlink()  # claimed and deleted again: the executor gave up
         self.assertEqual(self.restart_stop(session, 150_000)['decision'], 'block')  # back to work
-        self.assertEqual(list((self.home / '.local/state/agent-handoff').glob('restart-*.json')), [])  # not stuck on done
+        (state,) = (self.home / '.local/state/agent-handoff').glob('restart-*.json')
+        self.assertFalse(json.loads(state.read_text()).get('done'))  # not stuck on done
 
     def test_restart_asks_only_when_the_payload_can_show_the_session_is_idle(self):
         session, _ = self.standing_session(text='Goal: x\n')
