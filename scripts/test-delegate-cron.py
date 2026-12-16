@@ -2423,6 +2423,15 @@ class TrustTests(Base):
         self.env.tick(self.at(6, 1))
         self.assertEqual(len(list(state.parent.glob('state.json.bad-*'))), 1)
 
+    def test_a_fifo_as_the_state_hangs_no_command(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        state = self.env.root / 'state' / 'state.json'
+        state.unlink()
+        os.mkfifo(state)
+        self.assertIn('unreadable', json.loads(self.env.cli('status', '--json')[1])['state_error'])
+        self.assertEqual(self.env.cli('verify')[0], 0)
+
     def test_status_makes_no_folder(self):
         self.env.write_catalog()
         self.assertEqual(self.env.cli('status')[0], 0)
