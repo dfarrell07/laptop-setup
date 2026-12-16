@@ -41,6 +41,8 @@ LOG=$STATE/agent-start.log
 MAX_PROMPT=100000 # bytes: the prompt becomes one argument, and Linux caps one argument at 128 KiB
 SETTLE=${AGENT_START_SETTLE:-20} # tenths of a second run waits for a harness that exits at once
 RESULT_IDLE=${AGENT_START_RESULT_IDLE:-600} # seconds reap waits after a session wrote its result
+# seconds a finished --keep session idles before reap parks it: long, the owner may be in it over Remote Control
+KEEP_IDLE=${AGENT_START_KEEP_IDLE:-43200}
 # stalled: how long a screen must be unchanged before a login or limit phrase on it counts, and before a session its
 # harness calls busy counts as hung
 STALL_SCREEN=${AGENT_START_STALL_SCREEN:-300}
@@ -191,7 +193,7 @@ stalled  the running sessions that look stuck, one tab-separated line each: sess
 reap     stop sessions that ended, wrote a result and then idled 10 minutes, or idled longer than --older-than
          (s, m, h or d); --ended-only: only those that ended or whose pane is dead; --dry-run: print which it would
          stop and why ("would reap S (...)"), stop nothing. Worktrees whose session is gone are removed or kept too.
-         Sessions started with --via swarm are never reaped, nor --keep ones: a finished, idle --keep one is parked
+         Sessions started with --via swarm are never reaped, nor --keep ones: a finished --keep one idle for 12 hours is parked
 revive   [S] resume parked or ended --keep session S. Without S (the login job): each --keep session with no result
          that was cut off (a reboot or logout)
 Exit codes: 0 done, 1 refused or failed, 2 bad usage or a guardrail, 3 the harness is logged out or out of quota,
@@ -1612,7 +1614,7 @@ resume_session() {
 		# a kept session whose new conversation never started goes back to the earlier one
 		(relaunch_check "$sdir" "$s" /dev/null) || {
 			local erc=$?
-			[ "$erc" != 1 ] || [ ! -f "$sdir/conversation.prev" ] || mv "$sdir/conversation.prev" "$sdir/conversation"
+			[ ! -f "$sdir/conversation.prev" ] || mv "$sdir/conversation.prev" "$sdir/conversation"
 			exit "$erc"
 		}
 		# the new harness's pid, by which the caller knows its replacement
@@ -2137,19 +2139,25 @@ revive() {
 
 # Park a finished kept session: its result is written, it has idled and no terminal is attached. Only the tmux session
 # ends; the record stays for revive.
-park() {
-	local s=$1 act now dry=$2
-	alive "$s" && [ -f "$RESULTS/$s.md" ] || return 1
-	[ -z "$(t list-clients -t "=$s" 2>/dev/null)" ] || return 1
+parkable() {
+	local act now
+	alive "$1" && [ -f "$RESULTS/$1.md" ] || return 1
+	[ -z "$(t list-clients -t "=$1" 2>/dev/null)" ] || return 1
 	now=$(date +%s)
-	act=$(screen_at "$s") || return 1
-	[ $((now - act)) -ge "$RESULT_IDLE" ] || return 1
+	act=$(screen_at "$1") || return 1
+	[ $((now - act)) -ge "$KEEP_IDLE" ]
+}
+park() {
+	local s=$1 dry=$2
+	parkable "$s" || return 1
 	if [ -n "$dry" ]; then echo "would park $s"; return 0; fi
 	lock
-	: > "$STATE/$s/parked"
-	t kill-session -t "=$s" 2>/dev/null
-	echo "parked $s"
-	log "park $s"
+	# someone may have attached or typed while the lock was awaited
+	if parkable "$s" && t kill-session -t "=$s" 2>/dev/null; then
+		: > "$STATE/$s/parked"
+		echo "parked $s"
+		log "park $s"
+	fi
 	unlock
 	lock_yield
 }

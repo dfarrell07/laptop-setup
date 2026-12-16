@@ -164,7 +164,8 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   `PATH`, links resolved, is another file than the one the daemon started with, so an idle pair picks up an update too; a
   pair with a session is left for a later hour. `agent-start-reap.timer` runs `agent-start reap
   --ended-only` at 05:00 (macOS: `com.<user>.claude-agent-reap`): only sessions whose harness ended or whose pane is
-  dead, never a finished one that may be waiting for the owner to confirm a push, and never a `--keep` session. At
+  dead, never a finished one that may be waiting for the owner to confirm a push. A finished `--keep` session idle for
+  12 hours is only parked: its conversation stays, to resume on demand. At
   login `agent-start-revive.service` (macOS: `com.<user>.claude-agent-revive`) runs `agent-start revive`
   ([agent-start](agent-start.md)).
 - **Stalled sessions:** `agentd list` ends the row of a session that looks stuck with `stalled: KIND (detail)`

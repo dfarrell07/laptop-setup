@@ -178,12 +178,32 @@
         enabled: true
         state: started
         daemon_reload: "{{ _manager_unit_files is changed }}"
-      loop: [agentd-upkeep.timer, agent-start-reap.timer, agentd-restart.timer, agent-start-revive.service]
+      loop: [agentd-upkeep.timer, agent-start-reap.timer, agentd-restart.timer]
       register: _manager_timers
       ignore_errors: true  # no user manager (an SSH run without linger): the next run with one enables them
       when:
         - _manager_on
         - not (ansible_check_mode and _manager_unit_files is changed)
+
+    # enabled, not started: it runs at login, and starting it here would resume sessions on every apply
+    - name: Enable the login revive of kept agent sessions (Linux)
+      ansible.builtin.systemd:
+        name: agent-start-revive.service
+        scope: user
+        enabled: true
+        daemon_reload: "{{ _manager_unit_files is changed }}"
+      register: _manager_revive
+      ignore_errors: true  # as the timers above
+      when:
+        - _manager_on
+        - not (ansible_check_mode and _manager_unit_files is changed)
+
+    - name: Warn if the login revive could not be enabled (Linux)
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: agent-start-revive.service: {{ _manager_revive.msg | default('no user manager') }}. Run:
+          systemctl --user daemon-reload && systemctl --user enable agent-start-revive.service
+      when: _manager_revive is failed
 
     - name: Warn if a machine manager upkeep timer could not be enabled (Linux)
       ansible.builtin.debug:
