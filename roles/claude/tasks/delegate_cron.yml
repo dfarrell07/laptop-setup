@@ -312,6 +312,14 @@
         _launchd_enabled: false
       when: not _cron_on
 
+# Off: the watcher's open todo-here steps are closed before the watcher goes, so a step about a feature the owner turned off
+# does not stay on the list for ever (the timers are already stopped above; todo-here may be absent: nothing to close then)
+- name: Close the delegate-cron watcher's owner todos when it is off
+  ansible.builtin.command: "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-cron-watch --close-todos"
+  failed_when: false
+  changed_when: false
+  when: not _cron_on and not ansible_check_mode
+
 # Off: the command and its code go; the owner's catalog folder (delegate_cron_dir) and its state, log and results stay
 # (docs/rollout-recovery.md)
 - name: Remove delegate-cron when it is off

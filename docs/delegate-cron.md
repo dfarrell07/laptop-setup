@@ -300,12 +300,15 @@ reads as all well. A task that fell due while the machine was off runs once when
 looked at the task with the machine awake and a fresh tick (looks more than 25 minutes apart add nothing), so sleep does not make a task starved
 (a short suspend can still add up to 25 minutes), and a newer fire
 replacing the pending one hides nothing. A task whose fetched queue keeps starting items is making progress, so each new `started`
-outcome resets its clock. A catalog `pause` shows as `paused` on purpose. A problem that comes and goes on alternate looks is not
+outcome (or, when the scheduler's status has one, each new `last_started_at`) resets its clock.
+A catalog `pause` shows as `paused` on purpose. A problem that comes and goes on alternate looks is not
 shown (the second look in a row must see it too). If the watcher itself crashes (exit 3) the unit shows as failed and nothing else
 reports it: check `systemctl --user status delegate-cron-watch` (macOS: `~/Library/Logs/delegate-cron-watch.log`) when
 `delegate-cron check` is quiet. An owner step that `todo-here` refused (it is deployed elsewhere, and may be missing) is tried again on each
-run; a step that cannot be closed is let go after 5 runs. The watcher refuses to run as root and keeps its state folder at mode
-0700.
+run, with closing steps that are no longer needed done first so a full list cannot block its own cleanup; a step that cannot be
+closed is let go after 5 runs. Long task ids give a shortened step id with a hash (todo-here ids are at most 48 characters).
+Turning the chunk off closes the watcher's open steps first (`delegate-cron-watch --close-todos`). The macOS stderr log is cut to
+its newest half whenever it passes 200 kB. The watcher refuses to run as root and keeps its state folder at mode 0700.
 
 ## Failure modes
 
