@@ -7,7 +7,9 @@
   agent-handoff show          print it
   agent-handoff session-start Claude Code SessionStart hook: show saved laptop-setup machine state in every source;
                               after a compaction or /clear, also put this checkout's handoff into the new context
-                              (stdin: the hook's JSON; prints nothing when there is none)
+                              (stdin: the hook's JSON; prints nothing when there is none). A named session is also
+                              given a HANDOFF_ACK:<rev>:<nonce> line to repeat, and so is the replacement an executor
+                              starts for a restart-ready marker (docs/agent-config.md § "Restart before compaction")
   agent-handoff done          mark the task finished, after the handoff is saved: <handoff>.done records when
   agent-handoff pre-compact   Claude Code PreCompact hook: instructions for the compaction summary (its stdout)
   agent-handoff stop          Claude Code Stop hook: once a task is marked done in a large context, tell the person
@@ -153,7 +155,7 @@ def session_start(hook):
         return
     cwd = hook.get("cwd") or os.getcwd()
     p = path_for(cwd, session, owner)
-    if source == "startup":
+    if source == "startup" and not (p.is_file() and not finished(p) and restart_claimed(p)):
         if p.is_file() and not finished(p):
             print(f"An earlier session named {owner[0]!r} left a handoff: {p} (read it before continuing its work).")
         return
@@ -173,6 +175,91 @@ def session_start(hook):
     print(f"Handoff for {scope} ({p}), written by the agent before the context was reset; continue from it "
           f"and keep it current:\n\n{text[:LIMIT]}" + (f"\n\n[cut at {LIMIT} of {len(text)} characters: read the file for the rest, "
                                     "then trim it to a page]" if cut else ""))
+    token = owner and ack_expect(session, p)
+    if token:
+        print(f"\nSo it is known that this handoff reached you, put this line in your next reply: {token}")
+
+
+def ack_path(session):
+    return DIR / f"ack-{hashlib.sha256(session.encode()).hexdigest()}.json"
+
+
+def ack_expect(session, p):
+    """Record which line the next reply of this session has to carry for the handoff p just shown to it, and return the
+    line; None where no Stop hook could check it."""
+    if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
+        return None
+    if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk"):
+        return None
+    try:
+        token = f"HANDOFF_ACK:{hashlib.sha256(p.read_bytes()).hexdigest()[:8]}:{os.urandom(4).hex()}"
+        ack_path(session).write_text(json.dumps({"token": token, "handoff": str(p), "state": "waiting"}))
+    except OSError:
+        return None
+    return token
+
+
+def said(hook, token):
+    """Whether a reply of this session holds token. Only its own replies count: the hook's text holds it too."""
+    if token in str(hook.get("last_assistant_message") or ""):
+        return True
+    try:
+        with open(hook["transcript_path"], "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - TAIL))
+            lines = f.read().decode("utf-8", errors="replace").splitlines()
+    except (OSError, KeyError, TypeError):
+        return False
+    for line in lines:
+        if token not in line:
+            continue
+        try:
+            d = json.loads(line)
+            if d["type"] == "assistant" and not d.get("isSidechain") and any(
+                    token in x.get("text", "") for x in d["message"]["content"] if x.get("type") == "text"):
+                return True
+        except (ValueError, KeyError, TypeError, AttributeError):
+            pass
+    return False
+
+
+def ack_hold(hook):
+    """A turn that ends without the line asked for when the handoff was shown is sent back once; what came of it stays
+    in the ack file (state ok or missed). Returns the hook output to print, or None."""
+    session = hook.get("session_id")
+    if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
+        return None
+    path = ack_path(session)
+    try:
+        ack = json.loads(path.read_text())
+        state, token, handoff = ack["state"], ack["token"], ack["handoff"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if state not in ("waiting", "reminded"):
+        return None
+    out = None
+    if said(hook, token):
+        ack["state"] = "ok"
+    elif state == "waiting" and not hook.get("stop_hook_active"):
+        ack["state"] = "reminded"
+        out = {"decision": "block", "reason": f"Your reply did not carry {token}. Read your handoff at {handoff} if its "
+                                              "text is not in your context, then reply with that line and go on."}
+    else:
+        ack["state"] = "missed"
+        out = {"systemMessage": f"The session never confirmed its handoff ({handoff}): check that it is following it."}
+    path.write_text(json.dumps(ack))
+    return out
+
+
+def restart_claimed(p):
+    """Whether an executor is restarting the session that saved the handoff p: a startup then is its replacement."""
+    for claim in MARKERS.glob("*.claimed"):
+        try:
+            if time.time() - claim.stat().st_mtime < CLAIM_LIVES and json.loads(claim.read_text())["handoff"] == str(p):
+                return True
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return False
 
 
 def checkout_root(cwd):
@@ -735,6 +822,10 @@ def restart_monitor(hook, p):
 
 def stop(hook):
     p = hook_path(hook)
+    out = ack_hold(hook)
+    if out:
+        print(json.dumps(out))
+        return
     out = restart_monitor(hook, p)
     if out:
         print(json.dumps(out))

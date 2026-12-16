@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -515,6 +516,59 @@ class AgentHandoffTests(unittest.TestCase):
 
     def markers(self):
         return sorted((self.home / '.local/state/agent-handoff/restart-ready').glob('*.json'))
+
+    def shown(self, session, source='compact'):
+        """The HANDOFF_ACK line the session-start hook asks for, or None."""
+        found = re.search(r'HANDOFF_ACK:[0-9a-f]{8}:[0-9a-f]{8}', self.start(source, session))
+        return found and found.group(0)
+
+    def test_a_shown_handoff_is_confirmed_or_asked_for_once_more(self):
+        session, path = self.standing_session(text='Goal: x\n')
+        token = self.shown(session)
+        held = self.stop_standing(session)
+        self.assertEqual(held['decision'], 'block')
+        self.assertIn(token, held['reason'])
+        self.assertIn(str(path), held['reason'])
+        self.assertEqual(self.stop_standing(session, last_assistant_message=f'{token}\nOn it.'), {})
+        self.assertEqual(self.stop_standing(session), {})  # settled: never asked again
+        self.assertNotEqual(self.shown(session, 'clear'), token)  # each showing has its own
+
+    def test_a_handoff_never_confirmed_is_reported_once(self):
+        session, _ = self.standing_session(text='Goal: x\n')
+        self.shown(session)
+        self.stop_standing(session)
+        self.assertIn('never confirmed', self.stop_standing(session, stop_hook_active=True)['systemMessage'])
+        self.assertEqual(self.stop_standing(session), {})
+
+    def test_only_the_sessions_own_reply_confirms_the_handoff(self):
+        session, _ = self.standing_session(text='Goal: x\n')
+        token = self.shown(session)
+        t = self.home / 'ack.jsonl'
+        told = {'type': 'user', 'message': {'content': [{'type': 'text', 'text': token}]}}
+        reply = {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': f'Read. {token}'}]}}
+        t.write_text(json.dumps(told) + '\n')
+        self.assertEqual(self.stop_standing(session, transcript_path=str(t))['decision'], 'block')
+        t.write_text(''.join(json.dumps(x) + '\n' for x in (told, reply, told)))
+        self.assertEqual(self.stop_standing(session, transcript_path=str(t)), {})
+
+    def test_a_restart_replacement_is_shown_the_handoff_at_startup(self):
+        session, path = self.standing_session(text='Goal: restarted\n')
+        self.assertNotIn('Goal: restarted', self.start('startup', session))  # started by a person: a pointer only
+        claim = self.home / '.local/state/agent-handoff/restart-ready/0123456789abcdef.claimed'
+        claim.parent.mkdir(parents=True, exist_ok=True)
+        claim.write_text(json.dumps({'handoff': str(path)}))
+        out = self.start('startup', session)
+        self.assertIn('Goal: restarted', out)
+        self.assertIn('HANDOFF_ACK:', out)
+        os.utime(claim, (1, 1))  # an executor that died long ago
+        self.assertNotIn('Goal: restarted', self.start('startup', session))
+
+    def test_an_unnamed_or_headless_session_is_asked_for_nothing(self):
+        Path(self.run_it('path').stdout.strip()).write_text('goal\n')
+        self.assertNotIn('HANDOFF_ACK', self.hook('compact', self.repo).stdout)
+        session, _ = self.standing_session(text='Goal: x\n')
+        self.env['CLAUDE_CODE_ENTRYPOINT'] = 'sdk-cli'
+        self.assertIsNone(self.shown(session))
 
     def test_restart_asks_for_the_handoff_at_70_percent_of_the_window(self):
         session, path = self.standing_session(text='Goal: x\n')
