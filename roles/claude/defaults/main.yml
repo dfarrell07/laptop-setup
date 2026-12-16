@@ -304,6 +304,9 @@ agent_swarm_ensure_enabled: false
 # holds catalog.yml and catalog.yml.sig (signed once with a touch key from agent_swarm_allowed_signers; delegate-cron verify).
 delegate_cron_enabled: false
 delegate_cron_dir: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/delegate-cron"
+# The drive-sync account that backs up the artifacts of personal-content jobs and agents (docs/agent-artifacts.md);
+# used only on a personal machine whose drive_sync_accounts lists it. Every other class stays on the machine.
+agent_artifacts_drive_account: owner
 agent_swarm_dir: "{{ agent_fleet_dir | default(ansible_facts['user_dir'] ~ '/.config/laptop-setup/swarm') }}"
 agent_swarm_roots: "{{ agent_fleet_roots | default([ansible_facts['user_dir'] ~ '/src']) }}"
 agent_swarm_machine: "{{ agent_fleet_machine | default(agent_getty_host) }}"

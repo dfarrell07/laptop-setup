@@ -582,6 +582,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     catalog (chunk delegate_cron; no sudo; the one owner step is signing the catalog with a touch key); on, the macOS lapse burner
 #     must not run too: delegate-cron's elastic mode replaces it (the delegate-cron change stops installing the burner)
 #   delegate_cron_dir: ~/.config/laptop-setup/delegate-cron  (roles/claude/defaults) — folder with catalog.yml and catalog.yml.sig
+#   agent_artifacts_drive_account: owner  (roles/claude/defaults) — drive-sync account that backs up personal-content artifacts, on personal machines only (docs/agent-artifacts.md)
 #   agent_work_orgs: []               (group_vars/all/vars.yml) — remotes whose repos hold work data: each an org, a
 #     host/org, a host/group/subgroup or a bare host.tld, matched case-insensitively; the common role writes it to
 #     ~/.local/share/laptop-setup/machine.json (work_orgs) for agent-start's data-group, with work_dirs: ~/src/<d> for

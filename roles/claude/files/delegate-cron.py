@@ -114,6 +114,8 @@ ITEM_RE = re.compile(r'[a-z0-9-]{1,40}\Z')  # one prefetched item of a task: mai
 TOKEN_FILE = 'github-token'
 TOKEN_RE = re.compile(r'[A-Za-z0-9_.-]{8,255}\Z')
 PREFETCH_FILE = 'delegate-cron-prefetch.py'
+ARTIFACTS_FILE = 'agent_artifacts.py'
+ARTIFACTS_BASES = {'jobs': 'jobs', 'elastic': 'elastic-jobs'}  # below the catalog folder
 TEST_MARKER = 'test-marker'  # a file in state/ that lets DELEGATE_CRON_TEST_BASE point the fetchers at a local fake
 SNAP_KEEP_SECONDS = 7 * 86400
 SNAP_TOTAL_MAX = 4 * 1024 ** 3  # all snapshots together; the oldest not in use go first
@@ -665,6 +667,79 @@ def check_keys(report, where, obj, allowed):
 _PREFETCH = {'module': None}
 
 
+def sibling_module(filename, name):
+    """A module installed next to this script. It is the owner's own file like this script, so it is checked like one: a
+    plain file, owned by the user or root, not writable by group or others."""
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
+    try:
+        info = os.lstat(path)
+    except OSError:
+        raise CronError('%s is not installed next to the script' % filename)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid not in (os.geteuid(), 0) or info.st_mode & 0o022:
+        raise CronError('%s is not a plain file of yours that only you can write' % filename)
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except (SyntaxError, ImportError, OSError) as exc:
+        raise CronError('%s cannot be loaded: %s' % (filename, type(exc).__name__))
+    return module
+
+
+_ARTIFACTS = {'module': None}
+
+
+def artifacts_module():
+    if _ARTIFACTS['module'] is None:
+        _ARTIFACTS['module'] = sibling_module(ARTIFACTS_FILE, 'agent_artifacts')
+    return _ARTIFACTS['module']
+
+
+def artifacts_key(name, elastic, prompt_path):
+    """(kind, folder name) of a run. A filler prompt is keyed by its whole file name: the run id keeps only its start."""
+    if not elastic:
+        return 'jobs', name
+    base = os.path.basename(prompt_path)
+    stem = re.sub(r'[^a-z0-9-]', '-', os.path.splitext(base)[0].lower()).lstrip('-')[:30] or 'prompt'
+    return 'elastic', '%s-%s' % (stem, sha256_hex(base.encode('utf-8', 'surrogateescape'))[:8])
+
+
+def artifacts_folders(ctx, kind, name, cls):
+    """(kept, staging) of a job, its finished runs published first; None, with the reason logged, when it gets none."""
+    try:
+        art = artifacts_module()
+        account, drive_root = ctx.settings.get('artifacts_account'), ctx.settings.get('drive_root')
+        why = art.settings_error(account, drive_root)
+        if why:
+            raise CronError(why)
+        base = os.path.join(ctx.settings['catalog_dir'], ARTIFACTS_BASES[kind])
+        kept, staging, note = art.folders(base, kind, name, cls, account, drive_root)
+    except Exception as exc:  # no folder never stops a run or a harvest
+        ctx.log_once('artifacts:%s' % name, '%s gets no artifacts folder: %s' % (name, one_line(str(exc), 300)))
+        return None
+    for line in ([note] if note else []) + art.publish(staging, kept):
+        ctx.log(one_line(line, 300))
+    return kept, staging
+
+
+def settle_artifacts(ctx, entry, finished):
+    """A run is over. finished: its writer has stopped, so what it left is published. Else it stays where it is."""
+    meta = entry.get('artifacts')
+    if not meta:
+        return
+    try:
+        art = artifacts_module()
+        run = os.path.join(ctx.settings['catalog_dir'], ARTIFACTS_BASES[meta['kind']], meta['name'], 'staging',
+                           meta['class'], meta['run'])
+        if finished:
+            art.finish(run)  # first: publishing is retried later even if the folders cannot be used now
+            artifacts_folders(ctx, meta['kind'], meta['name'], meta['class'])
+        elif not art.drop_empty(run):
+            ctx.log('%s: what the run wrote stays in %s (its writer may still run)' % (entry['id'], run))
+    except (CronError, OSError) as exc:
+        ctx.log('could not settle the artifacts of %s: %s' % (entry['id'], one_line(str(exc), 300)))
+
+
 def prefetch_module():
     """The fetcher module installed next to this script, loaded once. It is the owner's own file like this script, so it is
     checked like one: a plain file, owned by the user or root, not writable by group or others."""
@@ -1089,6 +1164,17 @@ def _clean_item(raw, owner, snap_dir):
     return {'item': item, 'snap': snap, 'commit': ops}
 
 
+def _clean_artifacts(raw):
+    """A saved run's artifacts record, safe to build a path from, or None."""
+    if not isinstance(raw, dict) or not all(isinstance(raw.get(k), str) for k in ('kind', 'name', 'class', 'run')):
+        return None
+    if raw['kind'] not in ARTIFACTS_BASES or raw['class'] not in CONTENTS:
+        return None
+    if not (re.match(r'[a-z0-9][a-z0-9-]{0,39}\Z', raw['name']) and re.match(r'[0-9]{8}T[0-9]{6}-[0-9a-f]{6}\Z', raw['run'])):
+        return None
+    return {k: raw[k] for k in ('kind', 'name', 'class', 'run')}
+
+
 def _clean_run(raw, runs_root, staged_dir, launching, snap_dir):
     """One running (or, launching, reserved) entry in a form that is safe to act on, or None."""
     if not isinstance(raw, dict):
@@ -1119,6 +1205,9 @@ def _clean_run(raw, runs_root, staged_dir, launching, snap_dir):
         if not (isinstance(raw.get('token'), str) and TOKEN8_RE.match(raw['token'])):
             return None  # a run of a fetched item always has its check token: without one it cannot be told from a stray answer
         out['token'] = raw['token']
+    meta = _clean_artifacts(raw.get('artifacts'))
+    if meta:
+        out['artifacts'] = meta
     if launching:
         if not (isinstance(raw.get('nonce'), str) and re.match(r'[0-9a-f]{12}\Z', raw['nonce'])
                 and isinstance(raw.get('sha'), str) and HEX_RE.match(raw['sha']) and _num(raw.get('size')) is not None
@@ -1489,12 +1578,21 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
     could do between the check and the read is not prevented (see docs/delegate-cron.md)."""
     # delegate reads the prompt as text and records it with LF line ends: stage those bytes, so that record still matches
     body = body.replace(b'\r\n', b'\n').replace(b'\r', b'\n')
+    kind_name = artifacts_key(name, elastic, prompt_path)
+    folders = artifacts_folders(ctx, kind_name[0], kind_name[1], content)
+    run_dir = None
+    if folders:
+        run_dir = artifacts_module().new_run(folders[1])
+        body += artifacts_module().run_block(folders[0], run_dir).encode('utf-8', 'surrogateescape')
     staged = stage_prompt(ctx, name, body)
     reservation = {'nonce': secrets.token_hex(6), 'id': name, 'at': int(now()), 'real': time.time(), 'staged': staged,
                    'timeout_min': timeout_min, 'elastic': elastic, 'prompt': prompt_path, 'expect': expect,
                    'size': len(body), 'sha': sha256_hex(body), 'due': due}
     if item:
         reservation.update(item)  # item, snap, commit
+    if run_dir:
+        reservation['artifacts'] = {'kind': kind_name[0], 'name': kind_name[1], 'class': content,
+                                    'run': os.path.basename(run_dir)}
     ctx.state['launching'].append(reservation)
     ctx.save_state()
     argv = ['run', '--kind', kind, '--content', content, '--prompt-file', staged]
@@ -1515,6 +1613,8 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
         return 'unconfirmed', 'exit 0 without a usable run folder' if code == 0 else 'timed out'
     ctx.state['launching'].remove(reservation)
     drop_staged(staged)
+    if run_dir:
+        artifacts_module().drop_empty(run_dir)  # delegate started nothing
     ctx.save_state()
     if code == -1:
         return 'failed', why
@@ -1535,7 +1635,7 @@ def promote_launch(ctx, reservation, rundir, started=None):
                              'staged': reservation['staged'], 'timeout_min': reservation['timeout_min'],
                              'elastic': reservation['elastic'], 'prompt': reservation['prompt'],
                              'expect': reservation['expect']})
-    for key in ('item', 'snap', 'commit', 'token'):
+    for key in ('item', 'snap', 'commit', 'token', 'artifacts'):
         if key in reservation:
             state['running'][-1][key] = reservation[key]
 
@@ -1627,6 +1727,7 @@ def reconcile_launches(ctx):
             ctx.log('adopted the run %s of %s (its start was not confirmed)' % (os.path.basename(rundir), res['id']))
         elif time.time() - res['real'] > LAUNCH_GRACE:
             drop_staged(res['staged'])
+            settle_artifacts(ctx, res, False)
             holder = ctx.state['elastic'] if res['elastic'] else ctx.task_state(res['id'])
             holder['last'] = {'outcome': 'lost', 'at': int(now()), 'run': None}
             if res.get('item'):
@@ -1850,6 +1951,7 @@ def harvest(ctx):
         if outcome == 'ok' and run.get('commit'):
             record_reviewed(ctx, run)
         note_outcome(ctx, run, outcome)
+        settle_artifacts(ctx, run, code in (0, 1))
         drop_staged(run.get('staged'))
         if not run.get('elastic'):
             ctx.task_state(run['id'])['last'] = {'outcome': outcome, 'at': int(now()), 'run': run['dir'],

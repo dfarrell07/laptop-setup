@@ -573,7 +573,7 @@ class PrefetchTicks(TickBase):
         self.assertEqual(len(runs), 1)
         body = self.snap_line(runs[0])
         first, token_line, check, rest = body.split('\n', 3)
-        self.assertEqual(rest, PINNED)
+        self.assertTrue(rest.startswith(PINNED + '\n<artifacts>\n'))  # the artifacts block follows the pinned bytes
         self.assertTrue(first.startswith('SNAP: '))
         token = self.env.state()['running'][0]['token']
         self.assertEqual(token_line, 'SNAP-TOKEN: ' + token)
