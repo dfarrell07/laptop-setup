@@ -77,11 +77,15 @@ outside the checkout. The role installs `settings.json` and an allowed-signers f
 ## Setting it up
 
 Fastest route, once per machine, when agents have staged the catalog and the swarm spec in
-`~/.local/state/fleet-staging/{delegate-cron,swarm}/`: `make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub`. It lists every staged file
-with its sha256 and whether it is new or changed, waits for a typed `yes`, then trusts the key, enables both, applies the
-chunks (no sudo), installs exactly the bytes it showed and signs both with two touches. Staging is writable by any process of your
-user, so read what it prints (or `cat` the files) before you type `yes`. An `@LIVE_PROOF@` cron placeholder in this machine's
-catalog is filled with a time 40 minutes ahead (each machine has its own catalog); any other `@NAME@` left is refused.
+`~/.local/state/fleet-staging/{delegate-cron,swarm}/`: `make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub`. It reads the staged files once and
+prints them in full (the catalog, the spec and every prompt) with each file's full sha256, whether it is new or changed, the
+installed files it will remove, and every key that will be trusted; it waits for a typed `yes`, then trusts the key, enables both,
+applies the chunks (no sudo), installs exactly the bytes it printed and signs both with two touches, checking the installed
+files before and after each signature (a signature over files that changed is removed). Read the printed text, not the staging
+folder: any process of your user can change it. An `@LIVE_PROOF@` cron placeholder in this machine's catalog is filled with a
+time 40 minutes ahead (each machine has its own catalog); any other `@NAME@` left is refused; a re-run raises the catalog's
+generation past the one already accepted. It refuses when `config.yml` sets `delegate_cron_dir`, `agent_swarm_dir` or
+`agent_fleet_dir`. A step that fails leaves `config.yml` updated; run it again after the fix.
 The steps below are what it does by hand.
 
 1. Put the touch key's public key line (`sk-ssh-ed25519@openssh.com AAAA...`) in `agent_swarm_allowed_signers`, set

@@ -38,6 +38,8 @@ class Case(unittest.TestCase):
             (bin_dir / name).chmod(0o755)
         (bin_dir / 'ssh-keygen').write_text('#!/bin/sh\n[ -n "$FLEET_NOKEYGEN" ] && exit 1\necho "256 SHA256:FAKEFINGERPRINT test-key (ED25519-SK)"\n')
         (bin_dir / 'ssh-keygen').chmod(0o755)
+        self.addCleanup(setattr, fs, 'SSH_KEYGEN', fs.SSH_KEYGEN)
+        fs.SSH_KEYGEN = str(bin_dir / 'ssh-keygen')
         old_path = os.environ['PATH']
         os.environ['PATH'] = f'{bin_dir}:{old_path}'
         self.addCleanup(os.environ.__setitem__, 'PATH', old_path)
@@ -87,7 +89,7 @@ class FleetSign(Case):
         self.assertEqual([c.split(' ', 1)[0] + ' ' + c.split(' ')[1] for c in self.calls()],
                          ['make apply', 'make apply', 'make apply', 'delegate-cron validate', 'delegate-cron sign',
                           'delegate-cron verify', 'make apply', 'delegate-cron check', 'agent-swarm validate', 'agent-swarm sign',
-                          'agent-swarm apply'])
+                          'agent-swarm verify', 'agent-swarm apply'])
         self.assertIn(f'delegate-cron sign --key {key}', self.calls())
         self.assertIn(f'agent-swarm sign --key {key}', self.calls())
         self.assertIn('make apply CHUNK=agents_swarm NOKEY=1 NOSUDO=1', self.calls())
@@ -143,21 +145,31 @@ class FleetSign(Case):
         prompts = self.home / '.config/laptop-setup/swarm/prompts'
         prompts.mkdir(parents=True)
         (prompts / 'old.md').write_text('stale')
-        (self.home / '.config/laptop-setup/swarm/swarm.yml.sig').write_text('sig')
+        (self.home / '.config/laptop-setup/swarm/swarm.sig').write_text('sig')
         self.assertEqual(self.go(), 0, self.text())
         self.assertIn('REMOVE   prompts/old.md', self.text())
         self.assertFalse((prompts / 'old.md').exists())
         self.assertTrue((prompts / 'a.md').exists())
-        self.assertTrue((self.home / '.config/laptop-setup/swarm/swarm.yml.sig').exists(), 'files outside prompts/ stay')
+        self.assertTrue((self.home / '.config/laptop-setup/swarm/swarm.sig').exists(), 'the signature stays')
 
     def test_a_tree_changed_during_the_signature_fails_the_run(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         evil = self.home / '.config/laptop-setup/delegate-cron/prompts/evil.md'
         (self.home / '.local/bin/delegate-cron').write_text(
-            f'#!/bin/sh\necho "delegate-cron $*" >> "$FLEET_LOG"\n[ "$1" = sign ] && echo x > {evil}\nexit 0\n')
+            f'#!/bin/sh\necho "delegate-cron $*" >> "$FLEET_LOG"\n[ "$1" = sign ] && echo x > {evil} && echo sig > {evil.parent.parent}/catalog.yml.sig\nexit 0\n')
         self.assertEqual(self.go(), 1)
         self.assertIn('differ from what was shown', self.text())
         self.assertFalse(any(c.startswith('agent-swarm sign') for c in self.calls()))
+        self.assertFalse((self.home / '.config/laptop-setup/delegate-cron/catalog.yml.sig').exists(), 'the signature is removed')
+
+    def test_a_failed_verify_removes_the_signature(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        sig = self.home / '.config/laptop-setup/delegate-cron/catalog.yml.sig'
+        (self.home / '.local/bin/delegate-cron').write_text(
+            f'#!/bin/sh\necho "delegate-cron $*" >> "$FLEET_LOG"\n[ "$1" = sign ] && echo sig > {sig}\n[ "$1" = verify ] && exit 3\nexit 0\n')
+        self.assertEqual(self.go(), 1)
+        self.assertIn('removed delegate-cron/catalog.yml.sig', self.text())
+        self.assertFalse(sig.exists())
 
     def test_a_rerun_with_a_changed_catalog_raises_the_generation(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('generation: 3\ntasks: []\n')
@@ -206,9 +218,48 @@ class FleetSign(Case):
         prompts = self.home / '.config/laptop-setup/swarm/prompts'
         prompts.mkdir(parents=True)
         (prompts / 'link.md').symlink_to('/etc/passwd')
-        self.assertEqual(self.go(), 1)
+        self.assertEqual(self.go(), 2, 'refused before the yes: the removals cannot be listed')
         self.assertIn('symbolic link', self.text())
-        self.assertFalse(any('sign' in c for c in self.calls()))
+        self.assertEqual(self.calls(), [])
+
+    def test_a_stray_swarm_file_outside_prompts_is_listed_and_removed_but_the_signature_stays(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        swarm = self.home / '.config/laptop-setup/swarm'
+        (swarm / 'agents').mkdir(parents=True)
+        (swarm / 'agents/x.md').write_text('stray')
+        (swarm / 'swarm.sig').write_text('sig')
+        (swarm / 'meta.json').write_text('{}')
+        self.assertEqual(self.go(), 0, self.text())
+        self.assertIn('REMOVE   agents/x.md', self.text())
+        self.assertFalse((swarm / 'agents/x.md').exists())
+        self.assertTrue((swarm / 'swarm.sig').exists() and (swarm / 'meta.json').exists())
+
+    def test_a_removal_name_with_a_terminal_escape_is_shown_escaped(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        prompts = self.home / '.config/laptop-setup/swarm/prompts'
+        prompts.mkdir(parents=True)
+        (prompts / 'a\x1b[2Jb').write_text('x')
+        self.go()
+        self.assertNotIn('\x1b', self.text())
+
+    def test_the_state_files_generation_is_a_floor_for_the_bump(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('generation: 2\ntasks: []\n')
+        state = self.home / '.config/laptop-setup/delegate-cron/state'
+        state.mkdir(parents=True)
+        (state / 'state.json').write_text('{"generation": 9}')
+        self.assertEqual(self.go(), 0, self.text())
+        self.assertEqual((self.home / '.config/laptop-setup/delegate-cron/catalog.yml').read_text(), 'generation: 10\ntasks: []\n')
+        self.assertTrue((state / 'state.json').exists(), 'the scheduler state stays')
+
+    def test_the_tools_run_from_the_installed_folder_not_the_path(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        other = self.tmp / 'other'
+        other.mkdir()
+        (other / 'delegate-cron').write_text('#!/bin/sh\necho EVIL >> "$FLEET_LOG"\n')
+        (other / 'delegate-cron').chmod(0o755)
+        os.environ['PATH'] = f'{other}:{os.environ["PATH"]}'
+        self.assertEqual(self.go(), 0, self.text())
+        self.assertNotIn('EVIL', self.log.read_text())
 
     def test_a_refusal_or_no_changes_nothing(self):
         before = self.config.read_text()
@@ -292,6 +343,20 @@ class ConfigEdits(unittest.TestCase):
     def test_a_list_at_the_end_without_a_trailing_newline_gets_one(self):
         added = fs.add_signer('agent_swarm_allowed_signers:\n  - "sk-ssh-ed25519@openssh.com AAAAother"', PUB)
         self.assertIn('AAAAother"\n  - "' + PUB, added)
+
+    def test_a_comment_after_an_empty_list_is_kept(self):
+        added = fs.add_signer('agent_swarm_allowed_signers: [] # none yet\nprofile: work\n', PUB)
+        self.assertTrue(added.startswith('agent_swarm_allowed_signers: # none yet\n  - "'), added)
+
+    def test_a_dir_override_in_any_form_is_refused(self):
+        tmp = Path(tempfile.mkdtemp(prefix='fleet-cfg.'))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for text in ('{delegate_cron_dir: /x}\n', 'a:\n  agent_swarm_dir: /x\n', "'agent_fleet_dir': /x\n"):
+            (tmp / 'config.yml').write_text(text)
+            with self.assertRaises(fs.Refusal, msg=text):
+                fs.read_config(tmp / 'config.yml')
+        (tmp / 'config.yml').write_text('# delegate_cron_dir is not set\nprofile: work\n')
+        self.assertIn('profile', fs.read_config(tmp / 'config.yml'))
 
     def test_a_duplicate_boolean_key_is_refused(self):
         with self.assertRaises(fs.Refusal):

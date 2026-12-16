@@ -6,7 +6,10 @@ Agents stage the unsigned delegate-cron catalog and the agent-swarm spec in ~/.l
   1. reads the staged files ONCE into memory and prints them: the catalog and the spec in full, the swarm prompts in full, every
      file's full sha256, the files it would remove, the key and the config.yml lines it will set; the owner reads this, types
      `yes`, and nothing else is trusted (staging is writable by any process of the same user: what is printed is exactly what is
-     installed and signed, and the installed tree is compared with it before and after each signature);
+     installed and signed, and the installed tree is compared with it before and after each signature; the signatures are
+     removed if it changed or does not verify. A same-user process that replaces the tools themselves, or changes a file for
+     the instant of a signature and back, cannot be ruled out by a same-user program: the signers' own digest lines at the touch
+     are the last check);
   2. sets delegate_cron_enabled, agent_swarm_enabled and the key in agent_swarm_allowed_signers in config.yml, then applies the
      chunks agents, agents_swarm and delegate_cron with NOKEY=1 NOSUDO=1;
   3. installs the bytes it printed into ~/.config/laptop-setup/{delegate-cron,swarm}/ (0700 folders, 0600 files) and removes any
@@ -21,6 +24,7 @@ refusal before anything changed. It needs no root, and the key's touch is the on
 import argparse
 from datetime import datetime, timedelta
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -38,6 +42,9 @@ NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
 PLACEHOLDER_RE = re.compile(rb'@[A-Za-z][A-Za-z0-9_]+@')
 DIR_OVERRIDES = ('delegate_cron_dir', 'agent_swarm_dir', 'agent_fleet_dir')
 GENERATION_RE = re.compile(rb'^generation:[ \t]*(\d+)', re.M)
+SSH_KEYGEN = '/usr/bin/ssh-keygen' if os.access('/usr/bin/ssh-keygen', os.X_OK) else 'ssh-keygen'
+SIGS = ('delegate-cron/catalog.yml.sig', 'swarm/swarm.sig')
+TOOL_FILES = {'swarm': ('swarm.sig', 'meta.json')}
 MAX_FILES = 500
 MAX_DEPTH = 3  # prompts/elastic/sub: folders below the main file's directory
 MAX_BYTES = 1 << 20
@@ -50,6 +57,10 @@ class Refusal(Exception):
 
 class StepFailed(Exception):
     """A step ran and failed: exit 1."""
+
+
+class TreeChanged(StepFailed):
+    """The installed files differ from what was shown: a signature made meanwhile cannot be trusted."""
 
 
 def read_key(arg):
@@ -169,35 +180,54 @@ def bump_generation(home, staged):
     staged generation past the installed one, in memory, so what is shown and signed carries it. Returns a note or None."""
     old = installed_main(home, 'delegate-cron')
     catalog = staged['delegate-cron']['catalog.yml']
-    if old is None or old == catalog:
+    if old == catalog:
         return None
-    before, now_ = GENERATION_RE.search(old), GENERATION_RE.search(catalog)
-    if not before or not now_ or int(now_.group(1)) > int(before.group(1)):
+    now_ = GENERATION_RE.search(catalog)
+    if not now_:
+        return None  # `delegate-cron validate` reports a catalog without a generation
+    floor, why = accepted_floor(home, old)
+    if floor is None or int(now_.group(1)) > floor:
         return None
-    new = int(before.group(1)) + 1
+    new = floor + 1
     staged['delegate-cron']['catalog.yml'] = GENERATION_RE.sub(f'generation: {new}'.encode(), catalog, count=1)
-    return f'generation raised from {now_.group(1).decode()} to {new}: the installed catalog was generation {before.group(1).decode()}'
+    return f'generation raised from {now_.group(1).decode()} to {new} ({why})'
+
+
+def accepted_floor(home, old):
+    """The highest generation the scheduler would already hold: the installed catalog's and the one in its state file."""
+    floors = []
+    found = GENERATION_RE.search(old) if old else None
+    if found:
+        floors.append((int(found.group(1)), f'the installed catalog is generation {found.group(1).decode()}'))
+    try:
+        value = json.loads(read_regular(installed_path(home, 'delegate-cron') / 'state/state.json')).get('generation')
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            floors.append((value, f'the scheduler accepted generation {value}'))
+    except (Refusal, ValueError, AttributeError):
+        pass
+    return max(floors) if floors else (None, '')
 
 
 def installed_tree(home, name):
     """{rel: bytes} of the main file and everything under prompts/ that is installed now; a symbolic link is an error."""
     folder = installed_path(home, name)
     found = {}
-    for rel in (DIRS[name],):
-        path = folder / rel
+    if folder.is_symlink():
+        raise StepFailed(f'{folder} is a symbolic link')
+    if not folder.is_dir():
+        return found
+    for path in sorted(folder.rglob('*')):
+        rel = path.relative_to(folder).as_posix()
         if path.is_symlink():
             raise StepFailed(f'{path} is a symbolic link')
-        if path.is_file():
-            found[rel] = path.read_bytes()
-    prompts = folder / 'prompts'
-    if prompts.is_symlink():
-        raise StepFailed(f'{prompts} is a symbolic link')
-    if prompts.is_dir():
-        for path in sorted(prompts.rglob('*')):
-            if path.is_symlink():
-                raise StepFailed(f'{path} is a symbolic link')
-            if path.is_file():
-                found[path.relative_to(folder).as_posix()] = path.read_bytes()
+        if not path.is_file():
+            continue
+        top = rel.split('/')[0]
+        if name == 'swarm' and rel in TOOL_FILES['swarm']:
+            continue  # the signature and the tool's own record are not part of the spec
+        if name == 'delegate-cron' and top != DIRS[name] and top != 'prompts':
+            continue  # the scheduler's own signature, state and logs sit beside the catalog
+        found[rel] = path.read_bytes()
     return found
 
 
@@ -207,20 +237,36 @@ def stale_files(home, staged):
     for name, files in staged.items():
         try:
             out[name] = sorted(rel for rel in installed_tree(home, name) if rel not in files)
-        except (StepFailed, OSError):
-            out[name] = []
+        except (StepFailed, OSError) as err:
+            raise Refusal(f'cannot list the installed {name} files, so the removals cannot be shown: {err}') from None
     return out
 
 
 def esc(data):
     """Printable text: anything a terminal could act on (escape sequences, carriage returns) is shown as \\xNN."""
-    text = data.decode('utf-8', errors='replace')
-    return ''.join(ch if ch in '\n\t' or (ch.isprintable() and ch != '�') else f'\\x{ord(ch):02x}' for ch in text)
+    text = data.decode('utf-8', errors='backslashreplace')
+    return ''.join(ch if ch in '\n\t' or ch.isprintable() else f'\\x{ord(ch):02x}' for ch in text)
 
 
-def show(home, staged, signer, fingerprint, stale, notes, out):
+def signer_lines(text):
+    """The items under agent_swarm_allowed_signers in config.yml text."""
+    found, on = [], False
+    for line in text.splitlines():
+        if re.match(r'^agent_swarm_allowed_signers\s*:', line):
+            on = True
+        elif on and re.match(r'^\s+-\s', line):
+            found.append(line.strip())
+        elif on and line.strip() and not line.lstrip().startswith('#'):
+            on = False
+    return found
+
+
+def show(home, staged, signer, fingerprint, stale, notes, out, signers=()):
     out(f'Key to trust and sign with: {fingerprint}')
     out(f'  comment: {" ".join(signer.split()[2:]) or "(none)"}')
+    out('agent_swarm_allowed_signers after this run (every key here is trusted by the scheduler and the agent set):')
+    for line in signers:
+        out(f'  {esc(line.encode())}')
     for note in notes:
         out(f'NOTE: {note}')
     for name, files in staged.items():
@@ -235,16 +281,9 @@ def show(home, staged, signer, fingerprint, stale, notes, out):
             state = 'new' if old is None else ('same' if old == data else 'changed')
             out(f'  {state:8} {sha(data)}  {len(data):7} B  {rel}')
         for rel in stale[name]:
-            out(f'  REMOVE   {rel} (installed, not staged)')
-        full = [DIRS[name]] + ([rel for rel in files if rel != DIRS[name]] if name == 'swarm' else [])
-        for rel in full:
-            out(f'\n--- {name}/{rel} ---\n{esc(files[rel]).rstrip()}\n--- end {rel} ---')
-        if name == 'delegate-cron':
-            out('\nPrompt files (each is pinned by its sha256 in the catalog above; `delegate-cron validate` checks it): first line')
-            for rel, data in files.items():
-                if rel != DIRS[name]:
-                    first = esc(data).strip().split('\n', 1)[0][:100]
-                    out(f'  {rel}: {first}')
+            out(f'  REMOVE   {esc(rel.encode())} (installed, not staged)')
+        for rel in [DIRS[name]] + [rel for rel in files if rel != DIRS[name]]:
+            out(f'\n--- {name}/{rel} ---\n{esc(files[rel])}\n--- end {rel} ---')
     out('\nconfig.yml: delegate_cron_enabled: true, agent_swarm_enabled: true, and this key in agent_swarm_allowed_signers')
     out(f'Then: make apply CHUNK={", ".join(CHUNKS)} (NOKEY=1 NOSUDO=1), install exactly the above, validate, and two touches.')
 
@@ -295,8 +334,9 @@ def add_signer(text, signer):
         j += 1
     if not lines[last].endswith('\n'):
         lines[last] += '\n'
-    lines[i] = 'agent_swarm_allowed_signers:' + ('\n' if not lines[i].split(':', 1)[1].strip().startswith('#') else
-                                                 ' ' + lines[i].split(':', 1)[1].strip() + '\n')
+    rest = lines[i].split(':', 1)[1].strip()
+    rest = rest[2:].strip() if rest.startswith('[]') else rest
+    lines[i] = 'agent_swarm_allowed_signers:' + (' ' + rest if rest.startswith('#') else '') + '\n'
     lines.insert(last + 1, item)
     return ''.join(lines)
 
@@ -306,7 +346,7 @@ def read_config(config):
         raise Refusal(f'{config} is missing or is a symbolic link')
     text = config.read_text()
     for key in DIR_OVERRIDES:
-        if re.search(rf'^\s*{key}\s*:', text, re.M):
+        if any(key in line for line in text.splitlines() if not line.lstrip().startswith('#')):
             raise Refusal(f'config.yml sets {key}: the tools would sign a folder other than the one this installs into; '
                           'remove it or install by hand')
     return text
@@ -334,7 +374,7 @@ def write_config(config, text, signer):
         atomic_write(config, new.encode(), config.stat().st_mode & 0o777)
 
 
-def install(home, staged):
+def install(home, staged, stale):
     base = home / '.config/laptop-setup'
     try:
         for name, files in staged.items():
@@ -360,9 +400,8 @@ def install(home, staged):
                 if target.is_symlink():
                     raise StepFailed(f'{target} is a symbolic link')
                 atomic_write(target, data, 0o600)
-            for rel in installed_tree(home, name):  # whatever else is under prompts/ would be signed unseen
-                if rel not in files:
-                    (folder / rel).unlink()
+            for rel in stale[name]:  # exactly the files that were listed before the yes
+                (folder / rel).unlink()
     except OSError as err:
         raise StepFailed(f'install: {err}') from None
     verify_installed(home, staged)
@@ -373,7 +412,7 @@ def verify_installed(home, staged):
     try:
         for name, files in staged.items():
             if installed_tree(home, name) != files:
-                raise StepFailed(f'the installed {name} files differ from what was shown (changed by another process?): run again')
+                raise TreeChanged(f'the installed {name} files differ from what was shown (changed by another process?): run again')
     except OSError as err:
         raise StepFailed(f'cannot read the installed files: {err}') from None
 
@@ -409,7 +448,6 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
     try:
         signer, private = read_key(args.key)
         config_text = read_config(root / 'config.yml')
-        add_signer(set_bool(set_bool(config_text, 'delegate_cron_enabled'), 'agent_swarm_enabled'), signer)  # refuse early
         staged = read_staged(home)
         notes = []
         cron = fill_live_proof(staged, now or datetime.now())
@@ -419,11 +457,13 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         if bumped:
             notes.append(bumped)
         check_placeholders(staged)
-        result = subprocess.run(['ssh-keygen', '-lf', str(private.with_name(private.name + '.pub'))], capture_output=True,
+        result = subprocess.run([SSH_KEYGEN, '-lf', str(private.with_name(private.name + '.pub'))], capture_output=True,
                                 text=True, check=False)
         if result.returncode != 0 or not result.stdout.strip():
             raise Refusal('ssh-keygen -l cannot read the public key')
-        show(home, staged, signer, result.stdout.strip(), stale_files(home, staged), notes, out)
+        stale = stale_files(home, staged)
+        after = add_signer(set_bool(set_bool(config_text, 'delegate_cron_enabled'), 'agent_swarm_enabled'), signer)
+        show(home, staged, signer, result.stdout.strip(), stale, notes, out, signer_lines(after))
         try:
             answer = ask('Type yes to install and sign exactly what is printed above: ').strip()
         except EOFError:
@@ -450,7 +490,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
                 out(f'fleet-sign: {step} (no sudo, no touch) ...')
                 run(step, [make, 'apply', f'CHUNK={chunk}', 'NOKEY=1', 'NOSUDO=1'], log, env, cwd=root)
             step = 'install'
-            install(home, staged)
+            install(home, staged, stale)
             for step, argv, interactive in (
                     ('delegate-cron validate', ['delegate-cron', 'validate'], False),
                     ('delegate-cron sign (touch the key)', ['delegate-cron', 'sign', '--key', str(private)], True),
@@ -460,9 +500,12 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
                     ('delegate-cron check', ['delegate-cron', 'check'], False),
                     ('agent-swarm validate', ['agent-swarm', 'validate'], False),
                     ('agent-swarm sign (touch the key)', ['agent-swarm', 'sign', '--key', str(private)], True),
+                    ('agent-swarm verify', ['agent-swarm', 'verify'], False),
                     ('agent-swarm apply', ['agent-swarm', 'apply'], False)):
                 if 'sign' in step:
                     verify_installed(home, staged)  # nothing changed since the owner's yes, just before the touch
+                if argv[0] in ('delegate-cron', 'agent-swarm'):
+                    argv = [str(home / '.local/bin' / argv[0]), *argv[1:]]  # the installed tool, not whatever PATH finds first
                 out(f'fleet-sign: {step} ...')
                 run(step, argv, log, env, cwd=root, interactive=interactive)
                 if 'sign' in step:
@@ -470,7 +513,16 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
             step = 'final check'
             verify_installed(home, staged)
     except StepFailed as err:
-        out(f'fleet-sign: FAILED at {step}: {err}; output in {logpath}; config.yml is already updated, run again after fixing it')
+        removed = []
+        if isinstance(err, TreeChanged) or 'verify' in step:  # a signature made over files that are not the shown ones must not stay
+            for rel in SIGS:
+                try:
+                    os.unlink(installed_path(home, rel.split('/')[0]) / rel.split('/')[1])
+                    removed.append(rel)
+                except OSError:
+                    pass
+        note = f'; removed {", ".join(removed)}' if removed else ''
+        out(f'fleet-sign: FAILED at {step}: {err}{note}; output in {logpath}; config.yml is already updated, run again after fixing it')
         return 1
     digests = ', '.join(f'{name} {sha(files[main])[:12]}' for (name, files), main in zip(staged.items(), DIRS.values()))
     out(f'fleet-sign: OK {socket_name()}: delegate-cron and swarm signed and verified ({digests}); delegate-cron status shows tasks')
