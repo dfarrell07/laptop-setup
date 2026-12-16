@@ -1262,8 +1262,14 @@ class RenderedConfigTests(unittest.TestCase):
                 (stubs / command).chmod(0o755)
             update = ('[{"name":"volume","full_text":"VOL 40%"},{"name":"ethernet","full_text":"ETH 10.0.0.5"},'
                       '{"name":"wireless","full_text":"WIFI 60%"},{"name":"tztime","instance":"local","full_text":"Wed"}]')
-            # i3status stays up while the clicks arrive, so the bar can signal it
-            stub('i3status', f"printf '{{\"version\":1}}\\n[\\n{update.replace('%', '%%')}\\n'; sleep 3")
+            # i3status stays up until every handled click has logged its effects (the detached terminal and network
+            # commands write later than the click is read), 20 s at most: a fixed sleep was a race on a loaded host
+            want = ["[ \"$(cat {0} 2>/dev/null | grep -c '^pkill')\" -ge 5 ]", f"cat {log} 2>/dev/null | grep -q -- '-e htop'"]
+            if not shutil.which('nmtui'):
+                want.append(f"cat {log} 2>/dev/null | grep -q '^nm-connection-editor'")
+            wait = ' && '.join(w.format(log) for w in want)
+            stub('i3status', f"printf '{{\"version\":1}}\\n[\\n{update.replace('%', '%%')}\\n'; "
+                             f"n=0; until {wait}; do n=$((n + 1)); [ $n -lt 200 ] || break; sleep 0.1; done")
             stub('wpctl', f'echo "wpctl $*" >> {log}; echo "Volume: 0.40"')
             stub('timeout', 'shift; exec "$@"')
             stub('pkill', f'echo "pkill $*" >> {log}')
@@ -1271,7 +1277,8 @@ class RenderedConfigTests(unittest.TestCase):
             stub('nm-connection-editor', f'echo nm-connection-editor >> {log}')
             term = re.search(r'^term=(\S+)$', self.read('bar_status'), re.M).group(1).strip("'")
             stub(term, f'echo "{term} $*" >> {log}')
-            for quiet in ['nmcli', 'tailscale', 'rpm', 'podman', 'ps']:
+            # systemctl too: the real one reports this host's failed update units as an extra "updates" field
+            for quiet in ['nmcli', 'tailscale', 'rpm', 'podman', 'ps', 'systemctl']:
                 stub(quiet, 'exit 1')
             script = stubs / 'bar-status'
             script.write_text(self.read('bar_status'))
@@ -1280,12 +1287,18 @@ class RenderedConfigTests(unittest.TestCase):
                       ',{"name":"mic","button":1}\n,{"name":"cpu_usage","button":1}\n,{"name":"tztime","button":1}\n'
                       ',{"name":"wireless","button":1}\n')
             result = subprocess.run(['bash', str(script)], input=clicks, capture_output=True, text=True, timeout=30,
-                                    env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name))
+                                    env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name,
+                                             BAR_OWNER_COUNT=str(stubs / 'no-owner-count')))
             self.assertEqual(result.stderr, '')
             lines = result.stdout.splitlines()
             self.assertEqual(json.loads(lines[0]), {'version': 1, 'click_events': True})
-            names = [b['name'] for b in json.loads(lines[-1])]
-            self.assertEqual(names, ['volume', 'mic', 'containers', 'agents', 'vpn0', 'net', 'ethernet', 'wireless', 'tztime'])
+            # The script reads this host's /proc/net/route and /run/csb_ansible_compliance.json, which no stub reaches:
+            # "net" exists only with a default route, and "csb" only when the compliance file says failed
+            routes = Path('/proc/net/route').read_text().splitlines()[1:]
+            has_route = any(f[1] == f[7] == '00000000' for f in map(str.split, routes))
+            names = [b['name'] for b in json.loads(lines[-1]) if b['name'] != 'csb']
+            self.assertEqual(names, ['volume', 'mic', 'containers', 'agents', 'vpn0'] + ['net'] * has_route
+                             + ['ethernet', 'wireless', 'tztime'])
             calls = log.read_text().splitlines()
             self.assertEqual([c for c in calls if c.startswith('wpctl set')], [
                 'wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle', 'wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+',
