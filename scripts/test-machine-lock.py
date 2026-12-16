@@ -24,7 +24,7 @@ class MachineLockTests(unittest.TestCase):
         self.meminfo, self.psi = self.home / 'meminfo', self.home / 'pressure'
         self.memory(available_gb=32)
         self.env.update(MACHINE_GUARD_MEMINFO=str(self.meminfo), MACHINE_GUARD_PSI=str(self.psi),
-                        MACHINE_GUARD_POLL='0.05')
+                        MACHINE_GUARD_POLL='0.05', MACHINE_GUARD_WAIT='30')
         self.dir = self.home / '.cache/laptop-setup/locks'
 
     def memory(self, available_gb, total_gb=64, pressure=0.0):
@@ -86,7 +86,8 @@ class MachineLockTests(unittest.TestCase):
         # make gate holds the lock and runs make test-scripts, which asks again
         inner = self.command('echo', 'ran')
         self.env['MACHINE_GUARD_WAIT'] = '0.3'
-        code = ('import subprocess,sys; from pathlib import Path; Path(%r).write_text("MemTotal: 64 kB\\nMemAvailable: 1 kB\\n")\n'
+        code = ('import subprocess,sys; from pathlib import Path\n'
+                'Path(%r).write_text("MemTotal: 64 kB\\nMemAvailable: 1 kB\\n")\n'
                 'sys.exit(subprocess.call(%r, timeout=5))' % (str(self.meminfo), inner))
         result = self.run_lock(sys.executable, '-c', code)
         self.assertEqual((result.stdout, result.returncode), ('ran\n', 0), result.stderr)
@@ -132,7 +133,7 @@ class MachineLockTests(unittest.TestCase):
         self.assertEqual(first.wait(timeout=10), 0)
 
     def test_a_daemon_left_running_does_not_keep_the_lock(self):
-        # The command starts a child that outlives it, with every inherited fd kept open (as a shell's background job would).
+        # The command starts a child that outlives it, with every inherited fd kept open (as a shell's background job does).
         pidfile = self.home / 'daemon.pid'
         daemon = ('import subprocess,sys; p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], '
                   'close_fds=False, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); '
@@ -201,6 +202,14 @@ class MachineLockTests(unittest.TestCase):
         result = self.run_lock(sys.executable, '-c', code)
         self.assertEqual((result.stdout, result.returncode), ('ran\n', 0), result.stderr)
 
+    def test_a_daemon_a_heavy_job_left_behind_asks_again(self):
+        gone = subprocess.Popen(['true'])
+        gone.wait()
+        self.env['LAPTOP_SETUP_HEAVY_JOB'] = str(gone.pid)  # its environment outlives the job
+        self.memory(available_gb=1)
+        self.env['MACHINE_GUARD_WAIT'] = '0.3'
+        self.assertEqual(self.run_lock('echo', 'ran').returncode, 75)
+
     def test_the_heavy_make_targets_come_through_here(self):
         recipes = {}
         for line in LOCK.parent.parent.joinpath('Makefile').read_text().splitlines():
@@ -209,8 +218,8 @@ class MachineLockTests(unittest.TestCase):
             elif ':' in line and not line.startswith(('#', '\t', ' ')):
                 last = line.split(':')[0]
                 recipes[last] = recipes.get(last, '')
-        for target in ('gate', 'test-scripts', 'test-%'):
-            self.assertIn('$(HEAVY) ', recipes[target], target)
+        for target in ('gate', 'test-scripts', 'test-%', 'test-vm'):
+            self.assertIn('$(HEAVY)', recipes[target], target)
 
 
 if __name__ == '__main__':

@@ -781,10 +781,12 @@ TEST_SPLIT := test-laptop-migration.py test-workstation-audit.py test-ansible-in
 	test-vault-merge.py test-agent-getty.py test-agent-start.py test-smoke-test.py test-repos-dnf.py test-agent-tmp.py \
 	test-rollout.py test-agent-config-sync.py test-logins.py
 
-# Heavy jobs start only when memory allows, and the test suites also queue with make gate (scripts/machine-lock.py)
-HEAVY := .venv/bin/python3 -I scripts/machine-lock.py
+# Gates, test suites and molecule runs go one at a time per user, and only when memory allows (scripts/machine-lock.py):
+# a memory check alone would pass jobs that start together before either has grown. GATE_LOCK=0 skips the queue.
+HEAVY = .venv/bin/python3 -I scripts/machine-lock.py $(if $(filter 0,$(GATE_LOCK)),--shared) gate --
 test-scripts: .venv
-	$(if $(filter command line,$(origin TEST_LIST)),,$(HEAVY) gate --) .venv/bin/python3 -I scripts/run-tests.py $(addprefix --split ,$(TEST_SPLIT)) \
+	$(if $(filter command line,$(origin TEST_LIST)),,$(HEAVY)) \
+		.venv/bin/python3 -I scripts/run-tests.py $(addprefix --split ,$(TEST_SPLIT)) \
 		$(if $(filter command line,$(origin SHARD)),--shard $(SHARD)) \
 		$(if $(filter command line,$(origin TEST_LIST)),--list) -- $(TEST_SCRIPTS)
 
@@ -793,7 +795,7 @@ test-scripts: .venv
 # several worktrees queue behind one per-user lock (scripts/machine-lock.py): one gate with every core beats three
 # thrashing. GATE_LOCK=0 skips the lock, not the memory check.
 gate: .venv
-	$(HEAVY) $(if $(filter 0,$(GATE_LOCK)),--shared) gate -- \
+	$(HEAVY) \
 		nice -n 19 $(MAKE) --no-print-directory -j4 --output-sync=target lint syntax-check test-scripts
 
 # --output-sync needs GNU make 4: say so while the Makefile is read, before anything runs (with -j or -k too), not
@@ -815,13 +817,13 @@ test-poller:
 # The VM scenario talks to qemu:///system: fail early with the fix instead of a polkit error.
 test-vm: export PATH := $(CURDIR)/.venv/bin:$(PATH)
 test-vm: guard-libvirt-group .venv
-	$(VERIFY_AND_RUN) .venv/bin/molecule test -s vm
+	$(HEAVY) $(VERIFY_AND_RUN) .venv/bin/molecule test -s vm
 guard-libvirt-group:
 	@id -nG | tr ' ' '\n' | grep -qx libvirt || { echo "ERROR: $$USER is not in the libvirt group in this session. Run make bootstrap-test, then log out and back in." >&2; exit 1; }
 
 test-%: export PATH := $(CURDIR)/.venv/bin:$(PATH)
 test-%: .venv
-	$(HEAVY) --shared molecule -- $(VERIFY_AND_RUN) .venv/bin/molecule test -s $*
+	$(HEAVY) $(VERIFY_AND_RUN) .venv/bin/molecule test -s $*
 
 smoke-test:
 	scripts/smoke-test.sh
