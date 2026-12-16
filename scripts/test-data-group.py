@@ -16,7 +16,7 @@ for a in "$@"; do case $a in repos/*) repo=${a#repos/} ;; esac; done
 printf '%s\\n' "$@" >> "$HOME/gh.args"
 echo "$repo" >> "$HOME/gh.log"
 f="$HOME/forks/$(printf %s "$repo" | tr / _)"
-[ -e "$f" ] || exit 0
+[ -e "$f" ] || { echo "${repo%%/*}"; exit 0; }
 [ "$(cat "$f")" = fail ] && exit 1
 cat "$f"
 '''
@@ -133,6 +133,32 @@ class DataGroupTests(unittest.TestCase):
         self.fork('me/gone', 'somebody')
         self.assertEqual(self.answer(other), (4, ''))
 
+    def test_gh_answering_nothing_is_no_answer(self):
+        src = self.repo('mine', 'https://github.com/me/tool')
+        self.fork('me/tool', '')  # exit 0, nothing printed
+        self.assertEqual(self.answer(src), (0, 'work'))
+        self.machine(work_orgs=[])
+        self.assertEqual(self.answer(src), (4, ''))
+
+    def test_a_url_as_written_still_says_work(self):
+        src = self.repo('rewritten', 'https://github.com/acme/x')
+        self.git(src, 'config', 'url.https://github.com/me/tool.insteadOf', 'https://github.com/acme/x')
+        self.assertEqual(self.answer(src), (0, 'work'))
+        outer = self.repo('outer', 'https://github.com/me/tool')  # a submodule not checked out
+        self.git(outer, 'config', 'url.https://github.com/me/lib.insteadOf', 'https://github.com/acme/lib')
+        (outer / '.gitmodules').write_text('[submodule "m"]\n\tpath = m\n\turl = https://github.com/acme/lib\n')
+        self.assertEqual(self.answer(outer), (0, 'work'))
+        alias = self.repo('alias', 'mine:tool')  # your own short form: not work as written
+        self.git(alias, 'config', 'url.https://github.com/me/.insteadOf', 'mine:')
+        self.assertEqual(self.answer(alias), (0, 'personal'))
+
+    def test_the_launcher_asks_where_the_task_deploys(self):
+        role = HELPER.parent.parent
+        deployed = "dest: \"{{ ansible_facts['user_dir'] }}/.local/libexec/agent-start/data-group\""
+        self.assertIn(deployed, (role / 'tasks/agent_start.yml').read_text())
+        self.assertIn('\nDATA_GROUP=$HOME/.local/libexec/agent-start/data-group ',
+                      (role / 'templates/agent-start.j2').read_text())
+
     def test_dot_segments_name_no_owner(self):
         src = self.repo('dots', 'https://github.com/me/tool/../../acme/secret')
         self.assertEqual(self.answer(src), (4, ''))
@@ -174,10 +200,11 @@ class DataGroupTests(unittest.TestCase):
         self.assertEqual(self.answer(outer), (0, 'work'))
 
     def test_a_relative_url_resolves_against_the_configured_remote(self):
-        outer = self.repo('rewritten', 'https://github.com/acme/project')
+        outer = self.repo('rewritten', 'https://github.com/old/project')
         (self.home / '.gitconfig').write_text(
-            '[url "https://github.com/me/project"]\n\tinsteadOf = https://github.com/acme/project\n')
+            '[url "https://github.com/me/project"]\n\tinsteadOf = https://github.com/old/project\n')
         self.assertEqual(self.answer(outer), (0, 'personal'))
+        self.fork('old/library', 'acme')  # what ../library names against the configured remote, not the rewritten one
         (outer / '.gitmodules').write_text('[submodule "d"]\n\tpath = d\n\turl = ../library\n')
         self.assertEqual(self.answer(outer), (0, 'work'))
         # and only that one: a rule that would redirect a URL resolved against the rewritten remote is not git's path

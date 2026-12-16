@@ -1266,7 +1266,7 @@ EOF2
 	pair_setup "$pair"
 	personal2_data "$pair" "$group" "$GUESSED"
 	case $pair:$group in claude/work:personal | codex/work:personal)
-		die "refused: $pair (a work account) does not take --group personal" ;;
+		die "refused: $pair (a work account) does not take personal data (--group personal, or auto resolving to it): use a personal pair" ;;
 	esac
 	[ -d "$HOMEDIR" ] || die "refused: $pair is not configured here ($HOMEDIR missing)"
 	command -v "$HARNESS" >/dev/null || die "refused: $pair is not configured here ($HARNESS not on PATH)"
@@ -1341,8 +1341,8 @@ EOF4
 		TRUSTED=''
 		write_meta || { abort_wt; die "cannot write the session record in $sdir"; } # on record at once: a run killed from here on leaves a session reap cleans up
 		if [ -n "$GUESSED" ]; then
-			# The worktree's remotes can differ from D's (submodules not checked out, another commit): it must not
-			# be work data that starts as a guess of personal
+			# The worktree's remotes can differ from D's (submodules not checked out, another commit). The guess holds
+			# only while the worktree also reads as a guess, or as work, which the pairs that take a guess accept
 			local again rc=0
 			[ -d "$start" ] || {
 				abort_wt

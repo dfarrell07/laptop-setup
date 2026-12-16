@@ -389,7 +389,7 @@ class AgentStartRefusals(AgentStartBase):
         self.refused(self.start(*self.run_args('claude/team')), "unknown pair 'claude/team'")
         # a work account never takes personal data
         for pair in ('claude/work', 'codex/work'):
-            self.refused(self.start(*self.run_args(pair, 'personal')), f'{pair} (a work account) does not take --group personal')
+            self.refused(self.start(*self.run_args(pair, 'personal')), f'{pair} (a work account) does not take personal data')
         (self.out / 'homes/runtime/work-env').unlink()
         self.refused(self.start(*self.run_args('claude/work')), 'claude/work is not set up here')
         self.machine('personal')
@@ -4410,8 +4410,12 @@ class SmokeAndFactsTests(unittest.TestCase):
             self.assertTrue(run().startswith('agent-start WARN data-group'), run())
             helper = Path(directory) / '.local/libexec/agent-start/data-group'
             helper.parent.mkdir(parents=True)
-            helper.write_text('#!/bin/sh\nexit 4\n')
+            helper.write_text('#!/bin/sh\nexit 0\n')  # answers nothing: not a working folder check
             helper.chmod(0o755)
+            self.assertIn('does not read a work repository as work', run())
+            helper.write_text('#!/bin/sh\ncase $2 in */repo) echo work ;; *) exit 4 ;; esac\n')
+            self.assertEqual(run(), 'agent-start PASS')
+            helper.write_text((ROOT / 'roles/claude/files/agent-data-group.py').read_text())
             self.assertEqual(run(), 'agent-start PASS')
             # never FAIL: in a container or with sudo it is not checked at all
             script = 'record() { echo "$@"; }\nSYSTEM_ONLY=false CONTAINER=fedora\n' + source[start:end]

@@ -2497,15 +2497,28 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   elif ! "$HOME/.local/bin/agent-start" --help &>/dev/null; then
     record "agent-start" "WARN" "agent-start --help failed: re-run make apply CHUNK=agents NOKEY=1 NOSUDO=1"
   else
-    # --group auto and personal ask data-group: 0, or 4 where only the profile says personal
-    _adg_rc=0
-    "$HOME/.local/libexec/agent-start/data-group" --dir "$HOME" &>/dev/null || _adg_rc=$?
+    # --group auto and personal ask data-group: it answers on $HOME (0, or 4 where only the profile says personal),
+    # and, in a HOME of its own, reads a scratch repository with a work_orgs remote as work
+    _adg="$HOME/.local/libexec/agent-start/data-group"
+    _adg_rc=0 _adg_probe=''
+    "$_adg" --dir "$HOME" &>/dev/null || _adg_rc=$?
+    if _adg_dir=$(mktemp -d 2>/dev/null); then
+      if mkdir -p "$_adg_dir/.local/share/laptop-setup" &&
+        printf '{"profile":"personal","work_orgs":["smoke-probe-org"]}\n' >"$_adg_dir/.local/share/laptop-setup/machine.json" &&
+        git init -q "$_adg_dir/repo" &>/dev/null &&
+        git -C "$_adg_dir/repo" remote add origin https://github.com/smoke-probe-org/x &>/dev/null; then
+        _adg_probe=$(HOME="$_adg_dir" "$_adg" --dir "$_adg_dir/repo" 2>/dev/null) || _adg_probe="exit $?"
+      fi
+      rm -rf -- "$_adg_dir"
+    fi
     if [[ "$_adg_rc" != 0 && "$_adg_rc" != 4 ]]; then
       record "agent-start" "WARN" "data-group (work or personal by folder) exits $_adg_rc: re-run make apply CHUNK=agents NOKEY=1 NOSUDO=1"
+    elif [[ "$_adg_probe" != work ]]; then
+      record "agent-start" "WARN" "data-group does not read a work repository as work (got '$_adg_probe'): re-run make apply CHUNK=agents NOKEY=1 NOSUDO=1"
     else
       record "agent-start" "PASS"
     fi
-    unset _adg_rc
+    unset _adg _adg_rc _adg_probe _adg_dir
   fi
 fi
 # agent-swarm (docs/agent-swarm.md), chunk agents_swarm: with agent_swarm_enabled, deployed, runs, and the shipped example
