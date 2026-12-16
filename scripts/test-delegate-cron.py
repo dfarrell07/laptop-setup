@@ -123,7 +123,11 @@ elif cmd == 'pick':
         print("delegate: error: argument cmd: invalid choice: 'pick'", file=sys.stderr)
         sys.exit(2)
     if '--help' in argv:
-        print('usage: delegate pick [--content CLASS] ...', file=sys.stderr)
+        flags = ' [--web {on,off}]' if cfg.get('pick_web', True) else ''
+        print('usage: delegate pick [--content CLASS]' + flags + ' ...', file=sys.stderr)
+        sys.exit(2)
+    if '--web' in argv and not cfg.get('pick_web', True):
+        print('delegate pick: error: unrecognized arguments: --web', file=sys.stderr)
         sys.exit(2)
     if cfg.get('noise'):
         print(cfg['noise'], file=sys.stderr)
@@ -1711,6 +1715,17 @@ class ElasticTests(Base):
         self.assertEqual((el['last']['outcome'], el['bad']), ('no-result', 1))
         self.assertGreaterEqual(el['next_try'], t + 120 + 300)
 
+    def test_a_pick_without_web_off_is_skipped_and_elastic_comes_back(self):
+        self.catalog()
+        self.env.cfg({'pick': GO, 'pick_web': False})  # `run` lists --web, `pick` does not take it yet
+        t = self.at(10, 0)
+        self.env.tick(t)
+        self.assertFalse(self.env.state()['elastic'].get('off'))
+        self.assertIn('delegate lacks --web or --content (update delegate)', self.env.log())
+        self.env.cfg({'pick_web': True})
+        self.env.tick(self.env.state()['elastic']['next_try'] + 60)
+        self.assertEqual(len(self.env.runs()), 1)
+
     def test_an_elastic_run_needs_text_but_no_verdict_line(self):
         self.catalog()
         self.env.cfg({'pick': GO, 'result_text': '1. blocking: x\n'})
@@ -1735,8 +1750,9 @@ class ElasticTests(Base):
 
     def test_the_pick_and_run_calls_carry_content_and_the_scheduled_mark(self):
         self.catalog(content='internal')
-        self.env.cfg({'pick': GO})
+        self.env.cfg({'pick': {'action': 'run', 'target': 'claude:work'}})
         self.env.tick(self.at(10, 0))
+        self.assertEqual(len(self.env.state()['running']), 1)
         picks, runs = self.env.calls('pick'), self.env.runs()
         self.assertEqual(len(picks), 1)
         self.assertEqual(picks[0]['argv'], ['pick', '--kind', 'review', '--content', 'internal', '--json', '--web', 'off'])
@@ -1746,10 +1762,11 @@ class ElasticTests(Base):
 
     def test_filler_runs_on_the_picked_account_with_web_off(self):
         self.catalog()
-        self.env.cfg({'pick': GO})
+        self.env.cfg({'pick': {'action': 'run', 'target': 'claude:personal'}})  # agy cannot take a web-off run
         self.env.tick(self.at(10, 0))
+        self.assertEqual(len(self.env.state()['running']), 1)
         argv = self.env.runs()[0]['argv']
-        self.assertEqual(argv[argv.index('--target') + 1], 'agy:personal')
+        self.assertEqual(argv[argv.index('--target') + 1], 'claude:personal')
         self.assertEqual(argv[argv.index('--web') + 1], 'off')
 
     def test_a_pick_that_names_no_account_starts_nothing(self):
@@ -1844,7 +1861,7 @@ class ElasticTests(Base):
         self.env.tick(self.at(10, 0))
         self.env.tick(self.at(10, 10))
         self.env.tick(self.at(11, 0))
-        self.assertEqual(len(self.env.calls('pick')), 1)
+        self.assertEqual(len([c for c in self.env.calls('pick') if '--help' not in c['argv']]), 1)
         self.assertEqual(self.env.log().count('elastic OFF'), 1)
         self.assertTrue(self.env.state()['elastic']['off'])
 
