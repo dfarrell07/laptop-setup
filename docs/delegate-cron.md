@@ -129,7 +129,8 @@ elastic_sha256:                   # one entry per prompts/<folder>/*.txt
   with a lower one, and refuses a different catalog at the same number. Raise it with every catalog you sign:
   `delegate-cron sign --key KEYFILE --bump` rewrites the line to one above both the catalog's and this machine's accepted
   generation, then signs. Another machine has its own memory, so a catalog signed on one can be older than what the other
-  accepted: bump there. Deleting `state/state.json` forgets the generation (see the limits above).
+  accepted: bump there. The memory is `state/state.json` beside the catalog, so this stops an old catalog put back by mistake
+  or by a restore of the catalog files alone, not by a process that can also delete that file (see the limits above).
 - **Every run is read-only.** The command is `delegate run --kind K --content C --prompt-file F`: no `--target`, no `--diverse`,
   nothing that asks for write access. The verified bytes are written to a new, uniquely named, read-only file under
   `state/staged/` (created exclusively, never over an existing name or through a link) and that copy is passed. A prompt edited

@@ -421,11 +421,17 @@ def fetch_git_main_since(env, params, state_dir, snap_root, task):
     since = commit_time(env, repo_dir, last) if last else utcnow() - datetime.timedelta(days=DEFAULT_SINCE_DAYS)
     wanted = set(git_out(env, ['log', '--format=%H', '%s..%s' % (last, head) if last else head], cwd=repo_dir).split())
     merged = []
-    for pull in api_pages(env, '/repos/%s/pulls?state=closed&sort=updated&direction=desc' % repo):
+    floor = since - datetime.timedelta(days=1)
+
+    def past_window(page):
+        last_one = page[-1] if page and isinstance(page[-1], dict) else {}
+        return bool(last_one.get('updated_at')) and parse_time(last_one['updated_at']) < floor
+
+    for pull in api_pages(env, '/repos/%s/pulls?state=closed&sort=updated&direction=desc' % repo, stop=past_window):
         if not isinstance(pull, dict):
             continue
         updated = pull.get('updated_at')
-        if updated and parse_time(updated) < since - datetime.timedelta(days=1):
+        if updated and parse_time(updated) < floor:
             break
         oid = pull.get('merge_commit_sha')
         if pull.get('merged_at') and (oid in wanted if last else parse_time(pull['merged_at']) >= since):
