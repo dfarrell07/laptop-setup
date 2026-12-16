@@ -8,8 +8,8 @@
   agent-handoff session-start Claude Code SessionStart hook: show saved laptop-setup machine state in every source;
                               after a compaction or /clear, also put this checkout's handoff into the new context
                               (stdin: the hook's JSON; prints nothing when there is none). A named session is also
-                              given a HANDOFF_ACK:<rev>:<nonce> line to repeat, and so is the replacement an executor
-                              starts for a restart-ready marker (docs/agent-config.md § "Restart before compaction")
+                              given a HANDOFF_ACK:<rev>:<nonce> line to repeat, and so is the session `agent-start
+                              restart` starts from a handoff (docs/agent-config.md § "Read check")
   agent-handoff done          mark the task finished, after the handoff is saved: <handoff>.done records when
   agent-handoff pre-compact   Claude Code PreCompact hook: instructions for the compaction summary (its stdout)
   agent-handoff stop          Claude Code Stop hook: once a task is marked done in a large context, tell the person
@@ -148,6 +148,11 @@ def session_start(hook):
     if root is not None:
         machine_state_line(root)
     source, session = hook.get("source"), hook.get("session_id")
+    if source == "resume" and isinstance(session, str) and SESSION_ID.fullmatch(session):
+        try:  # a line asked for before the session stopped is not held against the resumed one
+            ack_path(session).unlink()
+        except OSError:
+            pass
     if source not in SOURCES and source != "startup":
         return
     owner = named(session)
@@ -155,7 +160,9 @@ def session_start(hook):
         return
     cwd = hook.get("cwd") or os.getcwd()
     p = path_for(cwd, session, owner)
-    if source == "startup" and not (p.is_file() and not finished(p) and restart_claimed(p)):
+    # agent-start restart names the handoff it starts a fresh session from: that one gets the text, not the pointer
+    restarted = os.environ.get("AGENT_START_RESTART") == str(p)
+    if source == "startup" and not (restarted and p.is_file() and not finished(p)):
         if p.is_file() and not finished(p):
             print(f"An earlier session named {owner[0]!r} left a handoff: {p} (read it before continuing its work).")
         return
@@ -196,6 +203,12 @@ def ack_expect(session, p):
         ack_path(session).write_text(json.dumps({"token": token, "handoff": str(p), "state": "waiting"}))
     except OSError:
         return None
+    try:
+        for old in DIR.glob("ack-*.json"):
+            if old.stat().st_mtime < time.time() - 2 * 86400:
+                old.unlink()
+    except OSError:
+        pass
     return token
 
 
@@ -225,10 +238,12 @@ def said(hook, token):
 
 def ack_hold(hook):
     """A turn that ends without the line asked for when the handoff was shown is sent back once; what came of it stays
-    in the ack file (state ok or missed). Returns the hook output to print, or None."""
+    in the ack file (state ok, ok-reminded or missed). Returns the hook output to print, or None."""
     session = hook.get("session_id")
     if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
         return None
+    if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk"):
+        return None  # a headless run is one-shot: never hold it
     path = ack_path(session)
     try:
         ack = json.loads(path.read_text())
@@ -239,7 +254,7 @@ def ack_hold(hook):
         return None
     out = None
     if said(hook, token):
-        ack["state"] = "ok"
+        ack["state"] = "ok" if state == "waiting" else "ok-reminded"  # the reminder itself holds the line
     elif state == "waiting" and not hook.get("stop_hook_active"):
         ack["state"] = "reminded"
         out = {"decision": "block", "reason": f"Your reply did not carry {token}. Read your handoff at {handoff} if its "
@@ -247,19 +262,11 @@ def ack_hold(hook):
     else:
         ack["state"] = "missed"
         out = {"systemMessage": f"The session never confirmed its handoff ({handoff}): check that it is following it."}
-    path.write_text(json.dumps(ack))
+    try:
+        path.write_text(json.dumps(ack))
+    except OSError:
+        return None  # a state that cannot be kept must not block every turn, nor stop the rest of the hook
     return out
-
-
-def restart_claimed(p):
-    """Whether an executor is restarting the session that saved the handoff p: a startup then is its replacement."""
-    for claim in MARKERS.glob("*.claimed"):
-        try:
-            if time.time() - claim.stat().st_mtime < CLAIM_LIVES and json.loads(claim.read_text())["handoff"] == str(p):
-                return True
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
-    return False
 
 
 def checkout_root(cwd):
@@ -821,21 +828,31 @@ def restart_monitor(hook, p):
 
 
 def stop(hook):
-    p = hook_path(hook)
-    out = ack_hold(hook)
+    """The read check first: a session sent back for its line hears nothing else; its warning otherwise joins what the
+    rest of the hook says, so a session that never confirmed is still held to its standing work."""
+    ack = ack_hold(hook)
+    if ack and "decision" in ack:
+        print(json.dumps(ack))
+        return
+    out = stop_output(hook)
+    if ack:
+        also = (out or {}).get("systemMessage")
+        out = dict(out or {}, systemMessage=ack["systemMessage"] + (f"\n{also}" if also else ""))
     if out:
         print(json.dumps(out))
-        return
+
+
+def stop_output(hook):
+    """What the Stop hook answers apart from the read check, or None."""
+    p = hook_path(hook)
     out = restart_monitor(hook, p)
     if out:
-        print(json.dumps(out))
-        return
+        return out
     reason = None if restart_pending(hook) else standing_hold(hook, p) or idle_hold(hook)
     if reason:
         if restart_cancel(hook.get("session_id")) == "claimed":
-            return  # an executor took the marker and is restarting this session: no hold, let it go idle
-        print(json.dumps({"decision": "block", "reason": reason}))
-        return
+            return None  # an executor took the marker and is restarting this session: no hold, let it go idle
+        return {"decision": "block", "reason": reason}
     stale = stale_settings_candidate(hook)
     done, shown = None, None
     if p and finished(p):
@@ -851,9 +868,9 @@ def stop(hook):
             except OSError:
                 pass
     if stale is None and done is None:
-        return
+        return None
     if os.stat(hook["transcript_path"]).st_size < MIN_TRANSCRIPT:
-        return  # too short to hold NUDGE_AT tokens: nothing to say yet, and a later turn looks again
+        return None  # too short to hold NUDGE_AT tokens: nothing to say yet, and a later turn looks again
     context, human = last_turns(hook["transcript_path"])
     messages = []
     if done is not None:
@@ -870,8 +887,7 @@ def stop(hook):
             marker.write_text(stamp)
             messages.append(f"agent settings were applied after this session started ({stamp}); restart it at an idle "
                             f"point with no background work running (same launcher, --continue) to pick them up.")
-    if messages:
-        print(json.dumps({"systemMessage": "\n".join(messages)}))
+    return {"systemMessage": "\n".join(messages)} if messages else None
 
 
 def main(argv):
