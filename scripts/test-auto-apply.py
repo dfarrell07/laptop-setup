@@ -429,6 +429,25 @@ class AutoApplyTests(unittest.TestCase):
                 self.assert_verify_failed(out, checks=3)
                 self.assertNotIn('verify warnings', self.status())
 
+    def test_a_warning_that_could_not_check_without_root_is_a_failure(self):
+        for wording in ('requires root', 'Needs root', 're-run as root', 're-run with sudo',
+                        'run with sudo for a full check'):
+            with self.subTest(wording=wording):
+                out = 'PASS  a\\nWARN  w — query ' + wording + '\\n' + self.SUMMARY.format(p=1, w=1, f=0, s=0, t=2)
+                self.assert_verify_failed(out, root_pending=False)
+
+    def test_an_unchecked_check_beside_a_warning_keeps_a_later_run_failing(self):
+        self.warned_state('changed since apply: f')
+        self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=self.WARN_ONLY)
+        for status in ('UNKNOWN', 'ROOT-UNKNOWN'):
+            with self.subTest(status=status):
+                row = chunk('desktop', 'DIRTY', 0, verify_checks=4)
+                row.update(evidence='warning checks: agent-tmp',
+                           checks={'agent-tmp': {'status': 'WARN'}, 'b': {'status': status}})
+                self.write_state([row])
+                result = self.run_job()
+                self.assertEqual(result.returncode, 1, result.stdout + self.status())
+
     def test_warnings_in_a_cut_short_verify_are_a_failure(self):
         self.assert_verify_failed('PASS  a\\nWARN  w — d\\n')
         self.assert_verify_failed(self.WARN_ONLY, checks=5)

@@ -330,7 +330,8 @@ import json, sys
 for row in json.load(open(sys.argv[1], encoding="utf-8"))["chunks"]:
     owner = (row.get("root_pending") and row.get("root_why") in ("never", "owned", "config")) or row.get("root_unapplied")
     warned = ",".join(n for n, c in row.get("checks", {}).items() if c.get("status") == "WARN")
-    only = warned if str(row.get("evidence", "")).startswith("warning checks: ") else ""
+    unchecked = any(c.get("status") in ("UNKNOWN", "ROOT-UNKNOWN") for c in row.get("checks", {}).values())
+    only = warned if str(row.get("evidence", "")).startswith("warning checks: ") and not unchecked else ""
     print(row["name"], row["state"], row.get("verify_checks", 0), int(bool(owner)), only or "-")
 ' "$state_json") || finish error "cannot read make state JSON"
 
@@ -357,7 +358,7 @@ root_only_failures() {
 
 # make verify output: prints the WARN check names, comma-joined, and succeeds when it ran to its summary line, listed
 # one line per check of the chunk ($2; N/A lines are not in the summary's total) and nothing but PASS, N/A and WARN
-# (a "needs root" WARN aside)
+# (a WARN saying it could not check without root aside)
 warnings_only() {
   local total seen na names
   total=$(sed -nE 's/^--- [0-9]+ PASS .*\(total ([0-9]+)\) ---$/\1/p' "$1" 2>/dev/null | tail -n 1)
@@ -366,7 +367,8 @@ warnings_only() {
   [ -n "$total" ] && [ "${seen:-0}" = "$2" ] && [ $((total + ${na:-0})) = "$2" ] || return 1
   ! grep -qE '^(FAIL|SKIP) ' "$1" || return 1
   # a check that could not read its state for lack of root did not check anything
-  ! grep -qE '^WARN .*needs root' "$1" || return 1
+  # (the wordings of ROOT_WARN in scripts/machine-state.py)
+  ! grep -qiE '^WARN .*(requires root|needs root|re-run as root|re-run with sudo|run with sudo for (a )?full check)' "$1" || return 1
   names=$(sed -nE 's/^WARN +([^ ]+).*/\1/p' "$1" | paste -sd, -)
   [ -n "$names" ] && printf '%s' "$names"
 }
