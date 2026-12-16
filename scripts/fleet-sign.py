@@ -43,7 +43,7 @@ PLACEHOLDER_RE = re.compile(rb'@[A-Za-z][A-Za-z0-9_]+@')
 DIR_OVERRIDES = ('delegate_cron_dir', 'agent_swarm_dir', 'agent_fleet_dir')
 GENERATION_RE = re.compile(rb'^generation:[ \t]*(\d+)', re.M)
 SSH_KEYGEN = '/usr/bin/ssh-keygen' if os.access('/usr/bin/ssh-keygen', os.X_OK) else 'ssh-keygen'
-SIGS = ('delegate-cron/catalog.yml.sig', 'swarm/swarm.sig')
+SIGS = {'delegate-cron': 'catalog.yml.sig', 'swarm': 'swarm.sig'}
 TOOL_FILES = {'swarm': ('swarm.sig', 'meta.json')}
 MAX_FILES = 500
 MAX_DEPTH = 3  # prompts/elastic/sub: folders below the main file's directory
@@ -60,7 +60,11 @@ class StepFailed(Exception):
 
 
 class TreeChanged(StepFailed):
-    """The installed files differ from what was shown: a signature made meanwhile cannot be trusted."""
+    """The installed files of one tree differ from what was shown: a signature made meanwhile cannot be trusted."""
+
+    def __init__(self, message, name):
+        super().__init__(message)
+        self.name = name
 
 
 def read_key(arg):
@@ -94,8 +98,8 @@ def plain_dir(path, what):
         raise Refusal(f'{what} {path}: {err}') from None
 
 
-def read_regular(path):
-    """The bytes of a regular file opened without following a symbolic link, at most MAX_BYTES."""
+def read_regular(path, limit=MAX_BYTES):
+    """The bytes of a regular file opened without following a symbolic link, at most `limit`."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as err:
@@ -103,8 +107,8 @@ def read_regular(path):
     with os.fdopen(fd, 'rb') as handle:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             raise Refusal(f'{path} is not a regular file')
-        data = handle.read(MAX_BYTES + 1)
-    if len(data) > MAX_BYTES:
+        data = handle.read(limit + 1)
+    if len(data) > limit:
         raise Refusal(f'{path} is too large')
     return data
 
@@ -180,13 +184,13 @@ def bump_generation(home, staged):
     staged generation past the installed one, in memory, so what is shown and signed carries it. Returns a note or None."""
     old = installed_main(home, 'delegate-cron')
     catalog = staged['delegate-cron']['catalog.yml']
-    if old == catalog:
-        return None
     now_ = GENERATION_RE.search(catalog)
     if not now_:
         return None  # `delegate-cron validate` reports a catalog without a generation
     floor, why = accepted_floor(home, old)
-    if floor is None or int(now_.group(1)) > floor:
+    if old == catalog and why.startswith('the installed'):
+        return None  # the very catalog that is installed: nothing new to accept
+    if floor is None or int(now_.group(1)) > floor or (old == catalog and int(now_.group(1)) == floor):
         return None
     new = floor + 1
     staged['delegate-cron']['catalog.yml'] = GENERATION_RE.sub(f'generation: {new}'.encode(), catalog, count=1)
@@ -200,10 +204,10 @@ def accepted_floor(home, old):
     if found:
         floors.append((int(found.group(1)), f'the installed catalog is generation {found.group(1).decode()}'))
     try:
-        value = json.loads(read_regular(installed_path(home, 'delegate-cron') / 'state/state.json')).get('generation')
+        value = json.loads(read_regular(installed_path(home, 'delegate-cron') / 'state/state.json', 4000000)).get('generation')
         if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
             floors.append((value, f'the scheduler accepted generation {value}'))
-    except (Refusal, ValueError, AttributeError):
+    except (Refusal, ValueError, AttributeError, RecursionError):
         pass
     return max(floors) if floors else (None, '')
 
@@ -216,17 +220,24 @@ def installed_tree(home, name):
         raise StepFailed(f'{folder} is a symbolic link')
     if not folder.is_dir():
         return found
-    for path in sorted(folder.rglob('*')):
+    def walk(top):
+        def fail(err):
+            raise err
+        for current, dirs, names in os.walk(top, onerror=fail, followlinks=False):
+            for entry in sorted(dirs) + sorted(names):
+                yield Path(current) / entry
+    if name == 'delegate-cron':  # the scheduler's own signature, state, results and logs sit beside the catalog: not walked
+        paths = [folder / DIRS[name]] + (sorted(walk(folder / 'prompts')) if (folder / 'prompts').is_dir() else [])
+    else:
+        paths = sorted(walk(folder))
+    for path in paths:
         rel = path.relative_to(folder).as_posix()
         if path.is_symlink():
             raise StepFailed(f'{path} is a symbolic link')
         if not path.is_file():
             continue
-        top = rel.split('/')[0]
         if name == 'swarm' and rel in TOOL_FILES['swarm']:
             continue  # the signature and the tool's own record are not part of the spec
-        if name == 'delegate-cron' and top != DIRS[name] and top != 'prompts':
-            continue  # the scheduler's own signature, state and logs sit beside the catalog
         found[rel] = path.read_bytes()
     return found
 
@@ -281,7 +292,7 @@ def show(home, staged, signer, fingerprint, stale, notes, out, signers=()):
             state = 'new' if old is None else ('same' if old == data else 'changed')
             out(f'  {state:8} {sha(data)}  {len(data):7} B  {rel}')
         for rel in stale[name]:
-            out(f'  REMOVE   {esc(rel.encode())} (installed, not staged)')
+            out(f'  REMOVE   {esc(os.fsencode(rel))} (installed, not staged)')
         for rel in [DIRS[name]] + [rel for rel in files if rel != DIRS[name]]:
             out(f'\n--- {name}/{rel} ---\n{esc(files[rel])}\n--- end {rel} ---')
     out('\nconfig.yml: delegate_cron_enabled: true, agent_swarm_enabled: true, and this key in agent_swarm_allowed_signers')
@@ -401,7 +412,7 @@ def install(home, staged, stale):
                     raise StepFailed(f'{target} is a symbolic link')
                 atomic_write(target, data, 0o600)
             for rel in stale[name]:  # exactly the files that were listed before the yes
-                (folder / rel).unlink()
+                (folder / rel).unlink(missing_ok=True)
     except OSError as err:
         raise StepFailed(f'install: {err}') from None
     verify_installed(home, staged)
@@ -409,12 +420,13 @@ def install(home, staged, stale):
 
 def verify_installed(home, staged):
     """The installed trees are exactly what the owner was shown."""
-    try:
-        for name, files in staged.items():
-            if installed_tree(home, name) != files:
-                raise TreeChanged(f'the installed {name} files differ from what was shown (changed by another process?): run again')
-    except OSError as err:
-        raise StepFailed(f'cannot read the installed files: {err}') from None
+    for name, files in staged.items():
+        try:
+            same = installed_tree(home, name) == files
+        except OSError as err:
+            raise TreeChanged(f'cannot read the installed {name} files: {err}', name) from None
+        if not same:
+            raise TreeChanged(f'the installed {name} files differ from what was shown (changed by another process?): run again', name)
 
 
 def run(step, argv, log, env, cwd=None, interactive=False):
@@ -514,13 +526,15 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
             verify_installed(home, staged)
     except StepFailed as err:
         removed = []
-        if isinstance(err, TreeChanged) or 'verify' in step:  # a signature made over files that are not the shown ones must not stay
-            for rel in SIGS:
-                try:
-                    os.unlink(installed_path(home, rel.split('/')[0]) / rel.split('/')[1])
-                    removed.append(rel)
-                except OSError:
-                    pass
+        # a signature over files that are not the shown ones must not stay; only the failing tree's own signature goes
+        bad = err.name if isinstance(err, TreeChanged) else next((n for t, n in (('delegate-cron', 'delegate-cron'), ('agent-swarm', 'swarm')) if step.startswith(t) and 'verify' in step), None)
+        if bad:
+            rel = f'{bad}/{SIGS[bad]}'
+            try:
+                os.unlink(installed_path(home, bad) / SIGS[bad])
+                removed.append(rel)
+            except OSError:
+                pass
         note = f'; removed {", ".join(removed)}' if removed else ''
         out(f'fleet-sign: FAILED at {step}: {err}{note}; output in {logpath}; config.yml is already updated, run again after fixing it')
         return 1

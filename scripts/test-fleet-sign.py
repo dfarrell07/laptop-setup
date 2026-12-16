@@ -171,6 +171,59 @@ class FleetSign(Case):
         self.assertIn('removed delegate-cron/catalog.yml.sig', self.text())
         self.assertFalse(sig.exists())
 
+    def test_a_failed_swarm_verify_keeps_the_catalog_signature(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        sig = self.home / '.config/laptop-setup/delegate-cron/catalog.yml.sig'
+        (self.home / '.local/bin/delegate-cron').write_text(f'#!/bin/sh\necho "delegate-cron $*" >> "$FLEET_LOG"\n[ "$1" = sign ] && echo sig > {sig}\nexit 0\n')
+        swarm_sig = self.home / '.config/laptop-setup/swarm/swarm.sig'
+        (self.home / '.local/bin/agent-swarm').write_text(
+            f'#!/bin/sh\necho "agent-swarm $*" >> "$FLEET_LOG"\n[ "$1" = sign ] && echo sig > {swarm_sig}\n[ "$1" = verify ] && exit 3\nexit 0\n')
+        self.assertEqual(self.go(), 1)
+        self.assertTrue(sig.exists(), 'the verified catalog signature stays')
+        self.assertFalse(swarm_sig.exists())
+
+    def test_a_removal_name_that_is_not_utf8_does_not_crash(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        prompts = self.home / '.config/laptop-setup/swarm/prompts'
+        prompts.mkdir(parents=True)
+        with open(os.path.join(os.fsencode(prompts), b'bad\xff.md'), 'wb') as handle:
+            handle.write(b'x')
+        self.assertEqual(self.go(), 0, self.text())
+        self.assertIn('REMOVE', self.text())
+
+    def test_an_unreadable_installed_folder_refuses_before_the_yes(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        sub = self.home / '.config/laptop-setup/swarm/prompts/hidden'
+        sub.mkdir(parents=True)
+        sub.chmod(0)
+        self.addCleanup(sub.chmod, 0o700)
+        if os.access(sub, os.R_OK):
+            self.skipTest('permissions are not enforced here')
+        self.assertEqual(self.go(), 2, self.text())
+        self.assertEqual(self.calls(), [])
+
+    def test_an_unchanged_catalog_still_honours_a_higher_accepted_generation(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('generation: 2\ntasks: []\n')
+        folder = self.home / '.config/laptop-setup/delegate-cron'
+        (folder / 'state').mkdir(parents=True)
+        (folder / 'catalog.yml').write_text('generation: 2\ntasks: []\n')
+        (folder / 'state/state.json').write_text('{"generation": 9}')
+        self.assertEqual(self.go(), 0, self.text())
+        self.assertEqual((folder / 'catalog.yml').read_text(), 'generation: 10\ntasks: []\n')
+
+    def test_the_tools_are_run_by_absolute_path(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        (self.home / '.local/bin/delegate-cron').write_text('#!/bin/sh\necho "argv0=$0" >> "$FLEET_LOG"\n')
+        self.assertEqual(self.go(), 0, self.text())
+        self.assertIn(f'argv0={self.home}/.local/bin/delegate-cron', self.calls())
+
+    def test_a_link_in_the_schedulers_own_results_does_not_block(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        results = self.home / '.config/laptop-setup/delegate-cron/results'
+        results.mkdir(parents=True)
+        (results / 'link').symlink_to('/etc/passwd')
+        self.assertEqual(self.go(), 0, self.text())
+
     def test_a_rerun_with_a_changed_catalog_raises_the_generation(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('generation: 3\ntasks: []\n')
         self.assertEqual(self.go(), 0, self.text())
