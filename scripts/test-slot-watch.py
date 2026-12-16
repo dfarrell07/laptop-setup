@@ -9,6 +9,7 @@ import tempfile
 import threading
 import unittest
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -34,6 +35,11 @@ class Site(BaseHTTPRequestHandler):
 
     def do_POST(self):
         Site.hits.append(('POST', self.path))
+        if self.path == '/login307':
+            self.send_response(307)
+            self.send_header('Location', '/login')
+            self.end_headers()
+            return
         form = urllib.parse.parse_qs(self.rfile.read(int(self.headers.get('Content-Length', 0))).decode())
         ok = form.get('u') == [USER] and form.get('p') == [PASSWORD] and form.get('remember') == ['0']
         self.send_response(200 if ok else 403)
@@ -78,7 +84,7 @@ class SlotWatchTests(unittest.TestCase):
                     'slots_url': self.base + '/slots', 'json_path': ['data', 'slots'], 'id': 'id', 'label': ['start', 'lane']}
         self.write_cfg(self.cfg)
         self.env = {'PATH': os.environ['PATH'], 'SLOT_WATCH_CONFIG': str(t / 'cfg'), 'SLOT_WATCH_STATE': str(t / 'state'),
-                    'SLOT_WATCH_ALLOW_HTTP': '1', 'SLOT_WATCH_USER': USER, 'SLOT_WATCH_PASS': PASSWORD}
+                    'SLOT_WATCH_TEST': '1', 'SLOT_WATCH_ALLOW_HTTP': '1', 'SLOT_WATCH_USER': USER, 'SLOT_WATCH_PASS': PASSWORD}
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -109,9 +115,11 @@ class SlotWatchTests(unittest.TestCase):
 
     def test_a_slot_that_closes_and_reopens_is_new_again(self):
         self.watch('gym')
-        SLOTS['slots'].pop()
-        self.watch('gym')
-        SLOTS['slots'].append({'id': 2, 'start': '08:00', 'lane': 'Lane 4'})
+        gone = SLOTS['slots'].pop()
+        try:
+            self.watch('gym')
+        finally:
+            SLOTS['slots'].append(gone)
         self.assertIn('NEW 08:00 Lane 4', self.watch('gym').stdout)
 
     def test_regex_pages(self):
@@ -148,6 +156,53 @@ class SlotWatchTests(unittest.TestCase):
         r = self.watch('gym', env={'SLOT_WATCH_ALLOW_HTTP': ''})
         self.assertEqual(r.returncode, 2)
         self.assertIn('https', r.stderr)
+
+    def test_plain_http_needs_the_test_switch_too(self):
+        r = self.watch('gym', env={'SLOT_WATCH_TEST': ''})
+        self.assertEqual(r.returncode, 2)
+
+    def test_login_307_is_not_followed_with_the_password(self):
+        self.write_cfg(dict(self.cfg, login_url=self.base + '/login307'))
+        r = self.watch('gym')
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(Site.hits, [('POST', '/login307')])
+
+    def test_redirect_to_http_is_refused(self):
+        spec = importlib.util.spec_from_file_location('slot_watch', SCRIPT)
+        sw = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sw)
+        os.environ.pop('SLOT_WATCH_TEST', None)
+        with self.assertRaises(sw.Fail):
+            sw._NoHttpDowngrade().redirect_request(
+                urllib.request.Request('https://a.example/'), None, 302, 'x', {}, 'http://a.example/')
+
+    def test_zero_regex_matches_keep_the_state(self):
+        self.watch('gym')
+        Site.page_html = True
+        cfg = dict(self.cfg, slots_regex=r'NOMATCH(?P<x>\d)')
+        for k in ('json_path', 'id', 'label'):
+            cfg.pop(k)
+        self.write_cfg(cfg)
+        r = self.watch('gym')
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(json.loads((Path(self.tmp.name) / 'state' / 'gym.json').read_text()), ['1', '2'])
+
+    def test_labels_are_capped_and_control_characters_removed(self):
+        SLOTS['slots'].append({'id': 9, 'start': 'x' * 500, 'lane': '\x1b[31mred'})
+        try:
+            r = self.watch('gym')
+        finally:
+            SLOTS['slots'].pop()
+        new = [l for l in r.stdout.splitlines() if l.startswith('NEW x')][0]
+        self.assertLessEqual(len(new), 205)
+        self.assertNotIn('\x1b', r.stdout)
+
+    def test_odd_config_types_exit_2_not_a_traceback(self):
+        for bad in (dict(self.cfg, extra_fields=['a']), dict(self.cfg, id=['x']), dict(self.cfg, label=[1]), ['not', 'a', 'dict']):
+            self.write_cfg(bad)
+            r = self.watch('gym')
+            self.assertEqual(r.returncode, 2, bad)
+            self.assertNotIn('Traceback', r.stderr)
 
     def test_bad_config_shapes(self):
         for bad in (dict(self.cfg, slots_regex='x'), {k: v for k, v in self.cfg.items() if k != 'slots_url'},

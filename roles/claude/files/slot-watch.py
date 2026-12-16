@@ -16,11 +16,13 @@ Output: one `NEW <label>` line per slot not seen before, then `SEEN n` (all slot
 ~/.local/state/slot-watch/NAME.json (only slot ids). Exit codes: 0 ok, 1 error, 2 usage or bad config, 3 login rejected.
 Errors name the step, never a response body, header or the credential.
 """
+import http.client
 import http.cookiejar
 import json
 import os
 import re
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -28,12 +30,22 @@ import urllib.request
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 TIMEOUT = 30
 MAX_BYTES = 5_000_000
+MAX_LABEL = 200
 
 
 class Fail(Exception):
     def __init__(self, msg, code=1):
         super().__init__(msg)
         self.code = code
+
+
+def allow_http():
+    """Plain http exists for the test suite only."""
+    return os.environ.get("SLOT_WATCH_TEST") == "1" and bool(os.environ.get("SLOT_WATCH_ALLOW_HTTP"))
+
+
+def clean(text):
+    return "".join(c if c.isprintable() else "?" for c in text)[:MAX_LABEL]
 
 
 def config_dir():
@@ -53,22 +65,28 @@ def load_config(name):
         raise Fail(f"no config {path}", 2)
     except ValueError:
         raise Fail(f"config {path} is not valid JSON", 2)
+    if not isinstance(cfg, dict):
+        raise Fail(f"config {path} must be a JSON object", 2)
+    if not isinstance(cfg.get("extra_fields", {}), dict):
+        raise Fail("extra_fields must be an object", 2)
     for key in ("login_url", "user_field", "pass_field", "slots_url"):
         if not isinstance(cfg.get(key), str) or not cfg[key]:
             raise Fail(f"config needs {key}", 2)
     for key in ("login_url", "slots_url"):
-        if urllib.parse.urlsplit(cfg[key]).scheme != "https" and not os.environ.get("SLOT_WATCH_ALLOW_HTTP"):
+        if urllib.parse.urlsplit(cfg[key]).scheme != "https" and not allow_http():
             raise Fail(f"{key} must be https", 2)
     if bool(cfg.get("json_path") is not None or cfg.get("id")) == bool(cfg.get("slots_regex")):
         raise Fail("config needs either json_path with id and label, or slots_regex", 2)
     if cfg.get("slots_regex"):
         try:
             re.compile(cfg["slots_regex"])
-        except re.error:
+        except (re.error, TypeError):
             raise Fail("slots_regex does not compile", 2)
     else:
-        if not isinstance(cfg.get("json_path"), list) or not cfg.get("id") or not isinstance(cfg.get("label"), list):
-            raise Fail("json_path (list), id and label (list) are all needed", 2)
+        if not isinstance(cfg.get("json_path"), list) or not isinstance(cfg.get("id"), str) or not isinstance(cfg.get("label"), list):
+            raise Fail("json_path (list), id (string) and label (list) are all needed", 2)
+        if not all(isinstance(k, str) for k in cfg["json_path"] + cfg["label"]):
+            raise Fail("json_path and label hold strings", 2)
     return cfg
 
 
@@ -79,7 +97,7 @@ def make_opener():
 
 class _NoHttpDowngrade(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if urllib.parse.urlsplit(newurl).scheme != "https" and not os.environ.get("SLOT_WATCH_ALLOW_HTTP"):
+        if urllib.parse.urlsplit(newurl).scheme != "https" and not allow_http():
             raise Fail("redirected away from https", 1)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -93,7 +111,7 @@ def fetch(opener, url, data=None, step="request"):
         if step == "login" and e.code in (401, 403):
             raise Fail("login rejected", 3)
         raise Fail(f"{step} failed: HTTP {e.code}")
-    except (urllib.error.URLError, OSError, TimeoutError) as e:
+    except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException) as e:
         raise Fail(f"{step} failed: {type(e).__name__}")
     if len(raw) > MAX_BYTES:
         raise Fail(f"{step} response too large")
@@ -125,20 +143,21 @@ def parse_slots(cfg, text):
     if cfg.get("slots_regex"):
         for m in re.finditer(cfg["slots_regex"], text):
             parts = [v for v in m.groupdict().values() if v]
-            label = " ".join(parts) if parts else m.group(0)
-            slots[label] = label
+            label = clean(" ".join(parts) if parts else m.group(0)).strip()
+            if label:
+                slots[label] = label
         return slots
     try:
         items = dig(json.loads(text), cfg["json_path"])
-    except ValueError:
+    except (ValueError, RecursionError):
         raise Fail("slots response is not JSON (login probably failed)")
     if not isinstance(items, list):
         raise Fail("slot data is not a list")
     for it in items:
         if not isinstance(it, dict) or cfg["id"] not in it:
             raise Fail("a slot lacks the id field")
-        label = " ".join(str(it.get(k, "")) for k in cfg["label"]).strip()
-        slots[str(it[cfg["id"]])] = label or str(it[cfg["id"]])
+        label = clean(" ".join(str(it.get(k, "")) for k in cfg["label"])).strip()
+        slots[str(it[cfg["id"]])] = label or clean(str(it[cfg["id"]]))
     return slots
 
 
@@ -154,8 +173,8 @@ def load_state(name):
 def save_state(name, ids):
     os.makedirs(state_dir(), mode=0o700, exist_ok=True)
     path = os.path.join(state_dir(), name + ".json")
-    tmp = path + ".tmp"
-    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+    fd, tmp = tempfile.mkstemp(prefix=name + ".", suffix=".tmp", dir=state_dir())  # 0600, unique per run
+    with os.fdopen(fd, "w") as f:
         json.dump(sorted(ids), f)
     os.replace(tmp, path)
 
@@ -174,6 +193,11 @@ def main(argv):
     opener = make_opener()
     login(opener, cfg, user, password)
     slots = parse_slots(cfg, fetch(opener, cfg["slots_url"], None, "slot list"))
+    if not slots and cfg.get("slots_regex"):
+        # Zero matches on a page may be a silently expired session: keep the state so nothing is re-announced later.
+        print("SEEN 0")
+        print("slot-watch: no slot matched slots_regex; state kept", file=sys.stderr)
+        return 0
     seen = load_state(name)
     for sid in sorted(set(slots) - seen):
         print("NEW", slots[sid])
@@ -188,3 +212,6 @@ if __name__ == "__main__":
     except Fail as e:
         print(f"slot-watch: {e}", file=sys.stderr)
         sys.exit(e.code)
+    except Exception as e:  # never a traceback: it could carry request data
+        print(f"slot-watch: failed: {type(e).__name__}", file=sys.stderr)
+        sys.exit(1)
