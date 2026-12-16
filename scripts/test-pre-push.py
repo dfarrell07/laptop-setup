@@ -76,6 +76,17 @@ class PrePushTests(unittest.TestCase):
     def update(self, tip, name="topic", remote=ZERO):
         return f"refs/heads/{name} {tip} refs/heads/{name} {remote}"
 
+    def test_a_developer_agent_pushes_only_its_claims_branch(self):
+        tip = self.commit()
+        self.env["AGENT_START_SESSION"] = "claude-personal-proj-fix-0123456789"
+        for name in ("main", "topic", "fix/issue-ffffffffff"):
+            result = self.run_hook([self.update(tip, name)])
+            self.assertEqual(result.returncode, 1, name)
+            self.assertIn("pushes only fix/issue-0123456789", result.stderr)
+        for name in ("fix/issue-0123456789", "fix/issue-0123456789-2"):
+            result = self.run_hook([self.update(tip, name)])
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_new_branch_requires_signoff(self):
         result = self.run_hook([self.update(self.commit(signoff=False))])
         self.assertNotEqual(result.returncode, 0)

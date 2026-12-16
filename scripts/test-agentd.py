@@ -653,6 +653,31 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         stops = [c for c in (self.home / 'start.log').read_text().splitlines() if c.startswith('stop ')]
         self.assertEqual(stops, ['stop --if-detached dev-1'])
 
+    def test_a_lost_launch_is_adopted_or_counted_only_on_agent_starts_word(self):
+        _, ident = self.issue_setup()
+        tool = [sys.executable, '-I', str(self.home / '.local/bin/agent-issue')]
+        self.assertEqual(self.request('--repo', 'proj', ident).returncode, 0)
+        claim = self.claims()[0]['id']
+        subprocess.run([*tool, 'take'], env=self.env(AGENT_ISSUE_CALLER='agentd'), capture_output=True, check=True,
+                       timeout=60)
+        record = self.home / f'.local/state/agent-issue/claims/{claim}.json'
+        name = json.loads(record.read_text())['name']
+        record.write_text(json.dumps(dict(json.loads(record.read_text()), launched=1)))
+        stub = '#!/bin/sh\necho "$*" >> "$HOME/start.log"\n'
+        # it cannot tell: the claim waits
+        executable(self.home / '.local/bin/agent-start', stub + 'echo "the tmux server cannot be reached" >&2; exit 1\n')
+        self.manager('upkeep')
+        self.assertEqual((self.claims()[0]['state'], self.claims()[0]['attempts']), ('launching', 0))
+        executable(self.home / '.local/bin/agent-start', stub + 'printf "session: %s\\ndir=/work/tree\\n" "$2"\n')
+        self.manager('upkeep')
+        (adopted,) = self.claims()
+        self.assertEqual((adopted['state'], adopted['session'], adopted['dir']), ('started', name, '/work/tree'))
+        record.write_text(json.dumps(dict(adopted, state='launching', launched=1)))
+        executable(self.home / '.local/bin/agent-start', stub +
+                   '[ "$1" = status ] && { echo "agent-start: no session \'$2\' (agent-start list)" >&2; exit 1; }\nexit 5\n')
+        self.manager('upkeep')
+        self.assertEqual(self.claims()[0]['attempts'], 1)
+
     def test_a_developer_is_not_started_outside_the_roots(self):
         self.issue_setup()
         ident = subprocess.run([sys.executable, '-I', str(self.home / '.local/bin/agent-issue'), 'add', '--repo', 'out'],
