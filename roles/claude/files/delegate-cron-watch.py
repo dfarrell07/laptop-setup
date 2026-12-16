@@ -361,7 +361,7 @@ CLOSED_FRESH = 120  # seconds a run keeps out of the way after --close-todos
 
 def closed_lately(folder):
     try:
-        return 0 <= time.time() - os.lstat(os.path.join(folder, 'closed')).st_mtime < CLOSED_FRESH  # a stamp in the future is stale
+        return -5 <= time.time() - os.lstat(os.path.join(folder, 'closed')).st_mtime < CLOSED_FRESH  # a stamp far in the future is stale; a few seconds of skew (a network home) is not
     except OSError:
         return False
 
@@ -436,12 +436,13 @@ def close_todos(folder):
     for finding in closed:
         log_line(folder, 'CLOSE %s (the watcher is being removed)' % finding)
     if not left and not STOPPING:
-        try:  # the lock is still ours; the marker is a guard, not a reason to keep the watcher if it cannot be written
+        try:  # the lock is still ours
             fd = os.open(os.path.join(folder, 'closed'), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
             with os.fdopen(fd, 'w', encoding='utf-8') as handle:
                 handle.write('closed\n')
         except OSError as exc:
             print('delegate-cron-watch: cannot write the closed marker: %s' % exc, file=sys.stderr)
+            return 1  # without it a run still waiting for the lock could add a todo: keep the watcher for the next apply
     return 1 if left or STOPPING else 0  # told to stop in the middle: not finished, so the watcher stays for the next apply
 
 
