@@ -46,21 +46,33 @@ agent-start list | stalled | status S | attach S | stop [--if-detached] [--if-de
   account toggles on). Any harness may start there, in any `--mode`, with no pacing: the owner waived read-only runs
   and quota pacing for starts (delegate keeps its own). Only the data rule holds, below. The pair and
   `--group` are separate: a personal account on work data (`--pair claude/personal --group work`) is the usual case
-  and starts plainly; the group only sets the floor for the session's own delegated runs. `--group auto` asks
-  `delegate group --strict --dir D` (D with links resolved, as `pwd -P` gives it, and the caller's environment
-  without `AGENT_DATA_GROUP`, which delegate would otherwise echo back) and uses its one-word answer. Exit 4
-  means only the machine's profile says personal: the session starts as personal (`group_guessed=1` in its state)
-  without `AGENT_DATA_GROUP`, so its own delegate guesses again and, as for any guess, leaves personal2 out (a
-  personal2 pair is refused on it); such a session never gets `--chrome` (start it from a repository of yours, which
-  delegate confirms). `run` asks again for the new worktree, whose remotes can differ from D's (submodules not checked
-  out, another commit), and refuses unless it too is a guess or work. An explicit `--group personal` asks the same and
-  is refused unless delegate answers personal (exit 0, exported) or only guesses (exit 4, handled as above); `--group
-  work` is exported as given. A
-  `--dir` inside a submodule, whose worktree cannot see the superproject, a missing command, any other non-zero
-  exit (an older delegate without `--strict` exits 2) or any other output is a refusal that names its reason and
-  asks for `--group work` (an explicit personal takes the same checks, so it cannot get past one).
+  and starts plainly; the group is what the session is told (`AGENT_DATA_GROUP`) and the floor agent-start holds
+  personal2 and `--chrome` to. It does not route delegated runs: `delegate run` takes its data rule from `--content`
+  ([delegate](agent-config.md)). `--group auto` asks `data-group --dir D` (see **Data group** below; D with links
+  resolved, as `pwd -P` gives it) and uses its one-word answer. Exit 4 means only the machine's profile says personal:
+  the session starts as personal (`group_guessed=1` in its state) without `AGENT_DATA_GROUP`, so nothing reads it as
+  confirmed (a personal2 pair is refused on it, and such a session never gets `--chrome`: start it from a repository of
+  yours). `run` asks again for the new worktree, whose remotes can differ from D's (submodules not checked out, another
+  commit), and refuses unless it too is a guess or work. An explicit `--group personal` asks the same and is refused
+  unless data-group answers personal (exit 0, exported) or only guesses (exit 4, handled as above); `--group work` is
+  exported as given. A `--dir` inside a submodule, whose worktree cannot see the superproject, a missing helper, any
+  other non-zero exit or any other output is a refusal that names its reason and asks for `--group work` (an explicit
+  personal takes the same checks, so it cannot get past one).
+- **Data group:** `data-group` (`~/.local/libexec/agent-start/data-group`, from
+  `roles/claude/files/agent-data-group.py`) answers work or personal for a folder, from its git remotes and
+  `~/.local/share/laptop-setup/machine.json`. Work: a `work_dirs` folder; a remote or submodule URL of the
+  repository, its superprojects, submodules or enclosing repositories in `work_orgs`; a GitHub repository that was
+  transferred to one or forked from one (also while `gh` cannot say, when `work_orgs` is set); a repository git cannot
+  read. Personal: every such URL is a `personal_owners` GitHub repository that `gh` confirms is neither moved to nor
+  forked from someone else. Anything else is the machine's profile: work, or exit 4 on a personal machine. `gh` is
+  asked at every start and nothing is kept, so a transfer is seen at once. Where it cannot tell which rewrite a
+  submodule's clone would use, it takes the one that finds work. It guards against starting on the wrong account by
+  mistake, not against a repository or git config written to fool it. It replaces `delegate group`, which stopped
+  judging folders (it prints `personal` for any). This folder group (work or personal) is not delegate's
+  `--content` mark (`personal`, `internal`, `open`): it covers only the folder, `work` includes public work code and
+  `personal` your own public repositories, and a personal account still starts in a work folder.
 - **Environment:** built from an allowlist (`HOME`, `PATH`, locale, display, `SSH_AUTH_SOCK` and the like), plus
-  `AGENT_DATA_GROUP` (`--group`, unless delegate only guessed, for auto or personal), `AGENT_START_DEPTH=1`, `AGENT_START_SESSION`,
+  `AGENT_DATA_GROUP` (`--group`, unless data-group only guessed, for auto or personal), `AGENT_START_DEPTH=1`, `AGENT_START_SESSION`,
   `AGENT_RESULT_FILE` and, for Claude, `AGENT_REPORT_TO`. Nothing else from the caller or the tmux server: no other account's variables, no
   `DELEGATE_DEPTH` (a started session is a root, so it may delegate) and no caller session or messaging variables.
   `claude/personal` and `claude/personal2` sessions run with `ENABLE_CLAUDEAI_MCP_SERVERS=false`, as the manager does: the account's
@@ -132,7 +144,7 @@ agent-start list | stalled | status S | attach S | stop [--if-detached] [--if-de
   `--pair claude/personal` (the extension is signed in to the personal Claude account; never personal2), `--mode auto` (which stops for
   sends, payments, terms and signatures; never `dontAsk` or a bypass), `--group`
   equal to the profile's context (`agents_chrome_context`: `--group work` on a work machine;
-  `--group auto` counts as what `delegate group` resolves it to), and not from agentd (`AGENT_START_CALLER`
+  `--group auto` counts as what `data-group` resolves it to), and not from agentd (`AGENT_START_CALLER`
   set, or a manager session's recorded `via=manager`; a `--via swarm` session is not the manager). Refused where
   `chrome-agents --policy` says to ask first (`agents_chrome_ask_first`, true on personal machines by default). `run` and
   the session's launch both check this, except the caller variable, which only `run` sees. Every other Claude session,
@@ -244,12 +256,13 @@ compaction"). Claude sessions only.
 
 `agent-start check ARGS` takes the arguments of `run` and goes through the same validation code, so it refuses what `run`
 refuses with the same words and exit code (a bad pair, mode, name, `--via`, prompt file, `--dir`, the personal2 data rule,
-a group `delegate` answers work for, `--chrome` conditions, a manager session without a repository, a folder that holds
+a folder `data-group` answers work for, `--chrome` conditions, a manager session without a repository, a folder that holds
 `agent-start`'s state, a worktree base that does not exist, and the trust refusal for a session without a worktree).
 Where `run` would go on to take the lock and make anything, `check` stops: it creates no state directory, lock,
-worktree, temporary file or tmux server, starts no harness and changes no trust file. Its one side effect is the
-question `--group auto` and `--group personal` ask: `delegate group --strict` can call `gh` and write delegate's own
-cache, as it does in `run`. It prints one line and exits 0:
+worktree or tmux server, starts no harness and changes no trust file. Its one side effect is the
+question `--group auto` and `--group personal` ask: `data-group` can
+call `gh`, as it does in `run`, and its reason passes through a file in `$TMPDIR`, removed at once. It prints one line
+and exits 0:
 
 ```text
 ok pair=claude/personal group=work mode=auto trust=trusted unchecked=lock,name,worktree
@@ -257,7 +270,7 @@ ok pair=claude/personal group=work mode=auto trust=trusted unchecked=lock,name,w
 
 With `--add-dir` on a claude pair the line also has `add_trust=` after `trust=`.
 
-- `group` is the resolved group (`--group auto` asks `delegate group --strict` as `run` does); the word `guessed=1` follows
+- `group` is the resolved group (`--group auto` asks `data-group` as `run` does); the word `guessed=1` follows
   `mode` and `trust` when only the machine's profile says personal.
 - `trust` is `trusted` (the folder or one above it is trusted already), `untrusted` (`run` would grant trust to a folder
   with nothing to switch on, or refuse; an answer the helper cannot give counts as not trusted, as for `run`) or `unknown`
@@ -267,7 +280,7 @@ With `--add-dir` on a claude pair the line also has `add_trust=` after `trust=`.
   For a session without a worktree (`--no-worktree`, or a folder that is no repository) `check` also gives `run`'s
   refusal for an untrusted folder with files that matter when nobody is at a terminal. For a new worktree that refusal
   shows only in the worktree itself.
-- If the caller's `TMPDIR` cannot be written, `check` still asks delegate (it only loses delegate's reason on a refusal).
+- If the caller's `TMPDIR` cannot be written, `check` still asks `data-group` (it only loses its reason on a refusal).
 - `unchecked=` names what `check` cannot predict, because it depends on the moment or on the new worktree: the run lock, a name or title
   in use, and the refusals only
   a new worktree shows (a guessed group read again there, folder trust with nobody at a terminal).
@@ -438,11 +451,12 @@ retry later can tell 5, which clears on its own, from 1.
   one whose account toggle (`claude_personal2_instance_enabled`, `codex_personal2_enabled`,
   `antigravity_personal2_enabled`) is off, even with a leftover home. So are `claude/work` and
   `codex/work` on a machine whose `machine.json` says `profile: personal` (missing means work), `claude/work` without
-  its `work-env`, and `claude/work` with `--group personal`. An explicit `--group personal` is refused where `delegate
-  group --strict --dir D` answers `work` (delegate's own floor) or gives no answer (missing, too old, or in conflict).
-- **Personal2 data rule:** a personal2 pair takes only data delegate confirms as personal. `--group work`, a group that
+  its `work-env`, and `claude/work` or `codex/work` (work accounts) with `--group personal`. An explicit
+  `--group personal` is refused where
+  `data-group --dir D` answers `work` or gives no answer (missing or failing).
+- **Personal2 data rule:** a personal2 pair takes only data `data-group` confirms as personal. `--group work`, a group that
   resolves to work, and a guess from the machine's profile alone (exit 4, `group_guessed=1`) are refused, in `run` and
-  again at launch from the recorded state: run it from a repository `delegate group` confirms, or use another pair.
+  again at launch from the recorded state: run it from a repository `data-group` confirms, or use another pair.
 - **Requests:** a missing `--dir`; a `--dir` inside or holding an agent home (`~/.claude*`, `~/.codex*`, `~/.gemini*`,
   each pair's configured home), `~/.config/laptop-setup` or agent-start's state, so also `$HOME` itself; a name in use
   (running, or not yet stopped); parallel runs are serialised by a lock (Linux: `flock`; elsewhere a symbolic link naming the

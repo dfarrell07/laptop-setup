@@ -204,8 +204,9 @@ case "$*" in
 *) exec "$PS" "$@" ;;
 esac
 ''')
-        # an explicit --group personal asks delegate: by default it confirms
-        executable(self.bin / 'delegate', '#!/bin/sh\necho personal\n')
+        # an explicit --group personal asks data-group: by default it confirms
+        self.data_group = self.home / '.local/libexec/agent-start/data-group'
+        executable(self.data_group, '#!/bin/sh\necho personal\n')
         # systemd-run as agent-start uses it, running the command in place
         executable(self.bin / 'systemd-run', '#!/bin/bash\nwhile [ "$1" != -- ] && [ "$1" != true ]; do shift; done\n'
                                              '[ "$1" = true ] && exit 0\nshift\nexec "$@"\n')
@@ -556,7 +557,7 @@ esac
         self.assertEqual(env['ENABLE_CLAUDEAI_MCP_SERVERS'], 'false')
         self.assertEqual(env['CLAUDE_CODE_USE_VERTEX'], '0')
         self.assertEqual(env['TMPDIR'], str(self.work))  # as the unit set it
-        self.assertNotIn('AGENT_DATA_GROUP', env)  # delegate group decides per folder
+        self.assertNotIn('AGENT_DATA_GROUP', env)  # data-group decides per folder
         state = json.loads((self.mgr_home / '.claude.json').read_text())
         self.assertIs(state['projects'][str(self.mgr_dir)]['hasTrustDialogAccepted'], True)
         self.assertEqual(self.mgr_home.stat().st_mode & 0o777, 0o700)
@@ -945,7 +946,7 @@ esac
             result = self.manager('start', '--pair', pair, '--dir', str(src), '--name', harness + '2', '--group', 'work',
                                   '--prompt-file', str(self.prompt))
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn('takes only data delegate confirms as the owner', result.stderr)
+            self.assertIn('takes only data data-group confirms as the owner', result.stderr)
             self.assertTrue(self.no_calls())
             facts.unlink()
 
@@ -1871,17 +1872,17 @@ esac
 
     # --- agent-start --group auto ---
 
-    def delegate(self, body):
-        executable(self.bin / 'delegate', '#!/bin/bash\necho "$*|${AGENT_DATA_GROUP-unset}" >> "$HOME/delegate.log"\n' + body)
+    def data_group_says(self, body):
+        executable(self.data_group, '#!/bin/bash\necho "$*" >> "$HOME/data-group.log"\n' + body)
 
-    def test_group_auto_asks_delegate_group_without_the_callers_data_group(self):
+    def test_group_auto_asks_data_group(self):
         src = self.repo()
-        self.delegate('echo personal; echo "personal repo" >&2\n')
+        self.data_group_says('echo personal; echo "personal repo" >&2\n')
         result = self.manager('start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1',
                               '--prompt-file', str(self.prompt))
         self.assertEqual(result.returncode, 0, result.stderr)
-        # the manager's own AGENT_DATA_GROUP would be echoed back by delegate's auto: the folder decides
-        self.assertEqual((self.home / 'delegate.log').read_text(), f'group --strict --dir {src}|unset\n')
+        # the folder decides, not the manager's own AGENT_DATA_GROUP
+        self.assertEqual((self.home / 'data-group.log').read_text(), f'--dir {src}\n')
         self.assertEqual(self.call('claude')[1]['AGENT_DATA_GROUP'], 'personal')
 
     def test_group_auto_refuses_without_a_clear_answer(self):
@@ -1889,24 +1890,23 @@ esac
         args = ['start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1', '--prompt-file',
                 str(self.prompt)]
         # not installed
-        (self.bin / 'delegate').unlink()
-        result = self.manager(*args, env={'PATH': f'{self.bin}:{self.home}/.local/bin:{TMUX_DIR}:/usr/bin:/bin'})
-        if shutil.which('delegate', path='/usr/bin:/bin') is None:
-            self.assertIn('delegate group not available: pass --group work', result.stderr)
+        self.data_group.unlink()
+        result = self.manager(*args)
+        self.assertIn('data-group not available', result.stderr)
         for body, why in (('echo "unknown command group" >&2; exit 2\n', 'exit 2: unknown command group'),
                           ('echo "conflict: work org, personal dir" >&2; exit 2\n', 'conflict: work org'),
                           ('echo maybe\n', 'printed no work or personal'),
                           ('printf "work\\nwork\\n"\n', 'printed no work or personal')):
-            self.delegate(body)
+            self.data_group_says(body)
             result = self.manager(*args)
             self.assertNotEqual(result.returncode, 0, body)
             self.assertIn(why, result.stderr, body)
             self.assertIn('pass --group work', result.stderr, body)
         self.assertTrue(self.no_calls())
         # an explicit work never asks
-        (self.home / 'delegate.log').unlink()
+        (self.home / 'data-group.log').unlink()
         self.assertEqual(self.manager(*args, '--group', 'work').returncode, 0)
-        self.assertFalse((self.home / 'delegate.log').exists())
+        self.assertFalse((self.home / 'data-group.log').exists())
 
     # --- the daily restart ---
 

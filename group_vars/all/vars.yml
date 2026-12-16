@@ -11,7 +11,7 @@ antigravity_personal2_enabled: "{{ profile | default('work') == 'personal' }}"
 claude_personal2_instance_enabled: "{{ profile | default('work') == 'personal' }}"
 codex_personal2_enabled: "{{ profile | default('work') == 'personal' }}"
 
-# Data class of a repository, for delegate --group auto (written to machine.json by the common role): remote owners
+# Data group of a folder, for agent-start's data-group (written to machine.json by the common role): remote owners
 # whose repos hold work data (set them in config.yml; dotfiles_work_src_dirs are folders, written as work_dirs) and
 # owners whose repos are personal (default: your own login).
 agent_work_orgs: []

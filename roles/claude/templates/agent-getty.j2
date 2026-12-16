@@ -350,7 +350,7 @@ command_for() {
 		mkdir -p "$CODEX_PERSONAL" && chmod 700 "$CODEX_PERSONAL" || die "cannot create $CODEX_PERSONAL"
 		CODEX=(env "${vertex[@]}" "${openai[@]}" "CODEX_HOME=$CODEX_PERSONAL" "GIT_CONFIG_PARAMETERS=$UNSIGNED" codex)
 		CMD=("${CODEX[@]}" remote-control --no-daemon); return ;;
-	# The manager: its own account home, no claude.ai MCP servers, and no data group of its own (delegate group decides
+	# The manager: its own account home, no claude.ai MCP servers, and no data group of its own (data-group decides
 	# per folder); the pane runs this script's manager-pane, which seeds trust and starts Claude. TMPDIR stays as the
 	# unit set it.
 	claude-agentd)

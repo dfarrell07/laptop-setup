@@ -2497,7 +2497,15 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   elif ! "$HOME/.local/bin/agent-start" --help &>/dev/null; then
     record "agent-start" "WARN" "agent-start --help failed: re-run make apply CHUNK=agents NOKEY=1 NOSUDO=1"
   else
-    record "agent-start" "PASS"
+    # --group auto and personal ask data-group: 0, or 4 where only the profile says personal
+    _adg_rc=0
+    "$HOME/.local/libexec/agent-start/data-group" --dir "$HOME" &>/dev/null || _adg_rc=$?
+    if [[ "$_adg_rc" != 0 && "$_adg_rc" != 4 ]]; then
+      record "agent-start" "WARN" "data-group (work or personal by folder) exits $_adg_rc: re-run make apply CHUNK=agents NOKEY=1 NOSUDO=1"
+    else
+      record "agent-start" "PASS"
+    fi
+    unset _adg_rc
   fi
 fi
 # agent-swarm (docs/agent-swarm.md), chunk agents_swarm: with agent_swarm_enabled, deployed, runs, and the shipped example
@@ -2780,16 +2788,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   elif ! "$HOME/.local/bin/delegate" --help &>/dev/null; then
     record "delegate-command" "FAIL" "delegate --help failed: $_dlg_cli"
   else
-    # agent-start's --group auto and personal need group --strict (exit 0, or 4 for a profile-only personal); an
-    # older clone answers --help but has no group, where or work floor
-    _dlg_rc=0
-    "$HOME/.local/bin/delegate" group --strict --dir "$HOME" &>/dev/null || _dlg_rc=$?
-    if [[ "$_dlg_rc" != 0 && "$_dlg_rc" != 4 ]]; then
-      record "delegate-command" "FAIL" "delegate group --strict exits $_dlg_rc (too old?): claude plugin marketplace update claude-skills"
-    else
-      record "delegate-command" "PASS"
-    fi
-    unset _dlg_rc
+    record "delegate-command" "PASS"
   fi
   unset _dlg_cli _dlg_home
 fi

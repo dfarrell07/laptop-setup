@@ -32,7 +32,7 @@
     state: directory
     mode: "0755"
 
-# delegate --group auto reads the owners too: a repo with any remote matching work_orgs (an org, host/org,
+# agent-start's data-group reads the owners: a repo with any remote matching work_orgs (an org, host/org,
 # host/group/subgroup or a bare host.tld) holds work data; one whose owners are all in personal_owners (GitHub logins)
 # holds personal data. Lowercased, since matching ignores case; every key is always written as a list (agent_* in
 # group_vars/all/vars.yml). work_dirs are the folders git's includeIf gives the work identity (gitconfig.j2): ~/src/<d>
@@ -51,7 +51,7 @@
     label: "{{ item.name }}"
 
 # gitconfig.j2's includeIf and work_dirs below both drop other characters, so a name like foo.bar would silently
-# match ~/src/foobar for both git's work identity and delegate's work floor: refuse it instead
+# match ~/src/foobar for both git's work identity and data-group's work_dirs: refuse it instead
 - name: Assert the work source folders are plain names
   ansible.builtin.assert:
     that:

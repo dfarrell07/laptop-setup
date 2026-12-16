@@ -1962,13 +1962,8 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             cli.write_text('#!/bin/sh\n[ "$1" = --help ] && [ "$2" = x ] && echo usage && exit 0\nexit 3\n')
             cli.chmod(0o755)
             self.assertTrue(run().startswith('delegate-command FAIL delegate --help failed'), run())
-            # answers --help but is too old for agent-start: no group --strict
             cli.write_text('#!/bin/sh\n[ "$1" = --help ] && echo usage\n')
-            self.assertTrue(run().startswith('delegate-command FAIL delegate group --strict exits 1'), run())
-            for rc in (0, 4):  # work or personal, or a profile-only personal
-                cli.write_text('#!/bin/sh\n[ "$1" = --help ] && echo usage && exit 0\n'
-                               f'[ "$1 $2 $3 $4" = "group --strict --dir {directory}" ] && exit {rc}\nexit 2\n')
-                self.assertEqual(run(), 'delegate-command PASS')
+            self.assertEqual(run(), 'delegate-command PASS')
             passed = subprocess.run([str(bindir / 'delegate'), '--help'], capture_output=True, text=True)
             self.assertEqual((passed.returncode, passed.stdout), (0, 'usage\n'))
 

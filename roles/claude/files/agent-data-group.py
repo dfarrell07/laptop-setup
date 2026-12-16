@@ -1,0 +1,395 @@
+#!/usr/bin/env -S python3 -I
+"""Whether a folder holds work or personal data, for agent-start (docs/agent-start.md, "Data group").
+
+usage: data-group --dir D
+
+Prints work or personal and exits 0; exits 4, printing nothing on stdout, when only the machine's profile says
+personal (a guess, not a confirmation). The reason goes to stderr. Facts come from
+~/.local/share/laptop-setup/machine.json (profile, work_orgs, work_dirs, personal_owners).
+
+Work when any remote (of the repository, its superprojects, submodules and enclosing repositories), or a GitHub fork's
+parent or source (or the owner it was transferred to), is in work_orgs, or the folder is under a work_dirs entry, or
+git cannot read a repository, submodule or local-path remote there.
+Personal only when every remote is a personal_owners GitHub repository that gh confirms is not a fork of someone
+else's. Anything else unrecognised falls back to the machine's profile (no readable profile: work).
+"""
+import argparse
+import functools
+import json
+import os
+import re
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+MACHINE_FILE = f"{HOME}/.local/share/laptop-setup/machine.json"
+SSH_443 = {"ssh.github.com": "github.com", "altssh.gitlab.com": "gitlab.com"}
+UNREADABLE = "unreadable"
+
+
+def machine_facts():
+    """machine.json as a dict; {} when missing or unreadable."""
+    try:
+        with open(MACHINE_FILE) as f:
+            facts = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return facts if isinstance(facts, dict) else {}
+
+
+class Unreadable(Exception):
+    """git failed where a remote may be hiding: the folder is treated as work."""
+
+
+def git_run(cwd, *args):
+    """(exit status, stdout) of git in cwd, ignoring an inherited GIT_DIR or GIT_WORK_TREE; status None when git could
+    not run or timed out."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=10, env=env)
+    except (OSError, subprocess.TimeoutExpired):
+        return None, ""
+    return p.returncode, p.stdout
+
+
+def git_out(cwd, *args):
+    """git's stdout in cwd; None when git fails."""
+    status, out = git_run(cwd, *args)
+    return out if status == 0 else None
+
+
+def git_need(cwd, *args, ok=(0,)):
+    """git's stdout where an empty answer would drop remotes: any status outside ok raises Unreadable."""
+    status, out = git_run(cwd, *args)
+    if status not in ok:
+        raise Unreadable
+    return out
+
+
+def urls_in(out):
+    """The URLs in `git remote -v` output: name, tab, URL (which may hold spaces), then (fetch) or (push)."""
+    return [line.split("\t", 1)[1].rsplit(" (", 1)[0] for line in out.splitlines() if "\t" in line]
+
+
+def config_values(repo, pattern, *source):
+    """The values of the keys matching pattern (keys and values may hold spaces). Status 1 is no match; anything else
+    but 0, as for a file that does not parse, raises Unreadable."""
+    out = git_need(repo, "config", *source, "-z", "--get-regexp", pattern, ok=(0, 1))
+    return [entry.split("\n", 1)[1] for entry in out.split("\0") if "\n" in entry]
+
+
+def ssh_host(alias):
+    """The real host behind an SSH alias (~/.ssh/config Host entries such as github-personal)."""
+    if alias.startswith("-"):  # a remote URL is untrusted: never an ssh option
+        return alias
+    try:
+        out = subprocess.run(["ssh", "-G", "--", alias], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return alias
+    m = re.search(r"^hostname (\S+)$", out, re.M)
+    return m.group(1) if m else alias
+
+
+def parse_remote(url):
+    """-> (host, path segments) for a network remote; None for a local path or anything not understood."""
+    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(?:[^/@]*@)?(\[[^\]]+\]|[^/:]+)(?::\d*)?(/.*)?$", url)
+    if m:
+        scheme, host, path = m.group(1).lower(), m.group(2), m.group(3) or ""
+        if scheme == "file":
+            return None
+        if "ssh" in scheme:
+            host = ssh_host(host)  # Host aliases (github.com-personal, WorkGit) name another host
+    else:
+        m = re.match(r"^(?:[^/@:]+@)?(\[[^\]]+\]|[^/:]+):(.*)$", url)  # scp-like host:path, relative or absolute
+        if not m:
+            return None
+        host, path = ssh_host(m.group(1)), m.group(2)
+    host = SSH_443.get(host.lower(), host.lower())  # GitHub's and GitLab's SSH-over-443 hosts are the same forges
+    segments = [x for x in re.sub(r"\.git/?$", "", path.strip("/")).split("/") if x]
+    if any(x in (".", "..") for x in segments):  # an HTTP client collapses these: the named owner is not the one reached
+        return None
+    if host.startswith("www."):
+        host = host[4:]
+    return (host, [x.lower() for x in segments])
+
+
+def git_marker_above(d):
+    """Whether d or a directory above it, on the same file system, holds a .git (a repository, worktree or
+    submodule). Like git, the search stops at a mount point. An empty .git directory is no repository: Codex's
+    sandbox makes one in each writable root (/tmp, $TMPDIR) while a command runs, as a mount point."""
+    d = os.path.abspath(d)
+    try:
+        dev = os.stat(d).st_dev
+    except OSError:
+        return False
+    while True:
+        marker = os.path.join(d, ".git")
+        if os.path.lexists(marker):
+            try:
+                if not os.path.isdir(marker) or os.path.islink(marker) or os.listdir(marker):
+                    return True
+            except OSError:  # a .git we cannot list may hide a repository
+                return True
+        up = os.path.dirname(d)
+        try:
+            if up == d or os.stat(up).st_dev != dev:
+                return False
+        except OSError:
+            return False
+        d = up
+
+
+def relative_url(base, rel):
+    """A relative submodule URL (../x/y.git) resolved against a remote URL, as git does; unresolvable stays relative,
+    which parse_remote reads as unknown."""
+    m = re.match(r"^(.*?[:/])([^:]*)$", base.rstrip("/")) if ("://" in base or ":" in base) else None
+    if not m:
+        return rel
+    prefix, path = m.group(1), m.group(2).split("/")
+    if "://" in base:  # keep scheme://host/ out of the path
+        h = re.match(r"^([^:]+://[^/]+/)(.*)$", base.rstrip("/"))
+        if not h:
+            return rel
+        prefix, path = h.group(1), h.group(2).split("/")
+    for part in rel.split("/"):
+        if part == "..":
+            if not path:
+                return rel
+            path.pop()
+        elif part not in ("", "."):
+            path.append(part)
+    return prefix + "/".join(path)
+
+
+def bare_root(d):
+    """The bare repository d is in, or None: git may refuse one that isn't named (safe.bareRepository=explicit).
+    A checkout found first wins."""
+    while not os.path.lexists(os.path.join(d, ".git")):
+        if os.path.isfile(os.path.join(d, "HEAD")) and os.path.isdir(os.path.join(d, "objects")):
+            return d
+        up = os.path.dirname(d)
+        if up == d:
+            break
+        d = up
+    return None
+
+
+def remotes(d, *opts):
+    return urls_in(git_need(d, *opts, "remote", "-v"))
+
+
+def with_local_remotes(d, places, *opts):
+    """The remotes of the repository at d and, one hop further, of each local-path one (a mirror, another checkout)."""
+    urls = remotes(d, *opts)
+    base = (git_out(d, "rev-parse", "--show-toplevel") or "").strip() or d  # what a relative path is relative to
+    for url in list(urls):
+        local = url[7:] if url.startswith("file://") else url
+        local = os.path.expanduser(local)
+        if parse_remote(url) is None:
+            local = os.path.join(base, local)
+        if not (os.path.isabs(local) and os.path.isdir(local)):
+            continue
+        places.append(local)
+        if os.path.lexists(os.path.join(local, ".git")):
+            urls.extend(remotes(local))
+        elif os.path.isfile(os.path.join(local, "HEAD")):  # bare: named, as safe.bareRepository=explicit wants
+            urls.extend(remotes(local, "--git-dir=."))
+    return urls
+
+
+def repo_urls(cwd, places):
+    """Remote URLs of the repository at cwd, its superprojects, submodules (recursively, .gitmodules too) and enclosing
+    repositories. None outside a repository, UNREADABLE when a .git here or above, a submodule or a local-path remote
+    can't be read, else a URL list. `places` collects the directories involved (the toplevel, the shared git dir of a
+    worktree, superprojects, enclosing repositories, local-path remotes) for the work_dirs check."""
+    try:
+        if git_out(cwd, "rev-parse", "--git-dir") is not None:
+            return walk_repo(cwd, places)
+        bare = bare_root(cwd)
+        if bare is None:
+            return UNREADABLE if git_marker_above(cwd) else None
+        places.append(bare)
+        urls = with_local_remotes(bare, places, "--git-dir=.")
+        return urls + enclosing_remotes(bare, places, {bare})
+    except Unreadable:
+        return UNREADABLE
+
+
+def enclosing_remotes(top, places, seen):
+    """The remotes of every repository around top: a clone or scratch repository inside another."""
+    urls, outer = [], os.path.dirname(top)
+    while outer != os.path.dirname(outer) and git_marker_above(outer):
+        found = git_need(outer, "rev-parse", "--show-toplevel").strip()  # an enclosing repository git can't read
+        if found not in seen:
+            seen.add(found)
+            places.append(found)
+            urls.extend(remotes(found))
+        outer = os.path.dirname(found)
+    return urls
+
+
+def submodule_urls(repo):
+    """The submodule URLs of the repository at repo: what its config records (by `submodule init`, or an override) and
+    what its .gitmodules declares."""
+    urls = config_values(repo, r"^submodule\..*\.url$")
+    if os.path.lexists(os.path.join(repo, ".gitmodules")):
+        urls += config_values(repo, r"\.url$", "-f", ".gitmodules")
+    return urls
+
+
+def walk_repo(cwd, places):
+    """repo_urls for a folder git reads; raises Unreadable."""
+    common = git_need(cwd, "rev-parse", "--git-common-dir").strip()  # relative to cwd
+    places.append(os.path.join(cwd, common))  # a linked worktree's or a submodule's real repository
+
+    in_tree = git_need(cwd, "rev-parse", "--is-inside-work-tree").strip() == "true"  # not bare, not inside .git
+    top = git_need(cwd, "rev-parse", "--show-toplevel" if in_tree else "--absolute-git-dir").strip()
+    if not in_tree and os.path.basename(top) == ".git":  # inside a checkout's .git: judged as the checkout
+        return walk_repo(os.path.dirname(top), places)
+    places.append(top)
+    urls = with_local_remotes(top, places)
+    subs = []
+    if in_tree:  # every checked-out submodule; one git cannot read fails the whole walk, never a partial list
+        listing = git_need(top, "submodule", "foreach", "--quiet", "--recursive",
+                           r"""printf '%s\0' "$toplevel/$sm_path" """)
+        subs = [x for x in listing.split("\0") if x]
+    for sub in subs:
+        urls.extend(remotes(sub))
+    for repo in [top, *subs]:  # each one's submodule URLs: those submodules may not be checked out
+        for url in submodule_urls(repo):
+            declared = []
+            if url.startswith(("./", "../")):  # relative to that repository's remotes as configured, before insteadOf
+                declared = [relative_url(base, url) for base in config_values(repo, r"^remote\..*\.url$")]
+            for each in declared or [url]:
+                # rewritten as a clone would be (outside any repository) and by the rules that apply here, which
+                # include an includeIf on this git dir, so on the submodule's too; nothing is contacted
+                for where in (os.sep, repo):
+                    urls.append(git_need(where, "ls-remote", "--get-url", "--", each).strip())
+    sup, seen = top, {top}
+    while in_tree:  # every enclosing superproject, not only the nearest
+        sup = git_need(sup, "rev-parse", "--show-superproject-working-tree").strip()
+        if not sup or sup in seen:
+            break
+        seen.add(sup)
+        places.append(sup)
+        urls.extend(remotes(sup))
+    return urls + enclosing_remotes(top, places, seen)
+
+
+@functools.lru_cache(maxsize=None)
+def repo_owners(owner, name):
+    """The owners GitHub gives for a repository: its own (another one after a transfer, which the old URL still
+    reaches) and its parent's and source's (fork of a fork); None when gh can't say. Asked once a run and never kept:
+    a stored answer would hide a transfer."""
+    try:
+        p = subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{owner}/{name}", "--jq",
+                            "[.owner.login, .parent.owner.login, .source.owner.login] | map(select(. != null))"
+                            " | join(\" \")"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return frozenset(p.stdout.lower().split()) if p.returncode == 0 else None
+
+
+def is_work(host, segments, work):
+    """A work_orgs entry names an owner on any host (`org`), a group or subgroup on a host (`host/org`,
+    `host/group/subgroup`) or a whole host (`host.tld`)."""
+    if host in work or (segments and segments[0] in work):
+        return True
+    return any(f"{host}/{'/'.join(segments[:k])}" in work for k in range(1, len(segments)))
+
+
+def under_work_dir(places, dirs):
+    """The work_dirs entry (a tree kept for work, whatever the remotes say) that holds any of places, by device and
+    inode, so symlinks and a case-insensitive file system can't hide one; None when none does."""
+    entries = []
+    for d in dirs:
+        path = os.path.expanduser(d)
+        if not os.path.isabs(path):
+            print(f"data-group: machine.json work_dirs entry {d!r} is not an absolute path; ignored", file=sys.stderr)
+            continue
+        try:
+            entries.append((d, os.stat(path)))
+        except OSError:
+            continue  # no such folder on this machine
+    for place in places:
+        p = os.path.realpath(place)
+        while entries:
+            try:
+                st = os.stat(p)
+            except OSError:
+                st = None
+            for d, est in entries:
+                if st and os.path.samestat(st, est):
+                    return d
+            parent = os.path.dirname(p)
+            if parent == p:
+                break
+            p = parent
+    return None
+
+
+def repo_signal(cwd, facts):
+    """-> ("work"|"personal"|None, why); None says nothing, so the machine's profile is the only guess."""
+    def strings(key):
+        v = facts.get(key)
+        return [x.strip() for x in v if isinstance(x, str) and x.strip()] if isinstance(v, list) else []
+    work = {o.lower() for o in strings("work_orgs")}
+    mine = {o.lower() for o in strings("personal_owners")}
+    places = [cwd]
+    urls = repo_urls(cwd, places)
+    hit = under_work_dir(places, strings("work_dirs"))
+    if hit:
+        return "work", f"under {hit}"
+    if urls == UNREADABLE:
+        return "work", "a repository git cannot read here (ownership, a broken config): treated as work"
+    if not urls:
+        return None, "no repository remote"
+    parsed = [(u, parse_remote(u)) for u in urls]
+    text = ", ".join(sorted({f"{p[0]}/{p[1][0]}" if p and p[1] else (p[0] if p else u) for u, p in parsed}))
+    if any(p and is_work(p[0], p[1], work) for _, p in parsed):
+        return "work", f"repository {text}"
+    unknown = foreign = False
+    for _, p in parsed:  # GitHub remotes: moved to, or a fork of, a work repository or anyone else's?
+        if p and p[0] == "github.com" and len(p[1]) >= 2 and (work or p[1][0] in mine):
+            owners = repo_owners(p[1][0], p[1][1])
+            if owners is None:
+                unknown = True
+            elif any(is_work(p[0], [o, p[1][1]], work) for o in owners):
+                return "work", f"repository {text} (owned by or forked from {', '.join(sorted(owners))})"
+            elif any(o not in mine for o in owners - {p[1][0]}):
+                foreign = True
+    if unknown and work:  # with work orgs configured, a possible fork of one is treated as work until gh can say
+        return "work", f"repository {text} (gh could not say whether it is a fork of a work repository)"
+    if unknown or foreign:  # a fork of someone else's repository (an employer's, when work_orgs is empty) isn't yours
+        note = "moved to or forked from another owner" if foreign else "gh could not check forks"
+        return None, f"repository {text}: {note}"
+    if any(p is None or p[0] != "github.com" or len(p[1]) < 2 or p[1][0] not in mine for _, p in parsed):
+        return None, f"repository {text} is not a personal_owners one"  # only GitHub's fork parents are checked
+    return "personal", f"repository {text}"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="data-group", allow_abbrev=False)
+    parser.add_argument("--dir", required=True)
+    args = parser.parse_args(argv)
+    try:  # from inside D, so that git and ssh -G see what a session started there would
+        os.chdir(os.path.expanduser(args.dir))
+    except OSError as e:
+        print(f"data-group: error: --dir {args.dir}: {e.strerror}", file=sys.stderr)
+        return 2
+    facts = machine_facts()
+    group, why = repo_signal(os.getcwd(), facts)
+    if group:
+        print(f"data-group: {group} ({why})", file=sys.stderr)
+        print(group)
+        return 0
+    if facts.get("profile") == "personal":
+        print(f"data-group: only this machine's profile says personal ({why})", file=sys.stderr)
+        return 4
+    print(f"data-group: work (this machine's profile; {why})", file=sys.stderr)
+    print("work")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

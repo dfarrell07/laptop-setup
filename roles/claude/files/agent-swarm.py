@@ -1016,7 +1016,7 @@ def agent_start_check(report, where, agent, spec, settings):
     if facts.get('guessed') == '1':
         if agent['person'] == 'partner':
             report.error(where, 'agent-start check could not confirm the folder as personal data (guessed=1): a partner '
-                         'agent needs a folder delegate group confirms')
+                         'agent needs a folder data-group confirms')
         else:
             report.warn(where, 'only the machine\'s profile says this folder is personal (guessed=1)')
     if facts.get('trust') != 'trusted':
