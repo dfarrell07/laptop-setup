@@ -872,8 +872,9 @@ def restart_monitor(hook, p):
     if state.get("done"):
         if restart_live(session):
             return None
-        state.pop("done")  # the marker went stale or an executor gave up: the ask budget stays, and only a new save marks again
-        state["handoff_mtime"] = p.stat().st_mtime if p.is_file() else 0
+        # the marker went stale or an executor gave up: the ask budget stays, and only a save newer than the marked one
+        # (handoff_mtime) marks again, also one made before this Stop
+        state.pop("done")
         state_file.write_text(json.dumps(state))
     pid = claude_pid()
     if pid is None:
@@ -887,7 +888,7 @@ def restart_monitor(hook, p):
         rev = restart_marker(hook, owner, p, reason, context, pid)
         if not rev:
             return None
-        state["done"] = True
+        state.update(done=True, handoff_mtime=mtime)
         state_file.write_text(json.dumps(state))
         mirror("item", p, rev)
         return {"systemMessage": f"Handoff saved at {context // 1000}k tokens ({reason}): a fresh session takes over at the next "

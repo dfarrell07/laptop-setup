@@ -832,6 +832,23 @@ class AgentHandoffTests(unittest.TestCase):
         (state,) = (self.home / '.local/state/agent-handoff').glob('restart-*.json')
         self.assertFalse(json.loads(state.read_text()).get('done'))  # not stuck on done
 
+    def test_restart_a_save_made_after_the_executor_gave_up_is_marked_at_the_next_stop(self):
+        session, marker = self.issued_marker()
+        path = Path(json.loads(marker.read_text())['handoff'])
+        marker.unlink()  # claimed and deleted again: the executor gave up
+        later = path.stat().st_mtime + 5
+        path.write_text('Goal: x\nDone: more\nStanding: keep going\n')
+        os.utime(path, (later, later))  # saved before the Stop that notices
+        self.assertIn('fresh session', self.restart_stop(session, 150_000)['systemMessage'])
+        (again,) = self.markers()
+        self.assertEqual(json.loads(again.read_text())['rev'], hashlib.sha256(path.read_bytes()).hexdigest())
+
+    def test_restart_the_marked_save_is_not_marked_again(self):
+        session, marker = self.issued_marker()
+        marker.unlink()
+        self.restart_stop(session, 150_000)
+        self.assertEqual(self.markers(), [])
+
     def test_restart_asks_only_when_the_payload_can_show_the_session_is_idle(self):
         session, _ = self.standing_session(text='Goal: x\n')
         self.assertEqual(self.restart_stop(session, 150_000, background_tasks=None), {})  # nothing could ever mark it
