@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Start a heavy job when the machine has room: machine-lock.py [--shared] NAME -- CMD...
 
+The claude role also installs it as ~/.local/bin/heavy-wait, for heavy jobs outside this repository: `heavy-wait && CMD`
+does the memory check alone. Under that name it runs nothing, since deny rules and command guards read a command's first
+word and a wrapper on PATH would hide CMD from them; CMD gets no queue and no caps.
+
 CMD holds a per-user, machine-wide lock called NAME while it runs; with --shared it takes no lock. Several agent
 sessions run `make gate` in their own worktrees; one at a time with all cores finishes sooner than several thrashing.
 The lock is an exclusive flock on ~/.cache/laptop-setup/locks/NAME.lock (XDG_CACHE_HOME honoured), held by this process
@@ -226,6 +230,13 @@ def run(cmd):
 
 
 def main(argv):
+    if 'heavy-wait' in map(os.path.basename, (argv[0], os.path.realpath(argv[0]))):  # nor does a symlink to or from it
+        if len(argv) > 1:
+            fail('heavy-wait takes no arguments and runs nothing: heavy-wait && CMD')
+        try:
+            return 0 if admit('heavy-wait') else 75
+        except KeyboardInterrupt:
+            return 130
     shared = argv[1:2] == ['--shared']
     args = argv[2 if shared else 1:]
     if len(args) < 3 or args[1] != '--' or not re.fullmatch(r'[A-Za-z0-9_-]+', args[0]):

@@ -365,6 +365,13 @@
     dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-wait"
     mode: "0755"
 
+# The memory check of this repository's heavy make targets, for every other heavy job; under this name it runs no command
+- name: Deploy heavy-wait
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../scripts/machine-lock.py"
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/heavy-wait"
+    mode: "0755"
+
 # The writer and reader of the shared, signed and encrypted notes store (docs/agent-notes.md); needs no setup to deploy,
 # it says "not configured" until the store's keys and checkout are on the machine
 - name: Deploy agent-notes

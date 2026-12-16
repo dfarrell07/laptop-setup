@@ -337,6 +337,43 @@ class MachineLockTests(unittest.TestCase):
         for target in ('gate', 'test-scripts', 'test-%', 'test-vm'):
             self.assertIn('$(HEAVY)', recipes[target], target)
 
+    def heavy_wait(self, *args):
+        """The copy the claude role installs for jobs outside this repository."""
+        installed = self.home / 'heavy-wait'
+        installed.write_bytes(LOCK.read_bytes())
+        installed.chmod(0o755)
+        return subprocess.run([str(installed), *args], env=self.env, capture_output=True, text=True, timeout=10)
+
+    def test_the_installed_command_waits_for_memory_and_nothing_else(self):
+        self.assertEqual(self.heavy_wait().returncode, 0)
+        self.memory(available_gb=1)
+        self.env['MACHINE_GUARD_WAIT'] = '0.3'
+        result = self.heavy_wait()
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertIn('heavy-wait: gave up', result.stderr)
+        self.assertFalse(self.calls.exists())
+
+    def test_the_installed_command_runs_no_command(self):
+        # deny rules and command guards read a command's first word: a wrapper on PATH would hide the rest from them
+        marker = self.home / 'ran'
+        for args in (['lab', '--', 'touch', str(marker)], ['--shared', 'lab', '--', 'touch', str(marker)]):
+            result = self.heavy_wait(*args)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn('heavy-wait && ', result.stderr)
+        alias = self.home / 'other-name'
+        alias.symlink_to(self.home / 'heavy-wait')
+        result = subprocess.run([str(alias), 'lab', '--', 'touch', str(marker)], env=self.env, capture_output=True,
+                                text=True, timeout=10)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertFalse(marker.exists())
+
+    def test_it_is_installed_and_named_in_the_agent_instructions(self):
+        root = LOCK.parent.parent
+        task = ('src: "{{ role_path }}/../../scripts/machine-lock.py"\n'
+                '    dest: "{{ ansible_facts[\'user_dir\'] }}/.local/bin/heavy-wait"')
+        self.assertIn(task, root.joinpath('roles/claude/tasks/main.yml').read_text())
+        self.assertIn('scripts/machine-lock.py', root.joinpath('group_vars/all/rollout.yml').read_text())  # make state
+        self.assertIn('`heavy-wait && CMD`', root.joinpath('roles/common/files/agent-baseline.md').read_text())
 
 if __name__ == '__main__':
     unittest.main()
