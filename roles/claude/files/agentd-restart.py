@@ -416,12 +416,26 @@ def main(argv):
         failed, said = False, False
         if not opts.dry_run:
             reconcile(ledger, opts)
+        # the timer's runs say why a marker is left in place once, not every run; a run by hand always says it
+        timed = opts.selector is None and not opts.dry_run
+        seen = own / "left.json"
+        try:
+            before = dict(json.loads(seen.read_text()))
+        except (OSError, ValueError, TypeError):
+            before = {}
+        left = {}
         for path in found:
             ok, line = process(path, opts, ledger, only)
             failed = failed or not ok
             if line:
                 said = True
+                if path.exists():
+                    left[path.name] = line
+                    if timed and before.get(path.name) == line:
+                        continue
                 print("agentd-restart: " + line, flush=True)
+        if timed and left != before:
+            seen.write_text(json.dumps(left))
         if opts.selector is not None and not said:
             print("agentd-restart: no restart-ready marker for that session", file=sys.stderr)
             return 1
