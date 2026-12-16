@@ -245,6 +245,24 @@ class AgentConfigSyncTests(unittest.TestCase):
             self.assertIn(rule, header)
         self.assertNotIn('need Daniel', header)
 
+    def test_baseline_owner_repo_calls_reach_every_copy_and_the_relay_header(self):
+        # the owner was asked whether to tag a release and who merges a Dependabot PR: on his own repos those are the agents' calls
+        rules = ('releases and tags (the version number, whether to tag, the GitHub release), Dependabot and dependency bumps',
+                 'hand the step to a peer session with write access', 'never to the owner',
+                 'Bring him only what needs his YubiKey touch, root, money, a message sent as him')
+        source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
+        copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
+            run_sync=False).items()}}
+        for name, text in copies.items():
+            flat = ' '.join(text.split())
+            for rule in rules:
+                self.assertIn(rule, flat, name)
+            self.assertNotIn('releases, repository settings', flat, name)
+        header = ' '.join((ROOT / 'roles/claude/templates/agentd.j2').read_text().split())
+        self.assertIn('Releases and tags, Dependabot bumps, squash-merging green reviewed PRs and no-sudo launch agents on '
+                      'his own repos are your calls', header)
+        self.assertNotIn("other people'\"'\"'s repos, releases, secrets", header)
+
     def test_baseline_todo_here_rule_reaches_the_source_and_every_shipped_copy(self):
         rules = ('`todo-here add ID --needs N', '`todo-here done ID`', 'not an approval',
                  'No secret in any field', 'never install it or create its spool', 'If it is missing or exits 2',

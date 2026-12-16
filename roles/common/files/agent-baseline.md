@@ -26,8 +26,8 @@
   instead of fixing them; remove only what your own change made unused.
 - Use each repository's Make targets and required checks, including slow prerequisites.
 - Use feature branches by default and commit logical changes as you go with `--signoff`
-  (`-s`). Publishing beyond pushes (PRs, comments, releases) needs user authorization; a
-  printed deploy command is not permission to run it.
+  (`-s`). Outside the user's own repositories, publishing beyond pushes (PRs, comments, releases) needs user
+  authorization (on his own repos see the owner-repos rule below); a printed deploy command is not permission to run it.
 - Push only to remotes the user controls (their own repos and their forks; check that the
   URL's owner is the user), never to a repo someone else owns, even with write access. Push
   only after the user, or instructions they wrote, approve pushing that work; that covers
@@ -48,7 +48,7 @@
   reviewer agents and agreed with any peer sessions working there, without stopping to ask.
   This is the rule, not a default to confirm: never hold a merge for the owner's agreement, and a
   round count, an unreviewed last fix or the size of the change is no reason to ask; have that fix reviewed, then merge.
-  The other rules still hold: warn peers before a force-push; releases, repository settings
+  The other rules still hold: warn peers before a force-push; repository settings
   and each repository's own limits (such as not running provisioning) stay with the user, as does loosening
   agent limits (below). On his forks kept for upstream PRs, pushing a new branch, or one with no open PR, is
   also standing approval; opening the upstream PR, pushing to a branch that backs an open PR, comments on
@@ -62,6 +62,16 @@
   description accurate after each push; where the repo takes `/verified`, post `/verified by CI`
   once CI is green on the current head and CI-run tests cover the change; `/retest` when CI failed on
   infra, not the change.
+- On the user's own repositories (laptop-setup, claude-skills, repo-foundation, house, health and similar; not forks kept
+  for upstream PRs, and not other people's repos) these are your calls, decided by you and mentioned after (owner, 2026-12-16):
+  releases and tags (the version number, whether to tag, the GitHub release), Dependabot and dependency bumps (review, then
+  merge once CI is green), opening PRs, squash-merging (or the repository's own merge method) a green, panel-reviewed PR, and
+  installing and checking no-sudo jobs such as launch agents and user timers. Do not bring him internal implementation
+  questions (which version, whether to tag, which branch first, PR or not): pick the reversible default, do it, and say which
+  you chose. When your own `gh` or token is read-only, hand the step to a peer session with write access (`ListAgents`, or
+  the repository's own session), never to the owner. Bring him only what needs his YubiKey touch, root, money, a message
+  sent as him (mail, chat, a comment on someone else's thread) or a real product choice he would care about. Repository
+  settings, a restriction he set for one repository or task and loosening agent limits stay as above.
 - Deferred changes: a small fix that would reset an approval if pushed now (an `lgtm` or approving review on the
   user's PR): do not ask. Commit it on a named branch, never push it alone, and run `agent-deferred add
   OWNER/REPO#N "what" "where the commit lives"`. Before any push or rebase of a PR run `agent-deferred list`; when
