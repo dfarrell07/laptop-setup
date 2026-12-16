@@ -905,13 +905,14 @@ class TickTests(Base):
         with mock.patch.dict(os.environ, leaked):
             self.env.tick(self.at(6, 30))
         env = self.env.runs()[0]['env']
+        self.assertEqual(env['DELEGATE_TIMEOUT'], '1800')  # the run's own limit, not one from the shell
         for name in ('GH_TOKEN', 'ANTHROPIC_API_KEY', 'SSH_AUTH_SOCK', 'AWS_SECRET_ACCESS_KEY'):
             self.assertNotIn(name, env)
         self.assertEqual(env['DELEGATE_SCHEDULED'], '1')  # set explicitly, whatever the shell had
         self.assertNotIn('DELEGATE_KNOB', env)  # a DELEGATE_* knob in the timer's environment is not passed on
         self.assertTrue(env['PATH'].startswith(str(self.env.home / '.local' / 'bin')))
         self.assertEqual(env['HOME'], str(self.env.home))
-        allowed = set(self.env.dc.ENV_KEEP) | {'DELEGATE_SCHEDULED'}
+        allowed = set(self.env.dc.ENV_KEEP) | {'DELEGATE_SCHEDULED', 'DELEGATE_TIMEOUT'}
         # the shell and macOS add these to a child themselves (__CF_USER_TEXT_ENCODING comes from the system, not delegate-cron)
         self.assertLessEqual(set(env) - {'PWD', 'SHLVL', '_', 'LC_CTYPE', '__CF_USER_TEXT_ENCODING'}, allowed)
 
@@ -934,7 +935,8 @@ class TickTests(Base):
     def test_no_delegate_knob_but_the_scheduled_mark_reaches_a_child(self):
         self.env.write_catalog()
         self.env.tick(self.at(6, 0))
-        knobs = {'DELEGATE_WRITE': '1', 'DELEGATE_SHARED_OK': '1', 'DELEGATE_ALLOW_SUBAGENTS': '1', 'DELEGATE_CONTENT': 'personal'}
+        knobs = {'DELEGATE_WRITE': '1', 'DELEGATE_SHARED_OK': '1', 'DELEGATE_ALLOW_SUBAGENTS': '1', 'DELEGATE_CONTENT': 'personal',
+                 'DELEGATE_TIMEOUT': '9'}
         with mock.patch.dict(os.environ, knobs):
             self.env.tick(self.at(6, 30))
             self.env.finish(0)
@@ -942,7 +944,11 @@ class TickTests(Base):
         calls = self.env.calls()
         self.assertTrue({'run', 'status'} <= set(c['argv'][0] for c in calls))
         for call in calls:
-            self.assertEqual(sorted(k for k in call['env'] if k.startswith('DELEGATE_')), ['DELEGATE_SCHEDULED'], call['argv'])
+            run = call['argv'][0] == 'run'
+            self.assertEqual(sorted(k for k in call['env'] if k.startswith('DELEGATE_')),
+                             ['DELEGATE_SCHEDULED'] + (['DELEGATE_TIMEOUT'] if run else []), call['argv'])
+            if run:
+                self.assertEqual(call['env']['DELEGATE_TIMEOUT'], '1800')
 
     def test_the_diagnostics_delegate_prints_never_reach_the_log_state_or_any_command(self):
         for code, words in ((1, 'exit 1'), (3, 'no account has room'), (4, 'content class refused'), (2, 'usage error')):
@@ -1000,10 +1006,10 @@ class TickTests(Base):
         dc = self.env.dc
         real = dc.delegate_call
 
-        def spy(settings, argv, timeout):
+        def spy(settings, argv, timeout, **kwargs):
             if argv[0] == 'run':
                 fn(argv)
-            return real(settings, argv, timeout)
+            return real(settings, argv, timeout, **kwargs)
         return mock.patch.object(dc, 'delegate_call', spy)
 
     def test_the_start_is_reserved_in_the_saved_state_before_delegate_is_called(self):
@@ -1029,8 +1035,8 @@ class TickTests(Base):
         dc = self.env.dc
         real = dc.delegate_call
 
-        def crash(settings, argv, timeout):
-            out = real(settings, argv, timeout)
+        def crash(settings, argv, timeout, **kwargs):
+            out = real(settings, argv, timeout, **kwargs)
             if argv[0] == 'run':
                 raise RuntimeError('the tick died here')
             return out
@@ -1114,11 +1120,11 @@ class TickTests(Base):
         calls = []
         real = self.env.dc.delegate_call
 
-        def slow(settings, argv, timeout):
+        def slow(settings, argv, timeout, **kwargs):
             if argv[0] == 'run':
                 calls.append(argv)
                 return -1, '', 'timed out'
-            return real(settings, argv, timeout)
+            return real(settings, argv, timeout, **kwargs)
         return calls, mock.patch.object(self.env.dc, 'delegate_call', slow)
 
     def test_a_timed_out_start_is_kept_until_the_grace_ends_and_blocks_a_second_start(self):
@@ -2361,6 +2367,66 @@ class TrustTests(Base):
         for value in (1, 10 ** 9):
             self.env.write_catalog(sign=False, extra={'generation': value})
             self.assertEqual(self.env.cli('validate')[0], 0, value)
+
+    def test_verify_and_check_refuse_what_a_tick_refuses(self):
+        self.every_minute()
+        self.env.tick(self.at(6, 0))
+        self.assertEqual(self.env.cli('verify')[0], 0)
+        self.env.generation -= 1  # a different catalog at the generation in use
+        self.env.write_catalog([task(cron='*/2 * * * *')])
+        code, out, err = self.env.cli('verify')
+        self.assertEqual(code, 1)
+        self.assertIn('NOT TRUSTED: generation 1 is already used by another catalog', out)
+        self.edit_state(lambda d: d.update(generation=9))  # an earlier signed catalog put back
+        code, out, err = self.env.cli('verify')
+        self.assertEqual(code, 1)
+        self.assertIn('NOT TRUSTED: generation 1 is older than the 9', out)
+        code, out, err = self.env.cli('check')
+        self.assertIn('is not trusted: generation 1 is older than the 9', out)
+
+    def test_verify_reads_the_state_as_a_tick_does_whatever_its_mode(self):
+        self.every_minute()
+        self.env.tick(self.at(6, 0))
+        self.edit_state(lambda d: d.update(generation=9))
+        (self.env.root / 'state' / 'state.json').chmod(0o664)
+        code, out, err = self.env.cli('verify')
+        self.assertEqual(code, 1, out + err)
+        self.assertIn('older than the 9', out)
+
+    def test_a_task_timeout_is_the_limit_delegate_is_given(self):
+        self.env.write_catalog([task(cron='* * * * *', timeout_min=5)])
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(6, 1))
+        self.assertEqual(self.env.runs()[0]['env']['DELEGATE_TIMEOUT'], '300')
+
+    def test_an_unexpected_error_in_a_tick_reaches_the_log(self):
+        self.env.write_catalog()
+        with mock.patch.object(self.env.dc, 'tick', side_effect=TypeError('boom')):
+            with self.assertRaises(TypeError):
+                self.env.cli('tick')
+        self.assertIn('tick failed: TypeError', self.env.log())
+
+    def test_commands_that_only_look_leave_a_damaged_state_for_the_tick(self):
+        self.every_minute()
+        self.env.tick(self.at(6, 0))
+        state = self.env.root / 'state' / 'state.json'
+        state.write_text('{half a st')
+        before = self.env.log()
+        code, out, err = self.env.cli('status', '--json')
+        self.assertEqual(code, 0, out + err)
+        self.assertIn('unreadable', json.loads(out)['state_error'])
+        for argv in (['status'], ['check'], ['plan']):
+            self.env.cli(*argv)
+        self.assertEqual(state.read_text(), '{half a st')
+        self.assertEqual(list(state.parent.glob('state.json.bad-*')), [])
+        self.assertEqual(self.env.log(), before)
+        self.env.tick(self.at(6, 1))
+        self.assertEqual(len(list(state.parent.glob('state.json.bad-*'))), 1)
+
+    def test_status_makes_no_folder(self):
+        self.env.write_catalog()
+        self.assertEqual(self.env.cli('status')[0], 0)
+        self.assertFalse((self.env.root / 'state').exists())
 
     def test_commands_that_only_look_never_record_a_generation(self):
         self.every_minute()

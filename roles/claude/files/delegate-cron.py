@@ -102,6 +102,7 @@ START_ACTIONS = ('run', 'start')
 STOP_CODES = (2, 4)  # delegate run: usage error (a config or scheduler bug), content class refused (a catalog bug)
 WAIT_CODE = 3  # delegate run: no allowed account has room: not a failure
 EXIT_CATEGORIES = {2: 'usage error', 3: 'no account has room', 4: 'content class refused'}  # never delegate's own words
+UNIT_TIMEOUT = 600  # TimeoutStartSec of delegate-cron.service: the longest a tick can take to die
 LAUNCH_GRACE = 300  # seconds a launch that may have started is searched for before it is let go
 RUNDIR_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 RUN_ID_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')  # a run's id: a task id, or elastic-<prompt name>
@@ -1255,10 +1256,13 @@ class Ctx(object):
     def state_file(self):
         return os.path.join(self.state_dir, 'state.json')
 
-    def load_state(self):
+    def load_state(self, repair=True):
+        """The state. repair=False is for a command that only looks, without the lock: nothing is moved or logged (a tick
+        may be writing), and a damaged file reads as an empty state with self.damaged set."""
         path = self.state_file()
         state = None
         fresh = False
+        self.damaged = False
         try:
             with open(path, 'rb') as handle:
                 text = handle.read(4000000).decode('utf-8')
@@ -1269,20 +1273,24 @@ class Ctx(object):
         except FileNotFoundError:
             state = None
         except (OSError, ValueError, RecursionError, UnicodeDecodeError):
-            bad = '%s.bad-%s' % (path, time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(now())))
-            try:
-                os.replace(path, bad)
-            except OSError:
-                pass
-            state = {'v': 1, 'seen': int(now() // 60)}  # no catch-up from before the damage
-            self.state = state
-            self.log('state.json was unreadable: moved to %s, catch-up starts from now' % os.path.basename(bad))
-            fresh = True
+            self.damaged = True
+            if repair:
+                bad = '%s.bad-%s' % (path, time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(now())))
+                try:
+                    os.replace(path, bad)
+                except OSError:
+                    pass
+                state = {'v': 1, 'seen': int(now() // 60)}  # no catch-up from before the damage
+                self.state = state
+                self.log('state.json was unreadable: moved to %s, catch-up starts from now' % os.path.basename(bad))
+                fresh = True
+            else:
+                state = None
         if state is None:
             state = {'v': 1, 'seen': None}
         elif not fresh:
             state, dropped = clean_state(state, self.runs_root, self.staged_dir, self.snap_dir)
-            if dropped:
+            if dropped and repair:
                 self.log('state.json: %d malformed entr%s dropped' % (dropped, 'y' if dropped == 1 else 'ies'))
         for key in ('tasks', 'elastic', 'logged'):
             state.setdefault(key, {})
@@ -1362,19 +1370,24 @@ def child_env(settings):
     return env
 
 
-def delegate_call(settings, argv, timeout, usage=False):
+def delegate_call(settings, argv, timeout, usage=False, run_limit=None):
     """(exit code, stdout, why); -1 when it could not run or ran out of time. Only stdout is ever read (for the run folder
     and `pick`'s JSON); what delegate writes is never logged or stored, so the third value is one of our own words
     ('', 'not installed', 'timed out', 'could not run').
 
     `usage` is for `check` asking for `--help`, which the real delegate prints on stderr with exit 2: both streams come back
-    as stdout, to be searched for a few fixed words and dropped."""
+    as stdout, to be searched for a few fixed words and dropped.
+
+    `run_limit` is for `run`: the seconds delegate may let the run take before it kills it (DELEGATE_TIMEOUT)."""
     exe = find_delegate(settings)
     if exe is None:
         return -1, '', 'not installed'
+    env = child_env(settings)
+    if run_limit:
+        env['DELEGATE_TIMEOUT'] = str(run_limit)
     try:
         run = subprocess.run([exe] + argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if usage else subprocess.DEVNULL,
-                             timeout=timeout, env=child_env(settings), cwd=settings['home'])
+                             timeout=timeout, env=env, cwd=settings['home'])
     except subprocess.TimeoutExpired:
         return -1, '', 'timed out'
     except OSError:
@@ -1461,7 +1474,7 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
     ctx.state['launching'].append(reservation)
     ctx.save_state()
     argv = ['run', '--kind', kind, '--content', content, '--prompt-file', staged]
-    code, out, why = delegate_call(ctx.settings, argv, RUN_TIMEOUT)
+    code, out, why = delegate_call(ctx.settings, argv, RUN_TIMEOUT, run_limit=60 * timeout_min)
     if code == 0 or (code == -1 and why == 'timed out'):
         rundir = parse_rundir(ctx, out) if code == 0 else None
         if rundir:
@@ -1909,24 +1922,31 @@ def fetch_task(ctx, task, ts):
     limit = max(0, cap - used) if cap is not None else None
     parent = snap_parent(ctx, task['id'])
     snap_root = os.path.join(parent, result_stamp(parent, ts))
+    # counted as failed and saved before the fetch: one that dies with the tick (the unit's time limit) is backed off too
+    fails = st.get('fails', 0)
+    st['fails'] = fails + 1
+    st['next_try'] = int(now() + UNIT_TIMEOUT + 60 * backoff_minutes(FAIL_BACKOFF_MIN, fails + 1))
+    ctx.save_state()
     try:
         pf = prefetch_module()
         result = pf.run_fetcher(ctx.prefetch_env(), name, spec, ctx.state_dir, snap_root, task['id'], limit)
     except Exception as exc:  # FetchError and RateLimited carry fixed text; anything else is reported by its type only
         drop_snapshot(snap_root)
         if type(exc).__name__ == 'RateLimited':
-            st['next_try'] = int(ts + 60 * RATE_WAIT_MIN)
+            st['fails'] = fails  # not a failure
+            st['next_try'] = int(now() + 60 * RATE_WAIT_MIN)
             st['last'] = {'outcome': 'waiting', 'at': int(ts), 'run': None}
             ctx.log_once('rate:' + task['id'], 'task %s waiting: GitHub rate limit, next try in %d min' % (task['id'], RATE_WAIT_MIN))
+            ctx.save_state()
             return 'waiting', 'rate limited'
         # CronError (no module, a token file that is not private) and FetchError carry our own fixed text
         known = isinstance(exc, CronError) or type(exc).__name__ == 'FetchError'
         detail = one_line(str(exc), 200) if known else type(exc).__name__
-        st['fails'] = st.get('fails', 0) + 1
-        st['next_try'] = int(ts + 60 * backoff_minutes(FAIL_BACKOFF_MIN, st['fails']))
+        st['next_try'] = int(now() + 60 * backoff_minutes(FAIL_BACKOFF_MIN, st['fails']))  # from the failure, not the tick
         st['last'] = {'outcome': 'fetch-failed', 'at': int(ts), 'run': None}
         ctx.log('task %s fetch failed (%d in a row), next try in %d min: %s'
                 % (task['id'], st['fails'], backoff_minutes(FAIL_BACKOFF_MIN, st['fails']), detail))
+        ctx.save_state()
         return 'fetch-failed', detail
     st['fails'] = 0
     st['next_try'] = 0
@@ -1948,10 +1968,12 @@ def fetch_task(ctx, task, ts):
         drop_snapshot(snap_root)
         st['last'] = {'outcome': 'nothing-to-do', 'at': int(ts), 'run': None}
         ctx.log_once('nothing:' + task['id'], 'task %s: nothing to do (%s)' % (task['id'], one_line(result.note or 'no new items', 120)))
+        ctx.save_state()
         return 'nothing-to-do', result.note or 'no new items'
     st['queue'] = queue
     st['items_day'] = [day, used + len(queue)]
     ctx.log('task %s fetched %d item(s): %s' % (task['id'], len(queue), ' '.join(q['item'] for q in queue)))
+    ctx.save_state()
     return 'fetched', ' '.join(q['item'] for q in queue)
 
 
@@ -2335,7 +2357,7 @@ def cmd_plan(args, settings):
         ctx = Ctx(settings)
         try:
             ctx.prepare()
-            ctx.load_state()
+            ctx.load_state(repair=False)
             index = ctx.state['elastic'].get('index', 0)
         except (CronError, OSError):
             index = 0
@@ -2380,14 +2402,14 @@ def cmd_hashes(args, settings):
 GENERATION_LINE_RE = re.compile(rb'^generation:[ \t]*[0-9]+[ \t]*(#[^\n]*)?$', re.M)
 
 
+def accepted_state(settings):
+    """The state as tick reads it (so verify and check judge a catalog as tick does), read without repair."""
+    return Ctx(settings).load_state(repair=False)
+
+
 def accepted_generation(settings):
-    """The highest generation this machine accepted (read from its state without touching it), or None."""
-    try:
-        data = json.loads(read_file_nofollow(os.path.join(settings['catalog_dir'], 'state', 'state.json'), 4000000))
-    except (OSError, ValueError, RecursionError, CronError, UnicodeDecodeError):
-        return None
-    value = data.get('generation') if isinstance(data, dict) else None
-    return value if is_int(value) and value >= 0 else None
+    """The highest generation this machine accepted, or None."""
+    return accepted_state(settings).get('generation')
 
 
 def bump_generation(settings, cat):
@@ -2471,6 +2493,10 @@ def cmd_verify(args, settings):
         for line in report.errors:
             say('NOT TRUSTED: %s' % line)
         return 1
+    why = check_generation(accepted_state(settings), cat)  # what tick would refuse is not verified (the role relies on it)
+    if why:
+        say('NOT TRUSTED: %s' % why)
+        return 1
     say('ok signed catalog sha256 %s' % cat.digest)
     return 0
 
@@ -2486,6 +2512,12 @@ def cmd_tick(args, settings):
             pass
         say('delegate-cron: tick failed: %s' % exc, sys.stderr)
         return 0
+    except Exception as exc:  # a bug: put its type in the log, then let the traceback reach stderr
+        try:
+            Ctx(settings).log('tick failed: %s' % type(exc).__name__)
+        except (OSError, CronError):
+            pass
+        raise
 
 
 def cmd_run(args, settings):
@@ -2523,12 +2555,17 @@ def cmd_run(args, settings):
 
 def status_data(settings):
     ctx = Ctx(settings)
-    ctx.prepare()
-    state = ctx.load_state()
+    try:
+        check_parents(ctx.state_file())  # status only looks: it makes, moves and logs nothing
+    except Missing:
+        pass
+    state = ctx.load_state(repair=False)
     out = {'paused': bool(state.get('paused')), 'paused_elastic': bool(state.get('paused_elastic')),
            'last_tick': state.get('last_tick'), 'running': state['running'], 'launching': len(state['launching']),
            'tasks': {}, 'trust': None,
            'elastic': state['elastic']}
+    if ctx.damaged:
+        out['state_error'] = 'state.json is unreadable: the next tick moves it aside'
     cat, why = trust_error(settings, dict(state))  # a copy: looking never records a generation
     out['trust'] = 'ok' if cat else why
     if cat:
@@ -2551,6 +2588,8 @@ def cmd_status(args, settings):
         say(json.dumps(data, sort_keys=True))
         return 0
     say('catalog: %s' % data['trust'])
+    if data.get('state_error'):
+        say('state: %s' % data['state_error'])
     say('paused: %s%s' % ('yes' if data['paused'] else 'no', ' (elastic only)' if data['paused_elastic'] else ''))
     say('last tick: %s' % (stamp(data['last_tick']) if data['last_tick'] else 'never'))
     for run in data['running']:
@@ -2692,7 +2731,7 @@ def cmd_check(args, settings):
              ('has' if has_content else 'lacks (update delegate)'))
         has_pick = 'usage: delegate pick' in delegate_call(settings, ['pick', '--help'], CALL_TIMEOUT, usage=True)[1]
         line('PASS' if has_pick else 'WARN', 'delegate pick %s' % ('available' if has_pick else 'missing: elastic stays off'))
-    cat, why = trust_error(settings)
+    cat, why = trust_error(settings, accepted_state(settings))  # a copy: looking never records a generation
     line('PASS' if cat else 'WARN', 'catalog %s' % ('is signed, valid and its prompts match' if cat else 'is not trusted: ' + why))
     if cat is not None:
         for task in cat.tasks:
@@ -2709,7 +2748,9 @@ def cmd_check(args, settings):
     try:
         ctx = Ctx(settings)
         ctx.prepare()
-        state = ctx.load_state()
+        state = ctx.load_state(repair=False)
+        if ctx.damaged:
+            line('WARN', 'state.json is unreadable: the next tick moves it aside')
         last = state.get('last_tick')
         if last is None:
             line('WARN', 'no tick has run yet')

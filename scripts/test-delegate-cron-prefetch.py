@@ -252,6 +252,13 @@ class MainSince(Base):
         self.assertEqual(merged[0]['mergeCommit'], {'oid': new})
         self.assertEqual(merged[0]['author'], {'login': 'bob'})
 
+    def test_paging_stops_at_the_first_page_that_ends_before_the_window(self):
+        self.status_routes(sh('git', 'rev-parse', 'HEAD', cwd=self.work))
+        old = [{'number': 1, 'updated_at': '2000-01-01T00:00:00Z', 'merged_at': None}]
+        self.fake.fail['/repos/o/r/pulls'] = (200, {'Link': '<%s/next>; rel="next"' % self.fake.base}, json.dumps(old).encode())
+        self.run_f('git-main-since', {'repo': 'o/r'})
+        self.assertNotIn('/next', self.fake.seen)
+
     def test_force_pushed_last_run_counts_as_first_run(self):
         head = sh('git', 'rev-parse', 'HEAD', cwd=self.work)
         self.status_routes(head)
@@ -675,6 +682,28 @@ class PrefetchTicks(TickBase):
         self.env.tick(self.at(6, 36))
         self.assertEqual(len(self.env.runs()), 1)
         self.assertEqual(self.env.state()['tasks']['merges']['fails'], 0)
+
+    def test_a_fetch_that_dies_with_the_tick_is_backed_off_too(self):
+        self.catalog(self.prefetch_task())
+        self.env.tick(self.at(6, 29))
+        pf = self.env.dc.prefetch_module()
+        with mock.patch.object(pf, 'run_fetcher', side_effect=SystemExit(1)):  # not caught: the process is going away
+            with self.assertRaises(SystemExit):
+                self.env.tick(self.at(6, 30))
+        st = self.env.state()['tasks']['merges']
+        self.assertEqual(st['fails'], 1)
+        # the wait outlasts the tick that dies at the unit's time limit, by the first backoff step
+        self.assertGreaterEqual(st['next_try'], self.at(6, 30) + 600 + 300)
+
+    def test_what_a_fetch_found_is_saved_before_the_tick_goes_on(self):
+        self.world.fake.fail['/repos/o/r/pulls'] = (403, {'X-RateLimit-Remaining': '0'}, b'{}')
+        self.catalog(self.prefetch_task())
+        self.env.tick(self.at(6, 29))
+        with mock.patch.object(self.env.dc, 'prune_snapshots', side_effect=SystemExit(1)):  # the tick dies after the fetch
+            with self.assertRaises(SystemExit):
+                self.env.tick(self.at(6, 30))
+        st = self.env.state()['tasks']['merges']
+        self.assertEqual((st['fails'], st['last']['outcome']), (0, 'waiting'))
 
     def test_a_rate_limit_is_waiting_not_failed_and_is_tried_again_later(self):
         self.world.fake.fail['/repos/o/r/pulls'] = (403, {'X-RateLimit-Remaining': '0'}, b'{}')

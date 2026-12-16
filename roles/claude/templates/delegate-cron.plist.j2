@@ -19,6 +19,9 @@
     <key>PATH</key>
     <string>{{ ansible_facts['user_dir'] | e }}/.local/bin:{{ ansible_facts['user_dir'] | e }}/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
   </dict>
+  <!-- a tick that cannot even write its own log (a broken python, a bug): launchd has no journal -->
+  <key>StandardErrorPath</key>
+  <string>{{ ansible_facts['user_dir'] | e }}/Library/Logs/delegate-cron.log</string>
   <key>StartInterval</key>
   <integer>60</integer>
   <!-- delegate's workers are children of this job: without this launchd kills them when the tick exits -->
