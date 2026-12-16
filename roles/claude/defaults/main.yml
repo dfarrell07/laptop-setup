@@ -310,6 +310,9 @@ agent_swarm_allowed_signers: "{{ agent_fleet_allowed_signers | default([]) }}"
 agentd_home: "{{ ansible_facts['user_dir'] }}/.claude-manager"
 agentd_dir: "{{ ansible_facts['user_dir'] }}/.local/share/agentd"
 agentd_roots: ["{{ ansible_facts['user_dir'] }}/src"]
+# The terminal agentd fg --window opens: auto (the first of ghostty, gnome-terminal, foot, alacritty that is installed;
+# on macOS Ghostty or Alacritty) or one of them by name
+agentd_terminal: auto
 # Pairs agent-getty runs, and pairs it skips with a warning until they have a profile home or Remote Control works there
 _getty_supported: [claude/personal, claude/personal2, claude/agentd, codex/work, codex/personal, agy/personal]
 _getty_not_yet: [claude/work, agy/work, codex/personal2, agy/personal2]

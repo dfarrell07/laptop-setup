@@ -100,7 +100,7 @@ class AgentManagerTests(unittest.TestCase):
         cls.mgr_home = out / 'mgr-home' / '.claude-manager'
         cls.mgr_dir = out / 'manager dir'
         common = {'agentd_home': str(cls.mgr_home), 'agentd_dir': str(cls.mgr_dir),
-                  'agentd_roots': [str(cls.roots / 'src'), str(cls.roots / 'link-root')],
+                  'agentd_roots': [str(cls.roots / 'src'), str(cls.roots / 'link-root')], 'agentd_terminal': 'auto',
                   'agent_getty_host': 'testhost', 'agent_getty_label': 'Test Lab', 'dotfiles_github_user': 'someone',
                   '_getty_enabled': ['claude-agentd'],
                   'claude_default_config_dir': str(cls.homes / 'claude'),
@@ -135,6 +135,12 @@ class AgentManagerTests(unittest.TestCase):
         result = play(out, [{'ansible.builtin.template': {'src': str(TEMPLATES / 'agentd.j2'),
                                                           'dest': str(out / 'agentd-tilde')}}],
                       dict(common, agentd_roots=['~/src', '/opt/x~']))
+        if result.returncode:
+            raise AssertionError(result.stdout + result.stderr)
+        # fg --window with the terminal named in config
+        result = play(out, [{'ansible.builtin.template': {'src': str(TEMPLATES / 'agentd.j2'),
+                                                          'dest': str(out / 'agentd-foot')}}],
+                      dict(common, agentd_terminal='foot'))
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
         # a machine without the personal2 account: the allowed pairs lose claude/personal2
@@ -812,6 +818,194 @@ esac
         stop = self.manager('stop', s)
         self.assertEqual(stop.returncode, 0, stop.stderr)
         self.assertNotIn(s, self.manager('list').stdout)
+
+    def started_session(self):
+        src = self.repo()
+        self.manager('start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1', '--group', 'work',
+                     '--prompt-file', str(self.prompt))
+        self.call('claude')
+        return 'claude-personal-proj-t1'
+
+    def without_terminals(self):
+        # the PATH of env(), with /usr/bin as a folder of links to everything but the terminals this host may have
+        tools = self.work / 'tools'
+        if not tools.exists():
+            tools.mkdir()
+            for d in ('/usr/local/bin', '/usr/bin', '/bin'):
+                for f in Path(d).iterdir() if Path(d).is_dir() else ():
+                    if f.name not in ('ghostty', 'gnome-terminal', 'foot', 'alacritty') and not (tools / f.name).exists():
+                        (tools / f.name).symlink_to(f)
+            if not (tools / 'tmux').exists():
+                (tools / 'tmux').symlink_to(TMUX)
+        return f'{self.bin}:{self.home}/.local/bin:{tools}'
+
+    def terminal_stub(self, name, log):
+        executable(self.bin / name, f'#!/bin/sh\n{{ printf \'%s\' "$0"; for a in "$@"; do printf \' [%s]\' "$a"; done; echo; }} >> {log}\n')
+
+    def test_fg_and_bg_refuse_an_unknown_or_ended_session(self):
+        for args in (('fg', 'nope'), ('bg', 'nope'), ('fg', '../x'), ('bg', '-x')):
+            result = self.manager(*args)
+            self.assertEqual(result.returncode, 1, (args, result.stderr))
+            self.assertIn('no session', result.stderr)
+            self.assertNotIn('could not read', result.stderr)
+            self.assertIn('(agentd list)', result.stderr)
+        s = self.started_session()
+        subprocess.run([TMUX, '-S', str(self.home / '.local/state/agent-start/tmux.sock'), 'kill-server'], capture_output=True)
+        for args in (('fg', s), ('fg', s, '--window'), ('bg', s)):
+            result = self.manager(*args)
+            self.assertEqual(result.returncode, 1, (args, result.stdout))
+            self.assertIn(f'session {s} is not running (state: ended)', result.stderr)
+        for args in (('fg',), ('fg', 'a', 'b'), ('fg', 'a', '--bogus'), ('bg',), ('bg', 'a', 'b')):
+            self.assertEqual(self.manager(*args).returncode, 2, args)
+
+    def test_fg_needs_a_terminal_unless_it_opens_a_window(self):
+        s = self.started_session()
+        result = self.manager('fg', s)  # captured output: no terminal
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f'agentd fg {s} --window', result.stderr)
+
+    def test_fg_attaches_and_bg_detaches_it_from_elsewhere(self):
+        s = self.started_session()
+        sock = str(self.home / '.local/state/agent-start/tmux.sock')
+        self.assertIn('nothing is attached', self.manager('bg', s).stdout)
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        proc = subprocess.Popen([str(self.home / '.local/bin/agentd'), 'fg', s], env=self.env(), cwd=self.mgr_dir,
+                                stdin=slave, stdout=slave, stderr=slave,
+                                start_new_session=True)
+        os.close(slave)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+
+        def clients():
+            return subprocess.run([TMUX, '-S', sock, 'list-clients', '-t', f'={s}'], capture_output=True, text=True).stdout
+
+        self.assertTrue(wait_for(lambda: clients().strip() != ''), 'fg never attached')
+        result = self.manager('bg', s)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'detached {s}', result.stdout)
+        self.assertEqual(proc.wait(timeout=20), 0)
+        self.assertEqual(clients().strip(), '')
+        self.assertEqual(subprocess.run([TMUX, '-S', sock, 'has-session', '-t', f'={s}']).returncode, 0)  # it keeps running
+
+    def test_fg_inside_an_agent_start_session_refuses(self):
+        s = self.started_session()
+        sock = str(self.home / '.local/state/agent-start/tmux.sock')
+        result = self.manager('fg', s, env={'TMUX': f'{sock},123,0'})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('would nest it', result.stderr)
+
+    def test_fg_and_bg_refuse_an_agent_session_or_delegated_run(self):
+        s = self.started_session()
+        for var in ('AGENT_START_DEPTH', 'DELEGATE_DEPTH'):
+            for args in (('fg', s), ('fg', s, '--window'), ('bg', s)):
+                result = self.manager(*args, env={var: '1'})
+                self.assertEqual(result.returncode, 1, (var, args))
+                self.assertIn(f'refused: {var} is set', result.stderr)
+
+    def test_fg_window_inside_a_session_is_not_a_nesting(self):
+        s = self.started_session()
+        sock = str(self.home / '.local/state/agent-start/tmux.sock')
+        result = self.manager('fg', s, '--window', env={'TMUX': f'{sock},123,0', 'PATH': self.without_terminals()})
+        self.assertEqual(result.returncode, 1)  # a new window cannot nest: it fails only for want of a terminal
+        self.assertIn('to open a window', result.stderr)
+        self.assertNotIn('would nest it', result.stderr)
+
+    def test_attach_keeps_the_terminfo_of_the_callers_terminal(self):
+        s = self.started_session()
+        log = self.work / 'attach-env.log'
+        executable(self.bin / 'tmux', f'#!/bin/sh\nprintf \'%s|%s|%s\\n\' "$TERM" "$TERMINFO" "$TERMINFO_DIRS" > {log}\n')
+        result = self.run_script('agent-start', 'attach', s, TERM='xterm-ghostty', TERMINFO='/opt/ti', TERMINFO_DIRS='/opt/a:/opt/b')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(log.read_text(), 'xterm-ghostty|/opt/ti|/opt/a:/opt/b\n')
+        result = self.run_script('agent-start', 'attach', s, TERM='xterm', TERMINFO=None)
+        self.assertEqual(log.read_text(), 'xterm||\n')  # unset stays unset
+
+    def test_fg_window_opens_the_first_installed_terminal_on_linux(self):
+        s = self.started_session()
+        log = self.work / 'terminals.log'
+        start = str(self.home / '.local/bin/agent-start')
+        self.terminal_stub('alacritty', log)
+        self.terminal_stub('gnome-terminal', log)
+        result = self.manager('fg', s, '--window', env={'DISPLAY': ':0', 'PATH': self.without_terminals()})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'asked gnome-terminal to open a window on {s}', result.stdout)  # ghostty absent: the next in the order
+        self.assertTrue(wait_for(lambda: log.exists()))
+        self.assertEqual(log.read_text(), f'{self.bin}/gnome-terminal [--] [{start}] [attach] [{s}]\n')
+        log.unlink()
+        self.terminal_stub('ghostty', log)
+        self.assertEqual(self.manager('fg', '--window', s, env={'DISPLAY': ':0', 'PATH': self.without_terminals()}).returncode, 0)
+        self.assertTrue(wait_for(lambda: log.exists()))
+        self.assertEqual(log.read_text(), f'{self.bin}/ghostty [-e] [{start}] [attach] [{s}]\n')
+
+    def test_fg_window_uses_the_configured_terminal_and_says_when_it_cannot(self):
+        s = self.started_session()
+        log = self.work / 'terminals.log'
+        start = str(self.home / '.local/bin/agent-start')
+        self.terminal_stub('alacritty', log)
+        self.terminal_stub('foot', log)
+        executable(self.home / '.local/bin/agentd', (self.out / 'agentd-foot').read_text())
+        self.assertEqual(self.manager('fg', s, '--window', env={'WAYLAND_DISPLAY': 'wayland-0', 'PATH': self.without_terminals()}).returncode, 0)
+        self.assertTrue(wait_for(lambda: log.exists()))
+        self.assertEqual(log.read_text(), f'{self.bin}/foot [{start}] [attach] [{s}]\n')  # foot, though alacritty is installed
+        (self.bin / 'foot').unlink()
+        result = self.manager('fg', s, '--window', env={'WAYLAND_DISPLAY': 'wayland-0', 'PATH': self.without_terminals()})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f'{start} attach {s}\n', result.stdout)  # the command to run by hand
+        self.assertIn('no terminal to open a window in (foot)', result.stderr)
+        executable(self.home / '.local/bin/agentd', (self.out / 'agentd').read_text())
+        result = self.manager('fg', s, '--window', env={'DISPLAY': None, 'WAYLAND_DISPLAY': None, 'PATH': self.without_terminals()})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('no display', result.stderr)
+        self.assertIn(f'attach {s}', result.stdout)
+
+    def test_fg_window_skips_wayland_only_foot_on_x11_and_says_when_foot_is_named_there(self):
+        s = self.started_session()
+        log = self.work / 'terminals.log'
+        start = str(self.home / '.local/bin/agent-start')
+        self.terminal_stub('foot', log)
+        self.terminal_stub('alacritty', log)
+        env = {'DISPLAY': ':0', 'WAYLAND_DISPLAY': None, 'PATH': self.without_terminals()}
+        self.assertEqual(self.manager('fg', s, '--window', env=env).returncode, 0)
+        self.assertTrue(wait_for(lambda: log.exists()))
+        self.assertEqual(log.read_text(), f'{self.bin}/alacritty [-e] [{start}] [attach] [{s}]\n')  # not foot, which needs Wayland
+        executable(self.home / '.local/bin/agentd', (self.out / 'agentd-foot').read_text())
+        result = self.manager('fg', s, '--window', env=env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('foot needs Wayland', result.stderr)
+        self.assertIn(f'{start} attach {s}\n', result.stdout)
+
+    def test_bg_says_so_when_tmux_cannot_list_the_clients(self):
+        s = self.started_session()
+        executable(self.bin / 'tmux', '#!/bin/sh\ncase "$*" in *list-clients*) echo broken >&2; exit 1 ;; esac\n'
+                   f'exec {TMUX} "$@"\n')
+        result = self.manager('bg', s)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('could not list the clients', result.stderr)
+        self.assertNotIn('nothing is attached', result.stdout)
+
+    def test_fg_window_on_macos_goes_through_open_never_applescript(self):
+        s = self.started_session()
+        log = self.work / 'mac.log'
+        start = str(self.home / '.local/bin/agent-start')
+        executable(self.bin / 'uname', '#!/bin/sh\necho Darwin\n')
+        executable(self.bin / 'osascript', f'#!/bin/sh\necho osascript >> {log}.bad\nexit 1\n')
+        executable(self.bin / 'open', f'#!/bin/sh\ncase "$1" in -Ra) [ "$2" = Ghostty ] && [ -e {self.work}/ghostty ]; exit $? ;; esac\n'
+                   f'{{ for a in "$@"; do printf \'[%s] \' "$a"; done; echo; }} >> {log}\n')
+        result = self.manager('fg', s, '--window', env={'PATH': self.without_terminals()})  # no terminal installed: the command is printed
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f'{start} attach {s}\n', result.stdout)
+        (self.work / 'ghostty').write_text('')
+        path = self.without_terminals()
+        result = self.manager('fg', s, '--window', env={'PATH': path})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # the app gets launchd's PATH, which has no Homebrew: the caller's PATH goes along so the attach finds tmux
+        self.assertEqual(log.read_text(), f'[-na] [Ghostty] [--args] [-e] [/usr/bin/env] [PATH={path}] [{start}] [attach] [{s}] \n')
+        self.assertFalse(Path(f'{log}.bad').exists())
+        executable(self.bin / 'open', '#!/bin/sh\ncase "$1" in -Ra) exit 0 ;; esac\nexit 1\n')
+        result = self.manager('fg', s, '--window', env={'PATH': self.without_terminals()})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('open could not start Ghostty', result.stderr)
+        self.assertIn(f'{start} attach {s}\n', result.stdout)
 
     def test_reap_through_the_manager_skips_a_session_the_swarm_started(self):
         src = self.repo()

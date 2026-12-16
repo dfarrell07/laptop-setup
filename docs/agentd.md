@@ -86,6 +86,17 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
     and tells Daniel when it reports the start; [agent-start](agent-start.md) validates it. Claude shows it in `/resume` and
     Remote Control, and every pair's tmux window carries it. `--name` stays the id for `status`, `stop` and `reap`.
   - `stop` and `reap` are agent-start's; `status` is agent-start's without the session's last screen.
+  - `fg S [--window]` and `bg S` are for the owner at a terminal; the manager's allow list does not include them, and they
+    refuse a caller inside an agent-start session or a delegated run (`AGENT_START_DEPTH`, `DELEGATE_DEPTH`). `fg S` attaches
+    this terminal to a running agent-start session S (`agent-start attach`, which passes `TERM`, `TERMINFO` and
+    `TERMINFO_DIRS` on; detach with the tmux prefix and `d`) and refuses inside an agent-start session, which would nest it. `fg S
+    --window` opens a new terminal window on it instead: on Linux the first installed of ghostty, gnome-terminal, foot and
+    alacritty (needs `WAYLAND_DISPLAY` or `DISPLAY`; foot only with Wayland), on macOS Ghostty or Alacritty through `open
+    -na` with the caller's `PATH` (never AppleScript); `agentd_terminal` in `config.yml` names one. With no terminal or
+    display, or when `open` fails, it prints the attach command and exits 1; otherwise it reports that it asked a terminal to
+    open, as a terminal that fails to start says nothing, and a `bg S` run before the window has attached finds nothing to
+    detach. `bg S` detaches whatever is attached to S from elsewhere and leaves the session running. Both refuse a session
+    that is not running, and they take only agent-start sessions (not the second table's).
   - `list [--ids] [FILTER]` is agent-start's table (with a TITLE column, which maps a title to its session name), then a second table of every other agent session on the machine, however it
     was started (by hand, in tmux, from the app or Desktop, by Remote Control): TOOL (`claude`, `codex`, `agy`), ACCOUNT
     (the folder name of the Claude home, `CODEX_HOME` or agy `--gemini_dir`, so `.claude-per2` and `.codex-personal2`

@@ -567,6 +567,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     in agent_getty_pairs; sign in once with /login; docs/agentd.md)
 #   agentd_dir: ~/.local/share/agentd  (roles/claude/defaults) — the manager's folder (CLAUDE.md, permissions)
 #   agentd_roots: [~/src]      (roles/claude/defaults) — folders agentd start may start agents in
+#   agentd_terminal: auto      (roles/claude/defaults) — terminal for agentd fg --window (auto, ghostty,
+#     gnome-terminal, foot, alacritty)
 #   agent_swarm_enabled: false        (roles/claude/defaults) — agent-swarm, the owner's signed spec of each machine's agents
 #     (chunk agents_swarm; docs/agent-swarm.md); this phase validates, signs and snapshots it, and starts nothing
 #   agent_swarm_dir: ~/.config/laptop-setup/swarm  (roles/claude/defaults) — the spec folder (swarm.yml, prompts, swarm.sig)
