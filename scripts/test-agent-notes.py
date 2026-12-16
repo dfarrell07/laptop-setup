@@ -846,6 +846,87 @@ class Sync(NotesCase):
         self.assertEqual(done.returncode, 2, done.stderr)
         self.assertFalse((self.m1.repo / '.gitattributes').exists())
 
+    def push_from_m2(self, relpath, data=None, link=None, message='x'):
+        dest = self.m2.repo / relpath
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if link:
+            os.symlink(link, dest)
+        else:
+            dest.write_bytes(data)
+        self.m2.git('add', '-A')
+        self.m2.git('commit', '-q', '-m', message)
+        self.m2.git('push', '-q', 'origin', 'HEAD:main')
+
+    def test_only_new_notes_in_the_right_place_may_arrive(self):
+        self.sync(self.m1)
+        shutil.rmtree(self.m2.repo / '.git' / 'refs' / 'remotes', ignore_errors=True)
+        for rel, kw in (('review/.gitattributes', {'data': b'*.note text eol=crlf\n'}),
+                        ('review/2027-01', {'link': str(self.base)}),
+                        ('review/2027-02/readme.txt', {'data': b'hi'}),
+                        ('elsewhere/2027-02/m2-00000001-0123456789ab.note', {'data': b'x'}),
+                        ('review/2027-13/m2-00000001-0123456789ab.note', {'data': b'x'}),
+                        ('review/2027-02/m2-00000001-0123456789ab.note', {'link': 'store.yml'})):
+            with self.subTest(rel=rel):
+                self.m2.git('reset', '-q', '--hard', 'origin/main')
+                self.push_from_m2(rel, **kw)
+                done = self.sync(self.m1)
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertIn('other than a new note', done.stderr)
+                self.assertFalse(os.path.lexists(self.m1.repo / rel))
+                sh(['git', '--git-dir', str(self.bare), 'update-ref', 'refs/heads/main', self.head(self.m1.repo)])
+                self.m2.git('fetch', '-q', 'origin')
+                self.m2.git('reset', '-q', '--hard', 'origin/main')
+
+    def test_a_good_note_arrives_even_when_it_is_the_only_change(self):
+        self.m2.append('review', 'b', 'item', {'n': 2})
+        self.assertEqual(self.sync(self.m2).returncode, 0)
+        self.assertEqual(self.sync(self.m1).returncode, 0)
+        self.assertEqual(len(self.m1.read('review')[1]), 1)
+
+    def test_a_malformed_remote_store_yml_is_a_refusal_not_a_crash(self):
+        self.sync(self.m1)
+        self.push_from_m2('store.yml', data=b'not: [valid\n')
+        done = self.sync(self.m1)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertEqual(json.loads(self.m1.run('status', '--json').stdout)['remote'], 'refused')
+
+    def test_a_note_never_leaves_the_spool_before_it_is_committed(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        (self.m1.repo / '.git' / 'index.lock').write_text('')
+        done = self.sync(self.m1)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertEqual(len(self.notes(self.m1)), 1, 'the spool copy stays')
+        os.unlink(self.m1.repo / '.git' / 'index.lock')
+        self.assertEqual(self.sync(self.m1).returncode, 0)
+        self.assertEqual(self.notes(self.m1), [])
+        self.assertEqual(self.head(self.bare), self.head(self.m1.repo))
+
+    def test_a_crash_between_commit_and_spool_cleanup_is_repaired(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        (note,) = self.notes(self.m1)
+        rel = note.relative_to(self.m1.spool)
+        (self.m1.repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(note, self.m1.repo / rel)                       # as if a run died after the copy and the commit
+        self.m1.git('add', '-A')
+        self.m1.git('commit', '-q', '-m', 'note: review')
+        done = self.sync(self.m1)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.notes(self.m1), [])
+        self.assertEqual(self.head(self.bare), self.head(self.m1.repo))
+
+    def test_a_link_where_a_month_directory_belongs_keeps_the_note_in_the_spool(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        (note,) = self.notes(self.m1)
+        month = self.m1.repo / note.relative_to(self.m1.spool).parent
+        month.parent.mkdir(parents=True, exist_ok=True)
+        outside = self.base / 'outside'
+        outside.mkdir()
+        os.symlink(outside, month)
+        done = self.sync(self.m1)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertEqual(self.notes(self.m1), [note])
+
     def fake_ssh(self, message):
         bindir = self.base / 'bin'
         bindir.mkdir(exist_ok=True)

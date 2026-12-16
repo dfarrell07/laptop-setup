@@ -99,13 +99,16 @@ then, in order:
 1. moves this machine's spooled notes into the checkout (a temporary file, a rename, then the spool copy is removed; a spool
    file that differs from an existing checkout file stays in the spool) and makes one signed-off commit `note: AREAS`;
 2. fetches `main` and refuses the result, merging nothing, when it is not a descendant of the last accepted commit (`rollback
-   suspected`), when its `store.yml` is missing or differs from `pins.yml`, or when it modifies or removes an existing `.note`
-   file, `store.yml` or any `.git*` path (only new notes may arrive);
+   suspected`; the first sync, with nothing accepted yet, trusts what the clone holds), when its `store.yml` is missing or
+   differs from `pins.yml`, or when anything but new regular files `AREA/YYYY-MM/NAME.note` arrives (a changed or removed note,
+   a link, another path, `.gitattributes`, a submodule: all refused);
 3. merges it (a fast-forward or a merge commit of two sets of new files, which cannot conflict), records the commit as
    accepted and pushes `HEAD:main`; a push that loses a race fetches and tries again, up to 5 times with a jittered pause.
 
-Git runs with the user's and the system's configuration ignored (no hooks, no signing, no prompts, no terminal, fixed identity,
-fsck on transfer). If `~/.config/agent-notes/deploy_key` exists, ssh uses only that key (`IdentitiesOnly`, `BatchMode`).
+A spooled note leaves the spool only after the commit holding it exists, so a failed or killed sync repeats safely. Git runs
+with the user's and the system's configuration ignored (no hooks, no signing, no prompts, no terminal, fixed identity, fsck on
+transfer, its whole process group killed after 90 s). The remote must be an SSH URL (an HTTPS one has no credentials here and
+shows as `remote: auth`). ssh always runs in `BatchMode`; if `~/.config/agent-notes/deploy_key` exists it is the only key used.
 
 Exit codes: 0 in step, 5 the remote was not reached (the notes are safe in the checkout and go out on a later sync), 4 no
 checkout (`make agent-notes-init`), 2 refused or broken (the reason is on stderr and in `~/.local/state/agent-notes/sync.log`).
