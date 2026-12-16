@@ -128,7 +128,8 @@ backs the remote steps off to once an hour; moving notes into the checkout still
 usually reaches the remote within seconds without `append` ever waiting for the network or failing on it. Set
 `AGENT_NOTES_NO_AUTOSYNC=1` to turn that off. The timer (`agent-notes-sync.timer`, every `_claude_agent_notes_sync_minutes`, 10 by
 default; a LaunchAgent on macOS; `roles/claude/tasks/agent_notes_sync.yml`) covers a quick sync that failed, a machine that was
-off and the pull of other machines' notes.
+off and the pull of other machines' notes. Exit 4 (not set up here) and 5 (remote not reached) count as success for both: the
+service says so with `SuccessExitStatus=4 5`, the LaunchAgent with a small `sh -c` wrapper.
 
 ## What it does not do
 
