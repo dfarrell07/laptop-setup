@@ -18,13 +18,15 @@
 # until main or config.yml changes, and retried after a day (a timed-out apply is not recorded, so the next run
 # retries it); a chunk still due after a verified apply is reported as failed. A verify whose only non-passing
 # checks say "(needs sudo)" for a chunk with root tasks pending is root-pending, the owner's step, not a failure.
+# A verify that ran every check with WARN as the only non-passing result is warned, not a failure: the status names the
+# checks in "verify warnings:", also on later runs while make state has the chunk due for nothing but those warnings.
 # Unlike laptop-agent-config-sync this runs code fetched from main (docs/auto-updates.md weighs that).
 #
 # Files, in ~/.config/laptop-setup/auto-apply (Claude sessions cannot write there):
 #   auto-apply.conf  checkout=<main worktree>, origin=<expected origin URL>, chunks=<allowlist> (from the dotfiles role)
 #   status           one line: ok|failed|skipped|error <UTC time> <HEAD> <detail> (the last finished run; a run that
 #                    finds the lock held changes nothing)
-#   attempted        "<chunk> <HEAD> <config.yml blob> <ok|root-pending|failed|verify-failed> <epoch>" per chunk last tried
+#   attempted        "<chunk> <HEAD> <config.yml blob> <ok|warned|root-pending|failed|verify-failed> <epoch>" per chunk last tried
 #   last-ok          touched by each ok run (the auto-apply smoke check warns when it is two days old)
 #   lock             a directory holding the owner's token ("<pid> <time>"); held only while that pid runs this script,
 #                    else the next run takes it over
@@ -321,12 +323,15 @@ if [ "$rc" -ne 0 ]; then
   finish error "make state failed: $(tail -n 1 "$out_dir/state.err")"
 fi
 # "<chunk> <state> <number of smoke checks make verify runs for it> <root: 1 when only the owner's root apply is left (root tasks pending for a reason
-# other than a changed shared file, or never applied here with sudo wanted), else 0>" for every chunk
+# other than a changed shared file, or never applied here with sudo wanted), else 0> <the warning checks, comma-joined,
+# when nothing else makes the chunk due (make state lists changes and failed checks first), else ->" for every chunk
 rows=$(.venv/bin/python3 -I -c '
 import json, sys
 for row in json.load(open(sys.argv[1], encoding="utf-8"))["chunks"]:
     owner = (row.get("root_pending") and row.get("root_why") in ("never", "owned", "config")) or row.get("root_unapplied")
-    print(row["name"], row["state"], row.get("verify_checks", 0), int(bool(owner)))
+    warned = ",".join(n for n, c in row.get("checks", {}).items() if c.get("status") == "WARN")
+    only = warned if str(row.get("evidence", "")).startswith("warning checks: ") else ""
+    print(row["name"], row["state"], row.get("verify_checks", 0), int(bool(owner)), only or "-")
 ' "$state_json") || finish error "cannot read make state JSON"
 
 # The last try of a chunk at this commit and config.yml: "<result> <epoch>", or nothing
@@ -350,12 +355,28 @@ root_only_failures() {
   [ "${bad:-0}" -gt 0 ] && [ "$bad" = "$rootish" ]
 }
 
-applied='' failed='' verify_failed='' root_waiting='' failed_before='' retried='' stopped='' due=0
+# make verify output: prints the WARN check names, comma-joined, and succeeds when it ran to its summary line, listed
+# one line per check of the chunk ($2; N/A lines are not in the summary's total) and nothing but PASS, N/A and WARN
+# (a "needs root" WARN aside)
+warnings_only() {
+  local total seen na names
+  total=$(sed -nE 's/^--- [0-9]+ PASS .*\(total ([0-9]+)\) ---$/\1/p' "$1" 2>/dev/null | tail -n 1)
+  seen=$(grep -cE '^(PASS|FAIL|WARN|SKIP|N/A) ' "$1" 2>/dev/null)
+  na=$(grep -cE '^N/A ' "$1" 2>/dev/null)
+  [ -n "$total" ] && [ "${seen:-0}" = "$2" ] && [ $((total + ${na:-0})) = "$2" ] || return 1
+  ! grep -qE '^(FAIL|SKIP) ' "$1" || return 1
+  # a check that could not read its state for lack of root did not check anything
+  ! grep -qE '^WARN .*needs root' "$1" || return 1
+  names=$(sed -nE 's/^WARN +([^ ]+).*/\1/p' "$1" | paste -sd, -)
+  [ -n "$names" ] && printf '%s' "$names"
+}
+
+applied='' failed='' verify_failed='' warnings='' root_waiting='' failed_before='' retried='' stopped='' due=0
 for chunk in $chunks; do
   row=$(printf '%s\n' "$rows" | grep -E "^$chunk " | head -n 1)
   # shellcheck disable=SC2086  # split "<chunk> <state> <checks>" into fields
   set -- $row
-  state=${2:-missing} checks=${3:-0} root_pending=${4:-0}
+  state=${2:-missing} checks=${3:-0} root_pending=${4:-0} state_warnings=${5:--}
   case "$state" in DIRTY|PENDING) ;; *) continue ;; esac
   due=$((due + 1))
   # shellcheck disable=SC2046  # "<result> <epoch>" into fields
@@ -364,7 +385,12 @@ for chunk in $chunks; do
   # A root-pending record only holds while the chunk is still waiting for the owner's root apply
   [ "$last" != root-pending ] || [ "$root_pending" = 1 ] || last=stale
   case "$last" in
-    ok)
+    ok|warned)
+      if [ "$state_warnings" != - ]; then
+        log "$chunk is $state for warning checks only ($state_warnings); not applying it again"
+        warnings="$warnings $chunk($state_warnings)"
+        continue
+      fi
       # Applied and verified at this commit and config.yml, yet due again: the apply does not take
       log "$chunk is $state after an apply at this commit and config.yml; not applying it again until either changes"
       retried="$retried $chunk"
@@ -421,6 +447,10 @@ for chunk in $chunks; do
     record "$chunk" root-pending
     log "$chunk: applied; the checks left need the owner's root apply (make apply CHUNK=$chunk)"
     root_waiting="$root_waiting $chunk"
+  elif ! timed_out "$rc" && warned=$(warnings_only "$verify_out" "$checks"); then
+    record "$chunk" warned
+    log "$chunk: applied; make verify CHUNK=$chunk only warns ($warned)"
+    warnings="$warnings $chunk($warned)"
   elif timed_out "$rc"; then
     log "$chunk: applied, but make verify CHUNK=$chunk timed out after ${step_timeout}s"
     record "$chunk" verify-failed
@@ -435,6 +465,7 @@ done
 detail="applied:${applied:- none}"
 [ -z "$failed" ] || detail="$detail; apply failed:$failed"
 [ -z "$verify_failed" ] || detail="$detail; verify failed:$verify_failed"
+[ -z "$warnings" ] || detail="$detail; verify warnings:$warnings"
 [ -z "$root_waiting" ] || detail="$detail; waiting for the owner's root apply:$root_waiting"
 [ -z "$failed_before" ] || detail="$detail; failed earlier at this commit:$failed_before"
 [ -z "$retried" ] || detail="$detail; still due after a verified apply at this commit:$retried"

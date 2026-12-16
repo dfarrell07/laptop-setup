@@ -391,6 +391,48 @@ class AutoApplyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + self.status())
         self.assertIn('verify failed: desktop', self.status())
 
+    WARN_ONLY = ('PASS  a\\n' + 'WARN  agent-tmp — large\\n' + 'WARN  agent-getty — not connected\\n'
+                 + 'N/A   x (Linux-only check; nothing to verify on macOS)\\n' + SUMMARY.format(p=1, w=2, f=0, s=0, t=3))
+
+    def warned_state(self, evidence):
+        row = chunk('desktop', 'DIRTY', 0, verify_checks=4)
+        row.update(evidence=evidence, checks={'agent-tmp': {'status': 'WARN'}, 'agent-getty': {'status': 'WARN'}})
+        self.write_state([row])
+        self.configure(chunks='desktop')
+
+    def test_a_verify_with_warnings_only_is_ok_and_names_them(self):
+        self.warned_state('changed since apply: f')
+        result = self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=self.WARN_ONLY)
+        self.assertEqual(result.returncode, 0, result.stdout + self.status())
+        self.assertRegex(self.status(), r'^ok \S+ \S+ applied: desktop; verify warnings: desktop\(agent-tmp,agent-getty\)\n$')
+        self.assertTrue((self.base / 'last-ok').exists())
+        # The warnings keep the chunk due: not applied again, not a failure, still named
+        self.warned_state('warning checks: agent-tmp, agent-getty')
+        first = len(self.calls())
+        result = self.run_job()
+        self.assertEqual(result.returncode, 0, result.stdout + self.status())
+        self.assertEqual(self.applies(first), [])
+        self.assertRegex(self.status(), r'^ok .*verify warnings: desktop\(agent-tmp,agent-getty\)')
+        # Anything besides warnings making it due is still a failure
+        for evidence in ('failed checks: b. warning checks: agent-tmp', 'changed since apply: f. warning checks: agent-tmp'):
+            with self.subTest(evidence=evidence):
+                self.warned_state(evidence)
+                result = self.run_job()
+                self.assertEqual(result.returncode, 1, result.stdout + self.status())
+                self.assertIn('still due after a verified apply at this commit: desktop', self.status())
+
+    def test_a_fail_or_skip_beside_warnings_is_still_a_failure(self):
+        for status in ('FAIL', 'SKIP'):
+            with self.subTest(status=status):
+                out = ('PASS  a\\n' + 'WARN  w — d\\n' + status + '  b — d\\n'
+                       + self.SUMMARY.format(p=1, w=1, f=int(status == 'FAIL'), s=int(status == 'SKIP'), t=3))
+                self.assert_verify_failed(out, checks=3)
+                self.assertNotIn('verify warnings', self.status())
+
+    def test_warnings_in_a_cut_short_verify_are_a_failure(self):
+        self.assert_verify_failed('PASS  a\\nWARN  w — d\\n')
+        self.assert_verify_failed(self.WARN_ONLY, checks=5)
+
     def test_a_timed_out_verify_stays_reported(self):
         result = self.run_job(FAKE_SLEEP_verify='30', LAPTOP_AUTO_APPLY_STEP_TIMEOUT='2')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
