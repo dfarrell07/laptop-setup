@@ -112,6 +112,7 @@
       then fail with EPERM, work in it: distrobox enter {{ container_name | default('fedora-dev') }}
   when:
     - needs_container_tier == 'hybrid'
+    - not (fapolicyd_enforcing | bool)
     - packages_install_binaries | bool
 
 - name: Set Linux x86 work binary install fact
