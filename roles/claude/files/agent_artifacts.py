@@ -6,6 +6,7 @@ A run writes into <base>/<name>/staging/<class>/<run>/, which no push reads. fin
 every done folder into the kept folder.
 """
 import errno
+import filecmp
 import os
 import re
 import secrets
@@ -198,6 +199,18 @@ def _move(source, dest):
         shutil.rmtree(source)
 
 
+def _copied(source, dest):
+    """True when every file in source is in dest with the same bytes: a move across file systems got as far as the
+    rename and stopped before, or partway through, removing the source."""
+    for top, _, names in os.walk(source, onerror=_raise):
+        for name in names:
+            path = os.path.join(top, name)
+            other = os.path.join(dest, os.path.relpath(path, source))
+            if os.path.islink(other) or not os.path.isfile(other) or not filecmp.cmp(path, other, shallow=False):
+                return False
+    return True
+
+
 def publish(staging, kept):
     """Move every done run below staging into kept, dropping those that hold no file. -> the lines to log. What cannot be
     moved stays and is tried again by the next call."""
@@ -219,9 +232,12 @@ def publish(staging, kept):
                     os.rmdir(path)
                 continue
             dest = os.path.join(kept, name[:-len(DONE)])
-            if os.path.lexists(dest):
+            if not os.path.lexists(dest):
+                _move(run, dest)
+            elif not os.path.islink(dest) and _copied(run, dest):
+                shutil.rmtree(run)
+            else:
                 raise ArtifactsError('%s is already there' % dest)
-            _move(run, dest)
         except (OSError, shutil.Error, ArtifactsError) as exc:
             lines.append('artifacts: left in %s: %s' % (run, exc))
     return lines

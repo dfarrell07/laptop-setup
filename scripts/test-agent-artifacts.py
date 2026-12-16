@@ -3,6 +3,7 @@
 import errno
 import importlib.util
 import os
+import shutil
 import pathlib
 import tempfile
 import unittest
@@ -152,6 +153,25 @@ class RunTests(Base):
             self.assertEqual(self.done(kept, staging), [])
         self.assertEqual(os.listdir(kept), [os.path.basename(run)])
         self.assertEqual(os.listdir(staging), [])
+
+    def test_a_copy_that_finished_before_a_crash_is_cleared_and_a_different_one_is_kept(self):
+        kept, staging, _ = self.folders()
+        run = art.new_run(staging)
+        self.put(run, 'sub', 'a')
+        self.put(run, 'b')
+        art.finish(run)
+        dest = os.path.join(kept, os.path.basename(run))
+        shutil.copytree(run + art.DONE, dest)  # copied and renamed into place; the source was not yet removed
+        os.unlink(os.path.join(run + art.DONE, 'b'))  # or only part of it was
+        self.assertEqual(self.done(kept, staging), [])
+        self.assertEqual(os.listdir(staging), [])
+        self.assertEqual(sorted(os.listdir(dest)), ['b', 'sub'])
+        other = art.new_run(staging)
+        self.put(other, 'b')
+        art.finish(other)
+        os.mkdir(os.path.join(kept, os.path.basename(other)))
+        self.assertEqual(len(self.done(kept, staging)), 1)
+        self.assertEqual(os.listdir(other + art.DONE), ['b'])
 
     def test_a_failed_move_is_tried_again(self):
         kept, staging, _ = self.folders()
