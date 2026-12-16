@@ -205,12 +205,60 @@ def run(cmd, env=None, cwd=None):
     try:
         done = subprocess.run(cmd, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL, env=env, cwd=cwd)
         return done.stdout if done.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         return None
 
 
 def clean(text, width):
     return "".join(c if c.isprintable() else "?" for c in str(text))[:width]
+
+
+def parse_procargs2(buf):
+    # the environment in a macOS KERN_PROCARGS2 buffer: argc (int32), the exec path, NUL padding, argc arguments, NAME=value strings.
+    # The padding is skipped as every NUL after the path, so a process whose argv[0] is empty loses its first variable: a key that is
+    # missing sends env_value to ps, as before. A last string with no NUL after it may be cut short and is dropped
+    if len(buf) < 4:
+        return {}
+    argc = int.from_bytes(buf[:4], "little")
+    parts = buf[4:].split(b"\0")
+    index = 1  # the exec path
+    while index < len(parts) and parts[index] == b"":  # the padding after it
+        index += 1
+    index += argc  # the arguments
+    items = parts[index:]
+    if not buf.endswith(b"\0"):
+        items = items[:-1]
+    found = {}
+    for item in items:
+        if not item:
+            break
+        name, sep, value = item.partition(b"=")
+        if sep:
+            found.setdefault(os.fsdecode(name), os.fsdecode(value))  # the first of a repeated name, as getenv reads it
+    return found
+
+
+def procargs_env(pid):
+    # sysctl kern.procargs2 of a process of ours (the strings the kernel adds after the environment parse as variables too; first wins): macOS 27 `ps -E` prints no environment. None when unreadable
+    try:
+        import ctypes
+        import ctypes.util
+        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+        libc.sysctl.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_uint, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t),
+                                ctypes.c_void_p, ctypes.c_size_t]
+        libc.sysctl.restype = ctypes.c_int
+        mib = (ctypes.c_int * 3)(1, 49, int(pid))  # CTL_KERN, KERN_PROCARGS2, pid
+        size = ctypes.c_size_t(0)
+        if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0 or not 0 < size.value <= (1 << 20) + 4:
+            return None
+        room = min(size.value + 4096, (1 << 20) + 4)  # room to grow between the two calls; the kernel refuses more than ARG_MAX + 4
+        buf = ctypes.create_string_buffer(room)
+        size = ctypes.c_size_t(room)
+        if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0 or size.value >= room:
+            return None  # a result that fills the buffer may be cut short
+        return parse_procargs2(buf.raw[:size.value])
+    except Exception:  # whatever ctypes or the library raise, the answer is "unreadable" and ps is tried
+        return None
 
 
 def env_value(pid, name):
@@ -223,6 +271,10 @@ def env_value(pid, name):
         return None
     except OSError:
         pass
+    if sys.platform == "darwin":
+        env = procargs_env(pid)
+        if env:  # a list without one: the kernel left the environment out (or it is unreadable), so ps; else unset is unset
+            return env.get(name)
     out = run(["ps", "-Eww", "-p", pid, "-o", "command="]) or ""
     # ps -E prints the environment after the arguments: the last match is the environment, not text in a prompt
     found = re.findall(r"(?:^| )" + name + r"=(.+?)(?= [A-Za-z_][A-Za-z0-9_]*=|$)", out.strip())

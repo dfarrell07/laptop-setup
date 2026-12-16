@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 
 import yaml
@@ -857,6 +858,52 @@ esac
         executable(self.work / 'agents-claude', '#!/bin/sh\n[ "$1 $2" = "agents --json" ] || exit 2\n'
                    'cat "$CLAUDE_CONFIG_DIR/agents.json"\n')
         return self.manager('list', *filters, env=dict(AGENTD_CLAUDE=str(self.work / 'agents-claude'), **env))
+
+    def test_procargs2_parser_reads_the_environment_after_the_arguments(self):
+        # macOS 27 `ps -E` prints no environment: the wrapper reads kern.procargs2, whose layout this builds
+        text = (self.out / 'agentd').read_text()
+        match = re.search(r'^def parse_procargs2\(buf\):\n(?:    .*\n|\n(?=    ))+', text, re.M)
+        self.assertIsNotNone(match)
+        scope = {'os': os}
+        exec(match.group(0), scope)  # noqa: S102 - the function under test, cut out of the rendered script
+        parse = scope['parse_procargs2']
+
+        def buf(args, env, argc=None, path=b'/usr/local/bin/codex'):
+            argc = len(args) if argc is None else argc
+            return (argc.to_bytes(4, 'little') + path + b'\0' * 5 + b'\0'.join(args) + b'\0' + b'\0'.join(env) + b'\0')
+
+        env = [b'HOME=/Users/x', b'CODEX_HOME=/Users/x/.codex-personal2', b'EMPTY=', b'NOEQUALS']
+        self.assertEqual(parse(buf([b'codex', b'--flag', b'ARGONLY=in-an-argument'], env)),
+                         {'HOME': '/Users/x', 'CODEX_HOME': '/Users/x/.codex-personal2', 'EMPTY': ''})
+        self.assertEqual(parse(buf([b'codex'], [b'A=1', b'A=2', b''])), {'A': '1'})  # the first of a repeated name, as getenv
+        self.assertEqual(parse(buf([b'codex'], [b'A=1', b'', b'B=2'])), {'A': '1'})  # the environment ends at the first empty string
+        self.assertEqual(parse(buf([b'x', b'', b'y'], [b'A=1'])), {'A': '1'})  # empty arguments after the first count
+        self.assertEqual(parse(buf([b'codex'], [b'A=1', b'B=cut'])[:-1]), {'A': '1'})  # no NUL after the last string: it may be cut short
+        self.assertEqual(parse(buf([b'', b'x'], [b'A=1', b'B=2'])), {'B': '2'})  # an empty argv[0] is taken for padding: env_value then asks ps
+        self.assertEqual(parse(buf([b'codex'], [])), {})
+        self.assertEqual(parse(b''), {})
+        self.assertEqual(parse(b'\x01\0'), {})
+        self.assertEqual(parse(buf([b'a'], [b'A=1'], argc=7)), {})  # more arguments than the buffer holds: no environment, no crash
+
+    def test_env_value_asks_ps_only_when_the_kernel_gives_no_environment(self):
+        text = (self.out / 'agentd').read_text()
+        match = re.search(r'^def env_value\(pid, name\):\n(?:    .*\n|\n(?=    ))+', text, re.M)
+        self.assertIsNotNone(match)
+        calls = []
+        kernel = {'env': {'HOME': '/h', 'EMPTY': ''}}
+        scope = {'os': os, 're': re, 'sys': types.SimpleNamespace(platform='darwin'), 'procargs_env': lambda pid: kernel['env'],
+                 'run': lambda cmd: calls.append(cmd) or 'claude --x CODEX_HOME=/from/ps HOME=/h'}
+        exec(match.group(0), scope)  # noqa: S102 - the function under test, cut out of the rendered script
+        value = scope['env_value']
+        self.assertEqual(value('999999999', 'HOME'), '/h')
+        self.assertEqual(value('999999999', 'EMPTY'), '')  # present and empty is an answer
+        self.assertIsNone(value('999999999', 'CODEX_HOME'))  # unset is unset: a ps line that shows it in an argument is no answer
+        self.assertEqual(calls, [])
+        kernel['env'] = {}  # the kernel left the environment out
+        self.assertEqual(value('999999999', 'CODEX_HOME'), '/from/ps')
+        kernel['env'] = None  # unreadable
+        self.assertEqual(value('999999999', 'CODEX_HOME'), '/from/ps')
+        self.assertEqual(len(calls), 2)
 
     def test_list_adds_hand_started_sessions_from_every_home_in_use(self):
         SID = '3fa9c1d2-0000-4000-8000-123456789abc'
