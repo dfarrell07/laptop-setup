@@ -2008,6 +2008,10 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             out = run('claude/personal', 'claude-personal', 'Enable Remote Control? (y/n)')
             self.assertEqual(out, 'agent-getty WARN claude-personal runs but is not Connected to Remote Control '
                                   '(agent-getty attach claude-personal) (owner step)')
+            # an error or an unreadable pane is not known to be the owner's step
+            self.assertEqual(run('claude/personal', 'claude-personal', 'Error: something broke'),
+                             'agent-getty WARN claude-personal runs but is not Connected to Remote Control '
+                             '(agent-getty attach claude-personal)')
             # a pair agent-getty marked unavailable (its account cannot have Remote Control) is reported, not warned
             # about, while the mark is fresh; a stale one (its service stopped long ago) is a plain not running again
             mark = marks / 'agent-getty-codex-work.unavailable'
@@ -2041,7 +2045,7 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             reconnecting = '·|· Reconnecting · retrying in 1.7s · disconnected 0s'
             out = run('claude/personal', 'claude-personal', f'{connected}\n{reconnecting}')
             self.assertEqual(out, 'agent-getty WARN claude-personal runs but is reconnecting to Remote Control '
-                                  '(agent-getty attach claude-personal) (owner step)')
+                                  '(agent-getty attach claude-personal)')
             self.assertEqual(run('claude/personal', 'claude-personal', f'{reconnecting}\n{reconnected}'),
                              'agent-getty PASS')
             self.assertEqual(run('claude/personal', 'claude-personal', f'{reconnected}\n{connected}'), 'agent-getty PASS')
