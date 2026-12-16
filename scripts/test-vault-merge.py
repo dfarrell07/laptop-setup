@@ -364,7 +364,19 @@ vault_rh_git_key: ''
     def test_make_guards_arguments_and_no_change_exit(self):
         shutil.copy(ROOT / 'Makefile', self.dir / 'Makefile')
         shared = self.dir / 'scripts/vault-shared.sh'
-        shared.write_text('#!/bin/sh\n[ "$TEST_SHARED_ACTIVE" = 1 ] && exit 0\nexit 3\n')
+        # Stand-in for the helper: `active` answers from TEST_SHARED_ACTIVE, `merge` records its arguments and FORCE,
+        # `with-fragment FILE cmd...` runs cmd with @FRAGMENT@ replaced by FILE (as the real one does for a plain file)
+        shared.write_text('''#!/bin/sh
+case "$1" in
+active) [ "$TEST_SHARED_ACTIVE" = 1 ] && exit 0; exit 3 ;;
+merge) { echo "FORCE=${FORCE-unset}"; shift; for a in "$@"; do echo "$a"; done; } > "$TEST_MERGE_LOG"; exit 0 ;;
+with-fragment)
+  frag=$2; shift 2; n=$#
+  while [ "$n" -gt 0 ]; do a=$1; shift; [ "$a" = @FRAGMENT@ ] && a=$frag; set -- "$@" "$a"; n=$((n - 1)); done
+  exec "$@" ;;
+esac
+exit 3
+''')
         shared.chmod(0o700)
         # Pick the same dev interpreter as the direct tests; do not invoke any host password helper.
         (self.dir / 'bin').mkdir()
@@ -375,8 +387,9 @@ vault_rh_git_key: ''
         # back to .venv/bin/python3 in this copy, so that is the same shim
         (self.dir / '.venv/bin').mkdir(parents=True)
         shutil.copy2(python, self.dir / '.venv/bin/python3')
+        self.merge_log = self.dir / 'merge.log'
         env = dict(self.env, PATH=str(self.dir / 'bin') + os.pathsep + os.environ['PATH'],
-                   TEST_PYTHON=sys.executable)
+                   TEST_PYTHON=sys.executable, TEST_MERGE_LOG=str(self.merge_log))
         self.fragment = self.dir / 'fragment with spaces.yml'
         self.fragment.write_text(yaml.safe_dump(SCALARS))
         self.fragment.chmod(0o600)
@@ -392,11 +405,13 @@ vault_rh_git_key: ''
 
         result = make()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('FILE=<path>', result.stderr)
+        self.assertIn('FILE=<path', result.stderr)
         before = self.vault.read_bytes()
-        result = make(f'FILE={self.fragment}', shared_active='1')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('use make vault-edit', result.stderr)
+        # shared vault active: the helper's `merge` gets the file and the flags, and FORCE does not leak into its environment
+        result = make(f'FILE={self.fragment}', 'FORCE=1', 'DRY_RUN=1', shared_active='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.merge_log.read_text().split('\n')[:-1],
+                         ['FORCE=unset', str(self.fragment), '--force', '--dry-run'])
         self.assertEqual(self.vault.read_bytes(), before)
         result = make(f'FILE={self.fragment}', 'DRY_RUN=1')
         self.assertEqual(result.returncode, 0, result.stderr)
