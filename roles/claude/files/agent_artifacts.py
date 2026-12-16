@@ -202,11 +202,13 @@ def _move(source, dest):
 def _copied(source, dest):
     """True when every file in source is in dest with the same bytes: a move across file systems got as far as the
     rename and stopped before, or partway through, removing the source."""
+    filecmp.clear_cache()  # it trusts size and time, and a retry must read the bytes again
     for top, _, names in os.walk(source, onerror=_raise):
         for name in names:
             path = os.path.join(top, name)
             other = os.path.join(dest, os.path.relpath(path, source))
-            if os.path.islink(other) or not os.path.isfile(other) or not filecmp.cmp(path, other, shallow=False):
+            # a link anywhere on the way could lead back to the source itself
+            if os.path.realpath(other) != other or not os.path.isfile(other) or not filecmp.cmp(path, other, shallow=False):
                 return False
     return True
 
