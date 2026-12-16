@@ -2174,7 +2174,14 @@ class Ensure(Snapshot):
         self.assertEqual((data['result'], data['spec'], data['running'], data['missing'], data['started'], data['serial']),
                          ('ok', 1, 1, 0, 1, 1))
         run, = self.calls()
-        prompt = str(self.current() / 'prompts/chief.md')  # the verified copy, not the spec folder's
+        prompt = self.state / 'prompts/chief.md'
+        kept = self.state / 'agents/chief/artifacts/personal'
+        text = prompt.read_text()  # the verified copy, not the spec folder's, then where to keep files
+        self.assertTrue(text.startswith((self.current() / 'prompts/chief.md').read_text() + '\n<artifacts>\n'), text)
+        self.assertIn('files shared between sessions): %s\n' % kept, text)
+        self.assertTrue(kept.is_dir())
+        self.assertEqual(stat.S_IMODE(prompt.stat().st_mode), 0o600)
+        prompt = str(prompt)
         self.assertEqual(run.split(' '), ['run', '--pair', 'claude/personal', '--group', 'personal', '--dir',
                                           str(self.root / 'other'), '--name', 'chief', '--title', 'Chief', 'of', 'Staff',
                                           '--prompt-file', prompt, '--mode', 'auto', '--via', 'swarm'])
@@ -2183,6 +2190,30 @@ class Ensure(Snapshot):
         self.assertEqual(sorted(info), ['at', 'missing', 'result', 'running', 'serial', 'spec', 'started'])
         self.assertNotIn('chief', (self.state / SWARM.ENSURE_FILE).read_text())
         self.assertEqual(stat.S_IMODE((self.state / SWARM.ENSURE_FILE).stat().st_mode), 0o600)
+
+    def test_only_a_confirmed_personal_folder_of_the_owner_is_backed_up(self):
+        drive = self.tmp / 'drive'
+        (drive / 'owner').mkdir(parents=True)
+        delegate = self.tmp / 'delegate'
+        settings = dict(self.settings, artifacts_account='owner', drive_root=str(drive), delegate=str(delegate))
+        chief = {'name': 'chief', 'group': 'personal', 'person': 'owner', 'pair': 'claude/personal',
+                 'dir': str(self.root / 'other')}
+        backed = str(drive / 'owner/agent-artifacts/agents/chief')
+        local = str(self.state / 'agents/chief/artifacts') + '/'
+
+        def line(**changes):
+            return SWARM.artifacts_lines(settings, [dict(chief, **changes)])[0]
+
+        for answer, where in (('echo personal', backed + ' (backed up)'),
+                              ('echo personal; exit 4', local + 'personal (this machine only)'),  # a guess
+                              ('echo work', local + 'personal (this machine only)')):
+            delegate.write_text('#!/bin/sh\n%s\n' % answer)
+            delegate.chmod(0o700)
+            self.assertEqual(line(), 'artifacts chief: ' + where, answer)
+        delegate.write_text('#!/bin/sh\necho personal\n')
+        self.assertEqual(line(person='partner'), 'artifacts chief: %spartner (this machine only)' % local)
+        self.assertEqual(line(group='work'), 'artifacts chief: %swork (this machine only)' % local)
+        self.assertEqual(SWARM.artifacts_folder(settings, chief), os.path.realpath(backed))
 
     def test_a_running_swarm_agent_is_left_alone_and_a_foreign_session_of_that_name_is_not_it(self):
         self.row('running', 'claude/personal+swarm')

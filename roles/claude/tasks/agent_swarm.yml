@@ -124,6 +124,7 @@
         mode: "{{ item.mode }}"
       loop:
         - {src: agent-swarm.py, dest: agent-swarm.py, mode: "0700"}
+        - {src: agent_artifacts.py, dest: agent_artifacts.py, mode: "0600"}
         - {src: agent-swarm-posture-draft-only.json, dest: posture-draft-only.json, mode: "0600"}
         - {src: agent-swarm-example/swarm.yml, dest: example/swarm.yml, mode: "0600"}
         - {src: agent-swarm-example/prompts/review.md, dest: example/prompts/review.md, mode: "0600"}
@@ -156,6 +157,13 @@
           agent_start_state: "{{ ansible_facts['user_dir'] }}/.local/state/agent-start"
           home: "{{ _swarm_home }}"
           posture_draft_only: "{{ _swarm_libexec }}/posture-draft-only.json"
+          delegate: "{{ ansible_facts['user_dir'] }}/.local/bin/delegate"
+          # As in delegate-cron: null unless this is a personal machine that syncs that account
+          artifacts_account: >-
+            {{ agent_artifacts_drive_account
+               if profile | default('work') != 'work' and agent_artifacts_drive_account in drive_sync_accounts | default([])
+               else none }}
+          drive_root: "{{ drive_sync_root | default(ansible_facts['user_dir'] ~ '/drive') }}"
 
     - name: Deploy agent-swarm
       ansible.builtin.template:

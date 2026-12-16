@@ -129,6 +129,13 @@ def folders(base, kind, name, cls, account=None, drive_root=None):
     return os.path.realpath(link), staging, note
 
 
+def planned(base, kind, name, cls, account=None, drive_root=None):
+    """Where folders() would keep these files. Makes and checks nothing."""
+    if account and cls == BACKED:
+        return os.path.join(drive_root, account, SYNCED_DIR, kind, name)
+    return os.path.join(base, name, 'artifacts', cls)
+
+
 def new_run(staging):
     """A new empty folder for one run below a staging folder."""
     path = os.path.join(staging, '%s-%s' % (time.strftime('%Y%m%dT%H%M%S', time.gmtime()), secrets.token_hex(3)))
