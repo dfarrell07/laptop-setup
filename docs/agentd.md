@@ -147,7 +147,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   as the manager's account. When delegate starts nothing (no account has room, the content rule), `run` says so, exits with
   its code and tries nothing else. Each run is recorded in `~/.local/state/agentd/headless/`, and `agentd list` ends with a
   table of the last 7 days' (ID, AGE, STATE `running`, `ok`, `failed`, `gone` or `unknown`, RESULT folder; `stalled: no result` after
-  2 hours). The manager's own permissions do not include `run`: that allow rule is the owner's decision.
+  2 hours). The manager's permissions include `run`; reading the result is not included.
 - **Upkeep:** `agentd-upkeep.timer` runs every 15 minutes (macOS: `com.<user>.claude-agentd-upkeep`). Each
   run records when `claude agents --json` last listed the manager (`~/.local/state/agentd/last-seen`). From
   04:00 it restarts the manager once a day, only when it shows `idle`, and otherwise tries again the next run. When the
