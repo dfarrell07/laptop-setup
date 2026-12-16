@@ -119,7 +119,7 @@ class ClaudePrivacyTests(unittest.TestCase):
                 self.assertEqual(rendered['env'].get('CLAUDE_CODE_SUBAGENT_MODEL'),
                                  'sonnet' if tier == 'host-only' else None)
                 # the merge keys hooks on the command's last word, and each command runs and never fails
-                for event in ('SessionStart', 'PreCompact', 'Stop'):
+                for event in ('SessionStart', 'PreCompact', 'Stop', 'StopFailure'):
                     for h in [h for g in rendered['hooks'][event] for h in g['hooks']]:
                         self.assertIn(shlex.split(h['command'])[-1], ('agent-handoff', 'delegate-nudge', 'agent-review'))
                         if shlex.split(h['command'])[-1] == 'agent-handoff':

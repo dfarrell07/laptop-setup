@@ -920,6 +920,56 @@ class AgentHandoffTests(unittest.TestCase):
         self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
         self.assertEqual(marker.parent.stat().st_mode & 0o777, 0o700)
 
+    def failures(self):
+        return sorted((self.home / '.local/state/agent-handoff/stop-failures').glob('*.json'))
+
+    def stop_failure(self, **hook):
+        return self.run_it('stop-failure', stdin=json.dumps({'session_id': 'a1b2c3d4-0000-4000-8000-000000000001',
+                                                             'cwd': str(self.repo), **hook}))
+
+    def test_stop_failure_records_the_error_and_answers_nothing(self):
+        out = self.stop_failure(error='rate_limit', error_details='429 ' + 'x' * 500 + '\x1b[31m\n')
+        self.assertEqual((out.returncode, out.stdout, out.stderr), (0, '', ''))
+        (record,) = self.failures()
+        body = json.loads(record.read_text())
+        self.assertEqual((body['error'], body['cwd'], body['session_id']),
+                         ('rate_limit', str(self.repo), 'a1b2c3d4-0000-4000-8000-000000000001'))
+        self.assertEqual(len(body['details']), 200)
+        self.assertNotRegex(body['details'], r'[\x00-\x1f]')
+        self.assertEqual(record.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(record.parent.stat().st_mode & 0o777, 0o700)
+        # the latest failure of a session replaces its record; an error kind we do not know is "unknown"
+        self.stop_failure(error='not-a-kind')
+        (record,) = self.failures()
+        self.assertEqual(json.loads(record.read_text())['error'], 'unknown')
+        self.assertEqual(self.markers(), [])  # nothing is started, restarted or marked ready
+
+    def test_stop_failure_never_fails_and_ignores_a_bad_session(self):
+        self.assertEqual(self.run_it('stop-failure', stdin='not json').returncode, 0)
+        self.stop_failure(session_id='../x')
+        self.assertEqual(self.failures(), [])
+
+    def test_stop_failure_is_mirrored_to_the_notes_store_except_for_work_sessions(self):
+        log = self.home / 'notes.log'
+        tool = self.home / '.local/bin/agent-notes'
+        tool.parent.mkdir(parents=True)
+        tool.write_text(f'#!/bin/sh\nif [ "$1" = status ]; then echo \'{{"configured": true, "machine": "m1"}}\'; exit 0; fi\n'
+                        f'echo "$*" >> {log}\ncat >> {log}\n')
+        tool.chmod(0o755)
+        self.stop_failure(error='rate_limit')
+        for _ in range(100):
+            if log.exists() and 'rate_limit' in log.read_text():
+                break
+            time.sleep(0.1)
+        text = log.read_text()
+        self.assertIn('append --area handoff --id m1:stop-failure:', text)
+        self.assertIn('"error": "rate_limit"', text)
+        log.unlink()
+        self.env['CLAUDE_CODE_USE_VERTEX'] = '1'
+        self.stop_failure(error='rate_limit')
+        time.sleep(1)
+        self.assertFalse(log.exists())
+
     def test_hook_caps_size_and_never_fails(self):
         Path(self.run_it('path').stdout.strip()).write_text('x' * 20000)
         out = self.hook('compact', self.repo)

@@ -74,6 +74,7 @@
     ]}]
     , "PreCompact": [{"hooks": [{"type": "command", "timeout": 10, "command": {{ ('/bin/sh -c ' ~ (('exec 2>/dev/null; ' ~ (ansible_facts['user_dir'] ~ '/.local/bin/agent-handoff') | quote ~ ' pre-compact || true') | quote) ~ ' agent-handoff') | to_json }}}]}]
     , "Stop": [{"hooks": [{"type": "command", "timeout": 10, "command": {{ ('/bin/sh -c ' ~ (('exec 2>/dev/null; ' ~ (ansible_facts['user_dir'] ~ '/.local/bin/agent-handoff') | quote ~ ' stop || true') | quote) ~ ' agent-handoff') | to_json }}}]}]
+    , "StopFailure": [{"hooks": [{"type": "command", "timeout": 10, "command": {{ ('/bin/sh -c ' ~ (('exec 2>/dev/null; ' ~ (ansible_facts['user_dir'] ~ '/.local/bin/agent-handoff') | quote ~ ' stop-failure || true') | quote) ~ ' agent-handoff') | to_json }}}]}]
   },
 {% if claude_default_mode == 'bypassPermissions' %}
   "skipDangerousModePermissionPrompt": true,
