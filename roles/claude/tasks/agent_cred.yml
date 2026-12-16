@@ -48,12 +48,17 @@
         checksum: "sha256:{{ _agent_cred_bws_asset.sha256 }}"
         mode: "0600"
 
+    # zipfile, not unarchive: unarchive needs unzip, which a user-level apply cannot install (Rocky has none).
     - name: Unpack bws
-      ansible.builtin.unarchive:
-        src: "{{ _agent_cred_bws_tmp.path }}/bws.zip"
-        dest: "{{ _agent_cred_bws_tmp.path }}"
-        remote_src: true
-        include: [bws]
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_facts['python']['executable'] }}"
+          - -I
+          - -c
+          - import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract("bws", sys.argv[2])
+          - "{{ _agent_cred_bws_tmp.path }}/bws.zip"
+          - "{{ _agent_cred_bws_tmp.path }}"
+      changed_when: true
 
     - name: Install bws into ~/.local/bin
       ansible.builtin.copy:
