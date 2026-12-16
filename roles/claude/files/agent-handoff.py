@@ -849,8 +849,6 @@ def restart_monitor(hook, p):
     owner = named(session)
     if not owner or not p or not isinstance(tp, str) or not SESSION_ID.fullmatch(session):
         return None
-    if finished(p):
-        return None  # a fresh session would be told to continue a task that is done
     if not isinstance(hook.get("background_tasks"), list) or not isinstance(hook.get("session_crons"), list):
         return None  # this Claude Code cannot tell us the session is idle: never ask for a handoff nothing will act on
     if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk"):
@@ -879,6 +877,8 @@ def restart_monitor(hook, p):
         state.pop("done")
         state["handoff_mtime"] = state.pop("marked_mtime", p.stat().st_mtime if p.is_file() else 0)
         state_file.write_text(json.dumps(state))
+    if finished(p):
+        return None  # a fresh session would be told to continue a task that is done; old state is reset first
     pid = claude_pid()
     if pid is None:
         return None
