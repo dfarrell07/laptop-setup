@@ -62,9 +62,10 @@ What the script does to keep that case tight:
 A scheduled prompt carries text from outside, so every run is started with `delegate run --confine` (elastic's `pick` too).
 The run starts in an empty folder. Its tools read the system (`/usr`, `/etc`, `/opt`, `/var/tmp`), the task's kept artifacts
 and, for a prefetch task, that item's snapshot: not the home, `/tmp`, `/run`, mounts or credential paths. The one folder of
-ours it writes is its own run folder under `staging/`. Its shell has no network and no `gh`. A task with `web: true` keeps the
-web tools, so it can send out what it reads. `agy` accounts are never picked, and macOS runs no confined `codex`. A task
-whose prompt names files elsewhere finds them missing: put what a run needs into its artifacts or a prefetch.
+ours it writes is its own run folder under `staging/`; when the artifacts folders cannot be set up, the run gets neither. Its
+shell has no network and no `gh`. A task with `web: true` keeps the web tools, so it can send out what it reads. `agy`
+accounts are never picked, and macOS runs no confined `codex`. A task whose prompt names files elsewhere finds them missing:
+put what a run needs into its artifacts or a prefetch.
 
 This needs a delegate that has `--confine` (`delegate-cron check` says); an older one refuses every run, which counts as a
 failure and is tried again, never run unconfined.
