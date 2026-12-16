@@ -19,7 +19,7 @@ JOBS = yaml.safe_load((ROOT / '.github/workflows/linting.yml').read_text())['job
 
 # Top-level paths that cannot change what the molecule scenarios converge, so a PR touching only them may skip molecule
 MOLECULE_SKIPPABLE = {'.ansible-lint', '.claude', '.githooks', '.github', '.gitignore', '.gitleaks.toml', '.gpg-enforcement',
-                      '.markdownlint.yml', '.npmrc', '.yamllint', 'AGENTS.md', 'CLAUDE.md', 'LICENSE', 'Makefile.sha256',
+                      '.markdownlint.yml', '.npmrc', '.yamllint', 'AGENTS.md', 'CLAUDE.md', 'LICENSE',
                       'README.md', 'SECURITY.md', 'commitlint.config.js', 'docs', 'package-lock.json', 'package.json',
                       'chrome-bookmarks', 'local_bookmarks.yml.example', 'plans', 'references', 'test-var-override.sh'}
 

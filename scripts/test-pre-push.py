@@ -93,7 +93,6 @@ class PrePushTests(unittest.TestCase):
             ".github/actions/ci-setup/action.yml",
             "roles/repos_dnf/defaults/main.yml",
             ".gitleaks.toml",
-            "Makefile.sha256",
             "package-lock.json",
         ):
             with self.subTest(filename=filename):

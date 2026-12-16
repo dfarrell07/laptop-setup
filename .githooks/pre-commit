@@ -77,8 +77,8 @@ check_modified_and_hash_baseline 'scripts/verify-collections.sh' 'scripts/verify
 check_modified_and_hash_baseline 'scripts/verify-ansible-args.sh' 'scripts/verify-ansible-args.sh.sha256' \
   'scripts/verify-ansible-args.sh' 'Attacker could bypass pre-flight security checks'
 
-check_modified_and_hash_baseline 'Makefile' 'Makefile.sha256' \
-  'Makefile' 'Attacker could disable VERIFY_AND_RUN dispatcher'
+# The Makefile has no whole-file baseline: it changes in most PRs, so a committed hash made every PR conflict with the last
+# merge. scripts/test-makefile-dispatch.py checks the part that matters (every ansible-playbook call goes through the dispatcher).
 
 # Guard collections against supply-chain tampering
 check_modified_and_hash_baseline 'collections-dist/*.tar.gz' 'collections-dist/SHA256SUMS' \
