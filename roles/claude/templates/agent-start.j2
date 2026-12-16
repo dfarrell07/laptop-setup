@@ -43,6 +43,8 @@ LOG=$STATE/agent-start.log
 MAX_PROMPT=100000 # bytes: the prompt becomes one argument, and Linux caps one argument at 128 KiB
 SETTLE=${AGENT_START_SETTLE:-20} # tenths of a second run waits for a harness that exits at once
 RESULT_IDLE=${AGENT_START_RESULT_IDLE:-600} # seconds reap waits after a session wrote its result
+RESUME_WAIT=${AGENT_START_RESUME_WAIT:-20} # seconds resume waits for a harness to end after SIGTERM
+case $RESUME_WAIT in '' | *[!0-9]* | ????*) RESUME_WAIT=20 ;; esac
 TRUST_RETRY=${AGENT_START_TRUST_RETRY:-0.3} # seconds between the 5 asks of a busy trust file
 case $TRUST_RETRY in '' | *[!0-9.]* | *.*.*) TRUST_RETRY=0.3 ;; esac
 # Seconds a command waits for the run lock: a run holds it across git worktree add and the trust checks, which take long
@@ -103,6 +105,7 @@ usage: agent-start run --pair HARNESS/ACCOUNT --group work|personal|auto --dir D
                        [--title T] [--mode M] [--model M] [--here | --no-worktree] [--report-to ADDR] [--chrome] [--via swarm]
                        [--add-dir D]... [--settings FILE]
        agent-start check (the same arguments as run)
+       agent-start resume S --session-id UUID
        agent-start list | status S | attach S | stop S | reap [--older-than 12h | --ended-only] [--dry-run]
 
 run      start the harness in detached tmux in D with the prompt file's text as its first message, and print
@@ -163,6 +166,9 @@ status   one session's details: state, start time and age, then its recorded set
          started it; chrome: whether Claude in Chrome is on; settings and add_dir: the posture file and each extra folder), its result file, and its last screen once the
          harness exited
 attach   its screen (detach: C-b d)
+resume   continue conversation UUID of a claude session this script started (a state directory in list), in the same folder,
+         environment and flags, with no first message (claude --resume). A running harness gets SIGTERM and 20 seconds
+         to end; if it stays, nothing starts (never SIGKILL). A session agent-start did not start is refused. Exit 1 on refusal
 stop     end it and remove its worktree when nothing would be lost (kept, and said, otherwise: also as a line
          "kept-worktree: PATH")
 reap     stop sessions that ended, wrote a result and then idled 10 minutes, or idled longer than --older-than
@@ -1344,17 +1350,7 @@ EOF4
 	} > "$sdir/env.new"
 	seal "$sdir" env "$sdir/env.new"
 
-	# Linux: the tmux server in its own scope, so it outlives the unit of whoever started it (a getty pair's restart)
-	local self wname=()
-	self=$(abspath "$(dirname "$0")")/$(basename "$0")
-	[ -z "$title" ] || wname=(-n "$title") # the tmux window carries the title, whichever harness runs in it
-	if [ -z "$LIVE" ] && [ "$(uname -s)" = Linux ] && command -v systemd-run >/dev/null &&
-		systemd-run --user --scope --quiet --collect true >/dev/null 2>&1; then
-		systemd-run --user --scope --quiet --collect -- env -i "${TENV[@]+"${TENV[@]}"}" tmux -S "$SOCK" -f /dev/null \
-			new-session -d -s "$SESSION" "${wname[@]+"${wname[@]}"}" -x 200 -y 50 -c "$start" -- /bin/bash "$self" _exec "$sdir" 9>&-
-	else
-		t new-session -d -s "$SESSION" "${wname[@]+"${wname[@]}"}" -x 200 -y 50 -c "$start" -- /bin/bash "$self" _exec "$sdir" 9>&-
-	fi || { cleanup "$SESSION" >/dev/null 2>&1; die "could not start tmux session $SESSION"; }
+	spawn_tmux || { cleanup "$SESSION" >/dev/null 2>&1; die "could not start tmux session $SESSION"; }
 	unlock
 	log "run $SESSION pair=$pair group=$group mode=$MODE${VIA:+ via=$VIA} dir=$dir start=$start prompt=$prompt"
 
@@ -1405,6 +1401,79 @@ EOF4
 		echo "remote control: on (as $HOMEDIR/settings.json says)"
 	else echo "remote control: off in $HOMEDIR/settings.json: reach it with agent-start attach"; fi ;;
 	esac
+}
+
+# Start tmux session $SESSION running _exec on state directory $sdir, in $start, its window named $title (run and resume)
+spawn_tmux() {
+	local self wname=()
+	self=$(abspath "$(dirname "$0")")/$(basename "$0")
+	[ -z "$title" ] || wname=(-n "$title") # the tmux window carries the title, whichever harness runs in it
+	# Linux: the tmux server in its own scope, so it outlives the unit of whoever started it (a getty pair's restart)
+	if [ -z "$LIVE" ] && [ "$(uname -s)" = Linux ] && command -v systemd-run >/dev/null &&
+		systemd-run --user --scope --quiet --collect true >/dev/null 2>&1; then
+		systemd-run --user --scope --quiet --collect -- env -i "${TENV[@]+"${TENV[@]}"}" tmux -S "$SOCK" -f /dev/null \
+			new-session -d -s "$SESSION" "${wname[@]+"${wname[@]}"}" -x 200 -y 50 -c "$start" -- /bin/bash "$self" _exec "$sdir" 9>&-
+	else
+		t new-session -d -s "$SESSION" "${wname[@]+"${wname[@]}"}" -x 200 -y 50 -c "$start" -- /bin/bash "$self" _exec "$sdir" 9>&-
+	fi
+}
+
+# Whether $1 is a session id: a lowercase UUID, as claude names its conversations
+valid_uuid() {
+	case $1 in
+	????????-????-????-????-????????????) ;;
+	*) return 1 ;;
+	esac
+	case $1 in *[!0-9a-f-]*) return 1 ;; esac
+}
+
+# resume S ID: continue conversation ID (claude --resume) of session S, which this script started, in S's own folder,
+# environment and flags. A running harness is stopped first with SIGTERM and given 20 seconds to end; one that does not is
+# left running and nothing starts (never SIGKILL). A session this script did not start has no state directory here: refused.
+# The conversation is the caller's to name (agentd recover reads it from claude agents --json); this checks only its shape.
+resume_session() {
+	local s=$1 id=$2 sdir pane kids k i=0 SESSION start title
+	refuse_nested ''
+	known "$s"
+	sdir=$STATE/$s
+	valid_uuid "$id" || die "usage: agent-start resume S --session-id UUID (a lowercase session id)" 2
+	valid_sdir "$sdir" || die "refused: $sdir is not a state directory agent-start made"
+	meta_load "$sdir"
+	case $M_pair in claude/*) ;; *) die "refused: only a claude session resumes ($s runs on ${M_pair:-?})" ;; esac
+	case $M_via in '' | manager | swarm) ;; *) die "refused: via=$M_via in $sdir/meta" ;; esac
+	start=$(meta_get "$sdir" start)
+	[ -d "$start" ] && [ ! -L "$start" ] || die "refused: its folder $start is gone, so the conversation has nowhere to continue"
+	title=$M_title
+	[ -z "$title" ] || valid_title "$title" || die "refused: title in $sdir/meta"
+	SESSION=$s
+	short_lock_wait
+	lock
+	load_live
+	if alive "$s"; then
+		pane=$(t display-message -p -t "=$s:" '#{pane_pid}' 2>/dev/null)
+		case $pane in '' | *[!0-9]*) unlock; die "refused: cannot read the pane of $s" ;; esac
+		# the pane's process is this script's _launch, whose one child is the harness: only that child is signalled
+		case $(ps -o command= -p "$pane" 2>/dev/null) in
+		*" _launch "*) ;;
+		*) unlock; die "refused: the pane of $s is not agent-start's own launch" ;;
+		esac
+		kids=$(pgrep -P "$pane" 2>/dev/null)
+		for k in $kids; do kill -TERM "$k" 2>/dev/null; done
+		while [ "$i" -lt "$RESUME_WAIT" ]; do
+			load_live
+			alive "$s" || break
+			i=$((i + 1))
+			sleep 1
+		done
+		if alive "$s"; then unlock; die "refused: $s is still running $RESUME_WAIT seconds after SIGTERM; not forcing it (agent-start attach $s)"; fi
+	fi
+	rm -f "$sdir/launched" "$sdir/exited" "$sdir/screen.log" "$sdir/error"
+	printf '%s\n' "$id" > "$sdir/resume" || { unlock; die "cannot write $sdir/resume"; }
+	spawn_tmux || { rm -f "$sdir/resume"; unlock; die "could not start tmux session $s"; }
+	unlock
+	log "resume $s session=$id"
+	echo "resumed: $s (conversation $id)"
+	echo "attach: agent-start attach $s"
 }
 
 # Runs as the pane's command: check the state directory, then replace the environment with the session's own
@@ -1475,6 +1544,15 @@ launch() {
 	done <<EOF3
 $M_add_dir
 EOF3
+	# resume left the session id of the conversation to continue; the harness gets it and no first message
+	local resume=''
+	if [ -e "$sdir/resume" ]; then
+		[ "$HARNESS" = claude ] || die "refused: $sdir/resume in a $HARNESS session"
+		resume=$(head -n 1 "$sdir/resume")
+		valid_uuid "$resume" || die "refused: $sdir/resume does not hold a session id"
+		rm -f "$sdir/resume"
+	fi
+	if [ -n "$resume" ]; then text=''; else
 	text=$(cat -- "$prompt") || die "cannot read $prompt"
 	footer="When you are done, write a short summary of the outcome to $AGENT_RESULT_FILE"
 	if [ -n "$report" ]; then footer="$footer, then send one message with that file's path to session $report"; fi
@@ -1492,13 +1570,18 @@ $text
 
 ---
 $footer"
+	fi
 	: > "$sdir/launched"
 	LAUNCH_ERR=''
 	oldmask=$(umask)
 	agent_umask
 	# shellcheck disable=SC2086 # MODEARGS: fixed words
 	case $HARNESS in
-	claude) claude $MODEARGS ${model:+--model "$model"} $chrome ${settings:+--settings "$settings"} "${addargs[@]+"${addargs[@]}"}" --name "${title:-$session}" "$text" ;;
+	claude) if [ -n "$resume" ]; then
+		claude $MODEARGS ${model:+--model "$model"} $chrome ${settings:+--settings "$settings"} "${addargs[@]+"${addargs[@]}"}" --resume "$resume" --name "${title:-$session}"
+	else
+		claude $MODEARGS ${model:+--model "$model"} $chrome ${settings:+--settings "$settings"} "${addargs[@]+"${addargs[@]}"}" --name "${title:-$session}" "$text"
+	fi ;;
 	codex) codex $MODEARGS "${addargs[@]+"${addargs[@]}"}" "$text" ;;
 	# never a browser: stand-ins first on PATH (macOS open ignores BROWSER), empty displays (unset falls back to wayland-0)
 	agy) PATH="$NOBROWSER:$PATH" BROWSER="$NOBROWSER/xdg-open" DISPLAY='' WAYLAND_DISPLAY='' agy ${AGYDIR:+"--gemini_dir=$AGYDIR"} $MODEARGS "${addargs[@]+"${addargs[@]}"}" -i "$text" ;;
@@ -1743,6 +1826,9 @@ reap() {
 case ${1:-} in
 run) shift; run "$@" ;;
 check) shift; CHECK=1; run "$@" ;;
+resume)
+	[ $# = 4 ] && [ "$3" = --session-id ] || die "usage: agent-start resume S --session-id UUID" 2
+	resume_session "$2" "$4" ;;
 _exec) [ $# = 2 ] || exit 2; exec_session "$2" ;;
 _launch) [ $# = 2 ] || exit 2; launch "$2" ;;
 list)
