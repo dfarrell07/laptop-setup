@@ -149,10 +149,16 @@ def session_start(hook):
         machine_state_line(root)
     source, session = hook.get("source"), hook.get("session_id")
     if source == "resume" and isinstance(session, str) and SESSION_ID.fullmatch(session):
-        try:  # a line asked for before the session stopped is not held against the resumed one
-            ack_path(session).unlink()
-        except OSError:
+        ack = ack_path(session)  # a line asked for before the session stopped is not held against the resumed one
+        try:
+            ack.unlink()
+        except FileNotFoundError:
             pass
+        except OSError:
+            try:  # a folder that takes no removal may still take the write
+                ack.write_text("{}")
+            except OSError:
+                pass
     if source not in SOURCES and source != "startup":
         return
     owner = named(session)
