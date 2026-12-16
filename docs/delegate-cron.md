@@ -286,7 +286,7 @@ by the unit as failed; `--quiet` prints nothing when well).
 | Finding | When | Owner step in `todo-here` |
 | --- | --- | --- |
 | `unavailable` | `delegate-cron` is missing, fails or prints no status, on two looks in a row | yes (look at it) |
-| `untrusted` | the catalog is not trusted: nothing starts | yes (one touch to sign); none if no catalog was ever installed (`delegate-cron-sign`) |
+| `untrusted` | the catalog is not trusted: nothing starts | yes (one touch to sign); none before the first catalog (`delegate-cron-sign`) |
 | `stale-clock` | no tick for 10 minutes, or never, on two looks in a row (a machine just woken runs its timers in any order) | yes |
 | `stopped:ID` | delegate refused the task (exit 2 or 4) | yes (fix the catalog, sign) |
 | `failing:ID` | `delegate run` (or a prefetch) failed to start the task 3 times in a row (`fails`) | no |
