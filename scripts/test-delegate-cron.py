@@ -1078,6 +1078,34 @@ class TickTests(Base):
         state = self.env.state()
         self.assertEqual((len(state['running']), state['launching']), (1, []))
 
+    def test_a_start_whose_recorded_prompt_is_longer_than_a_catalog_file_is_still_adopted(self):
+        # a queued item's prompt is the pinned one plus the SNAP header, so it can pass the cap on a catalog file
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        calls, patch = self.timed_out_start()
+        with patch:
+            self.env.tick(self.at(6, 30))
+        reserved = self.env.state()['launching'][0]
+        run = self.env.home / '.cache' / 'delegate' / 'runs' / '20261215T063000-aaaaaa'
+        run.mkdir(parents=True)
+        staged = Path(reserved['staged']).read_bytes()
+        (run / 'prompt.md').write_bytes(staged + b'x' * self.env.dc.MAX_FILE)
+        (run / 'plan.json').write_text(json.dumps({'started': reserved['real'] + 1, 'from': str(self.env.home)}))
+        self.env.tick(self.at(6, 31))
+        state = self.env.state()
+        self.assertEqual(([r['dir'] for r in state['running']], state['launching']), ([str(run)], []))
+        self.assertEqual(state['tasks']['t1']['last_started_at'], reserved['at'])
+
+    def test_a_prompt_with_carriage_returns_is_staged_as_delegate_will_record_it(self):
+        # delegate reads the prompt as text, which turns CR LF into LF: other bytes would never match an unconfirmed start
+        self.env.write_catalog([task(text='one\r\ntwo\rthree\n')])
+        self.env.tick(self.at(6, 0))
+        calls, patch = self.timed_out_start()
+        with patch:
+            self.env.tick(self.at(6, 30))
+        reserved = self.env.state()['launching'][0]
+        self.assertEqual(Path(reserved['staged']).read_bytes(), b'one\ntwo\nthree\n')
+
     def timed_out_start(self):
         calls = []
         real = self.env.dc.delegate_call
@@ -1109,6 +1137,8 @@ class TickTests(Base):
         self.assertIn('let go', self.env.log())
         self.assertFalse(Path(old).exists())
         self.assertEqual(len(calls), 2)  # only now is the task started again
+        last = json.loads(self.env.cli('status', '--json')[1])['tasks']['t1']['last']
+        self.assertEqual((last['outcome'], last['run']), ('lost', None))  # status says the start never happened
 
     def test_a_run_folder_that_is_not_the_reserved_launch_is_not_adopted(self):
         self.env.write_catalog()
