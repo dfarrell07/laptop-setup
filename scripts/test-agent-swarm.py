@@ -1311,7 +1311,35 @@ class Snapshot(Signatures):
         self.assertEqual((status['applied'], status['signature'], status['spec'], status['spec_signature']),
                          (digest, 'ok', 'changed', 'bad'))
 
-    def test_apply_refuses_a_spec_this_machine_cannot_run_and_keeps_the_last_one(self):
+    def status_json(self):
+        return json.loads(self.cli('status', '--json')[1])
+
+    def test_status_json_lists_the_agents_of_a_verified_snapshot_only(self):
+        status = self.status_json()
+        self.assertEqual((status['verified'], status['agents']), (False, []))
+        self.sign()
+        self.apply()
+        status = self.status_json()
+        self.assertTrue(status['verified'], status['errors'])
+        self.assertEqual([(a['name'], a['pair'], a['group'], a['dir'], a['posture'], a['person'])
+                          for a in status['agents']],
+                         [('rev', 'claude/personal', 'personal', str(self.root / 'proj'), 'draft-only', 'owner')])
+        self.assertEqual(sorted(status['agents'][0]),
+                         ['dir', 'group', 'mode', 'model', 'name', 'pair', 'person', 'posture'])
+        # a changed posture file: the list is withheld
+        shipped = self.posture.read_bytes()
+        self.posture.write_bytes(shipped + b' ')
+        status = self.status_json()
+        self.assertEqual((status['verified'], status['agents']), (False, []))
+        self.assertTrue(status['errors'])
+        self.posture.write_bytes(shipped)
+        # an edited snapshot: the list is withheld
+        snapshot = self.current() / 'swarm.yml'
+        snapshot.write_text(snapshot.read_text().replace('name: rev', 'name: other'))
+        status = self.status_json()
+        self.assertEqual((status['verified'], status['agents']), (False, []))
+        self.assertTrue(status['errors'])
+
         self.sign()
         self.apply()
         first = (self.applied() / 'current').read_text()

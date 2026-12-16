@@ -156,6 +156,9 @@ neither is a file mode (every agent runs as the same user).
   so is a posture file whose sha256 is not the shipped one. A missing `applied/current` once a serial was applied is an
   error in `status` and `plan` until `apply` runs again (a serial above the floor, or the same signed spec).
   `status --json` prints an object with `errors` even when the settings or the state cannot be read.
+  `verified` is true only when the applied snapshot passes every check above (digest, signature, serial floor, posture file,
+  validator); only then does `agents` list this machine's agents (`name`, `pair`, `group`, `dir`, `mode`, `posture`,
+  `model`, `person`). A caller that starts agents starts nothing unless `verified` is true.
 
 ## Honest limits
 

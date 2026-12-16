@@ -1570,9 +1570,22 @@ def cmd_apply(args, settings):
     return 0
 
 
+AGENT_FIELDS = ('name', 'pair', 'group', 'dir', 'mode', 'posture', 'model', 'person')
+
+
+def verified_agents(settings, spec):
+    """This machine's agents of a snapshot load_current passed, for a caller that starts them, with the validator's
+    defaults filled in."""
+    report, result = validate(spec.data, spec, settings, SYNTAX)
+    if report.errors:
+        raise SwarmError('the applied snapshot no longer validates: %s' % report.errors[0])
+    return [dict((key, agent.get(key)) for key in AGENT_FIELDS) for agent in result.get(settings['machine'], [])]
+
+
 def status_data(settings):
     data = {'machine': settings['machine'], 'applied': None, 'applied_at': None, 'serial': None, 'signature': 'none',
-            'floor': None, 'posture': None, 'spec': None, 'spec_signature': None, 'errors': []}
+            'floor': None, 'posture': None, 'spec': None, 'spec_signature': None, 'errors': [],
+            'verified': False, 'agents': []}
     try:
         floor = serial_floor(settings)
         data['floor'] = floor[0]
@@ -1618,6 +1631,17 @@ def status_data(settings):
         except (OSError, SwarmError) as exc:
             data['signature'] = 'bad'
             data['errors'].append('applied snapshot: %s' % exc)
+    if current and data['posture'] == 'ok':
+        try:
+            spec = load_current(settings, current)
+        except (OSError, SwarmError):
+            pass  # not verified; the checks above say why
+        else:
+            try:
+                data['agents'] = verified_agents(settings, spec)
+                data['verified'] = True
+            except SwarmError as exc:
+                data['errors'].append(str(exc))
     try:
         spec = load_spec(settings['spec_dir'])
         data['spec'] = 'same' if current and spec.digest == current[:64] else 'changed'
@@ -1722,7 +1746,7 @@ def main(argv=None):
     except (SwarmError, OSError) as exc:
         message = str(exc)
     if args.cmd == 'status' and args.json:  # a caller parsing --json always gets an object
-        say(json.dumps({'machine': None, 'errors': [message]}, sort_keys=True))
+        say(json.dumps({'machine': None, 'errors': [message], 'verified': False, 'agents': []}, sort_keys=True))
     say('agent-swarm: %s' % message, sys.stderr)
     return 1
 
