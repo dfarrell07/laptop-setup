@@ -19,7 +19,7 @@ TOKEN = 'ATATT3xFfGF0test-token_value=ABC123'
 
 @unittest.skipUnless(VAULT_BIN.exists(), 'no dev venv (make bootstrap)')
 class VaultAcliToken(unittest.TestCase):
-    VAULT = 'secrets/vault.yml'
+    VAULT = 'group_vars/all/vault.yml'
 
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())

@@ -59,7 +59,7 @@ def run(cmd, cwd=None, env=None, input=None, check=True):
 @unittest.skipUnless(AGE and shutil.which('age-keygen'), 'age is not installed')
 @unittest.skipUnless((VENV_BIN / 'ansible-vault').exists(), 'no dev venv (make bootstrap)')
 class SharedVault(unittest.TestCase):
-    VAULT = 'secrets/vault.yml'
+    VAULT = 'group_vars/all/vault.yml'
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
