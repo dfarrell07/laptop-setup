@@ -327,7 +327,7 @@ fi
 # when nothing else makes the chunk due (make state lists changes and failed checks first), else ->" for every chunk
 # A warning worded like this says its check did not run (ROOT_WARN in scripts/machine-state.py among them): such a
 # warning is a failure, not a warning-only result
-not_run='requires root|needs root|re-run as root|re-run with sudo|run with sudo|could not|cannot|can.t|unable to|timed out|not be checked|not checked|did not run|unconfirmed|unknown|unreadable|unavailable|unreachable|not available|skipp'
+not_run='requires root|needs root|re-run as root|re-run with sudo|run with sudo|could not|cannot|can.t|unable to|timed out|not be checked|not checked|did not run|unconfirmed|unknown|unreadable|unavailable|unreachable|not available|query failed|skipp'
 rows=$(.venv/bin/python3 -I -c '
 import json, re, sys
 for row in json.load(open(sys.argv[1], encoding="utf-8"))["chunks"]:
@@ -453,8 +453,6 @@ for chunk in $chunks; do
     record "$chunk" root-pending
     log "$chunk: applied; the checks left need the owner's root apply (make apply CHUNK=$chunk)"
     root_waiting="$root_waiting $chunk"
-    warned=$(warn_names "$verify_out")
-    [ -z "$warned" ] || warnings="$warnings $chunk($warned)"
   elif { [ "$rc" -eq 1 ] || [ "$rc" -eq 2 ]; } && warned=$(warnings_only "$verify_out" "$checks"); then
     record "$chunk" warned
     log "$chunk: applied; make verify CHUNK=$chunk only warns ($warned)"

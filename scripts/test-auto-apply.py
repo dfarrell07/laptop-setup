@@ -440,7 +440,8 @@ class AutoApplyTests(unittest.TestCase):
     def test_a_warning_saying_its_check_did_not_run_is_a_failure(self):
         for wording in ('git credential fill timed out or could not run', 'the guard could not be checked',
                         'cannot list profiles', 'auth status unconfirmed', 'the extension check did not run',
-                        'unknown: keyring locked', 'skipped on RHEL CSB'):
+                        'unknown: keyring locked', 'skipped on RHEL CSB',
+                        'firewall-cmd query failed (rc=252)'):
             with self.subTest(wording=wording):
                 out = 'PASS  a\\nWARN  w — ' + wording + '\\n' + self.SUMMARY.format(p=1, w=1, f=0, s=0, t=2)
                 self.assert_verify_failed(out)
@@ -477,14 +478,6 @@ class AutoApplyTests(unittest.TestCase):
         result = self.run_job(FAKE_REAL_MAKE=real, FAKE_MAKEFILE=str(makefile), FAKE_VERIFY_OUT=self.WARN_ONLY,
                               LAPTOP_AUTO_APPLY_STEP_TIMEOUT='3')
         self.assertIn('verify failed: desktop(timed-out)', self.status(), result.stdout)
-
-    def test_warnings_beside_root_pending_checks_are_named(self):
-        self.desktop(root_pending=True)
-        out = ('WARN  w — d (needs sudo)\\n' + self.ROOT_LINE + self.SUMMARY.format(p=0, w=1, f=1, s=0, t=2))
-        result = self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=out)
-        self.assertEqual(result.returncode, 0, result.stdout + self.status())
-        self.assertIn("waiting for the owner's root apply: desktop", self.status())
-        self.assertIn('verify warnings: desktop(w)', self.status())
 
     def test_an_unchecked_check_beside_a_warning_keeps_a_later_run_failing(self):
         self.warned_state('changed since apply: f')
