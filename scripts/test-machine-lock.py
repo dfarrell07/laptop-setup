@@ -221,6 +221,43 @@ class MachineLockTests(unittest.TestCase):
         self.env['MACHINE_GUARD_WAIT'] = '0.3'
         self.assertEqual(self.run_lock('echo', 'ran').returncode, 75)
 
+    def test_under_the_wrapper_a_shared_job_is_not_checked_again(self):
+        # no lock on either side, so only the variable the outer one sets can tell
+        inner = self.command('echo', 'ran', shared=True)
+        self.env['MACHINE_GUARD_WAIT'] = '0.3'
+        code = ('import subprocess,sys; from pathlib import Path\n'
+                'Path(%r).write_text("MemTotal: 64 kB\\nMemAvailable: 1 kB\\n")\n'
+                'sys.exit(subprocess.call(%r, timeout=5))' % (str(self.meminfo), inner))
+        result = self.run_lock(sys.executable, '-c', code, shared=True)
+        self.assertEqual((result.stdout, result.returncode), ('ran\n', 0), result.stderr)
+
+    def test_the_limits_themselves_are_room_enough(self):
+        self.memory(available_gb=8, pressure=20.0)
+        self.env['MACHINE_GUARD_WAIT'] = '0'
+        self.assertEqual(self.run_lock('echo', 'ran').stdout, 'ran\n')
+
+    def test_a_short_wait_is_reported_in_seconds_and_a_long_poll_does_not_stretch_it(self):
+        self.memory(available_gb=1)
+        for wait, said in (('0.3', 'gave up after 0.3 s:'), ('-5', 'gave up after 0 s:')):
+            self.env.update(MACHINE_GUARD_WAIT=wait, MACHINE_GUARD_POLL='60')
+            result = self.run_lock('echo', 'ran')
+            self.assertEqual(result.returncode, 75, result.stderr)
+            self.assertIn(said, result.stderr)
+
+    def test_a_wait_that_is_not_a_finite_number_is_the_default(self):
+        self.memory(available_gb=1)
+        for wait in ('soon', 'inf', 'nan'):
+            self.env['MACHINE_GUARD_WAIT'] = wait
+            proc = self.start('echo', 'ran', shared=True)
+            self.assertIn('waiting up to 30 min', proc.stderr.readline(), wait)
+            proc.kill()
+
+    def test_unreadable_figures_are_no_check_not_a_traceback(self):
+        for text in (b'some avg10=. avg60=0.00\n', b'\xff\xfe\n'):
+            self.psi.write_bytes(text)
+            result = self.run_lock('echo', 'ran')
+            self.assertEqual((result.stdout, result.returncode), ('ran\n', 0), result.stderr)
+
     def test_a_job_runs_in_its_own_memory_capped_scope(self):
         self.systemd()
         result = self.run_lock('echo', 'ran')

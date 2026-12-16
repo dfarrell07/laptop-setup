@@ -782,7 +782,8 @@ TEST_SPLIT := test-laptop-migration.py test-workstation-audit.py test-ansible-in
 	test-rollout.py test-agent-config-sync.py test-logins.py
 
 # Gates, test suites and molecule runs go one at a time per user, and only when memory allows (scripts/machine-lock.py):
-# a memory check alone would pass jobs that start together before either has grown. GATE_LOCK=0 skips the queue.
+# a memory check alone would pass jobs that start together before either has grown. GATE_LOCK=0 skips the queue, whose
+# wait has no limit (only the memory wait does).
 HEAVY = .venv/bin/python3 -I scripts/machine-lock.py $(if $(filter 0,$(GATE_LOCK)),--shared) gate --
 test-scripts: .venv
 	$(if $(filter command line,$(origin TEST_LIST)),,$(HEAVY)) \
