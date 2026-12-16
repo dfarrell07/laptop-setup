@@ -405,6 +405,17 @@
   check_mode: false
   when: profile == 'work'
 
+- name: Warn when the work home could not be seeded
+  ansible.builtin.debug:
+    msg: >-
+      The work home {{ claude_work_config_dir }} was not seeded past the first-run screens (an unattended agent-start
+      session there would stop at the theme picker): {{ ((_work_seed.stdout | default('')) ~ ' ' ~ (_work_seed.stderr | default('')))
+      | trim | default('no reason given', true) }}
+  when:
+    - profile == 'work'
+    - not (_work_seed.skipped | default(false))
+    - _work_seed.rc | default(0) != 0 or (_work_seed.stdout | default('') | trim) == 'busy'
+
 # The owner's per-machine list of steps only he can do, writable by agents on every account (docs/todo-here.md)
 - name: Deploy todo-here and its spool
   ansible.builtin.include_tasks: todo_here.yml
