@@ -20,10 +20,11 @@ this machine or the spool is full (nothing written). A caller that only mirrors 
 exit; a caller that must not lose data reads the code.
 
 `read` prints `{event_id, author, counter, ts, area, id, event, ref, payload, sig}` per note, oldest first. `--latest` keeps the
-newest note per id. `--own-latest` keeps each machine's newest note about itself (id = author), and verifies and
-decrypts nothing older, so it stays fast as the store grows; it does not report counter gaps. `--since TS` is Unix seconds and looks back a further 5 minutes for clock skew. A note that fails verification
-is left out and counted on stderr; `--include-bad` lists it with `sig: "bad"`, no id and no payload (`--id` and `--latest`
-drop those markers). A counter gap or a repeat for an author is reported on stderr and is never fatal.
+newest note per id. `--own-latest` keeps each machine's newest note about itself (id = author), and verifies and decrypts nothing
+older, so it stays fast as the store grows; it does not report counter gaps. `--since TS` is Unix seconds and looks back a further
+5 minutes for clock skew. A note that fails verification is left out and counted on stderr; `--include-bad` lists it with `sig:
+"bad"`, no id and no payload (`--id` and `--latest` drop those markers). A counter gap or a repeat for an author is reported on
+stderr and is never fatal.
 
 ## Areas and events
 
