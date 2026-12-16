@@ -263,6 +263,7 @@ class AgentConfigSyncTests(unittest.TestCase):
         rules = ('Always pass `--content`, the one data rule', 'delegate run --content open --kind review',
                  'the old `--group` is accepted and ignored',
                  '`personal` is personal material such as career, health or finance notes and never runs on a work account',
+                 'and any folder you open to it (`--allow-read` or `--allow-write`, where delegate has them)',
                  'The strictest class present wins', '`personal` mixed with `internal` stays local',
                  '`internal` is non-public work data and runs only on a work account', 'exits 4: nothing runs',
                  'for `personal` or `internal` content first check that account fits the mark')
