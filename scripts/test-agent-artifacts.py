@@ -173,6 +173,36 @@ class RunTests(Base):
         self.assertEqual(len(self.done(kept, staging)), 1)
         self.assertEqual(os.listdir(other + art.DONE), ['b'])
 
+    def test_a_kept_folder_that_links_back_to_the_source_is_never_taken_for_a_copy(self):
+        kept, staging, _ = self.folders()
+        run = art.new_run(staging)
+        self.put(run, 'sub', 'a')
+        art.finish(run)
+        dest = os.path.join(kept, os.path.basename(run))
+        os.mkdir(dest)
+        os.symlink(os.path.join(run + art.DONE, 'sub'), os.path.join(dest, 'sub'))
+        self.assertEqual(len(self.done(kept, staging)), 1)
+        self.assertEqual(os.listdir(os.path.join(run + art.DONE, 'sub')), ['a'])
+
+    def test_every_retry_reads_the_kept_copy_again(self):
+        kept, staging, _ = self.folders()
+        run = art.new_run(staging)
+        self.put(run, 'b')
+        art.finish(run)
+        dest = os.path.join(kept, os.path.basename(run))
+        shutil.copytree(run + art.DONE, dest)
+        with mock.patch.object(art.shutil, 'rmtree', side_effect=OSError(errno.EBUSY, 'busy')):
+            self.assertEqual(len(self.done(kept, staging)), 1)
+        other = os.path.join(dest, 'b')
+        before = os.stat(other)
+        with open(other, 'rb+') as handle:
+            data = handle.read()
+            handle.seek(0)
+            handle.write(bytes(byte ^ 1 for byte in data))  # same size
+        os.utime(other, ns=(before.st_atime_ns, before.st_mtime_ns))  # and time
+        self.assertEqual(len(self.done(kept, staging)), 1)
+        self.assertEqual(os.listdir(run + art.DONE), ['b'])
+
     def test_a_failed_move_is_tried_again(self):
         kept, staging, _ = self.folders()
         run = art.new_run(staging)
