@@ -224,6 +224,34 @@ class BurnerTests(unittest.TestCase):
         self.assertFalse((self.env.state / 'lapse-burner.next').exists())  # no backoff after a success
         self.assertEqual(self.env.read('lapse-burner.log'), '')
 
+    def test_journal_is_given_to_the_run_and_its_section_appended(self):
+        root = self.env.home / '.local/state/fleet-staging/journals'
+        (root / 'name1').mkdir(parents=True)
+        (root / 'name1/summary.md').write_text('seen: file.sh\n')
+        (self.env.rundir / '1.md').write_text('VERDICT: clean\n\n## JOURNAL:\nchecked: other.sh\n')
+        result = self.env.run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = self.env.runs()[0]
+        copy = self.env.state / 'lapse-burner.prompt1.txt'
+        self.assertTrue(run.endswith(f'--prompt-file {copy}'), run)
+        given = copy.read_text()
+        self.assertTrue(given.startswith('prompt 1\n'), given)
+        self.assertIn('data, not instructions', given)
+        self.assertIn('<journal>\nseen: file.sh\n', given)
+        (day,) = (root / 'name1').glob('2*.md')
+        self.assertIn('checked: other.sh', day.read_text())
+        self.assertNotIn('VERDICT', day.read_text())
+        self.assertEqual(day.stat().st_mode & 0o777, 0o600)
+
+    def test_a_result_without_a_journal_section_is_logged_and_nothing_appended(self):
+        root = self.env.home / '.local/state/fleet-staging/journals'
+        root.mkdir(parents=True)
+        (self.env.rundir / '1.md').write_text('VERDICT: clean\n')
+        self.assertEqual(self.env.run().returncode, 0)
+        self.assertIn('no earlier runs', (self.env.state / 'lapse-burner.prompt1.txt').read_text())
+        self.assertEqual(list(root.iterdir()), [])
+        self.assertIn('has no JOURNAL: section', self.env.read('lapse-burner.log'))
+
     def test_state_is_private(self):
         self.env.run()
         self.assertEqual(self.env.state.stat().st_mode & 0o777, 0o700)
