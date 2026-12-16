@@ -149,9 +149,10 @@ class Publish(BoardCase):
         store.write_text(store.read_text().replace(', machine]', ']'))
         done = self.publish(self.m1)
         self.assertEqual((done.stdout, done.stderr), ('', ''))
-        shown = self.board(self.m1, 'show')
+        shown = self.board(self.m1, 'show', MACHINE_BOARD_DEADLINE='2147483648')
         self.assertEqual(shown.returncode, 0, shown.stderr)
         self.assertIn('not set up', shown.stdout)
+        self.assertNotIn('make apply', shown.stdout)
 
     def test_a_note_the_store_lost_goes_out_again(self):
         self.stamp(self.m1, 'agents', self.old)
@@ -168,8 +169,8 @@ class Publish(BoardCase):
         done = self.publish(self.m1)
         self.assertEqual((done.stdout, done.stderr), ('', ''))
         shown = self.board(self.m1, 'show')
-        self.assertEqual(shown.returncode, 0, shown.stderr)
-        self.assertIn('make apply CHUNK=agents', shown.stdout)
+        self.assertEqual(shown.returncode, 1)
+        self.assertIn('make apply CHUNK=agents', shown.stderr)
 
     def test_removed_stamps_clear_the_board(self):
         self.publish(self.m1)
