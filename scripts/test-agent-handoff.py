@@ -928,14 +928,14 @@ class AgentHandoffTests(unittest.TestCase):
                                                              'cwd': str(self.repo), **hook}))
 
     def test_stop_failure_records_the_error_and_answers_nothing(self):
-        out = self.stop_failure(error='rate_limit', error_details='429 ' + 'x' * 500 + '\x1b[31m\n')
+        out = self.stop_failure(error='rate_limit', error_details='429 \x1b[31m\n\u202e\x85' + 'x' * 500)
         self.assertEqual((out.returncode, out.stdout, out.stderr), (0, '', ''))
         (record,) = self.failures()
         body = json.loads(record.read_text())
         self.assertEqual((body['error'], body['cwd'], body['session_id']),
                          ('rate_limit', str(self.repo), 'a1b2c3d4-0000-4000-8000-000000000001'))
         self.assertEqual(len(body['details']), 200)
-        self.assertNotRegex(body['details'], r'[\x00-\x1f]')
+        self.assertNotRegex(body['details'], r'[\x00-\x1f\x7f-\x9f\u202e]')
         self.assertEqual(record.stat().st_mode & 0o777, 0o600)
         self.assertEqual(record.parent.stat().st_mode & 0o777, 0o700)
         # the latest failure of a session replaces its record; an error kind we do not know is "unknown"
@@ -966,9 +966,17 @@ class AgentHandoffTests(unittest.TestCase):
         self.assertIn('"error": "rate_limit"', text)
         log.unlink()
         self.env['CLAUDE_CODE_USE_VERTEX'] = '1'
-        self.stop_failure(error='rate_limit')
-        time.sleep(1)
-        self.assertFalse(log.exists())
+        self.stop_failure(error='server_error')  # a work session: nothing mirrored
+        del self.env['CLAUDE_CODE_USE_VERTEX']
+        self.stop_failure(session_id='a1b2c3d4-0000-4000-8000-000000000002', error='billing_error')
+        for _ in range(100):  # the later personal failure shows the mirror is quick enough to have shown the work one
+            if log.exists() and 'billing_error' in log.read_text():
+                break
+            time.sleep(0.1)
+        text = log.read_text()
+        self.assertIn('billing_error', text)
+        self.assertNotIn('server_error', text)
+        self.assertEqual(text.count('append --area handoff'), 1)
 
     def test_hook_caps_size_and_never_fails(self):
         Path(self.run_it('path').stdout.strip()).write_text('x' * 20000)

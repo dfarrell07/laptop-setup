@@ -248,6 +248,8 @@ def mirror_run(kind, path, rev="", session=""):
             return
         item = f"{info['machine']}:" + re.sub(r"[^A-Za-z0-9._+ -]", "-", p.stem)[-90:]
         if kind == "failure":
+            if p.parent.resolve() != FAILURES.resolve() or not re.fullmatch(r"[0-9a-f]{16}", p.stem):
+                return
             item, event, payload = f"{info['machine']}:stop-failure:{p.stem}", "item", json.loads(p.read_text())
         elif kind == "item":
             data = p.read_bytes()
@@ -944,7 +946,7 @@ def stop_failure(hook):
     detail = hook.get("error_details")
     owner = named(session)
     body = {"v": 1, "session_id": session, "session_name": owner[0] if owner else None, "error": kind,
-            "details": re.sub(r"[\x00-\x1f\x7f]", " ", detail)[:200] if isinstance(detail, str) else None,
+            "details": re.sub(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", " ", detail)[:200] if isinstance(detail, str) else None,
             "cwd": hook.get("cwd") if isinstance(hook.get("cwd"), str) else None, "at": int(time.time())}
     FAILURES.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(FAILURES, 0o700)
@@ -961,7 +963,7 @@ def stop_failure(hook):
             pass
         return
     try:
-        for old in FAILURES.glob("*.json"):  # a session that died leaves one behind
+        for old in [*FAILURES.glob("*.json"), *FAILURES.glob("*.tmp")]:  # a session that died, or a hook cut off, leaves one
             if old.stat().st_mtime < time.time() - FAILURE_KEEP:
                 old.unlink()
     except OSError:

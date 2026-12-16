@@ -189,8 +189,9 @@ Three pieces, none of which needs anything from the agent but the habit:
   `background_tasks` and `session_crons` is never held.
 - **StopFailure hook** (`agent-handoff stop-failure`): a turn that ended on an API error (`rate_limit`, `authentication_failed`,
   `billing_error`, `server_error` ...) leaves one record per session in `~/.local/state/agent-handoff/stop-failures/` (the error kind, at most
-  200 characters of its details, the session's name and folder, the time; kept 2 days) and is mirrored to the notes store, where the manager
-  sees it. It answers nothing, retries nothing, resumes nothing and changes no permission: a rate-limited session stays as it is until
+  200 characters of its details, the session's name and folder, the time; a record older than 2 days is removed at the next failure) and is mirrored to the notes store as a `handoff`-area item with id
+  `<machine>:stop-failure:<hash>` (no `text` key), for the manager to read; each failure is a new item, and nothing marks a recovery, so judge
+  staleness from `at`. It answers nothing, retries nothing, resumes nothing and changes no permission: a rate-limited session stays as it is until
   its limit resets or someone acts. Work sessions are not mirrored.
 
 The guard reads command text only: a loop or detach inside a script the command runs (`./watch.sh &`) is invisible to it, and it
