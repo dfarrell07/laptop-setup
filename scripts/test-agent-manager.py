@@ -456,7 +456,7 @@ esac
         self.assertEqual(settings['permissions']['allow'], [
             'Bash(agent-manager --help)', 'Bash(agent-manager help)', 'Bash(delegate --help)',
             'Bash(agent-manager start:*)', 'Bash(agent-manager list:*)', 'Bash(agent-manager status:*)',
-            'Bash(agent-manager stop:*)', 'Bash(agent-manager reap:*)', 'Bash(agent-manager repos:*)',
+            'Bash(agent-manager stop:*)', 'Bash(agent-manager reap:*)', 'Bash(agentd-recover:*)', 'Bash(agent-manager repos:*)',
             'Bash(agent-manager session-state:*)', 'Bash(delegate budget:*)', 'Bash(delegate where:*)', 'Bash(delegate models:*)',
             'Bash(token-stats:*)', 'Bash(tk:*)', 'Bash(delegate tokens:*)', 'SendMessage',
             f'Edit(/{self.mgr_dir}/prompts/*)'])
