@@ -70,6 +70,8 @@ if cmd == 'run':
     if '--help' in argv:
         # like the real one: the usage goes to stderr with exit 2
         flags = (' [--web off] [--guard DIR]' if cfg.get('has_web', True) else '') if cfg.get('has_content', True) else ''
+        if cfg.get('has_content', True) and cfg.get('has_confine', True):
+            flags += ' [--confine]'
         print('usage: delegate run' + (' [--content CLASS]' if cfg.get('has_content', True) else '') + flags, file=sys.stderr)
         sys.exit(2)
     codes = cfg.get('run_codes', [])
@@ -124,10 +126,14 @@ elif cmd == 'pick':
         sys.exit(2)
     if '--help' in argv:
         flags = ' [--web {on,off}]' if cfg.get('pick_web', True) else ''
+        flags += ' [--confine]' if cfg.get('pick_confine', True) else ''
         print('usage: delegate pick [--content CLASS]' + flags + ' ...', file=sys.stderr)
         sys.exit(2)
     if '--web' in argv and not cfg.get('pick_web', True):
         print('delegate pick: error: unrecognized arguments: --web', file=sys.stderr)
+        sys.exit(2)
+    if '--confine' in argv and not cfg.get('pick_confine', True):
+        print('delegate pick: error: unrecognized arguments: --confine', file=sys.stderr)
         sys.exit(2)
     if cfg.get('noise'):
         print(cfg['noise'], file=sys.stderr)
@@ -537,6 +543,8 @@ class ArtifactsTests(Base):
         kept = drive / 'owner' / 'agent-artifacts' / 'jobs' / 't1'
         self.assertEqual(len(list(kept.glob('*/a'))), 1)
         self.assertEqual((job / 'artifacts' / 'personal').resolve(), kept.resolve())
+        argv = self.env.runs()[0]['argv']  # delegate takes real folders only
+        self.assertEqual(argv[argv.index('--allow-read') + 1], os.path.realpath(kept))
 
     def test_a_run_folder_that_cannot_be_made_does_not_stop_the_run(self):
         def full(staging):
@@ -546,6 +554,8 @@ class ArtifactsTests(Base):
         argv = self.env.runs()[0]['argv']
         self.assertEqual(Path(argv[argv.index('--prompt-file') + 1]).read_text(), 'Review things for t1.\n')
         self.assertNotIn('artifacts', self.env.state()['running'][0])
+        self.assertIn('--confine', argv)  # still confined, with no folder of its own
+        self.assertEqual([a for a in argv if a.startswith('--allow')], [])
 
     def test_a_refused_start_leaves_no_run_folder(self):
         self.env.cfg({'run_codes': [3]})
@@ -571,7 +581,12 @@ class TickTests(Base):
     def test_the_run_command_line_is_exact_and_read_only(self):
         self.start_one(kind='audit', content='internal')
         argv = self.env.runs()[0]['argv']
-        self.assertEqual(argv, ['run', '--kind', 'audit', '--content', 'internal', '--prompt-file', argv[6], '--web', 'off'])
+        jobs = os.path.join(os.path.realpath(self.env.settings['catalog_dir']), 'jobs', 't1')
+        run = argv[argv.index('--allow-write') + 1]
+        self.assertEqual(os.path.dirname(run), os.path.join(jobs, 'staging', 'internal'))
+        self.assertEqual(argv, ['run', '--kind', 'audit', '--content', 'internal', '--prompt-file', argv[6], '--confine',
+                                '--allow-read', os.path.join(jobs, 'artifacts', 'internal'), '--allow-write', run,
+                                '--web', 'off'])
         self.assertNotIn('--target', argv)
         self.assertNotIn('--diverse', argv)
         self.assertNotIn('--write', argv)
@@ -759,6 +774,14 @@ class TickTests(Base):
         self.env.tick(self.at(6, 31))
         self.assertEqual(len(self.env.runs()), 1)
         self.assertIn('exit 2', self.env.state()['tasks']['t1']['stopped'])
+
+    def test_a_delegate_without_confine_is_retried_and_stops_nothing(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        self.env.cfg({'run_codes': [2], 'has_confine': False})
+        self.env.tick(self.at(6, 30))
+        self.assertFalse(self.env.state()['tasks']['t1'].get('stopped'))
+        self.assertIn('delegate lacks --confine (update delegate)', self.env.log())
 
     def test_a_delegate_without_web_off_is_retried_and_stops_nothing(self):
         self.env.write_catalog()
@@ -1721,10 +1744,18 @@ class ElasticTests(Base):
         t = self.at(10, 0)
         self.env.tick(t)
         self.assertFalse(self.env.state()['elastic'].get('off'))
-        self.assertIn('delegate lacks --web or --content (update delegate)', self.env.log())
+        self.assertIn('delegate lacks --content, --web or --confine (update delegate)', self.env.log())
         self.env.cfg({'pick_web': True})
         self.env.tick(self.env.state()['elastic']['next_try'] + 60)
         self.assertEqual(len(self.env.runs()), 1)
+
+    def test_a_pick_without_confine_is_skipped_and_elastic_stays_on(self):
+        self.catalog()
+        self.env.cfg({'pick': GO, 'pick_confine': False})
+        self.env.tick(self.at(10, 0))
+        self.assertFalse(self.env.state()['elastic'].get('off'))
+        self.assertIn('delegate lacks --content, --web or --confine (update delegate)', self.env.log())
+        self.assertEqual(self.env.runs(), [])
 
     def test_an_elastic_run_needs_text_but_no_verdict_line(self):
         self.catalog()
@@ -1755,7 +1786,8 @@ class ElasticTests(Base):
         self.assertEqual(len(self.env.state()['running']), 1)
         picks, runs = self.env.calls('pick'), self.env.runs()
         self.assertEqual(len(picks), 1)
-        self.assertEqual(picks[0]['argv'], ['pick', '--kind', 'review', '--content', 'internal', '--json', '--web', 'off'])
+        self.assertEqual(picks[0]['argv'], ['pick', '--kind', 'review', '--content', 'internal', '--json', '--web', 'off',
+                                            '--confine'])
         self.assertEqual(runs[0]['argv'][:6], ['run', '--kind', 'review', '--content', 'internal', '--prompt-file'])
         for call in picks + runs:
             self.assertEqual(call['env']['DELEGATE_SCHEDULED'], '1')
@@ -2840,6 +2872,7 @@ class CommandTests(Base):
         self.assertIn('PASS  catalog folder', out)
         self.assertIn('PASS  delegate at', out)
         self.assertIn('PASS  delegate run has --content', out)
+        self.assertIn('PASS  delegate run has --confine', out)
         self.assertIn('PASS  delegate pick available', out)
         self.assertIn('PASS  catalog is signed, valid and its prompts match', out)
         self.assertIn('PASS  last tick 60 s ago', out)

@@ -586,6 +586,9 @@ class PrefetchTicks(TickBase):
         running = self.env.state()['running'][0]
         self.assertEqual((running['item'], running['snap']), ('main', snap))
         # the run is the same read-only call as any other
+        argv = runs[0]['argv']
+        self.assertIn('--confine', argv)
+        self.assertIn(('--allow-read', os.path.realpath(snap)), list(zip(argv, argv[1:])))  # the snapshot, and no more of state/
         self.assertNotIn('--target', runs[0]['argv'])
         self.assertEqual(runs[0]['argv'][runs[0]['argv'].index('--content') + 1], 'open')
 
