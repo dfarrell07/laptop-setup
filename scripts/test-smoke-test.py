@@ -2007,7 +2007,7 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             self.assertTrue(out.startswith('agent-getty WARN codex-personal not running'), out)
             out = run('claude/personal', 'claude-personal', 'Enable Remote Control? (y/n)')
             self.assertEqual(out, 'agent-getty WARN claude-personal runs but is not Connected to Remote Control '
-                                  '(agent-getty attach claude-personal)')
+                                  '(agent-getty attach claude-personal) (owner step)')
             # a pair agent-getty marked unavailable (its account cannot have Remote Control) is reported, not warned
             # about, while the mark is fresh; a stale one (its service stopped long ago) is a plain not running again
             mark = marks / 'agent-getty-codex-work.unavailable'
@@ -2017,7 +2017,7 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
                              f'agent-getty PASS {reason} (codex login)')
             out = run('codex/personal codex/work', '')
             self.assertTrue(out.startswith('agent-getty WARN codex-personal not running'), out)
-            self.assertTrue(out.endswith(f';{reason} (codex login)'), out)
+            self.assertTrue(out.endswith(f';{reason} (codex login)'), out)  # not running: no owner-step mark
             old = time.time() - 3 * 3600
             os.utime(mark, (old, old))
             out = run('claude/personal codex/work', 'claude-personal')
@@ -2041,7 +2041,7 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             reconnecting = '·|· Reconnecting · retrying in 1.7s · disconnected 0s'
             out = run('claude/personal', 'claude-personal', f'{connected}\n{reconnecting}')
             self.assertEqual(out, 'agent-getty WARN claude-personal runs but is reconnecting to Remote Control '
-                                  '(agent-getty attach claude-personal)')
+                                  '(agent-getty attach claude-personal) (owner step)')
             self.assertEqual(run('claude/personal', 'claude-personal', f'{reconnecting}\n{reconnected}'),
                              'agent-getty PASS')
             self.assertEqual(run('claude/personal', 'claude-personal', f'{reconnected}\n{connected}'), 'agent-getty PASS')

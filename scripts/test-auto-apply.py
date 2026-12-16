@@ -333,10 +333,12 @@ class AutoApplyTests(unittest.TestCase):
         out = skip + self.ROOT_LINE + self.SUMMARY.format(p=0, w=0, f=1, s=1, t=2)
         self.assert_verify_failed(out, root_pending=True)
 
-    def test_a_needs_root_read_failure_warning_is_a_failure(self):
+    def test_a_needs_root_read_failure_warning_is_not_applied(self):
         warn = 'WARN  x — could not read it (needs root (re-run: sudo make verify))\\n'
-        out = 'PASS  a\\n' + warn + self.SUMMARY.format(p=1, w=1, f=0, s=0, t=2)
-        self.assert_verify_failed(out, root_pending=True)
+        self.desktop(root_pending=True)
+        result = self.run_job(FAKE_VERIFY_RC='1',
+                              FAKE_VERIFY_OUT='PASS  a\\n' + warn + self.SUMMARY.format(p=1, w=1, f=0, s=0, t=2))
+        self.assertRegex(self.status(), r'^warned .*verify warned: desktop\(x\)', result.stdout)
 
     def test_needs_sudo_inside_a_non_root_detail_is_a_failure(self):
         out = ('PASS  a\\nFAIL  x — needs sudo (tailscale up) to fix it, not a root check\\n'
@@ -391,13 +393,15 @@ class AutoApplyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + self.status())
         self.assertIn('verify failed: desktop', self.status())
 
-    WARN_ONLY = ('PASS  a\\n' + 'WARN  agent-tmp — large\\n' + 'WARN  agent-getty — not connected\\n'
+    WARN_ONLY = ('PASS  a\\n' + 'WARN  agent-tmp — large (owner step)\\n'
+                 + 'WARN  agent-getty — not connected (owner step)\\n'
                  + 'N/A   x (Linux-only check; nothing to verify on macOS)\\n'
                  + '\\n--- 1 PASS / 2 WARN / 0 SKIP (total 3) ---\\n')
 
     def warned_state(self, evidence):
         row = chunk('desktop', 'DIRTY', 0, verify_checks=4)
-        row.update(evidence=evidence, checks={'agent-tmp': {'status': 'WARN'}, 'agent-getty': {'status': 'WARN'}})
+        row.update(evidence=evidence, checks={name: {'status': 'WARN', 'detail': 'd (owner step)'}
+                                              for name in ('agent-tmp', 'agent-getty')})
         self.write_state([row])
         self.configure(chunks='desktop')
 
@@ -430,34 +434,40 @@ class AutoApplyTests(unittest.TestCase):
                 self.assert_verify_failed(out, checks=3)
                 self.assertNotIn('verify warnings', self.status())
 
-    def test_a_warning_that_could_not_check_without_root_is_a_failure(self):
-        for wording in ('requires root', 'Needs root', 're-run as root', 're-run with sudo',
-                        'run with sudo for a full check'):
+    def test_a_warning_not_marked_as_the_owner_step_is_not_applied(self):
+        owner = 'WARN  agent-tmp — large (owner step)\\n'
+        for wording in ('some wording nobody has seen', 'could not be checked', '(owner step) and more'):
             with self.subTest(wording=wording):
-                out = 'PASS  a\\nWARN  w — query ' + wording + '\\n' + self.SUMMARY.format(p=1, w=1, f=0, s=0, t=2)
-                self.assert_verify_failed(out, root_pending=False)
+                (self.base / 'attempted').unlink(missing_ok=True)
+                (self.base / 'last-ok').unlink(missing_ok=True)
+                self.desktop(checks=3)
+                out = 'PASS  a\\n' + owner + 'WARN  w — ' + wording + '\\n' + self.SUMMARY.format(p=1, w=2, f=0, s=0, t=3)
+                result = self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=out)
+                self.assertEqual(result.returncode, 0, result.stdout + self.status())
+                self.assertRegex(self.status(), r'^warned \S+ \S+ applied: none; verify warned: desktop\(agent-tmp,w\)\n$')
+                self.assertFalse((self.base / 'last-ok').exists())
+        first = len(self.calls())
+        self.assertEqual(self.run_job().returncode, 0)
+        self.assertEqual(self.applies(first), [])
+        self.assertRegex(self.status(), r'^warned .*verify warned earlier at this commit: desktop')
+        # a day later it is tried again
+        first = len(self.calls())
+        self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=out, LAPTOP_AUTO_APPLY_RETRY_AFTER='0')
+        self.assertEqual(self.applies(first), ['desktop'])
 
-    def test_a_warning_saying_its_check_did_not_run_is_a_failure(self):
-        for wording in ('git credential fill timed out or could not run', 'the guard could not be checked',
-                        'cannot list profiles', 'auth status unconfirmed', 'the extension check did not run',
-                        'unknown: keyring locked', 'skipped on RHEL CSB',
-                        'firewall-cmd query failed (rc=252)'):
-            with self.subTest(wording=wording):
-                out = 'PASS  a\\nWARN  w — ' + wording + '\\n' + self.SUMMARY.format(p=1, w=1, f=0, s=0, t=2)
-                self.assert_verify_failed(out)
-        # and on a later run, from make state
-        (self.base / 'attempted').unlink()
+    def test_make_state_counts_only_marked_warnings_as_applied(self):
         self.warned_state('changed since apply: f')
         result = self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=self.WARN_ONLY)
         self.assertEqual(result.returncode, 0, result.stdout + self.status())
         row = chunk('desktop', 'DIRTY', 0, verify_checks=4)
-        row.update(evidence='warning checks: w', checks={'w': {'status': 'WARN', 'detail': 'could not be checked'}})
+        row.update(evidence='warning checks: w', checks={'w': {'status': 'WARN', 'detail': 'anything else'}})
         self.write_state([row])
         result = self.run_job()
         self.assertEqual(result.returncode, 1, result.stdout + self.status())
+        self.assertIn('still due after a verified apply at this commit: desktop', self.status())
 
     def test_each_count_is_checked_on_its_own(self):
-        line = 'WARN  w — d\\n'
+        line = 'WARN  w — d (owner step)\\n'
         # one line per check, but the total disagrees
         self.assert_verify_failed('PASS  a\\n' + line + self.SUMMARY.format(p=2, w=1, f=0, s=0, t=3))
         # the total agrees, but a line is missing
@@ -487,7 +497,7 @@ class AutoApplyTests(unittest.TestCase):
             with self.subTest(status=status):
                 row = chunk('desktop', 'DIRTY', 0, verify_checks=4)
                 row.update(evidence='warning checks: agent-tmp',
-                           checks={'agent-tmp': {'status': 'WARN'}, 'b': {'status': status}})
+                           checks={'agent-tmp': {'status': 'WARN', 'detail': 'd (owner step)'}, 'b': {'status': status}})
                 self.write_state([row])
                 result = self.run_job()
                 self.assertEqual(result.returncode, 1, result.stdout + self.status())
