@@ -60,8 +60,8 @@ def open_lock(name):
 
 def parent(pid):
     try:
-        with open('/proc/%d/stat' % pid) as handle:  # some containers have no ps
-            return int(handle.read().rsplit(')', 1)[1].split()[1])
+        with open('/proc/%d/stat' % pid, 'rb') as handle:  # some containers have no ps; a process name may not be UTF-8
+            return int(handle.read().rsplit(b')', 1)[1].split()[1])
     except FileNotFoundError:  # macOS
         return int(subprocess.run(['ps', '-o', 'ppid=', '-p', str(pid)], capture_output=True, text=True).stdout)
 
