@@ -586,6 +586,25 @@ class AgentHandoffTests(unittest.TestCase):
         self.restart_stop(session, 150_000, background_tasks=None)  # this Claude Code does not say
         self.assertEqual(self.markers(), [])
 
+    def test_restart_a_standing_hold_before_any_marker_keeps_the_ask_cooldown(self):
+        session, path = self.standing_session(text='Goal: x\nStanding: keep going\n')
+        self.assertEqual(self.restart_stop(session, 150_000)['decision'], 'block')  # the ask
+        (state,) = (self.home / '.local/state/agent-handoff').glob('restart-*.json')
+        self.restart_stop(session, 150_000)  # the standing hold sends it back to work: no marker to cancel
+        self.assertEqual(json.loads(state.read_text())['asks'], 1)
+
+    def test_restart_a_claimed_marker_is_not_sent_back_to_work(self):
+        session, path = self.standing_session(text='Goal: x\n')
+        self.restart_stop(session, 150_000)
+        later = path.stat().st_mtime + 5
+        path.write_text('Goal: x\nDone: y\nStanding: keep going\n')
+        os.utime(path, (later, later))
+        self.restart_stop(session, 150_000)
+        (marker,) = self.markers()
+        self.assertTrue(json.loads(marker.read_text())['transcript_mtime_ns'] > 0)
+        marker.rename(marker.with_suffix('.claimed'))  # the executor took it
+        self.assertEqual(self.restart_stop(session, 150_000), {})  # no hold: it is being restarted
+
     def test_restart_asks_only_when_the_payload_can_show_the_session_is_idle(self):
         session, _ = self.standing_session(text='Goal: x\n')
         self.assertEqual(self.restart_stop(session, 150_000, background_tasks=None), {})  # nothing could ever mark it

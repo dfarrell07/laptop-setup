@@ -493,10 +493,13 @@ more often.
   asked once for its handoff (at most 3 asks, 10 minutes apart). Once the file changed and the Stop payload shows no
   background task or cron, the hook writes `~/.local/state/agent-handoff/restart-ready/<hash>.json` (`v`, `session_id`,
   `session_name`, `pid`, `cwd` = the folder the session started in (what its handoff is keyed by), `current_cwd`,
-  `transcript`, `handoff`, `rev` = sha256 of the handoff, `at`, `reason`, `tokens`; mode 0600 in a 0700 folder), the
-  contract for an executor (`agentd restart`, planned) that restarts the session fresh under the same `-n` title and,
-  before it stops anything, checks that `pid` is still that session, `rev` still matches, the marker is under 1 hour old,
-  the transcript has not been written since `at` and Claude reports the session idle, and caps restarts at 3 per hour.
+  `transcript`, `transcript_mtime_ns`, `handoff`, `rev` = sha256 of the handoff, `at`, `reason`, `tokens`; mode 0600 in a
+  0700 folder), the contract for an executor (`agentd restart`, planned) that restarts the session fresh under the same
+  `-n` title and, before it stops anything, checks that `pid` is still that session, `rev` still matches, the marker is
+  under 1 hour old, the transcript's mtime still equals `transcript_mtime_ns` and Claude reports the session idle, then
+  claims the marker by renaming `<hash>.json` to `<hash>.claimed` (the rename fails if the hook cancelled it first; a
+  hook that finds the marker claimed lets the session go idle instead of sending it back to work), and caps restarts at
+  3 per hour.
   For 15 minutes after the marker the Stop holds for standing work stand down, so the session idles and the handoff
   stays current; with no executor it then works again (the hook deletes the marker as it sends it back), and the hook
   tells the person `/clear` does the same. The monitor asks only when the Stop payload carries `background_tasks` and

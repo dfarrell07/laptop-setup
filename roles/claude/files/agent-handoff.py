@@ -572,12 +572,21 @@ def restart_marker(hook, owner, p, reason, context, pid):
     cwd is the folder the named session started in (what its handoff is keyed by), current_cwd where it is now."""
     session = hook["session_id"]
     marker = restart_marker_path(session)
+    try:
+        seen = os.stat(hook["transcript_path"]).st_mtime_ns
+    except (OSError, KeyError, TypeError):
+        seen = None
     body = {"v": 1, "session_id": session, "session_name": owner[0], "pid": pid, "cwd": owner[1],
             "current_cwd": hook.get("cwd") or os.getcwd(), "transcript": hook.get("transcript_path"),
-            "handoff": str(p), "rev": hashlib.sha256(p.read_bytes()).hexdigest(), "at": int(time.time()),
+            "transcript_mtime_ns": seen, "handoff": str(p), "rev": hashlib.sha256(p.read_bytes()).hexdigest(),
+            "at": int(time.time()),
             "reason": reason, "tokens": context}
     MARKERS.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(MARKERS, 0o700)
+    try:
+        marker.with_suffix(".claimed").unlink()  # a claim from an earlier marker is not this one's
+    except OSError:
+        pass
     fd, tmp = tempfile.mkstemp(dir=MARKERS, suffix=".tmp")  # mode 0600, a name no other writer shares
     try:
         with os.fdopen(fd, "w") as f:
@@ -590,7 +599,7 @@ def restart_marker(hook, owner, p, reason, context, pid):
             pass
         return False
     try:
-        for old in MARKERS.glob("*.json"):  # an executor deletes its own; a session that died leaves one behind
+        for old in [*MARKERS.glob("*.json"), *MARKERS.glob("*.claimed")]:  # a session that died leaves one behind
             if old.stat().st_mtime < time.time() - 2 * 86400:
                 old.unlink()
     except OSError:
@@ -599,14 +608,23 @@ def restart_marker(hook, owner, p, reason, context, pid):
 
 
 def restart_cancel(session):
-    """The session works again: its marker and state go, so a later restart starts from a fresh ask."""
+    """The session works again: a marker issued for it goes with the restart state, so a later restart starts from a
+    fresh ask. Returns "claimed" when an executor renamed the marker to <hash>.claimed first: it owns the restart now.
+    With no marker issued, the ask state stays (the cooldown and the three-ask cap still count)."""
     if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
-        return
-    for f in (restart_marker_path(session), DIR / f"restart-{hashlib.sha256(session.encode()).hexdigest()}.json"):
-        try:
-            f.unlink()
-        except OSError:
-            pass
+        return None
+    marker = restart_marker_path(session)
+    try:
+        marker.unlink()
+    except FileNotFoundError:
+        return "claimed" if marker.with_suffix(".claimed").exists() else None
+    except OSError:
+        return None
+    try:
+        (DIR / f"restart-{hashlib.sha256(session.encode()).hexdigest()}.json").unlink()
+    except OSError:
+        pass
+    return "cancelled"
 
 
 def restart_marker_path(session):
@@ -688,7 +706,8 @@ def stop(hook):
         return
     reason = None if restart_pending(hook) else standing_hold(hook, p) or idle_hold(hook)
     if reason:
-        restart_cancel(hook.get("session_id"))  # sent back to work: the saved handoff and marker are stale
+        if restart_cancel(hook.get("session_id")) == "claimed":
+            return  # an executor took the marker and is restarting this session: no hold, let it go idle
         print(json.dumps({"decision": "block", "reason": reason}))
         return
     stale = stale_settings_candidate(hook)
