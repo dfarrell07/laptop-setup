@@ -1855,6 +1855,15 @@ def session_identity(settings, session):
     return facts.get('pair'), facts.get('dir')
 
 
+def resumed(settings, agent, session):
+    """Whether the agent's own session runs."""
+    try:
+        found = agent_start_sessions(settings).get(session)
+    except SwarmError:
+        return False
+    return found == ('running', True) and session_identity(settings, session) == (agent['pair'], agent['dir'])
+
+
 def read_ensure_book(settings):
     """{'starts': {agent: [epoch, ...]}, 'dead': {agent: epoch}}: what ensure did, to cap restarts and time a grace."""
     path = os.path.join(settings['state_dir'], ENSURE_STARTS)
@@ -2124,6 +2133,11 @@ def cmd_ensure(args, settings):
                         cancel(recent, row, now)
                         continue
                     why = stop_dead(settings, agent, row['session'])
+                    if why and resumed(settings, agent, row['session']):  # after the last look: its own grace starts over
+                        row.update(state='running', why='')
+                        book['dead'].pop(agent['name'], None)
+                        cancel(recent, row, now)
+                        continue
                     if why:
                         row['why'] = why
                         out['result'] = 'failed'
