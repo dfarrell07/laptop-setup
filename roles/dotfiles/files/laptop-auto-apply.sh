@@ -325,15 +325,20 @@ fi
 # "<chunk> <state> <number of smoke checks make verify runs for it> <root: 1 when only the owner's root apply is left (root tasks pending for a reason
 # other than a changed shared file, or never applied here with sudo wanted), else 0> <the warning checks, comma-joined,
 # when nothing else makes the chunk due (make state lists changes and failed checks first), else ->" for every chunk
+# A warning worded like this says its check did not run (ROOT_WARN in scripts/machine-state.py among them): such a
+# warning is a failure, not a warning-only result
+not_run='requires root|needs root|re-run as root|re-run with sudo|run with sudo|could not|cannot|can.t|unable to|timed out|not be checked|not checked|did not run|unconfirmed|unknown|unreadable|unavailable|unreachable|not available|skipp'
 rows=$(.venv/bin/python3 -I -c '
-import json, sys
+import json, re, sys
 for row in json.load(open(sys.argv[1], encoding="utf-8"))["chunks"]:
     owner = (row.get("root_pending") and row.get("root_why") in ("never", "owned", "config")) or row.get("root_unapplied")
     warned = ",".join(n for n, c in row.get("checks", {}).items() if c.get("status") == "WARN")
-    unchecked = any(c.get("status") in ("UNKNOWN", "ROOT-UNKNOWN") for c in row.get("checks", {}).values())
+    unchecked = any(c.get("status") in ("UNKNOWN", "ROOT-UNKNOWN")
+                    or c.get("status") == "WARN" and re.search(sys.argv[2], str(c.get("detail", "")), re.I)
+                    for c in row.get("checks", {}).values())
     only = warned if str(row.get("evidence", "")).startswith("warning checks: ") and not unchecked else ""
     print(row["name"], row["state"], row.get("verify_checks", 0), int(bool(owner)), only or "-")
-' "$state_json") || finish error "cannot read make state JSON"
+' "$state_json" "$not_run") || finish error "cannot read make state JSON"
 
 # The last try of a chunk at this commit and config.yml: "<result> <epoch>", or nothing
 last_try() { [ -f "$attempted" ] && awk -v c="$1" -v h="$head" -v b="$config_blob" '$1 == c && $2 == h && $3 == b { print $4, $5; exit }' "$attempted"; }
@@ -357,19 +362,18 @@ root_only_failures() {
 }
 
 # make verify output: prints the WARN check names, comma-joined, and succeeds when it ran to its summary line, listed
-# one line per check of the chunk ($2; N/A lines are not in the summary's total) and nothing but PASS, N/A and WARN
-# (a WARN saying it could not check without root aside)
+# one line per check of the chunk ($2; N/A lines are not in the summary's total), no FAIL or SKIP counted there, and
+# nothing but PASS, N/A and WARN (a WARN saying its check did not run aside)
+warn_names() { sed -nE 's/^WARN +([^ ]+).*/\1/p' "$1" | paste -sd, -; }
 warnings_only() {
   local total seen na names
   total=$(sed -nE 's/^--- [0-9]+ PASS .*\(total ([0-9]+)\) ---$/\1/p' "$1" 2>/dev/null | tail -n 1)
   seen=$(grep -cE '^(PASS|FAIL|WARN|SKIP|N/A) ' "$1" 2>/dev/null)
   na=$(grep -cE '^N/A ' "$1" 2>/dev/null)
   [ -n "$total" ] && [ "${seen:-0}" = "$2" ] && [ $((total + ${na:-0})) = "$2" ] || return 1
-  ! grep -qE '^(FAIL|SKIP) ' "$1" || return 1
-  # a check that could not read its state for lack of root did not check anything
-  # (the wordings of ROOT_WARN in scripts/machine-state.py)
-  ! grep -qiE '^WARN .*(requires root|needs root|re-run as root|re-run with sudo|run with sudo for (a )?full check)' "$1" || return 1
-  names=$(sed -nE 's/^WARN +([^ ]+).*/\1/p' "$1" | paste -sd, -)
+  ! grep -qE '^(FAIL|SKIP) |^--- .* [1-9][0-9]* (FAIL|SKIP)' "$1" || return 1
+  ! grep -qiE "^WARN .*($not_run)" "$1" || return 1
+  names=$(warn_names "$1")
   [ -n "$names" ] && printf '%s' "$names"
 }
 
@@ -449,7 +453,9 @@ for chunk in $chunks; do
     record "$chunk" root-pending
     log "$chunk: applied; the checks left need the owner's root apply (make apply CHUNK=$chunk)"
     root_waiting="$root_waiting $chunk"
-  elif ! timed_out "$rc" && warned=$(warnings_only "$verify_out" "$checks"); then
+    warned=$(warn_names "$verify_out")
+    [ -z "$warned" ] || warnings="$warnings $chunk($warned)"
+  elif { [ "$rc" -eq 1 ] || [ "$rc" -eq 2 ]; } && warned=$(warnings_only "$verify_out" "$checks"); then
     record "$chunk" warned
     log "$chunk: applied; make verify CHUNK=$chunk only warns ($warned)"
     warnings="$warnings $chunk($warned)"
