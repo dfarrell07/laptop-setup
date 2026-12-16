@@ -70,8 +70,10 @@ MIN_RESTART_TRANSCRIPT = 30_000  # bytes: a shorter transcript cannot be near an
 MARKERS = DIR / "restart-ready"
 FAILURES = DIR / "stop-failures"  # one record per session: its latest turn that ended on an API error
 FAILURE_KEEP = 2 * 86400  # seconds a record stays
+FAILURE_MIRROR_EVERY = 3600  # seconds: the same error of one session is mirrored once an hour
 ERROR_KINDS = {"rate_limit", "authentication_failed", "billing_error", "invalid_request", "server_error",
-               "max_output_tokens", "unknown"}
+               "max_output_tokens", "oauth_org_not_allowed", "account_on_hold", "model_not_found",
+               "cloud_credential_error", "unknown"}
 NOTES = HOME / ".local/bin/agent-notes"  # the shared notes store, when this machine has it
 NOTES_SECONDS = 60  # in a process of its own: the hook never waits for the store
 SESSION_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
@@ -248,7 +250,8 @@ def mirror_run(kind, path, rev="", session=""):
             return
         item = f"{info['machine']}:" + re.sub(r"[^A-Za-z0-9._+ -]", "-", p.stem)[-90:]
         if kind == "failure":
-            if p.parent.resolve() != FAILURES.resolve() or not re.fullmatch(r"[0-9a-f]{16}", p.stem):
+            if (p.is_symlink() or FAILURES.is_symlink() or p.parent.resolve() != FAILURES.resolve()
+                    or not re.fullmatch(r"[0-9a-f]{16}", p.stem)):
                 return
             item, event, payload = f"{info['machine']}:stop-failure:{p.stem}", "item", json.loads(p.read_text())
         elif kind == "item":
@@ -935,22 +938,33 @@ def stop(hook):
 
 
 def stop_failure(hook):
-    """A turn that ended on an API error: record it (the error kind, no message text beyond 200 characters, no
-    transcript) and mirror it to the notes store for the manager. Never answers the hook: StopFailure output is
-    ignored, and nothing here retries, resumes or restarts the session."""
+    """A turn that ended on an API error: record the closed error kind, the session's name and its folder, and
+    mirror it to the notes store for the manager. The error's own text is never kept: an API error body can echo
+    prompt text, account ids or secrets. Never answers the hook: StopFailure output is ignored, and nothing here
+    retries, resumes or restarts the session."""
     session = hook.get("session_id")
     if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
         return
     kind = hook.get("error")
     kind = kind if kind in ERROR_KINDS else "unknown"
-    detail = hook.get("error_details")
+    cwd = hook.get("cwd")
     owner = named(session)
-    body = {"v": 1, "session_id": session, "session_name": owner[0] if owner else None, "error": kind,
-            "details": re.sub(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", " ", detail)[:200] if isinstance(detail, str) else None,
-            "cwd": hook.get("cwd") if isinstance(hook.get("cwd"), str) else None, "at": int(time.time())}
-    FAILURES.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(FAILURES, 0o700)
+    body = {"v": 1, "session_id": session, "session_name": owner[0][:200] if owner else None, "error": kind,
+            "cwd": cwd if isinstance(cwd, str) and len(cwd) <= 1024 else None, "at": int(time.time())}
+    try:
+        if FAILURES.is_symlink():
+            return  # never follow a link planted where the records live
+        FAILURES.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(FAILURES, 0o700)
+    except OSError:
+        return
     path = FAILURES / f"{hashlib.sha256(session.encode()).hexdigest()[:16]}.json"
+    repeat = False  # the same error again within the hour: the record is refreshed, the store is not told twice
+    try:
+        before = json.loads(path.read_text()) if path.is_file() and not path.is_symlink() else {}
+        repeat = before.get("error") == kind and body["at"] - int(before.get("at", 0)) < FAILURE_MIRROR_EVERY
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
     fd, tmp = tempfile.mkstemp(dir=FAILURES, suffix=".tmp")
     try:
         with os.fdopen(fd, "w") as f:
@@ -962,13 +976,14 @@ def stop_failure(hook):
         except OSError:
             pass
         return
-    try:
-        for old in [*FAILURES.glob("*.json"), *FAILURES.glob("*.tmp")]:  # a session that died, or a hook cut off, leaves one
-            if old.stat().st_mtime < time.time() - FAILURE_KEEP:
+    for old in [*FAILURES.glob("*.json"), *FAILURES.glob("*.tmp")]:  # a session that died, or a hook cut off, leaves one
+        try:  # one file at a time: a vanished one does not end the sweep
+            if old.lstat().st_mtime < time.time() - FAILURE_KEEP:
                 old.unlink()
-    except OSError:
-        pass
-    mirror("failure", path)
+        except OSError:
+            pass
+    if not repeat:
+        mirror("failure", path)
 
 
 def stop_output(hook):

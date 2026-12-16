@@ -928,21 +928,54 @@ class AgentHandoffTests(unittest.TestCase):
                                                              'cwd': str(self.repo), **hook}))
 
     def test_stop_failure_records_the_error_and_answers_nothing(self):
-        out = self.stop_failure(error='rate_limit', error_details='429 \x1b[31m\n\u202e\x85' + 'x' * 500)
+        secret = 'sk-ant-SECRET prompt text'
+        out = self.stop_failure(error='rate_limit', error_details=secret, message=secret)
         self.assertEqual((out.returncode, out.stdout, out.stderr), (0, '', ''))
         (record,) = self.failures()
         body = json.loads(record.read_text())
         self.assertEqual((body['error'], body['cwd'], body['session_id']),
                          ('rate_limit', str(self.repo), 'a1b2c3d4-0000-4000-8000-000000000001'))
-        self.assertEqual(len(body['details']), 200)
-        self.assertNotRegex(body['details'], r'[\x00-\x1f\x7f-\x9f\u202e]')
+        self.assertNotIn('SECRET', record.read_text())  # the error's own text is never kept
         self.assertEqual(record.stat().st_mode & 0o777, 0o600)
         self.assertEqual(record.parent.stat().st_mode & 0o777, 0o700)
         # the latest failure of a session replaces its record; an error kind we do not know is "unknown"
         self.stop_failure(error='not-a-kind')
         (record,) = self.failures()
         self.assertEqual(json.loads(record.read_text())['error'], 'unknown')
+        self.stop_failure(error='account_on_hold')
+        self.assertEqual(json.loads(self.failures()[0].read_text())['error'], 'account_on_hold')
         self.assertEqual(self.markers(), [])  # nothing is started, restarted or marked ready
+        self.assertEqual([p.name for p in record.parent.glob('*.tmp')], [])  # written through a rename
+
+    def test_stop_failure_bounds_the_folder(self):
+        self.stop_failure(error='rate_limit', cwd='/' + 'x' * 5000)
+        (record,) = self.failures()
+        self.assertIsNone(json.loads(record.read_text())['cwd'])
+        self.assertLess(record.stat().st_size, 1000)
+
+    def test_stop_failure_prunes_old_records_and_one_vanished_file_does_not_stop_the_sweep(self):
+        self.stop_failure(error='rate_limit', session_id='a1b2c3d4-0000-4000-8000-0000000000aa')
+        folder = self.failures()[0].parent
+        old = time.time() - 3 * 86400
+        for name in ('0000000000000001.json', '0000000000000002.json', '0000000000000003.tmp'):
+            (folder / name).write_text('{}')
+            os.utime(folder / name, (old, old))
+        (folder / '0000000000000000.json').symlink_to(self.home / 'nowhere')  # dangling: its stat fails
+        self.stop_failure(error='rate_limit')
+        self.assertEqual(sorted(p.name for p in folder.glob('*.tmp')), [])
+        self.assertEqual(sorted(p.name for p in folder.glob('000000000000000[123].json')), [])
+        self.assertEqual(len(self.failures()), 3)  # the two sessions and the link, which is no age to remove
+
+    def test_stop_failure_refuses_a_symlinked_folder(self):
+        elsewhere = self.home / 'elsewhere'
+        elsewhere.mkdir()
+        os.chmod(elsewhere, 0o755)
+        folder = self.home / '.local/state/agent-handoff/stop-failures'
+        folder.parent.mkdir(parents=True)
+        folder.symlink_to(elsewhere)
+        self.stop_failure(error='rate_limit')
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        self.assertEqual(elsewhere.stat().st_mode & 0o777, 0o755)
 
     def test_stop_failure_never_fails_and_ignores_a_bad_session(self):
         self.assertEqual(self.run_it('stop-failure', stdin='not json').returncode, 0)
@@ -977,6 +1010,15 @@ class AgentHandoffTests(unittest.TestCase):
         self.assertIn('billing_error', text)
         self.assertNotIn('server_error', text)
         self.assertEqual(text.count('append --area handoff'), 1)
+        # the same error again within the hour is not mirrored twice
+        self.stop_failure(session_id='a1b2c3d4-0000-4000-8000-000000000002', error='billing_error')
+        self.stop_failure(session_id='a1b2c3d4-0000-4000-8000-000000000003', error='billing_error')
+        for _ in range(100):
+            if log.read_text().count('append --area handoff') >= 2:
+                break
+            time.sleep(0.1)
+        time.sleep(0.5)
+        self.assertEqual(log.read_text().count('append --area handoff'), 2)  # session 3 once; session 2 not again
 
     def test_hook_caps_size_and_never_fails(self):
         Path(self.run_it('path').stdout.strip()).write_text('x' * 20000)
