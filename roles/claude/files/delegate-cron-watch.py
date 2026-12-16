@@ -27,11 +27,13 @@ Python 3.9 standard library only. For the tests: DCW_CRON (the delegate-cron com
 DCW_STATE (the state folder), DCW_NOW (a fixed epoch time).
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import math
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -48,9 +50,11 @@ MAX_TASKS = 60
 MAX_STATUS_BYTES = 2000000
 MAX_STATE_BYTES = 1000000
 MAX_TODO_CALLS = 12
+CLOSE_LOCK_WAIT = 200  # seconds --close-todos waits for a run already going (TODO_BUDGET plus its other work)
+RUN_LOCK_WAIT = 5
 TODO_BUDGET = 150  # seconds for all todo-here calls of one run: the unit's TimeoutStartSec must stay above this plus CALL_TIMEOUT
 GIVE_UP = 5
-BAD_OUTCOMES = ('failed', 'no-result', 'stuck', 'lost')
+BAD_OUTCOMES = ('failed', 'no-result', 'stuck', 'lost', 'expired')
 TASK_KINDS = ('stopped', 'failed', 'failing', 'starved')
 CONFIRM_KINDS = ('stale-clock', 'unavailable')  # shown only when seen on two runs in a row
 ID_RE = re.compile(r'\A[a-z0-9-]{1,40}\Z')
@@ -247,7 +251,8 @@ def save_state(folder, findings, tracked, todos, suspects):
 
 def trim_in_place(path):
     """Cut a file to its newest half keeping the same file: a process that already holds it open (launchd's stderr, opened
-    before this run) goes on writing to the file at the path, not to an unlinked one."""
+    before this run) goes on writing to the file at the path, not to an unlinked one. That writer must append (launchd opens
+    StandardErrorPath with O_APPEND); one with its own offset would leave a hole."""
     fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'r+b') as handle:
         handle.seek(-(LOG_LIMIT // 2), os.SEEK_END)
@@ -319,8 +324,38 @@ def todo(*args):
         return 2  # no todo-here here: the alerts log still has it, and the next run tries again
 
 
-def sync_todos(found, todos):
-    """The ids whose todo is open after this run: a call that fails leaves the id as it was, to be tried on the next run."""
+STOPPING = []  # filled by a SIGTERM, SIGINT or SIGHUP: the run finishes the todo call it is in, records it and stops
+
+
+def note_stop(signum, frame):
+    STOPPING.append(signum)
+
+
+def hold_signals():
+    """Signals end a run only between two todo-here calls: killed after `todo-here add` succeeded and before the id was
+    written down, the todo would stay open with nobody knowing. (A child of the call gets the signal from systemd anyway.)"""
+    for name in ('SIGTERM', 'SIGINT', 'SIGHUP'):
+        signal.signal(getattr(signal, name), note_stop)
+
+
+def take_lock(folder, seconds):
+    """One run of the watcher, or --close-todos, at a time (it is a file lock: gone with the process). None if it stayed taken."""
+    fd = os.open(os.path.join(folder, 'lock'), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except OSError:
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                return None
+            time.sleep(0.2)
+
+
+def sync_todos(found, todos, persist=None):
+    """The ids whose todo is open after this run: a call that fails leaves the id as it was, to be tried on the next run.
+    `persist(todos)` writes the record down after each call that changed it."""
     todos = dict(todos)
     calls = 0
     deadline = time.monotonic() + TODO_BUDGET
@@ -329,7 +364,7 @@ def sync_todos(found, todos):
     for finding in sorted(todos):
         if finding in found:
             continue
-        if calls >= MAX_TODO_CALLS or time.monotonic() > deadline:
+        if calls >= MAX_TODO_CALLS or time.monotonic() > deadline or STOPPING:
             break
         calls += 1
         failures = todos[finding] + 1
@@ -337,6 +372,8 @@ def sync_todos(found, todos):
             del todos[finding]
         else:
             todos[finding] = failures
+        if persist:
+            persist(todos)
     for finding, text in sorted(found.items()):
         kind = finding.split(':')[0]
         if kind not in OWNER_NEEDS:
@@ -344,13 +381,15 @@ def sync_todos(found, todos):
         if finding in todos:
             todos[finding] = 0  # open again after a failed removal
             continue
-        if calls >= MAX_TODO_CALLS or time.monotonic() > deadline:
+        if calls >= MAX_TODO_CALLS or time.monotonic() > deadline or STOPPING:
             break
         calls += 1
         needs, what, command, why = OWNER_NEEDS[kind]
         if todo('add', todo_id(finding), '--needs', needs, '--what', what + ' (' + text + ')', '--command', command,
                 '--why', why, '--by', 'delegate-cron-watch') == 0:
             todos[finding] = 0
+            if persist:
+                persist(todos)
     return todos
 
 
@@ -360,10 +399,17 @@ def close_todos(folder):
     if not os.path.lexists(folder):
         return 0
     private_folder(folder, create=False)  # the same checks as a run: never follow a symlink to somebody else's folder
+    hold_signals()
+    lock = take_lock(folder, CLOSE_LOCK_WAIT)  # a run going now (its timer is stopped, it may not have ended) finishes first
+    if lock is None:
+        print('delegate-cron-watch: another run still holds the lock; try again', file=sys.stderr)
+        return 1
     before, tracked, todos, suspects = load_state(folder)
     left = {}
     for finding, failures in sorted(todos.items()):
-        if todo('done', todo_id(finding)) != 0:
+        # as in a run, a todo that cannot be closed (todo-here gone, its spool unusable) is let go after 5 tries, so a
+        # watcher that has nothing it can close is not kept for ever
+        if todo('done', todo_id(finding)) != 0 and failures + 1 < GIVE_UP:
             left[finding] = failures + 1
     if todos:
         save_state(folder, before, tracked, left, suspects)
@@ -397,6 +443,12 @@ def run(argv):
     if args.close_todos:
         return close_todos(folder)
     private_folder(folder)
+    hold_signals()
+    lock = take_lock(folder, RUN_LOCK_WAIT)
+    if lock is None:  # a run by hand while the timer's is going, or --close-todos: the one going is the look
+        if not args.quiet:
+            print('delegate-cron-watch: another run is in progress; nothing done', file=sys.stderr)
+        return 0
     before, tracked, todos, suspects = load_state(folder)
     data, why = read_status()
     found, waits = find_problems(data, why, before, tracked)
@@ -406,7 +458,7 @@ def run(argv):
     for finding in sorted(set(before) - set(found)):
         log_line(folder, 'CLEAR %s' % finding)
     save_state(folder, found, waits, todos, suspects)  # before the todo calls: a kill in the middle repeats no log line
-    todos = sync_todos(found, todos)
+    todos = sync_todos(found, todos, lambda current: save_state(folder, found, waits, current, suspects))
     save_state(folder, found, waits, todos, suspects)
     if not found:
         if not args.quiet:
