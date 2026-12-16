@@ -316,7 +316,7 @@ esac
 
             def run(build, *extra, rc=0):
                 play.write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': False,
-                    'vars': {'ansible_facts': {'user_dir': str(home), 'user_uid': '501'},
+                    'vars': {'ansible_facts': {'user_dir': str(home), 'user_uid': '4294967294'},
                              'desktop_macos_agent_prefix': 'com.laptop-setup'},
                     'tasks': [{'ansible.builtin.include_tasks': str(ROOT / 'roles/packages/tasks/install_macos_source_build.yml'),
                                'vars': {'_src_build': build}}]}]))

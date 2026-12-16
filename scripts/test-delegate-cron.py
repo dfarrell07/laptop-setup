@@ -2885,7 +2885,7 @@ class RoleTests(unittest.TestCase):
                                                   'apply': {'tags': ['delegate_cron']}}
         task_['tags'] = ['delegate_cron']
         book = [{'hosts': 'localhost', 'gather_facts': False, 'tasks': [task_], 'vars': {
-            '_cron_on': True, 'ansible_facts': {'user_dir': str(home), 'user_uid': '501'}}}]
+            '_cron_on': True, 'ansible_facts': {'user_dir': str(home), 'user_uid': '4294967294'}}}]
         (home / 'play.yml').write_text(yaml.safe_dump(book))
         env = dict(os.environ, PATH='%s:%s' % (stubs, os.environ['PATH']), ANSIBLE_NOCOLOR='1',
                    ANSIBLE_ROLES_PATH=str(ROOT / 'roles'), ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh'))
@@ -2898,7 +2898,7 @@ class RoleTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
         self.assertFalse(burner.exists())
         self.assertTrue(keep.exists())
-        self.assertIn('bootout gui/501/com.laptop-setup.delegate-lapse-burner', log.read_text())
+        self.assertIn('bootout gui/4294967294/com.laptop-setup.delegate-lapse-burner', log.read_text())
         self.assertNotIn('delegate-cron.plist', log.read_text())
 
     def test_a_burner_that_was_never_loaded_is_still_removed_when_bootout_fails(self):
