@@ -44,7 +44,8 @@ MAX_PROMPT=100000 # bytes: the prompt becomes one argument, and Linux caps one a
 SETTLE=${AGENT_START_SETTLE:-20} # tenths of a second run waits for a harness that exits at once
 RESULT_IDLE=${AGENT_START_RESULT_IDLE:-600} # seconds reap waits after a session wrote its result
 RESUME_WAIT=${AGENT_START_RESUME_WAIT:-20} # seconds resume waits for a harness to end after SIGTERM
-case $RESUME_WAIT in '' | *[!0-9]* | ????*) RESUME_WAIT=20 ;; esac
+case $RESUME_WAIT in '' | *[!0-9]* | ???*) RESUME_WAIT=20 ;; esac # at most 99: the run lock is held meanwhile
+[ "$RESUME_WAIT" -le 25 ] || RESUME_WAIT=25 # under the 30 s a stop or reap waits for the lock
 TRUST_RETRY=${AGENT_START_TRUST_RETRY:-0.3} # seconds between the 5 asks of a busy trust file
 case $TRUST_RETRY in '' | *[!0-9.]* | *.*.*) TRUST_RETRY=0.3 ;; esac
 # Seconds a command waits for the run lock: a run holds it across git worktree add and the trust checks, which take long
@@ -167,8 +168,8 @@ status   one session's details: state, start time and age, then its recorded set
          harness exited
 attach   its screen (detach: C-b d)
 resume   continue conversation UUID of a claude session this script started (a state directory in list), in the same folder,
-         environment and flags, with no first message (claude --resume). A running harness gets SIGTERM and 20 seconds
-         to end; if it stays, nothing starts (never SIGKILL). A session agent-start did not start is refused. Exit 1 on refusal
+         environment and flags, with no first message (claude --resume). A running harness gets SIGTERM and AGENT_START_RESUME_WAIT seconds
+         (default 20, at most 25) to end; if it stays, nothing starts (never SIGKILL). A session agent-start did not start is refused. Exit 1 on refusal
 stop     end it and remove its worktree when nothing would be lost (kept, and said, otherwise: also as a line
          "kept-worktree: PATH")
 reap     stop sessions that ended, wrote a result and then idled 10 minutes, or idled longer than --older-than
@@ -1449,12 +1450,15 @@ resume_session() {
 	short_lock_wait
 	lock
 	load_live
+	# stopped or reaped while this waited for the lock
+	if ! valid_sdir "$sdir" || [ ! -d "$start" ]; then unlock; die "refused: $s was stopped meanwhile"; fi
 	if alive "$s"; then
+		[ -e "$sdir/launched" ] || { unlock; die "refused: $s is still launching (agent-start attach $s)"; }
 		pane=$(t display-message -p -t "=$s:" '#{pane_pid}' 2>/dev/null)
 		case $pane in '' | *[!0-9]*) unlock; die "refused: cannot read the pane of $s" ;; esac
 		# the pane's process is this script's _launch, whose one child is the harness: only that child is signalled
-		case $(ps -o command= -p "$pane" 2>/dev/null) in
-		*" _launch "*) ;;
+		case $(ps -ww -o command= -p "$pane" 2>/dev/null) in
+		*" _launch $sdir") ;;
 		*) unlock; die "refused: the pane of $s is not agent-start's own launch" ;;
 		esac
 		kids=$(pgrep -P "$pane" 2>/dev/null)
@@ -1468,6 +1472,10 @@ resume_session() {
 		if alive "$s"; then unlock; die "refused: $s is still running $RESUME_WAIT seconds after SIGTERM; not forcing it (agent-start attach $s)"; fi
 	fi
 	rm -f "$sdir/launched" "$sdir/exited" "$sdir/screen.log" "$sdir/error"
+	# the ended harness's failure note and screen would read as the resumed session's, as run moves them aside
+	for k in failed screen; do
+		[ ! -e "$RESULTS/$s.$k" ] || mv "$RESULTS/$s.$k" "$RESULTS/$s-$(date +%s)-$$.$k"
+	done
 	printf '%s\n' "$id" > "$sdir/resume" || { unlock; die "cannot write $sdir/resume"; }
 	spawn_tmux || { rm -f "$sdir/resume"; unlock; die "could not start tmux session $s"; }
 	unlock
