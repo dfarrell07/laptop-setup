@@ -593,7 +593,7 @@ class AgentHandoffTests(unittest.TestCase):
         self.restart_stop(session, 150_000)  # the standing hold sends it back to work: no marker to cancel
         self.assertEqual(json.loads(state.read_text())['asks'], 1)
 
-    def test_restart_a_claimed_marker_is_not_sent_back_to_work(self):
+    def issued_marker(self):
         session, path = self.standing_session(text='Goal: x\n')
         self.restart_stop(session, 150_000)
         later = path.stat().st_mtime + 5
@@ -601,9 +601,24 @@ class AgentHandoffTests(unittest.TestCase):
         os.utime(path, (later, later))
         self.restart_stop(session, 150_000)
         (marker,) = self.markers()
-        self.assertTrue(json.loads(marker.read_text())['transcript_mtime_ns'] > 0)
+        body = json.loads(marker.read_text())
+        self.assertEqual(body['transcript_mtime_ns'], os.stat(body['transcript']).st_mtime_ns)
+        return session, marker
+
+    def test_restart_a_claimed_marker_is_not_sent_back_to_work(self):
+        session, marker = self.issued_marker()
         marker.rename(marker.with_suffix('.claimed'))  # the executor took it
         self.assertEqual(self.restart_stop(session, 150_000), {})  # no hold: it is being restarted
+        self.assertTrue(marker.with_suffix('.claimed').exists())
+
+    def test_restart_a_claim_from_a_dead_executor_is_dropped_and_the_session_goes_back_to_work(self):
+        session, marker = self.issued_marker()
+        claim = marker.with_suffix('.claimed')
+        marker.rename(claim)
+        past = claim.stat().st_mtime - 3 * 3600
+        os.utime(claim, (past, past))
+        self.assertEqual(self.restart_stop(session, 150_000)['decision'], 'block')
+        self.assertFalse(claim.exists())
 
     def test_restart_asks_only_when_the_payload_can_show_the_session_is_idle(self):
         session, _ = self.standing_session(text='Goal: x\n')
