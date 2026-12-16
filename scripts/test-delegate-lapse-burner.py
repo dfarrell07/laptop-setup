@@ -1360,6 +1360,38 @@ def task_named(name):
     return walk(yaml.safe_load(TASKS.read_text()))
 
 
+class VerifiedTests(unittest.TestCase):
+    """delegate_cron_verified.yml run by Ansible: what decides whether the burner goes."""
+
+    def verified(self, enabled, verify=None):
+        """(_cron_verified, whether the command ran) after the real tasks, with a delegate-cron stub that exits `verify`
+        (None: not deployed)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / '.local/bin').mkdir(parents=True)
+            if verify is not None:
+                stub = home / '.local/bin/delegate-cron'
+                stub.write_text(f'#!/bin/sh\n: > "{home}/ran"\n[ "$*" = verify ] || exit 9\nexit {verify}\n')
+                stub.chmod(0o755)
+            (home / 'play.yml').write_text(json.dumps([{'hosts': 'localhost', 'gather_facts': False, 'tasks': [
+                {'ansible.builtin.include_tasks': str(ROOT / 'roles/claude/tasks/delegate_cron_verified.yml')},
+                {'ansible.builtin.copy': {'content': '{{ _cron_verified | bool }}', 'dest': str(home / 'out'), 'mode': '0600'}}]}]))
+            (home / 'vars.json').write_text(json.dumps({'ansible_facts': {'user_dir': tmp}, 'delegate_cron_enabled': enabled}))
+            result = subprocess.run(
+                [str(ANSIBLE.with_name('ansible-playbook')), '-i', 'localhost,', '-c', 'local', '-e', f'@{home}/vars.json',
+                 str(home / 'play.yml')], capture_output=True, text=True, timeout=300, cwd=tmp,
+                env={**os.environ, 'ANSIBLE_LOCAL_TEMP': tmp, 'ANSIBLE_REMOTE_TEMP': tmp, 'HOME': tmp,
+                     'ANSIBLE_LOG_PATH': str(home / 'ansible.log'),  # never the caller's log
+                     'ANSIBLE_VAULT_PASSWORD_FILE': str(ROOT / 'scripts/vault-pass-ci.sh')})  # never a YubiKey
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return (home / 'out').read_text(), (home / 'ran').exists()
+
+    def test_only_an_enabled_cron_whose_catalog_verifies_counts(self):
+        for enabled, verify, verified, ran in ((True, 0, 'True', True), (True, 1, 'False', True), (True, None, 'False', False),
+                                               (False, 0, 'False', False)):  # off: the command is not even run
+            self.assertEqual(self.verified(enabled, verify), (verified, ran), (enabled, verify))
+
+
 class WiringTests(unittest.TestCase):
     def test_role_includes_the_tasks_after_the_delegate_command(self):
         main = yaml.safe_load((ROOT / 'roles/claude/tasks/main.yml').read_text())
