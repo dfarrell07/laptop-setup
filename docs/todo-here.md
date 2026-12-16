@@ -36,7 +36,7 @@ todo-here path                         # print the spool directory
 - **Needs** (`--needs`, repeatable or a comma list): `root password`, `YubiKey touch`, `browser login`, `in person`,
   `reboot`.
 - **Text fields**: `--what` (required, 200 characters), `--command` (400), `--why` (400), `--by` (60, who is asking).
-  The tool adds the time and the short hostname. At most 20 items per account (counted from the files that account
+  The tool adds the time and the short hostname. At most 40 items per account (counted from the files that account
   really owns), 4 KiB per item.
 - **Exit codes**: 0 ok, 1 bad input (also usage errors), 2 the spool is unavailable or unsafe.
 
@@ -80,7 +80,7 @@ Any account can write to the spool, so everything read from it is treated as unt
   swapping the directory for a symlink afterwards has no effect. Each file is opened with `O_NOFOLLOW` and must be a regular file of at
   most 4 KiB owned by that account, with valid JSON whose `id` matches the name. Anything else is skipped and counted: the
   reader prints one warning line with the count. As defence in depth, entries sharing an inode are opened once and an
-  account is read until 20 valid items, opening at most 100 files. Hardlinks are not special-cased: they can only be
+  account is read until 40 valid items, opening at most 200 files. Hardlinks are not special-cased: they can only be
   planted where the account itself can write, and the content must still match the name.
 - Text is validated on write and again on read against an allowlist of Unicode categories: letters (L), numbers (N),
   punctuation (P), symbols (S) and the ASCII space. `add` first converts the text to NFC (so accents pasted from macOS
@@ -117,7 +117,7 @@ Any account can write to the spool, so everything read from it is treated as unt
 - **Squatting.** On a machine where the spool does not exist yet, another account could create the path first. The role
   refuses to adopt it, `add` refuses it and `list` warns; the check uses the owner uid baked in at deploy time, so a copy
   of the tool made some other way relies on the owner of the file instead.
-- **Denial of service.** The per-account limit of 20 items is enforced by the tool, not the filesystem: an account that
+- **Denial of service.** The per-account limit of 40 items is enforced by the tool, not the filesystem: an account that
   bypasses the tool can fill the spool with top-level files or directories, or create `<victim uid>` first (that account's
   `add` then refuses; see Where it lives). Top-level files are never read and cannot reach another account's items or
   quota, and a per-account subdirectory only its owner can write to, so nobody else can plant files or hardlinks among
