@@ -2399,14 +2399,16 @@ while IFS= read -r _gp; do
       _getty_other=1
     fi
   elif [[ $_gp == claude-* ]]; then
-    # the last of the status block's lines wins; after a network blip the daemon shows "Reconnected after 2s" instead,
-    # connected while it is the last line (the same program as agent-getty's daemon_status, whose comment has the
-    # screens; awk reads it all, so tmux never meets a closed pipe). signin, the owner's step: a login screen, or the
-    # consent question still waiting on the last line, with no error on the pane (an expired login's
-    # "Please run /login" counts even beside its API error)
-    _getty_st=$("${_getty_tmux[@]}" tmux -L "agent-getty-$_gp" -f /dev/null capture-pane -p -t "=getty-$_gp:" 2>/dev/null |
-      awk '/Please run \/login/ { asked = 1 } /Select login method/ { login = 1 } /[Ee]rror|[Ff]ailed/ { err = 1 } /✔.* Connected ·/ { s = "connected" } /· Reconnecting ·/ { s = "reconnecting" } NF { last = $0 } END { if (last ~ /Reconnected after/) s = "connected"; if (!s && (asked || (!err && (login || last ~ /Enable Remote Control\? \(y\/n\)[[:space:]]*$/)))) s = "signin"; print s ? s : "none" }') ||
-      _getty_st=none
+    # agent-getty's daemon_status program, verbatim (its comment has the screens), then signin, the owner's step: a
+    # login screen, or the consent question still waiting on the last line, with no error on the pane (an expired
+    # login's "Please run /login" counts even beside its API error). awk reads it all, so tmux meets no closed pipe
+    _getty_screen=$("${_getty_tmux[@]}" tmux -L "agent-getty-$_gp" -f /dev/null capture-pane -p -t "=getty-$_gp:" 2>/dev/null) ||
+      _getty_screen=''
+    _getty_st=$(awk '/✔.* Connected ·/ { s = "connected" } /· Reconnecting ·/ { s = "reconnecting" } NF { last = $0 } END { if (last ~ /Reconnected after/) s = "connected"; print s ? s : "none" }' <<< "$_getty_screen") || _getty_st=none
+    if [[ $_getty_st == none ]]; then
+      _getty_st=$(awk '/Please run \/login/ { asked = 1 } /Select login method/ { login = 1 } /[Ee]rror|[Ff]ailed/ { err = 1 } NF { last = $0 } END { print (asked || (!err && (login || last ~ /Enable Remote Control\? \(y\/n\)[[:space:]]*$/))) ? "signin" : "none" }' <<< "$_getty_screen") ||
+        _getty_st=none
+    fi
     case $_getty_st in
     connected) ;;
     reconnecting) _getty_bad+=("$_gp runs but is reconnecting to Remote Control (agent-getty attach $_gp)"); _getty_other=1 ;;
