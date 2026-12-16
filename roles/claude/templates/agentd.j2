@@ -330,7 +330,7 @@ start() {
 	# runs; a headless one-off with a defined output is not a session and does not belong on a chosen account.
 	case $kind in
 	interactive) ;;
-	headless) die "refused: --kind headless is not a start: a one-off with a defined output is agentd run (not in your permissions until Daniel allows it: tell him); start an interactive agent only for work that needs steering, peers or a push" 2 ;;
+	headless) die "refused: --kind headless is not a start: a one-off with a defined output is agentd run; start an interactive agent only for work that needs steering, peers or a push" 2 ;;
 	'') die "start needs --kind interactive|headless: decide first whether this is a steerable session (interactive) or a one-off with a defined output (headless) (agentd --help)" 2 ;;
 	*) die "--kind must be interactive or headless" 2 ;;
 	esac

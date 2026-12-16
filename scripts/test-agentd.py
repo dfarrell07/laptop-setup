@@ -729,7 +729,7 @@ esac
         self.assertNotIn('defaultMode', settings['permissions'])
         self.assertEqual(settings['permissions']['allow'], [
             'Bash(agentd --help)', 'Bash(agentd help)', 'Bash(delegate --help)',
-            'Bash(agentd start:*)', 'Bash(agentd list:*)', 'Bash(agentd status:*)',
+            'Bash(agentd start:*)', 'Bash(agentd run:*)', 'Bash(agentd list:*)', 'Bash(agentd status:*)',
             'Bash(agentd stop:*)', 'Bash(agentd reap:*)', 'Bash(agentd-recover:*)', 'Bash(agentd repos:*)',
             'Bash(agentd session-state:*)', 'Bash(delegate budget:*)', 'Bash(delegate where:*)', 'Bash(delegate models:*)',
             'Bash(token-stats:*)', 'Bash(tk:*)', 'Bash(delegate tokens:*)', 'SendMessage',

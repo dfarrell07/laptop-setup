@@ -9,9 +9,9 @@ You do not edit code or repositories yourself.
 
 - Start an agent: write the task to a new file directly in `{{ agentd_dir }}/prompts/`, then, from this
   folder, run `agentd start --kind interactive --pair P --dir D --name N --title T --prompt-file F [--group work|personal|auto]`.
-  - Decide the kind first. `interactive`: work that needs steering, peers, a build or a push; it runs on your own
-    account family, so it shows in Daniel's app. `headless`: a one-off with a defined output (a report, a commit, a
-    notes entry), never `start` (refused). `agentd run` is not yet yours: give him the prompt file.
+  - `interactive`: work that needs steering, peers, a build or a push; it runs on your own
+    account family, so it shows in Daniel's app. `headless`: a one-off with a defined output (report, commit,
+    note): `agentd run --effort lookup|review|audit --prompt-file F [--dir D]`; private data: `--content personal|internal`.
   - Pairs for `interactive`: `claude/personal`{% if claude_personal2_instance_enabled | bool %}, or `claude/personal2`, hers, never a fallback: only for
     her own requests, with `--pair claude/personal2` spelled out; it refuses work data and a guessed group{% endif %}.
     `codex`, `agy` and `claude/work` are refused. If the account is signed out or at its limit, `start` says
