@@ -8,7 +8,7 @@ live session or schedules one. Runs with Ansible's own python (it has PyYAML); P
 
     agent-swarm validate [--spec DIR] [--syntax-only]
     agent-swarm plan [--spec DIR]
-    agent-swarm sign --key KEYFILE [--spec DIR]
+    agent-swarm sign --key KEYFILE [--spec DIR] [--expect-sha256 DIGEST]
     agent-swarm verify [--spec DIR]
     agent-swarm apply [--spec DIR]
     agent-swarm status [--json]
@@ -1556,6 +1556,15 @@ def cmd_sign(args, settings):
     report, _ = validate(spec.data, spec, settings, FILES)
     if report.errors:
         return print_report(report, '')
+    if args.expect_sha256 is not None and len(args.expect_sha256) != 1:
+        raise SwarmError('--expect-sha256 is given more than once')
+    expect = args.expect_sha256[0] if args.expect_sha256 else None
+    if expect is not None:
+        if not re.fullmatch(r'[0-9a-fA-F]{64}', expect):
+            raise SwarmError('--expect-sha256 is not 64 hex digits')
+        if expect.lower() != spec.digest:
+            raise SwarmError('the spec digest is %s, not the expected %s: it changed since it was read, so nothing is signed'
+                             % (spec.digest, expect.lower()))
     why = floor_error(serial_of(spec), spec.digest, serial_floor(settings))
     if why:
         raise SwarmError('apply here would refuse this spec: %s' % why)
@@ -2107,6 +2116,8 @@ def main(argv=None):
     p = sub.add_parser('sign', help='sign the spec digest with a touch key (owner only)')
     p.add_argument('--spec')
     p.add_argument('--key', required=True, help='the touch key (ssh-keygen -f)')
+    p.add_argument('--expect-sha256', metavar='DIGEST', action='append', help='sign only a spec whose digest is this (the 64 hex digits after '
+                   'digest= in the output of validate): a spec read earlier and changed since is refused before the touch')
     p = sub.add_parser('verify', help='check the spec\'s signature against agent_swarm_allowed_signers')
     p.add_argument('--spec')
     p = sub.add_parser('apply', help='verify, validate and snapshot the spec')

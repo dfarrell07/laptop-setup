@@ -257,6 +257,8 @@ agent-start's own rule (case, spacing and trailing punctuation ignored), and its
    prompts there.
 3. `agent-swarm validate` on each machine the spec names, then `agent-swarm plan` to read what changes.
 4. `agent-swarm sign --key ~/.ssh/id_ed25519_sk` and touch the key. Any later edit needs a new signature.
+   `--expect-sha256 DIGEST` (the digest after `digest=` in the output of `validate`) signs only a spec with that digest, so a caller that showed
+   the owner a spec closes the gap between reading and signing: a changed spec is refused before the touch.
 5. `agent-swarm apply`, then `agent-swarm status`.
 6. For standing agents: `agent-swarm ensure --plan`, then set `agent_swarm_ensure_enabled: true` and
    `make apply CHUNK=agents_swarm NOSUDO=1`.
