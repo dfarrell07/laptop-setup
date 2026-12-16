@@ -959,12 +959,17 @@ def stop_failure(hook):
     except OSError:
         return
     path = FAILURES / f"{hashlib.sha256(session.encode()).hexdigest()[:16]}.json"
-    repeat = False  # the same error again within the hour: the record is refreshed, the store is not told twice
+    # `at` is the latest failure; `mirrored_at` the last time the store was told, and the same error is mirrored again
+    # only an hour after that, so an ongoing outage shows up hourly with a current `at`
+    mirrored_at = 0
     try:
         before = json.loads(path.read_text()) if path.is_file() and not path.is_symlink() else {}
-        repeat = before.get("error") == kind and body["at"] - int(before.get("at", 0)) < FAILURE_MIRROR_EVERY
+        if before.get("error") == kind:
+            mirrored_at = int(before.get("mirrored_at") or 0)
     except (OSError, ValueError, TypeError, AttributeError):
         pass
+    repeat = body["at"] - mirrored_at < FAILURE_MIRROR_EVERY
+    body["mirrored_at"] = mirrored_at if repeat else body["at"]
     fd, tmp = tempfile.mkstemp(dir=FAILURES, suffix=".tmp")
     try:
         with os.fdopen(fd, "w") as f:
