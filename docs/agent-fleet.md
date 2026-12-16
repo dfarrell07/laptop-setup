@@ -30,7 +30,8 @@ each tool's own doc has the detail.
    store); agentd is the executor, using the restart marker contract.
 5. **One signing command per machine.** Catalog and swarm spec are two files with two signatures; the owner signs both in one
    script (two touches). Nothing runs from an unsigned file.
-6. **Until a catalog verifies, the old spender stays.** The macOS lapse burner is removed only when `delegate-cron verify` exits 0.
+6. **Until a catalog verifies, an enabled old spender stays.** The macOS lapse burner is off by default; when enabled, it is removed only
+   when `delegate-cron verify` exits 0.
 7. **Standing agents never run bypass.** The swarm accepts mode `auto` only. Letting a standing agent skip permission checks would
    loosen agent limits, which is the owner's decision, not a spec option.
 

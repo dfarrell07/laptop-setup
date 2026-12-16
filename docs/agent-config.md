@@ -353,8 +353,8 @@ see the pace over days: `~/.local/bin/delegate-budget-log`, every 3 hours (`_cla
 
 ## Delegate lapse burner
 
-Off by default since 2026-12-16 (`claude_lapse_burner_enabled: false` in the role defaults; a re-apply removes the LaunchAgent, script and
-prompts). Set it true in `config.yml` to run it.
+Off by default since 2026-12-16 (`claude_lapse_burner_enabled: false` in the role defaults; a re-apply with the toggle off removes the
+LaunchAgent, script and prompts; once a delegate-cron catalog verifies, only the LaunchAgent). Set it true in `config.yml` to run it.
 
 macOS only (the agents chunk deploys nothing of it on Linux). The shared Claude account `claude:personal2` has quota that
 resets unused; the goal is to keep its 5-hour window busy (at least 95%) until its week resets, not to sample it. When
@@ -425,7 +425,7 @@ the process runs, so the interval only restarts workers that died.
   of an error gets one line naming its run directory. Each is trimmed past about 100 KB. The script always exits 0 so
   launchd does not respawn-loop.
 - Stop it: `launchctl bootout gui/$(id -u)/com.laptop-setup.delegate-lapse-burner` (the next `make apply CHUNK=agents`
-  loads it again; to keep it off delete the plist in `~/Library/LaunchAgents`).
+  loads it again only while the toggle is true; the default is false, so a re-apply keeps it off).
 - A prompt file removed from the repository is deleted from `~/.local/share/delegate-lapse-prompts/` by the next apply.
 - Tests: `scripts/test-delegate-lapse-burner.py` (a fake delegate through `LAPSE_BURNER_DELEGATE`, a temporary state
   directory through `LAPSE_BURNER_STATE`, and `LAPSE_BURNER_SLEEP_SCALE`, `LAPSE_BURNER_MAX_SECONDS`,
