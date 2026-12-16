@@ -149,7 +149,7 @@ since `run`, the worktree has no changes (untracked and ignored files count, exc
 can match, `kept-worktree: <path>` on its own line of stdout (the exit code stays 0). `stop --if-detached` refuses a
 session someone is attached to: the tmux server looks for a client and ends the session in one command, so none can
 attach in between, and a session it did not confirm ended is left alone. `stop --if-swarm PAIR DIR` refuses, under the
-same lock, anything but a session the swarm started on that pair with that `--dir`, so a session that took the name
+same lock, anything but a session the swarm started on that pair with that `--dir`, so another's session that took the name
 since the caller looked is not stopped; `agentd stop NAME` passes both. `stop --if-dead` refuses a session that runs:
 `ensure` passes it, so one resumed after its last look is left alone. `run` records the worktree in the
 session's state as soon as it exists, and `reap` also sweeps worktrees under `worktrees/` older than 5 minutes whose

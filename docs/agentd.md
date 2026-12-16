@@ -94,9 +94,9 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   - `stop NAME`: a session named NAME is stopped as before (`agent-start stop`). Otherwise NAME is a standing agent, and the
     session that `ensure NAME --plan` finds for it is stopped with `agent-start stop --if-detached --if-swarm`, which refuses
     while someone is attached, and any session that is not the swarm's of that agent's pair and folder, also one that took the
-    name after the look. A session swarm did not start is not stopped by the agent's name. The spec still lists the agent, so a
-    later `ensure` or `start NAME` may start it again (the switch and the 3 starts a day still apply); taking it out is a spec
-    change.
+    name after the look (a newer session of the same agent is stopped: that is what was asked). A session swarm did not start is
+    not stopped by the agent's name. The spec still lists the agent, so a later `ensure` or `start NAME` may start it again (the
+    switch and the 3 starts a day still apply); taking it out is a spec change.
   - `stop S` and `reap` are agent-start's; `status` is agent-start's without the session's last screen.
   - `fg S [--window]` and `bg S` are for the owner at a terminal; the manager's allow list does not include them, and they
     refuse a caller inside an agent-start session or a delegated run (`AGENT_START_DEPTH`, `DELEGATE_DEPTH`). `fg S` attaches

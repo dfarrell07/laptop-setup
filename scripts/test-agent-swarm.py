@@ -2100,7 +2100,8 @@ run) [ -z "$AF_BOOK" ] || cp "$AF_BOOK" "$AF_LOG.book" 2>/dev/null
      echo "dir: /x"; echo "session: claude-personal-other-chief"; echo "log: /y" ;;
 status) printf 'session: %s\\nstate: running\\npair=%s\\ndir=%s\\nvia=swarm\\nresult: none\\nlast screen:\\ndir=/no\\n' \\
        "$2" "${AF_PAIR:-claude/personal}" "$AF_DIR" ;;
-stop) [ "${AF_STOP_RC:-0}" = 0 ] || { echo "agent-start: cannot stop" >&2; exit "$AF_STOP_RC"; } ;;
+stop) [ -z "$AF_RESUMED" ] || cp "$AF_RESUMED" "$AF_LIST2"
+     [ "${AF_STOP_RC:-0}" = 0 ] || { echo "agent-start: cannot stop" >&2; exit "$AF_STOP_RC"; } ;;
 esac
 '''
 LIST_HEAD = 'SESSION STATE RESULT STARTED AGE IDLE PAIR TITLE DIR\n'
@@ -2205,6 +2206,17 @@ class Ensure(Snapshot):
         self.row('running')
         _, data, _ = self.ensure('chief', '--plan', expect=0)
         self.assertEqual((data['agents'][0]['pair'], data['agents'][0]['dir']), ('claude/personal', f'{self.root}/other'))
+
+    def test_a_session_resumed_as_it_was_being_stopped_is_running_and_its_grace_starts_over(self):
+        self.row('exited:0')
+        self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
+        (self.tmp / 'list2').write_text(self.listing.read_text())  # still dead at the last look
+        resumed = self.tmp / 'resumed'
+        resumed.write_text(self.listing.read_text().replace('exited:0', 'running'))
+        _, data, _ = self.ensure(env={'AF_STOP_RC': '1', 'AF_RESUMED': str(resumed)}, expect=0)
+        self.assertEqual((data['result'], data['agents'][0]['state'], data['running']), ('ok', 'running', 1))
+        self.assertNotIn('chief', self.read_book()['dead'])
+        self.assertEqual(self.read_book()['starts']['chief'], [])
 
     def test_the_switch_off_and_plan_start_nothing_and_a_plan_writes_nothing(self):
         self.settings['ensure_enabled'] = False
