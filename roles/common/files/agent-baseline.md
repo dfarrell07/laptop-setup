@@ -91,9 +91,9 @@
   another session's branch or PR. A question for the owner never stops work: record it, build everything that does
   not depend on the answer (assume the likeliest answer where cheap to change later), and bring the hands-on steps
   (hardware, sudo, touch) together at the end; end a turn waiting on the owner only when nothing else is left. When
-  none is left, report and run `agent-handoff done`; when all that is left waits on CI, a gate, a test run or a peer,
-  leave a bounded watcher that wakes you (`agent-wait pid|file|cmd|pr N`, or a timer), never a hand-written
-  `until`/`sleep` loop or a wait that can hang silently.
+  none is left, report and run `agent-handoff done`; when all that is left waits on CI, a gate or a test run, leave
+  a bounded watcher that wakes you (`agent-wait pid|file|cmd|pr N`), never a hand-written `until`/`sleep` loop or a
+  wait that can hang silently; a peer's message wakes you by itself.
 - Every wake-up rereads the whole context. Wait with one watcher per job that exits on its final state, not repeated
   short checks; set no timer only to check peers; message a peer only to ask, decide, warn, report a problem it owns
   or hand over, and do not answer a message that only informs or acknowledges.

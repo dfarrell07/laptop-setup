@@ -62,6 +62,30 @@ class AgentWaitTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(last.startswith('WAIT-DONE'), last)
 
+    def test_pr_ignores_junk_entries_and_reads_a_status_without_its_type_name(self):
+        code, last = self.wait_pr('{"state":"OPEN","mergeable":"MERGEABLE","statusCheckRollup":['
+                                  'null,{"context":"ci/x","state":"SUCCESS"},'
+                                  '{"name":"a","status":"COMPLETED","conclusion":"SUCCESS"}]}')
+        self.assertEqual(code, 0, last)
+
+    def test_pr_with_an_unknown_merge_state_keeps_waiting(self):
+        code, last = self.wait_pr('{"state":"OPEN","mergeable":"UNKNOWN","statusCheckRollup":['
+                                  '{"name":"a","status":"COMPLETED","conclusion":"SUCCESS"}]}')
+        self.assertEqual(code, 3, last)
+
+    def test_pr_poll_never_runs_past_the_deadline_even_when_gh_is_slow(self):
+        bin_dir = self.dir / 'bin'
+        bin_dir.mkdir(exist_ok=True)
+        gh = bin_dir / 'gh'
+        gh.write_text('#!/bin/sh\nsleep 5\necho \'{"state":"MERGED"}\'\n')
+        gh.chmod(0o755)
+        env = {**os.environ, 'PATH': f'{bin_dir}:{os.environ["PATH"]}'}
+        began = time.monotonic()
+        out = subprocess.run([sys.executable, '-I', str(SCRIPT), '--timeout', '1s', '--every', '1s', 'pr', '7'],
+                             capture_output=True, text=True, timeout=30, env=env)
+        self.assertEqual(out.returncode, 3, out.stdout)
+        self.assertLess(time.monotonic() - began, 4)
+
     def test_pr_stops_at_the_first_failed_check_while_others_run(self):
         code, last = self.wait_pr('{"state":"OPEN","mergeable":"MERGEABLE","statusCheckRollup":['
                                   '{"__typename":"CheckRun","name":"lint","status":"COMPLETED","conclusion":"FAILURE"},'
