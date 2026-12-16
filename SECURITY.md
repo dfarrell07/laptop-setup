@@ -694,7 +694,7 @@ For air-gapped environments set `packages_goproxy: 'off'` or point it at an inte
 **Corporate builds with fapolicyd** may block `go install` compilation in `/tmp`. Options: set the proxy variables above, ask your IT team
 to allow `proxy.golang.org` and `sum.golang.org`, use pre-built binaries where the repo provides them (`install_binary_downloads.yml`:
 kind, helm, kustomize, k9s; oc/kubectl/opm via `install_oc_opm.yml`; standalone tools via `install_standalone_binaries.yml`; none of the
-Go tools listed above), or run the tools inside the container (`make container`, which creates none while fapolicyd
-enforces, then `distrobox enter <container-name> -- gofumpt --version`).
+Go tools listed above), or, where a dev container already exists, run the tools inside it (`distrobox enter
+<container-name> -- gofumpt --version`; `make container` creates one only while fapolicyd does not enforce).
 
 Report supply chain issues in Go itself to <security@golang.org>.

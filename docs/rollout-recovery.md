@@ -379,7 +379,8 @@ open until you are done. To undo:
 - **Why:** dev container for tools the host cannot run (CSB).
 - **Breaks if wrong:** needs the rootless-podman prerequisites from `## containers`, and `distrobox` from the `packages` chunk applied
   first. Without the `distrobox` binary the role falls back to Toolbx when `toolbox` exists: no `distrobox.ini` network or cgroup
-  settings. Apply `packages`, then rebuild with `make container-rebuild`.
+  settings. Apply `packages`, then rebuild with `make container-rebuild`. While fapolicyd enforces, neither it nor
+  `make container` (below) creates or replaces a container.
 - **Verify:** `make verify CHUNK=distrobox` (`distrobox-container`). With the vault still the empty stub the role defers container
   creation, the check is WARN and the command exits 1; that is expected, not a failed chunk. Populate the vault
   (`make setup-yubikeys`, `make ssh-keys`, then `make vault-init`), then `make container` and re-verify.
