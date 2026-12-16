@@ -1264,7 +1264,9 @@ class Ctx(object):
         fresh = False
         self.damaged = False
         try:
-            with open(path, 'rb') as handle:
+            with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK), 'rb') as handle:  # never wait on a FIFO put there
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    raise ValueError('not a plain file')
                 text = handle.read(4000000).decode('utf-8')
             state = json.loads(text)
             if not isinstance(state, dict) or not isinstance(state.get('tasks', {}), dict) \
@@ -1936,17 +1938,17 @@ def fetch_task(ctx, task, ts):
             st['fails'] = fails  # not a failure
             st['next_try'] = int(now() + 60 * RATE_WAIT_MIN)
             st['last'] = {'outcome': 'waiting', 'at': int(ts), 'run': None}
-            ctx.log_once('rate:' + task['id'], 'task %s waiting: GitHub rate limit, next try in %d min' % (task['id'], RATE_WAIT_MIN))
             ctx.save_state()
+            ctx.log_once('rate:' + task['id'], 'task %s waiting: GitHub rate limit, next try in %d min' % (task['id'], RATE_WAIT_MIN))
             return 'waiting', 'rate limited'
         # CronError (no module, a token file that is not private) and FetchError carry our own fixed text
         known = isinstance(exc, CronError) or type(exc).__name__ == 'FetchError'
         detail = one_line(str(exc), 200) if known else type(exc).__name__
         st['next_try'] = int(now() + 60 * backoff_minutes(FAIL_BACKOFF_MIN, st['fails']))  # from the failure, not the tick
         st['last'] = {'outcome': 'fetch-failed', 'at': int(ts), 'run': None}
+        ctx.save_state()
         ctx.log('task %s fetch failed (%d in a row), next try in %d min: %s'
                 % (task['id'], st['fails'], backoff_minutes(FAIL_BACKOFF_MIN, st['fails']), detail))
-        ctx.save_state()
         return 'fetch-failed', detail
     st['fails'] = 0
     st['next_try'] = 0
@@ -1967,13 +1969,13 @@ def fetch_task(ctx, task, ts):
     if not queue:
         drop_snapshot(snap_root)
         st['last'] = {'outcome': 'nothing-to-do', 'at': int(ts), 'run': None}
-        ctx.log_once('nothing:' + task['id'], 'task %s: nothing to do (%s)' % (task['id'], one_line(result.note or 'no new items', 120)))
         ctx.save_state()
+        ctx.log_once('nothing:' + task['id'], 'task %s: nothing to do (%s)' % (task['id'], one_line(result.note or 'no new items', 120)))
         return 'nothing-to-do', result.note or 'no new items'
     st['queue'] = queue
     st['items_day'] = [day, used + len(queue)]
-    ctx.log('task %s fetched %d item(s): %s' % (task['id'], len(queue), ' '.join(q['item'] for q in queue)))
     ctx.save_state()
+    ctx.log('task %s fetched %d item(s): %s' % (task['id'], len(queue), ' '.join(q['item'] for q in queue)))
     return 'fetched', ' '.join(q['item'] for q in queue)
 
 
