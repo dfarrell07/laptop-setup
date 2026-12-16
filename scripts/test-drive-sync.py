@@ -710,7 +710,7 @@ class RoleTests(unittest.TestCase):
             plist.write_text('<plist/>\n')  # from an earlier personal run
             (home / '.local/bin').mkdir(parents=True)
             (home / '.local/bin/drive-sync').write_text('#!/bin/sh\n')
-            # launchctl is absent here: bootout fails, which the role tolerates (not loaded)
+            # on a Mac the role's bootout runs for real against gui/none and user/none, which launchctl rejects; the role tolerates the failure
             result = self.run_role(home, profile='work', is_linux=False, is_macos=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('not allowed on work machines', result.stdout)
