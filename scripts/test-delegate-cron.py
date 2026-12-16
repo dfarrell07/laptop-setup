@@ -2461,6 +2461,27 @@ class TrustTests(Base):
             with self.assertRaises(dc.CronError):
                 self.trusted(bad, sign=True)
 
+    def test_signing_on_macos_prefers_a_package_managers_ssh_keygen(self):
+        dc = self.env.dc
+        system, packaged = self.env.tmp / 'system-keygen', self.env.tmp / 'packaged-keygen'
+        for path in (system, packaged):
+            path.write_text('#!/bin/sh\n')
+            os.chmod(path, 0o755)
+        with mock.patch.object(dc, 'SSH_KEYGEN_PATHS', (str(system),)), \
+                mock.patch.object(dc, 'SSH_KEYGEN_SIGN_EXTRA', (str(packaged),)), \
+                mock.patch.object(dc, 'TRUSTED_UIDS', (os.getuid(),)):
+            for platform, signer in (('darwin', packaged), ('linux', system)):
+                with mock.patch.object(dc.sys, 'platform', platform):
+                    self.assertEqual(dc.trusted_ssh_keygen(sign=True), str(signer))
+                    self.assertEqual(dc.trusted_ssh_keygen(), str(system))  # verifying never leaves the system copy
+            with mock.patch.object(dc.sys, 'platform', 'darwin'):
+                system.rename(self.env.tmp / 'gone')
+                with self.assertRaises(dc.CronError):
+                    dc.trusted_ssh_keygen()  # no fallback to the package manager's copy
+                (self.env.tmp / 'gone').rename(system)
+                packaged.unlink()
+                self.assertEqual(dc.trusted_ssh_keygen(sign=True), str(system))
+
     def test_the_real_system_paths_name_system_locations_only(self):
         dc = self.env.dc
         for path in dc.SSH_KEYGEN_PATHS:

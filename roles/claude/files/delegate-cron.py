@@ -864,7 +864,10 @@ def trusted_ssh_keygen(sign=False):
     """The absolute path of a system ssh-keygen (never one found through PATH, which the caller's environment decides):
     a regular executable owned by root, or for signing also by the user, that no group or other can write."""
     allowed = TRUSTED_UIDS + ((os.getuid(),) if sign else ())
-    for path in SSH_KEYGEN_PATHS + (SSH_KEYGEN_SIGN_EXTRA if sign else ()):
+    paths = SSH_KEYGEN_PATHS + (SSH_KEYGEN_SIGN_EXTRA if sign else ())
+    if sign and sys.platform == 'darwin':  # Apple's copy cannot use a security key: a package manager's goes first
+        paths = SSH_KEYGEN_SIGN_EXTRA + SSH_KEYGEN_PATHS
+    for path in paths:
         try:
             info = os.stat(path)
         except OSError:
