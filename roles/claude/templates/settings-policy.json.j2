@@ -69,6 +69,7 @@
     , "SessionStart": [{"hooks": [{"type": "command", "timeout": 10, "command": {{ ('/bin/sh -c ' ~ (('exec 2>/dev/null; ' ~ (ansible_facts['user_dir'] ~ '/.local/bin/agent-handoff') | quote ~ ' session-start || true') | quote) ~ ' agent-handoff') | to_json }}}
 {% if item == claude_default_config_dir %}
       , {"type": "command", "timeout": 10, "command": {{ ('/bin/sh -c ' ~ (('exec 2>/dev/null; ' ~ (ansible_facts['user_dir'] ~ '/.local/bin/delegate') | quote ~ ' nudge || true') | quote) ~ ' delegate-nudge') | to_json }}}
+      , {"type": "command", "timeout": 10, "command": {{ ('/bin/sh -c ' ~ (('exec 2>/dev/null; ' ~ (ansible_facts['user_dir'] ~ '/.local/bin/agent-review') | quote ~ ' nudge || true') | quote) ~ ' agent-review') | to_json }}}
 {% endif %}
     ]}]
     , "PreCompact": [{"hooks": [{"type": "command", "timeout": 10, "command": {{ ('/bin/sh -c ' ~ (('exec 2>/dev/null; ' ~ (ansible_facts['user_dir'] ~ '/.local/bin/agent-handoff') | quote ~ ' pre-compact || true') | quote) ~ ' agent-handoff') | to_json }}}]}]

@@ -6,6 +6,9 @@
   agent-review show ID [--json]        one item with its event history
   agent-review resolve ID --outcome done|declined|superseded --note TEXT
   agent-review digest                  plain text: counts by kind, the top three, the ranked list
+  agent-review answer ID --option N --key KEY [--note T]   the owner's answer, signed with a touch key
+  agent-review verify [ID ...]         check open items against live state (pinned pull requests, dependencies)
+  agent-review nudge                   one line of counts for a session's start; silent with nothing open
 
 Events live in the shared notes store (`agent-notes`, area `review`); the state of each item is folded from its events here.
 The CLI is the only intended writer of events (any agent running as the same user can still append, so the read side checks
@@ -15,13 +18,18 @@ printable text.
 Python 3.9 standard library only.
 """
 import argparse
+import base64
+import binascii
 import datetime
 import hashlib
 import json
 import os
 import re
+import signal
+import struct
 import subprocess
 import sys
+import tempfile
 import unicodedata
 
 AREA = 'review'
@@ -43,6 +51,13 @@ SECRET = re.compile(r'(-----BEGIN [A-Z ]*PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9
                     r'|\bsk-[A-Za-z0-9]{20,}|\bglpat-[A-Za-z0-9_-]{20,}|(?i:password|token|secret)\s*[:=]\s*\S{8,})')
 BLANKS = '\u2800\u3164\u1160\u115f'
 ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
+ANSWER_NS = 'agent-review'  # ssh-keygen -Y namespace and allowed-signers principal
+SIGNERS = '~/.config/laptop-setup/review-signers'  # written by the claude role from agent_swarm_allowed_signers
+SK_TYPE = 'sk-ssh-ed25519@openssh.com'
+SIGNER_LINE = re.compile(r'agent-review namespaces="agent-review" sk-ssh-ed25519@openssh\.com AAAA[A-Za-z0-9+/]+={0,3}( [ -~]{1,100})?')
+MAX_SIGNATURE = 4000
+NUDGE_SECONDS = 7  # the whole nudge, under the SessionStart hook's 10s
+PIN = re.compile(r'([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*)#([1-9][0-9]{0,6})(?:@([0-9a-f]{7,40}))?')
 DATE = re.compile(r'\d{4}-\d{2}-\d{2}')
 
 # field -> (maximum length, whether text may span lines)
@@ -145,6 +160,127 @@ def validate(item, today=None, reading=False):
     return out
 
 
+# ---- signed answers ------------------------------------------------------------------------------------------------------------
+
+
+def answer_message(ident, revision, fields, option, note, at):
+    """What the owner signs: the answer, the item as it is and its revision (the event that last changed it), so an answer
+    never carries over to changed content, not even to content changed and then changed back."""
+    body = json.dumps([ident, revision, fields, option, note, at], sort_keys=True, ensure_ascii=True, separators=(',', ':'))
+    return f'agent-review-answer-v1 sha256:{hashlib.sha256(body.encode()).hexdigest()}\n'.encode()
+
+
+def _ssh_strings(blob, count):
+    out = []
+    for _ in range(count):
+        if len(blob) < 4 or len(blob) < 4 + struct.unpack('>I', blob[:4])[0]:
+            raise ValueError('truncated')
+        size = struct.unpack('>I', blob[:4])[0]
+        out.append(blob[4:4 + size])
+        blob = blob[4 + size:]
+    return out, blob
+
+
+def touch_refusal(armored):
+    """None when the signature is a security key's with the user-presence flag set, else why not. `ssh-keygen -Y verify`
+    accepts one made without a touch whatever the allowed signers say (agent-swarm reads the flag the same way)."""
+    try:
+        text = armored.strip().splitlines()
+        if not text or text[0] != '-----BEGIN SSH SIGNATURE-----' or text[-1] != '-----END SSH SIGNATURE-----':
+            return 'not an SSH signature'
+        blob = base64.b64decode(''.join(text[1:-1]), validate=True)
+        if blob[:10] != b'SSHSIG\x00\x00\x00\x01':
+            return 'not an SSHSIG version 1 signature'
+        (public, namespace, _reserved, _hash, signature), rest = _ssh_strings(blob[10:], 5)
+        (key_type,), _ = _ssh_strings(public, 1)
+        (sig_type, _), tail = _ssh_strings(signature, 2)
+    except (ValueError, binascii.Error, struct.error):
+        return 'unreadable signature'
+    if rest or namespace != ANSWER_NS.encode() or key_type != SK_TYPE.encode() or sig_type != key_type:
+        return 'not a touch key signature for agent-review'
+    if len(tail) != 5 or not tail[0] & 1:
+        return 'the key reported no touch'
+    return None
+
+
+class Signers:
+    """The pinned touch keys. A line of any other form (a software key, an option) drops them all."""
+
+    def __init__(self, path=None):
+        self.path = os.path.expanduser(path or SIGNERS)
+
+    def lines(self):
+        try:
+            with open(self.path, encoding='utf-8') as handle:
+                text = handle.read(65536)
+        except (OSError, UnicodeError):
+            return []
+        lines = [line.strip() for line in text.split('\n') if line.strip() and not line.lstrip().startswith('#')]
+        return lines if all(SIGNER_LINE.fullmatch(line) for line in lines) else []
+
+    def refusal(self, message, signature):
+        """None when SIGNATURE is a pinned touch key's, made with a touch, over MESSAGE; else why not. A signature of
+        the wrong form starts no process."""
+        lines = self.lines()
+        if not lines:
+            return f'no touch key is pinned in {self.path}'
+        if not isinstance(signature, str) or len(signature) > MAX_SIGNATURE or not signature.isascii():
+            return 'no signature'
+        why = touch_refusal(signature)
+        if why:
+            return why
+        with tempfile.TemporaryDirectory(prefix='agent-review-') as tmp:
+            signers, signed = os.path.join(tmp, 'allowed_signers'), os.path.join(tmp, 'answer.sig')
+            for path, body in ((signers, '\n'.join(lines) + '\n'), (signed, signature)):
+                with open(path, 'w', encoding='utf-8') as handle:
+                    handle.write(body)
+            try:
+                done = subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', signers, '-I', ANSWER_NS, '-n', ANSWER_NS, '-s', signed],
+                                      input=message, capture_output=True, timeout=30)
+            except (OSError, subprocess.SubprocessError):
+                return 'ssh-keygen could not run'
+        if done.returncode:
+            return 'the signature does not match this answer by a pinned key'
+        return None
+
+
+def ssh_sign(key, message):
+    """The armored signature; ssh-keygen's touch and PIN prompts stay on the terminal."""
+    try:
+        done = subprocess.run(['ssh-keygen', '-Y', 'sign', '-f', key, '-n', ANSWER_NS], input=message, stdout=subprocess.PIPE,
+                              timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ReviewError(f'ssh-keygen could not sign: {type(exc).__name__}') from None
+    if done.returncode:
+        raise ReviewError(f'ssh-keygen -Y sign exited {done.returncode}, nothing was written')
+    return done.stdout.decode('ascii', 'replace')
+
+
+def signed_answer(ident, revision, fields, payload, signers):
+    """The answer an `answer` payload proves for these fields at this revision, else None."""
+    option, note, at = payload.get('option'), payload.get('note', ''), payload.get('at')
+    if type(option) is not int or not 1 <= option <= len(fields['options']) or type(at) is not int or not isinstance(note, str):
+        return None
+    if signers.refusal(answer_message(ident, revision, fields, option, note, at), payload.get('signature')):
+        return None
+    return {'option': option, 'what': fields['options'][option - 1]['what'], 'note': clean(note, 300)}
+
+
+def declines(what):
+    return what.lower().startswith(('do nothing', 'nothing'))
+
+
+def take_answer(state, event, signers):
+    """Close the item with this `answer` event if its signature holds for the item as it is now."""
+    answer = signed_answer(state['id'], state['revision'], state['fields'], event['payload'], signers)
+    if answer:
+        state['answer'], state['signature'] = answer, event['payload']['signature']
+        state['closed'] = {'event': 'answer', 'outcome': 'declined' if declines(answer['what']) else 'answered',
+                           'note': clean(f"option {answer['option']}: {answer['what']}"
+                                         + (f" ({answer['note']})" if answer['note'] else ''), 300),
+                           'ts': stamp(event.get('ts')), 'by': clean(event.get('author'), 40)}
+
+
 def norm_title(title):
     return re.sub(r'[\W_]+', ' ', title.casefold()).strip() if isinstance(title, str) else ''
 
@@ -176,12 +312,13 @@ class MemoryStore:
 class NotesStore:
     """The shared notes store, through the `agent-notes` command (exit 0 written or spooled, 3 refused, 4 not configured or spool full, 2 usage)."""
 
-    def __init__(self, command=None):
+    def __init__(self, command=None, timeout=180):
         self.command = command or os.environ.get('AGENT_NOTES') or 'agent-notes'
+        self.timeout = timeout
 
     def run(self, args, data=None):
         try:
-            return subprocess.run([self.command] + args, input=data, capture_output=True, text=True, timeout=180)
+            return subprocess.run([self.command] + args, input=data, capture_output=True, text=True, timeout=self.timeout)
         except (OSError, subprocess.SubprocessError) as exc:
             raise ReviewError(f'agent-notes could not run: {type(exc).__name__}') from None
 
@@ -259,39 +396,52 @@ def read_fields(ident, payload):
     return fields if fields['id'] == ident else None
 
 
-def fold(events):
-    """State per item id from its events: open (item/update), the last verify, closed (resolve/drop). Unsupported or
-    malformed events are skipped; `answer` and `intent` are kept in the history but never act (signed answers: slice 3).
-    Events are ordered by time, author and counter. The `kind` an item was created with stays; a `resolve` or `drop` never
-    closes a kind the owner closes (OWNER_CLOSED) until slice 3 gives it a checked source."""
-    items = {}
+def fold(events, signers=None):
+    """State per item id from its events: open (item/update), the last verify of what it says now (a `verify` names the
+    revision it checked), closed (resolve/drop/answer). Unsupported or
+    malformed events are skipped. An `answer` closes an item only when SIGNERS accepts its signature over the item as it is
+    then, or as it ends up (another machine's clock may date the change it answers after it); `intent` is kept in the
+    history and never acts. Events are ordered by time, author and counter. The `kind` an item was created with stays; a
+    `resolve` or `drop` never closes a kind the owner closes (OWNER_CLOSED)."""
+    items, early = {}, []
     for event in sorted((e for e in events if isinstance(e, dict)), key=lambda e: (num(e.get('ts')), str(e.get('author', '')),
                                                                                     num(e.get('counter')), str(e.get('event_id', '')))):
         kind, ident, payload = event.get('event'), event.get('id'), event.get('payload')
         if kind not in EVENTS or not isinstance(ident, str) or not isinstance(payload, dict):
             continue
         state = items.get(ident)
+        if state is None and kind == 'answer' and signers:
+            early.append((ident, None, event))  # dated before its item by another clock
         if kind == 'item':
             fields = read_fields(ident, payload)
             if state is None and fields is not None:
                 items[ident] = {'id': ident, 'fields': fields, 'created': stamp(event.get('ts')), 'author': clean(event.get('author'), 40),
-                                'verify': None, 'closed': None, 'history': [brief(event)]}
+                                'revision': str(event.get('event_id', '')), 'verify': None, 'answer': None, 'closed': None,
+                                'history': [brief(event)]}
             continue
         if state is None:
             continue
         state['history'].append(brief(event))
         if kind == 'update' and not state['closed']:
             fields = read_fields(ident, payload)
-            if fields is not None and fields['kind'] == state['fields']['kind']:
-                state['fields'] = fields
-        elif kind == 'verify' and payload.get('status') in VERIFY_STATUS:
+            if fields is not None and fields['kind'] == state['fields']['kind'] and fields != state['fields']:
+                state['fields'], state['revision'], state['verify'] = fields, str(event.get('event_id', '')), None
+        elif kind == 'verify' and payload.get('status') in VERIFY_STATUS and payload.get('revision') == state['revision']:
             state['verify'] = {'status': payload['status'], 'ts': stamp(event.get('ts')), 'note': clean(payload.get('note'), 300),
                                'evidence': clean(payload.get('evidence'), 300)}
+        elif kind == 'answer' and not state['closed'] and signers:
+            take_answer(state, event, signers)
+            if not state['closed']:
+                early.append((ident, state['revision'], event))
         elif kind in ('resolve', 'drop') and not state['closed'] and state['fields']['kind'] not in OWNER_CLOSED:
             outcome = payload.get('outcome', 'done' if kind == 'resolve' else 'superseded')
             if outcome in OUTCOMES:
                 state['closed'] = {'event': kind, 'outcome': outcome, 'note': clean(payload.get('note'), 300),
                                    'ts': stamp(event.get('ts')), 'by': clean(event.get('author'), 40)}
+    for ident, tried, event in early:
+        state = items.get(ident)
+        if state and not state['closed'] and state['revision'] != tried:
+            take_answer(state, event, signers)
     return items
 
 
@@ -382,12 +532,79 @@ def show(state, now):
                      f"risk: {clean(option.get('risk'), 200)})")
     lines += ['', f"Recommendation: {clean(fields.get('recommendation'), 300)}", f"Evidence: {clean(fields.get('ready_evidence'), 400)}",
               f"Recheck by: {clean(fields.get('recheck_by'), 12)}"]
+    if state['answer']:
+        lines.append("Answered with the owner's touch key (signature verified here):")
     if state['closed']:
         lines.append(f"Closed ({clean(state['closed']['outcome'], 20)}): {clean(state['closed']['note'], 300)}")
     lines.append('\nHistory:')
     for event in state['history']:
         lines.append(f"  {clean(iso(event.get('ts')), 32)} {clean(event.get('event'), 12)} by {clean(event.get('author'), 40)}")
     return '\n'.join(lines)
+
+
+def nudge(items, now=None):
+    """One line for a session's start: counts only, so no item text (any agent can write it) reaches every context."""
+    counts = {}
+    for state, _ in rank(items, now):
+        counts[state['fields']['kind']] = counts.get(state['fields']['kind'], 0) + 1
+    if not counts:
+        return ''
+    listed = ', '.join(f'{n} {kind}' for kind, n in sorted(counts.items()))
+    return f'agent-review: {sum(counts.values())} open for the owner ({listed}); `agent-review digest` lists them.'
+
+
+# ---- verifier ------------------------------------------------------------------------------------------------------------------
+
+
+class Deadline(BaseException):
+    """The nudge's time is up; not an Exception, so nothing on the way swallows it."""
+
+
+def _expire(*_):
+    raise Deadline
+
+
+def bounded_nudge(store, signers, now):
+    """The nudge's line, or '' when it cannot be had within NUDGE_SECONDS or at all."""
+    previous = signal.signal(signal.SIGALRM, _expire)
+    signal.setitimer(signal.ITIMER_REAL, NUDGE_SECONDS)
+    try:
+        return nudge(fold((store or NotesStore(timeout=NUDGE_SECONDS)).read(), signers), now)
+    except (Exception, Deadline):  # noqa: BLE001
+        return ''
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def pr_state(repo, number):
+    """(state, head sha) of a pull request, or None when gh cannot say."""
+    try:
+        done = subprocess.run(['gh', 'pr', 'view', number, '--repo', repo, '--json', 'state,headRefOid'], capture_output=True,
+                              text=True, timeout=60)
+        said = json.loads(done.stdout) if not done.returncode else None
+        return (str(said['state']), str(said['headRefOid']))
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return None
+
+
+def check_item(state, open_ids, pr=pr_state):
+    """(status, note) from live state, or None when nothing in the item can be checked. Only structured fields are used:
+    item text is never run."""
+    fields = state['fields']
+    waiting = [d for d in fields.get('depends_on', []) if d in open_ids]
+    if waiting:
+        return 'not-ready', clean('waiting on ' + ', '.join(waiting), 300)
+    match = PIN.fullmatch(fields.get('pinned_to', ''))
+    found = pr(match[1], match[2]) if match else None
+    if not found:
+        return None
+    name, (status, head) = f'{match[1]}#{match[2]}', found
+    if status != 'OPEN':
+        return 'stale', clean(f'{name} is {status.lower()}', 300)
+    if match[3] and not head.startswith(match[3]):
+        return 'stale', clean(f'{name} has a new head, {head[:12]}', 300)
+    return 'ok', f"{name} is open{' at the pinned head' if match[3] else ''}"
 
 
 # ---- commands ------------------------------------------------------------------------------------------------------------------
@@ -404,13 +621,74 @@ def same_title(items, item, own_id):
     return None
 
 
-def cmd_add(store, raw):
+def cmd_answer(store, ident, option, note, key, signers, now, sign=ssh_sign):
+    state = fold(store.read(), signers).get(ident)
+    if not state:
+        raise ReviewError(f'no item {ident}')
+    if state['closed']:
+        raise ReviewError(f'{ident} is already closed')
+    options = state['fields']['options']
+    if not 1 <= option <= len(options):
+        raise ReviewError(f'--option: 1 to {len(options)}')
+    if not signers.lines():
+        raise ReviewError(f'no touch key is pinned in {signers.path}: set agent_swarm_allowed_signers and apply chunk agents')
+    note = text_ok(note, 300, False, 'note') if note else ''
+    at = int(now.timestamp())
+    fields, revision = state['fields'], state['revision']
+    # everything that is signed, as ASCII: what the summary above leaves out must not differ unseen
+    print(show(state, now) + '\n\nEvery field you are signing:\n' + json.dumps(fields, indent=1, sort_keys=True)
+          + f"\n\nRevision: {clean(revision, 64)}, time {at}"
+          + f"\nTarget: {clean(fields.get('pinned_to'), 200) or 'none pinned'}"
+          + f"\nAction: {clean(fields.get('action'), 1500, True) or 'none given'}"
+          + f"\nSigning option {option}: {clean(options[option - 1]['what'], 200)}"
+          + (f"\nNote: {clean(note, 300)}" if note else '') + '\nTouch the key.', file=sys.stderr)
+    message = answer_message(ident, revision, fields, option, note, at)
+    signature = sign(key, message)
+    why = signers.refusal(message, signature)
+    if why:
+        raise ReviewError(f'the signature is not accepted, nothing was written: {why}')
+    store.append(ident, 'answer', {'option': option, 'note': note, 'at': at, 'signature': signature})
+    events = store.read()
+    after = fold(events, signers).get(ident)
+    if after and after.get('signature') == signature:  # this answer closed it, not another one
+        return f'answered {ident} with option {option}'
+    if any(e.get('event') == 'answer' and e.get('id') == ident and (e.get('payload') or {}).get('signature') == signature
+           for e in events if isinstance(e, dict) and isinstance(e.get('payload'), dict)):
+        raise ReviewError(f'{ident} changed while you were signing, so the answer does not count: read it and answer again')
+    return f'wrote the answer to {ident}, but the store does not show it yet: check with `agent-review show {ident}`'
+
+
+def cmd_verify(store, idents, signers, now, pr=pr_state):
+    """Write a `verify` event per checkable open item, when what it says is new or a day old."""
+    items = fold(store.read(), signers)
+    unknown = [i for i in idents if i not in items or items[i]['closed']]
+    if unknown:
+        raise ReviewError('no open item ' + ', '.join(clean(i, 64) for i in unknown))
+    open_ids = {s['id'] for s in open_items(items)}
+    lines = []
+    for state, _ in rank(items, now):
+        if idents and state['id'] not in idents:
+            continue
+        result = check_item(state, open_ids, pr)
+        if not result:
+            lines.append(f"{state['id']}: nothing to check")
+            continue
+        status, note = result
+        last = state['verify']
+        when = parse_ts(last['ts']) if last else None
+        if not when or (last['status'], last['note']) != (status, note) or (now - when).days >= 1:
+            store.append(state['id'], 'verify', {'status': status, 'note': note, 'revision': state['revision']})
+        lines.append(f"{state['id']}: {status} ({note})")
+    return '\n'.join(lines) or 'Nothing waits for review.'
+
+
+def cmd_add(store, raw, signers=None):
     try:
         payload = json.loads(raw)
     except ValueError:
         raise ReviewError('add: input is not JSON') from None
     item = validate(payload)
-    items = fold(store.read())
+    items = fold(store.read(), signers)
     existing = items.get(item['id'])
     if existing and not existing['closed']:
         if item['kind'] != existing['fields']['kind']:
@@ -440,8 +718,8 @@ def cmd_add(store, raw):
     return f"added {item['id']}", warnings
 
 
-def cmd_resolve(store, ident, outcome, note):
-    items = fold(store.read())
+def cmd_resolve(store, ident, outcome, note, signers=None):
+    items = fold(store.read(), signers)
     state = items.get(ident)
     if not state:
         raise ReviewError(f'no item {ident}')
@@ -453,7 +731,7 @@ def cmd_resolve(store, ident, outcome, note):
     return f'resolved {ident} ({outcome})'
 
 
-def main(argv=None, store=None, stdin=None):
+def main(argv=None, store=None, stdin=None, signers=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     sub = parser.add_subparsers(dest='command', required=True)
     add = sub.add_parser('add')
@@ -469,29 +747,46 @@ def main(argv=None, store=None, stdin=None):
     res.add_argument('--outcome', choices=OUTCOMES, required=True)
     res.add_argument('--note', required=True)
     sub.add_parser('digest')
+    answer = sub.add_parser('answer')
+    answer.add_argument('id')
+    answer.add_argument('--option', type=int, required=True)
+    answer.add_argument('--key', required=True, help='the touch key file, such as ~/.ssh/id_ed25519_sk')
+    answer.add_argument('--note', default='')
+    sub.add_parser('verify').add_argument('id', nargs='*')
+    sub.add_parser('nudge')
     args = parser.parse_args(argv)
-    store = store or NotesStore()
+    signers = signers or Signers()
     now = datetime.datetime.now(datetime.timezone.utc)
+    if args.command == 'nudge':  # a session's start: short, and never an error
+        text = bounded_nudge(store, signers, now)
+        if text:
+            print(text)
+        return 0
+    store = store or NotesStore()
     try:
         if args.command == 'add':
             try:
                 raw = open(args.file).read() if args.file else (stdin or sys.stdin).read()
             except (OSError, UnicodeError) as exc:
                 raise ReviewError(f'add: cannot read the input: {type(exc).__name__}') from None
-            message, warnings = cmd_add(store, raw)
+            message, warnings = cmd_add(store, raw, signers)
             print(message)
             for warning in warnings:
                 print(f'agent-review: {warning}', file=sys.stderr)
         elif args.command == 'resolve':
-            print(cmd_resolve(store, args.id, args.outcome, args.note))
+            print(cmd_resolve(store, args.id, args.outcome, args.note, signers))
+        elif args.command == 'answer':
+            print(cmd_answer(store, args.id, args.option, args.note, os.path.expanduser(args.key), signers, now))
+        elif args.command == 'verify':
+            print(cmd_verify(store, args.id, signers, now))
         elif args.command == 'digest':
-            print(digest(fold(store.read()), now))
+            print(digest(fold(store.read(), signers), now))
         elif args.command == 'list':
-            items = fold(store.read())
+            items = fold(store.read(), signers)
             if args.json:
                 states = [s for s, _ in rank(items, now)] + ([s for s in items.values() if s['closed']] if args.all else [])
-                print(json.dumps([{'id': s['id'], 'fields': s['fields'], 'trust': trust(s, now), 'closed': s['closed']} for s in states],
-                                 indent=1, allow_nan=False))
+                print(json.dumps([{'id': s['id'], 'fields': s['fields'], 'trust': trust(s, now), 'answer': s['answer'],
+                                   'closed': s['closed']} for s in states], indent=1, allow_nan=False))
             else:
                 ranked = rank(items, now)
                 print('\n'.join(line(s, w, now) for s, w in ranked) or 'Nothing waits for review.')
@@ -500,7 +795,7 @@ def main(argv=None, store=None, stdin=None):
                         if state['closed']:
                             print(f"closed: {clean(state['id'], 64)} ({clean(state['closed']['outcome'], 20)})")
         elif args.command == 'show':
-            state = fold(store.read()).get(args.id)
+            state = fold(store.read(), signers).get(args.id)
             if not state:
                 raise ReviewError(f'no item {args.id}')
             print(json.dumps(state, indent=1, allow_nan=False) if args.json else show(state, now))

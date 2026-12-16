@@ -423,6 +423,42 @@
     dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-review"
     mode: "0755"
 
+# Only these touch keys can sign an owner answer (docs/agent-review.md); with none pinned, answers are not accepted
+- name: Pin agent-review's answer keys
+  when: agent_swarm_allowed_signers | length > 0
+  block:
+    - name: Require touch-key lines for agent-review
+      ansible.builtin.assert:
+        that:
+          - agent_swarm_allowed_signers is sequence and agent_swarm_allowed_signers is not string
+          - agent_swarm_allowed_signers | reject('match', _review_signer_re) | list | length == 0
+        fail_msg: agent_swarm_allowed_signers must be a list of sk-ssh-ed25519@openssh.com public key lines
+        quiet: true
+      vars:
+        _review_signer_re: '^sk-ssh-ed25519@openssh\.com AAAA[A-Za-z0-9+/]+={0,3}( [ -~]{1,100})?\Z'
+
+    - name: Ensure the folder for agent-review's signers
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup"
+        state: directory
+        mode: "0700"
+
+    - name: Write agent-review's allowed signers
+      ansible.builtin.copy:
+        content: |
+          # {{ ansible_managed }}: agent_swarm_allowed_signers
+          {% for key in agent_swarm_allowed_signers %}
+          agent-review namespaces="agent-review" {{ key }}
+          {% endfor %}
+        dest: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/review-signers"
+        mode: "0600"
+
+- name: Remove agent-review's signers when no key is pinned
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/review-signers"
+    state: absent
+  when: agent_swarm_allowed_signers | length == 0
+
 # The owner's per-machine list of steps only he can do, writable by agents on every account (docs/todo-here.md)
 - name: Deploy todo-here and its spool
   ansible.builtin.include_tasks: todo_here.yml
