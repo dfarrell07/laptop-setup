@@ -622,7 +622,6 @@ SYNC_TRIES = 5
 GIT_SECONDS = 90
 AUTH_BACKOFF = 3600
 DIFF_CAP = 16 << 20
-MONTH = re.compile(r'\d{4}-(0[1-9]|1[0-2])')
 QUICK_DEBOUNCE = 30
 LOG_CAP = 256 * 1024
 AUTH_ERRORS = re.compile(r'permission denied|authentication failed|could not read (username|password)|host key verification failed'
@@ -746,7 +745,7 @@ def move_spool(p, store, mid):
             areas.add(area)
     if moved:
         git(p, mid, 'add', '--', *moved)
-        code, _, _ = git(p, mid, 'diff', '--cached', '--quiet', ok=(0, 1))
+        code, _, _ = git(p, mid, 'diff', '--cached', '--quiet', '--', *moved, ok=(0, 1))
         if code == 1:
             git(p, mid, 'commit', '-q', '-s', '-m', 'note: ' + ', '.join(sorted(areas)))
         for f in sources:       # only now: until the commit exists the spool copy is the only safe one
@@ -775,26 +774,27 @@ def upstream_ok(p, store, mid, sha):
     for need in ('repo_id', 'age_recipient'):
         if theirs.get(need) != store[need]:
             raise SyncRefused(f'the remote store.yml {need} differs from the one this machine pins')
-    code, base, _ = git(p, mid, 'merge-base', 'HEAD', sha, ok=(0, 1))
-    if code != 0:
+    code, bases, _ = git(p, mid, 'merge-base', '--all', 'HEAD', sha, ok=(0, 1))
+    if code != 0 or not bases.split():
         raise SyncRefused('the remote history shares nothing with this checkout')
-    _, diff, _ = git(p, mid, 'diff', '--raw', '--no-abbrev', '-z', '--no-renames', base.decode().strip(), sha, limit=DIFF_CAP + 1)
-    if len(diff) > DIFF_CAP:
-        raise SyncRefused('the remote adds too many files at once')
-    parts = diff.decode('utf-8', errors='replace').split('\0')
-    if parts and parts[-1] == '':
-        parts.pop()
-    if len(parts) % 2:
-        raise SyncRefused('the remote diff could not be read')
-    for meta, path in zip(parts[0::2], parts[1::2]):
-        fields = meta.lstrip(':').split()
-        where = path.split('/')
-        name = NAME.fullmatch(where[-1])
-        if not (len(fields) == 5 and fields[4] == 'A' and fields[0] == '000000' and fields[1] == '100644' and len(where) == 3
-                and where[0] in store['areas'] and MONTH.fullmatch(where[1]) and name):
-            if path.endswith('.note') and len(fields) == 5 and fields[4] != 'A':
-                raise SyncRefused(f'the remote changed or removed an existing note ({tidy(path, 80)})')
-            raise SyncRefused(f'the remote changed something other than a new note ({tidy(path, 80)})')
+    for base in bases.decode().split():     # more than one after criss-cross merges: every one must pass
+        _, diff, _ = git(p, mid, 'diff', '--raw', '--no-abbrev', '-z', '--no-renames', base, sha, limit=DIFF_CAP + 1)
+        if len(diff) > DIFF_CAP:
+            raise SyncRefused('the remote adds too many files at once')
+        parts = diff.decode('utf-8', errors='replace').split('\0')
+        if parts and parts[-1] == '':
+            parts.pop()
+        if len(parts) % 2:
+            raise SyncRefused('the remote diff could not be read')
+        for meta, path in zip(parts[0::2], parts[1::2]):
+            fields = meta.lstrip(':').split()
+            where = path.split('/')
+            name = NAME.fullmatch(where[-1])
+            if not (len(fields) == 5 and fields[4] == 'A' and fields[0] == '000000' and fields[1] == '100644' and len(where) == 3
+                    and where[0] in store['areas'] and MONTH.fullmatch(where[1]) and name):
+                if path.endswith('.note') and len(fields) == 5 and fields[4] != 'A':
+                    raise SyncRefused(f'the remote changed or removed an existing note ({tidy(path, 80)})')
+                raise SyncRefused(f'the remote changed something other than a new note ({tidy(path, 80)})')
 
 
 def pull_and_push(p, store, mid, tries):
