@@ -561,8 +561,6 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   claude_lapse_burner_enabled: true (roles/claude/defaults) — macOS personal profile: run the delegate lapse burner LaunchAgent
 #   claude_lapse_burner_workers: 1    (roles/claude/defaults) — macOS: parallel runs of the delegate lapse burner on the shared
 #     Claude account, 1 to 3; one chains runs back to back, more need delegate 0.38.5 (docs/agent-config.md)
-#   agent_start_swarm_slots: 0        (roles/claude/defaults) — most sessions started with --via swarm at once, a full pool exits 4
-#     naming it; 0 = no limit of their own (docs/agent-start.md)
 #   agentd_home: ~/.claude-manager  (roles/claude/defaults) — the machine manager's account home (claude/agentd pair
 #     in agent_getty_pairs; sign in once with /login; docs/agentd.md)
 #   agentd_dir: ~/.local/share/agentd  (roles/claude/defaults) — the manager's folder (CLAUDE.md, permissions)

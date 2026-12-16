@@ -187,7 +187,7 @@ class SwarmBase(unittest.TestCase):
         self.posture.chmod(0o600)
         self.signers = self.tmp / 'allowed_signers'
         self.signers.write_text(f'agent-swarm namespaces="agent-swarm" sk-ssh-ed25519@openssh.com {SK_KEY} owner\n')
-        self.settings = {'spec_dir': str(self.spec), 'roots': [str(self.root)], 'machine': 'm1', 'swarm_slots': 2,
+        self.settings = {'spec_dir': str(self.spec), 'roots': [str(self.root)], 'machine': 'm1',
                          'allowed_signers': str(self.signers), 'agent_start': str(self.stub),
                          'state_dir': str(self.home / '.local/state/agent-swarm'),
                          'agent_start_state': str(self.home / '.local/state/agent-start'), 'home': str(self.home),
@@ -1029,15 +1029,23 @@ class Host(SwarmBase):
         self.assertEqual(self.host(), ([], []))
         self.assertNotIn('--settings', self.argv_file.read_text())
 
+    def test_forty_one_sessions_on_one_machine_validate(self):
+        self.agent()['schedules'] += [{'id': 's%d' % n, 'cron': '@daily', 'prompts': ['prompts/b.md']} for n in range(40)]
+        self.write_spec()
+        self.assertEqual(self.host(), ([], []))
+
+    def test_a_leftover_swarm_slots_key_in_old_settings_is_ignored(self):
+        self.settings['swarm_slots'] = 1
+        self.agent()['schedules'] += [{'id': 's%d' % n, 'cron': '@daily', 'prompts': ['prompts/b.md']} for n in range(3)]
+        self.write_spec()
+        self.assertEqual(self.host(), ([], []))
+        self.config.write_text(json.dumps(self.settings))
+        code, _, err = self.cli('status')
+        self.assertEqual(code, 0, err)
+
     HOST_CASES = [
         ('machine missing', lambda t: t.settings.update(machine='m9'), 'this machine (m9, agent_swarm_machine) is not',
          "report.error('machines', 'this machine (%s, agent_swarm_machine) is not in the spec' % machine)"),
-        ('no slots', lambda t: t.settings.update(swarm_slots=0), 'agent_start_swarm_slots is 0',
-         "'agent_start_swarm_slots is 0"),
-        ('too few slots', lambda t: (t.settings.update(swarm_slots=1),
-                                     t.agent()['schedules'].append({'id': 'b', 'cron': '@daily', 'prompts': ['prompts/b.md']}),
-                                     t.write_spec()),
-         'up to 2 sessions can run at once', "'up to %d sessions can run at once"),
         ('dir missing', lambda t: shutil.rmtree(t.root / 'proj'), 'does not exist', "report.error(where, 'dir %s does not exist' % d)"),
         ('dir is a file', lambda t: (shutil.rmtree(t.root / 'proj'), (t.root / 'proj').write_text('x')), 'is not a folder',
          "report.error(where, 'dir %s is not a folder' % d)"),
@@ -1406,10 +1414,10 @@ class Snapshot(Signatures):
         self.apply()
         first = (self.applied() / 'current').read_text()
         self.resign(2)
-        self.settings['swarm_slots'] = 0
+        self.settings['machine'] = 'm9'
         self.save_settings()
         _, err = self.apply(expect=1)
-        self.assertIn('agent_start_swarm_slots is 0', err)
+        self.assertIn('this machine (m9, agent_swarm_machine) is not', err)
         self.assertEqual((self.applied() / 'current').read_text(), first)
         self.assertEqual([p.name for p in self.applied().iterdir() if p.name.startswith('.')], [])
         self.assertEqual(self.floor().read_text().split()[0], '1')
@@ -2031,8 +2039,7 @@ class Snapshot(Signatures):
 
     def test_settings_are_checked(self):
         for change, expected in [({'roots': []}, 'roots must be'), ({'roots': ['/']}, 'roots must be'),
-                                 ({'spec_dir': 'rel'}, 'must be an absolute path'), ({'swarm_slots': '2'}, 'swarm_slots'),
-                                 ({'swarm_slots': True}, 'swarm_slots'), ({'swarm_slots': -1}, 'must not be negative'),
+                                 ({'spec_dir': 'rel'}, 'must be an absolute path'),
                                  ({'posture_draft_only': None}, 'posture_draft_only is missing'),
                                  ({'posture_draft_only': 'rel.json'}, 'posture_draft_only must be an absolute path')]:
             with self.subTest(change=change):
@@ -2263,7 +2270,7 @@ class Ensure(Snapshot):
         self.assertEqual((data['result'], data['spec'], data['started']), ('no-snapshot', 0, 0))
         self.assertEqual(self.calls(), [])
 
-    def test_a_refused_start_is_failed_and_the_pool_full_stops_the_rest(self):
+    def test_a_refused_start_is_failed(self):
         _, data, _ = self.ensure(env={'AF_RUN_RC': '3'}, expect=1)
         self.assertEqual((data['result'], data['started'], data['missing']), ('failed', 0, 1))
         self.assertIn('refused (exit 3)', data['agents'][0]['why'])
@@ -2447,11 +2454,14 @@ class Ensure(Snapshot):
         b = SWARM.session_prefix('claude/personal', '/x/f__') + 'y-z'
         self.assertEqual(a, b)
 
-    def test_a_full_pool_or_a_held_run_lock_is_not_a_failed_attempt(self):
-        for rc in ('4', '5'):
-            _, data, _ = self.ensure(env={'AF_RUN_RC': rc}, expect=1)
-            self.assertEqual(data['result'], 'failed')
-            self.assertEqual(self.read_book()['starts']['chief'], [])
+    def test_a_held_run_lock_is_not_a_failed_attempt(self):
+        _, data, _ = self.ensure(env={'AF_RUN_RC': '5'}, expect=1)
+        self.assertEqual(data['result'], 'failed')
+        self.assertEqual(self.read_book()['starts']['chief'], [])
+        # exit 4 was a full swarm pool: an agent-start deployed before the cap went still returns it, and that is no attempt either
+        _, data, _ = self.ensure(env={'AF_RUN_RC': '4'}, expect=1)
+        self.assertEqual(data['result'], 'failed')
+        self.assertEqual(self.read_book()['starts']['chief'], [])
 
     def test_a_damaged_book_starts_nothing_and_is_not_overwritten(self):
         for text in ('{"starts": 5, "dead": {}}', 'not json', '[]', '{"starts": {}, "dead": {"chief": 1e999}}',
@@ -2500,20 +2510,16 @@ class Ensure(Snapshot):
                          ['--no-worktree', '--model', 'opus', '--settings', '/p.json'])
         self.assertEqual(SWARM.session_flags({'worktree': True, 'model': None, 'posture': 'normal'}, {}), [])
 
-    def test_two_standing_agents_when_the_pool_is_full_start_none_of_the_second(self):
-        second = dict(CHIEF, name='second', title='Second Chief')
-        self.data['machines']['m1']['agents'].append(second)
-        self.settings['swarm_slots'] = 3
-        self.save_settings()
+    def test_many_standing_agents_all_start_there_is_no_slot_count(self):
+        for n in range(1, 6):
+            self.data['machines']['m1']['agents'].append(dict(CHIEF, name='chief%d' % n, title='Chief %d' % n))
         self.data['serial'] = 2
         self.write_spec()
         self.sign()
         self.apply()
         self.log.write_text('')
-        _, data, _ = self.ensure(env={'AF_RUN_RC': '4'}, expect=1)
-        self.assertEqual(len(self.calls()), 1)
-        self.assertEqual([a['state'] for a in data['agents']], ['missing', 'missing'])
-        self.assertIn('pool is full', data['agents'][1]['why'])
+        _, data, _ = self.ensure(expect=0)
+        self.assertEqual((data['result'], data['started'], len(self.calls())), ('ok', 6, 6))
 
     def test_standing_agent_rules_in_the_spec(self):
         def errors(change):
@@ -2554,11 +2560,10 @@ class Ensure(Snapshot):
         self.assertIn('another agent-swarm ensure is running', out)
         self.assertEqual(self.calls(), [])
 
-    def test_a_standing_agent_counts_against_the_slots_and_scheduled_ones_are_not_ensured(self):
-        self.settings['swarm_slots'] = 1
-        self.save_settings()
+    def test_a_spec_that_does_not_fit_this_machine_is_not_ensured(self):
+        shutil.rmtree(self.root / 'other')
         errors, _ = self.check(SWARM, SWARM.HOST)
-        self.assertTrue(any('up to 2 sessions can run at once' in e for e in errors), errors)
+        self.assertTrue(any('does not exist' in e for e in errors), errors)
         # the spec no longer fits this machine: ensure fails closed and starts nothing
         _, data, _ = self.ensure(expect=1)
         self.assertEqual((data['result'], data['spec']), ('unverified', 1))  # rev is scheduled, chief standing
@@ -2567,8 +2572,6 @@ class Ensure(Snapshot):
     def test_a_named_ensure_starts_that_agent_only_and_leaves_the_board_file_alone(self):
         second = dict(CHIEF, name='second', title='Second Chief')
         self.data['machines']['m1']['agents'].append(second)
-        self.settings['swarm_slots'] = 3
-        self.save_settings()
         self.write_spec()
         self.data['serial'] = 2
         self.write_spec()
@@ -2653,7 +2656,7 @@ class RealAgentStart(SwarmBase):
             'src': str(ROOT / 'roles/claude/templates/agent-start.j2'), 'dest': str(cls.out / 'agent-start'),
             'mode': '0755'}}], {
             'claude_personal2_instance_enabled': True, 'codex_personal2_enabled': True,
-            'antigravity_personal2_enabled': True, 'agent_start_swarm_slots': 2, 
+            'antigravity_personal2_enabled': True,
             'claude_default_config_dir': str(cls.homes / 'claude'), 'claude_work_config_dir': str(cls.homes / 'claude-work'),
             'claude_runtime_config_dir': str(cls.homes / 'runtime'), 'codex_work_config_dir': str(cls.homes / 'codex'),
             'codex_personal_config_dir': str(cls.homes / 'codex-personal'),
@@ -2829,13 +2832,13 @@ class Role(unittest.TestCase):
                 {'name': 'links mutant', 'block': [dict(t, vars=dict(t.get('vars', {}), **refused)) for t in steps[:3]] +
                  [{'ansible.builtin.copy': {'content': 'yes', 'dest': str(self.out / 'mutant-passed'), 'mode': '0600'}}],
                  'rescue': [{'ansible.builtin.meta': 'clear_host_errors'}]},
-                *[dict(t, vars=dict(t.get('vars', {}), **good, agent_start_swarm_slots=2)) for t in steps]]
+                *[dict(t, vars=dict(t.get('vars', {}), **good)) for t in steps]]
         result = play(self.out, book)
         self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-3000:])
         self.assertFalse((self.out / 'link-passed').exists())
         self.assertTrue((self.out / 'mutant-passed').exists())
         settings = SWARM.load_settings(str(dest / 'settings.json'))
-        self.assertEqual(settings['swarm_slots'], 2)
+        self.assertNotIn('swarm_slots', settings)
         self.assertEqual(settings['machine'], 'example-laptop')
         self.assertEqual(settings['spec_dir'], str(target))
         self.assertEqual(settings['home'], os.path.realpath(pwd.getpwuid(os.geteuid()).pw_dir))
@@ -2927,18 +2930,17 @@ class Role(unittest.TestCase):
 
     def test_the_old_agent_fleet_settings_are_read_when_the_swarm_ones_are_not_set(self):
         names = ['agent_swarm_enabled', 'agent_swarm_dir', 'agent_swarm_roots', 'agent_swarm_machine',
-                 'agent_swarm_allowed_signers', 'agent_start_swarm_slots']
+                 'agent_swarm_allowed_signers']
         check = [{'ansible.builtin.include_vars': {'file': str(ROOT / 'roles/claude/defaults/main.yml')}},
                  {'ansible.builtin.copy': {'content': "{{ {%s} | to_json }}" % ', '.join(f"'{n}': {n}" for n in names),
                                            'dest': str(self.out / 'resolved.json'), 'mode': '0600'}}]
         old = {'agent_fleet_enabled': True, 'agent_fleet_dir': '~/old-spec', 'agent_fleet_roots': ['~/old'],
-               'agent_fleet_machine': 'old-box', 'agent_fleet_allowed_signers': ['sk-key'], 'agent_start_fleet_slots': 2}
+               'agent_fleet_machine': 'old-box', 'agent_fleet_allowed_signers': ['sk-key']}
         result = play(self.out, check, extra=old)
         self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
         self.assertEqual(json.loads((self.out / 'resolved.json').read_text()),
                          {'agent_swarm_enabled': True, 'agent_swarm_dir': '~/old-spec', 'agent_swarm_roots': ['~/old'],
-                          'agent_swarm_machine': 'old-box', 'agent_swarm_allowed_signers': ['sk-key'],
-                          'agent_start_swarm_slots': 2})
+                          'agent_swarm_machine': 'old-box', 'agent_swarm_allowed_signers': ['sk-key']})
         (self.out / 'resolved.json').unlink()
         # the new names win, and with neither set the defaults are the new ones
         both = dict(old, agent_swarm_dir='~/new-spec', agent_swarm_enabled=False)
@@ -2949,11 +2951,11 @@ class Role(unittest.TestCase):
         (self.out / 'resolved.json').unlink()
         self.assertEqual(play(self.out, check).returncode, 0)
         resolved = json.loads((self.out / 'resolved.json').read_text())
-        self.assertEqual((resolved['agent_swarm_enabled'], resolved['agent_start_swarm_slots'], resolved['agent_swarm_roots']),
-                         (False, 0, [str(Path(pwd.getpwuid(os.geteuid()).pw_dir)) + '/src']))
+        self.assertEqual((resolved['agent_swarm_enabled'], resolved['agent_swarm_roots']),
+                         (False, [str(Path(pwd.getpwuid(os.geteuid()).pw_dir)) + '/src']))
         self.assertTrue(resolved['agent_swarm_dir'].endswith('/.config/laptop-setup/swarm'))
 
-    def test_a_linked_parent_folder_and_too_many_swarm_slots_are_refused(self):
+    def test_a_linked_parent_folder_is_refused(self):
         target = self.out / 'parent-real'
         (target / 'spec').mkdir(parents=True)
         link = self.out / 'parent-link'
@@ -2965,7 +2967,6 @@ class Role(unittest.TestCase):
         tasks = copy.deepcopy(self.tasks)
         names = [t.get('name', '') for t in tasks]
         realpath = tasks[names.index("Assert agent-swarm's folders are reached without symbolic links")]
-        slots = tasks[names.index('Assert agent_start_swarm_slots is a whole number')]
         cases = [('linked parent', realpath, {'agent_swarm_dir': str(link / 'spec')}, False),
                  # a home reached through a link (Silverblue /home, macOS /var) is fine: ~ and the state folder are
                  # named by its real path
@@ -2976,11 +2977,7 @@ class Role(unittest.TestCase):
                  ('real home', realpath, {'ansible_facts': {'user_dir': str(target)}, 'agent_swarm_dir': '~/spec',
                                           'agent_swarm_roots': ['~/spec']}, True),
                  ('linked parent root', realpath, {'agent_swarm_roots': [str(link)]}, False),
-                 ('real path', realpath, {'agent_swarm_dir': str(target / 'spec')}, True),
-                 ('slots too many', slots, {'agent_start_swarm_slots': 33}, False),
-                 ('slots negative', slots, {'agent_start_swarm_slots': -1}, False),
-                 ('slots text', slots, {'agent_start_swarm_slots': 'two'}, False),
-                 ('slots fit', slots, {'agent_start_swarm_slots': 3}, True)]
+                 ('real path', realpath, {'agent_swarm_dir': str(target / 'spec')}, True)]
         book = []
         for i, (case, task, change, _) in enumerate(cases):
             values = {**self.GOOD, **change}

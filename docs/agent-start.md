@@ -18,7 +18,7 @@ agent-start list | stalled | status S | attach S | stop [--if-detached] [--if-de
 `run` also takes `--mode M` (default `auto`), `--model M` (claude pairs), `--here` or `--no-worktree` (where it works),
 `--report-to ADDR` (who a Claude session messages when done) and `--chrome` (claude/personal only), all under
 [What a session gets](#what-a-session-gets); `--via swarm`, which only the swarm reconciler passes
-([Sessions the swarm owns](#sessions-the-swarm-owns), [Swarm slots](#swarm-slots)); `--add-dir D` (repeatable:
+([Sessions the swarm owns](#sessions-the-swarm-owns)); `--add-dir D` (repeatable:
 [Extra folders](#extra-folders---add-dir)) and, for claude pairs, `--settings FILE` ([Posture files](#posture-files---settings)).
 
 ## What a session gets
@@ -242,10 +242,9 @@ With `--add-dir` on a claude pair the line also has `add_trust=` after `trust=`.
   refusal for an untrusted folder with files that matter when nobody is at a terminal. For a new worktree that refusal
   shows only in the worktree itself.
 - If the caller's `TMPDIR` cannot be written, `check` still asks delegate (it only loses delegate's reason on a refusal).
-- `unchecked=` names what `check` cannot predict, because it depends on the moment or on the new worktree: the swarm pool
-  (listed as `swarm` for a `--via swarm` start when slots are set), the run lock, a name or title in use, and the refusals only
+- `unchecked=` names what `check` cannot predict, because it depends on the moment or on the new worktree: the run lock, a name or title in use, and the refusals only
   a new worktree shows (a guessed group read again there, folder trust with nobody at a terminal).
-  A later `run` can still fail on any of them (exit 4 for the swarm pool).
+  A later `run` can still fail on any of them.
 
 ## Sessions the swarm owns
 
@@ -257,9 +256,8 @@ via. It changes four things only:
 
 - `reap` skips the session (all modes). Only `stop` (which works on it as on any session) or the reconciler ends it:
   not the 12 h idle rule, not `--ended-only` or the daily timer, so a swarm session whose tmux has died keeps its state
-  directory and kept worktree until one of them runs, and a full swarm pool can only be freed with `stop S`. Where this
-  shows: `reap --dry-run` prints `skip S (via=swarm)`, `list` writes `+swarm` after the pair, and the swarm pool refusal (exit
-  4) names `stop`. A `via=swarm` line added to a session's `meta` by hand, with no digest redone, does not exempt it.
+  directory and kept worktree until one of them runs. Where this
+  shows: `reap --dry-run` prints `skip S (via=swarm)` and `list` writes `+swarm` after the pair. A `via=swarm` line added to a session's `meta` by hand, with no digest redone, does not exempt it.
 - It is not the manager's: it gets no worktree rule (`--no-worktree`, `--here` and a plain folder work as for any
   session) and counts as no manager in the `--chrome` rules, which apply as to any `claude/personal` session.
 - Its new worktree is at `worktrees/<session>.swarm0`, the same path for the same session name, so a restart starts in
@@ -273,15 +271,8 @@ via. It changes four things only:
 
 ## No session count, no load check
 
-agent-start has no machine-wide session count and no load check; the one count is the optional swarm pool below. Starting
+agent-start has no machine-wide session count and no load check, for swarm sessions as for any other: there is no slot count. Starting
 an agent costs almost nothing, and the load comes from tests and builds.
-
-## Swarm slots
-
-`agent_start_swarm_slots` (default `0`: no limit of its own) limits how many sessions started with `--via swarm` run at
-once. Other sessions are not counted against it. A full pool exits 4 ("the swarm pool is full"). Only a session whose
-state still verifies (the digest, as for the reap exemption) counts as a swarm session: a `via=swarm` line added to
-`meta` by hand does not count.
 
 ## Extra folders: `--add-dir`
 
@@ -402,9 +393,10 @@ commands. The strong control is a read-only GitHub token for that session (a `GH
 
 `0` done. `1` refused or failed (the default for a refusal). `2` bad usage or a guardrail (an option, mode or `--via`
 that is not allowed, a bypass for a caller that is not the manager). `3` the harness is logged out or out of quota
-(`run` ended it, so a caller can use another pair; the last line of its message ends `[login]` or `[limit]`). `4` the
-swarm pool is full (`agent_start_swarm_slots`). `5` the run lock stayed taken for the whole wait
-(`AGENT_START_LOCK_WAIT`, below). Callers that retry later can tell 4 and 5, which clear on their own, from 1.
+(`run` ended it, so a caller can use another pair; the last line of its message ends `[login]` or `[limit]`). `4` is not used
+(it was a swarm pool count that no longer exists; an older deployed agent-start that still returns it is treated by ensure like a
+held lock: no attempt counted). `5` the run lock stayed taken for the whole wait (`AGENT_START_LOCK_WAIT`, below). Callers that
+retry later can tell 5, which clears on its own, from 1.
 
 ## Refusals
 
@@ -447,10 +439,9 @@ and gives it the task, or a session there gets a cross-session message asking it
 
 `scripts/test-agent-start.py` runs the rendered script against stub harnesses on its own tmux socket: every refusal,
 the environment of the session and of the tmux server, the prompt's path through argv and the log, names, worktrees
-and trust, the swarm pool under parallel runs, tampered state, list, status, stop and reap, and the Linux and macOS start
+and trust, tampered state, list, status, stop and reap, and the Linux and macOS start
 paths; for `check`, that it leaves nothing behind and refuses exactly what `run` refuses (same stderr and exit code, over
-a table of refusals); for `--via swarm`, the sealed meta, the reap exemption and the bypass refusal; and the exit codes 4
-and 5 and the `kept-worktree:` line; for the swarm slots, each pool's own exit 4 and message; for `--add-dir` and `--settings`, the real
+a table of refusals); for `--via swarm`, the sealed meta, the reap exemption and the bypass refusal; and the exit code 5 and the `kept-worktree:` line; that no cap on swarm sessions exists; for `--add-dir` and `--settings`, the real
 argv of each harness (the prompt stays last), every refusal in `run`, in `check` and at launch, and that the documented sample posture
 file passes the check. Its tests are grouped in classes (one Ansible render each) that
 `scripts/run-tests.py` runs side by side; run with no arguments the script does the same, one process per class

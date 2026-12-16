@@ -30,7 +30,6 @@ Exit codes: 0 done, 1 refused or invalid (every error on its own line), 2 bad us
 | `agent_swarm_roots` | `[~/src]` | an agent's `dir` must lie strictly below one of these |
 | `agent_swarm_machine` | `agent_getty_host` | this machine's key under `machines:` |
 | `agent_swarm_allowed_signers` | `[]` | `sk-ssh-ed25519@openssh.com AAAA... comment` lines: the keys apply accepts |
-| `agent_start_swarm_slots` | `0` | agent-start slots for swarm sessions; one per schedule, 0 to 32 |
 
 The spec folder lives outside the checkout, so its project paths and prompts never reach the public repository. The
 role checks the paths (absolute or `~/`, no `.` or `..`, never `/` or the home folder, no symbolic link at or on the
@@ -85,8 +84,8 @@ has been signed yet; once a spec is signed in use, a further change to the forma
   or over 100000 bytes;
 - the version 1 cuts: `common:` (repo sync), `restart`, `history`, `lifecycle`, `role`, `pick: rotate|random`,
   `overlap: queue`;
-- `keepalive` with schedules, a standing agent without `title` or `prompt`, `title` or `prompt` on a scheduled agent, a title
-  another agent on the machine uses, and more standing agents plus schedules than `agent_start_swarm_slots` allows;
+- `keepalive` with schedules, a standing agent without `title` or `prompt`, `title` or `prompt` on a scheduled agent, or a title
+  another agent on the machine uses;
 - a `version` other than the integer 1, a `serial` that is not a whole number from 1 to 2**63-1, a number too long for
   Python to read;
 - `group: auto` or a missing group; a `*/work` pair with group personal; group work on any pair but `claude/work` (version 1
@@ -104,8 +103,7 @@ has been signed yet; once a spec is signed in use, a further change to the forma
   a prompt that is not a regular file of yours, is writable by group or others, or is over 100000 bytes; one schedule's
   prompts over 95904 bytes joined (room for the header the engine adds);
 - on this machine (`validate` and `apply`): a machine missing from the spec; a `dir` that is missing, a symbolic link or not
-  strictly below a root; a `dir` overlapping the spec or state folder; more schedules than `agent_start_swarm_slots` (each
-  schedule can have one fire running); and whatever the real `agent-start check` refuses for the agent's pair, group,
+  strictly below a root; a `dir` overlapping the spec or state folder; and whatever the real `agent-start check` refuses for the agent's pair, group,
   folder, mode, name, worktree and model. A `check` that resolves another pair, group or mode is an error; `guessed=1`
   (the group comes from the machine's profile, not a confirmed folder) is an error for a partner agent and a warning for
   the owner's; an untrusted folder is a warning. A `draft-only` agent with a posture file whose sha256 is not the shipped
@@ -199,8 +197,8 @@ calls them:
 - `~/.local/bin/agent-fleet` is a shim that prints `agent-fleet is now agent-swarm` to stderr and runs `agent-swarm`; the
   chunk removes it when `agent_swarm_enabled` is false.
 - `agent-start run --via fleet` is read as `--via swarm` (the session records `via=swarm`).
-- The old `agent_fleet_enabled`, `agent_fleet_dir`, `agent_fleet_roots`, `agent_fleet_machine`, `agent_fleet_allowed_signers`
-  and `agent_start_fleet_slots` are read when the `swarm` setting of the same name is not set.
+- The old `agent_fleet_enabled`, `agent_fleet_dir`, `agent_fleet_roots`, `agent_fleet_machine` and `agent_fleet_allowed_signers`
+  are read when the `swarm` setting of the same name is not set.
 - The chunk removes `~/.local/libexec/agent-fleet`, the old tool's own deployed code, whether the chunk is on (after the
   new folder is in place) or off.
 - When `agent_swarm_enabled` is true and the old spec folder (`~/.config/laptop-setup/fleet`), `fleet.yml` or `fleet.sig`
@@ -236,12 +234,11 @@ name that is not a standing agent of the applied spec, or nothing applied yet, i
 `--plan` it exits 0 only when that agent is running or was started: a dead session still inside its 10 minutes (`agentd
 stop NAME` clears it sooner) or the switch being off exits 1 and the line says which.
 
-It fails closed: a snapshot whose signature or digest no longer verifies, a spec that no longer fits this machine (slots,
-folders, a pair that is logged out) or a call from inside an agent-start session starts nothing and exits 1. Nothing applied
+It fails closed: a snapshot whose signature or digest no longer verifies, a spec that no longer fits this machine (folders, a pair that is logged out) or a call from inside an agent-start session starts nothing and exits 1. Nothing applied
 yet is `no-snapshot`: nothing to ensure, exit 0 (a removed `applied/current` after a serial was applied is `unverified`, exit
 1). A same-name session the swarm did not start makes the run `failed`: the agent stays down until the owner looks. That
 holds for `--plan` and with the switch off too, so a first `--plan` can exit 1. The folder of a standing agent has an ASCII
-name. A start refused because the swarm pool is full or another run holds agent-start's lock does not count toward the 3
+name. A start refused because another run holds agent-start's lock does not count toward the 3
 starts a day. The attempt is written to `ensure-starts.json` before the launch. With `agent_swarm_ensure_enabled: false` (the
 default) every run is a plan. Run it for the first time with `--plan` and read the lines before turning the setting on, and
 only after the owner has signed (`agent-swarm sign`).
@@ -264,7 +261,8 @@ agent-start's own rule (case, spacing and trailing punctuation ignored), and its
 ## Owner workflow
 
 1. Turn it on: `agent_swarm_enabled: true`, your touch key in `agent_swarm_allowed_signers` (`cat ~/.ssh/id_ed25519_sk.pub`),
-   at least one `agent_start_swarm_slots`; then `make apply CHUNK=agents_swarm NOSUDO=1` (no sudo, no key).
+   then `make apply CHUNK=agents_swarm NOSUDO=1` (no sudo, no key). Apply `make apply CHUNK=agents NOKEY=1 NOSUDO=1` too after
+   a pull that removed the slot count: until `agent-start` is redeployed it still answers a full pool with exit 4 (ensure counts no attempt for it).
 2. Start from the example: copy `~/.local/libexec/agent-swarm/example/` to `agent_swarm_dir` and edit `swarm.yml` and the
    prompts there.
 3. `agent-swarm validate` on each machine the spec names, then `agent-swarm plan` to read what changes.
