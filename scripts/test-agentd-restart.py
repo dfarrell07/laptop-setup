@@ -230,6 +230,21 @@ class RestartTests(unittest.TestCase):
         self.assertIn('not restarted', self.run_it(OLD).stdout)
         self.listed(self.session(name='By hand', status='busy'))  # another reason is said again
         self.assertIn('the session is busy', self.run_it().stdout)
+        self.marker(handoff=str(theirs))  # and so is a new marker under the same name
+        self.assertIn('the session is busy', self.run_it().stdout)
+
+    def test_a_kept_report_never_fails_a_run_or_repeats_for_a_broken_link(self):
+        path = self.marker()
+        path.unlink()
+        path.symlink_to(self.home / 'nowhere')
+        self.assertNotEqual(self.run_it().stdout, '')
+        self.assertEqual(self.run_it().stdout, '')
+        cache = self.home / '.local/state/agentd/left.json'
+        cache.unlink()
+        cache.mkdir()
+        result = self.run_it()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(result.stdout, '')
 
     def test_a_marker_others_can_write_is_ignored(self):
         self.marker().chmod(0o622)
