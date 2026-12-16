@@ -13,7 +13,7 @@ live session or schedules one. Runs with Ansible's own python (it has PyYAML); P
     agent-swarm apply [--spec DIR]
     agent-swarm status [--json]
     agent-swarm results NAME
-    agent-swarm ensure [NAME] [--plan] [--json]
+    agent-swarm ensure [NAME] [--plan] [--json] [--expect-applied DIGEST]
 
 Exit codes: 0 done, 1 refused or invalid, 2 bad usage.
 """
@@ -1929,6 +1929,12 @@ def cmd_ensure(args, settings):
     out = {'at': int(time.time()), 'result': 'no-snapshot', 'spec': 0, 'running': 0, 'missing': 0, 'started': 0,
            'serial': None, 'agents': [], 'enabled': enabled, 'plan': plan_only}
 
+    if args.expect_applied is not None and not re.fullmatch(r'[0-9a-f]{64}', args.expect_applied):
+        say('error: --expect-applied is not 64 lowercase hex digits (before anything is read or locked)', sys.stderr)
+        return 2
+
+    refused = []  # a run for a spec that is no longer the applied one leaves the board's file as it was
+
     def finish(code):
         if name and not args.plan and out['agents']:  # a named run answers one question: does it run now
             row = out['agents'][0]
@@ -1948,7 +1954,7 @@ def cmd_ensure(args, settings):
                 '; plan only' if plan_only else ''))
             for a in out['agents']:
                 say('  %s %s%s' % (a['state'], a['name'], ': ' + a['why'] if a.get('why') else ''))
-        if not args.plan and not name:  # a plan changes nothing, the file included
+        if not args.plan and not name and not refused:  # a plan changes nothing, the file included; nor does a refused digest
             try:
                 write_ensure_file(settings, dict((k, out[k]) for k in ('at', 'result', 'spec', 'running', 'missing',
                                                                       'started', 'serial')))
@@ -1981,6 +1987,13 @@ def cmd_ensure(args, settings):
             out['result'] = 'unverified'
             say('error: %s' % exc, sys.stderr)
             return finish(1)
+        if args.expect_applied is not None:
+            if (current or '')[:64] != args.expect_applied:
+                out['result'] = 'unverified'
+                say('error: the applied spec is %s, not the expected %s: it changed since it was read, so nothing is done'
+                    % ((current or 'none')[:64], args.expect_applied), sys.stderr)
+                refused.append(1)
+                return finish(1)
         if not current:
             try:
                 floor = serial_floor(settings)
@@ -2179,6 +2192,8 @@ def main(argv=None):
     p.add_argument('name', nargs='?', help='only this standing agent; writes no ensure.json')
     p.add_argument('--plan', action='store_true', help='start nothing and write nothing: say what ensure would do')
     p.add_argument('--json', action='store_true')
+    p.add_argument('--expect-applied', metavar='DIGEST', help='act only if the applied snapshot is this one (the 64 hex digits status '
+                   'shows), so a spec applied after it was read is not started unseen')
     args = parser.parse_args(argv)
     if not args.cmd:
         parser.print_usage(sys.stderr)

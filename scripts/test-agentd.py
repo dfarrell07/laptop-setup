@@ -107,7 +107,7 @@ class AgentManagerTests(unittest.TestCase):
         cls.mgr_dir = out / 'manager dir'
         common = {'agentd_home': str(cls.mgr_home), 'agentd_dir': str(cls.mgr_dir),
                   'agentd_roots': [str(cls.roots / 'src'), str(cls.roots / 'link-root')], 'agentd_terminal': 'auto',
-                  'agent_getty_host': 'testhost', 'agent_getty_label': 'Test Lab', 'dotfiles_github_user': 'someone',
+                  'agent_getty_host': 'testhost', 'agent_swarm_machine': 'lab-box', 'agent_getty_label': 'Test Lab', 'dotfiles_github_user': 'someone',
                   '_getty_enabled': ['claude-agentd'],
                   'claude_default_config_dir': str(cls.homes / 'claude'),
                   'claude_work_config_dir': str(cls.homes / 'claude-work'),
@@ -370,7 +370,8 @@ esac
         stall = {'AGENT_START_STALL_SCREEN': '1'}
         self.assertTrue(wait_for(lambda: 'stalled:' in self.manager('list', env=stall).stdout, timeout=30))
         out = self.manager('list', env=stall).stdout
-        self.assertRegex(out, rf'(?m)^{session} .*  stalled: login \(Please run /login\)$')
+        self.assertRegex(out, rf'(?m)^{session} .*  lab-box  no  stalled: login \(Please run /login\)$')  # the columns, then the stall
+        self.assertIn(session, self.manager('list', 'run /login', env=stall).stdout)  # the filter still finds the stall text
         self.assertNotIn('SCREENTEXT', out)
         self.assertNotIn('stalled:', self.manager('list').stdout)  # unchanged for less than 5 minutes
         result = self.manager('upkeep', env=stall)
@@ -1295,6 +1296,289 @@ esac
         self.assertEqual(self.manager('reap', '--older-than', '1s').stdout, '')
         self.assertTrue((state / swarm).is_dir())
 
+    # --- list's SPEC, MACHINE and ATTACHED columns; fleet ---
+
+    def two_sessions(self):
+        src = self.repo()
+        for name, extra in (('plain', []), ('swarm', ['--via', 'swarm'])):
+            result = self.run_script('agent-start', 'run', '--pair', 'claude/personal', '--group', 'work', '--dir', str(src),
+                                     '--name', name, '--prompt-file', str(self.prompt), *extra)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return 'claude-personal-proj-plain', 'claude-personal-proj-swarm'
+
+    def attach(self, session):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        proc = subprocess.Popen([str(self.home / '.local/bin/agentd'), 'fg', session], env=self.env(), cwd=self.mgr_dir,
+                                stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+        os.close(slave)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        sock = str(self.home / '.local/state/agent-start/tmux.sock')
+        self.assertTrue(wait_for(lambda: subprocess.run([TMUX, '-S', sock, 'list-clients', '-t', f'={session}'],
+                                                        capture_output=True, text=True).stdout.strip() != ''),
+                        'fg never attached')
+
+    def rows(self, out):
+        return {line.split()[0]: line.split() for line in out.splitlines()[1:] if line.startswith('claude-')}
+
+    def test_list_adds_spec_machine_and_attached_to_the_agent_start_table(self):
+        plain, swarm = self.two_sessions()
+        out = self.manager('list').stdout
+        self.assertRegex(out.splitlines()[0], r'DIR  SPEC  MACHINE  ATTACHED$')
+        rows = self.rows(out)
+        self.assertEqual(rows[plain][-3:], ['-', 'lab-box', 'no'])  # the swarm machine id (agent_swarm_machine), not the host name
+        self.assertEqual(rows[swarm][-3:], ['swarm', 'lab-box', 'no'])
+        self.attach(swarm)
+        rows = self.rows(self.manager('list').stdout)
+        self.assertEqual(rows[swarm][-1], 'yes')
+        self.assertEqual(rows[plain][-1], 'no')  # one session's client is not another's
+        # a filter keeps the rows it matches, with their columns, and the message when none match
+        only = self.rows(self.manager('list', 'SWARM').stdout)
+        self.assertEqual(list(only), [swarm])
+        self.assertEqual(only[swarm][-3:], ['swarm', 'lab-box', 'yes'])
+        self.assertIn('(no agent-start session matches nothing-like-it)', self.manager('list', 'nothing-like-it').stdout)
+        self.assertIn('(no agent-start session matches lab-box)', self.manager('list', 'lab-box').stdout)  # columns are not searched
+        # a session that is not running is attached to nothing
+        subprocess.run([TMUX, '-S', str(self.home / '.local/state/agent-start/tmux.sock'), 'kill-server'], capture_output=True)
+        rows = self.rows(self.manager('list').stdout)
+        self.assertEqual(rows[plain][-3:], ['-', 'lab-box', '-'])
+        self.assertEqual(rows[swarm][-3:], ['swarm', 'lab-box', '-'])
+
+    def test_list_marks_attached_with_a_question_mark_when_tmux_cannot_say(self):
+        plain, _ = self.two_sessions()
+        executable(self.bin / 'tmux', f'#!/bin/sh\ncase "$*" in *list-clients*|*has-session*) exit 1 ;; *) exec {TMUX_DIR}/tmux "$@" ;; esac\n')
+        self.assertEqual(self.rows(self.manager('list').stdout)[plain][-1], '?')
+        # mutation: without the failure flag a running session shows as nobody attached
+        self.mutated('agentd', "{ att=''; bad=1; }", "{ att=''; bad=0; }")
+        self.assertEqual(self.rows(self.manager('list').stdout)[plain][-1], 'no')
+
+    def test_list_with_no_sessions_and_no_tmux_server_still_prints_the_empty_table(self):
+        out = self.manager('list').stdout
+        self.assertIn('SPEC  MACHINE  ATTACHED', out)
+        self.assertIn('(no sessions', out)
+        self.assertNotIn('?', out.split('Other agent sessions')[0])
+
+    def test_list_prints_no_header_when_agent_start_cannot_list(self):
+        executable(self.home / '.local/bin/agent-start', '#!/bin/sh\necho "no list: broken" >&2\nexit 7\n')
+        for args in (('list',), ('list', 'missing')):
+            result = self.manager(*args)
+            self.assertEqual((result.returncode, result.stdout), (7, ''), args)
+            self.assertIn('no list: broken', result.stderr)
+
+    DIGEST = 'ab' * 32
+
+    def swarm_stub(self, status=None, plan=None, plan_rc=0, plan_text='plan: nothing to do\n', json_rc=0):
+        """A stub agent-swarm: status and ensure --plan --json print the given objects, ensure --expect-applied D is refused
+        (exit 1) unless D is the applied digest of status.json at that moment (as the real one does), and every call is logged.
+        A file switch.json is copied over status.json right after status was read: a spec applied between two calls."""
+        status = {'machine': 'testhost', 'applied': self.DIGEST, 'serial': 3, 'signature': 'ok', 'verified': True,
+                  'spec': 'same', 'spec_signature': 'ok', 'errors': [],
+                  'agents': [{'name': 'review', 'pair': 'claude/personal', 'keepalive': False},
+                             {'name': 'health', 'pair': 'claude/personal2', 'keepalive': True}]} if status is None else status
+        plan = {'result': 'ok', 'enabled': False, 'plan': True,
+                'agents': [{'name': 'health', 'session': 'claude-personal2-notes-health', 'state': 'missing', 'why': ''}]} \
+            if plan is None else plan
+        (self.home / 'status.json').write_text(json.dumps(status))
+        (self.home / 'plan.json').write_text(json.dumps(plan))
+        (self.home / 'plan.txt').write_text(plan_text)
+        (self.home / 'plan.rc').write_text(f'{plan_rc}\n')
+        (self.home / 'json.rc').write_text(f'{json_rc}\n')
+        executable(self.home / '.local/bin/agent-swarm', '''#!/bin/sh
+echo "$*" >> "$HOME/swarm-calls"
+applied() { sed -n 's/.*"applied": *"\\([0-9a-f]*\\)".*/\\1/p' "$HOME/status.json"; }
+expect() { [ "$1" = "$(applied)" ] || { echo "error: the applied spec changed since it was read" >&2; exit 1; }; }
+case "$*" in
+"status --json") cat "$HOME/status.json"; [ ! -f "$HOME/switch.json" ] || mv "$HOME/switch.json" "$HOME/status.json" ;;
+"ensure --plan --json") cat "$HOME/plan.json"; exit "$(cat "$HOME/json.rc")" ;;
+"ensure --plan --expect-applied "*) expect "$4"; cat "$HOME/plan.txt"; exit "$(cat "$HOME/plan.rc")" ;;
+"ensure --plan") cat "$HOME/plan.txt"; exit "$(cat "$HOME/plan.rc")" ;;
+"ensure --expect-applied "*) expect "$3"; echo "ensure ran" ;;
+*) exit 2 ;;
+esac
+''')
+
+    def swarm_calls(self):
+        path = self.home / 'swarm-calls'
+        return path.read_text().splitlines() if path.exists() else []
+
+    def ran(self):
+        """Calls of a real ensure (not a plan)."""
+        return [c for c in self.swarm_calls() if c.startswith('ensure') and '--plan' not in c]
+
+    @property
+    def marker(self):
+        return self.home / '.local/state/agentd/fleet-plan-seen'
+
+    def test_fleet_status_reads_the_applied_spec_and_the_plan_and_writes_nothing(self):
+        self.swarm_stub()
+        result = self.manager('fleet', 'status')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = result.stdout
+        self.assertIn('machine: testhost\n', out)
+        self.assertIn(f'applied: {"ab" * 6} (serial 3, signature ok, verified yes)\n', out)
+        self.assertIn('spec folder: same (signature ok)\n', out)
+        self.assertIn('ensure: off (agent_swarm_ensure_enabled: false', out)
+        self.assertRegex(out, r'review +scheduled +claude/personal +-')
+        self.assertRegex(out, r'health +standing +claude/personal2 +missing +claude-personal2-notes-health')
+        self.assertEqual(self.swarm_calls(), ['status --json', 'ensure --plan --json'])  # never a run
+        self.assertFalse(self.marker.exists())
+
+    def test_fleet_status_exits_1_on_an_error_and_says_what_a_standing_agent_is_blocked_by(self):
+        self.swarm_stub(status={'machine': None, 'applied': None, 'errors': ['spec: unreadable\x1b[31m'], 'agents': []},
+                        plan={'result': 'failed', 'enabled': True, 'agents': 'not a list'})
+        result = self.manager('fleet', 'status')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('machine: -\n', result.stdout)
+        self.assertIn('applied: none', result.stdout)
+        self.assertIn('error: spec: unreadable?[31m', result.stdout)  # no escape sequence reaches the terminal
+        self.assertIn('ensure: on\n', result.stdout)
+        self.assertIn('(no agents for this machine', result.stdout)
+        # a plan that failed (exit 1) is a failed status, with its agents shown
+        self.swarm_stub(status={'machine': 'm', 'applied': self.DIGEST, 'errors': [],
+                                'agents': [{'name': 'x', 'pair': 'claude/personal', 'keepalive': True}]},
+                        plan={'result': 'failed', 'enabled': True,
+                              'agents': [{'name': 'x', 'session': 's', 'state': 'blocked', 'why': 'a session of that name'}]},
+                        json_rc=1)
+        result = self.manager('fleet', 'status')
+        self.assertEqual(result.returncode, 1)
+        self.assertRegex(result.stdout, r'x +standing +claude/personal +blocked +s\n    a session of that name')
+        self.assertIn('ensure plan: failed (exit 1)', result.stdout)
+
+    def test_fleet_status_fails_when_the_plan_or_the_status_prints_no_json(self):
+        self.swarm_stub()
+        (self.home / 'plan.json').write_text('Traceback')
+        result = self.manager('fleet', 'status')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('ensure: unknown', result.stdout)
+        self.assertIn('error: agent-swarm ensure --plan --json printed no JSON (exit 0)', result.stdout)
+        self.assertRegex(result.stdout, r'health +standing +claude/personal2 +\? ')
+        (self.home / 'status.json').write_text('not json')
+        result = self.manager('fleet', 'status')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('did not print JSON', result.stderr)
+
+    def test_fleet_status_takes_a_response_longer_than_an_argument_may_be(self):
+        agents = [{'name': f'a{i}', 'pair': 'claude/personal', 'keepalive': False} for i in range(4000)]
+        self.swarm_stub(status={'machine': 'm', 'applied': self.DIGEST, 'errors': ['e' * 500] * 100, 'agents': agents})
+        self.assertGreater((self.home / 'status.json').stat().st_size, 200_000)
+        result = self.manager('fleet', 'status')
+        self.assertEqual(result.returncode, 1, result.stderr)  # the errors it carries, not "Argument list too long"
+        self.assertEqual(result.stdout.count('\nerror: '), 100)
+        self.assertIn('a3999 ', result.stdout)
+        self.assertLess(max(len(line) for line in result.stdout.splitlines()), 320)
+
+    def test_fleet_needs_agent_swarm_and_a_known_subcommand(self):
+        result = self.manager('fleet', 'status')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('agent-swarm is not installed here', result.stderr)
+        self.swarm_stub()
+        for args in (('fleet',), ('fleet', 'start'), ('fleet', 'status', 'x'), ('fleet', 'ensure', '--now'),
+                     ('fleet', 'ensure', '--plan', 'x')):
+            self.assertEqual(self.manager(*args).returncode, 2, args)
+        self.assertEqual(self.swarm_calls(), [])
+
+    def test_a_fleet_ensure_that_starts_needs_a_clean_plan_of_the_applied_spec_first(self):
+        self.swarm_stub()
+        result = self.manager('fleet', 'ensure')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f'no clean plan for the applied spec {"ab" * 6}', result.stderr)
+        self.assertEqual(self.ran(), [])
+        # a plan that fails is not the plan
+        self.swarm_stub(plan_rc=1, plan_text='ensure testhost: failed\n')
+        self.assertEqual(self.manager('fleet', 'ensure', '--plan').returncode, 1)
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self.manager('fleet', 'ensure').returncode, 1)
+        self.assertEqual(self.ran(), [])
+        # a clean one is passed through whole, and lets a run through, of that spec
+        text = 'ensure testhost: ok (1 standing, 0 running, 1 missing, 0 started; plan only)\n'
+        self.swarm_stub(plan_text=text)
+        plan = self.manager('fleet', 'ensure', '--plan')
+        self.assertEqual((plan.returncode, plan.stdout), (0, text))
+        self.assertEqual(self.marker.read_text(), self.DIGEST + '\n')
+        self.assertEqual([p.name for p in self.marker.parent.iterdir()], ['fleet-plan-seen'])  # no temp file left
+        run = self.manager('fleet', 'ensure')
+        self.assertEqual((run.returncode, run.stdout), (0, 'ensure ran\n'), run.stderr)
+        self.assertEqual(self.ran(), [f'ensure --expect-applied {self.DIGEST}'])
+        # a failed plan leaves the earlier clean record as it was
+        self.swarm_stub(plan_rc=1, plan_text='ensure testhost: failed\n')
+        self.assertEqual(self.manager('fleet', 'ensure', '--plan').returncode, 1)
+        self.assertEqual(self.marker.read_text(), self.DIGEST + '\n')
+        # a new applied spec needs its own plan
+        status = json.loads((self.home / 'status.json').read_text())
+        status['applied'] = 'cd' * 32
+        (self.home / 'status.json').write_text(json.dumps(status))
+        self.assertEqual(self.manager('fleet', 'ensure').returncode, 1)
+        self.assertEqual(len(self.ran()), 1)
+        # a record that is a link is not read
+        other = self.home / 'elsewhere'
+        other.write_text('cd' * 32 + '\n')
+        self.marker.unlink()
+        self.marker.symlink_to(other)
+        self.assertEqual(self.manager('fleet', 'ensure').returncode, 1)
+        self.assertEqual(len(self.ran()), 1)
+        # mutation: without the check the first run is a run
+        self.mutated('agentd', '[ "$seen" = "$digest" ] ||', 'true ||')
+        self.assertEqual(self.manager('fleet', 'ensure').stdout, 'ensure ran\n')
+
+    def test_a_spec_applied_between_the_read_and_the_call_is_neither_planned_nor_started(self):
+        self.swarm_stub()
+        other = {'machine': 'testhost', 'applied': 'cd' * 32, 'errors': [], 'agents': []}
+        # the plan: a spec applied after status was read is refused, and nothing is recorded for it
+        (self.home / 'switch.json').write_text(json.dumps(other))
+        plan = self.manager('fleet', 'ensure', '--plan')
+        self.assertEqual(plan.returncode, 1)
+        self.assertIn('changed since it was read', plan.stderr)
+        self.assertFalse(self.marker.exists())
+        # the run: the record names the first spec; a second applied after the read is refused, not started unseen
+        self.swarm_stub()
+        self.assertEqual(self.manager('fleet', 'ensure', '--plan').returncode, 0)
+        self.assertEqual(self.marker.read_text(), self.DIGEST + '\n')
+        (self.home / 'switch.json').write_text(json.dumps(other))
+        run = self.manager('fleet', 'ensure')
+        self.assertEqual(run.returncode, 1)
+        self.assertNotIn('ensure ran', run.stdout)
+        self.assertIn('changed since it was read', run.stderr)
+        # mutation: without the digest handed to agent-swarm, the spec that is current then is the one started
+        self.swarm_stub()
+        self.assertEqual(self.manager('fleet', 'ensure', '--plan').returncode, 0)
+        self.mutated('agentd', '"$AGENT_SWARM" ensure --expect-applied "$digest"', '"$AGENT_SWARM" ensure')
+        (self.home / 'swarm-calls').unlink()
+        (self.home / 'switch.json').write_text(json.dumps(other))
+        self.assertEqual(self.manager('fleet', 'ensure').returncode, 2)  # the stub refuses a call that names no digest
+        self.assertEqual(self.ran(), ['ensure'])
+
+    def test_a_fleet_ensure_with_nothing_applied_does_nothing_to_ensure(self):
+        self.swarm_stub(status={'machine': 'testhost', 'applied': None, 'errors': [], 'agents': []})
+        result = self.manager('fleet', 'ensure')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('nothing is applied here', result.stderr)
+        self.assertEqual(self.ran(), [])
+        plan = self.manager('fleet', 'ensure', '--plan')  # a plan is agent-swarm's own answer, and records nothing
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_a_fleet_ensure_that_starts_is_refused_to_agent_sessions_and_delegated_runs_and_their_plan_is_not_recorded(self):
+        self.swarm_stub()
+        self.assertEqual(self.manager('fleet', 'ensure', '--plan').returncode, 0)
+        for var in ('AGENT_START_DEPTH', 'DELEGATE_DEPTH'):
+            for value in ('1', ''):  # set but empty is set
+                result = self.manager('fleet', 'ensure', env={var: value})
+                self.assertEqual(result.returncode, 1, (var, value))
+                self.assertIn(f'{var} is set', result.stderr)
+        self.assertEqual(self.ran(), [])
+        # a plan is allowed to an agent session, and is not the owner's reading: no record
+        self.marker.unlink()
+        for var in ('AGENT_START_DEPTH', 'DELEGATE_DEPTH'):
+            result = self.manager('fleet', 'ensure', '--plan', env={var: '1'})
+            self.assertEqual(result.returncode, 0, var)
+            self.assertIn('not recorded', result.stdout)
+            self.assertFalse(self.marker.exists())
+        # mutation: without the check an agent session starts the swarm
+        self.assertEqual(self.manager('fleet', 'ensure', '--plan').returncode, 0)
+        self.mutated('agentd', '[ -z "${AGENT_START_DEPTH+x}" ] || die "refused: AGENT_START_DEPTH is set (a session agent-start started does not start',
+                     'true || die "refused: AGENT_START_DEPTH is set (a session agent-start started does not start')
+        self.assertEqual(self.manager('fleet', 'ensure', env={'AGENT_START_DEPTH': '1'}).stdout, 'ensure ran\n')
+
     # --- list: every Claude session on the machine, however it was started ---
 
     def other_home(self, name, entries, running=True):
@@ -1862,7 +2146,7 @@ class RoleAndSmokeTests(unittest.TestCase):
     def run_role(self, home, check=False, stubs=None, **extra):
         facts = {'user_dir': str(home), 'user_uid': 4242, 'python': {'executable': shutil.which('python3')}}
         variables = {'ansible_facts': facts, 'agent_getty_pairs': ['claude/agentd'], 'system_is_container': True,
-                     'agentd_home': f'{home}/.claude-manager',
+                     'agent_swarm_machine': 'testhost', 'agentd_home': f'{home}/.claude-manager',
                      'agentd_dir': f'{home}/.local/share/agentd',
                      'agentd_roots': [f'{home}/src', '~/work'],
                      '_claude_instances': [f'{home}/.claude'], 'claude_default_config_dir': f'{home}/.claude',

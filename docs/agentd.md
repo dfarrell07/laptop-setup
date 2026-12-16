@@ -116,7 +116,11 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
     that is not running, and they take only agent-start sessions (not the second table's).
   - `restart [SELECTOR] [--dry-run]` is `agentd-restart`, for running by hand what its timer runs
     ([Restart before compaction](agent-config.md)). The manager's settings do not allow it.
-  - `list [--ids] [FILTER]` is agent-start's table (with a TITLE column, which maps a title to its session name), then a second table of every other agent session on the machine, however it
+  - `list [--ids] [FILTER]` is agent-start's table (with a TITLE column, which maps a title to its session name) plus three
+    columns at the end: SPEC (`swarm` when agent-start's record says the swarm started it (`--via swarm`), `-` otherwise), MACHINE (this machine's swarm id,
+    `agent_swarm_machine`, so lists from two machines tell apart) and ATTACHED (`yes` when a terminal is attached to the
+    session in agent-start's tmux server, `no`, `-` when it is not running, `?` when tmux could not be asked). FILTER does not search
+    the three; it does search a row's `stalled:` note. Then a second table of every other agent session on the machine, however it
     was started (by hand, in tmux, from the app or Desktop, by Remote Control): TOOL (`claude`, `codex`, `agy`), ACCOUNT
     (the folder name of the Claude home, `CODEX_HOME` or agy `--gemini_dir`, so `.claude-per2` and `.codex-personal2`
     tell the accounts apart), ID (the first 8 characters of a Claude session's id, which tells two sessions with the same name on different accounts apart; `--ids`: the full id; `-` for Codex and agy), SESSION (the name; `-` for Codex and agy, which have none), STATE, STARTED, AGE, PID, REPO
@@ -135,6 +139,19 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
     blocked is not detectable). A home outside `$HOME` or a missing folder is never run; a home whose listing fails is
     named in a line under the table. It shows names, states and folders only, never a prompt, an argument or a
     credential, and those sessions are read-only: `status`, `stop` and `reap` do not take them.
+  - `fleet status` and `fleet ensure [--plan]` are the swarm's agents on this machine ([agent-swarm](agent-swarm.md)); both need
+    `agent-swarm` installed (`agent_swarm_enabled`). `status` is read-only: the applied spec (digest, serial, signature, whether
+    the spec folder still matches) from `agent-swarm status --json`, `ensure`'s switch and, per agent of this machine, its kind
+    (standing or scheduled), pair and for a standing one its state (`running`, `missing`, `dead` or `blocked`) and session, from
+    `agent-swarm ensure --plan --json`, which writes nothing. It exits 1 when agent-swarm reports an error or the plan gave no
+    JSON or exited non-zero. `ensure --plan` is `agent-swarm ensure --plan --expect-applied DIGEST` (the digest `status` showed, so
+    the plan is of that spec or refused; with nothing applied it is a plain plan and records nothing), and a plan that ends clean is recorded (`~/.local/state/agentd/fleet-plan-seen`, the
+    applied digest) unless an agent session ran it. `ensure` without `--plan` is `agent-swarm ensure --expect-applied DIGEST`,
+    only once that file names the applied spec and with nothing applied since: the first run, and the first after each new signed
+    spec, is a plan to read. It is refused while `AGENT_START_DEPTH` or `DELEGATE_DEPTH` is set (a plan is not), and with nothing
+    applied; it starts nothing while `agent_swarm_ensure_enabled` is false (the default: every run is a plan, the result says
+    `disabled`). The agents run in `auto` mode, never bypass. These checks stop a mistake, not a caller that means harm: the same
+    account can write the file and unset the variables. The manager's settings allow neither.
   - `session-state` and `upkeep` are for the getty and the timer; the manager may run `session-state` (it also refreshes the "last seen" time, which only helps), never `upkeep`.
 - **One-off runs:** `agentd run --effort lookup|review|audit --prompt-file F [--content open|internal|personal] [--dir D]`
   is the headless kind: report only, through `delegate run`, which picks the account and the model and keeps the answer in
