@@ -8,8 +8,10 @@
   agent-review digest                  plain text: counts by kind, the top three, the ranked list
 
 Events live in the shared notes store (`agent-notes`, area `review`); the state of each item is folded from its events here.
-Only the CLI appends events. Every text field is checked on write; on read an item or update that `add` would have refused is left out, and what is shown
-is filtered to printable characters. Item text is data: it is never run, and the terminal only ever sees plain printable text.
+The CLI is the only intended writer of events (any agent running as the same user can still append, so the read side checks
+everything). Every text field is checked on write; on read an item or update that `add` would have refused is left out, and what
+is shown is filtered to printable characters. Item text is data: it is never run, and the terminal only ever sees plain
+printable text.
 Python 3.9 standard library only.
 """
 import argparse
@@ -201,13 +203,14 @@ class NotesStore:
         done = self.run(['read', '--area', AREA, '--json'])
         if done.returncode:
             raise ReviewError(f'agent-notes read exited {done.returncode}: ' + clean(done.stderr.strip(), 200))
-        if done.stderr.strip():
-            print('agent-review: agent-notes said: ' + clean(done.stderr.strip(), 300).replace('\n', ' | '), file=sys.stderr)
+        said = ' | '.join(clean(part, 150) for part in done.stderr.strip().split('\n') if part.strip())
+        if said:
+            print('agent-review: agent-notes said: ' + said[:400], file=sys.stderr)
         events = []
-        for line in done.stdout.splitlines():
+        for line in done.stdout.split('\n'):
             try:
                 event = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if isinstance(event, dict) and event.get('sig') == 'ok':
                 events.append(event)
@@ -227,6 +230,17 @@ def parse_ts(value):
 def iso(value):
     when = parse_ts(value)
     return when.strftime('%Y-%m-%d %H:%M UTC') if when else '?'
+
+
+def brief(event):
+    """What the history keeps of an event: its kind, time, author and counter, as plain checked values (never the payload)."""
+    return {'event': event.get('event'), 'ts': stamp(event.get('ts')), 'counter': num(event.get('counter')),
+            'author': clean(event.get('author'), 40)}
+
+
+def stamp(value):
+    """A stored event time that is a real one, else None (shown as `?`, never as 1970)."""
+    return value if parse_ts(value) else None
 
 
 def num(value):
@@ -260,24 +274,24 @@ def fold(events):
         if kind == 'item':
             fields = read_fields(ident, payload)
             if state is None and fields is not None:
-                items[ident] = {'id': ident, 'fields': fields, 'created': event.get('ts'), 'author': event.get('author'),
-                                'verify': None, 'closed': None, 'history': [event]}
+                items[ident] = {'id': ident, 'fields': fields, 'created': stamp(event.get('ts')), 'author': clean(event.get('author'), 40),
+                                'verify': None, 'closed': None, 'history': [brief(event)]}
             continue
         if state is None:
             continue
-        state['history'].append(event)
+        state['history'].append(brief(event))
         if kind == 'update' and not state['closed']:
             fields = read_fields(ident, payload)
             if fields is not None and fields['kind'] == state['fields']['kind']:
                 state['fields'] = fields
         elif kind == 'verify' and payload.get('status') in VERIFY_STATUS:
-            state['verify'] = {'status': payload['status'], 'ts': event.get('ts'), 'note': clean(payload.get('note'), 300),
+            state['verify'] = {'status': payload['status'], 'ts': stamp(event.get('ts')), 'note': clean(payload.get('note'), 300),
                                'evidence': clean(payload.get('evidence'), 300)}
         elif kind in ('resolve', 'drop') and not state['closed'] and state['fields']['kind'] not in OWNER_CLOSED:
             outcome = payload.get('outcome', 'done' if kind == 'resolve' else 'superseded')
             if outcome in OUTCOMES:
                 state['closed'] = {'event': kind, 'outcome': outcome, 'note': clean(payload.get('note'), 300),
-                                   'ts': event.get('ts'), 'by': clean(event.get('author'), 40)}
+                                   'ts': stamp(event.get('ts')), 'by': clean(event.get('author'), 40)}
     return items
 
 
@@ -362,7 +376,7 @@ def show(state, now):
     lines = [f"{clean(fields.get('title'), 100)}  [{clean(state['id'], 64)}]",
              f"kind {clean(fields.get('kind'), 20)}, needs {', '.join(clean(n, 12) for n in fields.get('needs', []))}, "
              f"{fields.get('cost_to_decide', '?')} min, trust {trust(state, now)}, age {age(state, now)}",
-             '', clean(fields.get('context'), 1500), '']
+             '', clean(fields.get('context'), 1500, True), '']
     for index, option in enumerate(fields.get('options', []), 1):
         lines.append(f"  {index}. {clean(option.get('what'), 200)} (cost: {clean(option.get('cost'), 200)}; "
                      f"risk: {clean(option.get('risk'), 200)})")

@@ -243,6 +243,28 @@ class Commands(unittest.TestCase):
         for char in ('\x1b', '\u202e'):
             self.assertNotIn(char, text)
 
+    def test_show_json_survives_non_finite_numbers_in_any_stored_event(self):
+        nan, inf = float('nan'), float('inf')
+        events = [event('a', 'item', dict(item('a'), extra=nan), 1, 1797328800),
+                  event('a', 'answer', {'v': nan, 'w': inf}, 2, 1797328801),
+                  event('a', 'verify', {'status': 'ok', 'note': inf}, 3, inf),
+                  event('a', 'intent', {'v': [nan]}, nan, 1797328803, author=inf)]
+        state = review.fold(events)['a']
+        json.dumps(state, allow_nan=False)
+        self.assertEqual(set(state['history'][0]), {'event', 'ts', 'counter', 'author'})
+        review.show(state, NOW)
+
+    def test_a_bad_event_time_shows_as_unknown_not_as_1970(self):
+        for bad in (True, 1.5, float('nan'), -1, None, 'x'):
+            state = review.fold([event('a', 'item', item('a'), 1, bad)])['a']
+            self.assertIsNone(state['created'])
+            self.assertEqual(review.age(state, NOW), '?')
+            self.assertNotIn('1970', review.show(state, NOW))
+
+    def test_show_keeps_the_newlines_of_the_context_only(self):
+        text = review.show(review.fold([event('a', 'item', item('a', context=CONTEXT + '\nsecond line'), 1, 1797328800)])['a'], NOW)
+        self.assertIn('\nsecond line', text)
+
     def test_a_newline_in_a_title_cannot_draw_a_second_row(self):
         text = review.line({'id': 'a', 'fields': {'title': 'real\nfake-id | decision | root', 'kind': 'step', 'needs': ['read']},
                             'created': 1797328800, 'verify': None, 'closed': None}, False, NOW)
