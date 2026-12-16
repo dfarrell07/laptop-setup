@@ -2020,6 +2020,8 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
                 self.assertFalse(run('claude/personal', 'claude-personal', pane).endswith('(owner step)'), pane)
             self.assertTrue(run('claude/personal', 'claude-personal', 'Select login method:\n  1. Claude account')
                             .endswith('(owner step)'))
+            expired = 'API Error: 401 authentication_error: OAuth token has expired. · Please run /login'
+            self.assertTrue(run('claude/personal', 'claude-personal', expired).endswith('(owner step)'))
             # an error or an unreadable pane is not known to be the owner's step
             self.assertEqual(run('claude/personal', 'claude-personal', 'Error: something broke'),
                              'agent-getty WARN claude-personal runs but is not Connected to Remote Control '
