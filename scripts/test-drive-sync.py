@@ -782,7 +782,7 @@ class RoleTests(unittest.TestCase):
 class VaultDriveTokenTests(unittest.TestCase):
     """scripts/vault-set-drive-token.py (make vault-drive-token): a throwaway vault and a fake vault-pass.sh."""
 
-    VAULT = 'secrets/vault.yml'
+    VAULT = 'group_vars/all/vault.yml'
     TOKEN = '{"access_token":"ya29.x","token_type":"Bearer","refresh_token":"1//0secret","expiry":"2026-12-02T10:00:00Z"}'
 
     def setUp(self):
