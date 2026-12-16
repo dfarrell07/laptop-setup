@@ -695,6 +695,7 @@ For air-gapped environments set `packages_goproxy: 'off'` or point it at an inte
 to allow `proxy.golang.org` and `sum.golang.org`, use pre-built binaries where the repo provides them (`install_binary_downloads.yml`:
 kind, helm, kustomize, k9s; oc/kubectl/opm via `install_oc_opm.yml`; standalone tools via `install_standalone_binaries.yml`; none of the
 Go tools listed above), or, where a dev container already exists, run the tools inside it (`distrobox enter
-<container-name> -- gofumpt --version`; `make container` creates one only while fapolicyd does not enforce).
+<container-name> -- gofumpt --version`, or `toolbox run -c <container-name> gofumpt --version` for a Toolbx one;
+`make container` creates one only while fapolicyd does not enforce).
 
 Report supply chain issues in Go itself to <security@golang.org>.
