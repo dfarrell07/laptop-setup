@@ -784,6 +784,11 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.call('claude')[0][:2], ['--permission-mode', 'bypassPermissions'])
 
+    def test_restart_passes_its_arguments_to_the_executor(self):
+        executable(self.home / '.local/bin/agentd-restart', '#!/bin/sh\necho "ran $*"\nexit 3\n')
+        result = self.manager('restart', 'some-session', '--dry-run')
+        self.assertEqual((result.returncode, result.stdout), (3, 'ran some-session --dry-run\n'), result.stderr)
+
     def test_repos_lists_the_git_repositories_under_the_roots_and_nothing_else(self):
         a = self.repo('a')
         (self.roots / 'src/group').mkdir()
