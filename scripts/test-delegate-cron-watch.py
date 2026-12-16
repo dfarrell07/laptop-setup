@@ -111,18 +111,23 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.todo_calls()[-1], ['done', 'delegate-cron-untrusted'])
         self.assertTrue(self.alerts()[-1].endswith('CLEAR untrusted'))
 
-    def test_untrusted_for_a_catalog_never_installed_asks_for_the_first_signature_without_bump(self):
+    def test_untrusted_for_a_catalog_never_installed_adds_no_todo(self):
         self.set_status(status(trust='catalog.yml: No such file or directory'))
         done = self.run_watch()
         self.assertEqual(done.returncode, 1)
-        calls = self.todo_calls()
-        self.assertEqual(len(calls), 1)
-        call = calls[0]
-        self.assertEqual(call[:3], ['add', 'delegate-cron-untrusted', '--needs'])
-        command = call[call.index('--command') + 1]
-        self.assertEqual(command, 'delegate-cron verify; delegate-cron sign --key ~/.ssh/id_ed25519_sk')
-        self.assertNotIn('--bump', command)
-        self.assertIn('for the first time', call[call.index('--what') + 1])
+        self.assertIn('untrusted: catalog is not trusted: catalog.yml: No such file or directory', done.stdout)
+        self.assertEqual((len(self.alerts()), self.todo_calls()), (1, []))  # the delegate-cron-sign owner step covers it
+
+    def test_untrusted_for_another_missing_file_keeps_the_bump_step(self):
+        for trust in ('/home/u/.config/allowed_signers: No such file or directory', '01-a.txt: No such file or directory'):
+            self.calls.unlink(missing_ok=True)
+            self.set_status(status(trust=trust))
+            self.run_watch(NOW)
+            calls = self.todo_calls()
+            self.assertEqual(len(calls), 1, trust)
+            self.assertIn('--bump', calls[0][calls[0].index('--command') + 1], trust)
+            self.set_status(status())
+            self.run_watch(NOW)
 
     def test_stale_clock_is_said_on_the_second_look_in_a_row(self):
         self.set_status(status(last_tick=NOW - 11 * 60))
