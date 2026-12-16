@@ -54,7 +54,7 @@ A payload is at most 60 KB.
 The read side does not trust the store either, because any agent running as the user can append events directly. An `item` or
 `update` event that `add` would have refused (a wrong type, a control character, an id that differs from the event's) is left out
 of the list, except that a `recheck_by` in the past only shows as `unverified`. Everything shown passes a printable-characters
-filter that also hides blank-lookalike characters, and only `context`, `evidence` and `action` may show a newline. What an event
+filter that also hides blank-lookalike characters, and only `context`, in `show`, keeps its newlines. What an event
 holds is data: it never reaches the terminal as control text and is never run. When `agent-notes` reports notes that failed
 verification or were skipped, `agent-review` repeats its message on stderr.
 
