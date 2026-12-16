@@ -3801,6 +3801,7 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(env['CLAUDE_CONFIG_DIR'], str(self.out / 'homes/claude'))
         self.assertEqual(self.sessions(), [S])
         self.assertFalse((self.state() / S / 'resume').exists())  # consumed by the launch
+        self.assertFalse((self.state() / f'results/{S}.failed').exists())  # the ended harness's note does not carry over
         self.assertIn(f'resume {S} session={self.ID}', (self.state() / 'agent-start.log').read_text())
 
     def test_a_session_whose_process_died_is_resumed(self):
@@ -3875,7 +3876,28 @@ class AgentStartResume(AgentStartBase):
         result = subprocess.run(['/bin/bash', str(self.out / 'agent-start'), '_exec', str(sdir)],
                                 env=self.env(AGENT_START_SESSION=S), capture_output=True, text=True, timeout=30)
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn('does not hold a session id', result.stderr)
         self.assertEqual(len(self.calls()), 1)
+
+    def test_a_session_still_launching_or_a_foreign_pane_is_refused(self):
+        self.started()
+        self.calls()
+        (self.state() / S / 'launched').unlink()
+        result = self.resume()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('is still launching', result.stderr)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_an_add_dir_session_resumes_with_the_list_ended_by_resume(self):
+        extra = self.work / 'extra'
+        extra.mkdir(mode=0o700)
+        self.started(extra=['--add-dir', str(extra)])
+        self.calls()
+        result = self.resume()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(wait_for(lambda: len(self.calls()) == 2))
+        argv = self.argv(self.calls()[1])
+        self.assertEqual(argv[argv.index('--add-dir') + 1:][:3], [str(extra), '--resume', self.ID])
 
 
 class SmokeAndFactsTests(unittest.TestCase):
