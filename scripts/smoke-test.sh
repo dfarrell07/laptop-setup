@@ -2251,6 +2251,60 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   unset _db_msg
 fi
 
+# agent-notes and agent-review (agents chunk: roles/claude/tasks/agent_notes_sync.yml; docs/agent-notes.md, docs/agent-review.md):
+# the sync timer (Linux) or LaunchAgent (macOS) is loaded and `agent-notes check` passes (exit 1: the store is not set up here,
+# the owner's one-touch make agent-notes-init; 2: broken). agent-review reads the same store, so its check follows agent-notes':
+# with a working store `agent-review list` must exit 0. A machine without the store only WARNs, both times.
+if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
+  if [[ "$EUID" -eq 0 ]]; then
+    record "agent-notes" "SKIP" "the user's timers, LaunchAgents and notes are not root's; re-run: make smoke-test-user"
+    record "agent-review" "SKIP" "the user's notes are not root's; re-run: make smoke-test-user"
+  else
+    # The store not being set up yet is the owner's step (a YubiKey touch): WARN, marked "(owner step)" for the auto-apply status.
+    # A store that exists but is broken (bad keys, failing check, stale timer, missing tool) is a FAIL.
+    _an_msg=() _an_rc=0 _an_bin="$HOME/.local/bin/agent-notes" _an_to=() _an_broken=0
+    _an_tb=$(command -v timeout || command -v gtimeout || true)  # _timeout_bin is already unset by here
+    [[ -n "$_an_tb" ]] && _an_to=("$_an_tb" -k 10 60)
+    if [[ ! -x "$_an_bin" ]]; then
+      _an_msg+=("$_an_bin is missing (make apply CHUNK=agents)")
+      _an_rc=127 _an_broken=1
+    else
+      ${_an_to[@]+"${_an_to[@]}"} "$_an_bin" check &>/dev/null </dev/null || _an_rc=$?
+      case $_an_rc in
+        0) ;;
+        1) _an_msg+=("the shared notes store is not set up on this machine (owner step): the owner runs make agent-notes-init (one YubiKey touch)") ;;
+        # "timed out" is deliberate: the check did not run, which the auto-apply status counts as a failure, not a warning
+        124) _an_msg+=("agent-notes check timed out") ;;
+        *) _an_msg+=("agent-notes check failed (exit $_an_rc): run agent-notes check"); _an_broken=1 ;;
+      esac
+    fi
+    if $IS_LINUX; then
+      systemctl --user is-active --quiet agent-notes-sync.timer 2>/dev/null ||
+        { _an_msg+=("agent-notes-sync.timer is not active (make apply CHUNK=agents)"); _an_broken=1; }
+    elif ! launchctl print "gui/$(id -u)/com.laptop-setup.agent-notes-sync" &>/dev/null &&
+         ! launchctl print "user/$(id -u)/com.laptop-setup.agent-notes-sync" &>/dev/null; then
+      _an_msg+=("LaunchAgent com.laptop-setup.agent-notes-sync not loaded (make apply CHUNK=agents NOKEY=1 NOSUDO=1)")
+      _an_broken=1
+    fi
+    if (( ${#_an_msg[@]} == 0 )); then record "agent-notes" "PASS"
+    elif (( _an_rc == 2 || _an_broken )); then record "agent-notes" "FAIL" "$(printf '%s; ' "${_an_msg[@]}" | sed 's/; $//')"
+    else record "agent-notes" "WARN" "$(printf '%s; ' "${_an_msg[@]}" | sed 's/; $//')"; fi
+    _ar_bin="$HOME/.local/bin/agent-review" _ar_rc=0
+    if [[ ! -x "$_ar_bin" ]]; then
+      record "agent-review" "FAIL" "$_ar_bin is missing (make apply CHUNK=agents)"
+    elif (( _an_rc != 0 || ${#_an_msg[@]} > 0 )); then
+      if (( _an_rc == 1 && ! _an_broken )); then
+        record "agent-review" "WARN" "waiting for the shared notes store (owner step: make agent-notes-init)"
+      else record "agent-review" "WARN" "waiting for the agent-notes check to pass first"; fi
+    else
+      AGENT_NOTES="$_an_bin" ${_an_to[@]+"${_an_to[@]}"} "$_ar_bin" list &>/dev/null </dev/null || _ar_rc=$?
+      if (( _ar_rc == 0 )); then record "agent-review" "PASS"
+      else record "agent-review" "FAIL" "agent-review list failed (exit $_ar_rc): run agent-review list"; fi
+    fi
+    unset _an_msg _an_rc _an_bin _an_to _an_tb _an_broken _ar_bin _ar_rc
+  fi
+fi
+
 # Claude project CLAUDE.md presence
 for _cd in "${_claude_dirs[@]}"; do
   [[ -d "$_cd" ]] || continue

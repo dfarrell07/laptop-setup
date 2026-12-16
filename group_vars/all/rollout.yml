@@ -104,6 +104,8 @@ rollout_catalog:
       - claude-privacy-tmpfiles
       - agent-tmp
       - delegate-budget-log
+      - agent-notes
+      - agent-review
       - claude-default-mode
       - claude-project-modes
       - claude-cross-session-inbound

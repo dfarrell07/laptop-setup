@@ -15,6 +15,8 @@ import time
 import unittest
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / 'roles/claude/files/agent-notes.py'
 
@@ -1055,6 +1057,108 @@ class Sync(NotesCase):
         self.assertEqual(len(self.notes(self.m1)), 1)
         self.assertEqual(self.sync(self.m1).returncode, 0)
         self.assertEqual(self.notes(self.m1), [])
+
+
+class SmokeCheckTests(unittest.TestCase):
+    """scripts/smoke-test.sh's agent-notes and agent-review checks, run alone against fake commands."""
+
+    def block(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('# agent-notes and agent-review (agents chunk')
+        end = source.index('    unset _an_msg', start)
+        end = source.index('\nfi\n', end) + len('\nfi\n')
+        return source[start:end]
+
+    def test_rollout_verifies_both_and_smoke_test_reports_them(self):
+        rollout = yaml.safe_load((ROOT / 'group_vars/all/rollout.yml').read_text())
+        for name in ('agent-notes', 'agent-review'):
+            self.assertIn(name, rollout['rollout_catalog']['agents']['verify'])
+            self.assertIn(f'record "{name}"', self.block())
+
+    def test_checks_follow_the_commands_the_timer_and_the_store(self):
+        block = self.block().replace('"$EUID"', '"${FAKE_EUID:-$EUID}"')  # EUID is read-only
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            tools = home / 'bin'
+            bash = '/bin/bash'
+            tools.mkdir()
+            for name in ('sed', 'id', 'printf'):
+                if shutil.which(name):
+                    (tools / name).symlink_to(shutil.which(name))
+            log = home / 'timeout.log'
+            seen = home / 'review.log'
+            for name, body in {'systemctl': 'exit "$TIMER_RC"', 'launchctl': 'exit "$LAUNCH_RC"',
+                               'timeout': f'echo "$1 $2 $3" >> "{log}"; shift 3; exec "$@"'}.items():
+                (tools / name).write_text('#!/bin/sh\n' + body + '\n')
+                (tools / name).chmod(0o755)
+
+            def run(linux=True, uid0=False, container='', system_only='false', **env):
+                values = {'TIMER_RC': '0', 'LAUNCH_RC': '0', 'NOTES_RC': '0', 'REVIEW_RC': '0', **env}
+                prelude = (f'record() {{ printf "%s %s %s\\n" "$1" "$2" "${{3:-}}"; }}; IS_LINUX={str(linux).lower()}; '
+                           f'CONTAINER={container}; SYSTEM_ONLY={system_only}; ' + ('FAKE_EUID=0; ' if uid0 else ''))
+                result = subprocess.run([bash, '-eu', '-o', 'pipefail', '-c', prelude + '\n' + block],
+                                        env=dict(os.environ, HOME=directory, PATH=str(tools), **values),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return dict((line.split(' ', 1)[0], line.split(' ', 1)[1]) for line in result.stdout.splitlines())
+
+            gone = run()
+            self.assertIn('FAIL %s/.local/bin/agent-notes is missing' % directory, gone['agent-notes'])
+            self.assertIn('FAIL %s/.local/bin/agent-review is missing' % directory, gone['agent-review'])
+            (home / '.local/bin').mkdir(parents=True)
+            for name, rc in (('agent-notes', 'NOTES_RC'), ('agent-review', 'REVIEW_RC')):
+                trace = f'echo "${{AGENT_NOTES:-}}" >> "{seen}"\n' if name == 'agent-review' else ''
+                verb = 'list' if name == 'agent-review' else 'check'
+                # the wrong subcommand or stdin left open would show here, as exit 99
+                (home / '.local/bin' / name).write_text(
+                    f'#!/bin/sh\n[ "$1" = {verb} ] && [ -z "$(cat)" ] || exit 99\n{trace}exit "${rc}"\n')
+                (home / '.local/bin' / name).chmod(0o755)
+            self.assertEqual(run(), {'agent-notes': 'PASS ', 'agent-review': 'PASS '})
+            self.assertEqual(log.read_text().split(), ['-k', '10', '60'] * 2)  # both commands run under timeout, whatever _timeout_bin is
+            self.assertEqual(seen.read_text().split(), [f'{directory}/.local/bin/agent-notes'])  # pinned, not inherited
+            seen.write_text('')
+            self.assertEqual(run(AGENT_NOTES='/elsewhere/agent-notes')['agent-review'], 'PASS ')
+            self.assertEqual(seen.read_text().split(), [f'{directory}/.local/bin/agent-notes'])
+            seen.write_text('')
+            # exit 1: the store is not set up (the owner's touch); agent-review then waits for it, without running
+            unset = run(NOTES_RC='1', REVIEW_RC='9')
+            self.assertTrue(unset['agent-notes'].startswith('WARN '), unset)
+            self.assertIn('(owner step)', unset['agent-notes'])  # the marker the auto-apply status reads
+            self.assertIn('make agent-notes-init', unset['agent-notes'])
+            self.assertTrue(unset['agent-review'].startswith('WARN '), unset)
+            self.assertIn('(owner step', unset['agent-review'])
+            self.assertNotIn('exit 9', unset['agent-review'])
+            self.assertTrue(run(NOTES_RC='2')['agent-notes'].startswith('FAIL '))  # broken keys
+            failing = run(NOTES_RC='3')  # a store that exists but whose check fails: broken, not the owner's step
+            self.assertTrue(failing['agent-notes'].startswith('FAIL '), failing)
+            self.assertNotIn('owner step', failing['agent-notes'] + failing['agent-review'])
+            timed = run(NOTES_RC='124')
+            self.assertTrue(timed['agent-notes'].startswith('WARN '), timed)
+            self.assertIn('timed out', timed['agent-notes'])
+            bad = run(REVIEW_RC='1')
+            self.assertEqual(bad['agent-notes'], 'PASS ')
+            self.assertTrue(bad['agent-review'].startswith('FAIL '), bad)
+            self.assertIn('agent-review list failed (exit 1)', bad['agent-review'])
+            seen.write_text('')
+            inactive = run(TIMER_RC='3')
+            self.assertTrue(inactive['agent-notes'].startswith('FAIL '), inactive)  # a stale timer is broken, not the owner's step
+            self.assertIn('agent-notes-sync.timer is not active', inactive['agent-notes'])
+            self.assertNotIn('owner step', inactive['agent-review'])
+            self.assertTrue(inactive['agent-review'].startswith('WARN '), inactive)  # waits for the timer too, without running
+            self.assertEqual(seen.read_text(), '')
+            self.assertEqual(run(linux=False, TIMER_RC='3')['agent-notes'], 'PASS ')  # macOS: no systemd timer
+            both = run(NOTES_RC='1', TIMER_RC='3')  # not set up and a stale timer: the broken part wins, no owner-step marker
+            self.assertTrue(both['agent-notes'].startswith('FAIL '), both)
+            self.assertIn('agent-notes-sync.timer is not active', both['agent-notes'])
+            self.assertTrue(both['agent-review'].startswith('WARN '), both)
+            self.assertNotIn('owner step', both['agent-review'])
+            unloaded = run(linux=False, LAUNCH_RC='113')['agent-notes']
+            self.assertTrue(unloaded.startswith('FAIL '), unloaded)
+            self.assertIn('com.laptop-setup.agent-notes-sync not loaded', unloaded)
+            skipped = run(uid0=True)
+            self.assertEqual({v.split()[0] for v in skipped.values()}, {'SKIP'})
+            self.assertEqual(run(container='dev'), {})
+            self.assertEqual(run(system_only='true'), {})
 
 
 if __name__ == '__main__':
