@@ -4301,55 +4301,67 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertRegex(result.stdout.splitlines()[0], r'\(a fresh conversation from \S+\) pid=\d+$')
 
-    def test_stop_if_detached_refuses_an_attached_session_and_stops_a_detached_one(self):
+    def test_stop_if_no_typing_ends_a_session_with_an_untouched_window_and_refuses_a_typed_one(self):
         self.started()
-        master, terminal = pty.openpty()
-        self.addCleanup(os.close, master)
-        client = subprocess.Popen([TMUX, '-S', str(self.sock()), 'attach', '-t', f'={S}'], stdin=terminal, stdout=terminal,
-                                  stderr=terminal, env=dict(self.env(), TERM='xterm'), start_new_session=True)
-        os.close(terminal)
-        self.addCleanup(client.kill)
-        self.assertTrue(wait_for(lambda: self.tmux('list-clients', '-t', f'={S}').stdout.strip()))
-        result = self.start('stop', '--if-detached', S)
+
+        def attach():  # a terminal window on the session
+            master, terminal = pty.openpty()
+            self.addCleanup(os.close, master)
+            client = subprocess.Popen([TMUX, '-S', str(self.sock()), 'attach', '-t', f'={S}'], stdin=terminal,
+                                      stdout=terminal, stderr=terminal, env=dict(self.env(), TERM='xterm'),
+                                      start_new_session=True)
+            os.close(terminal)
+            self.addCleanup(client.kill)
+            self.assertTrue(wait_for(lambda: self.tmux('list-clients', '-t', f'={S}').stdout.strip()))
+            return master, client
+
+        def used():
+            times = self.tmux('list-clients', '-t', f'={S}', '-F', '#{client_activity} #{client_created}').stdout.split()
+            return int(times[0]) > int(times[1])
+
+        master, client = attach()
+        time.sleep(1.1)  # tmux keeps whole seconds
+        os.write(master, b'x')
+        self.assertTrue(wait_for(used))
+        result = self.start('stop', '--if-no-typing', S)
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn('someone is attached', result.stderr)
-        self.assertEqual(self.tmux('has-session', '-t', f'={S}').returncode, 0)
+        self.assertIn('someone typed', result.stderr)
+        self.assertEqual(self.sessions(), [S])
         self.tmux('detach-client', '-s', f'={S}')
         client.wait(timeout=10)
-        result = self.start('stop', '--if-detached', S)
+        attach()  # agent-layout keeps a window on every session: nobody has typed in this one
+        result = self.start('stop', '--if-no-typing', S)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotEqual(self.tmux('has-session', '-t', f'={S}').returncode, 0)
-        result = self.start('stop', '--if-detached', S)
-        self.assertEqual(result.returncode, 1, result.stdout)  # unknown now: the same refusal as a plain stop
+        self.assertEqual(self.sessions(), [])
 
     def shim_tmux(self, code):
         '''Run code in the tmux stand-in before it runs the real tmux.'''
         tmux = (self.bin / 'tmux').read_text()
         (self.bin / 'tmux').write_text(tmux.replace('\n', '\n' + code, 1))
 
-    def test_stop_if_detached_leaves_a_session_attached_while_it_was_stopping(self):
+    def test_stop_if_no_typing_refuses_when_tmux_cannot_say(self):
         self.started()
-        # a terminal attaches right after the stop first looks at the session (a control client counts and needs no pty)
-        client = f'{TMUX} -S {shlex.quote(str(self.sock()))}'
-        self.shim_tmux(
-            'case "$*" in *list-clients* | *capture-pane*) if [ -e "$HOME/attach-late" ]; then command rm "$HOME/attach-late"\n'
-            f'  {TMUX} "$@"; rc=$?\n'
-            f'  (exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; sleep 20 | {client} -C attach -t ={S}) >/dev/null 2>&1 &\n'
-            f'  n=0; while [ -z "$({client} list-clients)" ] && [ $n -lt 100 ]; do sleep 0.05; n=$((n + 1)); done\n'
-            '  exit $rc; fi ;;\nesac\n')
-        (self.home / 'attach-late').touch()
-        result = self.start('stop', '--if-detached', S)
+        self.shim_tmux('case "$*" in *list-clients*) exit 1 ;; esac\n')
+        result = self.start('stop', '--if-no-typing', S)
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn('someone is attached', result.stderr)
-        self.assertTrue(self.tmux('list-clients', '-t', f'={S}').stdout.strip())
-        self.assertFalse((self.state() / S / 'screen.log').exists())  # a later stop takes the screen it has then
-
-    def test_stop_if_detached_refuses_when_tmux_cannot_say(self):
-        self.started()
-        self.shim_tmux('case "$*" in *list-clients* | *if-shell*) exit 1 ;; esac\n')
-        result = self.start('stop', '--if-detached', S)
-        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('did not say', result.stderr)
         self.assertEqual(self.tmux('has-session', '-t', f'={S}').returncode, 0)
+
+    def test_stop_if_no_typing_keeps_a_session_tmux_did_not_end(self):
+        self.started()
+        self.shim_tmux('case "$*" in *kill-session*) exit 1 ;; esac\n')
+        result = self.start('stop', '--if-no-typing', S)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('did not end', result.stderr)
+        self.assertEqual(self.tmux('has-session', '-t', f'={S}').returncode, 0)
+        self.assertTrue((self.state() / S / 'meta').exists())
+
+    def test_stop_if_no_typing_cleans_up_a_session_that_ends_as_it_is_asked(self):
+        self.started()
+        self.shim_tmux(f'case "$*" in *list-clients*) {TMUX} -S {shlex.quote(str(self.sock()))} kill-session -t ={S}; exit 1 ;; esac\n')
+        result = self.start('stop', '--if-no-typing', S)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.state() / S).exists())
 
     def test_stop_if_swarm_stops_only_the_swarms_session_of_that_pair_and_folder(self):
         folder = str(self.dir.resolve())
@@ -4369,7 +4381,7 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn('runs again', result.stderr)
         self.assertEqual(self.tmux('has-session', '-t', f'={S}').returncode, 0)
-        result = self.start('stop', '--if-detached', '--if-swarm', 'claude/personal', folder, S)
+        result = self.start('stop', '--if-no-typing', '--if-swarm', 'claude/personal', folder, S)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotEqual(self.tmux('has-session', '-t', f'={S}').returncode, 0)
 

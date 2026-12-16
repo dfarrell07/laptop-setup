@@ -959,7 +959,7 @@ except (ValueError, KeyError, TypeError):
 	running | dead) [ "$rc" = 0 ] || die "refused: agent-swarm ensure --plan failed (exit $rc), so nothing is stopped" ;;
 	*) die "refused: agent-swarm says $1 is $state, so nothing is stopped" ;;
 	esac
-	"$AGENT_START" stop --if-detached --if-swarm "$pair" "$dir" "$session" || return
+	"$AGENT_START" stop --if-no-typing --if-swarm "$pair" "$dir" "$session" || return
 	echo "$1 is a standing agent: a later agent-swarm ensure run may start it again; to keep it down, take it out of the spec and sign"
 }
 

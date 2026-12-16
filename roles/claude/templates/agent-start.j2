@@ -114,7 +114,7 @@ usage: agent-start run --pair HARNESS/ACCOUNT --group work|personal|auto --dir D
        agent-start check (the same arguments as run)
        agent-start resume S --session-id UUID [--pid P]
        agent-start restart S --handoff FILE [--pid P [--transcript T --size N]]
-       agent-start list | status S | attach S | stop [--if-detached] [--if-dead] [--if-swarm PAIR DIR] S
+       agent-start list | status S | attach S | stop [--if-no-typing] [--if-dead] [--if-swarm PAIR DIR] S
        agent-start reap [--older-than 12h | --ended-only] [--dry-run]
        agent-start revive [S] [--dry-run]
 
@@ -185,8 +185,8 @@ resume   continue conversation UUID of a claude session this script started (a s
          --pid P: the harness must be exactly process P (a running S whose harness is another process, or a dead S while P still
          runs, is refused). Exit 1 on refusal
 stop     end it and remove its worktree when nothing would be lost (kept, and said, otherwise: also as a line
-         "kept-worktree: PATH"). --if-detached: refused while a terminal is attached to it. --if-swarm PAIR DIR: refused
-         unless the swarm started S, on PAIR with --dir DIR. --if-dead: refused while S runs
+         "kept-worktree: PATH"). --if-no-typing: refused when a key was pressed in an attached terminal within the hour.
+         --if-swarm PAIR DIR: refused unless the swarm started S, on PAIR with --dir DIR. --if-dead: refused while S runs
 stalled  the running sessions that look stuck, one tab-separated line each: session, pair, kind and detail. Kind
          login, error, unchecked or limit: a sign-in or usage-limit phrase at the bottom of its screen, unchanged for 5
          minutes (login only when the account says it is signed out). Kind
@@ -1524,6 +1524,15 @@ relaunch_check() {
 # set by `restart --transcript T --size N`: the transcript must still be N bytes right before the harness is stopped
 RESTART_TRANSCRIPT='' RESTART_SIZE=''
 
+# Whether a key was pressed within the hour in a terminal attached to session $1. An open terminal alone is nobody
+# (agent-layout keeps a window on every session): tmux's activity time moves past its creation time when someone types.
+# 0: typed; 1: not; 2: tmux gave no answer (also when the session is gone)
+typed_lately() {
+	local clients
+	clients=$(t list-clients -t "=$1" -F '#{client_activity} #{client_created}' 2>/dev/null) || return 2
+	[ -n "$(awk -v since="$(($(date +%s) - 3600))" '$1 > $2 && $1 > since' <<<"$clients")" ]
+}
+
 # restart S FILE runs the same stop and start as resume, but the new harness is a fresh conversation told to continue
 # from the handoff FILE (docs/agent-config.md "Restart before compaction").
 # resume S ID: continue conversation ID (claude --resume) of session S, which this script started, in S's own folder,
@@ -1575,11 +1584,8 @@ resume_session() {
 		fi
 		# a turn begun since the caller looked (input typed while this waited for the lock) would be lost
 		if [ -n "$RESTART_TRANSCRIPT" ]; then
-			# someone at the terminal may have a half-typed message, which idle does not show. An open terminal alone is
-			# nobody (agent-layout keeps a window on every session): a key pressed there within the hour is a person.
-			keys=$(t list-clients -t "=$s" -F '#{client_activity} #{client_created}' 2>/dev/null |
-				awk -v since="$(($(date +%s) - 3600))" '$1 > $2 && $1 > since')
-			[ -z "$keys" ] || { unlock; die "refused: someone typed at the terminal of $s within the hour"; }
+			# someone at the terminal may have a half-typed message, which idle does not show
+			! typed_lately "$s" || { unlock; die "refused: someone typed at the terminal of $s within the hour"; }
 			[ "$(wc -c 2>/dev/null < "$RESTART_TRANSCRIPT" | tr -d ' ')" = "$RESTART_SIZE" ] ||
 				{ unlock; die "refused: the conversation of $s moved since it was checked"; }
 		fi
@@ -1859,18 +1865,17 @@ EOF4
 	rm -rf -- "$sdir"
 }
 
-# stop --if-detached: the tmux server looks for a client and ends the session in one command, which no attach can come
-# between, and says so; short of that or of the session being gone already, it is left alone (after the last session a new
-# question to the server can fail). The screen is taken first, and kept only once the session is gone.
-kill_detached() {
-	local s=$1 screen out
+# stop --if-no-typing: end the session before anything of it is removed, and leave it all when tmux did not. Only a failed
+# kill asks tmux again (after the last session a new question to the server can fail). The screen is taken first, and kept
+# only once the session is gone.
+kill_confirmed() {
+	local s=$1 screen
 	screen=$(t capture-pane -p -t "=$s:" 2>/dev/null | tail -n 50 | cut -c 1-300)
-	out=$(t if-shell -F -t "=$s:" '#{==:#{session_attached},0}' "kill-session -t '=$s' ; display-message -p killed" 2>&1)
-	if [ "$out" != killed ]; then
+	if ! t kill-session -t "=$s" 2>/dev/null; then
 		load_live
 		if alive "$s"; then
 			unlock
-			die "refused: someone is attached to $s, or tmux did not end it (agent-start stop $s ends it anyway)"
+			die "refused: tmux did not end $s (agent-start stop $s ends it anyway)"
 		fi
 	fi
 	[ -z "$screen" ] || [ -e "$STATE/$s/screen.log" ] || printf '%s\n' "$screen" > "$STATE/$s/screen.log"
@@ -2283,18 +2288,18 @@ attach)
 	env -i "${TENV[@]+"${TENV[@]}"}" "TERM=${TERM:-xterm-256color}" ${TERMINFO:+"TERMINFO=$TERMINFO"} \
 		${TERMINFO_DIRS:+"TERMINFO_DIRS=$TERMINFO_DIRS"} tmux -S "$SOCK" -f /dev/null attach -t "=$2" ;;
 stop)
-	detached='' dead='' of_pair='' of_dir=''
+	careful='' dead='' of_pair='' of_dir=''
 	shift
 	while :; do
 		case ${1:-} in
-		--if-detached) detached=1; shift ;;
+		--if-no-typing) careful=1; shift ;;
 		--if-dead) dead=1; shift ;;
 		--if-swarm) [ $# -ge 3 ] && [ -n "$2" ] && [ -n "$3" ] || break; of_pair=$2 of_dir=$3; shift 3 ;;
 		*) break ;;
 		esac
 	done
 	set -- stop "$@"
-	[ $# = 2 ] || die "usage: agent-start stop [--if-detached] [--if-dead] [--if-swarm PAIR DIR] S" 2
+	[ $# = 2 ] || die "usage: agent-start stop [--if-no-typing] [--if-dead] [--if-swarm PAIR DIR] S" 2
 	refuse_nested ''
 	known "$2"
 	short_lock_wait
@@ -2311,7 +2316,20 @@ stop)
 		unlock
 		die "refused: $2 runs again"
 	fi
-	[ -z "$detached" ] || kill_detached "$2"
+	if [ -n "$careful" ]; then
+		heard=0
+		typed_lately "$2" || heard=$?
+		if [ "$heard" = 0 ]; then
+			unlock
+			die "refused: someone typed at the terminal of $2 within the hour (agent-start stop $2 ends it anyway)"
+		fi
+		[ "$heard" = 1 ] || load_live # no answer is also what a session that ended since gives
+		if [ "$heard" != 1 ] && alive "$2"; then
+			unlock
+			die "refused: tmux did not say who is attached to $2 (agent-start stop $2 ends it anyway)"
+		fi
+		! alive "$2" || kill_confirmed "$2"
+	fi
 	cleanup "$2"
 	log "stop $2" ;;
 reap) shift; refuse_nested ''; short_lock_wait
