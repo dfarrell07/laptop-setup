@@ -668,7 +668,7 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         executable(self.home / '.local/bin/agent-start', stub + 'echo "the tmux server cannot be reached" >&2; exit 1\n')
         self.manager('upkeep')
         self.assertEqual((self.claims()[0]['state'], self.claims()[0]['attempts']), ('launching', 0))
-        executable(self.home / '.local/bin/agent-start', stub + 'printf "session: %s\\nstate: running\\ndir=/work/repo\\nstart=/work/tree\\n" "$2"\n')
+        executable(self.home / '.local/bin/agent-start', stub + 'printf "session: %s\\nstate: running\\ndir=/work/repo\\nstart=/work/tree\\nchecked: yes\\n" "$2"\n')
         self.manager('upkeep')
         (adopted,) = self.claims()
         self.assertEqual((adopted['state'], adopted['session'], adopted['dir']), ('started', name, '/work/tree'))
@@ -678,10 +678,14 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.manager('upkeep')
         self.assertEqual(self.claims()[0]['attempts'], 1)
         record.write_text(json.dumps(dict(self.claims()[0], state='launching', launched=1)))
-        executable(self.home / '.local/bin/agent-start', stub +
-                   '[ "$1" = status ] && printf "state: ended\\nstart=/work/tree\\n"\nexit 0\n')
-        self.manager('upkeep')  # a record that does not run: it may never have, so it is ended and tried again
-        self.assertEqual(self.claims()[0]['attempts'], 2)
+        # neither a record that does not run nor a running one never checked is adopted, whatever its screen shows
+        for attempts, status in enumerate(('state: ended\\nstart=/work/tree\\nchecked: yes\\n'
+                                           'last screen:\\nstate: running\\n',
+                                           'state: running\\nstart=/work/tree\\nlast screen:\\nchecked: yes\\n'), 2):
+            record.write_text(json.dumps(dict(self.claims()[0], state='launching', launched=1)))
+            executable(self.home / '.local/bin/agent-start', stub + f'[ "$1" = status ] && printf "{status}"\nexit 0\n')
+            self.manager('upkeep')
+            self.assertEqual(self.claims()[0]['attempts'], attempts)
         self.assertIn(f'stop {name}', (self.home / 'start.log').read_text().splitlines())
 
     def test_a_developer_is_not_started_outside_the_roots(self):

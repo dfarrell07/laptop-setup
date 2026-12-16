@@ -1615,6 +1615,7 @@ class AgentStartListStopReap(AgentStartBase):
         result.write_text('done\n')
         status = self.start('status', S).stdout
         self.assertIn('state: running\n', status)
+        self.assertIn('checked: yes\n', status)  # it passed the startup checks: agentd adopts no other
         self.assertRegex(status, r'started: 20\S+Z \(age 0m\)\n')
         self.assertIn(f'result: yes ({result})', status)
         self.assertIn(f'prompt={self.prompt}\n', status)
