@@ -425,15 +425,16 @@ def main(argv):
             before = {}
         left = {}
         for path in found:
+            try:  # read before processing: a marker the hook writes meanwhile is news to the next run
+                written = path.lstat().st_mtime_ns
+            except OSError:
+                written = None
             ok, line = process(path, opts, ledger, only)
             failed = failed or not ok
             if line:
                 said = True
-                try:
-                    note = "%d %s" % (path.lstat().st_mtime_ns, line)  # a new marker under the same name is news
-                except OSError:  # given up or claimed: nothing is left to repeat
-                    pass
-                else:
+                if os.path.lexists(path):  # else given up or claimed: nothing is left to repeat
+                    note = "%s %s" % (written, line)
                     left[path.name] = note
                     if timed and before.get(path.name) == note:
                         continue
