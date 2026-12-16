@@ -271,10 +271,10 @@ class AgentConfigSyncTests(unittest.TestCase):
                  'No secret in any field', 'never install it or create its spool', 'If it is missing or exits 2',
                  'Subagents and delegate runs report the step in their result instead',
                  "Keep the user's to-do lists current: `todo-here` and the `make owner-todo` list",
-                 'after checking the effect, take it off with `todo-here done ID`',
-                 'one an agent can do, do first, then clear', 'never `make owner-ack` (only he answers)',
-                 'a decision about his own data goes on `owner-todo` as an `ask` step',
-                 'An item another session owns (its `--by`) comes off only once you have verified it',
+                 'take off with `todo-here done ID` only an item of your own account that you have positive evidence',
+                 'which you then do first', '`--by` is only a label', 'never `make owner-ack` (only he answers)',
+                 'his decisions are `ask` steps on `owner-todo`, never `todo-here` items',
+                 'an item of another account or session comes off only once you have verified it',
                  'Leave both lists accurate before your session ends')
         source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
         copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
