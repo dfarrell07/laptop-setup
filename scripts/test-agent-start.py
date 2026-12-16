@@ -1002,6 +1002,7 @@ class AgentStartStartedSession(AgentStartBase):
         result_file = f'{self.state()}/results/{S}.md'
         self.assertIn(f'write a short summary of the outcome to {result_file}, then send one message with that '
                       "file's path to session coordinator-9.", prompt)
+        self.assertIn("goes on that machine's todo-here list", prompt)
         self.assertEqual(cwd, str(self.dir))
         self.assertEqual(env['AGENT_DATA_GROUP'], 'work')
         self.assertEqual(env['AGENT_START_DEPTH'], '1')
