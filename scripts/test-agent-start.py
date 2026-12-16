@@ -33,6 +33,8 @@ VARS_FILES = ['default.config.yml', 'group_vars/all/vars.yml', 'roles/dotfiles/d
 TMUX = shutil.which('tmux')
 MARKER = 'SECRET-PROMPT-TEXT-7f3a'
 S = 'claude-personal-my_proj-t1'
+# the system tools: a login or harness PATH can put a wrapper first (Claude Code's rm guard waits for an answer)
+SYSTEM_PATH = '/bin:/usr/bin'
 
 
 def play(out, tasks, extra=None):
@@ -1872,17 +1874,22 @@ class AgentStartLinkLock(AgentStartBase):
         # macOS has no flock: a symbolic link names the holder. Several waiters break a dead holder's lock at once, with
         # slow checks and deletes widening the races, and the lock serialises them.
         (self.bin / 'uname').write_text('#!/bin/sh\necho Darwin\n')
-        ps = shutil.which('ps')
+        ps = shutil.which('ps', path=SYSTEM_PATH)
         (self.bin / 'ps').write_text(f'#!/bin/bash\nsleep 0.3\nexec {ps} "$@"\n')
         (self.bin / 'ps').chmod(0o755)
-        readlink = shutil.which('readlink')
+        readlink = shutil.which('readlink', path=SYSTEM_PATH)
         (self.bin / 'readlink').write_text(f'#!/bin/bash\nsleep 0.1\nexec {readlink} "$@"\n')
         (self.bin / 'readlink').chmod(0o755)
-        rm = shutil.which('rm')
+        rm = shutil.which('rm', path=SYSTEM_PATH)
         (self.bin / 'rm').write_text(f'#!/bin/bash\ncase $* in */lock) sleep 0.3 ;; esac\nexec {rm} "$@"\n')
         (self.bin / 'rm').chmod(0o755)
         tmux = (self.bin / 'tmux').read_text()  # and a slow start, so two holders would overlap
-        (self.bin / 'tmux').write_text(tmux.replace('\n', '\ncase $* in *new-session*) sleep 0.5 ;; esac\n', 1))
+        # (a second holder starting while one is mid-start leaves a mark: the lock must keep them apart)
+        overlap = self.work / 'overlap'
+        slow = (f'case $* in *new-session*) if ! {shutil.which("mkdir", path=SYSTEM_PATH)} {shlex.quote(str(overlap))} 2>/dev/null; '
+                f'then echo overlap >> {shlex.quote(str(overlap))}.bad; fi; sleep 0.5; '
+                f'{shutil.which("rmdir", path=SYSTEM_PATH)} {shlex.quote(str(overlap))} 2>/dev/null ;; esac\n')
+        (self.bin / 'tmux').write_text(tmux.replace('\n', '\n' + slow, 1))
         lock = self.state() / 'lock'
         dead = subprocess.Popen(['true'])
         dead.wait()
@@ -1892,10 +1899,30 @@ class AgentStartLinkLock(AgentStartBase):
                 shutil.rmtree(d)
             self.state().mkdir(parents=True, exist_ok=True)
             lock.symlink_to(str(dead.pid))
+            # output goes to files, so no waiter can block on a full pipe while another is waited for
+            logs = [(self.work / f'lock-{round}-{i}.out').open('w+') for i in range(8)]
             procs = [subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), *self.run_args(name=f'r{i}')],
-                                      env=self.env(), cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                      text=True) for i in range(8)]
-            outs = [p.communicate(timeout=60) for p in procs]
+                                      env=self.env(), cwd=self.work, stdout=log, stderr=subprocess.STDOUT,
+                                      text=True) for i, log in enumerate(logs)]
+            # one shared deadline, generous and growing with the load: the sleeps above add up serially across 8 waiters
+            deadline = time.monotonic() + 120 + 30 * os.getloadavg()[0]
+            timed_out = []
+            for p in procs:
+                try:
+                    p.wait(timeout=max(0.1, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    timed_out.append(p.pid)
+            for p in procs:  # a timeout leaves no waiter behind
+                if p.poll() is None:
+                    p.kill()
+                    p.wait()
+            outs = []
+            for log in logs:
+                log.seek(0)
+                outs.append(log.read())
+                log.close()
+            self.assertEqual(timed_out, [], (round, 'waiters still running at the deadline', outs))
+            self.assertFalse(Path(f'{overlap}.bad').exists(), (round, 'two runs started a session at once'))
             self.assertEqual(len(self.sessions()), 8, (round, outs))
             self.assertFalse(lock.is_symlink() or lock.exists(), round)
             self.assertEqual([p.name for p in self.state().glob('lock.*')], [])
@@ -1908,7 +1935,7 @@ class AgentStartLinkLock(AgentStartBase):
                 lock.symlink_to('garbage')
             began = time.monotonic()
             self.started(name=f'l{leftover}')
-            self.assertLess(time.monotonic() - began, 10)
+            self.assertLess(time.monotonic() - began, 30 + 10 * os.getloadavg()[0])  # far under the lock wait, load or not
             self.assertGreater(time.monotonic() - began, 1.5)  # not at once: its maker may be about to fill it
             self.assertFalse(lock.is_symlink() or lock.exists())
             self.start('stop', f'claude-personal-my_proj-l{leftover}')
