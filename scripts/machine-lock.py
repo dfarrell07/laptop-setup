@@ -13,11 +13,16 @@ Before CMD starts, memory is checked: it waits while less than 8 GB (or a quarte
 those files (macOS) there is no check. MACHINE_GUARD_WAIT and MACHINE_GUARD_POLL set the seconds. A job started by a
 job that came through here (under the LAPTOP_SETUP_HEAVY_JOB process, or the lock's holder) neither queues nor waits
 again.
+
+The job runs in a systemd user scope of its own (MemoryHigh 35%, MemoryMax 45%, MemorySwapMax 2G; set them with
+MACHINE_GUARD_MEMORY_HIGH, _MEMORY_MAX and _SWAP_MAX), so that one over its share is slowed, then killed, without
+taking a session or a watcher with it: those stay in their own cgroups. Containers and VMs a job starts have their own.
 """
 import errno
 import fcntl
 import os
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -28,6 +33,9 @@ NESTED = 'LAPTOP_SETUP_HEAVY_JOB'
 MIN_AVAILABLE_KB = 8 << 20
 MAX_PRESSURE = 20.0  # percent of the last 10 s in which some task stalled on memory
 REPEAT = 300  # seconds between the messages of one wait
+# of physical memory: above High the job is slowed and reclaimed from, at Max the kernel kills it and only it
+CAPS = (('MemoryHigh', 'MACHINE_GUARD_MEMORY_HIGH', '35%'), ('MemoryMax', 'MACHINE_GUARD_MEMORY_MAX', '45%'),
+        ('MemorySwapMax', 'MACHINE_GUARD_SWAP_MAX', '2G'))
 
 
 def fail(message):
@@ -140,6 +148,24 @@ def admit(name):
     return True
 
 
+def scoped(cmd, name):
+    """CMD in its own systemd user scope with memory caps; as it is where there is none (macOS, most containers)."""
+    tool = shutil.which('systemd-run')
+    if tool:
+        caps = [part for unit, variable, value in CAPS
+                for part in ('-p', '%s=%s' % (unit, os.environ.get(variable) or value))]
+        for extra in (['--expand-environment=no'], []):  # systemd 252 (RHEL 9) has no such option and expands nothing
+            prefix = [tool, '--user', '--scope', '--quiet', '--collect', *extra, *caps, '--']
+            try:
+                if subprocess.run(prefix + ['true'], capture_output=True, timeout=30).returncode == 0:
+                    return prefix + cmd
+            except (OSError, subprocess.TimeoutExpired):
+                break
+    if sys.platform.startswith('linux'):
+        print('%s: no user scope here, so no memory cap' % name, file=sys.stderr, flush=True)
+    return cmd
+
+
 def start(cmd, name):
     """Run CMD once there is room, telling its own heavy jobs not to ask again."""
     try:
@@ -148,7 +174,7 @@ def start(cmd, name):
     except KeyboardInterrupt:
         return 130
     os.environ[NESTED] = str(os.getpid())  # the job's parent: a daemon the job leaves behind is no longer under it
-    return run(cmd)
+    return run(scoped(cmd, name))
 
 
 def run(cmd):

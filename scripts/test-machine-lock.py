@@ -26,6 +26,17 @@ class MachineLockTests(unittest.TestCase):
         self.env.update(MACHINE_GUARD_MEMINFO=str(self.meminfo), MACHINE_GUARD_PSI=str(self.psi),
                         MACHINE_GUARD_POLL='0.05', MACHINE_GUARD_WAIT='30')
         self.dir = self.home / '.cache/laptop-setup/locks'
+        self.calls = self.home / 'systemd-run.log'
+        self.systemd('exit 1')  # no user manager, whatever this machine has
+
+    def systemd(self, first=''):
+        """A systemd-run on PATH that logs its arguments, runs FIRST and then the command after --."""
+        tools = self.home / 'bin'
+        tools.mkdir(exist_ok=True)
+        script = '#!/bin/sh\necho "$*" >> "%s"\n%s\nwhile [ "$1" != -- ]; do shift; done; shift\nexec "$@"\n'
+        (tools / 'systemd-run').write_text(script % (self.calls, first))
+        (tools / 'systemd-run').chmod(0o755)
+        self.env['PATH'] = '%s:%s' % (tools, os.environ['PATH'])
 
     def memory(self, available_gb, total_gb=64, pressure=0.0):
         self.meminfo.write_text('MemTotal: %d kB\nMemAvailable: %d kB\n' % (total_gb << 20, available_gb * (1 << 20)))
@@ -133,7 +144,7 @@ class MachineLockTests(unittest.TestCase):
         self.assertEqual(first.wait(timeout=10), 0)
 
     def test_a_daemon_left_running_does_not_keep_the_lock(self):
-        # The command starts a child that outlives it, with every inherited fd kept open (as a shell's background job does).
+        # The command starts a child that outlives it, keeping every inherited fd open (as a shell's background job does).
         pidfile = self.home / 'daemon.pid'
         daemon = ('import subprocess,sys; p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], '
                   'close_fds=False, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); '
@@ -209,6 +220,37 @@ class MachineLockTests(unittest.TestCase):
         self.memory(available_gb=1)
         self.env['MACHINE_GUARD_WAIT'] = '0.3'
         self.assertEqual(self.run_lock('echo', 'ran').returncode, 75)
+
+    def test_a_job_runs_in_its_own_memory_capped_scope(self):
+        self.systemd()
+        result = self.run_lock('echo', 'ran')
+        self.assertEqual((result.stdout, result.returncode), ('ran\n', 0), result.stderr)
+        job = self.calls.read_text().splitlines()[-1]
+        self.assertTrue(job.startswith('--user --scope --quiet --collect '), job)
+        for part in ('-p MemoryHigh=35% ', '-p MemoryMax=45% ', '-p MemorySwapMax=2G ', ' -- echo ran'):
+            self.assertIn(part, job)
+
+    def test_the_caps_can_be_set(self):
+        self.systemd()
+        self.env.update(MACHINE_GUARD_MEMORY_HIGH='18G', MACHINE_GUARD_MEMORY_MAX='20G')
+        self.run_lock('true', shared=True)
+        self.assertIn('-p MemoryHigh=18G -p MemoryMax=20G ', self.calls.read_text())
+
+    def test_a_jobs_own_jobs_stay_in_its_scope(self):
+        self.systemd()
+        self.run_lock(*self.command('echo', 'ran'))
+        self.assertEqual(sum(line.endswith(' echo ran') for line in self.calls.read_text().splitlines()), 1)
+
+    def test_an_old_systemd_run_without_expand_environment_still_caps(self):
+        self.systemd('case "$*" in *--expand-environment*) exit 1;; esac')
+        self.assertEqual(self.run_lock('echo', 'ran').stdout, 'ran\n')
+        self.assertIn(' -- echo ran', self.calls.read_text().splitlines()[-1])
+
+    def test_without_a_user_manager_the_job_runs_uncapped_and_says_so(self):
+        result = self.run_lock('echo', 'ran')
+        self.assertEqual((result.stdout, result.returncode), ('ran\n', 0))
+        self.assertIn('gate: no user scope here, so no memory cap', result.stderr)
+        self.assertNotIn(' -- echo ran', self.calls.read_text())
 
     def test_the_heavy_make_targets_come_through_here(self):
         recipes = {}
