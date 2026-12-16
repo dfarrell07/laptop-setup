@@ -15,10 +15,15 @@
       _claude_lapse_burner_minutes ({{ _claude_lapse_burner_minutes }}) must be a whole number of minutes, 5 to 120, and
       claude_lapse_burner_workers ({{ claude_lapse_burner_workers }}) a whole number from 1 to 3.
 
-# With delegate_cron_enabled the burner is not installed and a LaunchAgent from an earlier run is removed: delegate-cron's
-# elastic mode is its filler (docs/delegate-cron.md); claude_lapse_burner_workers then has no effect.
+# With delegate_cron_enabled AND a verified catalog the burner is not installed and a LaunchAgent from an earlier run is removed:
+# delegate-cron's elastic mode is its filler (docs/delegate-cron.md); claude_lapse_burner_workers then has no effect. Until the
+# catalog is signed the burner stays: delegate-cron starts nothing without one.
+- name: Check whether delegate-cron can take over from the lapse burner (macOS)
+  ansible.builtin.include_tasks: delegate_cron_verified.yml
+  when: is_macos
+
 - name: Run the delegate lapse burner (macOS)
-  when: is_macos and not (delegate_cron_enabled | bool)
+  when: is_macos and not (_cron_verified | default(false) | bool)
   block:
     - name: Deploy the delegate lapse burner when personal2 and the toggle are enabled (macOS)
       when:
@@ -95,8 +100,8 @@
             - "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-lapse-burner"
             - "{{ ansible_facts['user_dir'] }}/.local/share/delegate-lapse-prompts"
 
-- name: Remove the delegate lapse burner while delegate-cron is on (macOS)
-  when: is_macos and (delegate_cron_enabled | bool)
+- name: Remove the delegate lapse burner while delegate-cron has a verified catalog (macOS)
+  when: is_macos and (_cron_verified | default(false) | bool)
   ansible.builtin.include_tasks: launchd_cleanup.yml
   vars:
     _launchd_label: com.laptop-setup.delegate-lapse-burner

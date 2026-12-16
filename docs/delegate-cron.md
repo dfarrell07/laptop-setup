@@ -65,9 +65,11 @@ What the script does to keep that case tight:
 | `agent_swarm_allowed_signers` | `[]` | the touch keys whose signature a catalog needs (shared with agent-swarm) |
 
 It is its own rollout chunk (`make apply CHUNK=delegate_cron NOKEY=1 NOSUDO=1`, `make verify CHUNK=delegate_cron`), apart from
-`agents`. Turning it on also stops the macOS lapse burner, including when only this chunk is applied: the burner's LaunchAgent
-is not installed and one from an earlier run is removed,
-because delegate-cron's elastic mode is its filler (`claude_lapse_burner_workers` then has no effect). The catalog folder lives
+`agents`. Turning it on also stops the macOS lapse burner, but only once `delegate-cron verify` exits 0 (the catalog is signed and current),
+including when only this chunk is applied: the burner's LaunchAgent is not installed and one from an earlier run is removed.
+Until then the burner stays, because delegate-cron starts nothing without a signed catalog and nothing else would spend a lapsing
+account. When the catalog goes stale the next `make apply CHUNK=agents` brings the burner back.
+Delegate-cron's elastic mode is its filler (`claude_lapse_burner_workers` then has no effect). The catalog folder lives
 outside the checkout. The role installs `settings.json` and an allowed-signers file next to the script (`--config` is refused while
 `settings.json` is there; the option is for tests), the example catalog and its prompts under
 `~/.local/libexec/delegate-cron/example/`.
