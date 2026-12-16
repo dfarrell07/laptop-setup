@@ -3761,6 +3761,123 @@ class AgentStartRefusalWords(AgentStartBase):
                               result.stderr)
 
 
+class AgentStartResume(AgentStartBase):
+    """resume: continue a conversation of a session agent-start started, and refuse every other."""
+
+    @classmethod
+    def setUpClass(cls):  # run-tests.py keeps a class with its own setUpClass in one process
+        super().setUpClass()
+
+    ID = '0b7c1f52-93aa-4c1e-8d5e-2f4a6b7c8d9e'
+
+    def resume(self, session=S, session_id=ID, **env):
+        return self.start('resume', session, '--session-id', session_id, **env)
+
+    def calls(self):
+        calls = self.home / 'calls'
+        wait_for(lambda: calls.exists() and len([c for c in calls.glob('claude-*') if (c / 'cwd').exists()]) >= 1)
+        return sorted((c for c in calls.glob('claude-*') if (c / 'cwd').exists()), key=lambda c: c.stat().st_mtime_ns)
+
+    def argv(self, call):
+        return (call / 'argv').read_text().split('\0')[:-1]
+
+    def test_a_running_session_is_stopped_and_resumed_with_its_flags_and_no_prompt(self):
+        self.started(extra=['--model', 'opus', '--title', 'Fix CI'])
+        (first,) = self.calls()
+        before = self.argv(first)
+        self.assertIn(MARKER, before[-1])
+        result = self.resume()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f'resumed: {S}', result.stdout)
+        self.assertTrue(wait_for(lambda: len(self.calls()) == 2))
+        second = self.calls()[1]
+        argv = self.argv(second)
+        self.assertEqual(argv, ['--permission-mode', 'auto', '--model', 'opus', '--no-chrome', '--resume', self.ID,
+                                '--name', 'Fix CI'])
+        self.assertNotIn(MARKER, ''.join(argv))  # no first message: the conversation already has it
+        self.assertEqual((second / 'cwd').read_text(), (first / 'cwd').read_text())
+        env = dict(line.split('=', 1) for line in (second / 'env').read_text().splitlines() if '=' in line)
+        self.assertEqual(env['AGENT_START_SESSION'], S)
+        self.assertEqual(env['CLAUDE_CONFIG_DIR'], str(self.out / 'homes/claude'))
+        self.assertEqual(self.sessions(), [S])
+        self.assertFalse((self.state() / S / 'resume').exists())  # consumed by the launch
+        self.assertIn(f'resume {S} session={self.ID}', (self.state() / 'agent-start.log').read_text())
+
+    def test_a_session_whose_process_died_is_resumed(self):
+        self.started()
+        self.calls()
+        self.tmux('kill-session', '-t', f'={S}')
+        self.assertEqual(self.sessions(), [])
+        result = self.resume()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(wait_for(lambda: len(self.calls()) == 2))
+        self.assertEqual(self.sessions(), [S])
+        self.assertIn(['--resume', self.ID], [self.argv(self.calls()[1])[i:i + 2] for i in range(8)])
+
+    def test_a_harness_that_ignores_sigterm_is_left_running_and_nothing_starts(self):
+        (self.bin / 'claude').write_text(STUB.format(name='claude').replace(
+            'exec sleep 300', "trap '' TERM\nwhile :; do sleep 1; done"))
+        self.started()
+        self.calls()
+        result = self.resume(AGENT_START_RESUME_WAIT='2')
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('still running 2 seconds after SIGTERM; not forcing it', result.stderr)
+        self.assertEqual(self.sessions(), [S])
+        self.assertEqual(len(self.calls()), 1)  # nothing started, nothing killed
+        self.assertFalse((self.state() / S / 'resume').exists())
+
+    def test_a_session_agent_start_did_not_start_is_refused(self):
+        result = self.resume('claude-personal-not-mine-x')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no session 'claude-personal-not-mine-x'", result.stderr)
+        self.assertFalse((self.home / 'calls').exists())
+        self.assertEqual(self.sessions(), [])
+
+    def test_a_codex_session_is_refused(self):
+        result = self.start(*self.run_args(pair='codex/work', name='c1'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        result = self.resume('codex-work-my_proj-c1')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('only a claude session resumes', result.stderr)
+
+    def test_bad_arguments_and_nested_callers_are_refused(self):
+        self.started()
+        for args, text in ((('resume', S), 'usage: agent-start resume S --session-id UUID'),
+                           (('resume', S, '--session-id', 'not-an-id'), 'usage: agent-start resume S --session-id UUID'),
+                           (('resume', S, '--session-id', self.ID.upper()), 'usage: agent-start resume S')):
+            result = self.start(*args)
+            self.assertEqual(result.returncode, 2, args)
+            self.assertIn(text, result.stderr)
+        result = self.resume(AGENT_START_DEPTH='1')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('AGENT_START_DEPTH is set', result.stderr)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_a_tampered_state_directory_is_refused(self):
+        self.started()
+        self.calls()
+        self.tmux('kill-session', '-t', f'={S}')
+        meta = self.state() / S / 'meta'
+        meta.write_text(meta.read_text().replace('mode=auto', 'mode=bypassPermissions'))
+        result = self.resume()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('is not a state directory agent-start made', result.stderr)
+        self.assertEqual(self.sessions(), [])
+
+    def test_a_resume_file_with_a_bad_id_never_starts_the_harness(self):
+        self.started()
+        self.calls()
+        self.tmux('kill-session', '-t', f'={S}')
+        sdir = self.state() / S
+        for f in ('launched', 'exited'):
+            (sdir / f).unlink(missing_ok=True)
+        (sdir / 'resume').write_text('--dangerously-skip-permissions\n')
+        result = subprocess.run(['/bin/bash', str(self.out / 'agent-start'), '_exec', str(sdir)],
+                                env=self.env(AGENT_START_SESSION=S), capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.calls()), 1)
+
+
 class SmokeAndFactsTests(unittest.TestCase):
     def test_smoke_check_warns_until_agent_start_runs(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()

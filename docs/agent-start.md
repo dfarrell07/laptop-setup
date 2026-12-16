@@ -9,6 +9,7 @@ owner starts from the phone; `delegate` covers short side runs that return a fil
 agent-start run --pair claude/personal --group work|personal|auto --dir ~/src/x --name fix-ci --prompt-file /path/task.md [--title "CI Fixes"]
                 [--mode M] [--model M] [--here | --no-worktree] [--report-to ADDR] [--chrome] [--via swarm] [--add-dir D]... [--settings FILE]
 agent-start check ARGS            # the same arguments as run: validates, prints one line, creates nothing
+agent-start resume S --session-id UUID   # continue a claude session this script started
 agent-start list | status S | attach S | stop S | reap [--older-than 12h | --ended-only] [--dry-run]
 ```
 
@@ -157,6 +158,20 @@ otherwise nothing runs it on a timer. A tmux server that cannot be reached is an
 form (`--dry-run`, `--ended-only`, `--older-than`, and the manager's passthrough) skips a session that is the swarm's
 ([below](#sessions-the-swarm-owns)); `reap --dry-run` says `skip S (via=swarm)` for each, and `list` marks its pair
 `+swarm`.
+
+## `resume`
+
+`agent-start resume S --session-id UUID` continues conversation UUID (`claude --resume UUID`) of session S, which
+agent-start started: the same folder, sealed environment, mode, model, title and extra folders, with no first message (the
+conversation holds it). S must have a state directory here and a claude pair; any other session is refused, as are a
+tampered state directory, a folder that is gone and a bad id (a lowercase UUID). The caller names the conversation (agentd
+recover reads it from `claude agents --json`); resume checks only its shape.
+
+A running harness gets SIGTERM, only the child of the session's own `_launch`, and `AGENT_START_RESUME_WAIT` seconds
+(default 20) to end. If it stays, resume exits 1 and starts nothing: it never sends SIGKILL. A session whose process died
+resumes the same way. The run lock is held across the stop and the start, `resume` refuses nested callers as `stop`
+does, and the launch reads the id back from `resume` in the state directory (a bad value never starts the harness).
+Remote Control follows the home's `remoteControlAtStartup`, as for `run`; resume does not check that it attached.
 
 ## `check`
 
@@ -345,7 +360,7 @@ clear on their own, from 1.
 
 ## Refusals
 
-- **Nesting:** `run`, `stop` and `reap` refuse when `DELEGATE_DEPTH` or `AGENT_START_DEPTH` is set, or when the
+- **Nesting:** `run`, `resume`, `stop` and `reap` refuse when `DELEGATE_DEPTH` or `AGENT_START_DEPTH` is set, or when the
   working directory or `--dir` is in delegate's runs (`~/.cache/delegate/runs`); delegate's `nodelegate/` shim also
   hides the command from its children. These are guardrails against mistakes, not a security boundary: the same user
   can unset the variables or call the script by path.
