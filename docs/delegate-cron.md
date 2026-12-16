@@ -313,6 +313,13 @@ succeeds. One run at a time (a lock in the state folder), and a signal ends a ru
 the step is written down. A run that waited behind it does nothing for two minutes (a `closed` marker). The macOS stderr log is cut to
 its newest half whenever it passes 200 kB. The watcher refuses to run as root and keeps its state folder at mode 0700.
 
+`make owner-todo` asks again, so none of this waits for the watcher's timer or for `todo-here`: its step `delegate-cron-health`
+(`scripts/delegate-cron-health.py`) reads `delegate-cron status --json` at that moment and judges it with the watcher's rules,
+its two looks before a stale tick or no answer counts included.
+It adds `waiting:ID` for a task that has been due for 6 awake hours (from the watcher's record) and `watcher` when the service
+manager says the watcher's timer is not running or its last run crashed. A catalog that `verify` rejects is left to the step
+`delegate-cron-sign`. Run it by hand for one line and exit 0 (well), 1 (findings) or 2 (cannot tell).
+
 ## Failure modes
 
 - **Nothing starts and the log says `catalog not trusted`:** unsigned, edited after signing, a prompt changed or an unpinned

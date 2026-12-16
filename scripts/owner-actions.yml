@@ -57,6 +57,15 @@ owner_actions:
       nothing runs. Sign again after every catalog or prompt change; checking the signature needs no touch and no network
     for: delegate_cron
     probe: {argv: [scripts/delegate-cron-setup.py], python: true}
+  delegate-cron-health:
+    needs: your look, or an agent asked to fix it
+    command: delegate-cron status
+    why: >-
+      scheduled delegate runs are not working: no tick (a stopped timer, or nobody logged in since a reboot), a stopped or
+      failing task, a paused or untrusted catalog, or a dead watcher. The line names what; `delegate-cron check` and
+      ~/.local/state/delegate-cron-watch/alerts.log say more (docs/delegate-cron.md, "Watching it")
+    for: delegate_cron
+    probe: {argv: [scripts/delegate-cron-health.py], python: true}
   todo-here-spool:
     needs: your root password
     command: sudo install -d -o "$USER" -m 1777 /var/lib/todo-here
