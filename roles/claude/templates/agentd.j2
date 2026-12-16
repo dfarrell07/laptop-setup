@@ -97,8 +97,8 @@ start NAME     start the standing agent NAME of the signed, applied agent-swarm 
                spec's pair, folder, mode and prompt: agent-swarm ensure NAME, which refuses a name the spec does not
                have, starts nothing while agent_swarm_ensure_enabled is off, and leaves a session of that name the
                swarm did not start alone. It takes no other option.
-stop NAME      stop that standing agent's session, refused while a terminal is attached to it. A session named NAME
-               wins (stop S). A later ensure run may start a standing agent again: to keep it down, take it out of the
+stop NAME      stop that standing agent's session, refused when someone typed at its terminal within the hour, a
+               control-mode client is attached or tmux does not say. A session named NAME wins (stop S). A later ensure run may start a standing agent again: to keep it down, take it out of the
                spec and sign.
 reap           stop sessions that ended, or wrote a result and then idled 10 minutes, or idled longer than
                --older-than (s, m, h or d; default 12h). --ended-only: only those that ended (STATE exited:N or
