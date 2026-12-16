@@ -11,7 +11,8 @@ The holder's pid, directory and start time are written into the file for the wai
 Before CMD starts, memory is checked: it waits while less than 8 GB (or a quarter of a smaller machine) is available or
 /proc/pressure/memory "some avg10" is over 20%, and after 30 minutes gives up (exit 75) with nothing started. Without
 those files (macOS) there is no check. MACHINE_GUARD_WAIT and MACHINE_GUARD_POLL set the seconds. A job started by a
-job that came through here (LAPTOP_SETUP_HEAVY_JOB, or the lock held by a parent) neither queues nor waits again.
+job that came through here (under the LAPTOP_SETUP_HEAVY_JOB process, or the lock's holder) neither queues nor waits
+again.
 """
 import errno
 import fcntl
@@ -57,13 +58,21 @@ def open_lock(name):
     return fd, path
 
 
-def ours(fd):
-    """True when the lock's holder is a parent of this process: waiting for it would never end."""
+def parent(pid):
     try:
-        holder = int(os.pread(fd, 4096, 0).decode().split('\t')[0])
+        with open('/proc/%d/stat' % pid) as handle:  # some containers have no ps
+            return int(handle.read().rsplit(')', 1)[1].split()[1])
+    except FileNotFoundError:  # macOS
+        return int(subprocess.run(['ps', '-o', 'ppid=', '-p', str(pid)], capture_output=True, text=True).stdout)
+
+
+def ancestor(holder):
+    """True when process HOLDER is a parent of this one."""
+    try:
+        holder = int(holder)
         pid = os.getppid()
         while pid > 1 and pid != holder:
-            pid = int(subprocess.run(['ps', '-o', 'ppid=', '-p', str(pid)], capture_output=True, text=True).stdout)
+            pid = parent(pid)
         return pid == holder > 1
     except (ValueError, OSError):
         return False
@@ -131,14 +140,14 @@ def admit(name):
     return True
 
 
-def start(name, cmd):
+def start(cmd, name):
     """Run CMD once there is room, telling its own heavy jobs not to ask again."""
     try:
         if not admit(name):
             return 75
     except KeyboardInterrupt:
         return 130
-    os.environ[NESTED] = name
+    os.environ[NESTED] = str(os.getpid())  # the job's parent: a daemon the job leaves behind is no longer under it
     return run(cmd)
 
 
@@ -171,10 +180,10 @@ def main(argv):
     if len(args) < 3 or args[1] != '--' or not re.fullmatch(r'[A-Za-z0-9_-]+', args[0]):
         fail('usage: machine-lock.py [--shared] NAME -- CMD...')
     name, cmd = args[0], args[2:]
-    if os.environ.get(NESTED):
+    if ancestor(os.environ.get(NESTED, 0)):
         return run(cmd)
     if shared:
-        return start(name, cmd)
+        return start(cmd, name)
     fd, path = open_lock(name)
     if not stat.S_ISREG(os.fstat(fd).st_mode):
         fail('%s is not a regular file' % path)
@@ -183,10 +192,10 @@ def main(argv):
     except OSError as err:
         if err.errno in (errno.ENOLCK, errno.ENOTSUP, errno.EOPNOTSUPP):
             print('machine-lock: no file locks on %s, running unlocked' % path, file=sys.stderr, flush=True)
-            return start(name, cmd)
+            return start(cmd, name)
         if err.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
             raise
-        if ours(fd):
+        if ancestor(os.pread(fd, 4096, 0).split(b'\t')[0]):  # waiting for a parent would never end
             return run(cmd)
         print(holder_line(name, fd), file=sys.stderr, flush=True)
         try:
@@ -195,7 +204,7 @@ def main(argv):
             return 130
     os.ftruncate(fd, 0)
     os.pwrite(fd, ('%d\t%s\t%d\n' % (os.getpid(), os.getcwd(), time.time())).encode(), 0)
-    return start(name, cmd)
+    return start(cmd, name)
 
 
 if __name__ == '__main__':
