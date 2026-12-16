@@ -90,7 +90,12 @@ def clean(text, limit=120):
 
 
 def num(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an integer too large for a float: not a time
+        return False
 
 
 def no_constant(name):
@@ -240,6 +245,19 @@ def save_state(folder, findings, tracked, todos, suspects):
         raise
 
 
+def trim_in_place(path):
+    """Cut a file to its newest half keeping the same file: a process that already holds it open (launchd's stderr, opened
+    before this run) goes on writing to the file at the path, not to an unlinked one."""
+    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'r+b') as handle:
+        handle.seek(-(LOG_LIMIT // 2), os.SEEK_END)
+        tail = handle.read()
+        tail = tail[tail.find(b'\n') + 1:]
+        handle.truncate(0)
+        handle.seek(0)
+        handle.write(tail)
+
+
 def trim_log(path):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as handle:
@@ -247,9 +265,16 @@ def trim_log(path):
         tail = handle.read()
     tail = tail[tail.find(b'\n') + 1:]
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix='.log.')
-    with os.fdopen(fd, 'wb') as handle:
-        handle.write(tail)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(tail)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def log_line(folder, text):
@@ -275,13 +300,14 @@ TODO_ID_MAX = 48  # todo-here's slug: [a-z0-9][a-z0-9-]{0,47}
 
 
 def todo_id(finding):
-    """A todo-here id for a finding: 'delegate-cron-' + finding, and a stable shortened form with a hash when a long task id
-    would make it over todo-here's 48 characters (a 40-character task id gives 62)."""
+    """A todo-here id for a finding: 'delegate-cron-' + finding when that is at most 47 characters; otherwise exactly 48, the
+    first 37 characters, '-' and 10 hex digits of the finding's hash (a 40-character task id gives 62 characters unshortened).
+    The two forms differ in length, so a shortened id can never equal an unshortened one."""
     full = 'delegate-cron-' + finding.replace(':', '-')
-    if len(full) <= TODO_ID_MAX:
+    if len(full) < TODO_ID_MAX:
         return full
-    digest = hashlib.sha256(finding.encode('utf-8')).hexdigest()[:8]
-    return full[:TODO_ID_MAX - 9].rstrip('-') + '-' + digest
+    digest = hashlib.sha256(finding.encode('utf-8')).hexdigest()[:10]
+    return full[:TODO_ID_MAX - 11] + '-' + digest
 
 
 def todo(*args):
@@ -331,8 +357,9 @@ def sync_todos(found, todos):
 def close_todos(folder):
     """--close-todos: close every todo this watcher has open (what the role runs before it removes the watcher), and forget
     them. A todo that todo-here refuses to close stays recorded and the exit status is 1."""
-    if not os.path.isdir(folder):
+    if not os.path.lexists(folder):
         return 0
+    private_folder(folder, create=False)  # the same checks as a run: never follow a symlink to somebody else's folder
     before, tracked, todos, suspects = load_state(folder)
     left = {}
     for finding, failures in sorted(todos.items()):
@@ -345,8 +372,9 @@ def close_todos(folder):
     return 1 if left else 0
 
 
-def private_folder(folder):
-    os.makedirs(folder, mode=0o700, exist_ok=True)
+def private_folder(folder, create=True):
+    if create:
+        os.makedirs(folder, mode=0o700, exist_ok=True)
     info = os.lstat(folder)
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
         raise RuntimeError('%s is not a folder of this user (a symlink, a file or another owner)' % folder)
@@ -364,6 +392,7 @@ def run(argv):
         print('delegate-cron-watch: run it as the user whose delegate-cron it watches, not as root', file=sys.stderr)
         return 2
     os.umask(0o077)
+    trim_stderr_log()
     folder = state_dir()
     if args.close_todos:
         return close_todos(folder)
@@ -399,13 +428,12 @@ def trim_stderr_log():
         return
     try:
         if os.lstat(path).st_size > LOG_LIMIT:
-            trim_log(path)
+            trim_in_place(path)
     except OSError:
         pass  # no file yet, or one that cannot be cut: the run itself goes on
 
 
 def main(argv):
-    trim_stderr_log()
     try:
         return run(argv)
     except Exception:  # a crash must not look like "found something" (exit 1)

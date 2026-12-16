@@ -290,6 +290,55 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.run_watch(NOW, '--close-todos').returncode, 0)
         self.assertEqual((self.todo_calls(), self.state.exists()), ([], False))
 
+    def test_a_shortened_todo_id_never_equals_an_unshortened_one(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('dcw', SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        todo_id = module.todo_id
+        """The first finding shortens to a 48-character id; one that looks like that id (a real task id ending in a dash and
+        8 hex digits) is under 48 characters unshortened, so the two never share a todo."""
+        long_id = 'stopped:' + 'a' * 40
+        look_alike = 'stopped:aaaaaaaaaaaaaaaaa-1b55bd2e'  # a valid task id
+        ids = [todo_id(f) for f in (long_id, look_alike, 'stopped:' + 'a' * 39 + 'b', 'untrusted')]
+        self.assertEqual(len(set(ids)), 4)
+        self.assertEqual([len(i) for i in ids[:1] + ids[2:3]], [48, 48])
+        for f in ('stopped:' + 'a' * 25, 'failing:' + 'b' * 10):  # the 47-character edge and well under it
+            self.assertLessEqual(len(todo_id(f)), 47)
+
+    def test_the_macos_stderr_log_keeps_its_file_when_it_is_cut(self):
+        log = self.dir / 'stderr.log'
+        log.write_text(''.join('traceback line %06d\n' % i for i in range(20000)))
+        inode = log.stat().st_ino
+        with unittest.mock.patch.dict(os.environ, {'DCW_STDERR_LOG': str(log)}):
+            self.run_watch()
+        self.assertEqual(log.stat().st_ino, inode)  # a process holding the file open still writes to this one
+
+    def test_a_stderr_log_that_cannot_be_cut_does_not_stop_the_run(self):
+        log = self.dir / 'stderr.log'
+        log.write_text('x' * 300000)
+        log.chmod(0o400)
+        with unittest.mock.patch.dict(os.environ, {'DCW_STDERR_LOG': str(log)}):
+            self.assertEqual(self.run_watch().returncode, 0)
+        link = self.dir / 'stderr-link.log'
+        link.symlink_to(log)
+        with unittest.mock.patch.dict(os.environ, {'DCW_STDERR_LOG': str(link)}):
+            self.assertEqual(self.run_watch().returncode, 0)
+
+    def test_close_todos_refuses_a_state_folder_that_is_a_symlink(self):
+        real = self.dir / 'elsewhere'
+        real.mkdir()
+        (real / 'state.json').write_text(json.dumps({'findings': {'untrusted': 'x'}, 'todos': {'untrusted': 0}}))
+        self.state.symlink_to(real)
+        self.assertEqual(self.run_watch(NOW, '--close-todos').returncode, 3)
+        self.assertEqual(self.todo_calls(), [])
+
+    def test_a_huge_integer_start_time_falls_back_instead_of_crashing(self):
+        self.prime(pending={'merges': {'awake': 100, 'seen': NOW - 600, 'at': NOW - 3000}})
+        view = waiting(pending=False, queued=['a'], last={'outcome': 'ok', 'at': NOW - 50}, last_started_at=10 ** 400)
+        self.set_status(status(tasks={'merges': view}))
+        self.assertIn(self.run_watch(NOW).returncode, (0, 1))
+
     def test_the_macos_stderr_log_is_cut_when_it_passes_the_limit(self):
         log = self.dir / 'stderr.log'
         log.write_text(''.join('traceback line %06d\n' % i for i in range(20000)))  # about 440 kB
@@ -630,9 +679,16 @@ class Units(unittest.TestCase):
         remove = tasks.index('- name: Remove delegate-cron when it is off')
         self.assertLess(close, remove)
         step = tasks[close:remove]
-        self.assertIn('delegate-cron-watch --close-todos', step)
+        self.assertIn('--close-todos', step)
+        self.assertIn('- -I', step)  # isolated, like the unit and the plist
         self.assertIn('when: not _cron_on and not ansible_check_mode', step)  # a dry run closes nothing
         self.assertIn('failed_when: false', step)  # no watcher or no todo-here: nothing to close, not an error
+        self.assertIn('removes:', step)  # no watcher installed: nothing to close
+        # a close todo-here refused keeps the watcher (and its record) for the next apply; the other files still go
+        self.assertIn('(_cron_watch_close.rc | default(0)) == 0', tasks[remove:])
+        self.assertNotIn('delegate-cron-watch"\n    - "{{ _cron_libexec', tasks[remove:])
+        # a watcher run already going is stopped before the cleanup
+        self.assertLess(tasks.index('delegate-cron-watch.service\n        scope: user\n        state: stopped'), close)
 
 
 if __name__ == '__main__':
