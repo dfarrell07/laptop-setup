@@ -299,6 +299,9 @@ class AgentIssueTests(unittest.TestCase):
         self.pr(claim, headRefOid='b' * 40)  # pushed after the review
         self.ok('tick', agentd=True)
         self.assertEqual(self.listed(), [])
+        self.edit(claim, waiting=1)  # and not called ready again for days: it does not just drop off
+        self.ok('tick', agentd=True)
+        self.assertEqual(self.listed(), [f'stuck-fix-{claim}'])
         self.pr(claim)
         self.ok('tick', agentd=True)
         self.pr(claim, state='MERGED')
@@ -348,13 +351,18 @@ class AgentIssueTests(unittest.TestCase):
         self.ok('tick', agentd=True)
         self.assertEqual(self.records('claims')[claim]['outcome'], 'dropped')
         self.request(ident)
+        other = self.request(self.add('Two.'))
+        self.started(other, 'dev-2')
+        self.prs([dict(ours, state='MERGED'), backport])  # merged before it was called ready, with a later backport
+        self.ok('tick', agentd=True)
+        self.assertEqual(self.records('claims')[other]['outcome'], 'merged')
 
     def test_a_developer_with_no_pull_request_for_days_is_listed_as_stuck(self):
         claim = self.request(self.add())
         self.started(claim)
         self.ok('tick', agentd=True)
         self.assertEqual(self.writes(), [])
-        self.edit(claim, started=1)
+        self.edit(claim, waiting=1)
         self.ok('tick', agentd=True)
         self.assertEqual(self.listed(), [f'stuck-fix-{claim}'])
         self.ok('close', claim)
