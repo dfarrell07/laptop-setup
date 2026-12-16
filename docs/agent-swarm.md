@@ -2,9 +2,11 @@
 
 `~/.local/bin/agent-swarm` (script `roles/claude/files/agent-swarm.py`, wrapper `roles/claude/templates/agent-swarm.j2`,
 chunk `agents_swarm`, off by default) holds the agents the owner wants on each machine in one spec: which account, which
-folder, which prompts and when. **This phase is read-only:** it validates the spec, signs it with the owner's touch key and
-copies it into a private snapshot. It starts, stops and schedules nothing; the schedule engine comes in a later phase and
-will launch only from the snapshot, through [agent-start](agent-start.md) with `--via swarm`.
+folder, which prompts and when. **The spec commands are read-only:** they validate the spec, sign it with the owner's touch key and
+copy it into a private snapshot. They start, stop and schedule nothing. The one command that starts a session is `ensure`
+(below): it keeps the *standing* agents (`keepalive: true`) running, from the verified snapshot only, through
+[agent-start](agent-start.md) with `--via swarm`. It is off until `agent_swarm_ensure_enabled` is set. The schedule engine for
+scheduled agents comes in a later phase.
 
 ```text
 agent-swarm validate [--spec DIR] [--syntax-only]   # the spec, its prompt files and this machine's facts
@@ -14,6 +16,7 @@ agent-swarm verify [--spec DIR]                     # swarm.sig against agent_sw
 agent-swarm apply [--spec DIR]                      # verify, validate, snapshot, switch
 agent-swarm status [--json]                         # applied digest, its signature, whether the spec folder changed
 agent-swarm results NAME                            # paths of an agent's result files, never their text
+agent-swarm ensure [--plan] [--json]                # start the standing agents that no session runs (off until enabled)
 ```
 
 Exit codes: 0 done, 1 refused or invalid (every error on its own line), 2 bad usage.
@@ -63,14 +66,27 @@ machines:
             timeout: 30m          # 1m-24h, default 30m
             catchup: once         # once (default) or none
             catchup_window: 2h    # default 2h
+      - name: chief               # a standing agent: no schedules, kept running by `agent-swarm ensure`
+        pair: claude/personal
+        group: personal
+        dir: ~/src/example-project
+        keepalive: true
+        title: Chief of staff     # required: 1-4 words, letters, digits, space and ' - _ . , & ( ) :, unique on the machine
+        prompt: prompts/chief.md  # required: one prompt file, relative to the spec folder
 ```
+
+An agent has either `schedules` or `keepalive: true`, never both and never neither. A standing agent has no `restart` or
+`history` setting: `ensure` starts it when no session of that name runs and does nothing else. Version stays 1 because nothing
+has been signed yet; once a spec is signed in use, a further change to the format needs version 2.
 
 `pick` is `concat` and `overlap` is `skip`, the only values version 1 has. The validator rejects, with a reason:
 
 - unknown keys, anchors, aliases, tags, directives, merge keys, duplicate keys and non-string keys; a file that is not UTF-8
   or over 100000 bytes;
-- the version 1 cuts: `common:` (repo sync), `keepalive`, `restart`, `history`, `lifecycle`, `role`, `pick: rotate|random`,
+- the version 1 cuts: `common:` (repo sync), `restart`, `history`, `lifecycle`, `role`, `pick: rotate|random`,
   `overlap: queue`;
+- `keepalive` with schedules, a standing agent without `title` or `prompt`, `title` or `prompt` on a scheduled agent, a title
+  another agent on the machine uses, and more standing agents plus schedules than `agent_start_swarm_slots` allows;
 - a `version` other than the integer 1, a `serial` that is not a whole number from 1 to 2**63-1, a number too long for
   Python to read;
 - `group: auto` or a missing group; a `*/work` pair with group personal; group work on any pair but `claude/work` (version 1
@@ -195,6 +211,42 @@ calls them:
 - Not kept: the spec folder name and `fleet.yml`, `fleet.sig`, the `agent-fleet` ssh-keygen namespace and the `agent-fleet`
   state and libexec folders.
 
+## Standing agents and `ensure`
+
+`agent-swarm ensure [--plan] [--json]` reads only the verified applied snapshot (never the spec folder) and, for each standing
+agent on this machine, looks for a session of the agent's name in `agent-start list`:
+
+- running: left alone;
+- missing: started with `agent-start run --via swarm` (`--title`, `--prompt-file` from the snapshot);
+- dead (exited or ended) for more than 10 minutes, and swarm-started: stopped and replaced; sooner, left for an in-place restart;
+- a session of that name that swarm did not start (running or not): `blocked`, never touched, and not counted as running;
+- started 3 times in 24 hours: `gave-up` (the cause needs a person; the line says so).
+
+It fails closed: a snapshot whose signature or digest no longer verifies, a spec that no longer fits this machine (slots,
+folders, a pair that is logged out) or a call from inside an agent-start session starts nothing and exits 1. Nothing applied
+yet is `no-snapshot`: nothing to ensure, exit 0 (a removed `applied/current` after a serial was applied is `unverified`, exit
+1). A same-name session the swarm did not start makes the run `failed`: the agent stays down until the owner looks. That
+holds for `--plan` and with the switch off too, so a first `--plan` can exit 1. The folder of a standing agent has an ASCII
+name. A start refused because the swarm pool is full or another run holds agent-start's lock does not count toward the 3
+starts a day. The attempt is written to `ensure-starts.json` before the launch. With `agent_swarm_ensure_enabled: false` (the
+default) every run is a plan. Run it for the first time with `--plan` and read the lines before turning the setting on, and
+only after the owner has signed (`agent-swarm sign`).
+
+Swarm never starts a session in bypass mode; standing agents run in `auto` mode like scheduled ones. Sessions the owner starts
+by hand are outside the spec.
+
+Each non-plan run writes `~/.local/state/agent-swarm/ensure.json` (0600, counts only, no prompts or paths):
+`{"at","result","spec","running","missing","started","serial"}`, with `result` one of `ok`, `failed`, `no-snapshot`,
+`unverified`, `disabled`. Board rows read it (an `agentd fleet` wrapper and a SPEC column in `agentd list` are a later
+change). A timer calling `ensure` is the owner's choice.
+
+Limits of `ensure`: it hands agent-start the snapshot's copy of the prompt, which agent-start opens again at launch, and it
+stops a dead session by name after reading the list again just before (agent-start has no conditional stop). Both leave a
+short window for a process running as the owner, which can rewrite the snapshot or the session anyway (see Honest limits); a
+tampered prompt shows in `status` and `verify`, not before the next `ensure`. A standing agent's `title` is unique by
+agent-start's own rule (case, spacing and trailing punctuation ignored), and its session name
+(`<harness>-<account>-<folder>-<name>`) may not repeat on the machine.
+
 ## Owner workflow
 
 1. Turn it on: `agent_swarm_enabled: true`, your touch key in `agent_swarm_allowed_signers` (`cat ~/.ssh/id_ed25519_sk.pub`),
@@ -204,12 +256,16 @@ calls them:
 3. `agent-swarm validate` on each machine the spec names, then `agent-swarm plan` to read what changes.
 4. `agent-swarm sign --key ~/.ssh/id_ed25519_sk` and touch the key. Any later edit needs a new signature.
 5. `agent-swarm apply`, then `agent-swarm status`.
+6. For standing agents: `agent-swarm ensure --plan`, then set `agent_swarm_ensure_enabled: true` and
+   `make apply CHUNK=agents_swarm NOSUDO=1`.
 
-Agents may run `validate`, `plan`, `verify`, `status` and `results` and propose spec edits; only the owner signs.
+Agents may run `validate`, `plan`, `verify`, `status`, `results` and `ensure --plan` and propose spec edits; only the owner
+signs.
 
 ## Verification
 
 `make verify CHUNK=agents_swarm` runs the `agent-swarm` smoke check (the wrapper runs and the shipped example passes
 `validate --syntax-only`; PASS when off). The tests are `scripts/test-agent-swarm.py`: validator refusals, signing and
 verifying with a real `ssh-keygen` key, snapshot, serial floor and pruning, parent folder, symbolic link and size refusals,
-the atomic switch and a real `agent-start check`.
+the atomic switch, a real `agent-start check`, and `ensure` against a stub agent-start (start, running, dead grace, blocked,
+gave-up, switch off, unverified snapshot, mutation checks).

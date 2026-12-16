@@ -249,6 +249,10 @@ def set_path(data, path, value):
 DELETE = object()
 A = ('machines', 'm1', 'agents', 0)
 S = A + ('schedules', 0)
+STANDING = {'name': 'chief', 'pair': 'claude/personal', 'group': 'personal', 'dir': '~/src/proj', 'keepalive': True,
+            'title': 'Chief', 'prompt': 'prompts/a.md'}
+STANDING_NO_TITLE = {k: v for k, v in STANDING.items() if k != 'title'}
+STANDING_NO_PROMPT = {k: v for k, v in STANDING.items() if k != 'prompt'}
 OTHER = {'name': 'rev2', 'pair': 'claude/personal', 'group': 'personal', 'dir': '~/src/other',
          'schedules': [{'id': 'daily', 'cron': '@daily', 'prompts': ['prompts/b.md']}]}
 
@@ -266,7 +270,29 @@ CASES = [
     ('unknown agent key', [(A + ('colour',), 'red'),], 'unknown key colour', "report.error(where, 'unknown key %s"),
     ('unknown schedule key', [(S + ('every',), '1h')], 'unknown key every', "report.error(where, 'unknown key %s"),
     ('cut common', [(('common',), {})], 'common is not in version 1', 'is not in version 1: %s'),
-    ('cut keepalive', [(A + ('keepalive',), True)], 'keepalive is not in version 1', 'is not in version 1: %s'),
+    ('keepalive not boolean', [(A + ('keepalive',), 'yes')], 'keepalive must be true or false',
+     "'keepalive must be true or false'"),
+    ('standing needs title', [(A, STANDING_NO_TITLE)], 'a standing agent needs a title', "'a standing agent needs a %s' % key"),
+    ('standing needs prompt', [(A, STANDING_NO_PROMPT)], 'a standing agent needs a prompt',
+     "'a standing agent needs a %s' % key"),
+    ('standing with schedules', [(A + ('keepalive',), True), (A + ('title',), 'Chief'), (A + ('prompt',), 'prompts/a.md')],
+     'a standing agent (keepalive: true) has no schedules', "'a standing agent (keepalive: true) has no schedules"),
+    ('title on a scheduled agent', [(A + ('title',), 'Chief')], 'title is for a standing agent',
+     "'%s is for a standing agent (keepalive: true)"),
+    ('prompt on a scheduled agent', [(A + ('prompt',), 'prompts/a.md')], 'prompt is for a standing agent',
+     "'%s is for a standing agent (keepalive: true)"),
+    ('title charset', [(A, dict(STANDING, title='Chief/Staff'))], 'title must be 1-60 characters',
+     ("or not TITLE_RE.match(title)", "or False")),
+    ('title five words', [(A, dict(STANDING, title='One Two Three Four Five'))], 'title must be at most 4 words',
+     ("len(title.split()) > 4", "False")),
+    ('title slug', [(A, dict(STANDING, title='claude-chief'))], 'title must be a readable name',
+     ("title.lower().startswith(('claude-', 'codex-', 'agy-'))", "False")),
+    ('title twice', [(A, STANDING), (('machines', 'm1', 'agents', 1), dict(STANDING, name='chief2', dir='~/src/other'))],
+     'belongs to another agent on this machine', "'title %s belongs to another agent on this machine'"),
+    ('standing prompt path', [(A, dict(STANDING, prompt='../x.md'))], 'prompt must stay inside the spec folder',
+     "report.error(where, 'prompt %s' % why)"),
+    ('schedules empty for scheduled', [(A + ('schedules',), [])], 'schedules must be a non-empty list',
+     "'schedules must be a non-empty list (a scheduled agent"),
     ('cut restart', [(A + ('restart',), 'always')], 'restart is not in version 1', 'is not in version 1: %s'),
     ('cut history', [(S + ('history',), 5)], 'history is not in version 1', 'is not in version 1: %s'),
     ('cut lifecycle', [(A + ('lifecycle',), 'cron')], 'lifecycle is not in version 1', 'is not in version 1: %s'),
@@ -994,7 +1020,7 @@ class Host(SwarmBase):
                                 '--mode', 'auto', '--via', 'swarm', '--no-worktree', '--model', 'opus',
                                 '--settings', str(self.posture)])
         # without the rule the check would pass a draft-only agent without its posture file
-        self.host(mutate(("        argv += ['--settings', settings['posture_draft_only']]\n", "        pass\n")))
+        self.host(mutate(("        flags += ['--settings', settings['posture_draft_only']]\n", "        pass\n")))
         self.assertNotIn('--settings', self.argv_file.read_text())
         # posture normal runs without one
         self.agent()['posture'] = 'normal'
@@ -1010,7 +1036,7 @@ class Host(SwarmBase):
         ('too few slots', lambda t: (t.settings.update(swarm_slots=1),
                                      t.agent()['schedules'].append({'id': 'b', 'cron': '@daily', 'prompts': ['prompts/b.md']}),
                                      t.write_spec()),
-         'up to 2 fires can run at once', "'up to %d fires can run at once"),
+         'up to 2 sessions can run at once', "'up to %d sessions can run at once"),
         ('dir missing', lambda t: shutil.rmtree(t.root / 'proj'), 'does not exist', "report.error(where, 'dir %s does not exist' % d)"),
         ('dir is a file', lambda t: (shutil.rmtree(t.root / 'proj'), (t.root / 'proj').write_text('x')), 'is not a folder',
          "report.error(where, 'dir %s is not a folder' % d)"),
@@ -1325,7 +1351,9 @@ class Snapshot(Signatures):
                           for a in status['agents']],
                          [('rev', 'claude/personal', 'personal', str(self.root / 'proj'), 'draft-only', 'owner')])
         self.assertEqual(sorted(status['agents'][0]),
-                         ['dir', 'group', 'mode', 'model', 'name', 'pair', 'person', 'posture'])
+                         ['dir', 'group', 'keepalive', 'mode', 'model', 'name', 'pair', 'person', 'posture', 'title'])
+        # a scheduled agent is not standing and has no title
+        self.assertEqual((status['agents'][0]['keepalive'], status['agents'][0]['title']), (False, None))
         # a changed posture file: the list is withheld
         shipped = self.posture.read_bytes()
         self.posture.write_bytes(shipped + b' ')
@@ -1751,10 +1779,10 @@ class Snapshot(Signatures):
         SWARM.switch_current(str(applied), 'a' * 64)
         # a failure while the new pointer is written leaves the old one whole
         for module in (SWARM, mutate(("    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)\n"
-                                      "    try:\n        try:\n            os.write(fd, text",
+                                      "    try:\n        try:\n            data = text",
                                       "    tmp = os.path.join(folder, name)\n"
                                       "    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)\n"
-                                      "    try:\n        try:\n            os.write(fd, text"))):
+                                      "    try:\n        try:\n            data = text"))):
             with self.subTest(mutant=module is not SWARM):
                 with mock.patch.object(module.os, 'fsync', side_effect=OSError('disk full')):
                     with self.assertRaises(OSError):
@@ -2020,6 +2048,461 @@ class Snapshot(Signatures):
         # with no --config the settings beside the script are read
         with mock.patch.object(SWARM, 'CONFIG', str(self.config)):
             self.assertEqual(run_cli(SWARM, ['status'], self.env)[0], 0)
+
+
+# ---- ensure: standing agents ------------------------------------------------------------------------------------------
+
+# a stand-in agent-start for ensure: logs every call, lists $AF_LIST, and answers run and stop from $AF_RUN_RC, $AF_STOP_RC
+STUB_ENSURE = '''#!/bin/bash
+printf '%s\\n' "$*" >> "$AF_LOG"
+case $1 in
+check) echo "ok pair=claude/personal group=personal mode=auto trust=trusted" ;;
+list) if [ -n "$AF_LIST_BAD2" ] && [ "$(grep -c '^list' "$AF_LOG")" -ge 2 ]; then printf '\\377\\n'; exit 0; fi
+     if [ -n "$AF_LIST_FAIL2" ] && [ "$(grep -c '^list' "$AF_LOG")" -ge 2 ]; then echo "list failed" >&2; exit 1; fi
+     if [ -f "$AF_LIST2" ] && [ "$(grep -c '^list' "$AF_LOG")" -ge 2 ]; then cat "$AF_LIST2"; else cat "$AF_LIST"; fi ;;
+run) [ -z "$AF_BOOK" ] || cp "$AF_BOOK" "$AF_LOG.book" 2>/dev/null
+     [ -z "$AF_NOSESSION" ] || exit 0
+     if [ "${AF_RUN_RC:-0}" != 0 ]; then echo "agent-start: refused" >&2; exit "$AF_RUN_RC"; fi
+     echo "dir: /x"; echo "session: claude-personal-other-chief"; echo "log: /y" ;;
+stop) [ "${AF_STOP_RC:-0}" = 0 ] || { echo "agent-start: cannot stop" >&2; exit "$AF_STOP_RC"; } ;;
+esac
+'''
+LIST_HEAD = 'SESSION STATE RESULT STARTED AGE IDLE PAIR TITLE DIR\n'
+CHIEF = {'name': 'chief', 'pair': 'claude/personal', 'group': 'personal', 'dir': '~/src/other', 'keepalive': True,
+         'title': 'Chief of Staff', 'prompt': 'prompts/chief.md', 'posture': 'normal'}
+CHIEF_SESSION = 'claude-personal-other-chief'
+
+
+@unittest.skipUnless(SSH_KEYGEN, 'ssh-keygen not installed')
+class Ensure(Snapshot):
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ)  # the tests may run inside an agent-start session
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop('AGENT_START_DEPTH', None)
+        self.stub.write_text(STUB_ENSURE)
+        self.log = self.tmp / 'calls'
+        self.listing = self.tmp / 'list'
+        self.listing.write_text(LIST_HEAD)
+        self.state = self.home / '.local/state/agent-swarm'
+        self.env.update(AF_LOG=str(self.log), AF_LIST=str(self.listing), AF_LIST2=str(self.tmp / 'list2'),
+                        AF_BOOK=str(self.state / 'ensure-starts.json'))
+        (self.spec / 'prompts/chief.md').write_text('Stand by.\n')
+        self.data['machines']['m1']['agents'].append(dict(CHIEF))
+        self.write_spec()
+        self.sign()
+        self.apply()
+        self.settings['ensure_enabled'] = True
+        self.save_settings()
+        self.log.write_text('')
+        self.state = self.home / '.local/state/agent-swarm'
+
+    def mutant(self, *markers):
+        module = mutate(*markers)  # the signing tests use a software key: the mutant takes it too
+        patcher = mock.patch.object(module, 'ALLOWED_KEY_TYPES', SWARM.ALLOWED_KEY_TYPES)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return module
+
+    def sessions(self, line=''):
+        self.listing.write_text(LIST_HEAD + line)
+
+    def row(self, state, pair='claude/personal+swarm', name=CHIEF_SESSION):
+        self.sessions(f'{name} {state} no 2026-12-16T04:55:29Z 5m 1m {pair} Chief of Staff /x\n')
+
+    def calls(self):
+        return [c for c in self.log.read_text().splitlines() if c.split(' ')[0] in ('run', 'stop')]
+
+    def ensure(self, *argv, module=SWARM, env=None, expect=None):
+        code, out, err = self.cli('ensure', '--json', *argv, module=module, env=env)
+        if expect is not None:
+            self.assertEqual(code, expect, out + err)
+        return code, json.loads(out), err
+
+    def book(self, **kw):
+        path = self.state / SWARM.ENSURE_STARTS
+        path.write_text(json.dumps(dict({'starts': {}, 'dead': {}}, **kw)))
+        path.chmod(0o600)
+
+    def test_a_missing_standing_agent_is_started_from_the_snapshot_with_its_own_arguments(self):
+        code, data, _ = self.ensure(expect=0)
+        self.assertEqual((data['result'], data['spec'], data['running'], data['missing'], data['started'], data['serial']),
+                         ('ok', 1, 1, 0, 1, 1))
+        run, = self.calls()
+        prompt = str(self.current() / 'prompts/chief.md')  # the verified copy, not the spec folder's
+        self.assertEqual(run.split(' '), ['run', '--pair', 'claude/personal', '--group', 'personal', '--dir',
+                                          str(self.root / 'other'), '--name', 'chief', '--title', 'Chief', 'of', 'Staff',
+                                          '--prompt-file', prompt, '--mode', 'auto', '--via', 'swarm'])
+        # the file a board row reads: counts only, no names, 0600
+        info = json.loads((self.state / SWARM.ENSURE_FILE).read_text())
+        self.assertEqual(sorted(info), ['at', 'missing', 'result', 'running', 'serial', 'spec', 'started'])
+        self.assertNotIn('chief', (self.state / SWARM.ENSURE_FILE).read_text())
+        self.assertEqual(stat.S_IMODE((self.state / SWARM.ENSURE_FILE).stat().st_mode), 0o600)
+
+    def test_a_running_swarm_agent_is_left_alone_and_a_foreign_session_of_that_name_is_not_it(self):
+        self.row('running', 'claude/personal+swarm')
+        _, data, _ = self.ensure(expect=0)
+        self.assertEqual((data['result'], data['running'], data['missing'], data['started']), ('ok', 1, 0, 0))
+        self.assertEqual(self.calls(), [])
+        # a session the owner started by hand under that name is not the standing agent: blocked, never counted
+        self.row('running', 'claude/personal')
+        _, data, _ = self.ensure(expect=1)
+        self.assertEqual((data['agents'][0]['state'], data['running'], data['missing']), ('blocked', 0, 1))
+        self.assertEqual(self.calls(), [])
+        # mutant: the foreign session counted as running
+        mutant = self.mutant(("            if found and not found[1]:\n", "            if False:\n"))
+        _, data, _ = self.ensure(module=mutant)
+        self.assertEqual((data['agents'][0]['state'], data['running']), ('running', 1))
+
+    def test_the_switch_off_and_plan_start_nothing_and_a_plan_writes_nothing(self):
+        self.settings['ensure_enabled'] = False
+        self.save_settings()
+        _, data, _ = self.ensure(expect=0)
+        self.assertEqual((data['result'], data['missing'], data['started']), ('disabled', 1, 0))
+        self.assertEqual(self.calls(), [])
+        self.assertTrue((self.state / SWARM.ENSURE_FILE).exists())
+        (self.state / SWARM.ENSURE_FILE).unlink()
+        self.settings['ensure_enabled'] = True
+        self.save_settings()
+        _, data, _ = self.ensure('--plan', expect=0)
+        self.assertEqual((data['result'], data['missing'], data['started'], data['plan']), ('ok', 1, 0, True))
+        self.assertEqual(data['agents'][0]['name'], 'chief')
+        self.assertEqual(self.calls(), [])
+        self.assertFalse((self.state / SWARM.ENSURE_FILE).exists())
+        # mutant: the switch ignored, a disabled ensure would start the agent
+        mutant = self.mutant(("    plan_only = args.plan or not enabled\n", "    plan_only = args.plan\n"))
+        self.settings['ensure_enabled'] = False
+        self.save_settings()
+        self.ensure(module=mutant)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_an_unverified_snapshot_starts_nothing(self):
+        snap = self.current()
+        (snap / 'swarm.sig').chmod(0o600)
+        (snap / 'swarm.sig').write_text('not a signature\n')
+        code, data, err = self.ensure(expect=1)
+        self.assertEqual(data['result'], 'unverified')
+        self.assertEqual(self.calls(), [])
+        # mutant: the signature not checked again
+        mutant = self.mutant(("            spec = load_current(settings, current)  # digest, signature and serial floor, checked again\n",
+                         "            spec = load_applied(settings, current)\n"))
+        self.ensure(module=mutant)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_nothing_applied_is_no_snapshot_and_exits_zero_but_a_removed_pointer_is_not(self):
+        shutil.rmtree(self.state / 'applied')
+        _, data, err = self.ensure(expect=1)  # the floor file still says a serial was applied here
+        self.assertEqual((data['result'], data['started']), ('unverified', 0))
+        self.assertIn('applied/current is missing', err)
+        (self.state / SWARM.FLOOR_FILE).unlink()
+        _, data, _ = self.ensure(expect=0)
+        self.assertEqual((data['result'], data['spec'], data['started']), ('no-snapshot', 0, 0))
+        self.assertEqual(self.calls(), [])
+
+    def test_a_refused_start_is_failed_and_the_pool_full_stops_the_rest(self):
+        _, data, _ = self.ensure(env={'AF_RUN_RC': '3'}, expect=1)
+        self.assertEqual((data['result'], data['started'], data['missing']), ('failed', 0, 1))
+        self.assertIn('refused (exit 3)', data['agents'][0]['why'])
+        self.assertEqual(json.loads((self.state / SWARM.ENSURE_FILE).read_text())['result'], 'failed')
+
+    def test_a_standing_agent_started_too_often_is_given_up_on(self):
+        now = time.time()
+        self.book(starts={'chief': [now - 100, now - 200, now - 300]})
+        _, data, _ = self.ensure(expect=1)
+        self.assertEqual((data['result'], data['agents'][0]['state']), ('failed', 'gave-up'))
+        self.assertEqual(self.calls(), [])
+        self.book(starts={'chief': [now - 100000, now - 200000, now - 300000]})  # older than a day: counted no more
+        self.ensure(expect=0)
+        self.assertEqual(len(self.calls()), 1)
+        mutant = self.mutant(("ENSURE_MAX_STARTS = 3", "ENSURE_MAX_STARTS = 99"))
+        self.book(starts={'chief': [now - 100, now - 200, now - 300]})
+        self.log.write_text('')
+        self.ensure(module=mutant)
+        self.assertEqual(len(self.calls()), 1)
+
+    def read_book(self):
+        return json.loads((self.state / SWARM.ENSURE_STARTS).read_text())
+
+    def test_every_start_is_recorded_and_the_fourth_in_a_day_is_given_up(self):
+        for i in range(3):
+            self.ensure(expect=0)
+        self.assertEqual(len(self.calls()), 3)
+        self.assertEqual(len(self.read_book()['starts']['chief']), 3)
+        _, data, _ = self.ensure(expect=1)
+        self.assertEqual((data['agents'][0]['state'], len(self.calls())), ('gave-up', 3))
+        # mutant: starts not recorded, so the cap never bites
+        mutant = self.mutant(("                recent.append(now)\n", "                pass\n"))
+        self.log.write_text('')
+        self.book()
+        for i in range(4):
+            self.ensure(module=mutant)
+        self.assertEqual(len(self.calls()), 4)
+
+    def test_the_attempt_is_on_disk_before_the_launch_and_a_refused_one_still_counts(self):
+        self.ensure(env={'AF_RUN_RC': '3'}, expect=1)
+        self.assertEqual(len(self.read_book()['starts']['chief']), 1)
+        seen = json.loads(Path(str(self.log) + '.book').read_text())  # the book as the launcher saw it
+        self.assertEqual(len(seen['starts']['chief']), 1)
+        # mutant: the book written only after the launch
+        mutant = self.mutant(("                if not save_book():\n                    recent.remove(now)\n",
+                              "                if False:\n                    recent.remove(now)\n"))
+        Path(str(self.log) + '.book').unlink()
+        self.book()
+        self.ensure(env={'AF_RUN_RC': '3'}, module=mutant)
+        seen = json.loads(Path(str(self.log) + '.book').read_text())
+        self.assertEqual(seen['starts'].get('chief', []), [])
+
+    def test_a_book_that_cannot_be_written_starts_nothing(self):
+        real = SWARM.replace_file
+
+        def refuse(folder, name, text):
+            if name == SWARM.ENSURE_STARTS:
+                raise OSError(28, 'No space left on device')
+            return real(folder, name, text)
+        with mock.patch.object(SWARM, 'replace_file', refuse):
+            _, data, err = self.ensure(expect=1)
+        self.assertEqual((data['result'], data['started'], self.calls()), ('failed', 0, []))
+        self.assertIn('could not record the attempt', data['agents'][0]['why'])
+        # a dead session past its grace is not stopped when the attempt cannot be recorded
+        self.row('exited:1')
+        self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
+        with mock.patch.object(SWARM, 'replace_file', refuse):
+            self.ensure(expect=1)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_short_write_is_finished_or_fails(self):
+        real = os.write
+        calls = []
+
+        def short(fd, data):
+            calls.append(len(data))
+            return real(fd, data[:3])
+        with mock.patch.object(os, 'write', short):
+            SWARM.replace_file(str(self.tmp), 'whole', 'abcdefghij\n')
+        self.assertEqual((self.tmp / 'whole').read_text(), 'abcdefghij\n')
+        self.assertGreater(len(calls), 1)
+        with mock.patch.object(os, 'write', lambda fd, data: 0):  # no progress: an error, the old file stays
+            with self.assertRaises(OSError):
+                SWARM.replace_file(str(self.tmp), 'whole', 'new\n')
+        self.assertEqual((self.tmp / 'whole').read_text(), 'abcdefghij\n')
+
+    def test_a_rollback_that_cannot_be_saved_fails_the_run(self):
+        real = SWARM.replace_file
+        count = []
+
+        def refuse_after_first(folder, name, text):
+            if name == SWARM.ENSURE_STARTS:
+                count.append(1)
+                if len(count) > 1:
+                    raise OSError(28, 'No space left on device')
+            return real(folder, name, text)
+        self.row('exited:1')
+        self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
+        (self.tmp / 'list2').write_text(LIST_HEAD + f'{CHIEF_SESSION} running no 2026-12-16T04:55:29Z 5m 1m '
+                                        'claude/personal+swarm Chief of Staff /x\n')
+        with mock.patch.object(SWARM, 'replace_file', refuse_after_first):
+            _, data, _ = self.ensure(expect=1)
+        self.assertIn('might not have been taken back', data['agents'][0]['why'])
+
+    def test_a_launch_without_a_session_line_is_a_failed_attempt(self):
+        _, data, _ = self.ensure(env={'AF_NOSESSION': '1'}, expect=1)
+        self.assertIn('no session line', data['agents'][0]['why'])
+        self.assertEqual(len(self.read_book()['starts']['chief']), 1)
+
+    def test_a_dead_session_that_comes_back_before_the_stop_is_left_alone(self):
+        self.row('exited:1')
+        (self.tmp / 'list2').write_text(LIST_HEAD + f'{CHIEF_SESSION} running no 2026-12-16T04:55:29Z 5m 1m '
+                                        'claude/personal+swarm Chief of Staff /x\n')
+        self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
+        _, data, _ = self.ensure(expect=0)
+        self.assertEqual(self.calls(), [])
+        self.assertIn('changed since the list was read', data['agents'][0]['why'])
+        self.assertEqual((data['agents'][0]['state'], 'chief' in self.read_book()['dead']), ('running', False))
+        self.assertEqual(self.read_book()['starts']['chief'], [])
+        # gone, or no longer the swarm's: also left alone
+        foreign = LIST_HEAD + f'{CHIEF_SESSION} exited:1 no 2026-12-16T04:55:29Z 5m 1m claude/personal Chief of Staff /x\n'
+        for second, code, state in ((LIST_HEAD, 0, 'missing'), (foreign, 1, 'blocked')):
+            (self.tmp / 'list2').write_text(second)
+            self.log.write_text('')
+            self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
+            _, data, _ = self.ensure(expect=code)
+            self.assertEqual((data['agents'][0]['state'], self.calls()), (state, []))
+            self.assertEqual(self.read_book(), {'starts': {'chief': []}, 'dead': {}})
+        # a failed second listing says nothing: the attempt is taken back and the dead-since time stays
+        (self.tmp / 'list2').unlink()
+        self.log.write_text('')
+        since = time.time() - SWARM.DEAD_GRACE - 5
+        self.book(dead={'chief': since})
+        _, data, _ = self.ensure(env={'AF_LIST_FAIL2': '1'}, expect=1)
+        self.assertEqual((data['result'], self.calls()), ('failed', []))
+        self.assertEqual(self.read_book(), {'starts': {'chief': []}, 'dead': {'chief': since}})
+        # output that is not text is the same: a failed listing, the attempt taken back
+        self.log.write_text('')
+        _, data, _ = self.ensure(env={'AF_LIST_BAD2': '1'}, expect=1)
+        self.assertEqual((data['result'], self.calls()), ('failed', []))
+        self.assertEqual(self.read_book(), {'starts': {'chief': []}, 'dead': {'chief': since}})
+        # mutant: no second look
+        mutant = self.mutant(("                    if again is False or again is None or again[0] == 'running' or not again[1]:\n",
+                              "                    if False:\n"))
+        self.log.write_text('')
+        self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
+        self.ensure(module=mutant)
+        self.assertEqual([c.split(' ')[0] for c in self.calls()], ['stop', 'run'])
+
+    def test_a_lock_that_is_not_a_regular_file_is_refused_not_waited_for(self):
+        os.mkfifo(self.state / 'ensure.lock')
+        reader = os.open(self.state / 'ensure.lock', os.O_RDONLY | os.O_NONBLOCK)  # so the open for writing succeeds
+        self.addCleanup(os.close, reader)
+        code, _, err = self.cli('ensure')
+        self.assertEqual(code, 1)
+        self.assertIn('not a regular file', err)
+        self.assertEqual(self.calls(), [])
+        mutant = self.mutant(("        if not stat.S_ISREG(os.fstat(lock_fd).st_mode):\n", "        if False:\n"))
+        code, _, _ = self.cli('ensure', module=mutant)
+        self.assertEqual(code, 0)
+
+    def test_an_unreadable_floor_with_no_pointer_is_unverified_with_a_status_file(self):
+        shutil.rmtree(self.state / 'applied')
+        (self.state / SWARM.FLOOR_FILE).write_text('junk\n')
+        (self.state / SWARM.FLOOR_FILE).chmod(0o600)
+        _, data, _ = self.ensure(expect=1)
+        self.assertEqual(data['result'], 'unverified')
+        self.assertEqual(json.loads((self.state / SWARM.ENSURE_FILE).read_text())['result'], 'unverified')
+
+    def test_a_standing_agent_folder_must_have_an_ascii_name(self):
+        (self.root / 'f\u00e9').mkdir(exist_ok=True)
+        data = copy.deepcopy(self.data)
+        data['machines']['m1']['agents'][-1]['dir'] = '~/src/f\u00e9'
+        errs, _ = self.check(SWARM, SWARM.FILES, data=data)
+        self.assertTrue(any('is not ASCII' in e for e in errs), errs)
+
+    def test_session_names_are_made_bytewise_like_agent_starts_tr(self):
+        a = SWARM.session_prefix('claude/personal', '/x/f\u00e9-y') + 'z'
+        b = SWARM.session_prefix('claude/personal', '/x/f__') + 'y-z'
+        self.assertEqual(a, b)
+
+    def test_a_full_pool_or_a_held_run_lock_is_not_a_failed_attempt(self):
+        for rc in ('4', '5'):
+            _, data, _ = self.ensure(env={'AF_RUN_RC': rc}, expect=1)
+            self.assertEqual(data['result'], 'failed')
+            self.assertEqual(self.read_book()['starts']['chief'], [])
+
+    def test_a_damaged_book_starts_nothing_and_is_not_overwritten(self):
+        for text in ('{"starts": 5, "dead": {}}', 'not json', '[]', '{"starts": {}, "dead": {"chief": 1e999}}',
+                     '{"starts": {"chief": [NaN]}, "dead": {}}', '{"starts": {"chief": [-1e13]}, "dead": {}}'):
+            (self.state / SWARM.ENSURE_STARTS).write_text(text)
+            _, data, err = self.ensure(expect=1)
+            self.assertEqual((data['result'], self.calls()), ('failed', []))
+            self.assertIn('is damaged', err)
+            self.assertEqual((self.state / SWARM.ENSURE_STARTS).read_text(), text)
+
+    def test_the_book_keeps_numbers_only(self):
+        now = time.time()
+        self.book(starts={'chief': [True, 'x', None, now - 10, now - 20, now - 30]}, dead={'chief': True, 'x': 'y'})
+        book = SWARM.read_ensure_book(self.settings)
+        self.assertEqual(book['starts']['chief'], [now - 10, now - 20, now - 30])
+        self.assertEqual(book['dead'], {})
+        _, data, _ = self.ensure(expect=1)  # three real starts in the last day
+        self.assertEqual(data['agents'][0]['state'], 'gave-up')
+
+    def test_a_dead_session_is_replaced_only_after_the_grace_and_a_foreign_one_never(self):
+        self.row('exited:1')
+        _, data, _ = self.ensure(expect=0)
+        self.assertEqual(data['agents'][0]['state'], 'dead')
+        self.assertEqual((data['running'], data['missing']), (0, 1))
+        self.assertEqual(self.calls(), [])  # first seen: room for an in-place restart
+        self.assertIn('chief', self.read_book()['dead'])
+        self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
+        _, data, _ = self.ensure(expect=0)
+        self.assertEqual([c.split(' ')[0] for c in self.calls()], ['stop', 'run'])
+        self.assertEqual(self.calls()[0], f'stop {CHIEF_SESSION}')
+        # a session of that name the swarm did not start is never touched
+        self.log.write_text('')
+        self.row('ended', pair='claude/personal')
+        _, data, _ = self.ensure(expect=1)
+        self.assertEqual((data['agents'][0]['state'], self.calls()), ('blocked', []))
+        # a stop that fails starts nothing
+        self.row('exited:0')
+        self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
+        _, data, _ = self.ensure(env={'AF_STOP_RC': '1'}, expect=1)
+        self.assertEqual(self.calls(), [f'stop {CHIEF_SESSION}'])
+        self.assertEqual(self.read_book()['starts']['chief'], [])  # the attempt was taken back
+
+    def test_the_start_arguments_follow_the_agents_own_settings(self):
+        agent = {'worktree': False, 'model': 'opus', 'posture': 'draft-only'}
+        self.assertEqual(SWARM.session_flags(agent, {'posture_draft_only': '/p.json'}),
+                         ['--no-worktree', '--model', 'opus', '--settings', '/p.json'])
+        self.assertEqual(SWARM.session_flags({'worktree': True, 'model': None, 'posture': 'normal'}, {}), [])
+
+    def test_two_standing_agents_when_the_pool_is_full_start_none_of_the_second(self):
+        second = dict(CHIEF, name='second', title='Second Chief')
+        self.data['machines']['m1']['agents'].append(second)
+        self.settings['swarm_slots'] = 3
+        self.save_settings()
+        self.data['serial'] = 2
+        self.write_spec()
+        self.sign()
+        self.apply()
+        self.log.write_text('')
+        _, data, _ = self.ensure(env={'AF_RUN_RC': '4'}, expect=1)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual([a['state'] for a in data['agents']], ['missing', 'missing'])
+        self.assertIn('pool is full', data['agents'][1]['why'])
+
+    def test_standing_agent_rules_in_the_spec(self):
+        def errors(change):
+            data = copy.deepcopy(self.data)
+            change(data['machines']['m1']['agents'][-1])
+            errs, _ = self.check(SWARM, SWARM.FILES, data=data)
+            return errs
+        self.assertTrue(any('has no schedules' in e for e in errors(lambda a: a.update(schedules=None))))
+        self.assertTrue(any('memory is for scheduled' in e for e in errors(lambda a: a.update(memory=True))))
+        # agent-start's title rule: case and trailing punctuation do not make a second title
+        data = copy.deepcopy(self.data)
+        data['machines']['m1']['agents'].append(dict(CHIEF, name='second', title='Chief of staff -'))
+        errs, _ = self.check(SWARM, SWARM.FILES, data=data)
+        self.assertTrue(any('belongs to another agent' in e for e in errs), errs)
+        # two names that resolve to one session name
+        data = copy.deepcopy(self.data)
+        data['machines']['m1']['agents'][-1].update(dir='~/src/x-y', name='z')
+        data['machines']['m1']['agents'].append(dict(CHIEF, dir='~/src/x', name='y-z', title='Other Chief'))
+        for d in ('x-y', 'x'):
+            (self.root / d).mkdir(exist_ok=True)
+        errs, _ = self.check(SWARM, SWARM.FILES, data=data)
+        self.assertTrue(any('is also the name of another standing agent' in e for e in errs), errs)
+
+    def test_it_never_starts_from_inside_an_agent_start_session(self):
+        _, data, err = self.ensure(env={'AGENT_START_DEPTH': '1'}, expect=1)
+        self.assertEqual(data['result'], 'failed')
+        self.assertIn('not inside an agent-start session', err)
+        self.assertEqual(self.calls(), [])
+        self.ensure('--plan', env={'AGENT_START_DEPTH': '1'}, expect=0)  # a plan only lists
+
+    def test_another_running_ensure_is_not_waited_for(self):
+        import fcntl
+        fd = os.open(self.state / 'ensure.lock', os.O_WRONLY | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        code, out, _ = self.cli('ensure', env=None)
+        self.assertEqual(code, 0)
+        self.assertIn('another agent-swarm ensure is running', out)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_standing_agent_counts_against_the_slots_and_scheduled_ones_are_not_ensured(self):
+        self.settings['swarm_slots'] = 1
+        self.save_settings()
+        errors, _ = self.check(SWARM, SWARM.HOST)
+        self.assertTrue(any('up to 2 sessions can run at once' in e for e in errors), errors)
+        # the spec no longer fits this machine: ensure fails closed and starts nothing
+        _, data, _ = self.ensure(expect=1)
+        self.assertEqual((data['result'], data['spec']), ('unverified', 1))  # rev is scheduled, chief standing
+        self.assertEqual(self.calls(), [])
+
+
+# the inherited helpers are wanted, the inherited tests (already run by Signatures and Snapshot) are not
+for _name in [n for n in dir(Snapshot) if n.startswith('test_') and n not in Ensure.__dict__]:
+    setattr(Ensure, _name, None)
 
 
 # ---- the real agent-start check ---------------------------------------------------------------------------------------
