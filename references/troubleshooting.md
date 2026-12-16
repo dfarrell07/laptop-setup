@@ -185,7 +185,8 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
 ## CSB (Corporate Standard Build)
 
 - **fapolicyd blocks `pip`, `go install` or downloaded binaries ("Operation not permitted"):** only RPM-installed binaries may run. Do
-  those installs in the distrobox container (`make container`), or ask IT for a trust rule (`fapolicyd-cli --file add <path>`).
+  those installs in the distrobox container, or ask IT for a trust rule (`fapolicyd-cli --file add <path>`). `make container`
+  creates no container while fapolicyd enforces, so it has to exist from before.
 - **fapolicyd blocks `distrobox enter`:** it watches tmpfs and overlay mounts. Ask IT to drop `tmpfs` from `watch_fs` in
   `/etc/fapolicyd/fapolicyd.conf`; use the RPM-installed distrobox (or Toolbx, the role's fallback).
 - **Ansible `AnsiballZ_*.py: Operation not permitted`:** `ansible.cfg` sets `pipelining = true`; run from the repo root so it loads.

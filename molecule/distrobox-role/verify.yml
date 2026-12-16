@@ -61,7 +61,7 @@
 
     - name: Read pass-2 distrobox call log
       ansible.builtin.slurp:
-        src: /tmp/distrobox-calls.log
+        src: /tmp/distrobox-calls-pass2.log
       register: verify_pass2_log
 
     - name: Assert pass-2 log has no assemble create
@@ -72,3 +72,13 @@
         fail_msg: >-
           pass-2 distrobox log contains 'assemble create' (skip-create path not taken) or lacks the
           start-container 'enter --name' call (the log is not recording, so the negative check proves nothing)
+
+    - name: Read pass-3 distrobox call log
+      ansible.builtin.slurp:
+        src: /tmp/distrobox-calls.log
+      register: verify_pass3_log
+
+    - name: Assert fapolicyd enforcement creates and starts nothing
+      ansible.builtin.assert:
+        that: "(verify_pass3_log.content | b64decode) == ''"
+        fail_msg: "distrobox was called under fapolicyd enforcement with no container present"

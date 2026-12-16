@@ -108,7 +108,8 @@
     msg: |
       WARNING: csb_detected=true but fapolicyd not enforcing (hybrid tier).
       Binary downloads to /usr/local/bin will fail if IT enables fapolicyd enforcement.
-      If binaries fail with EPERM, run: make container && distrobox enter {{ container_name | default('fedora-dev') }}
+      Create the dev container now (make container): none is created once fapolicyd enforces. If binaries
+      then fail with EPERM, work in it: distrobox enter {{ container_name | default('fedora-dev') }}
   when:
     - needs_container_tier == 'hybrid'
     - packages_install_binaries | bool
