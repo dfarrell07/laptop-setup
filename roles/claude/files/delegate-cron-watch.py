@@ -27,6 +27,7 @@ Python 3.9 standard library only. For the tests: DCW_CRON (the delegate-cron com
 DCW_STATE (the state folder), DCW_NOW (a fixed epoch time).
 """
 import argparse
+import errno
 import fcntl
 import hashlib
 import json
@@ -50,7 +51,7 @@ MAX_TASKS = 60
 MAX_STATUS_BYTES = 2000000
 MAX_STATE_BYTES = 1000000
 MAX_TODO_CALLS = 12
-CLOSE_LOCK_WAIT = 200  # seconds --close-todos waits for a run already going (TODO_BUDGET plus its other work)
+CLOSE_LOCK_WAIT = 250  # seconds --close-todos waits for a run already going (60 status, TODO_BUDGET and one more call)
 RUN_LOCK_WAIT = 5
 TODO_BUDGET = 150  # seconds for all todo-here calls of one run: the unit's TimeoutStartSec must stay above this plus CALL_TIMEOUT
 GIVE_UP = 5
@@ -346,11 +347,23 @@ def take_lock(folder, seconds):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return fd
-        except OSError:
-            if time.monotonic() >= deadline:
+        except OSError as exc:
+            if exc.errno not in (errno.EAGAIN, errno.EACCES):
+                raise  # a lock that cannot work is a crash (exit 3), not "somebody else is running"
+            if STOPPING or time.monotonic() >= deadline:
                 os.close(fd)
                 return None
             time.sleep(0.2)
+
+
+CLOSED_FRESH = 120  # seconds a run keeps out of the way after --close-todos
+
+
+def closed_lately(folder):
+    try:
+        return time.time() - os.lstat(os.path.join(folder, 'closed')).st_mtime < CLOSED_FRESH
+    except OSError:
+        return False
 
 
 def sync_todos(found, todos, persist=None):
@@ -406,15 +419,26 @@ def close_todos(folder):
         return 1
     before, tracked, todos, suspects = load_state(folder)
     left = {}
+    closed = []
     for finding, failures in sorted(todos.items()):
+        if STOPPING:
+            left[finding] = failures  # told to stop: the rest stays recorded for the next apply
+            continue
         # as in a run, a todo that cannot be closed (todo-here gone, its spool unusable) is let go after 5 tries, so a
         # watcher that has nothing it can close is not kept for ever
-        if todo('done', todo_id(finding)) != 0 and failures + 1 < GIVE_UP:
+        if todo('done', todo_id(finding)) == 0:
+            closed.append(finding)
+        elif failures + 1 < GIVE_UP:
             left[finding] = failures + 1
+        else:
+            log_line(folder, 'GIVE-UP %s (todo-here would not close it; the watcher is being removed)' % finding)
     if todos:
         save_state(folder, before, tracked, left, suspects)
-    for finding in sorted(set(todos) - set(left)):
+    for finding in closed:
         log_line(folder, 'CLOSE %s (the watcher is being removed)' % finding)
+    if not left and not STOPPING:
+        with open(os.path.join(folder, 'closed'), 'w', encoding='utf-8') as handle:  # the lock is still ours
+            handle.write('closed\n')
     return 1 if left else 0
 
 
@@ -449,6 +473,8 @@ def run(argv):
         if not args.quiet:
             print('delegate-cron-watch: another run is in progress; nothing done', file=sys.stderr)
         return 0
+    if STOPPING or closed_lately(folder):
+        return 0  # told to stop, or --close-todos has just finished: a run that waited behind it must not add what it closed
     before, tracked, todos, suspects = load_state(folder)
     data, why = read_status()
     found, waits = find_problems(data, why, before, tracked)

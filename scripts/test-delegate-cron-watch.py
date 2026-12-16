@@ -360,6 +360,40 @@ class Watch(unittest.TestCase):
         self.assertEqual([c[0] for c in self.todo_calls()], ['done'])
         self.assertEqual(self.saved()['todos'], {})
 
+    def test_a_run_that_waited_behind_close_todos_adds_nothing_after_it(self):
+        self.set_status(status(tasks={'m': dict(waiting(pending=False), stopped='x')}))
+        self.prime(findings={'untrusted': 'x'}, todos={'untrusted': 0})
+        self.assertEqual(self.run_watch(NOW, '--close-todos').returncode, 0)
+        self.assertTrue((self.state / 'closed').exists())
+        calls = len(self.todo_calls())
+        self.assertEqual(self.run_watch(NOW).returncode, 0)  # the look is skipped, quietly
+        self.assertEqual(len(self.todo_calls()), calls)
+        import time
+        old = time.time() - 1000
+        os.utime(self.state / 'closed', (old, old))  # long ago: the chunk was turned on again, runs look again
+        self.assertEqual(self.run_watch(NOW).returncode, 1)
+
+    def test_a_lock_error_that_is_not_contention_is_a_crash(self):
+        import errno
+        import importlib.util
+        import fcntl
+        spec = importlib.util.spec_from_file_location('dcw', SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.state.mkdir(exist_ok=True)
+
+        def broken(fd, op):
+            raise OSError(errno.ENOLCK, 'no locks available')
+        with unittest.mock.patch.object(fcntl, 'flock', broken):
+            with self.assertRaises(OSError):
+                module.take_lock(str(self.state), 1)
+
+    def test_close_todos_logs_a_given_up_step_as_given_up_not_closed(self):
+        self.prime(findings={'untrusted': 'x'}, todos={'untrusted': 4})
+        self.refuse.write_text('')
+        self.assertEqual(self.run_watch(NOW, '--close-todos').returncode, 0)
+        self.assertEqual([('GIVE-UP' in line, 'CLOSE' in line) for line in self.alerts()], [(True, False)])
+
     def test_close_todos_lets_a_todo_go_after_five_failed_tries(self):
         self.prime(findings={'untrusted': 'x'}, todos={'untrusted': 3})
         self.refuse.write_text('')
@@ -712,6 +746,12 @@ class Units(unittest.TestCase):
         timer = self.text('delegate-cron-watch.timer.j2')
         self.assertNotIn('Persistent', timer)
         self.assertIn('OnUnitActiveSec=10min\n', timer)
+
+    def test_a_stop_waits_for_the_todo_call_and_signals_only_the_watcher(self):
+        service = self.text('delegate-cron-watch.service.j2')
+        self.assertIn('KillMode=mixed', service)
+        self.assertRegex(service, r'TimeoutStopSec=1\d\d\b')
+        self.assertRegex(self.text('delegate-cron-watch.plist.j2'), r'<key>ExitTimeOut</key>\s*<integer>1\d\d</integer>')
 
     def test_the_plist_runs_python_isolated_and_keeps_stderr(self):
         plist = self.text('delegate-cron-watch.plist.j2')
