@@ -98,8 +98,9 @@ _claude_delegate_budget_hours: 3
 # timer"). Whole minutes, 5 to 60. Not a config.yml setting (underscore).
 _claude_agent_notes_sync_minutes: 10
 
-# macOS personal profile only: enable the delegate lapse burner LaunchAgent (requires claude_personal2_instance_enabled).
-claude_lapse_burner_enabled: true
+# macOS personal profile only: enable the delegate lapse burner LaunchAgent (requires claude_personal2_instance_enabled). Off by
+# default (owner, 2026-12-16): a per-machine config.yml value is not enough, a repo default is what keeps it off after a re-apply.
+claude_lapse_burner_enabled: false
 
 # Every 30 minutes (claude-marketplace-refresh.timer, or a LaunchAgent on macOS) the claude-skills marketplace clone and the
 # installed plugin are refreshed in each Claude home; Claude's autoUpdate does it only when a session starts in that home

@@ -558,7 +558,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     codex/personal, agy/personal]
 #   agent_getty_dir: ~                (roles/claude/defaults) — folder Claude starts new sessions in (its trust prompt is answered)
 #   agent_getty_host: <hostname>      (roles/claude/defaults) — prefix of the daemons' names in Remote Control
-#   claude_lapse_burner_enabled: true (roles/claude/defaults) — macOS personal profile: run the delegate lapse burner LaunchAgent
+#   claude_lapse_burner_enabled: false (roles/claude/defaults) — macOS personal profile: run the delegate lapse burner LaunchAgent (off)
 #   claude_lapse_burner_workers: 1    (roles/claude/defaults) — macOS: parallel runs of the delegate lapse burner on the shared
 #     Claude account, 1 to 3; one chains runs back to back, more need delegate 0.38.5 (docs/agent-config.md)
 #   agent_start_swarm_slots: 0        (roles/claude/defaults) — most sessions started with --via swarm at once, a full pool exits 4

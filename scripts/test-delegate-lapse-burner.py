@@ -1500,7 +1500,8 @@ class WiringTests(unittest.TestCase):
         self.assertIn('scripts/test-delegate-lapse-burner.py', (ROOT / 'Makefile').read_text())
 
     def test_burner_requires_personal2_and_cleans_up_when_disabled(self):
-        self.assertIs(DEFAULTS['claude_lapse_burner_enabled'], True)
+        # off by default (owner, 2026-12-16): a machine's config.yml alone kept it coming back after a re-apply
+        self.assertIs(DEFAULTS['claude_lapse_burner_enabled'], False)
         self.assertIn('claude_lapse_burner_enabled', (ROOT / 'default.config.yml').read_text())
         deploy = task_named('Deploy the delegate lapse burner when personal2 and the toggle are enabled (macOS)')
         self.assertIn('claude_personal2_instance_enabled | bool', deploy['when'])
