@@ -13,8 +13,10 @@ killed holder frees it. Where the file system has no flock (some NFS mounts) the
 The holder's pid, directory and start time are written into the file for the waiters' message.
 
 Before CMD starts, memory is checked: it waits while less than 8 GB (or a quarter of a smaller machine) is available or
-/proc/pressure/memory "some avg10" is over 20%, and after 30 minutes gives up (exit 75) with nothing started. Without
-those files (macOS) there is no check. MACHINE_GUARD_WAIT and MACHINE_GUARD_POLL set the seconds. A job started by a
+/proc/pressure/memory "some avg10" is over 20%, and after 30 minutes gives up (exit 75) with nothing started. macOS
+has neither file: there it waits while the kernel reports memory pressure (kern.memorystatus_vm_pressure_level 2, warn,
+or 4, critical; its free percentage counts inactive pages, so it says little). A figure that cannot be read is not
+checked. MACHINE_GUARD_WAIT and MACHINE_GUARD_POLL set the seconds. A job started by a
 job that came through here (under the LAPTOP_SETUP_HEAVY_JOB process, or the lock's holder) neither queues nor waits
 again.
 
@@ -109,6 +111,18 @@ def figures(variable, path, pattern):
         return {}
 
 
+def mac_level():
+    """macOS's memory pressure level, 1 while all is well; None elsewhere or where it cannot be read."""
+    tool = os.environ.get('MACHINE_GUARD_SYSCTL') or ('/usr/sbin/sysctl' if sys.platform == 'darwin' else None)
+    if not tool:
+        return None
+    try:
+        answer = subprocess.run([tool, '-n', 'kern.memorystatus_vm_pressure_level'], capture_output=True, timeout=10)
+        return int(answer.stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
 def shortage():
     """Why a heavy job should not start now, or None."""
     memory = figures('MACHINE_GUARD_MEMINFO', '/proc/meminfo', r'^(MemTotal|MemAvailable):\s+(\d+)')
@@ -120,6 +134,9 @@ def shortage():
     stalled = figures('MACHINE_GUARD_PSI', '/proc/pressure/memory', r'^(some) avg10=([0-9]+(?:\.[0-9]+)?)').get('some')
     if stalled and float(stalled) > MAX_PRESSURE:
         return 'memory pressure %.0f%% (the limit is %.0f%%)' % (float(stalled), MAX_PRESSURE)
+    level = mac_level()
+    if level and level > 1:
+        return 'macOS memory pressure level %d (1 is normal)' % level
     return None
 
 
