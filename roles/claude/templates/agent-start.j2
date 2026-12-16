@@ -893,7 +893,11 @@ forget_trust() {
 		[ -f "$TRUSTFILE" ] || exit 0
 		[ "$3" = --revoke ] && trust_held "$2" "$TRUSTFILE" "$4" && exit 0
 		TRUST_BIN=$py
-		[ "$(trust_run "$3" "$2")" != busy ] || echo "warning: trust of $2 was not taken back: $TRUSTFILE stayed busy"
+		case $(trust_run "$3" "$2") in
+		changed | unchanged | missing) ;;
+		busy) echo "warning: trust of $2 was not taken back: $TRUSTFILE stayed busy" ;;
+		*) echo "warning: trust of $2 was not taken back: $TRUSTFILE could not be edited" ;;
+		esac
 	)
 }
 
@@ -1064,6 +1068,37 @@ trust_state() {
 		d=$(trust_up "$d" "$project" "$repo") || break
 	done
 	echo untrusted
+}
+
+# A swarm session's worktree is at one path per session name ($2, in repository $1), so that a restart starts in the same
+# folder and finds the handoff keyed to it (agent-handoff: the session's name and start folder). It is made fresh like any
+# other: what an earlier session left there is moved to a random path, unchanged, never taken up, so none of its files or
+# settings reach the new session. $3 the pair, whose record of the folder (trust, its project settings) is dropped too,
+# as is the one of the subfolder $4 the session starts in.
+swarm_folder() {
+	local main aside d out
+	[ ! -L "$2" ] || die "refused: $2 is a symlink: remove it"
+	[ ! -e "$2" ] || [ -d "$2" ] || die "refused: $2 is not a folder: move it away"
+	if [ -d "$2" ] && [ -n "$(ls -A "$2")" ]; then
+		main=$(linked_main "$2") || die "refused: $2 holds something that is not a git worktree: move it away"
+		aside=$(mktemp -d "$STATE/worktrees/$SESSION.XXXXXX") && rmdir "$aside" || die "cannot create a worktree directory"
+		git -C "$main" worktree move "$2" "$aside" >&2 ||
+			die "refused: git cannot move the earlier worktree $2 (locked, or with submodules): git -C $(printf %q "$main") worktree list"
+		echo "moved the earlier worktree $2, with what it holds, to $aside (git -C $(printf %q "$main") worktree remove $(printf %q "$aside") when done)"
+		log "moved worktree $2 to $aside ($SESSION starts again)"
+	elif git -C "$1" worktree list --porcelain 2>/dev/null | grep -qxF "worktree $2"; then
+		# never add -f: a worktree moved by hand still uses the record, and its staged changes with it
+		die "refused: git still lists the worktree $2, which is gone: if you moved it, git -C $(printf %q "$1") worktree repair <its new place>; if you deleted it, git -C $(printf %q "$1") worktree prune"
+	fi
+	# without the helper forget_trust does nothing, so a state file there is may still record the folder
+	if (pair_setup "$3" 2>/dev/null && [ -f "$TRUSTFILE" ]) && ! { trust_py >/dev/null && [ -f "$TRUST" ]; }; then
+		die "refused: no trust helper to drop an earlier session's settings for $2"
+	fi
+	for d in "$2" ${4:+"$2/${4%/}"}; do
+		out=$(forget_trust "$3" "$d" --remove "$SESSION")
+		[ -z "$out" ] || die "refused: an earlier session's settings for $d may still be recorded ($out)"
+	done
+	[ -d "$2" ] || mkdir -m 700 "$2" || die "cannot create $2"
 }
 
 # The commit a new worktree of repository $1 starts from: sets base (its name) and basec (its commit), or refuses. $2 D, $3 --here
@@ -1282,8 +1317,14 @@ EOF4
 		top=${top_prefix%%$'\n'*} && [ -n "$top" ]; then
 		case $top_prefix in *$'\n'*) sub=${top_prefix#*$'\n'} ;; *) sub='' ;; esac # an empty prefix leaves no second line
 		resolve_base "$top" "$dir" "$here"
-		# A fresh random path each time: trust given to one session's worktree never carries over to another's
-		wtpath=$(mktemp -d "$STATE/worktrees/$SESSION.XXXXXX") || die "cannot create a worktree directory"
+		# A fresh random path each time: trust given to one session's worktree never carries over to another's. A swarm
+		# session's is the same for the same name (swarm_folder)
+		if [ "$VIA" = swarm ]; then
+			wtpath=$STATE/worktrees/$SESSION.swarm0 # six letters or digits: stop and reap match .??????
+			swarm_folder "$top" "$wtpath" "$pair" "$sub"
+		else
+			wtpath=$(mktemp -d "$STATE/worktrees/$SESSION.XXXXXX") || die "cannot create a worktree directory"
+		fi
 		mkdir -m 700 "$sdir" || { rmdir "$wtpath"; die "cannot create $sdir"; }
 		pin_settings || { prc=$?; rmdir "$wtpath"; rm -rf -- "$sdir"; exit "$prc"; }
 		git -C "$top" worktree add -q --detach "$wtpath" "$basec" >&2 || {
@@ -1701,7 +1742,7 @@ $footer"
 }
 
 # Remove worktree $2 of session $1 ($3 its repository, $4 the pair whose trust it got) when nothing would be lost and
-# take back its trust; otherwise keep it and say so. Only the random path run made for session $1 is ever removed.
+# take back its trust; otherwise keep it and say so. Only the path run made for session $1 is ever removed.
 drop_worktree() {
 	local s=$1 wt=$2 top=$3 pair=$4 ignored
 	case $wt in "$STATE/worktrees/$s".??????) ;; *) return 0 ;; esac
@@ -1744,7 +1785,7 @@ prune_results() {
 }
 
 # End a session, remove its worktree when nothing would be lost, take back the worktree's trust, forget the session.
-# The worktree must be the one run made for this session (its random path under $STATE/worktrees, from an unchanged
+# The worktree must be the one run made for this session (its path under $STATE/worktrees, from an unchanged
 # meta), never another path a changed meta names. $2 nokeep: leave no note or screen (run printed it, and it may show a
 # sign-in page).
 cleanup() {

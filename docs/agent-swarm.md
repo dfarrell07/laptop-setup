@@ -227,6 +227,10 @@ agent on this machine, looks for a session of the agent's name in `agent-start l
   names both and only a dead one (`agent-start stop --if-dead --if-swarm`), so one resumed or replaced meanwhile is left alone;
 - started 3 times in 24 hours: `gave-up` (the cause needs a person; the line says so).
 
+A standing agent with a worktree starts in the same folder every time ([agent-start](agent-start.md#sessions-the-swarm-owns)),
+so under an unchanged name and title it finds the handoff its earlier session left. The worktree itself is fresh:
+uncommitted work the handoff speaks of is in the earlier one, moved aside (`git worktree list`).
+
 `ensure NAME` (what `agentd start NAME` runs) does the same for that one standing agent and writes no `ensure.json`. A
 name that is not a standing agent of the applied spec, or nothing applied yet, is refused (`unknown`, exit 1). Without
 `--plan` it exits 0 only when that agent is running or was started: a dead session still inside its 10 minutes (`agentd
