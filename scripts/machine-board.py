@@ -155,31 +155,23 @@ def payload():
     return {'v': 1, 'os': platform.system(), 'profile': profile(), 'chunks': chunks}
 
 
-def rows(*extra):
-    """The area's `update` notes about their own author, or None when the store or the area is not there."""
-    done = notes('read', '--area', AREA, '--json', *extra)
+def own_notes():
+    """{machine id: (time, payload)}: each machine's newest note about itself, or None without the store or the area.
+    agent-notes picks them by file name, so the cost does not grow with the history."""
+    done = notes('read', '--area', AREA, '--own-latest', '--json')
     if done is None or done.returncode == 4 or (done.returncode == 3 and 'unknown area' in done.stderr):
         return None
     if done.returncode:
         raise BoardError(f'cannot read the notes: {clean(done.stderr.strip())}')
-    out = []
+    out = {}
     for line in done.stdout.splitlines():
         try:
             row = json.loads(line)
             author = row['author']
             if row['event'] == 'update' and row['id'] == author and MACHINE.fullmatch(author):
-                out.append((author, (int(row['counter']), int(row['ts'])), row['payload']))
+                out[author] = (int(row['ts']), row['payload'])
         except (ValueError, KeyError, TypeError):
             continue
-    return out
-
-
-def newest(found):
-    """{author: ((counter, time), payload)}"""
-    out = {}
-    for author, order, body in found:
-        if author not in out or order > out[author][0]:
-            out[author] = (order, body)
     return out
 
 
@@ -196,10 +188,10 @@ def publish():
         with open(state_dir() / 'machine-board.lock', 'a', encoding='ascii') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             body = payload()
-            found = rows('--id', mid)
+            found = own_notes()
             if found is None:
                 return
-            previous = newest(found).get(mid)
+            previous = found.get(mid)
             if (previous[1] == body) if previous else not body['chunks']:
                 return
             text = json.dumps(body, sort_keys=True, separators=(',', ':'))
@@ -233,15 +225,15 @@ def valid(body):
 
 def machines():
     """{machine id: (note time, payload)}: each author's newest note about itself."""
-    found = rows()
+    found = own_notes()
     if found is None:
         return None
-    shown = {mid: (order[1], valid(body)) for mid, (order, body) in newest(found).items()}
+    shown = {mid: (stamp, valid(body)) for mid, (stamp, body) in found.items()}
     return {mid: entry for mid, entry in shown.items() if entry[1] is not None}
 
 
 def git(*args):
-    return subprocess.run(['git', '--no-optional-locks', *args], cwd=ROOT, capture_output=True, text=True,
+    return subprocess.run(['git', '--no-optional-locks', '--no-replace-objects', *args], cwd=ROOT, capture_output=True, text=True,
                           stdin=subprocess.DEVNULL, env=dict(os.environ, GIT_NO_LAZY_FETCH='1'))
 
 
