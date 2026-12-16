@@ -3879,7 +3879,7 @@ class AgentStartResume(AgentStartBase):
         self.assertIn('does not hold a session id', result.stderr)
         self.assertEqual(len(self.calls()), 1)
 
-    def test_a_session_still_launching_or_a_foreign_pane_is_refused(self):
+    def test_a_session_still_launching_is_refused(self):
         self.started()
         self.calls()
         (self.state() / S / 'launched').unlink()
