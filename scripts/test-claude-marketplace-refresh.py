@@ -73,11 +73,11 @@ class Env:
         path.chmod(0o755)
         return path
 
-    def run(self, *homes, **env):
+    def run(self, *homes, path=None, **env):
         names = homes or tuple(self.homes)
         paths = [str(self.homes[n]) if n in self.homes else n for n in names]
         # no real claude on PATH: /usr/bin and /bin hold bash and the coreutils only
-        path = f'{self.bin}:/usr/bin:/bin'
+        path = path or f'{self.bin}:/usr/bin:/bin'
         result = subprocess.run([BASH, str(SCRIPT), *paths], capture_output=True, text=True, timeout=60,
                                 env={'PATH': path, 'HOME': self.tmp.name, 'TMPDIR': self.tmp.name,
                                      'FAKE_LOG': str(self.log), **env})
@@ -196,6 +196,39 @@ class ScriptTests(unittest.TestCase):
         result = env.run(CLAUDE_BIN=str(stub))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(env.calls()), 4)
+
+    def test_a_hung_call_is_limited_by_timeout_else_perl_else_not_at_all(self):
+        # macOS ships no timeout: the script falls back to perl's alarm, and with neither it still refreshes (unlimited).
+        # A PATH of only the tools the script itself uses, so which limiter exists is the test's choice.
+        env = Env(self, clones=('a',), bare=())
+        tools = Path(env.tmp.name) / 'tools'
+        tools.mkdir()
+        for name in ('mkdir', 'rmdir', 'rm', 'find', 'mktemp', 'chmod', 'id'):
+            (tools / name).symlink_to(shutil.which(name))
+        # a fake limiter logs itself, then runs the command after its own arguments (timeout -k 10 60, perl -e CODE 60: three each)
+        wrapper = '#!/bin/sh\necho "$0 limiter $*" >> "$FAKE_LOG.limiter"\nshift %d\nexec "$@"\n'
+        path = f'{env.bin}:{tools}'
+        result = env.run(path=path)  # neither
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [f'{env.homes["a"]}: refreshed'])
+        self.assertEqual(len(env.calls()), 2)  # marketplace update and plugin update
+        self.assertFalse(Path(f'{env.log}.limiter').exists())
+        env.fake('perl', wrapper % 3, tools)
+        result = env.run(path=path)  # perl only
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(env.calls()), 4)
+        perl = Path(f'{env.log}.limiter').read_text().splitlines()
+        self.assertEqual(len(perl), 2)
+        for line in perl:  # perl -e CODE 60 CMD...
+            self.assertRegex(line, r'perl limiter -e .*alarm.* 60 ')
+        env.fake('timeout', wrapper % 3, tools)
+        Path(f'{env.log}.limiter').unlink()
+        result = env.run(path=path)  # both: timeout wins
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(env.calls()), 6)
+        limiter = Path(f'{env.log}.limiter').read_text()
+        self.assertEqual(limiter.count('timeout limiter -k 10 60 '), 2)
+        self.assertNotIn('perl limiter', limiter)
 
     def test_a_git_prompt_is_never_allowed_whatever_the_caller_sets(self):
         env = Env(self)
