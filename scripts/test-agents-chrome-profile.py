@@ -392,6 +392,28 @@ class SmokeBlockTests(Base):
         (self.tools / 'python3').chmod(0o755)
         self.assertEqual(self.run_block(check=check), ['WARN', 'the extension check did not run (browser-guard.py extension)'])
 
+    def test_only_a_lone_missing_extension_is_the_owner_step(self):
+        data = self.home / LINUX_DATA
+        chrome(data, {'Profile 1': {'name': 'Agents', 'emails': [WORK]}})
+        status, detail = self.run_block()
+        self.assertEqual(status, 'WARN')
+        self.assertTrue(detail.endswith('(docs/chrome.md) (owner step)'), detail)
+        chrome(data, {'Profile 1': {'name': 'Agents', 'emails': [WORK]}, 'Default': {'name': 'Me', 'cic': True}})
+        status, detail = self.run_block()
+        self.assertEqual(status, 'WARN')
+        self.assertNotIn('(owner step)', detail)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root lists a mode 000 folder')
+    def test_an_unlistable_data_directory_is_not_the_owner_step(self):
+        data = self.home / LINUX_DATA
+        chrome(data, {'Profile 1': {'name': 'Agents', 'emails': [WORK]}})
+        data.chmod(0o300)  # traversable, not listable
+        self.addCleanup(data.chmod, 0o700)
+        status, detail = self.run_block()
+        self.assertEqual(status, 'WARN')
+        self.assertIn('cannot list its data directory', detail)
+        self.assertNotIn('(owner step)', detail)
+
     def test_every_warning_reaches_the_record(self):
         chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Agents', 'emails': [PERSONAL, WORK]},
                                         'Default': {'name': 'Me', 'cic': True}})

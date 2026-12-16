@@ -28,7 +28,7 @@
 #   auto-apply.conf  checkout=<main worktree>, origin=<expected origin URL>, chunks=<allowlist> (from the dotfiles role)
 #   status           one line: ok|warned|failed|skipped|error <UTC time> <HEAD> <detail> (the last finished run; a run that
 #                    finds the lock held changes nothing)
-#   attempted        "<chunk> <HEAD> <config.yml blob> <ok|warned|root-pending|verify-warned|failed|verify-failed> <epoch>" per chunk last tried
+#   attempted        "<chunk> <HEAD> <config.yml blob> <ok|owner-warned|root-pending|verify-warned|failed|verify-failed> <epoch>" per chunk last tried
 #   last-ok          touched by each ok run (the auto-apply smoke check warns when it is two days old)
 #   lock             a directory holding the owner's token ("<pid> <time>"); held only while that pid runs this script,
 #                    else the next run takes it over
@@ -336,7 +336,8 @@ for row in json.load(open(sys.argv[1], encoding="utf-8"))["chunks"]:
                     or c.get("status") == "WARN" and not str(c.get("detail", "")).endswith(" (owner step)")
                     for c in row.get("checks", {}).values())
     only = warned if str(row.get("evidence", "")).startswith("warning checks: ") and not unchecked else ""
-    print(row["name"], row["state"], row.get("verify_checks", 0), int(bool(owner)), only or "-")
+    failing = any(c.get("status") == "FAIL" for c in row.get("checks", {}).values())
+    print(row["name"], row["state"], row.get("verify_checks", 0), int(bool(owner)), only or "-", int(failing))
 ' "$state_json") || finish error "cannot read make state JSON"
 
 # The last try of a chunk at this commit and config.yml: "<result> <epoch>", or nothing
@@ -380,7 +381,7 @@ for chunk in $chunks; do
   row=$(printf '%s\n' "$rows" | grep -E "^$chunk " | head -n 1)
   # shellcheck disable=SC2086  # split "<chunk> <state> <checks>" into fields
   set -- $row
-  state=${2:-missing} checks=${3:-0} root_pending=${4:-0} state_warnings=${5:--}
+  state=${2:-missing} checks=${3:-0} root_pending=${4:-0} state_warnings=${5:--} failing=${6:-0}
   case "$state" in DIRTY|PENDING) ;; *) continue ;; esac
   due=$((due + 1))
   # shellcheck disable=SC2046  # "<result> <epoch>" into fields
@@ -388,8 +389,9 @@ for chunk in $chunks; do
   last=${1:-} last_at=${2:-}
   # A root-pending record only holds while the chunk is still waiting for the owner's root apply
   [ "$last" != root-pending ] || [ "$root_pending" = 1 ] || last=stale
+  # A "warned" record (an older runner, which counted any warning as applied) matches nothing: verified again
   case "$last" in
-    ok|warned)
+    ok|owner-warned)
       if [ "$state_warnings" != - ]; then
         log "$chunk is $state for warning checks only ($state_warnings); not applying it again"
         warnings="$warnings $chunk($state_warnings)"
@@ -411,6 +413,11 @@ for chunk in $chunks; do
         continue
       fi
       if [ $(( $(date +%s) - ${last_at:-0} )) -lt "$retry_after" ]; then
+        if [ "$failing" = 1 ]; then  # a check that fails now is a failure, not a warning still waiting
+          log "$chunk: a check fails since its last try at this commit and config.yml; see make state"
+          verify_failed="$verify_failed $chunk"
+          continue
+        fi
         log "$chunk: make verify warned at its last try at this commit and config.yml; see $out_dir/$chunk.log"
         unapplied_before="$unapplied_before $chunk"
         continue
@@ -469,7 +476,7 @@ for chunk in $chunks; do
       unapplied="$unapplied $chunk($warned)"
       applied=${applied% "$chunk"}
     else
-      record "$chunk" warned
+      record "$chunk" owner-warned
       log "$chunk: applied; make verify CHUNK=$chunk only warns of the owner's steps ($warned)"
       warnings="$warnings $chunk($warned)"
     fi
