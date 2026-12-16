@@ -67,7 +67,8 @@ agent-start list | stalled | status S | attach S | stop [--if-detached] [--if-de
   forked from someone else. Anything else is the machine's profile: work, or exit 4 on a personal machine. `gh` is
   asked at every start and nothing is kept, so a transfer is seen at once. Where it cannot tell which rewrite a
   submodule's clone would use, it takes the one that finds work. It guards against starting on the wrong account by
-  mistake, not against a repository or git config written to fool it. It replaces `delegate group`, which stopped
+  mistake, not against a repository or git config written to fool it. It does not look below `D`: a work clone
+  nested, untracked, in a personal checkout is not seen. It replaces `delegate group`, which stopped
   judging folders (it prints `personal` for any). This folder group (work or personal) is not delegate's
   `--content` mark (`personal`, `internal`, `open`): it covers only the folder, `work` includes public work code and
   `personal` your own public repositories, and a personal account still starts in a work folder.
@@ -451,7 +452,7 @@ retry later can tell 5, which clears on its own, from 1.
   one whose account toggle (`claude_personal2_instance_enabled`, `codex_personal2_enabled`,
   `antigravity_personal2_enabled`) is off, even with a leftover home. So are `claude/work` and
   `codex/work` on a machine whose `machine.json` says `profile: personal` (missing means work), `claude/work` without
-  its `work-env`, and `claude/work` or `codex/work` (work accounts) with `--group personal`. An explicit
+  its `work-env`, and `claude/work` or `codex/work` (work accounts) with personal data (`--group personal`, or auto resolving to it). An explicit
   `--group personal` is refused where
   `data-group --dir D` answers `work` or gives no answer (missing or failing).
 - **Personal2 data rule:** a personal2 pair takes only data `data-group` confirms as personal. `--group work`, a group that

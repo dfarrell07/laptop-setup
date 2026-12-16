@@ -71,10 +71,10 @@ def urls_in(out):
     return [line.split("\t", 1)[1].rsplit(" (", 1)[0] for line in out.splitlines() if "\t" in line]
 
 
-def config_values(repo, pattern, *source):
+def config_values(repo, pattern, *source, opts=()):
     """The values of the keys matching pattern (keys and values may hold spaces). Status 1 is no match; anything else
     but 0, as for a file that does not parse, raises Unreadable."""
-    out = git_need(repo, "config", *source, "-z", "--get-regexp", pattern, ok=(0, 1))
+    out = git_need(repo, *opts, "config", *source, "-z", "--get-regexp", pattern, ok=(0, 1))
     return [entry.split("\n", 1)[1] for entry in out.split("\0") if "\n" in entry]
 
 
@@ -174,13 +174,16 @@ def bare_root(d):
     return None
 
 
-def remotes(d, *opts):
+def remotes(d, written, *opts):
+    """The remote URLs of the repository at d, as git uses them (after insteadOf); `written` collects them as the
+    config writes them."""
+    written.extend(config_values(d, r"^remote\..*\.(url|pushurl)$", opts=opts))
     return urls_in(git_need(d, *opts, "remote", "-v"))
 
 
-def with_local_remotes(d, places, *opts):
+def with_local_remotes(d, places, written, *opts):
     """The remotes of the repository at d and, one hop further, of each local-path one (a mirror, another checkout)."""
-    urls = remotes(d, *opts)
+    urls = remotes(d, written, *opts)
     base = (git_out(d, "rev-parse", "--show-toplevel") or "").strip() or d  # what a relative path is relative to
     for url in list(urls):
         local = url[7:] if url.startswith("file://") else url
@@ -191,31 +194,32 @@ def with_local_remotes(d, places, *opts):
             continue
         places.append(local)
         if os.path.lexists(os.path.join(local, ".git")):
-            urls.extend(remotes(local))
+            urls.extend(remotes(local, written))
         elif os.path.isfile(os.path.join(local, "HEAD")):  # bare: named, as safe.bareRepository=explicit wants
-            urls.extend(remotes(local, "--git-dir=."))
+            urls.extend(remotes(local, written, "--git-dir=."))
     return urls
 
 
-def repo_urls(cwd, places):
+def repo_urls(cwd, places, written):
     """Remote URLs of the repository at cwd, its superprojects, submodules (recursively, .gitmodules too) and enclosing
     repositories. None outside a repository, UNREADABLE when a .git here or above, a submodule or a local-path remote
     can't be read, else a URL list. `places` collects the directories involved (the toplevel, the shared git dir of a
-    worktree, superprojects, enclosing repositories, local-path remotes) for the work_dirs check."""
+    worktree, superprojects, enclosing repositories, local-path remotes) for the work_dirs check, and `written` the
+    URLs as configured, before insteadOf."""
     try:
         if git_out(cwd, "rev-parse", "--git-dir") is not None:
-            return walk_repo(cwd, places)
+            return walk_repo(cwd, places, written)
         bare = bare_root(cwd)
         if bare is None:
             return UNREADABLE if git_marker_above(cwd) else None
         places.append(bare)
-        urls = with_local_remotes(bare, places, "--git-dir=.")
-        return urls + enclosing_remotes(bare, places, {bare})
+        urls = with_local_remotes(bare, places, written, "--git-dir=.")
+        return urls + enclosing_remotes(bare, places, written, {bare})
     except Unreadable:
         return UNREADABLE
 
 
-def enclosing_remotes(top, places, seen):
+def enclosing_remotes(top, places, written, seen):
     """The remotes of every repository around top: a clone or scratch repository inside another."""
     urls, outer = [], os.path.dirname(top)
     while outer != os.path.dirname(outer) and git_marker_above(outer):
@@ -223,7 +227,7 @@ def enclosing_remotes(top, places, seen):
         if found not in seen:
             seen.add(found)
             places.append(found)
-            urls.extend(remotes(found))
+            urls.extend(remotes(found, written))
         outer = os.path.dirname(found)
     return urls
 
@@ -237,7 +241,7 @@ def submodule_urls(repo):
     return urls
 
 
-def walk_repo(cwd, places):
+def walk_repo(cwd, places, written):
     """repo_urls for a folder git reads; raises Unreadable."""
     common = git_need(cwd, "rev-parse", "--git-common-dir").strip()  # relative to cwd
     places.append(os.path.join(cwd, common))  # a linked worktree's or a submodule's real repository
@@ -245,22 +249,23 @@ def walk_repo(cwd, places):
     in_tree = git_need(cwd, "rev-parse", "--is-inside-work-tree").strip() == "true"  # not bare, not inside .git
     top = git_need(cwd, "rev-parse", "--show-toplevel" if in_tree else "--absolute-git-dir").strip()
     if not in_tree and os.path.basename(top) == ".git":  # inside a checkout's .git: judged as the checkout
-        return walk_repo(os.path.dirname(top), places)
+        return walk_repo(os.path.dirname(top), places, written)
     places.append(top)
-    urls = with_local_remotes(top, places)
+    urls = with_local_remotes(top, places, written)
     subs = []
     if in_tree:  # every checked-out submodule; one git cannot read fails the whole walk, never a partial list
         listing = git_need(top, "submodule", "foreach", "--quiet", "--recursive",
                            r"""printf '%s\0' "$toplevel/$sm_path" """)
         subs = [x for x in listing.split("\0") if x]
     for sub in subs:
-        urls.extend(remotes(sub))
+        urls.extend(remotes(sub, written))
     for repo in [top, *subs]:  # each one's submodule URLs: those submodules may not be checked out
         for url in submodule_urls(repo):
             declared = []
             if url.startswith(("./", "../")):  # relative to that repository's remotes as configured, before insteadOf
                 declared = [relative_url(base, url) for base in config_values(repo, r"^remote\..*\.url$")]
             for each in declared or [url]:
+                written.append(each)
                 # rewritten as a clone would be (outside any repository) and by the rules that apply here, which
                 # include an includeIf on this git dir, so on the submodule's too; nothing is contacted
                 for where in (os.sep, repo):
@@ -272,14 +277,15 @@ def walk_repo(cwd, places):
             break
         seen.add(sup)
         places.append(sup)
-        urls.extend(remotes(sup))
-    return urls + enclosing_remotes(top, places, seen)
+        urls.extend(remotes(sup, written))
+    return urls + enclosing_remotes(top, places, written, seen)
 
 
 @functools.lru_cache(maxsize=None)
 def repo_owners(owner, name):
     """The owners GitHub gives for a repository: its own (another one after a transfer, which the old URL still
-    reaches) and its parent's and source's (fork of a fork); None when gh can't say. Asked once a run and never kept:
+    reaches) and its parent's and source's (fork of a fork); None when gh can't say, an empty answer included. Asked
+    once a run and never kept:
     a stored answer would hide a transfer."""
     try:
         p = subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{owner}/{name}", "--jq",
@@ -287,7 +293,8 @@ def repo_owners(owner, name):
                             " | join(\" \")"], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return frozenset(p.stdout.lower().split()) if p.returncode == 0 else None
+    owners = frozenset(p.stdout.lower().split())
+    return owners if p.returncode == 0 and owners else None
 
 
 def is_work(host, segments, work):
@@ -335,13 +342,17 @@ def repo_signal(cwd, facts):
         return [x.strip() for x in v if isinstance(x, str) and x.strip()] if isinstance(v, list) else []
     work = {o.lower() for o in strings("work_orgs")}
     mine = {o.lower() for o in strings("personal_owners")}
-    places = [cwd]
-    urls = repo_urls(cwd, places)
+    places, written = [cwd], []
+    urls = repo_urls(cwd, places, written)
     hit = under_work_dir(places, strings("work_dirs"))
     if hit:
         return "work", f"under {hit}"
     if urls == UNREADABLE:
         return "work", "a repository git cannot read here (ownership, a broken config): treated as work"
+    for u in dict.fromkeys(written):  # a URL an insteadOf replaced can still say work; it never says personal
+        p = parse_remote(u)
+        if p and is_work(p[0], p[1], work):
+            return "work", f"repository {'/'.join([p[0], *p[1][:1]])} (as configured)"
     if not urls:
         return None, "no repository remote"
     parsed = [(u, parse_remote(u)) for u in urls]
