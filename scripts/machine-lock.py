@@ -20,6 +20,7 @@ taking a session or a watcher with it: those stay in their own cgroups. Containe
 """
 import errno
 import fcntl
+import math
 import os
 import re
 import shutil
@@ -99,7 +100,7 @@ def figures(variable, path, pattern):
     try:
         with open(os.environ.get(variable) or path) as handle:
             return dict(re.findall(pattern, handle.read(), re.M))
-    except OSError:
+    except (OSError, ValueError):
         return {}
 
 
@@ -111,7 +112,7 @@ def shortage():
         have = int(memory['MemAvailable'])
         if have < need:
             return '%.1f GB of memory available, under the %.1f GB a heavy job needs' % (have / 2**20, need / 2**20)
-    stalled = figures('MACHINE_GUARD_PSI', '/proc/pressure/memory', r'^(some) avg10=([0-9.]+)').get('some')
+    stalled = figures('MACHINE_GUARD_PSI', '/proc/pressure/memory', r'^(some) avg10=([0-9]+(?:\.[0-9]+)?)').get('some')
     if stalled and float(stalled) > MAX_PRESSURE:
         return 'memory pressure %.0f%% (the limit is %.0f%%)' % (float(stalled), MAX_PRESSURE)
     return None
@@ -119,9 +120,10 @@ def shortage():
 
 def seconds(variable, default):
     try:
-        return max(0.0, float(os.environ.get(variable) or default))
+        value = float(os.environ.get(variable) or default)
     except ValueError:
-        return float(default)
+        value = math.nan
+    return max(0.0, value) if math.isfinite(value) else float(default)  # inf or nan would remove the bound
 
 
 def admit(name):
@@ -135,8 +137,9 @@ def admit(name):
     while why:
         now = time.monotonic()
         if now >= deadline:
-            print('%s: gave up after %d min: %s; nothing was started, run it again when memory is free'
-                  % (name, limit // 60, why), file=sys.stderr, flush=True)
+            waited = '%d min' % (limit // 60) if limit >= 60 else '%g s' % limit
+            print('%s: gave up after %s: %s; nothing was started, run it again when memory is free'
+                  % (name, waited, why), file=sys.stderr, flush=True)
             return False
         if said is None or now - said >= REPEAT:
             print('%s: not started yet: %s; waiting up to %d min' % (name, why, (deadline - now + 59) // 60),
