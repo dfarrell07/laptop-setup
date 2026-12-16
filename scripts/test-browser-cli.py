@@ -891,7 +891,8 @@ class OpenChromeTests(unittest.TestCase):
         self.assertTrue(called[0].startswith(f'-n -a {self.app} --args --headless=new --remote-debugging-port=0 '),
                         called)
         self.assertIn(f'--user-data-dir={data} ', called[0])
-        for flag in ['--disable-extensions', '--use-mock-keychain', '--password-store=basic', '--disable-sync']:
+        for flag in ['--disable-extensions', '--use-mock-keychain', '--password-store=basic', '--disable-sync',
+                     '--disable-features=MacAppCodeSignClone']:
             self.assertIn(flag, called[0])
         self.assertTrue(self.alive(data))
         self.assertEqual(self.cli('close').returncode, 0)

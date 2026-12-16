@@ -21,6 +21,8 @@ HELPER = ROOT / 'roles/desktop/files/chrome.py'
 MAC_CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'  # by its real path: a symlink trips its sandbox
 CHROME = (shutil.which('google-chrome') or shutil.which('google-chrome-stable')
           or (MAC_CHROME if os.access(MAC_CHROME, os.X_OK) else None))
+# macOS Chrome copies its app into a code_sign_clone dir at launch; a Chrome these tests kill would leave it behind
+NO_CLONE = '--disable-features=MacAppCodeSignClone'
 UBOL = 'ddkjiahejlhfcafbddmgiahcphecmpfh'
 BITWARDEN = 'nngceckbapebfimnlniiiahkandclblb'
 CLAUDE = 'fcoeoabgfenejglbffodgkkbkcdhcgfn'
@@ -33,7 +35,8 @@ def headless_chrome(args, env, timeout=60):
     only the parent leaves helpers holding its pipes), and then it is run once more."""
     for attempt in (1, 2):
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-            proc = subprocess.Popen(args, env=env, stdout=out, stderr=err, start_new_session=True)
+            proc = subprocess.Popen([args[0], NO_CLONE, *args[1:]], env=env, stdout=out, stderr=err,
+                                    start_new_session=True)
             try:
                 proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -712,6 +715,7 @@ class ChromeHelperTests(unittest.TestCase):
         env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / '.config'), XDG_CACHE_HOME=str(home / '.cache'))
         chrome = subprocess.Popen([CHROME, f'--user-data-dir={self.data}', '--headless', '--no-first-run', '--disable-gpu',
                                    '--password-store=basic', '--use-mock-keychain', f'--remote-debugging-port={number}',
+                                   NO_CLONE,
                                    'about:blank'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                   start_new_session=True)
         try:

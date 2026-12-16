@@ -242,7 +242,9 @@ dedicated test or low-value accounts, never the owner's real accounts.
     touching its app bundle (an App Management pop-up, "tmux was prevented from modifying apps"). So on `open` the
     wrapper starts Chrome through `open -na` (its own responsible process, as `chrome-agents` does) with
     `--remote-debugging-port=0`, the flags the package's launcher would add (no extensions, mock keychain, no sync or
-    background traffic; headless unless `--headed`) and a user data dir under the agent's scratch directory
+    background traffic; headless unless `--headed`), `--disable-features=MacAppCodeSignClone` (Chrome otherwise copies
+    its app into `$TMPDIR/../X/com.google.Chrome.code_sign_clone/` at launch, and a Chrome ended by a signal leaves that
+    copy behind, about 1.5 GB of disk per Chrome version) and a user data dir under the agent's scratch directory
     (`chrome/<session>/data`, removed at `close`; `--persistent` and `--profile` use their profile directory and keep
     it, and a profile another session has open is refused). It reads the port Chrome writes to `DevToolsActivePort`
     and hands the package `chrome/<session>/config.json`, a copy of the managed config whose only difference is
