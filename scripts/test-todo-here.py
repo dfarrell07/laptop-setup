@@ -333,7 +333,7 @@ class TodoHereTests(unittest.TestCase):
         self.assertEqual((len(items), ignored), (10, 205))  # 190 junk opens, then the 10 that fit in the 200-open cap
 
     def test_junk_cannot_block_add(self):
-        for i in range(30):
+        for i in range(45):
             (self.sub() / f'j{i:02d}.json').write_text('not json')
         out = self.add('fresh')
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -604,14 +604,14 @@ class TodoHereTests(unittest.TestCase):
                 return os.stat_result(fields)
             return st
 
-        for i in range(25):
+        for i in range(45):
             (self.sub() / f'planted-{i}.json').write_text('{}')
         args = argparse.Namespace(id='mine', needs=['reboot'], what='w', command='', why='', by='')
         with mock.patch.dict(os.environ, {'TODO_HERE_DIR': str(self.spool)}), mock.patch.object(os, 'lstat', planted_lstat):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(todo_here.cmd_add(args), 0)
             items, ignored = todo_here.load_items(str(self.spool))
-        self.assertEqual(([i['id'] for i in items], ignored), (['mine'], 25))
+        self.assertEqual(([i['id'] for i in items], ignored), (['mine'], 45))
 
     def test_temp_files_are_not_counted(self):
         (self.sub() / '.tmp-abc').write_text('half')
