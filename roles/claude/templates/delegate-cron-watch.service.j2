@@ -9,6 +9,9 @@ Description=delegate-cron watcher
 [Service]
 Type=oneshot
 TimeoutStartSec=450
+TimeoutStopSec=100
+# A stop signals the watcher only, not the todo-here call it is in: the call and its record finish first (hold_signals)
+KillMode=mixed
 SuccessExitStatus=1
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/usr/bin/env python3 -I %h/.local/bin/delegate-cron-watch --quiet

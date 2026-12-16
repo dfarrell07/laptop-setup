@@ -308,9 +308,9 @@ reports it: check `systemctl --user status delegate-cron-watch` (macOS: `~/Libra
 run, with closing steps that are no longer needed done first so a full list cannot block its own cleanup; a step that cannot be
 closed is let go after 5 runs. Long task ids give a shortened step id with a hash (todo-here ids are at most 48 characters).
 Turning the chunk off stops the timer and any run going, then closes the watcher's open steps (`delegate-cron-watch --close-todos`;
-it waits up to 200 seconds for a run to end, and lets a step go after 5 failed tries); the watcher stays installed until that
+it waits up to 250 seconds for a run to end, and lets a step go after 5 failed tries); the watcher stays installed until that
 succeeds. One run at a time (a lock in the state folder), and a signal ends a run only between two `todo-here` calls, after
-the step is written down. The macOS stderr log is cut to
+the step is written down. A run that waited behind it does nothing for two minutes (a `closed` marker). The macOS stderr log is cut to
 its newest half whenever it passes 200 kB. The watcher refuses to run as root and keeps its state folder at mode 0700.
 
 ## Failure modes
