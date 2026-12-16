@@ -2326,7 +2326,7 @@ unset _csi_dirs _claude_extra_dirs _rc_bad _f _rc_homes _cd _claude_home _claude
 # key; it is checked again every hour) is reported, not warned about, while the mark is fresh (2 h).
 _getty_bad=()
 _getty_off=()
-_getty_other=0  # problems that are not a sign-in to Remote Control
+_getty_other=0  # problems that are not a sign-in or consent screen waiting for the owner
 _getty_tmux=(env)
 $IS_LINUX && _getty_tmux=(env "TMUX_TMPDIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/tmux")
 _getty_logs=${XDG_STATE_HOME:-$HOME/.local/state}/agent-getty
@@ -2349,12 +2349,14 @@ while IFS= read -r _gp; do
     # connected while it is the last line (the same program as agent-getty's daemon_status, whose comment has the
     # screens; awk reads it all, so tmux never meets a closed pipe)
     _getty_st=$("${_getty_tmux[@]}" tmux -L "agent-getty-$_gp" -f /dev/null capture-pane -p -t "=getty-$_gp:" 2>/dev/null |
-      awk '/✔.* Connected ·/ { s = "connected" } /· Reconnecting ·/ { s = "reconnecting" } NF { last = $0 } END { if (last ~ /Reconnected after/) s = "connected"; print s ? s : "none" }') ||
+      awk '/Enable Remote Control\?|Select login method|Please run \/login/ { s = "signin" } /✔.* Connected ·/ { s = "connected" } /· Reconnecting ·/ { s = "reconnecting" } NF { last = $0 } END { if (last ~ /Reconnected after/) s = "connected"; print s ? s : "none" }') ||
       _getty_st=none
     case $_getty_st in
     connected) ;;
-    reconnecting) _getty_bad+=("$_gp runs but is reconnecting to Remote Control (agent-getty attach $_gp)") ;;
-    *) _getty_bad+=("$_gp runs but is not Connected to Remote Control (agent-getty attach $_gp)") ;;
+    reconnecting) _getty_bad+=("$_gp runs but is reconnecting to Remote Control (agent-getty attach $_gp)"); _getty_other=1 ;;
+    signin) _getty_bad+=("$_gp runs but is not Connected to Remote Control (agent-getty attach $_gp)") ;;
+    *)  # an error, a crash or a pane that could not be read: not known to be the owner's step
+      _getty_bad+=("$_gp runs but is not Connected to Remote Control (agent-getty attach $_gp)"); _getty_other=1 ;;
     esac
   fi
 done <<< "$_getty_pairs"
