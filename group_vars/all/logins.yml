@@ -21,7 +21,7 @@ _logins_expanded: >-
       title='Claude (' ~ (directory | basename) ~ ')', kind='claude', args=dict(config_dir=directory),
       blocks='Claude sessions and delegate runs that use ' ~ directory,
       fix='CLAUDE_CONFIG_DIR=' ~ (directory | regex_replace('^~(?=/|$)', ansible_facts['user_dir']) | quote)
-          ~ ' claude auth login', lasts='until revoked (refreshes itself)', refreshable=false)) %}
+          ~ ' claude auth login', lasts="until the sign-in's own end date (logins shows the time left)", refreshable=false)) %}
   {% endif %}
   {% endfor %}
   {% endif %}
@@ -51,6 +51,12 @@ _logins_machine_registry_enabled: >-
      and 'registry.redhat.io' in containers_macos_machine_registries | default([]) }}
 # `podman machine ssh` with a command has no terminal, so podman login in the VM cannot prompt: zsh prompts here and
 # the token reaches the VM only over stdin (print is a builtin, so it is never in argv).
+# What chrome-agents opens: the settings file is the claude role's, so this row is n/a until that role has run
+_logins_chrome_agents: >-
+  {{ (ansible_facts['user_dir'] ~ '/.local/bin/chrome-agents') | quote }}
+_logins_chrome_data_dir: >-
+  {{ ansible_facts['user_dir'] ~ ('/Library/Application Support/Google/Chrome' if ansible_facts['system'] == 'Darwin'
+     else '/.config/google-chrome') }}
 _logins_machine_registry_manual: >-
   read -r 'u?registry.redhat.io username: ' && read -rs 'p?registry.redhat.io token: ' && echo &&
   print -r -- "$p" | SSH_AUTH_SOCK= podman machine ssh
@@ -64,6 +70,21 @@ _logins_ci_connection: >-
        if containers_auth_file is defined else {}) }}
 
 _logins_catalog:
+  # First: gh, acli and agy read the keyring, so relogin unlocks it before it checks them again
+  - name: keyring
+    title: Login keyring
+    kind: keyring
+    args: {control: "{{ ansible_facts['user_dir'] ~ '/.local/bin/keyring-ctl' }}"}
+    hint: Asks twice for your login password, unlocks the keyring and keeps nothing armed (docs/logins.md).
+    # disarm on any way out: a failed unlock leaves the password armed for the watcher, and Ctrl-C can land there too
+    fix: >-
+      kc={{ (ansible_facts['user_dir'] ~ '/.local/bin/keyring-ctl') | quote }};
+      trap 'exit 130' INT TERM HUP; trap 'trap "" INT TERM HUP; "$kc" disarm' EXIT; "$kc" arm --hours 1
+    needs: login password, in person or over ssh -t
+    blocks: "Logins kept in the keyring: gh, acli and Antigravity fail, and agent sessions wait or look signed out"
+    lasts: until the keyring daemon restarts or you lock it
+    refreshable: false
+    when: {os: [Linux]}
   - name: netbird
     title: NetBird VPN
     kind: netbird
@@ -118,7 +139,7 @@ _logins_catalog:
       CLAUDE_CONFIG_DIR={{ claude_default_config_dir | default(ansible_facts['user_dir'] ~ '/.claude')
       | regex_replace('^~(?=/|$)', ansible_facts['user_dir']) | quote }} claude auth login
     blocks: "Claude sessions on the personal account on this machine, and delegate runs on claude:personal"
-    lasts: until revoked (refreshes itself)
+    lasts: until the sign-in's own end date (logins shows the time left)
     refreshable: false
   - name: claude-default-keychain
     title: Claude default macOS Keychain login
@@ -126,7 +147,7 @@ _logins_catalog:
     args: {}
     fix: env -u CLAUDE_CONFIG_DIR claude auth login
     blocks: "Claude sessions started without a config dir on this Mac"
-    lasts: until revoked (refreshes itself)
+    lasts: until the sign-in's own end date (logins shows the time left)
     refreshable: false
     when: {os: [Darwin]}
   - name: claude-personal2
@@ -137,7 +158,7 @@ _logins_catalog:
       CLAUDE_CONFIG_DIR={{ claude_personal2_config_dir | default(ansible_facts['user_dir'] ~ '/.claude-per2')
       | regex_replace('^~(?=/|$)', ansible_facts['user_dir']) | quote }} claude auth login
     blocks: "Claude sessions and delegate runs on the second personal account (personal2)"
-    lasts: until revoked (refreshes itself)
+    lasts: until the sign-in's own end date (logins shows the time left)
     refreshable: false
     when: {var: _logins_personal2_enabled}
   - name: claude-agentd
@@ -151,9 +172,28 @@ _logins_catalog:
       {{ 'launchctl kickstart -k gui/$(id -u)/com.' ~ (dotfiles_github_user | default('')) ~ '.claude-getty-claude-agentd'
          if ansible_facts['system'] == 'Darwin' else 'systemctl --user restart agent-getty@claude-agentd.service' }}
     blocks: "The machine manager session: it starts and nudges the other agent sessions"
-    lasts: until revoked (refreshes itself)
+    lasts: until the sign-in's own end date (logins shows the time left)
     refreshable: false
     when: {var: _logins_manager_enabled}
+  # The codex chunk signs this home in with the vault API key; with that login turned off it is a browser sign-in
+  - name: codex-work
+    title: Codex work
+    kind: codex
+    args: {config_dir: "{{ codex_work_config_dir | default(ansible_facts['user_dir'] ~ '/.codex') }}"}
+    hint: >-
+      make codex signs in with vault_codex_api_key; with no key in the vault, add one or run
+      CODEX_HOME={{ codex_work_config_dir | default(ansible_facts['user_dir'] ~ '/.codex')
+      | regex_replace('^~(?=/|$)', ansible_facts['user_dir']) | quote }} codex login instead.
+    fix: >-
+      {{ ('make -C ' ~ (playbook_dir | quote) ~ ' codex')
+      if codex_work_login_enabled | default(true) | bool
+      else 'CODEX_HOME=' ~ (codex_work_config_dir | default(ansible_facts['user_dir'] ~ '/.codex')
+      | regex_replace('^~(?=/|$)', ansible_facts['user_dir']) | quote) ~ ' codex login' }}
+    needs: "{{ 'YubiKey touch' if codex_work_login_enabled | default(true) | bool else 'browser login' }}"
+    blocks: "Codex sessions on the work account and delegate runs on codex:work"
+    lasts: until the key or sign-in is revoked
+    refreshable: false
+    when: {profile: [work], var: _logins_codex_enabled}
   - name: codex-personal
     title: Codex personal
     kind: codex
@@ -254,6 +294,20 @@ _logins_catalog:
     lasts: until revoked or Google asks to reauthenticate
     refreshable: false
     when: {profile: [work]}
+  - name: chrome-agents
+    title: Chrome agents profile
+    kind: chrome-profile
+    args:
+      data_dir: "{{ _logins_chrome_data_dir }}"
+      settings: "{{ ansible_facts['user_dir'] ~ '/.config/laptop-setup/agents-chrome.json' }}"
+    hint: >-
+      Sign the profile in to the Google account it is for (docs/chrome.md), then press Enter. Its Claude in Chrome
+      extension signs in to claude.ai on its own, which logins cannot check.
+    fix: "{{ _logins_chrome_agents }} https://accounts.google.com/ && read -r '?Press Enter once signed in: '"
+    needs: browser login
+    blocks: "Agent sessions that use the browser: pages behind your accounts cannot be opened"
+    lasts: until Google or your SSO signs the profile out
+    refreshable: false
   - name: agy
     title: Antigravity (gper)
     hint: Finish sign-in in the browser, then /quit agy.

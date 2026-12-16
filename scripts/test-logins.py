@@ -133,9 +133,12 @@ if name == 'agy':
           else 'pool\\tlimit name\\t25%\\t2026-01-01T00:00:00Z')
     sys.exit(0)
 if name == 'claude':
+    assert args == ['auth', 'status', '--json']
     assert os.environ.get('CLAUDE_CONFIG_DIR') == os.environ['HOME'] + '/.claude'
     for var in ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_OAUTH_TOKEN']:
         assert var not in os.environ
+    if 'CLAUDE_STATUS' in os.environ:
+        print(os.environ['CLAUDE_STATUS']); sys.exit(int(os.environ.get('CLAUDE_RC', '0')))
 if name == 'codex':
     assert os.environ.get('CODEX_HOME') == os.environ['HOME'] + '/.codex-personal'
     assert 'OPENAI_API_KEY' not in os.environ
@@ -307,6 +310,108 @@ sys.exit(int(os.environ.get('ACLI_RC', '0')))
         rows = json.loads(self.run_tool(entries, '--json').stdout)['logins']
         self.assertTrue(all(row['state'] == 'unknown' for row in rows))
         self.assertEqual(self.calls.read_text(), '')
+
+    def test_claude_sign_in_end_date_overrides_a_successful_status(self):
+        entry = self.entry('claude', config_dir=str(self.home / '.claude'))
+        now = datetime.now(timezone.utc)
+
+        def answer(**values):
+            return json.dumps(dict({'loggedIn': True, 'email': 'private-account@example.invalid'}, **values))
+
+        cases = [(answer(loginExpiresAt=(now + timedelta(days=30)).isoformat()), '0', 'ok', True),
+                 (answer(loginExpiresAt=(now + timedelta(days=4)).isoformat().replace('+00:00', 'Z')), '0',
+                  'expiring', True),
+                 (answer(loginExpiresAt=(now - timedelta(minutes=1)).isoformat()), '0', 'missing', True),
+                 (answer(), '0', 'ok', False), (answer(loginExpiresAt='soon'), '0', 'ok', False),
+                 (answer(loginExpiresAt=None), '0', 'ok', False), ('[]', '0', 'ok', False),
+                 ('Logged in', '0', 'ok', False),
+                 (answer(loginExpiresAt=(now + timedelta(days=30)).isoformat()), '1', 'missing', False)]
+        for status, rc, state, timed in cases:
+            with self.subTest(status=status, rc=rc):
+                env = {'CLAUDE_STATUS': status, 'CLAUDE_RC': rc}
+                result = self.run_tool([entry], '--json', env=env)
+                row = json.loads(result.stdout)['logins'][0]
+                self.assertEqual(row['state'], state)
+                self.assertEqual(row['left_seconds'] is not None, timed)
+                self.assertNotIn('private-account', result.stdout + result.stderr + self.run_tool([entry], env=env).stdout)
+
+    @unittest.skipIf(sys.platform == 'darwin', 'the Secret Service is Linux only')
+    def test_keyring_row_reports_a_locked_keyring_as_missing(self):
+        control = self.home / 'keyring-ctl'
+        entry = self.entry('keyring', control=str(control))
+        row = json.loads(self.run_tool([entry], '--json', env={'KEYRING': 'locked'}).stdout)['logins'][0]
+        self.assertEqual(row['state'], 'n/a')  # nothing installed that could unlock it
+        control.touch()
+        for state, expected, detail in [('unlocked', 'ok', ''), ('locked', 'missing', 'keyring locked'),
+                                        ('error', 'unknown', 'keyring status unavailable'),
+                                        ('malformed', 'unknown', 'keyring status unavailable')]:
+            with self.subTest(state=state):
+                row = json.loads(self.run_tool([entry], '--json', env={'KEYRING': state}).stdout)['logins'][0]
+                self.assertEqual(row['state'], expected)
+                if detail:
+                    self.assertIn('keyring', row['detail'])
+        self.assertFalse(self.calls.exists())
+
+    def test_chrome_agents_profile_needs_a_signed_in_account_and_prints_no_address(self):
+        data, settings = self.home / 'chrome', self.home / 'agents-chrome.json'
+        entry = self.entry('chrome-profile', name='chrome-agents', data_dir=str(data), settings=str(settings))
+
+        def row():
+            result = self.run_tool([entry], '--json')
+            self.assertNotIn('private-account', result.stdout + result.stderr)
+            value = json.loads(result.stdout)['logins'][0]
+            return value['state'], value['detail']
+
+        def configure(context='work', domains=()):
+            settings.write_text(json.dumps({'profile_name': 'Agents', 'context': context,
+                                            'work_domains': list(domains)}))
+
+        def chrome(cache, accounts=None, directory='Profile 3'):
+            shutil.rmtree(data, ignore_errors=True)
+            (data / directory).mkdir(parents=True, exist_ok=True)
+            (data / 'Local State').write_text(json.dumps({'profile': {'info_cache': cache}}))
+            if accounts is not None:
+                (data / directory / 'Preferences').write_text(json.dumps({'account_info': accounts}))
+
+        chrome({})
+        self.assertEqual(row(), ('n/a', 'not set up'))  # profile not managed here
+        shutil.rmtree(data)
+        configure()
+        if not Path('/Applications/Google Chrome.app').is_dir():
+            self.assertEqual(row(), ('n/a', 'not set up'))  # no Chrome
+        (self.home / 'Applications/Google Chrome.app').mkdir(parents=True)
+        self.assertEqual(row(), ('missing', 'no such Chrome profile'))  # macOS, installed for this user only
+        shutil.rmtree(self.home / 'Applications')
+        self.stub('google-chrome', 'raise SystemExit(1)')
+        self.assertEqual(row(), ('missing', 'no such Chrome profile'))  # installed, never run
+        chrome({})
+        self.assertEqual(row(), ('missing', 'no such Chrome profile'))
+        chrome({'Profile 3': {'name': 'Agents', 'user_name': ''}}, accounts=[])
+        self.assertEqual(row(), ('missing', 'not signed in'))
+        chrome({'Profile 3': {'name': 'Agents', 'user_name': ''}},
+               accounts=[{'email': 'private-account@example.invalid'}])
+        self.assertEqual(row(), ('ok', ''))
+        configure(domains=['other.invalid'])
+        self.assertEqual(row(), ('missing', 'no work account signed in'))
+        configure(domains=['Example.invalid'])
+        self.assertEqual(row(), ('ok', ''))
+        configure(context='personal', domains=['other.invalid'])  # personal: any account but a work one
+        self.assertEqual(row(), ('ok', ''))
+        configure(context='personal', domains=['example.invalid'])
+        self.assertEqual(row(), ('missing', 'no personal account signed in'))
+        chrome({'Profile 3': {'name': 'Agents', 'user_name': 'private-account@mail.example.invalid'}})
+        (data / 'Profile 3/Preferences').write_text('{')
+        configure(domains=['example.invalid'])
+        self.assertEqual(row(), ('ok', ''))  # Local State alone names the account
+        chrome({'Profile 3': {'name': 'Agents'}})
+        (data / 'Profile 3/Preferences').write_text('{')
+        self.assertEqual(row()[0], 'unknown')
+        chrome({'Profile 3': {'name': 'Agents'}, 'Profile 4': {'name': 'Agents'}})
+        self.assertEqual(row()[0], 'unknown')
+        chrome({'Agents': {'name': 'Renamed', 'user_name': 'private-account@example.invalid'}}, directory='Agents')
+        self.assertEqual(row(), ('ok', ''))  # the directory chrome-agents creates
+        (data / 'Local State').write_text('not json')
+        self.assertEqual(row()[0], 'unknown')
 
     def test_acli_status_matches_the_exact_configured_site_and_hides_account_output(self):
         entry = self.entry('acli', name='jira', site='jira-test.atlassian.net')
@@ -1515,6 +1620,108 @@ class RenderingTests(unittest.TestCase):
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertEqual(json.loads(result.stdout)['logins'][0]['state'], 'ok')
 
+    def test_keyring_work_codex_and_chrome_rows_follow_os_profile_and_settings(self):
+        with tempfile.TemporaryDirectory(prefix="logins checkout's ") as directory:
+            home = Path(directory)
+            cases = [('Linux', 'work', {}), ('Linux', 'personal', {}), ('Darwin', 'work', {}),
+                     ('Linux', 'work', {'codex_work_login_enabled': False}),
+                     ('Linux', 'work', {'codex_enabled': False})]
+            tasks = []
+            for index, (system, profile, extra) in enumerate(cases):
+                # run_play's secret fixture turns the API-key login off unless a case says otherwise
+                variables = dict(self.variables, ansible_facts={'system': system, 'user_dir': directory},
+                                 profile=profile, **dict({'codex_work_login_enabled': True}, **extra))
+                tasks.append({'name': f'Render {index}', 'vars': variables, 'ansible.builtin.template': {
+                    'src': str(ROOT / 'roles/dotfiles/templates/logins.json.j2'), 'dest': str(home / f'{index}.json')}})
+            self.run_play(home, tasks=tasks)
+            for index, (system, profile, extra) in enumerate(cases):
+                with self.subTest(system=system, profile=profile, extra=extra):
+                    rows = json.loads((home / f'{index}.json').read_text())
+                    names = [row['name'] for row in rows]
+                    entries = {row['name']: row for row in rows}
+                    # first, so relogin unlocks the keyring before the logins kept in it
+                    self.assertEqual(names[0] == 'keyring', system == 'Linux')
+                    self.assertEqual('keyring' in names, system == 'Linux')
+                    if system == 'Linux':
+                        control = Path(directory, '.local/bin/keyring-ctl')
+                        self.assertEqual(entries['keyring']['args'], {'control': str(control)})
+                        self.check_keyring_fix(control, entries['keyring']['fix'])
+                    self.assertEqual('codex-work' in names,
+                                     profile == 'work' and extra.get('codex_enabled', True))
+                    if 'codex-work' in names:
+                        work = entries['codex-work']
+                        self.assertEqual(work['args'], {'config_dir': directory + '/.codex'})
+                        if extra.get('codex_work_login_enabled', True):
+                            self.assertEqual(shlex.split(work['fix']),
+                                             ['make', '-C', directory, 'codex'])
+                            self.assertRegex((ROOT / 'Makefile').read_text(), r'(?m)^codex:')
+                            self.assertEqual(work['needs'], 'YubiKey touch')
+                        else:
+                            self.assertEqual(shlex.split(work['fix']),
+                                             [f'CODEX_HOME={directory}/.codex', 'codex', 'login'])
+                            self.assertEqual(work['needs'], 'browser login')
+                    browser = entries['chrome-agents']
+                    self.assertEqual(browser['args'], {
+                        'data_dir': directory + ('/Library/Application Support/Google/Chrome' if system == 'Darwin'
+                                                 else '/.config/google-chrome'),
+                        'settings': directory + '/.config/laptop-setup/agents-chrome.json'})
+                    self.assertEqual(shlex.split(browser['fix'])[0], directory + '/.local/bin/chrome-agents')
+
+    def check_keyring_fix(self, control, fix):
+        """disarm runs after the unlock, also a failed or interrupted one, and the unlock's status is the fix's."""
+        control.parent.mkdir(parents=True, exist_ok=True)
+        log = control.parent / 'keyring-ctl.log'
+        shell = 'zsh' if shutil.which('zsh') else 'sh'  # relogin runs zsh
+        for armed in [0, 1]:
+            control.write_text('#!/bin/sh\n'
+                               f'echo "$*" >> {shlex.quote(str(log))}\n'
+                               f'[ "$1" != arm ] || exit {armed}\n')
+            control.chmod(0o700)
+            log.write_text('')
+            result = subprocess.run([shell, '-c', fix], capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, armed, result.stderr)
+            self.assertEqual(log.read_text().splitlines(), ['arm --hours 1', 'disarm'])
+        # Ctrl-C reaches the whole process group while the unlock runs
+        control.write_text('#!/bin/sh\n'
+                           f'echo "$*" >> {shlex.quote(str(log))}\n'
+                           '[ "$1" != arm ] || exec sleep 60\n')
+        log.write_text('')
+        process = subprocess.Popen([shell, '-c', fix], start_new_session=True)
+        try:
+            deadline = time.monotonic() + 30
+            while not log.read_text() and time.monotonic() < deadline:
+                time.sleep(.05)
+            time.sleep(.5)  # past the log line, into the sleep
+            os.killpg(process.pid, signal.SIGINT)
+            self.assertEqual(process.wait(timeout=30), 130)
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+        self.assertEqual(log.read_text().splitlines(), ['arm --hours 1', 'disarm'])
+        # a second Ctrl-C, or one that comes only now, must not stop the disarm itself
+        release = control.parent / 'release'  # disarm lasts until the signal is sent
+        control.write_text('#!/bin/sh\n'
+                           f'echo "$*" >> {shlex.quote(str(log))}\n'
+                           '[ "$1" != disarm ] || { i=0; '
+                           f'while [ ! -e {shlex.quote(str(release))} ] && [ $i -lt 600 ]; do sleep .1; i=$((i+1)); done; '
+                           f'echo disarmed >> {shlex.quote(str(log))}; }}\n')
+        log.write_text('')
+        process = subprocess.Popen([shell, '-c', fix], start_new_session=True)
+        try:
+            deadline = time.monotonic() + 30
+            while 'disarm' not in log.read_text() and time.monotonic() < deadline:
+                time.sleep(.05)
+            time.sleep(.5)
+            os.killpg(process.pid, signal.SIGINT)
+            release.touch()
+            process.wait(timeout=90)
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+        self.assertEqual(log.read_text().splitlines(), ['arm --hours 1', 'disarm', 'disarmed'])
+
     def test_machine_lists_filtering_instances_and_data_escaping(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
@@ -1536,7 +1743,8 @@ class RenderingTests(unittest.TestCase):
                 path = home / (system + profile)
                 rows = json.loads(path.read_text())
                 names = [row['name'] for row in rows]
-                self.assertEqual(names[0], 'netbird' if profile == 'work' else 'tailscale')
+                # VPNs first, after the Linux keyring unlock that asks nothing of the network
+                self.assertEqual(names[1 if system == 'Linux' else 0], 'netbird' if profile == 'work' else 'tailscale')
                 self.assertEqual('konflux' in names, profile == 'work')
                 self.assertEqual('registry-redhat' in names, profile == 'work')
                 self.assertEqual('gcloud-adc' in names, profile == 'work')
@@ -1571,7 +1779,7 @@ class RenderingTests(unittest.TestCase):
                 self.assertEqual(claude['args']['config_dir'], directory + '/.claude-third')
                 tailscale = next(row for row in rows if row['name'] == 'tailscale')
                 self.assertEqual('--netfilter-mode=off' in tailscale['fix'], profile == 'work')
-                self.assertNotIn('codex-work', names)
+                self.assertEqual('codex-work' in names, profile == 'work')
                 self.assertNotIn('jira', names)  # acli_site is unset in this fixture
                 ssh = next(row for row in rows if row['name'] == 'github-ssh')
                 self.assertEqual(ssh['kind'], 'github-ssh')
@@ -1727,7 +1935,8 @@ class RenderingTests(unittest.TestCase):
         tasks = yaml.safe_load((ROOT / 'roles/dotfiles/tasks/logins.yml').read_text())
         # Run just production validation; a duplicate must fail before deployment tasks.
         tasks = tasks[:next(i for i, task in enumerate(tasks) if task['name'] == 'Ensure login tool directories exist')]
-        for overrides in [{'logins_list_extra': [dict(self.variables['_logins_catalog'][1])]},
+        again = next(entry for entry in self.variables['_logins_catalog'] if entry['name'] == 'gh')
+        for overrides in [{'logins_list_extra': [dict(again)]},
                           {'claude_extra_config_dirs': ['~/one/.claude-other', '~/two/.claude-other']}]:
             with self.subTest(overrides=overrides), tempfile.TemporaryDirectory() as directory:
                 home = Path(directory)

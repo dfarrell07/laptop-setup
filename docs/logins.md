@@ -8,9 +8,9 @@ exit 1 means attention is needed; exit 2 means a configuration, invocation or st
 
 Each entry has a `blocks` text: what stops working while that login is missing (Claude sessions, reviews and PR work,
 delegate codex runs, ...). `logins` prints it under `fix:` for a row that needs action; `--json` and the status file carry
-it on every row. Not everything an agent signs in to has a probe: the Chrome profiles (agents and work) and Bitwarden
-signed-in state live in Chrome's own account data, which `logins` does not read, so they are not rows. Work Claude
-(`cwork`, delegate's `claude:work`) runs on Vertex, so the `gcloud-adc` row is its login; Gemini is the `agy` rows.
+it on every row. Not everything an agent signs in to has a probe: your own Chrome profiles, Bitwarden's signed-in state
+and the claude.ai sign-in of the Claude in Chrome extension are not rows. Work Claude (`cwork`, delegate's
+`claude:work`) runs on Vertex, so the `gcloud-adc` row is its login; Gemini is the `agy` rows.
 
 Run `relogin` at a terminal to repair missing and expiring logins, in catalog order (VPNs first).
 Each command runs interactively, may open its normal SSO browser, and is checked again afterward.
@@ -40,15 +40,17 @@ applicable without rendering the catalog again. Missing required tools report `u
 
 | Name | Machines | Recovery command | Fresh login lasts | Storage |
 | --- | --- | --- | --- | --- |
+| `keyring` | Linux with `keyring-ctl` installed | `keyring-ctl arm --hours 1`, then `keyring-ctl disarm` however that ended (asks twice for the login password, leaves nothing armed) | Until the keyring daemon restarts or you lock it | Nothing stored |
 | `netbird` | Linux work, NetBird installed | `netbird-login` | IT's SSO session, about a week | Per machine |
 | `tailscale` | Linux and macOS | `tailscale up` (Linux beside NetBird: `tailscale up --netfilter-mode=off`) | Node key 180 days; disable key expiry in the admin console to never expire | Per machine |
 | `gh` | All | `gh auth login --git-protocol https --web` (answer No to git credentials) | Until revoked | Per machine |
 | `github-ssh` | All | `make github-ssh-keys` in this checkout | Until key removed; signing needs PIN and touch | Public registration per machine; hardware private key stays on device |
 | `jira` | `acli_site` set (work by default) | `make acli-login` in this checkout | Atlassian API token: up to 1 year from creation (expiry shown on id.atlassian.com); rotate with `make acli-token`, then `make acli-login` | Recovered from `vault_acli_api_token` into the GNOME login keyring on Linux or Keychain on macOS |
-| `claude` | All | `CLAUDE_CONFIG_DIR=~/.claude claude auth login` | Until revoked (refreshes itself) | Per machine |
-| `claude-default-keychain` | macOS | `env -u CLAUDE_CONFIG_DIR claude auth login` | Until revoked (refreshes itself) | Per-machine default Keychain item, separate from `cper` |
-| `claude-personal2` | All, when enabled | `CLAUDE_CONFIG_DIR=~/.claude-per2 claude auth login` | Until revoked (refreshes itself) | Per machine |
-| `claude-dir-<basename>` | All, extra managed personal homes (basename normalized to kebab-case) | `CLAUDE_CONFIG_DIR=<home> claude auth login` | Until revoked (refreshes itself) | Per machine |
+| `claude` | All | `CLAUDE_CONFIG_DIR=~/.claude claude auth login` | Until its sign-in end date | Per machine |
+| `claude-default-keychain` | macOS | `env -u CLAUDE_CONFIG_DIR claude auth login` | Until its sign-in end date | Per-machine default Keychain item, separate from `cper` |
+| `claude-personal2` | All, when enabled | `CLAUDE_CONFIG_DIR=~/.claude-per2 claude auth login` | Until its sign-in end date | Per machine |
+| `claude-dir-<basename>` | All, extra managed personal homes (basename normalized to kebab-case) | `CLAUDE_CONFIG_DIR=<home> claude auth login` | Until its sign-in end date | Per machine |
+| `codex-work` | Work, when Codex enabled | `make codex` in this checkout (vault API key, YubiKey touch); `CODEX_HOME=~/.codex codex login` with `codex_work_login_enabled: false` | Until the key or sign-in is revoked | Vault-backed API key, otherwise per machine |
 | `codex-personal` | All, when Codex enabled | `CODEX_HOME=~/.codex-personal codex login` | Provider-managed OAuth refresh; exact lifetime not exposed | Per machine |
 | `codex-personal2` | Personal, when Codex enabled; `n/a` until `oper2` creates its home | `CODEX_HOME=~/.codex-personal2 codex login` | Provider-managed OAuth refresh; exact lifetime not exposed | Per machine |
 | `konflux` | Work, API URL configured | `env -u KUBECONFIG oc login --web --kubeconfig ~/.kube/config <url>` | About 24 hours (cluster OAuth policy); relogin each working day | Per machine |
@@ -56,14 +58,15 @@ applicable without rendering the catalog again. Missing required tools report `u
 | `registry-redhat` | Work | `make containers` in this checkout on Linux when vault registry tokens cover it; otherwise `podman login registry.redhat.io` | Registry service-account token, until revoked | Vault-backed when configured, otherwise per machine |
 | `registry-redhat-machine` | macOS, `registry.redhat.io` in `containers_macos_machine_registries` (work by default) | `make containers` in this checkout when vault registry tokens cover it; otherwise prompts for the username and token and passes the token over stdin to `sudo podman login --authfile /root/.config/containers/auth.json --password-stdin` in the machine | Registry service-account token, until revoked | Vault-backed when configured; root inside the podman machine |
 | `gcloud-adc` | Work, Vertex for `cwork` | `gcloud auth application-default login` | Until revoked or Google asks to reauthenticate | Per machine |
+| `chrome-agents` | All; `n/a` without Chrome or before the `agents` chunk wrote the agents profile settings | `chrome-agents https://accounts.google.com/`, sign in, press Enter | Until Google or your SSO signs the profile out | Chrome profile |
 | `agy` | Antigravity enabled; `n/a` until `~/.gemini` exists | `agy` with `gper`'s configured launcher arguments; finish browser sign-in | Until revoked | Per-machine keyring |
 | `agy-personal2` | Personal, Antigravity enabled; `n/a` until `gper2` creates `~/.gemini-per2` | `agy --gemini_dir=~/.gemini-per2` with `gper`'s launcher arguments, as `gper2` runs it: a null session bus on Linux, `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` on macOS | Until revoked | Per machine, in a file in `~/.gemini-per2`, outside the desktop keyring and the Keychain |
 | `drive-sync-<account>` | Linux, configured Drive accounts | `drive-sync auth <account>` | Until revoked (refreshes itself) | Per-machine OAuth grant; shared OAuth client configuration is vault-backed |
 
 <!-- markdownlint-enable MD013 -->
 
-Paths in the rendered list follow the configured Claude/Codex homes. Work Codex (`owork`) uses
-`vault_codex_api_key` and is not a manual login entry. Jira (`acli`) is a required machine login when
+Paths in the rendered list follow the configured Claude/Codex homes. Work Codex (`owork`) is signed
+in with `vault_codex_api_key` by `make codex`, so `codex-work` is repaired that way. Jira (`acli`) is a required machine login when
 `acli_site` is set, recovered from `vault_acli_api_token` with `make acli-login` (YubiKey touch).
 Their existing smoke checks remain part of chunk verification. Host registry vault authentication runs
 only on Linux; macOS uses the manual Podman command for the host client. On macOS, rootful pulls and
@@ -150,6 +153,18 @@ policy denies `Bash(keyctl *)` as a speed bump only: it does not stop `bash -c`,
 weakens the stock keyring.
 GitHub status uses token-free JSON so TLS, certificate and rate-limit errors report `unknown`,
 while definite authentication failures report `missing`, even though `gh` exits zero for JSON account errors.
+
+A claude.ai sign-in ends on a fixed date, however much it is used: the Claude rows take `loginExpiresAt` from
+`claude auth status --json`, warn before it and report `missing` after it. Where Claude gives no such date they report
+what the command's exit code says.
+
+The `keyring` row asks only for the default collection's lock state. While it is `missing`, the `gh`, `github-ssh` and
+`jira` rows report `unknown` without calling their tools; it is first in the catalog so `relogin` unlocks before them.
+
+The `chrome-agents` row asks whether the agents' Chrome profile ([chrome.md](chrome.md)) holds a signed-in Google
+account: on a work machine one of `agents_chrome_work_domains` when it lists any, on a personal one an
+account outside them. It reads Chrome's `Local State` and that
+profile's `Preferences`; no address is printed or stored. It cannot tell an expired web session from a live one.
 
 Expiry warnings default to five days (`warn_days` per entry, including fractions). Konflux warns below
 six hours (`0.25` days); remaining lifetimes under two days are displayed in hours. OpenShift expiry uses the current token's
@@ -289,7 +304,8 @@ Add one entry to the catalog in `group_vars/all/logins.yml` (the `_logins_catalo
 
 All `when` fields are optional and combined with AND; `var` names a boolean config variable that
 must be true. Available kinds are `command`, `claude`, `codex`, `oc`, `podman-registry`,
-`podman-machine-registry`, `tailscale`, `netbird`, `gh`, `github-ssh`, `gcloud-adc`, `agy` and `rclone`.
+`podman-machine-registry`, `tailscale`, `netbird`, `gh`, `github-ssh`, `gcloud-adc`, `agy`, `rclone`, `keyring`
+(no args) and `chrome-profile` (`data_dir` and the claude role's `settings` file).
 `command` takes an argv array and expects exit 0; exit 75 denotes an inconclusive check.
 `args.timeout` overrides the probe timeout. Claude/Codex use
 `config_dir` (omitted for the default environment); oc uses `kubeconfig`, `server` and optional
