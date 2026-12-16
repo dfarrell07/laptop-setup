@@ -4,6 +4,7 @@ prompt answering), the role's folder and permissions, the agent-manager wrapper 
 only through it, --group auto with a stub delegate, the idle-only daily restart), the upkeep units and plists on both
 systems, and the smoke check. Stub claude, delegate, systemctl and launchctl; real Ansible engine, tmux and git; no
 host changes. Each guard is also mutated to prove its test fails without it."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -1426,7 +1427,7 @@ class RoleAndSmokeTests(unittest.TestCase):
             self.assertIn('files.sha256 missing', self.smoke(home, 'claude/manager', stubs))
             state = home / '.local/state/agent-manager'
             state.mkdir(parents=True)
-            digest = subprocess.run(['sha256sum', str(claude_md)], capture_output=True, text=True).stdout
+            digest = f'{hashlib.sha256(claude_md.read_bytes()).hexdigest()}  {claude_md}\n'  # no sha256sum on a stock Mac
             (state / 'files.sha256').write_text(digest)
             self.assertIn('has never listed the manager', self.smoke(home, 'claude/manager', stubs))
             (state / 'last-seen').write_text(f'{now - 90000}\n')
