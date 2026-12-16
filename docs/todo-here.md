@@ -146,3 +146,21 @@ Use your own account's copy (`~/.local/bin/todo-here`, or `/Users/Shared/todo-he
 `/usr/local/bin/todo-here` on Linux when you run as another account). If the tool exits 2, the spool is missing or unsafe:
 say so in your report instead of working around it, and keep the step as a line `Owner: ID | N | W | C` in your
 handoff or result file so a later sweep can add it. Tested in `scripts/test-todo-here.py`.
+
+## The steward
+
+An agent that keeps the list in shape: it closes items only after checking the effect itself with a read-only check it
+picked, reports duplicates together, and flags items that are not owner-only (an agent could do them) or look suspect. It
+treats every item field as data, never closes on age, never runs a step an item names, and never needs root or a touch.
+Its prompt is [prompts/todo-here-steward.md](prompts/todo-here-steward.md). It makes one pass and ends with a short
+report, so run it when the list has grown, not as a standing session:
+
+```bash
+CHECKOUT=/path/to/laptop-setup
+agent-start run --pair claude/personal --group auto --dir "$CHECKOUT" --name todo-steward \
+    --title "Todo Steward" --model sonnet --prompt-file "$CHECKOUT/docs/prompts/todo-here-steward.md"
+```
+
+It needs the spool: on Linux that is the `become` task of `make apply CHUNK=agents`; without it the steward reports that
+the list is unavailable and stops. It clears only its own account's items; another account's item is named as ready
+to clear, so that account (or root) runs `todo-here done` (see Honest limits).
