@@ -611,12 +611,19 @@ class AgentHandoffTests(unittest.TestCase):
         self.assertEqual(self.restart_stop(session, 150_000), {})  # no hold: it is being restarted
         self.assertTrue(marker.with_suffix('.claimed').exists())
 
+    def age_ask(self):
+        state = next((self.home / '.local/state/agent-handoff').glob('restart-*.json'))
+        data = json.loads(state.read_text())
+        data['asked_at'] -= 601
+        state.write_text(json.dumps(data))
+
     def test_restart_a_claim_from_a_dead_executor_is_dropped_and_the_session_goes_back_to_work(self):
         session, marker = self.issued_marker()
         claim = marker.with_suffix('.claimed')
         marker.rename(claim)
         past = claim.stat().st_mtime - 3 * 3600
         os.utime(claim, (past, past))
+        self.age_ask()
         self.assertEqual(self.restart_stop(session, 150_000)['decision'], 'block')
         self.assertFalse(claim.exists())
         (state,) = (self.home / '.local/state/agent-handoff').glob('restart-*.json')
@@ -631,14 +638,18 @@ class AgentHandoffTests(unittest.TestCase):
         self.restart_stop(session, 150_000)
         (marker,) = self.markers()
         marker.unlink()  # claimed and deleted again: the executor gave up
+        self.age_ask()
+        state = next((self.home / '.local/state/agent-handoff').glob('restart-*.json'))
         asked = self.restart_stop(session, 150_000)
         self.assertEqual(asked['decision'], 'block')
         self.assertIn('tokens of context', asked['reason'])
+        self.assertEqual(json.loads(state.read_text())['asks'], 2)  # the ask budget carries over
 
     def test_restart_an_executor_that_gives_up_leaves_a_session_that_can_restart_later(self):
         session, marker = self.issued_marker()
         marker.unlink()  # claimed and deleted again: the executor gave up
-        self.assertEqual(self.restart_stop(session, 150_000)['decision'], 'block')  # back to work
+        self.age_ask()
+        self.assertEqual(self.restart_stop(session, 150_000)['decision'], 'block')  # asked again
         (state,) = (self.home / '.local/state/agent-handoff').glob('restart-*.json')
         self.assertFalse(json.loads(state.read_text()).get('done'))  # not stuck on done
 
