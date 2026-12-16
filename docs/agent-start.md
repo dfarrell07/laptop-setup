@@ -10,6 +10,8 @@ agent-start run --pair claude/personal --group work|personal|auto --dir ~/src/x 
                 [--mode M] [--model M] [--here | --no-worktree] [--report-to ADDR] [--chrome] [--via swarm] [--add-dir D]... [--settings FILE]
 agent-start check ARGS            # the same arguments as run: validates, prints one line, creates nothing
 agent-start resume S --session-id UUID [--pid P]   # continue a claude session this script started
+agent-start restart S --handoff FILE [--pid P]     # a fresh conversation for it, from its handoff
+#   [--transcript T --size N]                      # refuse if the transcript is no longer N bytes (needs --pid)
 agent-start list | status S | attach S | stop S | reap [--older-than 12h | --ended-only] [--dry-run]
 ```
 
@@ -176,6 +178,19 @@ refused while P still runs: a hand-started session of the same name or folder is
 A result file the session wrote before stays: a plain `reap` stops a resumed session that idles 10 minutes after it. A launch
 that dies before the harness starts leaves only `error` in the state directory, no failure note. The wait is at most 25 seconds.
 Remote Control follows the home's `remoteControlAtStartup`, as for `run`; resume does not check that it attached.
+It exits 1 when the harness does not start or exits at once.
+
+## `restart`
+
+`agent-start restart S --handoff FILE` stops session S as `resume` does (same checks, `--pid` included) and starts a
+fresh conversation in its folder with the same environment, mode, model, title and extra folders. Its first message says
+to read FILE and continue, names the original prompt file, and keeps `run`'s footer (result file, `--report-to`). FILE
+must be a named session's handoff: a plain `named-*.md` file directly in `~/.local/state/agent-handoff/`. With
+`--transcript T --size N` (an unattended caller) it also refuses when T is no longer N bytes or someone is attached to
+the session. A session that wrote its result is done and is refused (a swarm member excepted). It waits for the harness
+to stay up as `run` does: exit 3 when it sits at a sign-in or usage-limit screen, 1 when it exited. It prints the new
+harness's pid (`pid=N`). `agentd-restart` is its caller ([agent-config.md](agent-config.md) § "Restart before
+compaction"). Claude sessions only.
 
 ## `check`
 
@@ -364,7 +379,7 @@ clear on their own, from 1.
 
 ## Refusals
 
-- **Nesting:** `run`, `resume`, `stop` and `reap` refuse when `DELEGATE_DEPTH` or `AGENT_START_DEPTH` is set, or when the
+- **Nesting:** `run`, `resume`, `restart`, `stop` and `reap` refuse when `DELEGATE_DEPTH` or `AGENT_START_DEPTH` is set, or when the
   working directory or `--dir` is in delegate's runs (`~/.cache/delegate/runs`); delegate's `nodelegate/` shim also
   hides the command from its children. These are guardrails against mistakes, not a security boundary: the same user
   can unset the variables or call the script by path.

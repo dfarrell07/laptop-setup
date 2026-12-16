@@ -524,20 +524,31 @@ more often.
   asked once for its handoff (at most 3 asks, 10 minutes apart). Once the file changed and the Stop payload shows no
   background task or cron, the hook writes `~/.local/state/agent-handoff/restart-ready/<hash>.json` (`v`, `session_id`,
   `session_name`, `pid`, `cwd` = the folder the session started in (what its handoff is keyed by), `current_cwd`,
-  `transcript`, `transcript_mtime_ns`, `handoff`, `rev` = sha256 of the handoff, `at`, `reason`, `tokens`; mode 0600 in a
-  0700 folder), the contract for an executor (`agentd restart`, planned) that restarts the session fresh under the same
-  `-n` title and, before it stops anything, checks that `pid` is still that session, `rev` still matches, the marker is
-  under 1 hour old, the transcript's mtime still equals `transcript_mtime_ns` and Claude reports the session idle, then
-  claims the marker by renaming `<hash>.json` to `<hash>.claimed` and touching it (the rename fails if the hook
-  cancelled it first), runs those checks again on the claimed file (a new marker may have taken the name), and either
-  stops Claude within 15 minutes or deletes the claim to give up. A hook that finds a claim under 2 hours old lets the
-  session go idle instead of sending it back to work; with no claim left it goes back to work and the restart state is
-  cleared, so a later ask starts fresh. An older claim is deleted the same way. Restarts are capped at 3 per hour.
-  For 15 minutes after the marker the Stop holds for standing work stand down, so the session idles and the handoff
-  stays current; with no executor it then works again (the hook deletes the marker as it sends it back), and the hook
-  tells the person `/clear` does the same. The monitor asks only when the Stop payload carries `background_tasks` and
-  `session_crons` and the run is not headless. Auto-compact stays on as the net: disabling it makes a session fail at the model limit.
-  Scheduled and `delegate` runs are one-shot and never reach it.
+  `transcript`, `transcript_mtime_ns`, `handoff`, `rev` = sha256 of the handoff, `at`, `reason`, `tokens`; mode 0600 in
+  a 0700 folder), the contract for an executor. A hook that finds a claim under 2 hours old lets the session go idle
+  instead of sending it back to work; with no claim left it goes back to work and the restart state is cleared, so a
+  later ask starts fresh. An older claim is deleted the same way. The executor is `agentd-restart`, run every 2 minutes
+  by `agentd-restart.timer` (macOS: the `claude-agentd-restart` launch agent) where the `claude/agentd` pair is on.
+  Before it stops anything it checks that `pid` is still that session, `rev` still matches, the marker is between 15
+  seconds and 1 hour old, no user or assistant turn is later than `at` (not the transcript's mtime: Claude Code appends
+  the hook summary and turn timing after every Stop), Claude reports the session idle and it has been up 15 minutes, the
+  handoff and transcript named are that session's own, and it has not since switched to a permission mode that allows
+  less than the one it would restart in. It then claims the marker by renaming `<hash>.json` to `<hash>.claimed` (the
+  rename fails if the hook cancelled it first), runs the checks again on the claimed file, restarts, and deletes the
+  claim. Only a session `agent-start` started is restarted, through `agent-start restart` (same folder, flags and title,
+  first message: read the handoff), which also refuses when the transcript grew since the check or someone is attached
+  to its terminal. Any other session, such as one started by hand, is left alone, as is the machine manager: under
+  `dontAsk` it cannot write its handoff, so it leaves no marker. At most 3 restarts an hour per handoff. The fresh
+  harness is known by the pid `agent-start` reports, never by name. One that ends within 30 seconds, or a restart that
+  fails after the stop, gets the old conversation back (`agent-start resume`, only into an empty slot) and halts that
+  handoff for a day; a running one is never stopped, listed or not. A harness still running after SIGTERM is remembered
+  and resumed by a later run once it is gone, as is a resume that failed, for up to 6 hours. A prompt that arrives in
+  the milliseconds between the last transcript check and the SIGTERM would be lost. `agentd-restart --dry-run` shows
+  what it would do. For 15 minutes after the marker the Stop holds for standing work stand down, so the session idles
+  and the handoff stays current; with no executor it then works again (the hook deletes the marker as it sends it back),
+  and the hook tells the person `/clear` does the same. The monitor asks only when the Stop payload carries
+  `background_tasks` and `session_crons` and the run is not headless. Auto-compact stays on as the net: disabling it
+  makes a session fail at the model limit. Scheduled and `delegate` runs are one-shot and never reach it.
 - **Machine state.** In a laptop-setup checkout, every SessionStart source prints the saved `state.json` summary, age and
   checked HEAD; it reads that file directly and runs no checkout code. State older than 1 hour or for a different HEAD is
   marked stale and includes `make state QUICK=1` as the refresh command.

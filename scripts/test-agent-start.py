@@ -3805,6 +3805,100 @@ class AgentStartResume(AgentStartBase):
         self.assertFalse((self.state() / f'results/{S}.failed').exists())  # the ended harness's note does not carry over
         self.assertIn(f'resume {S} session={self.ID}', (self.state() / 'agent-start.log').read_text())
 
+    def handoff(self, name='named-Fix_CI-0123456789.md', text='goal: MARK-HANDOFF\n'):
+        path = self.home / '.local/state/agent-handoff' / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def test_restart_starts_a_fresh_conversation_from_the_handoff_under_the_same_title(self):
+        self.started(extra=['--model', 'opus', '--title', 'Fix CI'])
+        (first,) = self.calls()
+        handoff = self.handoff()
+        result = self.start('restart', S, '--handoff', str(handoff))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f'restarted: {S}', result.stdout)
+        self.assertTrue(wait_for(lambda: len(self.calls()) == 2))
+        argv = self.argv(self.calls()[1])
+        self.assertEqual(argv[:-1], ['--permission-mode', 'auto', '--model', 'opus', '--no-chrome', '--name', 'Fix CI'])
+        self.assertIn(f'Read your handoff at {handoff}', argv[-1])
+        self.assertNotIn(MARKER, argv[-1])  # the original prompt is named, not repeated
+        self.assertIn('Then stop: the session is ended for you', argv[-1])
+        self.assertEqual(self.sessions(), [S])
+        self.assertFalse((self.state() / S / 'restart').exists())  # consumed by the launch
+        self.assertFalse((self.state() / f'results/{S}.failed').exists())
+        self.assertIn(f'restart {S} handoff={handoff}', (self.state() / 'agent-start.log').read_text())
+
+    def test_restart_takes_only_a_named_sessions_handoff(self):
+        self.started()
+        self.calls()
+        good = self.handoff()
+        link = good.parent / 'named-link-0123456789.md'
+        link.symlink_to(good)
+        elsewhere = self.home / 'named-x-0123456789.md'
+        elsewhere.write_text('x')
+        for bad in (link, elsewhere, self.handoff('proj-0123456789.md'), good.parent / 'named-gone-0123456789.md'):
+            result = self.start('restart', S, '--handoff', str(bad))
+            self.assertEqual(result.returncode, 1, bad)
+            self.assertIn("is not a session's handoff file", result.stderr)
+        self.assertEqual(self.start('restart', S, str(good)).returncode, 2)
+        self.assertEqual(len(self.calls()), 1)  # nothing was stopped
+
+    def test_restart_refuses_a_session_that_wrote_its_result(self):
+        self.started()
+        self.calls()
+        (self.state() / 'results').mkdir(exist_ok=True)
+        (self.state() / f'results/{S}.md').write_text('done\n')
+        result = self.start('restart', S, '--handoff', str(self.handoff()))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('wrote its result', result.stderr)
+        self.assertEqual(self.sessions(), [S])
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_restart_refuses_a_conversation_that_grew_since_the_caller_looked(self):
+        self.started()
+        self.calls()
+        transcript = self.home / 'transcript.jsonl'
+        transcript.write_text('{}\n')
+        pane = self.tmux('display-message', '-p', '-t', f'={S}:', '#{pane_pid}').stdout.strip()
+        pid = subprocess.run(['pgrep', '-P', pane], capture_output=True, text=True, check=True).stdout.strip()
+        args = ('restart', S, '--handoff', str(self.handoff()), '--pid', pid, '--transcript', str(transcript), '--size')
+        result = self.start(*args, '2')
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('moved since it was checked', result.stderr)
+        self.assertEqual(len(self.calls()), 1)  # nothing was stopped
+        master, terminal = os.openpty()  # a person's terminal
+        self.addCleanup(os.close, master)
+        client = subprocess.Popen([TMUX, '-S', str(self.sock()), 'attach', '-t', f'={S}'], stdin=terminal, stdout=terminal,
+                                  stderr=terminal, env=dict(self.env(), TERM='xterm'), start_new_session=True)
+        os.close(terminal)
+        self.addCleanup(client.kill)
+        self.assertTrue(wait_for(lambda: self.tmux('list-clients', '-t', f'={S}').stdout.strip()))
+        result = self.start(*args, str(transcript.stat().st_size))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('someone is attached', result.stderr)
+        self.tmux('detach-client', '-s', f'={S}')
+        client.wait(timeout=10)
+        result = self.start(*args, str(transcript.stat().st_size))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(result.stdout.splitlines()[0], r'\(a fresh conversation from \S+\) pid=\d+$')
+
+    def test_resume_reports_a_harness_that_exits_at_once(self):
+        self.started()
+        self.calls()
+        (self.bin / 'claude').write_text('#!/bin/sh\nexit 7\n')
+        result = self.start('resume', S, '--session-id', '3fa9c1d2-0000-4000-8000-123456789abc', AGENT_START_SETTLE='30')
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('exited at once (rc 7)', result.stderr)
+
+    def test_restart_reports_a_fresh_session_that_exits_at_once(self):
+        self.started()
+        self.calls()
+        (self.bin / 'claude').write_text('#!/bin/sh\nexit 7\n')
+        result = self.start('restart', S, '--handoff', str(self.handoff()), AGENT_START_SETTLE='30')
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('exited at once (rc 7)', result.stderr)
+
     def test_a_session_whose_process_died_is_resumed(self):
         self.started()
         self.calls()

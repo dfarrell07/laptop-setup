@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+"""agentd-restart: restart, from its handoff, each Claude session that left a restart-ready marker.
+
+  agentd-restart [SELECTOR] [--dry-run]
+
+With no SELECTOR every marker is considered (the timer's run); SELECTOR picks one session as `agentd-recover` does.
+Markers come from the Stop hook (docs/agent-config.md "Restart before compaction"). A session is restarted only while
+it is still the one that wrote the marker: same pid, idle, up 15 minutes, the handoff unchanged, the marker under an
+hour old and no turn since. Only sessions agent-start started are restarted, through `agent-start restart` (a fresh
+conversation in the same folder under the same title); any other is left alone: /clear does the same by hand. At most
+3 restarts an hour per handoff; a fresh session that does not stay up halts its handoff for a day and the old
+conversation is resumed. A stop that has not finished is remembered and put right by a later run. Names, ids and states
+only: never a prompt or a transcript.
+"""
+import argparse
+import fcntl
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+MARKER_MAX_AGE = 3600  # seconds, the contract's
+MARKER_MIN_AGE = 15  # seconds for Claude Code to finish appending to the transcript after the Stop that wrote a marker
+MIN_UPTIME = 900  # seconds a session must have lived: a restart loop is slower than this at worst
+PER_HOUR = 3
+HALT = 24 * 3600
+BACK_WAIT = 60  # seconds for the fresh session to be listed
+STAY = 30  # seconds after the restart at which it must still run
+PENDING_FOR = 6 * 3600  # seconds an unfinished restart is still put right
+TAIL = 4 << 20  # bytes of the transcript read for turns since the marker
+NAME = re.compile(r"[0-9a-f]{16}\.json")
+FIELDS = {"session_id": str, "session_name": str, "pid": int, "cwd": str, "transcript": str, "handoff": str,
+          "rev": str, "at": int}
+
+
+def load(tool):
+    """TOOL as a module, from beside this file (the source tree) or beside it as installed."""
+    here = Path(__file__).resolve().parent
+    for name in (tool + ".py", tool):
+        if (here / name).is_file():
+            loader = importlib.machinery.SourceFileLoader(tool.replace("-", "_"), str(here / name))
+            module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+            loader.exec_module(module)
+            return module
+    raise SystemExit("agentd-restart: %s is not beside it" % tool)
+
+
+recover = load("agentd-recover")
+handoffs = load("agent-handoff")  # how the hook names a session's handoff
+# permission modes by how much they allow: a restart must not allow more than the session does now
+ALLOWS = {"plan": 0, "dontAsk": 0, "default": 1, "acceptEdits": 2, "auto": 3, "bypass": 4, "bypassPermissions": 4}
+Refused = recover.Refused
+
+
+class Gone(Refused):
+    """The marker no longer describes its session: it is given up, and the hook may ask again later."""
+
+
+def read_marker(path):
+    """The marker's fields, from a plain file only this user can write."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)  # a FIFO must not hang the run
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+                raise Refused("not a plain file of this user's")
+            data = json.loads(handle.read(65536))
+    except (OSError, ValueError) as why:
+        raise Refused("unreadable: %s" % recover.clean(why, 120))
+    if (not isinstance(data, dict) or data.get("v") != 1
+            or any(type(data.get(key)) is not kind for key, kind in FIELDS.items())):
+        raise Refused("not a version 1 marker")
+    return data
+
+
+def turns_since(transcript, at):
+    """True when a user or assistant entry is later than AT. The file itself always changes after the hook ran (Claude
+    Code appends the hook summary and turn timing), so its mtime says nothing."""
+    with open(transcript, "rb") as handle:
+        size = handle.seek(0, os.SEEK_END)
+        handle.seek(max(0, size - TAIL))
+        lines = handle.read().splitlines()
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+            if entry.get("type") not in ("user", "assistant"):
+                continue
+            when = datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).timestamp()
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        return when > at + 1  # AT is whole seconds
+    return True  # no turn found at all: not the transcript the marker was written from
+
+
+def own_files(marker, record):
+    """Gone unless the marker names this session's own handoff and transcript: another's would hand it that work, or
+    hide its turns."""
+    owner = (record["name"].strip(), marker["cwd"])
+    if marker["handoff"] != str(handoffs.path_for(marker["cwd"], owner=owner)):
+        raise Gone("the marker does not name this session's handoff")
+    transcript = os.path.realpath(marker["transcript"])
+    projects = os.path.realpath(os.path.join(record["config_dir"], "projects")) + os.sep
+    if not transcript.startswith(projects) or os.path.basename(transcript) != record["id"] + ".jsonl":
+        raise Gone("the marker does not name this session's transcript")
+    if not os.path.isfile(marker["handoff"]) or not os.path.isfile(transcript):
+        raise Gone("its handoff or transcript is missing")
+
+
+def mode_now(transcript):
+    """The latest permission mode the transcript records, else None."""
+    with open(transcript, "rb") as handle:
+        size = handle.seek(0, os.SEEK_END)
+        handle.seek(max(0, size - TAIL))
+        lines = handle.read().splitlines()
+    for line in reversed(lines):
+        try:
+            mode = json.loads(line).get("permissionMode")
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(mode, str):
+            return mode
+    return None
+
+
+def same_mode(marker, session, state):
+    """Refused when the session now allows less than the mode agent-start would restart it in."""
+    with open(os.path.join(state, session, "meta"), errors="replace") as handle:
+        meta = dict(line.rstrip("\n").partition("=")[::2] for line in handle)
+    now = mode_now(marker["transcript"])
+    if now is not None and ALLOWS.get(now, -1) < ALLOWS.get(meta.get("mode"), 5):
+        raise Refused("it is in %s mode now, and a restart would allow more" % recover.clean(now, 20))
+
+
+def check(marker, records, now):
+    """The live record MARKER still describes, else Gone (give up) or Refused (leave it for a later run)."""
+    if now - marker["at"] >= MARKER_MAX_AGE:
+        raise Gone("the marker is over an hour old")
+    if now - marker["at"] < MARKER_MIN_AGE:
+        raise Refused("the marker was only just written")
+    found = [r for r in records if r["id"] == marker["session_id"]]
+    if not found:
+        raise Refused("the session is not listed as running")
+    if len(found) != 1 or found[0]["pid"] != marker["pid"]:
+        raise Gone("the session runs as another process now")
+    record = found[0]
+    own_files(marker, record)
+    try:
+        digest = hashlib.sha256(Path(marker["handoff"]).read_bytes()).hexdigest()
+        moved = turns_since(marker["transcript"], marker["at"])
+    except OSError as why:
+        raise Gone("its handoff or transcript is unreadable: %s" % recover.clean(why, 120))
+    if digest != marker["rev"]:
+        raise Gone("the handoff changed since the marker")
+    if moved:
+        raise Gone("the session worked again since the marker")
+    if record["status"] != "idle":
+        raise Refused("the session is %s" % record["status"])
+    if not record["started"] or now - record["started"] < MIN_UPTIME:
+        raise Refused("it has been up under %d minutes" % (MIN_UPTIME // 60))
+    return record
+
+
+def target(marker, record, opts):
+    """The agent-start session that runs RECORD, else Refused."""
+    # the folder it started in, which keys agent-start's record; the session may have moved since
+    session = recover.agent_start_session(dict(record, cwd=marker["cwd"]), opts.state)
+    try:
+        same_mode(marker, session, opts.state)
+    except OSError as why:
+        raise Refused("cannot read its mode: %s" % recover.clean(why, 120))
+    return session
+
+
+class Ledger:
+    """Restart times and halts per handoff file (the session id changes with every restart)."""
+
+    def __init__(self, path):
+        self.path = path
+        try:
+            self.data = json.loads(path.read_text())
+            assert isinstance(self.data, dict)
+        except FileNotFoundError:
+            self.data = {}
+
+    def allowed(self, key, now):
+        entry = self.data.get(key) or {}
+        if now < entry.get("halt_until", 0):
+            raise Refused("restarts of this handoff are halted after a failed one")
+        if len([t for t in entry.get("times", []) if now - t < 3600]) >= PER_HOUR:
+            raise Refused("%d restarts in the last hour already" % PER_HOUR)
+
+    def note(self, key, now, halt=False):
+        entry = self.data.setdefault(key, {})
+        entry["times"] = [t for t in entry.get("times", []) if now - t < 3600] + [now]
+        if halt:
+            entry["halt_until"] = now + HALT
+        self.save()
+
+    def halt(self, key, now):
+        self.data.setdefault(key, {})["halt_until"] = now + HALT
+        self.save()
+
+    def unfinished(self):
+        """{handoff: {session, id, pid, at}} for restarts that began and have no known outcome."""
+        return {key: entry["pending"] for key, entry in self.data.items() if isinstance(entry.get("pending"), dict)}
+
+    def pending(self, key, what):
+        entry = self.data.setdefault(key, {})
+        if what is None:
+            entry.pop("pending", None)
+        else:
+            entry["pending"] = what
+        self.save()
+
+    def save(self):
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.data))
+        os.replace(tmp, self.path)
+
+
+def command(argv, limit=180):
+    """Run ARGV: (None, its output) when it succeeded, else (what it said, ""). A hung one is terminated, never killed."""
+    try:
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
+    except OSError as why:
+        return recover.clean(why, 200), ""
+    try:
+        out, err = proc.communicate(timeout=limit)
+    except subprocess.TimeoutExpired:
+        proc.terminate()
+        return "did not finish in %d s" % limit, ""
+    if proc.returncode == 0:
+        return None, out
+    return recover.clean((err.strip() or out.strip()) or "exit %d" % proc.returncode, 300), ""
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def started(pid):
+    """When process PID began, so that a later process given the same number is not taken for it; "" when unreadable."""
+    try:
+        return subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10,
+                              stdin=subprocess.DEVNULL).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def resume_if_empty(session, sid, pid, opts):
+    """Put conversation SID back into S, only when nothing runs there: --pid of the stopped harness makes agent-start
+    refuse a slot another process holds. (why not, or None when resumed; whether trying again could help)."""
+    why = command([opts.agent_start, "resume", session, "--session-id", sid, "--pid", str(pid)])[0]
+    # held by another process, stopped and forgotten, or nowhere to run: trying again changes nothing
+    final = ("is not process", "no session", "is gone", "not agent-start's own launch")
+    return why, bool(why) and not any(text in why for text in final)
+
+
+def fresh_harness(record, new, opts):
+    """What became of the fresh harness, process NEW: (its record or None, whether it still runs)."""
+    found, launched = None, time.time()  # counted from the launch: stopping the old harness may have taken long
+    while alive(new):
+        found = next((r for r in opts.records() if r["pid"] == new and r["account"] == record["account"]), None)
+        if found or time.time() - launched >= opts.back_wait:
+            break
+        time.sleep(1)
+    time.sleep(max(0, opts.stay - (time.time() - launched)))
+    return found, alive(new)
+
+
+def restart(session, marker, record, size, opts):
+    """Do the restart. (outcome, what happened): "done", "kept" (nothing was stopped), "stopping" (the old harness was
+    signalled and has not ended), "failed" or "unresumed" (failed, and the old conversation is still to be put back)."""
+    why, out = command([opts.agent_start, "restart", session, "--handoff", marker["handoff"], "--pid", str(record["pid"]),
+                        "--transcript", marker["transcript"], "--size", str(size)])
+    if why and alive(record["pid"]):
+        if "after SIGTERM" in why or why.startswith("did not finish"):
+            return "stopping", "%s: %s" % (session, why)
+        return "kept", "%s: %s (nothing was stopped)" % (session, why)
+    named = re.search(r"\bpid=(\d+)$", out.split("\n", 1)[0])
+    if named:
+        new = int(named.group(1))
+        back, running = fresh_harness(record, new, opts)
+        if running:
+            return "done", "%s restarted fresh as %s" % (session, back["id"] if back else "process %d, not listed yet" % new)
+    # never leave a session stopped: put the old conversation back
+    back, again = resume_if_empty(session, record["id"], record["pid"], opts)
+    return "unresumed" if again else "failed", "%s: the fresh session %s; %s" % (
+        session, why or "did not stay up", "the old conversation was not resumed: " + back if back
+        else "the old conversation is resumed")
+
+
+def reconcile(ledger, opts):
+    """Restarts with no known outcome (a slow stop, a failed resume, a run that died): once the old harness is gone and
+    nothing runs in its place, resume it; a resume that fails is tried again by the next run."""
+    for key, was in sorted(ledger.unfinished().items()):
+        said = None
+        if time.time() - was["at"] >= PENDING_FOR:
+            said = "given up on an unfinished restart; if it is stopped: agent-start resume %s --session-id %s" % (
+                was["session"], was["id"])
+        elif alive(was["pid"]) and started(was["pid"]) in ("", was.get("started")):
+            continue
+        else:
+            why, again = resume_if_empty(was["session"], was["id"], was["pid"], opts)
+            if again:
+                print("agentd-restart: %s: not resumed yet: %s" % (was["session"], why), flush=True)
+                continue
+            if not why:
+                said = "an unfinished restart had left it stopped; the old conversation is resumed"
+                ledger.halt(key, time.time())
+        if said:
+            print("agentd-restart: %s: %s" % (was["session"], said), flush=True)
+        ledger.pending(key, None)
+
+
+def process(path, opts, ledger, only):
+    """One marker file. Returns (ok, line to print or None)."""
+    claim = path.with_suffix(".claimed")
+    try:
+        marker = read_marker(path)
+    except Refused as why:
+        return True, "%s: %s" % (path.name, why)
+    if only is not None and marker["session_id"] != only:
+        return True, None
+    label = recover.clean(marker["session_name"]) or marker["session_id"]
+    try:
+        ledger.allowed(marker["handoff"], time.time())
+        record = check(marker, opts.records(), time.time())
+        session = target(marker, record, opts)
+    except Gone as why:
+        if not opts.dry_run:
+            give_up(path, claim)
+        return True, "%s: given up, %s" % (label, why)
+    except Refused as why:
+        return True, "%s: not restarted, %s" % (label, why)
+    if opts.dry_run:
+        return True, "%s: would restart it through agent-start %s" % (label, session)
+    try:  # the claim: the rename fails when the hook cancelled the marker first
+        os.rename(path, claim)
+        os.utime(claim)
+    except OSError:
+        return True, "%s: the marker was cancelled" % label
+    try:
+        # again on the claimed file: a new marker may have taken the name in between
+        marker = read_marker(claim)
+        # before the check for turns: agent-start refuses if the transcript grew after this
+        size = os.path.getsize(marker["transcript"])
+        record = check(marker, opts.records(), time.time())
+        session = target(marker, record, opts)
+        ledger.allowed(marker["handoff"], time.time())
+    except (Refused, OSError) as why:
+        give_up(None, claim)
+        return True, "%s: given up, %s" % (label, why)
+    key = marker["handoff"]
+    ledger.note(key, time.time())  # before acting: a run that dies part way still counts
+    ledger.pending(key, {"session": session, "id": record["id"], "pid": record["pid"], "started": started(record["pid"]),
+                         "at": time.time()})
+    outcome, said = restart(session, marker, record, size, opts)
+    if outcome not in ("stopping", "unresumed"):
+        ledger.pending(key, None)
+    if outcome in ("failed", "unresumed"):
+        ledger.halt(key, time.time())
+    give_up(None, claim)  # spent: a resumed session is asked again only after the halt's marker checks
+    return outcome == "done", "%s: %s" % (label, said)
+
+
+def give_up(path, claim):
+    """Delete the claim (or claim the marker first): the hook then treats it as an executor that gave up."""
+    try:
+        if path is not None:
+            os.rename(path, claim)
+        claim.unlink()
+    except OSError:
+        pass
+
+
+def main(argv):
+    home = os.path.expanduser("~")
+    parser = argparse.ArgumentParser(prog="agentd-restart", description="restart sessions that left a restart-ready marker")
+    parser.add_argument("selector", nargs="?")
+    parser.add_argument("--dry-run", action="store_true")
+    opts = parser.parse_args(argv[1:])
+    markers = Path(home, ".local/state/agent-handoff/restart-ready")
+    found = sorted(p for p in markers.glob("*.json") if NAME.fullmatch(p.name)) if markers.is_dir() else []
+    env = os.environ.get
+    opts.state = env("AGENTD_AGENT_START_STATE", os.path.join(home, ".local/state/agent-start"))
+    opts.agent_start = env("AGENTD_AGENT_START", os.path.join(home, ".local/bin/agent-start"))
+    opts.back_wait, opts.stay = int(env("AGENTD_BACK_WAIT", BACK_WAIT)), int(env("AGENTD_STAY", STAY))
+    opts.records = lambda: recover.load_records(recover.default_homes(), env("AGENTD_CLAUDE", "claude"))
+    own = Path(home, ".local/state/agentd")
+    own.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(own / "restart.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("agentd-restart: another run holds the lock", file=sys.stderr)
+            return 0 if opts.selector is None else 1
+        try:
+            ledger = Ledger(own / "restarts.json")
+            only = None if opts.selector is None else recover.resolve(opts.selector, opts.records())["id"]
+        except (Refused, ValueError, AssertionError, OSError) as why:
+            print("agentd-restart: %s" % (why or "the restart ledger is unreadable"), file=sys.stderr)
+            return 1
+        failed, said = False, False
+        if not opts.dry_run:
+            reconcile(ledger, opts)
+        for path in found:
+            ok, line = process(path, opts, ledger, only)
+            failed = failed or not ok
+            if line:
+                said = True
+                print("agentd-restart: " + line, flush=True)
+        if opts.selector is not None and not said:
+            print("agentd-restart: no restart-ready marker for that session", file=sys.stderr)
+            return 1
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+# Restarts, from its handoff, each session that left a restart-ready marker (docs/agent-config.md "Restart before
+# compaction"). Run now: systemctl --user start agentd-restart
+[Unit]
+Description=Restart agent sessions that saved a handoff
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h
+ExecStart=/usr/bin/env python3 -I %h/.local/bin/agentd-restart
+# the tmux server a restart may start is put in its own scope by agent-start; this covers a machine without systemd-run
+KillMode=process

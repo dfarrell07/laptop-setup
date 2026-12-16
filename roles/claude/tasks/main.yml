@@ -1012,7 +1012,8 @@
   loop: "{{ _getty_all }}"
   when: is_macos
 
-# The machine manager's daily restart and agent-start's daily reap (agentd.yml deploys the Linux timers)
+# The machine manager's daily restart, agent-start's daily reap and the restart-ready executor (agentd.yml
+# deploys the Linux timers)
 - name: Add the machine manager upkeep jobs to the launchd agent list (macOS)
   ansible.builtin.set_fact:
     _claude_launchd_agents: >-
@@ -1024,6 +1025,7 @@
   loop:
     - {label: agentd-upkeep, template: agentd-upkeep.plist.j2}
     - {label: agent-reap, template: agent-start-reap.plist.j2}
+    - {label: agentd-restart, template: agentd-restart.plist.j2}
   loop_control:
     label: "{{ item.label }}"
   when: is_macos
