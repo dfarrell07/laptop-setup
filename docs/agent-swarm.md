@@ -103,7 +103,8 @@ has been signed yet; once a spec is signed in use, a further change to the forma
   a prompt that is not a regular file of yours, is writable by group or others, or is over 100000 bytes; one schedule's
   prompts over 95904 bytes joined (room for the header the engine adds);
 - on this machine (`validate` and `apply`): a machine missing from the spec; a `dir` that is missing, a symbolic link or not
-  strictly below a root; a `dir` overlapping the spec or state folder; and whatever the real `agent-start check` refuses for the agent's pair, group,
+  strictly below a root; a `dir` overlapping the spec or state folder; and whatever the real `agent-start check` refuses for the agent's
+  pair, group,
   folder, mode, name, worktree and model. A `check` that resolves another pair, group or mode is an error; `guessed=1`
   (the group comes from the machine's profile, not a confirmed folder) is an error for a partner agent and a warning for
   the owner's; an untrusted folder is a warning. A `draft-only` agent with a posture file whose sha256 is not the shipped
@@ -234,7 +235,8 @@ name that is not a standing agent of the applied spec, or nothing applied yet, i
 `--plan` it exits 0 only when that agent is running or was started: a dead session still inside its 10 minutes (`agentd
 stop NAME` clears it sooner) or the switch being off exits 1 and the line says which.
 
-It fails closed: a snapshot whose signature or digest no longer verifies, a spec that no longer fits this machine (folders, a pair that is logged out) or a call from inside an agent-start session starts nothing and exits 1. Nothing applied
+It fails closed: a snapshot whose signature or digest no longer verifies, a spec that no longer fits this machine (folders, a pair that is
+logged out) or a call from inside an agent-start session starts nothing and exits 1. Nothing applied
 yet is `no-snapshot`: nothing to ensure, exit 0 (a removed `applied/current` after a serial was applied is `unverified`, exit
 1). A same-name session the swarm did not start makes the run `failed`: the agent stays down until the owner looks. That
 holds for `--plan` and with the switch off too, so a first `--plan` can exit 1. The folder of a standing agent has an ASCII
@@ -262,12 +264,14 @@ agent-start's own rule (case, spacing and trailing punctuation ignored), and its
 
 1. Turn it on: `agent_swarm_enabled: true`, your touch key in `agent_swarm_allowed_signers` (`cat ~/.ssh/id_ed25519_sk.pub`),
    then `make apply CHUNK=agents_swarm NOSUDO=1` (no sudo, no key). Apply `make apply CHUNK=agents NOKEY=1 NOSUDO=1` too after
-   a pull that removed the slot count: until `agent-start` is redeployed it still answers a full pool with exit 4 (ensure counts no attempt for it).
+   a pull that removed the slot count: until `agent-start` is redeployed it still answers a full pool with exit 4 (ensure counts no
+   attempt for it).
 2. Start from the example: copy `~/.local/libexec/agent-swarm/example/` to `agent_swarm_dir` and edit `swarm.yml` and the
    prompts there.
 3. `agent-swarm validate` on each machine the spec names, then `agent-swarm plan` to read what changes.
 4. `agent-swarm sign --key ~/.ssh/id_ed25519_sk` and touch the key. Any later edit needs a new signature.
-   `--expect-sha256 DIGEST` (the digest after `digest=` in the output of `validate`) signs only a spec with that digest, so a caller that showed
+   `--expect-sha256 DIGEST` (the digest after `digest=` in the output of `validate`) signs only a spec with that digest, so a caller that
+   showed
    the owner a spec closes the gap between reading and signing: a changed spec is refused before the touch.
 5. `agent-swarm apply`, then `agent-swarm status`.
 6. For standing agents: `agent-swarm ensure --plan`, then set `agent_swarm_ensure_enabled: true` and
