@@ -248,8 +248,10 @@ class AgentConfigSyncTests(unittest.TestCase):
     def test_baseline_owner_repo_calls_reach_every_copy_and_the_relay_header(self):
         # the owner was asked whether to tag a release and who merges a Dependabot PR: on his own repos those are the agents' calls
         rules = ('releases and tags (the version number, whether to tag, the GitHub release), Dependabot and dependency bumps',
-                 'hand the step to a peer session with write access', 'never to the owner',
-                 'Bring him only what needs his YubiKey touch, root, money, a message sent as him')
+                 'hand a step this bullet grants on his own repo to a peer session that has its own authority', 'never to the owner',
+                 'Bring him only what needs his YubiKey touch, root, money, a message sent as him',
+                 "a repository's own rule about new scheduled jobs wins", 'a deny rule, sandbox or hook refusal is still a',
+                 'a restriction he set for one repository or task and loosening agent limits stay as above')
         source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
         copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
             run_sync=False).items()}}
@@ -259,7 +261,7 @@ class AgentConfigSyncTests(unittest.TestCase):
                 self.assertIn(rule, flat, name)
             self.assertNotIn('releases, repository settings', flat, name)
         header = ' '.join((ROOT / 'roles/claude/templates/agentd.j2').read_text().split())
-        self.assertIn('Releases and tags, Dependabot bumps, squash-merging green reviewed PRs and no-sudo launch agents on '
+        self.assertIn('Releases and tags, Dependabot bumps (under the merge rule above), merging green panel-reviewed PRs and no-sudo launch agents on '
                       'his own repos are your calls', header)
         self.assertNotIn("other people'\"'\"'s repos, releases, secrets", header)
 
