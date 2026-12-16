@@ -16,7 +16,7 @@ delegate-cron validate                # the catalog, its prompt files and their 
 delegate-cron plan                    # each task's next fire; the elastic prompts
 delegate-cron sign --key KEYFILE [--bump]  # owner: one touch, writes catalog.yml.sig (refused when validate fails)
 delegate-cron verify                  # signature, validation and prompt hashes: 0 trusted, 1 not
-delegate-cron status [--json]         # trust, runs going, each task's last outcome, elastic
+delegate-cron status [--json]         # trust, runs going, each task's last outcome (--json: and last start), elastic
 delegate-cron results [ID]            # paths of a task's result folders (per item for a prefetch task), never their text
 delegate-cron run ID                  # start one task now (trusted catalog, overlap and cap rules apply)
 delegate-cron pause | resume [--elastic]  # stop or allow new starts; results are still collected
@@ -176,15 +176,15 @@ the files are kept under `results/` (with `no-result` in `outcome`), and it back
 | other | a failure | backs off 5, 10, then 20 minutes |
 
 A stopped task is released by `delegate-cron resume` or by signing a changed catalog. Every call to delegate, including
-`delegate status` and `delegate pick`, runs with `DELEGATE_SCHEDULED=1` set explicitly, so delegate treats it as scheduled work
-whatever the shell had; no other `DELEGATE_*` variable is passed.
+`delegate status` and `delegate pick`, runs with `DELEGATE_SCHEDULED=1` set explicitly, a marker that delegate itself does not
+read (it paces every caller alike); no other `DELEGATE_*` variable is passed.
 
 A start is written to the state (a reservation) before `delegate run` is called. If the tick dies after delegate started the run,
 or `delegate run` exits 0 with output that names no run folder, or times out, the next tick looks in `~/.cache/delegate/runs` for a
 folder started after the reservation, from the same working folder, whose `prompt.md` begins with the bytes that were staged, and
-adopts it, so a run is not started twice. A reservation with no such folder is dropped after five minutes. A run counts against
-`max_runs` from the reservation on. `delegate status DIR` is read once per tick and never waits (0 ok, 1 failed, 124 running). A run that
-outlives its `timeout_min` plus ten minutes is recorded `stuck` and let go; it is never killed.
+adopts it, so a run is not started twice. A reservation with no such folder is dropped after five minutes and recorded `lost`. A
+run counts against `max_runs` from the reservation on. `delegate status DIR` is read once per tick and never waits (0 ok, 1
+failed, 124 running). A run that outlives its `timeout_min` plus ten minutes is recorded `stuck` and let go; it is never killed.
 
 Results are copied to `results/<id>/<UTC stamp>/` (`N.md`, `N.status` and an `outcome` file), the newest 20 per task, 60 for
 elastic. The log (`log`, trimmed to stay under 100 KB) holds events, never prompt text.
@@ -277,7 +277,10 @@ How it behaves:
   shows how long the run has been due (`pending_since`).
 - **`task X STOPPED`:** delegate refused the call (exit 2 or 4). Read the log line, fix the catalog, sign, `resume`.
 - **A `stuck` outcome:** the run outlived its timeout. Look at `delegate status` for it; it was not killed. `stuck` and `lost`
-  (the run folder is gone) back the task off like a failure.
+  (the run folder is gone) back the task off like a failure. `lost` with no run folder in `status` is a start that never
+  confirmed: nothing to back off, a due task or the next fetch tries again.
+- **An `expired` outcome:** a fetched item waited a day for a run and was let go with its snapshot; the next fetch makes it
+  again. The log says what held it (no account, `max_runs`, failed starts).
 - **`catalog not trusted` with `generation N is older than`:** an earlier signed catalog is in place. Sign the current one with
   `--bump`.
 - **`check` warns `the last tick was N min ago`:** the timer is not running. `systemctl --user status delegate-cron.timer`

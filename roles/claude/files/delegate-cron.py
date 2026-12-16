@@ -1146,7 +1146,7 @@ def clean_state(state, runs_root, staged_dir, snap_dir):
         if not (isinstance(task_id, str) and ID_RE.match(task_id) and isinstance(raw, dict)):
             dropped[0] += 1
             continue
-        st = _clean_holder(raw, ('pending', 'last_fired', 'fails', 'bad', 'next_try', 'start_try'), (), future)
+        st = _clean_holder(raw, ('pending', 'last_fired', 'fails', 'bad', 'next_try', 'start_try', 'last_started_at'), (), future)
         queue = []
         for entry in (raw.get('queue') if isinstance(raw.get('queue'), list) else [])[:QUEUE_MAX]:
             fields = _clean_item(entry, task_id, snap_dir) if isinstance(entry, dict) else None
@@ -1350,7 +1350,7 @@ def find_delegate(settings):
 
 def child_env(settings):
     """An allowlist: the shell's PATH, HOME, locale and the DELEGATE_* names in DELEGATE_ENV_KEEP (none today);
-    DELEGATE_SCHEDULED=1 is always set (it is how delegate knows a timer, not a person, is asking)."""
+    DELEGATE_SCHEDULED=1 is always set, to mark a call made by the timer (delegate does not read it)."""
     env = {k: os.environ[k] for k in ENV_KEEP + DELEGATE_ENV_KEEP if k in os.environ}
     local = os.path.join(settings['home'], '.local', 'bin')
     env['PATH'] = local + (':' + env['PATH'] if env.get('PATH') else '')
@@ -1442,8 +1442,10 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
     """Stage the checked prompt and call `delegate run`. -> (outcome, detail): 'started', 'waiting', 'stopped', 'failed'
     or 'unconfirmed' (delegate may have started a run we could not see: the reservation stays, and reconcile_launches
     adopts it). The reservation is saved before delegate is called, so a crash between its start and ours never leads to
-    a second run. The staged file is a copy of the checked bytes; delegate reads it by name, so what a same-user process
+    a second run. The staged file is a copy of the checked prompt; delegate reads it by name, so what a same-user process
     could do between the check and the read is not prevented (see docs/delegate-cron.md)."""
+    # delegate reads the prompt as text and records it with LF line ends: stage those bytes, so that record still matches
+    body = body.replace(b'\r\n', b'\n').replace(b'\r', b'\n')
     staged = stage_prompt(ctx, name, body)
     reservation = {'nonce': secrets.token_hex(6), 'id': name, 'at': int(now()), 'real': time.time(), 'staged': staged,
                    'timeout_min': timeout_min, 'elastic': elastic, 'prompt': prompt_path, 'expect': expect,
@@ -1494,6 +1496,7 @@ def consume_launch(ctx, res):
     if res.get('elastic'):
         return
     st = ctx.task_state(res['id'])
+    st['last_started_at'] = res['at']  # a harvest replaces `last`; saved with the run, so a crash cannot lose it
     if res.get('due') is not None and st.get('pending') == res['due']:
         st['last_fired'] = res['due']
         st['pending'] = None
@@ -1544,7 +1547,7 @@ def find_launched(ctx, reservation, known):
         except OSError:
             continue
         try:
-            data, _ = _read_fd(fd, MAX_FILE, 'prompt.md')
+            data, _ = _read_fd(fd, 2 * MAX_FILE, 'prompt.md')  # a queued item's SNAP header comes on top of MAX_FILE
         except CronError:
             continue
         finally:
@@ -1575,6 +1578,10 @@ def reconcile_launches(ctx):
             ctx.log('adopted the run %s of %s (its start was not confirmed)' % (os.path.basename(rundir), res['id']))
         elif time.time() - res['real'] > LAUNCH_GRACE:
             drop_staged(res['staged'])
+            holder = ctx.state['elastic'] if res['elastic'] else ctx.task_state(res['id'])
+            holder['last'] = {'outcome': 'lost', 'at': int(now()), 'run': None}
+            if res.get('item'):
+                holder['last']['item'] = res['item']
             ctx.log('no run found for the unconfirmed start of %s: let go' % res['id'])
         else:
             keep.append(res)
@@ -1950,6 +1957,7 @@ def process_queues(ctx, cat, ts, deadline):
         for entry in st.get('queue', []):
             if ts - entry['at'] > QUEUE_MAX_AGE:
                 drop_snapshot(entry['snap'])
+                st['last'] = {'outcome': 'expired', 'at': int(ts), 'run': None, 'item': entry['item']}
                 ctx.log('task %s item %s waited over %d h for a run: let go (the next fetch makes it again)'
                         % (task_id, entry['item'], QUEUE_MAX_AGE // 3600))
             else:
@@ -2526,7 +2534,8 @@ def status_data(settings):
                                         'stopped': st.get('stopped'), 'pending': st.get('pending') is not None,
                                         'pending_since': st['pending'] * 60 if type(st.get('pending')) is int else None,
                                         'fails': st.get('fails', 0) if type(st.get('fails')) is int else 0,
-                                        'queued': [q['item'] for q in st.get('queue', [])]}
+                                        'queued': [q['item'] for q in st.get('queue', [])],
+                                        'last_started_at': st.get('last_started_at')}
     return out
 
 

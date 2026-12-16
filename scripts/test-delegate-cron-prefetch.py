@@ -801,6 +801,8 @@ class PrefetchQueue(TickBase):
         self.assertNotIn('queue', self.env.state()['tasks']['prs'])
         self.assertFalse(os.path.exists(entry['snap']))
         self.assertIn('let go', self.env.log())
+        last = self.env.state()['tasks']['prs']['last']
+        self.assertEqual((last['outcome'], last['item']), ('expired', entry['item']))
 
     def test_snapshots_older_than_a_week_go_unless_a_queue_or_run_holds_them(self):
         self.catalog(self.prefetch_task())
@@ -845,6 +847,19 @@ class PrefetchQueue(TickBase):
         self.assertIn('queued: pr', out)
         code, out, _err = self.env.cli('status', '--json')
         self.assertEqual(sorted(json.loads(out)['tasks']['prs']['queued']), ['pr1', 'pr2'])
+
+    def test_status_keeps_when_a_run_last_started_after_an_earlier_one_is_harvested(self):
+        self.world.route('/repos/o/r/pulls', [self.add_pr(1)])
+        self.catalog(self.prefetch_task('prs', PRS))
+        self.fire()
+        view = json.loads(self.env.cli('status', '--json')[1])['tasks']['prs']
+        started = view['last_started_at']
+        self.assertEqual(started, view['last']['at'])
+        self.env.finish(0)
+        self.env.tick(self.at(6, 45))
+        view = json.loads(self.env.cli('status', '--json')[1])['tasks']['prs']
+        self.assertEqual(view['last']['outcome'], 'ok')  # the harvest replaces `last`...
+        self.assertEqual(view['last_started_at'], started)  # ...but not when work last started
 
 
 class PrefetchState(TickBase):
