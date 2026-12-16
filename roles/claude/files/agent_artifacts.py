@@ -63,7 +63,23 @@ def _make(path, *parts):
 
 
 def _inside(path, parent):
-    return path == parent or path.startswith(parent.rstrip('/') + '/')
+    """True when path (resolved) is parent or below it. Folders are compared, not spellings: a macOS volume ignores case."""
+    if path == parent or path.startswith(parent.rstrip('/') + '/'):
+        return True
+    try:
+        target = os.stat(parent)
+    except OSError:
+        return False
+    while True:
+        try:
+            if os.path.samestat(os.stat(path), target):
+                return True
+        except FileNotFoundError:
+            pass
+        up = os.path.dirname(path)
+        if up == path:
+            return False
+        path = up
 
 
 def _trees(drive_root):
@@ -155,8 +171,16 @@ def drop_empty(run):
     return True
 
 
+def _linked_above(staging):
+    """True when a symbolic link stands for the staging folder of a class, `staging` or the job's folder: what is below
+    would be another tree."""
+    return any(os.path.islink(path) for path in (staging, os.path.dirname(staging), os.path.dirname(os.path.dirname(staging))))
+
+
 def finish(run):
     """Mark a run's folder done. Only when its writer has stopped. A folder already marked or gone is left alone."""
+    if _linked_above(os.path.dirname(run)):
+        return
     try:
         if stat.S_ISDIR(os.lstat(run).st_mode):
             os.rename(run, run + DONE)
@@ -195,6 +219,8 @@ def _move(source, dest):
         partial = dest + '.partial'  # a push skips it until the whole copy is there
         shutil.rmtree(partial, ignore_errors=True)
         shutil.copytree(source, partial, symlinks=True)
+        if not _copied(source, partial):
+            raise ArtifactsError('%s was copied wrong or changed meanwhile' % source)
         os.rename(partial, dest)
         shutil.rmtree(source)
 
@@ -217,6 +243,8 @@ def publish(staging, kept):
     """Move every done run below staging into kept, dropping those that hold no file. -> the lines to log. What cannot be
     moved stays and is tried again by the next call."""
     lines = []
+    if _linked_above(staging):
+        return ['artifacts: %s is reached through a symbolic link' % staging]
     try:
         names = sorted(os.listdir(staging))
     except OSError as exc:

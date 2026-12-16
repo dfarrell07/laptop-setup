@@ -110,6 +110,46 @@ class RunTests(Base):
     def done(self, kept, staging):
         return art.publish(staging, kept)
 
+    def test_a_staging_folder_reached_through_a_link_is_not_touched(self):
+        kept, staging, _ = self.folders()
+        elsewhere = self.path('elsewhere')
+        os.mkdir(elsewhere)
+        run = art.new_run(staging)
+        self.put(run, 'a')
+        os.rename(staging, os.path.join(elsewhere, 'personal'))
+        os.symlink(os.path.join(elsewhere, 'personal'), staging)
+        art.finish(run)
+        self.assertTrue(os.path.isdir(run))  # not marked
+        self.assertIn('symbolic link', self.done(kept, staging)[0])
+        self.assertEqual(os.listdir(kept), [])
+
+    def test_a_folder_is_inside_another_however_it_is_spelled(self):
+        os.symlink(self.drive, self.path('other-spelling'))
+        self.assertTrue(art._inside(self.path('other-spelling', 'owner'), self.drive))
+        self.assertFalse(art._inside(self.jobs, self.drive))
+
+    def test_a_copy_that_went_wrong_keeps_the_source(self):
+        kept, staging, _ = self.folders()
+        run = art.new_run(staging)
+        self.put(run, 'a')
+        art.finish(run)
+        real, copy = os.rename, shutil.copytree
+
+        def rename(source, dest):
+            if source.endswith(art.DONE):
+                raise OSError(errno.EXDEV, 'cross-device')
+            real(source, dest)
+
+        def short(source, dest, **kwargs):
+            copy(source, dest, **kwargs)
+            with open(os.path.join(dest, 'a'), 'w'):
+                pass
+
+        with mock.patch.object(art.os, 'rename', rename), mock.patch.object(art.shutil, 'copytree', short):
+            self.assertIn('copied wrong', self.done(kept, staging)[0])
+        self.assertTrue(os.path.isfile(os.path.join(run + art.DONE, 'a')))
+        self.assertNotIn(os.path.basename(run), os.listdir(kept))
+
     def test_a_finished_run_is_moved_into_the_kept_folder(self):
         kept, staging, _ = self.folders()
         run = art.new_run(staging)

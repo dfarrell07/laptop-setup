@@ -2206,6 +2206,7 @@ class Ensure(Snapshot):
 
         for answer, where in (('echo personal', backed + ' (backed up)'),
                               ('echo personal; exit 4', local + 'personal (this machine only)'),  # a guess
+                              ('echo no longer routes >&2; echo personal', local + 'personal (this machine only)'),
                               ('echo work', local + 'personal (this machine only)')):
             delegate.write_text('#!/bin/sh\n%s\n' % answer)
             delegate.chmod(0o700)

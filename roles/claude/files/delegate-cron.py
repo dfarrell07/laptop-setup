@@ -1507,6 +1507,12 @@ def delegate_call(settings, argv, timeout, usage=False, run_limit=None):
     return run.returncode, run.stdout.decode('utf-8', 'replace'), ''
 
 
+def lacking_flags(ctx, argv):
+    """The flags of argv that a newer delegate brought and the installed `delegate run` does not list."""
+    usage = delegate_call(ctx.settings, ['run', '--help'], CALL_TIMEOUT, usage=True)[1]
+    return [flag for flag in ('--content', '--web', '--guard') if flag in argv and flag not in usage]
+
+
 def parse_rundir(ctx, out):
     """The run folder `delegate run` printed: its first line, and the `next: delegate wait DIR` line. Each must be a plain
     name directly under delegate's runs folder and a real directory (not a link); when both are there they must agree.
@@ -1624,6 +1630,9 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
     if code == -1:
         return 'failed', why
     category = EXIT_CATEGORIES.get(code, 'failed')
+    missing = lacking_flags(ctx, argv) if code == 2 else []
+    if missing:  # an older delegate: nothing wrong with the task, so it is tried again and not stopped
+        return 'failed', 'delegate lacks %s (update delegate)' % ' '.join(missing)
     if code == WAIT_CODE:
         return 'waiting', category
     if code in STOP_CODES:
@@ -2374,6 +2383,9 @@ def process_elastic(ctx, cat, ts, deadline):
         return
     code, out, _why = delegate_call(ctx.settings, ['pick', '--kind', 'review', '--content', cfg['content'], '--json',
                                                    '--web', 'off'], CALL_TIMEOUT)
+    if code == 2 and lacking_flags(ctx, ['--content', '--web']):
+        elastic_skip(ctx, el, ts, 'delegate lacks --web or --content (update delegate)')
+        return
     if code == 2:
         el['off'] = True
         ctx.log('elastic OFF: this delegate has no usable `pick` (exit 2)')
