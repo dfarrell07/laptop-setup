@@ -163,6 +163,9 @@
 - Keep reusable skills in their owning repositories. Promote verified lessons into
   instructions or tests, linking instead of repeating; keep project facts and publishing
   exceptions local.
+- Job guides: `agent-guide list` names the owner's standing guidance per kind of job; before such a job, run
+  `agent-guide show NAME` (`review-comments` before drafting review comments on someone else's PR). His feedback on how a
+  job is done goes into that job's guide by pull request, dated, in his words, never into this file.
 - Before large downloads/builds, check free space. `/tmp` may be RAM-backed: use `$TMPDIR`,
   never a hardcoded `/tmp`. Leave scratch in the agent temp root (`~/tmp/t`: Claude's
   scratchpad and, on Linux, agents' `$TMPDIR`): whatever has not changed for 7 days and no
