@@ -461,7 +461,15 @@ esac
 
     def test_the_permissions_are_an_allowlist_with_no_mode(self):
         settings = json.loads((self.out / 'settings.local.json').read_text())
-        self.assertEqual(set(settings), {'permissions'})
+        self.assertEqual(set(settings), {'permissions', 'hooks'})
+        # the one hook: the login check's last result at start, which can never fail the start
+        (group,) = settings['hooks']['SessionStart']
+        self.assertEqual(list(settings['hooks']), ['SessionStart'])
+        self.assertEqual(group['matcher'], 'startup|resume|clear')
+        (hook,) = group['hooks']
+        words = shlex.split(hook['command'])
+        self.assertEqual(words[:2], ['/bin/sh', '-c'])
+        self.assertTrue(words[2].startswith('exec 2>/dev/null; ') and words[2].endswith('/.local/bin/logins --brief || true'))
         self.assertNotIn('defaultMode', settings['permissions'])
         self.assertEqual(settings['permissions']['allow'], [
             'Bash(agentd --help)', 'Bash(agentd help)', 'Bash(delegate --help)',

@@ -257,8 +257,9 @@ mean expired. Null means no known absolute expiry, including a never-expiring se
 distinguishes known no-expiry from unknown expiry where available. Summary counts include every
 applicable entry; `n/a` rows remain in `logins` but contribute no count. Consumers should tolerate
 additional fields and use `checked_at` to detect stale data (for example after two missed hourly checks).
-Bars and agent startup hooks are separate consumers;
-this change only produces the file. Without those consumers, inspect `logins` or the status file.
+`logins --brief` reads that file and nothing else: the names that are
+`missing` or `expiring`, and a note when the check is over 6 hours old. The machine manager ([agentd.md](agentd.md)) runs it
+from its SessionStart hook. Elsewhere, inspect `logins` or the status file.
 
 ## Keeping todo-here in step (`logins --todo`)
 

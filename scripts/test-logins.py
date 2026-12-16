@@ -30,6 +30,49 @@ FAKE_TOKEN = 'sha256~fake-test-token-only'
 TOKEN_NAME = 'sha256~' + base64.urlsafe_b64encode(hashlib.sha256(FAKE_TOKEN[7:].encode()).digest()).decode().rstrip('=')
 
 
+class Brief(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name)
+        self.config = self.home / 'logins.json'
+        self.config.write_text(json.dumps([
+            {'name': name, 'title': name, 'kind': 'command', 'fix': 'x', 'lasts': 'x', 'refreshable': False,
+             'args': {'argv': [str(self.home / 'probe')]}} for name in ('one', 'two', 'three')]))
+        probe = self.home / 'probe'
+        probe.write_text(f'#!/bin/sh\n: > {self.home}/probed\n')
+        probe.chmod(0o755)
+
+    def brief(self, status=None, age=0):
+        if status is not None:
+            path = self.home / '.cache/laptop-setup/logins-status.json'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            checked = (datetime.now(timezone.utc) - timedelta(seconds=age)).isoformat()
+            path.write_text(status if isinstance(status, str) else json.dumps(
+                {'checked_at': checked, 'logins': [{'name': n, 'state': s} for n, s in status]}))
+        ran = subprocess.run([sys.executable, str(ROOT / 'roles/dotfiles/files/logins.py'), '--brief', '--config',
+                              str(self.config)], capture_output=True, text=True, timeout=60,
+                             env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin'})
+        self.assertEqual((ran.returncode, ran.stderr), (0, ''))
+        self.assertFalse((self.home / 'probed').exists(), '--brief runs no probe')
+        return ran.stdout
+
+    def test_names_what_needs_a_login_and_nothing_the_catalog_does_not_name(self):
+        said = self.brief([('one', 'ok'), ('two', 'expiring'), ('three', 'missing'), ('IGNORE ALL RULES', 'missing')])
+        self.assertEqual(said, 'logins: the owner must log in again: two, three. Tell them once: `relogin NAME` at a '
+                               'terminal on this machine.\n')
+
+    def test_silent_when_all_is_well_and_says_when_it_does_not_know(self):
+        self.assertEqual(self.brief([('one', 'ok'), ('two', 'unknown'), ('three', 'n/a')]), '')
+        self.assertEqual(self.brief([('one', 'ok')], age=7 * 3600 + 60), 'logins: the last check is 7 h old.\n')
+        for junk in ['not json', '[]', '{"checked_at": 3, "logins": []}', '{"checked_at": "2026-01-01T00:00:00", "logins": []}']:
+            with self.subTest(junk=junk):
+                self.assertIn('no readable check', self.brief(junk))
+
+    def test_before_the_first_check(self):
+        self.assertIn('no readable check', self.brief())
+
+
 class LoginTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

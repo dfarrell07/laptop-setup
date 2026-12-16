@@ -1,4 +1,4 @@
-{# The manager's permissions (docs/agentd.md). It runs with --permission-mode dontAsk on its command line, so
+{# The manager's permissions (docs/agentd.md). The one hook tells it at start which logins need the owner. It runs with --permission-mode dontAsk on its command line, so
    anything not allowed here is denied without a prompt; the deny list repeats the dangerous cases explicitly. No
    defaultMode: the mode is the pane command's flag only. Absolute paths take Claude's // prefix. #}
 {% set _dir = '/' ~ agentd_dir %}
@@ -8,6 +8,11 @@
                       '~/Library/Application Support/Google/Chrome/**', '~/Library/Keychains/**',
                       '~/.local/state/agent-start/**', '~/.local/state/agentd/**'] %}
 {
+  "hooks": {
+    "SessionStart": [{"matcher": "startup|resume|clear", "hooks": [
+      {"type": "command", "timeout": 10, "command": {{ ('/bin/sh -c ' ~ (('exec 2>/dev/null; ' ~ (ansible_facts['user_dir'] ~ '/.local/bin/logins') | quote ~ ' --brief || true') | quote)) | to_json }}}
+    ]}]
+  },
   "permissions": {
     "allow": [
       "Bash(agentd --help)",

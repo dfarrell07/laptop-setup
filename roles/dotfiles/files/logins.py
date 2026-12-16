@@ -760,6 +760,7 @@ def row_for(entry):
 
 
 # todo-here takes only these (docs/todo-here.md); a catalog "needs" text maps onto them, anything else is typed in person
+BRIEF_STALE_SECONDS = 6 * 3600  # the scheduler checks hourly
 TODO_NEEDS = (('root password', 'root password'), ('yubikey', 'YubiKey touch'), ('browser', 'browser login'),
               ('sso', 'browser login'))
 TODO_PREFIX = 'login-'
@@ -866,8 +867,32 @@ def report(rows):
             'summary': {state: sum(row['state'] == state for row in rows) for state in STATES}}
 
 
+def status_directory():
+    return Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'laptop-setup'
+
+
+def brief_line(entries, now=None):
+    """For a session's start, from the last scheduled check (no probe runs): what the owner must log in to again, or ''.
+    Only the catalog's own names are printed, whatever the status file holds."""
+    now = now or datetime.now(timezone.utc)
+    try:
+        result = json.loads((status_directory() / 'logins-status.json').read_text())
+        age = (now - datetime.fromisoformat(result['checked_at'])).total_seconds()
+        states = {row['name']: row['state'] for row in result['logins']}
+        due = [entry['name'] for entry in entries if states.get(entry['name']) in ('missing', 'expiring')]
+    except (OSError, ValueError, KeyError, TypeError):
+        return 'logins: no readable check on this machine yet, so which logins need the owner is not known.'
+    lines = []
+    if due:
+        lines.append(f"logins: the owner must log in again: {', '.join(due)}. Tell them once: `relogin NAME` at a terminal "
+                     'on this machine.')
+    if age > BRIEF_STALE_SECONDS:
+        lines.append(f'logins: the last check is {int(age // 3600)} h old.')
+    return '\n'.join(lines)
+
+
 def write_status(result):
-    directory = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'laptop-setup'
+    directory = status_directory()
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     # Same-directory replacement: readers see either complete generation. mkstemp is always 0600.
     descriptor, temporary = tempfile.mkstemp(prefix='.logins-status-', dir=directory)
@@ -906,10 +931,12 @@ def main():
     if not relogin:
         parser.add_argument('--json', action='store_true')
         parser.add_argument('--status-file', action='store_true')
+        parser.add_argument('--brief', action='store_true',
+                            help="the logins the last check says need you, one line, no probes (for a session's start)")
         parser.add_argument('--todo', action='store_true',
                             help="keep this machine's todo-here list in step: add a missing or expiring login, clear a good one")
     else:
-        parser.set_defaults(json=False, status_file=False, todo=False)
+        parser.set_defaults(json=False, status_file=False, todo=False, brief=False)
 
         parser.add_argument('--all', action='store_true', help='also refresh healthy, refreshable entries')
         parser.add_argument('names', nargs='*', help='explicit names force their fixes, in list order')
@@ -922,6 +949,11 @@ def main():
     except (OSError, ValueError, TypeError):
         print('logins: configuration missing or invalid: make dotfiles', file=sys.stderr)
         return 2
+    if options.brief:
+        line = brief_line(entries)
+        if line:
+            print(line)
+        return 0
     if relogin:
         if set(options.names) - {entry['name'] for entry in entries}:
             parser.error('unknown login name (see logins)')
