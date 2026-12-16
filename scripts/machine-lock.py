@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 """Start a heavy job when the machine has room: machine-lock.py [--shared] NAME -- CMD...
 
 The claude role also installs it as ~/.local/bin/heavy-wait, for heavy jobs outside this repository: `heavy-wait && CMD`
@@ -247,11 +247,12 @@ def run(cmd):
 
 
 def main(argv):
-    if 'heavy-wait' in map(os.path.basename, (argv[0], os.path.realpath(argv[0]))):  # nor does a symlink to or from it
+    # in any case of the name, as macOS finds the file by each; nor does a symlink to or from it
+    if 'heavy-wait' in (os.path.basename(path).lower() for path in (argv[0], os.path.realpath(argv[0]))):
         if len(argv) > 1:
             fail('heavy-wait takes no arguments and runs nothing: heavy-wait && CMD')
         try:
-            return 0 if admit('heavy-wait') else 75
+            return 0 if ancestor(os.environ.get(NESTED, 0)) or admit('heavy-wait') else 75
         except KeyboardInterrupt:
             return 130
     shared = argv[1:2] == ['--shared']

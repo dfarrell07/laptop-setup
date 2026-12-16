@@ -352,9 +352,9 @@ class MachineLockTests(unittest.TestCase):
         for target in ('gate', 'test-scripts', 'test-%', 'test-vm'):
             self.assertIn('$(HEAVY)', recipes[target], target)
 
-    def heavy_wait(self, *args):
+    def heavy_wait(self, *args, name='heavy-wait'):
         """The copy the claude role installs for jobs outside this repository."""
-        installed = self.home / 'heavy-wait'
+        installed = self.home / name
         installed.write_bytes(LOCK.read_bytes())
         installed.chmod(0o755)
         return subprocess.run([str(installed), *args], env=self.env, capture_output=True, text=True, timeout=10)
@@ -381,6 +381,24 @@ class MachineLockTests(unittest.TestCase):
                                 text=True, timeout=10)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertFalse(marker.exists())
+
+    def test_another_case_of_the_name_runs_no_command_either(self):  # macOS finds the same file by it
+        marker = self.home / 'ran'
+        result = self.heavy_wait('lab', '--', 'touch', str(marker), name='HEAVY-WAIT')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertFalse(marker.exists())
+
+    def test_the_installed_command_does_not_wait_again_inside_a_job(self):
+        self.memory(available_gb=1)
+        self.env.update(LAPTOP_SETUP_HEAVY_JOB=str(os.getpid()), MACHINE_GUARD_WAIT='0.3')
+        result = self.heavy_wait()
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+
+    def test_the_installed_command_reads_no_modules_from_around_it(self):
+        (self.home / 'sitecustomize.py').write_text('open(%r, "w")\n' % str(self.home / 'ran'))
+        self.env['PYTHONPATH'] = str(self.home)
+        self.assertEqual(self.heavy_wait().returncode, 0)
+        self.assertFalse((self.home / 'ran').exists())
 
     def test_it_is_installed_and_named_in_the_agent_instructions(self):
         root = LOCK.parent.parent
