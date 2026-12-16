@@ -2,14 +2,17 @@
 """scripts/fleet-sign.py (make fleet-sign): the owner's one command that installs and signs the staged scheduler catalog and
 agent-swarm spec. A temporary home, a fake `make`, `delegate-cron` and `agent-swarm` (they log their arguments); no key, no touch."""
 from datetime import datetime
+import hashlib
 import importlib.util
 import io
 import os
 from pathlib import Path
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
+from unittest import mock
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -33,9 +36,10 @@ class Case(unittest.TestCase):
         self.config.write_text('profile: work\ndelegate_cron_enabled: false\n')
         bin_dir = self.home / '.local/bin'
         bin_dir.mkdir(parents=True)
-        for name in ('delegate-cron', 'agent-swarm', 'make'):
+        for name in ('delegate-cron', 'make'):
             (bin_dir / name).write_text(FAKE_TOOL)
             (bin_dir / name).chmod(0o755)
+        self.swarm_tool()
         (bin_dir / 'ssh-keygen').write_text('#!/bin/sh\n[ -n "$FLEET_NOKEYGEN" ] && exit 1\necho "256 SHA256:FAKEFINGERPRINT test-key (ED25519-SK)"\n')
         (bin_dir / 'ssh-keygen').chmod(0o755)
         self.addCleanup(setattr, fs, 'SSH_KEYGEN', fs.SSH_KEYGEN)
@@ -63,6 +67,34 @@ class Case(unittest.TestCase):
         (stage / 'swarm/prompts/a.md').write_text('a\n')
         self.stage = stage
         self.out = []
+        (self.tmp / 'digest.py').write_text(
+            'import importlib.util, sys\nspec = importlib.util.spec_from_file_location("m", sys.argv[1])\nm = importlib.util.module_from_spec(spec)\n'
+            'spec.loader.exec_module(m)\nprint(m.load_spec(sys.argv[2]).digest)\n')
+        (self.root / 'roles/claude/files').mkdir(parents=True)
+        shutil.copy(ROOT / 'roles/claude/files/agent-swarm.py', self.root / 'roles/claude/files/agent-swarm.py')
+
+    def swarm_tool(self, on_sign='', fail_verify=False):
+        """A fake agent-swarm that logs its arguments. Like the real one, `validate` prints `ok machine=m digest=HEX` for the
+        installed spec and `sign --expect-sha256` refuses before signing when the installed spec has another digest; both use
+        the repository's real digest (agent-swarm.py load_spec). on_sign is shell run when `sign` is accepted."""
+        base = self.home / '.config/laptop-setup'
+        real = f'{sys.executable} -I {self.tmp}/digest.py {self.root}/roles/claude/files/agent-swarm.py {base}/swarm'
+        script = (f'#!/bin/sh\necho "agent-swarm $*" >> "$FLEET_LOG"\n[ "agent-swarm $1" = "${{FLEET_FAIL:-none}}" ] && exit 3\n'
+                  f'if [ "$1" = validate ]; then\n  echo "warning: digest=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; '
+                  f'echo "ok machine=m digest=$({real})"\nfi\n'
+                  f'if [ "$1" = sign ]; then\n  while [ $# -gt 0 ]; do [ "$1" = --expect-sha256 ] && expect=$2; shift; done\n'
+                  f'  if [ -n "$expect" ] && [ "$expect" != "$({real})" ]; then exit 3; fi\n'
+                  f'  echo sig > {base}/swarm/swarm.sig\n  {on_sign}\nfi\n'
+                  f'{"[ \"$1\" = verify ] && exit 3" if fail_verify else ""}\nexit 0\n')
+        tool = self.home / '.local/bin/agent-swarm'
+        tool.write_text(script)
+        tool.chmod(0o755)
+
+    def real_digest(self, folder):
+        """The digest the repository's agent-swarm.py computes for an on-disk spec folder, independent of fleet-sign."""
+        module_path = ROOT / 'roles/claude/files/agent-swarm.py'
+        out = subprocess.run([sys.executable, '-I', str(self.tmp / 'digest.py'), str(module_path), str(folder)], capture_output=True, text=True)
+        return out.stdout.strip()
 
     def go(self, *extra, answer='yes', tty=True, now=None, ask=None):
         return fs.main(['--key', str(self.home / '.ssh/id_ed25519_sk.pub'), *extra], tty=tty, ask=ask or (lambda _prompt: answer),
@@ -90,8 +122,11 @@ class FleetSign(Case):
                          ['make apply', 'make apply', 'make apply', 'delegate-cron validate', 'delegate-cron sign',
                           'delegate-cron verify', 'make apply', 'delegate-cron check', 'agent-swarm validate', 'agent-swarm sign',
                           'agent-swarm verify', 'agent-swarm apply'])
-        self.assertIn(f'delegate-cron sign --key {key}', self.calls())
-        self.assertIn(f'agent-swarm sign --key {key}', self.calls())
+        catalog = hashlib.sha256((base / 'delegate-cron/catalog.yml').read_bytes()).hexdigest()
+        self.assertIn(f'delegate-cron sign --key {key} --expect-sha256 {catalog}', self.calls())
+        digest = self.real_digest(self.home / '.config/laptop-setup/swarm')
+        self.assertRegex(digest, '^[0-9a-f]{64}$')
+        self.assertIn(f'agent-swarm sign --key {key} --expect-sha256 {digest}', self.calls())
         self.assertIn('make apply CHUNK=agents_swarm NOKEY=1 NOSUDO=1', self.calls())
         self.assertEqual(self.calls().count('make apply CHUNK=delegate_cron NOKEY=1 NOSUDO=1'), 2, 'again after the signature')
         config = self.config.read_text()
@@ -171,13 +206,114 @@ class FleetSign(Case):
         self.assertIn('removed delegate-cron/catalog.yml.sig', self.text())
         self.assertFalse(sig.exists())
 
+    SPEC = 'machines:\n  m:\n    agents:\n      - prompt: prompts/a.md\n'
+
+    def stage_spec(self, prompt='a\n'):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        self.stage.joinpath('swarm/swarm.yml').write_text(self.SPEC)
+        self.stage.joinpath('swarm/prompts/a.md').write_text(prompt)
+        self.stage.joinpath('swarm/prompts/unused.md').write_text('not named by the spec\n')
+
+    def test_the_swarm_digest_is_shown_and_passed_to_the_signer(self):
+        self.stage_spec()
+        self.assertEqual(self.go(), 0, self.text())
+        installed = self.home / '.config/laptop-setup/swarm'
+        digest = self.real_digest(installed)  # the signer's own computation over the installed tree
+        self.assertRegex(digest, '^[0-9a-f]{64}$')
+        self.assertIn(f'digest   {digest}', self.text())
+        self.assertNotIn('a' * 64, self.text())  # a "digest=" line in some tool's output is never taken
+        key = str(self.home / '.ssh/id_ed25519_sk')
+        self.assertIn(f'agent-swarm sign --key {key} --expect-sha256 {digest}', self.calls())
+        self.assertFalse(any(c.startswith('agent-swarm validate --spec') for c in self.calls()), 'no tool and no temporary folder')
+
+    def test_the_digest_covers_the_prompts_the_spec_names_and_only_those(self):
+        self.stage_spec()
+        staged = fs.read_staged(self.home)
+        base = fs.swarm_digest(self.root, staged['swarm'])
+        self.assertEqual(len(base), 64)
+        self.stage_spec(prompt='changed\n')
+        self.assertNotEqual(fs.swarm_digest(self.root, fs.read_staged(self.home)['swarm']), base, 'a prompt-only change')
+        self.stage_spec()
+        self.stage.joinpath('swarm/prompts/unused.md').write_text('also not named\n')
+        self.assertEqual(fs.swarm_digest(self.root, fs.read_staged(self.home)['swarm']), base, 'a file the spec does not name')
+
+    def test_a_prompt_the_spec_names_but_is_not_staged_refuses_before_the_yes(self):
+        self.stage_spec()
+        self.stage.joinpath('swarm/prompts/a.md').unlink()
+        self.assertEqual(self.go(), 2, self.text())
+        self.assertIn('names prompts that are not staged', self.text())
+        self.assertEqual(self.calls(), [])
+        self.assertNotIn('agent_swarm_enabled: true', self.config.read_text())
+
+    def test_without_the_repository_module_it_refuses_before_the_yes(self):
+        self.stage_spec()
+        (self.root / 'roles/claude/files/agent-swarm.py').write_text('raise ImportError("no yaml")\n')  # e.g. PyYAML missing
+        self.assertEqual(self.go(), 2, self.text())
+        self.assertIn('cannot load', self.text())
+        self.assertIn('.venv/bin/python3', self.text())
+        self.assertEqual(self.calls(), [])
+        self.assertNotIn('agent_swarm_enabled: true', self.config.read_text())
+
+    def test_a_spec_the_module_cannot_read_refuses_before_the_yes(self):
+        self.stage_spec()
+        self.stage.joinpath('swarm/swarm.yml').write_text('machines: [unclosed\n')
+        self.assertEqual(self.go(), 2, self.text())
+        self.assertIn('swarm.yml cannot be read', self.text())
+        self.assertEqual(self.calls(), [])
+
+    def test_a_prompt_name_that_no_encoding_holds_refuses_without_a_traceback(self):
+        self.stage_spec()
+        self.stage.joinpath('swarm/swarm.yml').write_text('machines:\n  m:\n    agents:\n      - prompt: "prompts/\\uD800.md"\n')
+        self.assertEqual(self.go(), 2, self.text())
+        self.assertIn('not staged', self.text())
+        self.assertEqual(self.calls(), [])
+
+    def test_a_prompt_changed_after_the_last_check_is_refused_by_the_signer(self):
+        self.stage_spec()
+        real = fs.verify_installed
+        seen = []
+
+        def changing(home, staged):
+            real(home, staged)
+            seen.append(1)
+            if len(seen) == 4:  # install, then each tool's before and after check: this is the check just before the swarm signer
+                (home / '.config/laptop-setup/swarm/prompts/a.md').write_text('a prompt changed after the check\n')
+        marker = self.tmp / 'signed'
+        self.swarm_tool(on_sign=f'echo x > {marker}')
+        with mock.patch.object(fs, 'verify_installed', changing):
+            self.assertEqual(self.go(), 1, self.text())
+        self.assertIn('FAILED at agent-swarm sign', self.text())
+        self.assertTrue(any(c.startswith('agent-swarm sign ') and ' --expect-sha256 ' in c for c in self.calls()), self.calls())
+        self.assertFalse(marker.exists(), 'the signer itself refused, before signing')
+        self.assertFalse((self.home / '.config/laptop-setup/swarm/swarm.sig').exists())
+
+    def test_a_catalog_changed_after_the_last_check_is_refused_by_the_signer(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        base = self.home / '.config/laptop-setup/delegate-cron'
+        marker = self.tmp / 'catalog-signed'
+        (self.home / '.local/bin/delegate-cron').write_text(
+            '#!/bin/sh\necho "delegate-cron $*" >> "$FLEET_LOG"\n'
+            'if [ "$1" = sign ]; then while [ $# -gt 0 ]; do [ "$1" = --expect-sha256 ] && expect=$2; shift; done\n'
+            f'  [ "$expect" = "$(sha256sum {base}/catalog.yml | cut -d" " -f1)" ] || exit 3\n  echo x > {marker}\nfi\nexit 0\n')
+        real = fs.verify_installed
+        seen = []
+
+        def changing(home, staged):
+            real(home, staged)
+            seen.append(1)
+            if len(seen) == 1:  # the check just before the catalog signer (install does not call it here)
+                (base / 'catalog.yml').write_text('tasks: [changed]\n')
+        with mock.patch.object(fs, 'verify_installed', changing):
+            self.assertEqual(self.go(), 1, self.text())
+        self.assertIn('FAILED at delegate-cron sign', self.text())
+        self.assertFalse(marker.exists(), 'the signer itself refused, before signing')
+
     def test_a_failed_swarm_verify_keeps_the_catalog_signature(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         sig = self.home / '.config/laptop-setup/delegate-cron/catalog.yml.sig'
         (self.home / '.local/bin/delegate-cron').write_text(f'#!/bin/sh\necho "delegate-cron $*" >> "$FLEET_LOG"\n[ "$1" = sign ] && echo sig > {sig}\nexit 0\n')
         swarm_sig = self.home / '.config/laptop-setup/swarm/swarm.sig'
-        (self.home / '.local/bin/agent-swarm').write_text(
-            f'#!/bin/sh\necho "agent-swarm $*" >> "$FLEET_LOG"\n[ "$1" = sign ] && echo sig > {swarm_sig}\n[ "$1" = verify ] && exit 3\nexit 0\n')
+        self.swarm_tool(fail_verify=True)
         self.assertEqual(self.go(), 1)
         self.assertTrue(sig.exists(), 'the verified catalog signature stays')
         self.assertFalse(swarm_sig.exists())
@@ -220,19 +356,15 @@ class FleetSign(Case):
     def test_a_link_appearing_during_a_signature_removes_that_signature(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         folder = self.home / '.config/laptop-setup/swarm'
-        (self.home / '.local/bin/agent-swarm').write_text(
-            f'#!/bin/sh\necho "agent-swarm $*" >> "$FLEET_LOG"\nif [ "$1" = sign ]; then echo sig > {folder}/swarm.sig; '
-            f'ln -s /etc {folder}/prompts/l; fi\nexit 0\n')
+        self.swarm_tool(on_sign=f'ln -s /etc {folder}/prompts/l')
         self.assertEqual(self.go(), 1)
         self.assertFalse((folder / 'swarm.sig').exists())
 
     def test_both_trees_changed_during_a_signature_lose_their_signatures(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         base = self.home / '.config/laptop-setup'
-        (self.home / '.local/bin/agent-swarm').write_text(
-            f'#!/bin/sh\necho "agent-swarm $*" >> "$FLEET_LOG"\nif [ "$1" = sign ]; then echo sig > {base}/swarm/swarm.sig; '
-            f'echo sig > {base}/delegate-cron/catalog.yml.sig; echo x > {base}/swarm/prompts/n.md; '
-            f'echo x > {base}/delegate-cron/prompts/n.md; fi\nexit 0\n')
+        self.swarm_tool(on_sign=f'echo sig > {base}/delegate-cron/catalog.yml.sig; echo x > {base}/swarm/prompts/n.md; '
+                                f'echo x > {base}/delegate-cron/prompts/n.md')
         self.assertEqual(self.go(), 1)
         self.assertFalse((base / 'swarm/swarm.sig').exists())
         self.assertFalse((base / 'delegate-cron/catalog.yml.sig').exists())
@@ -296,7 +428,7 @@ class FleetSign(Case):
 
     def test_terminal_escapes_in_a_staged_file_are_not_printed_raw(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
-        self.stage.joinpath('swarm/swarm.yml').write_bytes(b'agents: []\n\x1b[2J\r')
+        self.stage.joinpath('swarm/prompts/a.md').write_bytes(b'prompt\n\x1b[2J\r')
         self.go()
         self.assertNotIn('\x1b', self.text())
         self.assertIn('\\x1b[2J', self.text())

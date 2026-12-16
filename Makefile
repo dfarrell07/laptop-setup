@@ -949,7 +949,7 @@ agent-notes-init: guard-not-root
 # with a cron time 40 minutes ahead in this machine's own catalog.
 fleet-sign: guard-not-root
 	@[ "$(origin KEY)" = "command line" ] && [ -n "$$KEY" ] || { echo "usage: make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub" >&2; exit 2; }
-	@python3 -I scripts/fleet-sign.py --key "$$KEY"
+	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/fleet-sign.py --key "$$KEY"
 
 vault-status:
 	@scripts/vault-shared.sh status
