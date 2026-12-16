@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Run a command while holding a per-user, machine-wide lock: machine-lock.py NAME -- CMD...
+"""Start a heavy job when the machine has room: machine-lock.py [--shared] NAME -- CMD...
 
-Several agent sessions run `make gate` in their own worktrees; one at a time with all cores finishes sooner than
-several thrashing. The lock is an exclusive flock on ~/.cache/laptop-setup/locks/NAME.lock (XDG_CACHE_HOME honoured),
-held by this process while CMD runs as its child (the lock fd is not inherited, so a daemon the command leaves running
-never holds it), and a killed holder frees it. Where the file system has no flock (some NFS mounts) the command runs
-unlocked with a warning. The holder's pid, directory and start time are written into the file for the waiters' message.
+CMD holds a per-user, machine-wide lock called NAME while it runs; with --shared it takes no lock. Several agent
+sessions run `make gate` in their own worktrees; one at a time with all cores finishes sooner than several thrashing.
+The lock is an exclusive flock on ~/.cache/laptop-setup/locks/NAME.lock (XDG_CACHE_HOME honoured), held by this process
+while CMD runs as its child (the lock fd is not inherited, so a daemon the command leaves running never holds it), and a
+killed holder frees it. Where the file system has no flock (some NFS mounts) the command runs unlocked with a warning.
+The holder's pid, directory and start time are written into the file for the waiters' message.
+
+Before CMD starts, memory is checked: it waits while less than 8 GB (or a quarter of a smaller machine) is available or
+/proc/pressure/memory "some avg10" is over 20%, and after 30 minutes gives up (exit 75) with nothing started. Without
+those files (macOS) there is no check. MACHINE_GUARD_WAIT and MACHINE_GUARD_POLL set the seconds. A job started by a
+job that came through here (LAPTOP_SETUP_HEAVY_JOB, or the lock held by a parent) neither queues nor waits again.
 """
 import errno
 import fcntl
@@ -16,6 +22,11 @@ import stat
 import subprocess
 import sys
 import time
+
+NESTED = 'LAPTOP_SETUP_HEAVY_JOB'
+MIN_AVAILABLE_KB = 8 << 20
+MAX_PRESSURE = 20.0  # percent of the last 10 s in which some task stalled on memory
+REPEAT = 300  # seconds between the messages of one wait
 
 
 def fail(message):
@@ -46,6 +57,18 @@ def open_lock(name):
     return fd, path
 
 
+def ours(fd):
+    """True when the lock's holder is a parent of this process: waiting for it would never end."""
+    try:
+        holder = int(os.pread(fd, 4096, 0).decode().split('\t')[0])
+        pid = os.getppid()
+        while pid > 1 and pid != holder:
+            pid = int(subprocess.run(['ps', '-o', 'ppid=', '-p', str(pid)], capture_output=True, text=True).stdout)
+        return pid == holder > 1
+    except (ValueError, OSError):
+        return False
+
+
 def holder_line(name, fd):
     try:
         pid, where, started = os.pread(fd, 4096, 0).decode().split('\t')[:3]
@@ -53,6 +76,70 @@ def holder_line(name, fd):
             name, name, where, pid, time.strftime('%H:%M', time.localtime(int(started))))
     except (ValueError, OSError):
         return '%s: waiting for another %s on this machine' % (name, name)
+
+
+def figures(variable, path, pattern):
+    try:
+        with open(os.environ.get(variable) or path) as handle:
+            return dict(re.findall(pattern, handle.read(), re.M))
+    except OSError:
+        return {}
+
+
+def shortage():
+    """Why a heavy job should not start now, or None."""
+    memory = figures('MACHINE_GUARD_MEMINFO', '/proc/meminfo', r'^(MemTotal|MemAvailable):\s+(\d+)')
+    if len(memory) == 2:
+        need = min(MIN_AVAILABLE_KB, int(memory['MemTotal']) // 4)
+        have = int(memory['MemAvailable'])
+        if have < need:
+            return '%.1f GB of memory available, under the %.1f GB a heavy job needs' % (have / 2**20, need / 2**20)
+    stalled = figures('MACHINE_GUARD_PSI', '/proc/pressure/memory', r'^(some) avg10=([0-9.]+)').get('some')
+    if stalled and float(stalled) > MAX_PRESSURE:
+        return 'memory pressure %.0f%% (the limit is %.0f%%)' % (float(stalled), MAX_PRESSURE)
+    return None
+
+
+def seconds(variable, default):
+    try:
+        return max(0.0, float(os.environ.get(variable) or default))
+    except ValueError:
+        return float(default)
+
+
+def admit(name):
+    """Wait while memory is short: True once it is not, False after the bound."""
+    why = shortage()
+    if not why:
+        return True
+    limit, poll = seconds('MACHINE_GUARD_WAIT', 1800), seconds('MACHINE_GUARD_POLL', 5) or 5.0
+    deadline = time.monotonic() + limit
+    said = None
+    while why:
+        now = time.monotonic()
+        if now >= deadline:
+            print('%s: gave up after %d min: %s; nothing was started, run it again when memory is free'
+                  % (name, limit // 60, why), file=sys.stderr, flush=True)
+            return False
+        if said is None or now - said >= REPEAT:
+            print('%s: not started yet: %s; waiting up to %d min' % (name, why, (deadline - now + 59) // 60),
+                  file=sys.stderr, flush=True)
+            said = now
+        time.sleep(min(poll, deadline - now))
+        why = shortage()
+    print('%s: memory is free again, starting' % name, file=sys.stderr, flush=True)
+    return True
+
+
+def start(name, cmd):
+    """Run CMD once there is room, telling its own heavy jobs not to ask again."""
+    try:
+        if not admit(name):
+            return 75
+    except KeyboardInterrupt:
+        return 130
+    os.environ[NESTED] = name
+    return run(cmd)
 
 
 def run(cmd):
@@ -79,9 +166,15 @@ def run(cmd):
 
 
 def main(argv):
-    if len(argv) < 4 or argv[2] != '--' or not re.fullmatch(r'[A-Za-z0-9_-]+', argv[1]):
-        fail('usage: machine-lock.py NAME -- CMD...')
-    name, cmd = argv[1], argv[3:]
+    shared = argv[1:2] == ['--shared']
+    args = argv[2 if shared else 1:]
+    if len(args) < 3 or args[1] != '--' or not re.fullmatch(r'[A-Za-z0-9_-]+', args[0]):
+        fail('usage: machine-lock.py [--shared] NAME -- CMD...')
+    name, cmd = args[0], args[2:]
+    if os.environ.get(NESTED):
+        return run(cmd)
+    if shared:
+        return start(name, cmd)
     fd, path = open_lock(name)
     if not stat.S_ISREG(os.fstat(fd).st_mode):
         fail('%s is not a regular file' % path)
@@ -90,9 +183,11 @@ def main(argv):
     except OSError as err:
         if err.errno in (errno.ENOLCK, errno.ENOTSUP, errno.EOPNOTSUPP):
             print('machine-lock: no file locks on %s, running unlocked' % path, file=sys.stderr, flush=True)
-            return run(cmd)
+            return start(name, cmd)
         if err.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
             raise
+        if ours(fd):
+            return run(cmd)
         print(holder_line(name, fd), file=sys.stderr, flush=True)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
@@ -100,7 +195,7 @@ def main(argv):
             return 130
     os.ftruncate(fd, 0)
     os.pwrite(fd, ('%d\t%s\t%d\n' % (os.getpid(), os.getcwd(), time.time())).encode(), 0)
-    return run(cmd)
+    return start(name, cmd)
 
 
 if __name__ == '__main__':
