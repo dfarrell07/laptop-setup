@@ -146,6 +146,97 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(got[-2:], ['a b', "c'd"])
 
 
+class RecoverTests(unittest.TestCase):
+    """--run: the agent-start session is found by its record, agent-start resume does the stop and start, and the
+    two outcomes are reported apart."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name).resolve()
+        self.cwd = self.home / 'src/proj'
+        self.cwd.mkdir(parents=True)
+        self.state = self.home / 'state'
+
+    def session(self, name='claude-personal-proj-t1', pair='claude/personal', start=None, title=None):
+        d = self.state / name
+        d.mkdir(parents=True)
+        lines = [f'pair={pair}', f'start={start or self.cwd}'] + ([f'title={title}'] if title else [])
+        (d / 'meta').write_text('\n'.join(lines) + '\n')
+
+    def record(self, **kw):
+        return rec(A, cwd=str(self.cwd), **dict({'name': 'claude-personal-proj-t1'}, **kw))
+
+    def test_the_session_is_found_by_name_or_title_and_must_match_account_and_folder(self):
+        self.session()
+        self.assertEqual(mod.agent_start_session(self.record(), str(self.state)), 'claude-personal-proj-t1')
+        self.session('claude-personal-proj-t2', title='Fix CI')
+        self.assertEqual(mod.agent_start_session(self.record(name='Fix CI'), str(self.state)), 'claude-personal-proj-t2')
+        for bad in (self.record(account='.claude-per2'), self.record(name='Other'), rec(A, cwd=str(self.home))):
+            with self.assertRaises(mod.Refused, msg=str(bad)):
+                mod.agent_start_session(bad, str(self.state))
+        with self.assertRaises(mod.Refused):  # no state at all: nothing agent-start started
+            mod.agent_start_session(self.record(), str(self.home / 'none'))
+
+    def test_two_sessions_for_one_record_are_ambiguous(self):
+        self.session()
+        self.session('claude-personal-proj-t9', title='claude-personal-proj-t1')
+        with self.assertRaises(mod.Refused) as caught:
+            mod.agent_start_session(self.record(), str(self.state))
+        self.assertIn('unambiguously', str(caught.exception))
+
+    def fakes(self, resume_exit=0, new_pid=None):
+        calls = self.home / 'resume-calls'
+        starter = self.home / 'agent-start'
+        starter.write_text(f'#!/bin/sh\necho "$*" >> {calls}\necho "boom" >&2\nexit {resume_exit}\n')
+        starter.chmod(0o755)
+        (self.home / '.claude/sessions').mkdir(parents=True, exist_ok=True)
+        pid = new_pid or 1
+        claude = self.home / 'claude'
+        claude.write_text('#!/bin/sh\ncat <<EOF\n[{"pid": %d, "cwd": "%s", "kind": "interactive", "startedAt": 1000000, '
+                          '"sessionId": "%s", "name": "claude-personal-proj-t1", "status": "idle"}]\nEOF\n' % (pid, self.cwd, A))
+        claude.chmod(0o755)
+        if new_pid:
+            (self.home / f'.claude/sessions/{new_pid}.json').write_text(json.dumps({'sessionId': A, 'bridgeSessionId': 'session_y'}))
+        return starter, claude, calls
+
+    def test_a_resumed_conversation_and_remote_control_are_reported_separately(self):
+        self.session()
+        starter, claude, calls = self.fakes(new_pid=99)
+        out = mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude), [str(self.home / '.claude')],
+                          wait=3, home=str(self.home))
+        self.assertEqual(calls.read_text(), f'resume claude-personal-proj-t1 --session-id {A}\n')
+        self.assertEqual(out, {'session': 'claude-personal-proj-t1', 'id': A, 'conversation_resumed': True,
+                               'remote_control_attached': True, 'pid': 99})
+        (self.home / '.claude/sessions/99.json').unlink()
+        out = mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude), [str(self.home / '.claude')],
+                          wait=3, home=str(self.home))
+        self.assertEqual((out['conversation_resumed'], out['remote_control_attached']), (True, False))
+
+    def test_the_same_pid_after_the_wait_is_not_a_success(self):
+        self.session()
+        starter, claude, _ = self.fakes(new_pid=None)  # the fake claude keeps listing pid 1
+        out = mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude), [str(self.home / '.claude')],
+                          wait=1, home=str(self.home))
+        self.assertEqual((out['conversation_resumed'], out['remote_control_attached']), (False, False))
+        self.assertNotIn('pid', out)
+
+    def test_a_refusal_by_agent_start_is_carried_and_nothing_is_reported_resumed(self):
+        self.session()
+        starter, claude, _ = self.fakes(resume_exit=1)
+        with self.assertRaises(mod.Refused) as caught:
+            mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude), [str(self.home / '.claude')],
+                        wait=1, home=str(self.home))
+        self.assertIn('agent-start resume refused: boom', str(caught.exception))
+
+    def test_a_session_agent_start_did_not_start_never_reaches_agent_start(self):
+        starter, claude, calls = self.fakes()
+        with self.assertRaises(mod.Refused):
+            mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude), [str(self.home / '.claude')],
+                        wait=1, home=str(self.home))
+        self.assertFalse(calls.exists())
+
+
 class CliTests(unittest.TestCase):
     def test_resolve_through_a_fake_claude(self):
         with tempfile.TemporaryDirectory() as name:
