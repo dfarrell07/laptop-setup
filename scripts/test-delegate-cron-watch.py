@@ -118,6 +118,16 @@ class Watch(unittest.TestCase):
         self.assertIn('untrusted: catalog is not trusted: catalog.yml: No such file or directory', done.stdout)
         self.assertEqual((len(self.alerts()), self.todo_calls()), (1, []))  # the delegate-cron-sign owner step covers it
 
+    def test_catalog_that_appears_but_is_still_untrusted_then_gets_the_bump_step(self):
+        self.set_status(status(trust='catalog.yml: No such file or directory'))
+        self.run_watch(NOW)
+        self.assertEqual(self.todo_calls(), [])
+        self.set_status(status(trust='catalog.yml.sig: sign it'))
+        self.run_watch(NOW + 600)
+        calls = self.todo_calls()
+        self.assertEqual(len(calls), 1)
+        self.assertIn('--bump', calls[0][calls[0].index('--command') + 1])
+
     def test_untrusted_for_another_missing_file_keeps_the_bump_step(self):
         for trust in ('/home/u/.config/allowed_signers: No such file or directory', '01-a.txt: No such file or directory'):
             self.calls.unlink(missing_ok=True)

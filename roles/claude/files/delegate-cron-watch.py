@@ -403,12 +403,12 @@ def sync_todos(found, todos, persist=None):
         if finding in todos:
             todos[finding] = 0  # open again after a failed removal
             continue
-        if calls >= MAX_TODO_CALLS or time.monotonic() > deadline or STOPPING:
-            break
-        calls += 1
         step = owner_step(kind, text)
         if step is None:
             continue
+        if calls >= MAX_TODO_CALLS or time.monotonic() > deadline or STOPPING:
+            break
+        calls += 1
         needs, what, command, why = step
         if todo('add', todo_id(finding), '--needs', needs, '--what', what + ' (' + text + ')', '--command', command,
                 '--why', why, '--by', 'delegate-cron-watch') == 0:
