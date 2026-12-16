@@ -20,6 +20,20 @@ while IFS= read -r update; do
   [ -n "$update" ] && updates+=("$update")
 done
 
+# A developer agent (docs/agent-issue.md; session name ...-fix-<claim>) pushes only its claim's branch, as the global hook
+# has it: core.hooksPath replaces that hook here. A guardrail: the same account can get around it
+_claim_re='-fix-([0-9a-f]{10})$'
+if [[ ${AGENT_START_SESSION:-} =~ $_claim_re ]]; then
+  _claim=${BASH_REMATCH[1]}
+  for update in ${updates[@]+"${updates[@]}"}; do
+    read -r _ _ remote_ref _ <<< "$update"
+    case "$remote_ref" in
+      "refs/heads/fix/issue-$_claim" | "refs/heads/fix/issue-$_claim"-*) ;;
+      *) echo "pre-push: a developer agent pushes only fix/issue-$_claim, not $remote_ref" >&2; exit 1 ;;
+    esac
+  done
+fi
+
 # SECURITY: Verify hooks are enabled and not bypassed via core.hooksPath override
 # Attack: git config --local core.hooksPath /dev/null (or any other path) disables this entire hook
 # Detection: Compare current config against expected value; fatal error if overridden

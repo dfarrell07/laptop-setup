@@ -240,20 +240,38 @@ talk() {
 	exec "$AGENT_START" attach "$s"
 }
 
+# agent-start's own word that session $1 does not exist, in its output $2: any other failure says nothing about it
+gone() { case $2 in *"no session '$1'"*) return 0 ;; esac; return 1; }
+
+# A claim left launching: agentd died between starting its developer and recording it. Record a developer that exists;
+# count the attempt only where agent-start says there is none; anything else is looked at again next run
+reconcile() {
+	local claims id name out
+	claims=$(issue stale) || return 0
+	while IFS=$'\t' read -r id name <&3; do
+		[ -n "$id" ] || continue
+		if out=$("$AGENT_START" status "$name" </dev/null 2>&1); then
+			issue started "$id" "$name" "$(printf '%s\n' "$out" | sed -n 's/^dir=//p' | head -n 1)"
+		elif gone "$name" "$out"; then
+			issue failed "$id"
+		fi
+	done 3<<< "$claims"
+}
+
 # Upkeep's step: start the developer of each queued claim, then list the pull requests that are ready. Never fails the run
 dispatch() {
 	local claims id dir prompt out err rc session name
 	[ -x "$ISSUE" ] || return 0
-	claims=$(issue take) || return 0
 	mkdir -p "$STATE/prompts" && chmod 700 "$STATE" "$STATE/prompts" || return 0
-	while IFS=$'\t' read -r id dir <&3; do
+	reconcile
+	claims=$(issue take) || return 0
+	while IFS=$'\t' read -r id dir name <&3; do
 		[ -n "$id" ] || continue
 		dir=$(abspath "$dir") && inside_roots "$dir" ||
 			{ echo "agentd: claim $id: its repository folder is missing or outside agentd_roots" >&2; issue failed "$id"; continue; }
-		prompt=$(mktemp "$STATE/prompts/issue.XXXXXX") && err=$(mktemp "$STATE/prompts/stderr.XXXXXX") || return 0
+		prompt=$(mktemp "$STATE/prompts/issue.XXXXXX") && err=$(mktemp "$STATE/prompts/stderr.XXXXXX") ||
+			{ issue requeue "$id"; continue; }
 		rc=1
-		# the name agent-start gives it, to end what a failed start may have left
-		name=$(printf 'claude-personal-%s-fix-%s' "$(basename "$dir")" "$id" | tr -c 'A-Za-z0-9_-' '_')
 		if issue prompt "$id" > "$prompt"; then
 			out=$(AGENT_START_CALLER=agentd "$AGENT_START" run --pair claude/personal --group auto --dir "$dir" \
 				--name "fix-$id" --title "Fix issues $id" --prompt-file "$prompt" --mode auto \
@@ -269,7 +287,10 @@ dispatch() {
 			else # closed or queued again meanwhile: nothing tracks this session
 				"$AGENT_START" stop "${session:-$name}" </dev/null >/dev/null 2>&1
 			fi ;;
-		3) account_refused claude/personal "$(tail -n 1 "$err")"; issue requeue "$id" ;;
+		3)
+			account_refused claude/personal "$(tail -n 1 "$err")"
+			"$AGENT_START" stop "$name" </dev/null >/dev/null 2>&1 # it may have left its state folder
+			issue requeue "$id" ;;
 		5) echo "agentd: claim $id: agent-start was busy: tried again next run" >&2; issue requeue "$id" ;;
 		*)
 			cat -- "$err" >&2
@@ -283,8 +304,8 @@ dispatch() {
 	claims=$(issue releasable) || return 0
 	while IFS=$'\t' read -r id dir <&3; do # dir: the session name here
 		[ -n "$id" ] || continue
-		if "$AGENT_START" stop --if-detached "$dir" </dev/null >/dev/null 2>&1 ||
-			! "$AGENT_START" status "$dir" </dev/null >/dev/null 2>&1; then # ended, or gone already
+		if out=$("$AGENT_START" stop --if-detached "$dir" </dev/null 2>&1) || gone "$dir" "$out"; then # ended, or gone already
+			printf '%s\n' "$out" | grep '^kept' >&2 # a worktree with work in it stays: say where
 			issue released "$id"
 		fi
 	done 3<<< "$claims"
