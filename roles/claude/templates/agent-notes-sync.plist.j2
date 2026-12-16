@@ -12,7 +12,8 @@
   <array>
     <string>/bin/sh</string>
     <string>-c</string>
-    <string>python3 -I "$HOME/.local/bin/agent-notes" sync; rc=$?; case $rc in 4|5) exit 0;; esac; exit $rc</string>
+    <string>python3 -I "$0" sync; rc=$?; case $rc in 4|5) exit 0;; esac; exit $rc</string>
+    <string>{{ ansible_facts['user_dir'] | e }}/.local/bin/agent-notes</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
