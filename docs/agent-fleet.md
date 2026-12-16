@@ -22,7 +22,11 @@ each tool's own doc has the detail.
    store), never in this public repository; the repository carries the tools and the example.
 3. **agentd is the only reconciler.** It reads `agent-swarm status --json` and the applied snapshot, and starts only what is
    listed and missing. A missing or unverified snapshot means it starts nothing and says so; it does not fall back to a file
-   the owner has not signed.
+   the owner has not signed. The reconciler is `agent-swarm ensure`, called from `agentd upkeep` and `agentd fleet`; it acts only
+   on entries marked `keepalive: true` (spec version stays 1), never stops a session, and is off until
+   `agent_swarm_ensure_enabled` is set; its first run is `--plan` only.
+7. **Standing agents never run bypass.** The swarm accepts mode `auto` only. Letting a standing agent skip permission checks would
+   loosen agent limits, which is the owner's decision, not a spec option.
 4. **Restart, not compaction.** A long-lived agent restarts clean from its handoff (local file authoritative, mirrored to the notes
    store); agentd is the executor, using the restart marker contract.
 5. **One signing command per machine.** Catalog and swarm spec are two files with two signatures; the owner signs both in one
