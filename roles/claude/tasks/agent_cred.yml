@@ -33,7 +33,7 @@
 - name: Install bws
   when:
     - not ansible_check_mode
-    - agent_cred_bws_version not in (_agent_cred_bws_installed.stdout | default(''))
+    - not (_agent_cred_bws_installed.stdout | default('') | trim | regex_search('(^| )' ~ (agent_cred_bws_version | regex_escape) ~ '$'))
   block:
     - name: Make a scratch directory for the download
       ansible.builtin.tempfile:

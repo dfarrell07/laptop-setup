@@ -2535,6 +2535,30 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
 fi
 unset _auto_apply
 
+# agent-cred (roles/claude/tasks/agent_cred.yml, docs/agent-vault.md): the tool and the pinned bws are installed, and the
+# read token is stored and works. SKIP until the owner has run `make agent-cred-setup` (exit 4) or while the keyring is
+# locked (exit 3); neither is a fault of the install. It prints no secret. User scope only.
+if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
+  if [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
+    record "agent-cred" "SKIP" "user scope is unreachable under sudo; re-run: make smoke-test-user"
+  elif [[ ! -x "$HOME/.local/bin/agent-cred" ]]; then
+    record "agent-cred" "SKIP" "not deployed here (chunk agents)"
+  elif [[ ! -x "$HOME/.local/bin/bws" ]]; then
+    record "agent-cred" "FAIL" "bws is missing: make apply CHUNK=agents NOKEY=1 NOSUDO=1"
+  else
+    _ac_to=$(command -v timeout || command -v gtimeout || true)
+    _ac_rc=0
+    ${_ac_to:+$_ac_to 60} "$HOME/.local/bin/agent-cred" check &>/dev/null </dev/null || _ac_rc=$?
+    case "$_ac_rc" in
+      0) record "agent-cred" "PASS" ;;
+      3) record "agent-cred" "SKIP" "keyring locked" ;;
+      4) record "agent-cred" "SKIP" "no read token yet: the owner runs make agent-cred-setup" ;;
+      *) record "agent-cred" "FAIL" "agent-cred check exited $_ac_rc" ;;
+    esac
+    unset _ac_to _ac_rc
+  fi
+fi
+
 # Browser control by agents (roles/claude/tasks/browser.yml, docs/chrome.md). User scope only, like agent-config-sync:
 # not in containers or under sudo.
 #   browser-cli                 the managed playwright-cli wrapper opens about:blank headless in a session of its own
