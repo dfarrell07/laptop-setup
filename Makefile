@@ -669,6 +669,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-codex-trailer-strip.py' \
 	'.venv/bin/python3 -I scripts/test-bootstrap-hooks.py' \
 	'.venv/bin/python3 -I scripts/test-aerospace-terminal.py' \
+	'.venv/bin/python3 -I scripts/test-aerospace-ffm-guard.py' \
 	'.venv/bin/python3 -I scripts/test-macos-wallpaper.py' \
 	'.venv/bin/python3 -I scripts/test-audit-policy.py' \
 	'.venv/bin/python3 -I scripts/test-brew-update.py' \

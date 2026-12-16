@@ -28,6 +28,8 @@ class AeroSpaceTests(unittest.TestCase):
         for task in tasks:
             if 'ansible.builtin.template' in task:
                 task['ansible.builtin.template']['src'] = str(ROOT / 'roles/desktop/templates/aerospace.toml.j2')
+            if 'ansible.builtin.copy' in task:
+                task['ansible.builtin.copy']['src'] = str(ROOT / 'roles/desktop/files' / task['ansible.builtin.copy']['src'])
         for terminal, app in [('ghostty', 'Ghostty'), ('terminal', 'Terminal')]:
             with self.subTest(terminal=terminal), tempfile.TemporaryDirectory() as directory:
                 home = Path(directory)

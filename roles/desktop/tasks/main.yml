@@ -536,6 +536,25 @@
         state: directory
         mode: "0755"
 
+    # Called by on-focus-changed in the config below; files/aerospace-ffm-guard.py
+    - name: Ensure ~/.local/bin for the AeroSpace focus guard (macOS)
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.local/bin"
+        state: directory
+        mode: "0755"
+      when:
+        - desktop_macos_focus_follows_mouse | bool
+        - desktop_macos_ffm_fullscreen_guard | bool
+
+    - name: Deploy the AeroSpace native-fullscreen focus guard (macOS)
+      ansible.builtin.copy:
+        src: aerospace-ffm-guard.py
+        dest: "{{ ansible_facts['user_dir'] }}/.local/bin/aerospace-ffm-guard"
+        mode: "0755"
+      when:
+        - desktop_macos_focus_follows_mouse | bool
+        - desktop_macos_ffm_fullscreen_guard | bool
+
     - name: Deploy AeroSpace config (macOS)
       ansible.builtin.template:
         src: aerospace.toml.j2
