@@ -248,7 +248,11 @@ class AgentConfigSyncTests(unittest.TestCase):
     def test_baseline_todo_here_rule_reaches_the_source_and_every_shipped_copy(self):
         rules = ('`todo-here add ID --needs N', '`todo-here done ID`', 'not an approval',
                  'No secret in any field', 'never install it or create its spool', 'If it is missing or exits 2',
-                 'Subagents and delegate runs report the step in their result instead')
+                 'Subagents and delegate runs report the step in their result instead',
+                 "Keep the user's to-do lists current: `todo-here` and the `make owner-todo` list",
+                 'take it off with `todo-here done ID` after checking the effect',
+                 'An item another session owns (its `--by`) comes off only once you have verified it',
+                 'Leave both lists accurate before your session ends')
         source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
         copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
             run_sync=False).items()}}
