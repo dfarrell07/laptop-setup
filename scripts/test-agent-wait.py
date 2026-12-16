@@ -86,6 +86,25 @@ class AgentWaitTests(unittest.TestCase):
         self.assertEqual(out.returncode, 3, out.stdout)
         self.assertLess(time.monotonic() - began, 4)
 
+    def test_pr_with_only_junk_entries_or_no_merge_state_is_not_done(self):
+        code, last = self.wait_pr('{"state":"OPEN","mergeable":"MERGEABLE","statusCheckRollup":[null]}', 0,
+                                  '--timeout', '1s')
+        self.assertIn(code, (3, 4), last)
+        code, last = self.wait_pr('{"state":"OPEN","statusCheckRollup":['
+                                  '{"name":"a","status":"COMPLETED","conclusion":"SUCCESS"}]}')
+        self.assertEqual(code, 3, last)
+
+    def test_pr_deadline_cutting_a_slow_gh_short_is_a_timeout_not_a_dead_gh(self):
+        bin_dir = self.dir / 'bin'
+        bin_dir.mkdir(exist_ok=True)
+        gh = bin_dir / 'gh'
+        gh.write_text('#!/bin/sh\nsleep 3\nexit 1\n')
+        gh.chmod(0o755)
+        env = {**os.environ, 'PATH': f'{bin_dir}:{os.environ["PATH"]}'}
+        out = subprocess.run([sys.executable, '-I', str(SCRIPT), '--timeout', '2s', '--every', '1s', 'pr', '7'],
+                             capture_output=True, text=True, timeout=30, env=env)
+        self.assertEqual(out.returncode, 3, out.stdout)
+
     def test_pr_stops_at_the_first_failed_check_while_others_run(self):
         code, last = self.wait_pr('{"state":"OPEN","mergeable":"MERGEABLE","statusCheckRollup":['
                                   '{"__typename":"CheckRun","name":"lint","status":"COMPLETED","conclusion":"FAILURE"},'

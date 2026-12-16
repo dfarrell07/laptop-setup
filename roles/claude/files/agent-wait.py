@@ -126,6 +126,8 @@ def pr_status(number, repo, waited, state, budget=GH_TRY_SECONDS):
             raise ValueError((out.stderr.strip().splitlines() or ['gh failed'])[0])
         data = json.loads(out.stdout)
     except (OSError, subprocess.SubprocessError, ValueError) as e:
+        if isinstance(e, subprocess.TimeoutExpired) and budget < GH_TRY_SECONDS:
+            return False, None  # the watch's own deadline cut the call short: that is a timeout, not a gh failure
         state['failures'] = state.get('failures', 0) + 1
         if state['failures'] >= GH_FAILURES:
             return False, ' '.join(f'gh failed {GH_FAILURES} times in a row: {e}'.split())
@@ -137,11 +139,9 @@ def pr_status(number, repo, waited, state, budget=GH_TRY_SECONDS):
         return False, f'PR {number} is closed'
     if data.get('mergeable') == 'CONFLICTING':
         return False, f'PR {number} conflicts with its base, so CI will not run: rebase it'
-    checks = data.get('statusCheckRollup') or []
+    checks = [c for c in data.get('statusCheckRollup') or [] if isinstance(c, dict)]
     pending = 0
     for c in checks:
-        if not isinstance(c, dict):
-            continue
         name = c.get('name') or c.get('context') or 'a check'
         if c.get('__typename') == 'StatusContext' or ('context' in c and 'status' not in c):
             result = {'SUCCESS': 'ok', 'FAILURE': 'bad', 'ERROR': 'bad'}.get(c.get('state'), 'pending')
@@ -157,7 +157,7 @@ def pr_status(number, repo, waited, state, budget=GH_TRY_SECONDS):
         if waited >= NO_CHECKS_GRACE:
             return False, f'PR {number} has no check after {int(waited)}s (draft, or no workflow runs for this change)'
         return False, None
-    return pending == 0 and data.get('mergeable') != 'UNKNOWN', None
+    return pending == 0 and data.get('mergeable') not in (None, '', 'UNKNOWN'), None
 
 
 def run_test(command, limit):
@@ -271,6 +271,8 @@ def main(argv):
 
         def check():
             waited = time.monotonic() - start
+            if waited >= timeout:
+                return False, None  # out of time: no new gh call, the loop reports the timeout
             return pr_status(args[0], repo, waited, gh_state, timeout - waited)
     else:
         return usage(f'unknown condition {kind}')
