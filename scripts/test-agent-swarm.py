@@ -2393,8 +2393,10 @@ class Ensure(Snapshot):
         self.assertIn('not a regular file', err)
         self.assertEqual(self.calls(), [])
         mutant = self.mutant(("        if not stat.S_ISREG(os.fstat(lock_fd).st_mode):\n", "        if False:\n"))
-        code, _, _ = self.cli('ensure', module=mutant)
-        self.assertEqual(code, 0)
+        code, _, err = self.cli('ensure', module=mutant)
+        self.assertNotIn('not a regular file', err)
+        if sys.platform != 'darwin':  # macOS flock() refuses a FIFO by itself, so the mutant still fails there
+            self.assertEqual(code, 0)
 
     def test_an_unreadable_floor_with_no_pointer_is_unverified_with_a_status_file(self):
         shutil.rmtree(self.state / 'applied')
