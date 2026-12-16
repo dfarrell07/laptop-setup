@@ -595,12 +595,24 @@ lint: .venv shellcheck markdownlint check-vars-sync
 check-vars-sync: .venv
 	$(VERIFY_AND_RUN) .venv/bin/python3 -I scripts/check-vars-sync.py
 
+# A .venv built on a Python newer than 3.14 (or whose interpreter no longer runs) is rebuilt by the recipe below, but make
+# runs that recipe only when the lock is newer than .venv: a venv made by Homebrew's python3 (3.15) after the last lock change
+# would stay, and ansible-core fails on it (AttributeError: module 'dataclasses' has no attribute '_is_type'). Phony then.
+override VENV_TOO_NEW := $(shell [ -e .venv ] && ! .venv/bin/python -I -c 'import sys; sys.exit(sys.version_info[:2] > (3, 14))' \
+	>/dev/null 2>&1 && echo yes)
+ifeq ($(VENV_TOO_NEW),yes)
+.PHONY: .venv
+endif
+
 .venv: requirements-test.lock
 	@# Prefer python3.14: Homebrew python3 is 3.15, the lock has no cp315 wheels, ansible-core supports up to 3.14.
 	@# A venv already built on a newer Python is rebuilt; ensurepip is checked because Debian splits it out.
-	@if [ -x .venv/bin/python ] && ! .venv/bin/python -I -c 'import sys; sys.exit(sys.version_info[:2] > (3, 14))'; then \
-		echo "Rebuilding .venv: it was built on a Python newer than 3.14"; rm -rf .venv; fi
+	@if [ -e .venv ] && ! .venv/bin/python -I -c 'import sys; sys.exit(sys.version_info[:2] > (3, 14))' >/dev/null 2>&1; then \
+		echo "Rebuilding .venv: its Python is newer than 3.14 or no longer runs"; rm -rf .venv; fi
 	@test -x .venv/bin/python || { py=python3; python3.14 -I -c 'import ensurepip' >/dev/null 2>&1 && py=python3.14; \
+		$$py -I -c 'import sys; sys.exit(sys.version_info[:2] > (3, 14))' || { \
+		echo "ERROR: .venv needs Python 3.14 or older (ansible-core and the lock stop at 3.14), but $$py is newer and" \
+			"python3.14 is missing. Install it (macOS: brew install python@3.14), then run make again." >&2; exit 1; }; \
 		$$py -m venv .venv || { rm -rf .venv; exit 1; }; }
 	@touch -t 197001010000 .venv  # stale until the final touch: a failed pip step is retried next run
 	.venv/bin/pip install --require-hashes -r requirements-test.lock
@@ -713,6 +725,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-vault-path.py' \
 	'.venv/bin/python3 -I scripts/test-vault-lock.py' \
 	'.venv/bin/python3 -I scripts/test-machine-lock.py' \
+	'.venv/bin/python3 -I scripts/test-venv-python.py' \
 	'.venv/bin/python3 -I scripts/test-laptop-migration.py' \
 	'.venv/bin/python3 -I scripts/test-claude-privacy.py' \
 	'.venv/bin/python3 -I scripts/test-agent-tmp.py' \
