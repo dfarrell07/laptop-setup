@@ -195,12 +195,87 @@ class Commands(unittest.TestCase):
         self.assertIn('4 not verified ok', text)
         self.assertEqual(review.digest({}), 'Nothing waits for review.')
 
-    def test_rendering_strips_control_characters_even_when_the_store_holds_them(self):
-        evil = item('evil', title='ok\x1b[2Jevil‮')
-        events = [event('evil', 'item', evil, 1, 1797328800)]
-        text = review.digest(review.fold(events), NOW) + review.show(review.fold(events)['evil'], NOW)
-        for char in ('\x1b', '‮'):
+    def test_an_event_that_add_would_refuse_is_left_out_on_read(self):
+        bad_payloads = [item('evil', title='ok\x1b[2Jevil\u202e'), item('evil', cost_to_decide='\x1b[2J'),
+                        item('evil', cost_to_decide=None), item('evil', blocks=5), item('evil', depends_on=3),
+                        item('evil', needs=7), item('evil', options='x'), item('evil', options=['x']),
+                        item('evil', recheck_by=5), item('evil', title=7), item('other')]
+        good = event('good', 'item', item('good'), 1, 1797328800)
+        for number, payload in enumerate(bad_payloads, 2):
+            events = [good, event('evil', 'item', payload, number, 1797328800 + number)]
+            items = review.fold(events)
+            self.assertEqual(list(items), ['good'], payload)
+            review.digest(items, NOW)
+            self.assertEqual(len(review.rank(items, NOW)), 1)
+
+    def test_a_bad_update_leaves_the_item_as_it_was(self):
+        events = [event('a', 'item', item('a'), 1, 1797328800), event('a', 'update', item('a', blocks=5), 2, 1797328801),
+                  event('a', 'update', item('a', kind='step'), 3, 1797328802)]
+        state = review.fold(events)['a']
+        self.assertEqual((state['fields']['kind'], state['fields']['blocks']), ('send-lgtm', []))
+
+    def test_events_in_the_same_second_are_ordered_by_counter_as_numbers(self):
+        events = [event('a', 'update', item('a', title='Second'), 10, 1797328800), event('a', 'item', item('a', title='First'), 9, 1797328800)]
+        self.assertEqual(review.fold(events)['a']['fields']['title'], 'Second')
+
+    def test_the_oldest_item_ranks_first_among_equals(self):
+        events = [event('new', 'item', item('new'), 1, 1797328900), event('old', 'item', item('old', title='Another one'), 2, 1797328800)]
+        self.assertEqual([s['id'] for s, _ in review.rank(review.fold(events), NOW)], ['old', 'new'])
+
+    def test_a_decision_is_not_closed_by_a_resolve_or_a_drop_event(self):
+        decision = item('d', kind='decision', options=[{'what': 'pick A', 'cost': '1', 'risk': 'low'},
+                                                       {'what': 'do nothing: it waits', 'cost': '0', 'risk': 'low'}])
+        for kind in ('resolve', 'drop'):
+            events = [event('d', 'item', decision, 1, 1797328800), event('d', kind, {'outcome': 'done', 'note': 'x'}, 2, 1797328801)]
+            self.assertIsNone(review.fold(events)['d']['closed'])
+
+    def test_a_resolve_with_an_unknown_outcome_does_not_close(self):
+        events = [event('a', 'item', item('a'), 1, 1797328800), event('a', 'resolve', {'outcome': '\x1b]0;x\x07'}, 2, 1797328801)]
+        self.assertIsNone(review.fold(events)['a']['closed'])
+
+    def test_rendering_filters_what_the_store_holds_in_verify_and_resolve_notes(self):
+        events = [event('a', 'item', item('a'), 1, 1797328800),
+                  event('a', 'verify', {'status': 'ok', 'note': 'fine\x1b[2J', 'evidence': 'e\u202e'}, 2, 1797328801),
+                  event('b', 'item', item('b', title='Other'), 3, 1797328802),
+                  event('b', 'resolve', {'outcome': 'done', 'note': 'gone\x1b[2J'}, 4, 1797328803)]
+        items = review.fold(events)
+        text = review.digest(items, NOW) + review.show(items['a'], NOW) + review.show(items['b'], NOW)
+        for char in ('\x1b', '\u202e'):
             self.assertNotIn(char, text)
+
+    def test_a_newline_in_a_title_cannot_draw_a_second_row(self):
+        text = review.line({'id': 'a', 'fields': {'title': 'real\nfake-id | decision | root', 'kind': 'step', 'needs': ['read']},
+                            'created': 1797328800, 'verify': None, 'closed': None}, False, NOW)
+        self.assertEqual(text.count('\n'), 1)
+
+    def test_titles_without_ascii_letters_are_not_all_the_same_title(self):
+        store = review.MemoryStore()
+        review.cmd_add(store, json.dumps(item('a', title='日本語の題')))
+        self.assertEqual(review.cmd_add(store, json.dumps(item('b', title='中文标题')))[0], 'added b')
+        with self.assertRaisesRegex(review.ReviewError, 'same title as open item a'):
+            review.cmd_add(store, json.dumps(item('c', title='日本語の題!')))
+
+    def test_an_update_cannot_take_another_items_title_or_change_the_kind(self):
+        store = review.MemoryStore()
+        review.cmd_add(store, json.dumps(item('a', title='First')))
+        review.cmd_add(store, json.dumps(item('b', title='Second')))
+        with self.assertRaisesRegex(review.ReviewError, 'same title as open item a'):
+            review.cmd_add(store, json.dumps(item('b', title='first')))
+        with self.assertRaisesRegex(review.ReviewError, 'its kind cannot change'):
+            review.cmd_add(store, json.dumps(item('b', title='Second', kind='step')))
+
+    def test_a_decision_cannot_be_turned_into_a_step_to_resolve_it(self):
+        store = review.MemoryStore()
+        options = [{'what': 'pick A', 'cost': '1', 'risk': 'low'}, {'what': 'do nothing: it waits', 'cost': '0', 'risk': 'low'}]
+        review.cmd_add(store, json.dumps(item('d', kind='decision', options=options)))
+        with self.assertRaises(review.ReviewError):
+            review.cmd_add(store, json.dumps(item('d', kind='step', options=options)))
+        with self.assertRaisesRegex(review.ReviewError, 'only a signed owner answer'):
+            review.cmd_resolve(store, 'd', 'done', 'x')
+
+    def test_an_id_with_a_trailing_newline_is_refused(self):
+        with self.assertRaises(review.ReviewError):
+            review.validate(item('abc\n'))
 
 
 class FakeNotes(unittest.TestCase):

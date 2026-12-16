@@ -8,8 +8,8 @@
   agent-review digest                  plain text: counts by kind, the top three, the ranked list
 
 Events live in the shared notes store (`agent-notes`, area `review`); the state of each item is folded from its events here.
-Only the CLI appends events. Every text field is checked on write and on read (no control, bidi or blank-lookalike
-characters, length caps), and item text is data: it is never run, and the terminal only ever sees plain printable text.
+Only the CLI appends events. Every text field is checked on write; on read an item or update that `add` would have refused is left out, and what is shown
+is filtered to printable characters. Item text is data: it is never run, and the terminal only ever sees plain printable text.
 Python 3.9 standard library only.
 """
 import argparse
@@ -39,8 +39,9 @@ MIN_CONTEXT = 80
 MAX_PAYLOAD = 60000
 SECRET = re.compile(r'(-----BEGIN [A-Z ]*PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{20,}|\bAKIA[0-9A-Z]{16}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}'
                     r'|\bsk-[A-Za-z0-9]{20,}|\bglpat-[A-Za-z0-9_-]{20,}|(?i:password|token|secret)\s*[:=]\s*\S{8,})')
-ID = re.compile(r'^[a-z0-9][a-z0-9-]{0,63}$')
-DATE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+BLANKS = '\u2800\u3164\u1160\u115f'
+ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
+DATE = re.compile(r'\d{4}-\d{2}-\d{2}')
 
 # field -> (maximum length, whether text may span lines)
 TEXT_LIMITS = {'title': (100, False), 'ask': (200, False), 'recommendation': (300, False), 'ready_evidence': (400, False),
@@ -66,21 +67,23 @@ def text_ok(value, limit, multiline, name):
         if multiline and char == '\n':
             continue
         category = unicodedata.category(char)
-        if category[0] == 'C' or category in ('Zl', 'Zp') or (category == 'Zs' and char != ' ') or char in '⠀ㅤᅟᅠ':
+        if category[0] == 'C' or category in ('Zl', 'Zp') or (category == 'Zs' and char != ' ') or char in BLANKS:
             raise ReviewError(f'{name}: control, format or blank-lookalike character U+{ord(char):04X}')
     if SECRET.search(value):
         raise ReviewError(f'{name}: looks like a secret; the list holds no secrets, only pointers')
     return value
 
 
-def clean(value, limit=300):
-    """Display text read back from the store: printable characters only, whatever was written."""
+def clean(value, limit=300, multiline=False):
+    """Display text read back from the store: printable characters only, whatever was written. A newline passes only where
+    the caller says the field is multi-line; blank-lookalike characters are shown as `?`."""
     text = value if isinstance(value, str) else ''
-    return ''.join(c if (c.isprintable() or c == '\n') else '?' for c in text)[:limit]
+    return ''.join(ch if ((ch.isprintable() and ch not in BLANKS) or (multiline and ch == '\n')) else '?' for ch in text)[:limit]
 
 
-def validate(item, today=None):
-    """The full check for `item` and `update` payloads (the mutable fields only); returns a normalised copy."""
+def validate(item, today=None, reading=False):
+    """The full check for `item` and `update` payloads (the mutable fields only); returns a normalised copy. `reading`: the
+    payload came out of the store, so a `recheck_by` in the past is only a trust flag, not a refusal."""
     if not isinstance(item, dict):
         raise ReviewError('item: must be a JSON object')
     today = today or datetime.date.today()
@@ -88,7 +91,7 @@ def validate(item, today=None):
     if missing:
         raise ReviewError('missing: ' + ', '.join(missing))
     out = {}
-    if not isinstance(item['id'], str) or not ID.match(item['id']):
+    if not isinstance(item['id'], str) or not ID.fullmatch(item['id']):
         raise ReviewError('id: lowercase letters, digits and hyphens, at most 64')
     out['id'] = item['id']
     for name, (limit, multiline) in TEXT_LIMITS.items():
@@ -117,13 +120,13 @@ def validate(item, today=None):
     if not isinstance(cost, int) or isinstance(cost, bool) or not 0 <= cost <= 600:
         raise ReviewError('cost_to_decide: whole minutes, 0 to 600')
     out['cost_to_decide'] = cost
-    if not isinstance(item['recheck_by'], str) or not DATE.match(item['recheck_by']):
+    if not isinstance(item['recheck_by'], str) or not DATE.fullmatch(item['recheck_by']):
         raise ReviewError('recheck_by: a date, YYYY-MM-DD')
     try:
         recheck = datetime.date.fromisoformat(item['recheck_by'])
     except ValueError:
         raise ReviewError('recheck_by: not a real date') from None
-    if recheck < today:
+    if recheck < today and not reading:
         raise ReviewError('recheck_by: already past')
     out['recheck_by'] = item['recheck_by']
     for name in ('blocks', 'depends_on', 'links'):
@@ -141,11 +144,11 @@ def validate(item, today=None):
 
 
 def norm_title(title):
-    return re.sub(r'[^a-z0-9]+', ' ', title.lower()).strip()
+    return re.sub(r'[\W_]+', ' ', title.casefold()).strip() if isinstance(title, str) else ''
 
 
 def fingerprint(item):
-    return hashlib.sha256(norm_title(item['title']).encode()).hexdigest()[:16]
+    return hashlib.sha256(norm_title(item.get('title')).encode()).hexdigest()[:16]
 
 
 # ---- store ---------------------------------------------------------------------------------------------------------------------
@@ -176,7 +179,7 @@ class NotesStore:
 
     def run(self, args, data=None):
         try:
-            return subprocess.run([self.command] + args, input=data, capture_output=True, text=True, timeout=60)
+            return subprocess.run([self.command] + args, input=data, capture_output=True, text=True, timeout=180)
         except (OSError, subprocess.SubprocessError) as exc:
             raise ReviewError(f'agent-notes could not run: {type(exc).__name__}') from None
 
@@ -198,6 +201,8 @@ class NotesStore:
         done = self.run(['read', '--area', AREA, '--json'])
         if done.returncode:
             raise ReviewError(f'agent-notes read exited {done.returncode}: ' + clean(done.stderr.strip(), 200))
+        if done.stderr.strip():
+            print('agent-review: agent-notes said: ' + clean(done.stderr.strip(), 300).replace('\n', ' | '), file=sys.stderr)
         events = []
         for line in done.stdout.splitlines():
             try:
@@ -224,31 +229,55 @@ def iso(value):
     return when.strftime('%Y-%m-%d %H:%M UTC') if when else '?'
 
 
+def num(value):
+    return value if type(value) is int else 0
+
+
+def read_fields(ident, payload):
+    """A stored `item` or `update` payload as `validate` would have accepted it (bar a past recheck_by), or None: whatever
+    `add` would have refused is not on the list, so the display code below only ever sees well-typed, checked fields."""
+    try:
+        fields = validate(payload, reading=True)
+    except ReviewError:
+        return None
+    except (TypeError, ValueError, AttributeError, RecursionError):
+        return None
+    return fields if fields['id'] == ident else None
+
+
 def fold(events):
     """State per item id from its events: open (item/update), the last verify, closed (resolve/drop). Unsupported or
-    malformed events are skipped; `answer` and `intent` are kept in the history but never act (signed answers: slice 3)."""
+    malformed events are skipped; `answer` and `intent` are kept in the history but never act (signed answers: slice 3).
+    Events are ordered by time, author and counter. The `kind` an item was created with stays; a `resolve` or `drop` never
+    closes a kind the owner closes (OWNER_CLOSED) until slice 3 gives it a checked source."""
     items = {}
-    for event in sorted(events, key=lambda e: (e['ts'] if type(e.get('ts')) is int else 0, str(e.get('author', '')), str(e.get('counter', '')), str(e.get('event_id', '')))):
+    for event in sorted((e for e in events if isinstance(e, dict)), key=lambda e: (num(e.get('ts')), str(e.get('author', '')),
+                                                                                    num(e.get('counter')), str(e.get('event_id', '')))):
         kind, ident, payload = event.get('event'), event.get('id'), event.get('payload')
         if kind not in EVENTS or not isinstance(ident, str) or not isinstance(payload, dict):
             continue
         state = items.get(ident)
         if kind == 'item':
-            if state is None:
-                items[ident] = {'id': ident, 'fields': payload, 'created': event.get('ts'), 'author': event.get('author'),
+            fields = read_fields(ident, payload)
+            if state is None and fields is not None:
+                items[ident] = {'id': ident, 'fields': fields, 'created': event.get('ts'), 'author': event.get('author'),
                                 'verify': None, 'closed': None, 'history': [event]}
             continue
         if state is None:
             continue
         state['history'].append(event)
         if kind == 'update' and not state['closed']:
-            state['fields'] = payload
+            fields = read_fields(ident, payload)
+            if fields is not None and fields['kind'] == state['fields']['kind']:
+                state['fields'] = fields
         elif kind == 'verify' and payload.get('status') in VERIFY_STATUS:
-            state['verify'] = {'status': payload['status'], 'ts': event.get('ts'), 'note': payload.get('note', ''),
-                               'evidence': payload.get('evidence', '')}
-        elif kind in ('resolve', 'drop') and not state['closed']:
-            state['closed'] = {'event': kind, 'outcome': payload.get('outcome', 'done'), 'note': payload.get('note', ''),
-                               'ts': event.get('ts'), 'by': event.get('author')}
+            state['verify'] = {'status': payload['status'], 'ts': event.get('ts'), 'note': clean(payload.get('note'), 300),
+                               'evidence': clean(payload.get('evidence'), 300)}
+        elif kind in ('resolve', 'drop') and not state['closed'] and state['fields']['kind'] not in OWNER_CLOSED:
+            outcome = payload.get('outcome', 'done' if kind == 'resolve' else 'superseded')
+            if outcome in OUTCOMES:
+                state['closed'] = {'event': kind, 'outcome': outcome, 'note': clean(payload.get('note'), 300),
+                                   'ts': event.get('ts'), 'by': clean(event.get('author'), 40)}
     return items
 
 
@@ -263,7 +292,7 @@ def trust(state, now):
     if verify and verify['status'] in ('stale', 'not-ready', 'needs-info'):
         return verify['status']
     when = parse_ts(verify['ts']) if verify else None
-    if not when or (now - when).days >= UNVERIFIED_DAYS or (DATE.match(recheck or '') and recheck < now.date().isoformat()):
+    if not when or (now - when).days >= UNVERIFIED_DAYS or (DATE.fullmatch(recheck or '') and recheck < now.date().isoformat()):
         return 'unverified'
     return 'ok'
 
@@ -294,7 +323,7 @@ def line(state, waiting, now):
     fields = state['fields']
     flags = trust(state, now)
     parts = [clean(state['id'], 64), clean(fields.get('kind'), 20), '/'.join(clean(n, 12) for n in fields.get('needs', [])),
-             age(state, now), f"{fields.get('cost_to_decide', '?')}min", f"blocks {len(fields.get('blocks', []))}", flags]
+             age(state, now), f"{clean(str(fields.get('cost_to_decide', '?')), 6)}min", f"blocks {len(fields.get('blocks', []))}", flags]
     if waiting:
         parts.append('waiting on another item')
     return ' | '.join(parts) + '\n    ' + clean(fields.get('title'), 100)
@@ -350,6 +379,17 @@ def show(state, now):
 # ---- commands ------------------------------------------------------------------------------------------------------------------
 
 
+def same_title(items, item, own_id):
+    """The id of another open item with the same normalised title (none for a title that normalises to nothing)."""
+    wanted = norm_title(item['title'])
+    if not wanted:
+        return None
+    for other in open_items(items):
+        if other['id'] != own_id and norm_title(other['fields'].get('title')) == wanted:
+            return other['id']
+    return None
+
+
 def cmd_add(store, raw):
     try:
         payload = json.loads(raw)
@@ -359,16 +399,21 @@ def cmd_add(store, raw):
     items = fold(store.read())
     existing = items.get(item['id'])
     if existing and not existing['closed']:
+        if item['kind'] != existing['fields']['kind']:
+            raise ReviewError(f"{item['id']} is a {existing['fields']['kind']}: its kind cannot change, use a new id")
+        clash = same_title(items, item, item['id'])
+        if clash:
+            raise ReviewError(f'same title as open item {clash}: update that one (use its id)')
         store.append(item['id'], 'update', item)
         return f"updated {item['id']}", []
     if existing:
-        raise ReviewError(f"{item['id']} is closed ({existing['closed']['outcome']}): use a new id, with the changed state in pinned_to")
-    for other in open_items(items):
-        if norm_title(other['fields'].get('title', '')) == norm_title(item['title']):
-            raise ReviewError(f"same title as open item {other['id']}: update that one (use its id)")
+        raise ReviewError(f"{item['id']} is closed ({clean(existing['closed']['outcome'], 20)}): use a new id, with the changed state in pinned_to")
+    clash = same_title(items, item, None)
+    if clash:
+        raise ReviewError(f'same title as open item {clash}: update that one (use its id)')
     for state in items.values():
         closed = state['closed']
-        if closed and closed['outcome'] == 'declined' and fingerprint(state['fields']) == fingerprint(item) and \
+        if closed and closed['outcome'] == 'declined' and norm_title(item['title']) and fingerprint(state['fields']) == fingerprint(item) and \
                 state['fields'].get('pinned_to') == item.get('pinned_to'):
             raise ReviewError(f"declined before as {state['id']}: change pinned_to if the situation changed")
     store.append(item['id'], 'item', item)
@@ -415,7 +460,10 @@ def main(argv=None, store=None, stdin=None):
     now = datetime.datetime.now(datetime.timezone.utc)
     try:
         if args.command == 'add':
-            raw = open(args.file).read() if args.file else (stdin or sys.stdin).read()
+            try:
+                raw = open(args.file).read() if args.file else (stdin or sys.stdin).read()
+            except (OSError, UnicodeError) as exc:
+                raise ReviewError(f'add: cannot read the input: {type(exc).__name__}') from None
             message, warnings = cmd_add(store, raw)
             print(message)
             for warning in warnings:
@@ -429,7 +477,7 @@ def main(argv=None, store=None, stdin=None):
             if args.json:
                 states = [s for s, _ in rank(items, now)] + ([s for s in items.values() if s['closed']] if args.all else [])
                 print(json.dumps([{'id': s['id'], 'fields': s['fields'], 'trust': trust(s, now), 'closed': s['closed']} for s in states],
-                                 indent=1))
+                                 indent=1, allow_nan=False))
             else:
                 ranked = rank(items, now)
                 print('\n'.join(line(s, w, now) for s, w in ranked) or 'Nothing waits for review.')
@@ -441,7 +489,7 @@ def main(argv=None, store=None, stdin=None):
             state = fold(store.read()).get(args.id)
             if not state:
                 raise ReviewError(f'no item {args.id}')
-            print(json.dumps(state, indent=1) if args.json else show(state, now))
+            print(json.dumps(state, indent=1, allow_nan=False) if args.json else show(state, now))
     except ReviewError as exc:
         print(f'agent-review: {exc}', file=sys.stderr)
         return 1
