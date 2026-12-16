@@ -37,7 +37,9 @@ SWARM = ('ok', 'none', 'bad', 'unknown')
 TRUST = ('ok', 'untrusted', 'unknown')
 ENSURE = ('ok', 'failed', 'no-snapshot', 'unverified', 'disabled')
 COUNTS = ('spec', 'running', 'missing')
-OUTCOME = re.compile(r'[a-z][a-z-]{0,23}')
+# delegate-cron's outcomes. Its state file keeps any short string there, so anything else is shown as `other`.
+OUTCOMES = ('ok', 'failed', 'started', 'unconfirmed', 'waiting', 'stopped', 'refused', 'no-result', 'lost', 'stuck',
+            'fetched', 'fetch-failed', 'nothing-to-do', 'skipped-overlap', 'other')
 MACHINE = re.compile(r'[a-z0-9]{1,16}')
 # The stamp's field -> the column: any whole success, and the last ones that did not skip the root or the key tasks.
 STAMPS = (('last_success', 'all'), ('last_root_success', 'root'), ('last_key_success', 'key'))
@@ -195,6 +197,9 @@ def swarm_state():
     signature, errors = data.get('signature'), data.get('errors')
     if signature is None:
         return 'unknown'
+    # A `spec: ` line is about the draft in the spec folder, not about the applied snapshot.
+    if isinstance(errors, list):
+        errors = [line for line in errors if not str(line).startswith('spec: ')]
     if signature == 'ok' and not errors:
         return 'ok'
     return 'none' if signature == 'none' and not data.get('applied') and not errors else 'bad'
@@ -210,12 +215,16 @@ def cron_state():
             return {'trust': 'unknown'}
         tick = data.get('last_tick')
         out = {'trust': 'ok' if data['trust'] == 'ok' else 'untrusted', 'paused': data.get('paused') is True,
-               'ticking': isinstance(tick, int) and time.time() - tick < TICKING}
+               'ticking': isinstance(tick, int) and -60 <= time.time() - tick < TICKING}
+        # An untrusted catalog lists no tasks, so what is left is not the newest run.
+        if out['trust'] != 'ok':
+            return out
         holders = [*data.get('tasks', {}).values(), data.get('elastic') or {}]
         lasts = [last for last in (holder.get('last') for holder in holders) if last]
         if lasts:
             last = max(lasts, key=lambda entry: int(entry.get('at', 0)))
-            out['last'] = {'outcome': str(last.get('outcome')), 'at': int(last.get('at', 0))}
+            outcome = last.get('outcome')
+            out['last'] = {'outcome': outcome if outcome in OUTCOMES else 'other', 'at': int(last.get('at', 0))}
         return out
     except (AttributeError, TypeError, ValueError, OverflowError):
         return {'trust': 'unknown'}
@@ -256,8 +265,7 @@ def fleet_of(body):
     if isinstance(cron, dict) and cron.get('trust') in TRUST:
         out['cron'] = {'trust': cron['trust'], 'paused': cron.get('paused') is True, 'ticking': cron.get('ticking') is True}
         last = cron.get('last')
-        if isinstance(last, dict) and number(last.get('at')) is not None and isinstance(last.get('outcome'), str) \
-                and OUTCOME.fullmatch(last['outcome']):
+        if isinstance(last, dict) and number(last.get('at')) is not None and last.get('outcome') in OUTCOMES:
             out['cron']['last'] = {'outcome': last['outcome'], 'at': last['at']}
     seen = agents(data.get('agents'))
     if seen:
@@ -265,12 +273,19 @@ def fleet_of(body):
     return out
 
 
+def timeless(value):
+    if not isinstance(value, dict):
+        return value
+    return {key: timeless(item) for key, item in value.items() if key != 'at'}
+
+
 def outdated(previous, body):
-    """Whether the newest note no longer says what `body` does, or saw the fleet too long ago."""
+    """Whether the newest note no longer says what `body` does, or saw the fleet too long ago. A newer time alone (the
+    same run outcome or reconciler counts again) is not a change."""
     def facts(note):
         if not isinstance(note, dict) or not isinstance(note.get('fleet'), dict):
             return note
-        return dict(note, fleet={key: value for key, value in note['fleet'].items() if key != 'at'})
+        return dict(note, fleet=timeless(note['fleet']))
 
     if facts(previous) != facts(body):
         return True
