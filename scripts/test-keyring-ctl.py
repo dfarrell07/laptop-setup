@@ -5,10 +5,15 @@ The tools it calls are stubs, so no keyring, key or D-Bus is touched; the real d
 PID namespace and session bus (docs/logins.md).
 """
 
+import os
+import pty
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 import unittest
 from pathlib import Path
@@ -220,6 +225,36 @@ class KeyringCtl(unittest.TestCase):
         result = self.run_ctl('arm', '--stdin', stdin='secret\n')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.dir / 'daemon-stdin').read_text(), 'secret')
+
+    def test_a_signal_at_either_password_prompt_ends_the_command_with_echo_restored(self):
+        env = {'PATH': f'{self.dir}:/usr/bin:/bin', 'STUB_DIR': str(self.dir), 'XDG_RUNTIME_DIR': str(self.dir),
+               'KEYRING_CTL_TEST': '1', 'KEYRING_CTL_DAEMON': str(self.dir / 'daemon')}
+        for typed, prompt in [('', b'Login password'), ('typed-once\n', b'Again:')]:
+            for number in [signal.SIGINT, signal.SIGTERM, signal.SIGHUP]:
+                with self.subTest(prompt=prompt, signal=number.name):
+                    master, slave = pty.openpty()
+                    process = subprocess.Popen(['bash', str(CTL), 'arm'], env=env, stdin=slave, stdout=slave,
+                                               stderr=slave, start_new_session=True)
+                    try:
+                        os.write(master, typed.encode())
+                        output, deadline = b'', time.monotonic() + 30
+                        while time.monotonic() < deadline:
+                            if select.select([master], [], [], .1)[0]:
+                                output += os.read(master, 4096)
+                            if prompt in output and not termios.tcgetattr(slave)[3] & termios.ECHO:
+                                break
+                        self.assertIn(prompt, output)
+                        self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
+                        os.killpg(process.pid, number)
+                        self.assertEqual(process.wait(timeout=30), 130)
+                        self.assertTrue(termios.tcgetattr(slave)[3] & termios.ECHO)
+                        self.assertNotIn('padd', self.calls())
+                    finally:
+                        if process.poll() is None:
+                            os.killpg(process.pid, signal.SIGKILL)
+                            process.wait()
+                        os.close(master)
+                        os.close(slave)
 
     def test_arm_rejects_bad_input(self):
         cases = (
