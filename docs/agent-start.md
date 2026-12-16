@@ -175,7 +175,8 @@ does. It changes nothing and prints no screen text. A session counts only once i
   `run` looks for at the start, unless the phrase is in the session's own prompt file (agentd deletes its copy).
   A sign-in phrase alone proves nothing, so the account is asked (`claude auth status`, `codex login status`, at most 20
   seconds): `login` when it says it is signed out; `error` when it is signed in or cannot be asked (agy, `claude/work`);
-  `unchecked` when it gives no answer.
+  `unchecked` when it gives no answer. The status is what the harness holds locally, so a token revoked at the service but
+  still stored reads as signed in: `error`, listed only.
 - `hung`: claude calls the session's own process busy, yet its screen has not changed for 30 minutes. Claude only.
 
 `agentd list` and the manager's upkeep read it ([agentd](agentd.md)).

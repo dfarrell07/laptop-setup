@@ -375,7 +375,16 @@ start() {
 # make verify's agentd check reads.
 session_state() {
 	local out state
-	out=$(cd "$MANAGER_DIR" 2>/dev/null; CLAUDE_CONFIG_DIR=$MANAGER_HOME "$CLAUDE_BIN" agents --json </dev/null 2>/dev/null) ||
+	# with a deadline: a listing that hangs would hold the upkeep's unit, and every later run of it, for ever
+	out=$(cd "$MANAGER_DIR" 2>/dev/null; CLAUDE_CONFIG_DIR=$MANAGER_HOME "$(pybin)" -I -c '
+import os, signal, subprocess, sys
+p = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+try:
+    sys.exit(p.wait(timeout=float(sys.argv[1])))
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid, signal.SIGKILL)
+    sys.exit(124)
+' "${AGENTD_PROBE_SECS:-30}" "$CLAUDE_BIN" agents --json) ||
 		die "claude agents --json failed"
 	state=$(printf '%s' "$out" | "$(pybin)" -I -c '
 import json, os, sys
