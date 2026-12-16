@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""slot-watch: logs in, reports only new slots, never books, never leaks the credential (stub site, stub vault)."""
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / 'roles/claude/files/slot-watch.py'
+CRED = ROOT / 'roles/claude/files/agent-cred.py'
+
+_spec = importlib.util.spec_from_file_location('test_agent_cred', ROOT / 'scripts/test-agent-cred.py')
+tac = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(tac)
+
+USER, PASSWORD = tac.USER, tac.PASSWORD
+SLOTS = {'slots': [{'id': 1, 'start': '07:00', 'lane': 'Lane 2'}, {'id': 2, 'start': '08:00', 'lane': 'Lane 4'}]}
+
+
+class Site(BaseHTTPRequestHandler):
+    """A stub booking site: POST /login sets a cookie when the form is right; GET /slots needs it; /book must never be hit."""
+    hits = []
+    page_html = False
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        Site.hits.append(('POST', self.path))
+        form = urllib.parse.parse_qs(self.rfile.read(int(self.headers.get('Content-Length', 0))).decode())
+        ok = form.get('u') == [USER] and form.get('p') == [PASSWORD] and form.get('remember') == ['0']
+        self.send_response(200 if ok else 403)
+        if ok:
+            self.send_header('Set-Cookie', 'sid=abc; Path=/')
+        self.end_headers()
+        self.wfile.write(b'welcome' if ok else b'denied: you sent ' + form.get('p', [b''])[0].encode())
+
+    def do_GET(self):
+        Site.hits.append(('GET', self.path))
+        if 'sid=abc' not in (self.headers.get('Cookie') or ''):
+            self.send_response(302)
+            self.send_header('Location', '/login')
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.end_headers()
+        if Site.page_html:
+            self.wfile.write(b'<li>Sat 09:00 Lane 1</li><li>Sat 10:00 Lane 3</li>')
+        else:
+            self.wfile.write(json.dumps({'data': SLOTS}).encode())
+
+
+class SlotWatchTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(('127.0.0.1', 0), Site)
+        cls.base = f'http://127.0.0.1:{cls.srv.server_port}'
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        Site.hits, Site.page_html = [], False
+        self.tmp = tempfile.TemporaryDirectory()
+        t = Path(self.tmp.name)
+        (t / 'cfg').mkdir()
+        (t / 'bin').mkdir()
+        self.cfg = {'login_url': self.base + '/login', 'user_field': 'u', 'pass_field': 'p', 'extra_fields': {'remember': '0'},
+                    'slots_url': self.base + '/slots', 'json_path': ['data', 'slots'], 'id': 'id', 'label': ['start', 'lane']}
+        self.write_cfg(self.cfg)
+        self.env = {'PATH': os.environ['PATH'], 'SLOT_WATCH_CONFIG': str(t / 'cfg'), 'SLOT_WATCH_STATE': str(t / 'state'),
+                    'SLOT_WATCH_ALLOW_HTTP': '1', 'SLOT_WATCH_USER': USER, 'SLOT_WATCH_PASS': PASSWORD}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_cfg(self, cfg, name='gym'):
+        (Path(self.tmp.name) / 'cfg' / (name + '.json')).write_text(json.dumps(cfg))
+
+    def watch(self, *args, env=None):
+        e = dict(self.env)
+        e.update(env or {})
+        return subprocess.run([sys.executable, '-I', str(SCRIPT), *args], env=e, capture_output=True, text=True, timeout=60)
+
+    def test_first_run_reports_every_slot_second_run_none(self):
+        r = self.watch('gym')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), ['NEW 07:00 Lane 2', 'NEW 08:00 Lane 4', 'SEEN 2'])
+        r = self.watch('gym')
+        self.assertEqual(r.stdout.splitlines(), ['SEEN 2'])
+
+    def test_only_the_new_slot_is_reported(self):
+        self.watch('gym')
+        SLOTS['slots'].append({'id': 3, 'start': '09:00', 'lane': 'Lane 1'})
+        try:
+            r = self.watch('gym')
+        finally:
+            SLOTS['slots'].pop()
+        self.assertEqual(r.stdout.splitlines(), ['NEW 09:00 Lane 1', 'SEEN 3'])
+
+    def test_a_slot_that_closes_and_reopens_is_new_again(self):
+        self.watch('gym')
+        SLOTS['slots'].pop()
+        self.watch('gym')
+        SLOTS['slots'].append({'id': 2, 'start': '08:00', 'lane': 'Lane 4'})
+        self.assertIn('NEW 08:00 Lane 4', self.watch('gym').stdout)
+
+    def test_regex_pages(self):
+        Site.page_html = True
+        cfg = dict(self.cfg, slots_regex=r'<li>(?P<day>\w+) (?P<start>[\d:]+) (?P<lane>Lane \d)</li>')
+        for k in ('json_path', 'id', 'label'):
+            cfg.pop(k)
+        self.write_cfg(cfg)
+        r = self.watch('gym')
+        self.assertEqual(r.stdout.splitlines(), ['NEW Sat 09:00 Lane 1', 'NEW Sat 10:00 Lane 3', 'SEEN 2'])
+
+    def test_it_never_books(self):
+        self.watch('gym')
+        self.assertTrue(all('book' not in path for _m, path in Site.hits), Site.hits)
+        self.assertNotIn('book', SCRIPT.read_text().lower().replace('never books', '').replace('booking', ''))
+
+    def test_wrong_login_exits_3_and_leaks_nothing(self):
+        r = self.watch('gym', env={'SLOT_WATCH_PASS': 'wrong-Passw0rd!'})
+        self.assertEqual(r.returncode, 3)
+        self.assertNotIn('wrong-Passw0rd', r.stdout + r.stderr)
+        self.assertNotIn('denied', r.stdout + r.stderr)
+
+    def test_no_credential_exits_2(self):
+        r = self.watch('gym', env={'SLOT_WATCH_PASS': ''})
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('agent-cred', r.stderr)
+
+    def test_bad_name_and_missing_config(self):
+        self.assertEqual(self.watch('../x').returncode, 2)
+        self.assertEqual(self.watch('nope').returncode, 2)
+        self.assertEqual(self.watch().returncode, 2)
+
+    def test_http_refused_without_the_test_override(self):
+        r = self.watch('gym', env={'SLOT_WATCH_ALLOW_HTTP': ''})
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('https', r.stderr)
+
+    def test_bad_config_shapes(self):
+        for bad in (dict(self.cfg, slots_regex='x'), {k: v for k, v in self.cfg.items() if k != 'slots_url'},
+                    dict(self.cfg, json_path='data')):
+            self.write_cfg(bad)
+            self.assertEqual(self.watch('gym').returncode, 2, bad)
+
+    def test_unreachable_site_exits_1_without_a_traceback(self):
+        self.write_cfg(dict(self.cfg, login_url='http://127.0.0.1:9/login'))
+        r = self.watch('gym')
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn('Traceback', r.stderr)
+
+    def test_state_holds_ids_only_and_is_private(self):
+        self.watch('gym')
+        f = Path(self.tmp.name) / 'state' / 'gym.json'
+        self.assertEqual(json.loads(f.read_text()), ['1', '2'])
+        self.assertEqual(f.stat().st_mode & 0o777, 0o600)
+
+    # --- the whole chain: stub vault -> agent-cred run -> slot-watch -> stub site ---
+    def test_through_agent_cred_the_password_never_reaches_the_output(self):
+        t = Path(self.tmp.name)
+        for name, body in (('bws', tac.FAKE_BWS), ('keyring', tac.FAKE_KEYRING)):
+            (t / name).write_text(body)
+            (t / name).chmod(0o755)
+        (t / 'log').write_text('')
+        (t / 'token').write_text(tac.TOKEN + '\n')
+        (t / 'secrets.json').write_text(json.dumps([{'key': 'gym', 'value': json.dumps(
+            {'url': 'https://gym.example', 'username': USER, 'password': PASSWORD})}]))
+        env = {k: v for k, v in self.env.items() if not k.startswith('SLOT_WATCH_USER') and k != 'SLOT_WATCH_PASS'}
+        env.update({'AGENT_CRED_TEST': '1', 'AGENT_CRED_BWS': str(t / 'bws'), 'AGENT_CRED_SECURITY': str(t / 'keyring'),
+                    'AGENT_CRED_SECRET_TOOL': str(t / 'keyring'), 'AGENT_CRED_BUSCTL': str(t / 'keyring'),
+                    'FAKE_LOG': str(t / 'log'), 'FAKE_SECRETS': str(t / 'secrets.json'), 'FAKE_TOKEN': str(t / 'token'),
+                    'FAKE_LOCKED': str(t / 'locked'), 'FAKE_STDIN': str(t / 'stdin')})
+        r = subprocess.run([sys.executable, '-I', str(CRED), 'run', '--env', 'SLOT_WATCH_USER=gym.username',
+                            '--env', 'SLOT_WATCH_PASS=gym.password', '--', sys.executable, '-I', str(SCRIPT), 'gym'],
+                           env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines()[-1], 'SEEN 2')
+        self.assertNotIn(PASSWORD, r.stdout + r.stderr + (t / 'state' / 'gym.json').read_text())
+        self.assertIn(('POST', '/login'), Site.hits)
+
+
+if __name__ == '__main__':
+    unittest.main()

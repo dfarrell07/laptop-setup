@@ -117,6 +117,20 @@ Declared and applied by the playbook, idempotently; nothing is set up by hand on
 5. **todo-here**: the steps that need the owner at the machine (create the Bitwarden account, enable Secrets Manager,
    create `agents-read` and its token, `make agent-cred-setup`) are listed there.
 
+## First consumer: slot-watch
+
+`slot-watch NAME` (deployed with `agent-cred`) logs in to a booking site and prints only the slots that are new since
+its last run. It never books: a booking stays a separate step that is asked about first. It reads the login from the
+environment, so it runs under `agent-cred`:
+
+```sh
+agent-cred run --env SLOT_WATCH_USER=gym.username --env SLOT_WATCH_PASS=gym.password -- slot-watch gym
+```
+
+The site address and the page shape live in the private `~/.config/slot-watch/NAME.json` (fields in the script's
+header), never in the repository. Tests run it against a stub site and a stub vault. Once the owner has stored the token:
+`agent-cred add gym` (a JSON value with `username` and `password`), write that config, and run the line above once.
+
 ## Rollout order (small PRs)
 
 1. This document (no behaviour).
