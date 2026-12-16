@@ -18,6 +18,7 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -442,12 +443,12 @@ def unsettled(claim, pr):
 def update_list(claim, pr, present):
     """Bring the claim's entries up to date. The caller holds the lock and saves the claim."""
     review, keep = review_entry(claim, pr), unsettled(claim, pr)
+    if not keep:
+        sync_item(claim, 'listed', 'fix-pr-' + claim['id'], review, present)
     if review or keep:
         claim['waiting'] = 0
     elif claim['state'] == 'started' and not claim['waiting']:
         claim['waiting'] = int(time.time())  # off the list from now
-    if not keep:
-        sync_item(claim, 'listed', 'fix-pr-' + claim['id'], review, present)
     sync_item(claim, 'stuck', 'stuck-fix-' + claim['id'], stuck_entry(claim), present)
 
 
@@ -509,7 +510,7 @@ def status(cfg, ident):
     # the REST API: it says whether an author is a bot, so no account can pass for one by its name
     def rest(kind, what):
         found = []
-        for page in range(1, 11):
+        for page in itertools.count(1):
             batch = json.loads(command('gh', 'api', 'repos/%s/%s/%d/%s?per_page=100&page=%d'
                                        % (pr['repo'], kind, pr['number'], what, page)))
             found += batch

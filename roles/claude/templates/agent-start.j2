@@ -1454,6 +1454,7 @@ EOF4
 		die "$SESSION: $pair is logged out or out of quota (its screen shows '$why'): use another pair [$(stuck_kind "$why")]" 3
 	fi
 	rm -f -- "$screen"
+	: > "$sdir/checked" # it started and passed the screen check: status shows it (not in meta, which is sealed)
 	echo "session: $SESSION"
 	echo "dir: $start"
 	echo "result: $result"
@@ -2283,6 +2284,7 @@ status)
 	echo "started: $(when "$st") (age $(age "$st"))"
 	sed -e '/^started=/d' "$STATE/$2/meta" | clean_text
 	echo "result: $(result_of "$2") ($RESULTS/$2.md)"
+	[ ! -e "$STATE/$2/checked" ] || echo "checked: yes"
 	if [ -f "$STATE/$2/screen.log" ]; then
 		echo "last screen:"
 		grep -v '^[[:space:]]*$' "$STATE/$2/screen.log" | tail -n 15
