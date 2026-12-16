@@ -32,6 +32,7 @@ import os
 import random
 import re
 import shlex
+import signal
 import stat
 import subprocess
 import sys
@@ -620,6 +621,8 @@ def check():
 SYNC_TRIES = 5
 GIT_SECONDS = 90
 AUTH_BACKOFF = 3600
+DIFF_CAP = 16 << 20
+MONTH = re.compile(r'\d{4}-(0[1-9]|1[0-2])')
 QUICK_DEBOUNCE = 30
 LOG_CAP = 256 * 1024
 AUTH_ERRORS = re.compile(r'permission denied|authentication failed|could not read (username|password)|host key verification failed'
@@ -648,6 +651,8 @@ def git_env(p, mid):
     if plain_file(key):
         env['GIT_SSH_COMMAND'] = (f'ssh -i {shlex.quote(str(key))} -o IdentitiesOnly=yes -o BatchMode=yes '
                                   '-o StrictHostKeyChecking=yes -o ConnectTimeout=20')
+    else:
+        env['GIT_SSH_COMMAND'] = 'ssh -o BatchMode=yes -o ConnectTimeout=20'
     return env
 
 
@@ -659,16 +664,23 @@ def git(p, mid, *args, ok=(0,), limit=1 << 20):
            '-c', 'fetch.fsckObjects=true', '-c', 'transfer.fsckObjects=true', '-c', 'protocol.ext.allow=never',
            '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', *args]
     try:
-        done = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=GIT_SECONDS, env=git_env(p, mid),
-                              start_new_session=True)
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=git_env(p, mid),
+                                start_new_session=True)
     except FileNotFoundError:
         raise Broken('git is not installed')
+    try:
+        stdout, stderr = proc.communicate(timeout=GIT_SECONDS)
     except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.communicate()
         raise Offline('offline', f'git {args[0]} did not finish in {GIT_SECONDS} s')
-    err = tidy(done.stderr, 300)
-    if done.returncode not in ok:
+    err = tidy(stderr, 300)
+    if proc.returncode not in ok:
         raise Broken(f'git {args[0]} failed: {err}')
-    return done.returncode, done.stdout[:limit], err
+    return proc.returncode, stdout[:limit], err
 
 
 def log_line(p, text):
@@ -703,7 +715,7 @@ def write_health(p, state, detail='', next_try=0):
 
 def move_spool(p, store, mid):
     """Move this machine's spooled notes into the checkout and commit them as one commit. Returns (areas, left)."""
-    areas, moved, left = set(), [], 0
+    areas, moved, sources, left = set(), [], [], 0
     for area in sorted(store['areas']):
         for f in entry_files(p['spool'], area):
             name = NAME.fullmatch(f.name)
@@ -717,6 +729,10 @@ def move_spool(p, store, mid):
                 continue
             rel = f.relative_to(p['spool']).as_posix()
             dest = p['repo'] / rel
+            if any(os.path.islink(d) or (os.path.lexists(d) and not os.path.isdir(d)) for d in (dest.parent.parent, dest.parent)):
+                left += 1
+                log_line(p, f'spool note {rel} stays in the spool: its directory in the checkout is a link or a file')
+                continue
             if os.path.lexists(dest):
                 same = plain_file(dest) and read_file(dest, store['max_entry_bytes']) == blob
                 if not same:
@@ -725,12 +741,16 @@ def move_spool(p, store, mid):
                     continue
             else:
                 write_atomic(dest, blob)
-            os.unlink(f)
+            sources.append(f)
             moved.append(rel)
             areas.add(area)
     if moved:
         git(p, mid, 'add', '--', *moved)
-        git(p, mid, 'commit', '-q', '-s', '-m', 'note: ' + ', '.join(sorted(areas)))
+        code, _, _ = git(p, mid, 'diff', '--cached', '--quiet', ok=(0, 1))
+        if code == 1:
+            git(p, mid, 'commit', '-q', '-s', '-m', 'note: ' + ', '.join(sorted(areas)))
+        for f in sources:       # only now: until the commit exists the spool copy is the only safe one
+            os.unlink(f)
     return moved, left
 
 
@@ -746,7 +766,10 @@ def upstream_ok(p, store, mid, sha):
     code, out, _ = git(p, mid, 'show', f'{sha}:store.yml', ok=(0, 128), limit=65537)
     if code != 0 or len(out) > 65536:
         raise SyncRefused('the remote has no usable store.yml')
-    theirs = parse_store(out.decode('utf-8', errors='replace'))
+    try:
+        theirs = parse_store(out.decode('utf-8', errors='replace'))
+    except Broken as e:
+        raise SyncRefused(f'the remote store.yml is not usable ({e})')
     if str(theirs.get('version')) != str(VERSION):
         raise SyncRefused('the remote store.yml has another version: update agent-notes')
     for need in ('repo_id', 'age_recipient'):
@@ -755,13 +778,23 @@ def upstream_ok(p, store, mid, sha):
     code, base, _ = git(p, mid, 'merge-base', 'HEAD', sha, ok=(0, 1))
     if code != 0:
         raise SyncRefused('the remote history shares nothing with this checkout')
-    _, diff, _ = git(p, mid, 'diff', '--name-status', '-z', '--no-renames', base.decode().strip(), sha, limit=16 << 20)
+    _, diff, _ = git(p, mid, 'diff', '--raw', '--no-abbrev', '-z', '--no-renames', base.decode().strip(), sha, limit=DIFF_CAP + 1)
+    if len(diff) > DIFF_CAP:
+        raise SyncRefused('the remote adds too many files at once')
     parts = diff.decode('utf-8', errors='replace').split('\0')
-    for status_code, path in zip(parts[0::2], parts[1::2]):
-        if path.endswith('.note') and status_code != 'A':
-            raise SyncRefused(f'the remote changed or removed an existing note ({path[:80]})')
-        if path == 'store.yml' or path.lower().startswith('.git'):
-            raise SyncRefused(f'the remote changed {path[:40]}')
+    if parts and parts[-1] == '':
+        parts.pop()
+    if len(parts) % 2:
+        raise SyncRefused('the remote diff could not be read')
+    for meta, path in zip(parts[0::2], parts[1::2]):
+        fields = meta.lstrip(':').split()
+        where = path.split('/')
+        name = NAME.fullmatch(where[-1])
+        if not (len(fields) == 5 and fields[4] == 'A' and fields[0] == '000000' and fields[1] == '100644' and len(where) == 3
+                and where[0] in store['areas'] and MONTH.fullmatch(where[1]) and name):
+            if path.endswith('.note') and len(fields) == 5 and fields[4] != 'A':
+                raise SyncRefused(f'the remote changed or removed an existing note ({tidy(path, 80)})')
+            raise SyncRefused(f'the remote changed something other than a new note ({tidy(path, 80)})')
 
 
 def pull_and_push(p, store, mid, tries):
@@ -782,7 +815,7 @@ def pull_and_push(p, store, mid, tries):
             except Broken as e:
                 git(p, mid, 'merge', '--abort', ok=(0, 128))
                 raise SyncRefused(f'the merge failed ({e})')
-        (p['state'] / 'accepted').write_text(sha + '\n')
+        write_atomic(p['state'] / 'accepted', (sha + '\n').encode())
         _, ahead, _ = git(p, mid, 'rev-list', '--count', f'{sha}..HEAD')
         if ahead.decode().strip() == '0':
             return
