@@ -530,6 +530,8 @@ class AgentHandoffTests(unittest.TestCase):
         self.assertIn(token, held['reason'])
         self.assertIn(str(path), held['reason'])
         self.assertEqual(self.stop_standing(session, last_assistant_message=f'{token}\nOn it.'), {})
+        ack = next((self.home / '.local/state/agent-handoff').glob('ack-*.json'))
+        self.assertEqual(json.loads(ack.read_text())['state'], 'ok-reminded')  # the reminder showed it the line
         self.assertEqual(self.stop_standing(session), {})  # settled: never asked again
         self.assertNotEqual(self.shown(session, 'clear'), token)  # each showing has its own
 
@@ -551,16 +553,41 @@ class AgentHandoffTests(unittest.TestCase):
         t.write_text(''.join(json.dumps(x) + '\n' for x in (told, reply, told)))
         self.assertEqual(self.stop_standing(session, transcript_path=str(t)), {})
 
+    def test_a_missed_line_does_not_end_standing_work(self):
+        session, _ = self.standing_session()
+        self.shown(session)
+        self.stop_standing(session)
+        held = self.stop_standing(session, stop_hook_active=True)
+        self.assertEqual(held['decision'], 'block')
+        self.assertIn('standing work', held['reason'])
+        self.assertIn('never confirmed', held['systemMessage'])
+
+    def test_a_headless_or_resumed_session_is_not_held_for_an_old_line(self):
+        session, _ = self.standing_session(text='Goal: x\n')
+        self.shown(session)
+        self.env['CLAUDE_CODE_ENTRYPOINT'] = 'sdk-cli'
+        self.assertEqual(self.stop_standing(session), {})
+        del self.env['CLAUDE_CODE_ENTRYPOINT']
+        self.start('resume', session)
+        self.assertEqual(self.stop_standing(session), {})
+
+    def test_an_ack_state_that_cannot_be_kept_holds_nothing(self):
+        session, _ = self.standing_session()
+        self.shown(session)
+        ack = next((self.home / '.local/state/agent-handoff').glob('ack-*.json'))
+        ack.chmod(0o400)
+        held = self.stop_standing(session)
+        self.assertIn('standing work', held['reason'])  # the rest of the hook still runs
+        self.assertNotIn('HANDOFF_ACK', held['reason'])
+
     def test_a_restart_replacement_is_shown_the_handoff_at_startup(self):
         session, path = self.standing_session(text='Goal: restarted\n')
         self.assertNotIn('Goal: restarted', self.start('startup', session))  # started by a person: a pointer only
-        claim = self.home / '.local/state/agent-handoff/restart-ready/0123456789abcdef.claimed'
-        claim.parent.mkdir(parents=True, exist_ok=True)
-        claim.write_text(json.dumps({'handoff': str(path)}))
+        self.env['AGENT_START_RESTART'] = str(path)  # what agent-start restart exports
         out = self.start('startup', session)
         self.assertIn('Goal: restarted', out)
         self.assertIn('HANDOFF_ACK:', out)
-        os.utime(claim, (1, 1))  # an executor that died long ago
+        self.env['AGENT_START_RESTART'] = str(path.with_name('named-other-0123456789.md'))
         self.assertNotIn('Goal: restarted', self.start('startup', session))
 
     def test_an_unnamed_or_headless_session_is_asked_for_nothing(self):

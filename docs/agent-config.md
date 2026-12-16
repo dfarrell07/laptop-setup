@@ -519,10 +519,12 @@ more often.
   that keeps what the file lacks. Both were tested live (December 2026): after `/clear` and after `/compact` a session
   answered from the reinjected file.
 - **Read check.** When the hook puts a named session's handoff into a context (after a compaction or `/clear`, and at
-  the startup of the replacement an executor starts for a restart-ready marker), it also asks the next reply for a line
-  `HANDOFF_ACK:<start of the file's sha256>:<nonce>`. A turn that ends without it is sent back once to read the file;
-  if it still does not carry the line, the person is told. It shows the text reached the session, not that the session
-  follows it. `ack-<hash>.json` beside the handoffs keeps the state (`ok` or `missed`). Headless runs are not asked.
+  the startup of a session `agent-start restart` starts, which gets the handoff's path in `AGENT_START_RESTART`), it
+  also asks the next reply for a line `HANDOFF_ACK:<start of the file's sha256>:<nonce>`. A turn that ends without it is
+  sent back once to read the file; if it still does not carry the line, the person is told. It shows the text reached
+  the session, not that the session follows it. `ack-<hash>.json` beside the handoffs keeps the state (`ok`,
+  `ok-reminded` when only the reminder, which holds the line, got it, or `missed`); a resume drops it. Headless runs are
+  not asked.
 - **Restart before compaction.** A clean restart from the handoff beats auto-compaction (a fresh start is about 38k
   tokens, a compaction leaves about 68k and loses detail). At Stop, a named session whose context reaches 70% of its
   compact window (140k of 200k; 70k of the manager's 100k), or that is over 6 hours old with at least 60k tokens, is
