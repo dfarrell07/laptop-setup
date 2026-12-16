@@ -215,17 +215,21 @@
 
     # A keyless run (NOKEY=1, or make drive-connect, which spends its one vault touch on saving the client and token)
     # cannot see the vault's OAuth client. A remote already set up in the rclone config (a client_id and a token line)
-    # is enough to push, so such a run turns pushes on; it never turns them off. Only whether the lines exist is read.
+    # is enough to push, so such a run turns pushes on; it never turns them off. Only whether the lines exist is read. A
+    # remote make drive-connect has not finished (its undo file exists: the vault may not hold that client) does not count.
     - name: Check which Drive remotes are set up locally (keyless run)
       ansible.builtin.command:
         argv:
           - awk
           - -v
           - "s=[drive-{{ item }}]"
+          - -v
+          - "b={{ drive_sync_config }}.drive-connect-before-{{ item }}"
           - >-
+            BEGIN { if ((getline x < b) >= 0) busy = 1 }
             $0 == s { f = 1; next } /^\[/ { f = 0 }
             f && /^client_id[[:space:]]*=[[:space:]]*[^[:space:]]/ { c = 1 } f && /^token[[:space:]]*=[[:space:]]*[^[:space:]]/ { t = 1 }
-            END { exit !(c && t) }
+            END { exit busy || !(c && t) }
           - "{{ drive_sync_config }}"
       loop: "{{ drive_sync_accounts }}"
       register: _drive_sync_local

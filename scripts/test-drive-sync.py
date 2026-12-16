@@ -232,6 +232,18 @@ class DriveSyncTests(unittest.TestCase):
         self.assertIn('cannot read', result.stderr)
         self.assertEqual(self.calls('sync'), [])
 
+    def test_an_unfinished_drive_connect_is_not_pushed(self):
+        (self.root / 'owner/model.bin').write_text('x')
+        self.conf.write_text('[drive-owner]\ntype = drive\nclient_id = c\ntoken = present\n')
+        self.conf.with_name(self.conf.name + '.drive-connect-before-owner').write_text('{}')
+        result = self.run_sync('push', '--timer')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('skipping owner: make drive-connect has not finished', result.stdout)
+        result = self.run_sync('push', 'owner')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('run it again', result.stderr)
+        self.assertEqual(self.calls('sync'), [])
+
     def test_secret_finding_or_missing_gitleaks_stops_the_push(self):
         (self.root / 'owner/model.bin').write_text('x')
         result = self.run_sync('push', 'owner', gitleaks_rc=3)  # a finding
@@ -645,6 +657,7 @@ class RoleTests(unittest.TestCase):
                  ('token, empty client', '[drive-owner]\nclient_id =\ntoken = {"refresh_token":"r"}\n', False),
                  ('client, empty token', '[drive-owner]\nclient_id = c\ntoken =\n', False),
                  ('another remote', '[drive-x]\nclient_id = c\ntoken = t\n\n[drive-owner]\ntype = drive\n', False),
+                 ('make drive-connect not finished', '[drive-owner]\nclient_id = c\ntoken = t\n', False),
                  ('no config', None, False)]
         for case, text, on in cases:
             with self.subTest(case), tempfile.TemporaryDirectory() as name:
@@ -653,6 +666,8 @@ class RoleTests(unittest.TestCase):
                 conf.parent.mkdir(parents=True)
                 if text is not None:
                     conf.write_text(text)
+                if case == 'make drive-connect not finished':
+                    conf.with_name(conf.name + '.drive-connect-before-owner').write_text('')
                 plist = home / 'Library/LaunchAgents/com.laptop-setup.drive-sync-push.plist'
                 plist.parent.mkdir(parents=True)
                 plist.write_text('<plist/>\n')  # from an earlier keyed run: a keyless run never removes it
@@ -1030,6 +1045,29 @@ class DriveConnectTests(unittest.TestCase):
         self.assertEqual(self.run_connect().returncode, 1)
         self.assertEqual(self.conf.read_text(), original)
         self.assertTrue(downloaded.exists())
+
+    def test_a_closed_terminal_during_the_sign_in_undoes_at_once(self):
+        self.conf.parent.mkdir(parents=True)
+        original = '[other]\ntype = local\n'
+        self.conf.write_text(original)
+        self.client_json()
+        for sig in ('HUP', 'TERM'):
+            with self.subTest(sig):
+                self.drive_sync.write_text(f'#!/bin/sh\nkill -{sig} $PPID\nsleep 5\n')
+                self.assertNotEqual(self.run_connect().returncode, 0)
+                self.assertEqual(self.conf.read_text(), original)
+                self.assertFalse(self.conf.with_name(self.conf.name + '.drive-connect-before-owner').exists())
+
+    def test_an_undo_file_left_for_another_client_is_replaced(self):
+        self.conf.parent.mkdir(parents=True)
+        original = '[other]\ntype = local\n'
+        self.conf.write_text(original)
+        self.conf.with_name(self.conf.name + '.drive-connect-before-owner').write_text(
+            '{"client_id": "1-old.apps.googleusercontent.com", "section": ""}')
+        self.client_json()
+        (self.dir / 'make').write_text('#!/bin/sh\nexit 2\n')
+        self.assertEqual(self.run_connect().returncode, 2)
+        self.assertEqual(self.conf.read_text(), original)
 
     def test_a_rerun_keeps_a_download_with_another_secret(self):
         self.conf.parent.mkdir(parents=True)
