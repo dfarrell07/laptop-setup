@@ -243,8 +243,8 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
   the right edge. Both update every 2 s; on macOS the slower probes (disks, battery, sound, containers, VMs, agents,
   VPNs, links) every 10 s, and the Wi-Fi signal once a minute.
 - **VM N:** running virtual machines, shown only above zero and checked every 30 s (`desktop_status_vm: false` drops it).
-  Linux counts libvirt guests from `virsh -r` on `qemu:///session` and `qemu:///system` (a URI that errors or takes over
-  5 s counts nothing); macOS counts running podman machines (Lima, UTM and Tart are not provisioned here, so not counted).
+  Linux counts libvirt guests from `virsh -r` on `qemu:///session` and `qemu:///system`, and asks only while a qemu
+  process runs (a URI that errors or takes over 2 s counts nothing); macOS counts running podman machines (Lima, UTM and Tart are not provisioned here, so not counted).
   Neither bar has a click action for it, as for CTR.
 - **RAM in yellow or red:** RAM shows used/total GiB, but its color is the kernel's memory pressure, not the fraction:
   macOS's own level (warn yellow, critical red), or on Linux the share of the last 10 s that tasks waited on memory
