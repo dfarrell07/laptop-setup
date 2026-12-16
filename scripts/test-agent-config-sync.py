@@ -260,9 +260,10 @@ class AgentConfigSyncTests(unittest.TestCase):
 
     def test_baseline_delegate_data_rule_is_content_not_group_in_every_shipped_copy(self):
         # delegate ignores --group now (a stub), so only --content marks data: personal never goes to a work account
-        rules = ('Always pass `--content`, the one data rule', 'delegate run --content open --kind review', 'the old `--group` is accepted and ignored',
+        rules = ('Always pass `--content`, the one data rule', 'delegate run --content open --kind review',
+                 'the old `--group` is accepted and ignored',
                  '`personal` is personal material such as career, health or finance notes and never runs on a work account',
-                 'a private or work repository is `internal` whatever the prompt says', 'Material of mixed classes stays local',
+                 'The strictest class present wins', '`personal` mixed with `internal` stays local',
                  '`internal` is non-public work data and runs only on a work account', 'exits 4: nothing runs',
                  'for `personal` or `internal` content first check that account fits the mark')
         source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
