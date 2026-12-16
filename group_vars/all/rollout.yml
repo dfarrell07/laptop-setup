@@ -90,6 +90,7 @@ rollout_catalog:
     secrets: true
     desc: Claude Code, Codex and Antigravity CLI installs and settings
     paths: [roles/claude/**, roles/codex/**, roles/antigravity/**, roles/common/tasks/agent*.yml, roles/common/files/agent-*,
+            scripts/machine-lock.py,
             roles/common/templates/agent-baseline.md.j2, roles/common/templates/laptop-agent-config-sync.*.j2,
             roles/dotfiles/defaults/main.yml, roles/dotfiles/templates/ssh-agent.service.j2,
             roles/common/tasks/launchd-agent.yml, common/tasks/csb-failure-handler.yml, common/tasks/become_probe.yml,

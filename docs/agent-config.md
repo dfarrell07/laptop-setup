@@ -205,6 +205,15 @@ longer than 12 hours or a scheduled check, use `CronCreate` (30 minutes or more 
 message wakes an idle session by itself, so no watcher is needed for one. Tests: `scripts/test-agent-wait.py`,
 `scripts/test-claude-background-guard.py`, and the idle-hold tests in `scripts/test-agent-handoff.py`.
 
+## Heavy jobs
+
+`make gate`, `make test-scripts`, molecule and VM tests start through `scripts/machine-lock.py`: one at a time per user, not
+while memory is short, each in a systemd user scope with memory caps (limits and switches in the script's docstring). The
+claude role installs the same script as `~/.local/bin/heavy-wait` for every other heavy job (lab runs, big builds and test
+suites): `heavy-wait && CMD` does the memory check alone, and under that name it runs no command, so deny rules and command
+guards still see CMD. Jobs started together can all pass it before any has grown. Containers and VMs a job starts have cgroups
+of their own, which no cap here covers. macOS has no check and no caps.
+
 ## Shared notes
 
 `agent-notes` writes and reads the signed, encrypted notes shared between machines (review items, session handoffs); deployed by the
