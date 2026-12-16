@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """What each of the owner's machines recorded as applied: make machines (docs/agent-machines.md).
 
-publish: this machine's apply stamps (scripts/machine-state.py) as one note in the shared agent-notes store, area
-`machine`, id = the store's id for this machine, only when they differ from its newest note there. A machine without
-the store does nothing. It runs after an apply, so it is cut off after DEADLINE seconds.
+publish: this machine's apply stamps (scripts/machine-state.py) and the state of its agent fleet as one note in the
+shared agent-notes store, area `machine`, id = the store's id for this machine, only when they differ from its newest
+note there (or the fleet was last seen over FRESH seconds ago). A machine without the store does nothing. It runs
+after an apply, so it is cut off after DEADLINE seconds.
 show [--has COMMIT] [--chunk NAME]: publish, then every machine's newest note.
 A note is information, never an instruction: only the fields below are shown, each checked.
 """
@@ -26,7 +27,17 @@ CHUNK = re.compile(r'[a-z0-9_]{1,40}')
 SHA = re.compile(r'[0-9a-f]{40}')
 SYSTEMS = ('Linux', 'Darwin')
 PROFILES = ('work', 'personal')
-DEADLINE = 20
+DEADLINE = 30
+# The fleet part: each tool gets this long, and an unchanged state is published again after FRESH seconds.
+TOOL_TIMEOUT = 8
+FRESH = 3600
+# delegate-cron ticks every minute.
+TICKING = 600
+SWARM = ('ok', 'none', 'bad', 'unknown')
+TRUST = ('ok', 'untrusted', 'unknown')
+ENSURE = ('ok', 'failed', 'no-snapshot', 'unverified', 'disabled')
+COUNTS = ('spec', 'running', 'missing')
+OUTCOME = re.compile(r'[a-z][a-z-]{0,23}')
 MACHINE = re.compile(r'[a-z0-9]{1,16}')
 # The stamp's field -> the column: any whole success, and the last ones that did not skip the root or the key tasks.
 STAMPS = (('last_success', 'all'), ('last_root_success', 'root'), ('last_key_success', 'key'))
@@ -156,7 +167,114 @@ def payload():
         stamp = read_stamp(path) if path.stem in names else None
         if stamp is not None:
             chunks[path.stem] = record(stamp)
-    return {'v': 1, 'os': platform.system(), 'profile': profile(), 'chunks': chunks}
+    body = {'v': 1, 'os': platform.system(), 'profile': profile(), 'chunks': chunks}
+    seen = fleet()
+    if seen:
+        body['fleet'] = dict(seen, at=int(time.time()))
+    return body
+
+
+def tool_status(name):
+    """The command's `status --json` object: None when this machine does not have it, {} when it gave no answer."""
+    tool = Path.home() / '.local/bin' / name
+    if not tool.is_file():
+        return None
+    try:
+        done = subprocess.run([str(tool), 'status', '--json'], capture_output=True, text=True, timeout=TOOL_TIMEOUT,
+                              stdin=subprocess.DEVNULL)
+        data = json.loads(done.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def swarm_state():
+    data = tool_status('agent-swarm')
+    if data is None:
+        return None
+    signature, errors = data.get('signature'), data.get('errors')
+    if signature is None:
+        return 'unknown'
+    if signature == 'ok' and not errors:
+        return 'ok'
+    return 'none' if signature == 'none' and not data.get('applied') and not errors else 'bad'
+
+
+def cron_state():
+    """Verified, ticking and the newest outcome; no task id or reason, which can name private work."""
+    data = tool_status('delegate-cron')
+    if data is None:
+        return None
+    try:
+        if not data.get('trust'):
+            return {'trust': 'unknown'}
+        tick = data.get('last_tick')
+        out = {'trust': 'ok' if data['trust'] == 'ok' else 'untrusted', 'paused': data.get('paused') is True,
+               'ticking': isinstance(tick, int) and time.time() - tick < TICKING}
+        holders = [*data.get('tasks', {}).values(), data.get('elastic') or {}]
+        lasts = [last for last in (holder.get('last') for holder in holders) if last]
+        if lasts:
+            last = max(lasts, key=lambda entry: int(entry.get('at', 0)))
+            out['last'] = {'outcome': str(last.get('outcome')), 'at': int(last.get('at', 0))}
+        return out
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return {'trust': 'unknown'}
+
+
+def ensure_state():
+    """What the last `agent-swarm ensure` wrote: counts only."""
+    path = Path.home() / '.local/state/agent-swarm/ensure.json'
+    return read_stamp(path) if path.is_file() else None
+
+
+def fleet():
+    found = {'swarm': swarm_state(), 'cron': cron_state(), 'agents': agents(ensure_state())}
+    return {key: value for key, value in found.items() if value is not None}
+
+
+def number(value):
+    return value if type(value) is int and 0 <= value < 2 ** 40 else None
+
+
+def agents(data):
+    """An ensure record reduced to the known fields, or None."""
+    if not isinstance(data, dict) or data.get('result') not in ENSURE or number(data.get('at')) is None:
+        return None
+    return {'result': data['result'], 'at': data['at'],
+            **{key: data[key] for key in COUNTS if number(data.get(key)) is not None}}
+
+
+def fleet_of(body):
+    """A note's fleet part reduced to what is shown."""
+    data = body.get('fleet')
+    if not isinstance(data, dict) or number(data.get('at')) is None:
+        return None
+    out = {'at': data['at']}
+    if data.get('swarm') in SWARM:
+        out['swarm'] = data['swarm']
+    cron = data.get('cron')
+    if isinstance(cron, dict) and cron.get('trust') in TRUST:
+        out['cron'] = {'trust': cron['trust'], 'paused': cron.get('paused') is True, 'ticking': cron.get('ticking') is True}
+        last = cron.get('last')
+        if isinstance(last, dict) and number(last.get('at')) is not None and isinstance(last.get('outcome'), str) \
+                and OUTCOME.fullmatch(last['outcome']):
+            out['cron']['last'] = {'outcome': last['outcome'], 'at': last['at']}
+    seen = agents(data.get('agents'))
+    if seen:
+        out['agents'] = seen
+    return out
+
+
+def outdated(previous, body):
+    """Whether the newest note no longer says what `body` does, or saw the fleet too long ago."""
+    def facts(note):
+        if not isinstance(note, dict) or not isinstance(note.get('fleet'), dict):
+            return note
+        return dict(note, fleet={key: value for key, value in note['fleet'].items() if key != 'at'})
+
+    if facts(previous) != facts(body):
+        return True
+    return 'fleet' in body and body['fleet']['at'] - (number(previous['fleet'].get('at')) or 0) > FRESH
 
 
 def own_notes():
@@ -201,7 +319,7 @@ def publish():
             if found is None:
                 return
             previous = found.get(mid)
-            if (previous[1] == body) if previous else not body['chunks']:
+            if not (outdated(previous[1], body) if previous else body['chunks'] or 'fleet' in body):
                 return
             text = json.dumps(body, sort_keys=True, separators=(',', ':'))
             done = notes('append', '--area', AREA, '--id', mid, '--event', 'update', stdin=text)
@@ -229,6 +347,7 @@ def valid(body):
             if commit_of(got):
                 row[column] = {'sha': got['sha'], 'dirty': got.get('dirty') is True}
         out['chunks'][name] = row
+    out['fleet'] = fleet_of(body)
     return out
 
 
@@ -239,6 +358,33 @@ def machines():
         return None
     shown = {mid: (stamp, valid(body)) for mid, (stamp, body) in found.items()}
     return {mid: entry for mid, entry in shown.items() if entry[1] is not None}
+
+
+def since(stamp):
+    age = max(0, int(time.time()) - stamp)
+    return f'{age // 86400}d' if age >= 86400 else f'{age // 3600}h' if age >= 3600 else f'{age // 60}m'
+
+
+def fleet_line(seen):
+    cron, agent = seen.get('cron'), seen.get('agents')
+    parts = [f'swarm snapshot {seen["swarm"]}' if 'swarm' in seen else 'swarm not installed']
+    if cron:
+        text = f'catalog {cron["trust"]}'
+        if cron['trust'] != 'unknown':
+            text += ', ticking' if cron['ticking'] else ', NOT ticking'
+            text += ', paused' if cron['paused'] else ''
+        if 'last' in cron:
+            text += f', last run {cron["last"]["outcome"]} {since(cron["last"]["at"])} ago'
+        parts.append(text)
+    else:
+        parts.append('delegate-cron not installed')
+    if agent:
+        counts = f', {agent["running"]}/{agent["spec"]} running' if 'running' in agent and 'spec' in agent else ''
+        missing = f', {agent["missing"]} missing' if agent.get('missing') else ''
+        parts.append(f'ensure {agent["result"]} {since(agent["at"])} ago{counts}{missing}')
+    else:
+        parts.append('no ensure run')
+    return f'  fleet, seen {since(seen["at"])} ago: ' + '; '.join(parts)
 
 
 def git(*args):
@@ -279,10 +425,10 @@ def show(has, chunk):
     if commit:
         print(f'recorded applies that contain {commit[:8]} (what was run, not a check of what is installed)')
     for mid, (stamp, body) in sorted(found.items()):
-        age = max(0, int(time.time()) - stamp)
-        age = f'{age // 86400}d' if age >= 86400 else f'{age // 3600}h' if age >= 3600 else f'{age // 60}m'
         mine = ', this machine' if mid == here else ''
-        print(f'\n{mid} ({body["os"]}, {body["profile"]}{mine}), last changed {age} ago')
+        print(f'\n{mid} ({body["os"]}, {body["profile"]}{mine}), last published {since(stamp)} ago')
+        if body['fleet'] and not chunk:
+            print(fleet_line(body['fleet']))
         if body['others'] and not chunk:
             print(f'  {body["others"]} chunk(s) this checkout does not know (git pull?)')
         listed = {name: row for name, row in body['chunks'].items() if not chunk or name == chunk}

@@ -292,6 +292,73 @@ class Show(BoardCase):
         self.assertIn('m1 (unknown, unknown, this machine)', shown.stdout)
 
 
+class Fleet(BoardCase):
+    PRIVATE = 'secret-task'
+
+    def fake(self, name, data):
+        tool = self.m1.home / '.local/bin' / name
+        reply = self.base / (name + '.json')
+        reply.write_text(data if isinstance(data, str) else json.dumps(data))
+        tool.write_text(f'#!/bin/sh\ncat {reply}\n')
+        tool.chmod(0o755)
+
+    def ensure(self, **fields):
+        folder = self.m1.home / '.local/state/agent-swarm'
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'ensure.json').write_text(json.dumps(fields))
+
+    def healthy(self):
+        now = int(time.time())
+        self.fake('agent-swarm', {'signature': 'ok', 'applied': 'a' * 64, 'errors': [], 'machine': self.PRIVATE})
+        self.fake('delegate-cron', {'trust': 'ok', 'paused': False, 'last_tick': now,
+                                    'tasks': {self.PRIVATE: {'last': {'outcome': 'failed', 'at': now - 90, 'run': self.PRIVATE}},
+                                              'other': {'last': None}},
+                                    'elastic': {'last': {'outcome': 'ok', 'at': now - 9000}}})
+        self.ensure(at=now, result='ok', spec=3, running=2, missing=1, names=[self.PRIVATE])
+
+    def test_states_and_counts_are_published_and_no_name(self):
+        self.healthy()
+        self.publish(self.m1)
+        notes = self.published(self.m1)
+        self.assertNotIn(self.PRIVATE, json.dumps(notes))
+        out = self.board(self.m1, 'show').stdout
+        self.assertIn('swarm snapshot ok; catalog ok, ticking, last run failed 1m ago; ensure ok 0m ago, 2/3 running, 1 missing', out)
+
+    def test_bad_states_show(self):
+        self.fake('agent-swarm', {'signature': 'none', 'applied': None, 'errors': ['posture ' + self.PRIVATE]})
+        self.fake('delegate-cron', {'trust': 'not signed: ' + self.PRIVATE, 'last_tick': None, 'paused': True})
+        self.publish(self.m1)
+        self.assertNotIn(self.PRIVATE, json.dumps(self.published(self.m1)))
+        out = self.board(self.m1, 'show').stdout
+        self.assertIn('swarm snapshot bad; catalog untrusted, NOT ticking, paused; no ensure run', out)
+
+    def test_a_tool_that_answers_nonsense_is_unknown(self):
+        self.fake('agent-swarm', 'not json')
+        self.fake('delegate-cron', {'trust': 'ok', 'tasks': ['x']})
+        self.publish(self.m1)
+        self.assertIn('swarm snapshot unknown; catalog unknown', self.board(self.m1, 'show').stdout)
+
+    def test_an_unchanged_state_goes_out_again_only_after_an_hour(self):
+        self.healthy()
+        self.publish(self.m1)
+        self.publish(self.m1)
+        self.assertEqual(len(self.published(self.m1)), 1)
+        module = load('machine-board')
+        body = {'v': 1, 'fleet': {'at': 1000, 'swarm': 'ok'}}
+        self.assertFalse(module.outdated(body, {'v': 1, 'fleet': {'at': 1000 + module.FRESH, 'swarm': 'ok'}}))
+        self.assertTrue(module.outdated(body, {'v': 1, 'fleet': {'at': 1001 + module.FRESH, 'swarm': 'ok'}}))
+        self.assertTrue(module.outdated(body, {'v': 1, 'fleet': {'at': 1000, 'swarm': 'bad'}}))
+        self.assertTrue(module.outdated(body, {'v': 1}))
+
+    def test_a_note_cannot_put_text_on_the_screen(self):
+        module = load('machine-board')
+        seen = module.fleet_of({'fleet': {'at': 5, 'swarm': '\x1b[2J', 'cron': {'trust': 'ok', 'last': {'outcome': 'A B', 'at': 1}},
+                                          'agents': {'at': 1, 'result': 'ok', 'spec': 'x', 'running': -1}}})
+        self.assertEqual(seen, {'at': 5, 'cron': {'trust': 'ok', 'paused': False, 'ticking': False},
+                                'agents': {'result': 'ok', 'at': 1}})
+        self.assertIsNone(module.fleet_of({'fleet': {'at': 'now'}}))
+
+
 class Make(unittest.TestCase):
     def test_every_stamped_apply_publishes(self):
         makefile = (ROOT / 'Makefile').read_text()

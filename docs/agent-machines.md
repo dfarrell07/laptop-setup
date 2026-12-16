@@ -24,7 +24,7 @@ make machines HAS=<commit> CHUNK=<name> # which recorded applies contain a commi
 
 - **Publish:** after every apply that records a stamp, and at each `make machines`. A note goes out only when it differs
   from this machine's newest one in the store. A machine without the store does nothing, publishing never changes an
-  apply's exit code and is cut off after 20 seconds. Stamps in any other state folder than the user's own (tests, scratch
+  apply's exit code and is cut off after 30 seconds. Stamps in any other state folder than the user's own (tests, scratch
   runs) are never published.
 - **Show:** per machine and chunk, the commit of the last whole apply (`all`) and of the last one that ran the root and
   the key tasks, so a `NOSUDO=1` apply (the automatic one) does not look complete; `*` marks an apply from an edited
@@ -35,6 +35,19 @@ make machines HAS=<commit> CHUNK=<name> # which recorded applies contain a commi
 
 A note carries the OS, the profile, chunk names from the rollout catalog, commit ids and those flags: no host name, path
 or configuration value.
+
+## Fleet state (built)
+
+Each machine's note also says how its [agent fleet](agent-fleet.md) stood when it published, shown as one line:
+
+- whether the applied [agent-swarm](agent-swarm.md) snapshot verifies;
+- whether the [delegate-cron](delegate-cron.md) catalog verifies, whether it ticked in the last 10 minutes, and the newest
+  run's outcome;
+- the last `agent-swarm ensure` result, with agents running out of those listed (`~/.local/state/agent-swarm/ensure.json`).
+
+Only states, outcomes, times and counts leave the machine: no agent, task or machine name from the private spec or catalog,
+and no error text. An unchanged fleet state is published again after an hour, but only when something runs the publish
+(an apply or `make machines` there), so read the line's `seen` age: run `make machines` on that machine to refresh it.
 
 ## Running agents and claims (not built)
 
