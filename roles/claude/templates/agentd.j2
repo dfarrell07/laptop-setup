@@ -19,6 +19,7 @@ AGENTD_TERMINAL={{ agentd_terminal | quote }} # fg --window: auto, ghostty, gnom
 {% raw %}
 AGENT_START=$HOME/.local/bin/agent-start
 AGENT_GETTY=$HOME/.local/bin/agent-getty
+AGENT_RESTART=$HOME/.local/bin/agentd-restart
 STATE=$HOME/.local/state/agentd
 IDS=0 # list --ids: full session ids
 CLAUDE_BIN=${AGENTD_CLAUDE:-claude}
@@ -32,7 +33,7 @@ usage() {
 usage: agentd start --kind interactive --pair P --dir D --name N --title T --prompt-file F [--group work|personal|auto]
        agentd list [--ids] [FILTER] | status S | stop S | reap [--older-than 12h | --ended-only] [--dry-run]
        agentd fg S [--window] | bg S
-       agentd repos | session-state | upkeep
+       agentd restart [SELECTOR] [--dry-run] | repos | session-state | upkeep
 
 start          start an interactive agent (--kind is required: interactive is steerable and shows in the app; headless,
                a one-off with a defined output, is refused here and goes through delegate). --pair is one of the
@@ -80,6 +81,9 @@ fg S [--window]  bring a running session to the front: attach this terminal to i
                do not include it.
 bg S           send a session to the background: detach every client attached to it (it keeps running). Says so when
                nothing is attached; refuses a session that does not exist or is not running.
+restart [SELECTOR] [--dry-run]  restart the sessions that left a restart-ready marker, fresh from their handoff,
+               as its timer does (agentd-restart; docs/agent-config.md, "Restart before compaction").
+               SELECTOR: only that session. --dry-run: say what it would do, restart nothing.
 session-state  the manager's own session in claude agents --json: idle, busy, unknown (unreadable or another
                status) or missing
 upkeep         the hourly timer's step (the manager may not run it: it can restart the manager itself):
@@ -676,6 +680,7 @@ bg)
 	if [ -z "$clients" ]; then echo "nothing is attached to $2"; exit 0; fi
 	env -u TMUX tmux -S "$AS_SOCK" detach-client -s "=$2" || die "could not detach $2"
 	echo "detached $2: it keeps running" ;;
+restart) shift; exec "$AGENT_RESTART" "$@" ;;
 repos) [ $# = 1 ] || die "usage: agentd repos" 2; list_repos ;;
 session-state) [ $# = 1 ] || die "usage: agentd session-state" 2; session_state ;;
 upkeep) [ $# = 1 ] || die "usage: agentd upkeep" 2; upkeep ;;

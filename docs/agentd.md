@@ -98,6 +98,8 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
     open, as a terminal that fails to start says nothing, and a `bg S` run before the window has attached finds nothing to
     detach. `bg S` detaches whatever is attached to S from elsewhere and leaves the session running. Both refuse a session
     that is not running, and they take only agent-start sessions (not the second table's).
+  - `restart [SELECTOR] [--dry-run]` is `agentd-restart`, for running by hand what its timer runs
+    ([Restart before compaction](agent-config.md)). The manager's settings do not allow it.
   - `list [--ids] [FILTER]` is agent-start's table (with a TITLE column, which maps a title to its session name), then a second table of every other agent session on the machine, however it
     was started (by hand, in tmux, from the app or Desktop, by Remote Control): TOOL (`claude`, `codex`, `agy`), ACCOUNT
     (the folder name of the Claude home, `CODEX_HOME` or agy `--gemini_dir`, so `.claude-per2` and `.codex-personal2`
