@@ -30,7 +30,7 @@ class MachineLockTests(unittest.TestCase):
     def hold(self):
         """A holder that creates `ready` once it has the lock and exits when `release` appears."""
         ready, release = self.home / 'ready', self.home / 'release'
-        code = ('import os,time; from pathlib import Path; Path(%r).write_text("x")\n'
+        code = ('import os,time; from pathlib import Path; Path(%r).write_text(str(os.getpid()))\n'
                 'while not os.path.exists(%r): time.sleep(0.02)' % (str(ready), str(release)))
         proc = subprocess.Popen(self.command(sys.executable, '-c', code), env=self.env, cwd=self.home,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -66,8 +66,12 @@ class MachineLockTests(unittest.TestCase):
 
     def test_a_daemon_left_running_does_not_keep_the_lock(self):
         # The command starts a child that outlives it, with every inherited fd kept open (as a shell's background job would).
-        daemon = ('import subprocess,sys; subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], close_fds=False, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)')
+        pidfile = self.home / 'daemon.pid'
+        daemon = ('import subprocess,sys; p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], '
+                  'close_fds=False, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); '
+                  'open(%r, "w").write(str(p.pid))' % str(pidfile))
         self.assertEqual(self.run_lock(sys.executable, '-c', daemon).returncode, 0)
+        self.addCleanup(lambda: os.kill(int(pidfile.read_text()), signal.SIGKILL))
         started = time.monotonic()
         self.assertEqual(self.run_lock('true').returncode, 0)
         self.assertLess(time.monotonic() - started, 5)
@@ -75,8 +79,11 @@ class MachineLockTests(unittest.TestCase):
     def test_a_terminated_holder_stops_its_command(self):
         first, release = self.hold()
         self.addCleanup(release.write_text, 'x')
+        command = int((self.home / 'ready').read_text())
         first.terminate()
-        self.assertNotEqual(first.wait(timeout=10), 0)
+        self.assertEqual(first.wait(timeout=10), 128 + signal.SIGTERM)
+        with self.assertRaises(ProcessLookupError):  # the command was stopped, not left running
+            os.kill(command, 0)
         started = time.monotonic()
         self.assertEqual(self.run_lock('true').returncode, 0)
         self.assertLess(time.monotonic() - started, 5)
