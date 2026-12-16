@@ -36,6 +36,10 @@ class BoardError(Exception):
     pass
 
 
+class OldNotes(BoardError):
+    """The installed agent-notes predates this checkout; the apply that installs a newer one publishes right after."""
+
+
 class Deadline(BaseException):
     """Not an Exception: nothing on the way may swallow it."""
 
@@ -46,7 +50,7 @@ def deadline():
         raise Deadline
 
     try:
-        seconds = max(1, int(os.environ.get('MACHINE_BOARD_DEADLINE', DEADLINE)))  # the tests move it both ways
+        seconds = max(1, min(3600, int(os.environ.get('MACHINE_BOARD_DEADLINE', DEADLINE))))  # the tests move it both ways
     except ValueError:
         seconds = DEADLINE
     previous = signal.signal(signal.SIGALRM, late)
@@ -156,13 +160,13 @@ def payload():
 
 
 def own_notes():
-    """{machine id: (time, payload)}: each machine's newest note about itself, or None without the store, the area or an
-    agent-notes new enough (the apply that installs one publishes right after).
+    """{machine id: (time, payload)}: each machine's newest note about itself, or None without the store or the area.
     agent-notes picks them by file name, so the cost does not grow with the history."""
     done = notes('read', '--area', AREA, '--own-latest', '--json')
-    if done is None or done.returncode == 4 or (done.returncode == 3 and 'unknown area' in done.stderr) or (
-            done.returncode == 2 and '--own-latest' in done.stderr):
+    if done is None or done.returncode == 4 or (done.returncode == 3 and 'unknown area' in done.stderr):
         return None
+    if done.returncode == 2 and '--own-latest' in done.stderr:
+        raise OldNotes('the installed agent-notes is older than this checkout: make apply CHUNK=agents')
     if done.returncode:
         raise BoardError(f'cannot read the notes: {clean(done.stderr.strip())}')
     out = {}
@@ -190,7 +194,10 @@ def publish():
         with open(state_dir() / 'machine-board.lock', 'a', encoding='ascii') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             body = payload()
-            found = own_notes()
+            try:
+                found = own_notes()
+            except OldNotes:
+                return
             if found is None:
                 return
             previous = found.get(mid)
@@ -265,8 +272,7 @@ def show(has, chunk):
     here = this_machine()
     found = machines() if here is not None else None
     if found is None:
-        print('machines: the shared notes store is not set up on this machine, or its agent-notes is older than this '
-              'checkout: make apply CHUNK=agents (docs/agent-machines.md)')
+        print('machines: the shared notes store is not set up on this machine (docs/agent-machines.md)')
         return
     if not found:
         print('machines: no machine has published yet')
