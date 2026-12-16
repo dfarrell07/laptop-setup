@@ -126,9 +126,23 @@ def read_client(path):
     return client_id, secret
 
 
-def write_remote(conf, account, client_id, secret):
+def replace_text(conf, text):
+    conf.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=conf.parent, prefix='.drive-connect.')
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            f.write(text)
+        os.replace(tmp, conf)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def write_remote(conf, account, client_id, secret, drop_token=False):
     """Set the remote's settings the way the role does (roles/drive_sync, "Configure the Drive remotes"), keeping every
-    other line, then replace the file atomically with mode 0600."""
+    other line, then replace the file atomically with mode 0600. drop_token: a token issued to another client is not
+    valid for this one, so its line goes and the consent runs again."""
     wanted = {'type': 'drive', 'client_id': client_id, 'client_secret': secret, 'scope': 'drive.file'}
     lines = conf.read_text().splitlines() if conf.exists() else []
     header = f'[drive-{account}]'
@@ -147,6 +161,8 @@ def write_remote(conf, account, client_id, secret):
             out.append(line)
             continue
         key = re.match(r'^\s*([A-Za-z_]+)\s*=', line)
+        if inside and key and drop_token and key.group(1) == 'token':
+            continue
         if inside and key and key.group(1) in wanted:
             if key.group(1) not in done:
                 out.append(f'{key.group(1)} = {wanted[key.group(1)]}')
@@ -160,16 +176,7 @@ def write_remote(conf, account, client_id, secret):
             out.append('')
         out.append(header)
         flush()
-    conf.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=conf.parent, prefix='.drive-connect.')
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, 'w') as f:
-            f.write('\n'.join(out) + '\n')
-        os.replace(tmp, conf)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+    replace_text(conf, '\n'.join(out) + '\n')
 
 
 def run(argv, what):
@@ -202,7 +209,7 @@ def main():
         run(keyless_apply, 'make apply CHUNK=drive_sync NOKEY=1 NOSUDO=1')
 
     items = section_items(conf, account)
-    downloaded = None
+    downloaded, before = None, None
     if args.client_json or not items.get('client_id', '').strip():
         path, from_downloads = find_client_json(args.client_json, Path.home() / 'Downloads')
         client_id, secret = read_client(path)
@@ -211,9 +218,18 @@ def main():
             die(f'drive-{account} already has a different OAuth client: only the client that uploaded a file can read it '
                 '(drive.file), so it is kept. Leave CLIENT_JSON out; nothing changed')
         step(f'Writing the OAuth client into {conf} (values not shown)')
-        write_remote(conf, account, client_id, secret)
+        before = conf.read_text() if conf.exists() else ''
+        write_remote(conf, account, client_id, secret, drop_token=held != client_id)
         downloaded = path if from_downloads else None
         items = section_items(conf, account)
+    else:  # a re-run after a failure: the copy in ~/Downloads still goes once the vault holds it
+        found = sorted((Path.home() / 'Downloads').glob('client_secret_*.json'))
+        if len(found) == 1 and found[0].is_file():
+            try:
+                if json.loads(found[0].read_text()).get('installed', {}).get('client_id') == items['client_id'].strip():
+                    downloaded = found[0]
+            except (OSError, UnicodeDecodeError, ValueError, AttributeError):
+                pass
 
     if not items.get('token', '').strip():
         step('Browser sign-in: choose your PERSONAL Google account and allow access. Press Enter at each question.')
@@ -223,7 +239,17 @@ def main():
 
     step('Saving the OAuth client and token in the vault (touch the YubiKey when it blinks; '
          'a shared vault asks for a second touch to sign)')
-    run(make + ['vault-drive-token', f'ACCOUNT={account}', 'WITH_CLIENT=1', f'CONF={conf}'], 'make vault-drive-token')
+    # A client written by this run stays only once the vault holds it: a keyless apply turns pushes on for any remote with
+    # a client and a token, and one the vault refused (it holds another client) would upload files that client cannot see.
+    saved = False
+    try:
+        run(make + ['vault-drive-token', f'ACCOUNT={account}', 'WITH_CLIENT=1', f'CONF={conf}'], 'make vault-drive-token')
+        saved = True
+    finally:
+        if not saved and before is not None:
+            replace_text(conf, before)
+            print(f'Put {conf} back as it was (the vault does not hold this client); the next run asks for the sign-in '
+                  'again', file=sys.stderr)
     if downloaded is not None:
         downloaded.unlink()
         print(f'Deleted {downloaded}: the vault and {conf} hold the client now', file=sys.stderr)

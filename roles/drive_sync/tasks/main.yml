@@ -224,7 +224,7 @@
           - "s=[drive-{{ item }}]"
           - >-
             $0 == s { f = 1; next } /^\[/ { f = 0 }
-            f && /^client_id[[:space:]]*=[[:space:]]*[^[:space:]]/ { c = 1 } f && /^token[[:space:]]*=/ { t = 1 }
+            f && /^client_id[[:space:]]*=[[:space:]]*[^[:space:]]/ { c = 1 } f && /^token[[:space:]]*=[[:space:]]*[^[:space:]]/ { t = 1 }
             END { exit !(c && t) }
           - "{{ drive_sync_config }}"
       loop: "{{ drive_sync_accounts }}"
