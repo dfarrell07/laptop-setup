@@ -292,6 +292,16 @@ class OwnLatest(NotesCase):
         self.assertEqual([(row['author'], row['id'], row['payload']) for row in rows], [('m1', 'm1', {'n': 2})])
         self.assertIn('1 note(s) in handoff failed verification', done.stderr)  # the planted name, not the old note
 
+    def test_since_is_applied_before_the_newest_is_chosen_when_a_clock_was_set_back(self):
+        for n, ts in enumerate((2_000_000, 1_000_000)):
+            code = ('import runpy, sys, time; time.time = lambda: %d; sys.argv = [%r, "append", "--area", "handoff",'
+                    ' "--id", "m1", "--event", "update"]; runpy.run_path(sys.argv[0], run_name="__main__")') % (ts, str(SCRIPT))
+            done = subprocess.run(['python3', '-BI', '-c', code], input=json.dumps({'n': n}), capture_output=True, text=True,
+                                  env=self.m1.env, timeout=120)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        done, rows = self.m1.read('handoff', '--own-latest', '--since', '2000000')
+        self.assertEqual([row['payload'] for row in rows], [{'n': 0}], done.stderr)
+
 
 class Policy(NotesCase):
     def refused(self, *args, payload=None, stdin=None):

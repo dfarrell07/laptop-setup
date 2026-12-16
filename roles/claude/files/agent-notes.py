@@ -554,7 +554,9 @@ def read_notes(area, item_id=None, since=None, latest=False, include_bad=False, 
             continue
         seen.add(event_id)
         records.append(record)
-        if own_latest and record['id'] == record['author'] and record['event'] == 'update':
+        # --since applies before a note can win: a clock set back gives the higher counter the earlier time.
+        if (own_latest and record['id'] == record['author'] and record['event'] == 'update'
+                and (since is None or record['ts'] >= since - SKEW)):
             order = (record['counter'], record['ts'])
             if record['author'] not in own or order > own[record['author']][0]:
                 own[record['author']] = (order, record)
