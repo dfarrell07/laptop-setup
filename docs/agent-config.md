@@ -521,10 +521,11 @@ more often.
   0700 folder), the contract for an executor (`agentd restart`, planned) that restarts the session fresh under the same
   `-n` title and, before it stops anything, checks that `pid` is still that session, `rev` still matches, the marker is
   under 1 hour old, the transcript's mtime still equals `transcript_mtime_ns` and Claude reports the session idle, then
-  claims the marker by renaming `<hash>.json` to `<hash>.claimed` (the rename fails if the hook cancelled it first),
-  runs those checks again on the claimed file (a new marker may have taken the name) and deletes the claim to give up. A
-  hook that finds a claim under 2 hours old lets the session go idle instead of sending it back to work; an older claim
-  is deleted with the restart state. Restarts are capped at 3 per hour.
+  claims the marker by renaming `<hash>.json` to `<hash>.claimed` and touching it (the rename fails if the hook
+  cancelled it first), runs those checks again on the claimed file (a new marker may have taken the name), and either
+  stops Claude within 15 minutes or deletes the claim to give up. A hook that finds a claim under 2 hours old lets the
+  session go idle instead of sending it back to work; with no claim left it goes back to work and the restart state is
+  cleared, so a later ask starts fresh. An older claim is deleted the same way. Restarts are capped at 3 per hour.
   For 15 minutes after the marker the Stop holds for standing work stand down, so the session idles and the handoff
   stays current; with no executor it then works again (the hook deletes the marker as it sends it back), and the hook
   tells the person `/clear` does the same. The monitor asks only when the Stop payload carries `background_tasks` and

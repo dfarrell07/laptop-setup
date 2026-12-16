@@ -619,6 +619,13 @@ class AgentHandoffTests(unittest.TestCase):
         os.utime(claim, (past, past))
         self.assertEqual(self.restart_stop(session, 150_000)['decision'], 'block')
         self.assertFalse(claim.exists())
+        self.assertEqual(list((self.home / '.local/state/agent-handoff').glob('restart-*.json')), [])
+
+    def test_restart_an_executor_that_gives_up_leaves_a_session_that_can_restart_later(self):
+        session, marker = self.issued_marker()
+        marker.unlink()  # claimed and deleted again: the executor gave up
+        self.assertEqual(self.restart_stop(session, 150_000)['decision'], 'block')  # back to work
+        self.assertEqual(list((self.home / '.local/state/agent-handoff').glob('restart-*.json')), [])  # not stuck on done
 
     def test_restart_asks_only_when_the_payload_can_show_the_session_is_idle(self):
         session, _ = self.standing_session(text='Goal: x\n')

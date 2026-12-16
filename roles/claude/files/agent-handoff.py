@@ -567,7 +567,7 @@ def claude_pid():
     return found[0] if found else None
 
 
-CLAIM_LIVES = 2 * 3600  # seconds a claimed marker (mtime = when it was issued) still means "an executor is restarting it"
+CLAIM_LIVES = 2 * 3600  # seconds a claimed marker (mtime = when it was claimed) still means "an executor is restarting it"
 
 
 def restart_marker(hook, owner, p, reason, context, pid):
@@ -617,6 +617,7 @@ def restart_cancel(session):
     if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
         return None
     marker = restart_marker_path(session)
+    state_file = DIR / f"restart-{hashlib.sha256(session.encode()).hexdigest()}.json"
     try:
         marker.unlink()
     except FileNotFoundError:
@@ -625,12 +626,18 @@ def restart_cancel(session):
             if time.time() - claim.stat().st_mtime < CLAIM_LIVES:
                 return "claimed"
             claim.unlink()  # an executor that died after claiming: the session was never restarted
+        except FileNotFoundError:
+            try:  # a marker was issued (state is done) and an executor gave up by deleting its claim
+                if not json.loads(state_file.read_text()).get("done"):
+                    return None
+            except (OSError, ValueError, AttributeError):
+                return None
         except OSError:
             return None
     except OSError:
         return None
     try:
-        (DIR / f"restart-{hashlib.sha256(session.encode()).hexdigest()}.json").unlink()
+        state_file.unlink()
     except OSError:
         pass
     return "cancelled"
