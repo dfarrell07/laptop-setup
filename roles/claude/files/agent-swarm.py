@@ -2,8 +2,9 @@
 """agent-swarm: the declared agents of this machine, read-only phase (docs/agent-swarm.md in laptop-setup).
 
 The owner keeps a spec (swarm.yml and the prompts it names) in agent_swarm_dir, signs it with a touch key, and applies it:
-the signed spec and every prompt are copied into a private snapshot that later phases launch from. This phase never starts,
-stops or schedules a session. Runs with Ansible's own python (it has PyYAML); Python 3.9 compatible.
+the signed spec and every prompt are copied into a private snapshot that sessions are launched from. Only `ensure` starts a
+session (a missing standing agent, from the verified snapshot, when agent_swarm_ensure_enabled is on); nothing here stops a
+live session or schedules one. Runs with Ansible's own python (it has PyYAML); Python 3.9 compatible.
 
     agent-swarm validate [--spec DIR] [--syntax-only]
     agent-swarm plan [--spec DIR]
@@ -12,6 +13,7 @@ stops or schedules a session. Runs with Ansible's own python (it has PyYAML); Py
     agent-swarm apply [--spec DIR]
     agent-swarm status [--json]
     agent-swarm results NAME
+    agent-swarm ensure [--plan] [--json]
 
 Exit codes: 0 done, 1 refused or invalid, 2 bad usage.
 """
@@ -67,6 +69,11 @@ FLOOR_RE = re.compile(r'([1-9][0-9]{0,18}) ([0-9a-f]{64})\n?\Z')
 FLOOR_FILE = 'floor'  # in the state folder: "<serial> <digest>", the highest serial apply has switched to
 SERIAL_MAX = 2 ** 63 - 1
 KEEP_OLD = 5  # snapshots kept besides the current one
+ENSURE_FILE = 'ensure.json'  # in the state folder: the last ensure run, counts only (board rows read it)
+ENSURE_STARTS = 'ensure-starts.json'  # in the state folder: when ensure last started each standing agent
+ENSURE_MAX_STARTS = 3  # starts of one standing agent ensure makes in ENSURE_WINDOW seconds, then it gives up
+ENSURE_WINDOW = 86400
+TITLE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 '_.,&():-]{0,59}\Z")  # agent-start --title, before the word count
 # sha256 of the shipped posture-draft-only.json: validate and status show a same-user edit of the deployed copy
 POSTURE_SHA256 = '354c6ac7c78efe1b0f1f5de5a5cd4af524e05d65961bfe17f76232047da66da4'
 LOCK_WAIT = 10  # seconds apply waits for another apply
@@ -74,13 +81,13 @@ NAME_BUDGET = 40  # agent-start's --name cap; the swarm passes <agent>-<sched>-<
 
 TOP_KEYS = ('version', 'serial', 'machines')
 MACHINE_KEYS = ('agents', 'partner_dirs')
-AGENT_KEYS = ('name', 'pair', 'group', 'dir', 'mode', 'posture', 'memory', 'person', 'worktree', 'model', 'schedules')
+AGENT_KEYS = ('name', 'pair', 'group', 'dir', 'mode', 'posture', 'memory', 'person', 'worktree', 'model', 'schedules',
+              'keepalive', 'title', 'prompt')
 SCHED_KEYS = ('id', 'cron', 'prompts', 'pick', 'overlap', 'catchup', 'catchup_window', 'timeout')
 # Keys and values the design names but version 1 does not have: say so instead of "unknown key"
 CUT_KEYS = {
     'common': 'a shared common: section comes with repo sync (a later phase); declare each machine in full',
-    'keepalive': 'keepalive agents are not in version 1: a chat session from the phone is an agent-getty pair',
-    'restart': 'restart policies belong to keepalive, which is not in version 1',
+    'restart': 'restart policies are not in version 1: ensure starts a missing standing agent, nothing else',
     'history': 'history is not in version 1',
     'lifecycle': 'lifecycle is vocabulary in the docs, not a spec field',
     'role': 'role is vocabulary in the docs, not a spec field; the manager stays an agent-getty pair',
@@ -131,6 +138,8 @@ def load_settings(path):
         raise SwarmError('settings %s: roots must be a non-empty list of absolute paths other than /' % path)
     if data['swarm_slots'] < 0:
         raise SwarmError('settings %s: swarm_slots must not be negative' % path)
+    if not isinstance(data.get('ensure_enabled', False), bool):
+        raise SwarmError('settings %s: ensure_enabled must be true or false' % path)
     return data
 
 
@@ -503,8 +512,8 @@ def overlap(a, b):
 
 def session_prefix(pair, directory):
     """agent-start's session name before --name: <harness>-<account>-<basename of --dir>-, other characters as _."""
-    raw = '%s-%s-%s-' % (pair.split('/')[0], pair.split('/')[1], posixpath.basename(directory))
-    return re.sub(r'[^A-Za-z0-9_-]', '_', raw)
+    raw = ('%s-%s-%s-' % (pair.split('/')[0], pair.split('/')[1], posixpath.basename(directory))).encode('utf-8', 'replace')
+    return re.sub(rb'[^A-Za-z0-9_-]', b'_', raw).decode('ascii')
 
 
 # ---- the spec ---------------------------------------------------------------------------------------------------------
@@ -540,6 +549,8 @@ def prompt_refs(data):
     for machine in (machines.values() if isinstance(machines, dict) else ()):
         agents = machine.get('agents') if isinstance(machine, dict) else None
         for agent in (agents if isinstance(agents, list) else ()):
+            if isinstance(agent, dict) and prompt_path_error(agent.get('prompt')) is None:
+                refs.add(agent['prompt'])
             schedules = agent.get('schedules') if isinstance(agent, dict) else None
             for sched in (schedules if isinstance(schedules, list) else ()):
                 prompts = sched.get('prompts') if isinstance(sched, dict) else None
@@ -716,7 +727,44 @@ def check_agent(report, where, agent, home):
         elif harness and harness != 'claude':
             report.error(where, 'model is for claude pairs')
     out['model'] = model
+    keepalive = agent.get('keepalive', False)
+    if not isinstance(keepalive, bool):
+        report.error(where, 'keepalive must be true or false')
+        keepalive = False
+    out['keepalive'] = keepalive
+    for key in ('title', 'prompt'):
+        if key in agent and not keepalive:
+            report.error(where, '%s is for a standing agent (keepalive: true); a scheduled agent takes prompts in its '
+                         'schedules' % key)
+        elif keepalive and agent.get(key) is None:
+            report.error(where, 'a standing agent needs a %s' % key)
+    title = agent.get('title') if keepalive else None
+    if keepalive and title is not None:
+        why = title_error(title)
+        if why:
+            report.error(where, 'title %s' % why)
+            title = None
+    out['title'] = title
+    prompt = agent.get('prompt') if keepalive else None
+    if keepalive and prompt is not None:
+        why = prompt_path_error(prompt)
+        if why:
+            report.error(where, 'prompt %s' % why)
+            prompt = None
+    out['prompt'] = prompt
     return out
+
+
+def title_error(title):
+    """agent-start --title's rules: one to four words, 1-60 characters, a limited alphabet, not a slug."""
+    if not isinstance(title, str) or not TITLE_RE.match(title):
+        return ('must be 1-60 characters of ASCII letters, digits, space and \' - _ . , & ( ) :, starting with a letter or '
+                'digit')
+    if title != title.rstrip() or len(title.split()) > 4 or '  ' in title:
+        return 'must be at most 4 words, single-spaced, not ending in a space'
+    if title.lower().startswith(('claude-', 'codex-', 'agy-')):
+        return 'must be a readable name, not a session slug'
+    return None
 
 
 def validate(spec_data, spec, settings, level, machine=None):
@@ -773,7 +821,7 @@ def validate(spec_data, spec, settings, level, machine=None):
         if not isinstance(agents, list):
             report.error(where, 'agents must be a list')
             agents = []
-        seen, checked = set(), []
+        seen, titles, sessions_named, checked = set(), set(), set(), []
         for i, agent in enumerate(agents):
             awhere = '%s.agents[%d]' % (where, i)
             out = check_agent(report, awhere, agent, home)
@@ -785,8 +833,30 @@ def validate(spec_data, spec, settings, level, machine=None):
                     report.error(awhere, 'name %s is used twice on this machine' % out['name'])
                 seen.add(out['name'])
             schedules = agent.get('schedules')
-            if not isinstance(schedules, list) or not schedules:
-                report.error(awhere, 'schedules must be a non-empty list (version 1 runs agents only on a schedule)')
+            if out['keepalive']:
+                if 'schedules' in agent:
+                    report.error(awhere, 'a standing agent (keepalive: true) has no schedules: ensure keeps it running')
+                if out['memory'] is True:
+                    report.error(awhere, 'memory is for scheduled agents in version 1: a standing agent has no memory folder')
+                schedules = []
+                if (isinstance(out.get('pair'), str) and out['pair'].count('/') == 1 and isinstance(out.get('dir'), str)
+                        and out['name']):
+                    if not posixpath.basename(out['dir']).isascii():
+                        # agent-start's tr works per byte on Linux and per character in a UTF-8 locale on macOS
+                        report.error(awhere, 'the folder name %s is not ASCII: a standing agent is found by its session '
+                                     'name, which differs between systems for such names' % posixpath.basename(out['dir']))
+                    resolved = session_prefix(out['pair'], out['dir']) + out['name']
+                    if resolved in sessions_named:
+                        report.error(awhere, 'session name %s is also the name of another standing agent here' % resolved)
+                    sessions_named.add(resolved)
+                if out['title']:
+                    norm = ' '.join(out['title'].casefold().split()).rstrip(" .,&():'-_")  # agent-start's title_taken
+                    if norm in titles:
+                        report.error(awhere, 'title %s belongs to another agent on this machine' % out['title'])
+                    titles.add(norm)
+            elif not isinstance(schedules, list) or not schedules:
+                report.error(awhere, 'schedules must be a non-empty list (a scheduled agent runs on its cron; set '
+                             'keepalive: true for a standing agent)')
                 schedules = []
             ids, out['schedules'] = set(), []
             for j, sched in enumerate(schedules):
@@ -871,13 +941,13 @@ def host_checks(report, agents, spec, settings):
             report.error('roots', '%s passes through a symbolic link (agent_swarm_roots)' % root)
             continue
         roots.append(real)
-    total = sum(len(a['schedules']) for a in agents)
+    total = sum(len(a['schedules']) + (1 if a.get('keepalive') else 0) for a in agents)
     slots = settings['swarm_slots']
     if total and slots == 0:
         report.error('machine', 'agent_start_swarm_slots is 0: give the swarm its own slots before declaring agents')
     elif total > slots:
-        report.error('machine', 'up to %d fires can run at once (one per schedule), more than agent_start_swarm_slots (%d)'
-                     % (total, slots))
+        report.error('machine', 'up to %d sessions can run at once (one per schedule, one per standing agent), more than '
+                     'agent_start_swarm_slots (%d)' % (total, slots))
     guarded = [settings['spec_dir'], settings['state_dir']]
     for agent in agents:
         where = 'agent %s' % agent['name']
@@ -905,23 +975,36 @@ def host_checks(report, agents, spec, settings):
         agent_start_check(report, where, agent, spec, settings)
 
 
+def session_flags(agent, settings):
+    """The agent-start flags that follow from the agent's own settings: the same for the check and the real start."""
+    flags = []
+    if agent['worktree'] is False:
+        flags.append('--no-worktree')
+    if agent['model']:
+        flags += ['--model', agent['model']]
+    if agent['posture'] == 'draft-only':
+        flags += ['--settings', settings['posture_draft_only']]
+    return flags
+
+
 def agent_start_check(report, where, agent, spec, settings):
     """agent-start check with the arguments a fire would pass: pair, group, folder, mode, name budget, worktree, model."""
-    sched = max(agent['schedules'], key=lambda s: len(s.get('id') or ''), default=None)
-    if sched is None or not agent['pair'] or agent['group'] not in ('work', 'personal'):
-        return
-    prompts = [p for p in sched.get('prompts') or [] if isinstance(p, str) and prompt_path_error(p) is None]
-    if not prompts:
+    if agent.get('keepalive'):
+        name, prompts = agent['name'], [agent['prompt']] if agent.get('prompt') else []
+    else:
+        sched = max(agent['schedules'], key=lambda s: len(s.get('id') or ''), default=None)
+        if sched is None:
+            return
+        name = '%s-%s-%s' % (agent['name'], sched.get('id'), 'z' * 7)
+        prompts = [p for p in sched.get('prompts') or [] if isinstance(p, str) and prompt_path_error(p) is None]
+    if not prompts or not agent['pair'] or agent['group'] not in ('work', 'personal'):
         return
     argv = [settings['agent_start'], 'check', '--pair', agent['pair'], '--group', agent['group'], '--dir', agent['dir'],
-            '--name', '%s-%s-%s' % (agent['name'], sched.get('id'), 'z' * 7),
-            '--prompt-file', posixpath.join(spec.path, prompts[0]), '--mode', agent['mode'], '--via', 'swarm']
-    if agent['worktree'] is False:
-        argv.append('--no-worktree')
-    if agent['model']:
-        argv += ['--model', agent['model']]
-    if agent['posture'] == 'draft-only':
-        argv += ['--settings', settings['posture_draft_only']]
+            '--name', name, '--prompt-file', posixpath.join(spec.path, prompts[0]), '--mode', agent['mode'],
+            '--via', 'swarm']
+    if agent.get('title'):
+        argv += ['--title', agent['title']]
+    argv += session_flags(agent, settings)
     try:
         run = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -1138,7 +1221,12 @@ def replace_file(folder, name, text):
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         try:
-            os.write(fd, text.encode('ascii'))
+            data = text.encode('ascii')
+            while data:
+                written = os.write(fd, data)
+                if written <= 0:
+                    raise OSError(errno.EIO, 'a write made no progress')
+                data = data[written:]
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -1358,7 +1446,7 @@ def cmd_validate(args, settings):
 
 
 def describe(agent):
-    keys = ('pair', 'group', 'dir', 'mode', 'posture', 'memory', 'person', 'worktree', 'model')
+    keys = ('pair', 'group', 'dir', 'mode', 'posture', 'memory', 'person', 'worktree', 'model', 'keepalive', 'title')
     return dict((k, agent.get(k)) for k in keys)
 
 
@@ -1366,6 +1454,11 @@ def sched_view(sched, spec):
     view = dict((k, sched.get(k)) for k in SCHED_KEYS if k != 'prompts')
     view['prompts'] = [(p, hashlib.sha256(spec.files.get(p, b'')).hexdigest()[:12]) for p in sched.get('prompts') or []]
     return view
+
+
+def prompt_view(agent, spec):
+    rel = agent.get('prompt')
+    return (rel, hashlib.sha256(spec.files.get(rel, b'')).hexdigest()) if rel and spec is not None else None
 
 
 def plan_lines(new, new_spec, old, old_spec):
@@ -1376,8 +1469,9 @@ def plan_lines(new, new_spec, old, old_spec):
     for name in sorted(set(old_by) | set(new_by)):
         a, b = old_by.get(name), new_by.get(name)
         if a is None:
-            lines.append('+ agent %s (%s, group %s, %s, posture %s, %d schedule(s))'
-                         % (name, b['pair'], b['group'], b['dir'], b['posture'], len(b['schedules'])))
+            lines.append('+ agent %s (%s, group %s, %s, posture %s, %s)'
+                         % (name, b['pair'], b['group'], b['dir'], b['posture'],
+                            'standing' if b.get('keepalive') else '%d schedule(s)' % len(b['schedules'])))
             for s in b['schedules']:
                 lines.append('+   schedule %s/%s cron "%s" prompts %s' % (name, s.get('id'), s.get('cron'),
                                                                         ', '.join(s.get('prompts') or [])))
@@ -1389,6 +1483,8 @@ def plan_lines(new, new_spec, old, old_spec):
         for key in sorted(da):
             if da[key] != db[key]:
                 lines.append('~ agent %s %s: %s -> %s' % (name, key, da[key], db[key]))
+        if prompt_view(a, old_spec) != prompt_view(b, new_spec):
+            lines.append('~ agent %s prompt changed (name or content)' % name)
         sa = dict((s.get('id'), s) for s in a['schedules'])
         sb = dict((s.get('id'), s) for s in b['schedules'])
         for sid in sorted(set(sa) | set(sb), key=str):
@@ -1570,7 +1666,7 @@ def cmd_apply(args, settings):
     return 0
 
 
-AGENT_FIELDS = ('name', 'pair', 'group', 'dir', 'mode', 'posture', 'model', 'person')
+AGENT_FIELDS = ('name', 'pair', 'group', 'dir', 'mode', 'posture', 'model', 'person', 'keepalive', 'title')
 
 
 def verified_agents(settings, spec):
@@ -1687,13 +1783,15 @@ def cmd_results(args, settings):
     pattern = re.compile('(%s)[0-9a-z]{7}([.-]|$)' % '|'.join(
         re.escape('%s%s-%s-' % (session_prefix(agent['pair'], agent['dir']), agent['name'], s.get('id')))
         for s in agent['schedules']))
+    if agent.get('keepalive'):  # a standing agent's session is <prefix><agent> itself: that name, then a dot or the end
+        pattern = re.compile('%s([.]|$)' % re.escape(session_prefix(agent['pair'], agent['dir']) + agent['name']))
     try:
         names = os.listdir(folder)
     except FileNotFoundError:
         names = []
     paths = []
     for name in names:
-        if agent['schedules'] and pattern.match(name):
+        if (agent['schedules'] or agent.get('keepalive')) and pattern.match(name):
             full = os.path.join(folder, name)
             try:
                 info = os.lstat(full)
@@ -1705,10 +1803,300 @@ def cmd_results(args, settings):
         say(full)  # paths only: the swarm never reads result text back
     return 0
 
+# ---- ensure: keep the standing agents running -------------------------------------------------------------------------
+
+DEAD_GRACE = 600  # seconds a session may sit dead (exited or ended) before ensure replaces it: room for an in-place restart
+
+
+def agent_start_sessions(settings):
+    """{session: (state, started by the swarm)} from `agent-start list` (the PAIR column ends in +swarm for the swarm's)."""
+    try:
+        run = subprocess.run([settings['agent_start'], 'list'], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                             timeout=60)
+    except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
+        raise SwarmError('agent-start list could not run: %s' % exc)
+    if run.returncode != 0:
+        raise SwarmError('agent-start list failed (exit %d): %s' % (
+            run.returncode, (run.stderr.strip().splitlines() or ['no message'])[-1][:200]))
+    sessions = {}
+    for line in run.stdout.splitlines()[1:]:
+        fields = line.split()
+        if len(fields) >= 7:
+            sessions[fields[0]] = (fields[1], fields[6].endswith('+swarm'))
+    return sessions
+
+
+def read_ensure_book(settings):
+    """{'starts': {agent: [epoch, ...]}, 'dead': {agent: epoch}}: what ensure did, to cap restarts and time a grace."""
+    path = os.path.join(settings['state_dir'], ENSURE_STARTS)
+    try:
+        book = json.loads(read_file_nofollow(path, MAX_FILE).decode('utf-8'))
+        if not (isinstance(book, dict) and isinstance(book.get('starts'), dict) and isinstance(book.get('dead'), dict)):
+            raise ValueError('not the expected object')
+
+        def number(value):
+            if not isinstance(value, (int, float)) or isinstance(value, bool):
+                return False
+            if not -1e12 < value < 1e12:  # also NaN and infinity
+                raise ValueError('a time out of range')
+            return True
+        return {'starts': dict((k, [t for t in v if number(t)]) for k, v in book['starts'].items() if isinstance(v, list)),
+                'dead': dict((k, v) for k, v in book['dead'].items() if number(v))}
+    except (FileNotFoundError, Missing):
+        pass
+    except (OSError, ValueError, OverflowError, RecursionError, SwarmError):
+        say('warning: %s is damaged: nothing is started until it is removed' % path, sys.stderr)
+        return {'starts': {}, 'dead': {}, 'damaged': True}
+    return {'starts': {}, 'dead': {}}
+
+
+def write_ensure_file(settings, data):
+    replace_file(settings['state_dir'], ENSURE_FILE, json.dumps(data, sort_keys=True) + '\n')
+
+
+def start_standing(settings, agent, prompt_path):
+    """agent-start run for one standing agent, from the verified snapshot's prompt. Returns (session or None, message, exit)."""
+    argv = [settings['agent_start'], 'run', '--pair', agent['pair'], '--group', agent['group'], '--dir', agent['dir'],
+            '--name', agent['name'], '--title', agent['title'], '--prompt-file', prompt_path, '--mode', agent['mode'],
+            '--via', 'swarm']
+    argv += session_flags(agent, settings)
+    try:
+        run = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=400)
+    except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
+        return None, 'agent-start run could not run: %s' % exc, 1
+    if run.returncode != 0:
+        why = (run.stderr.strip().splitlines() or run.stdout.strip().splitlines() or ['no message'])[-1][:300]
+        return None, 'agent-start run refused (exit %d): %s' % (run.returncode, why), run.returncode
+    named = [line[len('session: '):].strip() for line in run.stdout.splitlines() if line.startswith('session: ')]
+    if len(named) != 1 or not named[0]:
+        return None, 'agent-start run printed no session line', 1
+    return named[0], '', 0
+
+
+def stop_dead(settings, session):
+    try:
+        run = subprocess.run([settings['agent_start'], 'stop', session], stdin=subprocess.DEVNULL, capture_output=True,
+                             text=True, timeout=120)
+    except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
+        return 'agent-start stop could not run: %s' % exc
+    if run.returncode != 0:
+        return 'agent-start stop refused (exit %d): %s' % (
+            run.returncode, (run.stderr.strip().splitlines() or ['no message'])[-1][:200])
+    return None
+
+
+def cmd_ensure(args, settings):
+    """Start the standing agents (keepalive: true) of the applied, verified snapshot that are not running. Stops only a
+    session of the swarm that has been dead for DEAD_GRACE (listed again just before); fails closed on a snapshot that does not verify, and starts nothing while the switch is off or with --plan."""
+    state = settings['state_dir']
+    enabled = settings.get('ensure_enabled', False) is True
+    plan_only = args.plan or not enabled
+    out = {'at': int(time.time()), 'result': 'no-snapshot', 'spec': 0, 'running': 0, 'missing': 0, 'started': 0,
+           'serial': None, 'agents': [], 'enabled': enabled, 'plan': plan_only}
+
+    def finish(code):
+        out['spec'] = len(out['agents'])
+        out['running'] = sum(1 for a in out['agents'] if a['state'] in ('running', 'started'))
+        out['missing'] = out['spec'] - out['running']
+        if args.json:
+            say(json.dumps(out, sort_keys=True))
+        else:
+            say('ensure %s: %s (%d standing, %d running, %d missing, %d started%s)' % (
+                settings['machine'], out['result'], out['spec'], out['running'], out['missing'], out['started'],
+                '; plan only' if plan_only else ''))
+            for a in out['agents']:
+                say('  %s %s%s' % (a['state'], a['name'], ': ' + a['why'] if a.get('why') else ''))
+        if not args.plan:  # a plan changes nothing, the file included
+            try:
+                write_ensure_file(settings, dict((k, out[k]) for k in ('at', 'result', 'spec', 'running', 'missing',
+                                                                      'started', 'serial')))
+            except (OSError, SwarmError) as exc:
+                say('warning: could not write %s: %s' % (ENSURE_FILE, exc), sys.stderr)
+        return code
+
+    if not args.plan:
+        private_dir(state)
+    lock_fd = None
+    if not args.plan:
+        lock_fd = os.open(os.path.join(state, 'ensure.lock'), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
+            os.close(lock_fd)
+            raise SwarmError('%s/ensure.lock is not a regular file' % state)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            say('another agent-swarm ensure is running: nothing done')
+            return 0
+    try:
+        try:
+            current = read_current(settings)
+        except SwarmError as exc:
+            out['result'] = 'unverified'
+            say('error: %s' % exc, sys.stderr)
+            return finish(1)
+        if not current:
+            try:
+                floor = serial_floor(settings)
+            except SwarmError as exc:
+                out['result'] = 'unverified'
+                say('error: %s' % exc, sys.stderr)
+                return finish(1)
+            if floor[0] > 0:
+                out['result'] = 'unverified'
+                say('error: ' + pointer_missing(floor), sys.stderr)
+                return finish(1)
+            return finish(0)
+        try:
+            spec = load_current(settings, current)  # digest, signature and serial floor, checked again
+            report, result = validate(spec.data, spec, settings, FILES)
+        except (OSError, SwarmError) as exc:
+            out['result'] = 'unverified'
+            say('error: %s' % exc, sys.stderr)
+            return finish(1)
+        out['serial'] = serial_of(spec)
+        if report.errors or posture_error(settings):
+            out['result'] = 'unverified'
+            for line in report.errors + ([posture_error(settings)] if posture_error(settings) else []):
+                say('error: %s' % line, sys.stderr)
+            return finish(1)
+        if settings['machine'] not in result:
+            out['result'] = 'ok'
+            return finish(0)
+        standing = [a for a in result[settings['machine']] if a['keepalive']]
+        try:
+            sessions = agent_start_sessions(settings)
+        except SwarmError as exc:
+            out['result'] = 'failed'
+            say('error: %s' % exc, sys.stderr)
+            return finish(1)
+        book = read_ensure_book(settings)
+        now = time.time()
+
+        def save_book():
+            if book.get('damaged'):
+                return False
+            try:
+                replace_file(state, ENSURE_STARTS, json.dumps(book, sort_keys=True) + '\n')
+            except (OSError, SwarmError) as exc:
+                say('warning: could not write %s: %s' % (ENSURE_STARTS, exc), sys.stderr)
+                return False
+            return True
+        todo = []
+        for agent in standing:
+            session = session_prefix(agent['pair'], agent['dir']) + agent['name']
+            found = sessions.get(session)
+            row = {'name': agent['name'], 'session': session, 'state': 'missing', 'why': ''}
+            if found and not found[1]:
+                row.update(state='blocked', why='a session of that name that the swarm did not start is there: left alone')
+            elif found and found[0] == 'running':
+                row['state'] = 'running'
+                book['dead'].pop(agent['name'], None)
+            elif found:
+                since = book['dead'].setdefault(agent['name'], now)
+                row.update(state='dead', why='%s for %ds' % (found[0], now - since))
+                if now - since >= DEAD_GRACE:
+                    todo.append((agent, row, True))
+            else:
+                book['dead'].pop(agent['name'], None)
+                todo.append((agent, row, False))
+            out['agents'].append(row)
+        # a blocked agent stays down until the owner looks
+        out['result'] = 'failed' if any(r['state'] == 'blocked' for r in out['agents']) else 'ok'
+        if not plan_only and todo:
+            if os.environ.get('AGENT_START_DEPTH'):
+                out['result'] = 'failed'
+                say('error: ensure starts sessions: run it from a terminal or a timer, not inside an agent-start session',
+                    sys.stderr)
+                return finish(1)
+            host, _ = validate(spec.data, spec, settings, HOST, settings['machine'])
+            if host.errors:
+                out['result'] = 'unverified'
+                for line in host.errors:
+                    say('error: ' + line, sys.stderr)
+                return finish(1)
+            _, applied, _ = state_paths(settings)
+            full = False
+
+            def cancel(recent, row, now):
+                """Take a reserved attempt back; a rollback that cannot be saved fails the run (the book would count it)."""
+                recent.remove(now)
+                if not save_book():
+                    row['why'] = (row.get('why') or '') + ' (the attempt might not have been taken back in %s)' % ENSURE_STARTS
+                    out['result'] = 'failed'
+            for agent, row, dead in todo:
+                if full:
+                    row['why'] = 'the swarm pool is full'
+                    continue
+                if book.get('damaged'):
+                    row['why'] = '%s is damaged: remove it to start again' % ENSURE_STARTS
+                    out['result'] = 'failed'
+                    continue
+                recent = [t for t in book['starts'].get(agent['name'], []) if now - t < ENSURE_WINDOW]
+                book['starts'][agent['name']] = recent
+                if len(recent) >= ENSURE_MAX_STARTS:
+                    row.update(state='gave-up', why='started %d times in the last day' % len(recent))
+                    out['result'] = 'failed'
+                    continue
+                recent.append(now)
+                if not save_book():
+                    recent.remove(now)
+                    row['why'] = 'could not record the attempt in %s: not started' % ENSURE_STARTS
+                    out['result'] = 'failed'
+                    continue
+                if dead:
+                    try:  # the list is read again just before the stop: a session resumed meanwhile is left alone
+                        again = agent_start_sessions(settings).get(row['session'])
+                    except SwarmError as exc:
+                        again, why = False, str(exc)
+                    else:
+                        why = 'the session changed since the list was read: left for the next run'
+                    if again is False or again is None or again[0] == 'running' or not again[1]:
+                        row['why'] = why
+                        if again is False:
+                            out['result'] = 'failed'  # a failed listing says nothing: the dead-since time stays
+                        else:
+                            book['dead'].pop(agent['name'], None)  # its own clock starts again if it dies again
+                            if again is None:
+                                row['state'] = 'missing'
+                            elif again[0] == 'running' and again[1]:
+                                row['state'] = 'running'
+                            else:
+                                row['state'] = 'blocked'
+                                out['result'] = 'failed'
+                        cancel(recent, row, now)
+                        continue
+                    why = stop_dead(settings, row['session'])
+                    if why:
+                        row['why'] = why
+                        out['result'] = 'failed'
+                        cancel(recent, row, now)
+                        continue
+                session, why, code = start_standing(settings, agent, os.path.join(applied, current, agent['prompt']))
+                if session is None:
+                    row['why'] = why
+                    out['result'] = 'failed'
+                    full = code == 4
+                    if code in (4, 5):  # the pool is full or another run holds the lock: not a failed attempt
+                        cancel(recent, row, now)
+                else:
+                    row.update(state='started', session=session or row['session'])
+                    out['started'] += 1
+                    book['dead'].pop(agent['name'], None)
+            if not save_book() and not book.get('damaged'):
+                out['result'] = 'failed'
+        elif not plan_only and not save_book() and not book.get('damaged'):  # nothing to start: keep the dead-since times
+            out['result'] = 'failed'
+        if not enabled and out['result'] == 'ok':
+            out['result'] = 'disabled'
+        return finish(0 if out['result'] in ('ok', 'disabled') else 1)
+    finally:
+        if lock_fd is not None:
+            os.close(lock_fd)
+
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='agent-swarm', description='The declared agents of this machine '
-                                     '(docs/agent-swarm.md). Read-only phase: nothing is started or scheduled.')
+                                     '(docs/agent-swarm.md). Only ensure starts a session.')
     parser.add_argument('--config', help=argparse.SUPPRESS)
     sub = parser.add_subparsers(dest='cmd')
     p = sub.add_parser('validate', help='check the spec (and, without --syntax-only, this machine\'s facts)')
@@ -1727,6 +2115,9 @@ def main(argv=None):
     p.add_argument('--json', action='store_true')
     p = sub.add_parser('results', help='paths of an agent\'s result files (never their text)')
     p.add_argument('name')
+    p = sub.add_parser('ensure', help='start the standing agents of the applied snapshot that are not running')
+    p.add_argument('--plan', action='store_true', help='start nothing and write nothing: say what ensure would do')
+    p.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
     if not args.cmd:
         parser.print_usage(sys.stderr)
@@ -1740,7 +2131,7 @@ def main(argv=None):
     try:
         settings = load_settings(args.config or CONFIG)
         return {'validate': cmd_validate, 'plan': cmd_plan, 'sign': cmd_sign, 'verify': cmd_verify, 'apply': cmd_apply,
-                'status': cmd_status, 'results': cmd_results}[args.cmd](args, settings)
+                'status': cmd_status, 'results': cmd_results, 'ensure': cmd_ensure}[args.cmd](args, settings)
     except FileNotFoundError as exc:
         message = '%s: %s' % (exc.filename, exc.strerror)
     except (SwarmError, OSError) as exc:

@@ -569,6 +569,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   agentd_roots: [~/src]      (roles/claude/defaults) — folders agentd start may start agents in
 #   agent_swarm_enabled: false        (roles/claude/defaults) — agent-swarm, the owner's signed spec of each machine's agents
 #     (chunk agents_swarm; docs/agent-swarm.md); this phase validates, signs and snapshots it, and starts nothing
+#   agent_swarm_ensure_enabled: false (roles/claude/defaults) — true: `agent-swarm ensure` starts missing standing agents
 #   agent_swarm_dir: ~/.config/laptop-setup/swarm  (roles/claude/defaults) — the spec folder (swarm.yml, prompts, swarm.sig)
 #   agent_swarm_roots: [~/src]        (roles/claude/defaults) — folders a declared agent's dir must lie strictly below
 #   agent_swarm_machine: <agent_getty_host>  (roles/claude/defaults) — this machine's id under machines: in the spec

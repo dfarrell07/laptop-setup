@@ -294,6 +294,9 @@ agent_start_swarm_slots: "{{ agent_start_fleet_slots | default(0) }}"  # agent_s
 # signature apply accepts (empty: apply refuses every spec).
 # The agent_fleet_* settings (the old names, kept for a while) are still read when the new ones are not set.
 agent_swarm_enabled: "{{ agent_fleet_enabled | default(false) }}"
+# true: `agent-swarm ensure` starts the standing agents (keepalive: true) the verified snapshot
+# lists but no session runs. false (default): ensure only plans, so nothing starts. Set it after the owner has signed.
+agent_swarm_ensure_enabled: false
 # delegate-cron, chunk delegate_cron: timer-driven delegate runs from the owner's signed catalog (no LLM session, no sudo). Off by
 # default; on, the macOS lapse burner must not run too (delegate-cron's elastic mode is its filler; the delegate-cron change stops
 # installing the burner). delegate_cron_dir
