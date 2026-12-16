@@ -328,8 +328,8 @@ tests show only that the scheduler never asks for one. The live `SNAP:` smoke wa
 - **No real delegate in the tests.** The fake delegate shows the scheduler never names an account, not that delegate's pick is right.
 - **Detached workers** depend on the unit file's `KillMode=process` (Linux) and `AbandonProcessGroup` (macOS); checked by hand once
   and by text tests, not by a real long-lived unit.
-- **`SNAP:` compliance is verified on codex only** (D3). claude and agy can read a folder outside their working directory, but
-  none has run a full `SNAP:` review; one that ignores the header ends `no-result` and the item is fetched again.
+- **`SNAP:` compliance is checked once each** on codex, claude and agy (D3), not proven for every model; an answer that ignores
+  the header ends `no-result` and the item is fetched again.
 - **Answer check is shallow** (section 6).
 - **No aggregate size bound** on the mirror cache and a snapshot's total beyond per-operation caps.
 - **Prefetch depends on GitHub's API and tarball endpoints**; a changed redirect host makes the checkouts fail (recorded, the
@@ -359,7 +359,8 @@ files; that stays the live smoke's job (D3).
 **D3. Live `SNAP:` smoke on real delegate: done 2026-12-15, passed.** It is the one contract between the scheduler and a real
 agent that no test covers. A scratch catalog, run from a transient systemd unit with `KillMode=process` and the service's `PATH`,
 fetched this repository with `git-main-since` and started a real run on codex: the worker outlived the unit, and the answer
-carried the `[snap TOKEN]` line with the right head commit, subject and counts. The first catalog is still minimal (D11).
+carried the `[snap TOKEN]` line with the right head commit, subject and counts. The same staged prompt run on claude and agy
+passed too. The first catalog is still minimal (D11).
 
 **D4. No catch-up window (owner's decision).** Options considered: keep 2 hours; widen to 6 to 24; none. The laptop is asleep or
 offline for many hours at a time, so any limit drops runs the owner wanted. Chosen: no limit. A task whose cron fell due while the
