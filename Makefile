@@ -2,7 +2,7 @@
        dotfiles packages repos notes \
        ssh desktop system repos_dnf redhat containers claude codex container \
        container-rebuild csb-audit ssh-keys github-ssh-keys vault-init vault-import vault-edit vault-view pull vault-share-init vault-join vault-add-key \
-       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token agent-notes-init vault-merge acli-token acli-login fleet-sign update hooks pw-migrate agent-cred-setup agent-cred-add agent-cred-check gate worktree-prep \
+       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token drive-connect agent-notes-init vault-merge acli-token acli-login fleet-sign update hooks pw-migrate agent-cred-setup agent-cred-add agent-cred-check gate worktree-prep \
        smoke-test-container smoke-test-user logins relogin owner-todo owner-ack \
        ci syntax-check shellcheck markdownlint commitlint check-vars-sync \
        test-scripts test-poller test-gitleaks test-% \
@@ -165,6 +165,7 @@ help:
 	@echo "  vault-signing-key      Copy ~/.ssh/id_ed25519_sk_signing (KEY=...) into the vault, nothing to paste"
 	@echo "  vault-ssh-auth-keys    Add this machine's YubiKey SSH public keys (make ssh-keys) to the vault's authorized keys"
 	@echo "  vault-drive-token ACCOUNT=a  Copy drive-a's authorized Drive token into the vault (seeds other machines)"
+	@echo "  drive-connect [ACCOUNT=a] [CLIENT_JSON=path]  Connect Drive sync: client, browser sign-in, one vault save, push"
 	@echo "  vault-merge FILE=path  Merge a private YAML fragment into the local vault [FORCE=1] [DRY_RUN=1] [ADD_AUTH_KEYS=1]"
 	@echo "  acli-token             Ask for an Atlassian API token (hidden), store it in the vault, then make acli-login"
 	@echo "  agent-notes-init       This machine's agent-notes setup: shared vault, private repo, keys, sync and check"
@@ -922,12 +923,18 @@ vault-ssh-auth-keys: guard-not-root
 # Copy the Drive token `drive-sync auth ACCOUNT` stored in ~/.config/rclone/drive-sync.conf (CONF=...) into the vault as
 # vault_drive_tokens.ACCOUNT, printing nothing secret; make apply CHUNK=drive_sync then seeds it on machines that have
 # no token (docs/drive-sync.md). With the shared vault active it is committed and pushed like vault-edit.
+# WITH_CLIENT=1 (make drive-connect) also saves the remote's OAuth client, in the same edit.
 vault-drive-token: guard-not-root
-	@[ "$(origin ACCOUNT)" = "command line" ] && [ -n "$$ACCOUNT" ] || { echo "usage: make vault-drive-token ACCOUNT=<account> [CONF=~/.config/rclone/drive-sync.conf]" >&2; exit 2; }
-	@$(if $(filter command line,$(origin CONF)),,CONF="$$HOME/.config/rclone/drive-sync.conf" )\
-	python3 -I scripts/vault-lock.py -- sh -c 'vault=$$(bash scripts/vault-path.sh) || exit $$?; if scripts/vault-shared.sh active; then exec scripts/vault-shared.sh drive-token "$$ACCOUNT" "$$CONF"; else rc=$$?; [ $$rc -eq 3 ] || exit $$rc; fi; \
+	@[ "$(origin ACCOUNT)" = "command line" ] && [ -n "$$ACCOUNT" ] || { echo "usage: make vault-drive-token ACCOUNT=<account> [CONF=~/.config/rclone/drive-sync.conf] [WITH_CLIENT=1]" >&2; exit 2; }
+	@$(if $(filter command line,$(origin CONF)),,CONF="$$HOME/.config/rclone/drive-sync.conf" )$(if $(filter 1,$(WITH_CLIENT)),WC=--with-client,WC=) \
+	python3 -I scripts/vault-lock.py -- sh -c 'vault=$$(bash scripts/vault-path.sh) || exit $$?; if scripts/vault-shared.sh active; then exec scripts/vault-shared.sh drive-token "$$ACCOUNT" "$$CONF" $$WC; else rc=$$?; [ $$rc -eq 3 ] || exit $$rc; fi; \
 	py=$$(command -v python3); "$$py" -I -c "import ansible" 2>/dev/null || py=.venv/bin/python3; \
-	"$$py" -I scripts/vault-set-drive-token.py "$$ACCOUNT" "$$CONF" "$$vault"; rc=$$?; [ $$rc -eq 3 ] && rc=0; exit $$rc'
+	"$$py" -I scripts/vault-set-drive-token.py $$WC "$$ACCOUNT" "$$CONF" "$$vault"; rc=$$?; [ $$rc -eq 3 ] && rc=0; exit $$rc'
+
+# Connect this machine's Drive sync in one go (scripts/drive-connect.py, docs/drive-sync.md "One command"): the OAuth
+# client from the downloaded JSON, the browser consent, one vault save of client and token, a keyless apply, a push.
+drive-connect: guard-not-root
+	@.venv/bin/python3 -I scripts/drive-connect.py $(if $(filter command line,$(origin ACCOUNT)),--account "$$ACCOUNT") $(if $(filter command line,$(origin CLIENT_JSON)),--client-json "$$CLIENT_JSON")
 
 # Merge a mode-0600 plaintext fragment without displaying private values. Shared-vault edits use vault-edit instead.
 vault-merge: guard-not-root
