@@ -119,6 +119,7 @@ class StartStopByName(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout), (1, ''))
         # a dead one is stopped too
         self.assertEqual(self.agentd('stop', 'chief', SWARM_JSON=plan('dead')).returncode, 0)
+        self.assertRegex(self.calls()[-1], f'^start stop --if-[a-z-]+ {SESSION}$')  # the guarded stop, whatever its flag
         # mutant: the attached guard not asked for
         self.agentd('stop', 'chief', SWARM_JSON=plan('running'),
                     mutate=('stop --if-detached "$session"', 'stop "$session"'))
