@@ -358,7 +358,7 @@ vault_rh_git_key: ''
                 self.assertNotIn('private-error', result.stderr)
                 self.assert_touches(1)
                 self.assertEqual(self.vault.read_bytes(), before)
-                self.assertEqual(list(self.dir.glob('.vault-set.*')), [])
+                self.assertEqual(list(self.vault.parent.glob('.vault-set.*')), [])
 
     @unittest.skipIf(os.getuid() == 0, 'make target deliberately refuses root')
     def test_make_guards_arguments_and_no_change_exit(self):
