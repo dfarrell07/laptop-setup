@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
-MAX_BYTES = 12_000  # a guide is read at the start of every run: keep it short
+MAX_BYTES = 6000  # a guide is read at the start of every run: keep it short
 
 
 def guides_dir():

@@ -78,7 +78,7 @@ class ShippedGuideTests(unittest.TestCase):
             self.assertEqual(meta.get('job'), path.stem, path.name)
             self.assertTrue(meta.get('purpose'), path.name)
             self.assertRegex(meta.get('updated', ''), r'^\d{4}-\d{2}-\d{2}$', path.name)
-            self.assertLess(len(text), 6000, '%s is read at the start of every run: keep it short' % path.name)
+            self.assertLess(len(text.encode()), 6000, '%s is read at the start of every run: keep it short' % path.name)
 
     def test_the_review_guide_leads_with_impact_then_evidence_then_a_tested_proposal(self):
         text = (GUIDES / 'review-comments.md').read_text()
@@ -89,7 +89,7 @@ class ShippedGuideTests(unittest.TestCase):
     def test_the_baseline_points_every_agent_at_the_command_and_the_feedback_rule(self):
         text = ' '.join(BASELINE.read_text().split())
         self.assertIn('`agent-guide show NAME`', text)
-        self.assertIn("into that job's guide by pull request", text)
+        self.assertIn("into its guide by pull request", text)
 
 
 if __name__ == '__main__':
