@@ -1,0 +1,19 @@
+---
+# Sets _cron_verified: delegate-cron is on AND its catalog is signed and current, so it really spends the quota the macOS lapse
+# burner would. A cron that is on but has no verified catalog starts nothing: removing the burner then leaves no spender at all
+# (a Mac was left with none from the apply that enabled it until the catalog was signed). Read-only: `delegate-cron verify` checks
+# the signature with ssh-keygen alone (no network, no touch). Missing command, unsigned, stale or changed prompt: not verified.
+- name: Check that delegate-cron has a verified catalog
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-cron"
+      - verify
+  register: _cron_verify
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: delegate_cron_enabled | bool
+
+- name: Record whether delegate-cron has a verified catalog
+  ansible.builtin.set_fact:
+    _cron_verified: "{{ (delegate_cron_enabled | bool) and (_cron_verify.rc | default(1)) == 0 }}"

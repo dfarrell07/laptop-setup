@@ -2,8 +2,9 @@
 # roles/claude/tasks/delegate_cron.yml — delegate-cron (docs/delegate-cron.md), chunk delegate_cron: timer-driven `delegate run`s
 # from the owner's signed catalog. It runs no LLM session and no sudo. The script, its settings and the allowed signers go to
 # ~/.local/libexec/delegate-cron, the command to ~/.local/bin/delegate-cron; a user timer (systemd, Linux) or a LaunchAgent
-# (macOS) runs `delegate-cron tick` once a minute. With delegate_cron_enabled the macOS lapse burner is not installed
-# (delegate_lapse_burner.yml): elastic mode is its filler. No touch to apply; the one owner step is signing the catalog.
+# (macOS) runs `delegate-cron tick` once a minute. With delegate_cron_enabled and a verified catalog the macOS lapse burner is
+# not installed (delegate_lapse_burner.yml): elastic mode is its filler; until the catalog is signed the burner stays.
+# No touch to apply; the one owner step is signing the catalog.
 
 - name: Delegate-cron settings are well formed
   ansible.builtin.assert:
@@ -209,13 +210,17 @@
 
     # The burner's own removal (delegate_lapse_burner.yml) is in the agents chunk's tasks, which a run of this chunk alone
     # (make apply CHUNK=delegate_cron) skips: the switch from burner to delegate-cron must not leave both running
-    - name: Remove the delegate lapse burner LaunchAgent while delegate-cron is on (macOS)
+    # Only once the catalog is verified: until then delegate-cron starts nothing and the burner is the only spender
+    - name: Check that delegate-cron has a verified catalog (macOS)
+      ansible.builtin.include_tasks: delegate_cron_verified.yml
+
+    - name: Remove the delegate lapse burner LaunchAgent while delegate-cron has a verified catalog (macOS)
       ansible.builtin.include_tasks: launchd_cleanup.yml
       vars:
         _launchd_label: com.laptop-setup.delegate-lapse-burner
         _launchd_plist_path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-lapse-burner.plist"
         _launchd_enabled: false
-      when: _cron_on
+      when: _cron_verified | bool
 
     - name: Remove the delegate-cron LaunchAgent when it is off (macOS)
       ansible.builtin.include_tasks: launchd_cleanup.yml

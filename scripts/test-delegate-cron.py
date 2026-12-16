@@ -2885,9 +2885,20 @@ class RoleTests(unittest.TestCase):
 
     def test_the_burner_is_not_installed_while_delegate_cron_is_on(self):
         burner = yaml.safe_load((ROOT / 'roles/claude/tasks/delegate_lapse_burner.yml').read_text())
-        self.assertIn('not (delegate_cron_enabled | bool)', [t.get('when') for t in burner][1])
-        self.assertTrue(any(t.get('vars', {}).get('_launchd_enabled') is False and 'delegate_cron_enabled' in t.get('when', '')
+        self.assertIn('not (_cron_verified | default(false) | bool)', [t.get('when') for t in burner][2])
+        self.assertTrue(any(t.get('vars', {}).get('_launchd_enabled') is False and '_cron_verified' in t.get('when', '')
                             for t in burner))
+
+    def test_the_burner_stays_until_the_catalog_verifies(self):
+        # On but unsigned, delegate-cron starts nothing: removing the burner then leaves a lapsing account with no spender
+        for name in ('delegate_lapse_burner.yml', 'delegate_cron.yml'):
+            text = (ROOT / 'roles/claude/tasks' / name).read_text()
+            self.assertIn('delegate_cron_verified.yml', text, name)
+            self.assertNotRegex(text, r"burner[^\n]*\n(?:[^\n]*\n){0,6}[^\n]*when: _cron_on\b", name)
+        probe = yaml.safe_load((ROOT / 'roles/claude/tasks/delegate_cron_verified.yml').read_text())
+        self.assertEqual(probe[0]['ansible.builtin.command']['argv'][-1], 'verify')
+        self.assertIs(probe[0]['failed_when'], False)  # a missing command or an unsigned catalog means "not verified", not an error
+        self.assertIn('== 0', probe[1]['ansible.builtin.set_fact']['_cron_verified'])
 
 
     def test_the_service_lets_a_started_run_outlive_the_tick(self):
@@ -2921,7 +2932,7 @@ class RoleTests(unittest.TestCase):
         removal = [t for t in wrapper['block'] if t.get('name', '').startswith('Remove the delegate lapse burner')]
         self.assertEqual(len(removal), 1)
         task_ = dict(removal[0])
-        self.assertEqual(task_['when'], '_cron_on')
+        self.assertEqual(task_['when'], '_cron_verified | bool')
         home = self.out / ('home-%d' % time.monotonic_ns())
         agents = home / 'Library' / 'LaunchAgents'
         agents.mkdir(parents=True)
@@ -2940,7 +2951,8 @@ class RoleTests(unittest.TestCase):
                                                   'apply': {'tags': ['delegate_cron']}}
         task_['tags'] = ['delegate_cron']
         book = [{'hosts': 'localhost', 'gather_facts': False, 'tasks': [task_], 'vars': {
-            '_cron_on': True, 'ansible_facts': {'user_dir': str(home), 'user_uid': '4294967294'}}}]
+            '_cron_on': True, '_cron_verified': True,
+            'ansible_facts': {'user_dir': str(home), 'user_uid': '4294967294'}}}]
         (home / 'play.yml').write_text(yaml.safe_dump(book))
         env = dict(os.environ, PATH='%s:%s' % (stubs, os.environ['PATH']), ANSIBLE_NOCOLOR='1',
                    ANSIBLE_ROLES_PATH=str(ROOT / 'roles'), ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh'))
