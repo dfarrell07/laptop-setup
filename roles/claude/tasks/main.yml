@@ -373,6 +373,20 @@
     dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-notes"
     mode: "0755"
 
+# Standing guidance per kind of job, one short file each, read at the start of the job (docs/agent-config.md § "Job guides")
+- name: Deploy agent-guide
+  ansible.builtin.copy:
+    src: agent-guide.py
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-guide"
+    mode: "0755"
+
+- name: Deploy the job guides
+  ansible.builtin.copy:
+    src: agent-guides/
+    dest: "{{ ansible_facts['user_dir'] }}/.local/share/agent-guides/"
+    mode: "0644"
+    directory_mode: "0755"
+
 # The owner's per-machine list of steps only he can do, writable by agents on every account (docs/todo-here.md)
 - name: Deploy todo-here and its spool
   ansible.builtin.include_tasks: todo_here.yml

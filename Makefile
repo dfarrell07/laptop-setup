@@ -669,6 +669,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-claude-ask-guard.py' \
 	'.venv/bin/python3 -I scripts/test-claude-background-guard.py' \
 	'.venv/bin/python3 -I scripts/test-agent-wait.py' \
+	'.venv/bin/python3 -I scripts/test-agent-guide.py' \
 	'.venv/bin/python3 -I scripts/test-claude-project-modes.py' \
 	'.venv/bin/python3 -I scripts/test-agent-trust.py' \
 	'.venv/bin/python3 -I scripts/test-browser-cli.py' \
