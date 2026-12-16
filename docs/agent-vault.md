@@ -71,8 +71,9 @@ Rules for the agent tier:
 - **Stronger option, later**: a broker running as a different OS user (launchd or systemd service on a Unix socket)
   that performs fixed actions ("book the gym") and never hands the secret to the agent's process tree. Cost: a service
   per action. Worth it when the agent tier holds something more sensitive than a gym login.
-- Agent settings should deny direct `bws` and `security find-generic-password`/`secret-tool lookup` calls so the normal
-  path is the wrapper. That is a recommendation for Agent Config (who owns the deny list); it is not a control.
+- Agent settings deny direct `bws`, `security find-generic-password` and `secret-tool lookup` calls (`claude_deny_bash`),
+  so the normal path is the wrapper. A prefix rule only: `bash -c`, a script or another harness gets past it, so it is
+  hygiene, not a control.
 
 ## Options and costs
 
