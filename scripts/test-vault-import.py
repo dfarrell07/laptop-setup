@@ -15,7 +15,7 @@ VAULT_HEAD = b'$ANSIBLE_VAULT;1.1;AES256\n6162\n'
 
 
 class VaultImportTests(unittest.TestCase):
-    VAULT = 'secrets/vault.yml'
+    VAULT = 'group_vars/all/vault.yml'
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

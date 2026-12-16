@@ -30,7 +30,7 @@ MAC_BACKUP = fake_key(3, 'yubikey-333')
 
 @unittest.skipUnless(VAULT_BIN.exists(), 'no dev venv (make bootstrap)')
 class VaultSshAuthKeys(unittest.TestCase):
-    VAULT = 'secrets/vault.yml'
+    VAULT = 'group_vars/all/vault.yml'
 
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())

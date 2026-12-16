@@ -101,7 +101,7 @@ class VaultModeTests(unittest.TestCase):
 class VaultInitTests(unittest.TestCase):
     """make vault-init: refuses the stub or missing keys, sets skip-worktree, encrypts the filled stub once."""
 
-    VAULT = 'secrets/vault.yml'
+    VAULT = 'group_vars/all/vault.yml'
 
     def setUp(self):
         self.repo = Path(tempfile.mkdtemp())

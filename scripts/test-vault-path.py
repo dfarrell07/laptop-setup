@@ -633,6 +633,15 @@ esac''')
         self.assertEqual(helper.read_text(), 'previous fixture helper\n')
 
 
+class VaultSuiteLayouts(unittest.TestCase):
+    def test_suites_run_twice_cover_both_layouts(self):
+        """A suite's base and Secrets classes once named the same path, so the old layout went untested."""
+        for name in ('import', 'merge', 'shared', 'signing-key', 'ssh-auth-keys', 'acli-token', 'stub'):
+            source = HELPER.with_name('test-vault-%s.py' % name).read_text()
+            paths = [line.split("'")[1] for line in source.splitlines() if line.startswith("    VAULT = '")]
+            self.assertEqual(paths, [OLD, NEW], name)
+
+
 class VaultPathCallersSecrets(VaultPathCallers):
     VAULT = NEW
 
