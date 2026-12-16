@@ -3820,6 +3820,8 @@ class AgentStartResume(AgentStartBase):
         self.assertIn(f'restarted: {S}', result.stdout)
         self.assertTrue(wait_for(lambda: len(self.calls()) == 2))
         argv = self.argv(self.calls()[1])
+        self.assertIn(f'\nAGENT_START_RESTART={handoff}\n', (self.calls()[1] / 'env').read_text())
+        self.assertNotIn('AGENT_START_RESTART', (first / 'env').read_text())
         self.assertEqual(argv[:-1], ['--permission-mode', 'auto', '--model', 'opus', '--no-chrome', '--name', 'Fix CI'])
         self.assertIn(f'Read your handoff at {handoff}', argv[-1])
         self.assertNotIn(MARKER, argv[-1])  # the original prompt is named, not repeated
