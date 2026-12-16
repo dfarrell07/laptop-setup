@@ -16,7 +16,7 @@ The dnf update set is `system_dnf_automatic_upgrade_type` (`default`: all update
 | dnf/rpm packages (Firefox, Chrome, podman, ...) | `dnf5-automatic.timer`, all updates | daily | `journalctl -u dnf5-automatic` |
 | Flatpak apps and runtimes (system installation) | `flatpak-update.timer` | daily | `journalctl -u flatpak-update` |
 | Firmware metadata (LVFS) | `fwupd-refresh.timer` (`sys_baseline` chunk) | daily | `journalctl -u fwupd-refresh` |
-| Allowlisted npm globals (Codex) | `laptop-user-update.timer`, latest | daily | `journalctl --user -u laptop-user-update` |
+| Allowlisted npm globals (Codex) | `laptop-user-update.timer`, latest | daily | `journalctl --user -t laptop-user-update` |
 | pipx apps you installed yourself | `laptop-user-update.timer` (`pipx upgrade-all`) | daily | same |
 | Dev container packages (distrobox) | `laptop-user-update.timer` (`distrobox upgrade`) | daily | same |
 | Agent instructions (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) | `laptop-agent-config-sync.timer` | hourly | `journalctl --user -u` same |
@@ -118,6 +118,16 @@ The dnf update set is `system_dnf_automatic_upgrade_type` (`default`: all update
   Mac slept through it) for npm globals and pipx; there is no dev container. Log:
   `~/.local/state/log/laptop-user-update.log` (each run keeps its last 2000 lines); `make verify CHUNK=packages` reports
   a failed last run.
+- The dev container step is bounded (`timeout`, 30 min, `LAPTOP_UPDATE_CONTAINER_TIMEOUT`) well below the unit's 1 h
+  `TimeoutStartSec`, so a slow upgrade fails the unit with `== distrobox: FAILED (exit 124)` and a note, and the job
+  ends by itself. On 2026-12-16 it had run into that limit under heavy host load, and systemd killed the
+  conmon of the `podman exec` session (SIGTERM, then SIGABRT and a core dump). The step now runs in its own scope
+  (`systemd-run --user --scope`), so stopping the unit never touches the
+  container's processes (its output is filed under the scope: read it with
+  `journalctl --user -t laptop-user-update`). After a timeout the script stops only the `distrobox` client:
+  the dnf inside the container keeps running (it finished 25 minutes after the kill that day) and the
+  container is not stopped, since cutting an rpm transaction in half is worse than waiting. The container then stays
+  up until a reboot or `podman stop`. Check with `distrobox enter fedora-dev -- dnf history list`.
 - Per-user Flatpak installations (`flatpak --user`) are not covered; the automation installs none.
 - GNOME Software also downloads updates in a GNOME session (`org.gnome.software download-updates`); it is not needed
   alongside dnf-automatic and does not run in sway.

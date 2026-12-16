@@ -226,13 +226,15 @@ class AutoUpdateTests(unittest.TestCase):
             self.assertEqual(log.read_text().splitlines()[-1], f'bootstrap gui/501 {name}/job.plist')
             self.assertRegex(run_play(home, tasks, variables), r'changed=0 ')
 
-    def run_updater(self, home, npm_rc=0, container_exists=True, outdated_fails=False, container='fedora-dev'):
+    def run_updater(self, home, npm_rc=0, container_exists=True, outdated_fails=False, container='fedora-dev',
+                    distrobox_hangs=False, runtime_dir=True):
         bin_dir = home / '.local/bin'
         bin_dir.mkdir(parents=True)
         (home / '.npm-global/lib/node_modules').mkdir(parents=True)
         log = home / 'calls'
         for command, rc in [('pipx', 0), ('distrobox', 0)]:
-            stub(bin_dir, command, f'echo "{command} $*" >> {log}; exit {rc}')
+            stub(bin_dir, command, f'echo "{command} $*" >> {log}; ' + ('exec sleep 30' if distrobox_hangs and command == 'distrobox' else f'exit {rc}'))
+        stub(bin_dir, 'systemd-run', f'echo "systemd-run $*" >> {log}; while [ "${{1#-}}" != "$1" ]; do shift; done; exec "$@"')
         stub(bin_dir, 'npm', f'echo "npm $* user=$NPM_CONFIG_USERCONFIG global=$NPM_CONFIG_GLOBALCONFIG" >> {log}\n'
              + ('if [ "$1" = outdated ]; then echo "registry unreachable" >&2; exit 1; fi\n' if outdated_fails else '')
              + 'if [ "$1" = outdated ]; then\n'
@@ -249,9 +251,10 @@ class AutoUpdateTests(unittest.TestCase):
             'case "$*" in *ExecIDs*) echo 0;; *State.Running*) echo false;; esac; exit 0'
             if container_exists else 'exit 1'))
         result = subprocess.run(['bash', str(ROOT / 'roles/packages/files/laptop-user-update.sh')] + ([container] if container else []),
-                                env={'HOME': str(home), 'PATH': '/usr/bin:/bin', 'LAPTOP_UPDATE_PATH': f'{bin_dir}:/usr/bin:/bin',
+                                env={'HOME': str(home), 'PATH': '/usr/bin:/bin', **({'XDG_RUNTIME_DIR': str(home)} if runtime_dir else {}), 'LAPTOP_UPDATE_PATH': f'{bin_dir}:/usr/bin:/bin',
                                      'LAPTOP_UPDATE_PIPX_SKIP': 'yamllint ansible-lint',
-                                     'LAPTOP_UPDATE_NPM': '@openai/codex ms rc tag'},
+                                     'LAPTOP_UPDATE_NPM': '@openai/codex ms rc tag',
+                                     **({'LAPTOP_UPDATE_CONTAINER_TIMEOUT': '1'} if distrobox_hangs else {})},
                                 capture_output=True, text=True,
                                 timeout=30)
         return result, (log.read_text() if log.exists() else '')
@@ -291,6 +294,27 @@ class AutoUpdateTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn('== npm: FAILED to check for updates (exit 1): registry unreachable', result.stdout)
             self.assertNotIn('npm install', calls)
+
+    def test_user_updater_bounds_the_container_step_and_leaves_its_dnf_alone(self):
+        with tempfile.TemporaryDirectory() as name:  # a hung upgrade is cut off before the unit's own timeout
+            result, calls = self.run_updater(Path(name), distrobox_hangs=True)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn('== distrobox: FAILED (exit 124)', result.stdout)
+            self.assertIn('timed out or killed (exit 124); the container\'s own dnf may still be running and is left alone', result.stdout)
+            self.assertIn('systemd-run --user --scope --quiet -- timeout', calls)  # the container's conmon leaves the unit's cgroup
+            self.assertNotIn('podman stop', calls)  # stopping the container would cut the dnf transaction in half
+        with tempfile.TemporaryDirectory() as name:  # an upgrade that finishes in time still stops the container
+            result, calls = self.run_updater(Path(name))
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn('podman stop --time 10 fedora-dev', calls)
+        with tempfile.TemporaryDirectory() as name:  # a manual run without the user bus skips the scope
+            result, calls = self.run_updater(Path(name), runtime_dir=False)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn('distrobox upgrade fedora-dev', calls)
+            self.assertNotIn('systemd-run', calls)
+        unit = (ROOT / 'roles/packages/templates/laptop-user-update.service.j2').read_text()
+        self.assertIn('TimeoutStartSec=1h\n', unit)
+        self.assertNotIn('KillMode', unit)  # a unit timeout still kills a hung npm or pipx step
 
     def test_smoke_user_updates_check(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()

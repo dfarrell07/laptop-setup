@@ -1,7 +1,7 @@
 #!/bin/bash
 # Ansible managed (roles/packages) — daily user-space updates run by laptop-user-update.timer: allowlisted npm global
 # packages (Codex) to their latest release, pipx apps other than the role-pinned ones, and the distrobox dev container's
-# packages. Each step logs to the journal (journalctl --user -u laptop-user-update); any failed step fails the unit,
+# packages. Each step logs to the journal (journalctl --user -t laptop-user-update); any failed step fails the unit,
 # which the status bar shows as UPD. On macOS the launchd agent com.laptop-setup.user-update runs it with no container
 # argument and LAPTOP_UPDATE_PATH set to Homebrew's bin, logging to ~/.local/state/log/laptop-user-update.log.
 # Not here, on purpose: SHA256- or GOSUMDB-pinned tools (packages role pins) change only through reviewed pin bumps;
@@ -12,6 +12,7 @@ PATH=${LAPTOP_UPDATE_PATH:-/usr/bin:/bin}
 container=${1:-}
 prefix=$HOME/.npm-global
 failed=()
+step_rc=0
 
 step() {
   local name=$1 rc
@@ -19,6 +20,7 @@ step() {
   echo "== $name: $*"
   "$@"
   rc=$?
+  step_rc=$rc
   if ((rc == 0)); then
     echo "== $name: ok"
   else
@@ -82,9 +84,23 @@ fi
 
 if [[ -n $container ]] && command -v distrobox >/dev/null && podman container exists "$container" 2>/dev/null; then
   was_running=$(podman container inspect --format '{{.State.Running}}' "$container" 2>/dev/null)
-  step distrobox distrobox upgrade "$container"
-  # The upgrade starts a stopped container; stop it again unless someone entered it meanwhile.
-  if [[ $was_running != true && $(podman container inspect --format '{{len .ExecIDs}}' "$container" 2>/dev/null) == 0 ]]; then
+  # Bounded well below the unit's TimeoutStartSec (1h) so the job ends by itself. When systemd had to end it on 2026-12-16
+  # (a dnf transaction slowed by heavy host load), it SIGTERMed and then SIGABRTed (core dump) the conmon of the
+  # `podman exec` session, which sat in the unit's cgroup. The step runs in its own scope instead, so stopping the unit
+  # never touches the container's processes, while a hung npm or pipx step is still killed with the unit. (Its output
+  # is filed under the scope in the journal: read it with `-t laptop-user-update`, not `-u`.) A manual run without the
+  # user bus (no XDG_RUNTIME_DIR) skips the scope.
+  scope=()
+  command -v systemd-run >/dev/null && [[ -n ${XDG_RUNTIME_DIR:-} ]] && scope=(systemd-run --user --scope --quiet --)
+  step distrobox "${scope[@]}" timeout --kill-after=30 "${LAPTOP_UPDATE_CONTAINER_TIMEOUT:-30m}" distrobox upgrade "$container"
+  if ((step_rc == 124 || step_rc == 137)); then
+    # Most likely the timeout (or its kill after 30 s) stopped only the client. The dnf transaction inside is left to
+    # finish: killing an rpm transaction midway leaves a half-applied rpmdb, and stopping the container would do the
+    # same. Check it with `distrobox enter $container -- dnf history list`; a duplicate-package problem in `dnf check`
+    # is repaired as root inside the container.
+    echo "== distrobox: timed out or killed (exit $step_rc); the container's own dnf may still be running and is left alone (container not stopped)"
+  elif [[ $was_running != true && $(podman container inspect --format '{{len .ExecIDs}}' "$container" 2>/dev/null) == 0 ]]; then
+    # The upgrade starts a stopped container; stop it again unless someone entered it meanwhile.
     podman stop --time 10 "$container" >/dev/null 2>&1 || true
   fi
 fi
