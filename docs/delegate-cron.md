@@ -149,9 +149,9 @@ elastic_sha256:                   # one entry per prompts/<folder>/*.txt
   or by a restore of the catalog files alone, not by a process that can also delete that file (see the limits above).
 - **Every run is read-only.** The command is `delegate run --kind K --content C --prompt-file F --web off`: no `--diverse`,
   nothing that asks for write access. A clock task names no `--target`; a filler run names exactly the account `delegate pick`
-  chose, so it cannot fall back to the account delegate keeps for last. The verified bytes are written to a new, uniquely named, read-only file under
-  `state/staged/` (created exclusively, never over an existing name or through a link) and that copy is passed. A prompt edited
-  after the check is not run, since the copy is what delegate reads. Another process of the same user could still replace the
+  chose, so it cannot fall back to the account delegate keeps for last. The verified bytes are written to a new, uniquely
+  named, read-only file under `state/staged/` (created exclusively, never over an existing name or through a link) and
+  that copy is passed. A prompt edited after the check is not run, since the copy is what delegate reads. Another process of the same user could still replace the
   staged file between the write and delegate's read; that is the same-user limit above, not something the hash check can close.
 - **`content` is required.** `open` is public work; `internal` is non-public work data, which delegate sends only to work accounts.
   `personal` is personal or health data, which delegate never sends to a work account. Elastic runs carry
