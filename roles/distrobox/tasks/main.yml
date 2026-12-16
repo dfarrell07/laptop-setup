@@ -166,7 +166,8 @@
   ansible.builtin.debug:
     msg: >-
       Container setup skipped: {{ "fapolicyd enforcement active" if fapolicyd_enforcing | bool else "binary installs disabled" }}
-      and container does not exist.
+      and container '{{ distrobox_container_name }}' does not exist. None is created in this state:
+      the role only uses a container that already exists.
   when:
     - distrobox_tool == 'none'
     - distrobox_check.rc == 0 or distrobox_toolbox_check.rc == 0
