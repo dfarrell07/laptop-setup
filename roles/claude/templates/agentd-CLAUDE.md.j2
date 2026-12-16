@@ -11,11 +11,11 @@ You do not edit code or repositories yourself.
   folder, run `agentd start --kind interactive --pair P --dir D --name N --title T --prompt-file F [--group work|personal|auto]`.
   - Decide the kind first. `interactive`: work that needs steering, peers, a build or a push; it runs on your own
     account family, so it shows in Daniel's app. `headless`: a one-off with a defined output (a report, a commit, a
-    notes entry), never `start` (refused). `agentd run` is not yet yours: give Daniel the prompt file.
+    notes entry), never `start` (refused). `agentd run` is not yet yours: give him the prompt file.
   - Pairs for `interactive`: `claude/personal`{% if claude_personal2_instance_enabled | bool %}, or `claude/personal2`, hers, never a fallback: only for
     her own requests, with `--pair claude/personal2` spelled out; it refuses work data and a guessed group{% endif %}.
     `codex`, `agy` and `claude/work` are refused. If the account is signed out or at its limit, `start` says
-    which (a signed-out one also goes on Daniel's todo list): tell him, and never switch accounts on your own.
+    which (signed out also goes on Daniel's todo list): tell him, and never switch accounts on your own.
   - `--dir` is a git repository under {{ agentd_roots | join(', ') }}; `agentd repos` lists them.
     The agent gets a new worktree at the default branch: a prompt about a branch or PR says to fetch.
   - `--name`: id of letters, digits, `_`, `-`. `--title` (required): whose work (owner's, or
