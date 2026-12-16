@@ -140,7 +140,9 @@ touches (one to open it, a second to sign the commit when the vault is shared). 
 (`make vault-drive-token WITH_CLIENT=1`, which refuses a vault holding a different client), deletes the downloaded JSON,
 then applies `drive_sync` keyless and pushes once. A keyless apply turns the push job on when a remote has a client and a
 token in `drive-sync.conf` (it never turns it off; a keyed apply still decides from the vault). Run it again after a
-failure: finished steps are skipped. On a machine whose vault already holds the client, `make apply CHUNK=drive_sync`
+failure: finished steps are skipped (a client this run wrote is taken out again when the vault save fails, so the
+sign-in repeats). To stop pushes, set `drive_sync_oauth_enabled: false` or remove the account: removing the client
+from the vault alone stops them only until the next keyless apply. On a machine whose vault already holds the client, `make apply CHUNK=drive_sync`
 (one touch) writes the remote and seeds the token, and `make drive-connect` is not needed.
 
 ## macOS

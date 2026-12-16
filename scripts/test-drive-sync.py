@@ -643,6 +643,7 @@ class RoleTests(unittest.TestCase):
                   'client_secret = s\nscope = drive.file\ntoken = {"refresh_token":"r"}\n', True),
                  ('client, no token', '[drive-owner]\ntype = drive\nclient_id = id.apps.googleusercontent.com\n', False),
                  ('token, empty client', '[drive-owner]\nclient_id =\ntoken = {"refresh_token":"r"}\n', False),
+                 ('client, empty token', '[drive-owner]\nclient_id = c\ntoken =\n', False),
                  ('another remote', '[drive-x]\nclient_id = c\ntoken = t\n\n[drive-owner]\ntype = drive\n', False),
                  ('no config', None, False)]
         for case, text, on in cases:
@@ -945,6 +946,36 @@ class DriveConnectTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn('drive-sync auth owner', self.calls())
         self.assertEqual(self.conf.read_text(), text)
+
+    def test_a_new_client_drops_an_old_token_and_a_rerun_still_removes_the_download(self):
+        self.conf.parent.mkdir(parents=True)
+        self.conf.write_text('[drive-owner]\ntype = drive\ntoken = {"refresh_token":"old"}\n')
+        downloaded = self.client_json()
+        (self.dir / 'make').write_text('#!/bin/sh\nexit 7\n')  # the vault save fails (no touch, say)
+        before = self.conf.read_text()
+        result = self.run_connect()
+        self.assertEqual(result.returncode, 7)
+        self.assertEqual(self.calls(), ['drive-sync auth owner'])  # the old token was dropped, so the consent ran
+        # the vault did not take the client (refused or no touch): the remote is back as it was, so no keyless apply
+        # pushes with a client the vault does not hold
+        self.assertEqual(self.conf.read_text(), before)
+        self.assertTrue(downloaded.exists())
+        (self.dir / 'make').write_text(f'#!/bin/sh\necho "make $*" >> {self.log}\n')
+        result = self.run_connect()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('"old"', self.conf.read_text())  # issued to another client: dropped
+        self.assertEqual(self.calls().count('drive-sync auth owner'), 2)
+        self.assertFalse(downloaded.exists())
+
+    def test_a_rerun_after_a_keyed_apply_removes_the_matching_download(self):
+        self.conf.parent.mkdir(parents=True)
+        self.conf.write_text(f'[drive-owner]\ntype = drive\nclient_id = {self.CLIENT}\nclient_secret = {self.SECRET}\n'
+                             'token = {"refresh_token":"r"}\n')
+        downloaded = self.client_json()
+        result = self.run_connect()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('drive-sync auth owner', self.calls())
+        self.assertFalse(downloaded.exists())
 
     def test_deploys_the_command_first_and_keeps_an_explicit_client_file(self):
         self.drive_sync.rename(self.dir / 'later')
