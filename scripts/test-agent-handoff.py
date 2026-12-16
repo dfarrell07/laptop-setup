@@ -849,6 +849,29 @@ class AgentHandoffTests(unittest.TestCase):
         self.restart_stop(session, 150_000)
         self.assertEqual(self.markers(), [])
 
+    def test_restart_state_from_before_the_marked_save_was_recorded_marks_nothing_again(self):
+        session, marker = self.issued_marker()
+        state = next((self.home / '.local/state/agent-handoff').glob('restart-*.json'))
+        old = json.loads(state.read_text())
+        old.pop('marked_mtime', None)  # as the earlier hook left it
+        old['handoff_mtime'] = 1.0  # from the ask: older than the marked save
+        state.write_text(json.dumps(old))
+        marker.unlink()
+        self.restart_stop(session, 150_000)
+        self.assertEqual(self.markers(), [])
+
+    def test_restart_leaves_a_finished_task_alone(self):
+        session, path = self.standing_session(text='Goal: x\n')
+        self.restart_stop(session, 150_000)
+        later = path.stat().st_mtime + 5
+        path.write_text('Goal: x\nDone: all\n')
+        os.utime(path, (later, later))
+        done = path.with_suffix('.done')
+        done.write_text(json.dumps({'done_at': later, 'cwd': str(self.home)}))
+        os.utime(done, (later, later))
+        self.restart_stop(session, 150_000)
+        self.assertEqual(self.markers(), [])
+
     def test_restart_asks_only_when_the_payload_can_show_the_session_is_idle(self):
         session, _ = self.standing_session(text='Goal: x\n')
         self.assertEqual(self.restart_stop(session, 150_000, background_tasks=None), {})  # nothing could ever mark it
