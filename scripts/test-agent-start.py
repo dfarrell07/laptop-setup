@@ -1961,6 +1961,20 @@ class AgentStartLinkLock(AgentStartBase):
         began = time.monotonic()
         self.started(name='waited')
         self.assertGreater(time.monotonic() - began, 1.4)
+        # a dead holder's lock that a live one takes while this run becomes the breaker is left to the live one
+        holder = subprocess.Popen(['sleep', '60'])
+        self.addCleanup(holder.kill)
+        ln, rm = (shutil.which(tool, path=SYSTEM_PATH) for tool in ('ln', 'rm'))
+        taken = shlex.quote(str(self.work / 'taken'))
+        (self.bin / 'ln').write_text(
+            f'#!/bin/bash\nif [[ ${{!#}} == */lock.break && ! -e {taken} ]]; then\n'
+            f'  : > {taken}; {rm} -f -- {shlex.quote(str(lock))}; {ln} -s {holder.pid} {shlex.quote(str(lock))}\nfi\n'
+            f'exec {ln} "$@"\n')
+        (self.bin / 'ln').chmod(0o755)
+        lock.symlink_to(str(dead.pid))
+        result = self.start(*self.run_args(name='late'), AGENT_START_LOCK_WAIT='3')
+        self.assertEqual(result.returncode, 5, result.stdout + result.stderr)
+        self.assertEqual(os.readlink(lock), str(holder.pid))
 
 
 @unittest.skipUnless(TMUX, 'tmux not installed')
