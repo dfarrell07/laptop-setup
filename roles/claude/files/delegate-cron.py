@@ -55,17 +55,19 @@ ALLOWED_KEY_TYPES = ('sk-ssh-ed25519@openssh.com',)
 SK_TYPE = 'sk-ssh-ed25519@openssh.com'
 SK_USER_PRESENT = 0x01
 KINDS = ('lookup', 'review', 'audit')
-CONTENTS = ('open', 'internal')  # `personal` never goes into a scheduled run
+CONTENTS = ('open', 'internal', 'personal')  # which accounts may take a run is delegate's rule
 ID_RE = re.compile(r'[a-z0-9-]{1,40}\Z')
 HEX_RE = re.compile(r'[0-9a-f]{64}\Z')
 PROMPT_RE = re.compile(r'prompts/[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\Z')
 FOLDER_RE = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,39}\Z')
+GUARD_RE = re.compile(r'(~/|/)[A-Za-z0-9_][A-Za-z0-9._/-]{0,200}\Z')  # a repository whose hooks guard the run
+TARGET_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,30}:[a-z0-9][a-z0-9-]{0,30}\Z')  # an account as `pick` names it
 ELASTIC_NAME_RE = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,60}\.txt\Z')
 TOP_KEYS = ('version', 'generation', 'settings', 'tasks', 'elastic_sha256')
 MAX_GENERATION = 10 ** 9
 SETTINGS_KEYS = ('max_runs', 'elastic')
 ELASTIC_KEYS = ('enabled', 'workers', 'prompts', 'content')
-TASK_KEYS = ('id', 'cron', 'prompt', 'sha256', 'kind', 'content', 'timeout_min', 'expect', 'prefetch')
+TASK_KEYS = ('id', 'cron', 'prompt', 'sha256', 'kind', 'content', 'timeout_min', 'expect', 'prefetch', 'web', 'guard')
 EXPECTS = ('verdict', 'any')  # what a finished run's result must look like; catalog tasks default to verdict
 CRON_MACROS = {'@hourly': '0 * * * *', '@daily': '0 0 * * *', '@weekly': '0 0 * * 0'}
 CRON_FIELDS = (('minute', 0, 59), ('hour', 0, 23), ('day of month', 1, 31), ('month', 1, 12), ('day of week', 0, 7))
@@ -721,7 +723,7 @@ def validate_schema(cat, report):
     if 'prompts' in elastic and not (isinstance(elastic['prompts'], str) and FOLDER_RE.match(elastic['prompts'])):
         report.error('settings.elastic', 'prompts must be a folder name under prompts/')
     if 'content' in elastic and elastic['content'] not in CONTENTS:
-        report.error('settings.elastic', 'content must be one of %s (personal is refused)' % ', '.join(CONTENTS))
+        report.error('settings.elastic', 'content must be one of %s' % ', '.join(CONTENTS))
     tasks = data.get('tasks')
     if not isinstance(tasks, list):
         report.error('catalog', 'tasks must be a list')
@@ -754,9 +756,16 @@ def validate_schema(cat, report):
         if task.get('kind') not in KINDS:
             report.error(where, 'kind must be one of %s' % ', '.join(KINDS))
         if 'content' not in task:
-            report.error(where, 'content is required: open or internal')
+            report.error(where, 'content is required: %s' % ', '.join(CONTENTS))
         elif task['content'] not in CONTENTS:
-            report.error(where, 'content must be open or internal (personal is refused)')
+            report.error(where, 'content must be one of %s' % ', '.join(CONTENTS))
+        if 'web' in task and not isinstance(task['web'], bool):
+            report.error(where, 'web must be true or false')
+        if 'guard' in task and not (isinstance(task['guard'], str) and GUARD_RE.match(task['guard'])
+                                    and '..' not in task['guard'].split('/')):
+            report.error(where, 'guard must be a directory, as /path or ~/path')
+        if task.get('content') == 'personal' and task.get('web') is True and 'guard' not in task:
+            report.error(where, 'personal content with web on needs a guard')
         if 'expect' in task and task['expect'] not in EXPECTS:
             report.error(where, 'expect must be one of %s' % ', '.join(EXPECTS))
         if 'timeout_min' in task and not (is_int(task['timeout_min']) and 5 <= task['timeout_min'] <= 60):
@@ -1471,7 +1480,8 @@ def drop_staged(path):
             pass
 
 
-def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic, expect='verdict', due=None, item=None):
+def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic, expect='verdict', due=None, item=None,
+              web=False, guard=None, target=None):
     """Stage the checked prompt and call `delegate run`. -> (outcome, detail): 'started', 'waiting', 'stopped', 'failed'
     or 'unconfirmed' (delegate may have started a run we could not see: the reservation stays, and reconcile_launches
     adopts it). The reservation is saved before delegate is called, so a crash between its start and ours never leads to
@@ -1488,6 +1498,12 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
     ctx.state['launching'].append(reservation)
     ctx.save_state()
     argv = ['run', '--kind', kind, '--content', content, '--prompt-file', staged]
+    if not web:  # off unless the signed catalog asks for it
+        argv += ['--web', 'off']
+    if guard:
+        argv += ['--guard', os.path.join(ctx.settings['home'], guard[2:]) if guard.startswith('~/') else guard]
+    if target:
+        argv += ['--target', target]
     code, out, why = delegate_call(ctx.settings, argv, RUN_TIMEOUT, run_limit=60 * timeout_min)
     if code == 0 or (code == -1 and why == 'timed out'):
         rundir = parse_rundir(ctx, out) if code == 0 else None
@@ -1649,7 +1665,8 @@ def try_task(ctx, cat, task, ts, due=None, entry=None):
         body = (SNAP_HEADER % (entry['snap'], token, token)).encode('utf-8') + body
         item = {'item': entry['item'], 'snap': entry['snap'], 'commit': entry['commit'], 'token': token}
     outcome, detail = start_run(ctx, task['id'], task['kind'], task['content'], task['prompt'], body,
-                                task.get('timeout_min', DEFAULT_TIMEOUT_MIN), False, task.get('expect', 'verdict'), due, item)
+                                task.get('timeout_min', DEFAULT_TIMEOUT_MIN), False, task.get('expect', 'verdict'), due, item,
+                                web=task.get('web', False), guard=task.get('guard'))
     label = task['id'] + (' item ' + entry['item'] if entry else '')
     if outcome == 'started':
         st['fails'] = 0
@@ -2248,8 +2265,8 @@ def process_elastic(ctx, cat, ts, deadline):
         ctx.log_once('elastic-none', 'elastic has no usable prompt: %s' % (problems[0] if problems else 'none found'))
         elastic_skip(ctx, el, ts, 'no usable prompt')
         return
-    code, out, _why = delegate_call(ctx.settings, ['pick', '--kind', 'review', '--content', cfg['content'], '--json'],
-                                   CALL_TIMEOUT)
+    code, out, _why = delegate_call(ctx.settings, ['pick', '--kind', 'review', '--content', cfg['content'], '--json',
+                                                   '--web', 'off'], CALL_TIMEOUT)
     if code == 2:
         el['off'] = True
         ctx.log('elastic OFF: this delegate has no usable `pick` (exit 2)')
@@ -2260,6 +2277,11 @@ def process_elastic(ctx, cat, ts, deadline):
         obj = None
     if not pick_says_go(obj):
         elastic_skip(ctx, el, ts, 'nothing spare' if code == 0 else 'pick exit %d' % code)
+        return
+    target = obj.get('target')
+    if not (isinstance(target, str) and TARGET_RE.match(target)):
+        # filler runs where `pick` said or not at all: an untargeted run may fall back to the account kept for last
+        elastic_skip(ctx, el, ts, 'pick named no account')
         return
     index = el.get('index', 0)
     name = good[index % len(good)]
@@ -2277,7 +2299,7 @@ def process_elastic(ctx, cat, ts, deadline):
         elastic_skip(ctx, el, ts, '%s changed since it was checked' % name)
         return
     outcome, detail = start_run(ctx, 'elastic-' + name[:-4][:30], 'review', cfg['content'],
-                                '%s/%s' % (cat.elastic_dir(), name), body, DEFAULT_TIMEOUT_MIN, True, 'any')
+                                '%s/%s' % (cat.elastic_dir(), name), body, DEFAULT_TIMEOUT_MIN, True, 'any', target=target)
     el['index'] = index + 1
     if outcome == 'unconfirmed':
         ctx.log('elastic: delegate run gave no usable run folder (%s): looking for the run next tick' % detail)
@@ -2363,10 +2385,12 @@ def cmd_plan(args, settings):
     for task in cat.tasks:
         nxt = next_after(cat.crons[task['id']], today)
         prev = previous_at_or_before(cat.crons[task['id']], today)
+        extras = ('  web on' if task.get('web') else '') + ('  guard ' + task['guard'] if task.get('guard') else '')
+        if task.get('prefetch'):
+            extras += '  prefetch ' + task['prefetch']['fetcher']
         say('  %-24s next %s  last due %s  %s/%s  %s%s' % (task['id'], local_time(nxt) if nxt else 'never',
                                                            local_time(prev) if prev else 'never', task['kind'],
-                                                           task['content'], task['cron'],
-                                                           '  prefetch ' + task['prefetch']['fetcher'] if task.get('prefetch') else ''))
+                                                           task['content'], task['cron'], extras))
     if cat.elastic['enabled']:
         ctx = Ctx(settings)
         try:
@@ -2759,9 +2783,10 @@ def cmd_check(args, settings):
         line('WARN', 'delegate is not installed: nothing can start')
     else:
         line('PASS', 'delegate at %s' % exe)
-        has_content = '--content' in delegate_call(settings, ['run', '--help'], CALL_TIMEOUT, usage=True)[1]
-        line('PASS' if has_content else 'WARN', 'delegate run %s --content' %
-             ('has' if has_content else 'lacks (update delegate)'))
+        usage = delegate_call(settings, ['run', '--help'], CALL_TIMEOUT, usage=True)[1]
+        for flag in ('--content', '--web', '--guard'):
+            has = flag in usage
+            line('PASS' if has else 'WARN', 'delegate run %s %s' % ('has' if has else 'lacks (update delegate)', flag))
         has_pick = 'usage: delegate pick' in delegate_call(settings, ['pick', '--help'], CALL_TIMEOUT, usage=True)[1]
         line('PASS' if has_pick else 'WARN', 'delegate pick %s' % ('available' if has_pick else 'missing: elastic stays off'))
     cat, why = trust_error(settings, accepted_state(settings))  # a copy: looking never records a generation

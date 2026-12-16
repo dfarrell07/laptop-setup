@@ -71,15 +71,15 @@ if cmd == 'run':
         # like the real one: the usage goes to stderr with exit 2
         print('usage: delegate run [--content CLASS] ...' if cfg.get('has_content', True) else 'usage: delegate run', file=sys.stderr)
         sys.exit(2)
-    if '--target' in argv:
-        print('delegate: a named --target breaks the content rule', file=sys.stderr)
-        sys.exit(4)
     codes = cfg.get('run_codes', [])
     code = codes.pop(0) if codes else 0
     json.dump(cfg, open(CFG, 'w'))
     accounts = cfg.get('accounts', {'claude:personal': 'ok', 'agy:personal': 'ok', 'claude:work': 'ok'})
     content = opt('--content')
-    eligible = [a for a, v in accounts.items() if v == 'ok' and (content != 'internal' or a.endswith(':work'))]
+    eligible = [a for a, v in accounts.items() if v == 'ok' and (content != 'internal' or a.endswith(':work'))
+                and (content != 'personal' or not a.endswith(':work'))]
+    if opt('--target'):
+        eligible = [a for a in eligible if a == opt('--target')]
     if code == 0 and not eligible:
         print('delegate: no allowed account has room', file=sys.stderr)
         sys.exit(3)
@@ -132,7 +132,7 @@ elif cmd == 'pick':
 else:
     sys.exit(2)
 '''
-GO = {'action': 'run', 'targets': ['agy:personal']}
+GO = {'action': 'run', 'target': 'agy:personal'}
 
 
 def local_ts(y, mo, d, h=0, mi=0):
@@ -510,8 +510,7 @@ class TickTests(Base):
     def test_the_run_command_line_is_exact_and_read_only(self):
         self.start_one(kind='audit', content='internal')
         argv = self.env.runs()[0]['argv']
-        self.assertEqual(argv[:7], ['run', '--kind', 'audit', '--content', 'internal', '--prompt-file', argv[6]])
-        self.assertEqual(len(argv), 7)
+        self.assertEqual(argv, ['run', '--kind', 'audit', '--content', 'internal', '--prompt-file', argv[6], '--web', 'off'])
         self.assertNotIn('--target', argv)
         self.assertNotIn('--diverse', argv)
         self.assertNotIn('--write', argv)
@@ -1671,10 +1670,27 @@ class ElasticTests(Base):
         self.env.tick(self.at(10, 0))
         picks, runs = self.env.calls('pick'), self.env.runs()
         self.assertEqual(len(picks), 1)
-        self.assertEqual(picks[0]['argv'], ['pick', '--kind', 'review', '--content', 'internal', '--json'])
+        self.assertEqual(picks[0]['argv'], ['pick', '--kind', 'review', '--content', 'internal', '--json', '--web', 'off'])
         self.assertEqual(runs[0]['argv'][:6], ['run', '--kind', 'review', '--content', 'internal', '--prompt-file'])
         for call in picks + runs:
             self.assertEqual(call['env']['DELEGATE_SCHEDULED'], '1')
+
+    def test_filler_runs_on_the_picked_account_with_web_off(self):
+        self.catalog()
+        self.env.cfg({'pick': GO})
+        self.env.tick(self.at(10, 0))
+        argv = self.env.runs()[0]['argv']
+        self.assertEqual(argv[argv.index('--target') + 1], 'agy:personal')
+        self.assertEqual(argv[argv.index('--web') + 1], 'off')
+
+    def test_a_pick_that_names_no_account_starts_nothing(self):
+        self.catalog()
+        t = self.at(10, 0)
+        for pick in ({'action': 'run'}, {'action': 'run', 'target': 'x; rm'}, {'action': 'run', 'target': ['agy:personal']}):
+            self.env.cfg({'pick': pick})
+            self.env.tick(t)
+            t = self.env.state()['elastic']['next_try']
+        self.assertEqual(self.env.runs(), [])
 
     def test_a_skip_backs_off_5_10_20_30_and_stays_at_30(self):
         self.catalog()
@@ -1885,7 +1901,6 @@ class NoLlmTests(Base):
         self.assertEqual(len(runs), 3)
         self.assertEqual(len(self.env.state()['running']), 3)
         for call in self.env.calls():
-            self.assertNotIn('--target', call['argv'])
             self.assertNotIn('--diverse', call['argv'])
             self.assertNotIn('--group', call['argv'])
         self.assertEqual([r['argv'][r['argv'].index('--content') + 1] for r in runs], ['open', 'internal', 'open'])
@@ -1907,6 +1922,7 @@ class NoLlmTests(Base):
             if call['argv'][0] in ('run', 'pick'):
                 self.assertIn('--content', call['argv'])
                 self.assertIn(call['argv'][call['argv'].index('--content') + 1], ('open', 'internal'))
+                self.assertEqual(call['argv'][call['argv'].index('--web') + 1], 'off')
 
     def test_all_accounts_blocked_waits_and_runs_when_one_opens(self):
         self.env.write_catalog()
@@ -1918,15 +1934,38 @@ class NoLlmTests(Base):
         self.env.tick(self.at(6, 31))
         self.assertEqual(len(self.env.state()['running']), 1)
 
-    def test_the_fake_refuses_a_named_target_so_the_test_would_notice(self):
-        code = subprocess.run([str(self.env.fake / 'delegate'), 'run', '--kind', 'review', '--target', 'claude:personal'],
-                              capture_output=True).returncode
-        self.assertEqual(code, 4)
+    def test_a_clock_task_names_no_account_and_turns_web_off(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(6, 30))
+        argv = self.env.runs()[0]['argv']
+        self.assertNotIn('--target', argv)
+        self.assertNotIn('--guard', argv)
+        self.assertEqual(argv[argv.index('--web') + 1], 'off')
+
+    def test_a_task_with_web_on_and_a_guard_passes_the_guard_and_no_web_switch(self):
+        self.env.write_catalog([task(content='personal', web=True, guard='~/notes-repo')])
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(6, 30))
+        argv = self.env.runs()[0]['argv']
+        self.assertNotIn('--web', argv)
+        self.assertEqual(argv[argv.index('--guard') + 1], str(Path(self.env.settings['home']) / 'notes-repo'))
+        self.assertEqual(argv[argv.index('--content') + 1], 'personal')
+
+    def test_web_and_guard_are_checked_and_personal_web_needs_a_guard(self):
+        for extra, words in (({'web': 'off'}, 'web must be true or false'),
+                             ({'guard': 'relative/path'}, 'guard must be a directory'),
+                             ({'guard': '~/a/../b'}, 'guard must be a directory'),
+                             ({'content': 'personal', 'web': True}, 'needs a guard')):
+            self.env.write_catalog([task(**extra)], sign=False)
+            code, out, err = self.env.cli('validate')
+            self.assertNotEqual(code, 0, extra)
+            self.assertIn(words, out + err, extra)
 
     def test_the_source_names_no_account_agent_or_publishing_tool(self):
         text = SOURCE
         for pattern in (r'claude', r'agent-start', r'agent_start', r'agent-swarm', r'agent_swarm', r'git push', r'\bgh\b',
-                        r'--target', r'--diverse', r'--write', r'--in-place', r'--group', r'anthropic', r'openai', r'codex',
+                        r'--diverse', r'--write', r'--in-place', r'--group', r'anthropic', r'openai', r'codex',
                         r'\bagy\b', r'urllib', r'socket', r'requests', r'http\.client', r'\bos\.system\b', r'shell=True'):
             self.assertIsNone(re.search(pattern, text, re.I), pattern)
         programs = set(re.findall(r"\[\s*'(ssh-keygen)'|\[exe\]", text))
@@ -1968,16 +2007,16 @@ class CatalogTests(Base):
             errors = self.patch(mutate)
             self.assertTrue(any('unknown key' in e for e in errors), (where, errors))
 
-    def test_content_is_required_and_personal_is_refused(self):
+    def test_content_is_required_and_checked(self):
         self.env.write_catalog(sign=False)
         self.assertTrue(any('content is required' in e for e in self.patch(lambda d: d['tasks'][0].pop('content'))))
         self.env.write_catalog(sign=False)
-        self.assertTrue(any('personal is refused' in e for e in self.patch(lambda d: d['tasks'][0].update(content='personal'))))
+        self.assertEqual(self.patch(lambda d: d['tasks'][0].update(content='personal')), [])
         self.env.write_catalog(sign=False)
         self.assertTrue(any('content must' in e for e in self.patch(lambda d: d['tasks'][0].update(content='secret'))))
         self.env.write_catalog(sign=False)
-        errors = self.patch(lambda d: d['settings'].update(elastic={'enabled': False, 'content': 'personal'}))
-        self.assertTrue(any('personal is refused' in e for e in errors))
+        errors = self.patch(lambda d: d['settings'].update(elastic={'enabled': False, 'content': 'secret'}))
+        self.assertTrue(any('content must' in e for e in errors))
 
     def test_field_rules(self):
         cases = {
@@ -2173,11 +2212,11 @@ class SigningTests(Base):
 
     def test_sign_refuses_an_invalid_catalog_and_writes_nothing(self):
         self.env.write_catalog(sign=False)
-        text = self.env.catalog_text().replace('content: open', 'content: personal')
+        text = self.env.catalog_text().replace('content: open', 'content: secret')
         (self.env.root / 'catalog.yml').write_text(text)
         code, out, err = self.env.cli('sign', '--key', str(self.env.key))
         self.assertEqual(code, 1)
-        self.assertIn('personal is refused', out)
+        self.assertIn('content must be one of', out)
         self.assertFalse((self.env.root / 'catalog.yml.sig').exists())
 
     def test_sign_refuses_a_missing_key(self):
