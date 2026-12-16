@@ -10,6 +10,7 @@
                               (stdin: the hook's JSON; prints nothing when there is none). A named session is also
                               given a HANDOFF_ACK:<rev>:<nonce> line to repeat, and so is the session `agent-start
                               restart` starts from a handoff (docs/agent-config.md § "Read check")
+  agent-handoff mirror        run by the hooks: copy a handoff, or that it was confirmed, to the shared notes store
   agent-handoff done          mark the task finished, after the handoff is saved: <handoff>.done records when
   agent-handoff pre-compact   Claude Code PreCompact hook: instructions for the compaction summary (its stdout)
   agent-handoff stop          Claude Code Stop hook: once a task is marked done in a large context, tell the person
@@ -64,6 +65,8 @@ RESTART_ASKS = 3  # times a session is asked for its handoff before we give up
 RESTART_ASK_EVERY = 600  # seconds between two asks
 MIN_RESTART_TRANSCRIPT = 30_000  # bytes: a shorter transcript cannot be near any restart threshold
 MARKERS = DIR / "restart-ready"
+NOTES = HOME / ".local/bin/agent-notes"  # the shared notes store, when this machine has it
+NOTES_SECONDS = 60  # in a process of its own: the hook never waits for the store
 SESSION_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 APPLIED_STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
@@ -142,6 +145,9 @@ def finished(p):
 
 
 def session_start(hook):
+    if work_session():  # before any return: a resumed session writes the file too
+        session = hook.get("session_id")
+        note_work(path_for(hook.get("cwd") or os.getcwd(), session, named(session)))
     if hook.get("source") not in SESSION_START_SOURCES:
         return
     root = checkout_root(hook.get("cwd") or os.getcwd())
@@ -193,6 +199,65 @@ def session_start(hook):
         print(f"\nSo it is known that this handoff reached you, put this line in your next reply: {token}")
 
 
+def work_session():
+    """A work (Vertex) session: its handoff stays on this machine, the notes store is in a personal repository."""
+    home = os.environ.get("CLAUDE_CONFIG_DIR") or ""
+    vertex = os.environ.get("CLAUDE_CODE_USE_VERTEX", "").lower() in ("1", "true", "yes", "on")
+    return vertex or "work" in Path(home).name
+
+
+def note_work(p):
+    """Mark a handoff a work session has had: a personal session of the same name and folder shares the file, so it
+    is never mirrored again."""
+    if p and work_session():
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.with_suffix(".work").touch()
+        except OSError:
+            pass
+
+
+def mirror(kind, p, *extra):
+    """Start the copy to the notes store (`agent-handoff mirror`) in a process of its own."""
+    if work_session() or p.with_suffix(".work").exists() or not os.access(NOTES, os.X_OK):
+        return
+    try:
+        subprocess.Popen([sys.executable, "-I", str(Path(__file__).resolve()), "mirror", kind, str(p), *extra],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError:
+        pass
+
+
+def mirror_run(kind, path, rev="", session=""):
+    """Best effort: append to area handoff, id <machine>:<handoff file name>, the handoff (item) or that it was
+    confirmed (ack, under the same id plus :ack, so the newest note under the id stays the handoff). The local file
+    stays authoritative: no store, a refusal or a failing tool changes nothing."""
+    p = Path(path)
+    try:
+        info = json.loads(subprocess.run([str(NOTES), "status", "--json"], capture_output=True,
+                                         timeout=NOTES_SECONDS).stdout)
+        if not info["configured"]:
+            return
+        item = f"{info['machine']}:" + re.sub(r"[^A-Za-z0-9._+ -]", "-", p.stem)[-90:]
+        if kind == "item":
+            data = p.read_bytes()
+            # the mark is looked for after the read: a work session is marked before it can write the file
+            if p.with_suffix(".work").exists() or hashlib.sha256(data).hexdigest() != rev:
+                return
+            text = data.decode(errors="replace")
+            event, payload = "item", {"text": text[:2 * LIMIT], "cut": len(text) > 2 * LIMIT,
+                                      "rev": rev}
+        else:
+            item, event, payload = item + ":ack", "update", {"ack": rev, "session": session}
+        # no pipes for output: the sync that append starts in the background must not be waited on
+        subprocess.run([str(NOTES), "append", "--area", "handoff", "--id", item, "--event", event],
+                       input=json.dumps(payload, ensure_ascii=False).encode(errors="replace"),
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=NOTES_SECONDS)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        pass
+
+
 def ack_path(session):
     return DIR / f"ack-{hashlib.sha256(session.encode()).hexdigest()}.json"
 
@@ -205,8 +270,9 @@ def ack_expect(session, p):
     if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk"):
         return None
     try:
-        token = f"HANDOFF_ACK:{hashlib.sha256(p.read_bytes()).hexdigest()[:8]}:{os.urandom(4).hex()}"
-        ack_path(session).write_text(json.dumps({"token": token, "handoff": str(p), "state": "waiting"}))
+        rev = hashlib.sha256(p.read_bytes()).hexdigest()
+        token = f"HANDOFF_ACK:{rev[:8]}:{os.urandom(4).hex()}"
+        ack_path(session).write_text(json.dumps({"token": token, "handoff": str(p), "rev": rev, "state": "waiting"}))
     except OSError:
         return None
     try:
@@ -272,6 +338,8 @@ def ack_hold(hook):
         path.write_text(json.dumps(ack))
     except OSError:
         return None  # a state that cannot be kept must not block every turn, nor stop the rest of the hook
+    if ack["state"] == "ok" and ack.get("rev"):  # a line asked for before the upgrade has none
+        mirror("ack", Path(handoff), ack["rev"], session)
     return out
 
 
@@ -707,7 +775,7 @@ def restart_marker(hook, owner, p, reason, context, pid):
                 old.unlink()
     except OSError:
         pass
-    return True
+    return body["rev"]  # what the marker records, for the notes mirror
 
 
 def restart_live(session):
@@ -816,10 +884,12 @@ def restart_monitor(hook, p):
     if asks and mtime > state.get("handoff_mtime", 0):  # saved since we asked
         if hook.get("background_tasks") != [] or hook.get("session_crons") != []:
             return None  # work is running (or this Claude Code does not say): its end wakes the session, then we look again
-        if not restart_marker(hook, owner, p, reason, context, pid):
+        rev = restart_marker(hook, owner, p, reason, context, pid)
+        if not rev:
             return None
         state["done"] = True
         state_file.write_text(json.dumps(state))
+        mirror("item", p, rev)
         return {"systemMessage": f"Handoff saved at {context // 1000}k tokens ({reason}): a fresh session takes over at the next "
                                  f"safe point. Without a supervisor, /clear starts it from the handoff."}
     if hook.get("stop_hook_active") or asks >= RESTART_ASKS or now - float(state.get("asked_at") or 0) < RESTART_ASK_EVERY:
@@ -836,6 +906,7 @@ def restart_monitor(hook, p):
 def stop(hook):
     """The read check first: a session sent back for its line hears nothing else; its warning otherwise joins what the
     rest of the hook says, so a session that never confirmed is still held to its standing work."""
+    note_work(hook_path(hook))  # before anything that can block: a work session is marked at every Stop
     ack = ack_hold(hook)
     if ack and "decision" in ack:
         print(json.dumps(ack))
@@ -897,6 +968,9 @@ def stop_output(hook):
 
 
 def main(argv):
+    if len(argv) >= 3 and argv[0] == "mirror":
+        mirror_run(*argv[1:5])
+        return 0
     if not argv or argv[0] not in ("path", "show", "done", "session-start", "pre-compact", "stop"):
         print(__doc__.strip(), file=sys.stderr)
         return 2
@@ -912,6 +986,7 @@ def main(argv):
         print("agent-handoff: outside a repository the handoff is per session, and no session id is set "
               "(CLAUDE_CODE_SESSION_ID): work from a checkout", file=sys.stderr)
         return 2
+    note_work(p)
     if argv[0] == "path":
         DIR.mkdir(parents=True, exist_ok=True)
         print(p)

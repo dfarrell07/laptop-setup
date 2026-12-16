@@ -608,6 +608,93 @@ class AgentHandoffTests(unittest.TestCase):
         self.env['CLAUDE_CODE_ENTRYPOINT'] = 'sdk-cli'
         self.assertIsNone(self.shown(session))
 
+    def fake_notes(self, configured=True):
+        """A stand-in agent-notes that logs each call; returns a reader that waits for n of them."""
+        log, tool = self.home / 'notes.log', self.home / '.local/bin/agent-notes'
+        tool.parent.mkdir(parents=True, exist_ok=True)
+        log.unlink(missing_ok=True)
+        tool.write_text('#!/usr/bin/env python3\nimport json, sys\n'
+                        'if sys.argv[1] == "status":\n'
+                        f'    print(json.dumps({{"configured": {configured}, "machine": "m1"}}))\n'
+                        '    call = ["status"]\n'
+                        'else:\n'
+                        '    call = [sys.argv[5], sys.argv[7], json.load(sys.stdin)]\n'
+                        f'open({str(log)!r}, "a").write(json.dumps(call) + "\\n")\n')
+        tool.chmod(0o755)
+
+        def calls(n=0):
+            deadline = time.monotonic() + 60
+            while True:
+                got = [json.loads(x) for x in log.read_text().split('\n')[:-1]] if log.exists() else []
+                if len(got) >= n or time.monotonic() > deadline:
+                    return got
+                time.sleep(0.05)
+        return calls
+
+    def test_the_restart_marker_and_the_confirmation_are_mirrored_to_the_notes_store(self):
+        notes = self.fake_notes()
+        self.env['CLAUDE_CODE_USE_VERTEX'] = '0'  # what the personal launchers set
+        session, marker = self.issued_marker()
+        body = json.loads(marker.read_text())
+        item, event, payload = notes(2)[1]
+        self.assertEqual((event, payload['rev'], payload['cut']), ('item', body['rev'], False))
+        self.assertEqual(item, 'm1:' + Path(body['handoff']).stem)  # name and folder: two checkouts stay apart
+        self.assertIn('Done: y', payload['text'])
+        token = self.shown(session)
+        self.stop_standing(session, last_assistant_message=token)
+        self.assertEqual(notes(4)[3], [item + ':ack', 'update', {'ack': body['rev'], 'session': session}])
+
+    def test_a_confirmation_asked_for_without_a_revision_is_not_mirrored(self):
+        notes = self.fake_notes()
+        session, _ = self.standing_session(text='Goal: x\n')
+        token = self.shown(session)
+        for state in self.home.rglob('ack-*.json'):
+            body = json.loads(state.read_text())
+            del body['rev']
+            state.write_text(json.dumps(body))
+        self.stop_standing(session, last_assistant_message=token)
+        time.sleep(1)
+        self.assertEqual(notes(), [])
+
+    def test_nothing_is_mirrored_to_a_store_not_set_up(self):
+        notes = self.fake_notes(configured=False)
+        self.issued_marker()
+        self.assertEqual(notes(1), [['status']])
+        time.sleep(1)
+        self.assertEqual(notes(), [['status']])
+
+    def test_a_work_sessions_handoff_is_never_mirrored(self):
+        notes = self.fake_notes()
+        self.env['CLAUDE_CODE_USE_VERTEX'] = '1'
+        session, path = self.standing_session(text='Goal: x\n')
+        token = self.shown(session)
+        self.stop_standing(session, last_assistant_message=token)
+        self.assertTrue(path.with_suffix('.work').exists())
+        del self.env['CLAUDE_CODE_USE_VERTEX']  # a personal session of the same name and folder shares the file
+        token = self.shown(session)
+        self.stop_standing(session, last_assistant_message=token)
+        time.sleep(1)
+        self.assertEqual(notes(), [])
+
+    def test_a_resumed_work_session_marks_its_handoff(self):
+        session, path = self.standing_session(text='Goal: x\n')
+        self.env['CLAUDE_CODE_USE_VERTEX'] = 'true'
+        self.start('resume', session)
+        self.assertTrue(path.with_suffix('.work').exists())
+
+    def test_the_mirror_sends_only_the_saved_revision_of_an_unmarked_handoff(self):
+        notes = self.fake_notes()
+        path = self.home / 'named-x.md'
+        path.write_text('work text\n')
+        rev = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.run_it('mirror', 'item', str(path), '0' * 64)  # changed since the save
+        path.with_suffix('.work').touch()  # marked after the copy was started
+        self.run_it('mirror', 'item', str(path), rev)
+        self.assertEqual(notes(2), [['status'], ['status']])
+        path.with_suffix('.work').unlink()
+        self.run_it('mirror', 'item', str(path), rev)
+        self.assertEqual(notes(4)[3][:2], ['m1:named-x', 'item'])
+
     def test_restart_asks_for_the_handoff_at_70_percent_of_the_window(self):
         session, path = self.standing_session(text='Goal: x\n')
         self.assertEqual(self.restart_stop(session, 130_000), {})  # below 140k of the 200k default window
