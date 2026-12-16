@@ -3,12 +3,14 @@
 
   agentd-recover resolve SELECTOR            print the one session SELECTOR names (or refuse, listing candidates)
   agentd-recover recover SELECTOR --dry-run  print what a recovery would stop and relaunch, and what would refuse it
+  agentd-recover recover SELECTOR --run      do it through `agent-start resume`, for a session agent-start started
 
 SELECTOR is one word: a title, a session id prefix of at least 6 characters, or ID@ACCOUNT (ACCOUNT is the folder name
 of the Claude config home, such as .claude-per2). An ambiguous selector is refused with its candidates. Sessions come
 from `claude agents --json` of every Claude home in use, joined with <home>/sessions/<pid>.json. Names, ids, folders,
-states and ages only: never a prompt, a transcript or a token. Only the dry run exists so far; the stop and relaunch
-step arrives with `agent-start resume`.
+states and ages only: never a prompt, a transcript or a token. --run hands the stop (SIGTERM, never SIGKILL) and the
+relaunch to `agent-start resume`, which exists only for sessions agent-start started: any other session is refused. It
+reports "conversation resumed" (the same session id is back under a new pid) and "Remote Control attached" separately.
 """
 import json
 import os
@@ -204,6 +206,55 @@ def plan(record, roots, argv=None, caller_accounts=None):
                       "relaunch in place in %s: claude --resume %s %s" % (cwd, record["id"], shlex.join(flags))]}
 
 
+PAIR_ACCOUNT = {"claude/personal": ".claude", "claude/personal2": ".claude-per2", "claude/work": ".claude-work"}
+
+
+def agent_start_session(record, state):
+    """The one agent-start session (its state directory name) that started RECORD's session, else Refused."""
+    found = []
+    try:
+        names = sorted(os.listdir(state))
+    except OSError:
+        names = []
+    for name in names:
+        meta = {}
+        try:
+            with open(os.path.join(state, name, "meta")) as handle:
+                for line in handle:
+                    key, _, value = line.rstrip("\n").partition("=")
+                    meta.setdefault(key, value)
+        except OSError:
+            continue
+        if PAIR_ACCOUNT.get(meta.get("pair")) != record["account"] or meta.get("start") != os.path.realpath(record["cwd"]):
+            continue
+        if record["name"] in (meta.get("title") or name, name):
+            found.append(name)
+    if len(found) != 1:
+        raise Refused("agent-start did not start this session%s: only its own sessions are resumed"
+                      % ("" if not found else " unambiguously (%s)" % ", ".join(found)))
+    return found[0]
+
+
+def recover(record, state, agent_start, claude, homes, wait=60, home=None):
+    """Resume RECORD's conversation through agent-start; report the two outcomes separately."""
+    session = agent_start_session(record, state)
+    done = subprocess.run([agent_start, "resume", session, "--session-id", record["id"]], capture_output=True, text=True,
+                          timeout=wait + 60, stdin=subprocess.DEVNULL)
+    if done.returncode != 0:
+        raise Refused("agent-start resume refused: " + clean(done.stderr.strip() or done.stdout.strip(), 300))
+    deadline = time.time() + wait
+    while True:
+        back = [r for r in load_records(homes, claude, home) if r["id"] == record["id"] and r["pid"] != record["pid"]]
+        if back or time.time() >= deadline:
+            break
+        time.sleep(1)
+    result = {"session": session, "id": record["id"], "conversation_resumed": bool(back),
+              "remote_control_attached": bool(back and back[0]["bridge"])}
+    if back:
+        result["pid"] = back[0]["pid"]
+    return result
+
+
 def default_homes(home=None):
     home = os.path.abspath(home or os.path.expanduser("~"))
     found = [os.path.join(home, ".claude")]
@@ -222,8 +273,8 @@ def main(argv):
     else:
         print(__doc__.split("\n\n")[0], file=sys.stderr)
         return 2
-    if argv[1] == "recover" and argv[3] != "--dry-run":
-        print("agentd-recover: only --dry-run exists so far (the relaunch needs agent-start resume)", file=sys.stderr)
+    if argv[1] == "recover" and argv[3] not in ("--dry-run", "--run"):
+        print(__doc__.split("\n\n")[0], file=sys.stderr)
         return 2
     records = load_records(default_homes(), os.environ.get("AGENTD_CLAUDE", "claude"))
     try:
@@ -233,7 +284,15 @@ def main(argv):
             return 0
         roots = [os.path.expanduser(r) for r in os.environ.get("AGENTD_ROOTS", "~/src").split(":") if r]
         accounts = [a for a in os.environ.get("AGENTD_ACCOUNTS", "").split(":") if a] or None
-        print(json.dumps(plan(record, roots, caller_accounts=accounts), indent=2))
+        planned = plan(record, roots, caller_accounts=accounts)
+        if argv[3] == "--dry-run":
+            print(json.dumps(planned, indent=2))
+            return 0
+        state = os.environ.get("AGENTD_AGENT_START_STATE", os.path.expanduser("~/.local/state/agent-start"))
+        out = recover(record, state, os.environ.get("AGENTD_AGENT_START", os.path.expanduser("~/.local/bin/agent-start")),
+                      os.environ.get("AGENTD_CLAUDE", "claude"), default_homes())
+        print(json.dumps(out))
+        return 0 if out["conversation_resumed"] else 1
     except Refused as why:
         print("agentd-recover: " + str(why), file=sys.stderr)
         return 1
