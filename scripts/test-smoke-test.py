@@ -825,6 +825,12 @@ class SmokeTests(unittest.TestCase):
             self.assertEqual(run(DF_USE='80').split()[1], 'PASS')
             self.assertIn('/tmp has used 90% of its inodes', run(DF_INODE='90'))
             self.assertIn('agent-tmp-clean.timer is not active', run(TIMER_RC='3'))
+            # only the owner can clear the size; anything beside it, or alone, is not theirs
+            big = str(21 * 1048576)
+            self.assertTrue(run(DU_KB=big).endswith('(over 20 GB) (owner step)'))
+            self.assertTrue(run(DU_KB=str(6 * 1048576), DF_FREE_KB=str(50 * 1048576)).endswith(' (owner step)'))
+            for output in (run(DU_KB=big, TIMER_RC='3'), run(TIMER_RC='3'), run(DF_USE='81')):
+                self.assertNotIn('(owner step)', output)
             # macOS: the LaunchAgent instead of the timer; /tmp is on disk there
             self.assertEqual(run(linux=False, DF_USE='99', TIMER_RC='3').split()[1], 'PASS')
             self.assertIn('com.laptop-setup.agent-tmp-clean not loaded', run(linux=False, LAUNCH_RC='113'))
@@ -2008,6 +2014,12 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             out = run('claude/personal', 'claude-personal', 'Enable Remote Control? (y/n)')
             self.assertEqual(out, 'agent-getty WARN claude-personal runs but is not Connected to Remote Control '
                                   '(agent-getty attach claude-personal) (owner step)')
+            # the consent question answered into an error is not waiting for the owner, nor a login screen with one
+            for pane in ('Enable Remote Control? (y/n)\nError: Remote Control bridge failed to start',
+                         'Enable Remote Control? (y/n) y\nstarting', 'Select login method:\nLogin failed'):
+                self.assertFalse(run('claude/personal', 'claude-personal', pane).endswith('(owner step)'), pane)
+            self.assertTrue(run('claude/personal', 'claude-personal', 'Select login method:\n  1. Claude account')
+                            .endswith('(owner step)'))
             # an error or an unreadable pane is not known to be the owner's step
             self.assertEqual(run('claude/personal', 'claude-personal', 'Error: something broke'),
                              'agent-getty WARN claude-personal runs but is not Connected to Remote Control '

@@ -446,6 +446,7 @@ class AutoApplyTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + self.status())
                 self.assertRegex(self.status(), r'^warned \S+ \S+ applied: none; verify warned: desktop\(agent-tmp,w\)\n$')
                 self.assertFalse((self.base / 'last-ok').exists())
+        self.warned_checks_state('WARN')
         first = len(self.calls())
         self.assertEqual(self.run_job().returncode, 0)
         self.assertEqual(self.applies(first), [])
@@ -454,6 +455,32 @@ class AutoApplyTests(unittest.TestCase):
         first = len(self.calls())
         self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=out, LAPTOP_AUTO_APPLY_RETRY_AFTER='0')
         self.assertEqual(self.applies(first), ['desktop'])
+
+    def test_a_warned_record_of_an_older_runner_is_verified_again(self):
+        self.warned_state('changed since apply: f')
+        self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=self.WARN_ONLY)
+        attempted = self.base / 'attempted'
+        self.assertIn(' owner-warned ', attempted.read_text())
+        attempted.write_text(attempted.read_text().replace(' owner-warned ', ' warned '))
+        first = len(self.calls())
+        self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=self.WARN_ONLY)
+        self.assertEqual(self.applies(first), ['desktop'])
+
+    def warned_checks_state(self, status):
+        row = chunk('desktop', 'DIRTY', 0, verify_checks=2)
+        row.update(evidence=status + ' checks', checks={'w': {'status': status, 'detail': 'd'}})
+        self.write_state([row])
+
+    def test_a_check_failing_after_a_verify_warning_is_a_failure(self):
+        out = 'PASS  a\\nWARN  w — d\\n' + self.SUMMARY.format(p=1, w=1, f=0, s=0, t=2)
+        self.desktop()
+        self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=out)
+        self.warned_checks_state('FAIL')
+        first = len(self.calls())
+        result = self.run_job()
+        self.assertEqual(self.applies(first), [])
+        self.assertEqual(result.returncode, 1, result.stdout + self.status())
+        self.assertIn('verify failed: desktop', self.status())
 
     def test_make_state_counts_only_marked_warnings_as_applied(self):
         self.warned_state('changed since apply: f')

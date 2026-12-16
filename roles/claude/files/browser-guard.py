@@ -259,6 +259,7 @@ def agents_profile(data_dir, name, context, domains):
                    if safe_dir(d) and os.path.isfile(os.path.join(data_dir, d, 'Preferences'))]
     except OSError:
         on_disk = []
+        problems.append('cannot list its data directory, so other profiles there are unknown')
     agents_prefs = None
     for directory in sorted((set(cache) | set(on_disk)) - INTERNAL_PROFILES):
         prefs = read_object(os.path.join(data_dir, directory, 'Preferences'))
