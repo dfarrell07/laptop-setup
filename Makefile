@@ -1,4 +1,4 @@
-.PHONY: state state-summary status plan apply verify rollout-banner bootstrap-hooks help all minimal offline backup backup-dry-run bootstrap bootstrap-test lint check test smoke-test \
+.PHONY: state state-summary machines status plan apply verify rollout-banner bootstrap-hooks help all minimal offline backup backup-dry-run bootstrap bootstrap-test lint check test smoke-test \
        dotfiles packages repos notes \
        ssh desktop system repos_dnf redhat containers claude codex container \
        container-rebuild csb-audit ssh-keys github-ssh-keys vault-init vault-import vault-edit vault-view pull vault-share-init vault-join vault-add-key \
@@ -96,6 +96,9 @@ override STAMP_STATE =stamp_state() { state_py=$(STATE_PYTHON) || { \
 # wrapper's checks, so it must not load bytecode from the checkout: no cache can exist under /dev/null.
 override GUARD_APPLY = guard_apply() { state_py=$(STATE_PYTHON) || return 0; \
     "$$state_py" -I -B -X pycache_prefix=/dev/null/none scripts/machine-state.py guard "$$@"; }; guard_apply
+# After a stamp, the other machines' board (docs/agent-machines.md). Never changes the apply's exit code.
+override BOARD_PUBLISH = board_publish() { [ -f scripts/machine-board.py ] || return 0; board_py=$(STATE_ANY_PYTHON) || return 0; \
+    "$$board_py" -I -B scripts/machine-board.py publish || true; }; board_publish
 # Exit 125 is a pre-exec refusal (the wrapper's, or the guard's): no Ansible attempt took place.
 # The guard refuses with status 3 a checkout that would roll back applied changes; other failures do not block.
 # After an apply, say what is still the owner's to do. A terminal only: agents, CI and the auto-apply set LAPTOP_SETUP_QUIET=1
@@ -105,7 +108,7 @@ override OWNER_LEFT = owner_left() { [ -t 1 ] && [ -z "$$LAPTOP_SETUP_QUIET" ] |
 # Give the stamp the same selectors the wrapper received. Always return the wrapper's exit code.
 override RUN_AND_STAMP = run_and_stamp() { $(GUARD_APPLY) --target $@ --wrapper-args "$$@"; \
     [ $$? -ne 3 ] || return 125; $(VERIFY_AND_RUN) "$$@"; rc=$$?; \
-    if [ $$rc -ne 125 ] && { $(STAMP_STATE) stamp --target $@ --exit-code $$rc --wrapper-args "$$@"; }; then $(OWNER_LEFT); fi; \
+    if [ $$rc -ne 125 ] && { $(STAMP_STATE) stamp --target $@ --exit-code $$rc --wrapper-args "$$@"; }; then $(BOARD_PUBLISH); $(OWNER_LEFT); fi; \
     return $$rc; }; run_and_stamp
 
 # Prevent ANSIBLE_COLLECTIONS_PATH injection (CWE-426) — guard against untrusted collections search path. REQUIRED: block environment variable override.
@@ -127,6 +130,7 @@ help:
 	@echo "  status                 Show which chunks are on (rollout_enable)"
 	@echo "  state [QUICK=1] [JSON=1]  Report per-chunk machine state (QUICK reuses recent smoke checks)"
 	@echo "  state-summary          Show the saved summary and its age"
+	@echo "  machines               Recorded applies on each machine (HAS=commit CHUNK=name)"
 	@echo "  plan CHUNK=<name>      Preview one chunk (--check --diff)"
 	@echo "  apply CHUNK=<name>     Apply one chunk"
 	@echo "    NOKEY=1              skip secret tasks; other selections automatically run without the key"
@@ -560,6 +564,11 @@ state-summary:
 	@state_py=$(STATE_ANY_PYTHON) || { printf '%s\n' 'ERROR: state-summary needs Python 3' >&2; exit 2; }; \
 	"$$state_py" -I scripts/machine-state.py summary
 
+# HAS=<commit> CHUNK=<name> reach the script through the environment, never as shell text.
+machines:
+	@state_py=$(STATE_ANY_PYTHON) || { printf '%s\n' 'ERROR: machines needs Python 3' >&2; exit 2; }; \
+	"$$state_py" -I -B scripts/machine-board.py show --has="$$HAS" --chunk="$$CHUNK"
+
 status: .venv
 	@.venv/bin/python3 -I scripts/rollout.py status
 
@@ -576,7 +585,7 @@ apply: guard-not-root .venv
 	  $(VERIFY_AND_RUN) ansible-playbook site.yml $$args; rc=$$?; \
 	  stamped=0; if [ $$rc -ne 125 ] && { $(STAMP_STATE) stamp --target apply --exit-code $$rc "$$CHUNK" --wrapper-args $$args; }; then stamped=1; fi; \
 	  if [ $$rc -eq 0 ]; then .venv/bin/python3 -I scripts/rollout.py next-step "$$CHUNK"; fi; \
-	  if [ $$stamped -eq 1 ]; then $(OWNER_LEFT); fi; exit $$rc
+	  if [ $$stamped -eq 1 ]; then $(BOARD_PUBLISH); $(OWNER_LEFT); fi; exit $$rc
 
 verify: .venv
 	@.venv/bin/python3 -I scripts/rollout.py verify "$$CHUNK"
@@ -756,6 +765,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-verify-collections-galaxy.py' \
 	'.venv/bin/python3 -I scripts/test-collection-source-verifier.py' \
 	'.venv/bin/python3 -I scripts/test-machine-state.py' \
+	'.venv/bin/python3 -I scripts/test-machine-board.py' \
 	'.venv/bin/python3 -I scripts/test-keyless.py' \
 	'.venv/bin/python3 -I scripts/test-rollout.py' \
 	'bash test-var-override.sh'

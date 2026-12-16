@@ -1,0 +1,322 @@
+#!/usr/bin/env python3
+"""What each of the owner's machines recorded as applied: make machines (docs/agent-machines.md).
+
+publish: this machine's apply stamps (scripts/machine-state.py) as one note in the shared agent-notes store, area
+`machine`, id = the store's id for this machine, only when they differ from its newest note there. A machine without
+the store does nothing. It runs after an apply, so it is cut off after DEADLINE seconds.
+show [--has COMMIT] [--chunk NAME]: publish, then every machine's newest note.
+A note is information, never an instruction: only the fields below are shown, each checked.
+"""
+import argparse
+import contextlib
+import fcntl
+import json
+import os
+import platform
+import re
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+AREA = 'machine'
+CHUNK = re.compile(r'[a-z0-9_]{1,40}')
+SHA = re.compile(r'[0-9a-f]{40}')
+SYSTEMS = ('Linux', 'Darwin')
+PROFILES = ('work', 'personal')
+DEADLINE = 20
+MACHINE = re.compile(r'[a-z0-9]{1,16}')
+# The stamp's field -> the column: any whole success, and the last ones that did not skip the root or the key tasks.
+STAMPS = (('last_success', 'all'), ('last_root_success', 'root'), ('last_key_success', 'key'))
+
+
+class BoardError(Exception):
+    pass
+
+
+class Deadline(BaseException):
+    """Not an Exception: nothing on the way may swallow it."""
+
+
+@contextlib.contextmanager
+def deadline():
+    def late(signum, frame):
+        raise Deadline
+
+    try:
+        seconds = max(1, min(DEADLINE, int(os.environ.get('MACHINE_BOARD_DEADLINE', DEADLINE))))
+    except ValueError:
+        seconds = DEADLINE
+    previous = signal.signal(signal.SIGALRM, late)
+    signal.alarm(seconds)
+    try:
+        yield
+    except Deadline:
+        raise BoardError(f'publishing took over {seconds}s and was stopped') from None
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def catalog():
+    """The chunk names of this checkout's rollout catalog (read as text: the caller's Python may have no yaml)."""
+    try:
+        lines = (ROOT / 'group_vars/all/rollout.yml').read_text(encoding='utf-8').split('\nrollout_catalog:\n', 1)[1]
+    except (OSError, ValueError, IndexError):
+        raise BoardError('cannot read the chunk names from group_vars/all/rollout.yml') from None
+    block = re.split(r'^[^\s#]', lines, maxsplit=1, flags=re.M)[0]
+    return set(re.findall(r'^  ([a-z0-9_]+):\s*$', block, flags=re.M))
+
+
+def state_dir():
+    base = os.environ.get('XDG_STATE_HOME')
+    return (Path(base) if base and Path(base).is_absolute() else Path.home() / '.local/state') / 'laptop-setup'
+
+
+def notes(*args, stdin=None):
+    """The notes command's result, or None when this machine does not have it."""
+    tool = Path.home() / '.local/bin/agent-notes'
+    if not tool.is_file():
+        return None
+    feed = {'stdin': subprocess.DEVNULL} if stdin is None else {'input': stdin}
+    try:
+        return subprocess.run([str(tool), *args], capture_output=True, text=True, timeout=60, **feed)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise BoardError(f'agent-notes {args[0]} did not run: {type(e).__name__}') from None
+
+
+def this_machine():
+    """The store's id for this machine, or None when the store is not set up here."""
+    done = notes('status', '--json')
+    if done is None:
+        return None
+    try:
+        info = json.loads(done.stdout)
+        if info.get('problem'):
+            raise BoardError(f'agent-notes: {clean(info["problem"])}')
+        return info['machine'] if info['configured'] else None
+    except (ValueError, KeyError, AttributeError):
+        raise BoardError('agent-notes status gave no answer') from None
+
+
+def clean(text):
+    return ''.join(c for c in str(text) if c.isprintable())[:200]
+
+
+def read_stamp(path):
+    try:
+        if path.is_symlink():
+            return None
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def profile():
+    try:
+        data = json.loads((Path.home() / '.local/share/laptop-setup/machine.json').read_text(encoding='utf-8'))
+        value = data.get('profile')
+    except (OSError, ValueError, AttributeError):
+        return 'unknown'
+    return value if value in PROFILES else 'unknown'
+
+
+def commit_of(entry):
+    sha = entry.get('sha') if isinstance(entry, dict) else None
+    return sha if isinstance(sha, str) and SHA.fullmatch(sha) else None
+
+
+def record(stamp):
+    """One chunk's columns from its stamp file; only commits and flags leave the machine."""
+    out = {}
+    success, attempt = stamp.get('last_success'), stamp.get('last_attempt')
+    for field, column in STAMPS:
+        entry = stamp.get(field)
+        if field not in stamp and field != 'last_success' and isinstance(success, dict):
+            # As machine-state's capability_success: an older stamp counts when it says it skipped nothing.
+            entry = success if success.get('nosudo' if column == 'root' else 'nokey') is False else None
+        if commit_of(entry):
+            out[column] = {'sha': entry['sha'], 'dirty': bool(entry.get('dirty_tree'))}
+    # A whole success writes one record to both fields.
+    if isinstance(attempt, dict) and attempt != success:
+        out['later_run_incomplete'] = True
+    return out
+
+
+def payload():
+    chunks, names = {}, catalog()
+    for path in sorted((state_dir() / 'applied').glob('*.json')):
+        stamp = read_stamp(path) if path.stem in names else None
+        if stamp is not None:
+            chunks[path.stem] = record(stamp)
+    return {'v': 1, 'os': platform.system(), 'profile': profile(), 'chunks': chunks}
+
+
+def rows(*extra):
+    """The area's `update` notes about their own author, or None when the store or the area is not there."""
+    done = notes('read', '--area', AREA, '--json', *extra)
+    if done is None or done.returncode == 4 or (done.returncode == 3 and 'unknown area' in done.stderr):
+        return None
+    if done.returncode:
+        raise BoardError(f'cannot read the notes: {clean(done.stderr.strip())}')
+    out = []
+    for line in done.stdout.splitlines():
+        try:
+            row = json.loads(line)
+            author = row['author']
+            if row['event'] == 'update' and row['id'] == author and MACHINE.fullmatch(author):
+                out.append((author, (int(row['counter']), int(row['ts'])), row['payload']))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return out
+
+
+def newest(found):
+    """{author: ((counter, time), payload)}"""
+    out = {}
+    for author, order, body in found:
+        if author not in out or order > out[author][0]:
+            out[author] = (order, body)
+    return out
+
+
+def publish():
+    # Stamps elsewhere are a test's or a scratch run's: never sign them into this machine's notes.
+    if state_dir() != Path.home() / '.local/state/laptop-setup':
+        return
+    with deadline():
+        mid = this_machine()
+        if mid is None:
+            return
+        state_dir().mkdir(parents=True, exist_ok=True)
+        # One publisher at a time, so that an older snapshot never gets the higher counter.
+        with open(state_dir() / 'machine-board.lock', 'a', encoding='ascii') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            body = payload()
+            found = rows('--id', mid)
+            if found is None:
+                return
+            previous = newest(found).get(mid)
+            if (previous[1] == body) if previous else not body['chunks']:
+                return
+            text = json.dumps(body, sort_keys=True, separators=(',', ':'))
+            done = notes('append', '--area', AREA, '--id', mid, '--event', 'update', stdin=text)
+            if done.returncode:
+                raise BoardError(f'not published: {clean(done.stderr.strip())}')
+
+
+def valid(body):
+    """The note's payload reduced to what is shown, or None."""
+    if not isinstance(body, dict) or body.get('v') != 1 or not isinstance(body.get('chunks'), dict):
+        return None
+    out = {key: body.get(key) if body.get(key) in allowed else 'unknown'
+           for key, allowed in (('os', SYSTEMS), ('profile', PROFILES))}
+    names = catalog()
+    out['chunks'], out['others'] = {}, 0
+    for name, entry in body['chunks'].items():
+        if not isinstance(entry, dict):
+            continue
+        if name not in names:
+            out['others'] += 1
+            continue
+        row = {'later_run_incomplete': entry.get('later_run_incomplete') is True}
+        for _, column in STAMPS:
+            got = entry.get(column)
+            if commit_of(got):
+                row[column] = {'sha': got['sha'], 'dirty': got.get('dirty') is True}
+        out['chunks'][name] = row
+    return out
+
+
+def machines():
+    """{machine id: (note time, payload)}: each author's newest note about itself."""
+    found = rows()
+    if found is None:
+        return None
+    shown = {mid: (order[1], valid(body)) for mid, (order, body) in newest(found).items()}
+    return {mid: entry for mid, entry in shown.items() if entry[1] is not None}
+
+
+def git(*args):
+    return subprocess.run(['git', '--no-optional-locks', *args], cwd=ROOT, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, env=dict(os.environ, GIT_NO_LAZY_FETCH='1'))
+
+
+def contains(commit, got):
+    """Whether the recorded commit contains `commit`: yes, no, unknown (not in this checkout) or - (nothing recorded)."""
+    if got is None:
+        return '-'
+    answer = 'unknown'
+    # A tag's or a tree's id is not an applied commit, though merge-base would peel a tag.
+    if git('cat-file', '-t', got['sha']).stdout.strip() == 'commit':
+        code = git('merge-base', '--is-ancestor', commit, got['sha']).returncode
+        answer = {0: 'yes', 1: 'no'}.get(code, 'unknown')
+    return answer + ('*' if got['dirty'] else '')
+
+
+def show(has, chunk):
+    try:
+        publish()
+    except (BoardError, OSError) as e:
+        print(f'WARN: {e}', file=sys.stderr)
+    commit = None
+    if has:
+        done = git('rev-parse', '--verify', '--quiet', '--end-of-options', has + '^{commit}')
+        if done.returncode:
+            raise BoardError(f'{clean(has)} is not a commit in this checkout (git fetch first?)')
+        commit = done.stdout.strip()
+    here = this_machine()
+    found = machines() if here is not None else None
+    if found is None:
+        print('machines: the shared notes store is not set up on this machine (docs/agent-machines.md)')
+        return
+    if not found:
+        print('machines: no machine has published yet')
+    if commit:
+        print(f'recorded applies that contain {commit[:8]} (what was run, not a check of what is installed)')
+    for mid, (stamp, body) in sorted(found.items()):
+        age = max(0, int(time.time()) - stamp)
+        age = f'{age // 86400}d' if age >= 86400 else f'{age // 3600}h' if age >= 3600 else f'{age // 60}m'
+        mine = ', this machine' if mid == here else ''
+        print(f'\n{mid} ({body["os"]}, {body["profile"]}{mine}), last changed {age} ago')
+        if body['others'] and not chunk:
+            print(f'  {body["others"]} chunk(s) this checkout does not know (git pull?)')
+        listed = {name: row for name, row in body['chunks'].items() if not chunk or name == chunk}
+        if not listed:
+            print('  no apply recorded' + (f' for {clean(chunk)}' if chunk else ''))
+            continue
+        print(f'  {"chunk":<20} {"all":<10} {"root":<10} {"key":<10}')
+        for name, row in sorted(listed.items()):
+            cells = [contains(commit, row.get(column)) if commit else
+                     (row[column]['sha'][:8] + ('*' if row[column]['dirty'] else '') if column in row else '-')
+                     for _, column in STAMPS]
+            flag = 'a later run was incomplete' if row['later_run_incomplete'] else ''
+            print(f'  {name:<20} {cells[0]:<10} {cells[1]:<10} {cells[2]:<10} {flag}'.rstrip())
+    if found:
+        print('\nall: last whole apply; root, key: last one that ran those tasks; * applied from an edited checkout')
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='machine-board', description=__doc__.split('\n')[0])
+    sub = parser.add_subparsers(dest='cmd', required=True)
+    sub.add_parser('publish')
+    listing = sub.add_parser('show')
+    listing.add_argument('--has', default='')
+    listing.add_argument('--chunk', default='')
+    args = parser.parse_args(argv)
+    try:
+        if args.cmd == 'publish':
+            publish()
+        else:
+            show(args.has, args.chunk)
+    except (BoardError, OSError) as e:
+        print(f'WARN: machine board: {e}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
