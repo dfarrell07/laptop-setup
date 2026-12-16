@@ -1247,7 +1247,10 @@ class Ctx(object):
                 handle.write(line.encode('ascii'))
             trim(self.log_path)
         except OSError:
-            sys.stderr.write('delegate-cron: cannot write the log: ' + line)
+            try:
+                sys.stderr.write('delegate-cron: cannot write the log: ' + line)
+            except (OSError, ValueError):  # stderr is gone too: the line is lost, the tick is not
+                pass
 
     def log_once(self, reason, message):
         """One log line per reason in LOG_QUIET seconds (each tick is a new process, so the memory is in the state)."""
