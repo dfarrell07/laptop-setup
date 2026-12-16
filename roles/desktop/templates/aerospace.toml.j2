@@ -17,16 +17,31 @@ automatically-unhide-macos-hidden-apps = true
 # switches between them. Mouse moves only, never while a button is held; menu-bar popovers and screenshot area
 # selection can lose focus to it (desktop_macos_focus_follows_mouse: false turns it off)
 focus-follows-mouse.enabled = {{ desktop_macos_focus_follows_mouse | bool | lower }}
+# A window in macOS native fullscreen (the green button, not alt-f) sits on its own macOS Space but AeroSpace still lists it
+# as a floating window over the whole screen, which the pointer then hits first: the terminal you clicked loses focus on the
+# next mouse move. aerospace-ffm-guard (run by on-focus-changed below) takes such an off-screen floating window out of
+# fullscreen. alt-f (AeroSpace's own fullscreen) is unaffected. desktop_macos_ffm_fullscreen_guard: false removes the guard.
+{% set _ffm_guard_on = desktop_macos_focus_follows_mouse | bool and desktop_macos_ffm_fullscreen_guard | bool %}
 
 after-login-command = []
 after-startup-command = []
+{% set _bin = ansible_facts['user_dir'] ~ '/.local/bin' %}
+{% set _focus_hooks = [] %}
 {% if _desktop_macos_bar_on | bool %}
 
 # The bar (sketchybarrc.j2) follows the focused workspace, windows moving between workspaces and the binding mode
-{% set _sketchybar = ansible_facts['user_dir'] ~ '/.local/bin/sketchybar' %}
+{% set _sketchybar = _bin ~ '/sketchybar' %}
 exec-on-workspace-change = ['{{ _sketchybar }}', '--trigger', 'aerospace_workspace_change']
-on-focus-changed = ['exec-and-forget {{ _sketchybar }} --trigger aerospace_workspace_change']
 on-mode-changed = ['exec-and-forget {{ _sketchybar }} --trigger aerospace_mode_change']
+{% set _ = _focus_hooks.append('exec-and-forget ' ~ _sketchybar ~ ' --trigger aerospace_workspace_change') %}
+{% endif %}
+{% if _ffm_guard_on %}
+{% set _ = _focus_hooks.append('exec-and-forget ' ~ (_bin ~ '/aerospace-ffm-guard') | quote ~ ' --aerospace ' ~ (_bin ~ '/aerospace') | quote) %}
+{% endif %}
+{% if _focus_hooks %}
+
+# Run on every focus change (bar update, native-fullscreen guard); exec-and-forget commands run through /bin/bash -c
+on-focus-changed = [{% for _hook in _focus_hooks %}{{ _hook | tojson }}{{ ', ' if not loop.last }}{% endfor %}]
 {% endif %}
 
 # Off, as in AeroSpace's i3-like preset: with flattening on, alt-b/alt-v splits have no effect

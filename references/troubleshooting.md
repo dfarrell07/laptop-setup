@@ -262,6 +262,18 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
   `desktop_i3status_cpu_temp_max` in `config.yml`. The clock format is `desktop_bar_time_format`.
 - **MIC missing:** no input device (a Mac mini has none). On macOS "muted" means input volume 0, which a click restores.
 
+## macOS: focus drops when the mouse moves (native fullscreen)
+
+- **Symptom:** you click a terminal, move the mouse, and it loses focus; a Chrome window is in macOS native fullscreen
+  (the green button) on another Space. AeroSpace lists that window as floating over the whole screen, and
+  focus-follows-mouse hit-tests floating windows first.
+- **Guard:** `aerospace-ffm-guard` (`~/.local/bin`, run by `on-focus-changed`) notices a floating window that is focused but
+  not on screen, waits a second and, if it still is, leaves native fullscreen for it. Each use is logged in
+  `~/Library/Logs/aerospace-ffm-guard.log`. `desktop_macos_ffm_fullscreen_guard: false` removes it. alt-f (AeroSpace's own
+  fullscreen) does not have the problem.
+- **By hand:** `aerospace list-windows --all --format '%{window-id}|%{window-layout}|%{app-name}'`, then
+  `aerospace macos-native-fullscreen --window-id ID --fail-if-noop off`.
+
 ## macOS "Background Items Added" notifications
 
 macOS notifies when a LaunchAgent appears, named after the program it starts ("sh", "bash", "brew"), and again

@@ -110,6 +110,11 @@ CASES = {
     'aerospace_no_ffm': ('roles/desktop/templates/aerospace.toml.j2', {
         'desktop_environment': 'aerospace', '_desktop_sketchybar_bin': {'stat': {'exists': False}},
         'desktop_macos_focus_follows_mouse': False}),
+    'aerospace_no_guard': ('roles/desktop/templates/aerospace.toml.j2', {
+        'desktop_environment': 'aerospace', '_desktop_sketchybar_bin': {'stat': {'executable': True}},
+        'desktop_macos_ffm_fullscreen_guard': False}),
+    'aerospace_guard_only': ('roles/desktop/templates/aerospace.toml.j2', {
+        'desktop_environment': 'aerospace', '_desktop_sketchybar_bin': {'stat': {'exists': False}}}),
     'audit': ('roles/system/templates/auditd-system.rules.j2', {}),
     'sshd_macos': ('roles/desktop/templates/sshd-macos.conf.j2', {}),
     # what the play keeps on a Mac whose OpenSSH predates ML-KEM
@@ -1021,6 +1026,22 @@ class RenderedConfigTests(unittest.TestCase):
         import tomllib
         self.assertIs(tomllib.loads(self.read('aerospace_bar'))['focus-follows-mouse']['enabled'], True)
         self.assertIs(tomllib.loads(self.read('aerospace_no_ffm'))['focus-follows-mouse']['enabled'], False)
+
+    def test_aerospace_native_fullscreen_guard_runs_on_focus_change_with_focus_follows_mouse(self):
+        import tomllib
+        guard = r"^exec-and-forget '?/\S+/\.local/bin/aerospace-ffm-guard'? --aerospace '?/\S+/\.local/bin/aerospace'?$"
+        both = tomllib.loads(self.read('aerospace_bar'))['on-focus-changed']
+        self.assertEqual(len(both), 2)
+        self.assertRegex(both[0], r'^exec-and-forget /\S+/\.local/bin/sketchybar --trigger aerospace_workspace_change$')
+        self.assertRegex(both[1], guard)
+        only = tomllib.loads(self.read('aerospace_guard_only'))['on-focus-changed']
+        self.assertEqual(len(only), 1)
+        self.assertRegex(only[0], guard)
+        for name in ('aerospace_no_ffm', 'aerospace_no_guard'):
+            hooks = tomllib.loads(self.read(name)).get('on-focus-changed', [])
+            self.assertFalse([h for h in hooks if 'ffm-guard' in h], name)
+        self.assertEqual(len(tomllib.loads(self.read('aerospace_no_guard'))['on-focus-changed']), 1)
+        self.assertNotIn('on-focus-changed', tomllib.loads(self.read('aerospace_no_ffm')))
 
     def test_sketchybarrc_adds_status_fields_in_the_i3status_order(self):
         with tempfile.TemporaryDirectory() as name:

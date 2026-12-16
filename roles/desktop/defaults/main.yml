@@ -367,6 +367,10 @@ desktop_macos_borders: "{{ desktop_environment | default('') == 'aerospace' }}" 
 desktop_macos_border_width: 4.0
 # AeroSpace's focus-follows-mouse (sway's default): hovering a window focuses it
 desktop_macos_focus_follows_mouse: true
+# With focus-follows-mouse, a Chrome (or other) window in macOS native fullscreen is an invisible floating window over the
+# whole screen that steals focus from the tiled terminals on every mouse move. The guard (~/.local/bin/aerospace-ffm-guard,
+# run by AeroSpace's on-focus-changed) leaves native fullscreen for such a window. Only used when focus-follows-mouse is on.
+desktop_macos_ffm_fullscreen_guard: true
 # launchd labels <prefix>.sketchybar and <prefix>.borders
 desktop_macos_agent_prefix: com.laptop-setup  # mirror; authoritative in group_vars/all/vars.yml
 desktop_macos_defaults:
