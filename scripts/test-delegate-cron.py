@@ -2443,6 +2443,10 @@ class TrustTests(Base):
             self.env.tick(self.at(6, 1))
         self.assertIn('cannot write the log', err.getvalue())
         self.assertEqual(self.env.state()['seen'], self.at(6, 1) // 60)
+        with mock.patch.object(sys, 'stderr') as gone:  # and with stderr gone as well
+            gone.write.side_effect = BrokenPipeError()
+            self.env.tick(self.at(6, 2))
+        self.assertEqual(self.env.state()['seen'], self.at(6, 2) // 60)
 
     def test_status_makes_no_folder(self):
         self.env.write_catalog()
