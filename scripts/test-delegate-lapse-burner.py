@@ -1369,11 +1369,14 @@ class WiringTests(unittest.TestCase):
 
     def test_everything_is_deployed_on_macOS_only(self):
         tasks = yaml.safe_load(TASKS.read_text())
-        guard, block, cleanup = tasks
+        guard, probe, block, cleanup = tasks
         self.assertIn('assert', ''.join(guard))  # the number guard runs everywhere, untagged
         self.assertNotIn('tags', guard)
-        self.assertEqual(block['when'], 'is_macos and not (delegate_cron_enabled | bool)')  # delegate-cron's elastic mode replaces it
-        self.assertEqual(cleanup['when'], 'is_macos and (delegate_cron_enabled | bool)')
+        self.assertEqual(probe['ansible.builtin.include_tasks'], 'delegate_cron_verified.yml')  # sets _cron_verified
+        self.assertEqual(probe['when'], 'is_macos')
+        # delegate-cron's elastic mode replaces the burner only once its catalog verifies, never merely when enabled
+        self.assertEqual(block['when'], 'is_macos and not (_cron_verified | default(false) | bool)')
+        self.assertEqual(cleanup['when'], 'is_macos and (_cron_verified | default(false) | bool)')
         self.assertEqual(cleanup['vars']['_launchd_enabled'], False)
         self.assertNotIn('tags', block)
         deploy_block, cleanup_block = block['block']
