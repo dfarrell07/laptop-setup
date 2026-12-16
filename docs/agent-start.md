@@ -167,7 +167,8 @@ since `run`, the worktree has no changes (untracked and ignored files count, exc
 `__pycache__`) and its `HEAD` is on a branch; otherwise it keeps it and says so, in a sentence and in a line a program
 can match, `kept-worktree: <path>` on its own line of stdout (the exit code stays 0). `stop --if-no-typing` refuses, under
 the same lock, a session where a key was pressed in an attached terminal within the last hour, or where tmux does not say
-who is attached; an open window alone does not count. Not seen: keys pressed after that look, and keys pressed in the same
+who is attached; an open window alone does not count, but a control-mode client (`tmux -CC`) does, as its keys cannot
+be told apart. Not seen: keys pressed after that look, and keys pressed in the same
 second the terminal attached (tmux keeps whole seconds).
 `stop --if-swarm PAIR DIR` refuses anything but a session the swarm started on that pair with that `--dir`, so another's
 session that took the name since the caller looked is not stopped; `agentd stop NAME` passes both. `stop --if-dead`
@@ -250,7 +251,7 @@ to read FILE and continue, names the original prompt file, and keeps `run`'s foo
 must be a named session's handoff: a plain `named-*.md` file directly in `~/.local/state/agent-handoff/`. With
 `--transcript T --size N` (an unattended caller) it also refuses when T is no longer N bytes or a key was pressed in a
 terminal attached to the session within the last hour (an open terminal alone does not
-count). A session that wrote its result is done and is refused (a swarm member excepted). It waits for the harness
+count; a `tmux -CC` client does). A session that wrote its result is done and is refused (a swarm member excepted). It waits for the harness
 to stay up as `run` does: exit 3 when it sits at a sign-in or usage-limit screen, 1 when it exited. It prints the new
 harness's pid (`pid=N`). `agentd-restart` is its caller ([agent-config.md](agent-config.md) § "Restart before
 compaction"). Claude sessions only.

@@ -4347,6 +4347,26 @@ class AgentStartResume(AgentStartBase):
         self.assertIn('did not say', result.stderr)
         self.assertEqual(self.tmux('has-session', '-t', f'={S}').returncode, 0)
 
+    def test_stop_if_no_typing_refuses_when_the_answer_cannot_be_read(self):
+        self.started()
+        tmux = (self.bin / 'tmux').read_text()
+        for answer, said in (('0 1700000000', 'did not say'), ('0 soon 1700000000', 'did not say'),
+                             ('1 1700000000 1700000000', 'someone typed')):  # a control-mode client
+            (self.bin / 'tmux').write_text(tmux)
+            self.shim_tmux(f'case "$*" in *list-clients*) echo "{answer}"; exit 0 ;; esac\n')
+            result = self.start('stop', '--if-no-typing', S)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn(said, result.stderr, answer)
+        (self.bin / 'tmux').write_text(tmux)
+        self.shim_tmux('case "$*" in *list-clients*) echo "0 1700000000 1700000000"; exit 0 ;; esac\n')
+        awk = self.bin / 'awk'
+        awk.write_text('#!/bin/sh\ncase "$*" in *since=*) exit 2 ;; esac\nexec ' + shlex.quote(shutil.which('awk')) + ' "$@"\n')
+        awk.chmod(0o755)
+        result = self.start('stop', '--if-no-typing', S)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('did not say', result.stderr)
+        self.assertEqual(self.tmux('has-session', '-t', f'={S}').returncode, 0)
+
     def test_stop_if_no_typing_keeps_a_session_tmux_did_not_end(self):
         self.started()
         self.shim_tmux('case "$*" in *kill-session*) exit 1 ;; esac\n')
