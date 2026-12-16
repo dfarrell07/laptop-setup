@@ -22,10 +22,14 @@ if args[:2] == ['pr', 'view']:
     views = data['views']
     print(json.dumps(views.pop(0) if len(views) > 1 else views[0]))
 elif args[:1] == ['api']:
-    if 'required' in data:
+    if data.get('api_errors', 0) > 0:
+        data['api_errors'] -= 1
+        print('gh: API rate limit exceeded (HTTP 403)', file=sys.stderr)
+        rc = 1
+    elif 'required' in data:
         print('\\n'.join(data['required']))
     else:
-        print('Branch not protected', file=sys.stderr)
+        print('gh: Branch not protected (HTTP 404)', file=sys.stderr)
         rc = 1
 elif args[:2] == ['pr', 'merge']:
     rc = data.get('merge_rc', 0)
@@ -166,12 +170,29 @@ class PrLandTests(unittest.TestCase):
         merge = next(i for i, call in enumerate(calls) if call.startswith('pr merge'))
         self.assertEqual(sum(call.startswith('pr view') for call in calls[:merge]), 2)
         self.assertEqual(sum(call.startswith('api ') for call in calls), 1)  # asked once per run
+        self.assertIn('api repos/o/r/branches/main/protection/required_status_checks --jq .contexts[]', calls)
+
+    def test_a_failed_required_check_lookup_is_retried_not_skipped(self):
+        done, calls = self.land([pr(rollup=[run_check('Check Markdown Links')]),
+                                 pr(rollup=[run_check('Check Markdown Links')]),
+                                 pr(rollup=[run_check('Check Markdown Links'), run_check('All Checks Pass')]),
+                                 pr(state='MERGED', sha='s6')], required=['All Checks Pass'], api_errors=1)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        merge = next(i for i, call in enumerate(calls) if call.startswith('pr merge'))
+        self.assertEqual(sum(call.startswith('pr view') for call in calls[:merge]), 3)
+        self.assertEqual(sum(call.startswith('api ') for call in calls), 2)
 
     def test_a_required_check_that_never_shows_times_out(self):
         done, calls = self.land([pr(rollup=[run_check('a')])], '--timeout', '0', required=['All Checks Pass'])
         self.assertEqual(done.returncode, 3)
         self.assertIn('All Checks Pass', done.stdout)
         self.assertFalse(self.merged(calls))
+
+    def test_required_checks_that_cannot_be_read_are_given_up_on(self):
+        done, calls = self.land([pr(rollup=[run_check('a')])] * 3 + [pr(state='MERGED', sha='s7')], api_errors=99)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(sum(call.startswith('api ') for call in calls), 3)
+        self.assertIn('cannot read the required checks', done.stdout)
 
     def test_unknown_mergeability_waits(self):
         done, calls = self.land([pr(mergeable='UNKNOWN', rollup=[run_check('a')]), pr(rollup=[run_check('a')]),

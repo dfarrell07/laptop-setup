@@ -60,10 +60,14 @@ def checks(data):
 
 
 def required(repo, base):
-    """Check names branch protection requires on BASE; none when it is unprotected or unreadable."""
+    """Check names branch protection requires on BASE (none when unprotected), or None to ask again on the next look."""
     path = 'repos/{owner}/{repo}' if not repo else f'repos/{repo}'
     done = gh(['api', f'{path}/branches/{base}/protection/required_status_checks', '--jq', '.contexts[]'], check=False)
-    return set(done.stdout.split('\n')) - {''} if done.returncode == 0 else set()
+    if done.returncode == 0:
+        return set(done.stdout.split('\n')) - {''}
+    if 'HTTP 404' in done.stderr:  # not protected, or no required checks
+        return set()
+    return None  # rate limit, network: a blip must not make every check look optional
 
 
 def land(args, say=print, sleep=time.sleep, clock=time.monotonic):
@@ -71,7 +75,7 @@ def land(args, say=print, sleep=time.sleep, clock=time.monotonic):
     deadline = clock() + args.timeout
     reruns = {}
     awaiting_reset, stale, policy_waits = False, 0, 0
-    needed = None
+    needed, lookups = None, 0
     while True:
         data = view(number, repo)
         if data['state'] == 'MERGED':
@@ -90,8 +94,15 @@ def land(args, say=print, sleep=time.sleep, clock=time.monotonic):
             pending = ['(mergeability still computed)']
         if needed is None:
             needed = required(repo, data.get('baseRefName') or 'main')
+            lookups += 1
+            if needed is None and lookups >= 3:  # a long outage: the merge-policy retry below remains the backstop
+                say('cannot read the required checks of the base branch: going by the reported checks only')
+                needed = set()
         # right after a push only some workflows have registered: a required check not shown yet is still to come
-        pending += sorted(needed - {name for name, _, _, _ in rolled})
+        if needed is None:
+            pending.append('(required checks not read yet)')
+        else:
+            pending += sorted(needed - {name for name, _, _, _ in rolled})
         if pending:
             awaiting_reset = False  # a rerun shows up as pending: the stale failure is gone
         bad = [(name, run) for name, _, failed, run in rolled if failed and not AGGREGATE.search(name)]
