@@ -238,7 +238,7 @@ class AgentConfigSyncTests(unittest.TestCase):
             flat = ' '.join(text.split())
             for rule in rules:
                 self.assertIn(rule, flat, name)
-        header = ' '.join((ROOT / 'roles/claude/templates/agent-manager.j2').read_text().split())
+        header = ' '.join((ROOT / 'roles/claude/templates/agentd.j2').read_text().split())
         for rule in ('push, open PRs, force-push your own branch (warn peers first), and merge once review panels '
                      'pass, CI is green and peers agree', 'pushing a new branch or one with no open PR is also fine',
                      'Still needs his OK: opening an upstream PR, pushing to a branch that backs an open PR'):
