@@ -57,6 +57,16 @@ owner_actions:
       nothing runs. Sign again after every catalog or prompt change; checking the signature needs no touch and no network
     for: delegate_cron
     probe: {argv: [scripts/delegate-cron-setup.py], python: true}
+  todo-here-spool:
+    needs: your root password
+    command: sudo install -d -o "$USER" -m 1777 /var/lib/todo-here
+    why: >-
+      todo-here is this list's second half: agents add the steps only you can do (a touch, a login, a reboot) to it, and
+      without its spool on this machine `todo-here add` fails, so those steps stay in chat and handoffs. This one command
+      makes the directory (make apply CHUNK=agents does the same and more); nothing else is needed for agents to start adding
+    platform: linux
+    until: agents
+    probe: {argv: [test, -d, /var/lib/todo-here]}
   agent-host-fda:
     needs: your click in System Settings
     command: .venv/bin/python3 -I scripts/agent-host-fda.py --open, then add the files it prints under Full Disk Access
