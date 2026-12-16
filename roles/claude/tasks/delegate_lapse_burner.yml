@@ -78,22 +78,20 @@
     - name: Remove the delegate lapse burner when personal2 or the toggle is disabled (macOS)
       when: not (claude_personal2_instance_enabled | bool and claude_lapse_burner_enabled | bool)
       block:
-        - name: Unload the delegate lapse burner LaunchAgent when disabled (macOS)
-          ansible.builtin.command:
-            argv:
-              - /bin/launchctl
-              - bootout
-              - "gui/{{ ansible_facts['user_uid'] }}/com.laptop-setup.delegate-lapse-burner"
-          register: _claude_lapse_burner_bootout
-          failed_when: false
-          changed_when: _claude_lapse_burner_bootout.rc == 0
+        # launchd_cleanup.yml keeps the plist and stops the play when the unload failed and the job is still loaded; the
+        # script and prompts are removed only after it, so a job that could not be stopped is never left running without them.
+        - name: Unload and remove the delegate lapse burner LaunchAgent when disabled (macOS)
+          ansible.builtin.include_tasks: launchd_cleanup.yml
+          vars:
+            _launchd_label: com.laptop-setup.delegate-lapse-burner
+            _launchd_plist_path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-lapse-burner.plist"
+            _launchd_enabled: false
 
-        - name: Remove the delegate lapse burner LaunchAgent, script and prompts when disabled (macOS)
+        - name: Remove the delegate lapse burner script and prompts when disabled (macOS)
           ansible.builtin.file:
             path: "{{ item }}"
             state: absent
           loop:
-            - "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-lapse-burner.plist"
             - "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-lapse-burner"
             - "{{ ansible_facts['user_dir'] }}/.local/share/delegate-lapse-prompts"
 
