@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import pty
 import pwd
 import re
 import shlex
@@ -3922,6 +3923,27 @@ class AgentStartResume(AgentStartBase):
         result = self.start(*args, str(transcript.stat().st_size))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertRegex(result.stdout.splitlines()[0], r'\(a fresh conversation from \S+\) pid=\d+$')
+
+    def test_stop_if_detached_refuses_an_attached_session_and_stops_a_detached_one(self):
+        self.started()
+        master, terminal = pty.openpty()
+        self.addCleanup(os.close, master)
+        client = subprocess.Popen([TMUX, '-S', str(self.sock()), 'attach', '-t', f'={S}'], stdin=terminal, stdout=terminal,
+                                  stderr=terminal, env=dict(self.env(), TERM='xterm'), start_new_session=True)
+        os.close(terminal)
+        self.addCleanup(client.kill)
+        self.assertTrue(wait_for(lambda: self.tmux('list-clients', '-t', f'={S}').stdout.strip()))
+        result = self.start('stop', '--if-detached', S)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('someone is attached', result.stderr)
+        self.assertEqual(self.tmux('has-session', '-t', f'={S}').returncode, 0)
+        self.tmux('detach-client', '-s', f'={S}')
+        client.wait(timeout=10)
+        result = self.start('stop', '--if-detached', S)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(self.tmux('has-session', '-t', f'={S}').returncode, 0)
+        result = self.start('stop', '--if-detached', S)
+        self.assertEqual(result.returncode, 1, result.stdout)  # unknown now: the same refusal as a plain stop
 
     def test_resume_reports_a_harness_that_exits_at_once(self):
         self.started()

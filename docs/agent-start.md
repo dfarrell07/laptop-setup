@@ -12,7 +12,7 @@ agent-start check ARGS            # the same arguments as run: validates, prints
 agent-start resume S --session-id UUID [--pid P]   # continue a claude session this script started
 agent-start restart S --handoff FILE [--pid P]     # a fresh conversation for it, from its handoff
 #   [--transcript T --size N]                      # refuse if the transcript is no longer N bytes (needs --pid)
-agent-start list | status S | attach S | stop S | reap [--older-than 12h | --ended-only] [--dry-run]
+agent-start list | status S | attach S | stop [--if-detached] S | reap [--older-than 12h | --ended-only] [--dry-run]
 ```
 
 `run` also takes `--mode M` (default `auto`), `--model M` (claude pairs), `--here` or `--no-worktree` (where it works),
@@ -146,7 +146,9 @@ rendered within that wait. `stop` ends
 the session and removes its worktree only when it is the session's own random path, the session's state is unchanged
 since `run`, the worktree has no changes (untracked and ignored files count, except regenerable caches such as
 `__pycache__`) and its `HEAD` is on a branch; otherwise it keeps it and says so, in a sentence and in a line a program
-can match, `kept-worktree: <path>` on its own line of stdout (the exit code stays 0). `run` records the worktree in the
+can match, `kept-worktree: <path>` on its own line of stdout (the exit code stays 0). `stop --if-detached` first
+refuses, under the same lock, a session someone is attached to (`agentd stop NAME` uses it; a client attaching after
+that look is not seen). `run` records the worktree in the
 session's state as soon as it exists, and `reap` also sweeps worktrees under `worktrees/` older than 5 minutes whose
 state directory is gone (a run killed in between, a state directory removed by hand) with the same remove-or-keep
 rule, and says nothing about one it keeps: a worktree kept for a reason that later clears (the work is committed to a
