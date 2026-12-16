@@ -129,7 +129,9 @@ tasks:               # at most 60
     prompt: prompts/01-laptop-setup-recent-merges.txt
     sha256: <hash of that file>   # the prompt is run only if its bytes match
     kind: review                  # lookup, review or audit
-    content: open                 # open or internal; personal is refused
+    content: open                 # open, internal or personal
+    web: false                    # optional, default false: no web search, shell network or gh in the run
+    guard: ~/src/notes            # optional: run this repository's hooks and deny rules inside the run
     timeout_min: 30               # optional, 5 to 60
     expect: verdict               # optional: verdict (default) or any, see "A run with no answer"
 elastic_sha256:                   # one entry per prompts/<folder>/*.txt
@@ -145,13 +147,21 @@ elastic_sha256:                   # one entry per prompts/<folder>/*.txt
   generation, then signs. Another machine has its own memory, so a catalog signed on one can be older than what the other
   accepted: bump there. The memory is `state/state.json` beside the catalog, so this stops an old catalog put back by mistake
   or by a restore of the catalog files alone, not by a process that can also delete that file (see the limits above).
-- **Every run is read-only.** The command is `delegate run --kind K --content C --prompt-file F`: no `--target`, no `--diverse`,
-  nothing that asks for write access. The verified bytes are written to a new, uniquely named, read-only file under
+- **Every run is read-only.** The command is `delegate run --kind K --content C --prompt-file F --web off`: no `--diverse`,
+  nothing that asks for write access. A clock task names no `--target`; a filler run names exactly the account `delegate pick`
+  chose, so it cannot fall back to the account delegate keeps for last. The verified bytes are written to a new, uniquely named, read-only file under
   `state/staged/` (created exclusively, never over an existing name or through a link) and that copy is passed. A prompt edited
   after the check is not run, since the copy is what delegate reads. Another process of the same user could still replace the
   staged file between the write and delegate's read; that is the same-user limit above, not something the hash check can close.
 - **`content` is required.** `open` is public work; `internal` is non-public work data, which delegate sends only to work accounts.
-  `personal` never goes into a scheduled run. Elastic runs carry `settings.elastic.content` (default `open`).
+  `personal` is personal or health data, which delegate never sends to a work account. Elastic runs carry
+  `settings.elastic.content` (default `open`).
+- **Web is off unless a task says `web: true`.** `--web off` is delegate's: no web search or fetch, no shell network, no `gh`;
+  an account whose tool cannot do that (agy) is not used. Filler runs are always web off. It does not limit which files a run
+  can read.
+- **`guard: DIR`** passes `--guard DIR`: a Claude run also runs that repository's `PreToolUse` and `UserPromptSubmit` hooks and
+  deny rules; other tools need `web: false`. A guard that cannot be applied refuses the run and stops the task. `personal`
+  content with `web: true` needs a guard.
 - **Cron.** Standard five-field syntax with ranges, lists and steps; names (`mon`, `jan`) and `a/n` without a range are refused.
   When both day-of-month and day-of-week are restricted, either matching fires (as in vixie cron). A cron that never fires within
   eight years (`0 0 30 2 *`) is refused. Times are the machine's local time; in a daylight-saving change a skipped time fires
