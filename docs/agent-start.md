@@ -9,7 +9,7 @@ owner starts from the phone; `delegate` covers short side runs that return a fil
 agent-start run --pair claude/personal --group work|personal|auto --dir ~/src/x --name fix-ci --prompt-file /path/task.md [--title "CI Fixes"]
                 [--mode M] [--model M] [--here | --no-worktree] [--report-to ADDR] [--chrome] [--via swarm] [--add-dir D]... [--settings FILE]
 agent-start check ARGS            # the same arguments as run: validates, prints one line, creates nothing
-agent-start resume S --session-id UUID   # continue a claude session this script started
+agent-start resume S --session-id UUID [--pid P]   # continue a claude session this script started
 agent-start list | status S | attach S | stop S | reap [--older-than 12h | --ended-only] [--dry-run]
 ```
 
@@ -171,6 +171,8 @@ A running harness gets SIGTERM, only the child of the session's own `_launch`, a
 (default 20) to end. If it stays, resume exits 1 and starts nothing: it never sends SIGKILL. A session whose process died
 resumes the same way. The run lock is held across the stop and the start, `resume` refuses nested callers as `stop`
 does, and the launch reads the id back from `resume` in the state directory (a bad value never starts the harness).
+With `--pid P` (agentd recover passes the process it found) the harness of a running S must be exactly P, and a dead S is
+refused while P still runs: a hand-started session of the same name or folder is never stopped or duplicated.
 A result file the session wrote before stays: a plain `reap` stops a resumed session that idles 10 minutes after it. A launch
 that dies before the harness starts leaves only `error` in the state directory, no failure note. The wait is at most 25 seconds.
 Remote Control follows the home's `remoteControlAtStartup`, as for `run`; resume does not check that it attached.

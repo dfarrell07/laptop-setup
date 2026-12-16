@@ -181,7 +181,7 @@ def relaunch_flags(argv):
 NO_REMOTE_CONTROL = {".claude-work"}  # Vertex homes: Claude starts normally there and Remote Control stays off
 
 
-def plan(record, roots, argv=None, caller_accounts=None):
+def plan(record, roots, argv=None, caller_accounts=None, flags=True):
     """What a recovery would do for RECORD, or Refused (checked before anything is stopped)."""
     if record["status"] != "idle":
         raise Refused("the session is %s: a recovery stops only an idle one" % record["status"])
@@ -194,18 +194,23 @@ def plan(record, roots, argv=None, caller_accounts=None):
         raise Refused("the account %s is not allowed for this caller" % record["account"])
     if record["account"] in NO_REMOTE_CONTROL:
         raise Refused("a Vertex work session has no Remote Control: there is nothing to reattach")
-    words = argv if argv is not None else argv_of(record["pid"])
-    flags = relaunch_flags(words)
-    if "--remote-control" not in flags:
-        flags.append("--remote-control")
+    # --run hands the relaunch to agent-start, which uses its own record of the session's flags, not this process's
+    if flags:
+        words = argv if argv is not None else argv_of(record["pid"])
+        flags = relaunch_flags(words)
+        if "--remote-control" not in flags:
+            flags.append("--remote-control")
+    else:
+        flags = []
     mode = flags[flags.index("--permission-mode") + 1] if "--permission-mode" in flags else None
     return {"id": record["id"], "account": record["account"], "config_dir": record["config_dir"], "cwd": cwd,
             "name": record["name"], "pid": record["pid"], "mode": mode, "flags": flags,
             "bridge_attached": bool(record["bridge"]),
-            "steps": ["stop pid %d with SIGTERM (up to 20 s, never SIGKILL) after re-matching pid, start time and id" % record["pid"],
+            "steps": [] if not flags else ["stop pid %d with SIGTERM (up to 20 s, never SIGKILL) after re-matching pid, start time and id" % record["pid"],
                       "relaunch in place in %s: claude --resume %s %s" % (cwd, record["id"], shlex.join(flags))]}
 
 
+# the default folder names; a machine that moves a home fails safe here (refused), never onto another account
 PAIR_ACCOUNT = {"claude/personal": ".claude", "claude/personal2": ".claude-per2", "claude/work": ".claude-work"}
 
 
@@ -219,7 +224,7 @@ def agent_start_session(record, state):
     for name in names:
         meta = {}
         try:
-            with open(os.path.join(state, name, "meta")) as handle:
+            with open(os.path.join(state, name, "meta"), errors="replace") as handle:
                 for line in handle:
                     key, _, value = line.rstrip("\n").partition("=")
                     meta.setdefault(key, value)
@@ -227,7 +232,7 @@ def agent_start_session(record, state):
             continue
         if PAIR_ACCOUNT.get(meta.get("pair")) != record["account"] or meta.get("start") != os.path.realpath(record["cwd"]):
             continue
-        if record["name"] in (meta.get("title") or name, name):
+        if record["name"] == (meta.get("title") or name):
             found.append(name)
     if len(found) != 1:
         raise Refused("agent-start did not start this session%s: only its own sessions are resumed"
@@ -238,10 +243,22 @@ def agent_start_session(record, state):
 def recover(record, state, agent_start, claude, homes, wait=60, home=None):
     """Resume RECORD's conversation through agent-start; report the two outcomes separately."""
     session = agent_start_session(record, state)
-    done = subprocess.run([agent_start, "resume", session, "--session-id", record["id"]], capture_output=True, text=True,
-                          timeout=wait + 60, stdin=subprocess.DEVNULL)
-    if done.returncode != 0:
-        raise Refused("agent-start resume refused: " + clean(done.stderr.strip() or done.stdout.strip(), 300))
+    # still the same idle session just before the stop (the plan was made earlier)
+    now = [r for r in load_records(homes, claude, home) if r["id"] == record["id"]]
+    if len(now) != 1 or now[0]["pid"] != record["pid"] or now[0]["status"] != "idle":
+        raise Refused("the session changed since the plan (not idle, or a new process): nothing was stopped")
+    try:
+        proc = subprocess.Popen([agent_start, "resume", session, "--session-id", record["id"], "--pid", str(record["pid"])],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
+    except OSError as why:
+        raise Refused("cannot run agent-start: %s" % clean(why, 200))
+    try:
+        out, err = proc.communicate(timeout=wait + 60)
+    except subprocess.TimeoutExpired:
+        proc.terminate()  # never SIGKILL: the outcome is unknown, look at agent-start list
+        raise Refused("agent-start resume did not finish in %d s: outcome unknown (agent-start list)" % (wait + 60))
+    if proc.returncode != 0:
+        raise Refused("agent-start resume refused: " + clean(err.strip() or out.strip(), 300))
     deadline = time.time() + wait
     while True:
         back = [r for r in load_records(homes, claude, home) if r["id"] == record["id"] and r["pid"] != record["pid"]]
@@ -282,9 +299,9 @@ def main(argv):
         if argv[1] == "resolve":
             print(json.dumps({k: record[k] for k in ("id", "account", "name", "pid", "cwd", "status")}))
             return 0
-        roots = [os.path.expanduser(r) for r in os.environ.get("AGENTD_ROOTS", "~/src").split(":") if r]
+        roots = [os.path.expanduser(r) for r in os.environ.get("AGENTD_ROOTS", "~/src:~/.local/state/agent-start/worktrees").split(":") if r]
         accounts = [a for a in os.environ.get("AGENTD_ACCOUNTS", "").split(":") if a] or None
-        planned = plan(record, roots, caller_accounts=accounts)
+        planned = plan(record, roots, caller_accounts=accounts, flags=argv[3] == "--dry-run")
         if argv[3] == "--dry-run":
             print(json.dumps(planned, indent=2))
             return 0

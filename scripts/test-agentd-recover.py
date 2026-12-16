@@ -185,16 +185,16 @@ class RecoverTests(unittest.TestCase):
             mod.agent_start_session(self.record(), str(self.state))
         self.assertIn('unambiguously', str(caught.exception))
 
-    def fakes(self, resume_exit=0, new_pid=None):
+    def fakes(self, resume_exit=0, new_pid=None, status='idle'):
         calls = self.home / 'resume-calls'
         starter = self.home / 'agent-start'
         starter.write_text(f'#!/bin/sh\necho "$*" >> {calls}\necho "boom" >&2\nexit {resume_exit}\n')
         starter.chmod(0o755)
         (self.home / '.claude/sessions').mkdir(parents=True, exist_ok=True)
-        pid = new_pid or 1
-        claude = self.home / 'claude'
-        claude.write_text('#!/bin/sh\ncat <<EOF\n[{"pid": %d, "cwd": "%s", "kind": "interactive", "startedAt": 1000000, '
-                          '"sessionId": "%s", "name": "claude-personal-proj-t1", "status": "idle"}]\nEOF\n' % (pid, self.cwd, A))
+        claude = self.home / 'claude'  # lists pid 1 until resume was called, then the new pid (if any)
+        claude.write_text('#!/bin/sh\npid=1\n[ -e %s ] && pid=%d\ncat <<EOF\n[{"pid": $pid, "cwd": "%s", "kind": "interactive", '
+                          '"startedAt": 1000000, "sessionId": "%s", "name": "claude-personal-proj-t1", "status": "%s"}]\nEOF\n'
+                          % (calls, new_pid or 1, self.cwd, A, status))
         claude.chmod(0o755)
         if new_pid:
             (self.home / f'.claude/sessions/{new_pid}.json').write_text(json.dumps({'sessionId': A, 'bridgeSessionId': 'session_y'}))
@@ -205,10 +205,11 @@ class RecoverTests(unittest.TestCase):
         starter, claude, calls = self.fakes(new_pid=99)
         out = mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude), [str(self.home / '.claude')],
                           wait=3, home=str(self.home))
-        self.assertEqual(calls.read_text(), f'resume claude-personal-proj-t1 --session-id {A}\n')
+        self.assertEqual(calls.read_text(), f'resume claude-personal-proj-t1 --session-id {A} --pid 1\n')
         self.assertEqual(out, {'session': 'claude-personal-proj-t1', 'id': A, 'conversation_resumed': True,
                                'remote_control_attached': True, 'pid': 99})
         (self.home / '.claude/sessions/99.json').unlink()
+        calls.unlink()  # the fake claude lists the old pid again
         out = mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude), [str(self.home / '.claude')],
                           wait=3, home=str(self.home))
         self.assertEqual((out['conversation_resumed'], out['remote_control_attached']), (True, False))
@@ -228,6 +229,60 @@ class RecoverTests(unittest.TestCase):
             mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude), [str(self.home / '.claude')],
                         wait=1, home=str(self.home))
         self.assertIn('agent-start resume refused: boom', str(caught.exception))
+
+    def test_a_session_that_turned_busy_since_the_plan_is_not_stopped(self):
+        self.session()
+        starter, claude, calls = self.fakes(status='busy')
+        with self.assertRaises(mod.Refused) as caught:
+            mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude), [str(self.home / '.claude')],
+                        wait=1, home=str(self.home))
+        self.assertIn('changed since the plan', str(caught.exception))
+        self.assertFalse(calls.exists())
+
+    def test_agent_start_missing_is_a_refusal_not_a_traceback(self):
+        self.session()
+        _, claude, _ = self.fakes()
+        with self.assertRaises(mod.Refused) as caught:
+            mod.recover(self.record(pid=1), str(self.state), str(self.home / 'no-such'), str(claude),
+                        [str(self.home / '.claude')], wait=1, home=str(self.home))
+        self.assertIn('cannot run agent-start', str(caught.exception))
+
+    def test_a_record_named_like_the_directory_does_not_match_a_titled_session(self):
+        self.session(title='Fix CI')  # launched with --name "Fix CI", so the bare name is somebody else's
+        with self.assertRaises(mod.Refused):
+            mod.agent_start_session(self.record(), str(self.state))
+
+    def test_non_utf8_meta_and_entries_without_meta_are_skipped_safely(self):
+        self.session()
+        (self.state / 'worktrees').mkdir()
+        (self.state / 'results').mkdir()
+        bad = self.state / 'claude-personal-proj-bad'
+        bad.mkdir()
+        (bad / 'meta').write_bytes(b'pair=claude/personal\nstart=\xff\xfe\n')
+        self.assertEqual(mod.agent_start_session(self.record(), str(self.state)), 'claude-personal-proj-t1')
+
+    def test_run_plans_without_the_process_flags_a_normal_agent_start_session_has(self):
+        # the prompt, --settings and --add-dir of an agent-start launch refuse relaunch_flags; --run does not need them
+        record = self.record()
+        agent_start_argv = ['claude', '--permission-mode', 'auto', '--no-chrome', '--settings', '/s.json', '--add-dir', '/d',
+                            '--name', 'x', 'Task from agent-start (prompt file: /p):\n\ndo it']
+        with self.assertRaises(mod.Refused):
+            mod.plan(record, [str(self.home / 'src')], argv=agent_start_argv)
+        got = mod.plan(record, [str(self.home / 'src')], argv=agent_start_argv, flags=False)
+        self.assertEqual((got['flags'], got['steps']), ([], []))
+
+    def test_run_through_main_resumes_and_exits_by_the_outcome(self):
+        self.session()
+        starter, claude, _ = self.fakes(new_pid=99)
+        (self.home / '.claude/sessions').mkdir(parents=True, exist_ok=True)
+        env = {'PATH': os.environ['PATH'], 'HOME': str(self.home), 'AGENTD_CLAUDE': str(claude),
+               'AGENTD_AGENT_START': str(starter), 'AGENTD_AGENT_START_STATE': str(self.state),
+               'AGENTD_ROOTS': str(self.home / 'src')}
+        out = subprocess.run(['python3', '-I', str(SCRIPT), 'recover', 'claude-personal-proj-t1', '--run'], env=env,
+                             capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertTrue(json.loads(out.stdout)['conversation_resumed'])
+
 
     def test_a_session_agent_start_did_not_start_never_reaches_agent_start(self):
         starter, claude, calls = self.fakes()

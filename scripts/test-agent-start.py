@@ -3888,6 +3888,32 @@ class AgentStartResume(AgentStartBase):
         self.assertIn('is still launching', result.stderr)
         self.assertEqual(len(self.calls()), 1)
 
+    def harness_pid(self):
+        (call,) = self.calls()
+        return call.name.split('-')[-1]
+
+    def test_pid_must_be_the_harness_of_the_running_session(self):
+        self.started()
+        pid = self.harness_pid()
+        wrong = self.start('resume', S, '--session-id', self.ID, '--pid', '1')
+        self.assertEqual(wrong.returncode, 1)
+        self.assertIn(f'the harness of {S} is not process 1', wrong.stderr)
+        self.assertEqual(len(self.calls()), 1)  # nothing was signalled
+        right = self.start('resume', S, '--session-id', self.ID, '--pid', pid)
+        self.assertEqual(right.returncode, 0, right.stdout + right.stderr)
+        self.assertTrue(wait_for(lambda: len(self.calls()) == 2))
+
+    def test_a_dead_session_is_refused_while_the_named_process_still_runs(self):
+        self.started()
+        self.calls()
+        self.tmux('kill-session', '-t', f'={S}')
+        bystander = subprocess.Popen(['sleep', '60'])
+        self.addCleanup(bystander.kill)
+        result = self.start('resume', S, '--session-id', self.ID, '--pid', str(bystander.pid))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f'process {bystander.pid} is still running', result.stderr)
+        self.assertEqual(self.sessions(), [])
+
     def test_an_add_dir_session_resumes_with_the_list_ended_by_resume(self):
         extra = self.work / 'extra'
         extra.mkdir(mode=0o700)

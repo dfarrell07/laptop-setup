@@ -106,7 +106,7 @@ usage: agent-start run --pair HARNESS/ACCOUNT --group work|personal|auto --dir D
                        [--title T] [--mode M] [--model M] [--here | --no-worktree] [--report-to ADDR] [--chrome] [--via swarm]
                        [--add-dir D]... [--settings FILE]
        agent-start check (the same arguments as run)
-       agent-start resume S --session-id UUID
+       agent-start resume S --session-id UUID [--pid P]
        agent-start list | status S | attach S | stop S | reap [--older-than 12h | --ended-only] [--dry-run]
 
 run      start the harness in detached tmux in D with the prompt file's text as its first message, and print
@@ -169,7 +169,9 @@ status   one session's details: state, start time and age, then its recorded set
 attach   its screen (detach: C-b d)
 resume   continue conversation UUID of a claude session this script started (a state directory in list), in the same folder,
          environment and flags, with no first message (claude --resume). A running harness gets SIGTERM and AGENT_START_RESUME_WAIT seconds
-         (default 20, at most 25) to end; if it stays, nothing starts (never SIGKILL). A session agent-start did not start is refused. Exit 1 on refusal
+         (default 20, at most 25) to end; if it stays, nothing starts (never SIGKILL). A session agent-start did not start is refused.
+         --pid P: the harness must be exactly process P (a running S whose harness is another process, or a dead S while P still
+         runs, is refused). Exit 1 on refusal
 stop     end it and remove its worktree when nothing would be lost (kept, and said, otherwise: also as a line
          "kept-worktree: PATH")
 reap     stop sessions that ended, wrote a result and then idled 10 minutes, or idled longer than --older-than
@@ -1429,15 +1431,16 @@ valid_uuid() {
 }
 
 # resume S ID: continue conversation ID (claude --resume) of session S, which this script started, in S's own folder,
-# environment and flags. A running harness is stopped first with SIGTERM and given 20 seconds to end; one that does not is
+# environment and flags. A running harness is stopped first with SIGTERM and given AGENT_START_RESUME_WAIT seconds to end; one that does not is
 # left running and nothing starts (never SIGKILL). A session this script did not start has no state directory here: refused.
 # The conversation is the caller's to name (agentd recover reads it from claude agents --json); this checks only its shape.
 resume_session() {
-	local s=$1 id=$2 sdir pane kids k i=0 SESSION start title
+	local s=$1 id=$2 want=${3:-} sdir pane kids k i=0 SESSION start title
 	refuse_nested ''
 	known "$s"
 	sdir=$STATE/$s
-	valid_uuid "$id" || die "usage: agent-start resume S --session-id UUID (a lowercase session id)" 2
+	valid_uuid "$id" || die "usage: agent-start resume S --session-id UUID [--pid P] (a lowercase session id)" 2
+	case $want in *[!0-9]*) die "usage: agent-start resume S --session-id UUID [--pid P]" 2 ;; esac
 	valid_sdir "$sdir" || die "refused: $sdir is not a state directory agent-start made"
 	meta_load "$sdir"
 	case $M_pair in claude/*) ;; *) die "refused: only a claude session resumes ($s runs on ${M_pair:-?})" ;; esac
@@ -1462,6 +1465,10 @@ resume_session() {
 		*) unlock; die "refused: the pane of $s is not agent-start's own launch" ;;
 		esac
 		kids=$(pgrep -P "$pane" 2>/dev/null)
+		# the caller names the process it means: only that one may be the harness of S, or another conversation would go
+		if [ -n "$want" ]; then
+			[ "$(printf '%s' "$kids")" = "$want" ] || { unlock; die "refused: the harness of $s is not process $want"; }
+		fi
 		for k in $kids; do kill -TERM "$k" 2>/dev/null; done
 		while [ "$i" -lt "$RESUME_WAIT" ]; do
 			load_live
@@ -1470,6 +1477,10 @@ resume_session() {
 			sleep 1
 		done
 		if alive "$s"; then unlock; die "refused: $s is still running $RESUME_WAIT seconds after SIGTERM; not forcing it (agent-start attach $s)"; fi
+	fi
+	# S is not running, but the process the caller means still is: another copy of that conversation would start
+	if [ -n "$want" ] && ! alive "$s" && kill -0 "$want" 2>/dev/null; then
+		unlock; die "refused: process $want is still running and is not $s's harness"
 	fi
 	rm -f "$sdir/launched" "$sdir/exited" "$sdir/screen.log" "$sdir/error"
 	# the ended harness's failure note and screen would read as the resumed session's, as run moves them aside
@@ -1835,8 +1846,8 @@ case ${1:-} in
 run) shift; run "$@" ;;
 check) shift; CHECK=1; run "$@" ;;
 resume)
-	[ $# = 4 ] && [ "$3" = --session-id ] || die "usage: agent-start resume S --session-id UUID" 2
-	resume_session "$2" "$4" ;;
+	{ [ $# = 4 ] || { [ $# = 6 ] && [ "$5" = --pid ]; }; } && [ "$3" = --session-id ] || die "usage: agent-start resume S --session-id UUID [--pid P]" 2
+	resume_session "$2" "$4" "${6:-}" ;;
 _exec) [ $# = 2 ] || exit 2; exec_session "$2" ;;
 _launch) [ $# = 2 ] || exit 2; launch "$2" ;;
 list)
