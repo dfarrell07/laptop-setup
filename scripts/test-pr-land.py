@@ -18,9 +18,13 @@ data = json.load(open(state))
 data['calls'].append(sys.argv[1:])
 args = sys.argv[1:]
 rc = 0
-if args[:2] == ['pr', 'view']:
+if args[:2] == ['pr', 'view'] and args[args.index('--json') + 1] == 'headRefOid':
+    print(json.dumps({'headRefOid': data.get('head_now', 'h2')}))
+elif args[:2] == ['pr', 'view']:
     views = data['views']
     print(json.dumps(views.pop(0) if len(views) > 1 else views[0]))
+elif args[:1] == ['api'] and '/actions/runs' in args[1]:
+    print(json.dumps({'workflow_runs': data.get('runs', [])}))
 elif args[:1] == ['api']:
     if data.get('api_errors', 0) > 0:
         data['api_errors'] -= 1
@@ -52,6 +56,15 @@ def run_check(name, status='COMPLETED', conclusion='SUCCESS', run='100'):
 def pr(state='OPEN', mergeable='MERGEABLE', head='h1', rollup=(), sha=None):
     return {'state': state, 'mergeable': mergeable, 'headRefOid': head, 'statusCheckRollup': list(rollup),
             'mergeCommit': {'oid': sha} if sha else None}
+
+
+def queued(name):
+    return run_check(name, status='QUEUED', conclusion='')
+
+
+def workflow_run(run, sha, pr_number=7, status='queued', workflow=1, base_repo=1):
+    return {'id': run, 'head_sha': sha, 'status': status, 'workflow_id': workflow, 'repository': {'id': 1},
+            'pull_requests': [{'number': pr_number, 'base': {'repo': {'id': base_repo}}}]}
 
 
 class PrLandTests(unittest.TestCase):
@@ -220,6 +233,50 @@ class PrLandTests(unittest.TestCase):
         done, calls = self.land([pr(rollup=[status])])
         self.assertEqual(done.returncode, 1)
         self.assertFalse(self.merged(calls))
+
+    def test_it_prints_what_it_waits_for_once_and_marks_the_queued_jobs(self):
+        waiting = pr(rollup=[queued('Molecule (macOS)'), run_check('Node Lint', status='IN_PROGRESS', conclusion='')])
+        done, _ = self.land([waiting, waiting, pr(rollup=[run_check('a')]), pr(state='MERGED', sha='s8')])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual([line for line in done.stdout.splitlines() if line.startswith('waiting')],
+                         ['waiting for: Molecule (macOS) (queued), Node Lint'])
+
+    def test_a_queued_job_is_waited_for_not_rerun(self):
+        rollup = [queued('Molecule (macOS)'), run_check('Repository Guards', conclusion='FAILURE', run='5')]
+        done, calls = self.land([pr(rollup=rollup)], '--timeout', '0')
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        self.assertFalse(any(call.startswith('run ') for call in calls))
+
+    def cancelled(self, runs, *extra, **state):
+        waiting = pr(head='h2', rollup=[queued('Molecule (macOS)')])
+        done, calls = self.land([waiting, waiting, pr(head='h2', rollup=[run_check('a')]), pr(state='MERGED', sha='s9')],
+                                *extra, runs=runs, **state)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return [call.split()[2] for call in calls if call.startswith('run cancel')]
+
+    def test_a_superseded_run_of_this_pr_is_cancelled_once(self):
+        self.assertEqual(self.cancelled([workflow_run(20, 'h2'), workflow_run(10, 'h1')]), ['10'])
+
+    def test_no_other_run_is_cancelled(self):
+        runs = [workflow_run(20, 'h2'),
+                workflow_run(9, 'h1', pr_number=8),  # another PR
+                workflow_run(8, 'h1', base_repo=2),  # the same number on another repository (GitHub lists those too)
+                workflow_run(10, 'h1', status='completed'),
+                workflow_run(11, 'h1', workflow=2),  # the current head has no newer run of that workflow
+                workflow_run(30, 'h3')]  # newer than the current head's: a push the PR does not show yet
+        self.assertEqual(self.cancelled(runs), [])
+
+    def test_the_head_is_read_after_the_runs_are_listed(self):
+        # a push between the last look and the listing: what was the head is superseded, the new head stays
+        runs = [workflow_run(30, 'h3'), workflow_run(20, 'h2')]
+        self.assertEqual(self.cancelled(runs, head_now='h3'), ['20'])
+
+    def test_no_merge_cancels_nothing(self):
+        waiting = pr(head='h2', rollup=[queued('a')])
+        done, calls = self.land([waiting, pr(head='h2', rollup=[run_check('a')])], '--no-merge',
+                                runs=[workflow_run(20, 'h2'), workflow_run(10, 'h1')])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertFalse(any(call.startswith('run cancel') for call in calls))
 
 
 if __name__ == '__main__':
