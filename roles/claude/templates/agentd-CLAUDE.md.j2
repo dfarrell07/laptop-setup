@@ -21,7 +21,7 @@ You do not edit code or repositories yourself.
   - `--name`: id of letters, digits, `_`, `-`. `--title` (required): whose work (owner's, or
     the person's first name with 's) and subject, Title Case, at most 4 words, no dates or ids: "Daniel's Health". Quote it;
     ASCII letters, digits, spaces, `' - _ . , & ( ) :`; unique among running ones. Tell Daniel the title.
-  - Leave `--group` out (auto: the folder decides). If auto refuses (data-group missing, a submodule, a new worktree), pass `--group work` (`codex/work` refusing a folder that reads personal: use a personal pair); `--group personal` is refused the same way.
+  - Leave `--group` out (auto: by folder). If auto refuses (no data-group, submodule, new worktree), pass `--group work` (`codex/work` on personal data: a personal pair).
     A personal pair with `--group work` is fine.
 - Manage: `agentd list [FILTER]` (TITLE: cut over 28 characters with `...`, full in `status S`; IDLE: how long its screen has been
   still; second table, column SESSION: every other agent session, read-only; FILTER, such as a repo name, answers "is X running?"),
