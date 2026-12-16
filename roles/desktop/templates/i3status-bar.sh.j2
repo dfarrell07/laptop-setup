@@ -218,13 +218,22 @@ vol_re='\{"name":"volume"[^}]*\}'
 
 # Running libvirt guests, observed only: nothing here may start a daemon (virsh would autostart the per-user virtqemud,
 # and a connect to an idle system socket would socket-activate the root one, and a poll every 30 s keeps them alive).
+# Even a read-only connection keeps an idle daemon alive (virtqemud's idle timeout only counts down with no client), so
+# nothing is asked unless a qemu process runs (pgrep matches the process name, cut to 15 characters): running guests
+# already hold the daemon, so asking then costs nothing, and with none the count is 0 without a virsh or systemctl call.
 # The user session is asked only when its socket already exists, with LIBVIRT_AUTOSTART=0, and the system one only
 # while systemctl says virtqemud or libvirtd is active. Both are asked read-only (-r, the read-only socket, which needs
 # no authentication under libvirt's default polkit policy: a custom policy could make a graphical agent prompt), with
-# stdin from /dev/null, in parallel, each cut off after 2 s: a hang costs about 3 s per 30 s (about 6 s if systemctl
-# itself hangs). A URI that fails or times out counts nothing; a guest in each URI is a separate guest, so the counts add.
+# stdin from /dev/null, each cut off after 2 s (3 s with the kill grace). The session query runs beside the systemctl
+# check, so a hang costs about 3 s per 30 s; a systemctl that times out skips the system query, and one that answers just
+# before its limit followed by a hung system virsh can approach 5 s. A URI that fails or times out counts nothing; a guest
+# in each URI is a separate guest, so the counts add.
 vm_count() {
   local rt=${XDG_RUNTIME_DIR-}
+  if ! pgrep '^qemu' >/dev/null 2>&1; then
+    echo 0
+    return
+  fi
   {
     if [[ -n $rt && ( -S $rt/libvirt/virtqemud-sock || -S $rt/libvirt/libvirt-sock ) ]]; then
       vm_names qemu:///session &
@@ -267,7 +276,7 @@ i3status --config "$HOME/.config/i3status/config" </dev/null | {
     if ((show_vm)) && ((SECONDS - vms_at >= 30)) && command -v virsh >/dev/null; then
       vms=$(vm_count)
       vms_at=$SECONDS
-    elif ((show_vm)); then
+    elif ((show_vm)) && ! command -v virsh >/dev/null; then
       vms=  # virsh is gone: no stale count
     fi
     if ((SECONDS - slow_at >= 60)); then

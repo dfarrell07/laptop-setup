@@ -252,7 +252,8 @@ if [[ -n $slow ]]; then
 
   # VM: running podman machines, the only VM tool the repo provisions on a Mac (a Lima, colima, UTM or Tart guest is not
   # counted). One bounded call, cached 30 s like CTR; `machine list` reads the machine records and never starts or wakes
-  # a machine, but lists only the default provider (podman 5 needs --all-providers for the others). No field at zero, without podman or when it fails; one that answers in none keeps the last count.
+  # a machine, and lists the machines of the provider podman selects (podman 5: the default one).
+  # No field at zero, without podman or when it fails; a probe that times out keeps the last count.
   vm_probe() {
     local out rc
     command -v podman >/dev/null || return

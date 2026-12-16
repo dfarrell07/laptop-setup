@@ -620,10 +620,13 @@ class RenderedConfigTests(unittest.TestCase):
             # pts/0 and pts/3: a second agent process on a terminal is the same session
             self.assertIn('"full_text":"AI 2"', update)
 
-    def run_linux_bar(self, stubs, name='bar_status', timeout=30, sockets=('virtqemud-sock',), system_active=True):
+    def run_linux_bar(self, stubs, name='bar_status', timeout=30, sockets=('virtqemud-sock',), system_active=True,
+                      qemu=True, updates=1):
         """Run the rendered sway/i3 bar wrapper once with stub commands first on PATH; returns its last update line.
         sockets: libvirt sockets that exist in the stub XDG_RUNTIME_DIR; system_active: what the systemctl stub says of
-        virtqemud/libvirtd. Every virsh call is logged ("AUTOSTART args") and left in self.virsh_calls."""
+        virtqemud/libvirtd; qemu: whether the pgrep stub finds a qemu process; updates: how many updates the i3status
+        stub emits (the last line returned is the last update). Every virsh call is logged ("AUTOSTART args") and left in
+        self.virsh_calls, every systemctl call about virtqemud in self.systemctl_calls."""
         with tempfile.TemporaryDirectory() as tmp:
             run = Path(tmp, 'run')
             (run / 'libvirt').mkdir(parents=True)
@@ -636,10 +639,12 @@ class RenderedConfigTests(unittest.TestCase):
             if 'virsh' in stubs:  # the stub's own body runs after the call is logged
                 logged['virsh'] = 'echo "${LIBVIRT_AUTOSTART-unset} $*" >> "$(dirname "$0")/virsh.calls"\n' + stubs['virsh']
             try:
-                for command, body in {'i3status': 'printf \'{"version":1}\\n[\\n[{"name":"wireless","full_text":"WIFI"}]\\n\'',
+                for command, body in {'i3status': 'printf \'{"version":1}\\n[\\n[{"name":"wireless","full_text":"WIFI"}]\\n\''
+                                                  + ''.join(' ; printf \',[{"name":"wireless","full_text":"WIFI"}]\\n\'' for _ in range(updates - 1)),
                                       'podman': 'exit 1', 'ps': 'exit 1', 'nmcli': 'exit 1', 'tailscale': 'exit 1',
-                                      'rpm': 'exit 1',
-                                      'systemctl': 'case "$*" in "is-active --quiet virtqemud.service libvirtd.service") exit '
+                                      'rpm': 'exit 1', 'pgrep': 'exit ' + ('0' if qemu else '1'),
+                                      'systemctl': 'echo "$*" >> "$(dirname "$0")/systemctl.calls"\n'
+                                                   'case "$*" in "is-active --quiet virtqemud.service libvirtd.service") exit '
                                                    + ('0' if system_active else '3') + ';; *) exit 3;; esac',
                                       **{**stubs, **logged}}.items():
                     (Path(tmp) / command).write_text('#!/bin/sh\n' + body + '\n')
@@ -654,6 +659,8 @@ class RenderedConfigTests(unittest.TestCase):
                     server.close()
             calls = Path(tmp, 'virsh.calls')
             self.virsh_calls = calls.read_text().splitlines() if calls.exists() else []
+            calls = Path(tmp, 'systemctl.calls')
+            self.systemctl_calls = [c for c in calls.read_text().splitlines() if 'virtqemud' in c] if calls.exists() else []
             return result.stdout.splitlines()[-1]
 
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
@@ -690,6 +697,21 @@ class RenderedConfigTests(unittest.TestCase):
         # neither: no call at all, no field
         self.assertNotIn(field, self.run_linux_bar({'virsh': 'printf "a\\n"'}, sockets=(), system_active=False))
         self.assertEqual(self.virsh_calls, [])
+        # no qemu process: nothing is asked (even a read-only client keeps an idle daemon alive), no field
+        self.assertNotIn(field, self.run_linux_bar({'virsh': 'printf "a\\n"'}, qemu=False))
+        self.assertEqual((self.virsh_calls, self.systemctl_calls), ([], []))
+        # a qemu process: the daemons are asked
+        self.run_linux_bar({'virsh': 'printf "a\\n"'})
+        self.assertEqual(self.systemctl_calls, ['is-active --quiet virtqemud.service libvirtd.service'])
+        # two updates in a row (the count is refreshed every 30 s): the second still shows it
+        update = self.run_linux_bar({'virsh': 'printf "a\\n"'}, updates=2)
+        self.assertEqual(len(self.virsh_calls), 2)  # one refresh, one URI each of the two
+        self.assertIn(field + '2"', update)
+        self.assertEqual(update[:1], ',')
+        # virsh gone by the second update (a refresh is not due): no stale count
+        if not shutil.which('virsh', path='/usr/bin:/bin'):
+            update = self.run_linux_bar({'virsh': 'rm -f "$0"; printf "a\\n"'}, updates=2, sockets=())
+            self.assertNotIn(field, update)
         # no terminal is read
         update = self.run_linux_bar({'virsh': '[ -t 0 ] && exit 4; printf "a\\n"'})
         self.assertIn(field + '2"', update)
