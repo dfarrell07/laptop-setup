@@ -272,7 +272,7 @@ class AgentConfigSyncTests(unittest.TestCase):
                  'Subagents and delegate runs report the step in their result instead',
                  "Keep the user's to-do lists current: `todo-here` and the `make owner-todo` list",
                  'take off with `todo-here done ID` only an item of your own account that you have positive evidence',
-                 'which you then do first', '`--by` is only a label', 'never `make owner-ack` (only he answers)',
+                 'then do first only when it is within your task or standing authority', '`--by` is only a label', 'never `make owner-ack` (only he answers)',
                  'his decisions are `ask` steps on `owner-todo`, never `todo-here` items',
                  'an item of another account or session comes off only once you have verified it',
                  'Leave both lists accurate before your session ends')

@@ -25,7 +25,8 @@
   person) and no agent can do it; his decisions are `ask` steps on `owner-todo`, never `todo-here` items. When your work finishes,
   changes or stales an item, or you spot a wrong one, run `todo-here list` again and take off with `todo-here done ID` only an item
   of your own account that you have positive evidence he no longer needs (done and checked, replaced, or doable by an agent, which you
-  then do first). `--by` is only a label, so an item of another account or session comes off only once you have verified it, and you
+  then do first only when it is within your task or standing authority, else tell its owner), and re-read the entry just before
+  clearing it. `--by` is only a label, so an item of another account or session comes off only once you have verified it, and you
   say so in the reply and handoff; otherwise tell its owner. Add what is missing. An `owner-todo` step clears when its cause is
   fixed: do the work you can, never `make owner-ack` (only he answers), and report a wrong step to the Agent Config session. Leave
   both lists accurate before your session ends. Subagents and delegate runs report what should change in their result instead.
