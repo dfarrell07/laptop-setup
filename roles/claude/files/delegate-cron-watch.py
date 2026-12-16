@@ -79,16 +79,12 @@ OWNER_NEEDS = {
 }
 
 
-# untrusted because no catalog was ever installed: the first signature, which `sign --bump` cannot make (nothing to bump)
-FIRST_SIGN = ('YubiKey touch', 'Sign the delegate-cron catalog for the first time',
-              'delegate-cron verify; delegate-cron sign --key ~/.ssh/id_ed25519_sk',
-              'no catalog is installed and signed here, so no scheduled run can start')
-
-
 def owner_step(kind, text):
-    """(needs, what, command, why) for a finding of an owner kind."""
-    if kind == 'untrusted' and 'No such file' in text:
-        return FIRST_SIGN
+    """(needs, what, command, why) for a finding of an owner kind, or None when no todo is wanted. A catalog that was never
+    installed (the catalog file's own missing-file error) is None: `sign --bump` cannot work there, and the first signing
+    is the owner-todo step `delegate-cron-sign`, so a second todo would only repeat it with a wrong command."""
+    if kind == 'untrusted' and 'trusted: catalog.yml: No such file' in text:
+        return None
     return OWNER_NEEDS[kind]
 
 
@@ -410,7 +406,10 @@ def sync_todos(found, todos, persist=None):
         if calls >= MAX_TODO_CALLS or time.monotonic() > deadline or STOPPING:
             break
         calls += 1
-        needs, what, command, why = owner_step(kind, text)
+        step = owner_step(kind, text)
+        if step is None:
+            continue
+        needs, what, command, why = step
         if todo('add', todo_id(finding), '--needs', needs, '--what', what + ' (' + text + ')', '--command', command,
                 '--why', why, '--by', 'delegate-cron-watch') == 0:
             todos[finding] = 0
