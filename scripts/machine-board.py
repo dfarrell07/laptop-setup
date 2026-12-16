@@ -46,7 +46,7 @@ def deadline():
         raise Deadline
 
     try:
-        seconds = max(1, min(DEADLINE, int(os.environ.get('MACHINE_BOARD_DEADLINE', DEADLINE))))
+        seconds = max(1, int(os.environ.get('MACHINE_BOARD_DEADLINE', DEADLINE)))  # the tests move it both ways
     except ValueError:
         seconds = DEADLINE
     previous = signal.signal(signal.SIGALRM, late)
@@ -156,10 +156,12 @@ def payload():
 
 
 def own_notes():
-    """{machine id: (time, payload)}: each machine's newest note about itself, or None without the store or the area.
+    """{machine id: (time, payload)}: each machine's newest note about itself, or None without the store, the area or an
+    agent-notes new enough (the apply that installs one publishes right after).
     agent-notes picks them by file name, so the cost does not grow with the history."""
     done = notes('read', '--area', AREA, '--own-latest', '--json')
-    if done is None or done.returncode == 4 or (done.returncode == 3 and 'unknown area' in done.stderr):
+    if done is None or done.returncode == 4 or (done.returncode == 3 and 'unknown area' in done.stderr) or (
+            done.returncode == 2 and '--own-latest' in done.stderr):
         return None
     if done.returncode:
         raise BoardError(f'cannot read the notes: {clean(done.stderr.strip())}')
@@ -263,7 +265,8 @@ def show(has, chunk):
     here = this_machine()
     found = machines() if here is not None else None
     if found is None:
-        print('machines: the shared notes store is not set up on this machine (docs/agent-machines.md)')
+        print('machines: the shared notes store is not set up on this machine, or its agent-notes is older than this '
+              'checkout: make apply CHUNK=agents (docs/agent-machines.md)')
         return
     if not found:
         print('machines: no machine has published yet')
