@@ -212,7 +212,7 @@ while memory is short, each in a systemd user scope with memory caps (limits and
 claude role installs the same script as `~/.local/bin/heavy-wait` for every other heavy job (lab runs, big builds and test
 suites): `heavy-wait && CMD` does the memory check alone, and under that name it runs no command, so deny rules and command
 guards still see CMD. Jobs started together can all pass it before any has grown. Containers and VMs a job starts have cgroups
-of their own, which no cap here covers. macOS has no check and no caps.
+of their own, which no cap here covers. macOS has the check (the kernel's pressure level) and no caps.
 
 ## Shared notes
 

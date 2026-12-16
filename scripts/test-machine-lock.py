@@ -22,9 +22,13 @@ class MachineLockTests(unittest.TestCase):
             self.env.pop(name, None)
         # plenty of memory, whatever this machine has right now
         self.meminfo, self.psi = self.home / 'meminfo', self.home / 'pressure'
+        # the macOS question (sysctl for the kernel's pressure level), asked of a stand-in on every platform
+        self.level, sysctl = self.home / 'level', self.home / 'sysctl'
+        sysctl.write_text('#!/bin/sh\n[ "$*" = "-n kern.memorystatus_vm_pressure_level" ] && cat "%s"\n' % self.level)
+        sysctl.chmod(0o755)
         self.memory(available_gb=32)
         self.env.update(MACHINE_GUARD_MEMINFO=str(self.meminfo), MACHINE_GUARD_PSI=str(self.psi),
-                        MACHINE_GUARD_POLL='0.05', MACHINE_GUARD_WAIT='30')
+                        MACHINE_GUARD_SYSCTL=str(sysctl), MACHINE_GUARD_POLL='0.05', MACHINE_GUARD_WAIT='30')
         self.dir = self.home / '.cache/laptop-setup/locks'
         self.calls = self.home / 'systemd-run.log'
         self.systemd('exit 1')  # no user manager, whatever this machine has
@@ -38,7 +42,8 @@ class MachineLockTests(unittest.TestCase):
         (tools / 'systemd-run').chmod(0o755)
         self.env['PATH'] = '%s:%s' % (tools, os.environ['PATH'])
 
-    def memory(self, available_gb, total_gb=64, pressure=0.0):
+    def memory(self, available_gb, total_gb=64, pressure=0.0, level=1):
+        self.level.write_text('%s\n' % level)
         self.meminfo.write_text('MemTotal: %d kB\nMemAvailable: %d kB\n' % (total_gb << 20, available_gb * (1 << 20)))
         self.psi.write_text('some avg10=%.2f avg60=0.00 avg300=0.00 total=0\n'
                             'full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' % pressure)
@@ -69,6 +74,16 @@ class MachineLockTests(unittest.TestCase):
 
     def test_it_waits_under_memory_pressure(self):
         self.assert_waits_then_runs('memory pressure 45%', available_gb=32, pressure=45.0)
+
+    def test_it_waits_under_macos_memory_pressure(self):
+        self.assert_waits_then_runs('macOS memory pressure level 2 (1 is normal)', available_gb=32, level=2)
+
+    def test_a_macos_level_that_cannot_be_read_is_no_check(self):
+        for level, tool in (('', None), ('unknown', None), (4, str(self.home / 'no-such-tool'))):
+            self.memory(available_gb=32, level=level)
+            if tool:
+                self.env['MACHINE_GUARD_SYSCTL'] = tool
+            self.assertEqual(self.run_lock('echo', 'ran').stdout, 'ran\n', (level, tool))
 
     def test_a_small_machine_needs_a_quarter_of_its_memory(self):
         self.memory(available_gb=5, total_gb=16)
