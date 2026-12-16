@@ -1209,6 +1209,48 @@ if sys.argv[1] == 'add' and sys.argv[2] == 'login-' + os.environ.get('TODO_REFUS
     sys.exit(1)
 ''')
 
+    def test_the_review_list_follows_the_logins(self):
+        module = self.logins_module()
+        host = re.sub(r'[^a-z0-9]+', '-', module.socket.gethostname().split('.')[0].lower()).strip('-')[:20].strip('-')
+        open_items = [{'id': f'login-{host}-{name}-202601010000', 'fields': {'kind': kind}} for name, kind in
+                      [('good', 'step'), ('gone', 'step'), ('still', 'step'), ('unsure', 'step'), ('odd', 'decision')]]
+        open_items.append({'id': 'login-otherhost-good-202601010000', 'fields': {'kind': 'step'}})
+        log = self.home / 'review-calls'
+        self.stub('agent-review', f'''
+import json, sys
+with open({str(log)!r}, 'a') as log:
+    log.write(json.dumps([sys.argv[1:], sys.stdin.read()]) + '\\n')
+if sys.argv[1] == 'list':
+    print({json.dumps(json.dumps(open_items))})
+''')
+        rows = [{'name': name, 'title': 'T ' + name, 'state': state, 'needs': 'browser login', 'blocks': 'sessions',
+                 'left_seconds': None}
+                for name, state in [('good', 'ok'), ('still', 'missing'), ('unsure', 'unknown'), ('new', 'expiring'),
+                                    ('new-agent', 'missing')]]
+        with patch.dict(os.environ, {'PATH': str(self.bin)}):
+            module.sync_review(rows)
+        calls = [json.loads(line) for line in log.read_text().splitlines()]
+        resolved = {argv[1]: argv[3] for argv, _ in calls if argv[0] == 'resolve'}
+        self.assertEqual(resolved, {f'login-{host}-good-202601010000': 'done',
+                                    f'login-{host}-gone-202601010000': 'superseded'})
+        added = [json.loads(payload) for argv, payload in calls if argv[0] == 'add']
+        self.assertEqual([item['title'] for item in added], [f'Log in to T new on {host}', f'Log in to T new-agent on {host}'])
+        # the real list accepts what is written, long names included
+        spec = importlib.util.spec_from_file_location('agent_review', ROOT / 'roles/claude/files/agent-review.py')
+        review = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(review)
+        long = dict(rows[1], name='n' * 60, title='t' * 300, blocks='b' * 900, needs='type it at the console')
+        for row in [rows[1], long]:
+            item = module.review_item(row, 'h' * 20, datetime.now(timezone.utc))
+            self.assertEqual(review.validate(item)['id'], item['id'])
+
+    def test_a_review_list_that_is_not_set_up_changes_nothing(self):
+        module = self.logins_module()
+        self.stub('agent-review', 'import sys\nsys.exit(4)\n')
+        with patch.dict(os.environ, {'PATH': str(self.bin)}), patch('sys.stderr') as said:
+            module.sync_review([{'name': 'x', 'state': 'missing'}])
+        said.write.assert_not_called()
+
     def logins_module(self):
         spec = importlib.util.spec_from_file_location('logins', TOOL)
         module = importlib.util.module_from_spec(spec)
