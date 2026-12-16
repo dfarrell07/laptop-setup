@@ -1767,6 +1767,45 @@ class RenderingTests(unittest.TestCase):
                           if 'is not executable: No such file' not in line and 'WorkingDirectory' not in line]
                 self.assertEqual(errors, [])
 
+    def test_owner_count_job_removed_when_its_conditions_no_longer_hold(self):
+        tasks = yaml.safe_load((ROOT / 'roles/dotfiles/tasks/logins_scheduler.yml').read_text())
+        decide = next(t for t in tasks if t['name'] == 'Decide whether the owner count job applies')
+        removal = next(t for t in tasks if t['name'] == 'Remove the owner count job when it no longer applies')
+        unload = next(t for t in removal['block'] if t['name'].startswith('Unload the owner count LaunchAgent'))
+        # never run the real launchctl from a test: check its argv, then drop the task from the play
+        self.assertEqual(unload['ansible.builtin.command']['argv'][:2], ['/bin/launchctl', 'bootout'])
+        self.assertTrue(unload['ansible.builtin.command']['argv'][2].endswith('/com.laptop-setup.owner-count'))
+        self.assertIs(unload['failed_when'], False)
+        removal = dict(removal, block=[t for t in removal['block'] if t is not unload])
+        installed = ['.config/systemd/user/owner-count.service', '.config/systemd/user/owner-count.timer',
+                     '.config/systemd/user/timers.target.wants/owner-count.timer',
+                     'Library/LaunchAgents/com.laptop-setup.owner-count.plist']
+        cases = [  # (name, system, checkout, venv exists, job wanted)
+            ('no venv', 'Linux', '/home/u/laptop-setup', False, False),
+            ('no venv mac', 'Darwin', '{home}/laptop-setup', False, False),
+            ('desktop', 'Darwin', '{home}/Desktop/laptop-setup', True, False),
+            ('documents', 'Darwin', '{home}/Documents', True, False),
+            ('icloud drive', 'Darwin', '{home}/Library/Mobile Documents/com~apple~CloudDocs/x', True, False),
+            ('external volume', 'Darwin', '/Volumes/Disk/laptop-setup', True, False),
+            ('linux under Documents is fine', 'Linux', '{home}/Documents/laptop-setup', True, True),
+            ('mac ordinary checkout', 'Darwin', '{home}/laptop-setup', True, True),
+            ('mac lookalike', 'Darwin', '{home}/Documents2/laptop-setup', True, True)]
+        for name, system, checkout, venv, wanted in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory)
+                for item in installed:
+                    (home / item).parent.mkdir(parents=True, exist_ok=True)
+                    (home / item).write_text('x')
+                variables = dict(self.variables, ansible_facts={'user_dir': directory, 'system': system, 'user_uid': 501},
+                                 is_macos=system == 'Darwin', is_linux=system == 'Linux', _logins_user_manager={'stat': {'exists': False}},
+                                 _owner_count_common_dir={'rc': 0, 'stdout': checkout.replace('{home}', directory) + '/.git\n'},
+                                 _owner_count_venv={'stat': {'exists': venv}})
+                check = {'name': 'Check the decision', 'ansible.builtin.assert': {
+                    'that': ['(_owner_count_wanted | bool) == ' + str(wanted)]}}
+                self.run_play(home, variables=variables, tasks=[decide, check, removal])
+                for item in installed:
+                    self.assertEqual((home / item).exists(), wanted, item)
+
     def test_scheduler_rendering_and_brew_gate(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)

@@ -66,7 +66,7 @@
 # The bar's Owner item reads ~/.cache/laptop-setup/owner-count; without this only make owner-todo and an apply's epilogue
 # wrote it, so it went stale between applies. Every 15 minutes the main checkout recounts from cached checks and the logins
 # job's status file (a few seconds, no root, no network login check). The main worktree, also when this apply runs from a
-# linked one, so the count never follows a feature branch.
+# linked one. It runs whatever that worktree has checked out (a feature branch there included).
 - name: Find the main laptop-setup checkout for the owner count
   ansible.builtin.command:
     argv: [git, -C, "{{ playbook_dir }}", rev-parse, --path-format=absolute, --git-common-dir]
@@ -81,13 +81,20 @@
   register: _owner_count_venv
   when: _owner_count_common_dir.rc == 0
 
-# No venv yet (make bootstrap builds it) or a checkout in a macOS protected folder (a background job reading it would raise a
-# privacy prompt, docs/macos-prompts.md): no scheduled count; make owner-todo and the apply epilogue still write it.
+# No venv yet (make bootstrap builds it) or a checkout in a protected folder (a background job reading it would raise a
+# privacy prompt, docs/macos-prompts.md; iCloud Drive and external volumes likewise): no scheduled count, and a job an
+# earlier run installed is removed; make owner-todo and the apply epilogue still write the count.
+- name: Decide whether the owner count job applies
+  ansible.builtin.set_fact:
+    _owner_count_wanted: >-
+      {{ _owner_count_common_dir.rc == 0
+         and (_owner_count_venv.stat.exists | default(false))
+         and not (is_macos and (_owner_count_common_dir.stdout | trim | regex_replace('/\\.git/?$', ''))
+                  is match(ansible_facts['user_dir'] | regex_escape
+                           ~ '/(Desktop|Documents|Downloads|Library/Mobile Documents)(/|$)|/Volumes(/|$)') ) }}
+
 - name: Refresh the owner step count every 15 minutes
-  when:
-    - _owner_count_common_dir.rc == 0
-    - _owner_count_venv.stat.exists | default(false)
-    - not (is_macos and _owner_count_checkout is match(ansible_facts['user_dir'] | regex_escape ~ '/(Desktop|Documents|Downloads)(/|$)'))
+  when: _owner_count_wanted | bool
   vars:
     _owner_count_checkout: "{{ _owner_count_common_dir.stdout | trim | regex_replace('/\\.git/?$', '') }}"
   block:
@@ -135,3 +142,47 @@
         _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.owner-count.plist"
         _launchd_agent_changed: "{{ _owner_count_plist is changed }}"
       when: is_macos
+
+- name: Remove the owner count job when it no longer applies
+  when: not (_owner_count_wanted | bool)
+  block:
+    - name: Check for an installed owner count timer
+      ansible.builtin.stat:
+        path: >-
+          {{ ansible_facts['user_dir'] }}/{{ 'Library/LaunchAgents/com.laptop-setup.owner-count.plist' if is_macos
+             else '.config/systemd/user/owner-count.timer' }}
+      register: _owner_count_installed
+
+    - name: Stop and disable owner-count.timer
+      ansible.builtin.systemd_service:
+        name: owner-count.timer
+        scope: user
+        enabled: false
+        state: stopped
+      failed_when: false
+      when: is_linux and _owner_count_installed.stat.exists and _logins_user_manager.stat.exists
+
+    - name: Unload the owner count LaunchAgent  # noqa: command-instead-of-module
+      ansible.builtin.command:
+        argv: [/bin/launchctl, bootout, "gui/{{ ansible_facts['user_uid'] }}/com.laptop-setup.owner-count"]
+      register: _owner_count_bootout
+      changed_when: _owner_count_bootout.rc == 0
+      failed_when: false  # not loaded: nothing to unload
+      when: is_macos and _owner_count_installed.stat.exists
+
+    - name: Remove the owner count files
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/{{ item }}"
+        state: absent
+      loop:
+        - .config/systemd/user/owner-count.service
+        - .config/systemd/user/owner-count.timer
+        - .config/systemd/user/timers.target.wants/owner-count.timer
+        - Library/LaunchAgents/com.laptop-setup.owner-count.plist
+
+    - name: Reload the systemd user manager after removing the owner count units
+      ansible.builtin.systemd_service:
+        scope: user
+        daemon_reload: true
+      failed_when: false
+      when: is_linux and _owner_count_installed.stat.exists and _logins_user_manager.stat.exists
