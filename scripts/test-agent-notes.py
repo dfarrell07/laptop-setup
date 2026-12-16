@@ -796,6 +796,21 @@ class Sync(NotesCase):
         self.assertEqual(len(self.m2.read('review')[1]), 3)
         self.assertEqual(self.m1.read('review')[0].stderr, '')
 
+    def test_a_stray_temporary_file_from_a_killed_run_blocks_nothing(self):
+        state = self.m1.home / '.local/state/agent-notes'
+        state.mkdir(parents=True, mode=0o700, exist_ok=True)
+        (state / '.accepted.tmp').write_text('left behind by a killed run')
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        spool_dir = next(self.m1.spool.rglob('*.note')).parent
+        for number in range(1, 4):
+            (spool_dir / f'.m1-{number:08d}-aaaaaaaaaaaa.note.tmp').write_text('stray')
+        self.m1.append('review', 'b', 'item', {'n': 2})
+        for number in range(2):
+            self.assertEqual(self.sync(self.m1).returncode, 0)
+            self.m1.append('review', f'c{number}', 'item', {'n': 3})
+        self.assertEqual(self.sync(self.m1).returncode, 0)
+        self.assertEqual(sorted(r['id'] for r in self.m1.read('review')[1]), ['a', 'b', 'c0', 'c1'])
+
     def test_a_rolled_back_remote_is_refused_and_nothing_is_lost(self):
         self.m1.append('review', 'a', 'item', {'n': 1})
         self.sync(self.m1)

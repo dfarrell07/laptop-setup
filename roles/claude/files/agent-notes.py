@@ -407,8 +407,9 @@ def fsync_dir(path):
 
 def write_atomic(dest, blob):
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    tmp = dest.with_name('.' + dest.name + '.tmp')
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    # a fresh name each time (mode 600): a run killed before the rename leaves a stray file, never a blocked next run
+    fd, name = tempfile.mkstemp(dir=dest.parent, prefix='.' + dest.name + '.', suffix='.tmp')
+    tmp = Path(name)
     try:
         with os.fdopen(fd, 'wb') as out:
             out.write(blob)
