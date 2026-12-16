@@ -823,7 +823,7 @@ if $IS_LINUX && [[ -z "$CONTAINER" ]]; then
   elif [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
     record "user-updates" "SKIP" "user-scope systemd is unreachable under sudo; re-run: make smoke-test-user"
   elif systemctl --user is-failed --quiet laptop-user-update.service; then
-    record "user-updates" "FAIL" "last run failed: journalctl --user -u laptop-user-update"
+    record "user-updates" "FAIL" "last run failed: journalctl --user -t laptop-user-update"
   elif systemctl --user is-enabled laptop-user-update.timer &>/dev/null; then
     record "user-updates" "PASS"
   else record "user-updates" "WARN" "laptop-user-update.timer not enabled (make packages)"; fi
