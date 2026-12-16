@@ -13,6 +13,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -904,6 +905,15 @@ esac
                                                          text=True).stdout.startswith('grep '), timeout=90), 'exec never happened')
         self.assertNotIn('Bystander', self.listing().stdout)
 
+    def sleeper(self):
+        """The argv that idles for two minutes. macOS hides the environment of an Apple platform binary such as
+        /bin/sleep from `ps -E` and sysctl, and the manager reads CODEX_HOME there, so a signed non-Apple program stands in."""
+        if sys.platform != 'darwin':
+            return ['sleep', '120']
+        script = self.work / 'sleeper.py'
+        script.write_text('import time\ntime.sleep(120)\n')
+        return [sys.executable, str(script)]
+
     def tty_session(self, program, *args, folder=None, wrapper=False, **env):
         """A process whose program name is `program`, on a terminal of its own, as a person's codex or agy would be."""
         pid, master = pty.fork()
@@ -913,10 +923,11 @@ esac
                     os.chdir(folder)
                 if wrapper:  # the program is a script that runs the real one as its child, as npm's codex does
                     script = self.work / 'wrapper.sh'
-                    script.write_text('bash -c "exec -a codex sleep 120" & wait\n')
+                    script.write_text(f'bash -c \'exec -a codex {" ".join(map(shlex.quote, self.sleeper()))}\' & wait\n')
                     os.execvpe('/bin/bash', ['bash', '-c', 'exec -a "$0" bash "$1"', ' '.join((program, *args)), str(script)],
                                dict(os.environ, **env))
-                os.execvpe('/bin/bash', ['bash', '-c', 'exec -a "$0" sleep 120', ' '.join((program, *args))], dict(os.environ, **env))
+                os.execvpe('/bin/bash', ['bash', '-c', 'exec -a "$0" "$@"', ' '.join((program, *args)), *self.sleeper()],
+                           dict(os.environ, **env))
             finally:
                 os._exit(127)
         self.addCleanup(os.close, master)
