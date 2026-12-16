@@ -11,7 +11,10 @@ The last line on success is `MERGED <repo>#<number> <sha>`: the sha to hand to w
 Only `gh` is needed. Failed checks whose name matches --rerun-re (default: the network-bound jobs that flake) are rerun
 with `gh run rerun --failed`, at most --reruns times per head commit; the aggregate "All Checks Pass" job is ignored
 when deciding, since it only repeats the others. Checks the base branch's protection requires count as pending until
-they show up: right after a push only some workflows have registered, and a merge then would be refused."""
+they show up: right after a push only some workflows have registered, and a merge then would be refused.
+What it waits for is printed when it changes, a job no runner has started marked (queued); a queued job is only waited
+for. While one is queued, runs of this PR that a newer run for its current head replaced are cancelled (not with
+--no-merge)."""
 import argparse
 import json
 import re
@@ -59,6 +62,41 @@ def checks(data):
     return out
 
 
+def queued(data):
+    """Names of the check runs no runner has started yet."""
+    return {item.get('name') for item in data.get('statusCheckRollup') or []
+            if item.get('status') not in (None, 'IN_PROGRESS', 'COMPLETED')}
+
+
+def cancel_superseded(repo, number, say, cancelled):
+    """Cancel this PR's unfinished runs that a newer run of the same workflow for its current head replaced. The head is
+    read after the runs are listed and only older runs go, so a push made meanwhile loses nothing."""
+    path = 'repos/{owner}/{repo}' if not repo else f'repos/{repo}'
+    done = gh(['api', f'{path}/actions/runs?event=pull_request&per_page=100'], check=False)
+    if done.returncode:
+        return
+    # GitHub can list PRs of other repositories on a run, so the number alone does not name this PR
+    mine = [run for run in json.loads(done.stdout).get('workflow_runs', [])
+            if any(other.get('number') == number and other['base']['repo']['id'] == run['repository']['id']
+                   for other in run.get('pull_requests') or [])]
+    waiting = [run for run in mine if run['status'] != 'completed' and run['id'] not in cancelled]
+    if not waiting:
+        return
+    done = gh(['pr', 'view', str(number), '--json', 'headRefOid'], repo, check=False)
+    if done.returncode:
+        return
+    head = json.loads(done.stdout)['headRefOid']
+    newest = {}
+    for run in mine:
+        if run['head_sha'] == head:
+            newest[run['workflow_id']] = max(run['id'], newest.get(run['workflow_id'], 0))
+    for run in waiting:
+        if run['head_sha'] != head and run['id'] < newest.get(run['workflow_id'], 0):
+            cancelled.add(run['id'])
+            say(f'cancelling run {run["id"]}: superseded on this PR')
+            gh(['run', 'cancel', str(run['id'])], repo, check=False)
+
+
 def required(repo, base):
     """Check names branch protection requires on BASE (none when unprotected), or None to ask again on the next look."""
     path = 'repos/{owner}/{repo}' if not repo else f'repos/{repo}'
@@ -76,6 +114,7 @@ def land(args, say=print, sleep=time.sleep, clock=time.monotonic):
     reruns = {}
     awaiting_reset, stale, policy_waits = False, 0, 0
     needed, lookups = None, 0
+    shown, cancelled = None, set()
     while True:
         data = view(number, repo)
         if data['state'] == 'MERGED':
@@ -111,9 +150,17 @@ def land(args, say=print, sleep=time.sleep, clock=time.monotonic):
             say(f'failed: {", ".join(name for name, _ in bad)} (not a flaky job: fix it)')
             return 1
         if pending:
+            held = queued(data)
+            waiting = ', '.join(f'{name} (queued)' if name in held else name
+                                for name in ([n for n in pending if not AGGREGATE.search(n)] or pending))
             if clock() >= deadline:
-                say(f'timed out waiting for: {", ".join(pending)}')
+                say(f'timed out waiting for: {waiting}')
                 return 3
+            if waiting != shown:
+                say(f'waiting for: {waiting}')
+                shown = waiting
+            if held and not args.no_merge:
+                cancel_superseded(repo, number, say, cancelled)
             sleep(args.poll)
             continue
         if bad:

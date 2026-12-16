@@ -109,19 +109,19 @@ class WorkflowGuardTests(unittest.TestCase):
             subprocess.run(['bash', '-e', '-c', script], env=env, check=True)
             return dict(line.split('=', 1) for line in output.read_text().splitlines())
 
-    def test_macos_runs_unless_every_changed_path_is_known_not_to_reach_it(self):
+    def test_macos_runs_only_for_a_path_the_macos_scenario_reads(self):
         cases = [(['docs/x.md'], 'false', 'false'),
                  (['plans/x.md'], 'false', 'false'),
                  (['molecule/fedora/converge.yml', 'scripts/test-chrome.py'], 'true', 'false'),
                  (['roles/redhat/tasks/main.yml', 'README.md'], 'true', 'false'),
-                 (['roles/drive_sync/tasks/main.yml'], 'true', 'true'),  # has macOS tasks, though the scenario skips it
-                 (['scripts/run-tests.py'], 'true', 'false'),
+                 (['roles/drive_sync/tasks/main.yml'], 'true', 'false'),  # the scenario does not converge it
+                 (['roles/system/tasks/main.yml', 'Makefile', 'site.yml'], 'true', 'false'),
+                 (['scripts/pr-land.py', 'scripts/run-tests.py'], 'true', 'false'),
                  (['molecule/macos/converge.yml'], 'true', 'true'),
                  (['molecule/shared/verify-common.yml'], 'true', 'true'),
                  (['roles/system/defaults/main.yml'], 'true', 'true'),
                  (['roles/desktop/templates/sway-config.j2'], 'true', 'true'),
                  (['scripts/smoke-test.sh'], 'true', 'true'),
-                 (['Makefile'], 'true', 'true'),
                  (['.github/workflows/molecule.yml'], 'true', 'true'),
                  (['molecule/fedora/verify.yml', 'roles/dotfiles/templates/zshrc.j2'], 'true', 'true')]
         for paths, ansible, macos in cases:
@@ -129,23 +129,67 @@ class WorkflowGuardTests(unittest.TestCase):
                 self.assertEqual(self.filter_outputs(paths), {'ansible': ansible, 'macos': macos})
         self.assertEqual(self.filter_outputs([], event='push'), {'ansible': 'true', 'macos': 'true'})
 
-    def test_paths_that_skip_macos_are_never_read_by_the_macos_scenario(self):
+    def test_a_file_moved_out_of_the_macos_paths_still_runs_macos(self):
+        # git pairs a rename and names only the new path: the filter must see the one that disappeared too
         steps = yaml.safe_load((ROOT / '.github/workflows/molecule.yml').read_text())['jobs']['changes']['steps']
         script = next(s['run'] for s in steps if s.get('id') == 'filter')
-        skip = ''.join(re.findall(r"MACOS_SKIP_PATHS\+?='([^']*)'", script))
-        roles = re.search(r'roles/\(([^)]*)\)/', skip).group(1).split('|')
-        scenarios = re.search(r'molecule/\(([^)]*)\)/', skip).group(1).split('|')
-        converge = yaml.safe_load((ROOT / 'molecule/macos/converge.yml').read_text())[0]['roles']
-        macos_roles = [entry['role'] for entry in converge]
-        self.assertFalse(set(roles) & set(macos_roles) | set(scenarios) & {'macos', 'shared'})
-        # Everything the macOS scenario reads: its own files, the shared includes, common, the vars and its roles
-        sources = [ROOT / 'default.config.yml', ROOT / 'scripts/smoke-test.sh']
-        for top in ['molecule/macos', 'molecule/shared', 'common', 'group_vars'] + [f'roles/{r}' for r in macos_roles]:
-            sources += [p for p in (ROOT / top).rglob('*') if p.is_file()]
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory) / 'repo'
+            env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', GIT_AUTHOR_NAME='t',
+                       GIT_AUTHOR_EMAIL='t@example.invalid', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@example.invalid')
+
+            def git(*args):
+                return subprocess.run(['git', '-C', str(repo), *args], env=env, check=True, capture_output=True,
+                                      text=True).stdout.strip()
+
+            def commit(*parents):  # plumbing: no hook runs in this throwaway repository
+                git('add', '-A')
+                return git('commit-tree', git('write-tree'), '-m', 'fixture', *parents)
+
+            old, new = repo / 'roles/desktop/templates/x.j2', repo / 'roles/drive_sync/files/x.j2'
+            old.parent.mkdir(parents=True)
+            new.parent.mkdir(parents=True)
+            git('init', '-q')
+            old.write_text('the same content on both sides\n' * 5)
+            base = commit()
+            old.rename(new)
+            head = commit('-p', base)
+            output = Path(directory) / 'output'
+            env.update(EVENT_NAME='pull_request', BASE_SHA=base, HEAD_SHA=head, GITHUB_OUTPUT=str(output))
+            subprocess.run(['bash', '-e', '-c', script], cwd=repo, env=env, check=True)
+            self.assertIn('macos=true', output.read_text().splitlines())
+
+    def test_every_file_the_macos_scenario_reads_runs_macos(self):
+        steps = yaml.safe_load((ROOT / '.github/workflows/molecule.yml').read_text())['jobs']['changes']['steps']
+        script = next(s['run'] for s in steps if s.get('id') == 'filter')
+        reads = re.compile(''.join(re.findall(r"MACOS_PATHS\+?='([^']*)'", script)))
+        ansible = re.compile(''.join(re.findall(r"ANSIBLE_PATHS\+?='([^']*)'", script)))
+        roles = [entry['role'] for entry in yaml.safe_load((ROOT / 'molecule/macos/converge.yml').read_text())[0]['roles']]
+        # Named by a file the scenario reads, without it reading them: messages, comments in a value, or a path only a
+        # provisioned machine's own run uses. A new name fails until it joins MACOS_PATHS or this list.
+        mentioned = {'Makefile', 'site.yml', 'roles/repos_dnf/defaults/main.yml', 'scripts/machine-state.py',
+                     'scripts/owner-todo.py', 'scripts/vault-pass.sh'}
+        # vault-shared.sh: the smoke test runs only `refresh-helper --check`, which reaches none of these
+        unreached = {f'scripts/{name}' for name in (
+            'agent-notes-init.py', 'vault-set-acli-token.py', 'vault-set-agent-notes.py', 'vault-set-drive-token.py',
+            'vault-set-signing-key.py', 'vault-set-ssh-auth-keys.py', 'verify-ansible-args.sh')}
+        tops = ['molecule/macos', 'molecule/shared', 'common', 'group_vars'] + [f'roles/{r}' for r in roles]
+        sources = [ROOT / name for name in ('default.config.yml', 'ansible.cfg', '.github/actions/ci-setup/action.yml',
+                                            'scripts/smoke-test.sh', 'scripts/vault-shared.sh',
+                                            'scripts/verify-collections.sh')]
+        for top in tops:
+            own = [p for p in (ROOT / top).rglob('*') if p.is_file() and p.suffix not in ('.md', '.txt', '.pyc')]
+            sources += own
+            for path in own:
+                self.assertRegex(str(path.relative_to(ROOT)), reads, 'the macOS scenario reads it')
+        # a repository path written out, and a script's neighbour named through its own folder
+        named = re.compile(r'(?:scripts|roles|molecule|secrets|inventory|collections-dist|common|group_vars|\.github)'
+                           r'/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*|\b(?:Makefile|site\.yml|pre-flight\.yml)\b')
+        beside = re.compile(r'(?:\$\{?SCRIPT_DIR\}?|\$\(dirname "\$0"\)|\bLIB=scripts)/([A-Za-z0-9_.-]+\.(?:sh|py))')
         for path in sources:
             # Comments may name a test suite or another role; only code and data can make the scenario read a path
             text = '\n'.join(re.sub(r'(^|\s)#.*', '', line)
-                              for line in path.read_text(encoding='utf-8', errors='replace').splitlines())
+                             for line in path.read_text(encoding='utf-8', errors='replace').splitlines())
             if path == ROOT / 'group_vars/all/rollout.yml':
                 # machine-state passes literal catalog paths to git diff. Only a template
                 # in this field could make loading the vars read another file.
@@ -153,16 +197,30 @@ class WorkflowGuardTests(unittest.TestCase):
                 for chunk in registry['rollout_catalog'].values():
                     chunk['paths'] = [p for p in chunk.get('paths', []) if '{{' in p or '{%' in p]
                 text = yaml.safe_dump(registry)
-            for name in ([f'roles/{r}/' for r in roles] + [f'molecule/{s}/' for s in scenarios]
-                         + [f'../{s}/' for s in scenarios] + ['scripts/test-', 'run-tests.py']):
-                with self.subTest(source=str(path.relative_to(ROOT)), reference=name):
-                    self.assertNotIn(name, text, 'the macOS scenario reads this path: remove it from MACOS_SKIP_PATHS')
+            found = {m.group(0).rstrip('.') for m in named.finditer(text)}
+            found |= {f'scripts/{name}' for name in beside.findall(text)}
+            for name in sorted(found):
+                if path.name == 'vault-shared.sh' and name in unreached:
+                    continue
+                if (ROOT / name).is_file() and ansible.search(name) and name not in mentioned:
+                    with self.subTest(source=str(path.relative_to(ROOT)), reference=name):
+                        self.assertRegex(name, reads, 'the macOS scenario names this file: add it to MACOS_PATHS')
             # A role named bare: `role: x`, include_role/import_role `name: x`, a meta dependency `- x` or `[x, ...]`
-            for role in roles:
+            # (a `- x` elsewhere is a list entry such as a package name)
+            item = r'|^\s*-\s*["\']?{0}["\']?\s*$' if 'meta' in path.parts else ''
+            for role in sorted(p.name for p in (ROOT / 'roles').iterdir() if p.name not in roles):
                 bare = (rf'(?m)(?:\b(?:role|name)\s*:\s*["\']?{role}["\']?\s*(?:$|[,}}])'
-                        rf'|^\s*-\s*["\']?{role}["\']?\s*$|\bdependencies\s*:\s*\[[^\]]*\b{role}\b)')
+                        rf'{item.format(role)}|\bdependencies\s*:\s*\[[^\]]*\b{role}\b)')
                 with self.subTest(source=str(path.relative_to(ROOT)), role=role):
-                    self.assertNotRegex(text, bare, 'the macOS scenario runs this role: remove it from MACOS_SKIP_PATHS')
+                    self.assertNotRegex(text, bare, 'the macOS scenario runs this role: add it to MACOS_PATHS')
+
+    def test_a_newer_push_cancels_the_run_before_it_but_no_scheduled_one(self):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/molecule.yml').read_text())
+        self.assertIn('github.event_name', workflow['concurrency']['group'])  # else a push cancels the weekly run
+        self.assertEqual(workflow['concurrency']['cancel-in-progress'],
+                         "${{ github.event_name == 'pull_request' || github.event_name == 'push' }}")
+        # a cancelled run's aggregator fails, which must not open a "failed on main" issue
+        self.assertTrue(workflow['jobs']['notify-failure']['if'].startswith('!cancelled() && failure() && '))
 
     def test_repository_scripts_run_after_the_security_checks(self):
         """A step running a large repository script could rewrite $GITHUB_PATH or a downloaded tool for later steps."""

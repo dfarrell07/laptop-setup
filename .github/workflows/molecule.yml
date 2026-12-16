@@ -10,9 +10,11 @@ on:
   schedule:
     - cron: "37 5 * * 1"
 
+# A newer push to a PR or to main supersedes the run before it: the newer one tests the same tree plus more, and macOS
+# runners are too few to finish both. The event name keeps the weekly schedule and a manual run out of a push's group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 permissions:
   contents: read
@@ -47,20 +49,25 @@ jobs:
           ANSIBLE_PATHS+='|requirements\.yml|requirements-test\.(txt|lock)|molecule/|scripts/'
           ANSIBLE_PATHS+='|collections-dist/|Makefile$|\.github/scripts/'
           ANSIBLE_PATHS+='|\.github/workflows/molecule\.yml|\.github/actions/)'
-          # Paths that cannot change what the macOS scenario runs: the other scenarios, roles that neither the macOS
-          # converge nor anything it reads refers to, and the unit test suites. Anything else runs macOS too; a missed
-          # skip only costs time, a wrong one hides a failure (test-workflow-guards.py checks this list).
-          MACOS_SKIP_PATHS='^(molecule/(fedora|rocky|debian|container|container-offline|container-offline-distrobox'
-          MACOS_SKIP_PATHS+='|distrobox-role|packages-binaries|ssti-guard|vm)/|roles/(redhat)/'
-          MACOS_SKIP_PATHS+='|scripts/test-[^/]*\.(py|sh)$|scripts/run-tests\.py$)'
-          changed_paths=$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")
+          # What the macOS scenario reads: its CI setup, its own and the shared molecule files, the roles it converges,
+          # the vars, and the few files outside those that they run or load. Nothing else runs macOS on a PR; a push to
+          # main always does, so a path missing here is caught there (test-workflow-guards.py checks this list).
+          MACOS_PATHS='^(\.github/(actions|scripts)/|\.github/workflows/molecule\.yml$|molecule/(macos|shared)/'
+          MACOS_PATHS+='|common/|group_vars/|inventory/|secrets/|collections-dist/|default\.config\.yml$|ansible\.cfg$'
+          MACOS_PATHS+='|requirements\.yml$|requirements-test\.(txt|lock)$'
+          MACOS_PATHS+='|roles/(common|packages|ssh|dotfiles|git_repos|notes|containers|desktop|claude|codex)/'
+          MACOS_PATHS+='|roles/system/defaults/|roles/system/templates/chrony-nts\.conf\.j2$'
+          MACOS_PATHS+='|scripts/(smoke-test\.sh|vault-pass-ci\.sh|vault-lock\.py|vault-path\.sh|vault-shared\.sh|yubikey-lib\.sh'
+          MACOS_PATHS+='|parse-config\.py|validate-ssh-keys\.py|verify-collections\.sh|gpg-policy\.sh)$)'
+          # --no-renames: a moved file must also show under the path it left
+          changed_paths=$(git diff --name-only --no-renames "${BASE_SHA}...${HEAD_SHA}")
           ansible_paths=$(grep -E "$ANSIBLE_PATHS" <<< "$changed_paths" || true)
           if [ -n "$ansible_paths" ]; then
             echo "ansible=true" >> "$GITHUB_OUTPUT"
           else
             echo "ansible=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ -n "$ansible_paths" ] && grep -Evq "$MACOS_SKIP_PATHS" <<< "$ansible_paths"; then
+          if grep -Eq "$MACOS_PATHS" <<< "$ansible_paths"; then
             echo "macos=true" >> "$GITHUB_OUTPUT"
           else
             echo "macos=false" >> "$GITHUB_OUTPUT"
@@ -170,8 +177,9 @@ jobs:
   notify-failure:
     name: Create Issue on Failure
     needs: [all-molecule-pass]
-    # The weekly schedule and pushes to main: a merge that breaks main gets an issue, not just a red commit
-    if: failure() && (github.event_name == 'schedule' || github.event_name == 'push')
+    # The weekly schedule and pushes to main: a merge that breaks main gets an issue, not just a red commit. Not for a
+    # run a newer push cancelled: its aggregator fails, and that is nothing broken.
+    if: '!cancelled() && failure() && (github.event_name == ''schedule'' || github.event_name == ''push'')'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
