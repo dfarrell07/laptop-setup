@@ -1641,10 +1641,12 @@ EOF3
 	fi
 	# restart left the handoff: a new conversation, told to continue from it instead of from the prompt
 	local restart=''
+	unset AGENT_START_RESTART # only this launch's own, never one the tmux server carried over
 	if [ -e "$sdir/restart" ]; then
 		restart=$(head -n 1 "$sdir/restart")
 		valid_handoff "$restart" || die "refused: $sdir/restart does not name a handoff"
 		rm -f "$sdir/restart"
+		export AGENT_START_RESTART=$restart # its SessionStart hook shows it the handoff and asks for the read check
 	fi
 	if [ -n "$resume" ]; then text=''; else
 	if [ -n "$restart" ]; then
