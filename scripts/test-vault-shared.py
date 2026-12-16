@@ -89,6 +89,8 @@ class SharedVault(unittest.TestCase):
         shutil.copy(ROOT / 'scripts/yubikey-lib.sh', repo / 'scripts/yubikey-lib.sh')
         shutil.copy(ROOT / 'scripts/vault-set-signing-key.py', repo / 'scripts/vault-set-signing-key.py')
         shutil.copy(ROOT / 'scripts/vault-set-acli-token.py', repo / 'scripts/vault-set-acli-token.py')
+        shutil.copy(ROOT / 'scripts/vault-set-agent-notes.py', repo / 'scripts/vault-set-agent-notes.py')
+        shutil.copy(ROOT / 'scripts/agent-notes-init.py', repo / 'scripts/agent-notes-init.py')
         # The real wrapper pins ANSIBLE_VAULT_PASSWORD_FILE to scripts/vault-pass.sh; so does this stand-in, and it
         # swaps in a scripted editor for ansible-vault edit (the script itself clears EDITOR).
         (repo / 'scripts/verify-ansible-args.sh').write_text(
@@ -1136,6 +1138,69 @@ class SharedVault(unittest.TestCase):
         self.assertIn('nothing changed', again.stderr)  # the same token: no new commit
         self.assertEqual(run(['git', f'--git-dir={self.remote}', 'log', '-1', '--format=%s', 'main']).stdout.strip(),
                          'Vault: Atlassian token')
+
+    def test_agent_notes_entry_is_published_before_this_machine_is_touched(self):
+        a = self.init_a()
+        env = self.fallback_python_env(a)
+        fake = self.tmp / 'fake-gh'                 # the new store's repository does not exist yet; never the real gh
+        fake.mkdir()
+        (fake / 'gh').write_text('#!/bin/sh\n[ "$2" = user ] && echo \'{"login": "someone"}\' && exit 0\n'
+                                 'echo "gh: Not Found (HTTP 404)" >&2\nexit 1\n')
+        (fake / 'gh').chmod(0o755)
+        env = dict(env, PATH=f'{fake}:{env["PATH"]}')
+        seen = self.tmp / 'notes-seen'
+        # the machine half is tested in test-agent-notes-init.py: here it records what was on GitHub when it got the entry
+        (a / 'scripts/agent-notes-init.py').write_text(
+            'import importlib.util, json, pathlib, re, shutil, subprocess, sys\n'
+            'if sys.argv[1:] == ["apply"]:\n'
+            '    entry = json.load(sys.stdin)\n'
+            '    import os\n'
+            '    assert not any(entry["identity"] in v for v in os.environ.values()), "the entry reached the environment"\n'
+            f'    log = subprocess.check_output(["git", "--git-dir={self.remote}", "log", "-1", "--format=%s", "main"])\n'
+            f'    pathlib.Path("{seen}").write_text(log.decode() + entry["repo"])\n'
+            '    sys.exit(0)\n'
+            'path = pathlib.Path(__file__).with_name("real-agent-notes-init.py")\n'
+            'spec = importlib.util.spec_from_file_location("real", path)\n'
+            'module = importlib.util.module_from_spec(spec)\n'
+            'spec.loader.exec_module(module)\n'
+            'globals().update({k: v for k, v in vars(module).items() if not k.startswith("__")})\n')
+        shutil.copy(ROOT / 'scripts/agent-notes-init.py', a / 'scripts/real-agent-notes-init.py')
+        hook = self.remote / 'hooks/pre-receive'
+        hook.write_text('#!/bin/sh\nexit 1\n')
+        hook.chmod(0o755)
+        command = ['bash', str(a / 'scripts/vault-shared.sh'), 'agent-notes', 'someone/agent-notes']
+        lost = run(command, cwd=a, env=env, check=False)          # another machine got there first, or no network
+        self.assertNotEqual(lost.returncode, 0)
+        self.assertFalse(seen.exists())
+        self.assertNotIn('vault_agent_notes:', self.view('a', a))
+        hook.unlink()
+        self.assertIn('run make agent-notes-init again', lost.stderr)
+        result = run(command, cwd=a, env=dict(env, entry='exported'), check=False)    # bash locals inherit the export
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('AGE-SECRET-KEY', result.stdout + result.stderr)
+        self.assertEqual(seen.read_text(), 'Vault: agent-notes store\nsomeone/agent-notes')
+        self.assertIn('vault_agent_notes:', self.view('a', a))
+        seen.unlink()
+        again = run(command, cwd=a, env=env, check=False)
+        self.assertEqual(again.returncode, 0, again.stderr)       # already there: no new commit, the machine half still runs
+        self.assertTrue(seen.exists())
+        seen.unlink()
+        clone = self.tmp / 'secrets-a'
+        run(['git', '-C', str(clone), 'branch', '--unset-upstream'], env=env)
+        loose = run(command, cwd=a, env=env, check=False)         # nothing says what is newest
+        self.assertIn('follows no upstream branch', loose.stderr)
+        self.assertFalse(seen.exists())
+        run(['git', '-C', str(clone), 'branch', '-u', 'origin/main'], env=env)
+        run(['git', f'--git-dir={self.remote}', 'branch', '-m', 'main', 'moved'], env=env)
+        renamed = run(command, cwd=a, env=env, check=False)       # the cached origin/main is not the newest
+        self.assertNotEqual(renamed.returncode, 0)
+        self.assertFalse(seen.exists())
+        run(['git', f'--git-dir={self.remote}', 'branch', '-m', 'moved', 'main'], env=env)
+        self.remote.rename(self.remote.with_name('gone.git'))     # offline: a stale entry must not be used
+        offline = run(command, cwd=a, env=env, check=False)
+        self.assertNotEqual(offline.returncode, 0)
+        self.assertIn('needs the newest shared vault', offline.stderr)
+        self.assertFalse(seen.exists())
 
     def test_init_refuses_a_plaintext_vault_and_changes_nothing(self):
         a = self.machine('a', None)

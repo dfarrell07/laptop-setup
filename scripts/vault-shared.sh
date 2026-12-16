@@ -20,6 +20,8 @@
 #   edit | view         edit (then commit and push) or view the shared vault
 #   acli-token           set vault_acli_api_token (asked for, never echoed), then commit and push
 #   drive-token ACCOUNT CONF  set vault_drive_tokens.ACCOUNT from rclone's CONF (never echoed), then commit and push
+#   agent-notes [REPO]   make vault_agent_notes (the agent-notes store's keys) if absent, commit and push it, then set
+#                        this machine up from it (make agent-notes-init)
 #   status               what is set up here (no secrets)
 #
 # Environment: SECRETS_DIR (default ~/src/<dotfiles_github_user>/laptop-secrets), SECRETS_REMOTE (default its GitHub
@@ -156,8 +158,13 @@ sync_clone() {
   present=$(git -C "$S" ls-files 2>/dev/null | while IFS= read -r f; do [[ ! -e $S/$f ]] || printf x; done)
   [[ -z $present || -z $(git -C "$S" status --porcelain 2>/dev/null | grep -v '^??') ]] ||
     die "$S has uncommitted changes (an interrupted run?): inspect git -C $S status, then git -C $S checkout -- . to drop them"
-  git -C "$S" fetch -q 2>/dev/null || { warn "could not fetch $S (offline?): using the local clone"; verify_all HEAD; return 0; }
-  target=$(git -C "$S" rev-parse -q --verify '@{u}^{commit}' 2>/dev/null) || { verify_all HEAD; return 0; }
+  # --prune when the newest is required: a renamed or deleted branch must not leave a stale origin ref to read
+  git -C "$S" fetch -q ${FETCH_REQUIRED:+--prune} 2>/dev/null || {
+    [[ -z ${FETCH_REQUIRED:-} ]] || die "could not fetch $S: this command needs the newest shared vault (offline?)"
+    warn "could not fetch $S (offline?): using the local clone"; verify_all HEAD; return 0; }
+  target=$(git -C "$S" rev-parse -q --verify '@{u}^{commit}' 2>/dev/null) || {
+    [[ -z ${FETCH_REQUIRED:-} ]] || die "$S follows no upstream branch: this command needs the newest shared vault (git -C $S branch -u origin/main)"
+    verify_all HEAD; return 0; }
   no_rollback "$target"
   [[ -z $(git -C "$S" rev-list "$target..HEAD") ]] ||
     die "$S has local commits not on GitHub: push them (git -C $S push) or drop them (git -C $S reset --hard $(cat "$LAST_SEEN" 2>/dev/null || echo '<the last commit you trust>'))"
@@ -744,7 +751,7 @@ publish_change() {
   cp -p "$S/vault.yml" "$EDIT_KEEP" && chmod 600 "$EDIT_KEEP"
   local edited=$EDIT_KEEP
   cp -p "$S/vault.yml" "$edited.tmp" && git -C "$S" checkout -q -- vault.yml
-  TXN_UNDO=edit_undo
+  TXN_UNDO=${2:-edit_undo}
   txn_begin
   mv -f "$edited.tmp" "$S/vault.yml"
   commit_push "$1"
@@ -821,6 +828,32 @@ cmd_drive_token() {
   [[ $(sha256sum "$S/vault.yml") != "$before" ]] || { ok "no change"; return 0; }
   publish_change "Vault: Drive token for $1"
 }
+# make agent-notes-init: the store entry every machine shares (made by the first one) out of the shared vault, then the
+# machine's own files (scripts/agent-notes-init.py). A new entry is published before anything else happens (GitHub, local
+# files), so a machine that loses a race to create it has changed nothing and simply runs again. The newest vault is
+# required: a stale entry could register a replaced store's deploy key again. The entry holds keys: it passes from the
+# reader to the writer in a variable and a pipe (printf is a builtin), never a file or an argument, and +x keeps an
+# inherited export attribute off the variable.
+cmd_agent_notes() {
+  local FETCH_REQUIRED=1
+  cmd_pull
+  check_approved
+  local before py repo=${1:-}
+  local +x entry=''
+  [[ -n $repo ]] || repo=${user:+$user/agent-notes}
+  before=$(sha256sum "$S/vault.yml")
+  py=$(ansible_python) || return 1
+  if ! entry=$("$py" -I scripts/vault-set-agent-notes.py "$S/vault.yml" "$repo"); then
+    git -C "$S" checkout -q -- vault.yml 2>/dev/null || true
+    exit 1
+  fi
+  [[ $(sha256sum "$S/vault.yml") == "$before" ]] || publish_change "Vault: agent-notes store" agent_notes_undo
+  printf '%s' "$entry" | python3 -I scripts/agent-notes-init.py apply
+}
+agent_notes_undo() {  # nothing typed by hand is lost: a new run makes the entry again, or takes another machine's
+  rm -f "$EDIT_KEEP"
+  warn "the new agent-notes entry was not published: run make agent-notes-init again (not make vault-edit)"
+}
 edit_undo() {
   warn "your edit is kept, encrypted, in $EDIT_KEEP: view it with .venv/bin/ansible-vault view --vault-password-file scripts/vault-pass.sh $EDIT_KEEP and redo it with make vault-edit"
 }
@@ -865,6 +898,7 @@ case ${1:-} in
   signing-key) shift; cmd_signing_key "${1:?usage: vault-shared.sh signing-key KEY}" ;;
   ssh-auth-keys) shift; cmd_ssh_auth_keys "${1:?usage: vault-shared.sh ssh-auth-keys SSH_DIR}" ;;
   acli-token) cmd_acli_token ;;
+  agent-notes) shift; cmd_agent_notes "${1:-}" ;;
   drive-token) shift; cmd_drive_token "${1:?usage: vault-shared.sh drive-token ACCOUNT CONF}" "${2:?usage: vault-shared.sh drive-token ACCOUNT CONF}" ;;
   view) cmd_view ;;
   status) cmd_status ;;

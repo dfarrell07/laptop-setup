@@ -113,7 +113,8 @@ the notes stay safe in the spool and the checkout until a person resolves it.
 A spooled note leaves the spool only after the commit holding it exists, so a failed or killed sync repeats safely. Git runs
 with the user's and the system's configuration ignored (no hooks, no signing, no prompts, no terminal, fixed identity, fsck on
 transfer, its whole process group killed after 90 s). The remote must be an SSH URL (an HTTPS one has no credentials here and
-shows as `remote: auth`). ssh always runs in `BatchMode`; if `~/.config/agent-notes/deploy_key` exists it is the only key used.
+shows as `remote: auth`). ssh always runs in `BatchMode`; if `~/.config/agent-notes/deploy_key` exists it is the only key used, and the
+user's ssh config is not read.
 
 Exit codes: 0 in step, 5 the remote was not reached (the notes are safe in the checkout and go out on a later sync), 4 no
 checkout (`make agent-notes-init`), 2 refused or broken (the reason is on stderr and in `~/.local/state/agent-notes/sync.log`).

@@ -426,6 +426,8 @@ def append(area, item_id, event, ref, raw):
     p['spool'].mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(p['state'] / 'lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if need_setup(p)[0] != store:       # make agent-notes-init replaced the store while this waited
+            raise Broken('the store was replaced while this ran: run the append again')
         counter = last_counter(p, mid, area, store) + 1
         if counter > MAX_COUNTER:
             raise Broken(f'the counter for area {area} is used up')
@@ -639,7 +641,8 @@ def git_env(p, mid):
            'GIT_AUTHOR_EMAIL': f'{mid}@agent-notes.invalid', 'GIT_COMMITTER_EMAIL': f'{mid}@agent-notes.invalid'}
     key = p['config'] / 'deploy_key'
     if plain_file(key):
-        env['GIT_SSH_COMMAND'] = (f'ssh -i {shlex.quote(str(key))} -o IdentitiesOnly=yes -o BatchMode=yes '
+        # -F /dev/null: the user's ssh config would add their own keys (a touch prompt) or reuse their connection
+        env['GIT_SSH_COMMAND'] = (f'ssh -F /dev/null -i {shlex.quote(str(key))} -o IdentitiesOnly=yes -o BatchMode=yes '
                                   '-o StrictHostKeyChecking=yes -o ConnectTimeout=20')
     else:
         env['GIT_SSH_COMMAND'] = 'ssh -o BatchMode=yes -o ConnectTimeout=20'
