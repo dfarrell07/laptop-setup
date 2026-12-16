@@ -441,6 +441,59 @@ def check_agy(args, run):
     return 'unknown', None, 'login status unrecognized'
 
 
+def claude_expiry(output, warn_days):
+    """A claude.ai sign-in ends on its own date (loginExpiresAt), however much it is used; `claude auth status` exits 0
+    until then. Only that date is kept from the answer, which also names the account."""
+    try:
+        return expiry_state(timestamp(json.loads(output)['loginExpiresAt']), warn_days)
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        return 'ok', None, ''
+
+
+def check_chrome_profile(args):
+    """Whether the Chrome profile agents use holds a signed-in Google account, of a work domain on a work machine when
+    the settings file (written by the claude role for chrome-agents) names any. Reads that file, Local State and the
+    profile's Preferences; addresses stay in memory. The claude.ai sign-in of the Claude in Chrome extension is not
+    readable."""
+    data_dir, settings_file = Path(args['data_dir']), Path(args['settings'])
+    applications = [Path('/Applications'), Path.home() / 'Applications']  # macOS, for all users or this one
+    installed = shutil.which('google-chrome') or any((folder / 'Google Chrome.app').is_dir() for folder in applications)
+    if not settings_file.is_file() or not (data_dir.is_dir() or installed):
+        return 'n/a', None, 'not set up'
+    settings = json.loads(settings_file.read_text(encoding='utf-8'))
+    try:
+        cache = json.loads((data_dir / 'Local State').read_text(encoding='utf-8'))['profile']['info_cache']
+    except FileNotFoundError:  # Chrome has not run yet
+        return 'missing', None, 'no such Chrome profile'
+    matches = [key for key, info in cache.items() if info.get('name') == settings['profile_name']]
+    if not matches and 'Agents' in cache:  # the directory chrome-agents creates
+        matches = ['Agents']
+    if not matches:
+        return 'missing', None, 'no such Chrome profile'
+    if len(matches) > 1 or matches[0] in ('.', '..') or '/' in matches[0]:
+        return 'unknown', None, 'Chrome profile name is ambiguous'
+    emails = [cache[matches[0]].get('user_name')]
+    try:
+        preferences = json.loads((data_dir / matches[0] / 'Preferences').read_text(encoding='utf-8'))
+        emails += [account.get('email') for account in preferences.get('account_info', [])]
+        readable = True
+    except (OSError, ValueError, TypeError, AttributeError):
+        readable = False
+    found = {email.strip().lower().rpartition('@')[2] for email in emails if isinstance(email, str) and '@' in email}
+    work = [domain.lower() for domain in settings['work_domains']]
+    personal = settings['context'] == 'personal'
+    # A work machine's profile holds a work account (any account while no domains are listed), a personal one does not
+    fits = [domain for domain in found
+            if not work or (domain in work or domain.endswith(tuple('.' + w for w in work))) != personal]
+    if fits:
+        return 'ok', None, ''
+    if not readable:
+        return 'unknown', None, 'Chrome preferences unreadable'
+    if not found:
+        return 'missing', None, 'not signed in'
+    return 'missing', None, 'no personal account signed in' if personal else 'no work account signed in'
+
+
 def check(entry):
     args = entry.get('args', {})
     kind = entry['kind']
@@ -453,8 +506,21 @@ def check(entry):
         config_dir = args.get('config_dir', str(Path.home() / '.gemini') if kind == 'agy' else None)
         if config_dir is not None and not Path(config_dir).is_dir():
             return 'n/a', None, 'not set up'
+        if kind == 'keyring':
+            # keyring-ctl is what unlocks it; the dotfiles role installs it only where it can work
+            if args.get('control') and not Path(args['control']).is_file():
+                return 'n/a', None, 'not set up'
+            try:
+                require_unlocked_github_keyring(run)
+            except ProbeUnknown as error:
+                if str(error) != 'keyring locked':
+                    raise
+                return 'missing', None, 'keyring locked'
+            return 'ok', None, ''
         if kind in ('gh', 'github-ssh', 'acli'):
             require_unlocked_github_keyring(run)
+        if kind == 'chrome-profile':
+            return check_chrome_profile(args)
         if kind == 'oc':
             return check_oc(args, warn_days, run)
         if kind == 'github-ssh':
@@ -509,7 +575,7 @@ def check(entry):
                 env.pop(variable, None)
             else:
                 env[variable] = args['config_dir']
-            argv = ['claude', 'auth', 'status'] if kind == 'claude' else ['codex', 'login', 'status']
+            argv = ['claude', 'auth', 'status', '--json'] if kind == 'claude' else ['codex', 'login', 'status']
         elif kind == 'gcloud-adc':
             env.pop('GOOGLE_APPLICATION_CREDENTIALS', None)
             argv = ['gcloud', 'auth', 'application-default', 'print-access-token']
@@ -522,6 +588,8 @@ def check(entry):
         rc, output, error = run(argv, env=env, discard_stdout=kind == 'gcloud-adc')
         if rc and kind == 'gcloud-adc':
             return auth_failure(kind, output + '\n' + error)
+        if not rc and kind == 'claude':
+            return claude_expiry(output, warn_days)
         return ('ok' if rc == 0 else 'unknown' if rc == 75 else 'missing'), None, ''
     except ProbeUnknown as error:
         return 'unknown', None, str(error)
