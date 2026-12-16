@@ -58,7 +58,7 @@ jobs:
           MACOS_PATHS+='|roles/(common|packages|ssh|dotfiles|git_repos|notes|containers|desktop|claude|codex)/'
           MACOS_PATHS+='|roles/system/defaults/|roles/system/templates/chrony-nts\.conf\.j2$'
           MACOS_PATHS+='|scripts/(smoke-test\.sh|vault-pass-ci\.sh|vault-lock\.py|vault-path\.sh|vault-shared\.sh|yubikey-lib\.sh'
-          MACOS_PATHS+='|parse-config\.py|validate-ssh-keys\.py|verify-collections\.sh|gpg-policy\.sh)$)'
+          MACOS_PATHS+='|parse-config\.py|validate-ssh-keys\.py|verify-collections\.sh|gpg-policy\.sh|machine-lock\.py)$)'
           # --no-renames: a moved file must also show under the path it left
           changed_paths=$(git diff --name-only --no-renames "${BASE_SHA}...${HEAD_SHA}")
           ansible_paths=$(grep -E "$ANSIBLE_PATHS" <<< "$changed_paths" || true)
