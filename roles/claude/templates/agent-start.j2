@@ -1453,8 +1453,10 @@ EOF4
 		log "stuck $SESSION: its screen shows '$why'"
 		die "$SESSION: $pair is logged out or out of quota (its screen shows '$why'): use another pair [$(stuck_kind "$why")]" 3
 	fi
+	# it started and passed the screen check: status shows it (not in meta, which is sealed). A screen that could not be
+	# read checked nothing
+	[ ! -s "$screen" ] || : > "$sdir/checked"
 	rm -f -- "$screen"
-	: > "$sdir/checked" # it started and passed the screen check: status shows it (not in meta, which is sealed)
 	echo "session: $SESSION"
 	echo "dir: $start"
 	echo "result: $result"
