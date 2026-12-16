@@ -18,15 +18,17 @@
 # until main or config.yml changes, and retried after a day (a timed-out apply is not recorded, so the next run
 # retries it); a chunk still due after a verified apply is reported as failed. A verify whose only non-passing
 # checks say "(needs sudo)" for a chunk with root tasks pending is root-pending, the owner's step, not a failure.
-# A verify that ran every check with WARN as the only non-passing result is warned, not a failure: the status names the
-# checks in "verify warnings:", also on later runs while make state has the chunk due for nothing but those warnings.
+# A verify that ran every check with WARN as the only non-passing result is not a failure. If every WARN ends in
+# " (owner step)" (the smoke check's mark for a warning only the owner can clear) the chunk is warned: applied, the
+# checks named in "verify warnings:", also on later runs while make state has it due for nothing but those. Any other
+# WARN, whatever it says, leaves the chunk not applied: "verify warned:", run status warned, retried after a day.
 # Unlike laptop-agent-config-sync this runs code fetched from main (docs/auto-updates.md weighs that).
 #
 # Files, in ~/.config/laptop-setup/auto-apply (Claude sessions cannot write there):
 #   auto-apply.conf  checkout=<main worktree>, origin=<expected origin URL>, chunks=<allowlist> (from the dotfiles role)
-#   status           one line: ok|failed|skipped|error <UTC time> <HEAD> <detail> (the last finished run; a run that
+#   status           one line: ok|warned|failed|skipped|error <UTC time> <HEAD> <detail> (the last finished run; a run that
 #                    finds the lock held changes nothing)
-#   attempted        "<chunk> <HEAD> <config.yml blob> <ok|warned|root-pending|failed|verify-failed> <epoch>" per chunk last tried
+#   attempted        "<chunk> <HEAD> <config.yml blob> <ok|warned|root-pending|verify-warned|failed|verify-failed> <epoch>" per chunk last tried
 #   last-ok          touched by each ok run (the auto-apply smoke check warns when it is two days old)
 #   lock             a directory holding the owner's token ("<pid> <time>"); held only while that pid runs this script,
 #                    else the next run takes it over
@@ -62,7 +64,7 @@ write_status() { # state detail
 finish() { # state detail: log, record and exit (0 for ok and skipped)
   log "$1: $2"
   write_status "$1" "$2"
-  case "$1" in ok|skipped) exit 0 ;; *) exit 1 ;; esac
+  case "$1" in ok|warned|skipped) exit 0 ;; *) exit 1 ;; esac
 }
 # Runs a command with a time limit: GNU timeout (Linux, Homebrew coreutils) or, the macOS fallback, perl. Either
 # leads a process group of its own holding the command, ends all of it at the deadline (exit 124), and outlives a
@@ -325,20 +327,17 @@ fi
 # "<chunk> <state> <number of smoke checks make verify runs for it> <root: 1 when only the owner's root apply is left (root tasks pending for a reason
 # other than a changed shared file, or never applied here with sudo wanted), else 0> <the warning checks, comma-joined,
 # when nothing else makes the chunk due (make state lists changes and failed checks first), else ->" for every chunk
-# A warning worded like this says its check did not run (ROOT_WARN in scripts/machine-state.py among them): such a
-# warning is a failure, not a warning-only result
-not_run='requires root|needs root|re-run as root|re-run with sudo|run with sudo|could not|cannot|can.t|unable to|timed out|not be checked|not checked|did not run|unconfirmed|unknown|unreadable|unavailable|unreachable|not available|query failed|skipp'
 rows=$(.venv/bin/python3 -I -c '
-import json, re, sys
+import json, sys
 for row in json.load(open(sys.argv[1], encoding="utf-8"))["chunks"]:
     owner = (row.get("root_pending") and row.get("root_why") in ("never", "owned", "config")) or row.get("root_unapplied")
     warned = ",".join(n for n, c in row.get("checks", {}).items() if c.get("status") == "WARN")
     unchecked = any(c.get("status") in ("UNKNOWN", "ROOT-UNKNOWN")
-                    or c.get("status") == "WARN" and re.search(sys.argv[2], str(c.get("detail", "")), re.I)
+                    or c.get("status") == "WARN" and not str(c.get("detail", "")).endswith(" (owner step)")
                     for c in row.get("checks", {}).values())
     only = warned if str(row.get("evidence", "")).startswith("warning checks: ") and not unchecked else ""
     print(row["name"], row["state"], row.get("verify_checks", 0), int(bool(owner)), only or "-")
-' "$state_json" "$not_run") || finish error "cannot read make state JSON"
+' "$state_json") || finish error "cannot read make state JSON"
 
 # The last try of a chunk at this commit and config.yml: "<result> <epoch>", or nothing
 last_try() { [ -f "$attempted" ] && awk -v c="$1" -v h="$head" -v b="$config_blob" '$1 == c && $2 == h && $3 == b { print $4, $5; exit }' "$attempted"; }
@@ -363,7 +362,7 @@ root_only_failures() {
 
 # make verify output: prints the WARN check names, comma-joined, and succeeds when it ran to its summary line, listed
 # one line per check of the chunk ($2; N/A lines are not in the summary's total), no FAIL or SKIP counted there, and
-# nothing but PASS, N/A and WARN (a WARN saying its check did not run aside)
+# nothing but PASS, N/A and WARN
 warn_names() { sed -nE 's/^WARN +([^ ]+).*/\1/p' "$1" | paste -sd, -; }
 warnings_only() {
   local total seen na names
@@ -372,12 +371,11 @@ warnings_only() {
   na=$(grep -cE '^N/A ' "$1" 2>/dev/null)
   [ -n "$total" ] && [ "${seen:-0}" = "$2" ] && [ $((total + ${na:-0})) = "$2" ] || return 1
   ! grep -qE '^(FAIL|SKIP) |^--- .* [1-9][0-9]* (FAIL|SKIP)' "$1" || return 1
-  ! grep -qiE "^WARN .*($not_run)" "$1" || return 1
   names=$(warn_names "$1")
   [ -n "$names" ] && printf '%s' "$names"
 }
 
-applied='' failed='' verify_failed='' warnings='' root_waiting='' failed_before='' retried='' stopped='' due=0
+applied='' failed='' verify_failed='' warnings='' root_waiting='' failed_before='' retried='' stopped='' due=0 unapplied='' unapplied_before=''
 for chunk in $chunks; do
   row=$(printf '%s\n' "$rows" | grep -E "^$chunk " | head -n 1)
   # shellcheck disable=SC2086  # split "<chunk> <state> <checks>" into fields
@@ -406,6 +404,17 @@ for chunk in $chunks; do
       log "$chunk is $state: only the owner's root apply is left; not trying it again until main or config.yml changes"
       root_waiting="$root_waiting $chunk"
       continue ;;
+    verify-warned)
+      if [ "$state_warnings" != - ]; then
+        log "$chunk is $state for the owner's steps only ($state_warnings); not applying it again"
+        warnings="$warnings $chunk($state_warnings)"
+        continue
+      fi
+      if [ $(( $(date +%s) - ${last_at:-0} )) -lt "$retry_after" ]; then
+        log "$chunk: make verify warned at its last try at this commit and config.yml; see $out_dir/$chunk.log"
+        unapplied_before="$unapplied_before $chunk"
+        continue
+      fi ;;
     failed|verify-failed)
       if [ $(( $(date +%s) - ${last_at:-0} )) -lt "$retry_after" ]; then
         log "$chunk: its last try at this commit and config.yml failed ($last); see $out_dir/$chunk.log"
@@ -454,9 +463,16 @@ for chunk in $chunks; do
     log "$chunk: applied; the checks left need the owner's root apply (make apply CHUNK=$chunk)"
     root_waiting="$root_waiting $chunk"
   elif { [ "$rc" -eq 1 ] || [ "$rc" -eq 2 ]; } && warned=$(warnings_only "$verify_out" "$checks"); then
-    record "$chunk" warned
-    log "$chunk: applied; make verify CHUNK=$chunk only warns ($warned)"
-    warnings="$warnings $chunk($warned)"
+    if grep -E '^WARN ' "$verify_out" | grep -qvE ' \(owner step\)$'; then
+      record "$chunk" verify-warned
+      log "$chunk: not counted as applied: make verify CHUNK=$chunk warns ($warned)"
+      unapplied="$unapplied $chunk($warned)"
+      applied=${applied% "$chunk"}
+    else
+      record "$chunk" warned
+      log "$chunk: applied; make verify CHUNK=$chunk only warns of the owner's steps ($warned)"
+      warnings="$warnings $chunk($warned)"
+    fi
   elif timed_out "$rc"; then
     log "$chunk: applied, but make verify CHUNK=$chunk timed out after ${step_timeout}s"
     record "$chunk" verify-failed
@@ -471,14 +487,18 @@ done
 detail="applied:${applied:- none}"
 [ -z "$failed" ] || detail="$detail; apply failed:$failed"
 [ -z "$verify_failed" ] || detail="$detail; verify failed:$verify_failed"
+[ -z "$unapplied" ] || detail="$detail; verify warned:$unapplied"
 [ -z "$warnings" ] || detail="$detail; verify warnings:$warnings"
 [ -z "$root_waiting" ] || detail="$detail; waiting for the owner's root apply:$root_waiting"
 [ -z "$failed_before" ] || detail="$detail; failed earlier at this commit:$failed_before"
+[ -z "$unapplied_before" ] || detail="$detail; verify warned earlier at this commit:$unapplied_before"
 [ -z "$retried" ] || detail="$detail; still due after a verified apply at this commit:$retried"
 [ "$due" -gt 0 ] || detail="nothing due on the allowlist ($chunks)"
 [ -z "$stopped" ] || detail="$detail; stopped $stopped"
 if [ -n "$failed$verify_failed$failed_before$retried" ]; then finish failed "$detail"; fi
 if [ -n "$stopped" ]; then finish skipped "$detail"; fi
+# Not ok: last-ok ages, so the auto-apply smoke check reports warnings that stay
+if [ -n "$unapplied$unapplied_before" ]; then finish warned "$detail"; fi
 # The smoke check warns when this is old: a job that only ever skips (feature branch, local changes) does nothing
 touch "$base/last-ok" 2>/dev/null || true
 finish ok "$detail"

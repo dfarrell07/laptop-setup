@@ -80,10 +80,11 @@ The dnf update set is `system_dnf_automatic_upgrade_type` (`default`: all update
   outright (SIGKILL, no TERM first) can leave its apply running in its own process group for up to an hour; end it with
   `pkill -f 'make.*apply CHUNK='` before a console run. Root and
   secret tasks stay pending (`make state` says so) for the owner's console run. Last finished run:
-  `~/.config/laptop-setup/auto-apply/status` (`ok`, `failed`, `skipped` or `error`, with the time and HEAD; a run that
+  `~/.config/laptop-setup/auto-apply/status` (`ok`, `warned`, `failed`, `skipped` or `error`, with the time and HEAD; a run that
   finds another one holding the lock leaves it alone; a verify whose only non-passing checks are `WARN` leaves it
-  `ok` and names them after `verify warnings:`, while a `FAIL`, a `SKIP` or a `WARN` saying its check did not run is
-  `failed`) and `make smoke-test-user` (`auto-apply`, which also warns
+  `ok` and names them after `verify warnings:` when each ends in `(owner step)`, the smoke check's mark for a warning
+  only the owner can clear; any other `WARN` leaves the chunk not applied, with `verify warned:` and the run status
+  `warned`; a `FAIL` or a `SKIP` is `failed`) and `make smoke-test-user` (`auto-apply`, which also warns
   when no run ended `ok` in two days, as when every run skips; not in `make verify CHUNK=dotfiles`, since a dotfiles
   apply cannot clear the job's failures); each chunk's
   last apply and verify output: `~/.local/state/laptop-setup/auto-apply/<chunk>.log`. Every 4 hours, because a full

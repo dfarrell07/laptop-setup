@@ -2194,7 +2194,7 @@ unset _ctf
 # § "Agent temp space"). Disk is not cleared at boot: warn before it or the RAM-backed /tmp fills up.
 # Skipped when --only leaves it out: the du walks every agent worktree and took 12 minutes under load.
 if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY && [[ -z "${ONLY:-}" || "${ONLY:-}" == *",agent-tmp,"* ]]; then
-  _at="$HOME/tmp/t" _at_msg=() _at_kb=0
+  _at="$HOME/tmp/t" _at_msg=() _at_kb=0 _at_owner=0
   if [[ "$EUID" -eq 0 ]]; then
     record "agent-tmp" "SKIP" "the user's timers and LaunchAgents are not root's; re-run: make smoke-test-user"
   else
@@ -2203,9 +2203,9 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY && [[ -z "${ONLY:-}" || "${ONLY:-}" =
       [[ "$_at_kb" =~ ^[0-9]+$ ]] || _at_kb=0
       _at_free_kb=$(df -Pk "$_at" 2>/dev/null | awk 'NR == 2 {print $4}') || true
       if (( _at_kb > 20 * 1024 * 1024 )); then
-        _at_msg+=("$_at holds $((_at_kb / 1048576)) GB (over 20 GB)")
+        _at_msg+=("$_at holds $((_at_kb / 1048576)) GB (over 20 GB)"); _at_owner=1
       elif [[ "$_at_free_kb" =~ ^[0-9]+$ ]] && (( _at_kb * 10 > _at_free_kb )); then
-        _at_msg+=("$_at holds $((_at_kb / 1048576)) GB, over 10% of the $((_at_free_kb / 1048576)) GB free on its file system")
+        _at_msg+=("$_at holds $((_at_kb / 1048576)) GB, over 10% of the $((_at_free_kb / 1048576)) GB free on its file system"); _at_owner=1
       fi
     else
       _at_msg+=("$_at is missing (make apply CHUNK=agents)")
@@ -2224,9 +2224,13 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY && [[ -z "${ONLY:-}" || "${ONLY:-}" =
       _at_msg+=("LaunchAgent com.laptop-setup.agent-tmp-clean not loaded (make apply CHUNK=agents NOKEY=1 NOSUDO=1)")
     fi
     if (( ${#_at_msg[@]} == 0 )); then record "agent-tmp" "PASS" "$_at: $((_at_kb / 1024)) MB"
-    else record "agent-tmp" "WARN" "$(printf '%s; ' "${_at_msg[@]}" | sed 's/; $//')"; fi
+    else
+      # " (owner step)": the only thing wrong is the owner's to sort out (laptop-auto-apply.sh counts it as applied)
+      _at_step=''
+      (( _at_owner && ${#_at_msg[@]} == 1 )) && _at_step=' (owner step)'
+      record "agent-tmp" "WARN" "$(printf '%s; ' "${_at_msg[@]}" | sed 's/; $//')$_at_step"; fi
   fi
-  unset _at _at_msg _at_kb _at_free_kb _at_use
+  unset _at _at_msg _at_kb _at_free_kb _at_use _at_owner _at_step
 fi
 
 # Delegate budget log (agents chunk: roles/claude/tasks/delegate_budget.yml; docs/agent-config.md § "Delegate budget log"):
@@ -2376,6 +2380,7 @@ unset _csi_dirs _claude_extra_dirs _rc_bad _f _rc_homes _cd _claude_home _claude
 # key; it is checked again every hour) is reported, not warned about, while the mark is fresh (2 h).
 _getty_bad=()
 _getty_off=()
+_getty_other=0  # problems that are not a sign-in to Remote Control
 _getty_tmux=(env)
 $IS_LINUX && _getty_tmux=(env "TMUX_TMPDIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/tmux")
 _getty_logs=${XDG_STATE_HOME:-$HOME/.local/state}/agent-getty
@@ -2385,12 +2390,13 @@ while IFS= read -r _gp; do
   case $_gp in claude/personal | claude/personal2 | codex/work | codex/personal) ;; *) continue ;; esac
   _gp=${_gp/\//-}
   _getty_n=$((_getty_n + 1))
-  if ! command -v tmux &>/dev/null; then _getty_bad+=("$_gp: tmux not installed"); continue; fi
+  if ! command -v tmux &>/dev/null; then _getty_bad+=("$_gp: tmux not installed"); _getty_other=1; continue; fi
   if ! "${_getty_tmux[@]}" tmux -L "agent-getty-$_gp" -f /dev/null has-session -t "=getty-$_gp" 2>/dev/null; then
     if [[ -n $(find "$_getty_logs/agent-getty-$_gp.unavailable" -mmin -121 2>/dev/null) ]]; then
       _getty_off+=("$_gp unavailable: $(head -n 1 "$_getty_logs/agent-getty-$_gp.unavailable" 2>/dev/null || true)")
     else
       _getty_bad+=("$_gp not running (its service restarts it every 30 s; see agent-getty-$_gp.log)")
+      _getty_other=1
     fi
   elif [[ $_gp == claude-* ]]; then
     # the last of the status block's lines wins; after a network blip the daemon shows "Reconnected after 2s" instead,
@@ -2407,7 +2413,10 @@ while IFS= read -r _gp; do
   fi
 done <<< "$_getty_pairs"
 if (( ${#_getty_bad[@]} )); then
-  _getty_bad+=(${_getty_off[@]+"${_getty_off[@]}"}); record "agent-getty" "WARN" "$(IFS=';'; echo "${_getty_bad[*]}")"
+  _getty_bad+=(${_getty_off[@]+"${_getty_off[@]}"})
+  _getty_step=''
+  (( _getty_other )) || _getty_step=' (owner step)'
+  record "agent-getty" "WARN" "$(IFS=';'; echo "${_getty_bad[*]}")$_getty_step"
 elif (( ${#_getty_off[@]} )); then record "agent-getty" "PASS" "$(IFS=';'; echo "${_getty_off[*]}")"
 elif (( _getty_n )); then record "agent-getty" "PASS"
 else record "agent-getty" "PASS" "no pairs in agent_getty_pairs"; fi
@@ -2724,6 +2733,9 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
         fi
         case $_bc_out in
           PASS\|*) record "agents-chrome-profile" "PASS" "${_bc_out#PASS|}" ;;
+          # installing the extension by hand is the owner's step, when nothing else is wrong with the profile
+          WARN\|*"— Claude in Chrome is not installed in it: install it by hand there (docs/chrome.md)")
+            record "agents-chrome-profile" "WARN" "${_bc_out#WARN|} (owner step)" ;;
           WARN\|*) record "agents-chrome-profile" "WARN" "${_bc_out#WARN|}" ;;
           *) record "agents-chrome-profile" "WARN" "the profile check did not run (browser-guard.py agents-profile)" ;;
         esac
