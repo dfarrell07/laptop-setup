@@ -3,13 +3,17 @@
 
 Several agent sessions run `make gate` in their own worktrees; one at a time with all cores finishes sooner than
 several thrashing. The lock is an exclusive flock on ~/.cache/laptop-setup/locks/NAME.lock (XDG_CACHE_HOME honoured),
-held by the process that then execs CMD, so it is released when the command and anything it leaves running exit, and a
-killed holder frees it. The holder's pid, directory and start time are written into the file for the waiters' message.
+held by this process while CMD runs as its child (the lock fd is not inherited, so a daemon the command leaves running
+never holds it), and a killed holder frees it. Where the file system has no flock (some NFS mounts) the command runs
+unlocked with a warning. The holder's pid, directory and start time are written into the file for the waiters' message.
 """
 import errno
 import fcntl
 import os
 import re
+import signal
+import stat
+import subprocess
 import sys
 import time
 
@@ -51,28 +55,46 @@ def holder_line(name, fd):
         return '%s: waiting for another %s on this machine' % (name, name)
 
 
+def run(cmd):
+    child = subprocess.Popen(cmd)  # close_fds: the lock stays with this process only
+    for sig in (signal.SIGTERM, signal.SIGHUP):  # a kill of the holder stops the command too
+        signal.signal(sig, lambda number, _frame: child.send_signal(number))
+    while True:
+        try:
+            code = child.wait()
+            break
+        except KeyboardInterrupt:  # the child got the same Ctrl-C; wait for it to finish
+            continue
+    return 128 - code if code < 0 else code
+
+
 def main(argv):
     if len(argv) < 4 or argv[2] != '--' or not re.fullmatch(r'[A-Za-z0-9_-]+', argv[1]):
         fail('usage: machine-lock.py NAME -- CMD...')
     name, cmd = argv[1], argv[3:]
     fd, path = open_lock(name)
-    if not os.fstat(fd).st_mode & 0o100000:
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
         fail('%s is not a regular file' % path)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as err:
+        if err.errno in (errno.ENOLCK, errno.EOPNOTSUPP):
+            print('machine-lock: no file locks on %s, running unlocked' % path, file=sys.stderr, flush=True)
+            return run(cmd)
         if err.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
             raise
         print(holder_line(name, fd), file=sys.stderr, flush=True)
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except KeyboardInterrupt:
+            return 130
     os.ftruncate(fd, 0)
     os.pwrite(fd, ('%d\t%s\t%d\n' % (os.getpid(), os.getcwd(), time.time())).encode(), 0)
-    os.set_inheritable(fd, True)
-    os.execvp(cmd[0], cmd)
+    return run(cmd)
 
 
 if __name__ == '__main__':
     try:
-        main(sys.argv)
-    except FileNotFoundError as err:
+        sys.exit(main(sys.argv))
+    except (FileNotFoundError, IsADirectoryError) as err:
         fail(str(err))
