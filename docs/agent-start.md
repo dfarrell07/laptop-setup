@@ -6,13 +6,16 @@ get back a result file. It is not an LLM and runs nothing while idle. [agent-get
 owner starts from the phone; `delegate` covers short side runs that return a file.
 
 ```text
-agent-start run --pair claude/personal --group work|personal|auto --dir ~/src/x --name fix-ci --prompt-file /path/task.md [--title "CI Fixes"]
-                [--mode M] [--model M] [--here | --no-worktree] [--report-to ADDR] [--chrome] [--via swarm] [--add-dir D]... [--settings FILE]
+agent-start run --pair claude/personal --group work|personal|auto --dir ~/src/x --name fix-ci --prompt-file /path/task.md [--title "CI
+Fixes"]
+                [--mode M] [--model M] [--here | --no-worktree] [--report-to ADDR] [--chrome] [--via swarm] [--add-dir D]... [--settings
+                FILE]
 agent-start check ARGS            # the same arguments as run: validates, prints one line, creates nothing
 agent-start resume S --session-id UUID [--pid P]   # continue a claude session this script started
 agent-start restart S --handoff FILE [--pid P]     # a fresh conversation for it, from its handoff
 #   [--transcript T --size N]                      # refuse if the transcript is no longer N bytes (needs --pid)
-agent-start list | stalled | status S | attach S | stop [--if-detached] [--if-dead] [--if-swarm PAIR DIR] S | reap [--older-than 12h | --ended-only] [--dry-run]
+agent-start list | stalled | status S | attach S | stop [--if-detached] [--if-dead] [--if-swarm PAIR DIR] S | reap [--older-than 12h | --ended-only]
+[--dry-run]
 ```
 
 `run` also takes `--mode M` (default `auto`), `--model M` (claude pairs), `--here` or `--no-worktree` (where it works),
@@ -59,7 +62,8 @@ agent-start list | stalled | status S | attach S | stop [--if-detached] [--if-de
   `AGENT_DATA_GROUP` (`--group`, unless delegate only guessed, for auto or personal), `AGENT_START_DEPTH=1`, `AGENT_START_SESSION`,
   `AGENT_RESULT_FILE` and, for Claude, `AGENT_REPORT_TO`. Nothing else from the caller or the tmux server: no other account's variables, no
   `DELEGATE_DEPTH` (a started session is a root, so it may delegate) and no caller session or messaging variables.
-  `claude/personal` and `claude/personal2` sessions run with `ENABLE_CLAUDEAI_MCP_SERVERS=false`, as the manager does: the account's claude.ai
+  `claude/personal` and `claude/personal2` sessions run with `ENABLE_CLAUDEAI_MCP_SERVERS=false`, as the manager does: the account's
+  claude.ai
   connectors (mail, calendar, travel and the like) put about 130 deferred tool names and their instructions, about
   4k tokens, into every turn of an interactive session (measured with `/context`, December 2026; a `claude -p` run does not load them).
 - **Mode:** an explicit flag, default `auto`: Claude `--permission-mode auto`; Codex `--approve-for-me` (its reviewer
@@ -242,13 +246,15 @@ With `--add-dir` on a claude pair the line also has `add_trust=` after `trust=`.
   refusal for an untrusted folder with files that matter when nobody is at a terminal. For a new worktree that refusal
   shows only in the worktree itself.
 - If the caller's `TMPDIR` cannot be written, `check` still asks delegate (it only loses delegate's reason on a refusal).
-- `unchecked=` names what `check` cannot predict, because it depends on the moment or on the new worktree: the run lock, a name or title in use, and the refusals only
+- `unchecked=` names what `check` cannot predict, because it depends on the moment or on the new worktree: the run lock, a name or title
+  in use, and the refusals only
   a new worktree shows (a guessed group read again there, folder trust with nobody at a terminal).
   A later `run` can still fail on any of them.
 
 ## Sessions the swarm owns
 
-`run --via swarm` marks a session as one the swarm reconciler started. Only `swarm` is accepted, and `fleet` as its old name (any other value,
+`run --via swarm` marks a session as one the swarm reconciler started. Only `swarm` is accepted, and `fleet` as its old name (any other
+value,
 including `manager`, is refused with exit 2), and not together with `--mode bypass`. The mark is written into the
 session's `meta` before the digest is made, so editing it later fails the digest and `_exec` refuses the state; the
 launch (`_launch`) also refuses any `via` other than empty, `manager` and `swarm`. `--via ''` is accepted and means no
@@ -257,7 +263,8 @@ via. It changes four things only:
 - `reap` skips the session (all modes). Only `stop` (which works on it as on any session) or the reconciler ends it:
   not the 12 h idle rule, not `--ended-only` or the daily timer, so a swarm session whose tmux has died keeps its state
   directory and kept worktree until one of them runs. Where this
-  shows: `reap --dry-run` prints `skip S (via=swarm)` and `list` writes `+swarm` after the pair. A `via=swarm` line added to a session's `meta` by hand, with no digest redone, does not exempt it.
+  shows: `reap --dry-run` prints `skip S (via=swarm)` and `list` writes `+swarm` after the pair. A `via=swarm` line added to a session's
+  `meta` by hand, with no digest redone, does not exempt it.
 - It is not the manager's: it gets no worktree rule (`--no-worktree`, `--here` and a plain folder work as for any
   session) and counts as no manager in the `--chrome` rules, which apply as to any `claude/personal` session.
 - Its new worktree is at `worktrees/<session>.swarm0`, the same path for the same session name, so a restart starts in
@@ -441,8 +448,10 @@ and gives it the task, or a session there gets a cross-session message asking it
 the environment of the session and of the tmux server, the prompt's path through argv and the log, names, worktrees
 and trust, tampered state, list, status, stop and reap, and the Linux and macOS start
 paths; for `check`, that it leaves nothing behind and refuses exactly what `run` refuses (same stderr and exit code, over
-a table of refusals); for `--via swarm`, the sealed meta, the reap exemption and the bypass refusal; and the exit code 5 and the `kept-worktree:` line; that no cap on swarm sessions exists; for `--add-dir` and `--settings`, the real
+a table of refusals); for `--via swarm`, the sealed meta, the reap exemption and the bypass refusal; and the exit code 5 and the
+`kept-worktree:` line; that no cap on swarm sessions exists; for `--add-dir` and `--settings`, the real
 argv of each harness (the prompt stays last), every refusal in `run`, in `check` and at launch, and that the documented sample posture
 file passes the check. Its tests are grouped in classes (one Ansible render each) that
 `scripts/run-tests.py` runs side by side; run with no arguments the script does the same, one process per class
-(`AGENT_START_TEST_SERIAL=1`: one process, `JOBS`: how many at once). `make smoke-test` reports `agent-start` (WARN while it is missing or broken).
+(`AGENT_START_TEST_SERIAL=1`: one process, `JOBS`: how many at once). `make smoke-test` reports `agent-start` (WARN while it is missing or
+broken).
