@@ -224,6 +224,16 @@
       changed_when: false
       when: not _cron_on
 
+    # A watcher run already going when its timer stops would otherwise add a todo after the cleanup below
+    - name: Stop a running delegate-cron watcher service when it is off (Linux)
+      ansible.builtin.systemd:
+        name: delegate-cron-watch.service
+        scope: user
+        state: stopped
+      failed_when: false  # no unit yet, or no user manager: nothing to stop
+      changed_when: false
+      when: not _cron_on
+
     - name: Remove the delegate-cron units when it is off (Linux)
       ansible.builtin.file:
         path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/{{ item }}"
@@ -308,12 +318,28 @@
       when: not _cron_on
 
 # Off: the watcher's open todo-here steps are closed before the watcher goes, so a step about a feature the owner turned off
-# does not stay on the list for ever (the timers are already stopped above; todo-here may be absent: nothing to close then)
+# does not stay on the list for ever (the timers and a running watcher service are already stopped above). Exit 1 means todo-here refused
+# a close: the watcher and its record of the open steps stay, so the next run with the chunk off can try again.
 - name: Close the delegate-cron watcher's owner todos when it is off
-  ansible.builtin.command: "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-cron-watch --close-todos"
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/env
+      - python3
+      - -I
+      - "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-cron-watch"
+      - --close-todos
+    removes: "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-cron-watch"
+  register: _cron_watch_close
   failed_when: false
   changed_when: false
   when: not _cron_on and not ansible_check_mode
+
+- name: Warn that a delegate-cron watcher todo could not be closed
+  ansible.builtin.debug:
+    msg: >-
+      delegate-cron-watch --close-todos exited {{ _cron_watch_close.rc }}: todo-here would not close an owner step, so the
+      watcher stays installed to retry on the next apply with delegate_cron off. {{ _cron_watch_close.stderr | default('') }}
+  when: not _cron_on and (_cron_watch_close.rc | default(0)) != 0
 
 # Off: the command and its code go; the owner's catalog folder (delegate_cron_dir) and its state, log and results stay
 # (docs/rollout-recovery.md)
@@ -323,6 +349,11 @@
     state: absent
   loop:
     - "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-cron"
-    - "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-cron-watch"
     - "{{ _cron_libexec }}"
   when: not _cron_on
+
+- name: Remove the delegate-cron watcher when it is off and has no open owner step
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-cron-watch"
+    state: absent
+  when: not _cron_on and (_cron_watch_close.rc | default(0)) == 0
