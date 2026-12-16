@@ -242,16 +242,22 @@
 
     # Pushes are on with rclone and the OAuth flag, plus the vault's client (a keyed run) or a remote set up locally
     # (a keyless run).
-    - name: Decide whether pushes are on
+    - name: Decide whether pushes are on (keyless run, from the remotes set up locally)
       ansible.builtin.set_fact:
         _drive_sync_keyless: "{{ 'secret' in (ansible_skip_tags | default([])) }}"
         _drive_sync_on: >-
           {{ drive_sync_oauth_enabled | bool and _drive_sync_rclone.rc == 0
-             and ((_drive_sync_local.results | default([]) | selectattr('rc', 'defined') | selectattr('rc', 'equalto', 0)
-                   | list | length > 0)
-                  if 'secret' in (ansible_skip_tags | default([]))
-                  else (_secrets.vault_drive_oauth_client_id | default('') | length > 0
-                        and _secrets.vault_drive_oauth_client_secret | default('') | length > 0)) }}
+             and 'secret' in (ansible_skip_tags | default([]))
+             and (_drive_sync_local.results | default([]) | selectattr('rc', 'defined') | selectattr('rc', 'equalto', 0)
+                  | list | length > 0) }}
+
+    - name: Decide whether pushes are on (keyed run, from the vault's OAuth client)
+      ansible.builtin.set_fact:
+        _drive_sync_on: >-
+          {{ drive_sync_oauth_enabled | bool and _drive_sync_rclone.rc == 0
+             and _secrets.vault_drive_oauth_client_id | default('') | length > 0
+             and _secrets.vault_drive_oauth_client_secret | default('') | length > 0 }}
+      tags: [secret]
 
     - name: Enable the push timer once the OAuth client is configured
       ansible.builtin.systemd:
