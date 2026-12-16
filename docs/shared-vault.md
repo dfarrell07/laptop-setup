@@ -56,7 +56,22 @@ Drive OAuth client credentials and Codex API key. One touch opens the vault; onl
 public-key fingerprints/comments are printed. Existing values are kept unless forced; registries merge by host and
 new SSH auth public keys (they reach authorized_keys) are only listed with fingerprints unless `ADD_AUTH_KEYS=1`.
 `DRY_RUN=1` previews without writing. The fragment is left untouched:
-remove it yourself afterwards. When the shared vault is active, use `make vault-edit` instead.
+remove it yourself afterwards.
+
+With the shared vault active the same target pulls, merges and then commits and pushes like `make vault-edit`
+(one more touch for the signed commit); `DRY_RUN=1` publishes nothing, and a merge that adds nothing publishes
+nothing. A file ending in `.age` (sealed to your YubiKeys, so it can travel or sit on disk) is opened with the
+same key choice as the vault password into a mode-0600 file in a fresh directory under `XDG_RUNTIME_DIR` (else
+`/dev/shm`); the plaintext is never printed, never written elsewhere and removed when the command ends, also on
+failure (not if the process is killed outright: then it stays in that private tmpfs directory until reboot). A wrong
+key, or a touch that times out, stops the command before anything is merged or published (the local clone may first be
+brought up to date). The file must be a regular file (no symlink) of at most 1 MiB. `FORCE=1` here only replaces
+existing values: it never approves new recipients. `.age` fragments need Linux (`XDG_RUNTIME_DIR` or `/dev/shm`); on
+macOS use a plain fragment. The same works with a per-machine vault:
+
+```bash
+make vault-merge FILE=rh-git-key-vault-fragment.yaml.age
+```
 
 ## Losing a key
 

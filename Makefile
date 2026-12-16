@@ -166,7 +166,7 @@ help:
 	@echo "  vault-ssh-auth-keys    Add this machine's YubiKey SSH public keys (make ssh-keys) to the vault's authorized keys"
 	@echo "  vault-drive-token ACCOUNT=a  Copy drive-a's authorized Drive token into the vault (seeds other machines)"
 	@echo "  drive-connect [ACCOUNT=a] [CLIENT_JSON=path]  Connect Drive sync: client, browser sign-in, one vault save, push"
-	@echo "  vault-merge FILE=path  Merge a private YAML fragment into the local vault [FORCE=1] [DRY_RUN=1] [ADD_AUTH_KEYS=1]"
+	@echo "  vault-merge FILE=path  Merge a private YAML fragment (or FILE.age sealed to your YubiKeys) into the vault, shared or local [FORCE=1] [DRY_RUN=1] [ADD_AUTH_KEYS=1]"
 	@echo "  acli-token             Ask for an Atlassian API token (hidden), store it in the vault, then make acli-login"
 	@echo "  agent-notes-init       This machine's agent-notes setup: shared vault, private repo, keys, sync and check"
 	@echo "  fleet-sign KEY=~/.ssh/id_..._sk.pub  Install and sign the staged scheduler catalog and agent swarm (two touches)"
@@ -936,12 +936,15 @@ vault-drive-token: guard-not-root
 drive-connect: guard-not-root
 	@.venv/bin/python3 -I scripts/drive-connect.py $(if $(filter command line,$(origin ACCOUNT)),--account "$$ACCOUNT") $(if $(filter command line,$(origin CLIENT_JSON)),--client-json "$$CLIENT_JSON")
 
-# Merge a mode-0600 plaintext fragment without displaying private values. Shared-vault edits use vault-edit instead.
+# Merge a mode-0600 plaintext fragment, or a FILE.age sealed to your YubiKeys (opened into a 0600 file on tmpfs that is
+# removed afterwards), without displaying private values. With the shared vault active it is committed and pushed like
+# vault-edit (--dry-run publishes nothing).
+VAULT_MERGE_FLAGS = $(if $(filter 1,$(FORCE)),--force) $(if $(filter 1,$(DRY_RUN)),--dry-run) $(if $(filter 1,$(ADD_AUTH_KEYS)),--add-auth-keys)
 vault-merge: guard-not-root
-	@[ "$(origin FILE)" = "command line" ] && [ -n "$$FILE" ] || { echo "usage: make vault-merge FILE=<path> [FORCE=1] [DRY_RUN=1] [ADD_AUTH_KEYS=1]" >&2; exit 2; }
-	@python3 -I scripts/vault-lock.py -- sh -c 'vault=$$(bash scripts/vault-path.sh) || exit $$?; if scripts/vault-shared.sh active; then echo "ERROR: shared vault is active; use make vault-edit" >&2; exit 1; else rc=$$?; [ $$rc -eq 3 ] || exit $$rc; fi; \
+	@[ "$(origin FILE)" = "command line" ] && [ -n "$$FILE" ] || { echo "usage: make vault-merge FILE=<path or path.age> [FORCE=1] [DRY_RUN=1] [ADD_AUTH_KEYS=1]" >&2; exit 2; }
+	@python3 -I scripts/vault-lock.py -- sh -c 'vault=$$(bash scripts/vault-path.sh) || exit $$?; if scripts/vault-shared.sh active; then exec env -u FORCE scripts/vault-shared.sh merge "$$FILE" $(VAULT_MERGE_FLAGS); else rc=$$?; [ $$rc -eq 3 ] || exit $$rc; fi; \
 	py=$$(command -v python3); "$$py" -I -c "import ansible" 2>/dev/null || py=.venv/bin/python3; \
-	"$$py" -I scripts/vault-merge.py "$$FILE" "$$vault" $(if $(filter 1,$(FORCE)),--force) $(if $(filter 1,$(DRY_RUN)),--dry-run) $(if $(filter 1,$(ADD_AUTH_KEYS)),--add-auth-keys); \
+	scripts/vault-shared.sh with-fragment "$$FILE" "$$py" -I scripts/vault-merge.py @FRAGMENT@ "$$vault" $(VAULT_MERGE_FLAGS); \
 	rc=$$?; [ $$rc -eq 3 ] && rc=0; exit $$rc'
 
 # Store an Atlassian API token in the vault (asked for with echo off, never printed), then log acli in with it. With the

@@ -21,6 +21,8 @@
 #   acli-token           set vault_acli_api_token (asked for, never echoed), then commit and push
 #   drive-token ACCOUNT CONF  set vault_drive_tokens.ACCOUNT from rclone's CONF (never echoed), then commit and push
 #                             (--with-client after CONF: the remote's OAuth client too, make drive-connect)
+#   merge FILE [--force] [--dry-run] [--add-auth-keys]  merge a private YAML fragment (FILE.age: opened with a YubiKey
+#                        into a 0600 file on tmpfs, removed afterwards), then commit and push
 #   agent-notes [REPO]   make vault_agent_notes (the agent-notes store's keys) if absent, commit and push it, then set
 #                        this machine up from it (make agent-notes-init)
 #   status               what is set up here (no secrets)
@@ -744,6 +746,81 @@ cmd_edit() {
   publish_change "Vault: edit"
 }
 
+# A fragment sealed to YubiKeys (FILE.age, for make vault-merge): opened with the same key choice as the vault password
+# (yubikey-lib.sh, then age -d -i -) into a 0600 file in a fresh 0700 directory on tmpfs, which is removed again when the
+# command ends, however it ends. Nothing is printed, and nothing touches the vault until the plaintext is in place.
+FRAGMENT_MAX=1048576
+fragment_check() {  # $1: the .age file: a regular file (not a symlink), at most 1 MiB, in age's format
+  local size head
+  [[ ! -L $1 ]] || die "$1 is a symlink: give the file itself"
+  [[ -f $1 && -r $1 ]] || die "$1 is not a readable regular file"
+  size=$(wc -c <"$1") || die "cannot read $1"
+  (( size <= FRAGMENT_MAX )) || die "$1 is larger than 1 MiB: not a fragment"
+  head=$(LC_ALL=C head -c 40 "$1" 2>/dev/null | tr -d '\0') || true
+  case $head in
+    'age-encryption.org/v1'* | '-----BEGIN AGE ENCRYPTED FILE-----'*) ;;
+    *) die "$1 is not an age-encrypted file" ;;
+  esac
+}
+fragment_tmpdir() {  # a new 0700 directory on tmpfs under $XDG_RUNTIME_DIR, else /dev/shm: never a disk path
+  local base mode fs
+  for base in "${XDG_RUNTIME_DIR:-}" /dev/shm; do
+    [[ -n $base && -d $base && ! -L $base && -w $base ]] || continue
+    mode=$(stat -c %a "$base" 2>/dev/null) || continue
+    # Ours and closed to others, or a sticky directory of ours or root's, such as /dev/shm: nobody else can swap our directory
+    if { [[ -k $base ]] && { [[ -O $base ]] || [[ $(stat -c %u "$base" 2>/dev/null) == 0 ]]; }; } ||
+       { [[ -O $base ]] && (( (8#$mode & 8#022) == 0 )); }; then :; else continue; fi
+    fs=$(stat -f -c %T "$base" 2>/dev/null) || continue
+    # Memory only. LAPTOP_SETUP_FRAGMENT_ANY_FS=1 is for the tests, which have no tmpfs they may use.
+    [[ $fs == tmpfs || $fs == ramfs || ${LAPTOP_SETUP_FRAGMENT_ANY_FS:-} == 1 ]] || continue
+    mktemp -d "$base/laptop-setup-fragment.XXXXXX" && return 0
+  done
+  die "no tmpfs directory for the decrypted fragment: XDG_RUNTIME_DIR and /dev/shm are missing, not yours, writable by others or not memory-backed"
+}
+# run_with_fragment FILE CMD [ARG...]: runs CMD with every argument @FRAGMENT@ replaced by the fragment's path (FILE
+# itself unless it ends in .age, when it is the decrypted copy), and returns CMD's status. A subshell, so its cleanup
+# trap neither replaces nor is replaced by the transaction traps of publish_change.
+run_with_fragment() {
+  local file=$1 arg
+  local -a args=()
+  shift
+  if [[ $file != *.age ]]; then
+    for arg in "$@"; do
+      if [[ $arg == @FRAGMENT@ ]]; then args+=("$file"); else args+=("$arg"); fi
+    done
+    "${args[@]}"
+    return
+  fi
+  fragment_check "$file"
+  need age age
+  (
+    umask 077
+    dir='' out='' ids='' size='' st=''
+    # A failed removal must not pass silently: the plaintext is still there, so the command fails (and publishes nothing).
+    trap 'st=$?; [[ -z $out ]] || rm -f "$out" 2>/dev/null; [[ -z $dir ]] || rmdir "$dir" 2>/dev/null
+      if [[ -n $out && -e $out ]]; then echo "ERROR: could not remove the decrypted fragment $out: remove it by hand" >&2; exit 1; fi
+      exit "$st"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    dir=$(fragment_tmpdir) || exit 1
+    out=$dir/fragment.yml
+    ids=$(yk_wait_ids "$IDS" "${S:+$S/recipients}") || die "no YubiKey to open $file with: nothing changed"
+    yk "opening $file (PIV PIN if asked, then touch)"
+    : >"$out" || die "cannot create the decrypted copy: nothing changed"
+    printf '%s\n' "$ids" | age -d -i - "$file" >"$out" ||
+      die "cannot open $file: the wrong YubiKey is plugged in, or the touch timed out; nothing changed"
+    size=$(wc -c <"$out") || die "cannot read the decrypted copy: nothing changed"
+    (( size <= FRAGMENT_MAX )) || die "the decrypted fragment is larger than 1 MiB: nothing changed"
+    for arg in "$@"; do
+      if [[ $arg == @FRAGMENT@ ]]; then args+=("$out"); else args+=("$arg"); fi
+    done
+    rc=0
+    "${args[@]}" || rc=$?
+    exit "$rc"
+  )
+}
+
 # Commit and push a change already made to $S/vault.yml, as a transaction (vault-edit, vault-signing-key).
 publish_change() {
   # Keep the edited (still encrypted) vault aside: if the commit or push fails, the clone goes back to GitHub's state
@@ -829,6 +906,31 @@ cmd_drive_token() {
   [[ $(sha256sum "$S/vault.yml") != "$before" ]] || { ok "no change"; return 0; }
   publish_change "Vault: Drive token${3:+ and OAuth client} for $1"
 }
+# make vault-merge: a private YAML fragment (FILE, or FILE.age opened with a YubiKey) merged into the shared vault by
+# scripts/vault-merge.py, then published like an edit. --dry-run publishes nothing.
+cmd_merge() {
+  local file=$1 flag dry=0
+  shift
+  for flag in "$@"; do
+    case $flag in
+      --dry-run) dry=1 ;;
+      --force | --add-auth-keys) ;;
+      *) die "unknown option $flag (use --force, --dry-run, --add-auth-keys)" ;;
+    esac
+  done
+  [[ $file != *.age ]] || fragment_check "$file"  # before any touch
+  cmd_pull
+  check_approved
+  local before py rc=0
+  before=$(sha256sum "$S/vault.yml")
+  py=$(ansible_python) || return 1
+  run_with_fragment "$file" "$py" -I scripts/vault-merge.py @FRAGMENT@ "$S/vault.yml" "$@" || rc=$?
+  [[ $rc != 3 ]] || return 0  # nothing to add: the vault already has it
+  [[ $rc == 0 ]] || exit "$rc"
+  [[ $dry == 0 ]] || return 0
+  [[ $(sha256sum "$S/vault.yml") != "$before" ]] || { ok "no change"; return 0; }
+  publish_change "Vault: merge fragment"
+}
 # make agent-notes-init: the store entry every machine shares (made by the first one) out of the shared vault, then the
 # machine's own files (scripts/agent-notes-init.py). A new entry is published before anything else happens (GitHub, local
 # files), so a machine that loses a race to create it has changed nothing and simply runs again. The newest vault is
@@ -877,7 +979,7 @@ cmd_status() {
   if active && cmp -s "$S/vault.yml" "$VAULT"; then echo "working copy:   in step"; else echo "working copy:   not in step (make vault-pull)"; fi
 }
 
-case ${1:-} in active|status|refresh-helper|'') ;; *)
+case ${1:-} in active|status|refresh-helper|with-fragment|'') ;; *)
   need_dir
   # One run at a time: concurrent runs would share the clone's index, the records and the signer file.
   mkdir -p "$CONF" && chmod 700 "$CONF"
@@ -903,11 +1005,13 @@ case ${1:-} in
   drive-token) shift
     [[ $# -le 2 || ( $# -eq 3 && $3 == --with-client ) ]] || die "usage: vault-shared.sh drive-token ACCOUNT CONF [--with-client]"
     cmd_drive_token "${1:?usage: vault-shared.sh drive-token ACCOUNT CONF}" "${2:?usage: vault-shared.sh drive-token ACCOUNT CONF}" "${3:-}" ;;
+  merge) shift; cmd_merge "${1:?usage: vault-shared.sh merge FILE [--force] [--dry-run] [--add-auth-keys]}" "${@:2}" ;;
+  with-fragment) shift; run_with_fragment "${1:?usage: vault-shared.sh with-fragment FILE CMD [ARG...]}" "${@:2}" ;;
   view) cmd_view ;;
   status) cmd_status ;;
   active)
     if ! shared_helper; then exit 3; fi
     [[ -n $S && -f $S/vault-pass.age ]] || die "shared vault helper is installed but its sealed password is missing; restore the secrets repository, then run make vault-pull"
     exit 0 ;;
-  *) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

@@ -1139,6 +1139,174 @@ class SharedVault(unittest.TestCase):
         self.assertEqual(run(['git', f'--git-dir={self.remote}', 'log', '-1', '--format=%s', 'main']).stdout.strip(),
                          'Vault: Atlassian token')
 
+    # make vault-merge with the shared vault: plain and age-sealed fragments (software age keys stand in for YubiKeys).
+    FRAGMENT_ID = 'merged-private-id-123'
+
+    def merge_setup(self):
+        """A shared machine whose python3 records the mode of every fragment path it is handed, and a fresh tmpfs stand-in."""
+        a = self.init_a()
+        shutil.copy(ROOT / 'scripts/vault-merge.py', a / 'scripts/vault-merge.py')
+        runtime = self.tmp / 'xdg-run'
+        runtime.mkdir(mode=0o700)
+        log = self.tmp / 'fragment-log'
+        real = VENV_BIN / 'python3'
+        wrapper = self.tmp / 'software-bin/python3'
+        wrapper.unlink()
+        wrapper.write_text(
+            f'#!{real}\nimport os, sys\nfor a in sys.argv[1:]:\n    if a.endswith("/fragment.yml"):\n'
+            f'        with open({str(log)!r}, "a") as f:\n'
+            '            f.write("%s %o %o\\n" % (a, os.stat(a).st_mode & 0o777, os.stat(os.path.dirname(a)).st_mode & 0o777))\n'
+            f'os.execv({str(real)!r}, [{str(real)!r}] + sys.argv[1:])\n')
+        wrapper.chmod(0o755)
+        return a, dict(self.env('a', a), XDG_RUNTIME_DIR=str(runtime), LAPTOP_SETUP_FRAGMENT_ANY_FS='1'), runtime, log
+
+    def sealed(self, text, to='a', name='fragment.yml.age'):
+        plain = self.tmp / 'fragment-plain.yml'
+        plain.write_text(text)
+        out = self.tmp / name
+        run([AGE, '-r', self.keys[to][1], '-o', str(out), str(plain)])
+        return out
+
+    def remote_commits(self):
+        return int(run(['git', f'--git-dir={self.remote}', 'rev-list', '--count', 'main']).stdout)
+
+    def merge(self, a, env, *args):
+        return run(['bash', str(a / 'scripts/vault-shared.sh'), 'merge', *args], cwd=a, env=env, check=False)
+
+    def test_merge_of_an_age_fragment_publishes_it_and_leaves_no_plaintext(self):
+        a, env, runtime, log = self.merge_setup()
+        fragment = self.sealed(f'vault_drive_oauth_client_id: {self.FRAGMENT_ID}\n')
+        before = self.remote_commits()
+        result = self.merge(a, env, str(fragment))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(self.FRAGMENT_ID, result.stdout + result.stderr)
+        self.assertIn(f'vault_drive_oauth_client_id: {self.FRAGMENT_ID}', self.view('a', a))
+        self.assertEqual(self.remote_commits(), before + 1)
+        self.assertEqual(run(['git', f'--git-dir={self.remote}', 'log', '-1', '--format=%s', 'main']).stdout.strip(),
+                         'Vault: merge fragment')
+        path, mode, dirmode = log.read_text().split()
+        self.assertTrue(path.startswith(str(runtime) + '/'), path)
+        self.assertEqual((mode, dirmode), ('600', '700'))
+        self.assertEqual(list(runtime.iterdir()), [])
+        self.assertTrue(fragment.exists())
+        # the same fragment again adds nothing: no new commit, and still no plaintext left behind
+        again = self.merge(a, env, str(fragment))
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(self.remote_commits(), before + 1)
+        self.assertEqual(list(runtime.iterdir()), [])
+
+    def test_merge_of_a_plain_fragment_publishes_it(self):
+        a, env, runtime, log = self.merge_setup()
+        fragment = self.tmp / 'plain.yml'
+        fragment.write_text(f'vault_drive_oauth_client_id: {self.FRAGMENT_ID}\n')
+        fragment.chmod(0o600)
+        result = self.merge(a, env, str(fragment))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'vault_drive_oauth_client_id: {self.FRAGMENT_ID}', self.view('a', a))
+        self.assertEqual(run(['git', f'--git-dir={self.remote}', 'log', '-1', '--format=%s', 'main']).stdout.strip(),
+                         'Vault: merge fragment')
+        self.assertFalse(log.exists())  # no decrypted copy was made
+        self.assertEqual(list(runtime.iterdir()), [])
+
+    def test_merge_never_puts_plaintext_in_a_disk_backed_or_open_directory(self):
+        """Such a $XDG_RUNTIME_DIR is skipped (the real /dev/shm may still serve, which this test cannot disable)."""
+        a, env, runtime, log = self.merge_setup()
+        sealed = self.sealed(f'vault_note: {self.FRAGMENT_ID}\n')
+        no_switch = {k: v for k, v in env.items() if k != 'LAPTOP_SETUP_FRAGMENT_ANY_FS'}
+        no_switch['XDG_RUNTIME_DIR'] = str(self.tmp)
+        fs = run(['stat', '-f', '-c', '%T', str(self.tmp)]).stdout.strip()
+        if fs not in ('tmpfs', 'ramfs'):
+            result = self.merge(a, no_switch, str(sealed))
+            self.assertEqual(list(self.tmp.glob('laptop-setup-fragment.*')), [])
+            self.assertNotIn(self.FRAGMENT_ID, result.stdout + result.stderr)
+        runtime.chmod(0o777)  # owned, but others may write: not a place to put plaintext
+        result = self.merge(a, env, str(sealed))
+        self.assertEqual(list(runtime.iterdir()), [])
+        self.assertNotIn(self.FRAGMENT_ID, result.stdout + result.stderr)
+
+    def test_merge_dry_run_and_bad_options_publish_nothing(self):
+        a, env, runtime, log = self.merge_setup()
+        fragment = self.sealed(f'vault_drive_oauth_client_id: {self.FRAGMENT_ID}\n')
+        before = self.remote_commits()
+        result = self.merge(a, env, str(fragment), '--dry-run')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(self.FRAGMENT_ID, self.view('a', a))
+        self.assertEqual(self.remote_commits(), before)
+        self.assertEqual(list(runtime.iterdir()), [])
+        bad = self.merge(a, env, str(fragment), '--nope')
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn('unknown option', bad.stderr)
+        self.assertEqual(len(log.read_text().splitlines()), 1)  # only the dry run reached the merge script
+
+    def test_merge_stops_before_the_vault_when_the_fragment_cannot_be_opened(self):
+        a, env, runtime, log = self.merge_setup()
+        other = self.sealed(f'vault_drive_oauth_client_id: {self.FRAGMENT_ID}\n', to='b')  # sealed to a key not here
+        before = self.remote_commits()
+        result = self.merge(a, env, str(other))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('cannot open', result.stderr)
+        self.assertIn('nothing changed', result.stderr)
+        self.assertFalse(log.exists())
+        self.assertNotIn(self.FRAGMENT_ID, self.view('a', a))
+        self.assertEqual(self.remote_commits(), before)
+        self.assertEqual(list(runtime.iterdir()), [])
+
+    def test_merge_failure_in_the_merge_script_still_removes_the_plaintext(self):
+        a, env, runtime, log = self.merge_setup()
+        fragment = self.sealed('vault_not_allowed: x\n')
+        before = self.remote_commits()
+        result = self.merge(a, env, str(fragment))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(log.read_text().splitlines()), 1)  # it was opened, then refused
+        self.assertEqual(self.remote_commits(), before)
+        self.assertEqual(list(runtime.iterdir()), [])
+
+    def test_merge_refuses_symlinks_oversize_and_non_age_files_before_any_touch(self):
+        a, env, runtime, log = self.merge_setup()
+        fragment = self.sealed(f'vault_drive_oauth_client_id: {self.FRAGMENT_ID}\n')
+        link = self.tmp / 'link.yml.age'
+        link.symlink_to(fragment)
+        big = self.tmp / 'big.yml.age'
+        big.write_bytes(b'age-encryption.org/v1\n' + b'x' * (1024 * 1024))
+        notage = self.tmp / 'notage.yml.age'
+        notage.write_text('vault_rh_git_key: plaintext-secret-value\n')
+        for path, text in ((link, 'symlink'), (big, 'larger than 1 MiB'), (notage, 'not an age-encrypted file'),
+                           (self.tmp / 'missing.yml.age', 'not a readable regular file')):
+            with self.subTest(path=path.name):
+                result = self.merge(a, env, str(path))
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(text, result.stderr)
+                self.assertNotIn('plaintext-secret-value', result.stdout + result.stderr)
+        self.assertFalse(log.exists())
+        self.assertEqual(list(runtime.iterdir()), [])
+
+    def test_with_fragment_opens_an_age_file_for_a_per_machine_vault_and_passes_the_status_on(self):
+        a = self.machine('a', 'vault_codex_api_key: secret-a\n')  # never joined: no shared vault, no clone
+        runtime = self.tmp / 'xdg-run'
+        runtime.mkdir(mode=0o700)
+        env = dict(self.env('a', a), XDG_RUNTIME_DIR=str(runtime))
+        fragment = self.sealed('vault_drive_oauth_client_id: per-machine-id\n')
+        probe = self.tmp / 'probe.sh'
+        copy = self.tmp / 'copy'
+        probe.write_text('#!/bin/sh\nstat -c "%a" "$1" "$(dirname "$1")" > "$2" 2>/dev/null || '
+                         'stat -f "%Lp" "$1" "$(dirname "$1")" > "$2"\ncat "$1" >> "$2"\nexit "$3"\n')
+        probe.chmod(0o755)
+        for code in ('0', '3'):
+            result = run(['bash', str(a / 'scripts/vault-shared.sh'), 'with-fragment', str(fragment), str(probe),
+                          '@FRAGMENT@', str(copy), code], cwd=a, env=env, check=False)
+            self.assertEqual(str(result.returncode), code, result.stderr)
+            self.assertEqual(copy.read_text().splitlines(), ['600', '700', 'vault_drive_oauth_client_id: per-machine-id'])
+            self.assertNotIn('per-machine-id', result.stdout + result.stderr)
+            self.assertEqual(list(runtime.iterdir()), [])
+        wrong = self.sealed('vault_drive_oauth_client_id: per-machine-id\n', to='b')
+        copy.unlink()
+        result = run(['bash', str(a / 'scripts/vault-shared.sh'), 'with-fragment', str(wrong), str(probe),
+                      '@FRAGMENT@', str(copy), '0'], cwd=a, env=env, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('cannot open', result.stderr)
+        self.assertFalse(copy.exists())
+        self.assertEqual(list(runtime.iterdir()), [])
+
     def test_agent_notes_entry_is_published_before_this_machine_is_touched(self):
         a = self.init_a()
         env = self.fallback_python_env(a)
@@ -1210,6 +1378,14 @@ class SharedVault(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('is not encrypted here', result.stderr)
         self.assertEqual((a / 'scripts/vault-pass.sh').read_text(), before)
+
+
+class VaultMergeMakeTarget(unittest.TestCase):
+    def test_force_never_reaches_the_shared_merge(self):
+        """FORCE=1 means "replace values" for vault-merge; make exports it, and check_approved would read it as
+        "approve unreviewed recipients": the shared path must run with FORCE removed from its environment."""
+        text = (ROOT / 'Makefile').read_text()
+        self.assertIn('exec env -u FORCE scripts/vault-shared.sh merge', text)
 
 
 class SharedVaultSecrets(SharedVault):
