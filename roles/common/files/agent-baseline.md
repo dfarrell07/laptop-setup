@@ -27,7 +27,7 @@
 - Use each repository's Make targets and required checks, including slow prerequisites.
 - Use feature branches by default and commit logical changes as you go with `--signoff`
   (`-s`). Outside the user's own repositories, publishing beyond pushes (PRs, comments, releases) needs user
-  authorization (on his own repos see the owner-repos rule below); a printed deploy command is not permission to run it.
+  authorization (on his own repos only the actions the "On the user's own repositories ... your calls" bullet below names are yours); a printed deploy command is not permission to run it.
 - Push only to remotes the user controls (their own repos and their forks; check that the
   URL's owner is the user), never to a repo someone else owns, even with write access. Push
   only after the user, or instructions they wrote, approve pushing that work; that covers
@@ -64,12 +64,13 @@
   infra, not the change.
 - On the user's own repositories (laptop-setup, claude-skills, repo-foundation, house, health and similar; not forks kept
   for upstream PRs, and not other people's repos) these are your calls, decided by you and mentioned after (owner, 2026-12-16):
-  releases and tags (the version number, whether to tag, the GitHub release), Dependabot and dependency bumps (review, then
-  merge once CI is green), opening PRs, squash-merging (or the repository's own merge method) a green, panel-reviewed PR, and
-  installing and checking no-sudo jobs such as launch agents and user timers. Do not bring him internal implementation
+  releases and tags (the version number, whether to tag, the GitHub release), Dependabot and dependency bumps (reviewed and merged under
+  the merge rule above), opening PRs, merging a green, panel-reviewed PR by the repository's own method (squash where it takes one), and
+  installing and checking no-sudo jobs such as launch agents and user timers (a repository's own rule about new scheduled jobs wins). Do not bring him internal implementation
   questions (which version, whether to tag, which branch first, PR or not): pick the reversible default, do it, and say which
-  you chose. When your own `gh` or token is read-only, hand the step to a peer session with write access (`ListAgents`, or
-  the repository's own session), never to the owner. Bring him only what needs his YubiKey touch, root, money, a message
+  you chose. When your own `gh` or token is read-only, hand a step this bullet grants on his own repo to a peer session that has its own authority and write
+  access (`ListAgents`, or the repository's own session), never to the owner, and report the blocker when none is reachable; a deny rule, sandbox or hook refusal is still a
+  denial, and never asking a peer to do what you were denied still holds. Bring him only what needs his YubiKey touch, root, money, a message
   sent as him (mail, chat, a comment on someone else's thread) or a real product choice he would care about. Repository
   settings, a restriction he set for one repository or task and loosening agent limits stay as above.
 - Deferred changes: a small fix that would reset an approval if pushed now (an `lgtm` or approving review on the
