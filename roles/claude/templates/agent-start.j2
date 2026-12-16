@@ -227,6 +227,9 @@ load_live() {
 	esac
 }
 alive() { printf '%s\n' "$LIVE" | grep -qxF -- "$1"; }
+# When a session's screen last changed. window_activity: a detached session's session_activity never moves on output, only
+# on a client's keys, so it would call a working session idle since it started
+screen_at() { t display-message -p -t "=$1:" '#{window_activity}' 2>/dev/null; }
 
 # The log names prompt files, never their text
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG"; }
@@ -1964,7 +1967,7 @@ reap() {
 			case $rc in '' | *[!0-9]*) ;; *) why="harness exited, rc $rc" ;; esac
 		elif [ "$(t display-message -p -t "=$s:" '#{pane_dead}' 2>/dev/null)" = 1 ]; then why='its pane is dead'
 		elif [ -z "$ended_only" ]; then
-			act=$(t display-message -p -t "=$s:" '#{session_activity}' 2>/dev/null) || act=$now
+			act=$(screen_at "$s") || act=$now
 			idle=$((now - act))
 			if [ -f "$RESULTS/$s.md" ] && [ "$idle" -ge "$RESULT_IDLE" ]; then why="wrote its result, idle $idle s"
 			elif [ "$idle" -gt "$limit" ]; then why="idle $idle s"; fi
@@ -2010,7 +2013,7 @@ list)
 	[ -n "$(sessions)" ] || echo "(no sessions: none started, or all stopped or reaped)"
 	for s in $(sessions); do
 		st=$(meta_get "$STATE/$s" started) idle=-
-		if alive "$s" && act=$(t display-message -p -t "=$s:" '#{session_activity}' 2>/dev/null) && [ -n "$act" ]; then
+		if alive "$s" && act=$(screen_at "$s") && [ -n "$act" ]; then
 			idle=$(age "$act")
 		fi
 		title=$(meta_get "$STATE/$s" title | clean_line)
