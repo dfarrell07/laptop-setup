@@ -2218,6 +2218,27 @@ class Ensure(Snapshot):
         self.assertNotIn('chief', self.read_book()['dead'])
         self.assertEqual(self.read_book()['starts']['chief'], [])
 
+    def test_expect_applied_acts_only_on_the_snapshot_that_was_read(self):
+        digest = self.current().name[:64]
+        wrong = ('0' if digest[0] != '0' else '1') + digest[1:]
+        _, data, err = self.ensure('--expect-applied', wrong, expect=1)
+        self.assertEqual(data['result'], 'unverified')
+        self.assertIn('it changed since it was read', err)
+        self.assertEqual(self.calls(), [])  # a spec applied after the read is not started unseen, and a plan is refused too
+        self.assertFalse((self.state / SWARM.ENSURE_FILE).exists())  # the board's file is not rewritten for a refused digest
+        self.ensure('--plan', '--expect-applied', wrong, expect=1)
+        for bad in (digest.upper(), digest[:63], 'x' * 64):
+            code, out, err = self.cli('ensure', '--json', '--expect-applied', bad)  # refused before anything is read or locked
+            self.assertEqual((code, out), (2, ''))
+            self.assertIn('not 64 lowercase hex digits', err)
+        self.assertEqual(self.calls(), [])
+        _, data, _ = self.ensure('--expect-applied', digest, expect=0)
+        self.assertEqual((data['result'], data['started']), ('ok', 1))
+        # mutant: the digest is ignored
+        mutant = self.mutant(("            if (current or '')[:64] != args.expect_applied:\n", "            if False:\n"))
+        self.row('dead')
+        self.ensure('--plan', '--expect-applied', wrong, module=mutant, expect=0)
+
     def test_the_switch_off_and_plan_start_nothing_and_a_plan_writes_nothing(self):
         self.settings['ensure_enabled'] = False
         self.save_settings()
@@ -2587,7 +2608,7 @@ class Ensure(Snapshot):
         (self.state / SWARM.ENSURE_STARTS).unlink()
         self.ensure('second', module=mutant)
         self.assertEqual(len(self.calls()), 2)
-        mutant = self.mutant(("        if not args.plan and not name:", "        if not args.plan:"))
+        mutant = self.mutant(("        if not args.plan and not name and not refused:", "        if not args.plan and not refused:"))
         self.ensure('second', module=mutant)
         self.assertNotIn('as it was', (self.state / SWARM.ENSURE_FILE).read_text())
 

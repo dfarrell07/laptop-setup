@@ -16,7 +16,7 @@ agent-swarm verify [--spec DIR]                     # swarm.sig against agent_sw
 agent-swarm apply [--spec DIR]                      # verify, validate, snapshot, switch
 agent-swarm status [--json]                         # applied digest, its signature, whether the spec folder changed
 agent-swarm results NAME                            # paths of an agent's result files, never their text
-agent-swarm ensure [--plan] [--json]                # start the standing agents that no session runs (off until enabled)
+agent-swarm ensure [--plan] [--json] [--expect-applied D]  # start the standing agents that no session runs (off until enabled)
 ```
 
 Exit codes: 0 done, 1 refused or invalid (every error on its own line), 2 bad usage.
@@ -213,8 +213,8 @@ calls them:
 
 ## Standing agents and `ensure`
 
-`agent-swarm ensure [--plan] [--json]` reads only the verified applied snapshot (never the spec folder) and, for each standing
-agent on this machine, looks for a session of the agent's name in `agent-start list`:
+`agent-swarm ensure [--plan] [--json] [--expect-applied DIGEST]` reads only the verified applied snapshot (never the spec folder) and,
+for each standing agent on this machine, looks for a session of the agent's name in `agent-start list`:
 
 - running: left alone;
 - missing: started with `agent-start run --via swarm` (`--title`, `--prompt-file` from the snapshot);
@@ -251,8 +251,10 @@ by hand are outside the spec.
 
 Each non-plan run writes `~/.local/state/agent-swarm/ensure.json` (0600, counts only, no prompts or paths):
 `{"at","result","spec","running","missing","started","serial"}`, with `result` one of `ok`, `failed`, `no-snapshot`,
-`unverified`, `disabled`. Board rows read it (an `agentd fleet` wrapper and a SPEC column in `agentd list` are a later
-change). A timer calling `ensure` is the owner's choice.
+`unverified`, `disabled`. Board rows read it. `agentd fleet status` shows the applied spec and each agent's state,
+`agentd fleet ensure [--plan]` wraps `ensure` (a run needs a clean `--plan` of the applied spec first; `ensure --expect-applied DIGEST`
+acts only on that snapshot), and `agentd list` has SPEC, MACHINE and ATTACHED columns ([agentd](agentd.md)).
+A timer calling `ensure` is the owner's choice.
 
 Limits of `ensure`: it hands agent-start the snapshot's copy of the prompt, which agent-start opens again at launch, and it
 stops a dead session by name after reading the list again just before (agent-start has no conditional stop). Both leave a

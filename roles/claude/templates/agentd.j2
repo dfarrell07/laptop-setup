@@ -16,6 +16,7 @@ MANAGER_ALLOWED_PAIRS={{ (['claude/personal'] + (['claude/personal2'] if claude_
 LAUNCHD_LABEL={{ ('com.' ~ dotfiles_github_user ~ '.claude-getty-claude-agentd') | quote }}
 PY={{ ansible_facts.get('python', {}).get('executable', 'python3') | quote }} # Ansible's own python3
 AGENTD_TERMINAL={{ agentd_terminal | quote }} # fg --window: auto, ghostty, gnome-terminal, foot or alacritty
+MACHINE={{ agent_swarm_machine | quote }} # the machine id the swarm spec names (list's MACHINE column)
 {% raw %}
 AGENT_START=$HOME/.local/bin/agent-start
 AGENT_GETTY=$HOME/.local/bin/agent-getty
@@ -39,6 +40,7 @@ usage: agentd start --kind interactive --pair P --dir D --name N --title T --pro
        agentd list [--ids] [FILTER] | status S | stop S | reap [--older-than 12h | --ended-only] [--dry-run]
        agentd start NAME | stop NAME
        agentd fg S [--window] | bg S
+       agentd fleet status | fleet ensure [--plan]
        agentd restart [SELECTOR] [--dry-run] | repos | session-state | upkeep
 
 start          start an interactive agent (--kind is required: interactive is steerable and shows in the app; headless,
@@ -71,15 +73,17 @@ list [--ids] [FILTER]  every session agent-start started, one line each, then ev
                unknown), STARTED (UTC), AGE, PID, REPO and DIR. Those are read-only: status, stop and reap do not
                apply to them. FILTER keeps rows containing it in the tool, account, name, folder, repo or shown id (any case); the
                first table's TITLE is cut over 28 characters with ..., and FILTER matches the cut text (full title:
-               status S).
+               status S). In the first table it also matches a row's stall note.
                First table, columns: SESSION (the name S the other commands take); STATE: running
                (alive), exited:N (the agent's program exited with code N, 0 normal) or ended (gone, no exit code:
                killed or the machine restarted); RESULT: yes once it wrote its summary file; STARTED (UTC) and AGE;
                IDLE: time since its screen last changed (near 0m while it works; long: waiting or stuck; -: not
                running);
-               a row that ends "stalled: KIND (detail)" looks stuck (agent-start stalled: a sign-in or limit screen, or
-               busy with a frozen screen);
-               PAIR: harness/account; TITLE: its --title (- if none); DIR: the folder it works in (its worktree).
+               PAIR: harness/account; TITLE: its --title (- if none); DIR: the folder it works in (its worktree);
+               then SPEC (swarm when agent-start's record says the swarm started it, - for any other), MACHINE (this machine's swarm id)
+               and ATTACHED (yes or no: a terminal is attached to it; - when it is not running; ? when tmux could not be asked).
+               A row that ends "stalled: KIND (detail)" looks stuck (agent-start stalled: a sign-in or limit screen, or
+               busy with a frozen screen).
                A session in agent-start's own tmux server is in the first table only.
                A third table lists the runs started in the last 7 days: ID, AGE, STATE (running, ok, failed or gone)
                and RESULT, its folder; one running for 2 hours ends "stalled: no result".
@@ -107,6 +111,16 @@ fg S [--window]  bring a running session to the front: attach this terminal to i
                do not include it.
 bg S           send a session to the background: detach every client attached to it (it keeps running). Says so when
                nothing is attached; refuses a session that does not exist or is not running.
+fleet status   the applied swarm spec and its agents on this machine: signature, whether the spec folder matches, and per agent
+               its kind (standing or scheduled), pair and, for a standing one, running or not. Read-only; the source is
+               agent-swarm status --json and agent-swarm ensure --plan --json (never writes anything). Exits 1 when
+               agent-swarm reports an error, the plan exits non-zero (a failed or blocked agent) or it prints no JSON.
+fleet ensure [--plan]  start the standing agents that are not running (agent-swarm ensure: mode auto, never bypass).
+               --plan starts nothing: it says what a run would do, and records a clean plan of the applied spec (a file in
+               ~/.local/state/agentd; an agent session's plan is not recorded). A run needs that record for the same applied spec,
+               and is made of that spec only (a spec applied since is refused); it does nothing but plan while
+               agent_swarm_ensure_enabled is false (the default). A run is refused when AGENT_START_DEPTH or DELEGATE_DEPTH is
+               set: a guard against mistakes, not against a caller that means harm.
 restart [SELECTOR] [--dry-run]  restart the sessions that left a restart-ready marker, fresh from their handoff,
                as its timer does (agentd-restart; docs/agent-config.md, "Restart before compaction").
                SELECTOR: only that session. --dry-run: say what it would do, restart nothing.
@@ -694,21 +708,32 @@ for h in failed:
 }
 
 list_all() {
-	local own stalls rc=0 flt=${1:-}
+	local own stalls rc=0 flt=${1:-} att='' bad=0
 	own=$("$AGENT_START" list) || rc=$?
+	[ -n "$own" ] || [ "$rc" = 0 ] || return "$rc" # it said why on stderr: no header for a table that is not there
 	# a session that looks stuck says so at the end of its row
 	stalls=$("$AGENT_START" stalled 2>/dev/null) || stalls=''
-	if [ -n "$stalls" ]; then
-		own=$(printf '%s\n' "$own" | S=$stalls awk 'BEGIN { n = split(ENVIRON["S"], line, "\n")
-			for (i = 1; i <= n; i++) { split(line[i], f, "\t"); why[f[1]] = f[3] " (" f[4] ")" } }
-			NR > 1 && ($1 in why) { $0 = $0 "  stalled: " why[$1] } { print }')
-	fi
-	if [ -n "$flt" ]; then
-		# the header line, then the rows that name the filter anywhere (case-insensitive)
-		printf '%s\n' "$own" | F=$flt awk 'NR == 1 { print; next } index(tolower($0), tolower(ENVIRON["F"])) { print; m = 1 } END { if (!m) print "(no agent-start session matches " ENVIRON["F"] ")" }'
-	else
-		printf '%s\n' "$own"
-	fi
+	# the sessions a terminal is attached to (one line per client), from agent-start's own tmux server; a failure to ask shows
+	# as ? on the rows that are running (none are, when the server is not there)
+	att=$(env -u TMUX tmux -S "$AS_SOCK" list-clients -F '#{session_name}' 2>/dev/null) || { att=''; bad=1; }
+	# the header line plus SPEC, MACHINE and ATTACHED, then a stall; the rows that name the filter anywhere (case-insensitive:
+	# the filter looks at agent-start's columns and the stall, not the three). A line that is not a row gets no columns.
+	printf '%s\n' "$own" | F=$flt HOST=$MACHINE ATT=$att BAD=$bad S=$stalls awk '
+		BEGIN {
+			n = split(ENVIRON["ATT"], a, "\n"); for (i = 1; i <= n; i++) if (a[i] != "") c[a[i]]++
+			n = split(ENVIRON["S"], line, "\n"); for (i = 1; i <= n; i++) { split(line[i], f, "\t"); why[f[1]] = f[3] " (" f[4] ")" }
+		}
+		NR == 1 { print $0 "  SPEC  MACHINE  ATTACHED"; next }
+		{ tail = ($1 in why) ? "  stalled: " why[$1] : "" }
+		ENVIRON["F"] != "" && !index(tolower($0 tail), tolower(ENVIRON["F"])) { next }
+		{
+			m = 1
+			if ($2 !~ /^(running|ended|exited:[0-9]+)$/) { print $0 tail; next }
+			spec = $7 ~ /[+]swarm$/ ? "swarm" : "-"
+			att = $2 != "running" ? "-" : ENVIRON["BAD"] == "1" ? "?" : c[$1] > 0 ? "yes" : "no"
+			print $0 "  " spec "  " ENVIRON["HOST"] "  " att tail
+		}
+		END { if (!m && ENVIRON["F"] != "") print "(no agent-start session matches " ENVIRON["F"] ")" }' || { [ "$rc" != 0 ] || rc=1; }
 	[ "$rc" = 0 ] || return "$rc"
 	# agent-start's own sessions are already in the table above: other_sessions skips the processes in its tmux server
 	other_sessions "$flt"
@@ -938,6 +963,125 @@ except (ValueError, KeyError, TypeError):
 	echo "$1 is a standing agent: a later agent-swarm ensure run may start it again; to keep it down, take it out of the spec and sign"
 }
 
+# fleet: the swarm's agents on this machine (docs/agent-swarm.md). Nothing here reads a prompt or a screen; the sources are
+# agent-swarm status --json (the applied snapshot) and agent-swarm ensure --plan --json (which writes nothing).
+fleet_json() { # stdin: agent-swarm status --json; prints the digest of the applied snapshot ('' if none), exits 1 on non-JSON
+	"$(pybin)" -I -c 'import json, sys
+try:
+    data = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+digest = data.get("applied") if isinstance(data, dict) else None
+print(digest if isinstance(digest, str) and len(digest) == 64 and all(ch in "0123456789abcdef" for ch in digest) else "")'
+}
+
+# JSON goes in on file descriptors, not arguments: a long document would pass the argument limit
+fleet_status() {
+	local st pl src=0 prc=0
+	st=$("$AGENT_SWARM" status --json 2>/dev/null) || src=$?
+	[ -n "$st" ] || die "agent-swarm status --json printed nothing (exit $src): is agent_swarm_enabled on here? (docs/agent-swarm.md)"
+	pl=$("$AGENT_SWARM" ensure --plan --json 2>/dev/null) || prc=$?
+	"$(pybin)" -I -c '
+import json, os, re, sys
+
+
+def clean(value, width=60):
+    return re.sub(r"[^ -~]", "?", str(value))[:width]
+
+
+def load(fd):
+    try:
+        with os.fdopen(fd, "r", errors="replace") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else None
+    except (ValueError, OSError):
+        return None
+
+
+def listed(value):
+    return [x for x in value if isinstance(x, dict)] if isinstance(value, list) else []
+
+
+st, plan, prc = load(3), load(4), int(sys.argv[1])
+if st is None:
+    sys.exit("agentd: agent-swarm status --json did not print JSON")
+rows = {r["name"]: r for r in listed(plan.get("agents") if plan else None) if isinstance(r.get("name"), str)}
+enabled = plan.get("enabled") is True if plan else None
+agents = listed(st.get("agents"))
+fail = prc != 0
+print("machine: %s" % clean(st.get("machine") or "-"))
+print("applied: %s (serial %s, signature %s, verified %s)" % (clean(st.get("applied") or "none", 12), clean(st.get("serial", "-")),
+      clean(st.get("signature", "-")), "yes" if st.get("verified") is True else "no"))
+print("spec folder: %s (signature %s)" % (clean(st.get("spec") or "-"), clean(st.get("spec_signature") or "-")))
+print("ensure: %s" % ("unknown" if enabled is None else "on" if enabled else "off (agent_swarm_ensure_enabled: false: every run is a plan)"))
+if plan is not None:
+    print("ensure plan: %s (exit %d)" % (clean(plan.get("result", "-")), prc))
+else:
+    print("error: agent-swarm ensure --plan --json printed no JSON (exit %d): the agents below have no state" % prc)
+    fail = True
+if agents:
+    print("%-20s %-10s %-18s %-9s %s" % ("AGENT", "KIND", "PAIR", "STATE", "SESSION"))
+for a in agents:
+    row = rows.get(a.get("name") if isinstance(a.get("name"), str) else "", {})
+    standing = a.get("keepalive") is True
+    state = clean(row.get("state", "?"), 9) if standing else "-"
+    print("%-20s %-10s %-18s %-9s %s" % (clean(a.get("name", "-"), 20), "standing" if standing else "scheduled", clean(a.get("pair", "-"), 18),
+                                         state, clean(row.get("session", "-"), 80) if standing else "-"))
+    if row.get("why"):
+        print("    %s" % clean(row["why"], 160))
+if not agents:
+    print("(no agents for this machine in the applied spec)")
+errors = st.get("errors") if isinstance(st.get("errors"), list) else []
+for e in errors:
+    print("error: %s" % clean(e, 300))
+sys.exit(1 if errors or fail else 0)' "$prc" 3<<<"$st" 4<<<"$pl"
+}
+
+# A plan is recorded only for the applied spec it was made of (--expect-applied), and a run is made of the same one: a spec
+# applied in between is refused, not started unseen. The marker and the depth checks stop a mistake, not a caller that means
+# harm: the same account can write the marker, and the variables can be unset.
+fleet_ensure() {
+	local plan=0 st digest seen tmp marker=$STATE/fleet-plan-seen
+	case $# in
+	0) ;;
+	1) [ "$1" = --plan ] || die "usage: agentd fleet ensure [--plan]" 2; plan=1 ;;
+	*) die "usage: agentd fleet ensure [--plan]" 2 ;;
+	esac
+	mkdir -p "$STATE" || die "cannot create $STATE"
+	st=$("$AGENT_SWARM" status --json 2>/dev/null) || :
+	digest=$(printf '%s' "$st" | fleet_json) || die "agent-swarm status --json did not print JSON"
+	if [ "$plan" = 1 ]; then
+		if [ -z "$digest" ]; then "$AGENT_SWARM" ensure --plan; return $?; fi
+		"$AGENT_SWARM" ensure --plan --expect-applied "$digest" || return $?
+		# the owner's plan to read: an agent session's is not recorded
+		if [ -z "${AGENT_START_DEPTH+x}${DELEGATE_DEPTH+x}" ]; then
+			# a temp file of its own (two plans do not share one), and a destination that is a directory or a link is refused
+			[ ! -d "$marker" ] && [ ! -L "$marker" ] || die "$marker is not a plain file"
+			tmp=$(mktemp "$STATE/.fleet-plan-seen.XXXXXX") || die "cannot write in $STATE"
+			{ printf '%s\n' "$digest" > "$tmp" && mv -f "$tmp" "$marker"; } || { rm -f "$tmp"; die "cannot write $marker"; }
+		else
+			echo "(not recorded: an agent session's plan does not stand for the owner's reading)"
+		fi
+		return 0
+	fi
+	[ -z "${DELEGATE_DEPTH+x}" ] || die "refused: DELEGATE_DEPTH is set (a delegated run does not start the swarm's agents)"
+	[ -z "${AGENT_START_DEPTH+x}" ] || die "refused: AGENT_START_DEPTH is set (a session agent-start started does not start the swarm's agents; --plan is allowed)"
+	[ -n "$digest" ] || die "nothing is applied here: nothing to ensure (agent-swarm apply)"
+	seen=
+	if [ -f "$marker" ] && [ ! -L "$marker" ]; then seen=$(head -c 80 "$marker" 2>/dev/null | head -n 1) || seen=; fi
+	[ "$seen" = "$digest" ] || die "refused: no clean plan for the applied spec ${digest:0:12} yet: run agentd fleet ensure --plan and read it first"
+	"$AGENT_SWARM" ensure --expect-applied "$digest"
+}
+
+fleet() {
+	[ -x "$AGENT_SWARM" ] || die "agent-swarm is not installed here (agent_swarm_enabled; docs/agent-swarm.md)"
+	case ${1:-} in
+	status) [ $# = 1 ] || die "usage: agentd fleet status" 2; fleet_status ;;
+	ensure) shift; fleet_ensure "$@" ;;
+	*) die "usage: agentd fleet status | fleet ensure [--plan]" 2 ;;
+	esac
+}
+
 case ${1:-} in
 start) shift; case ${1:-} in '' | -*) start "$@" ;; *) start_named "$@" ;; esac ;;
 run) shift; headless_run "$@" ;;
@@ -977,6 +1121,7 @@ bg)
 	if [ -z "$clients" ]; then echo "nothing is attached to $2"; exit 0; fi
 	env -u TMUX tmux -S "$AS_SOCK" detach-client -s "=$2" || die "could not detach $2"
 	echo "detached $2: it keeps running" ;;
+fleet) shift; fleet "$@" ;;
 restart) shift; exec "$AGENT_RESTART" "$@" ;;
 repos) [ $# = 1 ] || die "usage: agentd repos" 2; list_repos ;;
 session-state) [ $# = 1 ] || die "usage: agentd session-state" 2; session_state ;;
