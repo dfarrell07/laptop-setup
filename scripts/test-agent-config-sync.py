@@ -250,7 +250,7 @@ class AgentConfigSyncTests(unittest.TestCase):
         rules = ('releases and tags (the version number, whether to tag, the GitHub release), Dependabot and dependency bumps',
                  'hand a step this bullet grants on his own repo to a peer session that has its own authority', 'never to the owner',
                  'Bring him only what needs his YubiKey touch, root, money, a message sent as him',
-                 "a repository's own rule about new scheduled jobs wins", 'a deny rule, sandbox or hook refusal is still a',
+                 "a repository's own rule about new scheduled jobs wins", 'A deny rule, sandbox or hook refusal is still a',
                  'a restriction he set for one repository or task and loosening agent limits stay as above')
         source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
         copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
@@ -261,8 +261,9 @@ class AgentConfigSyncTests(unittest.TestCase):
                 self.assertIn(rule, flat, name)
             self.assertNotIn('releases, repository settings', flat, name)
         header = ' '.join((ROOT / 'roles/claude/templates/agentd.j2').read_text().split())
-        self.assertIn('Releases and tags, Dependabot bumps (under the merge rule above), merging green panel-reviewed PRs and no-sudo launch agents on '
-                      'his own repos are your calls', header)
+        self.assertIn('Releases and tags, Dependabot bumps (under the merge rule above), merging green panel-reviewed PRs under the merge '
+                      "rule and no-sudo launch agents (a repo's own rule on new scheduled jobs wins) on his own repos are your calls", header)
+        self.assertIn('a read-only gh goes to a peer with its own authority and write access, never to him', header)
         self.assertNotIn("other people'\"'\"'s repos, releases, secrets", header)
 
     def test_baseline_todo_here_rule_reaches_the_source_and_every_shipped_copy(self):
