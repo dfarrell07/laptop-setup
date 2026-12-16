@@ -77,6 +77,7 @@
       loop:
         - {src: delegate-cron.py, dest: delegate-cron.py, mode: "0700"}
         - {src: delegate-cron-prefetch.py, dest: delegate-cron-prefetch.py, mode: "0700"}
+        - {src: agent_artifacts.py, dest: agent_artifacts.py, mode: "0600"}
         - {src: delegate-cron-example/catalog.yml.example, dest: example/catalog.yml.example, mode: "0600"}
         - {src: delegate-cron-example/catalog.first.yml.example, dest: example/catalog.first.yml.example, mode: "0600"}
 
@@ -114,6 +115,12 @@
           allowed_signers: "{{ _cron_libexec }}/allowed_signers"
           home: "{{ _cron_home }}"
           delegate: "{{ ansible_facts['user_dir'] }}/.local/bin/delegate"
+          # Null unless this is a personal machine that syncs that account: artifacts then stay on this disk
+          artifacts_account: >-
+            {{ agent_artifacts_drive_account
+               if profile | default('work') != 'work' and agent_artifacts_drive_account in drive_sync_accounts | default([])
+               else none }}
+          drive_root: "{{ drive_sync_root | default(ansible_facts['user_dir'] ~ '/drive') }}"
 
     - name: Ensure ~/.local/bin exists for delegate-cron
       ansible.builtin.file:

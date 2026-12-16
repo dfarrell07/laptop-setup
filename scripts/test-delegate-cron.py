@@ -495,6 +495,53 @@ class CronTests(Base):
 
 # ---- ticks against the fake delegate ------------------------------------------------------------------------------------
 
+class ArtifactsTests(Base):
+    """The folders a scheduled run gets (docs/agent-artifacts.md)."""
+
+    def start(self, content='internal', **settings):
+        self.env.settings.update(settings)
+        self.start_one(content=content)
+        argv = self.env.runs()[0]['argv']
+        prompt = Path(argv[argv.index('--prompt-file') + 1]).read_text()
+        return prompt, Path(self.env.settings['catalog_dir']) / 'jobs' / 't1'
+
+    def written(self, prompt):
+        return Path(prompt.split('Put what is worth keeping long term (binary files, files later runs need) in: ')[1]
+                    .split('\n')[0])
+
+    def test_the_prompt_names_the_folders_and_a_finished_run_is_published(self):
+        prompt, job = self.start()
+        run = self.written(prompt)
+        kept = job / 'artifacts' / 'internal'
+        self.assertEqual(run.parent, job / 'staging' / 'internal')
+        self.assertTrue(run.is_dir())
+        self.assertIn('Files kept from earlier runs (read only): %s\n' % kept, prompt)
+        (run / 'report.bin').write_text('x')
+        self.env.finish(0)
+        self.env.tick(self.at(7, 0))
+        self.assertEqual((kept / run.name / 'report.bin').read_text(), 'x')
+        self.assertEqual(os.listdir(run.parent), [])
+
+    def test_a_personal_run_publishes_into_the_drive_tree(self):
+        drive = self.env.root / 'drive'
+        (drive / 'owner').mkdir(parents=True)
+        prompt, job = self.start('personal', artifacts_account='owner', drive_root=str(drive))
+        (self.written(prompt) / 'a').write_text('x')
+        self.env.finish(1)
+        self.env.tick(self.at(7, 0))
+        kept = drive / 'owner' / 'agent-artifacts' / 'jobs' / 't1'
+        self.assertEqual(len(list(kept.glob('*/a'))), 1)
+        self.assertEqual((job / 'artifacts' / 'personal').resolve(), kept.resolve())
+
+    def test_a_refused_start_leaves_no_run_folder(self):
+        self.env.cfg({'run_codes': [3]})
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(6, 30))
+        job = Path(self.env.settings['catalog_dir']) / 'jobs' / 't1'
+        self.assertEqual([os.listdir(p) for p in (job / 'staging').iterdir()], [[]])
+
+
 class TickTests(Base):
     def test_first_tick_starts_nothing_and_the_due_minute_starts_one_run(self):
         self.env.write_catalog()
@@ -517,7 +564,7 @@ class TickTests(Base):
         self.assertNotIn('--in-place', argv)
         staged = Path(argv[6])
         self.assertEqual(staged.parent, self.env.root / 'state' / 'staged')
-        self.assertEqual(staged.read_text(), 'Review things for t1.\n')  # the bytes whose hash was checked
+        self.assertTrue(staged.read_text().startswith('Review things for t1.\n\n<artifacts>\n'))  # the checked bytes first
         self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o400)
 
     def test_a_missed_tick_catches_up_once_and_never_twice(self):
@@ -1019,11 +1066,12 @@ class TickTests(Base):
         def look(argv):
             seen.append(json.loads((self.env.root / 'state' / 'state.json').read_text())['launching'])
             seen.append(Path(argv[argv.index('--prompt-file') + 1]).exists())
+            seen.append(hashlib.sha256(Path(argv[argv.index('--prompt-file') + 1]).read_bytes()).hexdigest())
         with self.spy_on_run(look):
             self.env.tick(self.at(6, 30))
         self.assertEqual(len(seen[0]), 1)
         self.assertEqual(seen[0][0]['id'], 't1')
-        self.assertEqual(seen[0][0]['sha'], hashlib.sha256(b'Review things for t1.\n').hexdigest())
+        self.assertEqual(seen[0][0]['sha'], seen[2])  # of the bytes delegate is given
         self.assertTrue(seen[1])
         self.assertEqual(self.env.state()['launching'], [])  # confirmed: it is a running run now
         self.assertEqual(len(self.env.state()['running']), 1)
@@ -1113,7 +1161,7 @@ class TickTests(Base):
         with patch:
             self.env.tick(self.at(6, 30))
         reserved = self.env.state()['launching'][0]
-        self.assertEqual(Path(reserved['staged']).read_bytes(), b'one\ntwo\nthree\n')
+        self.assertTrue(Path(reserved['staged']).read_bytes().startswith(b'one\ntwo\nthree\n\n<artifacts>\n'))
 
     def timed_out_start(self):
         calls = []
@@ -3021,7 +3069,8 @@ class RoleTests(unittest.TestCase):
         self.assertIn('delegate-cron namespaces="delegate-cron" {{ key }}', text)
         self.assertNotIn('agent-swarm namespaces', text)
         settings = [t for t in self.walk(self.tasks) if t.get('name') == "Write delegate-cron's settings"][0]
-        self.assertEqual(sorted(settings['vars']['_cron_settings']), ['allowed_signers', 'catalog_dir', 'delegate', 'home'])
+        self.assertEqual(sorted(settings['vars']['_cron_settings']), 
+                         ['allowed_signers', 'artifacts_account', 'catalog_dir', 'delegate', 'drive_root', 'home'])
         self.assertIn('.local/bin/delegate"', settings['vars']['_cron_settings']['delegate'] + '"')
 
     def walk(self, tasks):
