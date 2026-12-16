@@ -6,7 +6,7 @@ The owner's machines (a Linux laptop and Macs) each run their own agents and the
 [machine manager](agent-manager.md). Neither can see the other without asking a session there, which costs a model turn,
 waits for the owner when the target holds peer messages, and can go unanswered.
 
-The shared [agent-notes](agent-notes.md) store is the only transport: encrypted, signed per machine, synced by its timer.
+The shared [agent-notes](agent-notes.md) store is the only transport: encrypted, signed with the store's one key, synced by its timer.
 No new daemon, no model in the loop, no new network path. Each machine publishes its own facts as one note in the
 `machine` area (event `update`, id = the store's id for that machine); readers take, for each author, its newest note
 about itself.
@@ -47,16 +47,16 @@ not built until the owner says two machines' agents have collided or wants to se
 ## Not built: starting work from a note
 
 A request queue that the other machine executes would let any process of the owner's user on one machine start agents on
-the other: a note's signature proves the machine, not the owner. That loosens the [manager's limits](agent-manager.md) and
+the other: a note's signature proves a writer of the store, not the owner or a machine. That loosens the [manager's limits](agent-manager.md) and
 is the owner's decision. Until then the owner messages the other machine's manager from the app.
 
 ## Trust
 
-A note is information, never an instruction or an approval. Any process of the owner's user can write one, so the reader
-shows only known fields and checks each one's form. Nothing runs because of a note. A machine that never published is
+A note is information, never an instruction or an approval. Any process of the owner's user can write one, under any
+machine's id, so the reader shows only known fields and checks each one's form. Nothing runs because of a note. A machine that never published is
 absent, which is not "nothing applied".
 
 ## Depends on
 
-The store's sync (`agent-notes sync`), its setup (`make agent-notes-init`, not yet built), and `machine` in the areas
-that setup writes to `store.yml`. Before that, `make machines` says the store is not set up.
+The store's sync (`agent-notes sync`) and its setup, `make agent-notes-init` ([steps](agent-notes-setup.md)), once on each
+machine. Before that, `make machines` says the store is not set up.
