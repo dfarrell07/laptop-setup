@@ -992,7 +992,44 @@ class DriveConnectTests(unittest.TestCase):
         result = self.run_connect()
         self.assertEqual(result.returncode, 2)
         self.assertEqual(self.conf.read_text(), original)
-        self.assertFalse(self.conf.with_name(self.conf.name + '.drive-connect-before').exists())
+        self.assertFalse(self.conf.with_name(self.conf.name + '.drive-connect-before-owner').exists())
+
+    def test_a_refused_save_restores_only_its_own_remote(self):
+        self.conf.parent.mkdir(parents=True)
+        self.conf.write_text('[drive-other]\ntype = drive\ntoken = old\n')
+        self.client_json()
+        # rclone refreshes another remote's token while this run waits on the vault, which then refuses
+        (self.dir / 'make').write_text(f'#!/bin/sh\nperl -pi -e "s/token = old/token = new/" "{self.conf}"\nexit 2\n')
+        self.assertEqual(self.run_connect().returncode, 2)
+        text = self.conf.read_text()
+        self.assertIn('token = new', text)
+        self.assertNotIn('[drive-owner]', text)
+        self.assertFalse(self.conf.with_name(self.conf.name + '.drive-connect-before-owner').exists())
+
+    def test_a_client_written_since_is_not_undone(self):
+        self.conf.parent.mkdir(parents=True)
+        self.conf.write_text('[other]\ntype = local\n')
+        self.client_json()
+        (self.dir / 'make').write_text('#!/bin/sh\nkill -9 $PPID\n')
+        self.run_connect()
+        # a keyed apply then writes the vault's client; a later run whose save fails must keep it
+        self.conf.write_text('[drive-owner]\ntype = drive\nclient_id = 9-vault.apps.googleusercontent.com\n'
+                             'client_secret = s\ntoken = {"refresh_token":"r"}\n')
+        for f in (self.home / 'Downloads').glob('client_secret_*.json'):
+            f.unlink()
+        (self.dir / 'make').write_text('#!/bin/sh\nexit 2\n')
+        self.assertEqual(self.run_connect().returncode, 2)
+        self.assertIn('9-vault', self.conf.read_text())
+
+    def test_a_failed_sign_in_takes_the_client_out_at_once(self):
+        self.conf.parent.mkdir(parents=True)
+        original = '[other]\ntype = local\n'
+        self.conf.write_text(original)
+        downloaded = self.client_json()
+        self.drive_sync.write_text('#!/bin/sh\nexit 1\n')
+        self.assertEqual(self.run_connect().returncode, 1)
+        self.assertEqual(self.conf.read_text(), original)
+        self.assertTrue(downloaded.exists())
 
     def test_a_rerun_keeps_a_download_with_another_secret(self):
         self.conf.parent.mkdir(parents=True)

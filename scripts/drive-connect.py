@@ -179,6 +179,50 @@ def write_remote(conf, account, client_id, secret, drop_token=False):
     replace_text(conf, '\n'.join(out) + '\n')
 
 
+def section_text(text, account):
+    """The [drive-ACCOUNT] section of an rclone config (header and body), or '' when it has none."""
+    header, out, inside = f'[drive-{account}]', [], False
+    for line in text.splitlines():
+        if line.startswith('['):
+            inside = line.strip() == header
+        if inside:
+            out.append(line)
+    return '\n'.join(out).rstrip('\n') + '\n' if out else ''
+
+
+def restore_section(conf, account, old):
+    """Put back only the [drive-ACCOUNT] section as it was (old: section_text before the change; '' = it had none),
+    keeping every other line of the current file: other remotes and tokens rclone refreshed since then stay."""
+    header, out, inside, placed = f'[drive-{account}]', [], False, False
+    for line in (conf.read_text() if conf.exists() else '').splitlines():
+        if line.startswith('['):
+            inside = line.strip() == header
+            if inside and not old:
+                while out and not out[-1].strip():  # the blank line write_remote put before the section
+                    out.pop()
+            if inside and old and not placed:
+                out.extend(old.rstrip('\n').splitlines())
+                placed = True
+        if not inside:
+            out.append(line)
+    if old and not placed:
+        if out and out[-1].strip():
+            out.append('')
+        out.extend(old.rstrip('\n').splitlines())
+    replace_text(conf, '\n'.join(out) + '\n' if out else '')
+
+
+def undo_applies(conf, account, before):
+    """The snapshot is put back only while the remote still has the client it was taken for: a client written since
+    (a keyed apply from the vault, or by hand) is not this tool's to undo. An unreadable snapshot is not used."""
+    try:
+        data = json.loads(before.read_text())
+        return (isinstance(data, dict) and isinstance(data.get('section'), str)
+                and section_items(conf, account).get('client_id', '').strip() == data.get('client_id'))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+
+
 def run(argv, what):
     print('$ ' + ' '.join(argv), file=sys.stderr, flush=True)
     result = subprocess.run(argv, cwd=ROOT, check=False)
@@ -208,11 +252,39 @@ def main():
         step('Deploying the drive-sync command (no touch, no sudo)')
         run(keyless_apply, 'make apply CHUNK=drive_sync NOKEY=1 NOSUDO=1')
 
+    # This account's section as it was before a client this command wrote, kept next to the config (0600) until the vault
+    # holds the client: any failure before that puts the section back (other remotes are left alone), and a run killed
+    # outright (closed terminal) is undone by the next run that does not finish its save.
+    before = conf.with_name(f'{conf.name}.drive-connect-before-{account}')
+    saved = False
+    try:
+        connect(args, account, conf, before, make)
+        saved = True
+    finally:
+        if before.exists():
+            if not saved and undo_applies(conf, account, before):
+                restore_section(conf, account, json.loads(before.read_text())['section'])
+                print(f'Put drive-{account} in {conf} back as it was (the vault does not hold this client); the next '
+                      'run asks for the sign-in again', file=sys.stderr)
+            before.unlink()
+    if DOWNLOADED[0] is not None:
+        DOWNLOADED[0].unlink()
+        print(f'Deleted {DOWNLOADED[0]}: the vault and {conf} hold the client now', file=sys.stderr)
+
+    step('Turning the push job on (keyless apply: no touch, no sudo)')
+    run(keyless_apply, 'make apply CHUNK=drive_sync NOKEY=1 NOSUDO=1')
+    step('First push and status')
+    run([args.drive_sync, 'push', account], f'drive-sync push {account}')
+    run([args.drive_sync, 'status'], 'drive-sync status')
+    print(f'\nDONE: Drive sync for {account} is connected; ~/drive/{account} is pushed every 30 minutes.', file=sys.stderr)
+
+
+DOWNLOADED = [None]  # the client JSON to delete once the vault holds it
+
+
+def connect(args, account, conf, before, make):
+    """Client into the remote, sign-in, vault save: everything a failure must undo."""
     items = section_items(conf, account)
-    downloaded = None
-    # The config as it was before a client this command wrote, kept next to it (0600) until the vault holds the client,
-    # so a failed or interrupted save (even a closed terminal) is undone by this run or the next.
-    before = conf.with_name(conf.name + '.drive-connect-before')
     if args.client_json or not items.get('client_id', '').strip():
         path, from_downloads = find_client_json(args.client_json, Path.home() / 'Downloads')
         client_id, secret = read_client(path)
@@ -222,9 +294,10 @@ def main():
                 '(drive.file), so it is kept. Leave CLIENT_JSON out; nothing changed')
         step(f'Writing the OAuth client into {conf} (values not shown)')
         if held != client_id and not before.exists():
-            replace_text(before, conf.read_text() if conf.exists() else '')
+            replace_text(before, json.dumps({'client_id': client_id,
+                                             'section': section_text(conf.read_text() if conf.exists() else '', account)}))
         write_remote(conf, account, client_id, secret, drop_token=held != client_id)
-        downloaded = path if from_downloads else None
+        DOWNLOADED[0] = path if from_downloads else None
         items = section_items(conf, account)
     else:  # a re-run after a failure: the copy in ~/Downloads still goes once the vault holds it
         found = sorted((Path.home() / 'Downloads').glob('client_secret_*.json'))
@@ -233,7 +306,7 @@ def main():
                 installed = json.loads(found[0].read_text()).get('installed', {})
                 if (installed.get('client_id') == items['client_id'].strip()
                         and installed.get('client_secret') == items.get('client_secret', '').strip()):
-                    downloaded = found[0]  # a different (rotated) secret is kept: Google shows it only once
+                    DOWNLOADED[0] = found[0]  # a different (rotated) secret is kept: Google shows it only once
             except (OSError, UnicodeDecodeError, ValueError, AttributeError):
                 pass
 
@@ -247,27 +320,7 @@ def main():
          'a shared vault asks for a second touch to sign)')
     # A client written by this run stays only once the vault holds it: a keyless apply turns pushes on for any remote with
     # a client and a token, and one the vault refused (it holds another client) would upload files that client cannot see.
-    saved = False
-    try:
-        run(make + ['vault-drive-token', f'ACCOUNT={account}', 'WITH_CLIENT=1', f'CONF={conf}'], 'make vault-drive-token')
-        saved = True
-    finally:
-        if before.exists():
-            if not saved:
-                replace_text(conf, before.read_text())
-                print(f'Put {conf} back as it was (the vault does not hold this client); the next run asks for the '
-                      'sign-in again', file=sys.stderr)
-            before.unlink()
-    if downloaded is not None:
-        downloaded.unlink()
-        print(f'Deleted {downloaded}: the vault and {conf} hold the client now', file=sys.stderr)
-
-    step('Turning the push job on (keyless apply: no touch, no sudo)')
-    run(keyless_apply, 'make apply CHUNK=drive_sync NOKEY=1 NOSUDO=1')
-    step('First push and status')
-    run([args.drive_sync, 'push', account], f'drive-sync push {account}')
-    run([args.drive_sync, 'status'], 'drive-sync status')
-    print(f'\nDONE: Drive sync for {account} is connected; ~/drive/{account} is pushed every 30 minutes.', file=sys.stderr)
+    run(make + ['vault-drive-token', f'ACCOUNT={account}', 'WITH_CLIENT=1', f'CONF={conf}'], 'make vault-drive-token')
 
 
 if __name__ == '__main__':
