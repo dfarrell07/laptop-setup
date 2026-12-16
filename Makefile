@@ -2,7 +2,7 @@
        dotfiles packages repos notes \
        ssh desktop system repos_dnf redhat containers claude codex container \
        container-rebuild csb-audit ssh-keys github-ssh-keys vault-init vault-import vault-edit vault-view pull vault-share-init vault-join vault-add-key \
-       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token agent-notes-init vault-merge acli-token acli-login update hooks pw-migrate agent-cred-setup agent-cred-add agent-cred-check gate worktree-prep \
+       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token agent-notes-init vault-merge acli-token acli-login fleet-sign update hooks pw-migrate agent-cred-setup agent-cred-add agent-cred-check gate worktree-prep \
        smoke-test-container smoke-test-user logins relogin owner-todo owner-ack \
        ci syntax-check shellcheck markdownlint commitlint check-vars-sync \
        test-scripts test-poller test-gitleaks test-% \
@@ -164,6 +164,7 @@ help:
 	@echo "  vault-merge FILE=path  Merge a private YAML fragment into the local vault [FORCE=1] [DRY_RUN=1] [ADD_AUTH_KEYS=1]"
 	@echo "  acli-token             Ask for an Atlassian API token (hidden), store it in the vault, then make acli-login"
 	@echo "  agent-notes-init       This machine's agent-notes setup: shared vault, private repo, keys, sync and check"
+	@echo "  fleet-sign KEY=~/.ssh/id_..._sk.pub  Install and sign the staged scheduler catalog and agent swarm (two touches)"
 	@echo "  acli-login             Log acli in to Jira from the vault (no sudo; from a desktop session)"
 	@echo "  vault-add-key [NOPIN=1] Enrol the plugged-in YubiKey (vault-remove-key RECIPIENT=age1...: drop one, new password)"
 	@echo "  usb-add                Allow blocked USB devices (USBGuard) and save their rules to config.yml"
@@ -711,6 +712,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-agent-start.py' \
 	'.venv/bin/python3 -I scripts/test-agentd.py' \
 	'.venv/bin/python3 -I scripts/test-agent-swarm.py' \
+	'.venv/bin/python3 -I scripts/test-fleet-sign.py' \
 	'.venv/bin/python3 -I scripts/test-delegate-cron.py' \
 	'.venv/bin/python3 -I scripts/test-delegate-cron-scenarios.py' \
 	'.venv/bin/python3 -I scripts/test-delegate-cron-prefetch.py' \
@@ -931,6 +933,13 @@ acli-token: guard-not-root
 agent-notes-init: guard-not-root
 	@python3 -I scripts/agent-notes-init.py precheck
 	@scripts/vault-shared.sh agent-notes $(if $(filter command line,$(origin REPO)),"$$REPO")
+
+# Owner, once per machine: shows the staged delegate-cron catalog and agent-swarm spec with sha256, then (after a typed yes)
+# enables both, trusts KEY, applies their chunks without sudo and signs each with one touch. A @LIVE_PROOF@ cron placeholder is filled
+# with a cron time 40 minutes ahead in this machine's own catalog.
+fleet-sign: guard-not-root
+	@[ "$(origin KEY)" = "command line" ] && [ -n "$$KEY" ] || { echo "usage: make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub" >&2; exit 2; }
+	@python3 -I scripts/fleet-sign.py --key "$$KEY"
 
 vault-status:
 	@scripts/vault-shared.sh status

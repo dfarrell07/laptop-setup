@@ -89,6 +89,7 @@ make ssh-keys | github-ssh-keys | vault-init | vault-edit | vault-view  # github
 make agent-notes-init       # this machine's shared agent-notes setup: one YubiKey touch (docs/agent-notes-setup.md)
 make vault-merge FILE=path [FORCE=1] [DRY_RUN=1] [ADD_AUTH_KEYS=1]  # merge a private YAML fragment into the local vault with one touch
 make acli-token | acli-login  # Atlassian token into the vault (asked for, never shown), then the acli login; no sudo
+make fleet-sign KEY=~/.ssh/id_..._sk.pub  # once per machine: shows the staged scheduler catalog and agent-swarm spec (sha256), then installs and signs both (two touches); docs/delegate-cron.md
 make vault-import FROM=host:path  # new machine, existing vault: writes vault-pass.sh, fetches the encrypted vault, tests a key
 make migration-inventory | workstation-audit  # private reports for a laptop move
 make chrome-bookmarks       # local_bookmarks.yml -> one bookmarks file per Chrome profile to import (docs/chrome-bookmarks.md)
