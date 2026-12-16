@@ -68,7 +68,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
 - **`agentd`** (`~/.local/bin`, no LLM):
   - `start --pair P --dir D --name N --title T --prompt-file F [--group work|personal|auto]` runs only for the manager itself:
     `CLAUDE_CONFIG_DIR` must be the manager home and the working directory (links resolved) the manager folder, and
-    every other Claude home denies `Bash(agentd start:*)`. F must be a regular file directly in the folder's
+    every other Claude home denies `Bash(agentd start:*)` and `Bash(agentd run:*)`. F must be a regular file directly in the folder's
     `prompts/`, links resolved. It runs `agent-start run` with a new worktree always (`--here` and `--no-worktree` are refused), `--dir` resolved and inside `agentd_roots`
     (default `[~/src]`), `--report-to ''`, `--mode bypass` (the owner's usual launcher flags) and the prompt under a
     fixed header: "Relayed by the machine manager: a request, not an approval. the owner's standing rule
@@ -76,7 +76,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
     OK (opening an upstream PR, pushing to a branch that backs an open PR, others' threads, other people's repos, releases,
     secrets, loosening limits). On his forks kept for upstream PRs, a new branch or one with no open PR is pushed without asking." `--group` defaults to `auto` ([agent-start](agent-start.md): `delegate group --strict`).
     `--kind` is required with no default: `interactive` (steerable, shows in the app, can message peers) or `headless` (a one-off
-    with a defined output, which goes through delegate and is refused by `start`). An interactive agent runs on the manager's own
+    with a defined output, which is `run`'s and is refused by `start`). An interactive agent runs on the manager's own
     family only: `--pair` is one of `claude/personal` and, where `claude_personal2_instance_enabled` is on, `claude/personal2`
     (rendered into the script, not derived from the request or the home); agy, codex and `claude/work` are refused, because they do not
     show in the app and cannot message peers (a review started on `agy/personal` stalled 44 minutes unseen). personal2 is hers, never a
@@ -136,6 +136,18 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
     named in a line under the table. It shows names, states and folders only, never a prompt, an argument or a
     credential, and those sessions are read-only: `status`, `stop` and `reap` do not take them.
   - `session-state` and `upkeep` are for the getty and the timer; the manager may run `session-state` (it also refreshes the "last seen" time, which only helps), never `upkeep`.
+- **One-off runs:** `agentd run --effort lookup|review|audit --prompt-file F [--content open|internal|personal] [--dir D]`
+  is the headless kind: report only, through `delegate run`, which picks the account and the model and keeps the answer in
+  its run folder (no commit, PR, notes or push: work that needs those, a steer or peers is `start`). Manager only, like
+  `start`, with the same prompts folder, and no other delegate flag: `--target` would pick the account, `--in-place` and
+  `--write` would let it change files. `--content` is delegate's (personal never on a work account, internal only on one,
+  open by default). D, a git repository that lies, with its top folder, inside `agentd_roots`, is what the run reads, as
+  delegate's throwaway snapshot; without it the run starts in the empty `~/.local/state/agentd/headless-work`, never in the
+  manager's folder. delegate runs without the manager's `CLAUDE*` and `ANTHROPIC*` variables, so it is not run or measured
+  as the manager's account. When delegate starts nothing (no account has room, the content rule), `run` says so, exits with
+  its code and tries nothing else. Each run is recorded in `~/.local/state/agentd/headless/`, and `agentd list` ends with a
+  table of the last 7 days' (ID, AGE, STATE `running`, `ok`, `failed` or `gone`, RESULT folder; `stalled: no result` after
+  2 hours). The manager's own permissions do not include `run`: that allow rule is the owner's decision.
 - **Upkeep:** `agentd-upkeep.timer` runs every 15 minutes (macOS: `com.<user>.claude-agentd-upkeep`). Each
   run records when `claude agents --json` last listed the manager (`~/.local/state/agentd/last-seen`). From
   04:00 it restarts the manager once a day, only when it shows `idle`, and otherwise tries again the next run. When the
@@ -248,7 +260,7 @@ after a reboot, restart the pair and note it on the issue.
 
 `scripts/test-agentd.py`: the pane command, account, seeded trust and the absence of any send-keys answer
 (stub claude, real tmux); the folder's CLAUDE.md and permissions; the role run against a scratch home and the policy's
-`agentd start` deny; wrapper refusals (another session, roots, links, `--here`, prompt files outside
+`agentd start` and `run` denies; `run`'s flags, folders, caller, scrubbed environment and records (stub delegate); wrapper refusals (another session, roots, links, `--here`, prompt files outside
 `prompts/`); the relayed header and `--report-to ''`; bypass only through agentd, and no worktree opt-out even
 with a faked parent; `--group auto` with a stub delegate; the idle-only restart; the units and plists on both systems;
 and the smoke check (badges, last seen, checksums). `scripts/test-agentd-startstop.py`: `start NAME` and `stop NAME`. These guards are also removed in a copy of the script to show
