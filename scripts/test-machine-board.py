@@ -332,6 +332,15 @@ class Fleet(BoardCase):
         out = self.board(self.m1, 'show').stdout
         self.assertIn('swarm snapshot bad; catalog untrusted, NOT ticking, paused; no ensure run', out)
 
+    def test_a_draft_spec_does_not_spoil_the_applied_snapshot(self):
+        self.fake('agent-swarm', {'signature': 'ok', 'applied': 'a' * 64, 'errors': ['spec: ' + self.PRIVATE]})
+        self.fake('delegate-cron', {'trust': 'ok', 'last_tick': int(time.time()) + 7200,
+                                    'tasks': {'t': {'last': {'outcome': self.PRIVATE, 'at': 1}}}})
+        self.publish(self.m1)
+        self.assertNotIn(self.PRIVATE, json.dumps(self.published(self.m1)))
+        out = self.board(self.m1, 'show').stdout
+        self.assertIn('swarm snapshot ok; catalog ok, NOT ticking, last run other ', out)
+
     def test_a_tool_that_answers_nonsense_is_unknown(self):
         self.fake('agent-swarm', 'not json')
         self.fake('delegate-cron', {'trust': 'ok', 'tasks': ['x']})
@@ -349,10 +358,12 @@ class Fleet(BoardCase):
         self.assertTrue(module.outdated(body, {'v': 1, 'fleet': {'at': 1001 + module.FRESH, 'swarm': 'ok'}}))
         self.assertTrue(module.outdated(body, {'v': 1, 'fleet': {'at': 1000, 'swarm': 'bad'}}))
         self.assertTrue(module.outdated(body, {'v': 1}))
+        run = {'v': 1, 'fleet': {'at': 1000, 'agents': {'at': 1, 'result': 'ok'}}}
+        self.assertFalse(module.outdated(run, {'v': 1, 'fleet': {'at': 1060, 'agents': {'at': 61, 'result': 'ok'}}}))
 
     def test_a_note_cannot_put_text_on_the_screen(self):
         module = load('machine-board')
-        seen = module.fleet_of({'fleet': {'at': 5, 'swarm': '\x1b[2J', 'cron': {'trust': 'ok', 'last': {'outcome': 'A B', 'at': 1}},
+        seen = module.fleet_of({'fleet': {'at': 5, 'swarm': '\x1b[2J', 'cron': {'trust': 'ok', 'last': {'outcome': 'secret-task', 'at': 1}},
                                           'agents': {'at': 1, 'result': 'ok', 'spec': 'x', 'running': -1}}})
         self.assertEqual(seen, {'at': 5, 'cron': {'trust': 'ok', 'paused': False, 'ticking': False},
                                 'agents': {'result': 'ok', 'at': 1}})
