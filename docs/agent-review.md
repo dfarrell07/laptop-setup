@@ -30,7 +30,8 @@ agent-review digest                  plain text: counts by kind, the top three, 
 
 Required: `id` (lowercase letters, digits and hyphens, at most 64), `title`, `kind`, `needs`, `ready_evidence` (how a reader sees
 that the item is ready to act on), `context` (at least 80 characters, written for a reader with no history), `options` (one to six,
-each with `what`, `cost` and `risk`; `reversible` optional), `recommendation`, `cost_to_decide` (whole minutes, 0 to 600) and
+each with `what`, `cost` and `risk` as text; `reversible`, also text such as `yes`, is optional), `recommendation`,
+`cost_to_decide` (whole minutes, 0 to 600) and
 `recheck_by` (a date that is not past).
 
 - `kind`: `decision approval review step send-lgtm post-comment approve-push open-PR merge-order other-human-step`.
@@ -48,11 +49,19 @@ is a new id whose normalised title matches an open item, or one the owner declin
 Every text field is checked on write: NFC-normalised, within its length cap, with no control, format, line-separator or
 blank-lookalike character (only `context`, `evidence` and `action` may hold newlines), and with nothing that looks like a secret
 (private keys, GitHub, AWS, Slack and GitLab tokens, `password=`-style assignments). The list holds pointers, never secrets.
-A payload is at most 60 KB. On read every field is shown through a printable-characters filter, so what an event holds is data:
-it never reaches the terminal as control text and is never run.
+A payload is at most 60 KB.
+
+The read side does not trust the store either, because any agent running as the user can append events directly. An `item` or
+`update` event that `add` would have refused (a wrong type, a control character, an id that differs from the event's) is left out
+of the list, except that a `recheck_by` in the past only shows as `unverified`. Everything shown passes a printable-characters
+filter that also hides blank-lookalike characters, and only `context`, `evidence` and `action` may show a newline. What an event
+holds is data: it never reaches the terminal as control text and is never run. When `agent-notes` reports notes that failed
+verification or were skipped, `agent-review` repeats its message on stderr.
 
 `resolve` is refused for a `decision` or `approval`: only a signed owner answer or a checked state change closes those (a later
-slice). Anyone may resolve the other kinds as `done`, `declined` or `superseded`, with a note.
+slice), and a `resolve` or `drop` event for one is ignored on read. The kind an item was created with stays: an `update` that
+changes it is refused by `add` and ignored on read. Anyone may resolve the other kinds as `done`, `declined` or `superseded`,
+with a note.
 
 ## Ranking and trust
 
@@ -68,4 +77,5 @@ Each line shows a trust flag: `ok` only if the last `verify` event says `ok`, is
 
 The notes store's key isolation is honest, not strong ([agent-notes.md](agent-notes.md) § "What it does not do"): any agent
 running as the same user can append events directly, so the list is advice for the owner, not an approval. `answer` and `intent`
-events are kept in the history and never act.
+events are kept in the history and never act. Events are folded by time, author and counter, so on machines whose clocks differ
+by more than the gap between an `item` and its `update`, the update can sort first and is ignored.
