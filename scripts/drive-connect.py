@@ -209,7 +209,10 @@ def main():
         run(keyless_apply, 'make apply CHUNK=drive_sync NOKEY=1 NOSUDO=1')
 
     items = section_items(conf, account)
-    downloaded, before = None, None
+    downloaded = None
+    # The config as it was before a client this command wrote, kept next to it (0600) until the vault holds the client,
+    # so a failed or interrupted save (even a closed terminal) is undone by this run or the next.
+    before = conf.with_name(conf.name + '.drive-connect-before')
     if args.client_json or not items.get('client_id', '').strip():
         path, from_downloads = find_client_json(args.client_json, Path.home() / 'Downloads')
         client_id, secret = read_client(path)
@@ -218,7 +221,8 @@ def main():
             die(f'drive-{account} already has a different OAuth client: only the client that uploaded a file can read it '
                 '(drive.file), so it is kept. Leave CLIENT_JSON out; nothing changed')
         step(f'Writing the OAuth client into {conf} (values not shown)')
-        before = conf.read_text() if conf.exists() else ''
+        if held != client_id and not before.exists():
+            replace_text(before, conf.read_text() if conf.exists() else '')
         write_remote(conf, account, client_id, secret, drop_token=held != client_id)
         downloaded = path if from_downloads else None
         items = section_items(conf, account)
@@ -226,8 +230,10 @@ def main():
         found = sorted((Path.home() / 'Downloads').glob('client_secret_*.json'))
         if len(found) == 1 and found[0].is_file():
             try:
-                if json.loads(found[0].read_text()).get('installed', {}).get('client_id') == items['client_id'].strip():
-                    downloaded = found[0]
+                installed = json.loads(found[0].read_text()).get('installed', {})
+                if (installed.get('client_id') == items['client_id'].strip()
+                        and installed.get('client_secret') == items.get('client_secret', '').strip()):
+                    downloaded = found[0]  # a different (rotated) secret is kept: Google shows it only once
             except (OSError, UnicodeDecodeError, ValueError, AttributeError):
                 pass
 
@@ -246,10 +252,12 @@ def main():
         run(make + ['vault-drive-token', f'ACCOUNT={account}', 'WITH_CLIENT=1', f'CONF={conf}'], 'make vault-drive-token')
         saved = True
     finally:
-        if not saved and before is not None:
-            replace_text(conf, before)
-            print(f'Put {conf} back as it was (the vault does not hold this client); the next run asks for the sign-in '
-                  'again', file=sys.stderr)
+        if before.exists():
+            if not saved:
+                replace_text(conf, before.read_text())
+                print(f'Put {conf} back as it was (the vault does not hold this client); the next run asks for the '
+                      'sign-in again', file=sys.stderr)
+            before.unlink()
     if downloaded is not None:
         downloaded.unlink()
         print(f'Deleted {downloaded}: the vault and {conf} hold the client now', file=sys.stderr)

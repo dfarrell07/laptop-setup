@@ -967,6 +967,41 @@ class DriveConnectTests(unittest.TestCase):
         self.assertEqual(self.calls().count('drive-sync auth owner'), 2)
         self.assertFalse(downloaded.exists())
 
+    def test_a_failed_sign_in_then_a_refused_save_is_undone(self):
+        self.conf.parent.mkdir(parents=True)
+        original = '[other]\ntype = local\n'
+        self.conf.write_text(original)
+        self.client_json()
+        good = self.drive_sync.read_text()
+        self.drive_sync.write_text('#!/bin/sh\nexit 1\n')  # the sign-in fails
+        self.assertEqual(self.run_connect().returncode, 1)
+        self.drive_sync.write_text(good)
+        (self.dir / 'make').write_text('#!/bin/sh\nexit 2\n')  # the next run signs in, the vault refuses
+        self.assertEqual(self.run_connect().returncode, 2)
+        self.assertEqual(self.conf.read_text(), original)
+
+    def test_an_interrupted_save_is_undone_by_the_next_run(self):
+        self.conf.parent.mkdir(parents=True)
+        original = '[other]\ntype = local\n'
+        self.conf.write_text(original)
+        self.client_json()
+        (self.dir / 'make').write_text('#!/bin/sh\nkill -9 $PPID\n')  # the terminal closed at the touch: no cleanup
+        self.run_connect()
+        self.assertIn('client_id', self.conf.read_text())
+        (self.dir / 'make').write_text('#!/bin/sh\nexit 2\n')  # the next run: the vault refuses
+        result = self.run_connect()
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(self.conf.read_text(), original)
+        self.assertFalse(self.conf.with_name(self.conf.name + '.drive-connect-before').exists())
+
+    def test_a_rerun_keeps_a_download_with_another_secret(self):
+        self.conf.parent.mkdir(parents=True)
+        self.conf.write_text(f'[drive-owner]\ntype = drive\nclient_id = {self.CLIENT}\nclient_secret = old-secret\n'
+                             'token = {"refresh_token":"r"}\n')
+        downloaded = self.client_json()
+        self.assertEqual(self.run_connect().returncode, 0)
+        self.assertTrue(downloaded.exists())
+
     def test_a_rerun_after_a_keyed_apply_removes_the_matching_download(self):
         self.conf.parent.mkdir(parents=True)
         self.conf.write_text(f'[drive-owner]\ntype = drive\nclient_id = {self.CLIENT}\nclient_secret = {self.SECRET}\n'
