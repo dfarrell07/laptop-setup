@@ -287,7 +287,7 @@ by the unit as failed; `--quiet` prints nothing when well).
 | `stale-clock` | no tick for 10 minutes, or never, on two looks in a row (a machine just woken runs its timers in any order) | yes |
 | `stopped:ID` | delegate refused the task (exit 2 or 4) | yes (fix the catalog, sign) |
 | `failing:ID` | `delegate run` (or a prefetch) failed to start the task 3 times in a row (`fails`) | no |
-| `failed:ID` | last outcome `failed`, `no-result`, `stuck` or `lost` | no |
+| `failed:ID` | last outcome `failed`, `no-result`, `stuck`, `lost` or `expired` (a queued item that waited too long) | no |
 | `starved:ID` | due, or with fetched work queued, for 24 hours of watched time and not started, while ticks are fresh | no |
 | `paused`, `elastic-off` | someone paused it; the elastic filler stopped itself | no |
 
@@ -304,7 +304,10 @@ reports it: check `systemctl --user status delegate-cron-watch` (macOS: `~/Libra
 `delegate-cron check` is quiet. An owner step that `todo-here` refused (it is deployed elsewhere, and may be missing) is tried again on each
 run, with closing steps that are no longer needed done first so a full list cannot block its own cleanup; a step that cannot be
 closed is let go after 5 runs. Long task ids give a shortened step id with a hash (todo-here ids are at most 48 characters).
-Turning the chunk off closes the watcher's open steps first (`delegate-cron-watch --close-todos`). The macOS stderr log is cut to
+Turning the chunk off stops the timer and any run going, then closes the watcher's open steps (`delegate-cron-watch --close-todos`;
+it waits up to 200 seconds for a run to end, and lets a step go after 5 failed tries); the watcher stays installed until that
+succeeds. One run at a time (a lock in the state folder), and a signal ends a run only between two `todo-here` calls, after
+the step is written down. The macOS stderr log is cut to
 its newest half whenever it passes 200 kB. The watcher refuses to run as root and keeps its state folder at mode 0700.
 
 ## Failure modes

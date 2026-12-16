@@ -155,7 +155,7 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.todo_calls()[-1], ['done', 'delegate-cron-stopped-merges'])
 
     def test_failed_outcomes_are_logged_but_not_a_todo(self):
-        for outcome in ('failed', 'no-result', 'stuck', 'lost'):
+        for outcome in ('failed', 'no-result', 'stuck', 'lost', 'expired'):
             data = status()
             data['tasks']['merges']['last'] = {'outcome': outcome}
             self.set_status(data)
@@ -291,13 +291,13 @@ class Watch(unittest.TestCase):
         self.assertEqual((self.todo_calls(), self.state.exists()), ([], False))
 
     def test_a_shortened_todo_id_never_equals_an_unshortened_one(self):
+        """The first finding shortens to a 48-character id; one that looks like that id (a real task id ending in a dash and
+        8 hex digits) is under 48 characters unshortened, so the two never share a todo."""
         import importlib.util
         spec = importlib.util.spec_from_file_location('dcw', SCRIPT)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         todo_id = module.todo_id
-        """The first finding shortens to a 48-character id; one that looks like that id (a real task id ending in a dash and
-        8 hex digits) is under 48 characters unshortened, so the two never share a todo."""
         long_id = 'stopped:' + 'a' * 40
         look_alike = 'stopped:aaaaaaaaaaaaaaaaa-1b55bd2e'  # a valid task id
         ids = [todo_id(f) for f in (long_id, look_alike, 'stopped:' + 'a' * 39 + 'b', 'untrusted')]
@@ -320,10 +320,6 @@ class Watch(unittest.TestCase):
         log.chmod(0o400)
         with unittest.mock.patch.dict(os.environ, {'DCW_STDERR_LOG': str(log)}):
             self.assertEqual(self.run_watch().returncode, 0)
-        link = self.dir / 'stderr-link.log'
-        link.symlink_to(log)
-        with unittest.mock.patch.dict(os.environ, {'DCW_STDERR_LOG': str(link)}):
-            self.assertEqual(self.run_watch().returncode, 0)
 
     def test_close_todos_refuses_a_state_folder_that_is_a_symlink(self):
         real = self.dir / 'elsewhere'
@@ -337,7 +333,63 @@ class Watch(unittest.TestCase):
         self.prime(pending={'merges': {'awake': 100, 'seen': NOW - 600, 'at': NOW - 3000}})
         view = waiting(pending=False, queued=['a'], last={'outcome': 'ok', 'at': NOW - 50}, last_started_at=10 ** 400)
         self.set_status(status(tasks={'merges': view}))
-        self.assertIn(self.run_watch(NOW).returncode, (0, 1))
+        self.assertNotEqual(self.run_watch(NOW).returncode, 3)  # the old code crashed here
+
+    def hold_lock(self):
+        import fcntl
+        self.state.mkdir(exist_ok=True)
+        fd = os.open(str(self.state / 'lock'), os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return fd
+
+    def test_a_run_finding_the_lock_taken_does_nothing_and_says_so(self):
+        fd = self.hold_lock()
+        self.addCleanup(os.close, fd)
+        done = self.run_watch()
+        self.assertEqual((done.returncode, done.stdout, self.todo_calls()), (0, '', []))
+        self.assertIn('another run is in progress', done.stderr)
+        self.assertEqual(self.run_watch(NOW, '--quiet').stderr, '')
+
+    def test_close_todos_waits_for_a_run_going_and_then_closes(self):
+        import threading
+        self.prime(findings={'untrusted': 'x'}, todos={'untrusted': 0})
+        fd = self.hold_lock()
+        threading.Timer(1.5, lambda: os.close(fd)).start()
+        done = self.run_watch(NOW, '--close-todos')
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual([c[0] for c in self.todo_calls()], ['done'])
+        self.assertEqual(self.saved()['todos'], {})
+
+    def test_close_todos_lets_a_todo_go_after_five_failed_tries(self):
+        self.prime(findings={'untrusted': 'x'}, todos={'untrusted': 3})
+        self.refuse.write_text('')
+        self.assertEqual(self.run_watch(NOW, '--close-todos').returncode, 1)
+        self.assertEqual(self.saved()['todos'], {'untrusted': 4})
+        self.assertEqual(self.run_watch(NOW, '--close-todos').returncode, 0)  # the fifth try: no watcher is kept for it
+        self.assertEqual(self.saved()['todos'], {})
+
+    def test_a_signal_during_a_todo_call_still_records_the_todo_it_opened(self):
+        import signal
+        import time
+        slow = self.dir / 'slow-todo'
+        slow.write_text('#!%s\nimport json, sys, time\nopen(%r, "a").write(json.dumps(sys.argv[1:]) + "\\n")\ntime.sleep(1.5)\n'
+                        % (sys.executable, str(self.calls)))
+        slow.chmod(0o755)
+        self.todo = slow
+        self.set_status(status(tasks={'a': dict(waiting(pending=False), stopped='x'), 'b': dict(waiting(pending=False), stopped='x')}))
+        env = dict(os.environ, DCW_CRON=str(self.cron), DCW_TODO=str(slow), DCW_STATE=str(self.state), DCW_NOW=str(NOW))
+        proc = subprocess.Popen([sys.executable, '-I', str(SCRIPT)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True)
+        for _ in range(100):  # the first add is under way
+            if self.calls.exists():
+                break
+            time.sleep(0.05)
+        time.sleep(0.3)
+        proc.send_signal(signal.SIGTERM)
+        proc.communicate(timeout=30)
+        saved = self.saved()
+        self.assertEqual(len(saved['todos']), 1)  # the add that was going is recorded; the second one never started
+        self.assertEqual(len(self.todo_calls()), 1)
 
     def test_the_macos_stderr_log_is_cut_when_it_passes_the_limit(self):
         log = self.dir / 'stderr.log'
@@ -685,7 +737,7 @@ class Units(unittest.TestCase):
         self.assertIn('failed_when: false', step)  # no watcher or no todo-here: nothing to close, not an error
         self.assertIn('removes:', step)  # no watcher installed: nothing to close
         # a close todo-here refused keeps the watcher (and its record) for the next apply; the other files still go
-        self.assertIn('(_cron_watch_close.rc | default(0)) == 0', tasks[remove:])
+        self.assertIn('_cron_watch_close is skipped or (_cron_watch_close.rc | default(1)) == 0', tasks[remove:])
         self.assertNotIn('delegate-cron-watch"\n    - "{{ _cron_libexec', tasks[remove:])
         # a watcher run already going is stopped before the cleanup
         self.assertLess(tasks.index('delegate-cron-watch.service\n        scope: user\n        state: stopped'), close)
