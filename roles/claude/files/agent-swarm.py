@@ -1518,7 +1518,8 @@ def artifacts_module():
 
 
 def personal_confirmed(settings, directory):
-    """True when delegate knows the folder is personal, not merely guesses it from the profile."""
+    """True when delegate knows the folder is personal, not merely guesses it from the profile. A delegate that no longer
+    judges folders says `personal` for every one, with a notice on stderr: that confirms nothing."""
     if not settings.get('delegate'):
         return False
     try:
@@ -1526,7 +1527,7 @@ def personal_confirmed(settings, directory):
                              capture_output=True, text=True, timeout=60)
     except (OSError, UnicodeError, subprocess.SubprocessError):
         return False
-    return run.returncode == 0 and run.stdout.strip() == 'personal'
+    return run.returncode == 0 and run.stdout.strip() == 'personal' and not run.stderr.strip()
 
 
 def artifacts_args(settings, agent):
@@ -1572,6 +1573,8 @@ def standing_prompt(settings, agent, source):
 
 def _write_standing_prompt(settings, agent, source, kept):
     body = read_file_nofollow(source, MAX_FILE) + artifacts_module().standing_block(kept).encode('utf-8', 'surrogateescape')
+    if len(body) > MAX_FILE:
+        raise SwarmError('the prompt has no room left for it (agent-start takes %d bytes)' % MAX_FILE)
     folder = private_dir(os.path.join(settings['state_dir'], 'prompts'))
     name = '%s.md' % agent['name']
     tmp = '.%s-%d' % (name, os.getpid())

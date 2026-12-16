@@ -69,7 +69,8 @@ cmd = argv[0] if argv else ''
 if cmd == 'run':
     if '--help' in argv:
         # like the real one: the usage goes to stderr with exit 2
-        print('usage: delegate run [--content CLASS] ...' if cfg.get('has_content', True) else 'usage: delegate run', file=sys.stderr)
+        flags = (' [--web off] [--guard DIR]' if cfg.get('has_web', True) else '') if cfg.get('has_content', True) else ''
+        print('usage: delegate run' + (' [--content CLASS]' if cfg.get('has_content', True) else '') + flags, file=sys.stderr)
         sys.exit(2)
     codes = cfg.get('run_codes', [])
     code = codes.pop(0) if codes else 0
@@ -225,7 +226,7 @@ class Env(object):
         return [r for r in rows if cmd is None or (r['argv'] and r['argv'][0] == cmd)]
 
     def runs(self):
-        return self.calls('run')
+        return [c for c in self.calls('run') if '--help' not in c['argv']]
 
     def finish(self, status=0):
         """Every run folder the fake made reports `status` (0 ok, 1 failed, 124 running)."""
@@ -754,6 +755,17 @@ class TickTests(Base):
         self.env.tick(self.at(6, 31))
         self.assertEqual(len(self.env.runs()), 1)
         self.assertIn('exit 2', self.env.state()['tasks']['t1']['stopped'])
+
+    def test_a_delegate_without_web_off_is_retried_and_stops_nothing(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        self.env.cfg({'run_codes': [2], 'has_web': False})
+        self.env.tick(self.at(6, 30))
+        self.assertFalse(self.env.state()['tasks']['t1'].get('stopped'))
+        self.assertIn('delegate lacks --web (update delegate)', self.env.log())
+        self.env.cfg({})
+        self.env.tick(self.at(6, 46))
+        self.assertEqual(len(self.env.runs()), 2)
 
     def test_a_stopped_task_is_released_by_a_new_catalog(self):
         self.env.write_catalog()

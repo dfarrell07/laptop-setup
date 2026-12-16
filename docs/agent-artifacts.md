@@ -74,6 +74,10 @@ overwrites or deletes is overwritten or deleted on Drive at the next push. A ses
 folder it was told: end it for a change of class or account to take effect. Scheduled agents get the block when the phase
 that starts them is built.
 
+A standing agent's `personal` files are backed up only when `delegate group --strict` confirms its folder is personal. A
+delegate that no longer judges folders (it prints a notice, and `personal` for every folder) confirms nothing, so with it
+they stay on the machine.
+
 ## What reaches Drive, and what stops it
 
 - A file in a backed-up folder is on Drive only after a push of that account succeeded with it. `make verify

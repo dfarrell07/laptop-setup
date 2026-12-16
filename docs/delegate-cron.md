@@ -334,9 +334,9 @@ by the unit as failed; `--quiet` prints nothing when well).
 Every finding appearing or clearing is one line in `~/.local/state/delegate-cron-watch/alerts.log`. While `delegate-cron` itself
 is dead, or the catalog untrusted (it then lists no tasks), the earlier findings and waiting times stay, so a dead scheduler never
 reads as all well. A task that fell due while the machine was off runs once when it is back: the watcher counts only time it
-looked at the task with the machine awake and a fresh tick (looks more than 25 minutes apart add nothing), so sleep does not make a task starved
-(a short suspend can still add up to 25 minutes), and a newer fire
-replacing the pending one hides nothing. A task whose fetched queue keeps starting items is making progress, so each new `started`
+looked at the task with the machine awake and a fresh tick (looks more than 25 minutes apart add nothing), so sleep does not
+make a task starved (a short suspend can still add up to 25 minutes), and a newer fire replacing the pending one hides
+nothing. A task whose fetched queue keeps starting items is making progress, so each new `started`
 outcome (or, when the scheduler's status has one, each new `last_started_at`) resets its clock.
 A catalog `pause` shows as `paused` on purpose. A problem that comes and goes on alternate looks is not
 shown (the second look in a row must see it too). If the watcher itself crashes (exit 3) the unit shows as failed and nothing else
