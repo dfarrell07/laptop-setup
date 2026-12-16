@@ -1614,7 +1614,11 @@ resume_session() {
 		# a kept session whose new conversation never started goes back to the earlier one
 		(relaunch_check "$sdir" "$s" /dev/null) || {
 			local erc=$?
-			[ ! -f "$sdir/conversation.prev" ] || mv "$sdir/conversation.prev" "$sdir/conversation"
+			# only if the new harness is gone: a slow launch may still start under the new id
+			load_live
+			if [ -f "$sdir/conversation.prev" ] && { ! alive "$s" || [ -e "$sdir/exited" ]; }; then
+				mv "$sdir/conversation.prev" "$sdir/conversation"
+			fi
 			exit "$erc"
 		}
 		# the new harness's pid, by which the caller knows its replacement
