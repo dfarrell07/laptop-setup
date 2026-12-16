@@ -391,6 +391,20 @@
 - name: Sync the agent notes every few minutes
   ansible.builtin.include_tasks: agent_notes_sync.yml
 
+# The Vertex work home never went through the first-run screens, so the first unattended session there (agent-start
+# claude/work) sat on the theme picker, which no restart gets past. Only an existing state file is changed.
+- name: Keep the work home past the first-run screens
+  ansible.builtin.command:
+    argv: >-
+      {{ [ansible_facts.get('python', {}).get('executable', 'python3'), '-I', '-c',
+          lookup('ansible.builtin.file', role_path ~ '/files/claude-json-seed.py'), claude_work_config_dir ~ '/.claude.json']
+         + (['--check'] if ansible_check_mode else []) + ['hasCompletedOnboarding=true', 'theme="auto"'] }}
+  register: _work_seed
+  changed_when: _work_seed.stdout | trim == 'changed'
+  failed_when: false
+  check_mode: false
+  when: profile == 'work'
+
 # The owner's per-machine list of steps only he can do, writable by agents on every account (docs/todo-here.md)
 - name: Deploy todo-here and its spool
   ansible.builtin.include_tasks: todo_here.yml
