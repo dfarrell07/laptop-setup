@@ -256,6 +256,10 @@ def recover(record, state, agent_start, claude, homes, wait=60, home=None):
         out, err = proc.communicate(timeout=wait + 60)
     except subprocess.TimeoutExpired:
         proc.terminate()  # never SIGKILL: the outcome is unknown, look at agent-start list
+        try:
+            proc.wait(5)
+        except subprocess.TimeoutExpired:
+            pass
         raise Refused("agent-start resume did not finish in %d s: outcome unknown (agent-start list)" % (wait + 60))
     if proc.returncode != 0:
         raise Refused("agent-start resume refused: " + clean(err.strip() or out.strip(), 300))
@@ -299,13 +303,16 @@ def main(argv):
         if argv[1] == "resolve":
             print(json.dumps({k: record[k] for k in ("id", "account", "name", "pid", "cwd", "status")}))
             return 0
-        roots = [os.path.expanduser(r) for r in os.environ.get("AGENTD_ROOTS", "~/src:~/.local/state/agent-start/worktrees").split(":") if r]
+        state = os.environ.get("AGENTD_AGENT_START_STATE", os.path.expanduser("~/.local/state/agent-start"))
+        roots = [os.path.expanduser(r) for r in os.environ.get("AGENTD_ROOTS", "~/src:" + os.path.join(state, "worktrees")).split(":") if r]
         accounts = [a for a in os.environ.get("AGENTD_ACCOUNTS", "").split(":") if a] or None
-        planned = plan(record, roots, caller_accounts=accounts, flags=argv[3] == "--dry-run")
-        if argv[3] == "--dry-run":
+        planned = plan(record, roots, caller_accounts=accounts, flags=False)
+        if argv[3] == "--dry-run":  # the same checks --run makes, ending before anything is stopped
+            planned["session"] = agent_start_session(record, state)
+            planned["steps"] = ["agent-start resume %s --session-id %s --pid %d (SIGTERM, up to AGENT_START_RESUME_WAIT s, never SIGKILL)"
+                                % (planned["session"], record["id"], record["pid"])]
             print(json.dumps(planned, indent=2))
             return 0
-        state = os.environ.get("AGENTD_AGENT_START_STATE", os.path.expanduser("~/.local/state/agent-start"))
         out = recover(record, state, os.environ.get("AGENTD_AGENT_START", os.path.expanduser("~/.local/bin/agent-start")),
                       os.environ.get("AGENTD_CLAUDE", "claude"), default_homes())
         print(json.dumps(out))
