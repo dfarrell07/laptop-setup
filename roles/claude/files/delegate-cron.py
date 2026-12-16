@@ -1514,7 +1514,7 @@ def lacking_flags(ctx, argv, command='run'):
     usage = delegate_call(ctx.settings, [command, '--help'], CALL_TIMEOUT, usage=True)[1]
     if "invalid choice: '%s'" % command in usage or 'unknown command %s;' % command in usage:
         return []
-    return [flag for flag in ('--content', '--web', '--guard') if flag in argv and flag not in usage]
+    return [flag for flag in ('--content', '--web', '--guard', '--confine') if flag in argv and flag not in usage]
 
 
 def parse_rundir(ctx, out):
@@ -1580,12 +1580,13 @@ def drop_staged(path):
 
 
 def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic, expect='verdict', due=None, item=None,
-              web=False, guard=None, target=None):
+              web=False, guard=None, target=None, reads=()):
     """Stage the checked prompt and call `delegate run`. -> (outcome, detail): 'started', 'waiting', 'stopped', 'failed'
     or 'unconfirmed' (delegate may have started a run we could not see: the reservation stays, and reconcile_launches
     adopts it). The reservation is saved before delegate is called, so a crash between its start and ours never leads to
     a second run. The staged file is a copy of the checked prompt; delegate reads it by name, so what a same-user process
-    could do between the check and the read is not prevented (see docs/delegate-cron.md)."""
+    could do between the check and the read is not prevented (see docs/delegate-cron.md). Every run is confined: it reads
+    the system, its artifacts folders and `reads` (folders this script made for it), and writes only its run folder."""
     # delegate reads the prompt as text and records it with LF line ends: stage those bytes, so that record still matches
     body = body.replace(b'\r\n', b'\n').replace(b'\r', b'\n')
     kind_name = artifacts_key(name, elastic, prompt_path)
@@ -1610,7 +1611,12 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
                                     'run': os.path.basename(run_dir)}
     ctx.state['launching'].append(reservation)
     ctx.save_state()
-    argv = ['run', '--kind', kind, '--content', content, '--prompt-file', staged]
+    # always: the prompt carries text from outside, so the run never reads the home. A delegate without the flag refuses it.
+    argv = ['run', '--kind', kind, '--content', content, '--prompt-file', staged, '--confine']
+    for path in reads:
+        argv += ['--allow-read', os.path.realpath(path)]
+    if folders:
+        argv += ['--allow-read', folders[0], '--allow-write', os.path.realpath(run_dir)]
     if not web:  # off unless the signed catalog asks for it
         argv += ['--web', 'off']
     if guard:
@@ -1785,7 +1791,8 @@ def try_task(ctx, cat, task, ts, due=None, entry=None):
         item = {'item': entry['item'], 'snap': entry['snap'], 'commit': entry['commit'], 'token': token}
     outcome, detail = start_run(ctx, task['id'], task['kind'], task['content'], task['prompt'], body,
                                 task.get('timeout_min', DEFAULT_TIMEOUT_MIN), False, task.get('expect', 'verdict'), due, item,
-                                web=task.get('web', False), guard=task.get('guard'))
+                                web=task.get('web', False), guard=task.get('guard'),
+                                reads=(entry['snap'],) if entry else ())
     label = task['id'] + (' item ' + entry['item'] if entry else '')
     if outcome == 'started':
         st['fails'] = 0
@@ -2386,9 +2393,9 @@ def process_elastic(ctx, cat, ts, deadline):
         elastic_skip(ctx, el, ts, 'no usable prompt')
         return
     code, out, _why = delegate_call(ctx.settings, ['pick', '--kind', 'review', '--content', cfg['content'], '--json',
-                                                   '--web', 'off'], CALL_TIMEOUT)
-    if code == 2 and lacking_flags(ctx, ['--content', '--web'], 'pick'):
-        elastic_skip(ctx, el, ts, 'delegate lacks --web or --content (update delegate)')
+                                                   '--web', 'off', '--confine'], CALL_TIMEOUT)
+    if code == 2 and lacking_flags(ctx, ['--content', '--web', '--confine'], 'pick'):
+        elastic_skip(ctx, el, ts, 'delegate lacks --content, --web or --confine (update delegate)')
         return
     if code == 2:
         el['off'] = True
@@ -2907,8 +2914,8 @@ def cmd_check(args, settings):
     else:
         line('PASS', 'delegate at %s' % exe)
         usage = delegate_call(settings, ['run', '--help'], CALL_TIMEOUT, usage=True)[1]
-        for flag in ('--content', '--web', '--guard'):
-            has = flag in usage
+        for flag in ('--content', '--web', '--guard', '--confine'):
+            has = flag in usage  # every run is started with --confine: a delegate without it refuses them all
             line('PASS' if has else 'WARN', 'delegate run %s %s' % ('has' if has else 'lacks (update delegate)', flag))
         has_pick = 'usage: delegate pick' in delegate_call(settings, ['pick', '--help'], CALL_TIMEOUT, usage=True)[1]
         line('PASS' if has_pick else 'WARN', 'delegate pick %s' % ('available' if has_pick else 'missing: elastic stays off'))
