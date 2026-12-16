@@ -15,6 +15,7 @@ import selectors
 import shlex
 import signal
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -862,6 +863,73 @@ def sync_todo(rows):
     return not failed
 
 
+REVIEW_NEEDS = {'root password': 'root', 'YubiKey touch': 'touch', 'browser login': 'browser', 'in person': 'in-person'}
+
+
+def review_item(row, host, now):
+    """The review-list item for one login (docs/agent-review.md): catalog text only, as in todo_fields."""
+    name = row['name']
+    command = 'relogin ' + shlex.quote(name)
+    why = row['blocks'] or 'Agents and tools that use this login stop working until it is done.'
+    return {'id': f"{review_prefix(name, host)}{now:%Y%m%d%H%M}", 'kind': 'step',
+            'title': f"Log in to {row['title'][:60]} on {host}",
+            'needs': [REVIEW_NEEDS[need] for need in todo_needs(row['needs'])],
+            'ready_evidence': f"The login check on {host} found {name} {row['state']}.",
+            'context': f"The scheduled login check on {host} found this login {row['state']}. Until it is renewed: {why[:300]} "
+                       f"Run `{command}` at a terminal on {host}. The item closes itself once a later check finds it working.",
+            'options': [{'what': f"Run `{command}` on {host}", 'cost': 'a few minutes to sign in',
+                         'risk': 'none beyond an ordinary sign-in'}],
+            'recommendation': f"Run `{command}` on {host}.", 'cost_to_decide': 5,
+            'recheck_by': (now + timedelta(days=7)).date().isoformat()}
+
+
+def review_prefix(name, host):
+    """The start of a login's item IDs on this machine. A closed ID is never used again, so each time ends in its minute."""
+    if len(name) > 24:
+        name = name[:17] + '-' + hashlib.sha256(name.encode()).hexdigest()[:6]
+    return f'login-{host}-{name}-'
+
+
+def sync_review(rows):
+    """Keep the owner's review list (agent-review, shared by all machines) in step with this machine's logins: add one that
+    needs the owner, close this machine's item once it works or leaves the catalog. An open item is left alone, so an
+    hourly run writes nothing. Best effort: todo-here is the list that must work, and this one may not be set up."""
+    tool = shutil.which('agent-review') or str(Path.home() / '.local/bin/agent-review')
+    host = re.sub(r'[^a-z0-9]+', '-', socket.gethostname().split('.')[0].lower()).strip('-')[:20].strip('-') or 'host'
+    now = datetime.now(timezone.utc)
+
+    def run(*argv, payload=None):
+        return subprocess.run([tool, *argv], input=payload or '', capture_output=True, text=True, timeout=60)
+
+    try:
+        listing = run('list', '--json')
+        if listing.returncode:
+            return
+        mine = re.compile(f'login-{re.escape(host)}-(.+)-[0-9]{{12}}')
+        items = {}
+        for item in json.loads(listing.stdout):
+            match = mine.fullmatch(str(item['id']))
+            if match and item['fields']['kind'] == 'step':
+                items.setdefault(match[1], []).append(item['id'])
+        states = {}
+        for row in rows:
+            key = review_prefix(row['name'], host)[len(f'login-{host}-'):-1]
+            states[key] = row['state']
+            if row['state'] in ('missing', 'expiring') and key not in items:
+                if run('add', payload=json.dumps(review_item(row, host, now))).returncode:
+                    print(f"logins: the review list did not take {row['name']}", file=sys.stderr)
+        for key, identifiers in items.items():
+            state = states.get(key, 'n/a')
+            if state not in ('ok', 'n/a'):
+                continue
+            outcome, note = (('done', f'The login check on {host} finds it working.') if state == 'ok' else
+                             ('superseded', f'The login is no longer checked on {host}.'))
+            for identifier in identifiers:
+                run('resolve', identifier, '--outcome', outcome, '--note=' + note)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        print('logins: the review list was not updated', file=sys.stderr)
+
+
 def report(rows):
     return {'checked_at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'logins': rows,
             'summary': {state: sum(row['state'] == state for row in rows) for state in STATES}}
@@ -984,6 +1052,8 @@ def main():
             return 2
     if options.todo:
         sync_todo(rows)
+        if not (relogin and options.names):  # a named run sees only some logins: it must not close the others' items
+            sync_review(rows)
     if options.json:
         print(json.dumps(result, indent=2))
     elif not options.status_file or relogin:
