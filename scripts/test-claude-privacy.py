@@ -121,27 +121,28 @@ class ClaudePrivacyTests(unittest.TestCase):
                 # the merge keys hooks on the command's last word, and each command runs and never fails
                 for event in ('SessionStart', 'PreCompact', 'Stop'):
                     for h in [h for g in rendered['hooks'][event] for h in g['hooks']]:
-                        self.assertIn(shlex.split(h['command'])[-1], ('agent-handoff', 'delegate-nudge'))
+                        self.assertIn(shlex.split(h['command'])[-1], ('agent-handoff', 'delegate-nudge', 'agent-review'))
                         if shlex.split(h['command'])[-1] == 'agent-handoff':
                             ran = subprocess.run(h['command'], shell=True, input='{}', capture_output=True,
                                                  text=True, env={**os.environ, 'HOME': tmp})
                             self.assertEqual((ran.returncode, ran.stderr), (0, ''))
                 self.assertNotIn('BASH_MAX_OUTPUT_LENGTH', rendered['env'])
                 self.assertEqual(rendered.get('model'), 'sonnet' if tier == 'host-only' else None)
-                # delegate nudge, only in the owner's default home: its one line, never its errors, and never a failure
+                # the delegate and review nudges, only in the owner's default home: one line, never errors, never a failure
                 if tier != 'host-only':
                     self.assertEqual(len(starts), 1)
                 else:
-                    (hook,) = starts[1:]
-                    self.assertTrue(hook['command'].endswith(' delegate-nudge'), hook['command'])
-                    stub = Path(tmp) / '.local/bin/delegate'
-                    stub.parent.mkdir(parents=True, exist_ok=True)
-                    for body, out in (('[ "$1" = nudge ] && echo "delegate: behind pace"', 'delegate: behind pace\n'),
-                                      ('echo "delegate: unknown command nudge" >&2; exit 2', '')):
-                        stub.write_text(f'#!/bin/sh\n{body}\n')
-                        stub.chmod(0o755)
-                        ran = subprocess.run(hook['command'], shell=True, capture_output=True, text=True)
-                        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, out, ''))
+                    for hook, tool in zip(starts[1:], ('delegate', 'agent-review'), strict=True):
+                        self.assertTrue(hook['command'].endswith(f' {tool}' if tool != 'delegate' else ' delegate-nudge'),
+                                        hook['command'])
+                        stub = Path(tmp) / '.local/bin' / tool
+                        stub.parent.mkdir(parents=True, exist_ok=True)
+                        for body, out in ((f'[ "$1" = nudge ] && echo "{tool}: a line"', f'{tool}: a line\n'),
+                                          (f'echo "{tool}: unknown command nudge" >&2; exit 2', '')):
+                            stub.write_text(f'#!/bin/sh\n{body}\n')
+                            stub.chmod(0o755)
+                            ran = subprocess.run(hook['command'], shell=True, capture_output=True, text=True)
+                            self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, out, ''))
                 self.assertEqual(rendered['permissions']['deny'][:len(defaults['claude_deny_bash'])],
                                  defaults['claude_deny_bash'])
                 self.assertTrue(set(defaults['claude_deny_bash']).isdisjoint(defaults['claude_retired_deny']))
