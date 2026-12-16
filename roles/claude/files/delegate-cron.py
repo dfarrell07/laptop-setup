@@ -1239,10 +1239,15 @@ class Ctx(object):
         return prefetch_module().Env(api, git_base, token=self.read_token(), allow_file=allow_file, scratch_home=home)
 
     def log(self, message):
-        fd = os.open(self.log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, 'ab') as handle:
-            handle.write(('%s %s\n' % (stamp(), one_line(message, LOG_LINE - 21))).encode('ascii'))
-        trim(self.log_path)
+        """Never raises for a log that cannot be written: the line goes to stderr, and what the tick was doing goes on."""
+        line = '%s %s\n' % (stamp(), one_line(message, LOG_LINE - 21))
+        try:
+            fd = os.open(self.log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            with os.fdopen(fd, 'ab') as handle:
+                handle.write(line.encode('ascii'))
+            trim(self.log_path)
+        except OSError:
+            sys.stderr.write('delegate-cron: cannot write the log: ' + line)
 
     def log_once(self, reason, message):
         """One log line per reason in LOG_QUIET seconds (each tick is a new process, so the memory is in the state)."""
@@ -1264,10 +1269,14 @@ class Ctx(object):
         fresh = False
         self.damaged = False
         try:
-            with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK), 'rb') as handle:  # never wait on a FIFO put there
-                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)  # never wait on a FIFO put there
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
                     raise ValueError('not a plain file')
-                text = handle.read(4000000).decode('utf-8')
+                with open(fd, 'rb', closefd=False) as handle:
+                    text = handle.read(4000000).decode('utf-8')
+            finally:
+                os.close(fd)
             state = json.loads(text)
             if not isinstance(state, dict) or not isinstance(state.get('tasks', {}), dict) \
                     or not isinstance(state.get('running', []), list):
@@ -1938,17 +1947,17 @@ def fetch_task(ctx, task, ts):
             st['fails'] = fails  # not a failure
             st['next_try'] = int(now() + 60 * RATE_WAIT_MIN)
             st['last'] = {'outcome': 'waiting', 'at': int(ts), 'run': None}
-            ctx.save_state()
             ctx.log_once('rate:' + task['id'], 'task %s waiting: GitHub rate limit, next try in %d min' % (task['id'], RATE_WAIT_MIN))
+            ctx.save_state()
             return 'waiting', 'rate limited'
         # CronError (no module, a token file that is not private) and FetchError carry our own fixed text
         known = isinstance(exc, CronError) or type(exc).__name__ == 'FetchError'
         detail = one_line(str(exc), 200) if known else type(exc).__name__
         st['next_try'] = int(now() + 60 * backoff_minutes(FAIL_BACKOFF_MIN, st['fails']))  # from the failure, not the tick
         st['last'] = {'outcome': 'fetch-failed', 'at': int(ts), 'run': None}
-        ctx.save_state()
         ctx.log('task %s fetch failed (%d in a row), next try in %d min: %s'
                 % (task['id'], st['fails'], backoff_minutes(FAIL_BACKOFF_MIN, st['fails']), detail))
+        ctx.save_state()
         return 'fetch-failed', detail
     st['fails'] = 0
     st['next_try'] = 0
@@ -1969,13 +1978,13 @@ def fetch_task(ctx, task, ts):
     if not queue:
         drop_snapshot(snap_root)
         st['last'] = {'outcome': 'nothing-to-do', 'at': int(ts), 'run': None}
-        ctx.save_state()
         ctx.log_once('nothing:' + task['id'], 'task %s: nothing to do (%s)' % (task['id'], one_line(result.note or 'no new items', 120)))
+        ctx.save_state()
         return 'nothing-to-do', result.note or 'no new items'
     st['queue'] = queue
     st['items_day'] = [day, used + len(queue)]
-    ctx.save_state()
     ctx.log('task %s fetched %d item(s): %s' % (task['id'], len(queue), ' '.join(q['item'] for q in queue)))
+    ctx.save_state()
     return 'fetched', ' '.join(q['item'] for q in queue)
 
 

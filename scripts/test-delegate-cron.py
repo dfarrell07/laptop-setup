@@ -2432,6 +2432,18 @@ class TrustTests(Base):
         self.assertIn('unreadable', json.loads(self.env.cli('status', '--json')[1])['state_error'])
         self.assertEqual(self.env.cli('verify')[0], 0)
 
+    def test_a_log_that_cannot_be_written_does_not_stop_a_tick(self):
+        self.every_minute()
+        self.env.tick(self.at(6, 0))
+        log = self.env.root / 'log'
+        if log.exists():
+            log.unlink()
+        log.mkdir()
+        with mock.patch.object(sys, 'stderr', new_callable=io.StringIO) as err:
+            self.env.tick(self.at(6, 1))
+        self.assertIn('cannot write the log', err.getvalue())
+        self.assertEqual(self.env.state()['seen'], self.at(6, 1) // 60)
+
     def test_status_makes_no_folder(self):
         self.env.write_catalog()
         self.assertEqual(self.env.cli('status')[0], 0)
