@@ -50,10 +50,9 @@ click is never a fix.
 - Start a GUI app with `open -a` (or `open -na` for a new instance), never by running the binary inside the bundle: a child
   of tmux, a terminal, `timeout` or a launchd job makes macOS charge the app's actions to that parent.
 - No test, smoke check or verify step on macOS starts a browser or any other app bundle that updates itself.
-- Agent searches of the home need no guard: the agent hosts hold Full Disk Access for that (table above). The Claude
-  harness deny rules on `~/Desktop`, `~/Documents`, `~/Downloads`, `~/Music`, `~/Pictures` and `~/Movies`
-  (`claude_deny_sensitive` in `roles/claude/defaults/main.yml`) still stand; dropping them loosens an agent limit, which
-  is the owner's call.
+- Agent searches of the home need no guard and no deny rule: the agent hosts hold Full Disk Access for that (table
+  above). The Claude harness denies on `~/Desktop`, `~/Documents`, `~/Downloads`, `~/Music`, `~/Pictures` and `~/Movies`
+  were dropped at the owner's request (12-15) and are retired from existing settings (`claude_retired_deny`).
 - Listeners bind to loopback.
 - Terminals do not forward program notifications.
 - A new prompt class goes in the table above with its decision before the fix merges.
