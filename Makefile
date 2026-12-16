@@ -780,17 +780,19 @@ TEST_SPLIT := test-laptop-migration.py test-workstation-audit.py test-ansible-in
 	test-vault-merge.py test-agent-getty.py test-agent-start.py test-smoke-test.py test-repos-dnf.py test-agent-tmp.py \
 	test-rollout.py test-agent-config-sync.py test-logins.py
 
+# Heavy jobs start only when memory allows, and the test suites also queue with make gate (scripts/machine-lock.py)
+HEAVY := .venv/bin/python3 -I scripts/machine-lock.py
 test-scripts: .venv
-	.venv/bin/python3 -I scripts/run-tests.py $(addprefix --split ,$(TEST_SPLIT)) \
+	$(if $(filter command line,$(origin TEST_LIST)),,$(HEAVY) gate --) .venv/bin/python3 -I scripts/run-tests.py $(addprefix --split ,$(TEST_SPLIT)) \
 		$(if $(filter command line,$(origin SHARD)),--shard $(SHARD)) \
 		$(if $(filter command line,$(origin TEST_LIST)),--list) -- $(TEST_SCRIPTS)
 
 # Local pre-commit gate: lint, syntax-check, check-vars-sync and test-scripts side by side, at the lowest CPU priority
 # so a VM or a desktop on the same machine keeps running smoothly (an idle machine runs it just as fast). Gates from
 # several worktrees queue behind one per-user lock (scripts/machine-lock.py): one gate with every core beats three
-# thrashing. GATE_LOCK=0 skips the lock.
+# thrashing. GATE_LOCK=0 skips the lock, not the memory check.
 gate: .venv
-	$(if $(filter 0,$(GATE_LOCK)),,.venv/bin/python3 -I scripts/machine-lock.py gate --) \
+	$(HEAVY) $(if $(filter 0,$(GATE_LOCK)),--shared) gate -- \
 		nice -n 19 $(MAKE) --no-print-directory -j4 --output-sync=target lint syntax-check test-scripts
 
 # --output-sync needs GNU make 4: say so while the Makefile is read, before anything runs (with -j or -k too), not
@@ -818,7 +820,7 @@ guard-libvirt-group:
 
 test-%: export PATH := $(CURDIR)/.venv/bin:$(PATH)
 test-%: .venv
-	$(VERIFY_AND_RUN) .venv/bin/molecule test -s $*
+	$(HEAVY) --shared molecule -- $(VERIFY_AND_RUN) .venv/bin/molecule test -s $*
 
 smoke-test:
 	scripts/smoke-test.sh
