@@ -1,11 +1,12 @@
 # {{ ansible_managed }}
 [Unit]
-Description=Look for restart-ready markers every 2 minutes
+Description=Look for restart-ready markers every 30 seconds
 
 [Timer]
 OnStartupSec=5min
-OnUnitInactiveSec=2min
-AccuracySec=15s
+# a message that reaches the session after its marker gives the marker up, so the wait is kept short
+OnUnitInactiveSec=30s
+AccuracySec=5s
 
 [Install]
 WantedBy=timers.target

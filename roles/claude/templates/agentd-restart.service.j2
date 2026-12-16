@@ -11,3 +11,6 @@ WorkingDirectory=%h
 ExecStart=/usr/bin/env python3 -I %h/.local/bin/agentd-restart
 # the tmux server a restart may start is put in its own scope by agent-start; this covers a machine without systemd-run
 KillMode=process
+# it runs every 30 s: keep what it prints and any failure, not systemd's start and finish lines
+SyslogLevel=notice
+LogLevelMax=notice

@@ -534,7 +534,7 @@ more often.
   `transcript`, `transcript_mtime_ns`, `handoff`, `rev` = sha256 of the handoff, `at`, `reason`, `tokens`; mode 0600 in
   a 0700 folder), the contract for an executor. A hook that finds a claim under 2 hours old lets the session go idle
   instead of sending it back to work; with no claim left it goes back to work and the restart state is cleared, so a
-  later ask starts fresh. An older claim is deleted the same way. The executor is `agentd-restart`, run every 2 minutes
+  later ask starts fresh. An older claim is deleted the same way. The executor is `agentd-restart`, run every 30 seconds
   by `agentd-restart.timer` (macOS: the `claude-agentd-restart` launch agent) where the `claude/agentd` pair is on.
   Before it stops anything it checks that `pid` is still that session, `rev` still matches, the marker is between 15
   seconds and 1 hour old, no user or assistant turn is later than `at` (not the transcript's mtime: Claude Code appends
