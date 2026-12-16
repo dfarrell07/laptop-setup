@@ -123,7 +123,8 @@
   runs on a work account. Classify everything the child can see: the prompt, and the snapshot of the current repository
   (tracked and untracked files, not ignored ones). The strictest class present wins: a repository holding any non-public
   work file is `internal`; personal material, including a private personal repository, is `personal`; public
-  material mixed with either takes that class, and `personal` mixed with `internal` stays local. A named `--target` that breaks the mark exits 4: nothing runs.
+  material mixed with either takes that class, and `personal` mixed with `internal` stays local. A named
+  `--target` that breaks the mark exits 4: nothing runs.
   `delegate where` shows what this machine can use and `delegate models` the model each kind uses. Built-in subagents
   (`opus` for review) are for a single quick check, or when delegate exits 3 and its message says to use them (only for
   `open` content). A built-in subagent runs on your own account, so for `personal` or `internal` content first check that
