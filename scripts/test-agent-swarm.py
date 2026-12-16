@@ -1204,6 +1204,39 @@ class Signatures(SwarmBase):
         self.assertIn('group auto is not allowed', err)
         self.assertFalse((self.spec / 'swarm.sig').exists())
 
+    def test_sign_expecting_a_digest_refuses_a_spec_that_changed_before_the_touch(self):
+        digest = SWARM.load_spec(str(self.spec)).digest
+        for bad in ('0' * 64, digest[:-1], digest + '0', 'sha256:' + digest, ''):
+            with mock.patch.object(SWARM.subprocess, 'run') as ran:
+                code, _, err = self.cli('sign', '--key', str(self.key), '--expect-sha256', bad)
+            self.assertEqual(code, 1, bad)
+            self.assertTrue('--expect-sha256 is not 64 hex' in err or 'not the expected' in err, err)
+            ran.assert_not_called()  # no touch is asked for
+            self.assertFalse((self.spec / 'swarm.sig').exists())
+        with mock.patch.object(SWARM.subprocess, 'run') as ran:  # a repeated option is not a way to drop the first one
+            code, _, err = self.cli('sign', '--key', str(self.key), '--expect-sha256', '', '--expect-sha256', digest)
+        self.assertEqual(code, 1)
+        self.assertIn('more than once', err)
+        ran.assert_not_called()
+        # a spec edited after the owner read it has another digest: refused, and the message names both
+        self.agent()['model'] = 'opus'
+        self.write_spec()
+        code, _, err = self.cli('sign', '--key', str(self.key), '--expect-sha256', digest)
+        self.assertEqual(code, 1)
+        self.assertIn('changed since it was read', err)
+        self.assertIn(digest, err)
+        self.assertFalse((self.spec / 'swarm.sig').exists())
+        # the digest it has now signs, in either case
+        now = SWARM.load_spec(str(self.spec)).digest
+        code, out, err = self.cli('sign', '--key', str(self.key), '--expect-sha256', now.upper())
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.cli('verify')[0], 0)
+        # without the comparison a changed spec would be signed
+        mutant = mutate(("        if expect.lower() != spec.digest:", "        if False:"))
+        (self.spec / 'swarm.sig').unlink()
+        code, _, err = self.cli('sign', '--key', str(self.key), '--expect-sha256', '0' * 64, module=mutant)
+        self.assertEqual(code, 0, err)
+
     def test_only_touch_keys_may_be_pinned(self):
         # the real tuple: a software key line is refused before ssh-keygen runs; a touch key line is accepted
         with mock.patch.object(SWARM, 'ALLOWED_KEY_TYPES', ('sk-ssh-ed25519@openssh.com',)):
