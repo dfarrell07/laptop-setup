@@ -759,8 +759,8 @@ def row_for(entry):
                 needs=entry.get('needs', '').strip() or DEFAULT_NEEDS, blocks=entry.get('blocks', '').strip())
 
 
-# todo-here takes only these (docs/todo-here.md); a catalog "needs" text maps onto them, anything else is typed in person
 BRIEF_STALE_SECONDS = 6 * 3600  # the scheduler checks hourly
+# todo-here takes only these (docs/todo-here.md); a catalog "needs" text maps onto them, anything else is typed in person
 TODO_NEEDS = (('root password', 'root password'), ('yubikey', 'YubiKey touch'), ('browser', 'browser login'),
               ('sso', 'browser login'))
 TODO_PREFIX = 'login-'
