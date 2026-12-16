@@ -20,7 +20,9 @@ jobs:
   script-tests:
     name: Script Tests (${{ matrix.shard }}/3)
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # Stopgap: test-agentd.py is not in TEST_SPLIT, so it runs as one command of about 20 minutes (mostly
+    # AgentManagerTests), and its slice comes close to a lower limit. Lower this again once it is split.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
