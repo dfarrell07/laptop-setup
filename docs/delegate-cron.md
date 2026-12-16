@@ -80,7 +80,8 @@ outside the checkout. The role installs `settings.json` and an allowed-signers f
 Fastest route, once per machine, when agents have staged the catalog and the swarm spec in
 `~/.local/state/fleet-staging/{delegate-cron,swarm}/`: `make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub`. It reads the staged files once and
 prints them in full (the catalog, the spec and every prompt) with each file's full sha256, whether it is new or changed, the
-installed files it will remove, and every key that will be trusted; it waits for a typed `yes`, then trusts the key, enables both,
+installed files it will remove, the spec's digest (each signer refuses a catalog or spec that differs from what was shown) and
+every key that will be trusted; it waits for a typed `yes`, then trusts the key, enables both,
 applies the chunks (no sudo), installs exactly the bytes it printed and signs both with two touches, checking the installed
 files before and after each signature (a signature over files that changed is removed). Read the printed text, not the staging
 folder: any process of your user can change it. An `@LIVE_PROOF@` cron placeholder in this machine's catalog is filled with a

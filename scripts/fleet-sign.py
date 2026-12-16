@@ -14,8 +14,11 @@ Agents stage the unsigned delegate-cron catalog and the agent-swarm spec in ~/.l
      chunks agents, agents_swarm and delegate_cron with NOKEY=1 NOSUDO=1;
   3. installs the bytes it printed into ~/.config/laptop-setup/{delegate-cron,swarm}/ (0700 folders, 0600 files) and removes any
      other file under prompts/ there, so each tree equals staging;
-  4. `delegate-cron validate`, `sign`, `verify`, then the delegate_cron apply again (it removes the lapse burner once it sees a
-     verified catalog), `check`, then `agent-swarm validate`, `sign`, `apply`: two touches, back to back;
+  4. `delegate-cron validate`, `sign --expect-sha256 SHA256` (the catalog's sha256 as printed above), `verify`, then the
+     delegate_cron apply again (it removes the lapse burner once it sees a verified catalog), `check`, then `agent-swarm validate`,
+     `sign --expect-sha256 DIGEST`, `verify`, `apply`: two touches, back to
+     back. DIGEST is what agent-swarm's own digest function gives for the staged bytes (the repository's copy, computed in this
+     process), shown with the spec before the `yes`; the signer refuses, before the touch, a spec with another digest;
   5. prints one result line.
 Run it again after any staged edit (a re-run raises the catalog's generation past the installed one). Exit status: 0 done, 1 a
 step failed (the line says which; the log has the output; config.yml is already updated then, and a re-run is safe), 2 usage or a
@@ -24,6 +27,7 @@ refusal before anything changed. It needs no root, and the key's touch is the on
 import argparse
 from datetime import datetime, timedelta
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -256,7 +260,10 @@ def stale_files(home, staged):
 
 def safe(value):
     """A message that may hold a file name: printable on any terminal, never a traceback."""
-    return esc(os.fsencode(str(value)))
+    try:
+        return esc(os.fsencode(str(value)))
+    except UnicodeEncodeError:  # a lone surrogate no file system encoding can hold
+        return esc(str(value).encode('utf-8', 'backslashreplace'))
 
 
 def esc(data):
@@ -278,7 +285,7 @@ def signer_lines(text):
     return found
 
 
-def show(home, staged, signer, fingerprint, stale, notes, out, signers=()):
+def show(home, staged, signer, fingerprint, stale, notes, out, signers=(), digests=None):
     out(f'Key to trust and sign with: {fingerprint}')
     out(f'  comment: {" ".join(signer.split()[2:]) or "(none)"}')
     out('agent_swarm_allowed_signers after this run (every key here is trusted by the scheduler and the agent set):')
@@ -299,6 +306,8 @@ def show(home, staged, signer, fingerprint, stale, notes, out, signers=()):
             out(f'  {state:8} {sha(data)}  {len(data):7} B  {rel}')
         for rel in stale[name]:
             out(f'  REMOVE   {esc(os.fsencode(rel))} (installed, not staged)')
+        if name in (digests or {}):
+            out(f'  digest   {digests[name]}  (the signing step is refused for any other)')
         for rel in [DIRS[name]] + [rel for rel in files if rel != DIRS[name]]:
             out(f'\n--- {name}/{rel} ---\n{esc(files[rel])}\n--- end {rel} ---')
     out('\nconfig.yml: delegate_cron_enabled: true, agent_swarm_enabled: true, and this key in agent_swarm_allowed_signers')
@@ -389,6 +398,31 @@ def write_config(config, text, signer):
     new = add_signer(set_bool(set_bool(text, 'delegate_cron_enabled'), 'agent_swarm_enabled'), signer)
     if new != text:
         atomic_write(config, new.encode(), config.stat().st_mode & 0o777)
+
+
+def swarm_digest(root, files):
+    """The digest agent-swarm signs for the staged spec (sha256 over swarm.yml and each prompt it names), computed in this process
+    from the bytes the owner is shown, with the repository's own agent-swarm.py (the file the agents_swarm chunk installs): no
+    temporary folder, no installed tool, so it works on a first provision. `sign --expect-sha256` then refuses before the touch any
+    spec with another digest, an installed tool that differs from the repository's included. It needs PyYAML (the make target
+    prefers .venv/bin/python3); without it, or for a spec the module cannot read, the command refuses before the yes."""
+    path = root / 'roles/claude/files/agent-swarm.py'
+    try:
+        spec = importlib.util.spec_from_file_location('fleet_sign_agent_swarm', path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except Exception as err:
+        raise Refusal(f'cannot load {path} to compute the spec digest ({safe(err)}): run with a Python that has PyYAML, '
+                      f'such as .venv/bin/python3 scripts/fleet-sign.py --key ...') from None
+    try:
+        raw = files['swarm.yml']
+        refs = module.prompt_refs(module.parse_yaml(raw))
+    except Exception as err:  # the module's SwarmError for a spec it cannot parse
+        raise Refusal(f'the staged swarm.yml cannot be read: {safe(err)}') from None
+    missing = [rel for rel in refs if rel not in files]
+    if missing:
+        raise Refusal(f'the staged swarm.yml names prompts that are not staged: {safe(", ".join(missing))}')
+    return module.digest({'swarm.yml': raw, **{rel: files[rel] for rel in refs}})
 
 
 def install(home, staged, stale):
@@ -486,7 +520,9 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
             raise Refusal('ssh-keygen -l cannot read the public key')
         stale = stale_files(home, staged)
         after = add_signer(set_bool(set_bool(config_text, 'delegate_cron_enabled'), 'agent_swarm_enabled'), signer)
-        show(home, staged, signer, result.stdout.strip(), stale, notes, out, signer_lines(after))
+        env = {**os.environ, 'PATH': f'{home}/.local/bin:{os.environ.get("PATH", "")}', 'SSH_ASKPASS_REQUIRE': 'never'}
+        digests = {'swarm': swarm_digest(root, staged['swarm'])}
+        show(home, staged, signer, result.stdout.strip(), stale, notes, out, signer_lines(after), digests)
         try:
             answer = ask('Type yes to install and sign exactly what is printed above: ').strip()
         except EOFError:
@@ -504,7 +540,6 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
     logdir = home / '.cache/laptop-setup/logs'
     logdir.mkdir(parents=True, exist_ok=True)
     logpath = logdir / 'fleet-sign-latest.log'
-    env = {**os.environ, 'PATH': f'{home}/.local/bin:{os.environ.get("PATH", "")}', 'SSH_ASKPASS_REQUIRE': 'never'}
     step = 'start'
     try:
         with open(logpath, 'w') as log:
@@ -516,13 +551,15 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
             install(home, staged, stale)
             for step, argv, interactive in (
                     ('delegate-cron validate', ['delegate-cron', 'validate'], False),
-                    ('delegate-cron sign (touch the key)', ['delegate-cron', 'sign', '--key', str(private)], True),
+                    ('delegate-cron sign (touch the key)',
+                     ['delegate-cron', 'sign', '--key', str(private), '--expect-sha256', sha(staged['delegate-cron']['catalog.yml'])], True),
                     ('delegate-cron verify', ['delegate-cron', 'verify'], False),
                     # an apply that sees the verified catalog removes the lapse burner (only then does the scheduler own the runs)
                     ('apply delegate_cron again', [make, 'apply', 'CHUNK=delegate_cron', 'NOKEY=1', 'NOSUDO=1'], False),
                     ('delegate-cron check', ['delegate-cron', 'check'], False),
                     ('agent-swarm validate', ['agent-swarm', 'validate'], False),
-                    ('agent-swarm sign (touch the key)', ['agent-swarm', 'sign', '--key', str(private)], True),
+                    ('agent-swarm sign (touch the key)',
+                     ['agent-swarm', 'sign', '--key', str(private), '--expect-sha256', digests['swarm']], True),
                     ('agent-swarm verify', ['agent-swarm', 'verify'], False),
                     ('agent-swarm apply', ['agent-swarm', 'apply'], False)):
                 if 'sign' in step:
