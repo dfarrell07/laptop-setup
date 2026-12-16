@@ -280,8 +280,9 @@ open until you are done. To undo:
   if agy/personal was listed. agent-start: `agent-start list`, then `agent-start stop <session>` for each (it keeps a
   worktree with changes and says so), and delete `~/.local/bin/agent-start`, `~/.local/libexec/agent-start` and, once
   you have read the results in it, `~/.local/state/agent-start`. The machine manager (`claude/agentd`): also
-  `systemctl --user disable --now agentd-upkeep.timer agent-start-reap.timer` (macOS: `launchctl bootout` the
-  `com.<user>.claude-agentd-upkeep` and `com.<user>.claude-agent-reap` plists), then delete `~/.local/bin/agentd`,
+  `systemctl --user disable --now agentd-upkeep.timer agent-start-reap.timer agent-start-revive.service` (macOS:
+  `launchctl bootout` the `com.<user>.claude-agentd-upkeep`, `com.<user>.claude-agent-reap` and
+  `com.<user>.claude-agent-revive` plists), then delete `~/.local/bin/agentd`,
   `~/.local/share/agentd`, `~/.local/state/agentd` and, to sign it out, `~/.claude-manager`. The old `claude-orchestrator.service` this replaced: `tmux kill-session -t
   personal-<claude_orchestrator_name>` if its session is still running. The `bubblewrap` and `socat` packages can stay (restoring `settings.json` removes the
   sandbox requirement); `sudo dnf remove socat` if wanted. The hourly instruction sync rewrites restored instruction files from

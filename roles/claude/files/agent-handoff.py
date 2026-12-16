@@ -153,7 +153,26 @@ def finished(p):
         return False
 
 
+def note_conversation(hook):
+    """A kept agent-start session (--keep) is resumed after a reboot by conversation id, which /clear changes. Only
+    /clear: a nested claude started from the session inherits the variable, but starts with another source."""
+    target, session = os.environ.get("AGENT_START_CONVERSATION"), hook.get("session_id")
+    if hook.get("source") != "clear" or not target or not isinstance(session, str) or not SESSION_ID.fullmatch(session):
+        return
+    p = Path(target)
+    state = Path.home() / ".local/state/agent-start"
+    if p.name != "conversation" or p.parent.parent != state or p.is_symlink() or not p.is_file():
+        return
+    try:
+        p.write_text(session + "\n")
+    except OSError:
+        pass
+
+
 def session_start(hook):
+    note_conversation(hook)
+    if hook.get("source") == "resume" and os.environ.get("AGENT_START_CONVERSATION"):
+        print("This kept session was resumed: if it has a pull request, refresh its state, CI and review comments before you answer.")
     if work_session():  # before any return: a resumed session writes the file too
         session = hook.get("session_id")
         note_work(path_for(hook.get("cwd") or os.getcwd(), session, named(session)))

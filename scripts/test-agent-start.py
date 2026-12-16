@@ -4106,6 +4106,122 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(self.start('restart', S, str(good)).returncode, 2)
         self.assertEqual(len(self.calls()), 1)  # nothing was stopped
 
+    def kept(self):
+        self.started(extra=['--keep'])
+        (first,) = self.calls()
+        return first, (self.state() / S / 'conversation').read_text().strip()
+
+    def reboot(self):
+        """What a reboot leaves: no tmux server and no exit code."""
+        subprocess.run(['tmux', '-S', str(self.sock()), 'kill-server'], check=True)
+        (self.state() / S / 'exited').unlink(missing_ok=True)
+
+    def test_keep_names_the_conversation_and_reap_leaves_the_session(self):
+        first, sid = self.kept()
+        argv = self.argv(first)
+        self.assertEqual(argv[argv.index('--session-id') + 1], sid)
+        self.assertRegex(sid, r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+        self.assertNotIn('the session is ended for you', argv[-1])
+        self.assertIn('Then stay: this session is kept', argv[-1])
+        env = (first / 'env').read_text()
+        self.assertIn(f'\nAGENT_START_CONVERSATION={self.state() / S / "conversation"}\n', env)
+        self.assertIn('claude/personal+keep', self.start('list').stdout)
+        self.reboot()
+        for args in (('--ended-only',), ('--older-than', '1s'), ()):
+            result = self.start('reap', *args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.sessions(), [])  # no tmux session, but the record stays
+        self.assertTrue((self.state() / S / 'meta').exists())
+        self.assertIn('skip', self.start('reap', '--dry-run').stdout)
+
+    def test_revive_resumes_a_kept_session_a_reboot_ended(self):
+        first, sid = self.kept()
+        self.assertEqual(self.start('revive', '--dry-run').stdout, '')  # running
+        self.reboot()
+        self.assertIn(f'would revive {S}', self.start('revive', '--dry-run').stdout)
+        result = self.start('revive')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(wait_for(lambda: len(self.calls()) == 2))
+        argv = self.argv(self.calls()[1])
+        self.assertEqual(argv[argv.index('--resume') + 1], sid)
+        self.assertNotIn(MARKER, ''.join(argv))
+        self.assertEqual((self.calls()[1] / 'cwd').read_text(), (first / 'cwd').read_text())
+        again = self.start('revive')
+        self.assertEqual((again.returncode, again.stdout), (0, ''), again.stderr)  # once
+
+    def finish(self):
+        (self.state() / 'results').mkdir(exist_ok=True)
+        (self.state() / f'results/{S}.md').write_text('ready\n')
+
+    def test_reap_parks_a_finished_kept_session_and_revive_by_name_continues_it(self):
+        _, sid = self.kept()
+        self.assertEqual(self.start('revive', S).stdout, f'running: {S}\n')
+        self.finish()
+        result = self.start('reap', '--ended-only', AGENT_START_RESULT_IDLE='0')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'parked {S}', result.stdout)
+        self.assertEqual(self.sessions(), [])
+        self.assertTrue((self.state() / S / 'conversation').exists())
+        self.assertEqual(self.start('revive').stdout, '')  # the login job leaves a finished one parked
+        result = self.start('revive', S)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(wait_for(lambda: len(self.calls()) == 2))
+        argv = self.argv(self.calls()[1])
+        self.assertEqual(argv[argv.index('--resume') + 1], sid)
+        self.assertFalse((self.state() / S / 'parked').exists())
+
+    def test_stop_if_detached_releases_a_parked_session(self):
+        self.kept()
+        self.finish()
+        self.assertIn(f'parked {S}', self.start('reap', '--ended-only', AGENT_START_RESULT_IDLE='0').stdout)
+        result = self.start('stop', '--if-detached', S)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((self.state() / S).exists())
+
+    def test_revive_by_name_refuses_a_session_without_keep(self):
+        self.started()
+        for name in (S, 'no-such-session'):
+            result = self.start('revive', name)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn('not a session started with --keep', result.stderr)
+
+    def test_revive_reports_a_session_it_cannot_continue_and_keeps_its_record(self):
+        self.kept()
+        self.reboot()
+        (self.state() / S / 'conversation').write_text('not-an-id\n')
+        result = self.start('revive')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f'cannot revive {S}', result.stderr)
+        self.assertTrue((self.state() / S / 'meta').exists())
+
+    def test_revive_leaves_a_session_the_owner_quit_and_one_without_keep(self):
+        self.kept()
+        subprocess.run(['tmux', '-S', str(self.sock()), 'kill-server'], check=True)
+        (self.state() / S / 'exited').write_text('0\n')
+        self.assertEqual(self.start('revive').stdout, '')
+        self.assertEqual(self.start('stop', S).returncode, 0)
+        self.assertFalse((self.state() / S).exists())
+        self.started()
+        self.reboot()
+        self.assertEqual(self.start('revive').stdout, '')
+
+    def test_restart_of_a_kept_session_records_the_new_conversation(self):
+        _, sid = self.kept()
+        result = self.start('restart', S, '--handoff', str(self.handoff()))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(wait_for(lambda: len(self.calls()) == 2))
+        new = (self.state() / S / 'conversation').read_text().strip()
+        self.assertNotEqual(new, sid)
+        argv = self.argv(self.calls()[1])
+        self.assertEqual(argv[argv.index('--session-id') + 1], new)
+
+    def test_keep_takes_only_a_claude_session_outside_the_swarm(self):
+        for extra, pair, why in ((['--keep'], 'codex/personal', 'only a claude pair'),
+                                 (['--keep', '--via', 'swarm'], 'claude/personal', '--via swarm')):
+            result = self.start(*self.run_args(pair=pair, group='personal', extra=extra))
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn(why, result.stderr)
+
     def test_restart_refuses_a_session_that_wrote_its_result(self):
         self.started()
         self.calls()

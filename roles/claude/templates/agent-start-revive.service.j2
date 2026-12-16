@@ -1,0 +1,18 @@
+# {{ ansible_managed }}
+# Resumes the --keep sessions that were cut off, once the user manager starts (docs/agent-start.md).
+# Run now: systemctl --user start agent-start-revive
+[Unit]
+Description=Resume kept agent-start sessions
+
+[Service]
+Type=oneshot
+# the tmux server it starts outlives the unit
+KillMode=process
+Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h
+# with linger this runs at boot: give the network up to a minute
+ExecStartPre=-/usr/bin/nm-online -q -t 60
+ExecStart=/bin/bash %h/.local/bin/agent-start revive
+
+[Install]
+WantedBy=default.target

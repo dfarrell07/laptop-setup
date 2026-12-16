@@ -9,11 +9,12 @@ owner starts from the phone; `delegate` covers short side runs that return a fil
 agent-start run --pair claude/personal --group work|personal|auto --dir ~/src/x --name fix-ci --prompt-file /path/task.md [--title "CI
 Fixes"]
                 [--mode M] [--model M] [--here | --no-worktree] [--report-to ADDR] [--chrome] [--via swarm] [--add-dir D]... [--settings
-                FILE]
+                FILE] [--keep]
 agent-start check ARGS            # the same arguments as run: validates, prints one line, creates nothing
 agent-start resume S --session-id UUID [--pid P]   # continue a claude session this script started
 agent-start restart S --handoff FILE [--pid P]     # a fresh conversation for it, from its handoff
 #   [--transcript T --size N]                      # refuse if the transcript is no longer N bytes (needs --pid)
+agent-start revive [S] [--dry-run]                # continue kept session S, or those cut off
 agent-start list | stalled | status S | attach S | stop [--if-detached] [--if-dead] [--if-swarm PAIR DIR] S | reap [--older-than 12h | --ended-only]
 [--dry-run]
 ```
@@ -170,6 +171,27 @@ otherwise nothing runs it on a timer. A tmux server that cannot be reached is an
 form (`--dry-run`, `--ended-only`, `--older-than`, and the manager's passthrough) skips a session that is the swarm's
 ([below](#sessions-the-swarm-owns)); `reap --dry-run` says `skip S (via=swarm)` for each, and `list` marks its pair
 `+swarm`.
+A `--keep` session is skipped too.
+
+## Kept sessions: `--keep` and `revive`
+
+`run --keep` (claude pairs, not with `--via swarm`) is for a session the owner comes back to, such as a developer's
+draft fix. It need not keep running. The first message tells it to stay after writing its result; `reap` never removes
+it, and `list` marks its pair `+keep`. Once it has a result, has idled 10 minutes and no terminal is attached, `reap`
+(the daily one too) parks it: the process ends, the record and worktree stay. Only `stop S` releases it.
+
+The launch names the conversation itself (`--session-id`) in `conversation` in the session's state directory, and
+agent-handoff's SessionStart hook rewrites that file on `/clear`. `/resume` typed inside the session, which switches
+conversations, is not followed. On a resume the hook tells the session to refresh its pull request before answering.
+
+`agent-start revive S` continues kept session S, as `resume` does, whenever asked; it says `running` when S already is.
+Without S it continues each kept session that was cut off: not running, no result yet, and no exit code of its own (a
+reboot or logout took the tmux server; a session the owner quit stays ended). With the machine manager on
+([agentd](agentd.md)) that runs at login: `agent-start-revive.service`, or `com.<user>.claude-agent-revive` on macOS.
+`--dry-run` only names them.
+
+Claude Code deletes transcripts idle for `cleanupPeriodDays` (30 by default), so a caller that keeps a session longer
+must keep its transcript fresh.
 
 ## `stalled`
 

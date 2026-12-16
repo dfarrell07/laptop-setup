@@ -1068,6 +1068,7 @@
   loop:
     - {label: agentd-upkeep, template: agentd-upkeep.plist.j2}
     - {label: agent-reap, template: agent-start-reap.plist.j2}
+    - {label: agent-revive, template: agent-start-revive.plist.j2}
     - {label: agentd-restart, template: agentd-restart.plist.j2}
   loop_control:
     label: "{{ item.label }}"

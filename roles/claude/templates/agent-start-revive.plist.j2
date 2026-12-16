@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- {{ ansible_managed }} -->
+<!-- At login, resume the kept sessions that were cut off (docs/agent-start.md), the macOS counterpart of
+     agent-start-revive.service. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.{{ dotfiles_github_user | e }}.claude-agent-revive</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>{{ ansible_facts['user_dir'] | e }}/.local/bin/agent-start</string>
+    <string>revive</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>{{ ansible_facts['user_dir'] | e }}/.local/bin:{{ ansible_facts['user_dir'] | e }}/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>WorkingDirectory</key>
+  <string>{{ ansible_facts['user_dir'] | e }}</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <!-- the tmux server it starts outlives the job -->
+  <key>AbandonProcessGroup</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>{{ ansible_facts['user_dir'] | e }}/Library/Logs/agent-start-revive.log</string>
+  <key>StandardErrorPath</key>
+  <string>{{ ansible_facts['user_dir'] | e }}/Library/Logs/agent-start-revive.log</string>
+  <key>ProcessType</key>
+  <string>Standard</string>
+</dict>
+</plist>
