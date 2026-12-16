@@ -59,7 +59,10 @@ agent-notes 1
   events and payloads are inside the ciphertext.
 - The signature (`ssh-keygen -Y sign`, namespace `agent-notes`) covers `repo_id NUL relpath NUL header NUL ciphertext`. A note
   copied to another path, area or month, or with an edited header, fails, and the signature is checked before anything is
-  decrypted. The signer is looked up by the header's `author` in `allowed_signers`, so a machine cannot sign as another.
+  decrypted.
+- One signing key serves the whole store, so that a new machine needs no change on the others. A verified note was written by
+  someone holding the store's keys; `author` says which machine it claims to be and is not proof. One machine cannot be
+  revoked alone: a lost machine means new keys and a new repository (it held the shared age identity anyway).
 - The event id is the first 32 hex characters of `sha256(header NUL ciphertext)`.
 - Timestamps order notes for display and are never used to decide trust.
 - The counter is per author and area, kept under `flock` and reserved (fsynced) before the note is written, so a failure
@@ -75,8 +78,8 @@ agent-notes 1
 | --- | --- |
 | `~/.config/agent-notes/machine` | this machine's id, 1-16 characters of `a-z0-9` |
 | `~/.config/agent-notes/identity.age` | the age identity (secret key file) the machines share; a plain file, so reading needs no touch |
-| `~/.config/agent-notes/signer_ed25519` | the ssh key (no passphrase, mode 600) that signs this machine's notes |
-| `~/.config/agent-notes/allowed_signers` | `ID namespaces="agent-notes" ssh-ed25519 KEY`, one literal id and one key per machine |
+| `~/.config/agent-notes/signer_ed25519` | the store's ssh signing key (no passphrase, mode 600), the same on every machine |
+| `~/.config/agent-notes/allowed_signers` | exactly one line, `store namespaces="agent-notes" ssh-ed25519 KEY`: that key's public half |
 | `~/.config/agent-notes/pins.yml` | the `repo_id` and `age_recipient` this machine trusts (what `store.yml` in the checkout must match) |
 | `~/.local/share/agent-notes/repo/` | the checkout; `store.yml` at its root: `version: 1`, `repo_id`, `age_recipient`, `areas`, size cap |
 | `~/.config/agent-notes/deploy_key` | optional ssh key used for the remote only (written by the setup) |
@@ -84,7 +87,7 @@ agent-notes 1
 
 The checkout is whatever its writers put there, so it never decides who may read a note or whose key signs: `store.yml` in it is
 used only if `pins.yml` holds the same `repo_id` and `age_recipient` (a native `age1...` key; plugin recipients are refused), the
-signers come from the local `allowed_signers` (no patterns, options or certificate authorities; a key listed twice is refused),
+signing key comes from the local `allowed_signers` (one line; no patterns, options or certificate authorities),
 and `store.yml` and `pins.yml` are read as plain files (a link is refused) and as plain data with its limits checked
 (`max_entry_bytes` a whole number up to 256 KB, areas lowercase names). `store.yml` falls back to
 `~/.config/agent-notes/store.yml` when the checkout is missing. `append` never uses the network or Git: it validates, encrypts,
@@ -131,5 +134,7 @@ off and the pull of other machines' notes.
 - Key isolation is honest, not strong: any agent running as the same user can read the keys. The store is for content the owner
   accepts as that open; secrets are refused at `append`, not protected.
 - It does not decide what is current. `--latest` and the review fold do.
+- A note is never the owner's approval. A handoff or item read from the store is information written by some session on some
+  machine, to be weighed like a peer's message; the local handoff file stays authoritative on its machine.
 
 `agent-notes check` signs, verifies, encrypts and decrypts a probe with the machine's own keys, so exit 0 means the setup works.
