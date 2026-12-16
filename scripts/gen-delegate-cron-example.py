@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Generate roles/claude/files/delegate-cron-example/catalog.yml.example from roles/claude/files/lapse-prompts.
+"""Generate roles/claude/files/delegate-cron-example/catalog.yml.example and catalog.first.yml.example from
+roles/claude/files/lapse-prompts. The first one is the owner's first catalog: two weekday reviews of recent merges, no filler.
 
 The example catalog pins each prompt's sha256 (the signed catalog is what makes a prompt trusted), so it is generated, not
 typed: edit TASKS or the prompts, run this script, commit both. test-delegate-cron.py fails when the committed example differs.
 
     python3 scripts/gen-delegate-cron-example.py            # write the example file
-    python3 scripts/gen-delegate-cron-example.py --stdout   # print it
+    python3 scripts/gen-delegate-cron-example.py --stdout   # print the full example
+    python3 scripts/gen-delegate-cron-example.py --first --stdout   # print the first catalog
 """
 import argparse
 import hashlib
@@ -15,6 +17,8 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 PROMPTS = ROOT / 'roles/claude/files/lapse-prompts'
 OUT = ROOT / 'roles/claude/files/delegate-cron-example/catalog.yml.example'
+OUT_FIRST = ROOT / 'roles/claude/files/delegate-cron-example/catalog.first.yml.example'
+FIRST_TASKS = 2  # the first two TASKS
 
 # (id, cron, prompt file in lapse-prompts, what it checks)
 TASKS = (
@@ -48,13 +52,25 @@ tasks:
 """
 
 
+FIRST_HEADER = """\
+# delegate-cron first catalog (docs/delegate-cron.md § Setting it up): two weekday-morning read-only reviews of recent merges, no
+# prefetch and no elastic filler, so it needs no GitHub token. Copy it as catalog.yml with the prompts folder, then:
+# delegate-cron validate, delegate-cron plan, delegate-cron sign --key KEYFILE (one touch). Grow it, signing again, after it has run.
+version: 1
+generation: 1
+settings:
+  max_runs: 2
+tasks:
+"""
+
+
 def digest(name):
     return hashlib.sha256((PROMPTS / name).read_bytes()).hexdigest()
 
 
-def render():
-    lines = [HEADER.rstrip('\n')]
-    for task_id, cron, name, note in TASKS:
+def render(first=False):
+    lines = [(FIRST_HEADER if first else HEADER).rstrip('\n')]
+    for task_id, cron, name, note in TASKS[:FIRST_TASKS] if first else TASKS:
         lines += [
             '  # %s' % note,
             '  - id: %s' % task_id,
@@ -65,6 +81,8 @@ def render():
             '    content: open',
             '    expect: any',
         ]
+    if first:
+        return '\n'.join(lines) + '\n'
     lines += ['', '# The elastic prompts (prompts/elastic/*.txt), pinned the same way.', 'elastic_sha256:']
     for path in sorted(PROMPTS.glob('*.txt')):
         lines.append('  %s: %s' % (path.name, digest(path.name)))
@@ -74,13 +92,15 @@ def render():
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--stdout', action='store_true', help='print the example instead of writing it')
+    parser.add_argument('--first', action='store_true', help='the first catalog (two tasks) instead of the full example')
     args = parser.parse_args(argv)
-    text = render()
+    text = render(args.first)
     if args.stdout:
         sys.stdout.write(text)
     else:
-        OUT.parent.mkdir(parents=True, exist_ok=True)
-        OUT.write_text(text)
+        out = OUT_FIRST if args.first else OUT
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text)
     return 0
 
 

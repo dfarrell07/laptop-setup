@@ -2646,6 +2646,44 @@ class ExampleTests(unittest.TestCase):
         self.assertTrue(data['settings']['elastic']['enabled'])
 
 
+class FirstCatalogTests(unittest.TestCase):
+    FIRST = ROOT / 'roles/claude/files/delegate-cron-example/catalog.first.yml.example'
+
+    def test_the_first_catalog_is_what_the_generator_makes(self):
+        run = subprocess.run([sys.executable, '-I', str(GENERATOR), '--first', '--stdout'], capture_output=True, text=True,
+                             cwd=str(ROOT))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout, self.FIRST.read_text(), 'run: python3 scripts/gen-delegate-cron-example.py --first')
+
+    def test_the_first_catalog_validates_with_just_its_two_prompts_and_needs_no_token(self):
+        tmp = Path(tempfile.mkdtemp(prefix='dc-first-'))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        home = tmp / 'home'
+        root = home / 'dc'
+        (root / 'prompts').mkdir(parents=True, mode=0o700)
+        for d in (tmp, home, root, root / 'prompts'):
+            os.chmod(d, 0o700)
+        data = yaml.safe_load(self.FIRST.read_text())
+        for t in data['tasks']:
+            shutil.copy(ROOT / 'roles/claude/files/lapse-prompts' / Path(t['prompt']).name, root / t['prompt'])
+            os.chmod(root / t['prompt'], 0o600)
+        shutil.copy(self.FIRST, root / 'catalog.yml')
+        os.chmod(root / 'catalog.yml', 0o600)
+        dc = load()
+        dc._HOME['path'] = str(home)
+        settings = {'catalog_dir': str(root), 'allowed_signers': str(tmp / 'x'), 'home': str(home)}
+        report = dc.validate(dc.load_catalog(settings, signature=False), settings)
+        self.assertEqual(report.errors, [])
+        self.assertEqual([t['id'] for t in data['tasks']], ['merges-laptop-setup', 'merges-claude-skills'])
+        self.assertTrue(all('prefetch' not in t for t in data['tasks']))
+        self.assertNotIn('elastic', data['settings'])
+        self.assertEqual(data['generation'], 1)
+
+    def test_the_role_deploys_it_and_the_doc_names_it(self):
+        self.assertIn('delegate-cron-example/catalog.first.yml.example', (ROOT / 'roles/claude/tasks/delegate_cron.yml').read_text())
+        self.assertIn('catalog.first.yml.example', (ROOT / 'docs/delegate-cron.md').read_text())
+
+
 VARS_FILES = ['default.config.yml', 'group_vars/all/vars.yml', 'roles/dotfiles/defaults/main.yml',
               'roles/claude/defaults/main.yml']
 SK_KEY = base64.b64encode(b''.join(struct.pack('>I', len(part)) + part for part in (
