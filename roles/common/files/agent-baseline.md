@@ -28,7 +28,7 @@
 - Use feature branches by default and commit logical changes as you go with `--signoff`
   (`-s`). Outside the user's own repositories, publishing beyond pushes (PRs, comments, releases) needs user
   authorization (on his own repos only the actions the "On the user's own repositories ... your calls" bullet and the
-  `/verified by CI` and `/retest` rules below name are yours); a printed deploy command is not permission to run it.
+  rules on the user's own PRs below name are yours); a printed deploy command is not permission to run it.
 - Push only to remotes the user controls (their own repos and their forks; check that the
   URL's owner is the user), never to a repo someone else owns, even with write access. Push
   only after the user, or instructions they wrote, approve pushing that work; that covers

@@ -263,7 +263,7 @@ class AgentConfigSyncTests(unittest.TestCase):
         header = ' '.join((ROOT / 'roles/claude/templates/agentd.j2').read_text().split())
         self.assertIn('Releases and tags, Dependabot bumps (under the merge rule above), merging green panel-reviewed PRs under the merge '
                       "rule and no-sudo launch agents (a repo's own rule on new scheduled jobs wins) on his own repos are your calls", header)
-        self.assertIn('a read-only gh goes to a peer with its own authority and write access, never to him', header)
+        self.assertIn('for a step granted here on his own repos, a read-only gh goes to a peer with its own authority and write access, never to him', header)
         self.assertNotIn("other people'\"'\"'s repos, releases, secrets", header)
 
     def test_baseline_todo_here_rule_reaches_the_source_and_every_shipped_copy(self):
