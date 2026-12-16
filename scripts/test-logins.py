@@ -1211,10 +1211,16 @@ if sys.argv[1] == 'add' and sys.argv[2] == 'login-' + os.environ.get('TODO_REFUS
 
     def test_the_review_list_follows_the_logins(self):
         module = self.logins_module()
-        host = re.sub(r'[^a-z0-9]+', '-', module.socket.gethostname().split('.')[0].lower()).strip('-')[:20].strip('-')
-        open_items = [{'id': f'login-{host}-{name}-202601010000', 'fields': {'kind': kind}} for name, kind in
+        with patch.object(module.socket, 'gethostname', return_value='Desk.example'):
+            self.assertEqual(module.review_host(), 'desk')
+        host = module.review_host()
+        mine = {'ready_evidence': f'The login check on {host} found it missing.'}
+        open_items = [{'id': f'login-{host}-{name}-20260101000000', 'fields': dict(mine, kind=kind)} for name, kind in
                       [('good', 'step'), ('gone', 'step'), ('still', 'step'), ('unsure', 'step'), ('odd', 'decision')]]
-        open_items.append({'id': 'login-otherhost-good-202601010000', 'fields': {'kind': 'step'}})
+        # another machine whose name only starts the same, and another writer's step under this check's kind of ID
+        open_items.append({'id': f'login-{host}work-good-20260101000000', 'fields': dict(mine, kind='step')})
+        open_items.append({'id': f'login-{host}-theirs-20260101000000',
+                           'fields': {'kind': 'step', 'ready_evidence': 'An agent saw it.'}})
         log = self.home / 'review-calls'
         self.stub('agent-review', f'''
 import json, sys
@@ -1231,8 +1237,8 @@ if sys.argv[1] == 'list':
             module.sync_review(rows)
         calls = [json.loads(line) for line in log.read_text().splitlines()]
         resolved = {argv[1]: argv[3] for argv, _ in calls if argv[0] == 'resolve'}
-        self.assertEqual(resolved, {f'login-{host}-good-202601010000': 'done',
-                                    f'login-{host}-gone-202601010000': 'superseded'})
+        self.assertEqual(resolved, {f'login-{host}-good-20260101000000': 'done',
+                                    f'login-{host}-gone-20260101000000': 'superseded'})
         added = [json.loads(payload) for argv, payload in calls if argv[0] == 'add']
         self.assertEqual([item['title'] for item in added], [f'Log in to T new on {host}', f'Log in to T new-agent on {host}'])
         # the real list accepts what is written, long names included
@@ -1240,8 +1246,8 @@ if sys.argv[1] == 'list':
         review = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(review)
         long = dict(rows[1], name='n' * 60, title='t' * 300, blocks='b' * 900, needs='type it at the console')
-        for row in [rows[1], long]:
-            item = module.review_item(row, 'h' * 20, datetime.now(timezone.utc))
+        for row in [rows[1], long, dict(rows[1], title='Cafe\u0301', blocks='Cafe\u0301 sessions')]:
+            item = module.review_item(row, 'h' * 18, datetime.now(timezone.utc))
             self.assertEqual(review.validate(item)['id'], item['id'])
 
     def test_a_review_list_that_is_not_set_up_changes_nothing(self):

@@ -863,6 +863,7 @@ def sync_todo(rows):
     return not failed
 
 
+REVIEW_SECONDS = 300  # all of one run's calls: the scheduled unit has its own limit
 REVIEW_NEEDS = {'root password': 'root', 'YubiKey touch': 'touch', 'browser login': 'browser', 'in person': 'in-person'}
 
 
@@ -870,17 +871,28 @@ def review_item(row, host, now):
     """The review-list item for one login (docs/agent-review.md): catalog text only, as in todo_fields."""
     name = row['name']
     command = 'relogin ' + shlex.quote(name)
-    why = row['blocks'] or 'Agents and tools that use this login stop working until it is done.'
-    return {'id': f"{review_prefix(name, host)}{now:%Y%m%d%H%M}", 'kind': 'step',
-            'title': f"Log in to {row['title'][:60]} on {host}",
+    title, why = (unicodedata.normalize('NFC', text) for text in (
+        row['title'], row['blocks'] or 'Agents and tools that use this login stop working until it is done.'))
+    return {'id': f"{review_prefix(name, host)}{now:%Y%m%d%H%M%S}", 'kind': 'step',
+            'title': f"Log in to {title[:60]} on {host}",
             'needs': [REVIEW_NEEDS[need] for need in todo_needs(row['needs'])],
-            'ready_evidence': f"The login check on {host} found {name} {row['state']}.",
+            'ready_evidence': f"{review_mark(host)} {name} {row['state']}.",
             'context': f"The scheduled login check on {host} found this login {row['state']}. Until it is renewed: {why[:300]} "
                        f"Run `{command}` at a terminal on {host}. The item closes itself once a later check finds it working.",
             'options': [{'what': f"Run `{command}` on {host}", 'cost': 'a few minutes to sign in',
                          'risk': 'none beyond an ordinary sign-in'}],
             'recommendation': f"Run `{command}` on {host}.", 'cost_to_decide': 5,
             'recheck_by': (now + timedelta(days=7)).date().isoformat()}
+
+
+def review_mark(host):
+    """How an item's ready_evidence starts when this check on this machine wrote it: only such an item is closed."""
+    return f'The login check on {host} found'
+
+
+def review_host():
+    """This machine's part of an item ID: no hyphen, so no machine's prefix covers another's (desk, desk-work)."""
+    return re.sub(r'[^a-z0-9]+', '', socket.gethostname().split('.')[0].lower())[:18] or 'host'
 
 
 def review_prefix(name, host):
@@ -895,21 +907,25 @@ def sync_review(rows):
     needs the owner, close this machine's item once it works or leaves the catalog. An open item is left alone, so an
     hourly run writes nothing. Best effort: todo-here is the list that must work, and this one may not be set up."""
     tool = shutil.which('agent-review') or str(Path.home() / '.local/bin/agent-review')
-    host = re.sub(r'[^a-z0-9]+', '-', socket.gethostname().split('.')[0].lower()).strip('-')[:20].strip('-') or 'host'
+    host = review_host()
     now = datetime.now(timezone.utc)
+    deadline = time.monotonic() + REVIEW_SECONDS
 
     def run(*argv, payload=None):
-        return subprocess.run([tool, *argv], input=payload or '', capture_output=True, text=True, timeout=60)
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(tool, REVIEW_SECONDS)
+        return subprocess.run([tool, *argv], input=payload or '', capture_output=True, text=True, timeout=min(60, left))
 
     try:
         listing = run('list', '--json')
         if listing.returncode:
             return
-        mine = re.compile(f'login-{re.escape(host)}-(.+)-[0-9]{{12}}')
+        mine = re.compile(f'login-{host}-(.+)-[0-9]{{14}}')
         items = {}
         for item in json.loads(listing.stdout):
             match = mine.fullmatch(str(item['id']))
-            if match and item['fields']['kind'] == 'step':
+            if match and item['fields']['kind'] == 'step' and str(item['fields']['ready_evidence']).startswith(review_mark(host)):
                 items.setdefault(match[1], []).append(item['id'])
         states = {}
         for row in rows:
