@@ -188,8 +188,9 @@ It exits 1 when the harness does not start or exits at once.
 fresh conversation in its folder with the same environment, mode, model, title and extra folders. Its first message says
 to read FILE and continue, names the original prompt file, and keeps `run`'s footer (result file, `--report-to`). FILE
 must be a named session's handoff: a plain `named-*.md` file directly in `~/.local/state/agent-handoff/`. With
-`--transcript T --size N` (an unattended caller) it also refuses when T is no longer N bytes or someone is attached to
-the session. A session that wrote its result is done and is refused (a swarm member excepted). It waits for the harness
+`--transcript T --size N` (an unattended caller) it also refuses when T is no longer N bytes or a key was pressed in a
+terminal attached to the session within the last hour (an open terminal alone does not
+count). A session that wrote its result is done and is refused (a swarm member excepted). It waits for the harness
 to stay up as `run` does: exit 3 when it sits at a sign-in or usage-limit screen, 1 when it exited. It prints the new
 harness's pid (`pid=N`). `agentd-restart` is its caller ([agent-config.md](agent-config.md) § "Restart before
 compaction"). Claude sessions only.

@@ -3908,18 +3908,31 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn('moved since it was checked', result.stderr)
         self.assertEqual(len(self.calls()), 1)  # nothing was stopped
-        master, terminal = os.openpty()  # a person's terminal
-        self.addCleanup(os.close, master)
-        client = subprocess.Popen([TMUX, '-S', str(self.sock()), 'attach', '-t', f'={S}'], stdin=terminal, stdout=terminal,
-                                  stderr=terminal, env=dict(self.env(), TERM='xterm'), start_new_session=True)
-        os.close(terminal)
-        self.addCleanup(client.kill)
-        self.assertTrue(wait_for(lambda: self.tmux('list-clients', '-t', f'={S}').stdout.strip()))
+        def attach():  # a terminal window on the session
+            master, terminal = os.openpty()
+            self.addCleanup(os.close, master)
+            client = subprocess.Popen([TMUX, '-S', str(self.sock()), 'attach', '-t', f'={S}'], stdin=terminal,
+                                      stdout=terminal, stderr=terminal, env=dict(self.env(), TERM='xterm'),
+                                      start_new_session=True)
+            os.close(terminal)
+            self.addCleanup(client.kill)
+            self.assertTrue(wait_for(lambda: self.tmux('list-clients', '-t', f'={S}').stdout.strip()))
+            return master, client
+
+        def used():
+            times = self.tmux('list-clients', '-t', f'={S}', '-F', '#{client_activity} #{client_created}').stdout.split()
+            return int(times[0]) > int(times[1])
+
+        master, client = attach()
+        time.sleep(1.1)  # tmux keeps whole seconds
+        os.write(master, b'x')
+        self.assertTrue(wait_for(used))
         result = self.start(*args, str(transcript.stat().st_size))
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn('someone is attached', result.stderr)
+        self.assertIn('someone typed', result.stderr)
         self.tmux('detach-client', '-s', f'={S}')
         client.wait(timeout=10)
+        attach()  # a window nobody has typed in does not hold the session
         result = self.start(*args, str(transcript.stat().st_size))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertRegex(result.stdout.splitlines()[0], r'\(a fresh conversation from \S+\) pid=\d+$')

@@ -548,8 +548,9 @@ more often.
   less than the one it would restart in. It then claims the marker by renaming `<hash>.json` to `<hash>.claimed` (the
   rename fails if the hook cancelled it first), runs the checks again on the claimed file, restarts, and deletes the
   claim. Only a session `agent-start` started is restarted, through `agent-start restart` (same folder, flags and title,
-  first message: read the handoff), which also refuses when the transcript grew since the check or someone is attached
-  to its terminal. Any other session, such as one started by hand, is left alone, as is the machine manager: under
+  first message: read the handoff), which also refuses when the transcript grew since the check or someone typed
+  at its terminal within the hour (an open window alone does not count: `agent-layout` keeps one on every
+  session). Any other session, such as one started by hand, is left alone, as is the machine manager: under
   `dontAsk` it cannot write its handoff, so it leaves no marker. At most 3 restarts an hour per handoff. The fresh
   harness is known by the pid `agent-start` reports, never by name. One that ends within 30 seconds, or a restart that
   fails after the stop, gets the old conversation back (`agent-start resume`, only into an empty slot) and halts that
