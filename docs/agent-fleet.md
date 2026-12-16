@@ -39,3 +39,85 @@ each tool's own doc has the detail.
 - `agent-swarm status`: the applied snapshot's signature verifies; `agentd` lists every spec agent running (or says why not).
 - A handoff written by an agent is read by its restarted successor (the read check in
   [agent-config.md](agent-config.md)); `make machines` shows the same commit applied on every machine.
+
+## Naming agents
+
+One agent goes by several names, and commands differ in which they take. There is **no rename verb** in agent-start,
+agentd or agent-swarm.
+
+| Name | Set by | Allowed | Unique |
+| --- | --- | --- | --- |
+| pair, such as `claude/personal` | `--pair`, spec `pair` | a known pair; `agentd` and the spec allow fewer | not a name by itself |
+| group (the data class) | `--group`, spec `group` | `work`, `personal`; the launchers also `auto` | not part of any name |
+| spec agent name | `swarm.yml` `name` | 1-14 of `a-z 0-9 -`, not starting with `-` | per machine in the spec |
+| `--name` | `agent-start run`, `agentd start` | 1-40 of `A-Z a-z 0-9 _ -` | through the session name |
+| session name | agent-start | see below | per machine and user, until stopped or reaped |
+| title | `--title`, spec `title` | see below | among running agent-start sessions |
+
+- **The session name** is `<harness>-<account>-<folder>-<name>`, from `--pair`, `--dir` (its last part) and `--name`;
+  other characters become `_`. agent-start's `status`, `attach`, `stop`, `resume` and `restart` and agentd's `status`,
+  `stop`, `fg` and `bg` take it. It is the SESSION column of the first table of `list`.
+- **A title** is 1-4 words, 1-60 characters: ASCII letters, digits, spaces and `' - _ . , & ( ) :`, with at least one
+  letter or digit, no leading `-` or space, no trailing space, and not shaped like `claude-...`, `codex-...` or
+  `agy-...`. It may not match a running session's title or session name, ignoring case, extra spaces and trailing
+  punctuation.
+- **Claude's session name** is the title, or the session name when there is no title. It is what peers message and what
+  `/resume` and Remote Control show. Codex and agy have none; their title only names the tmux window.
+- **Titles** are optional for `agent-start run` and required by `agentd start` and by a standing agent. A spec title must
+  also start with a letter or digit, use single spaces and be unique among that machine's standing agents.
+- **Standing agents** are started with the spec name as `--name`, and `ensure` finds them by session name, never by
+  title. Their folder name must be ASCII. A scheduled agent's `--name` is `<agent>-<schedule>-<stamp>`, so agent name and
+  schedule id together hold at most 31 characters.
+- **Other sessions** (started by hand or from the app, and getty daemons) have no agent-start name; a Claude one has at
+  most its Claude name. `agentd list` shows interactive ones in its second table (SESSION, or `-`). Nothing keeps their
+  names unique.
+- **A named session's handoff file** (named with `--name` or `/rename`) is keyed by Claude's session name and the folder
+  the session started in (in a repository, its worktree root), and the shared-store copy takes its id from the file name.
+  `agent-start restart` keeps both. A new `agent-start run` in a repository normally makes a new worktree, so it does not
+  find the earlier file, even under the same name; that includes a standing agent `ensure` starts again. It does find an
+  unfinished one when the name and the folder are both unchanged, as with `worktree: false`.
+
+### Renaming
+
+**`/rename` inside a Claude session** changes Claude's name and nothing agent-start recorded:
+
+- Peers must use the new name. `list` and agentd's TITLE column still show the old title, and the title check does not see
+  the new one, so a later session can take it too.
+- The handoff path changes, and the old file is not picked up. Note what `agent-handoff path` prints before renaming;
+  afterwards copy that file to the new path, unless a file is already there.
+- In an agent-start session, `agentd-restart` and `agentd-recover` match Claude's name against the recorded title (or
+  session name), so both refuse it: no restart before compaction and no recovery.
+- `agent-start resume` and `restart` pass the recorded title again, which undoes the rename.
+
+So keep `/rename` for sessions started by hand. To rename an agent-start session, work from outside agent-start sessions
+(they may not `run` or `stop`):
+
+1. Have it commit its work to a branch (its worktree is normally detached) and save its handoff. Note both.
+2. Stop it. `stop` keeps a worktree with unsaved work and says where.
+3. Start a new one with the new `--name` or `--title`, and give it the handoff path, the branch and any kept worktree. It
+   has none of the old conversation, and normally a fresh worktree without that work.
+
+**A changed standing agent in the spec.** `ensure` finds an agent by session name only. A change that keeps that name (a
+new `title`, a `dir` whose last part reads the same once other characters become `_`, or any other field) leaves the
+running session as it is, and restarts keep its recorded title, folder and flags. A change that gives a new name (`name`,
+`pair`, or the last part of `dir`) makes `ensure` try to start a second session: it never stops the old one, which holds a swarm
+slot and its title. Either way:
+
+1. Pause anything that runs `ensure` on a timer, and let a run in progress finish.
+2. Check that the new start can succeed. `ensure` starts an agent at most three times in 24 hours per spec name, counting
+   a start refused for a held title (`~/.local/state/agent-swarm/ensure-starts.json`): if the name the spec will have has
+   used all three, wait. `agent-start list` must show no other session with the new session name, and no other running
+   session with the new title.
+3. Have the session commit its work to a branch (its worktree is normally detached) and save its handoff. Note the branch
+   and its repository, the handoff path, and the files `agent-swarm results <name>` lists.
+4. Raise `serial`, sign and apply. Stop the old session (`agent-start stop <session name>`; note any kept worktree), run
+   `agent-swarm ensure`, check that it started one, and resume the timer.
+5. `ensure` hands the new session only the signed prompt, so message it the handoff path, the branch and its repository,
+   and any kept worktree.
+
+`agent-swarm results` looks only under the applied spec's current session name and schedule ids: older result files stay
+in the results folder, unlisted.
+
+Tools have been renamed, not agents: agent-manager became agentd
+([Renamed from agent-manager](agentd.md#renamed-from-agent-manager)), and agent-fleet became
+[agent-swarm](agent-swarm.md).
