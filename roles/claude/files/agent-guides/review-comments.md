@@ -21,6 +21,6 @@ first, then enough of what is wrong to check it, then a proposal that has been t
 
 Shape of one finding:
 
-> Impact: <what goes wrong, for whom>.
-> Evidence: <file:line, the command, the output>.
-> Proposal: <suggestion block or diff>, tested with <what you ran>: <result>.
+> Impact: (what goes wrong, for whom).
+> Evidence: (file:line, the command, the output).
+> Proposal: (a suggestion block or diff), tested with (what you ran): (result).
