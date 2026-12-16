@@ -99,7 +99,7 @@ _claude_delegate_budget_hours: 3
 _claude_agent_notes_sync_minutes: 10
 
 # macOS personal profile only: enable the delegate lapse burner LaunchAgent (requires claude_personal2_instance_enabled). Off by
-# default (owner, 2026-12-16): a per-machine config.yml value is not enough, a repo default is what keeps it off after a re-apply.
+# default (owner, 2026-12-16): a machine whose config.yml says nothing stays off; an explicit config.yml value overrides this default.
 claude_lapse_burner_enabled: false
 
 # Every 30 minutes (claude-marketplace-refresh.timer, or a LaunchAgent on macOS) the claude-skills marketplace clone and the
