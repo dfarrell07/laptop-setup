@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """`agentd start NAME` and `agentd stop NAME` (docs/agentd.md): the rendered wrapper against a stub agent-start and a
 stub agent-swarm. The guards they rely on are tested where they live (test-agent-swarm.py `ensure NAME`,
-test-agent-start.py `stop --if-detached`). Each guard here is also mutated to prove its test fails without it."""
+test-agent-start.py `stop --if-no-typing`). Each guard here is also mutated to prove its test fails without it."""
 import importlib.util
 import json
 from pathlib import Path
@@ -32,7 +32,7 @@ exit "${SWARM_RC:-0}"
 
 
 DIR = '/src/my other'
-STOP = f'start stop --if-detached --if-swarm claude/personal {DIR} {SESSION}'
+STOP = f'start stop --if-no-typing --if-swarm claude/personal {DIR} {SESSION}'
 
 
 def plan(state, session=SESSION, dir=DIR, rows=1):
@@ -113,22 +113,22 @@ class StartStopByName(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls(), ['start status claude-personal-proj-t1', 'start stop claude-personal-proj-t1'])
 
-    def test_stop_name_stops_that_agents_session_unless_attached(self):
+    def test_stop_name_stops_that_agents_session_unless_typed_in(self):
         result = self.agentd('stop', 'chief', SWARM_JSON=plan('running'))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls(), ['start status chief', 'swarm ensure chief --plan --json',
                                         STOP])
         self.assertIn('may start it again', result.stdout)
-        # attached: agent-start refuses, and nothing is said about a later start
+        # typed in: agent-start refuses, and nothing is said about a later start
         result = self.agentd('stop', 'chief', SWARM_JSON=plan('running'), STOP_RC='1')
         self.assertEqual((result.returncode, result.stdout), (1, ''))
         # a dead one is stopped too
         self.assertEqual(self.agentd('stop', 'chief', SWARM_JSON=plan('dead')).returncode, 0)
         self.assertEqual(self.calls()[-1], STOP)
-        # mutant: the attached guard not asked for
+        # mutant: the typing guard not asked for
         self.agentd('stop', 'chief', SWARM_JSON=plan('running'),
-                    mutate=('stop --if-detached --if-swarm', 'stop --if-swarm'))
-        self.assertEqual(self.calls()[-1], STOP.replace(' --if-detached', ''))
+                    mutate=('stop --if-no-typing --if-swarm', 'stop --if-swarm'))
+        self.assertEqual(self.calls()[-1], STOP.replace(' --if-no-typing', ''))
 
     def test_stop_name_leaves_a_session_the_swarm_did_not_start_and_a_missing_one(self):
         for state, why in (('blocked', 'the swarm did not start'), ('missing', 'is not running')):

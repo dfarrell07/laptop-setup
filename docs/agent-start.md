@@ -15,7 +15,7 @@ agent-start resume S --session-id UUID [--pid P]   # continue a claude session t
 agent-start restart S --handoff FILE [--pid P]     # a fresh conversation for it, from its handoff
 #   [--transcript T --size N]                      # refuse if the transcript is no longer N bytes (needs --pid)
 agent-start revive [S] [--dry-run]                # continue kept session S, or those cut off
-agent-start list | stalled | status S | attach S | stop [--if-detached] [--if-dead] [--if-swarm PAIR DIR] S | reap [--older-than 12h | --ended-only]
+agent-start list | stalled | status S | attach S | stop [--if-no-typing] [--if-dead] [--if-swarm PAIR DIR] S | reap [--older-than 12h | --ended-only]
 [--dry-run]
 ```
 
@@ -165,12 +165,14 @@ rendered within that wait. `stop` ends
 the session and removes its worktree only when it is the path `run` made for the session, the session's state is unchanged
 since `run`, the worktree has no changes (untracked and ignored files count, except regenerable caches such as
 `__pycache__`) and its `HEAD` is on a branch; otherwise it keeps it and says so, in a sentence and in a line a program
-can match, `kept-worktree: <path>` on its own line of stdout (the exit code stays 0). `stop --if-detached` refuses a
-session someone is attached to: the tmux server looks for a client and ends the session in one command, so none can
-attach in between, and a session it did not confirm ended is left alone. `stop --if-swarm PAIR DIR` refuses, under the
-same lock, anything but a session the swarm started on that pair with that `--dir`, so another's session that took the name
-since the caller looked is not stopped; `agentd stop NAME` passes both. `stop --if-dead` refuses a session that runs:
-`ensure` passes it, so one resumed after its last look is left alone. `run` records the worktree in the
+can match, `kept-worktree: <path>` on its own line of stdout (the exit code stays 0). `stop --if-no-typing` refuses, under
+the same lock, a session where a key was pressed in an attached terminal within the last hour, or where tmux does not say
+who is attached; an open window alone does not count. Not seen: keys pressed after that look, and keys pressed in the same
+second the terminal attached (tmux keeps whole seconds).
+`stop --if-swarm PAIR DIR` refuses anything but a session the swarm started on that pair with that `--dir`, so another's
+session that took the name since the caller looked is not stopped; `agentd stop NAME` passes both. `stop --if-dead`
+refuses a session that runs: `ensure` passes it, so one resumed after its last look is left alone. `run` records the
+worktree in the
 session's state as soon as it exists, and `reap` also sweeps worktrees under `worktrees/` older than 5 minutes whose
 state directory is gone (a run killed in between, a state directory removed by hand) with the same remove-or-keep
 rule, and says nothing about one it keeps: a worktree kept for a reason that later clears (the work is committed to a
