@@ -2348,9 +2348,10 @@ while IFS= read -r _gp; do
     # the last of the status block's lines wins; after a network blip the daemon shows "Reconnected after 2s" instead,
     # connected while it is the last line (the same program as agent-getty's daemon_status, whose comment has the
     # screens; awk reads it all, so tmux never meets a closed pipe). signin, the owner's step: a login screen, or the
-    # consent question still waiting on the last line, with no error on the pane
+    # consent question still waiting on the last line, with no error on the pane (an expired login's
+    # "Please run /login" counts even beside its API error)
     _getty_st=$("${_getty_tmux[@]}" tmux -L "agent-getty-$_gp" -f /dev/null capture-pane -p -t "=getty-$_gp:" 2>/dev/null |
-      awk '/Select login method|Please run \/login/ { login = 1 } /[Ee]rror|[Ff]ailed/ { err = 1 } /✔.* Connected ·/ { s = "connected" } /· Reconnecting ·/ { s = "reconnecting" } NF { last = $0 } END { if (last ~ /Reconnected after/) s = "connected"; if (!s && !err && (login || last ~ /Enable Remote Control\? \(y\/n\)[[:space:]]*$/)) s = "signin"; print s ? s : "none" }') ||
+      awk '/Please run \/login/ { asked = 1 } /Select login method/ { login = 1 } /[Ee]rror|[Ff]ailed/ { err = 1 } /✔.* Connected ·/ { s = "connected" } /· Reconnecting ·/ { s = "reconnecting" } NF { last = $0 } END { if (last ~ /Reconnected after/) s = "connected"; if (!s && (asked || (!err && (login || last ~ /Enable Remote Control\? \(y\/n\)[[:space:]]*$/)))) s = "signin"; print s ? s : "none" }') ||
       _getty_st=none
     case $_getty_st in
     connected) ;;
