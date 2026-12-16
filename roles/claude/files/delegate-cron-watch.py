@@ -79,6 +79,19 @@ OWNER_NEEDS = {
 }
 
 
+# untrusted because no catalog was ever installed: the first signature, which `sign --bump` cannot make (nothing to bump)
+FIRST_SIGN = ('YubiKey touch', 'Sign the delegate-cron catalog for the first time',
+              'delegate-cron verify; delegate-cron sign --key ~/.ssh/id_ed25519_sk',
+              'no catalog is installed and signed here, so no scheduled run can start')
+
+
+def owner_step(kind, text):
+    """(needs, what, command, why) for a finding of an owner kind."""
+    if kind == 'untrusted' and 'No such file' in text:
+        return FIRST_SIGN
+    return OWNER_NEEDS[kind]
+
+
 def now():
     fixed = os.environ.get('DCW_NOW')
     return int(fixed) if fixed else int(time.time())
@@ -397,7 +410,7 @@ def sync_todos(found, todos, persist=None):
         if calls >= MAX_TODO_CALLS or time.monotonic() > deadline or STOPPING:
             break
         calls += 1
-        needs, what, command, why = OWNER_NEEDS[kind]
+        needs, what, command, why = owner_step(kind, text)
         if todo('add', todo_id(finding), '--needs', needs, '--what', what + ' (' + text + ')', '--command', command,
                 '--why', why, '--by', 'delegate-cron-watch') == 0:
             todos[finding] = 0

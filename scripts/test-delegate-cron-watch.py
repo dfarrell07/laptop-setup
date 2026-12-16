@@ -111,6 +111,19 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.todo_calls()[-1], ['done', 'delegate-cron-untrusted'])
         self.assertTrue(self.alerts()[-1].endswith('CLEAR untrusted'))
 
+    def test_untrusted_for_a_catalog_never_installed_asks_for_the_first_signature_without_bump(self):
+        self.set_status(status(trust='catalog.yml: No such file or directory'))
+        done = self.run_watch()
+        self.assertEqual(done.returncode, 1)
+        calls = self.todo_calls()
+        self.assertEqual(len(calls), 1)
+        call = calls[0]
+        self.assertEqual(call[:3], ['add', 'delegate-cron-untrusted', '--needs'])
+        command = call[call.index('--command') + 1]
+        self.assertEqual(command, 'delegate-cron verify; delegate-cron sign --key ~/.ssh/id_ed25519_sk')
+        self.assertNotIn('--bump', command)
+        self.assertIn('for the first time', call[call.index('--what') + 1])
+
     def test_stale_clock_is_said_on_the_second_look_in_a_row(self):
         self.set_status(status(last_tick=NOW - 11 * 60))
         first = self.run_watch()  # a machine that has just woken runs its timers in any order
