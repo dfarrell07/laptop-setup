@@ -64,8 +64,33 @@ class MachineLockTests(unittest.TestCase):
         self.assertIn('gate: waiting for the gate in %s (pid %d, since ' % (self.home.resolve(), first.pid), err)
         self.assertEqual(first.wait(timeout=10), 0)
 
+    def test_a_daemon_left_running_does_not_keep_the_lock(self):
+        # The command starts a child that outlives it, with every inherited fd kept open (as a shell's background job would).
+        daemon = ('import subprocess,sys; subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], close_fds=False, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)')
+        self.assertEqual(self.run_lock(sys.executable, '-c', daemon).returncode, 0)
+        started = time.monotonic()
+        self.assertEqual(self.run_lock('true').returncode, 0)
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_a_terminated_holder_stops_its_command(self):
+        first, release = self.hold()
+        self.addCleanup(release.write_text, 'x')
+        first.terminate()
+        self.assertNotEqual(first.wait(timeout=10), 0)
+        started = time.monotonic()
+        self.assertEqual(self.run_lock('true').returncode, 0)
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_a_lock_path_that_is_a_directory_is_an_error_not_a_traceback(self):
+        (self.dir / 'gate.lock').mkdir(parents=True)
+        self.dir.chmod(0o700)
+        result = self.run_lock('true')
+        self.assertEqual(result.returncode, 2)
+        self.assertNotIn('Traceback', result.stderr)
+
     def test_killed_holder_releases_the_lock(self):
-        first, _ = self.hold()
+        first, release = self.hold()
+        self.addCleanup(release.write_text, 'x')  # SIGKILL leaves the command itself running: let it end
         os.kill(first.pid, signal.SIGKILL)
         first.wait(timeout=10)
         self.assertEqual(self.run_lock('true').returncode, 0)
