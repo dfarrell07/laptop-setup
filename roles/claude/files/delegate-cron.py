@@ -62,10 +62,14 @@ PROMPT_RE = re.compile(r'prompts/[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Z
 FOLDER_RE = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,39}\Z')
 GUARD_RE = re.compile(r'(~/|/)\.?[A-Za-z0-9_][A-Za-z0-9._/-]{0,200}\Z')  # a repository whose hooks guard the run
 TARGET_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,30}:[a-z0-9][a-z0-9-]{0,30}\Z')  # an account as `pick` names it
+# a confined run reads nothing of the home: a prompt that names a path there would stop at its first step
+HOME_PATH_RE = re.compile(r'(?<![\w/.-])(?:~/|\$\{?HOME\b|/home/\w|/Users/\w)[\w./~-]*')
+CHECKOUT_LINE_RE = re.compile(r'CHECKOUT ([A-Za-z0-9._-]+):')
 ELASTIC_NAME_RE = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,60}\.txt\Z')
 TOP_KEYS = ('version', 'generation', 'settings', 'tasks', 'elastic_sha256')
 MAX_GENERATION = 10 ** 9
-SETTINGS_KEYS = ('max_runs', 'elastic')
+SETTINGS_KEYS = ('max_runs', 'elastic', 'checkouts')
+MAX_CHECKOUTS = 8
 ELASTIC_KEYS = ('enabled', 'workers', 'prompts', 'content')
 TASK_KEYS = ('id', 'cron', 'prompt', 'sha256', 'kind', 'content', 'timeout_min', 'expect', 'prefetch', 'web', 'guard')
 EXPECTS = ('verdict', 'any')  # what a finished run's result must look like; catalog tasks default to verdict
@@ -623,6 +627,7 @@ class Catalog(object):
         elastic = settings.get('elastic') if isinstance(settings.get('elastic'), dict) else {}
         self.elastic = {'enabled': elastic.get('enabled', False), 'workers': elastic.get('workers', 1),
                         'prompts': elastic.get('prompts', 'elastic'), 'content': elastic.get('content', 'open')}
+        self.checkouts = settings.get('checkouts') if isinstance(settings.get('checkouts'), dict) else {}
         self.tasks = data.get('tasks') if isinstance(data.get('tasks'), list) else []
         self.elastic_sha = data.get('elastic_sha256') if isinstance(data.get('elastic_sha256'), dict) else {}
         self.crons = {}
@@ -787,6 +792,14 @@ def validate_schema(cat, report):
     check_keys(report, 'settings', settings, SETTINGS_KEYS)
     if 'max_runs' in settings and not (is_int(settings['max_runs']) and 1 <= settings['max_runs'] <= 4):
         report.error('settings', 'max_runs must be a whole number 1 to 4')
+    checkouts = settings.get('checkouts', {})
+    if not isinstance(checkouts, dict) or len(checkouts) > MAX_CHECKOUTS:
+        report.error('settings.checkouts', 'must be a mapping of at most %d names to directories' % MAX_CHECKOUTS)
+    else:
+        for name, path in checkouts.items():
+            if not (isinstance(name, str) and FOLDER_RE.match(name) and isinstance(path, str) and GUARD_RE.match(path)
+                    and '..' not in path.split('/')):
+                report.error('settings.checkouts', 'each entry is NAME: /path or ~/path')
     elastic = settings.get('elastic', {})
     if not isinstance(elastic, dict):
         report.error('settings.elastic', 'must be a mapping')
@@ -859,6 +872,18 @@ def validate_schema(cat, report):
                 report.error('elastic_sha256', '%r: want a *.txt file name and 64 lowercase hex digits' % name)
 
 
+def prompt_paths(cat, report, where, body):
+    """A prompt may only send its run to what a confined run can read."""
+    text = body.decode('utf-8', 'replace')
+    found = HOME_PATH_RE.search(text)
+    if found:
+        report.error(where, 'the prompt names %s: a confined run cannot see the home (give it a repository with '
+                            'settings.checkouts and name its `CHECKOUT name:` line)' % found.group(0)[:80])
+    for name in sorted(set(CHECKOUT_LINE_RE.findall(text))):
+        if name not in cat.checkouts:
+            report.error(where, 'the prompt names CHECKOUT %s, which settings.checkouts does not declare' % name[:40])
+
+
 def prompt_problems(cat, report, dirfd):
     """Every task prompt and elastic prompt must be a plain file with the pinned hash."""
     for task in cat.tasks:
@@ -870,6 +895,7 @@ def prompt_problems(cat, report, dirfd):
         except CronError as exc:
             report.error(where, str(exc))
             continue
+        prompt_paths(cat, report, where, body)
         if isinstance(task.get('sha256'), str) and sha256_hex(body) != task['sha256']:
             report.error(where, 'prompt %s changed: sha256 is %s, the catalog pins %s'
                          % (task['prompt'], sha256_hex(body)[:12], task['sha256'][:12]))
@@ -891,6 +917,7 @@ def prompt_problems(cat, report, dirfd):
             except CronError as exc:
                 report.error('elastic', str(exc))
                 continue
+            prompt_paths(cat, report, 'elastic %s' % name, body)
             if sha256_hex(body) != pinned:
                 report.error('elastic', '%s changed: sha256 is %s, the catalog pins %s'
                              % (name, sha256_hex(body)[:12], pinned[:12]))
@@ -1579,14 +1606,62 @@ def drop_staged(path):
             pass
 
 
+CHECKOUT_NOTE = ('Each CHECKOUT above is a read-only copy of that repository\'s origin/main as this machine last fetched it. '
+                 'Nothing else of the home can be read.\n\n')
+
+
+def checkout_path(ctx, path):
+    return os.path.join(ctx.settings['home'], path[2:]) if path.startswith('~/') else path
+
+
+def checkout_copies(ctx, checkouts):
+    """[(name, folder, commit)]: a copy of each of the catalog's checkouts as it is now. Raises CronError."""
+    made = []
+    for name, path in sorted(checkouts.items()):
+        try:
+            folder, head = prefetch_module().checkout_snapshot(ctx.prefetch_env(), checkout_path(ctx, path),
+                                                               os.path.join(ctx.state_dir, 'checkouts', name))
+        except Exception as exc:  # FetchError and CronError carry our own text; anything else is named by its type only
+            known = type(exc).__name__ in ('FetchError', 'CronError')
+            raise CronError('checkout %s: %s' % (name, one_line(str(exc), 200) if known else type(exc).__name__))
+        made.append((name, folder, head))
+    return made
+
+
+def prune_checkouts(ctx, ts):
+    """Remove checkout copies (and unfinished ones) no run has started on for SNAP_KEEP_SECONDS, far longer than a run."""
+    root = os.path.join(ctx.state_dir, 'checkouts')
+    if not real_dir(root):
+        return
+    for name in os.listdir(root):
+        folder = os.path.join(root, name)
+        if not (FOLDER_RE.match(name) and real_dir(folder)):
+            continue
+        for entry in os.listdir(folder):
+            path = os.path.join(folder, entry)
+            try:
+                if real_dir(path) and ts - os.lstat(path).st_mtime > SNAP_KEEP_SECONDS:
+                    shutil.rmtree(path, ignore_errors=True)
+            except OSError:
+                continue
+
+
 def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic, expect='verdict', due=None, item=None,
-              web=False, guard=None, target=None, reads=()):
+              web=False, guard=None, target=None, reads=(), checkouts=None):
     """Stage the checked prompt and call `delegate run`. -> (outcome, detail): 'started', 'waiting', 'stopped', 'failed'
     or 'unconfirmed' (delegate may have started a run we could not see: the reservation stays, and reconcile_launches
     adopts it). The reservation is saved before delegate is called, so a crash between its start and ours never leads to
     a second run. The staged file is a copy of the checked prompt; delegate reads it by name, so what a same-user process
     could do between the check and the read is not prevented (see docs/delegate-cron.md). Every run is confined: it reads
     the system, its artifacts folders and `reads` (folders this script made for it), and writes only its run folder."""
+    try:
+        copies = checkout_copies(ctx, checkouts or {})
+    except CronError as exc:
+        return 'failed', str(exc)
+    if copies:
+        head = ''.join('CHECKOUT %s: %s (origin/main %s)\n' % (n, os.path.realpath(p), sha[:12]) for n, p, sha in copies)
+        body = (head + CHECKOUT_NOTE).encode('utf-8', 'surrogateescape') + body
+        reads = tuple(reads) + tuple(p for _n, p, _sha in copies)
     # delegate reads the prompt as text and records it with LF line ends: stage those bytes, so that record still matches
     body = body.replace(b'\r\n', b'\n').replace(b'\r', b'\n')
     kind_name = artifacts_key(name, elastic, prompt_path)
@@ -1795,7 +1870,7 @@ def try_task(ctx, cat, task, ts, due=None, entry=None):
     outcome, detail = start_run(ctx, task['id'], task['kind'], task['content'], task['prompt'], body,
                                 task.get('timeout_min', DEFAULT_TIMEOUT_MIN), False, task.get('expect', 'verdict'), due, item,
                                 web=task.get('web', False), guard=task.get('guard'),
-                                reads=(snap,) if entry else ())
+                                reads=(snap,) if entry else (), checkouts=cat.checkouts)
     label = task['id'] + (' item ' + entry['item'] if entry else '')
     if outcome == 'started':
         st['fails'] = 0
@@ -2432,7 +2507,8 @@ def process_elastic(ctx, cat, ts, deadline):
         elastic_skip(ctx, el, ts, '%s changed since it was checked' % name)
         return
     outcome, detail = start_run(ctx, 'elastic-' + name[:-4][:30], 'review', cfg['content'],
-                                '%s/%s' % (cat.elastic_dir(), name), body, DEFAULT_TIMEOUT_MIN, True, 'any', target=target)
+                                '%s/%s' % (cat.elastic_dir(), name), body, DEFAULT_TIMEOUT_MIN, True, 'any', target=target,
+                                checkouts=cat.checkouts)
     el['index'] = index + 1
     if outcome == 'unconfirmed':
         ctx.log('elastic: delegate run gave no usable run folder (%s): looking for the run next tick' % detail)
@@ -2477,6 +2553,7 @@ def tick(settings):
                 process_queues(ctx, cat, ts, deadline)
                 process_elastic(ctx, cat, ts, deadline)
             prune_snapshots(ctx, ts)
+            prune_checkouts(ctx, ts)
             prune_caches(ctx, ts)
         state['logged'] = {k: v for k, v in state['logged'].items() if now() - v < 3600}
         state['last_tick'] = int(now())
@@ -2932,6 +3009,15 @@ def cmd_check(args, settings):
         for task in cat.tasks:
             if task['content'] == 'internal':
                 line('PASS', 'task %s is internal content (work accounts only)' % task['id'])
+        for name, path in sorted(cat.checkouts.items()):
+            try:
+                ctx = Ctx(settings)
+                ctx.prepare()
+                head = prefetch_module().checkout_head(ctx.prefetch_env(), checkout_path(ctx, path))
+            except Exception as exc:  # no checkout: every run that starts would fail
+                line('WARN', 'checkout %s: %s' % (name, one_line(str(exc), 200)))
+            else:
+                line('PASS', 'checkout %s is at origin/main %s' % (name, head[:12]))
         if any(task.get('prefetch') for task in cat.tasks):
             try:
                 token = Ctx(settings).read_token()

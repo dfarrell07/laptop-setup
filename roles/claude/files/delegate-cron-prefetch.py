@@ -233,6 +233,42 @@ def make_repo(env, mirror, dest, remote_url, checkout):
         raise FetchError('the clone is over %d MB' % (MAX_REPO_BYTES // 1048576))
 
 
+def checkout_head(env, src):
+    """The commit origin/main names in the local checkout src."""
+    if not os.path.exists(os.path.join(src, '.git')):  # git would search the folders above
+        raise FetchError('not a git checkout')
+    code, out = git(env, ['rev-parse', '--verify', '-q', 'refs/remotes/origin/main^{commit}'], cwd=src, check=False,
+                    want_out=True, local=True)
+    head = out.decode('ascii', 'replace').strip()
+    if code != 0 or not SHA_RE.match(head):
+        raise FetchError('the checkout has no origin/main')
+    return head
+
+
+def checkout_snapshot(env, src, parent):
+    """A copy of origin/main of the local checkout src for a confined run to read: what is committed there and nothing else
+    of the folder (no local config, untracked or ignored file, or unpushed branch). One copy per commit below parent,
+    shared by the runs that start on it. -> (its path, the commit)."""
+    head = checkout_head(env, src)
+    make_dir(parent)
+    dest = os.path.join(parent, head)
+    if not os.path.isdir(dest):
+        tmp = tempfile.mkdtemp(prefix='.new-', dir=parent)
+        try:
+            git(env, ['init', '-q', tmp])
+            git(env, ['fetch', '-q', '--no-tags', '--no-recurse-submodules', src,
+                      '+refs/remotes/origin/main:refs/remotes/origin/main'], cwd=tmp, local=True)
+            git(env, ['update-ref', 'refs/remotes/origin/main', head], cwd=tmp)  # it may have moved since it was read
+            git(env, ['checkout', '-q', '-B', 'main', head], cwd=tmp)
+            if dir_size(tmp) > MAX_REPO_BYTES:
+                raise FetchError('the copy is over %d MB' % (MAX_REPO_BYTES // 1048576))
+            os.rename(tmp, dest)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    os.utime(dest)  # last use: what pruning goes by
+    return dest, head
+
+
 # ---- files --------------------------------------------------------------------------------------------------------------
 
 def make_dir(path):

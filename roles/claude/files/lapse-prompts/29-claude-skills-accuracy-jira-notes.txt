@@ -5,10 +5,10 @@ Target: SKILL.md accuracy of the jira, notes and work-summary skills in claude-s
 Budget: about 12 minutes. A thorough run takes 6 to 12 of them: read whole files, not excerpts, and follow each claim to the code that backs it before you report it. It may be cut after as little as 6 minutes, and a cut run returns nothing: finish by 12.
 
 Method:
-1. Find the checkout: `git -C ~/src/dfarrell07/claude-skills rev-parse --show-toplevel` (or look for claude-skills under ~/src). If there is none, say so and stop. No network is needed and none is allowed.
+1. Find the checkout: the path on the `CHECKOUT claude-skills:` line at the top of this prompt; if there is no such line, the claude-skills checkout below the `src` folder of your home directory. If there is none, say so and stop. No network is needed and none is allowed.
 2. Work on a snapshot so the checkout stays untouched: `mkdir -p "$TMPDIR/snap" && git -C <checkout> archive origin/main | tar -x -C "$TMPDIR/snap"` (HEAD if origin/main is missing). Read and run only from the snapshot; scratch files go only under $TMPDIR.
 3. Read each skill's SKILL.md, references and scripts (skills/jira/scripts/jira.sh and the others).
 4. Compare each claim with the code: subcommands, flags, output formats, environment variables, file locations, exit codes, and examples that would fail if run as written. Report instructions a model following SKILL.md would get wrong, and behaviour the scripts have that the text omits. Check each frontmatter description for when to use and when not to.
 Report: findings ordered by severity, each with file:line in the snapshot, what is wrong or untrue, and how you verified it (the lines read, or the command run and its output). Drop any finding that has no file:line evidence. Close with one line on what you covered and what you skipped.
 
-Read only: change nothing in ~/src or anywhere outside $TMPDIR. No network, no sudo, no hardware key, no installs, no `make apply`, no paid model calls.
+Read only: change nothing outside $TMPDIR. No network, no sudo, no hardware key, no installs, no `make apply`, no paid model calls.

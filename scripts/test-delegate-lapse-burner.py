@@ -1318,13 +1318,14 @@ class PromptTests(unittest.TestCase):
             with self.subTest(path.name):
                 self.assertNotRegex(path.read_text(), r'\bgh\b')
 
-    def test_prompts_find_checkouts_without_hardcoded_paths(self):
+    def test_prompts_take_the_checkout_from_its_line_and_name_no_home_path(self):
+        # a confined run is handed a copy and cannot see the home; this burner's unconfined run looks for the checkout
         for path in PROMPTS.glob('*.txt'):
             text = path.read_text()
             with self.subTest(path.name):
-                self.assertIn('rev-parse --show-toplevel', text)
+                self.assertRegex(text, r'`CHECKOUT (laptop-setup|claude-skills):` line')
                 self.assertIn('$TMPDIR', text)
-                self.assertRegex(text, r'~/src/dfarrell07/(laptop-setup|claude-skills)')
+                self.assertNotRegex(text, r'~/|\$HOME|/home/|/Users/')
 
     def test_names_sort_into_a_stable_rotation(self):
         names = [p.name for p in sorted(PROMPTS.glob('*.txt'))]

@@ -43,6 +43,9 @@ version: 1
 generation: 1   # raise it with every change you sign (sign --bump does): a machine refuses a catalog older than one it accepted
 settings:
   max_runs: 2        # at most this many runs going at once (1 to 4)
+  checkouts:         # copies of these repositories origin/main that the runs may read (the prompts name their CHECKOUT lines)
+    laptop-setup: ~/src/dfarrell07/laptop-setup
+    claude-skills: ~/src/dfarrell07/claude-skills
   elastic:           # filler: while an account has quota to spare, run the prompts in prompts/elastic in turn
     enabled: true
     workers: 1       # 1 or 2; never takes the last free slot
@@ -60,6 +63,9 @@ version: 1
 generation: 1
 settings:
   max_runs: 2
+  checkouts:         # copies of these repositories origin/main that the runs may read (the prompts name their CHECKOUT lines)
+    laptop-setup: ~/src/dfarrell07/laptop-setup
+    claude-skills: ~/src/dfarrell07/claude-skills
 tasks:
 """
 
