@@ -164,6 +164,8 @@ scheduler outcome the owner can see (not a confused agent), and every run review
 | run outlives its timeout plus 10 min | `stuck`, let go, never killed | killing a run we did not start is not ours to do |
 | run folder vanishes | `lost`, same backoff | |
 | tick dies mid-start | reservation adopted next tick | section 4 |
+| start never confirmed, no run folder after 5 min | `lost`, tried again | a start must not vanish without a trace |
+| fetched item waits 24 h for a run | `expired`, snapshot dropped; the next fetch makes it again | status must show work that was let go |
 | catalog untrusted | nothing starts; one log line per 10 minutes | fail closed |
 | prefetch fails | `fetch-failed` with backoff; rate limit is `waiting` | |
 
@@ -215,7 +217,7 @@ only the catalog folder) and to refuse a stale catalog put back (the `generation
 - The signature covers `catalog.yml`; prompts are protected by the sha256 pinned inside it.
 - `ssh-keygen` is called by absolute path, only if root-owned and not group- or world-writable.
 - Only `DELEGATE_SCHEDULED=1` is passed to delegate of the `DELEGATE_*` knobs, so a variable in the timer's environment cannot widen
-  a scheduled run.
+  a scheduled run. It is a marker: delegate does not read it and paces every caller alike.
 - What delegate prints is never logged or stored, only its exit code and a fixed category.
 - Runs are read-only: no `--target`, no `--diverse`, nothing that asks for write access.
 - The same-user limit is stated, not hidden: another process of the owner could replace the staged file between write and read, or
@@ -243,17 +245,17 @@ Three layers, each answering a different question:
 
 1. `scripts/test-delegate-cron.py` and `scripts/test-delegate-cron-prefetch.py` (the builder's suites): does each rule of the scheduler
    hold, one rule at a time, against a fake `delegate` that logs every call.
-2. `scripts/test-delegate-cron-scenarios.py` (21 tests, mine): does the real scheduler, driven tick by tick through days of simulated
+2. `scripts/test-delegate-cron-scenarios.py` (24 tests, mine): does the real scheduler, driven tick by tick through days of simulated
    time with the first suite's fake `delegate`, behave sensibly as a whole, and does the real `delegate-cron-watch` read its real
    `status --json` correctly? It loads the first suite's `Env` (a temporary HOME, a software signing key, a fake `delegate` steered by
    `cfg.json`); `DC_TEST_FILE` overrides where that file is.
-3. `scripts/test-delegate-cron-watch.py` (19 tests, mine): the watcher alone, with a fake `delegate-cron` and `todo-here`: every
+3. `scripts/test-delegate-cron-watch.py` (45 tests, mine): the watcher alone, with a fake `delegate-cron` and `todo-here`: every
    finding, its todo entry and its clearing, a dead scheduler, hostile status values.
 
 Mutation spot-checks (below) check the tests themselves: undo one fix in a scratch copy, run the suite, and a mutant that survives is a
 fix nothing guards. The script is `mutate.py` in the Scheduler QA scratchpad (it takes a `git archive` of the branch).
 
-### The 21 scenario tests and why each exists (rule: a task that fell due while the machine was off runs once when it is back, however late)
+### The scenario tests and why each exists (rule: a task that fell due while the machine was off runs once when it is back, however late)
 
 Week and accounts (2): a week of ticks with 3 tasks starts each fire exactly once and never passes `--target` (the account-safety
 invariant, over time, not in one call); every account blocked for two days, then back: the blocked fires stay pending, run once between
@@ -288,7 +290,7 @@ tasks keep running; an empty catalog and empty state do not break the watcher.
 - **Finding 6**: A 1-minute backward step replays an `@hourly` run (found by: round-2 panel (the other reviewer called it by
   design)). Status: decided: steps back of 60 minutes or less do not restart the scan
 - **Finding 7**: A model that ignores the `SNAP:` line gives a plausible answer that advances the review cursor (found by: round-2
-  panel). Status: fixed: a per-run `[snap TOKEN]` check (D2); the live smoke through `delegate run` is still to do
+  panel). Status: fixed: a per-run `[snap TOKEN]` check (D2); the live smoke through `delegate run` passed (D3)
 - **Finding 8**: No aggregate size bound on a snapshot or the mirror cache (found by: round-2 panel). Status: fixed: 4 GB total
   for snapshots and 6 GB for mirrors (D7)
 - **Finding 9**: Burner cleanup ignores a failed `bootout` then removes the plist (found by: round-2 panel). Status: fixed: the
@@ -317,8 +319,8 @@ more that would stay green if the fix were undone:
 
 Not tested anywhere yet: real systemd and launchd lifetime of the detached workers (KillMode was checked once by hand with a transient
 `systemd-run --user` unit: `control-group` killed the worker when the tick exited, `process` did not; repeated starts under one unit
-name could not be tried), real `delegate run` account routing, and the live `SNAP:` smoke. The fake `delegate` cannot show actual
-account selection; the tests show only that the scheduler never asks for one.
+name could not be tried) and real `delegate run` account routing. The fake `delegate` cannot show actual account selection; the
+tests show only that the scheduler never asks for one. The live `SNAP:` smoke was run by hand (D3).
 
 ## 11. Known limitations
 
@@ -326,7 +328,8 @@ account selection; the tests show only that the scheduler never asks for one.
 - **No real delegate in the tests.** The fake delegate shows the scheduler never names an account, not that delegate's pick is right.
 - **Detached workers** depend on the unit file's `KillMode=process` (Linux) and `AbandonProcessGroup` (macOS); checked by hand once
   and by text tests, not by a real long-lived unit.
-- **`SNAP:` compliance is unverified** on real claude, codex and agy (delegate's pacing refused the smoke runs; not worked around).
+- **`SNAP:` compliance is verified on codex only** (D3). claude and agy can read a folder outside their working directory, but
+  none has run a full `SNAP:` review; one that ignores the header ends `no-result` and the item is fetched again.
 - **Answer check is shallow** (section 6).
 - **No aggregate size bound** on the mirror cache and a snapshot's total beyond per-operation caps.
 - **Prefetch depends on GitHub's API and tarball endpoints**; a changed redirect host makes the checkouts fail (recorded, the
@@ -353,8 +356,10 @@ fails as `no-result` and the item is fetched again; (c) both. Chosen (c). The sc
 header, and buys that a review cursor only advances for an answer that at least read the header. It cannot prove the model read the
 files; that stays the live smoke's job (D3).
 
-**D3. Live `SNAP:` smoke on real delegate: run it through `delegate run` when pacing allows.** It is the one contract between the
-scheduler and a real agent that no test covers. It spends no anchor quota. Until it has run, the first catalog is minimal (D11).
+**D3. Live `SNAP:` smoke on real delegate: done 2026-12-15, passed.** It is the one contract between the scheduler and a real
+agent that no test covers. A scratch catalog, run from a transient systemd unit with `KillMode=process` and the service's `PATH`,
+fetched this repository with `git-main-since` and started a real run on codex: the worker outlived the unit, and the answer
+carried the `[snap TOKEN]` line with the right head commit, subject and counts. The first catalog is still minimal (D11).
 
 **D4. No catch-up window (owner's decision).** Options considered: keep 2 hours; widen to 6 to 24; none. The laptop is asleep or
 offline for many hours at a time, so any limit drops runs the owner wanted. Chosen: no limit. A task whose cron fell due while the
