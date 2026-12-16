@@ -31,7 +31,7 @@ author is reported on stderr and is never fatal.
 | Area | Events | Use |
 | --- | --- | --- |
 | `review` | `item update verify answer intent resolve drop` | the owner's review list (`agent-review`) |
-| `handoff` | `item update` | session handoffs: id = machine and session name, the newest note is current |
+| `handoff` | `item update` | session handoffs: id = machine and handoff file name, the newest note is current |
 | others in `store.yml` | `item update` | whatever the store lists |
 
 An `id` is 1-128 characters of letters, digits and `. _ : + space -`. `--ref` links an event to an earlier one by its event id.
