@@ -13,7 +13,7 @@ live session or schedules one. Runs with Ansible's own python (it has PyYAML); P
     agent-swarm apply [--spec DIR]
     agent-swarm status [--json]
     agent-swarm results NAME
-    agent-swarm ensure [--plan] [--json]
+    agent-swarm ensure [NAME] [--plan] [--json]
 
 Exit codes: 0 done, 1 refused or invalid, 2 bad usage.
 """
@@ -1896,7 +1896,13 @@ def stop_dead(settings, session):
 
 def cmd_ensure(args, settings):
     """Start the standing agents (keepalive: true) of the applied, verified snapshot that are not running. Stops only a
-    session of the swarm that has been dead for DEAD_GRACE (listed again just before); fails closed on a snapshot that does not verify, and starts nothing while the switch is off or with --plan."""
+    session of the swarm that has been dead for DEAD_GRACE (listed again just before); fails closed on a snapshot that does not verify, and starts nothing while the switch is off or with --plan.
+
+    With NAME it looks at that standing agent only, writes no ensure.json (the counts there are the whole machine's),
+    refuses a name the spec has no standing agent of, and without --plan exits 0 only when that agent runs."""
+    name = args.name
+    if name is not None and not NAME_RE.match(name):
+        raise SwarmError('NAME must be an agent name from the spec')
     state = settings['state_dir']
     enabled = settings.get('ensure_enabled', False) is True
     plan_only = args.plan or not enabled
@@ -1904,6 +1910,13 @@ def cmd_ensure(args, settings):
            'serial': None, 'agents': [], 'enabled': enabled, 'plan': plan_only}
 
     def finish(code):
+        if name and not args.plan and out['agents']:  # a named run answers one question: does it run now
+            row = out['agents'][0]
+            code = 0 if row['state'] in ('running', 'started') else 1
+            if row['state'] == 'dead':
+                row['why'] += '; agentd stop %s, then start it again, or wait for ensure to replace it' % name
+            elif row['state'] == 'missing' and not enabled:
+                row['why'] = 'agent_swarm_ensure_enabled is off: nothing is started'
         out['spec'] = len(out['agents'])
         out['running'] = sum(1 for a in out['agents'] if a['state'] in ('running', 'started'))
         out['missing'] = out['spec'] - out['running']
@@ -1915,13 +1928,18 @@ def cmd_ensure(args, settings):
                 '; plan only' if plan_only else ''))
             for a in out['agents']:
                 say('  %s %s%s' % (a['state'], a['name'], ': ' + a['why'] if a.get('why') else ''))
-        if not args.plan:  # a plan changes nothing, the file included
+        if not args.plan and not name:  # a plan changes nothing, the file included
             try:
                 write_ensure_file(settings, dict((k, out[k]) for k in ('at', 'result', 'spec', 'running', 'missing',
                                                                       'started', 'serial')))
             except (OSError, SwarmError) as exc:
                 say('warning: could not write %s: %s' % (ENSURE_FILE, exc), sys.stderr)
         return code
+
+    def no_such(why):
+        out['result'] = 'unknown'
+        say('error: %s' % why, sys.stderr)
+        return finish(1)
 
     if not args.plan:
         private_dir(state)
@@ -1935,7 +1953,7 @@ def cmd_ensure(args, settings):
             fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             say('another agent-swarm ensure is running: nothing done')
-            return 0
+            return 1 if name else 0
     try:
         try:
             current = read_current(settings)
@@ -1954,6 +1972,8 @@ def cmd_ensure(args, settings):
                 out['result'] = 'unverified'
                 say('error: ' + pointer_missing(floor), sys.stderr)
                 return finish(1)
+            if name:
+                return no_such('nothing is applied yet, so no spec names %s' % name)
             return finish(0)
         try:
             spec = load_current(settings, current)  # digest, signature and serial floor, checked again
@@ -1968,10 +1988,15 @@ def cmd_ensure(args, settings):
             for line in report.errors + ([posture_error(settings)] if posture_error(settings) else []):
                 say('error: %s' % line, sys.stderr)
             return finish(1)
+        agents = result.get(settings['machine'], [])
+        if name and not any(a['name'] == name and a['keepalive'] for a in agents):
+            if any(a['name'] == name for a in agents):
+                return no_such('%s is a scheduled agent, not a standing one (keepalive: true): ensure does not start it' % name)
+            return no_such('no agent %s in the applied spec for %s' % (name, settings['machine']))
         if settings['machine'] not in result:
             out['result'] = 'ok'
             return finish(0)
-        standing = [a for a in result[settings['machine']] if a['keepalive']]
+        standing = [a for a in agents if a['keepalive'] and (name is None or a['name'] == name)]
         try:
             sessions = agent_start_sessions(settings)
         except SwarmError as exc:
@@ -2127,6 +2152,7 @@ def main(argv=None):
     p = sub.add_parser('results', help='paths of an agent\'s result files (never their text)')
     p.add_argument('name')
     p = sub.add_parser('ensure', help='start the standing agents of the applied snapshot that are not running')
+    p.add_argument('name', nargs='?', help='only this standing agent; writes no ensure.json')
     p.add_argument('--plan', action='store_true', help='start nothing and write nothing: say what ensure would do')
     p.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)

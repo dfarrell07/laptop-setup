@@ -9,6 +9,7 @@ import base64
 import hashlib
 import contextlib
 import copy
+import fcntl
 import io
 import json
 import os
@@ -2532,6 +2533,75 @@ class Ensure(Snapshot):
         self.assertEqual((data['result'], data['spec']), ('unverified', 1))  # rev is scheduled, chief standing
         self.assertEqual(self.calls(), [])
 
+    def test_a_named_ensure_starts_that_agent_only_and_leaves_the_board_file_alone(self):
+        second = dict(CHIEF, name='second', title='Second Chief')
+        self.data['machines']['m1']['agents'].append(second)
+        self.settings['swarm_slots'] = 3
+        self.save_settings()
+        self.write_spec()
+        self.data['serial'] = 2
+        self.write_spec()
+        self.sign()
+        self.apply()
+        self.log.write_text('')
+        (self.state / SWARM.ENSURE_FILE).write_text('{"left": "as it was"}\n')
+        _, data, _ = self.ensure('second', expect=0)
+        self.assertEqual([a['name'] for a in data['agents']], ['second'])
+        run, = self.calls()
+        self.assertIn('--name second ', run)
+        self.assertEqual((self.state / SWARM.ENSURE_FILE).read_text(), '{"left": "as it was"}\n')
+        # mutants: every standing agent started, and one agent's counts written as the machine's
+        mutant = self.mutant(("a['keepalive'] and (name is None or a['name'] == name)", "a['keepalive']"))
+        self.log.write_text('')
+        (self.state / SWARM.ENSURE_STARTS).unlink()
+        self.ensure('second', module=mutant)
+        self.assertEqual(len(self.calls()), 2)
+        mutant = self.mutant(("        if not args.plan and not name:", "        if not args.plan:"))
+        self.ensure('second', module=mutant)
+        self.assertNotIn('as it was', (self.state / SWARM.ENSURE_FILE).read_text())
+
+    def test_a_named_ensure_refuses_a_name_that_is_not_a_standing_agent(self):
+        for name, why in (('nobody', 'no agent nobody in the applied spec for m1'),
+                          ('rev', 'rev is a scheduled agent, not a standing one')):
+            with self.subTest(name=name):
+                _, data, err = self.ensure(name, expect=1)
+                self.assertEqual((data['result'], data['agents'], self.calls()), ('unknown', [], []))
+                self.assertIn(why, err)
+        code, out, err = self.cli('ensure', '../x')
+        self.assertEqual((code, out), (1, ''))
+        self.assertIn('NAME must be an agent name', err)
+        shutil.rmtree(self.state / 'applied')
+        (self.state / SWARM.FLOOR_FILE).unlink()
+        _, data, err = self.ensure('chief', expect=1)
+        self.assertEqual((data['result'], self.calls()), ('unknown', []))
+        self.assertIn('nothing is applied yet', err)
+
+    def test_a_named_ensure_exits_zero_only_when_that_agent_runs(self):
+        self.settings['ensure_enabled'] = False
+        self.save_settings()
+        _, data, _ = self.ensure('chief', expect=1)
+        self.assertIn('agent_swarm_ensure_enabled is off', data['agents'][0]['why'])
+        self.assertEqual(self.calls(), [])
+        self.row('running')
+        self.ensure('chief', expect=0)  # it runs, whatever the switch says
+        self.settings['ensure_enabled'] = True
+        self.save_settings()
+        self.row('exited:0')
+        _, data, _ = self.ensure('chief', expect=1)  # inside the grace: nothing is stopped
+        self.assertIn('agentd stop chief', data['agents'][0]['why'])
+        self.assertEqual(self.calls(), [])
+        self.row('running', 'claude/personal')
+        _, data, _ = self.ensure('chief', expect=1)
+        self.assertEqual((data['agents'][0]['state'], self.calls()), ('blocked', []))
+        # a plan reports the session and changes nothing: agentd stop NAME reads it
+        self.row('running')
+        _, data, _ = self.ensure('chief', '--plan', expect=0)
+        self.assertEqual((data['agents'][0]['session'], data['agents'][0]['state']), (CHIEF_SESSION, 'running'))
+        fd = os.open(self.state / 'ensure.lock', os.O_WRONLY | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        self.assertEqual(self.cli('ensure', 'chief')[0], 1)
+
 
 # the inherited helpers are wanted, the inherited tests (already run by Signatures and Snapshot) are not
 for _name in [n for n in dir(Snapshot) if n.startswith('test_') and n not in Ensure.__dict__]:
@@ -2539,6 +2609,7 @@ for _name in [n for n in dir(Snapshot) if n.startswith('test_') and n not in Ens
 
 
 # ---- the real agent-start check ---------------------------------------------------------------------------------------
+
 
 class RealAgentStart(SwarmBase):
     """validate against the rendered agent-start with stub harnesses: its check is what the swarm relies on."""

@@ -86,7 +86,17 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
     ("Daniel's Health", "Sam's Health", "Laptop Setup Review": whose work and the subject, Title Case, at most 4 words, no dates or ids)
     and tells Daniel when it reports the start; [agent-start](agent-start.md) validates it. Claude shows it in `/resume` and
     Remote Control, and every pair's tmux window carries it. `--name` stays the id for `status`, `stop` and `reap`.
-  - `stop` and `reap` are agent-start's; `status` is agent-start's without the session's last screen.
+  - `start NAME` (the first argument not an option) is `agent-swarm ensure NAME`: the standing agent NAME of the applied
+    spec is started, with every guard of [`ensure`](agent-swarm.md#standing-agents-and-ensure) and nothing added: the
+    signed snapshot, the `agent_swarm_ensure_enabled` switch, 3 starts a day, `auto` mode, and no start over a session of
+    that name that swarm did not start. It takes no other argument. It is not limited to the manager, since any session
+    that may run `agent-swarm ensure` can do the same; the other homes' deny on `Bash(agentd start:*)` covers it too.
+  - `stop NAME`: a session named NAME is stopped as before (`agent-start stop`). Otherwise NAME is a standing agent, and
+    the session that `ensure NAME --plan` finds for it is stopped with `agent-start stop --if-detached`, which refuses
+    while someone is attached. A session swarm did not start is not stopped by the agent's name (the look and the stop are
+    two steps, as for `ensure`'s own stop). The spec still lists the agent, so a later `ensure` or `start NAME` may start it
+    again (the switch and the 3 starts a day still apply); taking it out is a spec change.
+  - `stop S` and `reap` are agent-start's; `status` is agent-start's without the session's last screen.
   - `fg S [--window]` and `bg S` are for the owner at a terminal; the manager's allow list does not include them, and they
     refuse a caller inside an agent-start session or a delegated run (`AGENT_START_DEPTH`, `DELEGATE_DEPTH`). `fg S` attaches
     this terminal to a running agent-start session S (`agent-start attach`, which passes `TERM`, `TERMINFO` and
@@ -228,6 +238,6 @@ after a reboot, restart the pair and note it on the issue.
 `agentd start` deny; wrapper refusals (another session, roots, links, `--here`, prompt files outside
 `prompts/`); the relayed header and `--report-to ''`; bypass only through agentd, and no worktree opt-out even
 with a faked parent; `--group auto` with a stub delegate; the idle-only restart; the units and plists on both systems;
-and the smoke check (badges, last seen, checksums). These guards are also removed in a copy of the script to show
+and the smoke check (badges, last seen, checksums). `scripts/test-agentd-startstop.py`: `start NAME` and `stop NAME`. These guards are also removed in a copy of the script to show
 their test fails without them: the manager-only check, the roots check, the prompt folder check, agent-start's parent
 check and worktree check, and the idle check; `test-agent-start.py` covers `reap --ended-only` the same way.

@@ -19,6 +19,7 @@ AGENTD_TERMINAL={{ agentd_terminal | quote }} # fg --window: auto, ghostty, gnom
 {% raw %}
 AGENT_START=$HOME/.local/bin/agent-start
 AGENT_GETTY=$HOME/.local/bin/agent-getty
+AGENT_SWARM=$HOME/.local/bin/agent-swarm
 AGENT_RESTART=$HOME/.local/bin/agentd-restart
 STATE=$HOME/.local/state/agentd
 IDS=0 # list --ids: full session ids
@@ -32,6 +33,7 @@ usage() {
 	cat <<'EOF'
 usage: agentd start --kind interactive --pair P --dir D --name N --title T --prompt-file F [--group work|personal|auto]
        agentd list [--ids] [FILTER] | status S | stop S | reap [--older-than 12h | --ended-only] [--dry-run]
+       agentd start NAME | stop NAME
        agentd fg S [--window] | bg S
        agentd restart [SELECTOR] [--dry-run] | repos | session-state | upkeep
 
@@ -70,6 +72,13 @@ status S       one session: state, start time and age, its settings (pair; group
                folder asked for; start: where it works; repo and worktree; prompt; report_to; via; chrome) and its
                result file path. Never the session's screen.
 stop S         end it, and remove its worktree when nothing would be lost (otherwise it is kept, and said so)
+start NAME     start the standing agent NAME of the signed, applied agent-swarm spec (keepalive: true), with that
+               spec's pair, folder, mode and prompt: agent-swarm ensure NAME, which refuses a name the spec does not
+               have, starts nothing while agent_swarm_ensure_enabled is off, and leaves a session of that name the
+               swarm did not start alone. It takes no other option.
+stop NAME      stop that standing agent's session, refused while a terminal is attached to it. A session named NAME
+               wins (stop S). A later ensure run may start a standing agent again: to keep it down, take it out of the
+               spec and sign.
 reap           stop sessions that ended, or wrote a result and then idled 10 minutes, or idled longer than
                --older-than (s, m, h or d; default 12h). --ended-only: only those that ended (STATE exited:N or
                ended), the safe way to clean up what is done. --dry-run: list what it would stop, stop nothing.
@@ -642,8 +651,42 @@ open_window() { # $1: session. A terminal window running agent-start attach; nev
 	echo "asked $term to open a window on $sess"
 }
 
+# A standing agent of the signed spec, by name. agent-swarm ensure holds every guard (verified snapshot, the switch, the
+# daily cap, a session the swarm did not start), so this only names the agent.
+start_named() {
+	[ $# = 1 ] || die "usage: agentd start NAME (a standing agent of the signed spec; a new one takes --kind: agentd --help)" 2
+	[ -x "$AGENT_SWARM" ] || die "refused: no spec names $1 here: agent-swarm is not installed (agent_swarm_enabled)"
+	exec "$AGENT_SWARM" ensure "$1"
+}
+
+# A session by that name is stopped as before. Else NAME is a standing agent, and ensure --plan (which changes nothing)
+# says which session is its own.
+stop_named() {
+	local row session
+	# an option word is no agent name: ensure would take it as its own flag and plan every agent of the machine
+	case $1 in -*) exec "$AGENT_START" stop "$1" ;; esac
+	if "$AGENT_START" status "$1" >/dev/null 2>&1 || [ ! -x "$AGENT_SWARM" ]; then exec "$AGENT_START" stop "$1"; fi
+	row=$("$AGENT_SWARM" ensure "$1" --plan --json | "$(pybin)" -I -c '
+import json, sys
+try:
+    agent = json.load(sys.stdin)["agents"][0]
+    if agent["name"] != sys.argv[1]:
+        sys.exit(1)
+    print(agent["state"], agent["session"])
+except (ValueError, KeyError, IndexError, TypeError):
+    sys.exit(1)
+' "$1") || exec "$AGENT_START" stop "$1" # no such agent either: agent-start says it has no such session
+	session=${row#* }
+	case ${row%% *} in
+	blocked) die "refused: $session is a session the swarm did not start: stop it by that name if you mean to" ;;
+	missing) die "standing agent $1 is not running (no session $session)" ;;
+	esac
+	"$AGENT_START" stop --if-detached "$session" || return
+	echo "$1 is a standing agent: a later agent-swarm ensure run may start it again; to keep it down, take it out of the spec and sign"
+}
+
 case ${1:-} in
-start) shift; start "$@" ;;
+start) shift; case ${1:-} in '' | -*) start "$@" ;; *) start_named "$@" ;; esac ;;
 list)
 	shift
 	IDS=0
@@ -655,7 +698,7 @@ status)
 	# structured fields only: the screen text is whatever the session showed, which the manager must not read
 	out=$("$AGENT_START" status "$2") || exit $?
 	printf '%s\n' "$out" | sed -n '/^last screen:/q;p' ;;
-stop) [ $# = 2 ] || die "usage: agentd stop S" 2; exec "$AGENT_START" stop "$2" ;;
+stop) [ $# = 2 ] || die "usage: agentd stop S" 2; stop_named "$2" ;;
 reap) shift; exec "$AGENT_START" reap "$@" ;;
 fg)
 	shift

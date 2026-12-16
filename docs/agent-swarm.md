@@ -224,6 +224,11 @@ agent on this machine, looks for a session of the agent's name in `agent-start l
 - a session of that name that swarm did not start (running or not): `blocked`, never touched, and not counted as running;
 - started 3 times in 24 hours: `gave-up` (the cause needs a person; the line says so).
 
+`ensure NAME` (what `agentd start NAME` runs) does the same for that one standing agent and writes no `ensure.json`. A
+name that is not a standing agent of the applied spec, or nothing applied yet, is refused (`unknown`, exit 1). Without
+`--plan` it exits 0 only when that agent is running or was started: a dead session still inside its 10 minutes (`agentd
+stop NAME` clears it sooner) or the switch being off exits 1 and the line says which.
+
 It fails closed: a snapshot whose signature or digest no longer verifies, a spec that no longer fits this machine (slots,
 folders, a pair that is logged out) or a call from inside an agent-start session starts nothing and exits 1. Nothing applied
 yet is `no-snapshot`: nothing to ensure, exit 0 (a removed `applied/current` after a serial was applied is `unverified`, exit

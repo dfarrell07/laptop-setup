@@ -108,7 +108,8 @@ usage: agent-start run --pair HARNESS/ACCOUNT --group work|personal|auto --dir D
        agent-start check (the same arguments as run)
        agent-start resume S --session-id UUID [--pid P]
        agent-start restart S --handoff FILE [--pid P [--transcript T --size N]]
-       agent-start list | status S | attach S | stop S | reap [--older-than 12h | --ended-only] [--dry-run]
+       agent-start list | status S | attach S | stop [--if-detached] S
+       agent-start reap [--older-than 12h | --ended-only] [--dry-run]
 
 run      start the harness in detached tmux in D with the prompt file's text as its first message, and print
          the session name S (<pair>-<dir>-<name>). Pairs: claude/personal, claude/work, codex/work,
@@ -177,7 +178,7 @@ resume   continue conversation UUID of a claude session this script started (a s
          --pid P: the harness must be exactly process P (a running S whose harness is another process, or a dead S while P still
          runs, is refused). Exit 1 on refusal
 stop     end it and remove its worktree when nothing would be lost (kept, and said, otherwise: also as a line
-         "kept-worktree: PATH")
+         "kept-worktree: PATH"). --if-detached: refused while a terminal is attached to it
 reap     stop sessions that ended, wrote a result and then idled 10 minutes, or idled longer than --older-than
          (s, m, h or d); --ended-only: only those that ended or whose pane is dead; --dry-run: print which it would
          stop and why ("would reap S (...)"), stop nothing. Worktrees whose session is gone are removed or kept too.
@@ -1977,12 +1978,19 @@ attach)
 	env -i "${TENV[@]+"${TENV[@]}"}" "TERM=${TERM:-xterm-256color}" ${TERMINFO:+"TERMINFO=$TERMINFO"} \
 		${TERMINFO_DIRS:+"TERMINFO_DIRS=$TERMINFO_DIRS"} tmux -S "$SOCK" -f /dev/null attach -t "=$2" ;;
 stop)
-	[ $# = 2 ] || die "usage: agent-start stop S" 2
+	detached=''
+	if [ "${2:-}" = --if-detached ]; then detached=1; shift 2; set -- stop "$@"; fi
+	[ $# = 2 ] || die "usage: agent-start stop [--if-detached] S" 2
 	refuse_nested ''
 	known "$2"
 	short_lock_wait
 	lock # as run does: sessions can share a temporary trust
 	load_live
+	# asked under the lock, so a resume cannot swap the pane between this and the stop
+	if [ -n "$detached" ] && [ -n "$(t list-clients -t "=$2" 2>/dev/null)" ]; then
+		unlock
+		die "refused: someone is attached to $2 (agent-start stop $2 ends it anyway)"
+	fi
 	cleanup "$2"
 	log "stop $2" ;;
 reap) shift; refuse_nested ''; short_lock_wait

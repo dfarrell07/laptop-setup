@@ -720,6 +720,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-agent-getty.py' \
 	'.venv/bin/python3 -I scripts/test-agent-start.py' \
 	'.venv/bin/python3 -I scripts/test-agentd.py' \
+	'.venv/bin/python3 -I scripts/test-agentd-startstop.py' \
 	'.venv/bin/python3 -I scripts/test-agent-swarm.py' \
 	'.venv/bin/python3 -I scripts/test-fleet-sign.py' \
 	'.venv/bin/python3 -I scripts/test-delegate-cron.py' \
