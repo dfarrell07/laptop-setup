@@ -20,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -219,8 +220,17 @@ def undo_applies(conf, account, before):
         data = json.loads(before.read_text())
         return (isinstance(data, dict) and isinstance(data.get('section'), str)
                 and section_items(conf, account).get('client_id', '').strip() == data.get('client_id'))
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (OSError, UnicodeDecodeError, ValueError, SystemExit):  # SystemExit: section_items' die on a bad config
         return False
+
+
+def recorded_client(before):
+    """The client_id an undo file was written for, or None when there is none or it cannot be read."""
+    try:
+        data = json.loads(before.read_text())
+        return data.get('client_id') if isinstance(data, dict) else None
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
 
 
 def run(argv, what):
@@ -256,6 +266,8 @@ def main():
     # holds the client: any failure before that puts the section back (other remotes are left alone), and a run killed
     # outright (closed terminal) is undone by the next run that does not finish its save.
     before = conf.with_name(f'{conf.name}.drive-connect-before-{account}')
+    for sig in (signal.SIGHUP, signal.SIGTERM):  # a closed terminal or a kill undoes at once, like Ctrl-C
+        signal.signal(sig, lambda number, _frame: sys.exit(128 + number))
     saved = False
     try:
         connect(args, account, conf, before, make)
@@ -268,7 +280,7 @@ def main():
                       'run asks for the sign-in again', file=sys.stderr)
             before.unlink()
     if DOWNLOADED[0] is not None:
-        DOWNLOADED[0].unlink()
+        DOWNLOADED[0].unlink(missing_ok=True)
         print(f'Deleted {DOWNLOADED[0]}: the vault and {conf} hold the client now', file=sys.stderr)
 
     step('Turning the push job on (keyless apply: no touch, no sudo)')
@@ -293,7 +305,7 @@ def connect(args, account, conf, before, make):
             die(f'drive-{account} already has a different OAuth client: only the client that uploaded a file can read it '
                 '(drive.file), so it is kept. Leave CLIENT_JSON out; nothing changed')
         step(f'Writing the OAuth client into {conf} (values not shown)')
-        if held != client_id and not before.exists():
+        if held != client_id and recorded_client(before) != client_id:
             replace_text(before, json.dumps({'client_id': client_id,
                                              'section': section_text(conf.read_text() if conf.exists() else '', account)}))
         write_remote(conf, account, client_id, secret, drop_token=held != client_id)

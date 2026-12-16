@@ -58,10 +58,16 @@ configured() {  # the remote drive-<account> exists (no config file yet: it does
   remotes=$(rc listremotes) || die "cannot read $CONF (malformed, unreadable or encrypted?)"
   grep -xF "drive-$1:" >/dev/null <<<"$remotes"
 }
+# make drive-connect keeps this file until the vault holds the client it wrote: until then nothing is pushed with it.
+connecting() { [[ -e $CONF.drive-connect-before-$1 ]]; }
 authorized() {
   if ! configured "$1"; then
     $TIMER && { echo "drive-sync: skipping $1: no remote yet"; exit 0; }
     die "no remote drive-$1 in $CONF: add the OAuth client to the vault, then make apply CHUNK=drive_sync"
+  fi
+  if connecting "$1"; then
+    $TIMER && { echo "drive-sync: skipping $1: make drive-connect has not finished"; exit 0; }
+    die "make drive-connect has not finished for $1 (the vault does not hold its client yet): run it again"
   fi
   if ! has_token "$1"; then
     $TIMER && { echo "drive-sync: skipping $1: not authorized yet"; exit 0; }
@@ -266,6 +272,7 @@ case ${1:-} in
     for account in "${ACCOUNTS[@]}"; do
       printf '%s: ' "$account"
       if ! configured "$account"; then printf 'not set up (no remote drive-%s): make apply CHUNK=drive_sync' "$account"
+      elif connecting "$account"; then printf 'make drive-connect has not finished (run it again)'
       elif ! has_token "$account"; then printf 'not authorized (drive-sync auth %s)' "$account"
       elif $LOCAL; then printf 'token present (not checked with Drive)'
       else rc about "drive-$account:" 2>/dev/null | tr '\n' ' ' ||
