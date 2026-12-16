@@ -174,6 +174,12 @@ class AgentManagerTests(unittest.TestCase):
         bindir.mkdir(parents=True)
         for name in ('agent-start', 'agentd', 'agent-getty'):
             shutil.copy(self.out / name, bindir / name)
+        # the real todo-here, on a spool of this test's own
+        shutil.copy(ROOT / 'roles/claude/files/todo-here.py', bindir / 'todo-here')
+        (bindir / 'todo-here').chmod(0o755)
+        self.spool = self.work / 'spool'
+        self.spool.mkdir()
+        self.spool.chmod(0o1777)
         helper = self.home / '.local/libexec/agent-start/agent-trust.py'
         helper.parent.mkdir(parents=True)
         shutil.copy(ROOT / 'roles/common/files/agent-trust.py', helper)
@@ -210,7 +216,7 @@ esac
                'LANG': 'C.UTF-8', 'USER': 'someone', 'TERM': 'xterm', 'AGENT_START_SETTLE': '3',
                'TMUX_TMPDIR': str(self.tmux_dir), 'TMPDIR': str(self.work), 'AGENT_GETTY_POLL': '1', 'AGENT_GETTY_NET_WAIT': '0',
                'CLAUDE_CODE_BRIDGE_SESSION_ID': 'session_manager1', 'AGENT_DATA_GROUP': 'personal',
-               'CLAUDE_CONFIG_DIR': str(self.mgr_home)}
+               'CLAUDE_CONFIG_DIR': str(self.mgr_home), 'TODO_HERE_DIR': str(self.spool)}
         env.update(extra)
         return {k: v for k, v in env.items() if v is not None}
 
@@ -265,12 +271,78 @@ esac
     def no_calls(self):
         return not (self.home / 'calls').exists()
 
+    def todo(self):
+        """The owner's todo list here, as {id: item}."""
+        out = subprocess.run([str(self.home / '.local/bin/todo-here'), 'list', '--mine', '--json'], env=self.env(),
+                             capture_output=True, text=True, check=True, timeout=30)
+        return {item['id']: item for item in json.loads(out.stdout)['items']}
+
+    def harness(self, screen):
+        """A claude that shows screen and waits, as one at a sign-in or limit screen does."""
+        (self.home / 'screen').write_text(screen + '\n')
+        executable(self.bin / 'claude', '#!/bin/bash\n[ "$1" != agents ] || { echo "[]"; exit 0; }\ncat "$HOME/screen"\nexec sleep 300\n')
+
     def mutated(self, name, old, new):
         """Replace the deployed script with a copy whose guard is removed."""
         path = self.home / '.local/bin' / name
         text = path.read_text()
         self.assertEqual(text.count(old), 1, old)
         path.write_text(text.replace(old, new))
+
+    # --- a start refused for its account ---
+
+    def refused_start(self, pair='claude/personal', name='t1'):
+        src = self.roots / 'src/proj'
+        if not src.exists():
+            src = self.repo()
+        facts = self.home / '.local/share/laptop-setup/machine.json'  # personal2 runs on a personal machine only
+        facts.parent.mkdir(parents=True, exist_ok=True)
+        facts.write_text(json.dumps({'profile': 'personal', 'work_orgs': []}, indent=2) + '\n')
+        return self.manager('start', '--pair', pair, '--dir', str(src), '--name', name, '--prompt-file', str(self.prompt),
+                            '--group', 'personal', env={'AGENT_START_SETTLE': '10'})
+
+    def test_a_signed_out_account_is_reported_without_its_screen_and_queued_until_a_start_works(self):
+        self.harness('Please run /login - SCREENTEXT')
+        result = self.refused_start()
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn('claude/personal is signed out: nothing started', result.stderr)
+        self.assertIn("queued on Daniel's todo list (agentd-login-claude): relogin claude", result.stderr)
+        self.assertNotIn('SCREENTEXT', result.stdout + result.stderr)
+        item = self.todo()['agentd-login-claude']
+        self.assertEqual((item['needs'], item['command'], item['by']), (['browser login'], 'relogin claude', 'agentd'))
+        self.assertEqual(list((self.home / '.local/state/agentd/prompts').iterdir()), [])
+        # a second refusal adds nothing
+        result = self.refused_start()
+        self.assertEqual(result.returncode, 3)
+        self.assertIn("already on Daniel's todo list", result.stderr)
+        self.assertEqual(list(self.todo()), ['agentd-login-claude'])
+        # the next start that works clears it
+        executable(self.bin / 'claude', STUB.format(name='claude', extra=''))
+        result = self.refused_start()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.todo(), {})
+
+    def test_a_usage_limit_queues_nothing_and_no_other_account_is_tried(self):
+        self.harness('Claude usage limit reached - SCREENTEXT')
+        result = self.refused_start('claude/personal2')
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn('claude/personal2 has hit its usage limit: nothing started', result.stderr)
+        self.assertNotIn('SCREENTEXT', result.stderr)
+        self.assertEqual(self.todo(), {})
+        self.assertEqual(self.manager('list').stdout.count('claude/personal'), 0)
+
+    def test_a_sign_in_the_logins_check_already_lists_is_not_added_twice_and_a_broken_list_is_said(self):
+        subprocess.run([str(self.home / '.local/bin/todo-here'), 'add', 'login-claude-personal2', '--needs',
+                        'browser login', '--what', 'x', '--by', 'logins'], env=self.env(), check=True,
+                       capture_output=True, timeout=30)
+        self.harness('Not logged in')
+        result = self.refused_start('claude/personal2')
+        self.assertIn("already on Daniel's todo list", result.stderr)
+        self.assertEqual(list(self.todo()), ['login-claude-personal2'])
+        (self.home / '.local/bin/todo-here').unlink()
+        result = self.refused_start()
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn('could not be put on the todo list: tell Daniel to run relogin claude', result.stderr)
 
     # --- getty: the manager pane ---
 

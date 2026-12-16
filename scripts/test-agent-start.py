@@ -2670,6 +2670,17 @@ class AgentStartSwarm(AgentStartBase):
         time.sleep(6)
         self.assertEqual(self.start('reap', '--dry-run', '--older-than', '4s').stdout, '')
 
+    def test_every_sign_in_or_limit_phrase_has_its_kind(self):
+        script = (self.out / 'agent-start').read_text()
+        phrases = re.search(r'^STUCK_SCREENS="(.*?)"$', script, re.M | re.S).group(1).splitlines()
+        kind = re.search(r'^stuck_kind\(\).*$', script, re.M).group(0)
+        limits = {'Claude usage limit reached', "You've hit your limit", 'hit your usage limit', 'RESOURCE_EXHAUSTED',
+                  'exhausted your capacity'}
+        for line in phrases:
+            phrase = line.split(':', 1)[1]
+            out = subprocess.run(['/bin/bash', '-c', f'{kind}\nstuck_kind "$1"', 'x', phrase], capture_output=True, text=True)
+            self.assertEqual(out.stdout, 'limit\n' if phrase in limits else 'login\n', phrase)
+
     def test_stalled_names_a_session_on_a_sign_in_or_limit_screen_and_a_busy_one_that_froze(self):
         self.assertEqual(self.start('stalled').stdout, '')  # no session
         # a harness that shows $HOME/screen once the start check is over, then nothing more; `agents` lists $HOME/agents.json
