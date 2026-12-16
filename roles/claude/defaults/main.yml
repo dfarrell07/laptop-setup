@@ -84,6 +84,9 @@ _claude_agent_tmp_days: 7
 # sessions started without CLAUDE_CODE_TMPDIR still put their scratch: its session directories go after this many days
 # unchanged, live sessions never. Short, since /tmp is memory and a 1M-inode tmpfs.
 _claude_agent_tmp_shared_days: 2
+# macOS: chrome-clone-clean removes the app copies a crashed or killed Chrome leaves in its code_sign_clone directory
+# once a copy is this many days old, no running Chrome uses its version and no file in it is open.
+_claude_chrome_clone_days: 2
 
 # delegate-budget-log appends one line of `delegate budget` (one call; delegate's 300 s cache is long past, so one real
 # read per non-shared account: cheap, 8 a day each at 3 hours) to ~/.local/state/delegate/budget.log every this many
