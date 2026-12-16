@@ -69,6 +69,15 @@ class Brief(unittest.TestCase):
             with self.subTest(junk=junk):
                 self.assertIn('no readable check', self.brief(junk))
 
+    def test_one_line_and_a_fifo_does_not_hold_the_start(self):
+        said = self.brief([('one', 'missing')], age=7 * 3600 + 60)
+        self.assertEqual(said.count('\n'), 1)
+        self.assertIn('(The last check is 7 h old.)', said)
+        path = self.home / '.cache/laptop-setup/logins-status.json'
+        path.unlink()
+        os.mkfifo(path)
+        self.assertIn('no readable check', self.brief())
+
     def test_before_the_first_check(self):
         self.assertIn('no readable check', self.brief())
 

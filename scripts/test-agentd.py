@@ -469,7 +469,9 @@ esac
         (hook,) = group['hooks']
         words = shlex.split(hook['command'])
         self.assertEqual(words[:2], ['/bin/sh', '-c'])
-        self.assertTrue(words[2].startswith('exec 2>/dev/null; ') and words[2].endswith('/.local/bin/logins --brief || true'))
+        inner = shlex.split(words[2])
+        self.assertEqual(inner[:2] + inner[3:], ['exec', '2>/dev/null;', '--brief', '||', 'true'])
+        self.assertTrue(inner[2].endswith('/.local/bin/logins'))
         self.assertNotIn('defaultMode', settings['permissions'])
         self.assertEqual(settings['permissions']['allow'], [
             'Bash(agentd --help)', 'Bash(agentd help)', 'Bash(delegate --help)',
