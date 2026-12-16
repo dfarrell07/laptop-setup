@@ -2098,6 +2098,8 @@ run) [ -z "$AF_BOOK" ] || cp "$AF_BOOK" "$AF_LOG.book" 2>/dev/null
      [ -z "$AF_NOSESSION" ] || exit 0
      if [ "${AF_RUN_RC:-0}" != 0 ]; then echo "agent-start: refused" >&2; exit "$AF_RUN_RC"; fi
      echo "dir: /x"; echo "session: claude-personal-other-chief"; echo "log: /y" ;;
+status) printf 'session: %s\\nstate: running\\npair=%s\\ndir=%s\\nvia=swarm\\nresult: none\\nlast screen:\\ndir=/no\\n' \\
+       "$2" "${AF_PAIR:-claude/personal}" "$AF_DIR" ;;
 stop) [ "${AF_STOP_RC:-0}" = 0 ] || { echo "agent-start: cannot stop" >&2; exit "$AF_STOP_RC"; } ;;
 esac
 '''
@@ -2121,7 +2123,7 @@ class Ensure(Snapshot):
         self.listing.write_text(LIST_HEAD)
         self.state = self.home / '.local/state/agent-swarm'
         self.env.update(AF_LOG=str(self.log), AF_LIST=str(self.listing), AF_LIST2=str(self.tmp / 'list2'),
-                        AF_BOOK=str(self.state / 'ensure-starts.json'))
+                        AF_BOOK=str(self.state / 'ensure-starts.json'), AF_DIR=str(self.root / 'other'))
         (self.spec / 'prompts/chief.md').write_text('Stand by.\n')
         self.data['machines']['m1']['agents'].append(dict(CHIEF))
         self.write_spec()
@@ -2188,6 +2190,21 @@ class Ensure(Snapshot):
         mutant = self.mutant(("            if found and not found[1]:\n", "            if False:\n"))
         _, data, _ = self.ensure(module=mutant)
         self.assertEqual((data['agents'][0]['state'], data['running']), ('running', 1))
+
+    def test_a_swarm_session_of_that_name_for_another_folder_or_pair_is_not_this_agent(self):
+        # the name joins the folder's basename and the agent's name, so another agent (of an earlier spec) can hold it
+        for other in ({'AF_DIR': f'{self.root}/other-old'}, {'AF_PAIR': 'claude/work'}):
+            for state in ('running', 'exited:0'):
+                with self.subTest(other=other, state=state):
+                    self.row(state)
+                    self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
+                    _, data, _ = self.ensure(env=other, expect=1)
+                    self.assertEqual((data['agents'][0]['state'], data['running'], self.calls()), ('blocked', 0, []))
+                    self.assertIn('another folder or pair', data['agents'][0]['why'])
+        # agentd stop NAME reads the pair and folder from the plan
+        self.row('running')
+        _, data, _ = self.ensure('chief', '--plan', expect=0)
+        self.assertEqual((data['agents'][0]['pair'], data['agents'][0]['dir']), ('claude/personal', f'{self.root}/other'))
 
     def test_the_switch_off_and_plan_start_nothing_and_a_plan_writes_nothing(self):
         self.settings['ensure_enabled'] = False
@@ -2452,7 +2469,7 @@ class Ensure(Snapshot):
         self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
         _, data, _ = self.ensure(expect=0)
         self.assertEqual([c.split(' ')[0] for c in self.calls()], ['stop', 'run'])
-        self.assertEqual(self.calls()[0], f'stop {CHIEF_SESSION}')
+        self.assertEqual(self.calls()[0], f'stop --if-dead --if-swarm claude/personal {self.root}/other {CHIEF_SESSION}')
         # a session of that name the swarm did not start is never touched
         self.log.write_text('')
         self.row('ended', pair='claude/personal')
@@ -2462,7 +2479,7 @@ class Ensure(Snapshot):
         self.row('exited:0')
         self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
         _, data, _ = self.ensure(env={'AF_STOP_RC': '1'}, expect=1)
-        self.assertEqual(self.calls(), [f'stop {CHIEF_SESSION}'])
+        self.assertEqual(self.calls(), [f'stop --if-dead --if-swarm claude/personal {self.root}/other {CHIEF_SESSION}'])
         self.assertEqual(self.read_book()['starts']['chief'], [])  # the attempt was taken back
 
     def test_the_start_arguments_follow_the_agents_own_settings(self):

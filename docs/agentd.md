@@ -91,11 +91,12 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
     signed snapshot, the `agent_swarm_ensure_enabled` switch, 3 starts a day, `auto` mode, and no start over a session of
     that name that swarm did not start. It takes no other argument. It is not limited to the manager, since any session
     that may run `agent-swarm ensure` can do the same; the other homes' deny on `Bash(agentd start:*)` covers it too.
-  - `stop NAME`: a session named NAME is stopped as before (`agent-start stop`). Otherwise NAME is a standing agent, and
-    the session that `ensure NAME --plan` finds for it is stopped with `agent-start stop --if-detached`, which refuses
-    while someone is attached. A session swarm did not start is not stopped by the agent's name (the look and the stop are
-    two steps, as for `ensure`'s own stop). The spec still lists the agent, so a later `ensure` or `start NAME` may start it
-    again (the switch and the 3 starts a day still apply); taking it out is a spec change.
+  - `stop NAME`: a session named NAME is stopped as before (`agent-start stop`). Otherwise NAME is a standing agent, and the
+    session that `ensure NAME --plan` finds for it is stopped with `agent-start stop --if-detached --if-swarm`, which refuses
+    while someone is attached, and any session that is not the swarm's of that agent's pair and folder, also one that took the
+    name after the look. A session swarm did not start is not stopped by the agent's name. The spec still lists the agent, so a
+    later `ensure` or `start NAME` may start it again (the switch and the 3 starts a day still apply); taking it out is a spec
+    change.
   - `stop S` and `reap` are agent-start's; `status` is agent-start's without the session's last screen.
   - `fg S [--window]` and `bg S` are for the owner at a terminal; the manager's allow list does not include them, and they
     refuse a caller inside an agent-start session or a delegated run (`AGENT_START_DEPTH`, `DELEGATE_DEPTH`). `fg S` attaches

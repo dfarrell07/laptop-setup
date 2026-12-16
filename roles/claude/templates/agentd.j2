@@ -660,28 +660,35 @@ start_named() {
 }
 
 # A session by that name is stopped as before. Else NAME is a standing agent, and ensure --plan (which changes nothing)
-# says which session is its own.
+# says which session is its own; agent-start stops it only while it is still the swarm's session of that pair and folder.
 stop_named() {
-	local row session
+	local json rc=0 row state session pair dir
 	# an option word is no agent name: ensure would take it as its own flag and plan every agent of the machine
 	case $1 in -*) exec "$AGENT_START" stop "$1" ;; esac
 	if "$AGENT_START" status "$1" >/dev/null 2>&1 || [ ! -x "$AGENT_SWARM" ]; then exec "$AGENT_START" stop "$1"; fi
-	row=$("$AGENT_SWARM" ensure "$1" --plan --json | "$(pybin)" -I -c '
-import json, sys
+	json=$("$AGENT_SWARM" ensure "$1" --plan --json) || rc=$?
+	# one row, for this name, with values that pass as arguments: anything else is no answer
+	row=$(printf '%s' "$json" | "$(pybin)" -I -c '
+import json, re, sys
 try:
-    agent = json.load(sys.stdin)["agents"][0]
+    agent, = json.load(sys.stdin)["agents"]
     if agent["name"] != sys.argv[1]:
         sys.exit(1)
-    print(agent["state"], agent["session"])
-except (ValueError, KeyError, IndexError, TypeError):
+    values = [agent[k] for k in ("state", "session", "pair", "dir")]
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", values[1]) or any(not v or "\n" in v or "\0" in v for v in values):
+        sys.exit(1)
+    print("\n".join(values))
+except (ValueError, KeyError, TypeError):
     sys.exit(1)
 ' "$1") || exec "$AGENT_START" stop "$1" # no such agent either: agent-start says it has no such session
-	session=${row#* }
-	case ${row%% *} in
-	blocked) die "refused: $session is a session the swarm did not start: stop it by that name if you mean to" ;;
+	{ IFS= read -r state; IFS= read -r session; IFS= read -r pair; IFS= read -r dir; } <<<"$row"
+	case $state in
+	blocked) die "refused: $session is a session the swarm did not start, or another agent's (agent-start status $session)" ;;
 	missing) die "standing agent $1 is not running (no session $session)" ;;
+	running | dead) [ "$rc" = 0 ] || die "refused: agent-swarm ensure --plan failed (exit $rc), so nothing is stopped" ;;
+	*) die "refused: agent-swarm says $1 is $state, so nothing is stopped" ;;
 	esac
-	"$AGENT_START" stop --if-detached "$session" || return
+	"$AGENT_START" stop --if-detached --if-swarm "$pair" "$dir" "$session" || return
 	echo "$1 is a standing agent: a later agent-swarm ensure run may start it again; to keep it down, take it out of the spec and sign"
 }
 
