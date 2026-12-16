@@ -962,9 +962,9 @@ def stop_failure(hook):
         before = json.loads(path.read_text()) if path.is_file() and not path.is_symlink() else {}
         if before.get("error") == kind:
             mirrored_at = int(before.get("mirrored_at") or 0)
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, ValueError, TypeError, AttributeError, OverflowError):
         pass
-    repeat = body["at"] - mirrored_at < FAILURE_MIRROR_EVERY
+    repeat = 0 <= body["at"] - mirrored_at < FAILURE_MIRROR_EVERY  # a clock set back mirrors again
     body["mirrored_at"] = mirrored_at if repeat else body["at"]
     fd, tmp = tempfile.mkstemp(dir=FAILURES, suffix=".tmp")
     try:
