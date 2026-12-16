@@ -16,6 +16,7 @@ What it waits for is printed when it changes, a job no runner has started marked
 for. While one is queued, runs of this PR that a newer run for its current head replaced are cancelled (not with
 --no-merge)."""
 import argparse
+import functools
 import json
 import re
 import subprocess
@@ -108,7 +109,7 @@ def required(repo, base):
     return None  # rate limit, network: a blip must not make every check look optional
 
 
-def land(args, say=print, sleep=time.sleep, clock=time.monotonic):
+def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock=time.monotonic):
     repo, number = args.repo, args.number
     deadline = clock() + args.timeout
     reruns = {}

@@ -2,6 +2,7 @@
 """Tests for scripts/pr-land.py with a fake `gh` that plays back a script of pull request views."""
 import json
 import os
+import select
 import subprocess
 import sys
 import tempfile
@@ -233,6 +234,17 @@ class PrLandTests(unittest.TestCase):
         done, calls = self.land([pr(rollup=[status])])
         self.assertEqual(done.returncode, 1)
         self.assertFalse(self.merged(calls))
+
+    def test_progress_reaches_a_pipe_before_it_exits(self):
+        self.state.write_text(json.dumps({'views': [pr(rollup=[queued('a')])], 'calls': []}))
+        cmd = [sys.executable, '-I', str(LAND), '7', '--no-merge', '--poll', '60', '--repo', 'o/r']
+        with subprocess.Popen(cmd, env=self.env, stdout=subprocess.PIPE) as proc:
+            try:  # read while it sleeps between looks: a buffered line would be lost when it is killed
+                ready = select.select([proc.stdout], [], [], 30)[0]
+                line = os.read(proc.stdout.fileno(), 100) if ready else b''
+            finally:
+                proc.kill()
+        self.assertEqual(line, b'waiting for: a (queued)\n')
 
     def test_it_prints_what_it_waits_for_once_and_marks_the_queued_jobs(self):
         waiting = pr(rollup=[queued('Molecule (macOS)'), run_check('Node Lint', status='IN_PROGRESS', conclusion='')])
