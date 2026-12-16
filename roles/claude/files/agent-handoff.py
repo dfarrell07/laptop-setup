@@ -704,11 +704,9 @@ def restart_monitor(hook, p):
     if state.get("done"):
         if restart_live(session):
             return None
-        state = {}  # the marker went stale or an executor gave up: a later ask may start again
-        try:
-            state_file.unlink()
-        except OSError:
-            pass
+        state.pop("done")  # the marker went stale or an executor gave up: the ask budget stays, and only a new save marks again
+        state["handoff_mtime"] = p.stat().st_mtime if p.is_file() else 0
+        state_file.write_text(json.dumps(state))
     pid = claude_pid()
     if pid is None:
         return None
