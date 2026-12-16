@@ -15,6 +15,7 @@ MANAGER_FAMILY=claude
 MANAGER_ALLOWED_PAIRS={{ (['claude/personal'] + (['claude/personal2'] if claude_personal2_instance_enabled | bool else [])) | join(' ') | quote }}
 LAUNCHD_LABEL={{ ('com.' ~ dotfiles_github_user ~ '.claude-getty-claude-agentd') | quote }}
 PY={{ ansible_facts.get('python', {}).get('executable', 'python3') | quote }} # Ansible's own python3
+AGENTD_TERMINAL={{ agentd_terminal | quote }} # fg --window: auto, ghostty, gnome-terminal, foot or alacritty
 {% raw %}
 AGENT_START=$HOME/.local/bin/agent-start
 AGENT_GETTY=$HOME/.local/bin/agent-getty
@@ -30,6 +31,7 @@ usage() {
 	cat <<'EOF'
 usage: agentd start --kind interactive --pair P --dir D --name N --title T --prompt-file F [--group work|personal|auto]
        agentd list [--ids] [FILTER] | status S | stop S | reap [--older-than 12h | --ended-only] [--dry-run]
+       agentd fg S [--window] | bg S
        agentd repos | session-state | upkeep
 
 start          start an interactive agent (--kind is required: interactive is steerable and shows in the app; headless,
@@ -70,7 +72,14 @@ stop S         end it, and remove its worktree when nothing would be lost (other
 reap           stop sessions that ended, or wrote a result and then idled 10 minutes, or idled longer than
                --older-than (s, m, h or d; default 12h). --ended-only: only those that ended (STATE exited:N or
                ended), the safe way to clean up what is done. --dry-run: list what it would stop, stop nothing.
-attach         none here: Daniel attaches at the machine with `agent-start attach S` (detach: C-b d)
+fg S [--window]  bring a running session to the front: attach this terminal to it (detach: C-b d, or agentd bg S from
+               elsewhere). --window opens a new terminal window on it instead (the terminal is agentd_terminal; auto
+               takes the first of ghostty, gnome-terminal, foot, alacritty that is installed; on macOS Ghostty or
+               Alacritty through open, never AppleScript, and any other terminal gets the attach command printed). Refuses
+               a session that does not exist or is not running. For people at a terminal: the manager's own permissions
+               do not include it.
+bg S           send a session to the background: detach every client attached to it (it keeps running). Says so when
+               nothing is attached; refuses a session that does not exist or is not running.
 session-state  the manager's own session in claude agents --json: idle, busy, unknown (unreadable or another
                status) or missing
 upkeep         the hourly timer's step (the manager may not run it: it can restart the manager itself):
@@ -571,6 +580,64 @@ list_repos() {
 	return 0
 }
 
+# fg and bg: sessions agent-start started live in its own tmux server, which attach and detach talk to
+AS_SOCK=$HOME/.local/state/agent-start/tmux.sock
+
+running_session() { # $1: the name of a session agent-start knows and that is alive
+	local out state
+	case $1 in '' | */* | .* | -*) die "no session '$1' (agentd list)" ;; esac
+	out=$("$AGENT_START" status "$1" 2>&1) || case $out in
+		*"no session '"*) die "no session '$1' (agentd list)" ;;
+		*) die "could not read session $1: ${out:-agent-start status failed}" ;;
+	esac
+	state=$(printf '%s\n' "$out" | sed -n 's/^state: //p' | head -n 1)
+	[ "$state" = running ] || die "session $1 is not running (state: ${state:-unknown})"
+}
+
+refuse_agent_caller() { # what the owner sees is not for an agent session or a delegated run to move
+	[ -z "${DELEGATE_DEPTH:-}" ] || die "refused: DELEGATE_DEPTH is set (a delegated run does not move the owner's terminals)"
+	[ -z "${AGENT_START_DEPTH:-}" ] || die "refused: AGENT_START_DEPTH is set (a session agent-start started does not attach or detach others)"
+}
+
+open_window() { # $1: session. A terminal window running agent-start attach; never AppleScript (it makes macOS ask)
+	local term=$AGENTD_TERMINAL attach sess=$1
+	attach=$(printf '%q attach %q' "$AGENT_START" "$sess")
+	if [ "$(uname)" = Darwin ]; then
+		if [ "$term" = auto ]; then
+			if open -Ra Ghostty >/dev/null 2>&1; then term=ghostty
+			elif open -Ra Alacritty >/dev/null 2>&1; then term=alacritty; fi
+		fi
+		case $term in
+		ghostty) set -- Ghostty ;;
+		alacritty) set -- Alacritty ;;
+		*) printf '%s\n' "$attach"; die "no terminal to open a window in (agentd_terminal: ghostty or alacritty): run the command above" ;;
+		esac
+		if ! open -na "$1" --args -e /usr/bin/env "PATH=$PATH" "$AGENT_START" attach "$sess"; then printf '%s\n' "$attach"; die "open could not start $1: run the command above"; fi
+		echo "asked $1 to open a window on $sess"
+		return
+	fi
+	[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] || { printf '%s\n' "$attach"; die "no display to open a window on: run the command above"; }
+	if [ "$term" = auto ]; then
+		term=
+		for t in ghostty gnome-terminal foot alacritty; do
+			[ "$t" != foot ] || [ -n "${WAYLAND_DISPLAY:-}" ] || continue # foot is Wayland only
+			if command -v "$t" >/dev/null 2>&1; then term=$t; break; fi
+		done
+	fi
+	if [ "$term" = foot ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then printf '%s\n' "$attach"; die "foot needs Wayland (no WAYLAND_DISPLAY): run the command above"; fi
+	command -v "${term:-none}" >/dev/null 2>&1 || { printf '%s\n' "$attach"; die "no terminal to open a window in (${AGENTD_TERMINAL}): run the command above"; }
+	case $term in
+	gnome-terminal) set -- gnome-terminal -- "$AGENT_START" attach "$1" ;;
+	foot) set -- foot "$AGENT_START" attach "$1" ;;
+	ghostty | alacritty) set -- "$term" -e "$AGENT_START" attach "$1" ;;
+	esac
+	# its own session where setsid exists and no terminal of ours, so closing this shell leaves the window; the launch is
+	# only requested here: a terminal that fails to start says nothing
+	if command -v setsid >/dev/null 2>&1; then set -- setsid "$@"; fi
+	("$@" </dev/null >/dev/null 2>&1 &)
+	echo "asked $term to open a window on $sess"
+}
+
 case ${1:-} in
 start) shift; start "$@" ;;
 list)
@@ -586,6 +653,29 @@ status)
 	printf '%s\n' "$out" | sed -n '/^last screen:/q;p' ;;
 stop) [ $# = 2 ] || die "usage: agentd stop S" 2; exec "$AGENT_START" stop "$2" ;;
 reap) shift; exec "$AGENT_START" reap "$@" ;;
+fg)
+	shift
+	window=0
+	name=
+	for arg in "$@"; do
+		case $arg in --window) window=1 ;; -*) die "usage: agentd fg S [--window]" 2 ;; *) [ -z "$name" ] || die "usage: agentd fg S [--window]" 2; name=$arg ;; esac
+	done
+	[ -n "$name" ] || die "usage: agentd fg S [--window]" 2
+	refuse_agent_caller
+	running_session "$name"
+	if [ "$window" = 1 ]; then open_window "$name"; exit $?; fi
+	# attach runs with a clean environment, so tmux would not see that it is inside a session: refuse here instead
+	case ${TMUX:-} in "$AS_SOCK",*) die "fg inside an agent-start session would nest it in itself: use agentd fg $name --window" ;; esac
+	[ -t 0 ] && [ -t 1 ] || die "fg needs a terminal to attach: agentd fg $name --window opens one"
+	exec "$AGENT_START" attach "$name" ;;
+bg)
+	[ $# = 2 ] || die "usage: agentd bg S" 2
+	refuse_agent_caller
+	running_session "$2"
+	clients=$(env -u TMUX tmux -S "$AS_SOCK" list-clients -t "=$2" 2>/dev/null) || die "could not list the clients of $2"
+	if [ -z "$clients" ]; then echo "nothing is attached to $2"; exit 0; fi
+	env -u TMUX tmux -S "$AS_SOCK" detach-client -s "=$2" || die "could not detach $2"
+	echo "detached $2: it keeps running" ;;
 repos) [ $# = 1 ] || die "usage: agentd repos" 2; list_repos ;;
 session-state) [ $# = 1 ] || die "usage: agentd session-state" 2; session_state ;;
 upkeep) [ $# = 1 ] || die "usage: agentd upkeep" 2; upkeep ;;

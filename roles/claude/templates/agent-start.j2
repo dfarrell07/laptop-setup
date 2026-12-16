@@ -1972,7 +1972,10 @@ status)
 attach)
 	[ $# = 2 ] || die "usage: agent-start attach S" 2
 	known "$2"
-	env -i "${TENV[@]+"${TENV[@]}"}" "TERM=${TERM:-xterm-256color}" tmux -S "$SOCK" -f /dev/null attach -t "=$2" ;;
+	# the attach client draws on this terminal: it needs the caller's terminfo (a terminal such as ghostty or kitty has its
+	# own entry outside the system database) as well as TERM
+	env -i "${TENV[@]+"${TENV[@]}"}" "TERM=${TERM:-xterm-256color}" ${TERMINFO:+"TERMINFO=$TERMINFO"} \
+		${TERMINFO_DIRS:+"TERMINFO_DIRS=$TERMINFO_DIRS"} tmux -S "$SOCK" -f /dev/null attach -t "=$2" ;;
 stop)
 	[ $# = 2 ] || die "usage: agent-start stop S" 2
 	refuse_nested ''
