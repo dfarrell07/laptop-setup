@@ -392,7 +392,8 @@ class AutoApplyTests(unittest.TestCase):
         self.assertIn('verify failed: desktop', self.status())
 
     WARN_ONLY = ('PASS  a\\n' + 'WARN  agent-tmp — large\\n' + 'WARN  agent-getty — not connected\\n'
-                 + 'N/A   x (Linux-only check; nothing to verify on macOS)\\n' + SUMMARY.format(p=1, w=2, f=0, s=0, t=3))
+                 + 'N/A   x (Linux-only check; nothing to verify on macOS)\\n'
+                 + '\\n--- 1 PASS / 2 WARN / 0 SKIP (total 3) ---\\n')
 
     def warned_state(self, evidence):
         row = chunk('desktop', 'DIRTY', 0, verify_checks=4)
@@ -435,6 +436,55 @@ class AutoApplyTests(unittest.TestCase):
             with self.subTest(wording=wording):
                 out = 'PASS  a\\nWARN  w — query ' + wording + '\\n' + self.SUMMARY.format(p=1, w=1, f=0, s=0, t=2)
                 self.assert_verify_failed(out, root_pending=False)
+
+    def test_a_warning_saying_its_check_did_not_run_is_a_failure(self):
+        for wording in ('git credential fill timed out or could not run', 'the guard could not be checked',
+                        'cannot list profiles', 'auth status unconfirmed', 'the extension check did not run',
+                        'unknown: keyring locked', 'skipped on RHEL CSB'):
+            with self.subTest(wording=wording):
+                out = 'PASS  a\\nWARN  w — ' + wording + '\\n' + self.SUMMARY.format(p=1, w=1, f=0, s=0, t=2)
+                self.assert_verify_failed(out)
+        # and on a later run, from make state
+        (self.base / 'attempted').unlink()
+        self.warned_state('changed since apply: f')
+        result = self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=self.WARN_ONLY)
+        self.assertEqual(result.returncode, 0, result.stdout + self.status())
+        row = chunk('desktop', 'DIRTY', 0, verify_checks=4)
+        row.update(evidence='warning checks: w', checks={'w': {'status': 'WARN', 'detail': 'could not be checked'}})
+        self.write_state([row])
+        result = self.run_job()
+        self.assertEqual(result.returncode, 1, result.stdout + self.status())
+
+    def test_each_count_is_checked_on_its_own(self):
+        line = 'WARN  w — d\\n'
+        # one line per check, but the total disagrees
+        self.assert_verify_failed('PASS  a\\n' + line + self.SUMMARY.format(p=2, w=1, f=0, s=0, t=3))
+        # the total agrees, but a line is missing
+        self.assert_verify_failed(line + self.SUMMARY.format(p=1, w=1, f=0, s=0, t=2))
+        # a failure or skip counted with no line for it
+        for f, k in ((1, 0), (0, 1)):
+            self.assert_verify_failed('PASS  a\\n' + line + self.SUMMARY.format(p=0, w=1, f=f, s=k, t=2))
+
+    def test_a_signal_or_a_timeout_after_the_summary_is_a_failure(self):
+        self.assert_verify_failed(self.WARN_ONLY, rc='139', checks=4)
+        real = shutil.which('make')
+        if not real:
+            self.skipTest('no make')
+        makefile = self.dir / 'Makefile.verify'
+        makefile.write_text('verify:\n\t@printf \'%b\' "$$FAKE_VERIFY_OUT"; sleep 30\n')
+        self.desktop(checks=4)
+        (self.base / 'attempted').unlink(missing_ok=True)
+        result = self.run_job(FAKE_REAL_MAKE=real, FAKE_MAKEFILE=str(makefile), FAKE_VERIFY_OUT=self.WARN_ONLY,
+                              LAPTOP_AUTO_APPLY_STEP_TIMEOUT='3')
+        self.assertIn('verify failed: desktop(timed-out)', self.status(), result.stdout)
+
+    def test_warnings_beside_root_pending_checks_are_named(self):
+        self.desktop(root_pending=True)
+        out = ('WARN  w — d (needs sudo)\\n' + self.ROOT_LINE + self.SUMMARY.format(p=0, w=1, f=1, s=0, t=2))
+        result = self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=out)
+        self.assertEqual(result.returncode, 0, result.stdout + self.status())
+        self.assertIn("waiting for the owner's root apply: desktop", self.status())
+        self.assertIn('verify warnings: desktop(w)', self.status())
 
     def test_an_unchecked_check_beside_a_warning_keeps_a_later_run_failing(self):
         self.warned_state('changed since apply: f')
