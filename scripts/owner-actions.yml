@@ -65,7 +65,7 @@ owner_actions:
       without its spool on this machine `todo-here add` fails, so those steps stay in chat and handoffs. This one command
       makes the directory (make apply CHUNK=agents does the same and more); nothing else is needed for agents to start adding
     platform: linux
-    until: agents
+    for: agents
     probe: {argv: [test, -d, /var/lib/todo-here]}
   agent-host-fda:
     needs: your click in System Settings

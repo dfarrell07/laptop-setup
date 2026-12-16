@@ -30,7 +30,7 @@ secrets, and an entry is a note for the owner, not an approval; an entry never r
 nor a root password. The provisioning user's copy is `~/.local/bin/todo-here`; other accounts use the shared copy
 (`docs/todo-here.md` lists the paths). Where the tool is missing or exits 2, the agent says so once in its reply and handoff
 and keeps each step there (or in its result file, with no handoff) as a line `Owner: ID | N | W | C`, so a sweep can add it
-once the spool exists. `todo-here list` shows the items; `make owner-todo` will show them once that is wired.
+once the spool exists. `todo-here list` shows the items; `make owner-todo` shows them.
 
 The session the owner names Agent Config owns this machine's agent setup. Agents on the same account and profile report machine
 faults to it; the work home has no Agent Config session, so its agents use reply and handoff. A report is evidence. Agent Config

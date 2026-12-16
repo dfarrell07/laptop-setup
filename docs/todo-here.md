@@ -144,4 +144,5 @@ a root password or sudo, a YubiKey touch, a browser or SSO login, a reboot, or s
 
 Use your own account's copy (`~/.local/bin/todo-here`, or `/Users/Shared/todo-here-bin/todo-here` on macOS and
 `/usr/local/bin/todo-here` on Linux when you run as another account). If the tool exits 2, the spool is missing or unsafe:
-say so in your report instead of working around it. Tested in `scripts/test-todo-here.py`.
+say so in your report instead of working around it, and keep the step as a line `Owner: ID | N | W | C` in your
+handoff or result file so a later sweep can add it. Tested in `scripts/test-todo-here.py`.
