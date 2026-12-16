@@ -14,6 +14,7 @@ import pwd
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -1874,6 +1875,9 @@ class AgentStartLinkLock(AgentStartBase):
         # macOS has no flock: a symbolic link names the holder. Several waiters break a dead holder's lock at once, with
         # slow checks and deletes widening the races, and the lock serialises them.
         (self.bin / 'uname').write_text('#!/bin/sh\necho Darwin\n')
+        for tool in ('ps', 'readlink', 'rm', 'mkdir', 'rmdir'):
+            if not shutil.which(tool, path=SYSTEM_PATH):
+                self.skipTest(f'no {tool} in {SYSTEM_PATH}')
         ps = shutil.which('ps', path=SYSTEM_PATH)
         (self.bin / 'ps').write_text(f'#!/bin/bash\nsleep 0.3\nexec {ps} "$@"\n')
         (self.bin / 'ps').chmod(0o755)
@@ -1901,26 +1905,31 @@ class AgentStartLinkLock(AgentStartBase):
             lock.symlink_to(str(dead.pid))
             # output goes to files, so no waiter can block on a full pipe while another is waited for
             logs = [(self.work / f'lock-{round}-{i}.out').open('w+') for i in range(8)]
-            procs = [subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), *self.run_args(name=f'r{i}')],
-                                      env=self.env(), cwd=self.work, stdout=log, stderr=subprocess.STDOUT,
-                                      text=True) for i, log in enumerate(logs)]
-            # one shared deadline, generous and growing with the load: the sleeps above add up serially across 8 waiters
-            deadline = time.monotonic() + 120 + 30 * os.getloadavg()[0]
-            timed_out = []
-            for p in procs:
-                try:
-                    p.wait(timeout=max(0.1, deadline - time.monotonic()))
-                except subprocess.TimeoutExpired:
-                    timed_out.append(p.pid)
-            for p in procs:  # a timeout leaves no waiter behind
-                if p.poll() is None:
-                    p.kill()
-                    p.wait()
-            outs = []
-            for log in logs:
-                log.seek(0)
-                outs.append(log.read())
-                log.close()
+            procs, timed_out, outs = [], [], []
+            try:
+                for i, log in enumerate(logs):  # a group each, so a kill takes the waiter's sleeps and tools along
+                    procs.append(subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), *self.run_args(name=f'r{i}')],
+                                                  env=self.env(), cwd=self.work, stdout=log, stderr=subprocess.STDOUT,
+                                                  text=True, start_new_session=True))
+                # one shared deadline, generous and growing with the load: the sleeps above add up serially across 8 waiters
+                deadline = time.monotonic() + 120 + 30 * os.getloadavg()[0]
+                for p in procs:
+                    try:
+                        p.wait(timeout=max(0.1, deadline - time.monotonic()))
+                    except subprocess.TimeoutExpired:
+                        timed_out.append(p.pid)
+            finally:  # a timeout, or an error above, leaves no waiter behind
+                for p in procs:
+                    if p.poll() is None:
+                        try:
+                            os.killpg(p.pid, signal.SIGKILL)
+                        except OSError:
+                            pass
+                        p.wait()
+                for log in logs:
+                    log.seek(0)
+                    outs.append(log.read())
+                    log.close()
             self.assertEqual(timed_out, [], (round, 'waiters still running at the deadline', outs))
             self.assertFalse(Path(f'{overlap}.bad').exists(), (round, 'two runs started a session at once'))
             self.assertEqual(len(self.sessions()), 8, (round, outs))
