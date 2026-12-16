@@ -3,7 +3,7 @@
 <!-- markdownlint-disable MD013 -->
 
 The owner's machines (a Linux laptop and Macs) each run their own agents and their own
-[machine manager](agent-manager.md). Neither can see the other without asking a session there, which costs a model turn,
+[agentd](agentd.md) manager. Neither can see the other without asking a session there, which costs a model turn,
 waits for the owner when the target holds peer messages, and can go unanswered.
 
 The shared [agent-notes](agent-notes.md) store is the only transport: encrypted, signed with the store's one key, synced by its timer.
@@ -38,7 +38,7 @@ or configuration value.
 
 ## Running agents and claims (not built)
 
-`agent-manager list` and [agent-start](agent-start.md) are local, so two machines can start the same task. A session list
+`agentd list` and [agent-start](agent-start.md) are local, so two machines can start the same task. A session list
 published automatically is rejected: a session's name can come from work even when its folder is personal (`--group work`
 in a personal repository), and the store is a personal repository. What fits instead is an explicit, advisory claim
 ("this machine's agent has this task"), written on purpose, refused for work sessions, and shown on the same board. It is
@@ -47,7 +47,7 @@ not built until the owner says two machines' agents have collided or wants to se
 ## Not built: starting work from a note
 
 A request queue that the other machine executes would let any process of the owner's user on one machine start agents on
-the other: a note's signature proves a writer of the store, not the owner or a machine. That loosens the [manager's limits](agent-manager.md) and
+the other: a note's signature proves a writer of the store, not the owner or a machine. That loosens the [manager's limits](agentd.md) and
 is the owner's decision. Until then the owner messages the other machine's manager from the app.
 
 ## Trust
