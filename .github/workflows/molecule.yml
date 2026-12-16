@@ -133,6 +133,18 @@ jobs:
           sudo hostname "$name"
           printf '127.0.0.1 %s\n::1 %s\n' "$name" "$name" | sudo tee -a /etc/hosts
 
+      - name: Pull Docker Hub images through a mirror (Linux)
+        # Anonymous Docker Hub pulls from the shared runners get refused ("too many requests") and whole runs go red.
+        # mirror.gcr.io caches Docker Hub. The scenarios pin images by digest, so the mirror cannot substitute one, and
+        # podman falls back to docker.io when the mirror lacks an image. podman info fails here on a bad config.
+        if: needs.changes.outputs[matrix.gate || 'ansible'] == 'true' && runner.os == 'Linux'
+        run: |
+          mkdir -p "$HOME/.config/containers/registries.conf.d"
+          printf '%s\n' '[[registry]]' 'location = "docker.io"' 'mirror-by-digest-only = true' \
+            '[[registry.mirror]]' 'location = "mirror.gcr.io"' \
+            > "$HOME/.config/containers/registries.conf.d/docker-mirror.conf"
+          podman info --format '{{json .Registries}}'
+
       - name: Run Molecule ${{ matrix.name }} scenario
         if: needs.changes.outputs[matrix.gate || 'ansible'] == 'true'
         timeout-minutes: ${{ matrix.run_timeout || matrix.timeout }}
