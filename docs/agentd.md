@@ -56,8 +56,9 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   (`interactive`), `startedAt` (epoch ms), `sessionId`, `name` and `status` (`idle` or `busy`). agentd matches
   `kind` and `cwd` and reads `status`; any other shape or value counts as unknown, which never restarts anything.
 - **Its folder** (written by the role, mode 0700): a short `CLAUDE.md` (the job, `agentd start`, the rules), a
-  `.claude/settings.local.json` that holds permissions only (no `defaultMode`), and `prompts/`, the only place it may
-  write, one level deep (`prompts/*`; `CLAUDE.md` and `.claude/` there are denied).
+  `.claude/settings.local.json` that holds permissions (no `defaultMode`) and one SessionStart hook, `logins --brief`
+  ([logins.md](logins.md): the logins the last hourly check says need you, so the manager can tell you), and `prompts/`,
+  the only place it may write, one level deep (`prompts/*`; `CLAUDE.md` and `.claude/` there are denied).
 - **Its home**, `~/.claude-manager`: the instance security policy with `defaultMode: dontAsk`,
   `crossSessionInbound: hold` (another session's message waits for the owner), `isolatePeerMachines: false` (with true, Claude Code
   treats the sessions it started under other config homes as another machine, so its `SendMessage` asks and `dontAsk`
