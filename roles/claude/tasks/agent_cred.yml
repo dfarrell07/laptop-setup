@@ -9,6 +9,12 @@
     dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-cred"
     mode: "0755"
 
+- name: Deploy slot-watch (reports new open slots under agent-cred; never books)
+  ansible.builtin.copy:
+    src: slot-watch.py
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/slot-watch"
+    mode: "0755"
+
 # --- bws (pinned, user-level, no root) ---
 - name: Pick the bws release asset
   ansible.builtin.set_fact:

@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""slot-watch: log in to a booking site and report open slots that are new since the last run. It never books.
+
+Run it under agent-cred so the login never appears in argv, a file or output:
+
+  agent-cred run --env SLOT_WATCH_USER=gym.username --env SLOT_WATCH_PASS=gym.password -- slot-watch NAME
+
+NAME selects ~/.config/slot-watch/NAME.json (private: it holds the site address, so it is never committed):
+
+  {"login_url": "https://...", "user_field": "username", "pass_field": "password", "extra_fields": {"remember": "0"},
+   "slots_url": "https://...",
+   "json_path": ["data", "slots"], "id": "id", "label": ["start", "lane"]}     # slots are a JSON list
+  or "slots_regex": "(?P<start>...)(?P<lane>...)"                             # slots are matched in the page text
+
+Output: one `NEW <label>` line per slot not seen before, then `SEEN n` (all slots currently open). State lives in
+~/.local/state/slot-watch/NAME.json (only slot ids). Exit codes: 0 ok, 1 error, 2 usage or bad config, 3 login rejected.
+Errors name the step, never a response body, header or the credential.
+"""
+import http.cookiejar
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+TIMEOUT = 30
+MAX_BYTES = 5_000_000
+
+
+class Fail(Exception):
+    def __init__(self, msg, code=1):
+        super().__init__(msg)
+        self.code = code
+
+
+def config_dir():
+    return os.environ.get("SLOT_WATCH_CONFIG") or os.path.join(os.path.expanduser("~"), ".config", "slot-watch")
+
+
+def state_dir():
+    return os.environ.get("SLOT_WATCH_STATE") or os.path.join(os.path.expanduser("~"), ".local", "state", "slot-watch")
+
+
+def load_config(name):
+    path = os.path.join(config_dir(), name + ".json")
+    try:
+        with open(path) as f:
+            cfg = json.load(f)
+    except OSError:
+        raise Fail(f"no config {path}", 2)
+    except ValueError:
+        raise Fail(f"config {path} is not valid JSON", 2)
+    for key in ("login_url", "user_field", "pass_field", "slots_url"):
+        if not isinstance(cfg.get(key), str) or not cfg[key]:
+            raise Fail(f"config needs {key}", 2)
+    for key in ("login_url", "slots_url"):
+        if urllib.parse.urlsplit(cfg[key]).scheme != "https" and not os.environ.get("SLOT_WATCH_ALLOW_HTTP"):
+            raise Fail(f"{key} must be https", 2)
+    if bool(cfg.get("json_path") is not None or cfg.get("id")) == bool(cfg.get("slots_regex")):
+        raise Fail("config needs either json_path with id and label, or slots_regex", 2)
+    if cfg.get("slots_regex"):
+        try:
+            re.compile(cfg["slots_regex"])
+        except re.error:
+            raise Fail("slots_regex does not compile", 2)
+    else:
+        if not isinstance(cfg.get("json_path"), list) or not cfg.get("id") or not isinstance(cfg.get("label"), list):
+            raise Fail("json_path (list), id and label (list) are all needed", 2)
+    return cfg
+
+
+def make_opener():
+    jar = http.cookiejar.CookieJar()
+    return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar), _NoHttpDowngrade())
+
+
+class _NoHttpDowngrade(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme != "https" and not os.environ.get("SLOT_WATCH_ALLOW_HTTP"):
+            raise Fail("redirected away from https", 1)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch(opener, url, data=None, step="request"):
+    body = urllib.parse.urlencode(data).encode() if data is not None else None
+    try:
+        with opener.open(urllib.request.Request(url, data=body), timeout=TIMEOUT) as r:
+            raw = r.read(MAX_BYTES + 1)
+    except urllib.error.HTTPError as e:
+        if step == "login" and e.code in (401, 403):
+            raise Fail("login rejected", 3)
+        raise Fail(f"{step} failed: HTTP {e.code}")
+    except (urllib.error.URLError, OSError, TimeoutError) as e:
+        raise Fail(f"{step} failed: {type(e).__name__}")
+    if len(raw) > MAX_BYTES:
+        raise Fail(f"{step} response too large")
+    return raw.decode("utf-8", "replace")
+
+
+def login(opener, cfg, user, password):
+    fields = dict(cfg.get("extra_fields") or {})
+    fields[cfg["user_field"]] = user
+    fields[cfg["pass_field"]] = password
+    page = fetch(opener, cfg["login_url"], fields, "login")
+    marker = cfg.get("login_failed_text")
+    if marker and marker in page:
+        raise Fail("login rejected", 3)
+
+
+def dig(obj, path):
+    for key in path:
+        if isinstance(obj, dict) and key in obj:
+            obj = obj[key]
+        else:
+            raise Fail("slot data not where the config says")
+    return obj
+
+
+def parse_slots(cfg, text):
+    """Return {slot id: label}."""
+    slots = {}
+    if cfg.get("slots_regex"):
+        for m in re.finditer(cfg["slots_regex"], text):
+            parts = [v for v in m.groupdict().values() if v]
+            label = " ".join(parts) if parts else m.group(0)
+            slots[label] = label
+        return slots
+    try:
+        items = dig(json.loads(text), cfg["json_path"])
+    except ValueError:
+        raise Fail("slots response is not JSON (login probably failed)")
+    if not isinstance(items, list):
+        raise Fail("slot data is not a list")
+    for it in items:
+        if not isinstance(it, dict) or cfg["id"] not in it:
+            raise Fail("a slot lacks the id field")
+        label = " ".join(str(it.get(k, "")) for k in cfg["label"]).strip()
+        slots[str(it[cfg["id"]])] = label or str(it[cfg["id"]])
+    return slots
+
+
+def load_state(name):
+    try:
+        with open(os.path.join(state_dir(), name + ".json")) as f:
+            seen = json.load(f)
+        return set(seen) if isinstance(seen, list) else set()
+    except (OSError, ValueError):
+        return set()
+
+
+def save_state(name, ids):
+    os.makedirs(state_dir(), mode=0o700, exist_ok=True)
+    path = os.path.join(state_dir(), name + ".json")
+    tmp = path + ".tmp"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(sorted(ids), f)
+    os.replace(tmp, path)
+
+
+def main(argv):
+    if len(argv) != 1 or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0 if argv and argv[0] in ("-h", "--help") else 2
+    name = argv[0]
+    if not NAME_RE.match(name):
+        raise Fail("NAME may use letters, digits, . _ - only", 2)
+    cfg = load_config(name)
+    user, password = os.environ.get("SLOT_WATCH_USER", ""), os.environ.get("SLOT_WATCH_PASS", "")
+    if not user or not password:
+        raise Fail("SLOT_WATCH_USER and SLOT_WATCH_PASS are not set: run under agent-cred run --env ...", 2)
+    opener = make_opener()
+    login(opener, cfg, user, password)
+    slots = parse_slots(cfg, fetch(opener, cfg["slots_url"], None, "slot list"))
+    seen = load_state(name)
+    for sid in sorted(set(slots) - seen):
+        print("NEW", slots[sid])
+    print("SEEN", len(slots))
+    save_state(name, set(slots))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Fail as e:
+        print(f"slot-watch: {e}", file=sys.stderr)
+        sys.exit(e.code)
