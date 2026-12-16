@@ -15,6 +15,7 @@ greps the source for the names it must never contain.
 delegate-cron validate                # the catalog, its prompt files and their hashes
 delegate-cron plan                    # each task's next fire; the elastic prompts
 delegate-cron sign --key KEYFILE [--bump]  # owner: one touch, writes catalog.yml.sig (refused when validate fails)
+delegate-cron sign --key KEYFILE --expect-sha256 HEX  # the same, only if catalog.yml still has the sha256 you read
 delegate-cron verify                  # signature, validation and prompt hashes: 0 trusted, 1 not
 delegate-cron status [--json]         # trust, runs going, each task's last outcome (--json: and last start), elastic
 delegate-cron results [ID]            # paths of a task's result folders (per item for a prefetch task), never their text

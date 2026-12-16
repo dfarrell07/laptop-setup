@@ -2453,8 +2453,27 @@ def bump_generation(settings, cat):
     return load_catalog(settings, signature=False)
 
 
+def expected_digest(args):
+    """The digest --expect-sha256 gave, in lower case, or None without the option. An empty value is refused, not ignored."""
+    given = args.expect_sha256
+    if given is None:
+        return None
+    if len(given) != 1:
+        raise CronError('--expect-sha256 is given more than once')
+    if not re.fullmatch(r'[0-9a-fA-F]{64}', given[0]):
+        raise CronError('--expect-sha256 is not 64 hex digits')
+    if args.bump:
+        raise CronError('--expect-sha256 cannot go with --bump, which rewrites the catalog')
+    return given[0].lower()
+
+
 def cmd_sign(args, settings):
+    expect = expected_digest(args)
     cat = load_catalog(settings, signature=False)
+    # cat.digest is of the one read that is validated and signed, so nothing can be swapped in after this comparison
+    if expect is not None and expect != cat.digest:
+        raise CronError('the sha256 of catalog.yml is %s, not the expected %s: it changed since it was read, so nothing is signed'
+                        % (cat.digest, expect))
     if args.bump:
         cat = bump_generation(settings, cat)
     report = validate(cat, settings)
@@ -2798,6 +2817,9 @@ def main(argv=None):
     p = sub.add_parser('sign', help='sign the catalog with a touch key (owner only)')
     p.add_argument('--key', required=True, help='the touch key (ssh-keygen -f)')
     p.add_argument('--bump', action='store_true', help='raise `generation:` above the catalog\'s and this machine\'s first')
+    p.add_argument('--expect-sha256', metavar='HEX', action='append',
+                   help='sign only a catalog.yml with this sha256 (as sha256sum prints it): one changed since it was read is '
+                        'refused before the touch')
     sub.add_parser('verify', help='exit 0 when the catalog is signed, current and its prompts match; 1 when not')
     sub.add_parser('tick', help='start what is due, collect what finished (the timer runs this every minute)')
     p = sub.add_parser('run', help='start one task now')

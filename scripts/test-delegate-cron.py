@@ -2200,6 +2200,35 @@ class SigningTests(Base):
         self.assertIn('changed while it was being signed', err)
         self.assertFalse((self.env.root / 'catalog.yml.sig').exists())
 
+    def test_sign_expecting_a_digest_signs_only_the_catalog_that_was_read(self):
+        self.env.write_catalog(sign=False)
+        key, sig = str(self.env.key), self.env.root / 'catalog.yml.sig'
+        read = hashlib.sha256((self.env.root / 'catalog.yml').read_bytes()).hexdigest()
+        (self.env.root / 'catalog.yml').write_text(self.env.catalog_text() + '# swapped in after the owner read it\n')
+        with mock.patch.object(self.env.dc.subprocess, 'run', side_effect=AssertionError('no touch may be asked for')):
+            code, out, err = self.env.cli('sign', '--key', key, '--expect-sha256', read)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn(read, err)
+        self.assertIn('nothing is signed', err)
+        self.assertFalse(sig.exists())
+        now = hashlib.sha256((self.env.root / 'catalog.yml').read_bytes()).hexdigest()
+        code, out, err = self.env.cli('sign', '--key', key, '--expect-sha256', now.upper())
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.env.cli('verify')[0], 0)
+
+    def test_sign_refuses_an_expected_digest_it_cannot_hold_to(self):
+        self.env.write_catalog(sign=False)
+        before = self.env.catalog_text()
+        key = str(self.env.key)
+        now = hashlib.sha256((self.env.root / 'catalog.yml').read_bytes()).hexdigest()
+        for extra, why in (([''], 'not 64 hex'), ([now[:-1]], 'not 64 hex'), ([now + '0'], 'not 64 hex'),
+                           (['', '--expect-sha256', now], 'more than once'), ([now, '--bump'], 'cannot go with --bump')):
+            code, out, err = self.env.cli('sign', '--key', key, '--expect-sha256', *extra)
+            self.assertEqual(code, 1, extra)
+            self.assertIn(why, err)
+        self.assertFalse((self.env.root / 'catalog.yml.sig').exists())
+        self.assertEqual(self.env.catalog_text(), before)
+
     def test_the_signature_file_is_not_world_writable_and_a_writable_one_is_refused(self):
         self.env.write_catalog()
         sig = self.env.root / 'catalog.yml.sig'
