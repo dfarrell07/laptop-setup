@@ -567,6 +567,9 @@ def claude_pid():
     return found[0] if found else None
 
 
+CLAIM_LIVES = 2 * 3600  # seconds a claimed marker (mtime = when it was issued) still means "an executor is restarting it"
+
+
 def restart_marker(hook, owner, p, reason, context, pid):
     """Write the marker an executor (agentd restart) acts on: this session's handoff is saved and it is idle.
     cwd is the folder the named session started in (what its handoff is keyed by), current_cwd where it is now."""
@@ -617,7 +620,13 @@ def restart_cancel(session):
     try:
         marker.unlink()
     except FileNotFoundError:
-        return "claimed" if marker.with_suffix(".claimed").exists() else None
+        claim = marker.with_suffix(".claimed")
+        try:
+            if time.time() - claim.stat().st_mtime < CLAIM_LIVES:
+                return "claimed"
+            claim.unlink()  # an executor that died after claiming: the session was never restarted
+        except OSError:
+            return None
     except OSError:
         return None
     try:
