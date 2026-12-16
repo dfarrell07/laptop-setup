@@ -283,7 +283,7 @@ from its SessionStart hook. Elsewhere, inspect `logins` or the status file.
 
 The same run feeds the owner's review list ([agent-review.md](agent-review.md)), which all machines share, so a login
 needed on any of them shows in one place. A `missing` or `expiring` login gets a `step` item whose ID names the machine and
-the login; the run that finds it working, or gone from the catalog, resolves it. An open item is left alone, and an item
+the login; the run that finds it working, or gone from the catalog, resolves it. An open item is left alone until its recheck date passes, and an item
 the owner declined is not added again. This is best effort: where the list is not set up
 ([agent-notes.md](agent-notes.md)), nothing is written and only `todo-here` has the step.
 

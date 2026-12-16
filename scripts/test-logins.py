@@ -1211,28 +1211,32 @@ if sys.argv[1] == 'add' and sys.argv[2] == 'login-' + os.environ.get('TODO_REFUS
 
     def test_the_review_list_follows_the_logins(self):
         module = self.logins_module()
-        with patch.object(module.socket, 'gethostname', return_value='Desk.example'):
+        with patch.object(module.socket, 'gethostname', return_value='Desk.example'), patch.object(module.sys, 'platform', 'linux'):
             self.assertEqual(module.review_host(), 'desk')
         host = module.review_host()
-        mine = {'ready_evidence': f'The login check on {host} found it missing.'}
+        mine = {'ready_evidence': f'The login check on {host} found it missing.', 'recheck_by': '2999-01-01'}
         open_items = [{'id': f'login-{host}-{name}-20260101000000', 'fields': dict(mine, kind=kind)} for name, kind in
                       [('good', 'step'), ('gone', 'step'), ('still', 'step'), ('unsure', 'step'), ('odd', 'decision')]]
         # another machine whose name only starts the same, and another writer's step under this check's kind of ID
         open_items.append({'id': f'login-{host}work-good-20260101000000', 'fields': dict(mine, kind='step')})
         open_items.append({'id': f'login-{host}-theirs-20260101000000',
                            'fields': {'kind': 'step', 'ready_evidence': 'An agent saw it.'}})
+        # past its recheck date, and declined by the owner
+        open_items.append({'id': f'login-{host}-old-20260101000000', 'fields': dict(mine, kind='step', recheck_by='2026-01-08')})
+        closed = [{'id': f'login-{host}-no-20260101000000', 'fields': dict(mine, kind='step'), 'closed': {'outcome': 'declined'}}]
+        open_items = [dict(item, closed=None) for item in open_items] + closed
         log = self.home / 'review-calls'
         self.stub('agent-review', f'''
 import json, sys
 with open({str(log)!r}, 'a') as log:
     log.write(json.dumps([sys.argv[1:], sys.stdin.read()]) + '\\n')
 if sys.argv[1] == 'list':
-    print({json.dumps(json.dumps(open_items))})
+    print({json.dumps(json.dumps(open_items))!s})
 ''')
         rows = [{'name': name, 'title': 'T ' + name, 'state': state, 'needs': 'browser login', 'blocks': 'sessions',
                  'left_seconds': None}
                 for name, state in [('good', 'ok'), ('still', 'missing'), ('unsure', 'unknown'), ('new', 'expiring'),
-                                    ('new-agent', 'missing')]]
+                                    ('new-agent', 'missing'), ('old', 'missing'), ('no', 'missing')]]
         with patch.dict(os.environ, {'PATH': str(self.bin)}):
             module.sync_review(rows)
         calls = [json.loads(line) for line in log.read_text().splitlines()]
@@ -1240,7 +1244,8 @@ if sys.argv[1] == 'list':
         self.assertEqual(resolved, {f'login-{host}-good-20260101000000': 'done',
                                     f'login-{host}-gone-20260101000000': 'superseded'})
         added = [json.loads(payload) for argv, payload in calls if argv[0] == 'add']
-        self.assertEqual([item['title'] for item in added], [f'Log in to T new on {host}', f'Log in to T new-agent on {host}'])
+        self.assertEqual([item['title'] for item in added], [f'Log in to T {name} on {host}' for name in ('new', 'new-agent', 'old')])
+        self.assertEqual(added[-1]['id'], f'login-{host}-old-20260101000000', 'renewed in place')
         # the real list accepts what is written, long names included
         spec = importlib.util.spec_from_file_location('agent_review', ROOT / 'roles/claude/files/agent-review.py')
         review = importlib.util.module_from_spec(spec)

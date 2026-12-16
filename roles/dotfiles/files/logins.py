@@ -892,7 +892,14 @@ def review_mark(host):
 
 def review_host():
     """This machine's part of an item ID: no hyphen, so no machine's prefix covers another's (desk, desk-work)."""
-    return re.sub(r'[^a-z0-9]+', '', socket.gethostname().split('.')[0].lower())[:18] or 'host'
+    name = socket.gethostname()
+    if sys.platform == 'darwin':
+        try:  # a Mac's host name can follow the network; this one stays
+            name = subprocess.run(['/usr/sbin/scutil', '--get', 'LocalHostName'], capture_output=True, text=True,
+                                  timeout=10, check=True).stdout.strip() or name
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return re.sub(r'[^a-z0-9]+', '', name.split('.')[0].lower())[:18] or 'host'
 
 
 def review_prefix(name, host):
@@ -904,8 +911,8 @@ def review_prefix(name, host):
 
 def sync_review(rows):
     """Keep the owner's review list (agent-review, shared by all machines) in step with this machine's logins: add one that
-    needs the owner, close this machine's item once it works or leaves the catalog. An open item is left alone, so an
-    hourly run writes nothing. Best effort: todo-here is the list that must work, and this one may not be set up."""
+    needs the owner, close this machine's item once it works or leaves the catalog. An open item is left alone until its
+    recheck date passes, so an hourly run writes nothing; one the owner declined is not offered again. Best effort: todo-here is the list that must work, and this one may not be set up."""
     tool = shutil.which('agent-review') or str(Path.home() / '.local/bin/agent-review')
     host = review_host()
     now = datetime.now(timezone.utc)
@@ -918,22 +925,36 @@ def sync_review(rows):
         return subprocess.run([tool, *argv], input=payload or '', capture_output=True, text=True, timeout=min(60, left))
 
     try:
-        listing = run('list', '--json')
+        listing = run('list', '--all', '--json')
         if listing.returncode:
             return
         mine = re.compile(f'login-{host}-(.+)-[0-9]{{14}}')
-        items = {}
+        items, declined = {}, set()
         for item in json.loads(listing.stdout):
             match = mine.fullmatch(str(item['id']))
-            if match and item['fields']['kind'] == 'step' and str(item['fields']['ready_evidence']).startswith(review_mark(host)):
-                items.setdefault(match[1], []).append(item['id'])
+            fields = item['fields']
+            if not (match and fields['kind'] == 'step' and str(fields['ready_evidence']).startswith(review_mark(host))):
+                continue
+            if not item['closed']:
+                items.setdefault(match[1], {})[item['id']] = str(fields['recheck_by'])
+            elif item['closed']['outcome'] == 'declined':
+                declined.add(match[1])
         states = {}
         for row in rows:
             key = review_prefix(row['name'], host)[len(f'login-{host}-'):-1]
             states[key] = row['state']
-            if row['state'] in ('missing', 'expiring') and key not in items:
-                if run('add', payload=json.dumps(review_item(row, host, now))).returncode:
-                    print(f"logins: the review list did not take {row['name']}", file=sys.stderr)
+            if row['state'] not in ('missing', 'expiring'):
+                continue
+            item = review_item(row, host, now)
+            if key in items:
+                identifier, recheck = next(iter(items[key].items()))
+                if recheck >= now.date().isoformat():
+                    continue
+                item['id'] = identifier  # past its date: renewed in place, or the list shows it as unverified
+            elif key in declined:
+                continue
+            if run('add', payload=json.dumps(item)).returncode:
+                print(f"logins: the review list did not take {row['name']}", file=sys.stderr)
         for key, identifiers in items.items():
             state = states.get(key, 'n/a')
             if state not in ('ok', 'n/a'):
@@ -1068,8 +1089,7 @@ def main():
             return 2
     if options.todo:
         sync_todo(rows)
-        if not (relogin and options.names):  # a named run sees only some logins: it must not close the others' items
-            sync_review(rows)
+        sync_review(rows)  # --todo is never a named run, so every login is here
     if options.json:
         print(json.dumps(result, indent=2))
     elif not options.status_file or relogin:
