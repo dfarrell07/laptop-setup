@@ -50,7 +50,8 @@ What the script does to keep that case tight:
   the results this script writes. The accepted generation (below) is kept in the state, so deleting or corrupting it resets that
   protection: a limit of the same-user model, not something the script can close.
 - What delegate prints is never logged or stored. A failed call is recorded as its exit code and a fixed category (`no account
-  has room`, `usage error`, `content class refused`); the script reads only the run folder and `pick`'s JSON from stdout. Only
+  has room`, `usage error`, `content class refused`); the script reads only the run folder and `pick`'s JSON from stdout (`check`
+  alone also reads the `--help` usage, which delegate prints on stderr with exit 2, to find `--content` and `pick`). Only
   `DELEGATE_SCHEDULED=1` is passed on of the `DELEGATE_*` variables, so a knob such as `DELEGATE_WRITE`, `DELEGATE_SHARED_OK` or
   `DELEGATE_ALLOW_SUBAGENTS` in the timer's environment cannot reach a scheduled run.
 
@@ -190,6 +191,10 @@ Results are copied to `results/<id>/<UTC stamp>/` (`N.md`, `N.status` and an `ou
 elastic. The log (`log`, trimmed to stay under 100 KB) holds events, never prompt text.
 
 ## Detached workers
+
+On macOS the tick is a LaunchAgent in the user's `gui` domain (`StartInterval` 60): it loads at login, so after a reboot
+nothing runs until the user logs in (with FileVault on, there is no automatic login), and it does not fire while the Mac
+sleeps (the next tick catches up). `delegate` needs Python 3.10 or newer, which the plist's `PATH` finds in Homebrew.
 
 `delegate run` leaves its workers running after it returns, so the tick's own process ends long before they do. On Linux the
 service uses `KillMode=process`: without it systemd kills every process left in the unit's control group when the tick exits, and

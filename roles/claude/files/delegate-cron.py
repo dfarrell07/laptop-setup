@@ -1359,15 +1359,18 @@ def child_env(settings):
     return env
 
 
-def delegate_call(settings, argv, timeout):
+def delegate_call(settings, argv, timeout, usage=False):
     """(exit code, stdout, why); -1 when it could not run or ran out of time. Only stdout is ever read (for the run folder
     and `pick`'s JSON); what delegate writes is never logged or stored, so the third value is one of our own words
-    ('', 'not installed', 'timed out', 'could not run')."""
+    ('', 'not installed', 'timed out', 'could not run').
+
+    `usage` is for `check` asking for `--help`, which the real delegate prints on stderr with exit 2: both streams come back
+    as stdout, to be searched for a few fixed words and dropped."""
     exe = find_delegate(settings)
     if exe is None:
         return -1, '', 'not installed'
     try:
-        run = subprocess.run([exe] + argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        run = subprocess.run([exe] + argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if usage else subprocess.DEVNULL,
                              timeout=timeout, env=child_env(settings), cwd=settings['home'])
     except subprocess.TimeoutExpired:
         return -1, '', 'timed out'
@@ -2681,11 +2684,11 @@ def cmd_check(args, settings):
         line('WARN', 'delegate is not installed: nothing can start')
     else:
         line('PASS', 'delegate at %s' % exe)
-        code, out, _why = delegate_call(settings, ['run', '--help'], CALL_TIMEOUT)
-        line('PASS' if '--content' in out else 'WARN', 'delegate run %s --content' %
-             ('has' if '--content' in out else 'lacks (update delegate)'))
-        code, out, _why = delegate_call(settings, ['pick', '--help'], CALL_TIMEOUT)
-        line('PASS' if code == 0 else 'WARN', 'delegate pick %s' % ('available' if code == 0 else 'missing: elastic stays off'))
+        has_content = '--content' in delegate_call(settings, ['run', '--help'], CALL_TIMEOUT, usage=True)[1]
+        line('PASS' if has_content else 'WARN', 'delegate run %s --content' %
+             ('has' if has_content else 'lacks (update delegate)'))
+        has_pick = 'usage: delegate pick' in delegate_call(settings, ['pick', '--help'], CALL_TIMEOUT, usage=True)[1]
+        line('PASS' if has_pick else 'WARN', 'delegate pick %s' % ('available' if has_pick else 'missing: elastic stays off'))
     cat, why = trust_error(settings)
     line('PASS' if cat else 'WARN', 'catalog %s' % ('is signed, valid and its prompts match' if cat else 'is not trusted: ' + why))
     if cat is not None:
