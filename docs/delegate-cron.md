@@ -75,12 +75,16 @@ outside the checkout. The role installs `settings.json` and an allowed-signers f
 1. Put the touch key's public key line (`sk-ssh-ed25519@openssh.com AAAA...`) in `agent_swarm_allowed_signers`, set
    `delegate_cron_enabled: true` in `config.yml`, and apply: `make apply CHUNK=delegate_cron NOKEY=1 NOSUDO=1`. No root and no
    touch.
-2. Copy the example into the catalog folder and edit it:
+2. Copy the first catalog into the catalog folder (two weekday reviews of recent merges, no token needed):
 
    ```bash
-   cp ~/.local/libexec/delegate-cron/example/catalog.yml.example ~/.config/laptop-setup/delegate-cron/catalog.yml
-   cp -r ~/.local/libexec/delegate-cron/example/prompts ~/.config/laptop-setup/delegate-cron/
+   mkdir -p ~/.config/laptop-setup/delegate-cron/prompts
+   cp ~/.local/libexec/delegate-cron/example/catalog.first.yml.example ~/.config/laptop-setup/delegate-cron/catalog.yml
+   cp ~/.local/libexec/delegate-cron/example/prompts/0[12]-*.txt ~/.config/laptop-setup/delegate-cron/prompts/
    ```
+
+   `catalog.yml.example` in the same folder is the full set (six tasks and the elastic filler) to grow into, with its whole
+   `prompts` folder.
 
 3. `delegate-cron validate`, then `delegate-cron plan` to see each task's next fire.
 4. Sign it, one touch: `delegate-cron sign --key ~/.ssh/id_ed25519_sk`. Check with `delegate-cron verify` and `delegate-cron check`.
