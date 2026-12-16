@@ -1737,6 +1737,15 @@ esac
             self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(missed.exists())
 
+    def test_an_agents_listing_that_hangs_ends_the_upkeep_with_its_failure(self):
+        executable(self.bin / 'claude', '#!/bin/sh\nexec sleep 120\n')
+        executable(self.home / '.local/bin/agent-getty', '#!/bin/sh\nexit 1\n')
+        began = time.time()
+        result = self.manager('upkeep', env={'AGENTD_PROBE_SECS': '2'})
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('claude agents --json failed', result.stderr)
+        self.assertLess(time.time() - began, 60)
+
     def test_a_signed_out_manager_whose_agents_listing_fails_is_told_to_sign_in(self):
         executable(self.bin / 'claude', '#!/bin/sh\necho "Not logged in" >&2\nexit 1\n')
         executable(self.home / '.local/bin/agent-getty', '#!/bin/sh\n[ "$1" = needs-signin ]\n')

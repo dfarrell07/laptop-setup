@@ -2870,9 +2870,18 @@ class AgentStartSwarm(AgentStartBase):
         for pair, home in (('codex/work', '/x1'), ('codex/personal', '/x2'), ('codex/personal2', '/x3')):
             self.assertEqual(ask(pair, 'Not logged in\n', 2), (0, f'login status|{home}'))
             self.assertEqual(ask(pair, 'Logged in using ChatGPT\n', 2)[0], 1)
+            self.assertEqual(ask(pair, 'API key configured - x\n', 2)[0], 1)
             self.assertEqual(ask(pair, 'error: no network\n', 2)[0], 2)
         for pair in ('agy/personal', 'claude/work'):  # no way to ask: nothing is run
             self.assertEqual(ask(pair, 'Not logged in\n', 1), (1, ''))
+        # a helper that left the process group holds the output open: the deadline still ends the probe
+        (self.bin / 'claude').write_text(
+            '#!/bin/bash\npython3 -c \'import subprocess; subprocess.Popen(["sleep", "60"], start_new_session=True)\'\n'
+            'exec sleep 60\n')
+        preamble = preamble.replace('PROBE_SECS=10', 'PROBE_SECS=2')
+        began = time.time()
+        self.assertEqual(ask('claude/personal', '', 1)[0], 2)
+        self.assertLess(time.time() - began, 20)
 
     def test_stalled_reads_a_usage_limit_as_a_limit(self):
         (self.bin / 'claude').write_text('#!/bin/bash\nsleep 5\necho "Claude usage limit reached"\nexec sleep 300\n')

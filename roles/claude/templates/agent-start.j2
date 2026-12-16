@@ -1877,8 +1877,12 @@ p = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=subprocess.P
 try:
     out = p.communicate(timeout=float(sys.argv[1]))[0]
 except subprocess.TimeoutExpired:
-    os.killpg(p.pid, signal.SIGKILL)
-    p.communicate()
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    p.stdout.close()  # not read to its end: a helper that left the group may hold it open for ever
+    p.wait()
     sys.exit(124)
 sys.stdout.buffer.write(out)
 sys.exit(p.returncode if p.returncode >= 0 else 1)'
@@ -1901,7 +1905,7 @@ signed_out() {
 	*) return 1 ;;
 	esac
 	if printf '%s\n' "$out" | grep -Eq '"loggedIn": *false|^Not logged in'; then return 0; fi
-	if printf '%s\n' "$out" | grep -Eq '"loggedIn": *true|^Logged in'; then return 1; fi
+	if printf '%s\n' "$out" | grep -Eq '"loggedIn": *true|^Logged in|^API key configured'; then return 1; fi
 	return 2
 }
 
@@ -1980,7 +1984,7 @@ stalled() {
 			printf '%s\t%s\t%s\t%s\n' "$s" "$pair" "$kind" "$why"
 		elif [ "$idle" -ge "$STALL_BUSY" ]; then
 			pane=$(t display-message -p -t "=$s:" '#{pane_pid}' 2>/dev/null)
-			claude_busy "$pair" "$(meta_get "$STATE/$s" start)" "$pane" "$tmp/agents-${pair//\//-}-$(meta_get "$STATE/$s" start | cksum | cut -d ' ' -f 1)" &&
+			claude_busy "$pair" "$(meta_get "$STATE/$s" start)" "$pane" "$tmp/agents-${pair//\//-}" &&
 				printf '%s\t%s\thung\t%s\n' "$s" "$pair" "busy, but its screen is unchanged for $((idle / 60))m"
 		fi
 	done
