@@ -1290,6 +1290,7 @@ EOF4
 			die "git worktree add failed in $top"
 		}
 		start=$wtpath/$sub
+		start=${start%/} # git's prefix ends in a slash, and is empty at the repository's root
 		TRUSTED=''
 		write_meta || { abort_wt; die "cannot write the session record in $sdir"; } # on record at once: a run killed from here on leaves a session reap cleans up
 		if [ -n "$GUESSED" ]; then
