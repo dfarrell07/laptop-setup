@@ -27,7 +27,7 @@ FAKE_TOOL = '#!/bin/sh\necho "$(basename "$0") $*" >> "$FLEET_LOG"\n[ "$(basenam
 
 class Case(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix='fleet-sign-test.'))
+        self.tmp = Path(tempfile.mkdtemp(prefix='fleet-sign-test.')).resolve()  # macOS: /var is a link to /private/var
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.home = self.tmp / 'home'
         self.root = self.tmp / 'repo'
@@ -318,6 +318,7 @@ class FleetSign(Case):
         self.assertTrue(sig.exists(), 'the verified catalog signature stays')
         self.assertFalse(swarm_sig.exists())
 
+    @unittest.skipIf(sys.platform == 'darwin', 'APFS refuses file names that are not valid UTF-8')
     def test_a_removal_name_that_is_not_utf8_does_not_crash(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         prompts = self.home / '.config/laptop-setup/swarm/prompts'
@@ -377,6 +378,7 @@ class FleetSign(Case):
         self.assertEqual(self.go(), 2, self.text())
         self.assertEqual(self.calls(), [])
 
+    @unittest.skipIf(sys.platform == 'darwin', 'APFS refuses file names that are not valid UTF-8')
     def test_a_non_utf8_name_in_an_error_message_does_not_crash(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         prompts = self.home / '.config/laptop-setup/swarm/prompts'
@@ -521,6 +523,47 @@ class FleetSign(Case):
         self.assertIn('FAILED at delegate-cron validate', self.text())
         self.assertFalse(any(c.startswith('agent-swarm') for c in self.calls()))
         self.assertFalse(any('sign' in c for c in self.calls()))
+
+    def test_a_quiet_slow_apply_says_it_is_alive_and_where_it_is(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        (self.home / '.local/bin/make').write_text(
+            '#!/bin/sh\necho "$(basename "$0") $*" >> "$FLEET_LOG"\n'
+            'echo "TASK [claude : Deploy a slow thing] ****"\nsleep 1.5\n')
+        self.addCleanup(setattr, fs, 'HEARTBEAT', fs.HEARTBEAT)
+        fs.HEARTBEAT = 0.1
+        self.assertEqual(self.go(), 0, self.text())
+        self.assertRegex(self.text(), r'still working on apply agents, \d+s so far \(at: claude : Deploy a slow thing\): no touch needed')
+        self.assertIn('can take several minutes', self.text())
+
+    def test_each_touch_is_announced_before_the_signer_runs(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        self.assertEqual(self.go(), 0, self.text())
+        lines = self.out
+        touch = [i for i, line in enumerate(lines) if 'TOUCH NEEDED' in line]
+        self.assertEqual(len(touch), 2, self.text())
+        self.assertIn('(1 of 2): delegate-cron sign', lines[touch[0]])
+        self.assertIn('(2 of 2): agent-swarm sign', lines[touch[1]])
+        self.assertLess(touch[0], touch[1])
+
+    def test_a_ctrl_c_during_a_quiet_step_kills_the_step(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        pidfile = self.tmp / 'make.pid'
+        (self.home / '.local/bin/make').write_text(f'#!/bin/sh\necho $$ > {pidfile}\nexec sleep 30\n')
+        self.addCleanup(setattr, fs, 'HEARTBEAT', fs.HEARTBEAT)
+        fs.HEARTBEAT = 0.1
+        real = fs.last_task
+        calls = []
+
+        def interrupt(path):
+            calls.append(path)
+            raise KeyboardInterrupt
+        fs.last_task = interrupt
+        self.addCleanup(setattr, fs, 'last_task', real)
+        with self.assertRaises(KeyboardInterrupt):
+            self.go()
+        pid = int(pidfile.read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
 
     def test_ssh_askpass_is_never_used(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')

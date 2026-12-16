@@ -36,6 +36,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 DIRS = {'delegate-cron': 'catalog.yml', 'swarm': 'swarm.yml'}
 CHUNKS = ('agents', 'agents_swarm', 'delegate_cron')
@@ -52,6 +53,7 @@ TOOL_FILES = {'swarm': ('swarm.sig', 'meta.json')}
 MAX_FILES = 500
 MAX_DEPTH = 3  # prompts/elastic/sub: folders below the main file's directory
 MAX_BYTES = 1 << 20
+HEARTBEAT = 20.0  # seconds between 'still working' lines while a quiet step runs
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -474,19 +476,46 @@ def verify_installed(home, staged):
         raise TreeChanged('; '.join(why), bad)
 
 
-def run(step, argv, log, env, cwd=None, interactive=False):
+def last_task(logpath):
+    """The newest ansible TASK line in the step log, so a long quiet apply shows where it is."""
+    try:
+        with open(logpath, 'rb') as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - 20000))
+            tail = handle.read().decode('utf-8', 'replace')
+    except OSError:
+        return ''
+    found = re.findall(r'^TASK \[([^\]\n]{1,120})\]', tail, re.M)
+    return safe(found[-1]) if found else ''
+
+
+def run(step, argv, log, env, cwd=None, interactive=False, out=print):
     log.write(f'\n== {step}: {" ".join(argv)}\n')
     log.flush()
     try:
         if interactive:  # the touch prompt and what the signer prints (generation, digest) go to the terminal
             result = subprocess.run(argv, env=env, cwd=cwd, stdin=None, stdout=None, stderr=None, check=False)
-        else:
-            result = subprocess.run(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                    check=False)
+            code = result.returncode
+        else:  # its output goes to the log, so say every HEARTBEAT seconds that it is alive and where it is
+            started = time.monotonic()
+            child = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+            while True:
+                try:
+                    code = child.wait(timeout=HEARTBEAT)
+                    break
+                except subprocess.TimeoutExpired:
+                    where = last_task(log.name)
+                    out(f'fleet-sign:   still working on {step}, {int(time.monotonic() - started)}s so far'
+                        + (f' (at: {where})' if where else '') + ': no touch needed yet')
     except OSError as err:
         raise StepFailed(f'{step}: {err}') from None
-    if result.returncode != 0:
-        raise StepFailed(f'{step} exited {result.returncode}')
+    except BaseException:  # Ctrl-C and the like: do not leave the step running
+        if not interactive and 'child' in locals():
+            child.kill()
+            child.wait()
+        raise
+    if code != 0:
+        raise StepFailed(f'{step} exited {code}')
 
 
 def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='make', now=None):
@@ -545,10 +574,11 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         with open(logpath, 'w') as log:
             for chunk in CHUNKS:
                 step = f'apply {chunk}'
-                out(f'fleet-sign: {step} (no sudo, no touch) ...')
-                run(step, [make, 'apply', f'CHUNK={chunk}', 'NOKEY=1', 'NOSUDO=1'], log, env, cwd=root)
+                out(f'fleet-sign: {step} (no sudo, no touch; can take several minutes on a busy machine, log {logpath}) ...')
+                run(step, [make, 'apply', f'CHUNK={chunk}', 'NOKEY=1', 'NOSUDO=1'], log, env, cwd=root, out=out)
             step = 'install'
             install(home, staged, stale)
+            touches = 0
             for step, argv, interactive in (
                     ('delegate-cron validate', ['delegate-cron', 'validate'], False),
                     ('delegate-cron sign (touch the key)',
@@ -566,8 +596,12 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
                     verify_installed(home, staged)  # nothing changed since the owner's yes, just before the touch
                 if argv[0] in ('delegate-cron', 'agent-swarm'):
                     argv = [str(home / '.local/bin' / argv[0]), *argv[1:]]  # the installed tool, not whatever PATH finds first
-                out(f'fleet-sign: {step} ...')
-                run(step, argv, log, env, cwd=root, interactive=interactive)
+                if interactive:
+                    touches += 1
+                    out(f'fleet-sign: >>> TOUCH NEEDED ({touches} of 2): {step}. Watch the YubiKey; touch it when it blinks. <<<')
+                else:
+                    out(f'fleet-sign: {step} ...')
+                run(step, argv, log, env, cwd=root, interactive=interactive, out=out)
                 if 'sign' in step:
                     verify_installed(home, staged)  # nor while it was signed: a changed tree means do not trust the signature
             step = 'final check'
