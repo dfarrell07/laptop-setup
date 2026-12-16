@@ -105,6 +105,8 @@ then, in order:
 3. merges it (a fast-forward or a merge commit of two sets of new files, which cannot conflict), records the commit as
    accepted and pushes `HEAD:main`; a push that loses a race fetches and tries again, up to 5 times with a jittered pause.
 
+If the remote ever holds a note at a path this machine has not pushed yet, the merge fails, `sync` exits 2 with `merge failed` and
+the notes stay safe in the spool and the checkout until a person resolves it.
 A spooled note leaves the spool only after the commit holding it exists, so a failed or killed sync repeats safely. Git runs
 with the user's and the system's configuration ignored (no hooks, no signing, no prompts, no terminal, fixed identity, fsck on
 transfer, its whole process group killed after 90 s). The remote must be an SSH URL (an HTTPS one has no credentials here and
