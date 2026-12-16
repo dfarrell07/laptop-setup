@@ -21,10 +21,14 @@
   <key>WorkingDirectory</key>
   <string>{{ ansible_facts['user_dir'] | e }}</string>
   <key>StartCalendarInterval</key>
-  <dict>
-    <key>Minute</key>
-    <integer>0</integer>
-  </dict>
+  <array>
+{% for minute in [0, 15, 30, 45] %}
+    <dict>
+      <key>Minute</key>
+      <integer>{{ minute }}</integer>
+    </dict>
+{% endfor %}
+  </array>
   <key>StandardOutPath</key>
   <string>{{ ansible_facts['user_dir'] | e }}/Library/Logs/agent-manager-upkeep.log</string>
   <key>StandardErrorPath</key>

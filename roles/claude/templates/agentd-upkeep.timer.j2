@@ -1,9 +1,9 @@
 # {{ ansible_managed }}
 [Unit]
-Description=Hourly check for the machine manager's daily restart
+Description=Check the machine manager and stalled sessions every 15 minutes
 
 [Timer]
-OnCalendar=*-*-* *:00:00
+OnCalendar=*-*-* *:00/15:00
 Persistent=false
 
 [Install]

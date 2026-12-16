@@ -67,6 +67,8 @@ list [--ids] [FILTER]  every session agent-start started, one line each, then ev
                killed or the machine restarted); RESULT: yes once it wrote its summary file; STARTED (UTC) and AGE;
                IDLE: time since its screen last changed (near 0m while it works; long: waiting or stuck; -: not
                running);
+               a row that ends "stalled: KIND (detail)" looks stuck (agent-start stalled: a sign-in or limit screen, or
+               busy with a frozen screen);
                PAIR: harness/account; TITLE: its --title (- if none); DIR: the folder it works in (its worktree).
                A session in agent-start's own tmux server is in the first table only.
 repos          the git repositories under the configured roots (one level down, or two for a folder of repos), one
@@ -98,11 +100,12 @@ restart [SELECTOR] [--dry-run]  restart the sessions that left a restart-ready m
                SELECTOR: only that session. --dry-run: say what it would do, restart nothing.
 session-state  the manager's own session in claude agents --json: idle, busy, unknown (unreadable or another
                status) or missing
-upkeep         the hourly timer's step (the manager may not run it: it can restart the manager itself):
-               restart the manager once a day after 04:00, only while it is idle, and a Claude
+upkeep         the timer's step, every 15 minutes (the manager may not run it: it can restart the manager itself):
+               put a session waiting on a sign-in screen on the owner's todo list (todo-here, id
+               agentd-stalled-NAME, cleared once no session shows one), restart the manager once a day after 04:00, only while it is idle, and a Claude
                daemon pair that runs no session and is older than the installed Claude; exits 1
                ("stuck: needs sign-in") while its pane sits on Claude's first-run, theme or login screen, and
-               ("stuck: not seen") once the manager has not shown as a session for 3 hourly runs in a row
+               ("stuck: not seen") once the manager has not shown as a session for 3 hours of runs in a row
 Exit codes: 0 done, 2 bad usage, anything else a refusal or failure, explained on stderr.
 EOF
 }
@@ -555,8 +558,15 @@ for h in failed:
 }
 
 list_all() {
-	local own rc=0 flt=${1:-}
+	local own stalls rc=0 flt=${1:-}
 	own=$("$AGENT_START" list) || rc=$?
+	# a session that looks stuck says so at the end of its row
+	stalls=$("$AGENT_START" stalled 2>/dev/null) || stalls=''
+	if [ -n "$stalls" ]; then
+		own=$(printf '%s\n' "$own" | S=$stalls awk 'BEGIN { n = split(ENVIRON["S"], line, "\n")
+			for (i = 1; i <= n; i++) { split(line[i], f, "\t"); why[f[1]] = f[3] " (" f[4] ")" } }
+			NR > 1 && ($1 in why) { $0 = $0 "  stalled: " why[$1] } { print }')
+	fi
 	if [ -n "$flt" ]; then
 		# the header line, then the rows that name the filter anywhere (case-insensitive)
 		printf '%s\n' "$own" | F=$flt awk 'NR == 1 { print; next } index(tolower($0), tolower(ENVIRON["F"])) { print; m = 1 } END { if (!m) print "(no agent-start session matches " ENVIRON["F"] ")" }'
@@ -588,25 +598,48 @@ restart_stale_pairs() {
 	done
 }
 
-# Every run first restarts out-of-date idle daemon pairs (restart_stale_pairs). Then, once a day: due at 04:00 local time,
-# then every hourly run retries until the manager is idle. A busy or waiting manager is left alone. One that is not seen
+# Sessions waiting on a sign-in screen (agent-start stalled) go on the owner's todo list, one item an account, cleared once
+# none of that account's sessions shows one. Other stalls are only said. Never fails the run.
+check_stalls() {
+	local out s pair kind detail login id keep=' '
+	out=$("$AGENT_START" stalled) || return 0
+	while IFS=$'\t' read -r s pair kind detail; do
+		[ -n "$s" ] || continue
+		echo "$s stalled: $kind ($detail)"
+		[ "$kind" = login ] || continue
+		login=$(login_name "$pair") || continue
+		id=agentd-stalled-$login
+		case $keep in *" $id "*) continue ;; esac
+		keep="$keep$id "
+		echo "$s: $(queue_login "$id" "$login" "sign the $login account in again: session $s waits on it")"
+	done <<< "$out"
+	for id in $(todo_ids | grep '^agentd-stalled-'); do
+		case $keep in *" $id "*) ;; *) "$TODO" done "$id" </dev/null >/dev/null 2>&1 ;; esac
+	done
+	return 0
+}
+
+# Every run first restarts out-of-date idle daemon pairs (restart_stale_pairs) and looks for stalled sessions
+# (check_stalls). Then, once a day: due at 04:00 local time, then every run retries until the manager is idle. A busy or waiting manager is left alone. One that is not seen
 # is too, but a pane on Claude's first-run, theme or login screen fails the run at once (sign-in, even when claude agents
 # --json itself fails on a signed-out home), and any other manager not seen for MISSED_LIMIT runs in a row fails it too
-# (a wedged pane, a changed prompt): systemctl --user --failed shows it, where "missing" in the journal did not. The restart
+# (a wedged pane, a changed prompt), over MISSED_SECS at least: systemctl --user --failed shows it, where "missing" in the journal did not. The restart
 # clears its context (fresh-start: agent-getty starts a new conversation under the same name instead of continuing) and
 # picks up a Claude update.
 MISSED_LIMIT=3
+MISSED_SECS=10740 # 3 hours, less a timer's jitter
 upkeep() {
-	local now due last state missed h m s
+	local now due last state missed since h m s
 	# one date, not six; 10# because bash reads a leading zero (08) as octal
 	IFS=' ' read -r now h m s <<< "$(date '+%s %H %M %S')"
 	due=$(( now - (10#$h * 3600 + 10#$m * 60 + 10#$s) + 4 * 3600 ))
 	[ "$due" -le "$now" ] || due=$((due - 86400))
 	mkdir -p "$STATE" || die "cannot create $STATE"
 	restart_stale_pairs
+	check_stalls
 	last=$(cat "$STATE/last-restart" 2>/dev/null) || last=0
 	case $last in '' | *[!0-9]*) last=0 ;; esac
-	state=$(session_state) || state=error # every hour, so last-seen stays current; its own message is on stderr
+	state=$(session_state) || state=error # every run, so last-seen stays current; its own message is on stderr
 	case $state in
 	idle | busy) rm -f "$STATE/missed" ;;
 	*)
@@ -617,16 +650,20 @@ upkeep() {
 		[ "$state" != error ] || exit 1
 		# only a manager listed nowhere counts; one waiting on a question (unknown) is alive, and leaves the count alone
 		if [ "$state" = missing ]; then
-			missed=$(cat "$STATE/missed" 2>/dev/null) || missed=0
+			# the count of runs and the time of the first: "N EPOCH"
+			missed=$(cat "$STATE/missed" 2>/dev/null) || missed=''
+			case $missed in *' '*) since=${missed#* } missed=${missed%% *} ;; *) since='' ;; esac
 			case $missed in '' | *[!0-9]*) missed=0 ;; esac
+			case $since in '' | *[!0-9]*) since=$now ;; esac
 			missed=$((missed + 1))
-			echo "$missed" > "$STATE/missed"
-			[ "$missed" -lt "$MISSED_LIMIT" ] ||
-				die "manager stuck: not seen as a session for $missed hourly runs in a row (agent-getty attach claude-agentd shows its pane)"
+			echo "$missed $since" > "$STATE/missed"
+			if [ "$missed" -ge "$MISSED_LIMIT" ] && [ $((now - since)) -ge "$MISSED_SECS" ]; then
+				die "manager stuck: not seen as a session for $(((now - since + 60) / 3600))h, $missed runs in a row (agent-getty attach claude-agentd shows its pane)"
+			fi
 		fi ;;
 	esac
 	if [ "$last" -ge "$due" ]; then echo "manager restarted already today"; return 0; fi
-	if [ "$state" != idle ]; then echo "manager is $state: not restarted, the next hourly run tries again"; return 0; fi
+	if [ "$state" != idle ]; then echo "manager is $state: not restarted, the next run tries again"; return 0; fi
 	touch "$STATE/fresh-start" || die "cannot write $STATE/fresh-start" # agent-getty: a new conversation, not --continue
 	restart_manager || { rm -f "$STATE/fresh-start"; die "the restart failed"; }
 	echo "$now" > "$STATE/last-restart"

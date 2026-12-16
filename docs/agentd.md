@@ -136,22 +136,29 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
     named in a line under the table. It shows names, states and folders only, never a prompt, an argument or a
     credential, and those sessions are read-only: `status`, `stop` and `reap` do not take them.
   - `session-state` and `upkeep` are for the getty and the timer; the manager may run `session-state` (it also refreshes the "last seen" time, which only helps), never `upkeep`.
-- **Upkeep:** `agentd-upkeep.timer` runs hourly (macOS: `com.<user>.claude-agentd-upkeep`, at minute 0). Each
+- **Upkeep:** `agentd-upkeep.timer` runs every 15 minutes (macOS: `com.<user>.claude-agentd-upkeep`). Each
   run records when `claude agents --json` last listed the manager (`~/.local/state/agentd/last-seen`). From
-  04:00 it restarts the manager once a day, only when it shows `idle`, and otherwise tries again the next hour. When the
+  04:00 it restarts the manager once a day, only when it shows `idle`, and otherwise tries again the next run. When the
   manager is not listed and its pane sits on Claude's first-run, theme or login screen (the home is signed out, or the
   seeded onboarding keys are not applied yet: `make apply CHUNK=agents`), it fails with "manager stuck: needs sign-in"
   instead, so the unit shows in `systemctl --user --failed`; `agent-getty ls` says `running (needs sign-in)` and the
   getty logs it at start. This is also checked when `claude agents --json` itself fails (a signed-out home may). A manager
   that is not listed for any other reason (a wedged pane, a prompt Claude changed) fails the run with "manager stuck: not
-  seen as a session" on the third hourly run in a row (a count in `~/.local/state/agentd/missed`, so a suspended
-  laptop's missed hours do not add up); any run that sees it idle or busy clears the count. The
+  seen as a session" once it has been missing for three runs in a row and three hours (the count and the first run's time
+  are in `~/.local/state/agentd/missed`, so a suspended laptop's one run after a long sleep is not enough); any run that sees
+  it idle or busy clears them. The
   restart clears its context and picks up a Claude update. Each run also restarts a Claude daemon pair (not the manager)
   that `agent-getty stale` names (only pairs listed plain `running`): no session it started runs and the `claude` on
   `PATH`, links resolved, is another file than the one the daemon started with, so an idle pair picks up an update too; a
   pair with a session is left for a later hour. `agent-start-reap.timer` runs `agent-start reap
   --ended-only` at 05:00 (macOS: `com.<user>.claude-agent-reap`): only sessions whose harness ended or whose pane is
   dead, never a finished one that may be waiting for the owner to confirm a push.
+- **Stalled sessions:** `agentd list` ends the row of a session that looks stuck with `stalled: KIND (detail)`
+  (`agent-start stalled`, [agent-start](agent-start.md): a sign-in or usage-limit screen unchanged for 5 minutes, or a
+  Claude session busy with a screen unchanged for 30). Upkeep says each one in its journal, and for a sign-in screen puts
+  `relogin NAME` on the owner's list ([todo-here](todo-here.md), id `agentd-stalled-NAME`, one an account) unless it or the
+  logins check's `login-NAME` is there; the item is cleared once no session of that account shows such a screen. A usage
+  limit and a hung session queue nothing. A `claude/work` session has no login of its own, so it is only said.
 - **Check:** `make verify CHUNK=agents` runs `agentd`: the unit runs, the pane lives and shows the `/rc` badge
   (`connecting` allowed for 3 minutes after a start; once the start-up header has scrolled off the screen the badge cannot be
   read and is not warned about), `claude agents --json` listed it within the last day, and the

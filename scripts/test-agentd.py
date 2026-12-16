@@ -277,10 +277,11 @@ esac
                              capture_output=True, text=True, check=True, timeout=30)
         return {item['id']: item for item in json.loads(out.stdout)['items']}
 
-    def harness(self, screen):
-        """A claude that shows screen and waits, as one at a sign-in or limit screen does."""
+    def harness(self, screen, after=0):
+        """A claude that shows screen and waits, as one at a sign-in or limit screen does; after: seconds into the session."""
         (self.home / 'screen').write_text(screen + '\n')
-        executable(self.bin / 'claude', '#!/bin/bash\n[ "$1" != agents ] || { echo "[]"; exit 0; }\ncat "$HOME/screen"\nexec sleep 300\n')
+        executable(self.bin / 'claude', '#!/bin/bash\n[ "$1" != agents ] || { echo "[]"; exit 0; }\n'
+                                        f'sleep {after}\ncat "$HOME/screen"\nexec sleep 300\n')
 
     def mutated(self, name, old, new):
         """Replace the deployed script with a copy whose guard is removed."""
@@ -343,6 +344,40 @@ esac
         result = self.refused_start()
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertIn('could not be put on the todo list: tell Daniel to run relogin claude', result.stderr)
+
+    # --- sessions that look stuck ---
+
+    def test_a_session_on_a_sign_in_screen_is_listed_as_stalled_and_queued_by_upkeep(self):
+        self.harness('Please run /login - SCREENTEXT', after=6)
+        result = self.refused_start()  # the screen comes after the start's own check, so this one starts
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        session = 'claude-personal-proj-t1'
+        for name in ('systemctl', 'launchctl'):
+            executable(self.bin / name, '#!/bin/sh\nexit 1\n')
+        stall = {'AGENT_START_STALL_SCREEN': '1'}
+        self.assertTrue(wait_for(lambda: 'stalled:' in self.manager('list', env=stall).stdout, timeout=30))
+        out = self.manager('list', env=stall).stdout
+        self.assertRegex(out, rf'(?m)^{session} .*  stalled: login \(Please run /login\)$')
+        self.assertNotIn('SCREENTEXT', out)
+        self.assertNotIn('stalled:', self.manager('list').stdout)  # unchanged for less than 5 minutes
+        result = self.manager('upkeep', env=stall)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'{session} stalled: login (Please run /login)', result.stdout)
+        self.assertNotIn('SCREENTEXT', result.stdout + result.stderr)
+        item = self.todo()['agentd-stalled-claude']
+        self.assertEqual((item['command'], item['by']), ('relogin claude', 'agentd'))
+        self.assertIn(session, item['what'])
+        self.assertIn("already on Daniel's todo list", self.manager('upkeep', env=stall).stdout)
+        # a look that fails clears nothing
+        real = (self.home / '.local/bin/agent-start').read_text()
+        executable(self.home / '.local/bin/agent-start', '#!/bin/sh\nexit 1\n')
+        self.assertEqual(self.manager('upkeep', env=stall).returncode, 0)
+        self.assertEqual(list(self.todo()), ['agentd-stalled-claude'])
+        executable(self.home / '.local/bin/agent-start', real)
+        # the session is gone: so is the item
+        self.assertEqual(self.manager('stop', session).returncode, 0)
+        self.assertEqual(self.manager('upkeep', env=stall).returncode, 0)
+        self.assertEqual(self.todo(), {})
 
     # --- getty: the manager pane ---
 
@@ -1520,19 +1555,27 @@ esac
         self.mutated('agentd', 'if [ "$state" != idle ]; then', 'if false; then')
         self.assertIn('manager restarted', self.manager('upkeep').stdout)
 
-    def test_a_manager_not_seen_for_three_hourly_runs_fails_the_unit(self):
+    def test_a_manager_not_seen_for_three_hours_of_runs_fails_the_unit(self):
         # a wedged pane (not a sign-in screen) listed nowhere: the journal's "missing" line alone hid it for a day
         other = {'cwd': str(self.work), 'status': 'idle', 'kind': 'interactive'}
         self.agents_json(other)
         missed = self.home / '.local/state/agentd/missed'
-        for run in (1, 2):
+        for run in (1, 2, 3):  # three runs within minutes are not three hours
             result = self.manager('upkeep')
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(missed.read_text().strip(), str(run))
+            self.assertEqual(missed.read_text().split()[0], str(run))
+        first = int(missed.read_text().split()[1])
+        self.assertLess(abs(time.time() - first), 300)
+        missed.write_text(f'3 {first - 10800}\n')
         result = self.manager('upkeep')
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn('manager stuck: not seen as a session for 3 hourly runs in a row', result.stderr)
+        self.assertIn('manager stuck: not seen as a session for 3h, 4 runs in a row', result.stderr)
         self.assertEqual(self.restarts(), [])
+        # a long gap with few runs (a suspended laptop), and a count the hourly version left, are not yet stuck
+        for left in (f'1 {first - 86400}', '2'):
+            missed.write_text(left + '\n')
+            result = self.manager('upkeep')
+            self.assertEqual(result.returncode, 0, (left, result.stderr))
         # seen again: the count starts over
         self.agents_json(other, {'cwd': str(self.mgr_dir), 'status': 'busy', 'kind': 'interactive'})
         self.assertEqual(self.manager('upkeep').returncode, 0)
@@ -1609,10 +1652,10 @@ esac
 
     # --- units and plists ---
 
-    def test_linux_units_run_the_upkeep_hourly_and_reap_daily(self):
+    def test_linux_units_run_the_upkeep_every_15_minutes_and_reap_daily(self):
         upkeep = (self.out / 'agentd-upkeep.service').read_text()
         self.assertIn('ExecStart=/bin/bash %h/.local/bin/agentd upkeep\n', upkeep)
-        self.assertIn('OnCalendar=*-*-* *:00:00\n', (self.out / 'agentd-upkeep.timer').read_text())
+        self.assertIn('OnCalendar=*-*-* *:00/15:00\n', (self.out / 'agentd-upkeep.timer').read_text())
         reap = (self.out / 'agent-start-reap.service').read_text()
         self.assertIn('ExecStart=/bin/bash %h/.local/bin/agent-start reap --ended-only\n', reap)
         self.assertIn('OnCalendar=*-*-* 05:00:00\n', (self.out / 'agent-start-reap.timer').read_text())
@@ -1631,7 +1674,7 @@ esac
         upkeep = plistlib.loads((self.out / 'agentd-upkeep.plist').read_bytes())
         self.assertEqual(upkeep['Label'], 'com.someone.claude-agentd-upkeep')
         self.assertEqual(upkeep['ProgramArguments'][1:], [f'{Path.home()}/.local/bin/agentd', 'upkeep'])
-        self.assertEqual(upkeep['StartCalendarInterval'], {'Minute': 0})
+        self.assertEqual(upkeep['StartCalendarInterval'], [{'Minute': m} for m in (0, 15, 30, 45)])
         reap = plistlib.loads((self.out / 'agent-start-reap.plist').read_bytes())
         self.assertEqual(reap['Label'], 'com.someone.claude-agent-reap')
         self.assertEqual(reap['ProgramArguments'][1:], [f'{Path.home()}/.local/bin/agent-start', 'reap',
