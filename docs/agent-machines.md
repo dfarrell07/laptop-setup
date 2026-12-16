@@ -38,7 +38,7 @@ or configuration value.
 
 ## Fleet state (built)
 
-Each machine's note also says how its [agent fleet](agent-fleet.md) stood when it published, shown as one line:
+Each machine's note also says how its agent fleet stood when it published, shown as one line:
 
 - whether the applied [agent-swarm](agent-swarm.md) snapshot verifies;
 - whether the [delegate-cron](delegate-cron.md) catalog verifies, whether it ticked in the last 10 minutes, and the newest
