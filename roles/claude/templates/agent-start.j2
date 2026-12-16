@@ -108,7 +108,7 @@ usage: agent-start run --pair HARNESS/ACCOUNT --group work|personal|auto --dir D
        agent-start check (the same arguments as run)
        agent-start resume S --session-id UUID [--pid P]
        agent-start restart S --handoff FILE [--pid P [--transcript T --size N]]
-       agent-start list | status S | attach S | stop [--if-detached] S
+       agent-start list | status S | attach S | stop [--if-detached] [--if-dead] [--if-swarm PAIR DIR] S
        agent-start reap [--older-than 12h | --ended-only] [--dry-run]
 
 run      start the harness in detached tmux in D with the prompt file's text as its first message, and print
@@ -178,7 +178,8 @@ resume   continue conversation UUID of a claude session this script started (a s
          --pid P: the harness must be exactly process P (a running S whose harness is another process, or a dead S while P still
          runs, is refused). Exit 1 on refusal
 stop     end it and remove its worktree when nothing would be lost (kept, and said, otherwise: also as a line
-         "kept-worktree: PATH"). --if-detached: refused while a terminal is attached to it
+         "kept-worktree: PATH"). --if-detached: refused while a terminal is attached to it. --if-swarm PAIR DIR: refused
+         unless the swarm started S, on PAIR with --dir DIR. --if-dead: refused while S runs
 reap     stop sessions that ended, wrote a result and then idled 10 minutes, or idled longer than --older-than
          (s, m, h or d); --ended-only: only those that ended or whose pane is dead; --dry-run: print which it would
          stop and why ("would reap S (...)"), stop nothing. Worktrees whose session is gone are removed or kept too.
@@ -1780,6 +1781,23 @@ EOF4
 	rm -rf -- "$sdir"
 }
 
+# stop --if-detached: the tmux server looks for a client and ends the session in one command, which no attach can come
+# between, and says so; short of that or of the session being gone already, it is left alone (after the last session a new
+# question to the server can fail). The screen is taken first, and kept only once the session is gone.
+kill_detached() {
+	local s=$1 screen out
+	screen=$(t capture-pane -p -t "=$s:" 2>/dev/null | tail -n 50 | cut -c 1-300)
+	out=$(t if-shell -F -t "=$s:" '#{==:#{session_attached},0}' "kill-session -t '=$s' ; display-message -p killed" 2>&1)
+	if [ "$out" != killed ]; then
+		load_live
+		if alive "$s"; then
+			unlock
+			die "refused: someone is attached to $s, or tmux did not end it (agent-start stop $s ends it anyway)"
+		fi
+	fi
+	[ -z "$screen" ] || [ -e "$STATE/$s/screen.log" ] || printf '%s\n' "$screen" > "$STATE/$s/screen.log"
+}
+
 # The first STUCK_SCREENS phrase of harness $1 that screen file $2 shows (and prompt file $3 does not hold)
 stuck_screen() {
 	local line p
@@ -1981,19 +1999,35 @@ attach)
 	env -i "${TENV[@]+"${TENV[@]}"}" "TERM=${TERM:-xterm-256color}" ${TERMINFO:+"TERMINFO=$TERMINFO"} \
 		${TERMINFO_DIRS:+"TERMINFO_DIRS=$TERMINFO_DIRS"} tmux -S "$SOCK" -f /dev/null attach -t "=$2" ;;
 stop)
-	detached=''
-	if [ "${2:-}" = --if-detached ]; then detached=1; shift 2; set -- stop "$@"; fi
-	[ $# = 2 ] || die "usage: agent-start stop [--if-detached] S" 2
+	detached='' dead='' of_pair='' of_dir=''
+	shift
+	while :; do
+		case ${1:-} in
+		--if-detached) detached=1; shift ;;
+		--if-dead) dead=1; shift ;;
+		--if-swarm) [ $# -ge 3 ] && [ -n "$2" ] && [ -n "$3" ] || break; of_pair=$2 of_dir=$3; shift 3 ;;
+		*) break ;;
+		esac
+	done
+	set -- stop "$@"
+	[ $# = 2 ] || die "usage: agent-start stop [--if-detached] [--if-dead] [--if-swarm PAIR DIR] S" 2
 	refuse_nested ''
 	known "$2"
 	short_lock_wait
 	lock # as run does: sessions can share a temporary trust
 	load_live
-	# asked under the lock, so a resume cannot swap the pane between this and the stop
-	if [ -n "$detached" ] && [ -n "$(t list-clients -t "=$2" 2>/dev/null)" ]; then
+	# asked under the lock, so no run or resume comes between this and the stop: the caller means the swarm's session it
+	# saw, not another that has taken its name since
+	if [ -n "$of_pair" ] && ! { swarm_owned "$2" && [ "$(meta_get "$STATE/$2" pair)" = "$of_pair" ] &&
+		[ "$(meta_get "$STATE/$2" dir)" = "$of_dir" ]; }; then
 		unlock
-		die "refused: someone is attached to $2 (agent-start stop $2 ends it anyway)"
+		die "refused: $2 is not the swarm's session of $of_pair in $of_dir (agent-start status $2)"
 	fi
+	if [ -n "$dead" ] && alive "$2"; then
+		unlock
+		die "refused: $2 runs again"
+	fi
+	[ -z "$detached" ] || kill_detached "$2"
 	cleanup "$2"
 	log "stop $2" ;;
 reap) shift; refuse_nested ''; short_lock_wait

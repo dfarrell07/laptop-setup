@@ -1835,6 +1835,26 @@ def agent_start_sessions(settings):
     return sessions
 
 
+def session_identity(settings, session):
+    """(pair, --dir) a session was started with, from `agent-start status`, or None when it does not say. The session name
+    holds only the folder's basename and the agent's name, so it alone does not tell one agent's session from another's."""
+    try:
+        run = subprocess.run([settings['agent_start'], 'status', session], stdin=subprocess.DEVNULL, capture_output=True,
+                             encoding='utf-8', errors='replace', timeout=60)  # the screen's lines are cut by bytes
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if run.returncode != 0:
+        return None
+    facts = {}
+    for line in run.stdout.split('\n'):
+        if line.startswith('result: '):  # the meta lines come before it; the session's screen, any text, after
+            break
+        key, sep, value = line.partition('=')
+        if sep:
+            facts.setdefault(key, value)
+    return facts.get('pair'), facts.get('dir')
+
+
 def read_ensure_book(settings):
     """{'starts': {agent: [epoch, ...]}, 'dead': {agent: epoch}}: what ensure did, to cap restarts and time a grace."""
     path = os.path.join(settings['state_dir'], ENSURE_STARTS)
@@ -1882,10 +1902,10 @@ def start_standing(settings, agent, prompt_path):
     return named[0], '', 0
 
 
-def stop_dead(settings, session):
+def stop_dead(settings, agent, session):
     try:
-        run = subprocess.run([settings['agent_start'], 'stop', session], stdin=subprocess.DEVNULL, capture_output=True,
-                             text=True, timeout=120)
+        run = subprocess.run([settings['agent_start'], 'stop', '--if-dead', '--if-swarm', agent['pair'], agent['dir'], session],
+                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
     except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
         return 'agent-start stop could not run: %s' % exc
     if run.returncode != 0:
@@ -2019,9 +2039,13 @@ def cmd_ensure(args, settings):
         for agent in standing:
             session = session_prefix(agent['pair'], agent['dir']) + agent['name']
             found = sessions.get(session)
-            row = {'name': agent['name'], 'session': session, 'state': 'missing', 'why': ''}
+            row = {'name': agent['name'], 'session': session, 'state': 'missing', 'why': '', 'pair': agent['pair'],
+                   'dir': agent['dir']}
             if found and not found[1]:
                 row.update(state='blocked', why='a session of that name that the swarm did not start is there: left alone')
+            elif found and session_identity(settings, session) != (agent['pair'], agent['dir']):
+                row.update(state='blocked', why='a swarm session of that name for another folder or pair is there, or '
+                           'agent-start status does not say: left alone (agent-start status %s)' % session)
             elif found and found[0] == 'running':
                 row['state'] = 'running'
                 book['dead'].pop(agent['name'], None)
@@ -2099,7 +2123,7 @@ def cmd_ensure(args, settings):
                                 out['result'] = 'failed'
                         cancel(recent, row, now)
                         continue
-                    why = stop_dead(settings, row['session'])
+                    why = stop_dead(settings, agent, row['session'])
                     if why:
                         row['why'] = why
                         out['result'] = 'failed'

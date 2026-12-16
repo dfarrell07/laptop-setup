@@ -31,8 +31,13 @@ exit "${SWARM_RC:-0}"
 '''
 
 
-def plan(state, session=SESSION):
-    return json.dumps({'agents': [{'name': 'chief', 'session': session, 'state': state, 'why': ''}]})
+DIR = '/src/my other'
+STOP = f'start stop --if-detached --if-swarm claude/personal {DIR} {SESSION}'
+
+
+def plan(state, session=SESSION, dir=DIR, rows=1):
+    row = {'name': 'chief', 'session': session, 'state': state, 'why': '', 'pair': 'claude/personal', 'dir': dir}
+    return json.dumps({'agents': [row] * rows})
 
 
 class StartStopByName(unittest.TestCase):
@@ -112,17 +117,18 @@ class StartStopByName(unittest.TestCase):
         result = self.agentd('stop', 'chief', SWARM_JSON=plan('running'))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls(), ['start status chief', 'swarm ensure chief --plan --json',
-                                        f'start stop --if-detached {SESSION}'])
+                                        STOP])
         self.assertIn('may start it again', result.stdout)
         # attached: agent-start refuses, and nothing is said about a later start
         result = self.agentd('stop', 'chief', SWARM_JSON=plan('running'), STOP_RC='1')
         self.assertEqual((result.returncode, result.stdout), (1, ''))
         # a dead one is stopped too
         self.assertEqual(self.agentd('stop', 'chief', SWARM_JSON=plan('dead')).returncode, 0)
+        self.assertEqual(self.calls()[-1], STOP)
         # mutant: the attached guard not asked for
         self.agentd('stop', 'chief', SWARM_JSON=plan('running'),
-                    mutate=('stop --if-detached "$session"', 'stop "$session"'))
-        self.assertEqual(self.calls()[-1], f'start stop {SESSION}')
+                    mutate=('stop --if-detached --if-swarm', 'stop --if-swarm'))
+        self.assertEqual(self.calls()[-1], STOP.replace(' --if-detached', ''))
 
     def test_stop_name_leaves_a_session_the_swarm_did_not_start_and_a_missing_one(self):
         for state, why in (('blocked', 'the swarm did not start'), ('missing', 'is not running')):
@@ -131,8 +137,8 @@ class StartStopByName(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn(why, result.stderr)
                 self.assertEqual([c for c in self.calls() if c.startswith('start stop')], [])
-        self.agentd('stop', 'chief', SWARM_JSON=plan('blocked'), mutate=('	blocked) die', '	unused) die'))
-        self.assertIn(f'start stop --if-detached {SESSION}', self.calls())
+        self.agentd('stop', 'chief', SWARM_JSON=plan('blocked'), mutate=('	blocked) die', '	blocked) : ;; unused) die'))
+        self.assertIn(STOP, self.calls())
 
     def test_only_the_named_agent_is_ever_stopped(self):
         # `ensure --plan --plan` would plan every agent, and the first one would be stopped unnamed
@@ -147,7 +153,17 @@ class StartStopByName(unittest.TestCase):
         self.agentd('stop', '--plan', mutate=('case $1 in -*)', 'case $1 in -none-*)'), SWARM_JSON=plan('running'))
         self.assertIn('swarm ensure --plan --plan --json', self.calls())
         self.agentd('stop', 'nobody', mutate=('if agent["name"] != sys.argv[1]:', 'if False:'), SWARM_JSON=plan('running'))
-        self.assertEqual(self.calls()[-1], f'start stop --if-detached {SESSION}')
+        self.assertEqual(self.calls()[-1], STOP)
+
+    def test_a_plan_that_is_not_one_clean_answer_stops_nothing(self):
+        cases = [(plan('running'), '1'), (plan('dead'), '1'), (plan('gave-up'), '0'), (plan('running', rows=2), '0'),
+                 (plan('running', session='claude-personal-oth\0er'), '0'), (plan('running', session='-x'), '0'),
+                 (plan('running', dir='/src/a\nb'), '0')]
+        for answer, code in cases:
+            with self.subTest(answer=answer, code=code):
+                result = self.agentd('stop', 'chief', SWARM_JSON=answer, SWARM_RC=code, STOP_RC='1')
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertEqual([c for c in self.calls() if '--if-' in c], [])
 
     def test_an_unknown_name_gets_agent_starts_refusal(self):
         for answer in ('{"agents": []}', '', 'not json'):

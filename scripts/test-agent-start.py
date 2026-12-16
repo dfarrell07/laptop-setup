@@ -3958,6 +3958,57 @@ class AgentStartResume(AgentStartBase):
         result = self.start('stop', '--if-detached', S)
         self.assertEqual(result.returncode, 1, result.stdout)  # unknown now: the same refusal as a plain stop
 
+    def shim_tmux(self, code):
+        '''Run code in the tmux stand-in before it runs the real tmux.'''
+        tmux = (self.bin / 'tmux').read_text()
+        (self.bin / 'tmux').write_text(tmux.replace('\n', '\n' + code, 1))
+
+    def test_stop_if_detached_leaves_a_session_attached_while_it_was_stopping(self):
+        self.started()
+        # a terminal attaches right after the stop first looks at the session (a control client counts and needs no pty)
+        client = f'{TMUX} -S {shlex.quote(str(self.sock()))}'
+        self.shim_tmux(
+            'case "$*" in *list-clients* | *capture-pane*) if [ -e "$HOME/attach-late" ]; then command rm "$HOME/attach-late"\n'
+            f'  {TMUX} "$@"; rc=$?\n'
+            f'  (exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; sleep 20 | {client} -C attach -t ={S}) >/dev/null 2>&1 &\n'
+            f'  n=0; while [ -z "$({client} list-clients)" ] && [ $n -lt 100 ]; do sleep 0.05; n=$((n + 1)); done\n'
+            '  exit $rc; fi ;;\nesac\n')
+        (self.home / 'attach-late').touch()
+        result = self.start('stop', '--if-detached', S)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('someone is attached', result.stderr)
+        self.assertTrue(self.tmux('list-clients', '-t', f'={S}').stdout.strip())
+        self.assertFalse((self.state() / S / 'screen.log').exists())  # a later stop takes the screen it has then
+
+    def test_stop_if_detached_refuses_when_tmux_cannot_say(self):
+        self.started()
+        self.shim_tmux('case "$*" in *list-clients* | *if-shell*) exit 1 ;; esac\n')
+        result = self.start('stop', '--if-detached', S)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(self.tmux('has-session', '-t', f'={S}').returncode, 0)
+
+    def test_stop_if_swarm_stops_only_the_swarms_session_of_that_pair_and_folder(self):
+        folder = str(self.dir.resolve())
+
+        def left(pair, where):
+            result = self.start('stop', '--if-swarm', pair, where, S)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn("not the swarm's session", result.stderr)
+            self.assertEqual(self.tmux('has-session', '-t', f'={S}').returncode, 0)
+        self.started()  # someone's own session, under the name a standing agent would have
+        left('claude/personal', folder)
+        self.assertEqual(self.start('stop', S).returncode, 0)
+        self.started(extra=['--via', 'swarm'])
+        left('claude/work', folder)
+        left('claude/personal', folder + '-old')
+        result = self.start('stop', '--if-dead', '--if-swarm', 'claude/personal', folder, S)  # its harness runs
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('runs again', result.stderr)
+        self.assertEqual(self.tmux('has-session', '-t', f'={S}').returncode, 0)
+        result = self.start('stop', '--if-detached', '--if-swarm', 'claude/personal', folder, S)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(self.tmux('has-session', '-t', f'={S}').returncode, 0)
+
     def test_resume_reports_a_harness_that_exits_at_once(self):
         self.started()
         self.calls()
