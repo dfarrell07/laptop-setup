@@ -150,6 +150,10 @@ accounts can run lives in `/Users/Shared/todo-here-bin` on macOS and `/usr/local
 clears it once the owner has done it. The list is per machine, in a sticky shared spool, and shown by `make owner-todo`.
 Commands, safety model and limits: [todo-here.md](todo-here.md). Tested in `scripts/test-todo-here.py`.
 
+What waits for the owner's decision or review (as opposed to a step only he can do) goes on the review list with `agent-review add`:
+items are events in the shared notes store, ranked on read. Commands, item fields and limits: [agent-review.md](agent-review.md).
+Tested in `scripts/test-agent-review.py`.
+
 ## Waiting
 
 An agent that ends its turn on a background job is woken only when the harness reports a job it tracks as ended.
