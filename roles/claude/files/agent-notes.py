@@ -16,8 +16,8 @@ into ~/.local/state/agent-notes/spool/ and a later `sync` moves spool files into
 Files (all under HOME, nothing else is read):
   ~/.config/agent-notes/machine           this machine's opaque id (`m1`)
   ~/.config/agent-notes/identity.age      the age identity (secret key file) that decrypts notes
-  ~/.config/agent-notes/signer_ed25519    the ssh key (no passphrase) that signs this machine's notes
-  ~/.config/agent-notes/allowed_signers   `ID namespaces="agent-notes" ssh-ed25519 KEY` per machine
+  ~/.config/agent-notes/signer_ed25519    the store's ssh signing key (no passphrase), the same on every machine
+  ~/.config/agent-notes/allowed_signers   one line: `store namespaces="agent-notes" ssh-ed25519 KEY`, its public half
   ~/.local/share/agent-notes/repo/        the checkout; store.yml at its root (version, repo_id, age_recipient, areas, max_entry_bytes)
   ~/.local/state/agent-notes/             the spool/, the counter and its lock
 
@@ -42,6 +42,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 NAMESPACE = 'agent-notes'
+PRINCIPAL = 'store'
+SIGNER_LINE = re.compile(PRINCIPAL + r' namespaces="agent-notes" ssh-ed25519 [A-Za-z0-9+/=]+(?: \S.*)?')
 MAGIC = b'agent-notes 1\n'
 VERSION = 1
 CLI_CAP = 64 * 1024              # one payload on stdin
@@ -191,23 +193,12 @@ def load_store(p):
     return store
 
 
-def signers(p):
-    """allowed_signers as {machine id: key}: one literal id per line, the agent-notes namespace only, one key per machine."""
-    found, keys = {}, set()
-    for raw in read_small(p['config'] / 'allowed_signers').splitlines():
-        line = raw.strip()
-        if not line or line.startswith('#'):
-            continue
-        m = re.fullmatch(r'([a-z0-9]{1,16}) namespaces="agent-notes" (ssh-ed25519|sk-ssh-ed25519@openssh\.com) '
-                         r'([A-Za-z0-9+/=]+)(?: \S.*)?', line)
-        if not m:
-            raise Broken('allowed_signers: each line must be `ID namespaces="agent-notes" ssh-ed25519 KEY` (no patterns, '
-                         'options or certificate authorities)')
-        if m.group(1) in found or m.group(3) in keys:
-            raise Broken('allowed_signers: an id or a key is listed twice')
-        found[m.group(1)] = m.group(3)
-        keys.add(m.group(3))
-    return found
+def check_signers(p):
+    """allowed_signers holds the store's one signing key, the same on every machine: a note's author is a label (which machine
+    wrote it), and the signature says that someone holding the store's key did."""
+    lines = [x for x in (raw.strip() for raw in read_small(p['config'] / 'allowed_signers').splitlines()) if x and x[0] != '#']
+    if len(lines) != 1 or not SIGNER_LINE.fullmatch(lines[0]):
+        raise Broken(f'allowed_signers: must be exactly one line, `{PRINCIPAL} namespaces="agent-notes" ssh-ed25519 KEY`')
 
 
 def machine_id(p):
@@ -248,7 +239,7 @@ def sign(p, data):
     return base64.b64encode(done.stdout).decode()
 
 
-def verify(p, author, sig_b64, data):
+def verify(p, sig_b64, data):
     try:
         sig = base64.b64decode(sig_b64, validate=True)
     except ValueError:
@@ -256,7 +247,7 @@ def verify(p, author, sig_b64, data):
     with tempfile.TemporaryDirectory(prefix='agent-notes-') as tmp:
         sigfile = Path(tmp) / 'sig'
         sigfile.write_bytes(sig)
-        done = run(['ssh-keygen', '-Y', 'verify', '-f', str(p['config'] / 'allowed_signers'), '-I', author,
+        done = run(['ssh-keygen', '-Y', 'verify', '-f', str(p['config'] / 'allowed_signers'), '-I', PRINCIPAL,
                     '-n', NAMESPACE, '-s', str(sigfile)], data)
     return done.returncode == 0
 
@@ -309,7 +300,7 @@ def last_counter(p, mid, area, store):
         m = NAME.fullmatch(f.name)
         if m.group(1) == mid:
             best = max(best, int(m.group(2)))
-    known = signers(p)
+    check_signers(p)
     # newest first: once one note verifies, every older name fails the `<= best` test and costs no ssh-keygen run
     for f in sorted(entry_files(p['repo'], area), key=lambda f: int(NAME.fullmatch(f.name).group(2)), reverse=True):
         m = NAME.fullmatch(f.name)
@@ -324,8 +315,8 @@ def last_counter(p, mid, area, store):
             continue
         header, header_bytes, sig, ciphertext = parsed
         relpath = f.relative_to(p['repo']).as_posix()
-        if (header['author'] == mid and header['area'] == area and header['counter'] == int(m.group(2)) and mid in known
-                and verify(p, mid, sig, signed_bytes(store['repo_id'], relpath, header_bytes, ciphertext))):
+        if (header['author'] == mid and header['area'] == area and header['counter'] == int(m.group(2))
+                and verify(p, sig, signed_bytes(store['repo_id'], relpath, header_bytes, ciphertext))):
             best = int(m.group(2))
     return best
 
@@ -503,7 +494,7 @@ def read_notes(area, item_id=None, since=None, latest=False, include_bad=False, 
     store, _mid = need_setup(p, signing=False)
     if area not in store['areas']:
         raise Refused('unknown area')
-    known = signers(p)
+    check_signers(p)
     cap = store['max_entry_bytes']
     seen, records, bad, unreadable = set(), [], 0, 0
     allowed_events = EVENTS.get(area, DEFAULT_EVENTS)
@@ -526,8 +517,8 @@ def read_notes(area, item_id=None, since=None, latest=False, include_bad=False, 
             name = NAME.fullmatch(f.name)
             placed = (header['area'] == area and name.group(1) == header['author'] and int(name.group(2)) == header['counter']
                       and name.group(3) == event_id[:12] and relpath.split('/')[1] == month(header['ts']))
-            good = (placed and header['author'] in known
-                    and verify(p, header['author'], sig, signed_bytes(store['repo_id'], relpath, header_bytes, ciphertext)))
+            good = (placed
+                    and verify(p, sig, signed_bytes(store['repo_id'], relpath, header_bytes, ciphertext)))
             base = {'event_id': event_id, 'author': header['author'], 'counter': header['counter'], 'ts': header['ts'], 'area': area}
             if not good:
                 bad += 1
@@ -602,13 +593,12 @@ def check():
                 return 2, [f'broken: {name} is missing in {p["config"]}']
         if (p['config'] / 'signer_ed25519').stat().st_mode & 0o077:
             return 2, ['broken: signer_ed25519 must not be readable by others (chmod 600)']
-        if mid not in signers(p):
-            return 2, [f'broken: allowed_signers has no entry for this machine ({mid})']
+        check_signers(p)
         probe = b'agent-notes check probe'
         sig = sign(p, signed_bytes(store['repo_id'], 'check/probe', b'{}', probe))
-        if not verify(p, mid, sig, signed_bytes(store['repo_id'], 'check/probe', b'{}', probe)):
-            return 2, [f'broken: allowed_signers does not hold a key for {mid} that verifies this machine\'s signatures']
-        if verify(p, mid, sig, signed_bytes(store['repo_id'], 'check/other', b'{}', probe)):
+        if not verify(p, sig, signed_bytes(store['repo_id'], 'check/probe', b'{}', probe)):
+            return 2, ['broken: allowed_signers does not hold the public half of signer_ed25519']
+        if verify(p, sig, signed_bytes(store['repo_id'], 'check/other', b'{}', probe)):
             return 2, ['broken: a signature still verified for another path']
         if decrypt(p, encrypt(store['age_recipient'], probe)) != probe:
             return 2, ['broken: identity.age does not decrypt what store.yml age_recipient encrypts']

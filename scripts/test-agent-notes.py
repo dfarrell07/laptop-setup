@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """agent-notes: signed, encrypted notes in a spool and a git checkout (roles/claude/files/agent-notes.py).
 
-Real age and ssh-keygen, two machines with their own signing keys sharing one age identity, and a local bare repository
+Real age and ssh-keygen, two machines sharing the store's age identity and signing key, and a local bare repository
 standing in for the shared store.
 """
 import hashlib
@@ -24,9 +24,9 @@ def sh(cmd, **kw):
 
 
 class Machine:
-    """One machine's HOME with its own signing key, the shared identity and a clone of the bare store."""
+    """One machine's HOME with the shared signing key and identity and a clone of the bare store."""
 
-    def __init__(self, base, name, identity, recipient, bare):
+    def __init__(self, base, name, identity, signer, recipient, bare):
         self.name = name
         self.home = base / f'home-{name}'
         self.config = self.home / '.config/agent-notes'
@@ -39,8 +39,8 @@ class Machine:
         (self.config / 'pins.yml').write_text(f'repo_id: test-store\nage_recipient: {recipient}\n')
         shutil.copy(identity, self.config / 'identity.age')
         os.chmod(self.config / 'identity.age', 0o600)
-        sh(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', name, '-f', str(self.config / 'signer_ed25519')])
-        self.pub = (self.config / 'signer_ed25519.pub').read_text().split()
+        shutil.copy(signer, self.config / 'signer_ed25519')
+        os.chmod(self.config / 'signer_ed25519', 0o600)
         self.repo = self.home / '.local/share/agent-notes/repo'
         self.repo.parent.mkdir(parents=True)
         sh(['git', 'clone', '-q', str(bare), str(self.repo)], env=self.env)
@@ -100,17 +100,28 @@ class NotesCase(unittest.TestCase):
         sh(['git', '-C', str(seed), 'add', 'store.yml'], env=env)
         sh(['git', '-C', str(seed), 'commit', '-q', '-m', 'store'], env=env)
         sh(['git', '-C', str(seed), 'push', '-q', 'origin', 'main'], env=env)
-        self.m1 = Machine(self.base, 'm1', self.identity, recipient, self.bare)
-        self.m2 = Machine(self.base, 'm2', self.identity, recipient, self.bare)
-        self.trust(self.m1, self.m2)
+        signer = self.keygen('signer')
+        self.signer_pub = Path(f'{signer}.pub').read_text().split()[1]
+        self.m1 = Machine(self.base, 'm1', self.identity, signer, recipient, self.bare)
+        self.m2 = Machine(self.base, 'm2', self.identity, signer, recipient, self.bare)
+        self.trust(self.signer_pub)
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def trust(self, *machines):
-        lines = ''.join(f'{m.name} namespaces="agent-notes" {m.pub[0]} {m.pub[1]}\n' for m in machines)
+    def keygen(self, name):
+        key = self.base / name
+        sh(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', name, '-f', str(key)])
+        return key
+
+    def trust(self, pub):
         for m in (self.m1, self.m2):
-            (m.config / 'allowed_signers').write_text(lines)
+            (m.config / 'allowed_signers').write_text(f'store namespaces="agent-notes" ssh-ed25519 {pub}\n')
+
+    def rekey(self, m):
+        """Give m a signing key the store does not list (an outsider who can write to the repository)."""
+        shutil.copy(self.keygen(f'outsider-{m.name}'), m.config / 'signer_ed25519')
+        os.chmod(m.config / 'signer_ed25519', 0o600)
 
     def notes(self, m):
         return sorted(m.spool.rglob('*.note'))
@@ -393,27 +404,13 @@ class Tampering(NotesCase):
     def test_a_note_from_an_unknown_signer_is_refused(self):
         self.publish_one()
         self.m1.publish_spool()
-        self.trust(self.m1)                        # m2 is no longer trusted
+        self.rekey(self.m2)                        # m2 no longer signs with the store's key
         self.m2.append('review', 'item-2', 'item', {'title': 'from the untrusted'})
         self.m2.publish_spool()
         self.m1.git('pull', '-q', '--no-rebase', '--no-edit', 'origin', 'main')
         done, rows = self.m1.read('review')
         self.assertEqual([r['id'] for r in rows], ['item-1'])
         self.assertIn('1 note(s) in review failed verification', done.stderr)
-
-    def test_a_note_signed_by_one_machine_under_anothers_name_is_refused(self):
-        self.m2.append('review', 'item-2', 'item', {'title': 'forged'})
-        (theirs,) = self.notes(self.m2)
-        lines = theirs.read_bytes().split(b'\n', 3)
-        header = json.loads(lines[1])
-        header['author'] = 'm1'
-        forged_header = json.dumps(header, sort_keys=True, separators=(',', ':')).encode()
-        name = theirs.name.replace('m2-', 'm1-')
-        self.planted(theirs.parent.relative_to(self.m2.spool).as_posix() + '/' + name,
-                     b'\n'.join([lines[0], forged_header, lines[2], lines[3]]), self.m1)
-        done, rows = self.m1.read('review')
-        self.assertEqual(rows, [])
-        self.assertIn('failed verification', done.stderr)
 
     def test_include_bad_shows_a_marker_and_no_payload(self):
         note = self.publish_one()
@@ -423,8 +420,9 @@ class Tampering(NotesCase):
         self.assertEqual([(r['sig'], 'payload' in r) for r in rows], [('bad', False)])
         self.assertIn('1 listed', done.stderr)
 
-    def test_a_properly_framed_note_signed_by_another_machines_key_is_refused_by_the_signature_alone(self):
-        (self.m2.config / 'machine').write_text('m1\n')           # m2's key now signs as author m1: framing is perfect
+    def test_a_properly_framed_note_signed_by_another_key_is_refused_by_the_signature_alone(self):
+        (self.m2.config / 'machine').write_text('m1\n')           # perfect framing, as author m1
+        self.rekey(self.m2)
         self.m2.append('review', 'item-2', 'item', {'title': 'forged'})
         (forged,) = self.notes(self.m2)
         self.assertTrue(forged.name.startswith('m1-'))
@@ -432,6 +430,15 @@ class Tampering(NotesCase):
         done, rows = self.m1.read('review')
         self.assertEqual(rows, [])
         self.assertIn('1 note(s) in review failed verification', done.stderr)
+
+    def test_a_machine_that_joins_later_is_readable_with_no_change_on_the_others(self):
+        late = Machine(self.base, 'm3', self.identity, self.base / 'signer', self.recipient, self.bare)
+        (late.config / 'allowed_signers').write_text((self.m1.config / 'allowed_signers').read_text())
+        self.assertEqual(late.append('review', 'item-3', 'item', {'title': 'hello'}).returncode, 0)
+        late.publish_spool()
+        self.m1.git('pull', '-q', '--no-rebase', '--no-edit', 'origin', 'main')
+        done, rows = self.m1.read('review')
+        self.assertEqual([(r['author'], r['sig']) for r in rows], [('m3', 'ok')], done.stderr)
 
     def test_nothing_is_decrypted_before_the_signature_is_checked(self):
         import io
@@ -501,11 +508,10 @@ class Tampering(NotesCase):
         try:
             p = mod.paths()
             sig = mod.sign(p, mod.signed_bytes('test-store', 'review/2026-01/a.note', b'{}', b'ct'))
-            self.assertTrue(mod.verify(p, 'm1', sig, mod.signed_bytes('test-store', 'review/2026-01/a.note', b'{}', b'ct')))
+            self.assertTrue(mod.verify(p, sig, mod.signed_bytes('test-store', 'review/2026-01/a.note', b'{}', b'ct')))
             for other in (('other-store', 'review/2026-01/a.note', b'{}', b'ct'), ('test-store', 'handoff/2026-01/a.note', b'{}', b'ct'),
                           ('test-store', 'review/2026-01/a.note', b'{ }', b'ct'), ('test-store', 'review/2026-01/a.note', b'{}', b'cu')):
-                self.assertFalse(mod.verify(p, 'm1', sig, mod.signed_bytes(*other)), other)
-            self.assertFalse(mod.verify(p, 'm2', sig, mod.signed_bytes('test-store', 'review/2026-01/a.note', b'{}', b'ct')))
+                self.assertFalse(mod.verify(p, sig, mod.signed_bytes(*other)), other)
         finally:
             os.environ['HOME'] = old
 
@@ -568,7 +574,7 @@ class CheckAndStatus(NotesCase):
         os.chmod(self.m1.config / 'signer_ed25519', 0o600)
         (self.m1.config / 'allowed_signers').write_text('')
         cases.append(('unknown signer', self.m1.run('check')))
-        self.trust(self.m1, self.m2)
+        self.trust(self.signer_pub)
         other = self.base / 'other'
         sh(['age-keygen', '-o', str(other)])
         shutil.copy(other, self.m1.config / 'identity.age')
@@ -627,12 +633,13 @@ class CheckAndStatus(NotesCase):
             self.assertEqual(done.returncode, 2, (bad[-40:], done.stdout, done.stderr))
             self.assertNotIn('Traceback', done.stdout + done.stderr)
 
-    def test_allowed_signers_must_be_literal_one_key_per_machine(self):
-        line = (self.m1.config / 'allowed_signers').read_text().splitlines()[0]
-        key = line.split()[-1]
-        for text in (f'* namespaces="agent-notes" ssh-ed25519 {key}\n', f'm1 namespaces="*" ssh-ed25519 {key}\n',
-                     f'm1,m2 namespaces="agent-notes" ssh-ed25519 {key}\n', f'{line}\nm2 namespaces="agent-notes" ssh-ed25519 {key}\n',
-                     f'@cert-authority m1 ssh-ed25519 {key}\n', f'm1 cert-authority,namespaces="agent-notes" ssh-ed25519 {key}\n'):
+    def test_allowed_signers_must_be_the_one_store_key(self):
+        key = self.signer_pub
+        line = f'store namespaces="agent-notes" ssh-ed25519 {key}'
+        for text in (f'* namespaces="agent-notes" ssh-ed25519 {key}\n', f'store namespaces="*" ssh-ed25519 {key}\n',
+                     f'm1 namespaces="agent-notes" ssh-ed25519 {key}\n', f'store,m1 namespaces="agent-notes" ssh-ed25519 {key}\n',
+                     f'{line}\n{line}\n', f'@cert-authority store ssh-ed25519 {key}\n',
+                     f'store cert-authority,namespaces="agent-notes" ssh-ed25519 {key}\n', ''):
             (self.m1.config / 'allowed_signers').write_text(text)
             done = self.m1.run('check')
             self.assertEqual(done.returncode, 2, (text, done.stdout))
