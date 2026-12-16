@@ -60,7 +60,8 @@ While the pull request is open, not a draft, against the default branch, at the 
 check green and no conflict, upkeep keeps the item `fix-pr-CLAIM` (needs `review`) on that machine's [todo-here](todo-here.md) list: the pull
 request, branch, developer session, machine and the command `agentd talk CLAIM`. A push, a failed check or a merge takes it
 off. It is written again only when it changed or is missing, so its age means something and a tidied list gets the link back.
-A developer that has called nothing ready after three days gets the item `stuck-fix-CLAIM` instead. The claim id in the item's id is
+A developer with nothing on the list for three days, from its start or since its item went, gets the item
+`stuck-fix-CLAIM` instead. The claim id in the item's id is
 the link: the claim record holds the host, session, folder, repository and pull request.
 
 The owner's `agent-review` queue may suit these items better once agent notes are set up on every machine; not done here.

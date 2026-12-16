@@ -243,15 +243,20 @@ talk() {
 # agent-start's own word that session $1 does not exist, in its output $2: any other failure says nothing about it
 gone() { case $2 in *"no session '$1'"*) return 0 ;; esac; return 1; }
 
-# A claim left launching: agentd died between starting its developer and recording it. Record a developer that exists;
-# count the attempt only where agent-start says there is none; anything else is looked at again next run
+# A claim left launching: agentd died between starting its developer and recording it. Record a developer that runs; end
+# what a start left that does not; count an attempt only then or where agent-start says there is none
 reconcile() {
-	local claims id name out
+	local claims id name out start
 	claims=$(issue stale) || return 0
 	while IFS=$'\t' read -r id name <&3; do
 		[ -n "$id" ] || continue
 		if out=$("$AGENT_START" status "$name" </dev/null 2>&1); then
-			issue started "$id" "$name" "$(printf '%s\n' "$out" | sed -n 's/^dir=//p' | head -n 1)"
+			start=$(printf '%s\n' "$out" | sed -n 's/^start=//p' | head -n 1) # where it works; dir= is the repository
+			if [ -n "$start" ] && printf '%s\n' "$out" | grep -qxF 'state: running'; then
+				issue started "$id" "$name" "$start"
+			elif "$AGENT_START" stop "$name" </dev/null >/dev/null 2>&1; then # it may never have started
+				issue failed "$id"
+			fi
 		elif gone "$name" "$out"; then
 			issue failed "$id"
 		fi
@@ -270,7 +275,7 @@ dispatch() {
 		dir=$(abspath "$dir") && inside_roots "$dir" ||
 			{ echo "agentd: claim $id: its repository folder is missing or outside agentd_roots" >&2; issue failed "$id"; continue; }
 		prompt=$(mktemp "$STATE/prompts/issue.XXXXXX") && err=$(mktemp "$STATE/prompts/stderr.XXXXXX") ||
-			{ issue requeue "$id"; continue; }
+			{ rm -f -- "$prompt"; issue requeue "$id"; continue; }
 		rc=1
 		if issue prompt "$id" > "$prompt"; then
 			out=$(AGENT_START_CALLER=agentd "$AGENT_START" run --pair claude/personal --group auto --dir "$dir" \
