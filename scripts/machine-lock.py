@@ -56,9 +56,19 @@ def holder_line(name, fd):
 
 
 def run(cmd):
-    child = subprocess.Popen(cmd)  # close_fds: the lock stays with this process only
-    for sig in (signal.SIGTERM, signal.SIGHUP):  # a kill of the holder stops the command too
-        signal.signal(sig, lambda number, _frame: child.send_signal(number))
+    pending, holder = [], {}
+
+    def forward(number, _frame):  # a kill of the holder stops the command too
+        if 'child' in holder:
+            holder['child'].send_signal(number)
+        else:
+            pending.append(number)
+
+    for sig in (signal.SIGTERM, signal.SIGHUP):  # before the child starts: no window to orphan it
+        signal.signal(sig, forward)
+    child = holder['child'] = subprocess.Popen(cmd)  # close_fds: the lock stays with this process only
+    for number in pending:
+        child.send_signal(number)
     while True:
         try:
             code = child.wait()
@@ -78,7 +88,7 @@ def main(argv):
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as err:
-        if err.errno in (errno.ENOLCK, errno.EOPNOTSUPP):
+        if err.errno in (errno.ENOLCK, errno.ENOTSUP, errno.EOPNOTSUPP):
             print('machine-lock: no file locks on %s, running unlocked' % path, file=sys.stderr, flush=True)
             return run(cmd)
         if err.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
