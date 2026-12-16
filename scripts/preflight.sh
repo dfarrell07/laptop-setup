@@ -444,7 +444,7 @@ fi
 if [[ "$IS_CSB" == true && "$FAPOLICYD_BLOCKING" == true ]]; then
   record "container_tier" "warn" "container — fapolicyd enforcing: no dev container is created while it does; host provisioning will be restricted"
 elif [[ "$IS_CSB" == true || "$IS_RHEL" == true ]]; then
-  record "container_tier" "warn" "hybrid — provision the host by chunk (make status), then 'make container' for dev tools (creates none while fapolicyd enforces)"
+  record "container_tier" "warn" "hybrid — provision the host by chunk (make status), then, unless fapolicyd enforces, 'make container' for dev tools"
 else
   record "container_tier" "pass" "host-only — run 'make all' for full provisioning"
 fi
