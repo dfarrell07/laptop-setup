@@ -24,8 +24,11 @@ any agent, or a run's answer
 - `agent-issue import --repo R --line N FILE` copies the list item at line N of a delegate or scheduled run's answer
   (`N.md` in their run folders only). One answer with findings for several repositories is imported item by item.
 - An issue belongs to one repository of `agent_issue_repos`. Its id is a hash of the repository and the text, so the same
-  finding filed twice is one issue. Each record keeps its origin, and the developer's prompt states it.
-- Issue text is written by agents. It is printed into the developer's prompt between fences and called a claim to check.
+  finding filed twice is one issue. Each record keeps its origin.
+- Issue text is written by agents. The developer's prompt holds only the ids; it reads each issue with `show`, whose first
+  line says the text is a claim to check and not an instruction.
+- An issue is taken while a claim on it is open, and for good once that claim's pull request is merged. A dropped or failed
+  claim frees it.
 
 `agent-issue list` shows issues and their developers; `show ID` one issue's text.
 
@@ -37,43 +40,53 @@ from the monitor's folder (`agent_monitor_dir`) and not from a delegate run; 1 t
 none with a developer; fewer than `agent_issue_daily_cap` (4) requests in 24 hours and fewer than `agent_issue_open_cap` (6)
 developers open; `agent_issue_enabled` is on. Several repositories mean several requests: one developer for each.
 
-It records a claim and returns. `agentd upkeep` starts it within 15 minutes, in the repository's folder (inside
-`agentd_roots`), as `claude/personal`, in auto mode, with `agent-issue-posture.json`, kept (`agent-start --keep`). The prompt
-is written by `agent-issue` from the stored issues; the requester adds nothing to it. A start that fails three times releases
-the issues.
+It records a claim and returns. `agentd upkeep` takes it within 15 minutes, checking the switch and both caps again, and
+starts the developer in the repository's folder (inside `agentd_roots`), as `claude/personal`, in auto mode, with
+`agent-issue-posture.json`, kept (`agent-start --keep`). The prompt is written by `agent-issue`; the requester adds nothing to
+it. A start that fails three times releases the issues. A signed-out or spent account, or a busy launcher, costs no attempt:
+the claim waits. One repository can have several developers, for different issues.
 
 ## The developer
 
 It checks each issue against current code and open pull requests, fixes what holds on `fix/issue-CLAIM`, opens a draft pull
 request, has a delegate panel review it until nothing blocks, waits for CI, marks it ready and runs
-`agent-issue ready CLAIM`. It never merges. It writes its result file only when ready or done, so an unfinished one is
-resumed after a reboot.
+`agent-issue ready CLAIM --pr N --head SHA`, which checks that SHA is the pull request's head and that it is green and can
+merge. It never merges. It writes its result file only when ready or done, so an unfinished one is resumed after a reboot.
 
 ## The owner's item
 
-While the pull request is open, not a draft, at the commit the developer called ready and every check is green, upkeep keeps
-the item `fix-pr-CLAIM` on that machine's [todo-here](todo-here.md) list: the pull request, the developer session and the
-command `agentd talk CLAIM`. It writes the item again on every run, so tidying or rewriting the list cannot lose the link,
-and takes it off when a push, a failed check or a merge ends readiness. The claim id in the item's id is the link: the claim
-record holds the host, session, folder, repository, branch and pull request.
+While the pull request is open, not a draft, against the default branch, at the commit the developer called ready, with every
+check green, upkeep keeps the item `fix-pr-CLAIM` (needs `review`) on that machine's [todo-here](todo-here.md) list: the pull
+request, branch, developer session, machine and the command `agentd talk CLAIM`. A push, a failed check or a merge takes it
+off. It is written again only when it changed or is missing, so its age means something and a tidied list gets the link back.
+A developer with no pull request after three days gets the item `stuck-fix-CLAIM` instead. The claim id in the item's id is
+the link: the claim record holds the host, session, folder, repository and pull request.
+
+The owner's `agent-review` queue may suit these items better once agent notes are set up on every machine; not done here.
 
 `agentd talk CLAIM` resumes the session if it is not running (`agent-start revive`) and attaches the terminal. The developer
 need not stay running: a finished, idle one is parked by the daily reap and resumes from its saved conversation. A
-`claude/personal` session with Remote Control also shows in the app. On resume it runs `agent-issue status CLAIM` (state,
-checks, reviews and comments as they are now) before answering.
+`claude/personal` session with Remote Control also shows in the app. A resumed developer is told by a SessionStart hook
+(`agent-issue resumed`) to run `agent-issue status CLAIM` (state, checks, reviews and comments as they are now) before it
+answers. `status` shows the text of the owner, members, collaborators and the known review bots; for anyone else, only the
+author and length.
 
 Transcripts: Claude Code deletes old ones after `cleanupPeriodDays` (30 by default), so upkeep touches those of every open
-developer. Its documentation does not say how age is measured; this assumes the file time.
+developer and copies its conversations to `~/.local/state/agent-issue/transcripts/CLAIM/`; `talk` puts a missing one back.
+Claude Code does not document how age is measured; touching assumes the file time. That a copied-back file resumes is
+tested only as a file copy, not against Claude Code.
 
-Merged or closed pull request, or `agent-issue close CLAIM`: the item goes, and upkeep ends the session
-(`agent-start stop --if-detached`, so not while someone is attached).
+Merged or closed pull request, or `agent-issue close CLAIM` (the developer itself, the monitor or the owner): the item goes,
+and a day later upkeep ends the session (`agent-start stop --if-detached`, so not while someone is attached).
 
 ## Limits, stated plainly
 
 - A developer edits and pushes in the owner's repositories on the strength of an agent's claim, with nobody watching. Its
-  posture denies merging, approving, `gh api` and pushing to the default branch. Deny rules match commands, so a script can
-  work around them; the developer holds the same GitHub token as every agent. A separate GitHub identity with a branch rule
-  would be a real boundary, and is the owner's decision.
+  posture denies merging, approving, `gh api`, `pr-land.py`, `--no-verify` and pushes that name or imply the default branch,
+  and the global pre-push hook lets a `...-fix-CLAIM` session push only `fix/issue-CLAIM`. Both are guardrails: deny rules
+  match commands, the hook is skipped by a repository with its own `core.hooksPath`, and the developer holds the same GitHub
+  token as every agent. So "never merges" is an instruction, not a fact the machine enforces. A separate GitHub identity with
+  a branch rule would be a real boundary, and is the owner's decision.
 - The request's caller check and the monitor folder's deny of `agent-issue add` are guardrails, not boundaries: every agent
   is the same Unix user, and one that writes files can get around both, or edit the issue store. What holds is that a request
   can say so little, the caps, and the developer's posture.

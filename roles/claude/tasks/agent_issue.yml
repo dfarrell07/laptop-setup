@@ -24,7 +24,7 @@
     content: >-
       {{ {'enabled': agent_issue_enabled | bool and _manager_on, 'repos': agent_issue_repos,
           'daily_cap': agent_issue_daily_cap | int, 'open_cap': agent_issue_open_cap | int,
-          'claude_home': claude_default_config_dir} | to_nice_json }}
+          'claude_home': claude_default_config_dir, 'monitor_dir': agent_monitor_dir} | to_nice_json }}
     dest: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/agent-issue.json"
     mode: "0600"
 

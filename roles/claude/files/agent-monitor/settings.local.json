@@ -2,6 +2,7 @@
   "permissions": {
     "allow": [
       "Bash(agentd request:*)",
+      "Bash(agent-issue close:*)",
       "Bash(agent-issue import:*)",
       "Bash(agent-issue list:*)",
       "Bash(agent-issue show:*)",

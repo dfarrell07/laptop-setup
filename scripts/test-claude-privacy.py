@@ -108,7 +108,8 @@ class ClaudePrivacyTests(unittest.TestCase):
                     {'matcher': 'AskUserQuestion', 'hooks': [{
                         'type': 'command', 'command': f'/usr/bin/python3 -I {tmp}/.config/claude/hooks/ask-guard.py'}]}])
                 # the settings merge knows its own hooks by the command's last word: keep it stable
-                starts = [h for g in rendered['hooks']['SessionStart'] for h in g['hooks']]
+                first, *resumed = rendered['hooks']['SessionStart']
+                starts = first['hooks']
                 self.assertTrue(starts[0]['command'].endswith(' agent-handoff'), starts[0]['command'])
                 (pre,) = [h for g in rendered['hooks']['PreCompact'] for h in g['hooks']]
                 self.assertTrue(pre['command'].endswith(' agent-handoff') and 'pre-compact' in pre['command'])
@@ -123,7 +124,8 @@ class ClaudePrivacyTests(unittest.TestCase):
                 self.assertTrue(' stop-failure ' in failed['command'] and ' stop ' not in failed['command'], failed['command'])
                 for event in ('SessionStart', 'PreCompact', 'Stop', 'StopFailure'):
                     for h in [h for g in rendered['hooks'][event] for h in g['hooks']]:
-                        self.assertIn(shlex.split(h['command'])[-1], ('agent-handoff', 'delegate-nudge', 'agent-review'))
+                        self.assertIn(shlex.split(h['command'])[-1], 
+                                      ('agent-handoff', 'delegate-nudge', 'agent-review', 'agent-issue'))
                         if shlex.split(h['command'])[-1] == 'agent-handoff':
                             ran = subprocess.run(h['command'], shell=True, input='{}', capture_output=True,
                                                  text=True, env={**os.environ, 'HOME': tmp})
@@ -132,8 +134,11 @@ class ClaudePrivacyTests(unittest.TestCase):
                 self.assertEqual(rendered.get('model'), 'sonnet' if tier == 'host-only' else None)
                 # the delegate and review nudges, only in the owner's default home: one line, never errors, never a failure
                 if tier != 'host-only':
-                    self.assertEqual(len(starts), 1)
+                    self.assertEqual((len(starts), resumed), (1, []))
                 else:
+                    (group,) = resumed  # a resumed developer is told to look at its pull request again
+                    self.assertEqual(group['matcher'], 'resume')
+                    self.assertTrue(group['hooks'][0]['command'].endswith(' agent-issue'))
                     for hook, tool in zip(starts[1:], ('delegate', 'agent-review'), strict=True):
                         self.assertTrue(hook['command'].endswith(f' {tool}' if tool != 'delegate' else ' delegate-nudge'),
                                         hook['command'])

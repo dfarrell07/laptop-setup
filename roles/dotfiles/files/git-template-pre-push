@@ -42,6 +42,19 @@ case "$_url" in http://*|https://*)
     fi
   fi
 esac
+# A developer agent (docs/agent-issue.md; session name ...-fix-<claim>) pushes only its claim's branch: never the default
+# branch, another branch or a tag. A guardrail: the same account can get around it
+_hex='[0-9a-f]'
+case "${AGENT_START_SESSION:-}" in
+  *-fix-$_hex$_hex$_hex$_hex$_hex$_hex$_hex$_hex$_hex$_hex)
+    _claim=${AGENT_START_SESSION##*-fix-}
+    printf '%s\n' "$_stdin" | while IFS=' ' read -r _lref _lsha _rref _rsha; do
+      case "$_rref" in
+        ''|"refs/heads/fix/issue-$_claim"|"refs/heads/fix/issue-$_claim"-*) ;;
+        *) printf 'pre-push: a developer agent pushes only fix/issue-%s, not %s\n' "$_claim" "$_rref" >&2; exit 1 ;;
+      esac
+    done || exit 1 ;;
+esac
 printf '%s\n' "$_stdin" | while IFS=' ' read -r _lref _lsha _rref _rsha; do
   case "$_rref" in refs/heads/main|refs/heads/master)
     [ "$_rsha" != "0000000000000000000000000000000000000000" ] && ! git merge-base --is-ancestor "$_rsha" "$_lsha" 2>/dev/null && printf 'WARNING: force push to %s\n' "$_rref" >&2
