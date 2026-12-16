@@ -118,7 +118,9 @@ class AgentManagerFixture:
         cls.roots = out / 'roots'
         cls.mgr_home = out / 'mgr-home' / '.claude-manager'
         cls.mgr_dir = out / 'manager dir'
+        cls.monitor_dir = out / 'monitor dir'
         common = {'agentd_home': str(cls.mgr_home), 'agentd_dir': str(cls.mgr_dir),
+                  'agent_monitor_dir': str(cls.monitor_dir), 'agent_monitor_home': str(cls.homes / 'claude'),
                   'agentd_roots': [str(cls.roots / 'src'), str(cls.roots / 'link-root')], 'agentd_terminal': 'auto',
                   'agent_getty_host': 'testhost', 'agent_swarm_machine': 'lab-box', 'agent_getty_label': 'Test Lab', 'dotfiles_github_user': 'someone',
                   '_getty_enabled': ['claude-agentd'],
@@ -560,6 +562,97 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.build_fixture()
+
+    def issue_setup(self):
+        """agent-issue with one issue of a repository under the roots, and the monitor's folder; returns (repo, id)."""
+        repo = self.repo()
+        git('remote', 'set-url', 'origin', 'https://github.com/someone/proj.git', cwd=repo)
+        shutil.copy(ROOT / 'roles/claude/files/agent-issue.py', self.home / '.local/bin/agent-issue')
+        (self.home / '.local/bin/agent-issue').chmod(0o755)
+        # upkeep asks claude for the manager's session: none
+        executable(self.bin / 'claude', STUB.format(name='claude', extra='').replace(
+            'd=$HOME', '[ "$1" != agents ] || { echo "[]"; exit 0; }\nd=$HOME', 1))
+        conf = self.home / '.config/laptop-setup'
+        conf.mkdir(parents=True)
+        (conf / 'agent-issue.json').write_text(json.dumps(
+            {'enabled': True, 'daily_cap': 4, 'open_cap': 6, 'repos': {'proj': str(repo), 'out': str(self.outside)}}))
+        shutil.copy(ROOT / 'roles/claude/files/agent-issue-posture.json', conf)
+        executable(self.bin / 'gh', '#!/bin/sh\necho "[]"\n')
+        self.monitor_dir.mkdir(exist_ok=True)
+        filed = subprocess.run([sys.executable, '-I', str(self.home / '.local/bin/agent-issue'), 'add', '--repo', 'proj'],
+                               input='The check is broken.\n', env=self.env(), capture_output=True, text=True, timeout=60)
+        self.assertEqual(filed.returncode, 0, filed.stderr)
+        return repo, filed.stdout.strip()
+
+    def request(self, *args, cwd=None, **env):
+        env.setdefault('CLAUDE_CONFIG_DIR', str(self.homes / 'claude'))
+        return self.run_script('agentd', 'request', *args, cwd=cwd or self.monitor_dir, **env)
+
+    def claims(self):
+        return [json.loads(p.read_text()) for p in (self.home / '.local/state/agent-issue/claims').glob('*.json')]
+
+    def test_request_is_taken_only_from_the_monitors_home_and_folder(self):
+        _, ident = self.issue_setup()
+        for kw in ({'cwd': self.work}, {'CLAUDE_CONFIG_DIR': str(self.mgr_home)}, {'DELEGATE_DEPTH': '1'}):
+            refused = self.request('--repo', 'proj', ident, **kw)
+            self.assertNotEqual(refused.returncode, 0, kw)
+            self.assertIn('refused', refused.stderr)
+        self.assertEqual(self.claims(), [])
+        self.assertNotEqual(self.request('proj', ident).returncode, 0)
+        done = self.request('--repo', 'proj', ident)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([c['state'] for c in self.claims()], ['queued'])
+
+    def test_upkeep_starts_a_queued_developer_in_auto_mode_with_its_posture_and_keeps_it(self):
+        repo, ident = self.issue_setup()
+        self.assertEqual(self.request('--repo', 'proj', ident).returncode, 0)
+        self.mutated('agentd', ' --keep --report-to', ' --report-to')  # TEMPORARY until agent-start has --keep
+        done = self.manager('upkeep')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        argv, env, cwd = self.call('claude')
+        (claim,) = self.claims()
+        self.assertEqual(claim['state'], 'started', done.stderr)
+        self.assertEqual(env['AGENT_START_SESSION'], claim['session'])
+        self.assertEqual(argv[argv.index('--permission-mode') + 1], 'auto')
+        self.assertIn('Bash(gh pr merge:*)', Path(argv[argv.index('--settings') + 1]).read_text())
+        self.assertIn('never merge', argv[-1])
+        self.assertIn('The check is broken.', argv[-1])
+        self.assertNotIn('merge once review panels pass', argv[-1])
+        self.assertNotIn('the session is ended for you', argv[-1])
+        self.assertTrue(cwd.endswith(claim['session']) or str(repo) in cwd or 'worktrees' in cwd, cwd)
+
+    def test_talk_resumes_and_attaches_the_claims_developer_and_upkeep_releases_a_closed_one(self):
+        _, ident = self.issue_setup()
+        tool = [sys.executable, '-I', str(self.home / '.local/bin/agent-issue')]
+        self.assertEqual(self.request('--repo', 'proj', ident).returncode, 0)
+        claim = self.claims()[0]['id']
+        for args in (['started', claim, 'dev-1', str(self.work / 'tree')],):
+            done = subprocess.run([*tool, *args], env=self.env(AGENT_ISSUE_CALLER='agentd'), capture_output=True,
+                                  text=True, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        # agent-start's verbs as agentd calls them
+        executable(self.home / '.local/bin/agent-start', '#!/bin/sh\necho "$*" >> "$HOME/start.log"\n')
+        done = self.run_script('agentd', 'talk', claim)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((self.home / 'start.log').read_text().splitlines(), ['revive dev-1', 'attach dev-1'])
+        self.assertNotEqual(self.run_script('agentd', 'talk', '0' * 10).returncode, 0)
+        closed = subprocess.run([*tool, 'close', claim], env=self.env(), capture_output=True, text=True, timeout=60)
+        self.assertEqual(closed.returncode, 0, closed.stderr)
+        (self.home / 'start.log').unlink()
+        self.manager('upkeep')
+        self.manager('upkeep')
+        stops = [c for c in (self.home / 'start.log').read_text().splitlines() if c.startswith('stop ')]
+        self.assertEqual(stops, ['stop --if-detached dev-1'])
+
+    def test_a_developer_is_not_started_outside_the_roots(self):
+        self.issue_setup()
+        ident = subprocess.run([sys.executable, '-I', str(self.home / '.local/bin/agent-issue'), 'add', '--repo', 'out'],
+                               input='x\n', env=self.env(), capture_output=True, text=True, timeout=60).stdout.strip()
+        self.assertEqual(self.request('--repo', 'out', ident).returncode, 0)
+        done = self.manager('upkeep')
+        self.assertIn('outside agentd_roots', done.stderr)
+        self.assertEqual(self.claims()[0]['attempts'], 1)
+        self.assertTrue(self.no_calls())
 
     # --- a start refused for its account ---
 
@@ -2326,6 +2419,35 @@ class RoleAndSmokeTests(unittest.TestCase):
         result = subprocess.run([sys.executable, '-I', str(ROOT / 'roles/claude/files/agent-handoff.py'), 'path'],
                                 cwd=folder, env=env, capture_output=True, text=True, check=True)
         return result.stdout.strip()
+
+    def test_the_role_installs_agent_issue_its_configuration_the_posture_and_the_monitors_folder(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            (home / '.local/bin').mkdir(parents=True)
+            roles = [{'ansible.builtin.include_role': {'name': str(ROOT / 'roles/claude'), 'tasks_from': part}}
+                     for part in ('agentd', 'agent_issue')]
+            variables = {'ansible_facts': {'user_dir': str(home), 'user_uid': 4242,
+                                           'python': {'executable': shutil.which('python3')}},
+                         'agent_getty_pairs': ['claude/agentd'], 'system_is_container': True,
+                         'agentd_home': f'{home}/.claude-manager', 'agentd_dir': f'{home}/.local/share/agentd',
+                         'agentd_roots': [f'{home}/src'], '_claude_instances': [f'{home}/.claude'],
+                         'claude_default_config_dir': f'{home}/.claude',
+                         'claude_personal2_config_dir': f'{home}/.claude-per2',
+                         'claude_runtime_config_dir': f'{home}/.config/claude', 'dotfiles_github_user': 'someone'}
+            result = play(home.parent, roles, variables)
+            self.assertEqual(result.returncode, 0, result.stdout[-3000:])
+            self.assertEqual((home / '.local/bin/agent-issue').stat().st_mode & 0o777, 0o755)
+            config = json.loads((home / '.config/laptop-setup/agent-issue.json').read_text())
+            self.assertIs(config['enabled'], True)
+            self.assertEqual(sorted(config['repos']), ['claude-skills', 'laptop-setup'])
+            self.assertEqual(config['claude_home'], f'{home}/.claude')
+            posture = json.loads((home / '.config/laptop-setup/agent-issue-posture.json').read_text())
+            self.assertIn('Bash(gh pr merge:*)', posture['permissions']['deny'])
+            monitor = home / '.local/share/agent-monitor'
+            self.assertIn('agentd request', (monitor / 'CLAUDE.md').read_text())
+            local = json.loads((monitor / '.claude/settings.local.json').read_text())
+            self.assertIn('Bash(agent-issue add:*)', local['permissions']['deny'])
+            self.assertIn(f'MONITOR_DIR={monitor}', (home / '.local/bin/agentd').read_text())
 
     def test_the_role_writes_the_folder_settings_and_checksums_then_validates_inputs(self):
         with tempfile.TemporaryDirectory() as name:

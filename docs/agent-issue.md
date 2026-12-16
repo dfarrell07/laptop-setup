@@ -1,0 +1,85 @@
+# Issues and developer agents
+
+<!-- markdownlint-disable MD013 -->
+
+Any agent can file an issue it found. The monitor decides which are real and asks agentd for a developer agent. The developer
+fixes them on a branch, has the fix reviewed, and the pull request reaches the owner's list only when it is ready for him.
+From that item he talks to the developer in one step. Timed runs stay non-agent jobs: they only report.
+
+## Flow
+
+```text
+any agent, or a run's answer
+   -> agent-issue add | import                 a stored issue for one repository
+   -> monitor: agentd request --repo R ID...   ids only, no text
+   -> agentd upkeep (timer)                    starts one developer for that repository
+   -> developer: branch fix/issue-CLAIM, draft PR, review panel, CI, marked ready, agent-issue ready
+   -> agentd upkeep: todo-here item fix-pr-CLAIM (needs review)
+   -> owner: agentd talk CLAIM
+```
+
+## Issues
+
+- `agent-issue add --repo R` files text from stdin or `--file` (a run-setup fault, something outside the agent's task).
+- `agent-issue import --repo R --line N FILE` copies the list item at line N of a delegate or scheduled run's answer
+  (`N.md` in their run folders only). One answer with findings for several repositories is imported item by item.
+- An issue belongs to one repository of `agent_issue_repos`. Its id is a hash of the repository and the text, so the same
+  finding filed twice is one issue. Each record keeps its origin, and the developer's prompt states it.
+- Issue text is written by agents. It is printed into the developer's prompt between fences and called a claim to check.
+
+`agent-issue list` shows issues and their developers; `show ID` one issue's text.
+
+## The request
+
+`agentd request --repo R ID...` is the only way to ask for a developer. It is a plain script, not an agent, and takes a
+repository name and issue ids: no free text. It refuses unless all of these hold: it is run with the monitor's Claude home
+from the monitor's folder (`agent_monitor_dir`) and not from a delegate run; 1 to 8 different ids, all of repository R and
+none with a developer; fewer than `agent_issue_daily_cap` (4) requests in 24 hours and fewer than `agent_issue_open_cap` (6)
+developers open; `agent_issue_enabled` is on. Several repositories mean several requests: one developer for each.
+
+It records a claim and returns. `agentd upkeep` starts it within 15 minutes, in the repository's folder (inside
+`agentd_roots`), as `claude/personal`, in auto mode, with `agent-issue-posture.json`, kept (`agent-start --keep`). The prompt
+is written by `agent-issue` from the stored issues; the requester adds nothing to it. A start that fails three times releases
+the issues.
+
+## The developer
+
+It checks each issue against current code and open pull requests, fixes what holds on `fix/issue-CLAIM`, opens a draft pull
+request, has a delegate panel review it until nothing blocks, waits for CI, marks it ready and runs
+`agent-issue ready CLAIM`. It never merges. It writes its result file only when ready or done, so an unfinished one is
+resumed after a reboot.
+
+## The owner's item
+
+While the pull request is open, not a draft, at the commit the developer called ready and every check is green, upkeep keeps
+the item `fix-pr-CLAIM` on that machine's [todo-here](todo-here.md) list: the pull request, the developer session and the
+command `agentd talk CLAIM`. It writes the item again on every run, so tidying or rewriting the list cannot lose the link,
+and takes it off when a push, a failed check or a merge ends readiness. The claim id in the item's id is the link: the claim
+record holds the host, session, folder, repository, branch and pull request.
+
+`agentd talk CLAIM` resumes the session if it is not running (`agent-start revive`) and attaches the terminal. The developer
+need not stay running: a finished, idle one is parked by the daily reap and resumes from its saved conversation. A
+`claude/personal` session with Remote Control also shows in the app. On resume it runs `agent-issue status CLAIM` (state,
+checks, reviews and comments as they are now) before answering.
+
+Transcripts: Claude Code deletes old ones after `cleanupPeriodDays` (30 by default), so upkeep touches those of every open
+developer. Its documentation does not say how age is measured; this assumes the file time.
+
+Merged or closed pull request, or `agent-issue close CLAIM`: the item goes, and upkeep ends the session
+(`agent-start stop --if-detached`, so not while someone is attached).
+
+## Limits, stated plainly
+
+- A developer edits and pushes in the owner's repositories on the strength of an agent's claim, with nobody watching. Its
+  posture denies merging, approving, `gh api` and pushing to the default branch. Deny rules match commands, so a script can
+  work around them; the developer holds the same GitHub token as every agent. A separate GitHub identity with a branch rule
+  would be a real boundary, and is the owner's decision.
+- The request's caller check and the monitor folder's deny of `agent-issue add` are guardrails, not boundaries: every agent
+  is the same Unix user, and one that writes files can get around both, or edit the issue store. What holds is that a request
+  can say so little, the caps, and the developer's posture.
+- Issues and claims are per machine. A request goes to the machine whose agentd should run it.
+
+## The monitor
+
+Its folder carries its instructions and permissions (`roles/claude/files/agent-monitor/`). Until it is a configured
+[swarm](agent-swarm.md) agent, an interactive session does the job from that folder.

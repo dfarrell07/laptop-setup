@@ -321,6 +321,18 @@ agentd_roots: ["{{ ansible_facts['user_dir'] }}/src"]
 # The terminal agentd fg --window opens: auto (the first of ghostty, gnome-terminal, foot, alacritty that is installed;
 # on macOS Ghostty or Alacritty) or one of them by name
 agentd_terminal: auto
+# Developer agents for issues (docs/agent-issue.md). Any agent files an issue (agent-issue add); only the monitor, from
+# its home and folder, asks agentd for a developer (agentd request); agentd starts it in the issue's repository.
+# false: requests are refused and nothing queued is started
+agent_issue_enabled: true
+# The repositories a developer may be asked for: name -> checkout, inside agentd_roots
+agent_issue_repos:
+  laptop-setup: "~/src/{{ dotfiles_github_user }}/laptop-setup"
+  claude-skills: "~/src/{{ dotfiles_github_user }}/claude-skills"
+agent_issue_daily_cap: 4  # developers requested in 24 hours
+agent_issue_open_cap: 6   # developers queued or working at once
+agent_monitor_home: "{{ claude_default_config_dir }}"
+agent_monitor_dir: "{{ ansible_facts['user_dir'] }}/.local/share/agent-monitor"
 # Pairs agent-getty runs, and pairs it skips with a warning until they have a profile home or Remote Control works there
 _getty_supported: [claude/personal, claude/personal2, claude/agentd, codex/work, codex/personal, agy/personal]
 _getty_not_yet: [claude/work, agy/work, codex/personal2, agy/personal2]

@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(agentd request:*)",
+      "Bash(agent-issue import:*)",
+      "Bash(agent-issue list:*)",
+      "Bash(agent-issue show:*)",
+      "Bash(agent-issue status:*)"
+    ],
+    "deny": [
+      "Bash(agent-issue add:*)",
+      "Bash(gh pr merge:*)"
+    ]
+  }
+}
