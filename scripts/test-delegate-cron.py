@@ -68,8 +68,9 @@ def opt(name):
 cmd = argv[0] if argv else ''
 if cmd == 'run':
     if '--help' in argv:
-        print('usage: delegate run [--content CLASS] ...' if cfg.get('has_content', True) else 'usage: delegate run')
-        sys.exit(0)
+        # like the real one: the usage goes to stderr with exit 2
+        print('usage: delegate run [--content CLASS] ...' if cfg.get('has_content', True) else 'usage: delegate run', file=sys.stderr)
+        sys.exit(2)
     if '--target' in argv:
         print('delegate: a named --target breaks the content rule', file=sys.stderr)
         sys.exit(4)
@@ -118,7 +119,10 @@ elif cmd == 'status':
     sys.exit(cfg.get('status', {}).get(name, cfg.get('status_default', 124)))
 elif cmd == 'pick':
     if not cfg.get('has_pick', True):
-        print('delegate: unknown command pick', file=sys.stderr)
+        print("delegate: error: argument cmd: invalid choice: 'pick'", file=sys.stderr)
+        sys.exit(2)
+    if '--help' in argv:
+        print('usage: delegate pick [--content CLASS] ...', file=sys.stderr)
         sys.exit(2)
     if cfg.get('noise'):
         print(cfg['noise'], file=sys.stderr)
