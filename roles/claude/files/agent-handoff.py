@@ -19,6 +19,9 @@
                               ends a turn with no background task or timer to wake it, at most once in 10 minutes.
                               A named session near its compact window is asked to save its handoff, then gets a
                               restart-ready marker (docs/agent-config.md § "Restart before compaction")
+  agent-handoff stop-failure  Claude Code StopFailure hook (a turn that ended on an API error such as a rate limit):
+                              records it in stop-failures/ and tells the manager through the notes store. Prints
+                              nothing, retries nothing and starts nothing: the session stays as it is
 
 Files live outside the repository, in ~/.local/state/agent-handoff/: a worktree per task gives a file per task.
 Agents write them with their normal file tools.
@@ -65,6 +68,10 @@ RESTART_ASKS = 3  # times a session is asked for its handoff before we give up
 RESTART_ASK_EVERY = 600  # seconds between two asks
 MIN_RESTART_TRANSCRIPT = 30_000  # bytes: a shorter transcript cannot be near any restart threshold
 MARKERS = DIR / "restart-ready"
+FAILURES = DIR / "stop-failures"  # one record per session: its latest turn that ended on an API error
+FAILURE_KEEP = 2 * 86400  # seconds a record stays
+ERROR_KINDS = {"rate_limit", "authentication_failed", "billing_error", "invalid_request", "server_error",
+               "max_output_tokens", "unknown"}
 NOTES = HOME / ".local/bin/agent-notes"  # the shared notes store, when this machine has it
 NOTES_SECONDS = 60  # in a process of its own: the hook never waits for the store
 SESSION_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
@@ -240,7 +247,9 @@ def mirror_run(kind, path, rev="", session=""):
         if not info["configured"]:
             return
         item = f"{info['machine']}:" + re.sub(r"[^A-Za-z0-9._+ -]", "-", p.stem)[-90:]
-        if kind == "item":
+        if kind == "failure":
+            item, event, payload = f"{info['machine']}:stop-failure:{p.stem}", "item", json.loads(p.read_text())
+        elif kind == "item":
             data = p.read_bytes()
             # the mark is looked for after the read: a work session is marked before it can write the file
             if p.with_suffix(".work").exists() or hashlib.sha256(data).hexdigest() != rev:
@@ -919,6 +928,43 @@ def stop(hook):
         print(json.dumps(out))
 
 
+def stop_failure(hook):
+    """A turn that ended on an API error: record it (the error kind, no message text beyond 200 characters, no
+    transcript) and mirror it to the notes store for the manager. Never answers the hook: StopFailure output is
+    ignored, and nothing here retries, resumes or restarts the session."""
+    session = hook.get("session_id")
+    if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
+        return
+    kind = hook.get("error")
+    kind = kind if kind in ERROR_KINDS else "unknown"
+    detail = hook.get("error_details")
+    owner = named(session)
+    body = {"v": 1, "session_id": session, "session_name": owner[0] if owner else None, "error": kind,
+            "details": re.sub(r"[\x00-\x1f\x7f]", " ", detail)[:200] if isinstance(detail, str) else None,
+            "cwd": hook.get("cwd") if isinstance(hook.get("cwd"), str) else None, "at": int(time.time())}
+    FAILURES.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(FAILURES, 0o700)
+    path = FAILURES / f"{hashlib.sha256(session.encode()).hexdigest()[:16]}.json"
+    fd, tmp = tempfile.mkstemp(dir=FAILURES, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(body))
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return
+    try:
+        for old in FAILURES.glob("*.json"):  # a session that died leaves one behind
+            if old.stat().st_mtime < time.time() - FAILURE_KEEP:
+                old.unlink()
+    except OSError:
+        pass
+    mirror("failure", path)
+
+
 def stop_output(hook):
     """What the Stop hook answers apart from the read check, or None."""
     p = hook_path(hook)
@@ -971,12 +1017,13 @@ def main(argv):
     if len(argv) >= 3 and argv[0] == "mirror":
         mirror_run(*argv[1:5])
         return 0
-    if not argv or argv[0] not in ("path", "show", "done", "session-start", "pre-compact", "stop"):
+    if not argv or argv[0] not in ("path", "show", "done", "session-start", "pre-compact", "stop", "stop-failure"):
         print(__doc__.strip(), file=sys.stderr)
         return 2
-    if argv[0] in ("session-start", "pre-compact", "stop"):
+    if argv[0] in ("session-start", "pre-compact", "stop", "stop-failure"):
         try:
-            {"session-start": session_start, "pre-compact": pre_compact, "stop": stop}[argv[0]](json.load(sys.stdin))
+            {"session-start": session_start, "pre-compact": pre_compact, "stop": stop,
+             "stop-failure": stop_failure}[argv[0]](json.load(sys.stdin))
         except Exception:  # a hook must never fail a session
             pass
         return 0

@@ -187,6 +187,11 @@ Three pieces, none of which needs anything from the agent but the habit:
   continue ("once the gate is green I will push", "waiting on CI") and no background task or cron is left, or when every running
   shell task is a loop with no deadline. A promise to wait for the user does not count. A Claude Code that does not report
   `background_tasks` and `session_crons` is never held.
+- **StopFailure hook** (`agent-handoff stop-failure`): a turn that ended on an API error (`rate_limit`, `authentication_failed`,
+  `billing_error`, `server_error` ...) leaves one record per session in `~/.local/state/agent-handoff/stop-failures/` (the error kind, at most
+  200 characters of its details, the session's name and folder, the time; kept 2 days) and is mirrored to the notes store, where the manager
+  sees it. It answers nothing, retries nothing, resumes nothing and changes no permission: a rate-limited session stays as it is until
+  its limit resets or someone acts. Work sessions are not mirrored.
 
 The guard reads command text only: a loop or detach inside a script the command runs (`./watch.sh &`) is invisible to it, and it
 also denies `pkill -f` (it kills your own watchers and other sessions' jobs; stop a job with TaskStop or its pid). `agent-wait file`
