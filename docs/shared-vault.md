@@ -58,6 +58,8 @@ new SSH auth public keys (they reach authorized_keys) are only listed with finge
 `DRY_RUN=1` previews without writing. The fragment is left untouched:
 remove it yourself afterwards. When the shared vault is active, use `make vault-edit` instead.
 
+Keeping two keys equivalent (same vault recipients, SSH keys and signer lists): `make yubikey-check`, see [yubikeys.md](yubikeys.md).
+
 ## Losing a key
 
 `make vault-remove-key RECIPIENT=age1yubikey1...` drops it and rotates: a new random password sealed to the remaining
