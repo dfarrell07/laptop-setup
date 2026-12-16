@@ -215,13 +215,18 @@ def restore_section(conf, account, old):
 
 def undo_applies(conf, account, before):
     """The snapshot is put back only while the remote still has the client it was taken for: a client written since
-    (a keyed apply from the vault, or by hand) is not this tool's to undo. An unreadable snapshot is not used."""
+    (a keyed apply from the vault, or by hand) is not this tool's to undo. An unreadable snapshot is not used. None: the
+    config cannot be read, so the snapshot is kept (pushes stay off) for a later run."""
     try:
         data = json.loads(before.read_text())
-        return (isinstance(data, dict) and isinstance(data.get('section'), str)
-                and section_items(conf, account).get('client_id', '').strip() == data.get('client_id'))
-    except (OSError, UnicodeDecodeError, ValueError, SystemExit):  # SystemExit: section_items' die on a bad config
+    except (OSError, UnicodeDecodeError, ValueError):
         return False
+    if not (isinstance(data, dict) and isinstance(data.get('section'), str)):
+        return False
+    try:
+        return section_items(conf, account).get('client_id', '').strip() == data.get('client_id')
+    except SystemExit:  # section_items' die on a config it cannot parse
+        return None
 
 
 def recorded_client(before):
@@ -273,12 +278,19 @@ def main():
         connect(args, account, conf, before, make)
         saved = True
     finally:
+        for sig in (signal.SIGHUP, signal.SIGTERM):  # a second signal does not cut the undo short
+            signal.signal(sig, signal.SIG_IGN)
         if before.exists():
-            if not saved and undo_applies(conf, account, before):
+            applies = False if saved else undo_applies(conf, account, before)
+            if applies:
                 restore_section(conf, account, json.loads(before.read_text())['section'])
-                print(f'Put drive-{account} in {conf} back as it was (the vault does not hold this client); the next '
-                      'run asks for the sign-in again', file=sys.stderr)
-            before.unlink()
+                try:  # the terminal may be gone (closed): the undo above is what matters
+                    print(f'Put drive-{account} in {conf} back as it was (the vault does not hold this client); the next '
+                          'run asks for the sign-in again', file=sys.stderr)
+                except OSError:
+                    pass
+            if applies is not None:
+                before.unlink()
     if DOWNLOADED[0] is not None:
         DOWNLOADED[0].unlink(missing_ok=True)
         print(f'Deleted {DOWNLOADED[0]}: the vault and {conf} hold the client now', file=sys.stderr)
@@ -303,7 +315,7 @@ def connect(args, account, conf, before, make):
         held = items.get('client_id', '').strip()
         if held and held != client_id:
             die(f'drive-{account} already has a different OAuth client: only the client that uploaded a file can read it '
-                '(drive.file), so it is kept. Leave CLIENT_JSON out; nothing changed')
+                '(drive.file), so it is kept. Leave CLIENT_JSON out; nothing new was written')
         step(f'Writing the OAuth client into {conf} (values not shown)')
         if held != client_id and recorded_client(before) != client_id:
             replace_text(before, json.dumps({'client_id': client_id,

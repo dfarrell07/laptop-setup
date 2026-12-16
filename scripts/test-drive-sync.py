@@ -1069,6 +1069,14 @@ class DriveConnectTests(unittest.TestCase):
         self.assertEqual(self.run_connect().returncode, 2)
         self.assertEqual(self.conf.read_text(), original)
 
+    def test_an_unreadable_config_keeps_the_undo_file(self):
+        self.conf.parent.mkdir(parents=True)
+        self.conf.write_text('no section header\n[drive-owner]\nclient_id = c\n')
+        undo = self.conf.with_name(self.conf.name + '.drive-connect-before-owner')
+        undo.write_text('{"client_id": "c", "section": ""}')
+        self.assertNotEqual(self.run_connect().returncode, 0)
+        self.assertTrue(undo.exists())  # pushes stay off until a run can read the config
+
     def test_a_rerun_keeps_a_download_with_another_secret(self):
         self.conf.parent.mkdir(parents=True)
         self.conf.write_text(f'[drive-owner]\ntype = drive\nclient_id = {self.CLIENT}\nclient_secret = old-secret\n'
