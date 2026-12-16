@@ -43,6 +43,10 @@ LOG=$STATE/agent-start.log
 MAX_PROMPT=100000 # bytes: the prompt becomes one argument, and Linux caps one argument at 128 KiB
 SETTLE=${AGENT_START_SETTLE:-20} # tenths of a second run waits for a harness that exits at once
 RESULT_IDLE=${AGENT_START_RESULT_IDLE:-600} # seconds reap waits after a session wrote its result
+# stalled: how long a screen must be unchanged before a login or limit phrase on it counts, and before a session its
+# harness calls busy counts as hung
+STALL_SCREEN=${AGENT_START_STALL_SCREEN:-300}
+STALL_BUSY=${AGENT_START_STALL_BUSY:-1800}
 RESUME_WAIT=${AGENT_START_RESUME_WAIT:-20} # seconds resume waits for a harness to end after SIGTERM
 case $RESUME_WAIT in '' | *[!0-9]* | ???*) RESUME_WAIT=20 ;; esac # at most 99: the run lock is held meanwhile
 [ "$RESUME_WAIT" -le 25 ] || RESUME_WAIT=25 # under the 30 s a stop or reap waits for the lock
@@ -180,6 +184,9 @@ resume   continue conversation UUID of a claude session this script started (a s
 stop     end it and remove its worktree when nothing would be lost (kept, and said, otherwise: also as a line
          "kept-worktree: PATH"). --if-detached: refused while a terminal is attached to it. --if-swarm PAIR DIR: refused
          unless the swarm started S, on PAIR with --dir DIR. --if-dead: refused while S runs
+stalled  the running sessions that look stuck, one tab-separated line each: session, pair, kind and detail. Kind login
+         or limit: the bottom of its screen has shown a sign-in or usage-limit phrase, unchanged for 5 minutes. Kind
+         hung: claude calls it busy but its screen is unchanged for 30 minutes. Nothing printed: none
 reap     stop sessions that ended, wrote a result and then idled 10 minutes, or idled longer than --older-than
          (s, m, h or d); --ended-only: only those that ended or whose pane is dead; --dry-run: print which it would
          stop and why ("would reap S (...)"), stop nothing. Worktrees whose session is gone are removed or kept too.
@@ -1441,7 +1448,7 @@ EOF4
 		grep -v '^[[:space:]]*$' "$screen" | tail -n 15 >&2
 		! lock_for_cleanup || cleanup "$SESSION" nokeep >&2
 		log "stuck $SESSION: its screen shows '$why'"
-		die "$SESSION: $pair is logged out or out of quota (its screen shows '$why'): use another pair" 3
+		die "$SESSION: $pair is logged out or out of quota (its screen shows '$why'): use another pair [$(stuck_kind "$why")]" 3
 	fi
 	rm -f -- "$screen"
 	echo "session: $SESSION"
@@ -1506,7 +1513,7 @@ relaunch_check() {
 	t capture-pane -p -t "=$s:" 2>/dev/null | cut -c 1-300 > "$screen"
 	if why=$(stuck_screen "$HARNESS" "$screen" "$exclude") && sleep 1 &&
 		t capture-pane -p -t "=$s:" 2>/dev/null | cut -c 1-300 > "$screen" && why=$(stuck_screen "$HARNESS" "$screen" "$exclude"); then
-		die "$s is logged out or out of quota (its screen shows '$why'): agent-start attach $s" 3
+		die "$s is logged out or out of quota (its screen shows '$why'): agent-start attach $s [$(stuck_kind "$why")]" 3
 	fi
 	rm -f -- "$screen"
 }
@@ -1858,6 +1865,58 @@ EOF
 	return 1
 }
 
+# What a STUCK_SCREENS phrase means: a usage limit passes by itself, anything else needs a sign-in
+stuck_kind() { case $1 in *limit* | *xhausted* | *EXHAUSTED*) echo limit ;; *) echo login ;; esac; }
+
+# Whether claude, for the account of pair $1, lists a busy interactive session in folder $2
+claude_busy_in() {
+	local home out py
+	case $1 in
+	claude/personal) home=$CLAUDE_PERSONAL ;;
+	claude/personal2) home=$CLAUDE_PERSONAL2 ;;
+	claude/work) home=$CLAUDE_WORK ;;
+	*) return 1 ;;
+	esac
+	out=$(cd "$2" 2>/dev/null && env -i "${TENV[@]+"${TENV[@]}"}" CLAUDE_CONFIG_DIR="$home" claude agents --json </dev/null 2>/dev/null) || return 1
+	py=$(trust_py) && [ -n "$py" ] || return 1
+	printf '%s' "$out" | "$py" -I -c '
+import json, os, sys
+try:
+    data = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+want = os.path.realpath(sys.argv[1])
+sys.exit(0 if isinstance(data, list) and any(
+    isinstance(e, dict) and e.get("kind") == "interactive" and e.get("status") == "busy" and isinstance(e.get("cwd"), str)
+    and os.path.realpath(e["cwd"]) == want for e in data) else 1)
+' "$2"
+}
+
+# Running sessions that look stuck, one line each: SESSION, PAIR, KIND (login, limit or hung) and a detail, separated by
+# tabs. Read-only, and never screen text: the detail is one of this script's own phrases or a duration.
+stalled() {
+	local s now act idle pair why screen
+	load_live
+	[ -n "$(sessions)" ] || return 0
+	screen=$(mktemp "$STATE/.stalled.XXXXXX") || die "cannot write in $STATE"
+	now=$(date +%s)
+	for s in $(sessions); do
+		alive "$s" || continue
+		act=$(screen_at "$s") && [ -n "$act" ] || continue
+		idle=$((now - act))
+		[ "$idle" -ge "$STALL_SCREEN" ] || continue
+		pair=$(meta_get "$STATE/$s" pair)
+		# only the bottom of the screen: a login menu or a limit notice sits there, older conversation text does not
+		t capture-pane -p -t "=$s:" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 15 | cut -c 1-300 > "$screen"
+		if why=$(stuck_screen "${pair%%/*}" "$screen" "$(meta_get "$STATE/$s" prompt)"); then
+			printf '%s\t%s\t%s\t%s\n' "$s" "$pair" "$(stuck_kind "$why")" "$why"
+		elif [ "$idle" -ge "$STALL_BUSY" ] && claude_busy_in "$pair" "$(meta_get "$STATE/$s" start)"; then
+			printf '%s\t%s\thung\t%s\n' "$s" "$pair" "busy, but its screen is unchanged for $((idle / 60))m"
+		fi
+	done
+	rm -f -- "$screen"
+}
+
 known() {
 	case $1 in '' | */* | .*) die "no session '$1'" ;; esac
 	[ -f "$STATE/$1/meta" ] || die "no session '$1' (agent-start list)"
@@ -2007,6 +2066,7 @@ resume)
 	resume_session "$2" "$4" "${6:-}" ;;
 _exec) [ $# = 2 ] || exit 2; exec_session "$2" ;;
 _launch) [ $# = 2 ] || exit 2; launch "$2" ;;
+stalled) [ $# = 1 ] || die "usage: agent-start stalled" 2; stalled ;;
 list)
 	load_live
 	printf '%-40s %-9s %-6s %-20s %-5s %-5s %-22s %-28s %s\n' SESSION STATE RESULT STARTED AGE IDLE PAIR TITLE DIR
