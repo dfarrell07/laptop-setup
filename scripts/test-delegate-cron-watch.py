@@ -288,7 +288,8 @@ class Watch(unittest.TestCase):
 
     def test_close_todos_with_no_state_folder_does_nothing(self):
         self.assertEqual(self.run_watch(NOW, '--close-todos').returncode, 0)
-        self.assertEqual((self.todo_calls(), self.state.exists()), ([], False))
+        self.assertEqual(self.todo_calls(), [])
+        self.assertEqual(sorted(p.name for p in self.state.iterdir()), ['closed', 'lock'])  # the guard for a run in flight
 
     def test_a_shortened_todo_id_never_equals_an_unshortened_one(self):
         """The first finding shortens to a 48-character id; one that looks like that id (a real task id ending in a dash and

@@ -334,7 +334,7 @@ def note_stop(signum, frame):
 
 def hold_signals():
     """Signals end a run only between two todo-here calls: killed after `todo-here add` succeeded and before the id was
-    written down, the todo would stay open with nobody knowing. (A child of the call gets the signal from systemd anyway.)"""
+    written down, the todo would stay open with nobody knowing. (The unit's KillMode=mixed signals only the watcher, not the call.)"""
     for name in ('SIGTERM', 'SIGINT', 'SIGHUP'):
         signal.signal(getattr(signal, name), note_stop)
 
@@ -361,7 +361,7 @@ CLOSED_FRESH = 120  # seconds a run keeps out of the way after --close-todos
 
 def closed_lately(folder):
     try:
-        return time.time() - os.lstat(os.path.join(folder, 'closed')).st_mtime < CLOSED_FRESH
+        return 0 <= time.time() - os.lstat(os.path.join(folder, 'closed')).st_mtime < CLOSED_FRESH  # a stamp in the future is stale
     except OSError:
         return False
 
@@ -409,13 +409,12 @@ def sync_todos(found, todos, persist=None):
 def close_todos(folder):
     """--close-todos: close every todo this watcher has open (what the role runs before it removes the watcher), and forget
     them. A todo that todo-here refuses to close stays recorded and the exit status is 1."""
-    if not os.path.lexists(folder):
-        return 0
-    private_folder(folder, create=False)  # the same checks as a run: never follow a symlink to somebody else's folder
+    # No folder yet still takes the lock and leaves the marker: a first run in flight must not add a todo while the watcher goes
+    private_folder(folder)  # the same checks as a run: never follow a symlink to somebody else's folder
     hold_signals()
     lock = take_lock(folder, CLOSE_LOCK_WAIT)  # a run going now (its timer is stopped, it may not have ended) finishes first
     if lock is None:
-        print('delegate-cron-watch: another run still holds the lock; try again', file=sys.stderr)
+        print('delegate-cron-watch: no lock (another run holds it, or a stop was asked for); try again', file=sys.stderr)
         return 1
     before, tracked, todos, suspects = load_state(folder)
     left = {}
@@ -437,9 +436,13 @@ def close_todos(folder):
     for finding in closed:
         log_line(folder, 'CLOSE %s (the watcher is being removed)' % finding)
     if not left and not STOPPING:
-        with open(os.path.join(folder, 'closed'), 'w', encoding='utf-8') as handle:  # the lock is still ours
-            handle.write('closed\n')
-    return 1 if left else 0
+        try:  # the lock is still ours; the marker is a guard, not a reason to keep the watcher if it cannot be written
+            fd = os.open(os.path.join(folder, 'closed'), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                handle.write('closed\n')
+        except OSError as exc:
+            print('delegate-cron-watch: cannot write the closed marker: %s' % exc, file=sys.stderr)
+    return 1 if left or STOPPING else 0  # told to stop in the middle: not finished, so the watcher stays for the next apply
 
 
 def private_folder(folder, create=True):
