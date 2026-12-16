@@ -13,10 +13,11 @@ NAME selects ~/.config/slot-watch/NAME.json (private: it holds the site address,
   or "slots_regex": "(?P<start>...)(?P<lane>...)"                             # slots are matched in the page text
 
 Output: one `NEW <label>` line per slot not seen before, then `SEEN n` (all slots currently open). State lives in
-~/.local/state/slot-watch/NAME.json (only slot ids). Exit codes: 0 ok, 1 error, 2 usage or bad config, 3 login rejected.
+~/.local/state/slot-watch/NAME.json (only slot ids; an empty page clears it, so a slot that reopens is announced again). Exit codes: 0 ok, 1 error, 2 usage or bad config, 3 login rejected.
 Errors name the step, never a response body, header or the credential.
 """
 import http.client
+import hashlib
 import http.cookiejar
 import json
 import os
@@ -31,6 +32,8 @@ NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 TIMEOUT = 30
 MAX_BYTES = 5_000_000
 MAX_LABEL = 200
+MAX_ID = 64
+MAX_SLOTS = 1000  # a regex with overlapping captures cannot grow the state or the output without bound
 
 
 class Fail(Exception):
@@ -44,8 +47,8 @@ def allow_http():
     return os.environ.get("SLOT_WATCH_TEST") == "1" and bool(os.environ.get("SLOT_WATCH_ALLOW_HTTP"))
 
 
-def clean(text):
-    return "".join(c if c.isprintable() else "?" for c in text)[:MAX_LABEL]
+def clean(text, cap=MAX_LABEL):
+    return "".join(c if c.isprintable() else "?" for c in text)[:cap]
 
 
 def config_dir():
@@ -143,9 +146,14 @@ def parse_slots(cfg, text):
     if cfg.get("slots_regex"):
         for m in re.finditer(cfg["slots_regex"], text):
             parts = [v for v in m.groupdict().values() if v]
-            label = clean(" ".join(parts) if parts else m.group(0)).strip()
-            if label:
-                slots[label] = label
+            full = clean(" ".join(parts) if parts else m.group(0), None).strip()
+            if full:
+                # The id is the whole text, so two slots that share their first MAX_LABEL characters stay apart; a long one
+                # is kept as a digest behind a NUL, which a cleaned label never holds (the state holds short ids).
+                sid = full if len(full) <= MAX_ID else "\0sha256:" + hashlib.sha256(full.encode()).hexdigest()[:32]
+                slots[sid] = full[:MAX_LABEL]
+                if len(slots) >= MAX_SLOTS:
+                    break
         return slots
     try:
         items = dig(json.loads(text), cfg["json_path"])
@@ -194,10 +202,9 @@ def main(argv):
     login(opener, cfg, user, password)
     slots = parse_slots(cfg, fetch(opener, cfg["slots_url"], None, "slot list"))
     if not slots and cfg.get("slots_regex"):
-        # Zero matches on a page may be a silently expired session: keep the state so nothing is re-announced later.
-        print("SEEN 0")
-        print("slot-watch: no slot matched slots_regex; state kept", file=sys.stderr)
-        return 0
+        # Every run logs in again, so an empty page is taken as empty (a slot that comes back is announced again); the
+        # note is for a page whose layout changed.
+        print("slot-watch: no slot matched slots_regex (an empty page, or a changed layout)", file=sys.stderr)
     seen = load_state(name)
     for sid in sorted(set(slots) - seen):
         print("NEW", slots[sid])

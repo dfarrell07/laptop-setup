@@ -176,16 +176,38 @@ class SlotWatchTests(unittest.TestCase):
             sw._NoHttpDowngrade().redirect_request(
                 urllib.request.Request('https://a.example/'), None, 302, 'x', {}, 'http://a.example/')
 
-    def test_zero_regex_matches_keep_the_state(self):
-        self.watch('gym')
-        Site.page_html = True
-        cfg = dict(self.cfg, slots_regex=r'NOMATCH(?P<x>\d)')
+    def regex_cfg(self, pattern):
+        cfg = dict(self.cfg, slots_regex=pattern)
         for k in ('json_path', 'id', 'label'):
             cfg.pop(k)
         self.write_cfg(cfg)
-        r = self.watch('gym')
-        self.assertEqual(r.returncode, 0)
-        self.assertEqual(json.loads((Path(self.tmp.name) / 'state' / 'gym.json').read_text()), ['1', '2'])
+
+    def test_a_regex_page_that_goes_empty_and_reopens_announces_the_slot_again(self):
+        Site.page_html = True
+        self.regex_cfg(r'<li>(?P<day>\w+) (?P<start>[\d:]+) (?P<lane>Lane \d)</li>')
+        self.assertIn('NEW Sat 09:00 Lane 1', self.watch('gym').stdout)
+        self.regex_cfg(r'NOMATCH(?P<x>\d)')  # the page shows no slot
+        empty = self.watch('gym')
+        self.assertEqual((empty.returncode, empty.stdout.splitlines()), (0, ['SEEN 0']))
+        self.assertEqual(json.loads((Path(self.tmp.name) / 'state' / 'gym.json').read_text()), [])
+        self.regex_cfg(r'<li>(?P<day>\w+) (?P<start>[\d:]+) (?P<lane>Lane \d)</li>')  # the slot opens again
+        self.assertEqual(self.watch('gym').stdout.splitlines(), ['NEW Sat 09:00 Lane 1', 'NEW Sat 10:00 Lane 3', 'SEEN 2'])
+
+    def test_regex_slots_that_share_their_first_characters_stay_distinct(self):
+        spec = importlib.util.spec_from_file_location('slot_watch', SCRIPT)
+        sw = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sw)
+        long = 'x' * 300
+        slots = sw.parse_slots({'slots_regex': r'<b>(?P<t>[^<]+)</b>'}, f'<b>{long}A</b><b>{long}B</b>')
+        self.assertEqual(len(slots), 2)
+        self.assertTrue(all(len(label) <= sw.MAX_LABEL for label in slots.values()))
+        self.assertTrue(all(len(sid) <= 64 for sid in slots))  # the state keeps short ids, not whole labels
+        digest = next(iter(slots))
+        # a page label spelling the digest id never collides with the long slot
+        both = sw.parse_slots({'slots_regex': r'<b>(?P<t>[^<]+)</b>'}, f'<b>{long}A</b><b>{digest.strip(chr(0))}</b>')
+        self.assertEqual(len(both), 2)
+        many = sw.parse_slots({'slots_regex': r'(?P<t>\d+)'}, '1 ' * 5000 + ''.join(f'{n} ' for n in range(5000)))
+        self.assertLessEqual(len(many), sw.MAX_SLOTS)
 
     def test_labels_are_capped_and_control_characters_removed(self):
         SLOTS['slots'].append({'id': 9, 'start': 'x' * 500, 'lane': '\x1b[31mred'})
