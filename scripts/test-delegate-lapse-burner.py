@@ -1473,8 +1473,15 @@ class WiringTests(unittest.TestCase):
         cleanup = task_named('Remove the delegate lapse burner when personal2 or the toggle is disabled (macOS)')
         self.assertIn('claude_personal2_instance_enabled', cleanup['when'])
         self.assertIn('claude_lapse_burner_enabled', cleanup['when'])
-        bootout = task_named('Unload the delegate lapse burner LaunchAgent when disabled (macOS)')
-        self.assertEqual(bootout['ansible.builtin.command']['argv'][:2], ['/bin/launchctl', 'bootout'])
+        # the unload goes through launchd_cleanup.yml, which keeps the plist when the job is still loaded after a failed bootout
+        unload = task_named('Unload and remove the delegate lapse burner LaunchAgent when disabled (macOS)')
+        self.assertEqual(unload['ansible.builtin.include_tasks'], 'launchd_cleanup.yml')
+        self.assertEqual(unload['vars']['_launchd_enabled'], False)
+        self.assertTrue(unload['vars']['_launchd_plist_path'].endswith('/com.laptop-setup.delegate-lapse-burner.plist'))
+        names = [t['name'] for t in cleanup['block']]
+        self.assertLess(names.index(unload['name']), names.index(
+            'Remove the delegate lapse burner script and prompts when disabled (macOS)'))
+        self.assertNotIn('/bin/launchctl', str(cleanup))
 
 
 if __name__ == '__main__':

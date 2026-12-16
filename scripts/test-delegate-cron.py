@@ -908,7 +908,8 @@ class TickTests(Base):
         self.assertTrue(env['PATH'].startswith(str(self.env.home / '.local' / 'bin')))
         self.assertEqual(env['HOME'], str(self.env.home))
         allowed = set(self.env.dc.ENV_KEEP) | {'DELEGATE_SCHEDULED'}
-        self.assertLessEqual(set(env) - {'PWD', 'SHLVL', '_', 'LC_CTYPE'}, allowed)
+        # the shell and macOS add these to a child themselves (__CF_USER_TEXT_ENCODING comes from the system, not delegate-cron)
+        self.assertLessEqual(set(env) - {'PWD', 'SHLVL', '_', 'LC_CTYPE', '__CF_USER_TEXT_ENCODING'}, allowed)
 
     def test_the_tick_deadline_stops_new_starts(self):
         self.env.write_catalog([task('a'), task('b')], settings={'max_runs': 4})
