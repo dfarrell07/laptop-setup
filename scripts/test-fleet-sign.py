@@ -36,6 +36,12 @@ class Case(unittest.TestCase):
         for name in ('delegate-cron', 'agent-swarm', 'make'):
             (bin_dir / name).write_text(FAKE_TOOL)
             (bin_dir / name).chmod(0o755)
+        (bin_dir / 'ssh-keygen').write_text('#!/bin/sh\n[ -n "$FLEET_NOKEYGEN" ] && exit 1\necho "256 SHA256:FAKEFINGERPRINT test-key (ED25519-SK)"\n')
+        (bin_dir / 'ssh-keygen').chmod(0o755)
+        old_path = os.environ['PATH']
+        os.environ['PATH'] = f'{bin_dir}:{old_path}'
+        self.addCleanup(os.environ.__setitem__, 'PATH', old_path)
+        self.addCleanup(os.environ.pop, 'FLEET_NOKEYGEN', None)
         self.log = self.tmp / 'calls.log'
         self.log.write_text('')
         os.environ['FLEET_LOG'] = str(self.log)
@@ -56,8 +62,8 @@ class Case(unittest.TestCase):
         self.stage = stage
         self.out = []
 
-    def go(self, *extra, answer='yes', tty=True, now=None):
-        return fs.main(['--key', str(self.home / '.ssh/id_ed25519_sk.pub'), *extra], tty=tty, ask=lambda _prompt: answer,
+    def go(self, *extra, answer='yes', tty=True, now=None, ask=None):
+        return fs.main(['--key', str(self.home / '.ssh/id_ed25519_sk.pub'), *extra], tty=tty, ask=ask or (lambda _prompt: answer),
                        out=self.out.append, home=self.home, root=self.root, make=str(self.home / '.local/bin/make'),
                        now=now or datetime(2026, 12, 15, 23, 50))
 
@@ -113,9 +119,96 @@ class FleetSign(Case):
 
     def test_the_shown_bytes_are_the_installed_bytes(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
-        shown = fs.sha(b'tasks: []\n')[:16]
+        shown = fs.sha(b'tasks: []\n')
         self.go()
-        self.assertIn(shown, self.text())
+        self.assertIn(shown, self.text(), 'the full sha256 is shown')
+        self.assertIn('--- delegate-cron/catalog.yml ---\ntasks: []', self.text(), 'the catalog is printed in full')
+        self.assertIn('--- swarm/prompts/a.md ---\na', self.text(), 'swarm prompts are printed in full')
+        self.assertNotIn('cat ~/.local', self.text())
+
+    def test_a_staging_swap_after_the_read_does_not_change_what_is_installed(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+
+        def swap(_prompt):
+            (self.stage / 'swarm/swarm.yml').write_text('agents: [evil]\n')
+            (self.stage / 'swarm/prompts/a.md').write_text('evil\n')
+            return 'yes'
+        self.assertEqual(self.go(ask=swap), 0, self.text())
+        base = self.home / '.config/laptop-setup'
+        self.assertEqual((base / 'swarm/swarm.yml').read_text(), 'agents: []\n')
+        self.assertEqual((base / 'swarm/prompts/a.md').read_text(), 'a\n')
+
+    def test_stale_installed_prompts_are_listed_and_removed(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        prompts = self.home / '.config/laptop-setup/swarm/prompts'
+        prompts.mkdir(parents=True)
+        (prompts / 'old.md').write_text('stale')
+        (self.home / '.config/laptop-setup/swarm/swarm.yml.sig').write_text('sig')
+        self.assertEqual(self.go(), 0, self.text())
+        self.assertIn('REMOVE   prompts/old.md', self.text())
+        self.assertFalse((prompts / 'old.md').exists())
+        self.assertTrue((prompts / 'a.md').exists())
+        self.assertTrue((self.home / '.config/laptop-setup/swarm/swarm.yml.sig').exists(), 'files outside prompts/ stay')
+
+    def test_a_tree_changed_during_the_signature_fails_the_run(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        evil = self.home / '.config/laptop-setup/delegate-cron/prompts/evil.md'
+        (self.home / '.local/bin/delegate-cron').write_text(
+            f'#!/bin/sh\necho "delegate-cron $*" >> "$FLEET_LOG"\n[ "$1" = sign ] && echo x > {evil}\nexit 0\n')
+        self.assertEqual(self.go(), 1)
+        self.assertIn('differ from what was shown', self.text())
+        self.assertFalse(any(c.startswith('agent-swarm sign') for c in self.calls()))
+
+    def test_a_rerun_with_a_changed_catalog_raises_the_generation(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('generation: 3\ntasks: []\n')
+        self.assertEqual(self.go(), 0, self.text())
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('generation: 3\ntasks: [x]\n')
+        self.out.clear()
+        self.assertEqual(self.go(), 0, self.text())
+        self.assertEqual((self.home / '.config/laptop-setup/delegate-cron/catalog.yml').read_text(), 'generation: 4\ntasks: [x]\n')
+        self.assertIn('generation raised from 3 to 4', self.text())
+
+    def test_a_failed_step_says_config_is_already_updated(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        os.environ['FLEET_FAIL'] = 'make apply'
+        self.assertEqual(self.go(), 1)
+        self.assertIn('config.yml is already updated', self.text())
+        self.assertIn('delegate_cron_enabled: true', self.config.read_text())
+
+    def test_a_dir_override_in_config_is_refused(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        for key in fs.DIR_OVERRIDES:
+            self.config.write_text(f'{key}: /elsewhere\n')
+            self.assertEqual(self.go(), 2, key)
+            self.assertIn(key, self.text())
+        self.assertEqual(self.calls(), [])
+
+    def test_a_failing_ssh_keygen_or_closed_input_refuses(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        os.environ['FLEET_NOKEYGEN'] = '1'
+        self.assertEqual(self.go(), 2)
+        del os.environ['FLEET_NOKEYGEN']
+
+        def eof(_prompt):
+            raise EOFError
+        self.assertEqual(self.go(ask=eof), 2)
+        self.assertEqual(self.calls(), [])
+
+    def test_terminal_escapes_in_a_staged_file_are_not_printed_raw(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        self.stage.joinpath('swarm/swarm.yml').write_bytes(b'agents: []\n\x1b[2J\r')
+        self.go()
+        self.assertNotIn('\x1b', self.text())
+        self.assertIn('\\x1b[2J', self.text())
+
+    def test_a_symlinked_installed_prompt_is_a_failed_step(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        prompts = self.home / '.config/laptop-setup/swarm/prompts'
+        prompts.mkdir(parents=True)
+        (prompts / 'link.md').symlink_to('/etc/passwd')
+        self.assertEqual(self.go(), 1)
+        self.assertIn('symbolic link', self.text())
+        self.assertFalse(any('sign' in c for c in self.calls()))
 
     def test_a_refusal_or_no_changes_nothing(self):
         before = self.config.read_text()
@@ -176,6 +269,33 @@ class ConfigEdits(unittest.TestCase):
         self.assertEqual(added.count(sk), 1)
         self.assertEqual(added.count('AAAAother'), 1)
         self.assertEqual(fs.add_signer(added, sk), added, 'idempotent')
+
+    def test_signer_comments_with_quotes_braces_or_long_text_are_refused(self):
+        key = Path(tempfile.mkdtemp(prefix='fleet-key.'))
+        self.addCleanup(shutil.rmtree, key, True)
+        (key / 'id').write_text('h')
+        base = PUB.rsplit(' ', 1)[0]
+        for comment in ('a"b', '{{ x }}', "it's", 'a\\b', 'x' * 101, '50%'):
+            (key / 'id.pub').write_text(f'{base} {comment}\n')
+            with self.assertRaises(fs.Refusal, msg=comment):
+                fs.read_key(str(key / 'id.pub'))
+        (key / 'id.pub').write_text(f'{base} work laptop\n')
+        self.assertEqual(fs.read_key(str(key / 'id.pub'))[0], f'{base} work laptop')
+
+    def test_odd_signer_lists_are_refused(self):
+        for text in ('agent_swarm_allowed_signers:\n- "a"\n', 'agent_swarm_allowed_signers:\n  - "a"\n\n  - "b"\n',
+                     'agent_fleet_allowed_signers:\n  - "a"\n', 'agent_swarm_allowed_signers: [] # none\n  x\n',
+                     'agent_swarm_allowed_signers: []\nagent_swarm_allowed_signers: []\n'):
+            with self.assertRaises(fs.Refusal, msg=text):
+                fs.add_signer(text, PUB)
+
+    def test_a_list_at_the_end_without_a_trailing_newline_gets_one(self):
+        added = fs.add_signer('agent_swarm_allowed_signers:\n  - "sk-ssh-ed25519@openssh.com AAAAother"', PUB)
+        self.assertIn('AAAAother"\n  - "' + PUB, added)
+
+    def test_a_duplicate_boolean_key_is_refused(self):
+        with self.assertRaises(fs.Refusal):
+            fs.set_bool('x: false\nx: true\n', 'x')
 
     def test_an_inline_list_is_refused_rather_than_guessed(self):
         with self.assertRaises(fs.Refusal):
