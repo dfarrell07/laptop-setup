@@ -386,6 +386,20 @@ work machine includes `cper`; delegate runs, agent-getty and the other launchers
 Not set up, on purpose: the Playwright extension, Browser MCP, Chrome DevTools MCP, a remote-debugging port and agy's
 `/browser`. Each hands an agent a whole logged-in profile, and the agents here run without permission prompts.
 
+## Chrome's code-sign clones
+
+macOS Chrome copies its app into `com.google.Chrome.code_sign_clone/code_sign_clone.XXXXXX` in the `X` directory next to
+the per-user temp directory (`getconf DARWIN_USER_TEMP_DIR`) at each launch and removes the copy when it quits cleanly.
+A Chrome that crashed, was force-quit or was ended by a signal (TERM as well as KILL) leaves it behind. Copies of the
+installed version share their blocks with it (APFS clones), but after an update each old copy holds its own, about 1.5
+GB per Chrome version; one Mac had 372 of them. The agents' `playwright-cli` Chrome does not make one
+(`--disable-features=MacAppCodeSignClone`). For the rest, the agents chunk installs `~/.local/bin/chrome-clone-clean`,
+run daily by the LaunchAgent `com.laptop-setup.chrome-clone-clean` (`roles/claude/tasks/agent_tmp.yml`): it removes a
+copy only when the copy is older than `_claude_chrome_clone_days` (2), its Chrome version is readable, no running
+process names a path in it or runs that Chrome version, and no process has a file open in it (a copy whose version
+cannot be read stays). When `ps` or `lsof` fails it removes nothing. It logs each removal to
+`~/Library/Logs/chrome-clone-clean.log`.
+
 ## Changing it
 
 Edit the variables (public choices in `roles/desktop/defaults/main.yml` with their reason here, private ones in

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- {{ ansible_managed }} -->
+<!-- Daily removal of the app copies a crashed or killed Chrome leaves in its code_sign_clone directory: copies older
+     than {{ _claude_chrome_clone_days | int }} days of a Chrome version no running Chrome uses, with no file open
+     (docs/chrome.md § "Chrome's code-sign clones"). A run missed while the Mac slept starts when it wakes. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.laptop-setup.chrome-clone-clean</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>{{ ansible_facts['user_dir'] | e }}/.local/bin/chrome-clone-clean</string>
+    <string>{{ _claude_chrome_clone_days | int }}</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>12</integer>
+    <key>Minute</key>
+    <integer>40</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>{{ ansible_facts['user_dir'] | e }}/Library/Logs/chrome-clone-clean.log</string>
+  <key>StandardErrorPath</key>
+  <string>{{ ansible_facts['user_dir'] | e }}/Library/Logs/chrome-clone-clean.log</string>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>Nice</key>
+  <integer>15</integer>
+  <key>LowPriorityIO</key>
+  <true/>
+</dict>
+</plist>
