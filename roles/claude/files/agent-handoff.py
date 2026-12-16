@@ -849,6 +849,8 @@ def restart_monitor(hook, p):
     owner = named(session)
     if not owner or not p or not isinstance(tp, str) or not SESSION_ID.fullmatch(session):
         return None
+    if finished(p):
+        return None  # a fresh session would be told to continue a task that is done
     if not isinstance(hook.get("background_tasks"), list) or not isinstance(hook.get("session_crons"), list):
         return None  # this Claude Code cannot tell us the session is idle: never ask for a handoff nothing will act on
     if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk"):
@@ -873,8 +875,9 @@ def restart_monitor(hook, p):
         if restart_live(session):
             return None
         # the marker went stale or an executor gave up: the ask budget stays, and only a save newer than the marked one
-        # (handoff_mtime) marks again, also one made before this Stop
+        # marks again, also one made before this Stop. State that did not record it takes the file as it is now.
         state.pop("done")
+        state["handoff_mtime"] = state.pop("marked_mtime", p.stat().st_mtime if p.is_file() else 0)
         state_file.write_text(json.dumps(state))
     pid = claude_pid()
     if pid is None:
@@ -888,7 +891,7 @@ def restart_monitor(hook, p):
         rev = restart_marker(hook, owner, p, reason, context, pid)
         if not rev:
             return None
-        state.update(done=True, handoff_mtime=mtime)
+        state.update(done=True, marked_mtime=mtime)
         state_file.write_text(json.dumps(state))
         mirror("item", p, rev)
         return {"systemMessage": f"Handoff saved at {context // 1000}k tokens ({reason}): a fresh session takes over at the next "
