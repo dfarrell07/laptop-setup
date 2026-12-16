@@ -404,7 +404,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           failed=0
-          for f in Makefile.sha256 .githooks/pre-commit.sha256 \
+          for f in .githooks/pre-commit.sha256 \
                    scripts/verify-collections.sh.sha256 scripts/verify-collections-galaxy.sh.sha256 \
                    scripts/vault-pass-ci.sh.sha256 scripts/verify-ansible-args.sh.sha256; do
             if ! (cd "$(dirname "$f")" && sha256sum -c "$(basename "$f")"); then

@@ -98,7 +98,7 @@ what pace. `make all` means "every chunk enabled in `config.yml`", never more.
 - Audits are read-only: scratch files in the session scratchpad, no deletes unless asked, `git rm` for tracked files.
 - Prefer small, default-preserving, independently mergeable commits, each with the focused tests plus
   `make lint`, `make syntax-check`, `make test-scripts` and `make check-vars-sync`. Regenerate hash baselines
-  (`Makefile.sha256`, `scripts/*.sha256`) by hand when their file changes.
+  (`scripts/*.sha256`) by hand when their file changes.
 - Capture durable machine changes in this repository, not on the machine.
 
 ## 7. Owner decisions on record

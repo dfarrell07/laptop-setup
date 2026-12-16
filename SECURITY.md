@@ -125,7 +125,7 @@ checks. A failed push to main opens or updates a `bug` issue.
 | `-S` | `--gpg-sign` | Yes | Signs the commit object | `git verify-commit`, GitHub verification |
 
 `-s` alone is only text. When `.gpg-enforcement` is `enabled`, commits touching supply-chain paths (`scripts/`, `.githooks/`,
-`collections-dist/`, `.github/`, `Makefile`, `Makefile.sha256`, `roles/packages/defaults/main.yml`,
+`collections-dist/`, `.github/`, `Makefile`, `roles/packages/defaults/main.yml`,
 `roles/repos_dnf/defaults/main.yml`, root-level `requirements-test.lock`, `package.json`,
 `package-lock.json`, `.gitleaks.toml`, `.gpg-enforcement`) need both:
 
@@ -148,8 +148,13 @@ comparison and the complete Python manifest. Package repository signature checks
 authenticated owner signature is claimed while the policy is disabled.
 
 With the policy disabled, the `GPG Signature Verification` check verifies only the `Signed-off-by:` trailer on commits touching supply-chain
-files. The `*.sha256` baselines (for example `.githooks/pre-commit.sha256`, `Makefile.sha256`) catch accidental edits only: they change in
+files. The `*.sha256` baselines (for example `.githooks/pre-commit.sha256`) catch accidental edits only: they change in
 the same commit as the file they cover, so an attacker with write access can update both.
+
+The `Makefile` has no baseline: it changes in most PRs, and a committed hash made every PR conflict with the last merge. The risk it
+guarded (Ansible started without the argument checks) is tested directly by `scripts/test-makefile-dispatch.py`: every `ansible-playbook`
+call must go through `$(VERIFY_AND_RUN)` or `$(RUN_AND_STAMP)`, and the dispatcher and the `make -n` refusal must stay. A Makefile change
+still needs review and the supply-chain signature rules above.
 
 `scripts/gpg-policy.sh` parses the tracked file as data; invalid values fail checks and a missing file means `enabled`. `pre-commit` and
 `commit-msg` read the staged policy (`--staged`), so an unstaged edit cannot disable signing for a commit. `pre-push` reads the
@@ -412,9 +417,7 @@ suspected compromise to the [Galaxy security team](https://galaxy.ansible.com/se
 
 ```bash
 # 1. Bump the version in requirements.yml, in INSTALL_COLLECTIONS in the Makefile, in COLLECTIONS in
-#    scripts/verify-vendor-tarball.sh and in the tarball list in .github/actions/ci-setup/action.yml, regenerate the
-#    Makefile baseline with `sha256sum Makefile > Makefile.sha256` (the pre-commit hook rejects a changed Makefile
-#    without it), then:
+#    scripts/verify-vendor-tarball.sh and in the tarball list in .github/actions/ci-setup/action.yml, then:
 make vendor-collections
 
 # 2. Review the upstream changelog for new tasks, plugins, network calls and privilege escalation
@@ -431,7 +434,7 @@ tar -xzf collections-dist/community-general-<new>.tar.gz -C "$d/new"
 diff -r "$d/old/plugins" "$d/new/plugins" | head -50
 
 # 5. Commit with signoff on a branch and open a PR; review the diff before merging
-git add requirements.yml Makefile Makefile.sha256 scripts/verify-vendor-tarball.sh .github/actions/ci-setup/action.yml \
+git add requirements.yml Makefile scripts/verify-vendor-tarball.sh .github/actions/ci-setup/action.yml \
   collections-dist
 git commit -s -m "Collections: bump community.general to <new>"
 ```
