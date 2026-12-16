@@ -131,6 +131,15 @@ default; a LaunchAgent on macOS; `roles/claude/tasks/agent_notes_sync.yml`) cove
 off and the pull of other machines' notes. Exit 4 (not set up here) and 5 (remote not reached) count as success for both: the
 service says so with `SuccessExitStatus=4 5`, the LaunchAgent with a small `sh -c` wrapper.
 
+`make smoke-test` reports `agent-notes` (the sync timer or LaunchAgent is active and `agent-notes check` exits 0) and `agent-review`
+(`agent-review list` exits 0, run only once `agent-notes` passes). Both are in the `agents` chunk's verify list. A store that is not
+set up yet is the owner's step (`make agent-notes-init`, one YubiKey touch): both report WARN, marked `(owner step)`, so
+`make verify CHUNK=agents` still exits 1 on a machine until then, and the auto-apply status counts it as a warning only. A store that
+exists but is broken is a FAIL: `check` exits 2 or fails another way (not 1, not a timeout), the timer or LaunchAgent is not active,
+or `agent-review` is missing or its `list` fails. Both commands run under `timeout -k 10 60` where `timeout` or `gtimeout` exists.
+Tests: `SmokeCheckTests` in
+`scripts/test-agent-notes.py`.
+
 ## What it does not do
 
 - It does not set up keys or the repository (`make agent-notes-init`), and it does not move notes between the spool, the
