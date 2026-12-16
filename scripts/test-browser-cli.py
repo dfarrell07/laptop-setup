@@ -182,6 +182,18 @@ class SeedTests(unittest.TestCase):
             self.assertNotEqual(self.seed(self.state, KEY + '=false').returncode, 0)
             self.assertEqual(self.state.read_text(), text)
 
+    def test_the_work_home_is_seeded_past_the_first_run_screens_on_the_work_profile_only(self):
+        tasks = yaml.safe_load((ROOT / 'roles/claude/tasks/main.yml').read_text())
+        task = next(t for t in tasks if t.get('name') == 'Keep the work home past the first-run screens')
+        argv = task['ansible.builtin.command']['argv']
+        self.assertIn('claude_work_config_dir ~ \'/.claude.json\'', argv)
+        self.assertIn("'hasCompletedOnboarding=true', 'theme=\"auto\"'", argv)
+        self.assertEqual(task['when'], "profile == 'work'")
+        self.assertFalse(task['check_mode'])
+        self.state.write_text('{"projects": {}}')  # what the seed does to a home that never ran onboarding
+        self.assertEqual(self.seed(self.state, 'hasCompletedOnboarding=true', 'theme="auto"').stdout.strip(), 'changed')
+        self.assertEqual(json.loads(self.state.read_text()), {'projects': {}, 'hasCompletedOnboarding': True, 'theme': 'auto'})
+
     def test_a_concurrent_rewrite_skips_the_write(self):
         spec = importlib.util.spec_from_file_location('claude_json_seed', SEED)
         module = importlib.util.module_from_spec(spec)
