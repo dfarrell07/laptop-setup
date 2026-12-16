@@ -1,0 +1,41 @@
+---
+# roles/claude/tasks/agent_issue.yml — issues agents found and the developer agents started for them
+# (docs/agent-issue.md): the agent-issue tool everywhere; where the machine manager runs (agentd.yml's _manager_on,
+# which starts the developers), its configuration, the developers' posture and the monitor's folder.
+
+- name: Deploy agent-issue
+  ansible.builtin.copy:
+    src: agent-issue.py
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-issue"
+    mode: "0755"
+
+- name: Ensure the folders for agent-issue's files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0700"
+  loop:
+    - "{{ ansible_facts['user_dir'] }}/.config/laptop-setup"
+    - "{{ agent_monitor_dir }}"
+    - "{{ agent_monitor_dir }}/.claude"
+
+- name: Write agent-issue's configuration
+  ansible.builtin.copy:
+    content: >-
+      {{ {'enabled': agent_issue_enabled | bool and _manager_on, 'repos': agent_issue_repos,
+          'daily_cap': agent_issue_daily_cap | int, 'open_cap': agent_issue_open_cap | int,
+          'claude_home': claude_default_config_dir} | to_nice_json }}
+    dest: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/agent-issue.json"
+    mode: "0600"
+
+- name: Deploy the developer agents' posture and the monitor's folder
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    mode: "0600"
+  loop:
+    - {src: agent-issue-posture.json, dest: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/agent-issue-posture.json"}
+    - {src: agent-monitor/CLAUDE.md, dest: "{{ agent_monitor_dir }}/CLAUDE.md"}
+    - {src: agent-monitor/settings.local.json, dest: "{{ agent_monitor_dir }}/.claude/settings.local.json"}
+  loop_control:
+    label: "{{ item.dest | basename }}"

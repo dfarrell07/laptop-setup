@@ -750,6 +750,9 @@
 - name: Machine manager, the claude/agentd pair's folder, wrapper and timers (docs/agentd.md)
   ansible.builtin.include_tasks: agentd.yml
 
+- name: Issues and the developer agents started for them (docs/agent-issue.md)
+  ansible.builtin.include_tasks: agent_issue.yml
+
 # Before the queue's unit guard below: agent-getty writes, or removes, its own unit and agy's daemon first
 - name: Agent-getty, remote-control daemons at boot (docs/agent-getty.md)
   ansible.builtin.include_tasks: agent_getty.yml

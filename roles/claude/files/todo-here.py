@@ -9,7 +9,8 @@
 Example: todo-here add restore-yubikey-slot --needs "YubiKey touch" --what "Restore the backup slot" \\
            --command "make setup-yubikeys" --by health-agent
 
-NEEDS: root password, YubiKey touch, browser login, in person, reboot (repeat --needs or separate with commas).
+NEEDS: root password, YubiKey touch, browser login, in person, reboot, review (a pull request that is ready) (repeat
+--needs or separate with commas).
 One spool directory per machine (never synced), one subdirectory per account (<uid>, created by that account), one small
 JSON file per item inside it, named <ID>.json. The account that added an item owns it, not a field in it. Exit codes: 0 ok, 1 bad input, 2 spool unavailable.
 Python 3.9 standard library only (macOS /usr/bin/python3).
@@ -33,7 +34,7 @@ BAKED_DIR = ""
 BAKED_OWNER_UID = ""
 DEFAULT_DIR = "/Users/Shared/todo-here" if sys.platform == "darwin" else "/var/lib/todo-here"
 
-NEEDS = ("root password", "YubiKey touch", "browser login", "in person", "reboot")
+NEEDS = ("root password", "YubiKey touch", "browser login", "in person", "reboot", "review")
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}\Z")
 UIDNAME = re.compile(r"^(0|[1-9][0-9]*)\Z")  # a per-account subdirectory of the spool
 NAME = re.compile(r"^([a-z0-9][a-z0-9-]{0,47})\.json\Z")  # an item inside it
