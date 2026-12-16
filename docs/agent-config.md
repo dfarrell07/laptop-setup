@@ -353,6 +353,9 @@ see the pace over days: `~/.local/bin/delegate-budget-log`, every 3 hours (`_cla
 
 ## Delegate lapse burner
 
+Off by default since 2026-12-16 (`claude_lapse_burner_enabled: false` in the role defaults; a re-apply removes the LaunchAgent, script and
+prompts). Set it true in `config.yml` to run it.
+
 macOS only (the agents chunk deploys nothing of it on Linux). The shared Claude account `claude:personal2` has quota that
 resets unused; the goal is to keep its 5-hour window busy (at least 95%) until its week resets, not to sample it. When
 delegate reports a "shared lapse", `~/.local/bin/delegate-lapse-burner` runs read-only reviews back to back, with no agent
