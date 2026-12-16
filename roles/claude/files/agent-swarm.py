@@ -22,6 +22,7 @@ import base64
 import errno
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import posixpath
@@ -138,6 +139,8 @@ def load_settings(path):
         raise SwarmError('settings %s: roots must be a non-empty list of absolute paths other than /' % path)
     if not isinstance(data.get('ensure_enabled', False), bool):
         raise SwarmError('settings %s: ensure_enabled must be true or false' % path)
+    if data.get('delegate') is not None and not (isinstance(data['delegate'], str) and data['delegate'].startswith('/')):
+        raise SwarmError('settings %s: delegate must be an absolute path' % path)
     return data
 
 
@@ -1494,6 +1497,110 @@ def plan_lines(new, new_spec, old, old_spec):
     return lines
 
 
+_ARTIFACTS = {'module': None}
+
+
+def artifacts_module():
+    """agent_artifacts.py, installed next to this script and checked like it: a plain file only its owner can write."""
+    if _ARTIFACTS['module'] is None:
+        path = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'agent_artifacts.py')
+        try:
+            info = os.lstat(path)
+        except OSError:
+            raise SwarmError('agent_artifacts.py is not installed next to the script')
+        if not stat.S_ISREG(info.st_mode) or info.st_uid not in (os.geteuid(), 0) or info.st_mode & 0o022:
+            raise SwarmError('agent_artifacts.py is not a plain file of yours that only you can write')
+        spec = importlib.util.spec_from_file_location('agent_artifacts', path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _ARTIFACTS['module'] = module
+    return _ARTIFACTS['module']
+
+
+def personal_confirmed(settings, directory):
+    """True when delegate knows the folder is personal, not merely guesses it from the profile."""
+    if not settings.get('delegate'):
+        return False
+    try:
+        run = subprocess.run([settings['delegate'], 'group', '--strict', '--dir', directory], stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=60)
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        return False
+    return run.returncode == 0 and run.stdout.strip() == 'personal'
+
+
+def artifacts_args(settings, agent):
+    """(base, kind, name, class, account, drive_root) of an agent's artifacts folder, by what the spec declares."""
+    cls, account = 'work', None
+    if agent['group'] == 'personal':
+        cls = 'partner' if agent['person'] == 'partner' else 'personal'
+        if cls == 'personal' and settings.get('artifacts_account') and personal_confirmed(settings, agent['dir']):
+            account = settings['artifacts_account']
+    return (os.path.join(settings['state_dir'], 'agents'), 'agents', agent['name'], cls, account,
+            settings.get('drive_root'))
+
+
+def artifacts_folder(settings, agent):
+    """The agent's kept folder, made if missing; None, with a warning, when it gets none."""
+    try:
+        art = artifacts_module()
+        args = artifacts_args(settings, agent)
+        why = art.settings_error(settings.get('artifacts_account'), settings.get('drive_root'))
+        if why:
+            raise SwarmError(why)
+        private_dir(args[0])
+        kept, _, note = art.folders(*args)
+    except Exception as exc:  # no folder never stops an apply or a start
+        say('warning: agent %s gets no artifacts folder: %s' % (agent['name'], exc), sys.stderr)
+        return None
+    if note:
+        say('warning: ' + note, sys.stderr)
+    return kept
+
+
+def standing_prompt(settings, agent, source):
+    """The prompt file a standing agent starts with: the verified one plus the block naming its artifacts folder."""
+    kept = artifacts_folder(settings, agent)
+    if not kept:
+        return source
+    try:
+        return _write_standing_prompt(settings, agent, source, kept)
+    except (OSError, SwarmError) as exc:
+        say('warning: agent %s starts without its artifacts block: %s' % (agent['name'], exc), sys.stderr)
+        return source
+
+
+def _write_standing_prompt(settings, agent, source, kept):
+    body = read_file_nofollow(source, MAX_FILE) + artifacts_module().standing_block(kept).encode('utf-8', 'surrogateescape')
+    folder = private_dir(os.path.join(settings['state_dir'], 'prompts'))
+    name = '%s.md' % agent['name']
+    tmp = '.%s-%d' % (name, os.getpid())
+    dirfd = open_dir_nofollow(folder)
+    try:
+        if os.path.lexists(os.path.join(folder, tmp)):
+            os.unlink(tmp, dir_fd=dirfd)
+        write_new(dirfd, tmp, body)
+        os.replace(tmp, name, src_dir_fd=dirfd, dst_dir_fd=dirfd)
+    finally:
+        os.close(dirfd)
+    return os.path.join(folder, name)
+
+
+def artifacts_lines(settings, agents):
+    """One `plan` line per agent: where its artifacts are kept."""
+    lines = []
+    for agent in sorted(agents, key=lambda a: a['name']):
+        try:
+            args = artifacts_args(settings, agent)
+            where = artifacts_module().planned(*args)
+        except Exception as exc:
+            where = 'no folder: %s' % exc
+        else:
+            where += ' (backed up)' if args[4] and args[3] == 'personal' else ' (this machine only)'
+        lines.append('artifacts %s: %s' % (agent['name'], where))
+    return lines
+
+
 def cmd_plan(args, settings):
     path = args.spec or settings['spec_dir']
     spec = load_spec(path)
@@ -1530,6 +1637,8 @@ def cmd_plan(args, settings):
             say('error: %s' % exc, sys.stderr)
     sig, _ = signature_state(spec, settings)
     say('spec %s digest %s serial %s, signature %s; %s' % (path, spec.digest, serial_of(spec), sig, applied_note))
+    for line in artifacts_lines(settings, result[machine]):
+        say(line)
     if old_spec is not None and current[:64] == spec.digest:
         say('no changes')
         return code
@@ -1636,7 +1745,7 @@ def cmd_apply(args, settings):
             if staged.digest != spec.digest:
                 raise SwarmError('the staged snapshot does not match the spec it was copied from')
             # agent-start check reads the staged prompts, the copy the swarm would launch from
-            report, _ = validate(staged.data, staged, settings, HOST, settings['machine'])
+            report, result = validate(staged.data, staged, settings, HOST, settings['machine'])
             if report.errors:
                 return print_report(report, '')
             for line in report.warnings:
@@ -1663,6 +1772,8 @@ def cmd_apply(args, settings):
                 remove_tree(stage)
         prune_snapshots(settings, name)
     say('applied %s serial %d for %s' % (spec.digest, serial, settings['machine']))
+    for agent in result.get(settings['machine'], []):
+        artifacts_folder(settings, agent)
     return 0
 
 
@@ -2143,7 +2254,8 @@ def cmd_ensure(args, settings):
                         out['result'] = 'failed'
                         cancel(recent, row, now)
                         continue
-                session, why, code = start_standing(settings, agent, os.path.join(applied, current, agent['prompt']))
+                session, why, code = start_standing(
+                    settings, agent, standing_prompt(settings, agent, os.path.join(applied, current, agent['prompt'])))
                 if session is None:
                     row['why'] = why
                     out['result'] = 'failed'
