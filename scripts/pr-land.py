@@ -10,7 +10,8 @@ Exit codes: 0 merged (or only waited, with --no-merge), 1 a check failed that a 
 The last line on success is `MERGED <repo>#<number> <sha>`: the sha to hand to whoever applies the change elsewhere.
 Only `gh` is needed. Failed checks whose name matches --rerun-re (default: the network-bound jobs that flake) are rerun
 with `gh run rerun --failed`, at most --reruns times per head commit; the aggregate "All Checks Pass" job is ignored
-when deciding, since it only repeats the others."""
+when deciding, since it only repeats the others. Checks the base branch's protection requires count as pending until
+they show up: right after a push only some workflows have registered, and a merge then would be refused."""
 import argparse
 import json
 import re
@@ -32,7 +33,7 @@ def gh(args, repo=None, check=True):
 
 
 def view(number, repo):
-    fields = 'state,mergeable,headRefOid,statusCheckRollup,mergeCommit'
+    fields = 'state,mergeable,headRefOid,baseRefName,statusCheckRollup,mergeCommit'
     # the API drops now and then: three tries before giving up
     for attempt in range(3):
         done = gh(['pr', 'view', str(number), '--json', fields], repo, check=False)
@@ -58,11 +59,19 @@ def checks(data):
     return out
 
 
+def required(repo, base):
+    """Check names branch protection requires on BASE; none when it is unprotected or unreadable."""
+    path = 'repos/{owner}/{repo}' if not repo else f'repos/{repo}'
+    done = gh(['api', f'{path}/branches/{base}/protection/required_status_checks', '--jq', '.contexts[]'], check=False)
+    return set(done.stdout.split('\n')) - {''} if done.returncode == 0 else set()
+
+
 def land(args, say=print, sleep=time.sleep, clock=time.monotonic):
     repo, number = args.repo, args.number
     deadline = clock() + args.timeout
     reruns = {}
     awaiting_reset, stale, policy_waits = False, 0, 0
+    needed = None
     while True:
         data = view(number, repo)
         if data['state'] == 'MERGED':
@@ -79,6 +88,10 @@ def land(args, say=print, sleep=time.sleep, clock=time.monotonic):
             pending = ['(no checks reported yet)']  # right after a push the rollup is empty for a while
         elif data.get('mergeable') == 'UNKNOWN':
             pending = ['(mergeability still computed)']
+        if needed is None:
+            needed = required(repo, data.get('baseRefName') or 'main')
+        # right after a push only some workflows have registered: a required check not shown yet is still to come
+        pending += sorted(needed - {name for name, _, _, _ in rolled})
         if pending:
             awaiting_reset = False  # a rerun shows up as pending: the stale failure is gone
         bad = [(name, run) for name, _, failed, run in rolled if failed and not AGGREGATE.search(name)]
