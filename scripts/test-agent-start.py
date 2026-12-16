@@ -1432,6 +1432,8 @@ class AgentStartWorktreesAndTrust(AgentStartBase):
         self.assertRegex(wt.name, r'^claude-personal-sub-t1\.[A-Za-z0-9]{6}$')
         _, _, cwd = self.call('claude')
         self.assertEqual(cwd, str(wt / 'sub'))
+        meta = self.home / '.local/state/agent-start/claude-personal-sub-t1/meta'
+        self.assertIn(f'\nstart={wt / "sub"}\n', meta.read_text())  # no trailing slash: records are matched on it
         self.assertEqual(self.head(wt), self.head(src, 'origin/main'))
         self.assertNotEqual(self.head(wt), self.head(src))  # not the local commit
         out = self.start('stop', 'claude-personal-sub-t1').stdout

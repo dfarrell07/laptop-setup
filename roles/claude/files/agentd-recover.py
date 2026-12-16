@@ -230,7 +230,9 @@ def agent_start_session(record, state):
                     meta.setdefault(key, value)
         except OSError:
             continue
-        if PAIR_ACCOUNT.get(meta.get("pair")) != record["account"] or meta.get("start") != os.path.realpath(record["cwd"]):
+        # agent-start recorded a worktree's own root with a trailing slash (".../wt.abc123/")
+        folder = os.path.normpath(meta.get("start", ""))
+        if PAIR_ACCOUNT.get(meta.get("pair")) != record["account"] or folder != os.path.realpath(record["cwd"]):
             continue
         if record["name"] == (meta.get("title") or name):
             found.append(name)

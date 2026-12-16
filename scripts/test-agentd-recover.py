@@ -179,6 +179,10 @@ class RecoverTests(unittest.TestCase):
         with self.assertRaises(mod.Refused):  # no state at all: nothing agent-start started
             mod.agent_start_session(self.record(), str(self.home / 'none'))
 
+    def test_a_folder_recorded_with_a_trailing_slash_is_the_same_folder(self):
+        self.session(start=f'{self.cwd}/')  # what agent-start wrote for a worktree
+        self.assertEqual(mod.agent_start_session(self.record(), str(self.state)), 'claude-personal-proj-t1')
+
     def test_two_sessions_for_one_record_are_ambiguous(self):
         self.session()
         self.session('claude-personal-proj-t9', title='claude-personal-proj-t1')
