@@ -176,7 +176,10 @@ def run_capped(cmd, name):
     if prefix:
         with tempfile.TemporaryDirectory() as scratch:
             began = os.path.join(scratch, 'began')  # written inside the scope: without it the job never started
-            code = run(prefix + ['sh', '-c', ': >"$1" && shift && exec "$@"', 'machine-lock', began, *cmd])
+            try:
+                code = run(prefix + ['sh', '-c', ': >"$1" && shift && exec "$@"', 'machine-lock', began, *cmd])
+            except OSError:  # the launcher went away or lost its mode since the probe
+                code = 126
             if code == 128 + signal.SIGKILL:
                 print('%s: the job was killed: over its memory cap? (the journal names the heavy-%s scope)' % (name, name),
                       file=sys.stderr, flush=True)

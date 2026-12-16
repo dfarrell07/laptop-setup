@@ -264,7 +264,7 @@ class MachineLockTests(unittest.TestCase):
         self.assertEqual((result.stdout, result.returncode), ('ran\n', 0), result.stderr)
         job = self.calls.read_text().splitlines()[-1]
         self.assertTrue(job.startswith('--user --scope --quiet --collect '), job)
-        for part in ('-p MemoryHigh=35% ', '-p MemoryMax=45% ', '-p MemorySwapMax=2G '):
+        for part in ('--expand-environment=no ', '-p MemoryHigh=35% ', '-p MemoryMax=45% ', '-p MemorySwapMax=2G '):
             self.assertIn(part, job)
         self.assertTrue(job.endswith(' echo ran'), job)
 
@@ -287,7 +287,8 @@ class MachineLockTests(unittest.TestCase):
     def test_without_a_user_manager_the_job_runs_uncapped_and_says_so(self):
         result = self.run_lock('echo', 'ran')
         self.assertEqual((result.stdout, result.returncode), ('ran\n', 0))
-        self.assertIn('gate: no user scope here, so no memory cap', result.stderr)
+        said = 'gate: no user scope here, so no memory cap' in result.stderr
+        self.assertEqual(said, sys.platform.startswith('linux'), result.stderr)  # macOS has no scopes to miss
         self.assertNotIn(' echo ran', self.calls.read_text())
 
     def test_a_scope_that_does_not_start_after_all_leaves_the_job_uncapped(self):
@@ -295,6 +296,12 @@ class MachineLockTests(unittest.TestCase):
         result = self.run_lock('echo', 'ran')
         self.assertEqual((result.stdout, result.returncode), ('ran\n', 0), result.stderr)
         self.assertIn('gate: the memory-capped scope did not start, so no memory cap', result.stderr)
+
+    def test_a_launcher_that_cannot_be_run_after_all_leaves_the_job_uncapped(self):
+        self.systemd('case "$*" in *" -- true") chmod 644 "$0";; esac')
+        result = self.run_lock('echo', 'ran')
+        self.assertEqual((result.stdout, result.returncode), ('ran\n', 0), result.stderr)
+        self.assertIn('the memory-capped scope did not start', result.stderr)
 
     def test_a_job_that_fails_in_its_scope_is_not_run_again(self):
         self.systemd()
