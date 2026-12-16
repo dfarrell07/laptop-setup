@@ -1518,8 +1518,11 @@ resume_session() {
 		fi
 		# a turn begun since the caller looked (input typed while this waited for the lock) would be lost
 		if [ -n "$RESTART_TRANSCRIPT" ]; then
-			# someone at the terminal may have a half-typed message, which idle does not show
-			[ -z "$(t list-clients -t "=$s" 2>/dev/null)" ] || { unlock; die "refused: someone is attached to $s"; }
+			# someone at the terminal may have a half-typed message, which idle does not show. An open terminal alone is
+			# nobody (agent-layout keeps a window on every session): a key pressed there within the hour is a person.
+			keys=$(t list-clients -t "=$s" -F '#{client_activity} #{client_created}' 2>/dev/null |
+				awk -v since="$(($(date +%s) - 3600))" '$1 > $2 && $1 > since')
+			[ -z "$keys" ] || { unlock; die "refused: someone typed at the terminal of $s within the hour"; }
 			[ "$(wc -c 2>/dev/null < "$RESTART_TRANSCRIPT" | tr -d ' ')" = "$RESTART_SIZE" ] ||
 				{ unlock; die "refused: the conversation of $s moved since it was checked"; }
 		fi
