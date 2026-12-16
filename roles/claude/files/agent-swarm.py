@@ -125,7 +125,7 @@ def load_settings(path):
         raise SwarmError('cannot read the settings %s (%s): make apply CHUNK=agents_swarm NOSUDO=1' % (path, exc))
     if not isinstance(data, dict):
         raise SwarmError('settings %s is not a JSON object: make apply CHUNK=agents_swarm NOSUDO=1' % path)
-    want = {'spec_dir': str, 'roots': list, 'machine': str, 'swarm_slots': int, 'allowed_signers': str,
+    want = {'spec_dir': str, 'roots': list, 'machine': str, 'allowed_signers': str,
             'agent_start': str, 'state_dir': str, 'agent_start_state': str, 'home': str, 'posture_draft_only': str}
     for key, kind in want.items():
         if not isinstance(data.get(key), kind) or isinstance(data.get(key), bool):
@@ -136,8 +136,6 @@ def load_settings(path):
             raise SwarmError('settings %s: %s must be an absolute path' % (path, key))
     if not data['roots'] or not all(isinstance(r, str) and r.startswith('/') and r.rstrip('/') for r in data['roots']):
         raise SwarmError('settings %s: roots must be a non-empty list of absolute paths other than /' % path)
-    if data['swarm_slots'] < 0:
-        raise SwarmError('settings %s: swarm_slots must not be negative' % path)
     if not isinstance(data.get('ensure_enabled', False), bool):
         raise SwarmError('settings %s: ensure_enabled must be true or false' % path)
     return data
@@ -769,7 +767,7 @@ def title_error(title):
 
 def validate(spec_data, spec, settings, level, machine=None):
     """Check the spec. level SYNTAX: the YAML alone (every machine); FILES: and the prompt files read into spec; HOST: and
-    this machine (its entry, roots, folders, swarm slots, agent-start check). Returns (report, {machine: [agents]})."""
+    this machine (its entry, roots, folders, agent-start check). Returns (report, {machine: [agents]})."""
     report = Report()
     home = settings['home']
     data = spec_data
@@ -922,7 +920,7 @@ def posture_error(settings):
 
 
 def host_checks(report, agents, spec, settings):
-    """This machine's facts: roots, folders on disk, the swarm's slots and agent-start's own check of each agent."""
+    """This machine's facts: roots, folders on disk and agent-start's own check of each agent."""
     if any(a['posture'] == 'draft-only' for a in agents):
         why = posture_error(settings)
         if why:
@@ -941,13 +939,6 @@ def host_checks(report, agents, spec, settings):
             report.error('roots', '%s passes through a symbolic link (agent_swarm_roots)' % root)
             continue
         roots.append(real)
-    total = sum(len(a['schedules']) + (1 if a.get('keepalive') else 0) for a in agents)
-    slots = settings['swarm_slots']
-    if total and slots == 0:
-        report.error('machine', 'agent_start_swarm_slots is 0: give the swarm its own slots before declaring agents')
-    elif total > slots:
-        report.error('machine', 'up to %d sessions can run at once (one per schedule, one per standing agent), more than '
-                     'agent_start_swarm_slots (%d)' % (total, slots))
     guarded = [settings['spec_dir'], settings['state_dir']]
     for agent in agents:
         where = 'agent %s' % agent['name']
@@ -2082,7 +2073,6 @@ def cmd_ensure(args, settings):
                     say('error: ' + line, sys.stderr)
                 return finish(1)
             _, applied, _ = state_paths(settings)
-            full = False
 
             def cancel(recent, row, now):
                 """Take a reserved attempt back; a rollback that cannot be saved fails the run (the book would count it)."""
@@ -2091,9 +2081,6 @@ def cmd_ensure(args, settings):
                     row['why'] = (row.get('why') or '') + ' (the attempt might not have been taken back in %s)' % ENSURE_STARTS
                     out['result'] = 'failed'
             for agent, row, dead in todo:
-                if full:
-                    row['why'] = 'the swarm pool is full'
-                    continue
                 if book.get('damaged'):
                     row['why'] = '%s is damaged: remove it to start again' % ENSURE_STARTS
                     out['result'] = 'failed'
@@ -2147,8 +2134,7 @@ def cmd_ensure(args, settings):
                 if session is None:
                     row['why'] = why
                     out['result'] = 'failed'
-                    full = code == 4
-                    if code in (4, 5):  # the pool is full or another run holds the lock: not a failed attempt
+                    if code in (4, 5):  # the lock is held (5), or an older agent-start still says its pool is full (4): not a failed attempt
                         cancel(recent, row, now)
                 else:
                     row.update(state='started', session=session or row['session'])

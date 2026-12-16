@@ -288,10 +288,7 @@ agent_getty_label: >-
   {{ 'Mac mini' if (ansible_facts['product_name'] | default('')) is match('(?i)mac ?mini')
   else 'ThinkPad' if (ansible_facts['product_version'] | default('')) is match('ThinkPad')
   else agent_getty_host }}
-# agent-start (docs/agent-start.md) has no session count and no load check.
-# The most sessions started with --via swarm (the swarm reconciler's) that run at once; other sessions are not counted.
-# 0 (default): no limit of their own.
-agent_start_swarm_slots: "{{ agent_start_fleet_slots | default(0) }}"  # agent_start_fleet_slots: the old name, still read
+# agent-start (docs/agent-start.md) has no session count and no load check; the swarm has no slot count either.
 # agent-swarm (docs/agent-swarm.md), chunk agents_swarm: the declared agents of each machine in one signed spec. This
 # phase installs the validator, signer and snapshot only; nothing is started or scheduled. agent_swarm_machine picks this
 # machine's entry in the spec; agent_swarm_allowed_signers holds the touch keys (sk-ssh-ed25519 public key lines) whose

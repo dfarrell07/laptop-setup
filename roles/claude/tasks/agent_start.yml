@@ -1,12 +1,5 @@
 ---
 # roles/claude/tasks/agent_start.yml — agent-start, sessions started with a task in detached tmux (docs/agent-start.md).
-- name: Assert agent_start_swarm_slots is a whole number
-  ansible.builtin.assert:
-    that:
-      - agent_start_swarm_slots | string is match('^[0-9]+$')
-      - agent_start_swarm_slots | int <= 32
-    fail_msg: agent_start_swarm_slots must be a whole number from 0 to 32 (got {{ agent_start_swarm_slots }}).
-
 - name: Create agent-start's helper directory
   ansible.builtin.file:
     path: "{{ ansible_facts['user_dir'] }}/.local/libexec/agent-start"

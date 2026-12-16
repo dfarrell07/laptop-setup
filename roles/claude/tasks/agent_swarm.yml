@@ -103,16 +103,6 @@
          | map(attribute='item') | list }}
   when: _swarm_on and _swarm_found | length > 0
 
-# agent_start_swarm_slots is the swarm's own count; agent_start.yml asserts it too, this keeps the swarm chunk alone safe
-- name: Assert agent_start_swarm_slots is a whole number
-  ansible.builtin.assert:
-    that:
-      - agent_start_swarm_slots | string is match('^[0-9]+$')
-      - agent_start_swarm_slots | int <= 32
-    fail_msg: agent_start_swarm_slots ({{ agent_start_swarm_slots }}) must be a whole number from 0 to 32.
-    quiet: true
-  when: _swarm_on
-
 - name: Agent-swarm files
   when: _swarm_on
   block:
@@ -159,7 +149,6 @@
           spec_dir: "{{ _swarm_spec }}"
           roots: "{{ _swarm_roots }}"
           machine: "{{ agent_swarm_machine }}"
-          swarm_slots: "{{ agent_start_swarm_slots | int }}"
           ensure_enabled: "{{ agent_swarm_ensure_enabled | bool }}"
           allowed_signers: "{{ _swarm_libexec }}/allowed_signers"
           agent_start: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-start"

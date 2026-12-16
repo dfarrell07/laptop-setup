@@ -103,7 +103,8 @@ class AgentStartBase(unittest.TestCase):
             'src': str(ROOT / 'roles/claude/templates/agent-start.j2'), 'dest': str(cls.out / dest), 'mode': '0755'},
             'vars': {'claude_personal2_instance_enabled': True, 'codex_personal2_enabled': True,
                      'antigravity_personal2_enabled': True, **extra}} for dest, extra in [
-                                               ('agent-start', {}),                                                ('agent-start-slots', {'agent_start_swarm_slots': 1}),
+                                               ('agent-start', {}),
+                                               ('agent-start-leftover', {'agent_start_swarm_slots': 1}),  # an old config.yml's number
                                                ('agent-start-ask', {'agents_chrome_ask_first': True}),
                                                ('agent-start-junk', {'agents_chrome_ask_first': 'maybe'}),
                                                ('agent-start-p2off', {'claude_personal2_instance_enabled': False,
@@ -2511,7 +2512,7 @@ class AgentStartSwarm(AgentStartBase):
         self.assertIn('run needs --pair', self.start('run').stderr)
         self.assertFalse(self.state().exists())
         usage = self.start('--help').stdout
-        for text in ('agent-start check (the same arguments as run)','[--via swarm]', 'kept-worktree: PATH', '4 the swarm pool is full',
+        for text in ('agent-start check (the same arguments as run)','[--via swarm]', 'kept-worktree: PATH',
                      '5 the run lock stayed taken', 'AGENT_START_LOCK_WAIT'):
             self.assertIn(text, usage)
 
@@ -2940,70 +2941,61 @@ class AgentStartSwarm(AgentStartBase):
         self.assertFalse(wts['clean'].exists())
 
 
-class AgentStartSwarmPools(AgentStartBase):
-    """agent_start_swarm_slots: the most via=swarm sessions at once; no other session is counted against it."""
+class AgentStartNoSwarmCap(AgentStartBase):
+    """The swarm has no slot count: no fixed per-machine cap on via=swarm sessions may come back (it was a gitignored
+    config.yml number, agent_start_swarm_slots: 4, that the validator also demanded, so removals never stuck)."""
 
     @classmethod
     def setUpClass(cls):  # run-tests.py keeps a class with its own setUpClass in one process
         super().setUpClass()
 
-    SLOTS = 'agent-start-slots'  # one swarm slot
+    def test_many_swarm_sessions_start_with_nothing_set(self):
+        for n in range(9):
+            self.assertEqual(self.start(*self.run_args(name=f's{n}', extra=['--via', 'swarm'])).returncode, 0, n)
+        self.assertEqual(len(self.sessions()), 9)
 
-    def run_in(self, name, swarm=False, **kw):
-        return self.start(*self.run_args(name=name, extra=['--via', 'swarm'] if swarm else (), **kw), script=self.SLOTS)
+    def test_a_leftover_slot_setting_changes_nothing(self):
+        # an old config.yml may still carry the number: the template no longer reads it
+        text = (ROOT / 'roles/claude/templates/agent-start.j2').read_text()
+        self.assertNotIn('SWARM_SLOTS', text)
+        self.assertNotIn('swarm_slots', text)
+        self.assertNotIn('pool is full', text)
+        for n in ('f1', 'f2', 'f3'):
+            self.assertEqual(self.start(*self.run_args(name=n, extra=['--via', 'swarm']),
+                                        script='agent-start-leftover').returncode, 0, n)
 
-    def test_swarm_sessions_are_limited_by_the_slots_and_other_sessions_are_not_counted(self):
-        self.assertEqual(self.run_in('f1', swarm=True).returncode, 0)
-        # the swarm's slot (1) is full: exit 4, and the message names the setting
-        result = self.run_in('f2', swarm=True)
-        self.assertEqual(result.returncode, 4, result.stderr)
-        self.assertIn('the swarm pool is full', result.stderr)
-        self.assertIn('agent_start_swarm_slots: 1', result.stderr)
-        # a swarm session takes nothing from the others: any number of them still start
-        for n in ('a', 'b', 'c', 'd', 'e'):
-            self.assertEqual(self.run_in(n).returncode, 0, n)
-        self.assertEqual(len(self.sessions()), 6)
-        self.assertEqual(self.run_in('f2', swarm=True).returncode, 4)
-        # the swarm's own stop frees its slot
-        self.start('stop', 'claude-personal-my_proj-f1')
-        self.assertEqual(self.run_in('f2', swarm=True).returncode, 0)
-
-    def test_a_via_swarm_line_without_its_digest_does_not_count_as_a_swarm_session(self):
-        self.assertEqual(self.run_in('a').returncode, 0)
-        meta = self.state() / 'claude-personal-my_proj-a/meta'
-        meta.write_text(meta.read_text() + 'via=swarm\n')  # hand-edited: the state no longer verifies
-        # still an ordinary session, so the swarm's one slot is free
-        self.assertEqual(self.run_in('f1', swarm=True).returncode, 0)
-        self.assertEqual(self.run_in('f2', swarm=True).returncode, 4)
-
-    def test_without_swarm_slots_swarm_sessions_have_no_limit_of_their_own(self):
-        for n in ('a', 'b', 'c'):
-            self.assertEqual(self.start(*self.run_args(name=n, extra=['--via', 'swarm'])).returncode, 0, n)
-        self.assertEqual(len(self.sessions()), 3)
-
-    def test_check_does_not_see_the_pool_and_says_so(self):
-        self.assertEqual(self.run_in('f1', swarm=True).returncode, 0)
-        for extra, token in (((), 'unchecked=lock,name,worktree'), (('--via', 'swarm'), 'unchecked=swarm,lock,name,worktree')):
-            result = self.start('check', *self.run_args(name='z', extra=extra)[1:], script=self.SLOTS)
+    def test_check_names_the_same_unchecked_things_for_a_swarm_start(self):
+        for extra in ((), ('--via', 'swarm')):
+            result = self.start('check', *self.run_args(name='z', extra=extra)[1:])
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertTrue(result.stdout.endswith(token + '\n'), result.stdout)
+            self.assertTrue(result.stdout.endswith('unchecked=lock,name,worktree\n'), result.stdout)
 
-    def test_the_slot_setting_must_be_a_sane_number(self):
-        tasks = yaml.safe_load((ROOT / 'roles/claude/tasks/agent_start.yml').read_text())
-        wanted = [t for t in tasks if t['name'] == 'Assert agent_start_swarm_slots is a whole number']
-        self.assertEqual(len(wanted), 1)
-        good = [0, 1, '1', 32]
-        bad = [-1, 'x', '1.5', 33]
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            results = list(pool.map(lambda c: play(self.out, wanted, {'agent_start_swarm_slots': c}), good + bad))
-        for case, result in zip(good + bad, results):
-            if case in good:
-                self.assertEqual(result.returncode, 0, (case, result.stdout[-1500:]))
-            else:
-                self.assertNotEqual(result.returncode, 0, case)
+    def test_the_role_has_no_slot_setting_or_assertion(self):
         defaults = yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())
         self.assertNotIn('agent_start_max_sessions', defaults)
-        self.assertEqual(defaults['agent_start_swarm_slots'], '{{ agent_start_fleet_slots | default(0) }}')  # 0 unless the old name is set
+        self.assertNotIn('agent_start_swarm_slots', defaults)
+        self.assertNotIn('agent_start_fleet_slots', defaults)
+        tasks = (ROOT / 'roles/claude/tasks/agent_start.yml').read_text()
+        self.assertNotIn('swarm_slots', tasks)
+
+    def test_no_fixed_swarm_cap_exists_anywhere_in_the_repository(self):
+        """A count of swarm sessions, under any name, in any tracked file but the tests (which name what must not return)."""
+        tracked = subprocess.run(['git', 'ls-files'], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split('\n')
+        pattern = re.compile(r'swarm_slots|fleet_slots|SWARM_SLOTS|swarm pool is full|swarm slots?\b'
+                             r'|(?:swarm|fleet)_(?:cap|limit)\w*|max_swarm\w*|agent_start_max_\w*|max_agents\w*|max_fleet\w*|fleet_pool\w*|(?:swarm|agent_start)_pool\w*|(?:agent|swarm|fleet)\w*_max_sessions\w*'
+                             r'|(?:swarm|agent_start)_\w*(?:concurren|parallel|pool_size)\w*', re.I)
+        found = []
+        for rel in tracked:
+            path = ROOT / rel
+            if (not rel or rel.startswith(('scripts/test-', 'collections-dist/', 'node_modules/')) or not path.is_file()
+                    or path.stat().st_size > 2_000_000):
+                continue
+            try:
+                lines = path.read_text().splitlines()
+            except (UnicodeDecodeError, OSError):
+                continue
+            found += ['%s:%d: %s' % (rel, n, line.strip()[:100]) for n, line in enumerate(lines, 1) if pattern.search(line)]
+        self.assertEqual(found, [], 'a swarm session cap is back; the swarm has none (resources and quota bound it)')
 
 
 class AgentStartAddDirAndSettings(AgentStartBase):
