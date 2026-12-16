@@ -429,13 +429,20 @@ def main(argv):
             failed = failed or not ok
             if line:
                 said = True
-                if path.exists():
-                    left[path.name] = line
-                    if timed and before.get(path.name) == line:
+                try:
+                    note = "%d %s" % (path.lstat().st_mtime_ns, line)  # a new marker under the same name is news
+                except OSError:  # given up or claimed: nothing is left to repeat
+                    pass
+                else:
+                    left[path.name] = note
+                    if timed and before.get(path.name) == note:
                         continue
                 print("agentd-restart: " + line, flush=True)
         if timed and left != before:
-            seen.write_text(json.dumps(left))
+            try:
+                seen.write_text(json.dumps(left))
+            except OSError:  # costs a repeated line, not the run
+                pass
         if opts.selector is not None and not said:
             print("agentd-restart: no restart-ready marker for that session", file=sys.stderr)
             return 1
