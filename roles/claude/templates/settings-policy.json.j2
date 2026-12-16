@@ -93,12 +93,13 @@
 {% set _ = deny_entries.extend(claude_artifact_tools) %}
 {% endif %}
 {% endif %}
-{# Starting bypass agents through the machine manager's wrapper is for the manager's own home only
+{# Starting bypass agents, and delegate runs, through the machine manager's wrapper is for the manager's own home only
    (docs/agentd.md) #}
 {% if item != agentd_home %}
 {% set _ = deny_entries.append("Bash(agentd start:*)") %}
 {# the agent-manager shim (one release) reaches the same wrapper #}
 {% set _ = deny_entries.append("Bash(agent-manager start:*)") %}
+{% set _ = deny_entries.extend(["Bash(agentd run:*)", "Bash(agent-manager run:*)"]) %}
 {% endif %}
 {# Isolate the other instances entirely; this instance keeps access to its own memory and plans. The personal2 home is
    another person's account: denied even where it is not an instance (a work machine provisioned before it was turned

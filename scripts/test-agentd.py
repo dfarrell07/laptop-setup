@@ -379,6 +379,122 @@ esac
         self.assertEqual(self.manager('upkeep', env=stall).returncode, 0)
         self.assertEqual(self.todo(), {})
 
+    # --- run: a one-off through delegate ---
+
+    def fake_delegate(self, rc=0):
+        """A delegate at the path agentd uses, recording one run; its status is what the run folder's rc file says."""
+        executable(self.home / '.local/bin/delegate', '#!/bin/bash\n'
+                   'if [ "$1" = status ]; then exit "$(cat "$2/rc" 2>/dev/null || echo 124)"; fi\n'
+                   'echo call >> "$HOME/delegate.calls"; printf "%s\\n" "$@" > "$HOME/delegate.argv"\n'
+                   'pwd -P > "$HOME/delegate.cwd"; env > "$HOME/delegate.env"\n'
+                   f'[ {rc} = 0 ] || {{ echo "delegate: no account has room" >&2; exit {rc}; }}\n'
+                   'run=$HOME/.cache/delegate/runs/20990101T000000-abc123; mkdir -p "$run"\n'
+                   'echo "$run"; echo "  started parallel: stub"; echo "  next: delegate wait $run"\n')
+
+    def delegated(self, what):
+        return (self.home / f'delegate.{what}').read_text().splitlines()
+
+    def run_one_off(self, *args, **kw):
+        return self.manager('run', '--effort', 'review', '--prompt-file', str(self.prompt), *args, **kw)
+
+    def test_run_hands_a_one_off_to_delegate_and_list_shows_its_state(self):
+        self.fake_delegate()
+        src = self.repo()
+        result = self.run_one_off('--content', 'internal', '--dir', str(src), env={'ANTHROPIC_BASE_URL': 'http://x'})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        run = self.home / '.cache/delegate/runs/20990101T000000-abc123'
+        self.assertIn(f'run: {run.name}\nresult: {run}\n', result.stdout)
+        self.assertNotIn('delegate wait', result.stdout)  # the manager may not run it
+        self.assertEqual(self.delegated('argv'), ['run', '--kind', 'review', '--prompt-file', str(self.prompt.resolve()),
+                                                  '--content', 'internal'])
+        self.assertEqual(self.delegated('cwd'), [str(src.resolve())])
+        # the manager's own home and session must not reach delegate
+        self.assertEqual([v for v in self.delegated('env') if v.startswith(('CLAUDE', 'ANTHROPIC'))], [])
+        record = self.home / '.local/state/agentd/headless' / run.name
+        started = record.read_text().split()[0]
+        self.assertIn(f'prompt: {self.prompt.resolve()}\ndir: {src.resolve()}\n', record.read_text())
+
+        def row(*args):
+            out = self.manager('list', *args).stdout
+            rows = [line for line in out.splitlines() if line.startswith(run.name)]
+            return rows[0].split() if rows else []
+
+        self.assertEqual(row()[1:4], ['0m', 'running', str(run)])
+        for rc, state in (('0', 'ok'), ('1', 'failed')):
+            (run / 'rc').write_text(rc)
+            self.assertEqual(row()[2], state)
+        self.assertEqual(row('ABC123')[0], run.name)
+        self.assertEqual(row('nothing-like-it'), [])
+        (run / 'rc').unlink()
+        record.write_text(record.read_text().replace(started, str(int(started) - 7300), 1))
+        self.assertEqual(row()[1:], ['2h', 'running', str(run), 'stalled:', 'no', 'result'])
+        shutil.rmtree(run)
+        self.assertEqual(row()[2], 'gone')
+        # upkeep drops a record a week old
+        self.agents_json()
+        self.manager('upkeep')
+        self.assertTrue(record.exists())
+        old = time.time() - 8 * 86400
+        os.utime(record, (old, old))
+        self.manager('upkeep')
+        self.assertFalse(record.exists())
+        self.assertNotIn('Runs (agentd run)', self.manager('list').stdout)
+
+    def test_run_without_a_folder_starts_in_an_empty_one_and_passes_no_content(self):
+        self.fake_delegate()
+        result = self.run_one_off()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        work = self.home / '.local/state/agentd/headless-work'
+        self.assertEqual(self.delegated('cwd'), [str(work.resolve())])
+        self.assertEqual(list(work.iterdir()), [])
+        self.assertEqual(self.delegated('argv'), ['run', '--kind', 'review', '--prompt-file', str(self.prompt.resolve())])
+
+    def test_run_takes_no_other_flag_folder_or_caller(self):
+        self.fake_delegate()
+        src = self.repo()
+        outer = self.repo('outer', under=self.outside)
+        nested = self.roots / 'src/plain'
+        nested.mkdir()
+        stray = self.work / 'stray.md'
+        stray.write_text('x\n')
+        base = ('run', '--effort', 'review', '--prompt-file', str(self.prompt))
+        cases = [(('run', '--prompt-file', str(self.prompt)), '--effort lookup, review or audit'),
+                 (('run', '--effort', 'xhigh', '--prompt-file', str(self.prompt)), '--effort lookup, review or audit'),
+                 (('run', '--effort', 'review'), 'needs --prompt-file'),
+                 (('run', '--effort', 'review', '--prompt-file', str(stray)), 'directly in'),
+                 ((*base, '--content', 'secret'), '--content must be'),
+                 ((*base, '--dir', str(outer)), 'is not inside'),
+                 ((*base, '--dir', str(nested)), 'is not in a git repository')]
+        cases += [((*base, *flag), 'unknown option') for flag in (('--target', 'claude:work'), ('--in-place',), ('--write',),
+                                                                 ('--kind', 'audit'), ('--diverse', '3'))]
+        for args, why in cases:
+            result = self.manager(*args)
+            self.assertNotEqual(result.returncode, 0, args)
+            self.assertIn(why, result.stderr, args)
+        for kw in ({'cwd': src}, {'env': {'CLAUDE_CONFIG_DIR': str(self.homes / 'claude')}}):
+            result = self.manager(*base, **kw)
+            self.assertIn('for the machine manager only', result.stderr, kw)
+        self.assertFalse((self.home / 'delegate.calls').exists())
+        # a root that is itself inside a repository: delegate would snapshot the whole of it
+        git('init', '-q', str(self.roots), cwd=self.work)
+        self.addCleanup(shutil.rmtree, self.roots / '.git', True)
+        result = self.manager(*base, '--dir', str(nested))
+        self.assertIn('is not inside', result.stderr)
+        self.assertFalse((self.home / 'delegate.calls').exists())
+        # mutation: without the check on the repository's top folder, delegate runs there
+        self.mutated('agentd', ' && inside_roots "$top"', '')
+        self.assertEqual(self.manager(*base, '--dir', str(nested)).returncode, 0)
+
+    def test_run_says_when_delegate_starts_nothing_and_tries_nothing_else(self):
+        self.fake_delegate(rc=3)
+        result = self.run_one_off()
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn('delegate: no account has room', result.stderr)
+        self.assertIn('delegate started nothing (exit 3', result.stderr)
+        self.assertEqual(self.delegated('calls'), ['call'])
+        self.assertEqual(list((self.home / '.local/state/agentd/headless').iterdir()), [])
+        self.assertEqual(self.todo(), {})
+
     # --- getty: the manager pane ---
 
     def getty(self, **env):
@@ -629,7 +745,7 @@ esac
         (self.roots / 'link-root').symlink_to(self.outside)
         self.assertEqual(self.manager('start', '--dir', str(self.roots / 'link-root/elsewhere'), *args).returncode, 0)
         # mutation: without the roots check the escape is no longer refused
-        self.mutated('agentd', '[ -n "$ok" ] ||', 'true ||')
+        self.mutated('agentd', 'inside_roots "$dir" || die', 'true || die')
         self.assertNotIn('is not inside', self.manager('start', '--dir', str(outside), '--pair', 'claude/personal',
                                                        '--name', 't2', '--group', 'work', '--prompt-file',
                                                        str(self.prompt)).stderr)
@@ -844,7 +960,7 @@ esac
             self.assertIn('is for the machine manager only', result.stderr, (cwd, env))
         self.assertTrue(self.no_calls())
         # mutation: without the check, another session in another folder starts one
-        self.mutated('agentd', '[ "${CLAUDE_CONFIG_DIR:-}" = "$MANAGER_HOME" ] && [ "$here" = "$mdir" ] ||',
+        self.mutated('agentd', '[ "${CLAUDE_CONFIG_DIR:-}" = "$MANAGER_HOME" ] && [ "$(pwd -P)" = "$mdir" ] ||',
                      'true ||')
         result = self.manager(*args, cwd=self.work, env={'CLAUDE_CONFIG_DIR': str(self.homes / 'claude')})
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1948,8 +2064,10 @@ class RoleAndSmokeTests(unittest.TestCase):
             self.assertIn('Edit(~/.claude-manager/**)', deny)
             # only the manager starts bypass agents through its wrapper
             self.assertIn('Bash(agentd start:*)', deny)
+            self.assertIn('Bash(agentd run:*)', deny)
             manager_deny = json.loads((out / 'manager.json').read_text())['permissions']['deny']
             self.assertNotIn('Bash(agentd start:*)', manager_deny)
+            self.assertNotIn('Bash(agentd run:*)', manager_deny)
             self.assertIn('Read(~/.claude/**)', manager_deny)
 
     def test_getty_accepts_the_manager_pair(self):
