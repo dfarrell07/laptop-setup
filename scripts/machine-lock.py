@@ -118,7 +118,7 @@ def mac_level():
         return None
     try:
         answer = subprocess.run([tool, '-n', 'kern.memorystatus_vm_pressure_level'], capture_output=True, timeout=10)
-        return int(answer.stdout)
+        return None if answer.returncode else int(answer.stdout)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
 

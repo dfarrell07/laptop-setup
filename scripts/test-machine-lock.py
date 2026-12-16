@@ -84,6 +84,11 @@ class MachineLockTests(unittest.TestCase):
             if tool:
                 self.env['MACHINE_GUARD_SYSCTL'] = tool
             self.assertEqual(self.run_lock('echo', 'ran').stdout, 'ran\n', (level, tool))
+        failing = self.home / 'failing-sysctl'
+        failing.write_text('#!/bin/sh\necho 4\nexit 1\n')
+        failing.chmod(0o755)
+        self.env['MACHINE_GUARD_SYSCTL'] = str(failing)
+        self.assertEqual(self.run_lock('echo', 'ran').stdout, 'ran\n')
 
     def test_a_small_machine_needs_a_quarter_of_its_memory(self):
         self.memory(available_gb=5, total_gb=16)
