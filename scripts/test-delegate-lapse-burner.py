@@ -252,6 +252,18 @@ class BurnerTests(unittest.TestCase):
         self.assertEqual(list(root.iterdir()), [])
         self.assertIn('has no JOURNAL: section', self.env.read('lapse-burner.log'))
 
+    def test_journal_ids_group_the_old_subjects(self):
+        spec = importlib.util.spec_from_file_location('burner', SCRIPT)
+        burner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(burner)
+        burner.JOURNAL_DIR = str(self.env.home)
+        for name, ident in (('03-laptop-setup-role-system', 'laptop-setup-security'),
+                            ('12-claude-skills-recent-merges.txt', 'recent-merges'),
+                            ('41-laptop-setup-run-vault-tests', 'test-runs'), ('07-new-subject', 'new-subject')):
+            self.assertEqual(burner.journal_folder(name), str(self.env.home / ident), name)
+        ids = [area for areas in burner.JOURNAL_IDS.values() for area in areas.split()]
+        self.assertEqual(len(ids), len(set(ids)))
+
     def test_state_is_private(self):
         self.env.run()
         self.assertEqual(self.env.state.stat().st_mode & 0o777, 0o700)

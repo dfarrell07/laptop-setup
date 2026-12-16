@@ -362,9 +362,9 @@ the process runs, so the interval only restarts workers that died.
   `delegate run --lapse-only --target claude:personal2` go at once in a lapse (the second needs the 5-hour window at 20%
   left or more, the third 35%, the 5% floor stays); before that the extra workers get "busy".
 - **Journals.** Only while `~/.local/state/fleet-staging/journals/` exists (the owner's private notes; findings may name
-  unfixed security problems, so never commit them): a run gets the prompt, then that subject's `summary.md` and the end of
+  unfixed security problems, so never commit them): a run gets the prompt, then its journal id's `summary.md` and the end of
   its newest `YYYY-MM-DD.md`, marked as data, with a request to end with a `JOURNAL:` section, which the burner appends to
-  today's file. The subject is the prompt's file name without its number and `.txt`. This sends the journal to the
+  today's file. The id comes from the prompt's file name (`JOURNAL_IDS` in the burner groups related subjects). This sends the journal to the
   account the run uses and spends more of its quota per run.
 - **Failures.** Each refusal is read by the texts delegate prints, because every attempt makes delegate read the other
   person's account. Lasting refusals end all workers and write now plus 60 minutes to
