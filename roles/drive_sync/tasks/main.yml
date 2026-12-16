@@ -213,8 +213,43 @@
         msg: "WARNING: rclone is not installed, so pushes stay off. Install rclone (make packages), then make apply CHUNK=drive_sync."
       when: _drive_sync_rclone.rc != 0
 
+    # A keyless run (NOKEY=1, or make drive-connect, which spends its one vault touch on saving the client and token)
+    # cannot see the vault's OAuth client. A remote already set up in the rclone config (a client_id and a token line)
+    # is enough to push, so such a run turns pushes on; it never turns them off. Only whether the lines exist is read.
+    - name: Check which Drive remotes are set up locally (keyless run)
+      ansible.builtin.command:
+        argv:
+          - awk
+          - -v
+          - "s=[drive-{{ item }}]"
+          - >-
+            $0 == s { f = 1; next } /^\[/ { f = 0 }
+            f && /^client_id[[:space:]]*=[[:space:]]*[^[:space:]]/ { c = 1 } f && /^token[[:space:]]*=/ { t = 1 }
+            END { exit !(c && t) }
+          - "{{ drive_sync_config }}"
+      loop: "{{ drive_sync_accounts }}"
+      register: _drive_sync_local
+      changed_when: false
+      failed_when: false  # 1: not set up, 2: no config yet
+      check_mode: false  # read-only probe
+      when:
+        - "'secret' in (ansible_skip_tags | default([]))"
+        - drive_sync_oauth_enabled | bool
+
+    # Pushes are on with rclone and the OAuth flag, plus the vault's client (a keyed run) or a remote set up locally
+    # (a keyless run).
+    - name: Decide whether pushes are on
+      ansible.builtin.set_fact:
+        _drive_sync_keyless: "{{ 'secret' in (ansible_skip_tags | default([])) }}"
+        _drive_sync_on: >-
+          {{ drive_sync_oauth_enabled | bool and _drive_sync_rclone.rc == 0
+             and ((_drive_sync_local.results | default([]) | selectattr('rc', 'defined') | selectattr('rc', 'equalto', 0)
+                   | list | length > 0)
+                  if 'secret' in (ansible_skip_tags | default([]))
+                  else (_secrets.vault_drive_oauth_client_id | default('') | length > 0
+                        and _secrets.vault_drive_oauth_client_secret | default('') | length > 0)) }}
+
     - name: Enable the push timer once the OAuth client is configured
-      tags: [secret]
       ansible.builtin.systemd:
         name: drive-sync-push.timer
         scope: user
@@ -225,11 +260,7 @@
         - is_linux
         - _drive_sync_user_manager.stat.exists
         - not (ansible_check_mode and _drive_sync_units is changed)
-        - drive_sync_oauth_enabled | bool
-        - >-
-          _secrets.vault_drive_oauth_client_id | default('') | length > 0
-          and _secrets.vault_drive_oauth_client_secret | default('') | length > 0
-        - _drive_sync_rclone.rc == 0
+        - _drive_sync_on | bool
 
     - name: Stop the push timer while rclone is missing
       ansible.builtin.systemd:
@@ -262,16 +293,9 @@
           and _secrets.vault_drive_oauth_client_secret | default('') | length > 0)
 
     # macOS: a LaunchAgent every 30 minutes, in the GUI login domain or the user domain when no one is logged in at the
-    # console (an SSH-only session), as the user update agent does.
+    # console (an SSH-only session), as the user update agent does. A keyless run only turns it on (see above).
     - name: Push agent (macOS)
-      tags: [secret]
       when: is_macos
-      vars:
-        _drive_sync_on: >-
-          {{ drive_sync_oauth_enabled | bool
-             and _secrets.vault_drive_oauth_client_id | default('') | length > 0
-             and _secrets.vault_drive_oauth_client_secret | default('') | length > 0
-             and _drive_sync_rclone.rc == 0 }}
       block:
         - name: Deploy the push agent (macOS)
           ansible.builtin.template:
@@ -302,7 +326,9 @@
 
         - name: Stop the push agent while the OAuth client or rclone is missing (macOS)
           ansible.builtin.include_tasks: macos_off.yml
-          when: not (_drive_sync_on | bool)
+          when:
+            - not (_drive_sync_on | bool)
+            - not (_drive_sync_keyless | bool)
 
 # With no accounts left, a timer from an earlier run would keep pushing with the old command: stop it. The directories,
 # the remotes (and their tokens) and the Drive copies stay; docs/rollout-recovery.md lists them.

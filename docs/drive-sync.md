@@ -122,10 +122,26 @@ upload interrupted by sleep starts over on the next run.
 1. In the Google Cloud console (owner's account), create a project, then enable the **Google Drive API** in it.
 2. OAuth consent screen: user type **External**; add the `.../auth/drive.file` scope; set the publishing status to
    **In production** (Testing makes tokens expire after 7 days).
-3. Credentials: create an **OAuth client ID** of type **Desktop app**.
-4. `make vault-edit`: set `vault_drive_oauth_client_id` and `vault_drive_oauth_client_secret` from it.
-5. In `config.yml` set `drive_sync_accounts` and `drive_sync_host`, run `make apply CHUNK=drive_sync`, then
-   `drive-sync auth <account>` for each account (the push timer starts once the client is in the vault).
+3. Clients (Google Auth Platform): create an **OAuth client ID** of type **Desktop app** and **Download JSON** into
+   `~/Downloads` (Google offers no command line for this client type).
+4. In `config.yml` set `drive_sync_accounts` and `drive_sync_host`, then run `make drive-connect` (below), which puts
+   the client in the vault. By hand instead: `make vault-edit` to set `vault_drive_oauth_client_id` and
+   `vault_drive_oauth_client_secret`, `make apply CHUNK=drive_sync`, `drive-sync auth <account>` for each account,
+   then `make vault-drive-token ACCOUNT=<account>`.
+
+### One command: `make drive-connect`
+
+`make drive-connect [ACCOUNT=<account>] [CLIENT_JSON=<path>]` (`scripts/drive-connect.py`; the account may be left out
+when `drive_sync_accounts` has one) connects a machine with the fewest owner steps: one browser sign-in and the vault
+touches (one to open it, a second to sign the commit when the vault is shared). It deploys `drive-sync` if missing
+(keyless apply), writes the client from `CLIENT_JSON` or the single `~/Downloads/client_secret_*.json` into the remote
+(the role's keys, mode 0600; a remote that already has a client keeps it, and a different one is refused), runs
+`drive-sync auth <account>` unless the remote has a token, saves client and token in one vault edit
+(`make vault-drive-token WITH_CLIENT=1`, which refuses a vault holding a different client), deletes the downloaded JSON,
+then applies `drive_sync` keyless and pushes once. A keyless apply turns the push job on when a remote has a client and a
+token in `drive-sync.conf` (it never turns it off; a keyed apply still decides from the vault). Run it again after a
+failure: finished steps are skipped. On a machine whose vault already holds the client, `make apply CHUNK=drive_sync`
+(one touch) writes the remote and seeds the token, and `make drive-connect` is not needed.
 
 ## macOS
 

@@ -35,16 +35,16 @@ owner_actions:
     covers: [chrome-profiles]
     probe: {check: chrome-profiles, match: 'quit Chrome, then'}
   drive-sync-setup:
-    needs: your browser (Google consent) and a vault touch
-    command: make vault-edit, then edit config.yml, make apply CHUNK=drive_sync, drive-sync auth <account>
+    needs: your browser (Google consent) and a vault touch (two with the shared vault)
+    command: make drive-connect
     why: >-
-      Drive sync is enabled here but no account is authorized, so nothing syncs. In this order (docs/drive-sync.md, "Creating the
-      OAuth client (once)" and "Accounts and credentials"), put the OAuth client ID and secret in the vault once (make vault-edit,
-      vault_drive_oauth_client_id and vault_drive_oauth_client_secret), set drive_sync_accounts and a unique drive_sync_host in
-      config.yml, run make apply CHUNK=drive_sync (it reads the vault, so no NOKEY=1), then run drive-sync auth <account> for the
-      browser consent, then make vault-drive-token ACCOUNT=<account> (one touch) so other machines get the token from their apply
-      instead of a consent of their own. A machine that does not want Drive sync sets rollout_enable in config.yml to a list
-      of chunks without drive_sync, which removes this step
+      Drive sync is enabled here but no account is authorized, so nothing syncs. With drive_sync_accounts and a unique
+      drive_sync_host in config.yml, run make drive-connect (docs/drive-sync.md, "One command"): it writes the OAuth client
+      from the Desktop client JSON in ~/Downloads (create it once, "Creating the OAuth client (once)"; a machine whose vault
+      already holds the client runs make apply CHUNK=drive_sync first instead), runs drive-sync auth <account> for the
+      browser consent, then saves client and token with make vault-drive-token ACCOUNT=<account> so other machines get both
+      from their apply instead of a consent of their own, and turns the push job on. A machine that does not want Drive
+      sync sets rollout_enable in config.yml to a list of chunks without drive_sync, which removes this step
     for: drive_sync
     keep_na: true
     probe: {argv: [scripts/drive-sync-setup.py], python: true}

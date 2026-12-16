@@ -599,7 +599,7 @@ class RenderTests(unittest.TestCase):
 class RoleTests(unittest.TestCase):
     """The role in a throwaway home: vault tokens seed; a work machine refuses accounts and loses an earlier setup."""
 
-    def run_role(self, home, nokey=False, **variables):
+    def run_role(self, home, nokey=False, post_tasks=None, **variables):
         import runpy
         fixture = runpy.run_path(str(ROOT / 'scripts/secret-test-fixture.py'))['secret_fixture']
         play = [{'hosts': 'localhost', 'gather_facts': False,
@@ -608,7 +608,7 @@ class RoleTests(unittest.TestCase):
                           'drive_sync_accounts': ['owner', 'partner'],
                           'drive_sync_host': 'lap1', 'drive_sync_client_id': 'id.apps.googleusercontent.com',
                           'drive_sync_client_secret': 'not-secret', **variables},
-                 'roles': [{'role': str(ROOT / 'roles/drive_sync')}]}]
+                 'roles': [{'role': str(ROOT / 'roles/drive_sync')}], 'post_tasks': post_tasks or []}]
         play[0]['vars'], play[0]['vars_files'] = fixture(home.parent, play[0]['vars'])
         if nokey:
             play[0]['vars_files'] = []
@@ -631,6 +631,50 @@ class RoleTests(unittest.TestCase):
             result = self.run_role(home, nokey=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(config.read_text(), before)
+
+    def test_keyless_turns_pushes_on_only_for_a_remote_set_up_locally_and_never_off(self):
+        show = [{'name': 'Show', 'ansible.builtin.debug': {'msg': 'ON={{ _drive_sync_on }} KEYLESS={{ _drive_sync_keyless }}'}}]
+        stubs_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(stubs_dir.cleanup)
+        stubs = Path(stubs_dir.name)
+        (stubs / 'rclone').write_text('#!/bin/sh\nexit 0\n')  # rclone present (the role only asks command -v)
+        (stubs / 'rclone').chmod(0o755)
+        cases = [('client and token', '[drive-owner]\ntype = drive\nclient_id = id.apps.googleusercontent.com\n'
+                  'client_secret = s\nscope = drive.file\ntoken = {"refresh_token":"r"}\n', True),
+                 ('client, no token', '[drive-owner]\ntype = drive\nclient_id = id.apps.googleusercontent.com\n', False),
+                 ('token, empty client', '[drive-owner]\nclient_id =\ntoken = {"refresh_token":"r"}\n', False),
+                 ('another remote', '[drive-x]\nclient_id = c\ntoken = t\n\n[drive-owner]\ntype = drive\n', False),
+                 ('no config', None, False)]
+        for case, text, on in cases:
+            with self.subTest(case), tempfile.TemporaryDirectory() as name:
+                home = Path(name) / 'home'
+                conf = home / '.config/rclone/drive-sync.conf'
+                conf.parent.mkdir(parents=True)
+                if text is not None:
+                    conf.write_text(text)
+                plist = home / 'Library/LaunchAgents/com.laptop-setup.drive-sync-push.plist'
+                plist.parent.mkdir(parents=True)
+                plist.write_text('<plist/>\n')  # from an earlier keyed run: a keyless run never removes it
+                with mock.patch.dict(os.environ, {'PATH': f'{stubs}:{os.environ["PATH"]}'}):
+                    result = self.run_role(home, nokey=True, post_tasks=show,
+                                           **({} if on else {'is_linux': False, 'is_macos': True,
+                                                             'dotfiles_homebrew_prefix': str(stubs)}))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f'ON={on} KEYLESS=True', result.stdout)
+                self.assertNotIn('"r"', result.stdout)
+                if not on:
+                    self.assertTrue(plist.exists(), 'a keyless run must not stop the push agent')
+                if text is not None:
+                    self.assertEqual(conf.read_text(), text)  # only read
+
+    def test_keyed_run_still_decides_from_the_vault(self):
+        show = [{'name': 'Show', 'ansible.builtin.debug': {'msg': 'ON={{ _drive_sync_on }} KEYLESS={{ _drive_sync_keyless }}'}}]
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            home.mkdir()
+            result = self.run_role(home, post_tasks=show, drive_sync_client_id='', drive_sync_client_secret='')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('ON=False KEYLESS=False', result.stdout)
 
     def test_push_mode_deploys_the_timer_and_seeds_vault_tokens(self):
         with tempfile.TemporaryDirectory() as name:
@@ -793,11 +837,160 @@ class VaultDriveTokenTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         # make -n is refused in this repository: read the recipe instead
         recipe = re.search(r'(?ms)^vault-drive-token:.*?\n\n', (ROOT / 'Makefile').read_text()).group(0)
-        self.assertIn('scripts/vault-set-drive-token.py "$$ACCOUNT" "$$CONF" "$$vault"', recipe)
-        self.assertIn('vault-shared.sh drive-token "$$ACCOUNT" "$$CONF"', recipe)  # the shared vault: published
+        self.assertIn('scripts/vault-set-drive-token.py $$WC "$$ACCOUNT" "$$CONF" "$$vault"', recipe)
+        self.assertIn('vault-shared.sh drive-token "$$ACCOUNT" "$$CONF" $$WC', recipe)  # the shared vault: published
+        self.assertIn('$(if $(filter 1,$(WITH_CLIENT)),WC=--with-client,WC=)', recipe)
         self.assertIn('[ $$rc -eq 3 ] && rc=0', recipe)  # already in the vault is not an error
         shared = (ROOT / 'scripts/vault-shared.sh').read_text()
-        self.assertIn('scripts/vault-set-drive-token.py "$1" "$2" "$S/vault.yml"', shared)
+        self.assertIn('scripts/vault-set-drive-token.py ${3:+"$3"} "$1" "$2" "$S/vault.yml"', shared)
+        self.assertIn('$3 == --with-client', shared)  # nothing else reaches the script as a flag
+
+    CLIENT = 'cid-1.apps.googleusercontent.com'
+    SECRET = 'GOCSPX-clientsecretvalue'
+
+    def run_with_client(self, conf_text=None):
+        if conf_text is not None:
+            self.conf.write_text(conf_text)
+        return subprocess.run([sys.executable, '-I', str(self.dir / 'scripts/vault-set-drive-token.py'), '--with-client',
+                               'owner', str(self.conf), str(self.vault)], cwd=self.dir, env=self.env,
+                              capture_output=True, text=True, timeout=60)
+
+    def test_with_client_saves_client_and_token_in_one_edit(self):
+        conf = (f'[drive-owner]\ntype = drive\nclient_id = {self.CLIENT}\nclient_secret = {self.SECRET}\n'
+                f'scope = drive.file\ntoken = {self.TOKEN}\n')
+        result = self.run_with_client(conf)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(self.SECRET, result.stdout + result.stderr)
+        self.assertNotIn('1//0secret', result.stdout + result.stderr)
+        self.assertIn('and the OAuth client', result.stderr)
+        self.assertEqual(self.decrypted(), {'vault_ssh_auth_key': 'keep-me', 'vault_drive_tokens': {
+            'owner': self.TOKEN, 'partner': '{"refresh_token":"p"}'},
+            'vault_drive_oauth_client_id': self.CLIENT, 'vault_drive_oauth_client_secret': self.SECRET})
+        self.assertEqual(self.run_with_client().returncode, 3)  # all there already: nothing changed
+
+    def test_with_client_refuses_a_different_client_or_a_bad_one(self):
+        good = f'[drive-owner]\nclient_id = {self.CLIENT}\nclient_secret = {self.SECRET}\ntoken = {self.TOKEN}\n'
+        self.assertEqual(self.run_with_client(good).returncode, 0)
+        before = self.vault.read_bytes()
+        for text, want in [(good.replace('cid-1', 'cid-2'), 'holds a different Drive OAuth client'),
+                           (good.replace(self.SECRET, "bad'quote"), 'no valid client_secret'),
+                           (good.replace(self.CLIENT, '{{ lookup("pipe","id") }}'), 'no valid client_id'),
+                           (f'[drive-owner]\ntoken = {self.TOKEN}\n', 'no valid client_id')]:
+            result = self.run_with_client(text)
+            self.assertEqual(result.returncode, 1, text)
+            self.assertIn(want, result.stderr)
+            self.assertNotIn(self.SECRET, result.stderr)
+        self.assertEqual(self.vault.read_bytes(), before)
+
+
+class DriveConnectTests(unittest.TestCase):
+    """scripts/drive-connect.py (make drive-connect) with stub make and drive-sync commands in a throwaway home."""
+
+    CLIENT = 'cid-1.apps.googleusercontent.com'
+    SECRET = 'GOCSPX-clientsecretvalue'
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.home = self.dir / 'home'
+        (self.home / 'Downloads').mkdir(parents=True)
+        self.conf = self.home / '.config/rclone/drive-sync.conf'
+        self.config = self.dir / 'config.yml'
+        self.config.write_text('profile: personal\ndrive_sync_accounts: [owner]\ndrive_sync_host: mini\n')
+        self.log = self.dir / 'calls.log'
+        self.make = self.dir / 'make'
+        self.make.write_text(f'#!/bin/sh\necho "make $*" >> {self.log}\n')
+        self.drive_sync = self.dir / 'drive-sync'
+        # auth: what rclone does, a token line in the remote's section (the last one in these tests)
+        self.drive_sync.write_text(f'#!/bin/sh\necho "drive-sync $*" >> {self.log}\n'
+                                   f'[ "$1" = auth ] && echo \'token = {{"refresh_token":"r"}}\' >> {self.conf}\nexit 0\n')
+        for stub in (self.make, self.drive_sync):
+            stub.chmod(0o755)
+
+    def client_json(self, name='client_secret_123-abc.apps.googleusercontent.com.json', kind='installed', **fields):
+        path = self.home / 'Downloads' / name
+        path.write_text(json.dumps({kind: dict({'client_id': self.CLIENT, 'client_secret': self.SECRET,
+                                                'redirect_uris': ['http://localhost']}, **fields)}))
+        return path
+
+    def run_connect(self, *extra):
+        return subprocess.run([str(ROOT / '.venv/bin/python3'), '-I', str(ROOT / 'scripts/drive-connect.py'),
+                               '--config', str(self.config), '--make', str(self.make),
+                               '--drive-sync', str(self.drive_sync), *extra],
+                              env=dict(os.environ, HOME=str(self.home)), capture_output=True, text=True, timeout=60)
+
+    def calls(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def test_whole_flow_from_the_downloaded_client(self):
+        self.conf.parent.mkdir(parents=True)
+        self.conf.write_text('[other]\ntype = local\n')
+        downloaded = self.client_json()
+        result = self.run_connect()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(self.SECRET, result.stdout + result.stderr)
+        self.assertEqual(self.calls(), [
+            'drive-sync auth owner',
+            f'make --no-print-directory vault-drive-token ACCOUNT=owner WITH_CLIENT=1 CONF={self.conf}',
+            'make --no-print-directory apply CHUNK=drive_sync NOKEY=1 NOSUDO=1',
+            'drive-sync push owner', 'drive-sync status'])
+        text = self.conf.read_text()
+        self.assertTrue(text.startswith('[other]\ntype = local\n'))
+        self.assertIn(f'[drive-owner]\ntype = drive\nclient_id = {self.CLIENT}\nclient_secret = {self.SECRET}\n'
+                      'scope = drive.file\n', text)
+        self.assertEqual(oct(self.conf.stat().st_mode & 0o777), '0o600')
+        self.assertFalse(downloaded.exists())  # the vault and the rclone config hold it now
+        self.log.unlink()
+        result = self.run_connect()  # again: no consent, the client stays
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('drive-sync auth owner', self.calls())
+        self.assertEqual(self.conf.read_text(), text)
+
+    def test_deploys_the_command_first_and_keeps_an_explicit_client_file(self):
+        self.drive_sync.rename(self.dir / 'later')
+        (self.dir / 'make').write_text(f'#!/bin/sh\necho "make $*" >> {self.log}\n'
+                                       f'[ "$2" = apply ] && [ ! -e {self.drive_sync} ] && cp {self.dir / "later"} '
+                                       f'{self.drive_sync}\nexit 0\n')
+        given = self.client_json(name='mine.json')
+        result = self.run_connect('--client-json', str(given))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls()[:2], ['make --no-print-directory apply CHUNK=drive_sync NOKEY=1 NOSUDO=1',
+                                            'drive-sync auth owner'])
+        self.assertTrue(given.exists())  # only the copy found in ~/Downloads is removed
+
+    def test_refusals_change_nothing(self):
+        result = self.run_connect()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Desktop app', result.stderr)
+        self.assertIn('In production', result.stderr)
+        self.client_json(kind='web')
+        result = self.run_connect()
+        self.assertIn('not a Desktop app client', result.stderr)
+        self.client_json(name='client_secret_2.json')
+        self.assertIn('2 client_secret_*.json files', self.run_connect().stderr)
+        for path in (self.home / 'Downloads').iterdir():
+            path.unlink()
+        self.conf.parent.mkdir(parents=True)
+        held = '[drive-owner]\ntype = drive\nclient_id = other.apps.googleusercontent.com\nclient_secret = s\n'
+        self.conf.write_text(held)
+        result = self.run_connect('--client-json', str(self.client_json()))
+        self.assertIn('already has a different OAuth client', result.stderr)
+        self.assertEqual(self.conf.read_text(), held)
+        for config, want in [('profile: work\ndrive_sync_accounts: [owner]\n', 'personal-profile'),
+                             ('profile: personal\n', 'needs drive_sync_accounts'),
+                             ('profile: personal\ndrive_sync_accounts: [owner]\n', 'needs drive_sync_host'),
+                             ('profile: personal\ndrive_sync_accounts: [a, b]\ndrive_sync_host: m\n', 'several accounts')]:
+            self.config.write_text(config)
+            result = self.run_connect()
+            self.assertEqual(result.returncode, 1, config)
+            self.assertIn(want, result.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertNotIn(self.SECRET, self.conf.read_text())
+
+    def test_make_target_passes_only_given_values(self):
+        recipe = re.search(r'(?ms)^drive-connect:.*?\n\n', (ROOT / 'Makefile').read_text()).group(0)
+        self.assertIn('$(if $(filter command line,$(origin ACCOUNT)),--account "$$ACCOUNT")', recipe)
+        self.assertIn('$(if $(filter command line,$(origin CLIENT_JSON)),--client-json "$$CLIENT_JSON")', recipe)
 
 
 class RealToolTests(unittest.TestCase):

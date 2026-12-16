@@ -20,6 +20,7 @@
 #   edit | view         edit (then commit and push) or view the shared vault
 #   acli-token           set vault_acli_api_token (asked for, never echoed), then commit and push
 #   drive-token ACCOUNT CONF  set vault_drive_tokens.ACCOUNT from rclone's CONF (never echoed), then commit and push
+#                             (--with-client after CONF: the remote's OAuth client too, make drive-connect)
 #   agent-notes [REPO]   make vault_agent_notes (the agent-notes store's keys) if absent, commit and push it, then set
 #                        this machine up from it (make agent-notes-init)
 #   status               what is set up here (no secrets)
@@ -822,11 +823,11 @@ cmd_drive_token() {
   before=$(sha256sum "$S/vault.yml")
   py=$(ansible_python) || return 1
   local rc=0
-  "$py" -I scripts/vault-set-drive-token.py "$1" "$2" "$S/vault.yml" || rc=$?
+  "$py" -I scripts/vault-set-drive-token.py ${3:+"$3"} "$1" "$2" "$S/vault.yml" || rc=$?
   [[ $rc != 3 ]] || return 0  # already the vault's token
   [[ $rc == 0 ]] || exit "$rc"
   [[ $(sha256sum "$S/vault.yml") != "$before" ]] || { ok "no change"; return 0; }
-  publish_change "Vault: Drive token for $1"
+  publish_change "Vault: Drive token${3:+ and OAuth client} for $1"
 }
 # make agent-notes-init: the store entry every machine shares (made by the first one) out of the shared vault, then the
 # machine's own files (scripts/agent-notes-init.py). A new entry is published before anything else happens (GitHub, local
@@ -899,7 +900,9 @@ case ${1:-} in
   ssh-auth-keys) shift; cmd_ssh_auth_keys "${1:?usage: vault-shared.sh ssh-auth-keys SSH_DIR}" ;;
   acli-token) cmd_acli_token ;;
   agent-notes) shift; cmd_agent_notes "${1:-}" ;;
-  drive-token) shift; cmd_drive_token "${1:?usage: vault-shared.sh drive-token ACCOUNT CONF}" "${2:?usage: vault-shared.sh drive-token ACCOUNT CONF}" ;;
+  drive-token) shift
+    [[ $# -le 2 || ( $# -eq 3 && $3 == --with-client ) ]] || die "usage: vault-shared.sh drive-token ACCOUNT CONF [--with-client]"
+    cmd_drive_token "${1:?usage: vault-shared.sh drive-token ACCOUNT CONF}" "${2:?usage: vault-shared.sh drive-token ACCOUNT CONF}" "${3:-}" ;;
   view) cmd_view ;;
   status) cmd_status ;;
   active)
