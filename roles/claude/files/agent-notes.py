@@ -490,7 +490,7 @@ def read_file(path, cap):
         os.close(fd)
 
 
-def read_notes(area, item_id=None, since=None, latest=False, include_bad=False, out=None, err=None):
+def read_notes(area, item_id=None, since=None, latest=False, include_bad=False, out=None, err=None, own_latest=False):
     out, err = out or sys.stdout, err or sys.stderr
     p = paths()
     store, _mid = need_setup(p, signing=False)
@@ -500,54 +500,69 @@ def read_notes(area, item_id=None, since=None, latest=False, include_bad=False, 
     cap = store['max_entry_bytes']
     seen, records, bad, unreadable = set(), [], 0, 0
     allowed_events = EVENTS.get(area, DEFAULT_EVENTS)
-    for root in (p['repo'], p['spool']):
-        for f in entry_files(root, area):
-            relpath = f.relative_to(root).as_posix()
-            try:
-                blob = read_file(f, cap)
-            except OSError:
-                unreadable += 1
-                continue
-            parsed = parse_note(blob) if blob is not None and len(blob) <= cap else None
-            if parsed is None:
-                unreadable += 1
-                continue
-            header, header_bytes, sig, ciphertext = parsed
-            event_id = hashlib.sha256(header_bytes + b'\0' + ciphertext).hexdigest()[:32]
-            if event_id in seen:
-                continue
+    files = ((root, f) for root in (p['repo'], p['spool']) for f in entry_files(root, area))
+    if own_latest:
+        # Highest counter first, by name: below an author's own note nothing needs a signature check or a decryption.
+        files = sorted(files, key=lambda item: int(NAME.fullmatch(item[1].name).group(2)), reverse=True)
+    own = {}  # author -> (counter, ts) and record of its newest note about itself
+    for root, f in files:
+        relpath = f.relative_to(root).as_posix()
+        if own_latest:
             name = NAME.fullmatch(f.name)
-            placed = (header['area'] == area and name.group(1) == header['author'] and int(name.group(2)) == header['counter']
-                      and name.group(3) == event_id[:12] and relpath.split('/')[1] == month(header['ts']))
-            good = (placed
-                    and verify(p, sig, signed_bytes(store['repo_id'], relpath, header_bytes, ciphertext)))
-            base = {'event_id': event_id, 'author': header['author'], 'counter': header['counter'], 'ts': header['ts'], 'area': area}
-            if not good:
-                bad += 1
-                if include_bad:
-                    records.append(dict(base, id=None, sig='bad'))
+            if name.group(1) in own and own[name.group(1)][0][0] > int(name.group(2)):
                 continue
-            plain = decrypt(p, ciphertext)
-            try:
-                inner = json.loads(plain) if plain is not None else None
-            except (ValueError, RecursionError):
-                inner = None
-            if not (isinstance(inner, dict) and isinstance(inner.get('id'), str) and ITEM.fullmatch(inner['id'])
-                    and isinstance(inner.get('event'), str) and inner['event'] in allowed_events and (inner.get('ref') is None or (
-                        isinstance(inner['ref'], str) and EVENT_ID.fullmatch(inner['ref'])))
-                    and isinstance(inner.get('payload'), dict)):
-                unreadable += 1
-                continue
-            record = dict(base, id=inner['id'], event=inner['event'], ref=inner.get('ref'), payload=inner['payload'], sig='ok')
-            try:
-                json.dumps(record, sort_keys=True, ensure_ascii=False).encode('utf-8')
-            except (UnicodeError, RecursionError):
-                unreadable += 1
-                continue
-            seen.add(event_id)
-            records.append(record)
+        try:
+            blob = read_file(f, cap)
+        except OSError:
+            unreadable += 1
+            continue
+        parsed = parse_note(blob) if blob is not None and len(blob) <= cap else None
+        if parsed is None:
+            unreadable += 1
+            continue
+        header, header_bytes, sig, ciphertext = parsed
+        event_id = hashlib.sha256(header_bytes + b'\0' + ciphertext).hexdigest()[:32]
+        if event_id in seen:
+            continue
+        name = NAME.fullmatch(f.name)
+        placed = (header['area'] == area and name.group(1) == header['author'] and int(name.group(2)) == header['counter']
+                  and name.group(3) == event_id[:12] and relpath.split('/')[1] == month(header['ts']))
+        good = (placed
+                and verify(p, sig, signed_bytes(store['repo_id'], relpath, header_bytes, ciphertext)))
+        base = {'event_id': event_id, 'author': header['author'], 'counter': header['counter'], 'ts': header['ts'], 'area': area}
+        if not good:
+            bad += 1
+            if include_bad:
+                records.append(dict(base, id=None, sig='bad'))
+            continue
+        plain = decrypt(p, ciphertext)
+        try:
+            inner = json.loads(plain) if plain is not None else None
+        except (ValueError, RecursionError):
+            inner = None
+        if not (isinstance(inner, dict) and isinstance(inner.get('id'), str) and ITEM.fullmatch(inner['id'])
+                and isinstance(inner.get('event'), str) and inner['event'] in allowed_events and (inner.get('ref') is None or (
+                    isinstance(inner['ref'], str) and EVENT_ID.fullmatch(inner['ref'])))
+                and isinstance(inner.get('payload'), dict)):
+            unreadable += 1
+            continue
+        record = dict(base, id=inner['id'], event=inner['event'], ref=inner.get('ref'), payload=inner['payload'], sig='ok')
+        try:
+            json.dumps(record, sort_keys=True, ensure_ascii=False).encode('utf-8')
+        except (UnicodeError, RecursionError):
+            unreadable += 1
+            continue
+        seen.add(event_id)
+        records.append(record)
+        if own_latest and record['id'] == record['author']:
+            order = (record['counter'], record['ts'])
+            if record['author'] not in own or order > own[record['author']][0]:
+                own[record['author']] = (order, record)
+    if own_latest:
+        records = [record for _, record in own.values()]
     records.sort(key=lambda r: (r['ts'], r['author'], r['counter']))
-    flag_gaps([r for r in records if r['sig'] == 'ok'], err)
+    if not own_latest:  # the older notes were not read, so their counters say nothing
+        flag_gaps([r for r in records if r['sig'] == 'ok'], err)
     if item_id is not None:
         records = [r for r in records if r['id'] == item_id]
     if since is not None:
@@ -927,6 +942,7 @@ def main(argv=None):
     r.add_argument('--id')
     r.add_argument('--since', type=int)
     r.add_argument('--latest', action='store_true')
+    r.add_argument('--own-latest', action='store_true')
     r.add_argument('--include-bad', action='store_true')
     r.add_argument('--json', action='store_true')
     sub.add_parser('check')
@@ -939,7 +955,7 @@ def main(argv=None):
         if args.cmd == 'append':
             print(append(args.area, args.id, args.event, args.ref, sys.stdin.buffer.read(CLI_CAP + 1)))
         elif args.cmd == 'read':
-            read_notes(args.area, args.id, args.since, args.latest, args.include_bad)
+            read_notes(args.area, args.id, args.since, args.latest, args.include_bad, own_latest=args.own_latest)
         elif args.cmd == 'sync':
             return sync(args.quick)
         elif args.cmd == 'check':

@@ -275,6 +275,21 @@ class AppendAndRead(NotesCase):
         self.assertEqual(len(rows), 1)
 
 
+class OwnLatest(NotesCase):
+    def test_each_machines_newest_note_about_itself_without_reading_older_ones(self):
+        for number in range(3):
+            self.assertEqual(self.m1.append('handoff', 'm1', 'update', {'n': number}).returncode, 0)
+        self.assertEqual(self.m1.append('handoff', 'another item', 'update', {'n': 9}).returncode, 0)
+        oldest = min(self.m1.spool.rglob('m1-00000001-*.note'))
+        oldest.write_bytes(oldest.read_bytes() + b'x')
+        everything, _ = self.m1.read('handoff')
+        self.assertIn('failed verification', everything.stderr)
+        done, rows = self.m1.read('handoff', '--own-latest')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([(row['author'], row['id'], row['payload']) for row in rows], [('m1', 'm1', {'n': 2})])
+        self.assertEqual(done.stderr, '')
+
+
 class Policy(NotesCase):
     def refused(self, *args, payload=None, stdin=None):
         before = self.notes(self.m1)
