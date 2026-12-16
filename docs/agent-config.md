@@ -175,6 +175,9 @@ Three pieces, none of which needs anything from the agent but the habit:
   `--pid` exited without its marker). A log that is truncated or replaced is read again from the start. `pr` is the CI watcher:
   done when the PR is merged or every check passed; dead at the first failed check, when the PR conflicts with its base (CI
   never starts), when it is closed, when no check appears within 10 minutes, or when `gh` fails 5 times in a row.
+  Done means every check the PR head reports has passed and its merge state is known: a draft with passing checks counts, and a
+  required job not yet created (a late workflow, a merge queue) is not seen, so start it once CI has started; any failed check, even
+  an optional one, ends the watch.
 - **Stop hook** (`agent-handoff stop`): for a named session, sends it back once per 15 minutes when its last message promises to
   continue ("once the gate is green I will push", "waiting on CI") and no background task or cron is left, or when every running
   shell task is a loop with no deadline. A promise to wait for the user does not count. A Claude Code that does not report

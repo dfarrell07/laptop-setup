@@ -110,13 +110,18 @@ class FileWatch:
         return any(self.pattern.search(line) for line in data.decode(errors='replace').split('\n'))
 
 
-def pr_status(number, repo, waited, state):
-    """(done, dead) for a PR from one `gh pr view`; state counts consecutive gh failures and carries the last error."""
+def pr_status(number, repo, waited, state, budget=GH_TRY_SECONDS):
+    """(done, dead) for a PR from one `gh pr view`; state counts consecutive gh failures.
+
+    Done means the PR is merged, or every check the PR head reports has passed and the merge state is known:
+    a check that has not been created yet (a late job, a merge queue) is not seen, so use `pr` for a PR with
+    its CI already started, and a draft with passing checks counts as done. budget caps the one gh call.
+    """
     cmd = ['gh', 'pr', 'view', number, '--json', 'state,mergeable,statusCheckRollup']
     if repo:
         cmd += ['--repo', repo]
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=GH_TRY_SECONDS, stdin=subprocess.DEVNULL)
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=max(0.05, min(GH_TRY_SECONDS, budget)), stdin=subprocess.DEVNULL)
         if out.returncode != 0:
             raise ValueError((out.stderr.strip().splitlines() or ['gh failed'])[0])
         data = json.loads(out.stdout)
@@ -135,8 +140,10 @@ def pr_status(number, repo, waited, state):
     checks = data.get('statusCheckRollup') or []
     pending = 0
     for c in checks:
+        if not isinstance(c, dict):
+            continue
         name = c.get('name') or c.get('context') or 'a check'
-        if c.get('__typename') == 'StatusContext':
+        if c.get('__typename') == 'StatusContext' or ('context' in c and 'status' not in c):
             result = {'SUCCESS': 'ok', 'FAILURE': 'bad', 'ERROR': 'bad'}.get(c.get('state'), 'pending')
         elif c.get('status') != 'COMPLETED':
             result = 'pending'
@@ -150,7 +157,7 @@ def pr_status(number, repo, waited, state):
         if waited >= NO_CHECKS_GRACE:
             return False, f'PR {number} has no check after {int(waited)}s (draft, or no workflow runs for this change)'
         return False, None
-    return pending == 0, None
+    return pending == 0 and data.get('mergeable') != 'UNKNOWN', None
 
 
 def run_test(command, limit):
@@ -263,7 +270,8 @@ def main(argv):
         gh_state = {}
 
         def check():
-            return pr_status(args[0], repo, time.monotonic() - start, gh_state)
+            waited = time.monotonic() - start
+            return pr_status(args[0], repo, waited, gh_state, timeout - waited)
     else:
         return usage(f'unknown condition {kind}')
     while True:
