@@ -1428,6 +1428,8 @@ valid_uuid() {
 	*) return 1 ;;
 	esac
 	case $1 in *[!0-9a-f-]*) return 1 ;; esac
+	case ${1//-/} in *[!0-9a-f]* | '') return 1 ;; esac
+	[ ${#1} = 36 ] && [ "${1:8:1}${1:13:1}${1:18:1}${1:23:1}" = ---- ] && [ "$(printf '%s' "${1//-/}" | wc -c | tr -d ' ')" = 32 ]
 }
 
 # resume S ID: continue conversation ID (claude --resume) of session S, which this script started, in S's own folder,

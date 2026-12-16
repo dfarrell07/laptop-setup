@@ -2,7 +2,6 @@
 """agentd-recover: selectors, refusals and the dry-run plan, with a fake `claude agents --json`."""
 import importlib.util
 import json
-from unittest import mock
 import os
 import subprocess
 import sys
@@ -302,8 +301,7 @@ class RecoverTests(unittest.TestCase):
         slow = self.home / 'slow'
         slow.write_text('#!/bin/sh\nsleep 30\n')
         slow.chmod(0o755)
-        with mock.patch.object(mod.subprocess, 'Popen', wraps=mod.subprocess.Popen), \
-                self.assertRaises(mod.Refused) as caught:
+        with self.assertRaises(mod.Refused) as caught:
             mod.recover(self.record(pid=1), str(self.state), str(slow), str(claude), [str(self.home / '.claude')],
                         wait=-59, home=str(self.home))
         self.assertIn('outcome unknown', str(caught.exception))
