@@ -1099,6 +1099,55 @@ class StateFileTests(unittest.TestCase):
         os.utime(git_dir / 'HEAD', (epoch + 600, epoch + 600))
         self.assertIn('claude-skills clone last fetched 0s ago', rows()['agents']['evidence'])
 
+    def test_the_stale_marketplace_note_names_the_job_of_this_os_and_ignores_a_disabled_refresh(self):
+        home = self.root.parent / 'home'
+        git_dir = home / '.claude/plugins/marketplaces/claude-skills/.git'
+        git_dir.mkdir(parents=True)
+        (git_dir / 'HEAD').write_text('ref: refs/heads/main\n')
+        now = '2026-01-01T12:00:00Z'
+        epoch = state.datetime.fromisoformat(now.replace('Z', '+00:00')).timestamp()
+        os.utime(git_dir / 'HEAD', (epoch - 5 * 3600, epoch - 5 * 3600))
+
+        def note(settings, linux):
+            with mock.patch.dict(os.environ, HOME=str(home)), mock.patch.object(Path, 'home', return_value=home):
+                return state.marketplace_clone_note(now, settings, linux)
+        self.assertIn('the 30-minute claude-marketplace-refresh.timer should keep it', note({}, True))
+        self.assertIn('the 30-minute claude-marketplace-refresh LaunchAgent should keep it', note({}, False))
+        self.assertIn('the 30-minute claude-marketplace-refresh.timer', note(None, True))  # unreadable settings: the default is on
+        self.assertIn('the 30-minute claude-marketplace-refresh.timer', note({'claude_marketplace_refresh_enabled': True}, True))
+        for on in ('true', 'Yes', 'on', 1, '{{ some_var }}'):  # a template string reads as on: it cannot be resolved here
+            self.assertIn('the 30-minute claude-marketplace-refresh.timer', note({'claude_marketplace_refresh_enabled': on}, True))
+        for off in (False, 'false', 'no', 'off', 0, 'n', 'y', None, ''):  # anything the role's `| bool` reads as false
+            with self.subTest(off=off):
+                text = note({'claude_marketplace_refresh_enabled': off}, True)
+                self.assertIn('last fetched 5h ago', text)
+                self.assertIn('claude_marketplace_refresh_enabled is off', text)
+                self.assertNotIn('stale', text)
+        # a fresh clone says only its age whatever the setting
+        os.utime(git_dir / 'HEAD', (epoch - 600, epoch - 600))
+        self.assertEqual(note({'claude_marketplace_refresh_enabled': False}, True), 'claude-skills clone last fetched 10m ago')
+
+    def test_the_refresh_setting_is_read_from_config_yml_into_the_report(self):
+        self.registry.write_text('rollout_catalog:\n  agents: {desc: Agents, risk: low, verify: [agent-config-sync]}\n')
+        home = self.root.parent / 'home'
+        git_dir = home / '.claude/plugins/marketplaces/claude-skills/.git'
+        git_dir.mkdir(parents=True)
+        (git_dir / 'HEAD').write_text('ref: refs/heads/main\n')
+        now = '2026-01-01T12:00:00Z'
+        epoch = state.datetime.fromisoformat(now.replace('Z', '+00:00')).timestamp()
+        os.utime(git_dir / 'HEAD', (epoch - 5 * 3600, epoch - 5 * 3600))
+        (self.root / 'default.config.yml').write_text('claude_marketplace_refresh_enabled: true\n')
+
+        def evidence():
+            with mock.patch.dict(os.environ, HOME=str(home)), mock.patch.object(state, 'utc_now', return_value=now):
+                rows = {row['name']: row for row in self.report(False, {'agent-config-sync': 'PASS', 'one': 'PASS'})['chunks']}
+            return rows['agents']['evidence']
+        self.assertIn('stale: the 30-minute', evidence())  # the default is on
+        (self.root / 'config.yml').write_text('claude_marketplace_refresh_enabled: false\n')
+        text = evidence()
+        self.assertIn('claude_marketplace_refresh_enabled is off', text)
+        self.assertNotIn('stale', text)
+
     def test_commit_and_config_drift(self):
         self.stamp()
         (self.root / 'unrelated').touch()

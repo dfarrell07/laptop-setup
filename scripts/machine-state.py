@@ -850,11 +850,12 @@ def agents_fingerprint_drift():
 MARKETPLACE_STALE_SECONDS = 2 * 3600
 
 
-def marketplace_clone_note(now):
+def marketplace_clone_note(now, settings=None, linux=True):
     """How long ago the default Claude home's claude-skills marketplace clone was last fetched (the newer mtime of
     .git/FETCH_HEAD and .git/HEAD; read-only, no network, no git), for the agents chunk's detail. Informational:
-    claude-marketplace-refresh.timer keeps it under 30 minutes, so more than 2 hours reads as stale, and it never makes
-    the chunk pending. None when the home has no clone."""
+    the refresh job (claude-marketplace-refresh.timer on Linux, its LaunchAgent on macOS) keeps it under 30 minutes, so
+    more than 2 hours reads as stale, unless claude_marketplace_refresh_enabled is false in the settings (then nothing
+    refreshes it and it is not called stale). It never makes the chunk pending. None when the home has no clone."""
     git_dir = Path.home() / '.claude/plugins/marketplaces/claude-skills/.git'
     stamps = []
     for name in ('FETCH_HEAD', 'HEAD'):
@@ -868,7 +869,13 @@ def marketplace_clone_note(now):
     age = max(0, age_seconds(then, now))
     note = f'claude-skills clone last fetched {age_text(age)} ago'
     if age > MARKETPLACE_STALE_SECONDS:
-        note += ' (stale: the 30-minute claude-marketplace-refresh should keep it under 30m)'
+        value = str((settings or {}).get('claude_marketplace_refresh_enabled', True)).lower()
+        # the role's `| bool`: only these read as on; a template string cannot be told from here, so it reads as on
+        if '{{' not in value and value not in ('true', 'yes', 'on', '1'):
+            note += ' (claude_marketplace_refresh_enabled is off: nothing refreshes it between sessions)'
+        else:
+            job = 'claude-marketplace-refresh.timer' if linux else 'claude-marketplace-refresh LaunchAgent'
+            note += f' (stale: the 30-minute {job} should keep it under 30m)'
     return note
 
 
@@ -974,7 +981,7 @@ def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick,
             changes = drift(root, repo_head, digest, entry, stamp)
             if name == 'agents':
                 changes += agents_fingerprint_drift()
-                clone_note = marketplace_clone_note(now)
+                clone_note = marketplace_clone_note(now, settings, linux)
                 if clone_note:
                     notes.append(clone_note)
             state, evidence, command = classify(name, stamp, checks, changes, cache is None, rollout.needs_sudo(entry, linux))
