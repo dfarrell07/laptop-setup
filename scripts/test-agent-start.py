@@ -2661,6 +2661,12 @@ class AgentStartSwarm(AgentStartBase):
         self.assertFalse((self.state() / swarm).exists())
         self.assertTrue((self.state() / swarm2).is_dir())
 
+    def test_a_session_whose_screen_keeps_changing_is_not_idle(self):
+        (self.bin / 'claude').write_text('#!/bin/bash\nwhile :; do date +%s%N; sleep 1; done\n')
+        self.started(extra=['--no-worktree'])
+        time.sleep(6)
+        self.assertEqual(self.start('reap', '--dry-run', '--older-than', '4s').stdout, '')
+
     def test_reap_leaves_an_idle_swarm_session_running_and_takes_an_idle_plain_one(self):
         self.started(name='plain')
         self.started(name='swarm', extra=['--via', 'swarm'])
