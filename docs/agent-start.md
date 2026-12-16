@@ -67,7 +67,8 @@ agent-start list | status S | attach S | stop [--if-detached] S | reap [--older-
   (`--sandbox read-only --ask-for-approval never`); agy `--mode=auto`. `--mode bypass` (the owner's launcher flags)
   is accepted only from [agentd](agentd.md), the machine manager's wrapper; every other caller is refused,
   and `bypassPermissions`, `danger-full-access` and `--dangerously-skip-permissions` are unknown modes.
-- **Directory:** in a git repository, a new worktree at a random path under `~/.local/state/agent-start/worktrees/`,
+- **Directory:** in a git repository, a new worktree at a random path under `~/.local/state/agent-start/worktrees/`
+  (`--via swarm`: a [fixed one](#sessions-the-swarm-owns)),
   detached at `origin/HEAD` (else `origin/main` or `origin/master`; fetch first if it may be stale), or at the current `HEAD` with
   `--here`; `--no-worktree`
   works in `--dir` itself. A worktree of a repository the harness already trusts is trusted too, with the role's copy
@@ -143,7 +144,7 @@ screen (the phrases are one list, `STUCK_SCREENS` at the top of the script, and 
 is ignored, and the phrase must still be on screen a second later) is ended, its worktree and trust given back,
 its screen printed and `run` exits 3, so a caller such as delegate can use another pair; the check sees what
 rendered within that wait. `stop` ends
-the session and removes its worktree only when it is the session's own random path, the session's state is unchanged
+the session and removes its worktree only when it is the path `run` made for the session, the session's state is unchanged
 since `run`, the worktree has no changes (untracked and ignored files count, except regenerable caches such as
 `__pycache__`) and its `HEAD` is on a branch; otherwise it keeps it and says so, in a sentence and in a line a program
 can match, `kept-worktree: <path>` on its own line of stdout (the exit code stays 0). `stop --if-detached` first
@@ -233,7 +234,7 @@ With `--add-dir` on a claude pair the line also has `add_trust=` after `trust=`.
 including `manager`, is refused with exit 2), and not together with `--mode bypass`. The mark is written into the
 session's `meta` before the digest is made, so editing it later fails the digest and `_exec` refuses the state; the
 launch (`_launch`) also refuses any `via` other than empty, `manager` and `swarm`. `--via ''` is accepted and means no
-via. It changes three things only:
+via. It changes four things only:
 
 - `reap` skips the session (all modes). Only `stop` (which works on it as on any session) or the reconciler ends it:
   not the 12 h idle rule, not `--ended-only` or the daily timer, so a swarm session whose tmux has died keeps its state
@@ -242,6 +243,13 @@ via. It changes three things only:
   4) names `stop`. A `via=swarm` line added to a session's `meta` by hand, with no digest redone, does not exempt it.
 - It is not the manager's: it gets no worktree rule (`--no-worktree`, `--here` and a plain folder work as for any
   session) and counts as no manager in the `--chrome` rules, which apply as to any `claude/personal` session.
+- Its new worktree is at `worktrees/<session>.swarm0`, the same path for the same session name, so a restart starts in
+  the same folder and finds the earlier [handoff](agent-fleet.md#naming-agents). It is made fresh like any other. An
+  earlier one still there (kept for uncommitted work or ignored files) is first moved, unchanged, to a random path,
+  which `run` names, and the harness's record of the folder (trust and project settings) is dropped. `run` refuses, and
+  changes nothing, when it cannot move it (locked, submodules), when something else or a symlink is at the path, or when
+  git still lists a worktree there that is gone (`git worktree prune` once you know it was not only moved by hand).
+  It also refuses when that record cannot be dropped; an earlier worktree is then already at its new path.
 - Everything else, including the umask and the environment, is as for any session.
 
 ## No session count, no load check

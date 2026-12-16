@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import grp
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -2536,6 +2537,116 @@ class AgentStartSwarm(AgentStartBase):
         self.start('stop', 'claude-personal-my_proj-f4')
         self.started(name='f5')
         self.assertNotIn('via=', (self.state() / 'claude-personal-my_proj-f5/meta').read_text())
+
+    # --- a standing agent's folder ---
+
+    def standing(self, src, name='s1', dir=None):
+        """Start a --via swarm session and return the folder its harness started in."""
+        shutil.rmtree(self.home / 'calls', ignore_errors=True)
+        self.started(dir=dir or src, extra=['--via', 'swarm'], name=name)
+        return Path(self.call('claude')[2])
+
+    def refused_start(self, dir, text):
+        shutil.rmtree(self.home / 'calls', ignore_errors=True)
+        self.refused(self.start(*self.run_args(dir=dir, extra=['--via', 'swarm'], name='s1')), text)
+
+    def test_via_swarm_starts_again_in_the_same_folder_so_it_finds_its_handoff(self):
+        spec = importlib.util.spec_from_file_location('agent_handoff', ROOT / 'roles/claude/files/agent-handoff.py')
+        handoff = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(handoff)
+        src = self.repo()
+        session = 'claude-personal-sub-s1'
+        first = self.standing(src, dir=src / 'sub')
+        key = handoff.key(str(first), owner=('s1', str(first)))
+        wt = self.worktree(session)
+        # a clean one is removed at stop and made again, at the same path, from what the repository has by then
+        self.assertEqual(self.start('stop', session).returncode, 0)
+        self.assertFalse(wt.exists())
+        git('commit', '-qm', 'two', '--allow-empty', cwd=src)
+        git('push', '-q', 'origin', 'HEAD:main', cwd=src)
+        second = self.standing(src, dir=src / 'sub')
+        self.assertEqual(second, first)
+        self.assertEqual(handoff.key(str(second), owner=('s1', str(second))), key)
+        log = subprocess.run(['git', '-C', str(second), 'log', '-1', '--format=%s'], capture_output=True, text=True)
+        self.assertEqual(log.stdout, 'two\n')
+        # one kept for its uncommitted work is moved aside, staged changes and all, and the session gets a fresh one
+        (wt / 'sub/f').write_text('unfinished\n')
+        git('add', 'sub/f', cwd=wt)
+        (wt / '.claude').mkdir()
+        (wt / '.claude/settings.local.json').write_text('{}\n')
+        (wt / 'CLAUDE.local.md').write_text('mine\n')
+        self.assertIn(f'kept-worktree: {wt}\n', self.start('stop', session).stdout)
+        state = self.trust_state()
+        state.write_text(json.dumps({'projects': {str(f): {'hasTrustDialogAccepted': True, 'mcpServers': {'x': {}}}
+                                                  for f in (wt, wt / 'sub')}}))
+        third = self.standing(src, dir=src / 'sub')
+        self.assertEqual(third, first)
+        self.assertEqual(handoff.key(str(third), owner=('s1', str(third))), key)
+        self.assertEqual((wt / 'sub/f').read_text(), '1\n')
+        self.assertFalse((wt / '.claude').exists())
+        self.assertFalse((wt / 'CLAUDE.local.md').exists())
+        self.assertNotIn('"x"', state.read_text())  # nothing the earlier session had recorded for the folder
+        (kept,) = [p for p in wt.parent.glob(f'{session}.*') if p != wt]
+        self.assertEqual((kept / 'sub/f').read_text(), 'unfinished\n')
+        self.assertEqual((kept / 'CLAUDE.local.md').read_text(), 'mine\n')
+        staged = subprocess.run(['git', '-C', str(kept), 'diff', '--cached', '--name-only'], capture_output=True, text=True)
+        self.assertEqual(staged.stdout, 'sub/f\n')
+        # one removed by hand, which git still lists, is refused until pruned: never overridden
+        (wt / 'work').write_text('1\n')
+        self.start('stop', session)
+        shutil.rmtree(wt)
+        self.refused_start(src / 'sub', 'worktree prune')
+        git('worktree', 'prune', cwd=src)
+        self.assertEqual(self.standing(src, dir=src / 'sub'), first)
+        # a session without --via swarm still gets a new path every time
+        self.started(dir=src, name='p1')
+        other = self.worktree('claude-personal-src-p1')
+        self.start('stop', 'claude-personal-src-p1')
+        self.started(dir=src, name='p1')
+        self.assertNotEqual(self.worktree('claude-personal-src-p1'), other)
+
+    def test_via_swarm_moves_no_folder_it_cannot_and_removes_nothing(self):
+        src = self.repo()
+        session = 'claude-personal-src-s1'
+        self.standing(src)
+        wt = self.worktree(session)
+        (wt / 'work').write_text('1\n')
+        self.start('stop', session)
+        git('worktree', 'lock', str(wt), cwd=src)
+        self.refused_start(src, 'cannot move')
+        git('worktree', 'unlock', str(wt), cwd=src)
+        self.assertEqual((wt / 'work').read_text(), '1\n')
+        aside = self.work / 'aside'
+        wt.rename(aside)
+        self.refused_start(src, 'worktree prune')  # moved by hand: its record, and staged changes, stay
+        wt.mkdir()
+        (wt / 'x').write_text('1\n')
+        self.refused_start(src, 'not a git worktree')
+        self.assertEqual((wt / 'x').read_text(), '1\n')
+        shutil.rmtree(wt)
+        wt.write_text('1\n')
+        self.refused_start(src, 'is not a folder')
+        wt.unlink()
+        wt.symlink_to(aside)
+        self.refused_start(src, 'is a symlink')
+        self.assertTrue(wt.is_symlink())
+        self.assertEqual((aside / 'work').read_text(), '1\n')
+        self.assertFalse((self.state() / session).exists())
+
+    def test_via_swarm_is_refused_when_the_record_of_its_folder_cannot_be_dropped(self):
+        src = self.repo()
+        state = self.trust_state()
+        for said in ('echo busy', 'exit 1'):
+            (self.home / '.local/libexec/agent-start/agent-trust.py').write_text(
+                f'import sys\n{"print(\'busy\')" if said == "echo busy" else "sys.exit(1)"}\n')
+            self.refused_start(src, 'may still be recorded')
+        self.assertEqual(json.loads(state.read_text()), {'projects': {}})  # nothing was granted either
+        self.assertFalse((self.state() / 'claude-personal-src-s1').exists())
+        # without the helper nothing can be dropped from a state file that is there
+        (self.home / '.local/libexec/agent-start/agent-trust.py').unlink()
+        self.refused_start(src, 'no trust helper')
+        state.unlink()
+        self.standing(src)
 
     def test_via_takes_only_swarm_and_never_with_bypass(self):
         for value in ('manager', 'other', 'Swarm', 'swarm,manager'):
