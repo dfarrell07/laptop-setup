@@ -260,9 +260,10 @@ class AgentConfigSyncTests(unittest.TestCase):
 
     def test_baseline_delegate_data_rule_is_content_not_group_in_every_shipped_copy(self):
         # delegate ignores --group now (a stub), so only --content marks data: personal never goes to a work account
-        rules = ('`--content` is the one data rule', 'the old `--group` is accepted and ignored',
+        rules = ('Always pass `--content`, the one data rule', 'delegate run --content open --kind review', 'the old `--group` is accepted and ignored',
                  '`personal` is personal material such as career, health or finance notes and never runs on a work account',
-                 'Mark every run whose prompt or files are not public', 'exits 4 and nothing runs',
+                 'a private or work repository is `internal` whatever the prompt says', 'Material of mixed classes stays local',
+                 '`internal` is non-public work data and runs only on a work account', 'exits 4: nothing runs',
                  'for `personal` or `internal` content first check that account fits the mark')
         source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
         copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
@@ -274,6 +275,7 @@ class AgentConfigSyncTests(unittest.TestCase):
                 self.assertIn(rule, flat, name)
             self.assertNotIn('delegate run --group', flat, name)
             self.assertNotIn('`--group work` is for work data', flat, name)
+            self.assertNotIn('`--group personal` for personal material', flat, name)
 
     def test_parts_render_identically_in_ansible_and_the_sync(self):
         # Ansible's file lookup strips all trailing whitespace; the sync strips trailing newlines only
