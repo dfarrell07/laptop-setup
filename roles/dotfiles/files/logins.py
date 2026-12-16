@@ -876,7 +876,10 @@ def brief_line(entries, now=None):
     Only the catalog's own names are printed, whatever the status file holds."""
     now = now or datetime.now(timezone.utc)
     try:
-        result = json.loads((status_directory() / 'logins-status.json').read_text())
+        path = status_directory() / 'logins-status.json'
+        if not path.is_file():  # reading a FIFO would hold the session's start
+            raise OSError
+        result = json.loads(path.read_text())
         age = (now - datetime.fromisoformat(result['checked_at'])).total_seconds()
         states = {row['name']: row['state'] for row in result['logins']}
         due = [entry['name'] for entry in entries if states.get(entry['name']) in ('missing', 'expiring')]
@@ -887,8 +890,9 @@ def brief_line(entries, now=None):
         lines.append(f"logins: the owner must log in again: {', '.join(due)}. Tell them once: `relogin NAME` at a terminal "
                      'on this machine.')
     if age > BRIEF_STALE_SECONDS:
-        lines.append(f'logins: the last check is {int(age // 3600)} h old.')
-    return '\n'.join(lines)
+        lines.append(f'(The last check is {int(age // 3600)} h old.)' if due else
+                     f'logins: the last check is {int(age // 3600)} h old.')
+    return ' '.join(lines)
 
 
 def write_status(result):
