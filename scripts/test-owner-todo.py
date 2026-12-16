@@ -707,6 +707,129 @@ class ActionTests(unittest.TestCase):
             conf.write_text('delegate_cron_enabled: true\n')
             self.assertEqual(probe.check(conf, Path(directory) / 'missing'), 2)
 
+    WATCHER_STOPPED = {'systemctl': 'echo inactive; exit 3', 'launchctl': 'exit 113'}
+
+    def health_step(self, status, config='delegate_cron_enabled: true\n', verify=0, watcher=None, systemctl=None,
+                    launchctl=None, status_delay=0):
+        """The tracked delegate-cron-health step: the real script and watcher rules against stubs of `delegate-cron` and of the
+        service manager (`systemctl` for Linux, `launchctl` for macOS)."""
+        entry = todo.load_actions((todo.ACTIONS,))['delegate-cron-health']
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / 'config.yml').write_text(config)
+            (folder / 'status.json').write_text(json.dumps(status) if isinstance(status, dict) else status)
+            stubs = {'delegate-cron': f'case "$*" in "status --json") sleep {status_delay}; cat "{folder}/status.json";; verify) exit {verify};; '
+                                      '*) exit 9;; esac',
+                     'systemctl': systemctl or 'case "$2" in is-active) echo active;; is-failed) echo inactive; exit 1;; esac',
+                     'launchctl': launchctl or 'echo "last exit code = 0"'}
+            for name, body in stubs.items():
+                (folder / name).write_text(f'#!/bin/sh\n{body}\n')
+                (folder / name).chmod(0o700)
+            state = folder / 'state'
+            state.mkdir()
+            (state / 'state.json').write_text(json.dumps(watcher or {}))
+            probe = dict(entry['probe'], argv=[*entry['probe']['argv'], '--config', str(folder / 'config.yml'),
+                                               '--delegate-cron', str(folder / 'delegate-cron')])
+            path = f'{folder}{os.pathsep}{os.environ["PATH"]}'
+            with mock.patch.dict(os.environ, {'DCW_STATE': str(state), 'PATH': path}):
+                return todo.run_probe(probe, {})
+
+    def cron_status(self, **over):
+        now = int(time.time())
+        base = {'paused': False, 'last_tick': now, 'trust': 'ok', 'elastic': {},
+                'tasks': {'merges': {'last': {'outcome': 'ok', 'at': now - 7200}, 'pending': False}}}
+        base.update(over)
+        return base
+
+    def test_the_delegate_cron_health_step_is_done_while_runs_work_or_it_is_off(self):
+        verdict, line = self.health_step(self.cron_status())
+        self.assertEqual((verdict, line), ('done', 'ok: 1 tasks, the latest result or start 2 h ago'))
+        self.assertEqual(self.health_step('not json', config='')[0], 'done')
+        odd = {'a': {'last': {'outcome': 'ok', 'at': int(time.time()) + 10**6}}, 'b': {'last': {'outcome': 'ok', 'at': 10**400}}}
+        self.assertEqual(self.health_step(self.cron_status(tasks=odd)), ('done', 'ok: 2 tasks, no run yet'))
+
+    def test_the_delegate_cron_health_step_names_what_stopped_the_runs(self):
+        failed = {'merges': {'last': {'outcome': 'failed', 'at': 1}}, 'skills': {'stopped': 'refused', 'last': None}}
+        seen = {'suspects': {'stale-clock': 1, 'unavailable': 1}}  # the watcher's first look
+        cases = [(self.cron_status(last_tick=int(time.time()) - 7200), 'stale-clock'),
+                 (self.cron_status(tasks=failed), 'failed:merges, stopped:skills'),
+                 (self.cron_status(paused=True), 'paused'), ('not json', 'unavailable'),
+                 (self.cron_status(last_tick=None, tasks={}, state_error='state.json is unreadable'), 'state:'),
+                 (self.cron_status(trust='generation 1 is older than 2', tasks={}), 'untrusted')]
+        for status, want in cases:
+            verdict, line = self.health_step(status, watcher=seen)
+            self.assertEqual(verdict, 'todo', want)
+            self.assertTrue(line.startswith(want), (want, line))
+
+    def test_the_delegate_cron_health_step_waits_for_a_second_look_as_the_watcher_does(self):
+        woken = self.cron_status(last_tick=int(time.time()) - 660)
+        self.assertEqual(self.health_step(woken)[0], 'done')
+        self.assertEqual(self.health_step('not json')[0], 'unknown')
+        confirmed = {'findings': {'stale-clock': 'no tick'}}
+        self.assertEqual(self.health_step(woken, watcher=confirmed)[0], 'todo')
+
+    def test_the_delegate_cron_health_step_names_a_task_that_waited_through_the_night(self):
+        status = self.cron_status(tasks={'merges': {'last': None, 'pending': True}})
+        for hours, want in ((5, 'done'), (7, 'todo')):
+            watcher = {'pending': {'merges': {'awake': hours * 3600, 'seen': int(time.time()) - 3600}}}
+            verdict, line = self.health_step(status, watcher=watcher)
+            self.assertEqual(verdict, want, (hours, line))
+        self.assertTrue(line.startswith('waiting:merges'), line)
+
+    def test_the_delegate_cron_health_step_leaves_an_unsigned_catalog_to_the_sign_step(self):
+        unsigned = self.cron_status(trust='unsigned', tasks={})
+        self.assertEqual(self.health_step(unsigned, verify=1)[0], 'done')
+        self.assertEqual(self.health_step(self.cron_status(trust='unsigned', tasks={}, paused=True), verify=1)[0], 'todo')
+        verdict, line = self.health_step(unsigned, verify=1, **self.WATCHER_STOPPED)
+        self.assertEqual(verdict, 'todo', line)  # a dead watcher is still said while the catalog waits for its signature
+
+    def test_the_delegate_cron_health_step_asks_the_service_manager_about_the_watcher(self):
+        linux = sys.platform != 'darwin'
+        cases = [self.WATCHER_STOPPED,
+                 {'systemctl': 'case "$2" in is-active) echo active;; is-failed) echo failed;; esac',
+                  'launchctl': 'echo "    last exit code = 3"'}]
+        for stubs in cases:
+            verdict, line = self.health_step(self.cron_status(), **stubs)
+            self.assertEqual(verdict, 'todo', stubs)
+            self.assertTrue(line.startswith('watcher'), line)
+        no_bus = 'echo "Failed to connect" >&2; exit 1'
+        self.assertEqual(self.health_step(self.cron_status(), systemctl=no_bus, launchctl=no_bus)[0], 'done', linux)
+        probe = load('delegate-cron-health')
+        for code, out, want in ((0, '\tlast exit code = 0\n', None), (0, '\tlast exit code = 1\n', None),
+                                (0, '\tlast exit code = (never exited)\n', None), (0, '\tlast exit code = 2\n', 'crashed'),
+                                (0, '\tlast exit code = 13\n', 'crashed'),
+                                (0, '\tlast terminating signal = Killed: 9\n', 'crashed'),
+                                (113, '', 'not loaded'), (125, '', None), (None, '', None)):
+            with mock.patch.object(probe, 'ask', return_value=(code, out)):
+                problem = probe.timer_problem('darwin')
+            self.assertTrue(problem is None if want is None else want in (problem or ''), (code, out, problem))
+
+    def test_the_delegate_cron_health_step_takes_a_new_start_as_a_moving_queue(self):
+        now = int(time.time())
+        watcher = {'pending': {'merges': {'awake': 7 * 3600, 'seen': now - 3600, 'at': now - 7 * 3600}}}
+        for started, want in ((now - 600, 'done'), (now - 7 * 3600, 'todo')):
+            task = {'last': {'outcome': 'ok', 'at': now - 60}, 'queued': 2, 'last_started_at': started}
+            verdict, line = self.health_step(self.cron_status(tasks={'merges': task}), watcher=watcher)
+            self.assertEqual(verdict, want, (now - started, line))
+
+    def test_the_delegate_cron_health_probe_answers_within_its_time(self):
+        slow = 'sleep 5'
+        unsigned = self.cron_status(trust='unsigned', tasks={})
+        started = time.monotonic()
+        # status takes most of its 2.5 s: only the shared deadline keeps the three calls after it (1 s each) under owner-todo's 5
+        verdict, line = self.health_step(unsigned, status_delay=2.2, verify='$(sleep 5)1', systemctl=slow, launchctl=slow)
+        self.assertEqual((verdict, line), ('unknown', 'delegate-cron verify gave no answer'))
+        self.assertLess(time.monotonic() - started, 4.9)
+        self.assertEqual(self.health_step(unsigned, verify='$(kill -9 $$)')[0], 'unknown')
+
+    def test_the_delegate_cron_health_probe_cannot_tell_without_an_answer_or_a_config(self):
+        probe = load('delegate-cron-health')
+        with tempfile.TemporaryDirectory() as directory:
+            conf = Path(directory) / 'config.yml'
+            conf.write_text('delegate_cron_enabled: true\n')
+            self.assertEqual(probe.check(conf, Path(directory) / 'missing')[0], 2)
+        self.assertEqual(self.health_step(self.cron_status(), config='delegate_cron_enabled: [\n')[0], 'unknown')
+
     def test_a_failing_or_unclear_status_is_cannot_tell_never_done(self):
         config = 'profile: personal\ndrive_sync_accounts: [owner]\ndrive_sync_host: mac\n'
         for status, code in (('', 1), ('drive-sync: rclone not found', 1), ('owner: Drive refused the token or is unreachable (drive-sync auth owner)', 0),
