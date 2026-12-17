@@ -209,7 +209,10 @@ class PrefetchTests(unittest.TestCase):
         for number in ('40', '42', '43', '44'):
             self.assertIn('`prs/', by_number[number], number)
             self.assertIn('`meta.json` `number`', by_number[number], number)
-            self.assertIn('`<repo>#<n>@<head_sha>`', by_number[number])
+            self.assertIn('`<repo>#<n>@<head_sha>`' if number == '42' else '`<folder>#<n>@<head_sha>`', by_number[number])
+        for number in ('40', '43', '44'):  # the prompts whose cursor feeds the seen state
+            self.assertIn('the full 40-character', by_number[number], number)
+            self.assertIn('also when every unit was skipped', by_number[number], number)
         self.assertIn('`repos/<repo>/<base with / as __>/`', by_number['40'])
         for number in ('45', '46'):
             self.assertIn('`<KEY>@<updated>`', by_number[number], number)
