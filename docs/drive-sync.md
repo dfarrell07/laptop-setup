@@ -181,7 +181,9 @@ under `make apply CHUNK=drive_sync`, and a failed run never leaves a push runnin
 It warns about every `drive-*` section in `drive-sync.conf` except `drive-<account>-ro` for an account in
 `drive_sync_readonly_accounts` (a write remote, or a read-only remote that is no longer listed, can still reach the Drive:
 delete the section and revoke the client) and about `~/drive` entries other than the read-only accounts' folders, which it
-never deletes. Smoke checks: `drive-sync-auth` and `drive-sync-push` pass as "not applicable (work machine)" without read-only
+never deletes. A config file that is there but cannot be inspected (unreadable, or a link to nowhere) fails the run: a write
+credential in it cannot be ruled out, and only a missing file counts as nothing to find. Smoke checks: `drive-sync-auth` and
+`drive-sync-push` pass as "not applicable (work machine)" without read-only
 accounts; `drive-sync-push` WARNs while a push timer, LaunchAgent or the command is still there and FAILs while a push job
 is loaded or running, or its state cannot be read (`systemctl --user is-active` must answer `inactive` or `failed`, so
 `activating` (a oneshot service starting), `active`, `reloading`, an empty answer or an error fails; `launchctl print` must

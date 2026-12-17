@@ -85,34 +85,39 @@ section_state() {
     END { print n + 0, sc + 0, bad + 0, tk + 0, ty + 0, tyo + 0, oth + 0 }' "$CONF"
 }
 has_token() {  # the remote's section has exactly one token line (its value is not read)
-  local n sc bad tk ty tyo oth
-  read -r n sc bad tk ty tyo oth < <(section_state "$1")
+  local n sc bad tk ty tyo oth st
+  st=$(section_state "$1") || return 1  # the inspection itself failed: never a token
+  read -r n sc bad tk ty tyo oth <<<"$st"
   [[ $tk -eq 1 ]]
 }
 scope_ok() {  # exactly one section, one type = drive, one scope line that says drive.readonly, at most one token, no other key
-  local n sc bad tk ty tyo oth
-  read -r n sc bad tk ty tyo oth < <(section_state "$1")
+  local n sc bad tk ty tyo oth st
+  st=$(section_state "$1") || return 1  # the inspection itself failed: never a scope that checks out
+  read -r n sc bad tk ty tyo oth <<<"$st"
   [[ $n -eq 1 && $sc -eq 1 && $bad -eq 0 && $ty -eq 1 && $tyo -eq 0 && $tk -le 1 && $oth -eq 0 ]]
 }
 # The hash of the remote's refresh token (its value is piped into sha256 and never printed; a token with no refresh_token field
 # is hashed whole): what the enrolment marker holds. Not the whole token line: rclone rewrites the access token and its expiry
 # there on every refresh (about hourly), while the refresh token stays what the consent gave.
 token_hash() {
-  awk -v s="$(remote "$1")" '
+  local v
+  v=$(awk -v s="$(remote "$1")" '
     { l = $0; sub(/^[[:space:]]+/, "", l); sub(/[[:space:]]+$/, "", l) }
     l ~ /^\[.*\]$/ { h = l; sub(/^\[[[:space:]]*/, "", h); sub(/[[:space:]]*\]$/, "", h); f = (h == s); next }
     !f || l == "" || l ~ /^[#;]/ { next }
     { p = match(l, /[=:]/); if (!p) next
       k = tolower(substr(l, 1, p - 1)); v = substr(l, p + 1)
       sub(/[[:space:]]+$/, "", k); sub(/^[[:space:]]+/, "", v)
-      if (k == "token") { if (match(v, /"refresh_token"[[:space:]]*:[[:space:]]*"[^"]*"/)) { v = substr(v, RSTART, RLENGTH); gsub(/[[:space:]]+/, "", v) }; print v } }' "$CONF" | { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; } | cut -d ' ' -f 1
+      if (k == "token") { if (match(v, /"refresh_token"[[:space:]]*:[[:space:]]*"[^"]*"/)) { v = substr(v, RSTART, RLENGTH); gsub(/[[:space:]]+/, "", v) }; print v } }' "$CONF") || return 1  # a failed read is no hash (the caller refuses), never the hash of nothing
+  printf '%s\n' "$v" | { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; } | cut -d ' ' -f 1
 }
 # Enrolled: drive-pull auth ran here and left a marker that names the hash of the token that is in the section now.
 enrolled() {
-  local tag hash _
+  local tag hash cur _
   [[ -f $ENROLLED/$1.enrolled ]] || return 1
   read -r tag hash _ <"$ENROLLED/$1.enrolled" || true
-  [[ $tag == token-sha256 && -n ${hash:-} && $hash == "$(token_hash "$1")" ]]
+  cur=$(token_hash "$1") || return 1
+  [[ $tag == token-sha256 && -n ${hash:-} && $hash == "$cur" ]]
 }
 configured() {  # the remote drive-<account>-ro exists (no config file yet: it does not, and rclone is not asked)
   local remotes

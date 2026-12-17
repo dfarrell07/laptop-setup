@@ -738,6 +738,25 @@ class RoleTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('still has', result.stdout)
 
+    def test_work_machine_fails_on_a_config_it_cannot_inspect_but_not_on_a_missing_one(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            conf = home / '.config/rclone/drive-sync.conf'
+            conf.parent.mkdir(parents=True)
+            result = self.run_role(home, profile='work', drive_sync_accounts=[])  # no config at all: nothing to find
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for case, make in (('unreadable', lambda: (conf.write_text('[drive-owner]\ntype = drive\ntoken = t\n'), conf.chmod(0))),
+                               ('a link to nowhere', lambda: conf.symlink_to(Path(name) / 'nowhere'))):
+                with self.subTest(case):
+                    conf.unlink(missing_ok=True)
+                    make()
+                    try:
+                        result = self.run_role(home, profile='work', drive_sync_accounts=[])
+                    finally:
+                        conf.unlink(missing_ok=True)
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn('Look for Drive remotes in the rclone config', result.stdout)
+
     @unittest.skipUnless(Path(f'/run/user/{os.getuid()}/systemd/private').exists(), 'needs a systemd user manager')
     def test_oauth_off_or_client_removed_stops_the_linux_timer(self):
         for case, variables in (('oauth off', {'drive_sync_oauth_enabled': False}),
@@ -1441,23 +1460,34 @@ esac
         self.enrol('owner')
         self.assertEqual(self.run_pull('pull', 'owner', 'lap2/proj').returncode, 0)
 
+    # Every variable drive-pull passes on to rclone (KEEP_ENV in the template), with a value of the test's own.
+    PASSED_ENV = {'HOME': None, 'PATH': None, 'XDG_RUNTIME_DIR': None, 'TMPDIR': '/var/tmp', 'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8',
+                  'DISPLAY': ':9', 'WAYLAND_DISPLAY': 'wayland-9', 'XAUTHORITY': '/nonexistent/xauth',
+                  'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/nonexistent/bus', 'BROWSER': 'true', 'XDG_SESSION_TYPE': 'wayland',
+                  'XDG_CURRENT_DESKTOP': 'test', 'XDG_DATA_DIRS': '/usr/share', 'XDG_CONFIG_HOME': None,
+                  'HTTP_PROXY': 'http://proxy.example:3128', 'HTTPS_PROXY': 'http://proxy.example:3128',
+                  'NO_PROXY': 'localhost', 'http_proxy': 'http://proxy.example:3128',
+                  'https_proxy': 'http://proxy.example:3128', 'no_proxy': 'localhost',
+                  'SSL_CERT_FILE': '/nonexistent/ca.pem', 'SSL_CERT_DIR': '/nonexistent/certs'}
+
     def test_rclone_environment_variables_never_reach_rclone(self):
+        # Hermetic: the caller's environment (an exported LC_ALL, a proxy, a stray RCLONE_*) is not the test's input. The script
+        # runs with only the stub's own variables, every variable it may pass and the ones it must not.
+        keep = {k: self.env[k] for k in ('PATH', 'HOME', 'XDG_RUNTIME_DIR', 'STUB_LOG')}
+        passed = {k: (v if v is not None else keep.get(k, str(self.base / '.config') if k == 'XDG_CONFIG_HOME' else ''))
+                  for k, v in self.PASSED_ENV.items()}
         env = {'RCLONE_CONFIG_DRIVE_OWNER_RO_SCOPE': 'drive', 'RCLONE_DRIVE_SCOPE': 'drive', 'RCLONE_DUMP': 'auth',
                'RCLONE_CONFIG': '/nonexistent', 'RCLONE_CONFIG_FOO-BAR_TYPE': 'local',  # a dash: bash cannot list it
-               'rclone_config_x': 'y', 'SECRET_TOKEN': 'leak', 'HTTPS_PROXY': 'http://proxy.example:3128'}
-        self.env.update(env, XDG_DATA_DIRS='/usr/share', XDG_CONFIG_HOME=str(self.base / '.config'))
+               'rclone_config_x': 'y', 'SECRET_TOKEN': 'leak', 'LC_CTYPE': 'leak', 'LC_MESSAGES': 'leak'}
+        self.env = {**keep, **passed, **env}
         for args in (('pull', 'owner', 'lap2/proj'), ('status',), ('auth', 'owner')):
             with self.subTest(args=args):
                 self.assertEqual(self.run_pull(*args).returncode, 0)
         env_log = Path(f'{self.log}.env')
         self.assertFalse(env_log.exists() and env_log.read_text().strip(), env_log.read_text() if env_log.exists() else '')
-        # rclone sees only the short list: what it needs to run and to reach Drive, nothing else
-        names = set(Path(f'{self.log}.names').read_text().split())
-        self.assertLessEqual(names - {'_'}, {'HOME', 'PATH', 'XDG_RUNTIME_DIR', 'TMPDIR', 'LANG', 'HTTPS_PROXY', 'DISPLAY',
-                                                'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_SESSION_TYPE',
-                                                'XDG_CURRENT_DESKTOP', 'XDG_DATA_DIRS', 'XDG_CONFIG_HOME',
-                                                'PWD', 'SHLVL', 'OLDPWD'}, names)  # bash adds the last three
-        self.assertTrue({'HOME', 'PATH', 'HTTPS_PROXY'} <= names, names)
+        # rclone sees exactly the short list: what it needs to run and to reach Drive, nothing else
+        names = set(Path(f'{self.log}.names').read_text().split()) - {'_', 'PWD', 'SHLVL', 'OLDPWD'}  # bash adds these
+        self.assertEqual(names, set(self.PASSED_ENV), names)
         for call in Path(f'{self.log}.raw').read_text().splitlines():
             self.assertIn(f'--config {self.conf} ', call + ' ')
             self.assertIn('--drive-scope drive.readonly', call)

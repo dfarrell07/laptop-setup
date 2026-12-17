@@ -2834,7 +2834,10 @@ class DriveSyncSmokeTests(unittest.TestCase):
                 for account in ro.split():
                     (home / '.local/state/drive-pull' / f'{account}.enrolled').write_text(
                         marker_text if marker_text is not None else f'token-sha256 {self.token_digest(ro_conf)} 2026-12-17T00:00:00Z\n')
-            if conf_mode is not None:
+            if conf_mode == 'dangling':  # a link to nowhere: the config is there but cannot be read, not missing
+                (home / conf).unlink()
+                (home / conf).symlink_to(d / 'nowhere')
+            elif conf_mode is not None:
                 (home / conf).chmod(conf_mode)
             # systemctl --user is-failed/is-enabled --quiet <unit>: true when SYSTEMD names "<verb>:<unit>".
             # systemctl --user is-active <unit> answers like systemd: "active" (token is-active:<unit>), "activating"
@@ -3045,6 +3048,11 @@ class DriveSyncSmokeTests(unittest.TestCase):
         got = self.run_block(True, profile='work', accounts='', ro='owner', ro_conf=self.RO_OK, conf_mode=0)
         self.assertTrue(got['drive-sync-auth'].startswith('FAIL'), got)
         self.assertIn('could not be read', got['drive-sync-auth'])
+        # a link to nowhere is a config that cannot be read, not "no config" (which is a clean machine)
+        got = self.run_block(True, profile='work', accounts='', ro='owner', ro_conf=self.RO_OK, conf_mode='dangling')
+        self.assertTrue(got['drive-sync-auth'].startswith('FAIL'), got)
+        self.assertIn('could not be read', got['drive-sync-auth'])
+        self.assertTrue(got['drive-pull-readonly'].startswith('FAIL'), got)
 
     def test_pull_readonly_rejects_an_account_that_is_both_pushed_and_pulled(self):
         for accounts, ro in (('owner', 'owner'), ('kid-ro', 'kid'), ('partner\nowner', 'owner')):
