@@ -75,18 +75,20 @@ def report(status, check, detail):
 
 def reexec_for_yaml(argv):
     """delegate-cron.py imports PyYAML; the system python3 may have none (a Mac), the checkout's venv does: run again under it, once.
-    Without a venv the import error names the missing module."""
+    Without a venv the import error names the missing module. The guard against a loop is in the child's environment only: it is taken
+    out again at once, so the delegate and delegate-cron runs this script starts never see it."""
+    was = os.environ.pop('ACCEPT_FLEET_SIGN_REEXEC', None)
     try:
         import yaml  # noqa: F401
         return
     except ImportError:
         pass
     venv = REPO / '.venv/bin/python3'
-    if os.environ.get('ACCEPT_FLEET_SIGN_REEXEC') or not venv.is_file():
+    if was or not venv.is_file():
         return
-    os.environ['ACCEPT_FLEET_SIGN_REEXEC'] = '1'
     try:
-        os.execv(str(venv), [str(venv), '-I', str(Path(__file__).resolve())] + list(argv[1:]))
+        os.execve(str(venv), [str(venv), '-I', str(Path(__file__).resolve())] + list(argv[1:]),
+                  dict(os.environ, ACCEPT_FLEET_SIGN_REEXEC='1'))
     except OSError:  # not executable: carry on
         pass
 

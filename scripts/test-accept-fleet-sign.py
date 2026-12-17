@@ -79,23 +79,33 @@ class Reexec(unittest.TestCase):
 
     def test_it_runs_again_under_the_venv_python_when_pyyaml_is_missing(self):
         python = self.venv()
-        with mock.patch.dict(sys.modules, {'yaml': None}), mock.patch.object(afs.os, 'execv') as execv:
+        with mock.patch.dict(sys.modules, {'yaml': None}), mock.patch.object(afs.os, 'execve') as execv:
             afs.reexec_for_yaml(['accept-fleet-sign.py', 'web', '--target', 'codex:work'])
         execv.assert_called_once()
         self.assertEqual(execv.call_args[0][0], str(python))
         argv = execv.call_args[0][1]
         self.assertEqual(argv[:2], [str(python), '-I'])
         self.assertEqual(argv[3:], ['web', '--target', 'codex:work'])
-        self.assertEqual(os.environ['ACCEPT_FLEET_SIGN_REEXEC'], '1')
+        self.assertEqual(execv.call_args[0][2]['ACCEPT_FLEET_SIGN_REEXEC'], '1')  # the child's guard against a loop
+        self.assertNotIn('ACCEPT_FLEET_SIGN_REEXEC', os.environ)  # not set in this process
+
+    def test_the_guard_does_not_reach_what_the_child_runs(self):
+        self.venv()
+        for modules in ({'yaml': mock.Mock()}, {'yaml': None}):
+            os.environ['ACCEPT_FLEET_SIGN_REEXEC'] = '1'  # as the re-exec'd child finds it
+            with mock.patch.dict(sys.modules, modules), mock.patch.object(afs.os, 'execve') as execv:
+                afs.reexec_for_yaml(['accept-fleet-sign.py'])
+            execv.assert_not_called()
+            self.assertNotIn('ACCEPT_FLEET_SIGN_REEXEC', os.environ, modules)
 
     def test_it_does_nothing_when_pyyaml_imports(self):
         self.venv()
-        with mock.patch.dict(sys.modules, {'yaml': mock.Mock()}), mock.patch.object(afs.os, 'execv') as execv:
+        with mock.patch.dict(sys.modules, {'yaml': mock.Mock()}), mock.patch.object(afs.os, 'execve') as execv:
             afs.reexec_for_yaml(['accept-fleet-sign.py'])
         execv.assert_not_called()
 
     def test_it_runs_again_only_once_and_only_when_a_venv_python_exists(self):
-        with mock.patch.dict(sys.modules, {'yaml': None}), mock.patch.object(afs.os, 'execv') as execv:
+        with mock.patch.dict(sys.modules, {'yaml': None}), mock.patch.object(afs.os, 'execve') as execv:
             afs.reexec_for_yaml(['accept-fleet-sign.py'])  # no .venv: the import error says what is missing
             self.venv()
             os.environ['ACCEPT_FLEET_SIGN_REEXEC'] = '1'
@@ -104,7 +114,7 @@ class Reexec(unittest.TestCase):
 
     def test_a_venv_python_that_cannot_be_run_does_not_crash(self):
         self.venv(executable=False)
-        with mock.patch.dict(sys.modules, {'yaml': None}), mock.patch.object(afs.os, 'execv', side_effect=PermissionError('x')):
+        with mock.patch.dict(sys.modules, {'yaml': None}), mock.patch.object(afs.os, 'execve', side_effect=PermissionError('x')):
             afs.reexec_for_yaml(['accept-fleet-sign.py'])  # carries on to the import, which names PyYAML
 
 
