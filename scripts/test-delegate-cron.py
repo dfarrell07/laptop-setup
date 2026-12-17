@@ -1775,14 +1775,28 @@ class CheckoutTests(Base):
         self.assertFalse(self.env.state()['tasks']['t1'].get('stopped'))
         self.assertEqual(self.env.state()['tasks']['t1']['fails'], 1)
 
-    def test_a_copy_no_run_used_for_a_week_is_removed(self):
+    def test_a_copy_no_run_used_for_a_day_is_removed(self):
         self.start()
         copy = self.copy_of(self.env.runs()[0]['argv'])
-        old = self.at(6, 30) - 8 * 86400
+        old = self.at(6, 30) - 2 * 86400
         os.utime(copy, (old, old))
         self.env.finish(0)
-        self.env.tick(self.at(6, 31))
-        self.assertFalse(copy.exists())
+        with mock.patch.object(self.env.dc.shutil, 'rmtree'):  # a removal cut short
+            self.env.tick(self.at(6, 31))
+        self.assertFalse(copy.exists())  # nothing is left under the commit's name for a later run to take
+        self.env.tick(self.at(6, 32))
+        self.assertEqual(list(copy.parent.iterdir()), [])
+
+    def test_a_shallow_checkout_fails_the_start(self):
+        shutil.rmtree(self.src / '.git' / 'shallow', ignore_errors=True)
+        (self.src / '.git' / 'shallow').write_text(self.git('rev-parse', 'origin/main') + '\n')
+        self.start()
+        self.assertEqual(self.env.runs(), [])
+        self.assertIn('the checkout is shallow', self.env.log())
+
+    def test_the_variable_in_a_sentence_is_not_a_path(self):
+        self.env.write_catalog([task(text='Explain what $HOME holds, and ${HOME}.\n')], settings=self.SETTINGS, sign=False)
+        self.assertEqual(self.env.cli('validate')[0], 0)
 
     def test_validate_refuses_a_path_in_the_home_and_an_undeclared_checkout(self):
         for text, want in (('Find the checkout: `~/repo`.\n', 'the prompt names ~/repo'),
