@@ -762,6 +762,38 @@ class RoleTests(unittest.TestCase):
                 self.assertIn('stop drive-sync-push.timer', calls)
                 self.assertIn('disable drive-sync-push.timer', calls)
 
+    @unittest.skipUnless(Path(f'/run/user/{os.getuid()}/systemd/private').exists(), 'needs a systemd user manager')
+    def test_work_machine_stops_the_push_units_by_name_without_files_and_fails_if_one_stays_active(self):
+        for active in (False, True):
+            with self.subTest(active=active), tempfile.TemporaryDirectory() as name:
+                home, stubs = Path(name) / 'home', Path(name) / 'stubs'
+                log, flag = Path(name) / 'systemctl.log', Path(name) / 'active'
+                stubs.mkdir()
+                if active:
+                    flag.write_text('')
+                # a stub that knows nothing about the units (no files, "not loaded") and, when asked, says one is active
+                (stubs / 'systemctl').write_text(
+                    f'#!/bin/sh\necho "$*" >> {log}\ncase "$*" in *is-active*) if [ -e {flag} ]; then echo active; exit 0; fi;'
+                    ' echo inactive; exit 3;; *) echo "Unit not loaded." >&2; exit 5;; esac\n')
+                (stubs / 'rclone').write_text('#!/bin/sh\nexit 0\n')
+                for stub in stubs.iterdir():
+                    stub.chmod(0o755)
+                nowhere = {'PATH': f'{stubs}:{os.environ["PATH"]}'}
+                facts = {'user_dir': str(home), 'user_uid': str(os.getuid()), 'system': 'Linux'}
+                with mock.patch.dict(os.environ, nowhere):
+                    result = self.run_role(home, ansible_facts=facts, profile='work', drive_sync_accounts=[],
+                                           drive_sync_readonly_accounts=[])
+                calls = log.read_text() if log.exists() else ''
+                for verb, unit in (('stop', 'drive-sync-push.timer'), ('stop', 'drive-sync-push.service'),
+                                   ('disable', 'drive-sync-push.timer'), ('disable', 'drive-sync-push.service')):
+                    self.assertIn(f'--user {verb} {unit}', calls)  # with no unit file to be seen
+                self.assertIn('--user is-active drive-sync-push.timer', calls)
+                if active:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('still running on this work machine', ' '.join(result.stdout.split()))
+                else:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_work_mac_removes_the_launch_agent_then_refuses_accounts(self):
         with tempfile.TemporaryDirectory() as name:
             home = Path(name) / 'home'
@@ -776,6 +808,14 @@ class RoleTests(unittest.TestCase):
             self.assertIn('not allowed on work machines', result.stdout)
             self.assertFalse(plist.exists())
             self.assertFalse((home / '.local/bin/drive-sync').exists())
+
+    def test_work_mac_boots_the_agent_out_and_checks_launchd_even_with_no_plist(self):
+        source = (ROOT / 'roles/drive_sync/tasks/macos_off.yml').read_text()
+        # the bootout does not depend on the plist (a loaded job outlives its file) and a work machine verifies with launchctl print
+        bootout = source[source.index('Unload the push agent'):source.index('Remove the push agent plist')]
+        self.assertNotIn('\n  when:', bootout)  # failed_when: is fine
+        self.assertIn('launchctl, print', source)
+        self.assertIn("profile == 'work'", source)
 
 
 class ReadOnlyRoleTests(unittest.TestCase):
@@ -836,7 +876,7 @@ class ReadOnlyRoleTests(unittest.TestCase):
             self.assertTrue((home / '.config/systemd/user/drive-sync-push.timer').exists())
             conf = home / '.config/rclone/drive-sync.conf'
             conf.write_text('[drive-owner]\ntoken = x\n[drive-partner]\ntoken = y\n'
-                            '[drive-owner-ro]\ntoken = {"refresh_token":"mine"}\n')
+                            '[drive-owner-ro]\nscope = drive.readonly\ntoken = {"refresh_token":"mine"}\n')
             for _ in range(2):  # the second run: drive-pull stays through the cleanup
                 out = self.run_ok(home, profile='work', drive_sync_readonly_accounts=['owner'])
                 self.assertTrue((home / '.local/bin/drive-pull').exists())
@@ -857,10 +897,12 @@ class ReadOnlyRoleTests(unittest.TestCase):
             home = Path(name) / 'home'
             conf = home / '.config/rclone/drive-sync.conf'
             conf.parent.mkdir(parents=True)
+            ro = '[drive-owner-ro]\nscope = drive.readonly\ntoken = t\n'
             for text, count in (('[drive-owner]\ntoken = t\n', '1 drive-* remote(s)'),
                                 ('[drive-other-ro]\ntoken = t\n', '1 drive-* remote(s)'),
-                                ('[drive-owner-ro]\ntoken = t\n', None),
-                                ('[drive-owner-ro]\ntoken = t\n[drive-owner]\ntoken = t\n[drive-x-ro]\n', '2 drive-* remote(s)')):
+                                (ro, None),
+                                (ro + '[drive-owner]\ntoken = t\n[drive-x-ro]\n', '2 drive-* remote(s)'),
+                                ('  [ drive-owner ]  \ntoken = t\n' + ro, '1 drive-* remote(s)')):
                 with self.subTest(text=text):
                     conf.write_text(text)
                     out = self.run_ok(home, profile='work')
@@ -868,6 +910,64 @@ class ReadOnlyRoleTests(unittest.TestCase):
                         self.assertIn(count, out)
                     else:
                         self.assertNotIn('still has', out)
+
+    def test_a_token_that_is_not_known_to_be_read_only_fails_the_run_and_nothing_is_written(self):
+        for case, text in (('write scope', '[drive-owner-ro]\ntype = drive\nscope = drive\ntoken = t\n'),
+                           ('file scope', '[drive-owner-ro]\nscope = drive.file\ntoken = t\n'),
+                           ('no scope line', '[drive-owner-ro]\ntoken = t\n'),
+                           ('one scope line wrong', '[drive-owner-ro]\nscope = drive.readonly\nscope = drive\ntoken = t\n'),
+                           ('indented', '  [drive-owner-ro]\n  scope = drive\n  token = t\n'),
+                           ('twice', '[drive-owner-ro]\nscope = drive.readonly\n[drive-owner-ro]\nscope = drive.readonly\n')):
+            for profile in ('work', 'personal'):
+                with self.subTest(case, profile=profile), tempfile.TemporaryDirectory() as name:
+                    home = Path(name) / 'home'
+                    conf = home / '.config/rclone/drive-sync.conf'
+                    conf.parent.mkdir(parents=True)
+                    conf.write_text(text)
+                    result = self.run_role(home, profile=profile, drive_sync_accounts=[], drive_sync_readonly_accounts=['owner'])
+                    out = ' '.join(result.stdout.split())
+                    self.assertNotEqual(result.returncode, 0, out)
+                    self.assertRegex(out, r'present more than once|holding a token while its scope is not exactly drive.readonly')
+                    self.assertIn('Third-party access', out)
+                    self.assertIn('drive-pull auth owner', out)
+                    self.assertEqual(conf.read_text(), text)  # not edited
+                    self.assertNotIn('"t"', out)
+
+    def test_a_scope_without_a_token_is_simply_repaired_and_a_visible_scope_with_a_token_warns_once(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            conf = home / '.config/rclone/drive-sync.conf'
+            conf.parent.mkdir(parents=True)
+            conf.write_text('[drive-owner-ro]\nscope = drive\n')  # no token: nothing was granted
+            self.run_ok(home)
+            self.assertIn('scope = drive.readonly', self.section(conf, 'drive-owner-ro'))
+            self.assertNotIn('scope = drive', self.section(conf, 'drive-owner-ro'))
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            conf = home / '.config/rclone/drive-sync.conf'
+            conf.parent.mkdir(parents=True)
+            conf.write_text('[drive-owner-ro]\nscope = drive.readonly\ntoken = t\n')  # from before this role
+            out = self.run_ok(home)
+            self.assertIn('already holds a token that this role did not create', out)
+            self.assertIn('token = t', self.section(conf, 'drive-owner-ro'))
+            # now the role has set the section up (its client id): the same token no longer warns
+            out = self.run_ok(home)
+            self.assertNotIn('already holds a token', out)
+
+    def test_malformed_read_only_lists_are_refused_and_never_reach_awk_or_the_remotes(self):
+        bad = [['x],[drive-evil'], ['owner\n'], ['owner', {'a': 'b'}], {'owner': 'x'}, [1], [None], ['a b'], ['owner' + '\n[drive-x]']]
+        for readonly in bad:
+            for profile in ('work', 'personal'):
+                with self.subTest(readonly=readonly, profile=profile), tempfile.TemporaryDirectory() as name:
+                    home = Path(name) / 'home'
+                    conf = home / '.config/rclone/drive-sync.conf'
+                    conf.parent.mkdir(parents=True)
+                    conf.write_text('[drive-owner-ro]\nscope = drive.readonly\n')
+                    result = self.run_role(home, profile=profile, drive_sync_accounts=[], drive_sync_readonly_accounts=readonly)
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn('drive_sync_readonly_accounts must be', ' '.join(result.stdout.split()))
+                    self.assertFalse((home / '.local/bin/drive-pull').exists())
+                    self.assertEqual(conf.read_text(), '[drive-owner-ro]\nscope = drive.readonly\n')
 
     def test_work_machine_refuses_write_accounts_and_points_at_the_read_only_variable(self):
         with tempfile.TemporaryDirectory() as name:
@@ -950,7 +1050,9 @@ class DrivePullTests(unittest.TestCase):
     """drive-pull with a stub rclone that logs every call: read verbs only, the -ro remote only, .pulled only."""
 
     RCLONE_RO = r'''#!/bin/bash
-while [[ $1 == --config || $1 == --ask-password=false ]]; do [[ $1 == --config ]] && shift; shift; done
+echo "$*" >> "$STUB_LOG.raw"
+env | grep '^RCLONE_' >> "$STUB_LOG.env"
+while [[ $1 == --config || $1 == --ask-password=false || $1 == --drive-scope ]]; do [[ $1 == --config || $1 == --drive-scope ]] && shift; shift; done
 echo "$*" >> "$STUB_LOG"
 cmd=$1; shift
 case $cmd in
@@ -1025,14 +1127,20 @@ esac
         # every rclone verb the script can run, and the one place it runs rclone
         self.assertEqual(set(re.findall(r'\brc (\w+)', text)) - {'lsjson', 'copy', 'copyto', 'about', 'listremotes', 'config'},
                          set())
-        self.assertEqual(re.findall(r'^\s*rclone .*$', text, re.M), ['  rclone --config "$CONF" --ask-password=false "$@"'])
+        self.assertEqual(re.findall(r'^\s*rclone .*$', text, re.M),
+                         ['  rclone --config "$CONF" --ask-password=false --drive-scope drive.readonly "$@"'])
         self.assertNotIn('$(rclone', text)  # rclone runs nowhere else
         self.assertEqual(re.findall(r'\|\s*rclone|&&\s*rclone|;\s*rclone', text), [])
         words = ('push', 'sync', 'bisync', 'move', 'moveto', 'delete', 'deletefile', 'purge', 'cleanup', 'rmdir', 'rmdirs',
                  'rcat', 'copyurl', 'mount', 'serve', 'dedupe', 'backend', 'settier', 'setmodtime', 'touch', 'rm', 'mv', 'cp',
                  'dd', 'tee', 'curl', 'wget', 'ln')
         hits = re.findall(r'(?<![\w./-])(' + '|'.join(words) + r')(?![\w./-])', text)
-        self.assertEqual(hits, [])
+        # the only local deletion and move: the private staging folder, and the move of a checked download into .pulled
+        self.assertEqual(hits, ['rm', 'mv'])
+        self.assertEqual(re.findall(r'^.*(?<![\w./-])rm .*$', text, re.M),
+                         ['drop_stage() { [[ -z $STAGE ]] || rm -rf -- "$STAGE"; }'])
+        self.assertEqual(re.findall(r'^.*(?<![\w./-])mv .*$', text, re.M),
+                         ['    mv -f -- "$STAGE/item" "$dest"'])
         self.assertEqual(oct(self.script.stat().st_mode & 0o777), '0o755')
         self.assertEqual(subprocess.run(['/bin/bash', '-n', str(self.script)], capture_output=True, text=True).returncode, 0)
 
@@ -1050,14 +1158,16 @@ esac
         self.assertEqual(self.files(), ['owner/.pulled/lap2/proj/run1/got.txt'])
         copies = [c for c in self.calls() if c.startswith('copy ')]
         self.assertEqual(len(copies), 1)
-        self.assertTrue(copies[0].startswith(f'copy drive-owner-ro:laptop-drive/lap2/proj/run1 {self.root}/owner/.pulled/lap2/proj/run1'))
+        # downloaded into a staging folder inside .pulled, then moved into place
+        self.assertTrue(copies[0].startswith(f'copy drive-owner-ro:laptop-drive/lap2/proj/run1 {self.root}/owner/.pulled/.stage.'))
+        self.assertIn('--drive-skip-shortcuts', copies[0])
         self.assert_read_only_calls()
 
     def test_pull_of_a_file_lands_in_pulled_only(self):
         result = self.run_pull('pull', 'owner', 'lap2/notes/model.bin')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.files(), ['owner/.pulled/lap2/notes/model.bin'])
-        self.assertTrue(any(c.startswith(f'copyto drive-owner-ro:laptop-drive/lap2/notes/model.bin {self.root}/owner/.pulled/')
+        self.assertTrue(any(c.startswith(f'copyto drive-owner-ro:laptop-drive/lap2/notes/model.bin {self.root}/owner/.pulled/.stage.')
                             for c in self.calls()))
         self.assert_read_only_calls()
 
@@ -1139,14 +1249,15 @@ esac
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('drive.readonly', result.stderr)
                 self.assertEqual([c for c in self.calls() if c.startswith(('copy', 'lsjson', 'about'))], [])
-        self.assertIn('wrong scope', self.run_pull('status').stdout)
+        self.assertIn('not exactly one drive.readonly section', self.run_pull('status').stdout)
 
     def test_only_a_ro_remote_counts_never_the_write_remote(self):
         self.conf.write_text('[drive-owner]\ntype = drive\nscope = drive.file\ntoken = t\n')
         result = self.run_pull('pull', 'owner', 'lap2/proj', remote='drive-owner:')
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual([c for c in self.calls() if c.startswith(('copy', 'lsjson', 'about'))], [])
-        self.assertIn('not set up', self.run_pull('status', remote='drive-owner:').stdout)
+        status = self.run_pull('status', remote='drive-owner:').stdout
+        self.assertIn('not set up', status)
 
     def test_no_token_or_a_refused_token_stops_before_any_download(self):
         self.conf.write_text('[drive-owner-ro]\ntype = drive\nscope = drive.readonly\n')
@@ -1176,7 +1287,115 @@ esac
     def test_auth_reconnects_only_the_ro_remote(self):
         result = self.run_pull('auth', 'owner')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.calls(), ['config reconnect drive-owner-ro:'])
+        self.assertEqual(self.calls(), ['listremotes', 'config reconnect drive-owner-ro:'])
+        self.assertIn('--drive-scope drive.readonly', (Path(f'{self.log}.raw')).read_text())
+
+    def test_auth_refuses_a_remote_that_is_not_exactly_one_read_only_section_without_calling_rclone_to_consent(self):
+        for text in ('[drive-owner-ro]\ntype = drive\nscope = drive\n',
+                     '[drive-owner-ro]\ntype = drive\n',
+                     '[drive-owner-ro]\ntype = drive\nscope = drive.file\ntoken = t\n',
+                     '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\n[drive-owner-ro]\ntype = drive\nscope = drive\n',
+                     '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\n[ drive-owner-ro ]\nscope = drive\n',
+                     '[drive-owner-ro]\ntype = s3\nscope = drive.readonly\n',
+                     '[drive-other]\ntype = drive\n'):
+            with self.subTest(text=text):
+                self.conf.write_text(text)
+                self.log.unlink(missing_ok=True)
+                result = self.run_pull('auth', 'owner')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('config', ' '.join(self.calls()))  # no config reconnect, no consent
+        self.conf.unlink()
+        self.log.unlink(missing_ok=True)
+        self.assertNotEqual(self.run_pull('auth', 'owner').returncode, 0)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_section_with_indented_lines_and_header_is_read_the_way_rclone_reads_it(self):
+        self.conf.write_text('  [drive-owner-ro]  \n  type = drive\n  scope = drive\n  token = t\n')
+        self.assertNotEqual(self.run_pull('pull', 'owner', 'lap2/proj').returncode, 0)
+        self.assertNotEqual(self.run_pull('auth', 'owner').returncode, 0)
+        self.conf.write_text('  [drive-owner-ro]\n  type = drive\n  scope = drive.readonly\n  token = t\n')
+        self.assertEqual(self.run_pull('pull', 'owner', 'lap2/proj').returncode, 0)
+
+    def test_rclone_environment_variables_never_reach_rclone(self):
+        env = {'RCLONE_CONFIG_DRIVE_OWNER_RO_SCOPE': 'drive', 'RCLONE_DRIVE_SCOPE': 'drive', 'RCLONE_DUMP': 'auth',
+               'RCLONE_CONFIG': '/nonexistent'}
+        self.env.update(env)
+        for args in (('pull', 'owner', 'lap2/proj'), ('status',), ('auth', 'owner')):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_pull(*args).returncode, 0)
+        env_log = Path(f'{self.log}.env')
+        self.assertFalse(env_log.exists() and env_log.read_text().strip(), env_log.read_text() if env_log.exists() else '')
+        for call in Path(f'{self.log}.raw').read_text().splitlines():
+            self.assertIn(f'--config {self.conf} ', call + ' ')
+            self.assertIn('--drive-scope drive.readonly', call)
+
+    def test_secret_shaped_names_are_refused_for_single_files_and_folders_alike(self):
+        for name in ('.env', '.env.local', 'key.pem', 'my.key', 'id_rsa', 'id_rsa.pub', 'id_ed25519', 'id_ecdsa_sk', 'x.tmp',
+                     'y.partial', 'z.incomplete', '.~lock.f#', '.DS_Store', '.drive-sync-machine'):
+            for target in (f'lap2/proj/{name}', f'lap2/{name}/inner'):
+                with self.subTest(target=target):
+                    self.log.unlink(missing_ok=True)
+                    result = self.run_pull('pull', 'owner', target)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('never fetches', result.stderr)
+                    self.assertEqual(self.calls(), [])
+        self.assertEqual(self.files(), [])
+
+    def test_every_local_check_comes_before_drive_is_asked(self):
+        outside = self.base / 'outside'
+        outside.mkdir()
+        (self.root / 'owner/.pulled/lap2').symlink_to(outside)
+        # a broken remote and a refused token cannot change the order: the symlink refusal comes first, with no rclone call
+        self.conf.write_text('[drive-owner-ro]\ntype = drive\nscope = drive\n')
+        result = self.run_pull('pull', 'owner', 'lap2/proj')
+        self.assertIn('symlink', result.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_link_in_an_ancestor_of_pulled_is_refused(self):
+        real = self.base / 'real'
+        real.mkdir()
+        shutil.move(str(self.root), str(real / 'drive'))
+        (self.base / 'drive').symlink_to(real / 'drive')  # ~/drive itself is a link
+        result = self.run_pull('pull', 'owner', 'lap2/proj')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('symlink', result.stderr)
+        self.assertEqual(self.calls(), [])
+        (self.base / 'drive').unlink()
+        (self.base / 'drive').mkdir()
+        (self.base / 'drive/owner').symlink_to(real / 'drive/owner')  # the account folder is a link
+        result = self.run_pull('pull', 'owner', 'lap2/proj')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('symlink', result.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_the_download_goes_through_a_private_staging_folder_that_is_always_removed(self):
+        result = self.run_pull('pull', 'owner', 'lap2/proj/run1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([p.name for p in (self.root / 'owner/.pulled').iterdir()], ['lap2'])  # no .stage.* left
+        # a failing download leaves nothing either, and a symlink in the download is refused whole
+        link_stub = self.RCLONE_RO.replace('copy) mkdir -p "$2"; echo data > "$2/got.txt" ;;',
+                                           'copy) mkdir -p "$2"; echo data > "$2/got.txt"; ln -s /etc "$2/evil" ;;')
+        (self.bin / 'rclone').write_text(link_stub)
+        shutil.rmtree(self.root / 'owner/.pulled/lap2')
+        result = self.run_pull('pull', 'owner', 'lap2/proj/run1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('symlink', result.stderr)
+        self.assertEqual(list((self.root / 'owner/.pulled').iterdir()), [])
+        self.assertEqual(self.files(), [])
+        fail_stub = self.RCLONE_RO.replace('copy) mkdir -p "$2"; echo data > "$2/got.txt" ;;', 'copy) mkdir -p "$2"; exit 5 ;;')
+        (self.bin / 'rclone').write_text(fail_stub)
+        self.assertNotEqual(self.run_pull('pull', 'owner', 'lap2/proj/run1').returncode, 0)
+        self.assertEqual(list((self.root / 'owner/.pulled').iterdir()), [])
+
+    def test_a_second_pull_of_a_folder_adds_to_it_and_a_file_never_replaces_a_folder(self):
+        self.assertEqual(self.run_pull('pull', 'owner', 'lap2/proj/run1').returncode, 0)
+        (self.root / 'owner/.pulled/lap2/proj/run1/mine.txt').write_text('keep')
+        self.assertEqual(self.run_pull('pull', 'owner', 'lap2/proj/run1').returncode, 0)
+        self.assertEqual((self.root / 'owner/.pulled/lap2/proj/run1/mine.txt').read_text(), 'keep')
+        (self.root / 'owner/.pulled/lap2/dir.bin').mkdir()
+        result = self.run_pull('pull', 'owner', 'lap2/dir.bin')  # a file at the source, a folder here
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list((self.root / 'owner/.pulled').glob('.stage.*')), [])
 
     def test_status_local_never_asks_drive(self):
         result = self.run_pull('status', '--local')

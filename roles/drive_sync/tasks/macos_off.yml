@@ -1,6 +1,8 @@
 ---
 # roles/drive_sync/tasks/macos_off.yml — stop the macOS push agent (no account, no OAuth client or no rclone): unload
-# it and remove its plist, which launchd would otherwise load again at the next login.
+# it and remove its plist, which launchd would otherwise load again at the next login. The agent is booted out whether or
+# not the plist is still there (launchd keeps a loaded job after its file was deleted), and a work machine fails the run
+# if launchd still has the job.
 - name: Check for a deployed push agent (macOS)
   ansible.builtin.stat:
     path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.drive-sync-push.plist"
@@ -15,10 +17,31 @@
   loop_control:
     loop_var: _drive_sync_off_domain
   loop: ["gui/{{ ansible_facts['user_uid'] }}", "user/{{ ansible_facts['user_uid'] }}"]
-  when: _drive_sync_plist_old.stat.exists
 
 - name: Remove the push agent plist (macOS)
   ansible.builtin.file:
     path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.drive-sync-push.plist"
     state: absent
   when: _drive_sync_plist_old.stat.exists
+
+# launchctl print exits 0 while the job is loaded in the domain
+- name: Look for the push agent in launchd (macOS)
+  ansible.builtin.command:
+    argv: [/bin/launchctl, print, "{{ _drive_sync_off_domain }}/com.laptop-setup.drive-sync-push"]
+  register: _drive_sync_launchd
+  changed_when: false
+  failed_when: false  # not loaded: rc 113
+  check_mode: false
+  loop_control:
+    loop_var: _drive_sync_off_domain
+  loop: ["gui/{{ ansible_facts['user_uid'] }}", "user/{{ ansible_facts['user_uid'] }}"]
+  when: profile == 'work'
+
+- name: Refuse a work machine whose push agent is still loaded (macOS)
+  ansible.builtin.assert:
+    that: _drive_sync_launchd.results | selectattr('rc', 'defined') | selectattr('rc', 'equalto', 0) | list | length == 0
+    fail_msg: >-
+      com.laptop-setup.drive-sync-push is still loaded in launchd after launchctl bootout. Pushing to a personal Drive
+      from a work machine is not allowed: run launchctl bootout gui/$(id -u)/com.laptop-setup.drive-sync-push by hand,
+      then make apply CHUNK=drive_sync.
+  when: profile == 'work'
