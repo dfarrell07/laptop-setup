@@ -1505,13 +1505,20 @@ class Lock(object):
 # ---- delegate ---------------------------------------------------------------------------------------------------------
 
 def find_delegate(settings):
+    """The delegate to call, resolved once per process: the probe of its usage (scheduled_refusal) and the launch must be the same
+    executable, and a second look at PATH could find another one in between."""
     if settings.get('delegate'):
         return settings['delegate'] if os.access(settings['delegate'], os.X_OK) else None
+    if settings.get('_delegate_found'):
+        return settings['_delegate_found']
     found = shutil.which('delegate')
+    if not found:
+        home = os.path.join(settings['home'], '.local', 'bin', 'delegate')
+        found = home if os.access(home, os.X_OK) else None
     if found:
-        return found
-    home = os.path.join(settings['home'], '.local', 'bin', 'delegate')
-    return home if os.access(home, os.X_OK) else None
+        settings['_delegate_found'] = os.path.abspath(found)
+        return settings['_delegate_found']
+    return None
 
 
 def child_env(settings):

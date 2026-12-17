@@ -831,6 +831,21 @@ class TickTests(Base):
             self.assertEqual(self.env.state()['launching'], [])
             self.assertFalse(self.env.state()['tasks'].get('t1', {}).get('stopped'))
 
+    def test_the_delegate_found_on_path_is_the_one_probed_and_launched(self):
+        """The probe and the launch must call the same executable: PATH is read once, so a second delegate that appears on it
+        after the probe is never the one started."""
+        first, second = self.env.root / 'bin1', self.env.root / 'bin2'
+        for folder in (first, second):
+            folder.mkdir()
+            (folder / 'delegate').write_text('#!/bin/sh\nexit 0\n')
+            os.chmod(folder / 'delegate', 0o755)
+        settings = {'home': str(self.env.home)}
+        with mock.patch.dict(os.environ, {'PATH': str(first)}):
+            self.assertEqual(self.env.dc.find_delegate(settings), str(first / 'delegate'))
+        with mock.patch.dict(os.environ, {'PATH': str(second)}):
+            self.assertEqual(self.env.dc.find_delegate(settings), str(first / 'delegate'))
+            self.assertEqual(self.env.dc.find_delegate({'home': str(self.env.home)}), str(second / 'delegate'))
+
     def test_a_delegate_without_web_off_is_retried_and_stops_nothing(self):
         self.env.write_catalog()
         self.env.tick(self.at(6, 0))
