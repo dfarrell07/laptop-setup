@@ -860,6 +860,61 @@ class DataGroupTests(unittest.TestCase):
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 2)  # --strict is for --content only
 
+    def test_nested_urls_are_judged_as_git_uses_them(self):
+        self.machine('work', work_orgs=['acme'], personal_owners=['me'])
+        top = self.repo('proj/ef', 'https://github.com/me/x')
+        inner = self.repo('proj/ef/inner', 'gh:me/inner')
+        self.git(inner, 'config', 'url.https://github.com/.insteadOf', 'gh:')
+        self.assertEqual(self.answer_content(top), (0, 'personal'))  # both fetch from personal_owners
+        top2 = self.repo('proj/ef2', 'git@git.corp.invalid:team/t')
+        self.git(top2, 'config', 'url.https://github.com/me/top.insteadOf', 'git@git.corp.invalid:team/t')
+        self.repo('proj/ef2/inner', 'git@git.corp.invalid:team/t')
+        self.assertEqual(self.answer_content(top2), (0, 'internal'))
+
+    def test_a_bare_outer_repository_still_fork_checks_the_clones_inside(self):
+        self.machine('personal', work_orgs=['acme'], personal_owners=['me'])
+        outer = self.home / 'proj/outer.git'
+        outer.mkdir(parents=True)
+        self.git(outer, 'init', '-q', '--bare')
+        self.git(outer, '--git-dir=.', 'remote', 'add', 'origin', 'https://github.com/me/outer')
+        self.repo('proj/outer.git/inner', 'https://github.com/me/inner')
+        self.assertEqual(self.answer_content(outer), (0, 'personal'))
+        self.fork('me/inner', 'me acme')
+        self.assertEqual(self.answer_content(outer), (0, 'internal'))
+
+    def test_a_nested_work_clone_git_cannot_read_leaves_the_folder_work(self):
+        self.machine('work', work_orgs=['acme'], personal_owners=['me'])
+        top = self.repo('proj/br', 'https://github.com/me/x')
+        inner = self.repo('proj/br/inner', 'https://github.com/acme/y')
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+        with open(inner / '.git/config', 'a') as f:
+            f.write('\n[broken\n')
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+
+    def test_a_link_to_a_work_file_makes_the_folder_work(self):
+        job = self.home / 'job'
+        job.mkdir()
+        (job / 'note').write_text('x')
+        top = self.repo('proj/lk', 'https://github.com/me/x')
+        self.machine('work', work_orgs=['acme'], personal_owners=['me'], work_dirs=[str(job)])
+        self.assertEqual(self.answer_content(top), (0, 'personal'))
+        (top / 'ln').symlink_to(job / 'note')
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+
+    def test_a_work_dirs_folder_inside_the_folder_or_behind_a_link_to_its_parent_makes_it_work(self):
+        docs = self.home / 'docs'
+        (docs / 'job').mkdir(parents=True)
+        top = self.repo('proj/in', 'https://github.com/me/x')
+        (top / 'job').mkdir()
+        self.machine('work', work_orgs=['acme'], personal_owners=['me'])
+        self.assertEqual(self.answer_content(top), (0, 'personal'))
+        self.machine('work', work_orgs=['acme'], personal_owners=['me'], work_dirs=[str(top / 'job')])
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+        top2 = self.repo('proj/in2', 'https://github.com/me/x')
+        (top2 / 'd').symlink_to(docs)
+        self.machine('work', work_orgs=['acme'], personal_owners=['me'], work_dirs=[str(docs / 'job')])
+        self.assertEqual(self.answer_content(top2), (0, 'internal'))
+
     def test_a_nested_clone_kept_for_work_makes_its_enclosing_clone_work(self):
         inner = self.home / 'proj/w/inner'
         self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
