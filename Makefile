@@ -1031,7 +1031,7 @@ fleet-sign: guard-not-root
 	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/fleet-sign.py --key "$$KEY"
 
 # Read-only: prints the catalog sha256 and swarm digest fleet-sign would show for the staging as it is now (same code path), and the fleet-post-sign line.
-fleet-sign-preview:
+fleet-sign-preview: guard-not-root
 	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/fleet-sign.py --preview
 
 # No touch, no root. fleet-agents restages one of the owner's prepared agent sets (refused unless agent-swarm validate accepts it);

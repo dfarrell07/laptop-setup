@@ -139,6 +139,15 @@ class Preview(Case):
         self.assertIn(f'swarm signing digest {self.real_digest(self.home / ".config/laptop-setup/swarm")}', out)
         self.assertTrue(any('generation raised from 3 to 4' in line for line in out), out)
 
+    def test_the_preview_refuses_root_like_a_run(self):
+        before = self.snapshot()
+        with mock.patch.object(fs.os, 'geteuid', return_value=0):
+            code, out = self.preview()
+        self.assertEqual(code, 2)
+        self.assertIn('not root', '\n'.join(out))
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.calls(), [])
+
     def test_the_preview_needs_no_key_or_terminal_and_changes_and_runs_nothing(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         os.environ['FLEET_NOKEYGEN'] = '1'
