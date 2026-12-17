@@ -1599,6 +1599,8 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
             ctx.log('%s gets no artifacts folder: %s' % (name, one_line(str(exc), 300)))
             folders = None
         else:
+            run_dir = os.path.realpath(run_dir)  # the prompt names the paths delegate allows, resolved: the run cannot see links
+            folders = (os.path.realpath(folders[0]),) + tuple(folders[1:])
             body += artifacts_module().run_block(folders[0], run_dir).encode('utf-8', 'surrogateescape')
     staged = stage_prompt(ctx, name, body)
     reservation = {'nonce': secrets.token_hex(6), 'id': name, 'at': int(now()), 'real': time.time(), 'staged': staged,
@@ -1616,7 +1618,7 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
     for path in reads:
         argv += ['--allow-read', os.path.realpath(path)]
     if folders:
-        argv += ['--allow-read', folders[0], '--allow-write', os.path.realpath(run_dir)]
+        argv += ['--allow-read', folders[0], '--allow-write', run_dir]
     if not web:  # off unless the signed catalog asks for it
         argv += ['--web', 'off']
     if guard:
@@ -1787,12 +1789,13 @@ def try_task(ctx, cat, task, ts, due=None, entry=None):
     item = None
     if entry:
         token = secrets.token_hex(4)
-        body = (SNAP_HEADER % (entry['snap'], token, token)).encode('utf-8') + body
+        snap = os.path.realpath(entry['snap'])  # the path the run is allowed to read, as delegate resolves it
+        body = (SNAP_HEADER % (snap, token, token)).encode('utf-8') + body
         item = {'item': entry['item'], 'snap': entry['snap'], 'commit': entry['commit'], 'token': token}
     outcome, detail = start_run(ctx, task['id'], task['kind'], task['content'], task['prompt'], body,
                                 task.get('timeout_min', DEFAULT_TIMEOUT_MIN), False, task.get('expect', 'verdict'), due, item,
                                 web=task.get('web', False), guard=task.get('guard'),
-                                reads=(entry['snap'],) if entry else ())
+                                reads=(snap,) if entry else ())
     label = task['id'] + (' item ' + entry['item'] if entry else '')
     if outcome == 'started':
         st['fails'] = 0
@@ -2917,8 +2920,12 @@ def cmd_check(args, settings):
         for flag in ('--content', '--web', '--guard', '--confine'):
             has = flag in usage  # every run is started with --confine: a delegate without it refuses them all
             line('PASS' if has else 'WARN', 'delegate run %s %s' % ('has' if has else 'lacks (update delegate)', flag))
-        has_pick = 'usage: delegate pick' in delegate_call(settings, ['pick', '--help'], CALL_TIMEOUT, usage=True)[1]
+        pick_usage = delegate_call(settings, ['pick', '--help'], CALL_TIMEOUT, usage=True)[1]
+        has_pick = 'usage: delegate pick' in pick_usage
         line('PASS' if has_pick else 'WARN', 'delegate pick %s' % ('available' if has_pick else 'missing: elastic stays off'))
+        for flag in ('--web', '--confine') if has_pick else ():  # elastic asks pick with both
+            has = flag in pick_usage
+            line('PASS' if has else 'WARN', 'delegate pick %s %s' % ('has' if has else 'lacks (update delegate: elastic stays off)', flag))
     cat, why = trust_error(settings, accepted_state(settings))  # a copy: looking never records a generation
     line('PASS' if cat else 'WARN', 'catalog %s' % ('is signed, valid and its prompts match' if cat else 'is not trusted: ' + why))
     if cat is not None:

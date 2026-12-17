@@ -228,9 +228,13 @@ the files are kept under `results/` (with `no-result` in `outcome`), and it back
 | --- | --- | --- |
 | 0 | started; the run folder is on the `next:` line | records the run |
 | 3 | no allowed account has room | waiting, not a failure: tries again every tick until an account has room |
-| 2 | usage error: a config or scheduler bug | stops that task, logs loudly, never retries |
+| 2 | usage error: a config or scheduler bug | stops that task, logs loudly, never retries (one exception, below) |
 | 4 | content class refused: a catalog bug | stops that task, logs loudly |
 | other | a failure | backs off 5, 10, then 20 minutes |
+
+The exception to exit 2: when `delegate run --help` shows that delegate lacks a flag the call needs (`--confine`, `--web`,
+`--content`, `--guard`), the exit is an older delegate, not a bug: it counts as a failure, backs off, and the run is tried
+again, confined, once delegate is updated. It is never started without the flag.
 
 A stopped task is released by `delegate-cron resume` or by signing a changed catalog. Every call to delegate, including
 `delegate status` and `delegate pick`, runs with `DELEGATE_SCHEDULED=1` set explicitly, a marker that delegate itself does not

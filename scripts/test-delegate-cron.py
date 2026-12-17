@@ -74,6 +74,9 @@ if cmd == 'run':
             flags += ' [--confine]'
         print('usage: delegate run' + (' [--content CLASS]' if cfg.get('has_content', True) else '') + flags, file=sys.stderr)
         sys.exit(2)
+    if '--confine' in argv and not cfg.get('has_confine', True):  # like an older delegate: the flag is unknown
+        print('delegate run: error: unrecognized arguments: --confine', file=sys.stderr)
+        sys.exit(2)
     codes = cfg.get('run_codes', [])
     code = codes.pop(0) if codes else 0
     json.dump(cfg, open(CFG, 'w'))
@@ -778,10 +781,14 @@ class TickTests(Base):
     def test_a_delegate_without_confine_is_retried_and_stops_nothing(self):
         self.env.write_catalog()
         self.env.tick(self.at(6, 0))
-        self.env.cfg({'run_codes': [2], 'has_confine': False})
+        self.env.cfg({'has_confine': False})  # the stub refuses the unknown flag itself, as an older delegate does
         self.env.tick(self.at(6, 30))
         self.assertFalse(self.env.state()['tasks']['t1'].get('stopped'))
         self.assertIn('delegate lacks --confine (update delegate)', self.env.log())
+        self.assertEqual(len(self.env.runs()), 1)  # nothing started unconfined
+        self.env.cfg({})
+        self.env.tick(self.at(6, 46))
+        self.assertEqual(len(self.env.runs()), 2)  # tried again, confined
 
     def test_a_delegate_without_web_off_is_retried_and_stops_nothing(self):
         self.env.write_catalog()
@@ -2874,8 +2881,17 @@ class CommandTests(Base):
         self.assertIn('PASS  delegate run has --content', out)
         self.assertIn('PASS  delegate run has --confine', out)
         self.assertIn('PASS  delegate pick available', out)
+        self.assertIn('PASS  delegate pick has --confine', out)
         self.assertIn('PASS  catalog is signed, valid and its prompts match', out)
         self.assertIn('PASS  last tick 60 s ago', out)
+
+    def test_check_warns_when_pick_lacks_confine(self):
+        self.env.write_catalog()
+        self.env.cfg({'pick': GO, 'pick_confine': False})
+        code, out, err = self.env.cli('check')
+        self.assertEqual(code, 0)
+        self.assertIn('PASS  delegate pick available', out)
+        self.assertIn('WARN  delegate pick lacks (update delegate: elastic stays off) --confine', out)
 
     def test_check_warns_about_every_problem_and_still_exits_0(self):
         self.env.write_catalog(sign=False)
