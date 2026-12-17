@@ -29,11 +29,12 @@ case "$1" in
     if grep -q bad "$spec/swarm.yml"; then echo "error: bad spec"; exit 1; fi
     echo "ok machine=${FAKE_MACHINE:-macos} digest=%s"; exit 0;;
   ensure)
+    if [ -f "$FLEET_LOG.applied" ] && [ -n "$FAKE_PLAN_AFTER" ]; then echo "${FAKE_PLAN_AFTER}"; exit ${FAKE_PLAN_EXIT:-0}; fi
     echo "${FAKE_PLAN}"; exit ${FAKE_PLAN_EXIT:-0};;
 esac
 exit 0
 ''' % DIGEST
-MAKE = '#!/bin/sh\necho "make $*" >> "$FLEET_LOG"\nexit ${FAKE_MAKE_EXIT:-0}\n'
+MAKE = '#!/bin/sh\necho "make $*" >> "$FLEET_LOG"\ntouch "$FLEET_LOG.applied"\nexit ${FAKE_MAKE_EXIT:-0}\n'
 PLAN_OK = json.dumps({'result': 'ok', 'spec': 1, 'running': 0, 'missing': 1, 'agents': [{'name': 'mon', 'state': 'missing'}]})
 
 
@@ -99,8 +100,9 @@ class Case(unittest.TestCase):
         args = mock.Mock(choice=choice, machine=machine)
         return fa.agents(args, out=self.out.append, home=self.home)
 
-    def ensure(self, state, plan=PLAN_OK, plan_exit=0, make_exit=0):
-        env = {'FAKE_PLAN': plan, 'FAKE_PLAN_EXIT': str(plan_exit), 'FAKE_MAKE_EXIT': str(make_exit)}
+    def ensure(self, state, plan=PLAN_OK, plan_exit=0, make_exit=0, after=None):
+        env = {'FAKE_PLAN': plan, 'FAKE_PLAN_EXIT': str(plan_exit), 'FAKE_MAKE_EXIT': str(make_exit),
+               'FAKE_PLAN_AFTER': plan if after is None else after}
         with mock.patch.dict(os.environ, env):
             return fa.ensure(mock.Mock(state=state), out=self.out.append, home=self.home, root=self.root,
                              make=str(self.tmp / 'make'))
@@ -219,7 +221,7 @@ class EnsureTests(Case):
 
     def test_a_disabled_plan_is_clean_a_strange_shape_and_a_failing_after_plan_are_not(self):
         disabled = json.dumps({'result': 'disabled', 'spec': 1, 'agents': [{'name': 'a', 'state': 'missing'}]})
-        self.assertEqual(self.ensure('on', disabled), 0)
+        self.assertEqual(self.ensure('on', disabled, after=PLAN_OK), 0)
         for plan in ('[]', json.dumps({'result': 'ok', 'agents': [{}]}), json.dumps({'result': 'ok', 'agents': 3})):
             with self.assertRaises(fa.Refusal, msg=plan):
                 self.ensure('on', plan)
@@ -227,12 +229,32 @@ class EnsureTests(Case):
         real = fa.subprocess.run
 
         def run(argv, *a, **k):
-            if argv[-2:] == ['ensure', '--plan']:
-                return mock.Mock(returncode=1)
-            calls.append(argv)
+            if argv[-3:] == ['ensure', '--plan', '--json']:
+                calls.append(argv)
+                if len(calls) > 1:  # the plan after the apply
+                    return mock.Mock(returncode=1, stdout='', stderr='boom')
             return real(argv, *a, **k)
         with mock.patch.object(fa.subprocess, 'run', run), self.assertRaises(fa.StepFailed):
             self.ensure('on')
+
+    def test_the_plan_after_the_apply_must_show_ensure_on_and_able_to_start(self):
+        pre = json.dumps({'result': 'disabled', 'spec': 1, 'agents': [{'name': 'a', 'state': 'missing'}]})
+        still_off = json.dumps({'result': 'disabled', 'spec': 1, 'agents': [{'name': 'a', 'state': 'missing'}]})
+        no_agents = json.dumps({'result': 'ok', 'spec': 1, 'agents': []})
+        for after, why in ((still_off, 'not ok'), (no_agents, 'no standing agent'),
+                           (json.dumps({**json.loads(PLAN_OK), 'enabled': False}), 'enabled is False'),
+                           (json.dumps({**json.loads(PLAN_OK), 'enabled': True, 'start_possible': False}), 'start_possible is False')):
+            self.out.clear()
+            Path(str(self.log) + '.applied').unlink(missing_ok=True)
+            with self.assertRaises(fa.StepFailed, msg=after) as caught:
+                self.ensure('on', pre, after=after)
+            self.assertIn(why, str(caught.exception))
+            self.assertIn('fleet-ensure-off', str(caught.exception))
+        self.out.clear()
+        Path(str(self.log) + '.applied').unlink(missing_ok=True)
+        good = json.dumps({**json.loads(PLAN_OK), 'enabled': True, 'start_possible': True})
+        self.assertEqual(self.ensure('on', pre, after=good), 0)
+        self.assertIn('the ensure timer starts missing standing agents', self.out[-1])
 
     def test_off_with_no_line_writes_nothing(self):
         self.ensure('off')

@@ -10,7 +10,8 @@
       Sets `agent_swarm_ensure_enabled` in config.yml (one idempotent line) and applies the agents_swarm chunk (no sudo, no
       secret), in the checkout the command runs from (its config.yml), which must be clean and not ahead of its upstream. `on`
       refuses unless `agent-swarm ensure --plan` is clean for the applied, signed spec (exit 0, no blocked row, at least one
-      standing agent); a failed apply takes back the line this run turned on (unless config.yml changed meanwhile). The repository default stays off.
+      standing agent); after the apply the plan must read ok with a standing agent (and enabled / start_possible true where agent-swarm reports them)
+      or the command fails and says to run fleet-ensure-off; a failed apply takes back the line this run turned on (unless config.yml changed meanwhile). The repository default stays off.
 
 Exit status: 0 done, 1 a step failed, 2 usage or a refusal before anything changed. Python standard library only.
 """
@@ -311,8 +312,10 @@ def put_back(config, before, written):
     return f'config.yml changed meanwhile and was left alone: check {SWITCH} in it'
 
 
-def plan_is_clean(home):
-    """`agent-swarm ensure --plan --json` for the applied spec: (clean, why). Fails closed on any shape it does not know."""
+def plan_is_clean(home, on=False):
+    """`agent-swarm ensure --plan --json` for the applied spec: (clean, why). Fails closed on any shape it does not know. With on=True
+    (after the switch was applied) the plan must say it is enabled: a `disabled` result, or a plan that says `enabled` or
+    `start_possible` is false (newer agent-swarm: a damaged start ledger, or the day's starts used), is not a pass."""
     result = subprocess.run(swarm_tool(home) + ['ensure', '--plan', '--json'], capture_output=True, text=True,
                             env=clean_env(), timeout=120)
     try:
@@ -327,6 +330,12 @@ def plan_is_clean(home):
         return False, f"agent-swarm ensure --plan: {data.get('result')} (exit {result.returncode})"
     if any(row['state'] not in PLAN_STATES for row in rows):
         return False, 'agent-swarm ensure --plan printed a state this does not know'
+    if on:
+        if data.get('result') != 'ok':
+            return False, f"the plan says {data.get('result')}, not ok: ensure is not on"
+        for key in ('enabled', 'start_possible'):
+            if key in data and data[key] is not True:
+                return False, f'the plan says {key} is {data[key]!r}: no missing agent would be started'
     if any(row['state'] == 'blocked' for row in rows):
         return False, 'a standing agent is blocked: look at `agent-swarm ensure --plan`'
     if not rows:
@@ -386,9 +395,10 @@ def ensure(args, out=print, home=None, root=None, make='make'):
         raise StepFailed('make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1 failed: config.yml keeps its current '
                          f'{SWITCH} line; run it again, or `make fleet-ensure-off` to be sure it is off')
     if value:
-        after = subprocess.run(swarm_tool(home) + ['ensure', '--plan'], env=clean_env())
-        if after.returncode != 0:
-            raise StepFailed('applied, but agent-swarm ensure --plan now fails: run `make fleet-ensure-off` and look at it')
+        clean, why = plan_is_clean(home, on=True)
+        subprocess.run(swarm_tool(home) + ['ensure', '--plan'], env=clean_env())  # shown to the owner; the judgement is the JSON plan's
+        if not clean:
+            raise StepFailed(f'applied, but the ensure plan does not show ensure working ({why}): run `make fleet-ensure-off` and look at it')
     out('done: ' + ('the ensure timer starts missing standing agents (3 starts a day each at most)' if value
                     else 'ensure is off: nothing is started'))
     return 0
