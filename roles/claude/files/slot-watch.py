@@ -12,6 +12,12 @@ NAME selects ~/.config/slot-watch/NAME.json (private: it holds the site address,
    "json_path": ["data", "slots"], "id": "id", "label": ["start", "lane"]}     # slots are a JSON list
   or "slots_regex": "(?P<start>...)(?P<lane>...)"                             # slots are matched in the page text
 
+Sites behind a bot check (Mindbody, for one) cannot be logged in to by a script, and this tool never tries to get past one.
+For those, a real signed-in browser session (Claude in Chrome) copies the schedule page's text to a file and this tool only
+compares it, with no network and no credential:
+
+  slot-watch NAME --text FILE     # FILE, or - for stdin; the config needs only {"slots_regex": "..."}
+
 Output: one `NEW <label>` line per slot not seen before, then `SEEN n` (all slots currently open). State lives in
 ~/.local/state/slot-watch/NAME.json (only slot ids; an empty page clears it, so a slot that reopens is announced again). Exit codes: 0 ok, 1 error, 2 usage or bad config, 3 login rejected.
 Errors name the step, never a response body, header or the credential.
@@ -59,7 +65,24 @@ def state_dir():
     return os.environ.get("SLOT_WATCH_STATE") or os.path.join(os.path.expanduser("~"), ".local", "state", "slot-watch")
 
 
-def load_config(name):
+def load_text_config(name):
+    cfg = load_config(name, text_mode=True)
+    if not cfg.get("slots_regex"):
+        raise Fail("--text needs slots_regex in the config", 2)
+    return cfg
+
+
+def read_text(src):
+    try:
+        raw = sys.stdin.buffer.read(MAX_BYTES + 1) if src == "-" else open(src, "rb").read(MAX_BYTES + 1)
+    except OSError:
+        raise Fail("cannot read the text file", 2)
+    if len(raw) > MAX_BYTES:
+        raise Fail("text too large", 2)
+    return raw.decode("utf-8", "replace")
+
+
+def load_config(name, text_mode=False):
     path = os.path.join(config_dir(), name + ".json")
     try:
         with open(path) as f:
@@ -72,6 +95,14 @@ def load_config(name):
         raise Fail(f"config {path} must be a JSON object", 2)
     if not isinstance(cfg.get("extra_fields", {}), dict):
         raise Fail("extra_fields must be an object", 2)
+    if text_mode:
+        if not isinstance(cfg.get("slots_regex"), str):
+            return {}
+        try:
+            re.compile(cfg["slots_regex"])
+        except re.error:
+            raise Fail("slots_regex does not compile", 2)
+        return cfg
     for key in ("login_url", "user_field", "pass_field", "slots_url"):
         if not isinstance(cfg.get(key), str) or not cfg[key]:
             raise Fail(f"config needs {key}", 2)
@@ -187,7 +218,24 @@ def save_state(name, ids):
     os.replace(tmp, path)
 
 
+def report(name, slots):
+    seen = load_state(name)
+    for sid in sorted(set(slots) - seen):
+        print("NEW", slots[sid])
+    print("SEEN", len(slots))
+    save_state(name, set(slots))
+
+
 def main(argv):
+    if len(argv) == 3 and argv[1] == "--text":
+        name = argv[0]
+        if not NAME_RE.match(name):
+            raise Fail("NAME may use letters, digits, . _ - only", 2)
+        slots = parse_slots(load_text_config(name), read_text(argv[2]))
+        if not slots:
+            print("slot-watch: no slot matched slots_regex (an empty page, or a changed layout)", file=sys.stderr)
+        report(name, slots)
+        return 0
     if len(argv) != 1 or argv[0] in ("-h", "--help"):
         print(__doc__)
         return 0 if argv and argv[0] in ("-h", "--help") else 2
@@ -205,11 +253,7 @@ def main(argv):
         # Every run logs in again, so an empty page is taken as empty (a slot that comes back is announced again); the
         # note is for a page whose layout changed.
         print("slot-watch: no slot matched slots_regex (an empty page, or a changed layout)", file=sys.stderr)
-    seen = load_state(name)
-    for sid in sorted(set(slots) - seen):
-        print("NEW", slots[sid])
-    print("SEEN", len(slots))
-    save_state(name, set(slots))
+    report(name, slots)
     return 0
 
 
