@@ -68,7 +68,8 @@ agent-start list | stalled | status S | attach S | stop [--if-no-typing] [--if-d
   asked at every start and nothing is kept, so a transfer is seen at once.
   With `--content`, an `internal` that is only the fail-closed answer for a `gh` outage exits 5 (the strict answer is still
   printed): a caller that needs a confirmed class, such as a scheduler's checkout class, refuses it; `agent-start` takes it as
-  internal. Where it cannot tell which rewrite a
+  internal. `--content --strict` also exits 4, printing nothing, for an `internal` that only a work-profile machine's profile gave
+  (an older helper rejects the flag with exit 2): exit 0 then always means a confirmed answer. Where it cannot tell which rewrite a
   submodule's clone would use, it takes the one that finds work. It guards against starting on the wrong account by
   mistake, not against a repository or git config written to fool it. It does not look below `D`: a work clone
   nested, untracked, in a personal checkout is not seen. It replaces `delegate group`, which stopped
@@ -242,6 +243,7 @@ private or unconfirmed remote, or anything unknown on a work machine.
   clone still read `open`, as do loose untracked files that are no repository; a launch needs `gh` to answer (offline, a
   resume of an open session is refused: fail closed); and an unknown remote on a personal-profile machine is a `guessed=1`
   personal under `auto`, as `--group auto` guesses.
+  Legacy `--chrome --group personal` without `--content` does not look into nested repositories.
   A checkout whose `.gitmodules` was edited or emptied after it was committed shows only the edited copy. A branch whose
   `branch.*.remote` is a URL (as `git push -u` with a URL leaves) never reads open: it fails closed.
   So internal notes must never live untracked or unpublished inside an allowlisted clone: keep them in a folder of their own.

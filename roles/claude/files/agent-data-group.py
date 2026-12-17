@@ -488,6 +488,8 @@ def nested_remotes(cwd, written, limit=20000, places=None):
                 target = os.path.realpath(path)
                 if target != real and not target.startswith(real + os.sep):
                     ok = False  # a link out of the tree: what it holds is not judged
+                    if places is not None and os.path.isdir(target):
+                        places.append(target)  # but a work_dirs folder behind it still counts
         dirs[:] = [d for d in dirs if d != ".git"]
         bare = (not os.path.lexists(os.path.join(here, ".git")) and os.path.isfile(os.path.join(here, "HEAD"))
                 and os.path.isdir(os.path.join(here, "objects")) and os.path.isdir(os.path.join(here, "refs")))
@@ -640,7 +642,8 @@ def repo_signal(cwd, facts, content=False):
         return None, f"repository {text}: {note}"
     if not urls:  # no remote of its own: what only the repositories inside it say is not enough
         return None, "no repository remote"
-    if any(p is None or p[0] != "github.com" or len(p[1]) < 2 or p[1][0] not in mine for _, p in parsed):
+    inside = [(u, parse_remote(u)) for u in dict.fromkeys(around) if u not in urls and u not in written]
+    if any(p is None or p[0] != "github.com" or len(p[1]) < 2 or p[1][0] not in mine for _, p in parsed + inside):
         return None, f"repository {text} is not a personal_owners one"  # only GitHub's fork parents are checked
     return "personal", f"repository {text}"
 
@@ -650,7 +653,11 @@ def main(argv=None):
     parser.add_argument("--dir", required=True)
     parser.add_argument("--content", action="store_true",
                         help="answer open, internal or personal (delegate's data mark) instead of work or personal")
+    parser.add_argument("--strict", action="store_true",
+                        help="with --content: exit 4 for any answer the machine's profile alone gave, work or personal")
     args = parser.parse_args(argv)
+    if args.strict and not args.content:
+        parser.error("--strict needs --content")
     try:  # from inside D, so that git and ssh -G see what a session started there would
         os.chdir(os.path.expanduser(args.dir))
     except OSError as e:
@@ -667,6 +674,9 @@ def main(argv=None):
         return 5 if args.content and UNCONFIRMED and group == "work" else 0
     if facts.get("profile") == "personal":
         print(f"data-group: only this machine's profile says personal ({why})", file=sys.stderr)
+        return 4
+    if args.strict:
+        print(f"data-group: only this machine's profile says internal ({why}): not confirmed", file=sys.stderr)
         return 4
     print(f"data-group: {mark.get('work', 'work')} (this machine's profile; {why})", file=sys.stderr)
     print(mark.get("work", "work"))
