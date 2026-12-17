@@ -315,7 +315,7 @@ Left out on purpose:
 
 Needed before they run: the spec is signed and applied, and something runs `agent-swarm ensure` after a restart (nothing
 does yet). The monitor also needs the agent-issue work (`agent-issue`, `agentd request`, and its deployed folder with the
-instructions file, all unmerged) and a folder below `agent_swarm_roots` that is pre-trusted; with a signed catalog it has
+instructions file, all unmerged) and its folder `~/src/agent-monitor` (`agent_monitor_dir`, below `agent_swarm_roots`, pre-trusted by `agents_trusted_dirs`); with a signed catalog it has
 results to read. Sign the monitor with the request path in place, in one signing with `mac-setup` or in a later serial.
 
 ## Verification

@@ -156,7 +156,7 @@ class RoleTaskTests(unittest.TestCase):
             self.assertIn('WARNING', output)
             self.run_play(home, variables)
             self.assertEqual(json.loads(state.read_text())['trustedWorkspaces'],
-                             [name + '/src/me/mine', name + '/src/me/other', name + '/checkout'])
+                             [name + '/src/me/mine', name + '/src/me/other', name + '/src/agent-monitor', name + '/checkout'])
             self.assertIn('changed=0', self.run_play(home, variables))
             self.run_play(home, dict(variables, agents_trust_repos='all'))
             self.assertIn(name + '/src/upstream/thing', json.loads(state.read_text())['trustedWorkspaces'])
