@@ -251,8 +251,9 @@ The exception to exit 2: when `delegate run --help` shows that delegate lacks a 
 again, confined, once delegate is updated. It is never started without the flag.
 
 A stopped task is released by `delegate-cron resume` or by signing a changed catalog. Every call to delegate, including
-`delegate status` and `delegate pick`, runs with `DELEGATE_SCHEDULED=1` set explicitly, a marker that delegate itself does not
-read (it paces every caller alike); no other `DELEGATE_*` variable is passed.
+`delegate status` and `delegate pick`, runs with `DELEGATE_SCHEDULED=1` set explicitly, which delegate (claude-skills #194 and
+later) reads to refuse another person's account for the call; an older delegate ignores it, so keep the installed delegate
+current before the first run; no other `DELEGATE_*` variable is passed.
 
 A start is written to the state (a reservation) before `delegate run` is called. If the tick dies after delegate started the run,
 or `delegate run` exits 0 with output that names no run folder, or times out, the next tick looks in `~/.cache/delegate/runs` for a
