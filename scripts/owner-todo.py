@@ -721,6 +721,8 @@ def signature(paths, spool=()):
         except OSError:
             return
         for entry in entries:
+            if entry.name in ('.done-log', '.done-log.1'):
+                continue  # todo-here's record of clears: the removal it records already changed the list
             try:
                 info = entry.stat(follow_symlinks=False)
             except OSError:

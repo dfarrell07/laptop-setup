@@ -390,7 +390,7 @@ def scan_spool(sfd, directory, notes):
                 notes.append("ignored: " + problem)
             continue
         try:
-            inner = [n for n in os.listdir(dfd) if not n.startswith((".tmp-", DONE_LOG))]
+            inner = [n for n in os.listdir(dfd) if n not in (DONE_LOG, DONE_LOG + ".1") and not n.startswith(".tmp-")]
             found = valid_items(dfd, uid, candidates(dfd, inner, uid))
         except OSError as exc:
             ignored += 1
@@ -576,16 +576,19 @@ def log_cleared(dfd, ident, by):
     """Append one line to the account's .done-log: when, which item, the item's `by` and who cleared it. A best effort: a log
     that cannot be written never fails or delays `done`."""
     line = "%s cleared %s by=%s %s\n" % (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), ident,
-                                         re.sub(r"[^A-Za-z0-9._ -]", "?", by or "")[:LIMITS["by"]] or "-", caller_label())
+                                         json.dumps((by or "")[:LIMITS["by"]])[1:-1] or "-", caller_label())
     try:
         try:
             if os.stat(DONE_LOG, dir_fd=dfd, follow_symlinks=False).st_size > DONE_LOG_MAX:
                 os.rename(DONE_LOG, DONE_LOG + ".1", src_dir_fd=dfd, dst_dir_fd=dfd)
         except FileNotFoundError:
             pass
-        fd = os.open(DONE_LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o644, dir_fd=dfd)
+        fd = os.open(DONE_LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644, dir_fd=dfd)
         try:
-            os.write(fd, line.encode("ascii", "replace"))
+            st = os.fstat(fd)  # a FIFO or a device put there would block or misdirect the write
+            if stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid() and st.st_nlink == 1:
+                os.fchmod(fd, 0o644)  # whatever the umask
+                os.write(fd, line.encode("ascii", "replace"))
         finally:
             os.close(fd)
     except OSError:
