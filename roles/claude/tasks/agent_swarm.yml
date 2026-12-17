@@ -251,7 +251,11 @@
         scope: user
         enabled: false
         state: stopped
-      failed_when: false  # no unit yet, or no user manager: nothing to stop
+      register: _swarm_ensure_stop
+      # only a missing unit or no user manager means nothing to stop; any other failure stops here, before the units go
+      failed_when: >-
+        _swarm_ensure_stop.failed | default(false) and
+        not (_swarm_ensure_stop.msg | default('') is search('not find|not found|not loaded|No such file|Failed to connect|bus'))
       changed_when: false
       when: not (_swarm_on and agent_swarm_ensure_enabled | bool)
 
@@ -269,3 +273,35 @@
         scope: user
       failed_when: false  # no user manager: nothing is loaded
       when: not (_swarm_on and agent_swarm_ensure_enabled | bool) and _swarm_ensure_removed is changed
+
+# macOS: a LaunchAgent that loads at login and repeats every 5 minutes, with no run at load: the first run comes 5 minutes after
+# login, so `agent-start revive` has resumed kept sessions first. The load and cleanup helpers are the claude role's.
+- name: Agent-swarm ensure LaunchAgent (macOS)
+  when: is_macos
+  vars:
+    _swarm_ensure_plist: >-
+      {{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.{{ dotfiles_github_user }}.claude-agent-swarm-ensure.plist
+  block:
+    - name: Ensure the LaunchAgents folder exists for agent-swarm ensure (macOS)
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents"
+        state: directory
+        mode: "0755"
+      when: _swarm_on and agent_swarm_ensure_enabled | bool
+
+    - name: Remove the agent-swarm ensure LaunchAgent when ensure is off (macOS)
+      ansible.builtin.include_tasks: launchd_cleanup.yml
+      vars:
+        _launchd_label: agent-swarm-ensure
+        _launchd_plist_path: "{{ _swarm_ensure_plist }}"
+        _launchd_enabled: false
+      when: not (_swarm_on and agent_swarm_ensure_enabled | bool)
+
+    - name: Load the agent-swarm ensure LaunchAgent (macOS)
+      ansible.builtin.include_tasks: launchd_load.yml
+      vars:
+        _launchd_label: agent-swarm-ensure
+        _launchd_template: agent-swarm-ensure.plist.j2
+        _launchd_plist_path: "{{ _swarm_ensure_plist }}"
+        _launchd_enabled: true
+      when: _swarm_on and agent_swarm_ensure_enabled | bool
