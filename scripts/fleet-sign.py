@@ -550,10 +550,7 @@ def prepare(home, root, now):
     --preview both run exactly this."""
     staged = read_staged(home)
     notes = []
-    # the value an owner step can state ahead of time: the catalog with the generation bump but the @LIVE_PROOF@ placeholder untouched
-    unfilled = {name: dict(files) for name, files in staged.items()}
-    bump_generation(home, unfilled)
-    stable = sha(unfilled['delegate-cron']['catalog.yml'])
+    unfilled = staged['delegate-cron']['catalog.yml']
     cron = fill_live_proof(staged, now)
     if cron:
         notes.append(f'@LIVE_PROOF@ in the catalog becomes the cron time "{cron}" (40 minutes from now, local time)')
@@ -561,7 +558,17 @@ def prepare(home, root, now):
     if bumped:
         notes.append(bumped)
     check_placeholders(staged)
-    return staged, notes, {'swarm': swarm_digest(root, staged['swarm']), 'catalog_stable': stable}, cron
+    stable = stable_catalog(unfilled, staged['delegate-cron']['catalog.yml'])
+    return staged, notes, {'swarm': swarm_digest(root, staged['swarm']), 'catalog_stable': sha(stable)}, cron
+
+
+def stable_catalog(unfilled, final):
+    """The value an owner step can state ahead of time: the staged catalog with the @LIVE_PROOF@ placeholder untouched and the generation
+    the signed (filled) one carries, so there is one generation decision, made on the bytes that are signed."""
+    before, after = GENERATION_RE.search(unfilled), GENERATION_RE.search(final)
+    if before and after and before.group(1) != after.group(1):
+        return GENERATION_RE.sub(f'generation: {after.group(1).decode()}'.encode(), unfilled, count=1)
+    return unfilled
 
 
 def catalog_lines(filled, stable):
@@ -581,6 +588,7 @@ def preview(home, root, now, out):
     """The values `make fleet-sign` would show for the staging as it is now, and the fleet-post-sign line it would print. Reads only: no
     key, no touch, no install, no config.yml write."""
     try:
+        read_config(root / 'config.yml')  # the refusals a real run makes before it shows anything
         staged, notes, digests, cron = prepare(home, root, now)
     except Refusal as err:
         out(f'fleet-sign-preview: refused, as fleet-sign would: {safe(err)}')
@@ -718,9 +726,10 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
             except OSError:
                 pass
         note = f'; removed {", ".join(removed)}' if removed else ''
-        if cron_live and not swarm_live:
+        if cron_live and not swarm_live and 'delegate-cron' not in bad:
             note += ('; PARTIAL: the delegate-cron catalog is signed and verified (its scheduler can now run tasks) but the swarm is NOT '
-                     'applied, so no standing agents came from this run; fix the cause and run it again (the catalog stays as signed)')
+                     'confirmed applied (check `agent-swarm status`), so no standing agents are confirmed from this run; fix the cause and '
+                     'run it again (the catalog stays as signed)')
         out(f'fleet-sign: FAILED at {step}: {safe(err)}{note}; output in {logpath}; config.yml is already updated, run again after fixing it')
         return 1
     catalog_sha, swarm_sha = sha(staged['delegate-cron']['catalog.yml']), digests['swarm']
